@@ -1,0 +1,9 @@
+**
+!Cargo.toml
+!Cargo.lock
+!rust-toolchain.toml
+!core/crates/**
+!server/**
+**/target
+**/kotlin/build
+**/.gradle
