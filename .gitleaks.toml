@@ -22,6 +22,12 @@ regexes = ['''^[0-9a-f]{32,128}$''']
 condition = "AND"
 
 [[allowlists]]
+description = "hex keys in the account test vectors, built from fixed public test bytes and never used outside tests; owner engineering, no ticket, review by 2027-03-01"
+paths = ['''^spec/vectors/account/[a-z0-9-]+\.json$''']
+regexes = ['''^[0-9a-f]{32,128}$''']
+condition = "AND"
+
+[[allowlists]]
 description = "Recovery Key encodings in published test vectors, derived from fixed public test bytes and never used outside tests; carried over from Astra; owner engineering, no ticket, review by 2027-05-28"
 paths = ['''^spec/vectors/(crypto|vault)/[a-z0-9-]+\.json$''']
 regexes = ['''^([0-9A-HJKMNP-TV-Z]{4}-){13}[0-9A-HJKMNP-TV-Z]{4}$''']

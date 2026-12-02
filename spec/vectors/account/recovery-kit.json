@@ -1,0 +1,65 @@
+{
+  "account_id_hex": "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a",
+  "description": "Recovery kit QR payload: \"obsidian-kit:1?account=<32 lowercase hex>&server=<https URL>&sk=<Secret Key text form>&rk=<Recovery Key text form>\", fields in this order and nothing else. The server URL is https:// then letters, digits and . - : / _ ~ [ ] only, so it needs no escaping. A parser accepts only the exact canonical string",
+  "payload": "obsidian-kit:1?account=0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a&server=https://vault.example.com/obsidian&sk=S1-0CA2-ADJ7-B1MQ-N2WW-NPZC-ZR7H-097J-E827&rk=BSF5-WQJY-BSF5-WQJY-BSF5-WQJY-BSF5-WQJY-BSF5-WQJY-BSF5-WQJY-BSF0-QPR4",
+  "recovery_key_hex": "5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e",
+  "rejected_payloads": [
+    {
+      "error": "unsupported_version",
+      "name": "other version",
+      "payload": "obsidian-kit:2?account=0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a&server=https://vault.example.com/obsidian&sk=S1-0CA2-ADJ7-B1MQ-N2WW-NPZC-ZR7H-097J-E827&rk=BSF5-WQJY-BSF5-WQJY-BSF5-WQJY-BSF5-WQJY-BSF5-WQJY-BSF5-WQJY-BSF0-QPR4"
+    },
+    {
+      "error": "malformed",
+      "name": "other scheme",
+      "payload": "astra-kit:1?account=0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a&server=https://vault.example.com/obsidian&sk=S1-0CA2-ADJ7-B1MQ-N2WW-NPZC-ZR7H-097J-E827&rk=BSF5-WQJY-BSF5-WQJY-BSF5-WQJY-BSF5-WQJY-BSF5-WQJY-BSF5-WQJY-BSF0-QPR4"
+    },
+    {
+      "error": "malformed",
+      "name": "uppercase account",
+      "payload": "obsidian-kit:1?account=0A0A0A0A0A0A0A0A0A0A0A0A0A0A0A0A&server=https://vault.example.com/obsidian&sk=S1-0CA2-ADJ7-B1MQ-N2WW-NPZC-ZR7H-097J-E827&rk=BSF5-WQJY-BSF5-WQJY-BSF5-WQJY-BSF5-WQJY-BSF5-WQJY-BSF5-WQJY-BSF0-QPR4"
+    },
+    {
+      "error": "malformed",
+      "name": "fields reordered",
+      "payload": "obsidian-kit:1?account=0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a&server=https://vault.example.com/obsidian&rk=S1-0CA2-ADJ7-B1MQ-N2WW-NPZC-ZR7H-097J-E827&sk=BSF5-WQJY-BSF5-WQJY-BSF5-WQJY-BSF5-WQJY-BSF5-WQJY-BSF5-WQJY-BSF0-QPR4"
+    },
+    {
+      "error": "malformed",
+      "name": "extra field",
+      "payload": "obsidian-kit:1?account=0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a&server=https://vault.example.com/obsidian&sk=S1-0CA2-ADJ7-B1MQ-N2WW-NPZC-ZR7H-097J-E827&rk=BSF5-WQJY-BSF5-WQJY-BSF5-WQJY-BSF5-WQJY-BSF5-WQJY-BSF5-WQJY-BSF0-QPR4&x=1"
+    },
+    {
+      "error": "malformed",
+      "name": "lowercase secret key",
+      "payload": "obsidian-kit:1?account=0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a&server=https://vault.example.com/obsidian&sk=s1-0ca2-adj7-b1mq-n2ww-npzc-zr7h-097j-e827&rk=BSF5-WQJY-BSF5-WQJY-BSF5-WQJY-BSF5-WQJY-BSF5-WQJY-BSF5-WQJY-BSF0-QPR4"
+    },
+    {
+      "error": "malformed",
+      "name": "ungrouped recovery key",
+      "payload": "obsidian-kit:1?account=0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a&server=https://vault.example.com/obsidian&sk=S1-0CA2-ADJ7-B1MQ-N2WW-NPZC-ZR7H-097J-E827&rk=BSF5WQJYBSF5WQJYBSF5WQJYBSF5WQJYBSF5WQJYBSF5WQJYBSF0QPR4"
+    },
+    {
+      "error": "invalid_server",
+      "name": "http server",
+      "payload": "obsidian-kit:1?account=0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a&server=http://vault.example.com/obsidian&sk=S1-0CA2-ADJ7-B1MQ-N2WW-NPZC-ZR7H-097J-E827&rk=BSF5-WQJY-BSF5-WQJY-BSF5-WQJY-BSF5-WQJY-BSF5-WQJY-BSF5-WQJY-BSF0-QPR4"
+    },
+    {
+      "error": "invalid_server",
+      "name": "server with query",
+      "payload": "obsidian-kit:1?account=0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a&server=https://vault.example.com/obsidian?a&sk=S1-0CA2-ADJ7-B1MQ-N2WW-NPZC-ZR7H-097J-E827&rk=BSF5-WQJY-BSF5-WQJY-BSF5-WQJY-BSF5-WQJY-BSF5-WQJY-BSF5-WQJY-BSF0-QPR4"
+    },
+    {
+      "error": "secret_key",
+      "name": "secret key of another account",
+      "payload": "obsidian-kit:1?account=0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a&server=https://vault.example.com/obsidian&sk=S1-0CA2-ADJ7-B1MQ-N2WW-NPZC-ZR7H-09KB-J81W&rk=BSF5-WQJY-BSF5-WQJY-BSF5-WQJY-BSF5-WQJY-BSF5-WQJY-BSF5-WQJY-BSF0-QPR4"
+    },
+    {
+      "error": "recovery_key",
+      "name": "mistyped recovery key",
+      "payload": "obsidian-kit:1?account=0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a&server=https://vault.example.com/obsidian&sk=S1-0CA2-ADJ7-B1MQ-N2WW-NPZC-ZR7H-097J-E827&rk=AAAA-WQJY-BSF5-WQJY-BSF5-WQJY-BSF5-WQJY-BSF5-WQJY-BSF5-WQJY-BSF0-QPR4"
+    }
+  ],
+  "secret_key_hex": "031425364758697a8b9cadbecfe0f102",
+  "server": "https://vault.example.com/obsidian"
+}

@@ -1,0 +1,286 @@
+use obsidian_account::{
+    AccountError, AccountId, ExportKey, LoginClient, LoginOutcome, OpaqueServer,
+    RegistrationClient, RootKeySlot, SecretKey, SessionKey,
+};
+use obsidian_crypto::{Argon2Profile, SymmetricKey};
+
+const ACCOUNT: AccountId = AccountId([0x0a; 16]);
+const OTHER_ACCOUNT: AccountId = AccountId([0x0b; 16]);
+const PROFILE: Argon2Profile = Argon2Profile::Constrained;
+const PASSWORD: &str = "correct horse battery staple";
+
+fn register(
+    server: &OpaqueServer,
+    account: AccountId,
+    secret_key: &SecretKey,
+    password: &str,
+) -> (Vec<u8>, ExportKey) {
+    let (client, request) = RegistrationClient::start(secret_key, password).unwrap();
+    let response = server.registration_response(account, &request).unwrap();
+    let outcome = client.finish(account, PROFILE, &response).unwrap();
+    (
+        OpaqueServer::registration_record(&outcome.upload).unwrap(),
+        outcome.export_key,
+    )
+}
+
+fn login(
+    server: &OpaqueServer,
+    account: AccountId,
+    record: Option<&[u8]>,
+    secret_key: &SecretKey,
+    password: &str,
+    profile: Argon2Profile,
+) -> Result<(LoginOutcome, SessionKey), AccountError> {
+    let (client, request) = LoginClient::start(secret_key, password)?;
+    let (server_login, response) = server.start_login(account, record, &request)?;
+    let outcome = client.finish(account, profile, &response)?;
+    let session_key = server_login.finish(&outcome.finalization)?;
+    Ok((outcome, session_key))
+}
+
+#[test]
+fn login_agrees_on_the_session_key_and_reproduces_the_export_key() {
+    let server = OpaqueServer::generate();
+    let secret_key = SecretKey::generate().unwrap();
+    let (record, export_key) = register(&server, ACCOUNT, &secret_key, PASSWORD);
+    let root_key = SymmetricKey::generate().unwrap();
+    let slot = RootKeySlot::seal_server_password(ACCOUNT, 0, &root_key, &export_key).unwrap();
+
+    let (outcome, server_session) = login(
+        &server,
+        ACCOUNT,
+        Some(&record),
+        &secret_key,
+        PASSWORD,
+        PROFILE,
+    )
+    .unwrap();
+
+    assert_eq!(outcome.session_key.as_bytes(), server_session.as_bytes());
+    let opened = slot
+        .open_server_password(ACCOUNT, &outcome.export_key)
+        .unwrap();
+    assert_eq!(opened.user_key_id(), root_key.user_key_id());
+}
+
+#[test]
+fn a_wrong_password_fails_login() {
+    let server = OpaqueServer::generate();
+    let secret_key = SecretKey::generate().unwrap();
+    let (record, _) = register(&server, ACCOUNT, &secret_key, PASSWORD);
+    assert_eq!(
+        login(
+            &server,
+            ACCOUNT,
+            Some(&record),
+            &secret_key,
+            "correct horse battery stapler",
+            PROFILE
+        )
+        .err(),
+        Some(AccountError::LoginFailed)
+    );
+}
+
+#[test]
+fn the_right_password_with_a_wrong_secret_key_fails_login() {
+    let server = OpaqueServer::generate();
+    let secret_key = SecretKey::generate().unwrap();
+    let (record, _) = register(&server, ACCOUNT, &secret_key, PASSWORD);
+    let other_key = SecretKey::generate().unwrap();
+    assert_eq!(
+        login(
+            &server,
+            ACCOUNT,
+            Some(&record),
+            &other_key,
+            PASSWORD,
+            PROFILE
+        )
+        .err(),
+        Some(AccountError::LoginFailed)
+    );
+}
+
+#[test]
+fn an_unknown_account_gets_a_fake_response_and_fails_only_at_the_client() {
+    let server = OpaqueServer::generate();
+    let secret_key = SecretKey::generate().unwrap();
+    let (client, request) = LoginClient::start(&secret_key, PASSWORD).unwrap();
+    let (_, response) = server.start_login(ACCOUNT, None, &request).unwrap();
+    assert_eq!(
+        client.finish(ACCOUNT, PROFILE, &response).err(),
+        Some(AccountError::LoginFailed)
+    );
+}
+
+#[test]
+fn a_record_served_under_another_account_id_fails_login() {
+    let server = OpaqueServer::generate();
+    let secret_key = SecretKey::generate().unwrap();
+    let (record, _) = register(&server, ACCOUNT, &secret_key, PASSWORD);
+    assert_eq!(
+        login(
+            &server,
+            OTHER_ACCOUNT,
+            Some(&record),
+            &secret_key,
+            PASSWORD,
+            PROFILE
+        )
+        .err(),
+        Some(AccountError::LoginFailed)
+    );
+}
+
+#[test]
+fn a_different_key_stretching_profile_fails_login() {
+    let server = OpaqueServer::generate();
+    let secret_key = SecretKey::generate().unwrap();
+    let (record, _) = register(&server, ACCOUNT, &secret_key, PASSWORD);
+    assert_eq!(
+        login(
+            &server,
+            ACCOUNT,
+            Some(&record),
+            &secret_key,
+            PASSWORD,
+            Argon2Profile::Standard
+        )
+        .err(),
+        Some(AccountError::LoginFailed)
+    );
+}
+
+#[test]
+fn nfkc_equivalent_passwords_log_in() {
+    let server = OpaqueServer::generate();
+    let secret_key = SecretKey::generate().unwrap();
+    let (record, _) = register(&server, ACCOUNT, &secret_key, "caf\u{e9} \u{fb01}");
+    assert!(
+        login(
+            &server,
+            ACCOUNT,
+            Some(&record),
+            &secret_key,
+            "cafe\u{301} fi",
+            PROFILE
+        )
+        .is_ok()
+    );
+}
+
+#[test]
+fn the_server_setup_survives_serialization() {
+    let server = OpaqueServer::generate();
+    let secret_key = SecretKey::generate().unwrap();
+    let (record, _) = register(&server, ACCOUNT, &secret_key, PASSWORD);
+    let restored = OpaqueServer::from_bytes(&server.to_bytes()).unwrap();
+    assert!(
+        login(
+            &restored,
+            ACCOUNT,
+            Some(&record),
+            &secret_key,
+            PASSWORD,
+            PROFILE
+        )
+        .is_ok()
+    );
+    assert_eq!(
+        OpaqueServer::from_bytes(&server.to_bytes()[1..]).err(),
+        Some(AccountError::OpaqueMessage)
+    );
+    let other = OpaqueServer::generate();
+    assert_eq!(
+        login(
+            &other,
+            ACCOUNT,
+            Some(&record),
+            &secret_key,
+            PASSWORD,
+            PROFILE
+        )
+        .err(),
+        Some(AccountError::LoginFailed)
+    );
+}
+
+#[test]
+fn malformed_and_tampered_messages_are_rejected() {
+    let server = OpaqueServer::generate();
+    let secret_key = SecretKey::generate().unwrap();
+    let (record, _) = register(&server, ACCOUNT, &secret_key, PASSWORD);
+
+    let (_, request) = RegistrationClient::start(&secret_key, PASSWORD).unwrap();
+    assert_eq!(
+        server.registration_response(ACCOUNT, &request[1..]).err(),
+        Some(AccountError::OpaqueMessage)
+    );
+    assert_eq!(
+        OpaqueServer::registration_record(&[0u8; 8]).err(),
+        Some(AccountError::OpaqueMessage)
+    );
+    assert_eq!(
+        server
+            .start_login(ACCOUNT, Some(&record[1..]), &request)
+            .err(),
+        Some(AccountError::OpaqueMessage)
+    );
+
+    let (client, request) = LoginClient::start(&secret_key, PASSWORD).unwrap();
+    assert_eq!(
+        server
+            .start_login(ACCOUNT, Some(&record), &request[1..])
+            .err(),
+        Some(AccountError::OpaqueMessage)
+    );
+    let (server_login, response) = server
+        .start_login(ACCOUNT, Some(&record), &request)
+        .unwrap();
+    assert_eq!(
+        LoginClient::start(&secret_key, PASSWORD)
+            .unwrap()
+            .0
+            .finish(ACCOUNT, PROFILE, &response[1..])
+            .err(),
+        Some(AccountError::OpaqueMessage)
+    );
+    let mut tampered = response.clone();
+    let last = tampered.len() - 1;
+    tampered[last] ^= 1;
+    assert_eq!(
+        LoginClient::start(&secret_key, PASSWORD)
+            .unwrap()
+            .0
+            .finish(ACCOUNT, PROFILE, &tampered)
+            .err(),
+        Some(AccountError::LoginFailed)
+    );
+    let mut finalization = client
+        .finish(ACCOUNT, PROFILE, &response)
+        .unwrap()
+        .finalization;
+    finalization[0] ^= 1;
+    assert_eq!(
+        server_login.finish(&finalization).err(),
+        Some(AccountError::LoginFailed)
+    );
+}
+
+#[test]
+fn empty_and_oversized_passwords_are_refused_before_any_message() {
+    let secret_key = SecretKey::generate().unwrap();
+    let oversized = "a".repeat(obsidian_account::MAX_PASSWORD_LEN + 1);
+    for password in ["", oversized.as_str()] {
+        assert_eq!(
+            RegistrationClient::start(&secret_key, password).err(),
+            Some(AccountError::InvalidPassword)
+        );
+        assert_eq!(
+            LoginClient::start(&secret_key, password).err(),
+            Some(AccountError::InvalidPassword)
+        );
+    }
+}
