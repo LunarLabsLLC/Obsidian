@@ -1,5 +1,6 @@
 mod cbor;
 mod credentials;
+mod enrolment;
 mod error;
 mod id;
 mod key;
@@ -9,6 +10,10 @@ mod slot;
 mod vectors;
 
 pub use credentials::{CredentialSetup, NewCredentials};
+pub use enrolment::{
+    DEVICE_ENROLMENT_LABEL, DEVICE_ENROLMENT_VERSION, DeviceEnrolment, DeviceKind,
+    ENROLMENT_MAC_LEN, LOGIN_ID_LEN,
+};
 pub use error::AccountError;
 pub use id::{ACCOUNT_ID_LEN, AccountId};
 pub use key::{

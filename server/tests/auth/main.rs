@@ -1,0 +1,347 @@
+#[path = "../common/mod.rs"]
+mod common;
+
+use std::os::unix::fs::PermissionsExt;
+use std::time::Duration;
+
+use axum::http::{Method, StatusCode};
+use common::{
+    Account, CLIENT_IP, TestServer, config, enrol, enrolment_request, log_in, now_secs, proof,
+    sign_up, sqlite_server, sqlite_url, start,
+};
+use obsidian_account::{AccountId, DeviceKind, LoginClient, RootKeySlot};
+use obsidian_crypto::{SigningKey, random_bytes};
+use obsidian_server::SignupMode;
+use obsidian_server::api::wire::{
+    DeviceList, LoginFinishRequest, LoginStartRequest, LoginStartResponse, RegisterStartRequest,
+};
+use obsidian_server::audit::verify_chain;
+use obsidian_server::state::LOGIN_ATTEMPTS_PER_MINUTE;
+use obsidian_sync::HttpMethod;
+use serde_bytes::{ByteArray, ByteBuf};
+
+async fn list_devices(server: &TestServer, header: &str) -> common::Reply {
+    server
+        .send(
+            Method::GET,
+            "/v1/devices",
+            CLIENT_IP,
+            &[("obsidian-proof", header.to_owned())],
+            Vec::new(),
+        )
+        .await
+}
+
+async fn sign_up_to_signed_requests(server: &TestServer) {
+    let account = sign_up(server, CLIENT_IP).await;
+    let session = log_in(server, &account, CLIENT_IP).await;
+    let root_key = RootKeySlot::from_cbor(&session.server_slot)
+        .unwrap()
+        .open_server_password(account.id, &session.export_key)
+        .unwrap();
+    assert_eq!(root_key.user_key_id(), account.root_key.user_key_id());
+
+    let device_key = SigningKey::generate().unwrap();
+    let device = enrol(server, &account, &session, &device_key).await;
+    let second_use = server
+        .post(
+            "/v1/auth/devices",
+            CLIENT_IP,
+            &enrolment_request(
+                &account,
+                &session,
+                &SigningKey::generate().unwrap(),
+                DeviceKind::Native,
+            ),
+        )
+        .await;
+    assert_eq!(second_use.status, StatusCode::UNAUTHORIZED);
+
+    let header = proof(
+        &device_key,
+        account.id,
+        device,
+        HttpMethod::Get,
+        "/v1/devices",
+        b"",
+        now_secs(),
+    );
+    let listed = list_devices(server, &header).await;
+    assert_eq!(listed.status, StatusCode::OK);
+    let devices = listed.decode::<DeviceList>().devices;
+    assert_eq!(devices.len(), 1);
+    assert_eq!(devices[0].id.into_array(), device);
+    assert_eq!(devices[0].kind, "native");
+    assert_eq!(devices[0].status, "active");
+
+    let replayed = list_devices(server, &header).await;
+    assert_eq!(replayed.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(replayed.error(), "unauthorized");
+
+    let forged = proof(
+        &SigningKey::generate().unwrap(),
+        account.id,
+        device,
+        HttpMethod::Get,
+        "/v1/devices",
+        b"",
+        now_secs(),
+    );
+    assert_eq!(
+        list_devices(server, &forged).await.status,
+        StatusCode::UNAUTHORIZED
+    );
+
+    let stale = proof(
+        &device_key,
+        account.id,
+        device,
+        HttpMethod::Get,
+        "/v1/devices",
+        b"",
+        now_secs() - 120,
+    );
+    assert_eq!(
+        list_devices(server, &stale).await.status,
+        StatusCode::UNAUTHORIZED
+    );
+
+    let other_url = proof(
+        &device_key,
+        account.id,
+        device,
+        HttpMethod::Get,
+        "/v1/devices?all",
+        b"",
+        now_secs(),
+    );
+    assert_eq!(
+        list_devices(server, &other_url).await.status,
+        StatusCode::UNAUTHORIZED
+    );
+
+    let other_account = sign_up(server, CLIENT_IP).await;
+    let borrowed = proof(
+        &device_key,
+        other_account.id,
+        device,
+        HttpMethod::Get,
+        "/v1/devices",
+        b"",
+        now_secs(),
+    );
+    assert_eq!(
+        list_devices(server, &borrowed).await.status,
+        StatusCode::UNAUTHORIZED
+    );
+
+    let unsigned = server
+        .send(Method::GET, "/v1/devices", CLIENT_IP, &[], Vec::new())
+        .await;
+    assert_eq!(unsigned.status, StatusCode::UNAUTHORIZED);
+
+    assert_eq!(verify_chain(&server.state.db).await.unwrap(), 4);
+}
+
+#[tokio::test]
+async fn sign_up_log_in_enrol_and_sign_requests_on_sqlite() {
+    sign_up_to_signed_requests(&sqlite_server().await).await;
+}
+
+#[tokio::test]
+async fn sign_up_log_in_enrol_and_sign_requests_on_postgres() {
+    let Some(url) = common::postgres_url().await else {
+        eprintln!("skipped: OBSIDIAN_TEST_POSTGRES_URL is not set");
+        return;
+    };
+    sign_up_to_signed_requests(&start(config(&common::temp_dir(), url, SignupMode::Open)).await)
+        .await;
+}
+
+async fn login_start(server: &TestServer, account: AccountId, client_ip: &str) -> common::Reply {
+    let secret_key = obsidian_account::SecretKey::generate().unwrap();
+    let (_, request) = LoginClient::start(&secret_key, common::PASSWORD).unwrap();
+    server
+        .post(
+            "/v1/auth/opaque/login/start",
+            client_ip,
+            &LoginStartRequest {
+                account: ByteArray::new(account.0),
+                request: ByteBuf::from(request),
+            },
+        )
+        .await
+}
+
+fn median(mut samples: Vec<Duration>) -> Duration {
+    samples.sort();
+    samples[samples.len() / 2]
+}
+
+#[tokio::test]
+async fn an_unknown_account_gets_the_same_login_responses_as_a_real_one() {
+    let server = sqlite_server().await;
+    let known = sign_up(&server, CLIENT_IP).await;
+    let mut known_times = Vec::new();
+    let mut unknown_times = Vec::new();
+    for round in 0..25u8 {
+        let unknown = AccountId(random_bytes().unwrap());
+        let real = login_start(&server, known.id, &format!("203.0.113.{round}")).await;
+        let fake = login_start(&server, unknown, &format!("203.0.114.{round}")).await;
+        assert_eq!(real.status, StatusCode::OK);
+        assert_eq!(fake.status, StatusCode::OK);
+        assert_eq!(real.body.len(), fake.body.len());
+        let real_body: LoginStartResponse = real.decode();
+        let fake_body: LoginStartResponse = fake.decode();
+        assert_eq!(real_body.profile, fake_body.profile);
+        assert_eq!(real_body.response.len(), fake_body.response.len());
+
+        for (started, ip) in [(&real_body, "203.0.115.1"), (&fake_body, "203.0.115.2")] {
+            let refused = server
+                .post(
+                    "/v1/auth/opaque/login/finish",
+                    ip,
+                    &LoginFinishRequest {
+                        login: started.login,
+                        finalization: ByteBuf::from(vec![round; 64]),
+                    },
+                )
+                .await;
+            assert_eq!(refused.status, StatusCode::UNAUTHORIZED);
+            assert_eq!(refused.error(), "unauthorized");
+        }
+        known_times.push(real.elapsed);
+        unknown_times.push(fake.elapsed);
+    }
+    let ratio = median(known_times).as_secs_f64() / median(unknown_times).as_secs_f64();
+    assert!(
+        (1.0 / 3.0..3.0).contains(&ratio),
+        "median login start time ratio known/unknown was {ratio:.2}"
+    );
+}
+
+#[tokio::test]
+async fn login_attempts_are_limited_per_account_and_address() {
+    let server = sqlite_server().await;
+    let account = AccountId(random_bytes().unwrap());
+    for _ in 0..LOGIN_ATTEMPTS_PER_MINUTE {
+        assert_eq!(
+            login_start(&server, account, CLIENT_IP).await.status,
+            StatusCode::OK
+        );
+    }
+    let limited = login_start(&server, account, CLIENT_IP).await;
+    assert_eq!(limited.status, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(limited.error(), "rate-limited");
+    assert_eq!(
+        login_start(&server, account, "198.51.100.8").await.status,
+        StatusCode::OK
+    );
+    assert_eq!(
+        login_start(&server, AccountId(random_bytes().unwrap()), CLIENT_IP)
+            .await
+            .status,
+        StatusCode::OK
+    );
+}
+
+#[tokio::test]
+async fn a_closed_server_refuses_sign_up() {
+    let dir = common::temp_dir();
+    let server = start(config(&dir, sqlite_url(&dir), SignupMode::Closed)).await;
+    let reply = server
+        .post(
+            "/v1/auth/opaque/register/start",
+            CLIENT_IP,
+            &RegisterStartRequest {
+                request: ByteBuf::from(vec![0; 32]),
+            },
+        )
+        .await;
+    assert_eq!(reply.status, StatusCode::FORBIDDEN);
+    assert_eq!(reply.error(), "signup-closed");
+}
+
+#[tokio::test]
+async fn the_setup_key_is_private_and_survives_a_restart() {
+    let first = sqlite_server().await;
+    let account: Account = sign_up(&first, CLIENT_IP).await;
+    let mode = std::fs::metadata(&first.config.opaque_setup_file)
+        .unwrap()
+        .permissions()
+        .mode();
+    assert_eq!(mode & 0o777, 0o600);
+
+    let restarted = start(first.config.clone()).await;
+    log_in(&restarted, &account, CLIENT_IP).await;
+
+    std::fs::set_permissions(
+        &first.config.opaque_setup_file,
+        std::fs::Permissions::from_mode(0o644),
+    )
+    .unwrap();
+    assert!(
+        obsidian_server::AppState::open(&first.config)
+            .await
+            .is_err()
+    );
+}
+
+#[derive(Clone, Default)]
+struct Captured(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+
+impl std::io::Write for Captured {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn logs_carry_no_identifiers_credentials_or_proofs() {
+    let captured = Captured::default();
+    let writer = captured.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .json()
+        .with_max_level(tracing::Level::TRACE)
+        .with_writer(move || writer.clone())
+        .finish();
+    tracing::subscriber::set_global_default(subscriber).unwrap();
+
+    let server = sqlite_server().await;
+    let account = sign_up(&server, CLIENT_IP).await;
+    let session = log_in(&server, &account, CLIENT_IP).await;
+    let device_key = SigningKey::generate().unwrap();
+    let device = enrol(&server, &account, &session, &device_key).await;
+    let header = proof(
+        &device_key,
+        account.id,
+        device,
+        HttpMethod::Get,
+        "/v1/devices",
+        b"",
+        now_secs(),
+    );
+    assert_eq!(list_devices(&server, &header).await.status, StatusCode::OK);
+    assert_eq!(
+        list_devices(&server, &header).await.status,
+        StatusCode::UNAUTHORIZED
+    );
+
+    let logs = String::from_utf8(captured.0.lock().unwrap().clone()).unwrap();
+    assert!(logs.contains("\"route\":\"/v1/auth/opaque/login/finish\""));
+    for canary in [
+        common::PASSWORD.to_owned(),
+        common::hex(&account.id.0),
+        common::hex(&device),
+        common::hex(&session.server_slot),
+        header.clone(),
+        CLIENT_IP.to_owned(),
+    ] {
+        assert!(!logs.contains(&canary), "logs contain {canary}");
+    }
+}

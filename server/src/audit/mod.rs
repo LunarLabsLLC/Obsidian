@@ -1,0 +1,170 @@
+use obsidian_account::AccountId;
+use obsidian_crypto::{KEY_LEN, sha256};
+use obsidian_sync::cbor::encode;
+use serde::Serialize;
+use serde_bytes::Bytes;
+use sqlx::{Any, AnyPool, Transaction};
+use tokio::sync::MutexGuard;
+
+use crate::AppState;
+use crate::state::timestamp;
+use crate::store::devices::DeviceId;
+
+pub const AUDIT_HASH_LABEL: &str = "obsidian/v1/audit-log";
+pub const GENESIS_HASH: [u8; KEY_LEN] = [0; KEY_LEN];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Event {
+    AccountRegistered,
+    LoginSucceeded,
+    LoginFailed,
+    DeviceRegistered,
+}
+
+impl Event {
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::AccountRegistered => "account.registered",
+            Self::LoginSucceeded => "login.succeeded",
+            Self::LoginFailed => "login.failed",
+            Self::DeviceRegistered => "device.registered",
+        }
+    }
+}
+
+pub struct Ledger<'a> {
+    _guard: MutexGuard<'a, ()>,
+    pub tx: Transaction<'static, Any>,
+}
+
+impl AppState {
+    pub async fn ledger(&self) -> Result<Ledger<'_>, sqlx::Error> {
+        let guard = self.ledger.lock().await;
+        Ok(Ledger {
+            _guard: guard,
+            tx: self.db.begin().await?,
+        })
+    }
+}
+
+impl Ledger<'_> {
+    pub async fn append(
+        &mut self,
+        event: Event,
+        account: Option<AccountId>,
+        device: Option<DeviceId>,
+    ) -> Result<(), sqlx::Error> {
+        let last: Option<(i64, Vec<u8>)> =
+            sqlx::query_as("SELECT seq, hash FROM audit_log ORDER BY seq DESC LIMIT 1")
+                .fetch_optional(&mut *self.tx)
+                .await?;
+        let (seq, prev_hash) =
+            last.map_or((1, GENESIS_HASH.to_vec()), |(seq, hash)| (seq + 1, hash));
+        let at = timestamp();
+        let account = account.map(|id| id.0.to_vec());
+        let device = device.map(|id| id.to_vec());
+        let hash = entry_hash(
+            seq,
+            at,
+            event.name(),
+            account.as_deref(),
+            device.as_deref(),
+            &prev_hash,
+        );
+        sqlx::query(
+            "INSERT INTO audit_log (seq, at, event, account_id, device_id, prev_hash, hash) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7)",
+        )
+        .bind(seq)
+        .bind(at)
+        .bind(event.name().to_owned())
+        .bind(account)
+        .bind(device)
+        .bind(prev_hash)
+        .bind(hash.to_vec())
+        .execute(&mut *self.tx)
+        .await
+        .map(drop)
+    }
+
+    pub async fn commit(self) -> Result<(), sqlx::Error> {
+        self.tx.commit().await
+    }
+}
+
+pub fn entry_hash(
+    seq: i64,
+    at: i64,
+    event: &str,
+    account: Option<&[u8]>,
+    device: Option<&[u8]>,
+    prev_hash: &[u8],
+) -> [u8; KEY_LEN] {
+    let mut message = AUDIT_HASH_LABEL.as_bytes().to_vec();
+    message.extend_from_slice(&encode(&WireEntry {
+        at,
+        seq,
+        prev: Bytes::new(prev_hash),
+        event,
+        device: device.map(Bytes::new),
+        account: account.map(Bytes::new),
+    }));
+    sha256(&message)
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum ChainError {
+    #[error("database: {0}")]
+    Database(#[from] sqlx::Error),
+    #[error("audit log entry {0} does not continue the chain")]
+    Broken(i64),
+}
+
+type Row = (
+    i64,
+    i64,
+    String,
+    Option<Vec<u8>>,
+    Option<Vec<u8>>,
+    Vec<u8>,
+    Vec<u8>,
+);
+
+pub async fn verify_chain(db: &AnyPool) -> Result<u64, ChainError> {
+    let rows: Vec<Row> = sqlx::query_as(
+        "SELECT seq, at, event, account_id, device_id, prev_hash, hash FROM audit_log ORDER BY seq",
+    )
+    .fetch_all(db)
+    .await?;
+    let mut expected_prev = GENESIS_HASH.to_vec();
+    for (expected_seq, (seq, at, event, account, device, prev_hash, hash)) in (1..).zip(&rows) {
+        let computed = entry_hash(
+            *seq,
+            *at,
+            event,
+            account.as_deref(),
+            device.as_deref(),
+            prev_hash,
+        );
+        if *seq != expected_seq
+            || *prev_hash != expected_prev
+            || computed.as_slice() != hash.as_slice()
+        {
+            return Err(ChainError::Broken(*seq));
+        }
+        expected_prev.clone_from(hash);
+    }
+    Ok(rows.len() as u64)
+}
+
+#[derive(Serialize)]
+struct WireEntry<'a> {
+    at: i64,
+    seq: i64,
+    prev: &'a Bytes,
+    event: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    device: Option<&'a Bytes>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    account: Option<&'a Bytes>,
+}

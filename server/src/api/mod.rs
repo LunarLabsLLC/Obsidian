@@ -1,0 +1,38 @@
+pub mod cbor;
+pub mod client_ip;
+pub mod error;
+mod observe;
+pub mod wire;
+
+use axum::Router;
+use axum::extract::DefaultBodyLimit;
+use axum::middleware::{from_fn, from_fn_with_state};
+use axum::routing::{get, post};
+
+use crate::AppState;
+use crate::auth::{device, opaque, proof};
+
+pub fn router(state: AppState) -> Router {
+    let signed = Router::new()
+        .route("/v1/devices", get(device::list))
+        .route_layer(from_fn_with_state(state.clone(), proof::require_proof));
+    Router::new()
+        .route("/healthz", get(observe::healthz))
+        .route("/readyz", get(observe::readyz))
+        .route(
+            "/v1/auth/opaque/register/start",
+            post(opaque::register_start),
+        )
+        .route(
+            "/v1/auth/opaque/register/finish",
+            post(opaque::register_finish),
+        )
+        .route("/v1/auth/opaque/login/start", post(opaque::login_start))
+        .route("/v1/auth/opaque/login/finish", post(opaque::login_finish))
+        .route("/v1/auth/devices", post(device::enrol))
+        .merge(signed)
+        .fallback(error::not_found)
+        .layer(from_fn(observe::log_request))
+        .layer(DefaultBodyLimit::max(cbor::MAX_BODY_LEN))
+        .with_state(state)
+}
