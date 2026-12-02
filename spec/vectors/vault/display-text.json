@@ -1,0 +1,300 @@
+{
+  "description": "Display text rules. display covers vault, folder and custom names and tags: U+200C and U+200D are allowed between other characters, never at the start or end or two in a row. strict covers icon and domains, and otp covers issuer and account: no joiner at all. Every other listed invisible or bidirectional character is refused everywhere.",
+  "confirmed_by": "code points from the Unicode character database names; self-produced",
+  "cases": [
+    {
+      "case": "plain",
+      "text": "GitHub Work",
+      "display": true,
+      "strict": true,
+      "otp": true
+    },
+    {
+      "case": "zwnj inside a Persian word",
+      "text": "\u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u0645",
+      "display": true,
+      "strict": false,
+      "otp": false
+    },
+    {
+      "case": "zwj inside an emoji sequence",
+      "text": "\ud83d\udc69\u200d\ud83d\udcbb Work",
+      "display": true,
+      "strict": false,
+      "otp": false
+    },
+    {
+      "case": "zwnj between two joined letters",
+      "text": "a\u200cb",
+      "display": true,
+      "strict": false,
+      "otp": false
+    },
+    {
+      "case": "zwj at the start",
+      "text": "\u200dWork",
+      "display": false,
+      "strict": false,
+      "otp": false
+    },
+    {
+      "case": "zwnj at the start",
+      "text": "\u200cWork",
+      "display": false,
+      "strict": false,
+      "otp": false
+    },
+    {
+      "case": "zwj at the end",
+      "text": "Work\u200d",
+      "display": false,
+      "strict": false,
+      "otp": false
+    },
+    {
+      "case": "zwnj at the end",
+      "text": "Work\u200c",
+      "display": false,
+      "strict": false,
+      "otp": false
+    },
+    {
+      "case": "zwnj then zwj",
+      "text": "a\u200c\u200db",
+      "display": false,
+      "strict": false,
+      "otp": false
+    },
+    {
+      "case": "two zwj",
+      "text": "a\u200d\u200db",
+      "display": false,
+      "strict": false,
+      "otp": false
+    },
+    {
+      "case": "two zwnj",
+      "text": "a\u200c\u200cb",
+      "display": false,
+      "strict": false,
+      "otp": false
+    },
+    {
+      "case": "only a joiner",
+      "text": "\u200d",
+      "display": false,
+      "strict": false,
+      "otp": false
+    },
+    {
+      "case": "U+202A lre inside",
+      "text": "Git\u202aHub",
+      "display": false,
+      "strict": false,
+      "otp": false
+    },
+    {
+      "case": "U+202B rle inside",
+      "text": "Git\u202bHub",
+      "display": false,
+      "strict": false,
+      "otp": false
+    },
+    {
+      "case": "U+202C pdf inside",
+      "text": "Git\u202cHub",
+      "display": false,
+      "strict": false,
+      "otp": false
+    },
+    {
+      "case": "U+202D lro inside",
+      "text": "Git\u202dHub",
+      "display": false,
+      "strict": false,
+      "otp": false
+    },
+    {
+      "case": "U+202E rlo inside",
+      "text": "Git\u202eHub",
+      "display": false,
+      "strict": false,
+      "otp": false
+    },
+    {
+      "case": "U+2066 lri inside",
+      "text": "Git\u2066Hub",
+      "display": false,
+      "strict": false,
+      "otp": false
+    },
+    {
+      "case": "U+2067 rli inside",
+      "text": "Git\u2067Hub",
+      "display": false,
+      "strict": false,
+      "otp": false
+    },
+    {
+      "case": "U+2068 fsi inside",
+      "text": "Git\u2068Hub",
+      "display": false,
+      "strict": false,
+      "otp": false
+    },
+    {
+      "case": "U+2069 pdi inside",
+      "text": "Git\u2069Hub",
+      "display": false,
+      "strict": false,
+      "otp": false
+    },
+    {
+      "case": "U+200E lrm inside",
+      "text": "Git\u200eHub",
+      "display": false,
+      "strict": false,
+      "otp": false
+    },
+    {
+      "case": "U+200F rlm inside",
+      "text": "Git\u200fHub",
+      "display": false,
+      "strict": false,
+      "otp": false
+    },
+    {
+      "case": "U+061C alm inside",
+      "text": "Git\u061cHub",
+      "display": false,
+      "strict": false,
+      "otp": false
+    },
+    {
+      "case": "U+200B zero width space inside",
+      "text": "Git\u200bHub",
+      "display": false,
+      "strict": false,
+      "otp": false
+    },
+    {
+      "case": "U+2060 word joiner inside",
+      "text": "Git\u2060Hub",
+      "display": false,
+      "strict": false,
+      "otp": false
+    },
+    {
+      "case": "U+2061 function application inside",
+      "text": "Git\u2061Hub",
+      "display": false,
+      "strict": false,
+      "otp": false
+    },
+    {
+      "case": "U+2062 invisible times inside",
+      "text": "Git\u2062Hub",
+      "display": false,
+      "strict": false,
+      "otp": false
+    },
+    {
+      "case": "U+2063 invisible separator inside",
+      "text": "Git\u2063Hub",
+      "display": false,
+      "strict": false,
+      "otp": false
+    },
+    {
+      "case": "U+2064 invisible plus inside",
+      "text": "Git\u2064Hub",
+      "display": false,
+      "strict": false,
+      "otp": false
+    },
+    {
+      "case": "U+FEFF zero width no-break space inside",
+      "text": "Git\ufeffHub",
+      "display": false,
+      "strict": false,
+      "otp": false
+    },
+    {
+      "case": "U+00AD soft hyphen inside",
+      "text": "Git\u00adHub",
+      "display": false,
+      "strict": false,
+      "otp": false
+    },
+    {
+      "case": "U+3164 hangul filler inside",
+      "text": "Git\u3164Hub",
+      "display": false,
+      "strict": false,
+      "otp": false
+    },
+    {
+      "case": "U+115F hangul choseong filler inside",
+      "text": "Git\u115fHub",
+      "display": false,
+      "strict": false,
+      "otp": false
+    },
+    {
+      "case": "U+1160 hangul jungseong filler inside",
+      "text": "Git\u1160Hub",
+      "display": false,
+      "strict": false,
+      "otp": false
+    },
+    {
+      "case": "U+FFA0 halfwidth hangul filler inside",
+      "text": "Git\uffa0Hub",
+      "display": false,
+      "strict": false,
+      "otp": false
+    },
+    {
+      "case": "U+034F combining grapheme joiner inside",
+      "text": "Git\u034fHub",
+      "display": false,
+      "strict": false,
+      "otp": false
+    },
+    {
+      "case": "U+180E mongolian vowel separator inside",
+      "text": "Git\u180eHub",
+      "display": false,
+      "strict": false,
+      "otp": false
+    },
+    {
+      "case": "U+2028 line separator inside",
+      "text": "Git\u2028Hub",
+      "display": false,
+      "strict": false,
+      "otp": false
+    },
+    {
+      "case": "U+2029 paragraph separator inside",
+      "text": "Git\u2029Hub",
+      "display": false,
+      "strict": false,
+      "otp": false
+    },
+    {
+      "case": "hangul filler alone",
+      "text": "\u3164",
+      "display": false,
+      "strict": false,
+      "otp": false
+    },
+    {
+      "case": "bidi override next to a joiner",
+      "text": "a\u200d\u202eb",
+      "display": false,
+      "strict": false,
+      "otp": false
+    }
+  ]
+}

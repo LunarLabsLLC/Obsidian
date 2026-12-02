@@ -1,0 +1,12 @@
+{
+  "aad_hex": "a36565706f636803666465766963655022222222222222222222222222222222676163636f756e74500a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a",
+  "account_id_hex": "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a",
+  "blob_hex": "a76176016263745830459a618cf3e10adc875f379eff5498448022db8235ba0c94252964c3925135fccc34821ccdc80335c99bfa3d3ae3ecd163656e635820250ba8c5ecf5c3d1f9b43ce40edd1a13a95571fc9e754360794081d1b800e1696565706f63680365737569746501666465766963655022222222222222222222222222222222676163636f756e74500a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a",
+  "confirmed_by": "AAD and blob layout rebuilt by the standard-library CBOR encoder in spec/tools/check_vectors.py; the seal opened to user_key_hex by the RFC 9180 base-mode open in spec/tools/check_signatures.py, built on the Python cryptography package",
+  "dek_seed_hex": "4242424242424242424242424242424242424242424242424242424242424242",
+  "description": "Rotation blob: the new User Key HPKE-sealed in base mode (DHKEM(X25519, HKDF-SHA256), HKDF-SHA256, ChaCha20-Poly1305) to a device's DEK, info \"obsidian/v1/rotation-blob\", aad canonical CBOR {epoch, device, account}; the blob is canonical CBOR {v, ct, enc, epoch, suite, device, account} and its SHA-256 is the device's blob_hash in the epoch entry's sealed list. HPKE sealing is randomised, so blob_hex is one fixed seal that must open to user_key_hex",
+  "device_id_hex": "22222222222222222222222222222222",
+  "epoch": 3,
+  "info": "obsidian/v1/rotation-blob",
+  "user_key_hex": "5555555555555555555555555555555555555555555555555555555555555555"
+}

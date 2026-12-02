@@ -1,0 +1,28 @@
+[package]
+name = "obsidian-import"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+aes = { version = "0.9.4", features = ["zeroize"] }
+aes-gcm = { version = "0.11.1", default-features = false, features = ["aes", "alloc", "zeroize"] }
+argon2 = { version = "0.6.0", default-features = false, features = ["alloc", "zeroize"] }
+obsidian-otp = { version = "0.0.0", path = "../obsidian-otp" }
+cbc = { version = "0.2.1", features = ["alloc", "block-padding", "zeroize"] }
+csv = "1.4.0"
+data-encoding = "2.11.1"
+hkdf = "0.13.0"
+hmac = { version = "0.13.0", features = ["zeroize"] }
+pbkdf2 = { version = "0.13.0", default-features = false, features = ["hmac"] }
+percent-encoding = "2.3.2"
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+sha2 = { version = "0.11.2", features = ["zeroize"] }
+thiserror = "2.0.21"
+zeroize = { version = "1.9.2", features = ["serde"] }
+zip = { version = "9.6.1", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+
+[lints]
+workspace = true

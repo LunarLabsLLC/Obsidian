@@ -1,0 +1,965 @@
+use obsidian_crypto::{Argon2Profile, SigningKey, SymmetricKey, random_bytes};
+use obsidian_sync::{
+    AccountCreateRequest, AccountCreateResponse, Client, CommitWriteRequest, CommitWriteResponse,
+    CommitsReadResponse, CounterDrift, HeadRef, HeadsResponse, HttpMethod, PushOutcome,
+    ReceiptVault, RegistryResponse, RequestProof, RequestStamp, ServerReceipt, SyncError,
+    SyncErrorBody, VaultHead, WireRecordState,
+};
+use obsidian_vault::{Protection, Unlock, VaultError, VaultId, VaultStore};
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+
+const SERVER: &str = "https://sync.example.com/obsidian";
+
+struct Fixture(PathBuf);
+
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+struct Server {
+    key: SigningKey,
+    next: u8,
+}
+
+impl Server {
+    fn stamp(&mut self) -> RequestStamp {
+        self.next += 1;
+        RequestStamp {
+            now_secs: 100,
+            jti: [self.next; 16],
+        }
+    }
+
+    fn receipt(
+        &self,
+        client: &Client,
+        registry: (u64, obsidian_sync::Hash),
+        vaults: Vec<ReceiptVault>,
+    ) -> ServerReceipt {
+        ServerReceipt::sign(
+            &self.key,
+            SERVER,
+            client.state().account(),
+            client.state().device(),
+            [self.next; 16],
+            100_000 + u64::from(self.next),
+            registry,
+            vaults,
+        )
+        .unwrap()
+    }
+
+    fn heads(
+        &self,
+        client: &Client,
+        registry: (u64, obsidian_sync::Hash),
+        vaults: Vec<ReceiptVault>,
+    ) -> Vec<u8> {
+        let receipt = self.receipt(client, registry, vaults);
+        HeadsResponse {
+            registry: HeadRef {
+                seq: registry.0,
+                hash: registry.1,
+            },
+            vaults: receipt
+                .vaults
+                .iter()
+                .map(|head| VaultHead {
+                    vault: head.vault,
+                    seq: head.seq,
+                    hash: head.hash,
+                    counter: head.counter,
+                })
+                .collect(),
+            receipt: receipt.to_cbor(),
+        }
+        .to_cbor()
+        .unwrap()
+    }
+}
+
+fn head(client: &Client, vault: VaultId) -> ReceiptVault {
+    let (seq, hash, counter) = client.state().vault_head(vault).unwrap();
+    ReceiptVault {
+        vault,
+        seq,
+        hash,
+        counter,
+    }
+}
+
+fn fixture() -> (Fixture, VaultStore, Client, Server, VaultId) {
+    let fixture = Fixture(std::env::temp_dir().join(format!(
+        "obsidian-client-{}",
+        hex::encode(random_bytes::<16>().unwrap()),
+    )));
+    let mut store = VaultStore::create(
+        &fixture.0.join("vault.sqlite"),
+        Protection::Password(b"correct horse battery", Argon2Profile::Constrained),
+    )
+    .unwrap();
+    let vault = store.personal_vault();
+    store.create_folder(vault, "Local", None).unwrap();
+    let mut server = Server {
+        key: SigningKey::from_seed(SymmetricKey::from_bytes([0x72; 32])),
+        next: 0,
+    };
+    let mut client = Client::turn_on_sync(&mut store, SERVER, server.key.verifying_key()).unwrap();
+    let registry = client.state().registry_head();
+    let request = client.register(Some(vec![42]), server.stamp()).unwrap();
+    assert_eq!(request.url(), format!("{SERVER}/v1/accounts"));
+    assert_eq!(request.method(), HttpMethod::Post);
+    assert!(request.proof().is_none());
+    let upload = AccountCreateRequest::from_cbor(request.body()).unwrap();
+    assert_eq!(upload.entries, client.state().registry_entries());
+    assert_eq!(upload.invite, Some(vec![42]));
+    let response = AccountCreateResponse {
+        receipt: server.receipt(&client, registry, vec![]).to_cbor(),
+    };
+    client
+        .accept_registration(&mut store, &request, &response.to_cbor().unwrap())
+        .unwrap();
+    let push = client
+        .push_vault(
+            &store.sync_signer().unwrap(),
+            &store.sync_state().unwrap(),
+            vault,
+            server.stamp(),
+        )
+        .unwrap();
+    let proof = RequestProof::from_header(push.request().unwrap().proof().unwrap()).unwrap();
+    assert_eq!(proof.htu(), push.request().unwrap().url());
+    assert_eq!(
+        proof.ath(),
+        &obsidian_crypto::sha256(push.request().unwrap().body())
+    );
+    assert_eq!(
+        CommitWriteRequest::from_cbor(push.request().unwrap().body())
+            .unwrap()
+            .records
+            .len(),
+        1
+    );
+    let response = CommitWriteResponse {
+        receipt: server
+            .receipt(&client, registry, vec![head(&client, vault)])
+            .to_cbor(),
+    };
+    assert_eq!(
+        client.accept_push(&mut store, push, 201, &response.to_cbor().unwrap()),
+        Ok(PushOutcome::Accepted)
+    );
+    (fixture, store, client, server, vault)
+}
+
+#[test]
+fn rollback_fork_hidden_vault_and_counter_drift_preserve_accepted_state() {
+    let (_dir, store, mut client, mut server, vault) = fixture();
+    let previous = head(&client, vault);
+    let registry = client.state().registry_head();
+    let time = client.last_synced(vault);
+    for (heads, error) in [
+        (
+            vec![ReceiptVault {
+                seq: previous.seq - 1,
+                ..previous
+            }],
+            SyncError::Vault(VaultError::Rollback),
+        ),
+        (
+            vec![ReceiptVault {
+                hash: [0x81; 32],
+                ..previous
+            }],
+            SyncError::Fork,
+        ),
+        (vec![], SyncError::MissingVault),
+        (
+            vec![ReceiptVault {
+                counter: previous.counter - 1,
+                ..previous
+            }],
+            SyncError::Counter(CounterDrift::Disputed),
+        ),
+        (
+            vec![ReceiptVault {
+                counter: previous.counter + 1,
+                ..previous
+            }],
+            SyncError::Counter(CounterDrift::RolledBack),
+        ),
+    ] {
+        let request = client
+            .heads(&store.sync_signer().unwrap(), server.stamp())
+            .unwrap();
+        let response = server.heads(&client, registry, heads);
+        assert_eq!(
+            client.begin_pull(&store, &request, &response).err(),
+            Some(error)
+        );
+        assert_eq!(head(&client, vault), previous);
+        assert_eq!(client.last_synced(vault), time);
+    }
+}
+
+#[test]
+fn a_receipt_replay_fails_and_unchanged_heads_keep_last_synced() {
+    let (_dir, mut store, mut client, mut server, vault) = fixture();
+    let previous = client.last_synced(vault);
+    let registry = client.state().registry_head();
+    let request = client
+        .heads(&store.sync_signer().unwrap(), server.stamp())
+        .unwrap();
+    let response = server.heads(&client, registry, vec![head(&client, vault)]);
+    client
+        .begin_pull(&store, &request, &response)
+        .unwrap()
+        .finish(&mut store)
+        .unwrap();
+    assert_eq!(client.last_synced(vault), previous);
+    assert_eq!(
+        store.authenticated_time(),
+        Some(100_000 + u64::from(server.next))
+    );
+    let next = client
+        .heads(&store.sync_signer().unwrap(), server.stamp())
+        .unwrap();
+    assert_eq!(
+        client.begin_pull(&store, &next, &response).err(),
+        Some(SyncError::Tampered)
+    );
+}
+
+#[test]
+fn a_conflict_does_not_adopt_the_server_hint_and_a_verified_retry_advances() {
+    let (_dir, mut store, mut client, mut server, vault) = fixture();
+    let previous = head(&client, vault);
+    let registry = client.state().registry_head();
+    store.create_folder(vault, "Offline edit", None).unwrap();
+    let local = store.sync_state().unwrap();
+    let (seq, hash, counter) = local.vault_head(vault).unwrap();
+    let push = client
+        .push_vault(
+            &store.sync_signer().unwrap(),
+            &store.sync_state().unwrap(),
+            vault,
+            server.stamp(),
+        )
+        .unwrap();
+    let response = SyncErrorBody::head_moved(HeadRef { seq, hash })
+        .to_cbor()
+        .unwrap();
+    assert_eq!(
+        client.accept_push(&mut store, push, 409, &response),
+        Ok(PushOutcome::HeadMoved)
+    );
+    assert_eq!(head(&client, vault), previous);
+    assert!(
+        client
+            .push_vault(&store.sync_signer().unwrap(), &local, vault, server.stamp(),)
+            .is_err()
+    );
+    let request = client
+        .heads(&store.sync_signer().unwrap(), server.stamp())
+        .unwrap();
+    let heads = server.heads(&client, registry, vec![previous]);
+    client
+        .begin_pull(&store, &request, &heads)
+        .unwrap()
+        .finish(&mut store)
+        .unwrap();
+    let retry = client
+        .push_vault(
+            &store.sync_signer().unwrap(),
+            &store.sync_state().unwrap(),
+            vault,
+            server.stamp(),
+        )
+        .unwrap();
+    let response = CommitWriteResponse {
+        receipt: server
+            .receipt(
+                &client,
+                registry,
+                vec![ReceiptVault {
+                    vault,
+                    seq,
+                    hash,
+                    counter,
+                }],
+            )
+            .to_cbor(),
+    };
+    assert_eq!(
+        client.accept_push(&mut store, retry, 200, &response.to_cbor().unwrap()),
+        Ok(PushOutcome::Accepted)
+    );
+    assert_eq!(head(&client, vault).hash, hash);
+}
+
+#[test]
+fn unauthenticated_records_never_enter_the_verified_snapshot() {
+    let (_dir, mut store, mut client, mut server, vault) = fixture();
+    let previous = head(&client, vault);
+    let registry = client.state().registry_head();
+    let folder = store.folders(vault).unwrap()[0].0;
+    store.rename_folder(vault, folder, "Edited").unwrap();
+    let local = store.sync_state().unwrap();
+    let (commit, records) = local.vault_snapshot(vault).unwrap();
+    let (seq, hash, _) = local.vault_head(vault).unwrap();
+    let mut older = client.state().vault_snapshot(vault).unwrap().1;
+    let mut invented = records.clone();
+    invented[0].state = WireRecordState::Live {
+        envelope: vec![42],
+        wrapped_key: vec![43],
+    };
+    let mut wrong_state = records.clone();
+    wrong_state[0].state = WireRecordState::Deleted;
+    for invalid in [vec![], std::mem::take(&mut older), invented, wrong_state] {
+        let request = client
+            .heads(&store.sync_signer().unwrap(), server.stamp())
+            .unwrap();
+        let response = server.heads(
+            &client,
+            registry,
+            vec![ReceiptVault {
+                seq,
+                hash,
+                ..previous
+            }],
+        );
+        let mut pull = client.begin_pull(&store, &request, &response).unwrap();
+        let read = pull
+            .vault(&store.sync_signer().unwrap(), vault, server.stamp())
+            .unwrap()
+            .unwrap();
+        let response = CommitsReadResponse {
+            commits: vec![commit.clone()],
+            records: invalid,
+            receipt: None,
+        };
+        assert_eq!(
+            pull.accept_vault(&read, &response.to_cbor().unwrap()),
+            Err(SyncError::Vault(VaultError::Tampered))
+        );
+        assert!(pull.finish(&mut store).is_err());
+        assert_eq!(head(&client, vault), previous);
+    }
+}
+
+#[test]
+fn an_invalid_registry_suffix_cannot_change_the_pin() {
+    let (_dir, mut store, mut client, mut server, vault) = fixture();
+    let previous = client.state().registry_head();
+    let request = client
+        .heads(&store.sync_signer().unwrap(), server.stamp())
+        .unwrap();
+    let response = server.heads(
+        &client,
+        (previous.0 + 1, [0x11; 32]),
+        vec![head(&client, vault)],
+    );
+    let mut pull = client.begin_pull(&store, &request, &response).unwrap();
+    let registry = pull
+        .registry(&store.sync_signer().unwrap(), server.stamp())
+        .unwrap()
+        .unwrap();
+    let response = RegistryResponse {
+        entries: vec![vec![0xf6]],
+        receipt: None,
+    };
+    assert!(
+        pull.accept_registry(&registry, &response.to_cbor().unwrap())
+            .is_err()
+    );
+    assert!(pull.finish(&mut store).is_err());
+    assert_eq!(client.state().registry_head(), previous);
+}
+
+#[test]
+fn a_live_record_cannot_replace_a_signed_tombstone() {
+    let (_dir, mut store, mut client, mut server, vault) = fixture();
+    let previous = head(&client, vault);
+    let registry = client.state().registry_head();
+    let (_, live) = client.state().vault_snapshot(vault).unwrap();
+    store.delete_folder(vault, live[0].item).unwrap();
+    let local = store.sync_state().unwrap();
+    let (commit, tombstones) = local.vault_snapshot(vault).unwrap();
+    let (seq, hash, _) = local.vault_head(vault).unwrap();
+    let mut resurrection = live;
+    resurrection[0].version = tombstones[0].version;
+    let request = client
+        .heads(&store.sync_signer().unwrap(), server.stamp())
+        .unwrap();
+    let response = server.heads(
+        &client,
+        registry,
+        vec![ReceiptVault {
+            seq,
+            hash,
+            ..previous
+        }],
+    );
+    let mut pull = client.begin_pull(&store, &request, &response).unwrap();
+    let read = pull
+        .vault(&store.sync_signer().unwrap(), vault, server.stamp())
+        .unwrap()
+        .unwrap();
+    let response = CommitsReadResponse {
+        commits: vec![commit],
+        records: resurrection,
+        receipt: None,
+    };
+    assert_eq!(
+        pull.accept_vault(&read, &response.to_cbor().unwrap()),
+        Err(SyncError::Vault(VaultError::Tampered))
+    );
+    assert!(pull.finish(&mut store).is_err());
+    assert_eq!(head(&client, vault), previous);
+}
+
+#[test]
+fn a_lost_push_response_is_acknowledged_only_after_verifying_the_signed_head_and_commit() {
+    let (dir, mut store, client, mut server, vault) = fixture();
+    store.create_folder(vault, "Pending", None).unwrap();
+    let local = store.sync_state().unwrap();
+    let push = client
+        .push_vault(&store.sync_signer().unwrap(), &local, vault, server.stamp())
+        .unwrap();
+    let payload = CommitWriteRequest::from_cbor(push.request().unwrap().body()).unwrap();
+    let (seq, hash, counter) = local.vault_head(vault).unwrap();
+    let registry = local.registry_head();
+
+    drop(client);
+    drop(store);
+    let mut store = VaultStore::unlock(
+        &dir.0.join("vault.sqlite"),
+        Unlock::Password(b"correct horse battery"),
+    )
+    .unwrap();
+    let mut client = Client::open(&store).unwrap();
+    assert!(head(&client, vault).seq < seq);
+    let request = client
+        .heads(&store.sync_signer().unwrap(), server.stamp())
+        .unwrap();
+    let response = server.heads(
+        &client,
+        registry,
+        vec![ReceiptVault {
+            vault,
+            seq,
+            hash,
+            counter,
+        }],
+    );
+    let mut pull = client.begin_pull(&store, &request, &response).unwrap();
+    let read = pull
+        .vault(&store.sync_signer().unwrap(), vault, server.stamp())
+        .unwrap()
+        .unwrap();
+    let response = CommitsReadResponse {
+        commits: vec![payload.commit],
+        records: payload.records,
+        receipt: None,
+    }
+    .to_cbor()
+    .unwrap();
+    pull.accept_vault(&read, &response).unwrap();
+    pull.finish(&mut store).unwrap();
+    assert_eq!(head(&Client::open(&store).unwrap(), vault).hash, hash);
+}
+
+#[test]
+fn pairing_uses_confirmed_mailbox_and_verified_bootstrap_pins() {
+    exercise_pairing(false);
+}
+
+#[test]
+fn pairing_detects_a_conflicting_signed_registry_branch() {
+    exercise_pairing(true);
+}
+
+fn exercise_pairing(forked: bool) {
+    use obsidian_sync::{
+        MailboxCreateRequest, MailboxCreateResponse, MailboxKind, MailboxReadResponse,
+        PAIRING_TTL_MS, PairingOffer, PairingScan, RegistryAppendRequest, RegistryAppendResponse,
+    };
+    use serde::Deserialize;
+
+    #[derive(Deserialize)]
+    struct SignedEntry {
+        body: serde_bytes::ByteBuf,
+    }
+
+    let (_dir, mut store, mut client, mut server, vault) = fixture();
+    let now = 101_000;
+    let offer = PairingOffer::new(SERVER.to_owned(), now).unwrap();
+    let qr = offer.qr().to_cbor().unwrap();
+    let code = offer.code().unwrap();
+    let id = *offer.qr().pairing_id();
+    assert!(matches!(
+        PairingScan::new(&client, &qr, now + PAIRING_TTL_MS),
+        Err(SyncError::Expired)
+    ));
+
+    let alternative = loop {
+        let other = PairingOffer::new(SERVER.to_owned(), now).unwrap();
+        if other.code().unwrap() != code {
+            break other;
+        }
+    };
+    let scan = PairingScan::new(&client, &qr, now).unwrap();
+    assert_eq!(scan.code().unwrap(), code);
+    assert!(matches!(
+        scan.confirm(
+            &client,
+            &store,
+            Unlock::Password(b"correct horse battery"),
+            alternative.code().unwrap(),
+            now,
+            server.stamp(),
+        ),
+        Err(SyncError::Tampered)
+    ));
+
+    let append = |qr: &[u8], code, stamp| {
+        PairingScan::new(&client, qr, now)
+            .unwrap()
+            .confirm(
+                &client,
+                &store,
+                Unlock::Password(b"correct horse battery"),
+                code,
+                now,
+                stamp,
+            )
+            .unwrap()
+    };
+    let fork = append(
+        &alternative.qr().to_cbor().unwrap(),
+        alternative.code().unwrap(),
+        server.stamp(),
+    );
+    let pairing = append(&qr, code, server.stamp());
+    let mut fork_entries = client.state().registry_entries().to_vec();
+    fork_entries.extend(
+        RegistryAppendRequest::from_cbor(fork.request().body())
+            .unwrap()
+            .entries,
+    );
+
+    let mut entries = client.state().registry_entries().to_vec();
+    let appended = RegistryAppendRequest::from_cbor(pairing.request().body())
+        .unwrap()
+        .entries;
+    let body: SignedEntry = ciborium::from_reader(appended[0].as_slice()).unwrap();
+    let pin = (
+        client.state().registry_head().0 + 1,
+        obsidian_crypto::sha256(&body.body),
+    );
+    entries.extend(appended);
+    let receipt = RegistryAppendResponse {
+        receipt: server.receipt(&client, pin, vec![]).to_cbor(),
+    };
+    let mut mailbox = pairing
+        .accept(
+            &mut client,
+            &mut store,
+            &receipt.to_cbor().unwrap(),
+            now,
+            server.stamp(),
+        )
+        .unwrap();
+    assert_eq!(Client::open(&store).unwrap().state().registry_head(), pin);
+    assert!(
+        PairingScan::new(&client, &qr, now)
+            .unwrap()
+            .confirm(
+                &client,
+                &store,
+                Unlock::Password(b"correct horse battery"),
+                code,
+                now,
+                server.stamp(),
+            )
+            .is_err()
+    );
+    let original_body = mailbox.request(now).unwrap().body().to_vec();
+    let original_proof = mailbox.request(now).unwrap().proof().unwrap().to_owned();
+    mailbox
+        .refresh_request(&client, &store, now, server.stamp())
+        .unwrap();
+    let request = mailbox.request(now).unwrap();
+    assert_eq!(request.body(), original_body);
+    assert_ne!(request.proof().unwrap(), original_proof);
+    let proof = RequestProof::from_header(request.proof().unwrap()).unwrap();
+    assert_eq!(proof.htu(), request.url());
+    assert_eq!(proof.ath(), &obsidian_crypto::sha256(&original_body));
+
+    assert_eq!(request.url(), format!("{SERVER}/v1/mailboxes"));
+    let create = MailboxCreateRequest::from_cbor(request.body()).unwrap();
+    let read = offer.read(code, now).unwrap();
+    assert_eq!(
+        read.url,
+        format!("{SERVER}/v1/mailboxes/{}", hex::encode(id))
+    );
+    assert_eq!(
+        create.kind,
+        MailboxKind::Pairing {
+            id,
+            read_secret_hash: obsidian_crypto::sha256(read.secret)
+        }
+    );
+    mailbox
+        .accept(
+            &MailboxCreateResponse {
+                id,
+                expires_at: Some(now + PAIRING_TTL_MS),
+            }
+            .to_cbor(),
+            now,
+        )
+        .unwrap();
+    let response = MailboxReadResponse { blob: create.blob }.to_cbor().unwrap();
+
+    let pending = offer.accept(code, &response, now).unwrap();
+    let proof = pending.registry_request(None, now, server.stamp()).unwrap();
+    assert_eq!(proof.htu(), format!("{SERVER}/v1/registry"));
+
+    if forked {
+        assert!(matches!(
+            pending.verify_registry(fork_entries, now),
+            Err(SyncError::Fork)
+        ));
+        return;
+    }
+    let mut bootstrap = pending.verify_registry(entries, now).unwrap();
+    let proof = bootstrap
+        .snapshot_request(vault, None, now, server.stamp())
+        .unwrap();
+    let page = format!("{}.{}", "a".repeat(64), "b".repeat(32));
+    let next = bootstrap
+        .snapshot_request(vault, Some(&page), now, server.stamp())
+        .unwrap();
+    assert_eq!(next.htu(), format!("{}?page={page}", proof.htu()));
+    let reserved = bootstrap
+        .snapshot_request(vault, Some("a&b=+/%"), now, server.stamp())
+        .unwrap();
+    assert_eq!(
+        reserved.htu(),
+        format!("{}?page=a%26b%3D%2B%2F%25", proof.htu())
+    );
+    let (seq, hash, _) = client.state().vault_head(vault).unwrap();
+    let sign_receipt = |jti, hash, counter| {
+        ServerReceipt::sign(
+            &server.key,
+            SERVER,
+            proof.account(),
+            proof.device(),
+            jti,
+            now,
+            pin,
+            vec![ReceiptVault {
+                vault,
+                seq,
+                hash,
+                counter,
+            }],
+        )
+        .unwrap()
+    };
+    let mut wrong_hash = hash;
+    wrong_hash[0] ^= 1;
+    assert!(matches!(
+        bootstrap.verify_snapshot_receipt(&proof, &sign_receipt([0; 16], hash, 0)),
+        Err(SyncError::Tampered)
+    ));
+    assert!(matches!(
+        bootstrap.verify_snapshot_receipt(&proof, &sign_receipt(*proof.jti(), wrong_hash, 0)),
+        Err(SyncError::Fork)
+    ));
+    assert!(matches!(
+        bootstrap.verify_snapshot_receipt(&proof, &sign_receipt(*proof.jti(), hash, 1)),
+        Err(SyncError::Counter(_))
+    ));
+    let receipt = sign_receipt(*proof.jti(), hash, 0);
+    bootstrap.verify_snapshot_receipt(&proof, &receipt).unwrap();
+    let (head, records) = client.state().vault_snapshot(vault).unwrap();
+    let mut history = store
+        .sync_signer()
+        .unwrap()
+        .first_upload_history(vault, &head)
+        .unwrap();
+    history.push(head);
+    assert!(history.len() > 1);
+    assert!(matches!(
+        bootstrap.receive_snapshot(vault, &history[1..], records.clone(), receipt.clone()),
+        Err(SyncError::Vault(VaultError::Rollback))
+    ));
+    let mut altered = history.clone();
+    altered[0] = history[1].clone();
+    assert!(
+        bootstrap
+            .receive_snapshot(vault, &altered, records.clone(), receipt.clone())
+            .is_err()
+    );
+    assert!(!records.is_empty());
+    assert!(matches!(
+        bootstrap.receive_snapshot(vault, &history, Vec::new(), receipt.clone()),
+        Err(SyncError::Vault(VaultError::Tampered))
+    ));
+    bootstrap
+        .receive_snapshot(vault, &history, records, receipt)
+        .unwrap();
+    let state = bootstrap.finish(now).unwrap().state;
+    assert_eq!(state.registry_head(), pin);
+    assert_eq!(state.device().0, id);
+    assert_eq!(state.vault_head(vault).unwrap().2, 0);
+
+    let wrong_code = alternative.code().unwrap();
+    assert!(matches!(
+        alternative.accept(wrong_code, &response, now),
+        Err(SyncError::InvalidField)
+    ));
+}
+
+#[test]
+fn pairing_rejects_ciphertext_for_a_substituted_dek_even_with_the_same_mailbox_id() {
+    use obsidian_crypto::SealingKey;
+    use obsidian_sync::{
+        MailboxReadResponse, PairingOffer, PairingPayload, PairingQr, SealedPairingPayload,
+    };
+    use obsidian_vault::AccountId;
+    use zeroize::Zeroizing;
+
+    let now = 101_000;
+    let offer = PairingOffer::new(SERVER.to_owned(), now).unwrap();
+    let code = offer.code().unwrap();
+    let alternate = SealingKey::from_seed(&SymmetricKey::from_bytes([0x81; 32])).unwrap();
+    let qr = offer.qr();
+    let substituted = PairingQr::new(
+        *qr.pairing_id(),
+        Zeroizing::new(*qr.read_secret()),
+        alternate.public_key(),
+        qr.dsk_pub(),
+        qr.server().to_owned(),
+        qr.expiry(),
+    )
+    .unwrap();
+    let payload = PairingPayload::new(
+        Zeroizing::new([0x82; 32]),
+        0,
+        AccountId([0x83; 16]),
+        HeadRef {
+            seq: 1,
+            hash: [0x84; 32],
+        },
+        vec![],
+        vec![],
+    )
+    .unwrap();
+    let blob = SealedPairingPayload::seal(&substituted, &payload)
+        .unwrap()
+        .to_cbor();
+    let response = MailboxReadResponse { blob }.to_cbor().unwrap();
+    assert!(matches!(
+        offer.accept(code, &response, now),
+        Err(SyncError::Tampered)
+    ));
+}
+
+#[test]
+fn a_pull_can_restart_on_authenticated_registry_movement_without_dropping_the_observation() {
+    use obsidian_sync::{PairingOffer, PairingScan, RegistryAppendRequest};
+
+    #[derive(serde::Deserialize)]
+    struct SignedEntry {
+        #[serde(with = "serde_bytes")]
+        body: Vec<u8>,
+    }
+
+    let (_dir, mut store, mut client, mut server, vault) = fixture();
+    let now = 100_000;
+    let previous = client.state().registry_head();
+    let offer = PairingOffer::new(SERVER.to_owned(), now).unwrap();
+    let append = PairingScan::new(&client, &offer.qr().to_cbor().unwrap(), now)
+        .unwrap()
+        .confirm(
+            &client,
+            &store,
+            Unlock::Password(b"correct horse battery"),
+            offer.code().unwrap(),
+            now,
+            server.stamp(),
+        )
+        .unwrap();
+    let entries = RegistryAppendRequest::from_cbor(append.request().body())
+        .unwrap()
+        .entries;
+    let body: SignedEntry = ciborium::from_reader(entries[0].as_slice()).unwrap();
+    let advanced = (previous.0 + 1, obsidian_crypto::sha256(&body.body));
+    store.create_folder(vault, "Pending", None).unwrap();
+    let local = store.sync_state().unwrap();
+    let push = client
+        .push_vault(&store.sync_signer().unwrap(), &local, vault, server.stamp())
+        .unwrap();
+    let payload = CommitWriteRequest::from_cbor(push.request().unwrap().body()).unwrap();
+    let (seq, hash, counter) = local.vault_head(vault).unwrap();
+    let remote = ReceiptVault {
+        vault,
+        seq,
+        hash,
+        counter,
+    };
+    let signer = store.sync_signer().unwrap();
+    let request = client.heads(&signer, server.stamp()).unwrap();
+    let heads = server.heads(&client, previous, vec![remote.clone()]);
+    let stamp = server.stamp();
+    let response = CommitsReadResponse {
+        commits: vec![payload.commit],
+        records: payload.records,
+        receipt: Some(
+            server
+                .receipt(&client, advanced, vec![remote.clone()])
+                .to_cbor(),
+        ),
+    }
+    .to_cbor()
+    .unwrap();
+    {
+        let mut pull = client.begin_pull(&store, &request, &heads).unwrap();
+        let wrong_read = pull.vault(&signer, vault, server.stamp()).unwrap().unwrap();
+        assert_eq!(
+            pull.accept_vault(&wrong_read, &response),
+            Err(SyncError::Tampered)
+        );
+        let read = pull.vault(&signer, vault, stamp).unwrap().unwrap();
+        assert_eq!(
+            pull.accept_vault(&read, &response),
+            Err(SyncError::HeadAdvanced)
+        );
+    }
+    assert_eq!(client.state().registry_head(), previous);
+    for (pin, expected) in [
+        (previous, SyncError::Vault(VaultError::Rollback)),
+        ((advanced.0, [0x55; 32]), SyncError::Fork),
+    ] {
+        let request = client.heads(&signer, server.stamp()).unwrap();
+        let heads = server.heads(&client, pin, vec![remote.clone()]);
+        assert_eq!(
+            client.begin_pull(&store, &request, &heads).err(),
+            Some(expected)
+        );
+    }
+    let request = client.heads(&signer, server.stamp()).unwrap();
+    let heads = server.heads(&client, advanced, vec![remote.clone()]);
+    let registry_stamp = server.stamp();
+    let vault_stamp = server.stamp();
+    let response = CommitsReadResponse {
+        receipt: Some(server.receipt(&client, advanced, vec![remote]).to_cbor()),
+        ..CommitsReadResponse::from_cbor(&response).unwrap()
+    }
+    .to_cbor()
+    .unwrap();
+    let mut pull = client.begin_pull(&store, &request, &heads).unwrap();
+    let read = pull.registry(&signer, registry_stamp).unwrap().unwrap();
+    pull.accept_registry(
+        &read,
+        &RegistryResponse {
+            entries,
+            receipt: None,
+        }
+        .to_cbor()
+        .unwrap(),
+    )
+    .unwrap();
+    let read = pull.vault(&signer, vault, vault_stamp).unwrap().unwrap();
+    pull.accept_vault(&read, &response).unwrap();
+    pull.finish(&mut store).unwrap();
+    assert_eq!(client.state().registry_head(), advanced);
+    assert_eq!(head(&client, vault).hash, hash);
+}
+
+#[test]
+fn a_refreshed_pull_checks_vault_pins_inside_the_returned_chain() {
+    let (_dir, mut store, mut client, mut server, vault) = fixture();
+    let previous = head(&client, vault);
+    let registry = client.state().registry_head();
+    let mut commits = Vec::new();
+    let mut records = BTreeMap::new();
+    let original = client.state().vault_snapshot(vault).unwrap().1;
+    for name in ["First", "Second", "Third"] {
+        store.create_folder(vault, name, None).unwrap();
+        let (commit, snapshot) = store.sync_state().unwrap().vault_snapshot(vault).unwrap();
+        commits.push(commit);
+        for record in snapshot {
+            if !original.contains(&record) {
+                records.insert(record.item, record);
+            }
+        }
+    }
+    let (seq, hash, counter) = store.sync_state().unwrap().vault_head(vault).unwrap();
+    let latest = ReceiptVault {
+        vault,
+        seq,
+        hash,
+        counter,
+    };
+    let first_observation = ReceiptVault {
+        seq: previous.seq + 1,
+        hash: [0x11; 32],
+        ..previous
+    };
+    let next_observation = ReceiptVault {
+        seq: previous.seq + 2,
+        hash: [0x22; 32],
+        ..previous
+    };
+    let signer = store.sync_signer().unwrap();
+    let request = client.heads(&signer, server.stamp()).unwrap();
+    let heads = server.heads(&client, registry, vec![first_observation]);
+    let read_stamp = server.stamp();
+    let records: Vec<_> = records.into_values().collect();
+    let response = CommitsReadResponse {
+        commits: commits[..2].to_vec(),
+        records: records.clone(),
+        receipt: Some(
+            server
+                .receipt(&client, registry, vec![next_observation])
+                .to_cbor(),
+        ),
+    }
+    .to_cbor()
+    .unwrap();
+    {
+        let mut pull = client.begin_pull(&store, &request, &heads).unwrap();
+        let read = pull.vault(&signer, vault, read_stamp).unwrap().unwrap();
+        assert_eq!(
+            pull.accept_vault(&read, &response),
+            Err(SyncError::HeadAdvanced)
+        );
+    }
+
+    let request = client.heads(&signer, server.stamp()).unwrap();
+    let heads = server.heads(&client, registry, vec![latest.clone()]);
+    let read_stamp = server.stamp();
+    let response = CommitsReadResponse {
+        commits,
+        records,
+        receipt: Some(server.receipt(&client, registry, vec![latest]).to_cbor()),
+    }
+    .to_cbor()
+    .unwrap();
+    {
+        let mut pull = client.begin_pull(&store, &request, &heads).unwrap();
+        let read = pull.vault(&signer, vault, read_stamp).unwrap().unwrap();
+        assert_eq!(
+            pull.accept_vault(&read, &response),
+            Err(SyncError::Vault(VaultError::Fork))
+        );
+    }
+    assert_eq!(head(&client, vault), previous);
+}

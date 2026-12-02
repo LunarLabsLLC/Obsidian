@@ -1,0 +1,14 @@
+{
+  "description": "P-256 ECDH between an ephemeral key and the device key, HKDF-SHA-256 with an absent salt and info \"obsidian/v1/device-agreement\" || ephemeral public || device public (uncompressed SEC1) || aad, then XChaCha20-Poly1305 with the same aad; the output is ephemeral public || nonce || ciphertext || 16-byte tag",
+  "confirmed_by": "ECDH from pyca/cryptography (OpenSSL); HKDF from the Python standard library hmac; XChaCha20-Poly1305 from libsodium (PyNaCl) crypto_aead_xchacha20poly1305_ietf_encrypt",
+  "device_secret_hex": "404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f",
+  "device_public_hex": "0468ec7cf08cd4106e43b14de895426522bd0a45150c027e45c7953434d747e7bae3af39a88ebbee8679bb61e7845c3a89cb9b5a3237c3fdb0b0587dbaf415118d",
+  "ephemeral_secret_hex": "606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f",
+  "ephemeral_public_hex": "04bf97d0ee1866aac6f80826ebadc42f3d81e1b6b8f298f5d3ebe7542b7cb483a7de8f14ddde9aa2e765b2e60ece60cfa1b095683a8f6f62af8bacee7f4dfa18ea",
+  "shared_secret_hex": "cbe207c5196bb7ea0a1ef0c55b2b3ea8e913d17025dfdcaf60c68f37a68cdfb7",
+  "wrapping_subkey_hex": "83b663ff6ab037f19ef00d9a4d622e16e4876c663fad286974beee6f881ba82d",
+  "nonce_hex": "808182838485868788898a8b8c8d8e8f9091929394959697",
+  "aad_hex": "6f6273696469616e2f76312f6465766963652d61677265656d656e74207465737420766563746f72",
+  "key_hex": "a0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebf",
+  "wrapped_hex": "04bf97d0ee1866aac6f80826ebadc42f3d81e1b6b8f298f5d3ebe7542b7cb483a7de8f14ddde9aa2e765b2e60ece60cfa1b095683a8f6f62af8bacee7f4dfa18ea808182838485868788898a8b8c8d8e8f909192939495969771716286c814b66c1837164ac65ada3ec93a8e70322e0b82af6f5647ed4bce0c8d53eb6474e3940cc2862a2e54f80c5d"
+}

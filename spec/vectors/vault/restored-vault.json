@@ -1,0 +1,18 @@
+{
+  "backup_vault_id_hex": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+  "cases": [
+    {
+      "id_hex": "138880b5e371c286ab547eeeedd63c3f",
+      "retired_hex": []
+    },
+    {
+      "id_hex": "90c0a207456cf9e888c5f391751ea4cf",
+      "retired_hex": [
+        "138880b5e371c286ab547eeeedd63c3f"
+      ]
+    }
+  ],
+  "confirmed_by": "HKDF, HMAC and the CBOR message rebuilt with the Python standard library in spec/tools/check_vectors.py",
+  "description": "Restored vault ids: the first 16 bytes of HMAC-SHA-256 under the User Key subkey HKDF-SHA-256(user key, \"obsidian/v1/restored-vault\") over the deterministic CBOR array [backup vault id, attempt], with attempt counting up from 0 past every retired id",
+  "user_key_hex": "5555555555555555555555555555555555555555555555555555555555555555"
+}

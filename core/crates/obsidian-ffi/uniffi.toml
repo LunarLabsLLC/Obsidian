@@ -1,0 +1,5 @@
+[bindings.kotlin]
+package_name = "gg.scala.obsidian.ffi"
+
+[bindings.swift]
+module_name = "ObsidianFFI"

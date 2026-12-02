@@ -1,0 +1,40 @@
+use obsidian_crypto::CryptoError;
+use obsidian_vault::{CounterDrift, VaultError};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum SyncError {
+    #[error("the data exceeds the size limit")]
+    TooLarge,
+    #[error("the vault upload exceeds the inline sync limit")]
+    UploadTooLarge,
+    #[error("the data is not valid CBOR or misses a field")]
+    Malformed,
+    #[error("the data is not in deterministic CBOR encoding")]
+    NonCanonical,
+    #[error("unsupported wire format version")]
+    UnsupportedVersion,
+    #[error("unsupported cryptographic suite")]
+    UnsupportedSuite,
+    #[error("a field holds a value outside the accepted range")]
+    InvalidField,
+    #[error("the proof or payload failed cryptographic verification")]
+    Tampered,
+    #[error("the proof timestamp is outside the allowed clock window")]
+    Expired,
+    #[error("the server presented a different hash at a pinned sequence")]
+    Fork,
+    #[error("the server vault list differs from the signed registry")]
+    MissingVault,
+    #[error("the response does not extend the current request or sync state")]
+    StaleResponse,
+    #[error("an authenticated sync head advanced during the pull")]
+    HeadAdvanced,
+    #[error("the receipt device counter differs from the local counter")]
+    Counter(CounterDrift),
+    #[error("the unlock credential did not verify")]
+    WrongCredential,
+    #[error(transparent)]
+    Vault(#[from] VaultError),
+    #[error(transparent)]
+    Crypto(#[from] CryptoError),
+}

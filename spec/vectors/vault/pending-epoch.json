@@ -1,0 +1,46 @@
+{
+  "description": "Pending-epoch plan slot: canonical CBOR {v, epoch, reason, new_password}. It records only the intent of a rotation that has finished its first transaction; the second transaction makes the new User Key itself. reason is rotate, revoke-device or replace-recovery-key; new_password is true when the rotation must set a new master password",
+  "confirmed_by": "every plan rebuilt by the standard-library CBOR encoder in spec/tools/check_vectors.py",
+  "cases": [
+    {
+      "epoch": 1,
+      "reason": "rotate",
+      "new_password": false,
+      "plan_hex": "a46176016565706f63680166726561736f6e66726f746174656c6e65775f70617373776f7264f4"
+    },
+    {
+      "epoch": 2,
+      "reason": "revoke-device",
+      "new_password": false,
+      "plan_hex": "a46176016565706f63680266726561736f6e6d7265766f6b652d6465766963656c6e65775f70617373776f7264f4"
+    },
+    {
+      "epoch": 7,
+      "reason": "replace-recovery-key",
+      "new_password": true,
+      "plan_hex": "a46176016565706f63680766726561736f6e747265706c6163652d7265636f766572792d6b65796c6e65775f70617373776f7264f5"
+    }
+  ],
+  "decode_failures": [
+    {
+      "name": "an unknown reason",
+      "plan_hex": "a46176016565706f63680166726561736f6e666578706f72746c6e65775f70617373776f7264f4",
+      "error": "invalid_field"
+    },
+    {
+      "name": "a newer version",
+      "plan_hex": "a46176026565706f63680166726561736f6e66726f746174656c6e65775f70617373776f7264f4",
+      "error": "unsupported_version"
+    },
+    {
+      "name": "no new_password field",
+      "plan_hex": "a36176016565706f63680166726561736f6e66726f74617465",
+      "error": "malformed"
+    },
+    {
+      "name": "trailing bytes",
+      "plan_hex": "a46176016565706f63680166726561736f6e66726f746174656c6e65775f70617373776f7264f400",
+      "error": "non_canonical"
+    }
+  ]
+}

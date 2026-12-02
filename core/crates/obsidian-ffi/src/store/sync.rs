@@ -1,0 +1,831 @@
+use std::collections::BTreeSet;
+
+use super::*;
+use obsidian_sync::{
+    Client, ClientRequest, CommitsReadResponse, HttpMethod, MAX_COMMIT_REQUEST_LEN, MAX_INVITE_LEN,
+    MAX_RECORDS_PER_VAULT, PairingBootstrap, PendingPairing, PushOutcome, RegistryResponse,
+    RequestProof, RequestStamp, ServerInfo, SignupMode, SnapshotPageResponse, SyncErrorBody,
+    SyncErrorCode, VerifiedPairing, WIRE_VERSION, validate_server_url,
+};
+
+#[derive(uniffi::Enum)]
+pub enum SyncMethod {
+    Get,
+    Post,
+}
+
+#[derive(uniffi::Record)]
+pub struct SyncRequest {
+    pub method: SyncMethod,
+    pub url: String,
+    pub body: Vec<u8>,
+    pub proof: Option<String>,
+    pub mailbox_read_secret: Option<SecretBytes>,
+}
+
+impl From<&ClientRequest> for SyncRequest {
+    fn from(request: &ClientRequest) -> Self {
+        Self {
+            method: if request.method() == HttpMethod::Post {
+                SyncMethod::Post
+            } else {
+                SyncMethod::Get
+            },
+            url: request.url().to_owned(),
+            body: request.body().to_vec(),
+            proof: request.proof().map(str::to_owned),
+            mailbox_read_secret: None,
+        }
+    }
+}
+
+impl From<&RequestProof> for SyncRequest {
+    fn from(proof: &RequestProof) -> Self {
+        Self {
+            method: SyncMethod::Get,
+            url: proof.htu().to_owned(),
+            body: Vec::new(),
+            proof: Some(proof.to_header()),
+            mailbox_read_secret: None,
+        }
+    }
+}
+
+#[derive(uniffi::Record)]
+pub struct SyncResponse {
+    pub status: u16,
+    pub body: Vec<u8>,
+}
+
+impl SyncResponse {
+    fn head_moved(&self) -> bool {
+        self.status == 409
+            && SyncErrorBody::from_cbor(&self.body)
+                .is_ok_and(|body| body.error == SyncErrorCode::HeadMoved)
+    }
+
+    fn body_for(&self, statuses: &[u16]) -> Result<&[u8], ObsidianError> {
+        if self.body.len() > MAX_COMMIT_REQUEST_LEN {
+            return Err(ObsidianError::InvalidData);
+        }
+        if !statuses.contains(&self.status) {
+            return Err(ObsidianError::SyncHttp {
+                status: self.status,
+            });
+        }
+        Ok(&self.body)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error, uniffi::Error)]
+pub enum SyncTransportError {
+    #[error("the sync request failed")]
+    Failed,
+}
+
+impl From<uniffi::UnexpectedUniFFICallbackError> for SyncTransportError {
+    fn from(_: uniffi::UnexpectedUniFFICallbackError) -> Self {
+        Self::Failed
+    }
+}
+
+#[uniffi::export(with_foreign)]
+pub trait SyncTransport: Send + Sync {
+    fn send(&self, request: SyncRequest) -> Result<SyncResponse, SyncTransportError>;
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum SyncSignupMode {
+    Invite,
+    Open,
+    Closed,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct SyncServerInfo {
+    pub signup_mode: SyncSignupMode,
+}
+
+#[derive(uniffi::Record)]
+pub struct SyncStatus {
+    pub account_id: String,
+    pub server_url: Option<String>,
+    pub registered: bool,
+    pub vaults: Vec<VaultSyncStatus>,
+}
+
+#[derive(uniffi::Record)]
+pub struct VaultSyncStatus {
+    pub vault_id: String,
+    pub last_synced_ms: Option<u64>,
+}
+
+#[derive(uniffi::Object)]
+pub struct PairingOffer {
+    state: Mutex<Option<ReceiverPairing>>,
+    code: String,
+}
+
+enum ReceiverPairing {
+    Offered(obsidian_sync::PairingOffer),
+    Pending(PendingPairing),
+}
+
+#[uniffi::export]
+impl PairingOffer {
+    pub fn qr(&self) -> Result<SecretBytes, ObsidianError> {
+        let state = self.state.lock().map_err(|_| ObsidianError::Internal)?;
+        let Some(ReceiverPairing::Offered(offer)) = state.as_ref() else {
+            return Err(ObsidianError::PairingUsed);
+        };
+        let qr = offer.qr();
+        Ok(SecretBytes::from(qr.to_cbor()?.to_vec()))
+    }
+
+    pub fn verification_code(&self) -> Result<String, ObsidianError> {
+        let state = self.state.lock().map_err(|_| ObsidianError::Internal)?;
+        state.as_ref().ok_or(ObsidianError::PairingUsed)?;
+        Ok(self.code.clone())
+    }
+}
+
+#[derive(uniffi::Object)]
+pub struct PairingScan {
+    state: Mutex<Option<SenderPairing>>,
+    code: String,
+}
+
+enum SenderPairing {
+    Scanned(Box<obsidian_sync::PairingScan>),
+    Confirmed(Box<obsidian_sync::PairingMailbox>),
+}
+
+#[uniffi::export]
+impl PairingScan {
+    pub fn verification_code(&self) -> String {
+        self.code.clone()
+    }
+}
+
+#[uniffi::export]
+pub fn sync_server_info(
+    server_url: String,
+    transport: Arc<dyn SyncTransport>,
+) -> Result<SyncServerInfo, ObsidianError> {
+    validate_server_url(&server_url)?;
+    let info = fetch_server_info(&server_url, |request| send(transport.as_ref(), request))?;
+    Ok(SyncServerInfo {
+        signup_mode: match info.signup_mode {
+            SignupMode::Invite => SyncSignupMode::Invite,
+            SignupMode::Open => SyncSignupMode::Open,
+            SignupMode::Closed => SyncSignupMode::Closed,
+        },
+    })
+}
+
+#[uniffi::export]
+pub fn pairing_offer(server_url: String) -> Result<Arc<PairingOffer>, ObsidianError> {
+    let offer = obsidian_sync::PairingOffer::new(server_url, now_ms()?)?;
+    Ok(Arc::new(PairingOffer {
+        code: offer.code()?.formatted(),
+        state: Mutex::new(Some(ReceiverPairing::Offered(offer))),
+    }))
+}
+
+#[uniffi::export]
+pub fn pairing_accept(
+    offer: Arc<PairingOffer>,
+    confirmed_code: String,
+    transport: Arc<dyn SyncTransport>,
+    destination: Arc<ObsidianStore>,
+    protection: NewProtection,
+) -> Result<(), ObsidianError> {
+    destination.open_with(true, || {
+        if destination.exists() {
+            return Err(VaultError::AlreadyExists.into());
+        }
+        let pairing = verify_pairing(&offer, &confirmed_code, transport.as_ref())?;
+        let anchor = destination.bound_anchor();
+        let (store, level) = match protection {
+            NewProtection::Device { key } => {
+                let platform = PlatformKey::new(&key);
+                let store = pairing
+                    .install(&destination.path, Protection::Device(&platform), anchor)
+                    .map_err(|error| device_error(&platform, error))?;
+                (store, Some(platform.protection_level()))
+            }
+            NewProtection::Password { password, profile } => {
+                let store = pairing.install(
+                    &destination.path,
+                    Protection::Password(password.bytes(), argon2(profile)),
+                    anchor,
+                )?;
+                (store, None)
+            }
+        };
+        Ok(Session::new(store, level))
+    })
+}
+
+fn verify_pairing(
+    offer: &PairingOffer,
+    confirmed_code: &str,
+    transport: &dyn SyncTransport,
+) -> Result<VerifiedPairing, ObsidianError> {
+    let state = {
+        let mut state = offer.state.lock().map_err(|_| ObsidianError::Internal)?;
+        state.as_ref().ok_or(ObsidianError::PairingUsed)?;
+        check_code(confirmed_code, &offer.code)?;
+        state.take().ok_or(ObsidianError::PairingUsed)?
+    };
+    let pending = match state {
+        ReceiverPairing::Pending(pending) => pending,
+        ReceiverPairing::Offered(session) => {
+            let code = session.code()?;
+            let read = session.read(code, now_ms()?)?;
+            let request = SyncRequest {
+                method: SyncMethod::Get,
+                url: read.url,
+                body: Vec::new(),
+                proof: None,
+                mailbox_read_secret: Some(SecretBytes::from(read.secret.to_vec())),
+            };
+            let response = send(transport, request);
+            match response
+                .as_ref()
+                .map_err(|error| *error)
+                .and_then(|response| response.body_for(&[200]))
+            {
+                Ok(body) => session.accept(code, body, now_ms()?)?,
+                Err(error) => {
+                    if transient_sync(error) || error == (ObsidianError::SyncHttp { status: 404 }) {
+                        *offer.state.lock().map_err(|_| ObsidianError::Internal)? =
+                            Some(ReceiverPairing::Offered(session));
+                    }
+                    return Err(error);
+                }
+            }
+        }
+    };
+    let entries = match pairing_registry(&pending, transport) {
+        Ok(entries) => entries,
+        Err(error) => {
+            if transient_sync(error) {
+                *offer.state.lock().map_err(|_| ObsidianError::Internal)? =
+                    Some(ReceiverPairing::Pending(pending));
+            }
+            return Err(error);
+        }
+    };
+    let mut bootstrap = pending.verify_registry(entries, now_ms()?)?;
+    if let Err(error) = pairing_snapshots(&mut bootstrap, transport) {
+        if transient_sync(error) || error == ObsidianError::SyncHeadMoved {
+            *offer.state.lock().map_err(|_| ObsidianError::Internal)? =
+                Some(ReceiverPairing::Pending(bootstrap.into_pending()));
+        }
+        return Err(error);
+    }
+    Ok(bootstrap.finish(now_ms()?)?)
+}
+
+fn pairing_registry(
+    pending: &PendingPairing,
+    transport: &dyn SyncTransport,
+) -> Result<Vec<Vec<u8>>, ObsidianError> {
+    pairing_registry_range(None, pending.registry().seq, transport, |after| {
+        Ok(pending.registry_request(after, now_ms()?, stamp()?)?)
+    })
+}
+
+fn pairing_registry_range(
+    mut after: Option<u64>,
+    last_seq: u64,
+    transport: &dyn SyncTransport,
+    request: impl Fn(Option<u64>) -> Result<RequestProof, ObsidianError>,
+) -> Result<Vec<Vec<u8>>, ObsidianError> {
+    let mut entries = Vec::new();
+    loop {
+        let proof = request(after)?;
+        let response = send(transport, (&proof).into())?;
+        let batch = RegistryResponse::from_cbor(response.body_for(&[200])?)?;
+        if batch.entries.is_empty() {
+            return Err(ObsidianError::SyncRollback);
+        }
+        let first = after.map_or(0, |seq| seq + 1);
+        let remaining = last_seq - first;
+        if remaining < batch.entries.len() as u64 {
+            entries.extend(batch.entries.into_iter().take(remaining as usize + 1));
+            return Ok(entries);
+        }
+        after = Some(first + batch.entries.len() as u64 - 1);
+        entries.extend(batch.entries);
+    }
+}
+
+fn pairing_snapshots(
+    bootstrap: &mut PairingBootstrap,
+    transport: &dyn SyncTransport,
+) -> Result<(), ObsidianError> {
+    for pin in bootstrap.vault_pins().to_vec() {
+        let mut page = None;
+        let mut tokens = BTreeSet::new();
+        let mut snapshot = None;
+        let mut records = Vec::new();
+        loop {
+            let proof =
+                bootstrap.snapshot_request(pin.vault, page.as_deref(), now_ms()?, stamp()?)?;
+            let response = send(transport, (&proof).into())?;
+            if response.status == 409 {
+                return Err(ObsidianError::SyncHeadMoved);
+            }
+            let batch = SnapshotPageResponse::from_cbor(response.body_for(&[200])?)?;
+            let receipt = batch.parsed_receipt()?;
+            if let Some(after) = bootstrap.snapshot_registry(&proof, &receipt)? {
+                let entries =
+                    pairing_registry_range(Some(after), receipt.registry.0, transport, |after| {
+                        Ok(bootstrap.registry_request(
+                            after.ok_or(ObsidianError::Internal)?,
+                            now_ms()?,
+                            stamp()?,
+                        )?)
+                    })?;
+                bootstrap.advance_registry(&entries, receipt.registry)?;
+            }
+            bootstrap.verify_snapshot_receipt(&proof, &receipt)?;
+            if snapshot.get_or_insert_with(|| batch.commit.clone()) != &batch.commit {
+                return Err(ObsidianError::SyncHeadMoved);
+            }
+            records.extend(batch.records);
+            if records.len() > MAX_RECORDS_PER_VAULT {
+                return Err(ObsidianError::InvalidData);
+            }
+            let Some(next) = batch.next_page else {
+                let seq = receipt
+                    .vaults
+                    .iter()
+                    .find(|head| head.vault == pin.vault)
+                    .ok_or(ObsidianError::InvalidData)?
+                    .seq;
+                let mut history = Vec::new();
+                while (history.len() as u64) <= seq {
+                    let after = (history.len() as u64).checked_sub(1);
+                    let proof = bootstrap.history_request(pin.vault, after, now_ms()?, stamp()?)?;
+                    let response = send(transport, (&proof).into())?;
+                    let batch = CommitsReadResponse::from_cbor(response.body_for(&[200])?)?;
+                    if batch.commits.is_empty() || !batch.records.is_empty() {
+                        return Err(ObsidianError::SyncRollback);
+                    }
+                    let remaining = seq - history.len() as u64;
+                    history.extend(
+                        batch.commits.into_iter().take(
+                            usize::try_from(remaining.saturating_add(1)).unwrap_or(usize::MAX),
+                        ),
+                    );
+                }
+                if history.last() != Some(&batch.commit) {
+                    return Err(ObsidianError::SyncFork);
+                }
+                bootstrap.receive_snapshot(pin.vault, &history, records, receipt)?;
+                break;
+            };
+            if tokens.len() >= MAX_RECORDS_PER_VAULT || !tokens.insert(next.clone()) {
+                return Err(ObsidianError::InvalidData);
+            }
+            page = Some(next);
+        }
+    }
+    Ok(())
+}
+
+#[uniffi::export]
+impl ObsidianStore {
+    pub fn sync_status(&self) -> Result<SyncStatus, ObsidianError> {
+        self.with(|session| {
+            let state = session.store.sync_checkpoint()?;
+            Ok(SyncStatus {
+                account_id: hex(&state.account().0),
+                server_url: state.server_pin().map(|(server, _)| server.to_owned()),
+                registered: state.registry_receipt().is_some(),
+                vaults: state
+                    .vault_ids()
+                    .map(|vault| VaultSyncStatus {
+                        vault_id: hex(&vault.0),
+                        last_synced_ms: state.receipt(vault).map(|receipt| receipt.time),
+                    })
+                    .collect(),
+            })
+        })
+    }
+
+    pub fn turn_on_sync(
+        &self,
+        server_url: String,
+        invite: Option<SecretBytes>,
+        transport: Arc<dyn SyncTransport>,
+    ) -> Result<(), ObsidianError> {
+        validate_server_url(&server_url)?;
+        if invite.as_ref().is_some_and(|invite| {
+            invite.bytes().is_empty() || invite.bytes().len() > MAX_INVITE_LEN
+        }) {
+            return Err(ObsidianError::InvalidInput);
+        }
+        self.with_released_write(|session| {
+            let store = &mut session.store;
+            let mut client = match store.sync_state()?.server_pin() {
+                Some((server, _)) if server == server_url => Client::open(store)?,
+                Some(_) => return Err(ObsidianError::NotAllowed),
+                None => {
+                    let info = fetch_server_info(&server_url, |request| {
+                        self.send_sync(transport.as_ref(), request)
+                    })?;
+                    Client::turn_on_sync(store, &server_url, info.receipt_key)?
+                }
+            };
+            if client.state().registry_receipt().is_none() {
+                let request =
+                    client.register(invite.map(|invite| invite.bytes().to_vec()), stamp()?)?;
+                let response = self.send_sync(transport.as_ref(), (&request).into())?;
+                client.accept_registration(store, &request, response.body_for(&[200, 201])?)?;
+            }
+            self.run_sync(store, &mut client, transport.as_ref())
+        })
+    }
+
+    pub fn sync_now(&self, transport: Arc<dyn SyncTransport>) -> Result<(), ObsidianError> {
+        self.with_released_write(|session| {
+            let mut client = Client::open(&session.store)?;
+            self.run_sync(&mut session.store, &mut client, transport.as_ref())
+        })
+    }
+
+    pub fn pairing_scan(&self, qr: SecretBytes) -> Result<Arc<PairingScan>, ObsidianError> {
+        self.with(|session| {
+            let client = Client::open(&session.store)?;
+            let scan = obsidian_sync::PairingScan::new(&client, qr.bytes(), now_ms()?)?;
+            Ok(Arc::new(PairingScan {
+                code: scan.code()?.formatted(),
+                state: Mutex::new(Some(SenderPairing::Scanned(Box::new(scan)))),
+            }))
+        })
+    }
+
+    pub fn pairing_confirm(
+        &self,
+        scan: Arc<PairingScan>,
+        confirmed_code: String,
+        credential: Credential,
+        transport: Arc<dyn SyncTransport>,
+    ) -> Result<(), ObsidianError> {
+        check_code(&confirmed_code, &scan.code)?;
+        self.with_released_write(|session| {
+            let store = &mut session.store;
+            let mut client = Client::open(store)?;
+            let state = scan
+                .state
+                .lock()
+                .map_err(|_| ObsidianError::Internal)?
+                .take()
+                .ok_or(ObsidianError::PairingUsed)?;
+            let mailbox = match state {
+                SenderPairing::Confirmed(mut mailbox) => {
+                    if let Err(error) = mailbox.refresh_request(&client, store, now_ms()?, stamp()?)
+                    {
+                        if error != obsidian_sync::SyncError::Expired {
+                            *scan.state.lock().map_err(|_| ObsidianError::Internal)? =
+                                Some(SenderPairing::Confirmed(mailbox));
+                        }
+                        return Err(ObsidianError::from(error));
+                    }
+                    mailbox
+                }
+                SenderPairing::Scanned(scanned) => {
+                    let code = match scanned.code() {
+                        Ok(code) => code,
+                        Err(error) => {
+                            if error != obsidian_sync::SyncError::Expired {
+                                *scan.state.lock().map_err(|_| ObsidianError::Internal)? =
+                                    Some(SenderPairing::Scanned(scanned));
+                            }
+                            return Err(error.into());
+                        }
+                    };
+                    let mut pending = Some(scanned);
+                    let result = with_credential(credential, |unlock| {
+                        let current = pending.take().ok_or(ObsidianError::Internal)?;
+                        match current.try_confirm(&client, store, unlock, code, now_ms()?, stamp()?)
+                        {
+                            Ok(append) => Ok::<_, ObsidianError>(append),
+                            Err((returned, error)) => {
+                                pending = Some(returned);
+                                Err(error.into())
+                            }
+                        }
+                    });
+                    let (append, _) = match result {
+                        Ok(confirmed) => confirmed,
+                        Err(error) => {
+                            if error != ObsidianError::PairingExpired
+                                && let Some(returned) = pending
+                            {
+                                *scan.state.lock().map_err(|_| ObsidianError::Internal)? =
+                                    Some(SenderPairing::Scanned(returned));
+                            }
+                            return Err(error);
+                        }
+                    };
+                    if self.is_locked() {
+                        return Err(ObsidianError::Locked);
+                    }
+                    let response = self
+                        .send_sync(transport.as_ref(), append.request().into())
+                        .map_err(|_| ObsidianError::PairingIncomplete)?;
+                    Box::new(append.accept(
+                        &mut client,
+                        store,
+                        response.body_for(&[200, 201])?,
+                        now_ms()?,
+                        stamp()?,
+                    )?)
+                }
+            };
+            let request = mailbox.request(now_ms()?)?;
+            let response = self.send_sync(transport.as_ref(), request.into());
+            match response
+                .as_ref()
+                .map_err(|error| *error)
+                .and_then(|response| response.body_for(&[200, 201]))
+            {
+                Ok(body) => mailbox
+                    .accept(body, now_ms()?)
+                    .map_err(|_| ObsidianError::PairingIncomplete),
+                Err(error) => {
+                    if transient_sync(error) || error == ObsidianError::Locked {
+                        *scan.state.lock().map_err(|_| ObsidianError::Internal)? =
+                            Some(SenderPairing::Confirmed(mailbox));
+                    }
+                    Err(ObsidianError::PairingIncomplete)
+                }
+            }
+        })
+    }
+}
+
+impl ObsidianStore {
+    fn send_sync(
+        &self,
+        transport: &dyn SyncTransport,
+        request: SyncRequest,
+    ) -> Result<SyncResponse, ObsidianError> {
+        if self.is_locked() {
+            return Err(ObsidianError::Locked);
+        }
+        let response = send(transport, request)?;
+        if self.is_locked() {
+            return Err(ObsidianError::Locked);
+        }
+        Ok(response)
+    }
+
+    fn run_sync(
+        &self,
+        store: &mut VaultStore,
+        client: &mut Client,
+        transport: &dyn SyncTransport,
+    ) -> Result<(), ObsidianError> {
+        if client.state().registry_receipt().is_none() {
+            return Err(ObsidianError::NotAllowed);
+        }
+        let first_uploads: Vec<_> = client
+            .state()
+            .vault_ids()
+            .filter(|vault| client.latest_receipt(*vault).is_none())
+            .collect();
+        for vault in first_uploads {
+            if self.push_sync(store, client, transport, vault)? == PushOutcome::HeadMoved {
+                break;
+            }
+        }
+        for _ in 0..2 {
+            self.pull_sync(store, client, transport)?;
+            let local = store.sync_state()?;
+            let mut needs_pull = false;
+            for vault in local.vault_ids() {
+                if local.vault_head(vault) != client.state().vault_head(vault)
+                    && self.push_sync(store, client, transport, vault)? == PushOutcome::HeadMoved
+                {
+                    needs_pull = true;
+                    break;
+                }
+            }
+            if !needs_pull {
+                return Ok(());
+            }
+        }
+        Err(ObsidianError::SyncHeadMoved)
+    }
+
+    fn push_sync(
+        &self,
+        store: &mut VaultStore,
+        client: &mut Client,
+        transport: &dyn SyncTransport,
+        vault: VaultId,
+    ) -> Result<PushOutcome, ObsidianError> {
+        let push = {
+            let signer = store.sync_signer()?;
+            let mut push = client.push_vault(&signer, &store.sync_state()?, vault, stamp()?)?;
+            while let Some(request) = client.next_upload(&signer, &mut push, stamp()?)? {
+                let response = self.send_sync(transport, (&request).into())?;
+                if request.starts_upload() && matches!(response.status, 404 | 405) {
+                    return Err(ObsidianError::SyncUploadTooLarge);
+                }
+                client.accept_upload(&mut push, &request, response.body_for(&[200, 201])?)?;
+            }
+            push
+        };
+        let request = push.request().ok_or(ObsidianError::Internal)?;
+        let response = self.send_sync(transport, request.into())?;
+        let statuses: &[_] = if response.head_moved() {
+            &[409]
+        } else {
+            &[200, 201]
+        };
+        Ok(client.accept_push(store, push, response.status, response.body_for(statuses)?)?)
+    }
+
+    fn pull_sync(
+        &self,
+        store: &mut VaultStore,
+        client: &mut Client,
+        transport: &dyn SyncTransport,
+    ) -> Result<(), ObsidianError> {
+        'retry: for _ in 0..2 {
+            let signer = store.sync_signer()?;
+            let request = client.heads(&signer, stamp()?)?;
+            let response = self.send_sync(transport, (&request).into())?;
+            let mut pull = client.begin_pull(store, &request, response.body_for(&[200])?)?;
+            while let Some(request) = pull.registry(&signer, stamp()?)? {
+                let response = self.send_sync(transport, (&request).into())?;
+                match pull.accept_registry(&request, response.body_for(&[200])?) {
+                    Err(obsidian_sync::SyncError::HeadAdvanced) => continue 'retry,
+                    result => result?,
+                }
+            }
+            for vault in pull.vault_ids().collect::<Vec<_>>() {
+                while let Some(request) = pull.vault(&signer, vault, stamp()?)? {
+                    let response = self.send_sync(transport, (&request).into())?;
+                    if response.status == 413 && pull.page_vault(&request)? {
+                        continue;
+                    }
+                    if response.head_moved() {
+                        continue 'retry;
+                    }
+                    match pull.accept_vault(&request, response.body_for(&[200])?) {
+                        Err(obsidian_sync::SyncError::HeadAdvanced) => continue 'retry,
+                        result => result?,
+                    }
+                }
+            }
+            return Ok(pull.finish(store)?);
+        }
+        Err(ObsidianError::SyncHeadMoved)
+    }
+}
+
+fn transient_sync(error: ObsidianError) -> bool {
+    matches!(
+        error,
+        ObsidianError::SyncTransport
+            | ObsidianError::SyncHttp {
+                status: 408 | 429 | 500..=599
+            }
+    )
+}
+
+fn fetch_server_info(
+    server_url: &str,
+    send_request: impl FnOnce(SyncRequest) -> Result<SyncResponse, ObsidianError>,
+) -> Result<ServerInfo, ObsidianError> {
+    let response = send_request(SyncRequest {
+        method: SyncMethod::Get,
+        url: format!("{}/v1/info", server_url.trim_end_matches('/')),
+        body: Vec::new(),
+        proof: None,
+        mailbox_read_secret: None,
+    })?;
+    let info = ServerInfo::from_cbor(response.body_for(&[200])?)?;
+    if !info.versions.contains(&WIRE_VERSION) {
+        return Err(ObsidianError::Unsupported);
+    }
+    Ok(info)
+}
+
+fn send(
+    transport: &dyn SyncTransport,
+    request: SyncRequest,
+) -> Result<SyncResponse, ObsidianError> {
+    transport
+        .send(request)
+        .map_err(|_| ObsidianError::SyncTransport)
+}
+
+fn check_code(input: &str, expected: &str) -> Result<(), ObsidianError> {
+    if input == expected {
+        Ok(())
+    } else {
+        Err(ObsidianError::SyncIntegrity)
+    }
+}
+
+fn now_ms() -> Result<u64, ObsidianError> {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(|_| ObsidianError::Internal)?
+        .as_millis()
+        .try_into()
+        .map_err(|_| ObsidianError::Internal)
+}
+
+fn stamp() -> Result<RequestStamp, ObsidianError> {
+    Ok(RequestStamp {
+        now_secs: now_ms()? / 1000,
+        jti: obsidian_crypto::random_bytes()?,
+    })
+}
+
+#[test]
+fn pairing_retries_registry_without_consuming_the_mailbox_again() {
+    use obsidian_sync::{
+        HeadRef, MailboxReadResponse, PairingPayload, PairingQr, RequestProof, SealedPairingPayload,
+    };
+    use zeroize::Zeroizing;
+
+    struct RegistryTransport<F>(F);
+
+    impl<F> SyncTransport for RegistryTransport<F>
+    where
+        F: Fn(SyncRequest) -> Result<SyncResponse, SyncTransportError> + Send + Sync,
+    {
+        fn send(&self, request: SyncRequest) -> Result<SyncResponse, SyncTransportError> {
+            (self.0)(request)
+        }
+    }
+
+    const SYNC_SERVER: &str = "https://sync.example/obsidian";
+    let offer = pairing_offer(SYNC_SERVER.to_owned()).unwrap();
+    let code = offer.verification_code().unwrap();
+    let qr = PairingQr::from_cbor(offer.qr().unwrap().bytes()).unwrap();
+    let payload = PairingPayload::new(
+        Zeroizing::new([0x44; 32]),
+        0,
+        obsidian_vault::AccountId([0x22; 16]),
+        HeadRef {
+            seq: 0,
+            hash: [0x33; 32],
+        },
+        vec![],
+        vec![],
+    )
+    .unwrap();
+    let mailbox = MailboxReadResponse {
+        blob: SealedPairingPayload::seal(&qr, &payload).unwrap().to_cbor(),
+    }
+    .to_cbor()
+    .unwrap();
+    let proofs = Arc::new(Mutex::new(Vec::new()));
+    let seen = proofs.clone();
+    let transport: Arc<dyn SyncTransport> =
+        Arc::new(RegistryTransport(move |request: SyncRequest| {
+            let mut seen = seen.lock().unwrap();
+            if request.mailbox_read_secret.is_some() {
+                assert!(seen.is_empty());
+                seen.push(None);
+                return Ok(SyncResponse {
+                    status: 200,
+                    body: mailbox.clone(),
+                });
+            }
+            assert_eq!(request.url, format!("{SYNC_SERVER}/v1/registry"));
+            let proof = RequestProof::from_header(request.proof.as_deref().unwrap()).unwrap();
+            assert_eq!(proof.device().0, *qr.pairing_id());
+            seen.push(Some(*proof.jti()));
+            if seen.len() == 2 {
+                return Err(SyncTransportError::Failed);
+            }
+            Ok(SyncResponse {
+                status: 503,
+                body: vec![],
+            })
+        }));
+    assert_eq!(
+        verify_pairing(&offer, &code, transport.as_ref()).err(),
+        Some(ObsidianError::SyncTransport)
+    );
+    assert_eq!(
+        verify_pairing(&offer, &code, transport.as_ref()).err(),
+        Some(ObsidianError::SyncHttp { status: 503 })
+    );
+    let proofs = proofs.lock().unwrap();
+    assert_eq!(proofs.len(), 3);
+    assert_ne!(proofs[1], proofs[2]);
+}

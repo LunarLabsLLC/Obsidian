@@ -1,0 +1,167 @@
+[source]
+repository = "ScalaStudios/Astra"
+path = "core/crates"
+commit = "ae4611fb38087d52a2f387c21d7e27c0751621b8"
+commit-date = "2026-12-02T16:11:39-05:00"
+copied = "2026-12-02"
+toolchain = "1.99.1"
+
+[[crate]]
+name = "obsidian-crypto"
+from = "core/crates/astra-crypto"
+copied-at = "ae4611fb38087d52a2f387c21d7e27c0751621b8"
+last-sync = "ae4611fb38087d52a2f387c21d7e27c0751621b8"
+
+[[crate]]
+name = "obsidian-vault"
+from = "core/crates/astra-vault"
+copied-at = "ae4611fb38087d52a2f387c21d7e27c0751621b8"
+last-sync = "ae4611fb38087d52a2f387c21d7e27c0751621b8"
+
+[[crate]]
+name = "obsidian-otp"
+from = "core/crates/astra-otp"
+copied-at = "ae4611fb38087d52a2f387c21d7e27c0751621b8"
+last-sync = "ae4611fb38087d52a2f387c21d7e27c0751621b8"
+
+[[crate]]
+name = "obsidian-sync"
+from = "core/crates/astra-sync"
+copied-at = "ae4611fb38087d52a2f387c21d7e27c0751621b8"
+last-sync = "ae4611fb38087d52a2f387c21d7e27c0751621b8"
+
+[[crate]]
+name = "obsidian-import"
+from = "core/crates/astra-import"
+copied-at = "ae4611fb38087d52a2f387c21d7e27c0751621b8"
+last-sync = "ae4611fb38087d52a2f387c21d7e27c0751621b8"
+
+[[crate]]
+name = "obsidian-ffi"
+from = "core/crates/astra-ffi"
+copied-at = "ae4611fb38087d52a2f387c21d7e27c0751621b8"
+last-sync = "ae4611fb38087d52a2f387c21d7e27c0751621b8"
+
+[[files]]
+path = "spec/vectors"
+from = "spec/vectors"
+copied-at = "ae4611fb38087d52a2f387c21d7e27c0751621b8"
+
+[[files]]
+path = "spec/tools"
+from = "spec/tools"
+copied-at = "ae4611fb38087d52a2f387c21d7e27c0751621b8"
+
+[[files]]
+path = "Cargo.lock"
+from = "core/Cargo.lock"
+copied-at = "ae4611fb38087d52a2f387c21d7e27c0751621b8"
+note = "same dependency versions; only the workspace crate names changed"
+
+[[files]]
+path = "deny.toml"
+from = "core/deny.toml"
+copied-at = "ae4611fb38087d52a2f387c21d7e27c0751621b8"
+
+[[files]]
+path = "rust-toolchain.toml"
+from = "rust-toolchain.toml"
+copied-at = "ae4611fb38087d52a2f387c21d7e27c0751621b8"
+
+[labels]
+rule = "every domain-separation, HKDF info, AAD, HPKE info and signing-context label astra/v1/<purpose> became obsidian/v1/<purpose>; no Astra label is reused"
+count = 28
+renamed = [
+  "account-keyring",
+  "backup",
+  "backup-auth",
+  "backup-recovery-seal",
+  "device-agreement",
+  "item",
+  "key-wrap",
+  "outbox",
+  "pairing-blob",
+  "pairing-transcript",
+  "password-identity",
+  "record",
+  "record-set",
+  "recovery-blob",
+  "recovery-id",
+  "recovery-proof",
+  "recovery-seal",
+  "recovery-sign",
+  "registry-entry",
+  "request-proof",
+  "restored-vault",
+  "rk-check",
+  "rotation-blob",
+  "secret-portal",
+  "server-receipt",
+  "user-key-id",
+  "vault-commit",
+  "vault-manifest",
+]
+
+[renames]
+crates = "astra-<name> to obsidian-<name>, Rust paths astra_<name> to obsidian_<name>"
+types = ["AstraError to ObsidianError", "AstraStore to ObsidianStore"]
+bindings = ["Kotlin package gg.scala.astra.ffi to gg.scala.obsidian.ffi", "Swift module AstraFFI to ObsidianFFI", "Gradle project astra-ffi-kotlin to obsidian-ffi-kotlin"]
+strings = ["error messages naming Astra now name Obsidian", "temporary file prefixes astra-* to obsidian-*", "request proof header name in vector descriptions Astra-Proof to Obsidian-Proof"]
+test-fixtures = ["server URL https://sync.scala.gg/astra to https://sync.example.com/obsidian", "vector input strings that spelled astra now spell obsidian"]
+build = "Kotlin harness now resolves the Cargo workspace at the repository root instead of core/"
+
+[vectors]
+regenerated-by-rust = [
+  "vault/registry.json",
+  "vault/receipt.json",
+  "vault/rotation-blob.json",
+  "vault/recovery-blob.json",
+  "vault/password-identity.json",
+  "vault/commit.json",
+  "vault/backup.json",
+  "sync/request-proof.json",
+  "sync/recovery-proof.json",
+  "sync/pairing.json",
+  "sync/api.json",
+]
+regenerated-by-python = [
+  "crypto/hkdf-subkeys.json",
+  "crypto/key-wrap.json",
+  "crypto/device-agreement.json",
+  "crypto/recovery-key.json",
+  "vault/device-slot.json",
+  "vault/key-wrap.json",
+  "vault/envelope-suite1.json",
+  "vault/restored-vault.json",
+]
+python-method = "the generator first reproduced the Astra originals byte for byte with the old labels, then ran with the new ones; obsidian-crypto and obsidian-vault tests pass against its output"
+unchanged-raw-primitive-kats = [
+  "crypto/argon2id.json",
+  "sync/ed25519-edge-cases.json",
+  "otp/hotp-rfc4226.json",
+  "otp/totp-rfc6238.json",
+]
+unchanged-note = "argon2id.json and ed25519-edge-cases.json keep test input bytes that spell astra; they are primitive inputs, not labels, and the Ed25519 torsion and small-order signatures cannot be rebuilt without the original construction"
+unchanged-label-free = [
+  "otp/otpauth.json",
+  "sync/non-canonical-cbor.json",
+  "vault/display-text.json",
+  "vault/entry-payload.json",
+  "vault/password-normalization.json",
+  "vault/pending-epoch.json",
+]
+decode-only-cases-kept = "backup.json decode_failures and envelope-suite1.json decode_failures are byte mutations checked by the decoder only and stay as copied; open_failures were rebuilt from the new files"
+independent-checks = "spec/tools/check_vectors.py and spec/tools/check_signatures.py pass on the regenerated files"
+
+[removed]
+scala-cloud-linking = [
+  "obsidian-sync src/connect.rs: Scala Cloud PKCE sign-in, gateway token URLs and SCALA_CLOUD_* constants",
+  "obsidian-sync api: ServerInfo.connect_url, AccountLinkStatusResponse, AccountLinkRequest, AccountLinkResponse, AccountLinkOutcome, MAX_ACCOUNT_LINK_REQUEST_LEN, SyncErrorCode LinkTokenInvalid and AlreadyLinked",
+  "obsidian-sync client: account_link_status, link_account and their accept and receipt checks",
+  "obsidian-ffi: account_link_status, link_account, AccountLinkResult, SyncServerInfo.connect_url, errors AccountAlreadyLinked and LinkTokenInvalid",
+  "tests for the above and the ignored Scala Cloud PostgreSQL integration tests with their curl transport",
+]
+not-copied = [
+  "core/fuzz: cargo-fuzz harness on nightly; obsidian-vault keeps its fuzzing feature for when a harness is added",
+  "apps, spikes and Astra workflows",
+]

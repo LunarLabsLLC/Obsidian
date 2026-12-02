@@ -1,0 +1,609 @@
+mod support;
+
+use obsidian_crypto::Argon2Profile;
+use obsidian_vault::{
+    AddOutcome, BackupFile, BackupProtection, BackupUnlock, EntryEdit, Existing, Protection,
+    RestoreOutcome, RestoreReport, Unlock, VaultError, VaultStore,
+};
+use support::{MemoryDeviceKey, TempDir, otp};
+
+const SECRET: &[u8] = b"12345678901234567890";
+
+fn added(outcome: AddOutcome) -> obsidian_vault::ItemId {
+    match outcome {
+        AddOutcome::Added(id) => id,
+        other => panic!("not added: {other:?}"),
+    }
+}
+
+fn counts(report: &RestoreReport) -> (usize, usize, usize, usize, usize) {
+    (
+        report.vaults_created,
+        report.folders_created,
+        report.added,
+        report.duplicates,
+        report.seed_swaps,
+    )
+}
+
+fn populated(directory: &TempDir, device_key: &MemoryDeviceKey) -> VaultStore {
+    let mut store = VaultStore::create(
+        &directory.path("source.sqlite"),
+        Protection::Device(device_key),
+    )
+    .unwrap();
+    let personal = store.personal_vault();
+    let client = store.create_vault("Calder Works").unwrap();
+    let folder = store.create_folder(personal, "Work", None).unwrap();
+    let item = added(
+        store
+            .add_entry(personal, otp("GitHub", "luna", SECRET), false)
+            .unwrap(),
+    );
+    store
+        .edit_entry(personal, item, EntryEdit::Folder(Some(folder)))
+        .unwrap();
+    added(
+        store
+            .add_entry(
+                client,
+                otp("Fastmail", "billing", b"client secret seed"),
+                false,
+            )
+            .unwrap(),
+    );
+    let trashed = added(
+        store
+            .add_entry(personal, otp("Old", "gone", b"trashed secret seed"), false)
+            .unwrap(),
+    );
+    store.trash_entry(personal, trashed).unwrap();
+    store
+}
+
+#[test]
+fn a_wrong_password_restores_nothing() {
+    let directory = TempDir::new();
+    let device_key = MemoryDeviceKey::new();
+    let source = populated(&directory, &device_key);
+    let bytes = source
+        .create_backup(
+            BackupProtection::Password(b"backup password"),
+            Some(Unlock::Device(&device_key)),
+        )
+        .unwrap();
+    let backup = BackupFile::from_bytes(&bytes).unwrap();
+    assert!(backup.has_password_slot() && !backup.has_recovery_slot());
+    assert!(
+        backup
+            .open(BackupUnlock::Password(b"backup passwore"))
+            .is_err()
+    );
+    let target = VaultStore::create(
+        &directory.path("target.sqlite"),
+        Protection::Device(&device_key),
+    )
+    .unwrap();
+    assert_eq!(target.vaults().len(), 1);
+    assert!(target.entries(target.personal_vault()).unwrap().is_empty());
+}
+
+#[test]
+fn restoring_twice_adds_nothing_the_second_time() {
+    let directory = TempDir::new();
+    let device_key = MemoryDeviceKey::new();
+    let mut source = populated(&directory, &device_key);
+    let recovery_key = source.create_recovery_key().unwrap();
+    let bytes = source
+        .create_backup(BackupProtection::RecoveryKey, None)
+        .unwrap();
+    let contents = BackupFile::from_bytes(&bytes)
+        .unwrap()
+        .open(BackupUnlock::RecoveryKey(&recovery_key))
+        .unwrap();
+    let mut target = VaultStore::create(
+        &directory.path("target.sqlite"),
+        Protection::Device(&device_key),
+    )
+    .unwrap();
+    assert_eq!(
+        counts(&target.restore_backup(&contents).unwrap()),
+        (1, 1, 2, 0, 0)
+    );
+    assert!(
+        target
+            .vaults()
+            .iter()
+            .all(|(id, _)| contents.vaults().iter().all(|backup| backup.id() != *id))
+    );
+    let again = target.restore_backup(&contents).unwrap();
+    assert_eq!(counts(&again), (0, 0, 0, 2, 0));
+    assert!(
+        again
+            .items
+            .iter()
+            .all(|item| item.outcome == RestoreOutcome::AlreadyHere)
+    );
+    assert!(target.trash().is_empty());
+}
+
+#[test]
+fn a_seed_swap_in_a_backup_is_flagged_and_not_added() {
+    let directory = TempDir::new();
+    let device_key = MemoryDeviceKey::new();
+    let source = populated(&directory, &device_key);
+    let bytes = source
+        .create_backup(
+            BackupProtection::Password(b"backup password"),
+            Some(Unlock::Device(&device_key)),
+        )
+        .unwrap();
+    let contents = BackupFile::from_bytes(&bytes)
+        .unwrap()
+        .open(BackupUnlock::Password(b"backup password"))
+        .unwrap();
+    let mut target = VaultStore::create(
+        &directory.path("target.sqlite"),
+        Protection::Device(&device_key),
+    )
+    .unwrap();
+    let personal = target.personal_vault();
+    let mine = added(
+        target
+            .add_entry(personal, otp("GitHub", "luna", b"a different seed"), false)
+            .unwrap(),
+    );
+    let report = target.restore_backup(&contents).unwrap();
+    assert_eq!((report.added, report.seed_swaps), (1, 1));
+    assert_eq!(target.entries(personal).unwrap().len(), 1);
+    assert_eq!(target.entries(personal).unwrap()[0].0, mine);
+}
+
+#[test]
+fn recovery_protection_needs_a_recovery_key_and_backups_hold_no_plaintext() {
+    let directory = TempDir::new();
+    let device_key = MemoryDeviceKey::new();
+    let mut source = populated(&directory, &device_key);
+    assert_eq!(
+        source
+            .create_backup(BackupProtection::RecoveryKey, None)
+            .err(),
+        Some(VaultError::NoRecoveryKey)
+    );
+    source.create_recovery_key().unwrap();
+    let bytes = source
+        .create_backup(
+            BackupProtection::RecoveryKeyAndPassword(b"backup password"),
+            Some(Unlock::Device(&device_key)),
+        )
+        .unwrap();
+    let backup = BackupFile::from_bytes(&bytes).unwrap();
+    assert!(backup.has_password_slot() && backup.has_recovery_slot());
+    for marker in [
+        "GitHub",
+        "Calder Works",
+        "Fastmail",
+        "Work",
+        "Personal",
+        "luna",
+    ] {
+        assert!(
+            !bytes
+                .windows(marker.len())
+                .any(|window| window == marker.as_bytes()),
+            "{marker} found in the backup"
+        );
+    }
+    assert!(!bytes.windows(SECRET.len()).any(|window| window == SECRET));
+    let master = VaultStore::create(
+        &directory.path("master.sqlite"),
+        Protection::Password(b"master password", Argon2Profile::Constrained),
+    )
+    .unwrap();
+    assert!(
+        master
+            .create_backup(BackupProtection::Password(b"master password"), None,)
+            .is_ok()
+    );
+}
+
+fn open_with_password(bytes: &[u8], password: &[u8]) -> obsidian_vault::BackupContents {
+    BackupFile::from_bytes(bytes)
+        .unwrap()
+        .open(BackupUnlock::Password(password))
+        .unwrap()
+}
+
+#[test]
+fn a_preview_writes_nothing_and_names_every_account() {
+    let directory = TempDir::new();
+    let device_key = MemoryDeviceKey::new();
+    let source = populated(&directory, &device_key);
+    let contents = open_with_password(
+        &source
+            .create_backup(
+                BackupProtection::Password(b"backup password"),
+                Some(Unlock::Device(&device_key)),
+            )
+            .unwrap(),
+        b"backup password",
+    );
+    let path = directory.path("target.sqlite");
+    let mut target = VaultStore::create(&path, Protection::Device(&device_key)).unwrap();
+    let personal = target.personal_vault();
+    let swapped = added(
+        target
+            .add_entry(personal, otp("GitHub", "luna", b"a different seed"), false)
+            .unwrap(),
+    );
+    target.trash_entry(personal, swapped).unwrap();
+    let before = std::fs::read(&path).unwrap();
+    let preview = target.preview_restore(&contents).unwrap();
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+    assert_eq!(target.vaults().len(), 1);
+    let report = preview.report().clone();
+    assert_eq!(counts(&report), (1, 1, 1, 0, 1));
+    let mut items: Vec<_> = report
+        .items
+        .iter()
+        .map(|item| {
+            (
+                item.vault_name.as_str(),
+                item.folder_name.as_deref(),
+                item.issuer.as_deref(),
+                item.account.as_str(),
+                item.outcome,
+                item.matches.clone(),
+            )
+        })
+        .collect();
+    items.sort_by_key(|item| item.0);
+    assert_eq!(
+        items,
+        [
+            (
+                "Calder Works",
+                None,
+                Some("Fastmail"),
+                "billing",
+                RestoreOutcome::Added,
+                Vec::new()
+            ),
+            (
+                "Personal",
+                Some("Work"),
+                Some("GitHub"),
+                "luna",
+                RestoreOutcome::DifferentKey,
+                vec![Existing {
+                    item: swapped,
+                    in_trash: true
+                }]
+            ),
+        ]
+    );
+    assert_eq!(target.apply_restore(preview).unwrap(), report);
+    drop(target);
+    let target = VaultStore::unlock(&path, Unlock::Device(&device_key)).unwrap();
+    assert_eq!(target.vaults().len(), 2);
+    assert!(target.entries(personal).unwrap().is_empty());
+    let again = target.preview_restore(&contents).unwrap();
+    assert!(
+        again
+            .report()
+            .items
+            .iter()
+            .any(|item| item.outcome == RestoreOutcome::AlreadyHere)
+    );
+}
+
+#[test]
+fn a_preview_is_refused_once_the_store_changed() {
+    let directory = TempDir::new();
+    let device_key = MemoryDeviceKey::new();
+    let source = populated(&directory, &device_key);
+    let contents = open_with_password(
+        &source
+            .create_backup(
+                BackupProtection::Password(b"backup password"),
+                Some(Unlock::Device(&device_key)),
+            )
+            .unwrap(),
+        b"backup password",
+    );
+    let path = directory.path("target.sqlite");
+    let mut target = VaultStore::create(&path, Protection::Device(&device_key)).unwrap();
+    let personal = target.personal_vault();
+    let preview = target.preview_restore(&contents).unwrap();
+    added(
+        target
+            .add_entry(personal, otp("GitHub", "luna", SECRET), false)
+            .unwrap(),
+    );
+    assert_eq!(
+        target.apply_restore(preview).err(),
+        Some(VaultError::PreviewOutdated)
+    );
+    assert_eq!(target.vaults().len(), 1);
+    let other = VaultStore::unlock(&path, Unlock::Device(&device_key)).unwrap();
+    let foreign = other.preview_restore(&contents).unwrap();
+    assert_eq!(
+        target.apply_restore(foreign).err(),
+        Some(VaultError::PreviewOutdated)
+    );
+    let fresh = target.preview_restore(&contents).unwrap();
+    assert_eq!(fresh.report().duplicates, 1);
+    target.apply_restore(fresh).unwrap();
+    assert_eq!(target.vaults().len(), 2);
+}
+
+#[test]
+fn a_backup_sealed_with_both_secrets_opens_with_each() {
+    let directory = TempDir::new();
+    let device_key = MemoryDeviceKey::new();
+    let mut source = populated(&directory, &device_key);
+    let recovery_key = source.create_recovery_key().unwrap();
+    source
+        .set_master_password(b"long master password", Argon2Profile::Constrained, None)
+        .unwrap();
+    let bytes = source
+        .create_backup(
+            BackupProtection::RecoveryKeyAndPassword(b"long master password"),
+            None,
+        )
+        .unwrap();
+    let backup = BackupFile::from_bytes(&bytes).unwrap();
+    for unlock in [
+        BackupUnlock::RecoveryKey(&recovery_key),
+        BackupUnlock::Password(b"long master password"),
+    ] {
+        let contents = backup.open(unlock).unwrap();
+        let names: Vec<_> = contents
+            .vaults()
+            .iter()
+            .map(|vault| vault.vault().name().to_owned())
+            .collect();
+        assert_eq!(names, ["Personal", "Calder Works"]);
+    }
+}
+
+#[test]
+fn a_backup_password_is_checked_before_anything_is_sealed() {
+    let directory = TempDir::new();
+    let device_key = MemoryDeviceKey::new();
+    let mut source = populated(&directory, &device_key);
+    let recovery_key = source.create_recovery_key().unwrap();
+    for protection in [
+        BackupProtection::Password(b"chosen by whoever holds it"),
+        BackupProtection::RecoveryKeyAndPassword(b"chosen by whoever holds it"),
+    ] {
+        assert_eq!(
+            source.create_backup(protection, None).err(),
+            Some(VaultError::CredentialRequired)
+        );
+    }
+    assert_eq!(
+        source
+            .create_backup(
+                BackupProtection::Password(b"chosen by whoever holds it"),
+                Some(Unlock::Device(&MemoryDeviceKey::new())),
+            )
+            .err(),
+        Some(VaultError::Crypto(obsidian_crypto::CryptoError::Decrypt))
+    );
+    assert!(
+        source
+            .create_backup(
+                BackupProtection::Password(b"chosen by whoever holds it"),
+                Some(Unlock::RecoveryKey(&recovery_key)),
+            )
+            .is_ok()
+    );
+    assert_eq!(
+        source
+            .create_backup(
+                BackupProtection::Password(b"7 chars"),
+                Some(Unlock::Device(&device_key)),
+            )
+            .err(),
+        Some(VaultError::WeakPassword)
+    );
+    assert_eq!(
+        source
+            .create_backup(
+                BackupProtection::RecoveryKeyAndPassword(b"short"),
+                Some(Unlock::Device(&device_key)),
+            )
+            .err(),
+        Some(VaultError::WeakPassword)
+    );
+    source
+        .set_master_password(b"long master password", Argon2Profile::Constrained, None)
+        .unwrap();
+    let wrong = Some(VaultError::Crypto(obsidian_crypto::CryptoError::Decrypt));
+    assert_eq!(
+        source
+            .create_backup(
+                BackupProtection::Password(b"long master passwore"),
+                Some(Unlock::Device(&device_key)),
+            )
+            .err(),
+        wrong
+    );
+    assert_eq!(
+        source
+            .create_backup(
+                BackupProtection::RecoveryKeyAndPassword(b"a different strong password"),
+                Some(Unlock::Device(&device_key)),
+            )
+            .err(),
+        wrong
+    );
+    assert!(
+        source
+            .create_backup(
+                BackupProtection::Password(b"long master password"),
+                Some(Unlock::Device(&device_key)),
+            )
+            .is_ok()
+    );
+}
+
+#[test]
+fn a_damaged_backup_is_told_apart_from_a_wrong_secret() {
+    let directory = TempDir::new();
+    let device_key = MemoryDeviceKey::new();
+    let mut source = populated(&directory, &device_key);
+    let recovery_key = source.create_recovery_key().unwrap();
+    let bytes = source
+        .create_backup(BackupProtection::RecoveryKey, None)
+        .unwrap();
+    let backup = BackupFile::from_bytes(&bytes).unwrap();
+    let other = obsidian_crypto::RecoveryKey::generate().unwrap();
+    assert_eq!(
+        backup.open(BackupUnlock::RecoveryKey(&other)).err(),
+        Some(VaultError::Crypto(obsidian_crypto::CryptoError::Decrypt))
+    );
+    let marker = &backup.to_bytes();
+    let position = (0..marker.len())
+        .find(|&index| {
+            let mut damaged = marker.clone();
+            damaged[index] ^= 1;
+            BackupFile::from_bytes(&damaged).is_ok_and(|file| {
+                file.created() == backup.created()
+                    && file.open(BackupUnlock::RecoveryKey(&recovery_key)).err()
+                        == Some(VaultError::Damaged)
+            })
+        })
+        .unwrap();
+    let mut damaged = marker.clone();
+    damaged[position] ^= 1;
+    let damaged = BackupFile::from_bytes(&damaged).unwrap();
+    assert_eq!(
+        damaged.open(BackupUnlock::RecoveryKey(&other)).err(),
+        Some(VaultError::Crypto(obsidian_crypto::CryptoError::Decrypt))
+    );
+}
+
+#[test]
+fn a_pair_kept_on_purpose_restores_as_a_pair() {
+    let directory = TempDir::new();
+    let device_key = MemoryDeviceKey::new();
+    let mut source = VaultStore::create(
+        &directory.path("source.sqlite"),
+        Protection::Device(&device_key),
+    )
+    .unwrap();
+    let personal = source.personal_vault();
+    added(
+        source
+            .add_entry(personal, otp("GitHub", "luna", SECRET), false)
+            .unwrap(),
+    );
+    added(
+        source
+            .add_entry(personal, otp("GitHub", "luna", b"a different seed"), true)
+            .unwrap(),
+    );
+    let contents = open_with_password(
+        &source
+            .create_backup(
+                BackupProtection::Password(b"backup password"),
+                Some(Unlock::Device(&device_key)),
+            )
+            .unwrap(),
+        b"backup password",
+    );
+    let mut target = VaultStore::create(
+        &directory.path("target.sqlite"),
+        Protection::Device(&device_key),
+    )
+    .unwrap();
+    let report = target.restore_backup(&contents).unwrap();
+    assert_eq!((report.added, report.seed_swaps), (2, 0));
+    assert_eq!(target.entries(target.personal_vault()).unwrap().len(), 2);
+    assert_eq!(
+        target
+            .possible_seed_swaps(target.personal_vault())
+            .unwrap()
+            .len(),
+        2
+    );
+}
+
+#[test]
+fn a_preview_names_the_folder_as_it_is_called_here_now() {
+    let directory = TempDir::new();
+    let device_key = MemoryDeviceKey::new();
+    let mut store = VaultStore::create(
+        &directory.path("vault.sqlite"),
+        Protection::Device(&device_key),
+    )
+    .unwrap();
+    let personal = store.personal_vault();
+    let folder = store.create_folder(personal, "Work", None).unwrap();
+    let item = added(
+        store
+            .add_entry(personal, otp("GitHub", "luna", SECRET), false)
+            .unwrap(),
+    );
+    store
+        .edit_entry(personal, item, EntryEdit::Folder(Some(folder)))
+        .unwrap();
+    store.rename_vault(personal, "Mine").unwrap();
+    let recovery_key = store.create_recovery_key().unwrap();
+    let contents = BackupFile::from_bytes(
+        &store
+            .create_backup(BackupProtection::RecoveryKey, None)
+            .unwrap(),
+    )
+    .unwrap()
+    .open(BackupUnlock::RecoveryKey(&recovery_key))
+    .unwrap();
+    store.rename_folder(personal, folder, "Office").unwrap();
+    store.rename_vault(personal, "Personal").unwrap();
+    let preview = store.preview_restore(&contents).unwrap();
+    let item = &preview.report().items[0];
+    assert_eq!(item.outcome, RestoreOutcome::AlreadyHere);
+    assert_eq!(
+        (item.vault_name.as_str(), item.folder_name.as_deref()),
+        ("Personal", Some("Office"))
+    );
+}
+
+#[test]
+fn a_backup_restores_into_the_store_after_its_vault_was_deleted() {
+    let directory = TempDir::new();
+    let device_key = MemoryDeviceKey::new();
+    let path = directory.path("vault.sqlite");
+    let mut store = VaultStore::create(&path, Protection::Device(&device_key)).unwrap();
+    let recovery_key = store.create_recovery_key().unwrap();
+    let work = store.create_vault("Work").unwrap();
+    store
+        .add_entry(work, support::otp("Cloud", "ops", b"a seed in work"), false)
+        .unwrap();
+    let bytes = store
+        .create_backup(BackupProtection::RecoveryKey, None)
+        .unwrap();
+    store.delete_vault(work, true).unwrap();
+    store.delete_forever_selection(&store.trash()).unwrap();
+    assert!(store.vault(work).is_none());
+    let contents = BackupFile::from_bytes(&bytes)
+        .unwrap()
+        .open(BackupUnlock::RecoveryKey(&recovery_key))
+        .unwrap();
+    let report = store.restore_backup(&contents).unwrap();
+    assert!(report.items.iter().all(|item| item.vault != work));
+    assert_eq!(store.restore_backup(&contents).unwrap().added, 0);
+    drop(store);
+    let store = VaultStore::unlock(&path, Unlock::Device(&device_key)).unwrap();
+    assert_eq!(store.vaults().len(), 2);
+    assert!(store.vault(work).is_none());
+    let restored: Vec<&str> = store
+        .vaults()
+        .iter()
+        .flat_map(|(vault, _)| store.entries(*vault).unwrap())
+        .filter_map(|(_, entry)| entry.issuer())
+        .collect();
+    assert_eq!(restored, ["Cloud"]);
+}

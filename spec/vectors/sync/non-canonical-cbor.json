@@ -1,0 +1,125 @@
+{
+  "confirmed_by": "Verified by obsidian-sync::cbor::validate_canonical and the independent Python CBOR decoder/encoder in spec/tools/check_vectors.py",
+  "description": "Canonical CBOR (RFC 8949 section 4.2) negative test vectors: valid control encodings plus unsorted map keys (same and different lengths), duplicate map keys, non-minimal unsigned/negative integer and length encodings, indefinite-length map/array/bytes/text, trailing bytes, floats (16/32/64-bit), null/undefined/unassigned simple values, and CBOR tags. Every negative row must be refused by obsidian-sync::cbor::validate_canonical and by spec/tools/check_vectors.py.",
+  "failures": [
+    {
+      "cbor_hex": "a2616201616102",
+      "error": "non_canonical",
+      "name": "unsorted map keys (same length: b before a)"
+    },
+    {
+      "cbor_hex": "a262616101616202",
+      "error": "non_canonical",
+      "name": "unsorted map keys (length order: aa before b)"
+    },
+    {
+      "cbor_hex": "a2616101616102",
+      "error": "non_canonical",
+      "name": "duplicate map keys"
+    },
+    {
+      "cbor_hex": "1801",
+      "error": "non_canonical",
+      "name": "non-minimal unsigned integer (1 encoded with 1-byte argument)"
+    },
+    {
+      "cbor_hex": "190018",
+      "error": "non_canonical",
+      "name": "non-minimal unsigned integer (24 encoded with 2-byte argument)"
+    },
+    {
+      "cbor_hex": "1a00000100",
+      "error": "non_canonical",
+      "name": "non-minimal unsigned integer (0x100 encoded with 4-byte argument)"
+    },
+    {
+      "cbor_hex": "1b0000000000010000",
+      "error": "non_canonical",
+      "name": "non-minimal unsigned integer (0x10000 encoded with 8-byte argument)"
+    },
+    {
+      "cbor_hex": "3800",
+      "error": "non_canonical",
+      "name": "non-minimal negative integer (-1 encoded with 1-byte argument)"
+    },
+    {
+      "cbor_hex": "5801aa",
+      "error": "non_canonical",
+      "name": "non-minimal byte string length (1 byte encoded with 1-byte length)"
+    },
+    {
+      "cbor_hex": "bf616101ff",
+      "error": "non_canonical",
+      "name": "indefinite-length map"
+    },
+    {
+      "cbor_hex": "9f01ff",
+      "error": "non_canonical",
+      "name": "indefinite-length array"
+    },
+    {
+      "cbor_hex": "5f41aaff",
+      "error": "non_canonical",
+      "name": "indefinite-length byte string"
+    },
+    {
+      "cbor_hex": "7f6161ff",
+      "error": "non_canonical",
+      "name": "indefinite-length text string"
+    },
+    {
+      "cbor_hex": "a161610100",
+      "error": "non_canonical",
+      "name": "trailing byte after canonical map"
+    },
+    {
+      "cbor_hex": "f93c00",
+      "error": "non_canonical",
+      "name": "float16 (1.0)"
+    },
+    {
+      "cbor_hex": "fa3f800000",
+      "error": "non_canonical",
+      "name": "float32 (1.0)"
+    },
+    {
+      "cbor_hex": "fb3ff0000000000000",
+      "error": "non_canonical",
+      "name": "float64 (1.0)"
+    },
+    {
+      "cbor_hex": "f6",
+      "error": "non_canonical",
+      "name": "null simple value"
+    },
+    {
+      "cbor_hex": "f7",
+      "error": "non_canonical",
+      "name": "undefined simple value"
+    },
+    {
+      "cbor_hex": "e0",
+      "error": "non_canonical",
+      "name": "unassigned simple value (0)"
+    },
+    {
+      "cbor_hex": "c06161",
+      "error": "non_canonical",
+      "name": "CBOR tag (major type 6)"
+    }
+  ],
+  "valid": [
+    {
+      "cbor_hex": "a261610162616102",
+      "name": "canonical map with sorted keys"
+    },
+    {
+      "cbor_hex": "8300f4f5",
+      "name": "canonical nested array and bools"
+    },
+    {
+      "cbor_hex": "82181820",
+      "name": "canonical minimal 24 and negative int"
+    }
+  ]
+}

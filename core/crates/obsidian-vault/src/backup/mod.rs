@@ -1,0 +1,1703 @@
+use obsidian_crypto::{
+    Argon2Profile, ENCAPPED_KEY_LEN, KEY_LEN, NONCE_LEN, Nonce, Purpose, RecoveryKey, SealedKey,
+    SealingPublicKey, SubKey, Suite, SymmetricKey, TAG_LEN, WRAPPED_KEY_LEN, seal_key,
+};
+use serde::{Deserialize, Serialize};
+use serde_bytes::{ByteArray, ByteBuf};
+use zeroize::Zeroizing;
+
+use crate::cbor::{SecretBytes, decode_canonical, encode, encode_secret};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+
+use crate::model::duplicates::account_key;
+
+use crate::store::{Change, after_last, next_position, unix_now};
+use crate::{
+    Entry, Existing, FORMAT_VERSION, Folder, ID_LEN, ItemId, Match, PasswordSlot, PasswordTarget,
+    Unlock, Vault, VaultError, VaultId, VaultKind, VaultStore, classify,
+};
+
+pub const BACKUP_LABEL: &str = "obsidian/v1/backup";
+pub const BACKUP_SEAL_INFO: &[u8] = b"obsidian/v1/backup-recovery-seal";
+pub const MAX_BACKUP_LEN: usize = 16 * 1024 * 1024;
+
+pub(crate) fn derive_backup_auth(recovery_key: &RecoveryKey) -> Zeroizing<[u8; KEY_LEN]> {
+    recovery_key
+        .key()
+        .derive(Purpose::BackupAuth)
+        .mac_bytes()
+        .expect("backup-auth is a MAC purpose")
+}
+
+pub enum BackupProtection<'a> {
+    RecoveryKey,
+    Password(&'a [u8]),
+    RecoveryKeyAndPassword(&'a [u8]),
+}
+
+pub enum BackupUnlock<'a> {
+    RecoveryKey(&'a RecoveryKey),
+    Password(&'a [u8]),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BackupFile {
+    created: u64,
+    recovery: Option<SealedKey>,
+    password: Option<PasswordSlot>,
+    mac: Option<[u8; KEY_LEN]>,
+    nonce: Nonce,
+    ciphertext: Vec<u8>,
+}
+
+pub struct BackupContents {
+    personal: VaultId,
+    vaults: Vec<BackupVault>,
+}
+
+pub struct BackupVault {
+    id: VaultId,
+    vault: Vault,
+    folders: Vec<(ItemId, Folder)>,
+    entries: Vec<(ItemId, Entry)>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RestoreOutcome {
+    Added,
+    AlreadyHere,
+    DifferentKey,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RestoreItem {
+    pub vault: VaultId,
+    pub item: ItemId,
+    pub vault_name: String,
+    pub folder_name: Option<String>,
+    pub issuer: Option<String>,
+    pub account: String,
+    pub name: Option<String>,
+    pub outcome: RestoreOutcome,
+    pub matches: Vec<Existing>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct RestoreReport {
+    pub vaults_created: usize,
+    pub folders_created: usize,
+    pub added: usize,
+    pub duplicates: usize,
+    pub seed_swaps: usize,
+    pub items: Vec<RestoreItem>,
+}
+
+pub struct RestorePreview {
+    instance: [u8; ID_LEN],
+    revision: u64,
+    changes: Vec<Change>,
+    report: RestoreReport,
+}
+
+impl RestorePreview {
+    pub fn report(&self) -> &RestoreReport {
+        &self.report
+    }
+
+    #[cfg(feature = "fuzzing")]
+    pub(crate) fn planned_entries(&self) -> usize {
+        self.changes
+            .iter()
+            .filter(|change| matches!(change, Change::Entry(..)))
+            .count()
+    }
+}
+
+impl BackupFile {
+    pub(crate) fn seal(
+        plaintext: &[u8],
+        recovery: Option<&SealingPublicKey>,
+        password: Option<&[u8]>,
+        created: u64,
+        backup_auth: Option<&[u8; KEY_LEN]>,
+    ) -> Result<Self, VaultError> {
+        if recovery.is_none() && password.is_none() {
+            return Err(VaultError::NoRecoveryKey);
+        }
+        if recovery.is_some() != backup_auth.is_some() {
+            return Err(VaultError::InvalidField);
+        }
+        let backup_key = SymmetricKey::generate()?;
+        let aad = header_aad(created);
+        let recovery = recovery
+            .map(|public| seal_key(public, BACKUP_SEAL_INFO, &aad, &backup_key))
+            .transpose()?;
+        let password = password
+            .map(|password| {
+                PasswordSlot::seal(
+                    password,
+                    Argon2Profile::Standard,
+                    PasswordTarget::BackupKey,
+                    &backup_key,
+                )
+            })
+            .transpose()?;
+        let nonce = Nonce::generate()?;
+        let ciphertext =
+            obsidian_crypto::encrypt(&backup_key.derive(Purpose::Backup), &nonce, &aad, plaintext)?;
+        let mac = backup_auth
+            .map(|auth| {
+                SubKey::from_mac_bytes(Purpose::BackupAuth, auth).and_then(|key| key.mac(plaintext))
+            })
+            .transpose()?;
+        Ok(Self {
+            created,
+            recovery,
+            password,
+            mac,
+            nonce,
+            ciphertext,
+        })
+    }
+
+    pub fn created(&self) -> u64 {
+        self.created
+    }
+
+    pub fn has_recovery_slot(&self) -> bool {
+        self.recovery.is_some()
+    }
+
+    pub fn has_password_slot(&self) -> bool {
+        self.password.is_some()
+    }
+
+    pub fn to_bytes(&self) -> Vec<u8> {
+        encode(&WireBackup {
+            v: FORMAT_VERSION,
+            ct: ByteBuf::from(self.ciphertext.clone()),
+            mac: self.mac.map(ByteArray::new),
+            nonce: ByteArray::new(*self.nonce.as_bytes()),
+            suite: Suite::One.id(),
+            created: self.created,
+            password: self.password.map(|slot| ByteBuf::from(slot.to_cbor())),
+            recovery: self.recovery.map(|sealed| WireRecoverySlot {
+                ct: ByteArray::new(sealed.ciphertext),
+                enc: ByteArray::new(sealed.encapped),
+            }),
+        })
+    }
+
+    pub fn from_bytes(bytes: &[u8]) -> Result<Self, VaultError> {
+        let wire: WireBackup = decode_canonical(bytes, MAX_BACKUP_LEN)?;
+        if wire.v != FORMAT_VERSION {
+            return Err(VaultError::UnsupportedVersion);
+        }
+        Suite::from_id(wire.suite).ok_or(VaultError::UnsupportedSuite)?;
+        if wire.ct.len() < TAG_LEN
+            || (wire.password.is_none() && wire.recovery.is_none())
+            || wire.recovery.is_some() != wire.mac.is_some()
+        {
+            return Err(VaultError::Malformed);
+        }
+        Ok(Self {
+            created: wire.created,
+            recovery: wire.recovery.map(|slot| SealedKey {
+                encapped: slot.enc.into_array(),
+                ciphertext: slot.ct.into_array(),
+            }),
+            password: wire
+                .password
+                .map(|slot| PasswordSlot::from_cbor(&slot))
+                .transpose()?,
+            mac: wire.mac.map(ByteArray::into_array),
+            nonce: Nonce::from_bytes(wire.nonce.into_array()),
+            ciphertext: wire.ct.into_vec(),
+        })
+    }
+
+    pub fn open(&self, unlock: BackupUnlock<'_>) -> Result<BackupContents, VaultError> {
+        let aad = header_aad(self.created);
+        let (backup_key, recovery_key) = match unlock {
+            BackupUnlock::RecoveryKey(recovery_key) => (
+                recovery_key.sealing_key()?.open_key(
+                    BACKUP_SEAL_INFO,
+                    &aad,
+                    self.recovery.as_ref().ok_or(VaultError::NotFound)?,
+                )?,
+                Some(recovery_key),
+            ),
+            BackupUnlock::Password(password) => (
+                self.password
+                    .as_ref()
+                    .ok_or(VaultError::NotFound)?
+                    .open(password, PasswordTarget::BackupKey)?,
+                None,
+            ),
+        };
+        let plaintext = obsidian_crypto::decrypt(
+            &backup_key.derive(Purpose::Backup),
+            &self.nonce,
+            &aad,
+            &self.ciphertext,
+        )
+        .map_err(|_| VaultError::Damaged)?;
+        if let Some(recovery_key) = recovery_key {
+            let tag = self.mac.ok_or(VaultError::Tampered)?;
+            recovery_key
+                .key()
+                .derive(Purpose::BackupAuth)
+                .verify(plaintext.as_bytes(), &tag)
+                .map_err(|_| VaultError::Tampered)?;
+        }
+        BackupContents::from_cbor(plaintext.as_bytes()).map_err(|error| match error {
+            VaultError::UnsupportedVersion | VaultError::UnsupportedSuite => error,
+            _ => VaultError::Damaged,
+        })
+    }
+}
+
+impl BackupContents {
+    pub fn vaults(&self) -> &[BackupVault] {
+        &self.vaults
+    }
+
+    pub(crate) fn to_cbor(&self) -> Zeroizing<Vec<u8>> {
+        let mut capacity = 64;
+        let item = |id: &ItemId, record: Zeroizing<Vec<u8>>, capacity: &mut usize| {
+            *capacity += record.len() + ID_LEN + 16;
+            WireItem {
+                id: ByteArray::new(id.0),
+                record: SecretBytes(record),
+            }
+        };
+        let vaults = self
+            .vaults
+            .iter()
+            .map(|vault| {
+                let meta = vault.vault.meta_to_cbor();
+                capacity += meta.len() + ID_LEN + 32;
+                WireVault {
+                    id: ByteArray::new(vault.id.0),
+                    meta: SecretBytes(meta),
+                    entries: vault
+                        .entries
+                        .iter()
+                        .map(|(id, entry)| item(id, entry.to_cbor(), &mut capacity))
+                        .collect(),
+                    folders: vault
+                        .folders
+                        .iter()
+                        .map(|(id, folder)| {
+                            item(id, Zeroizing::new(folder.to_cbor()), &mut capacity)
+                        })
+                        .collect(),
+                }
+            })
+            .collect();
+        encode_secret(
+            &WireContents {
+                vaults,
+                personal: ByteArray::new(self.personal.0),
+            },
+            capacity,
+        )
+    }
+
+    pub(crate) fn from_cbor(bytes: &[u8]) -> Result<Self, VaultError> {
+        let wire: WireContents = decode_canonical(bytes, MAX_BACKUP_LEN)?;
+        let vaults = wire
+            .vaults
+            .into_iter()
+            .map(|vault| {
+                Ok(BackupVault {
+                    id: VaultId(vault.id.into_array()),
+                    vault: Vault::from_meta_cbor(VaultKind::Personal, &vault.meta.0)?,
+                    folders: vault
+                        .folders
+                        .into_iter()
+                        .map(|item| {
+                            Ok((
+                                ItemId(item.id.into_array()),
+                                Folder::from_cbor(&item.record.0)?,
+                            ))
+                        })
+                        .collect::<Result<_, VaultError>>()?,
+                    entries: vault
+                        .entries
+                        .into_iter()
+                        .map(|item| {
+                            Ok((
+                                ItemId(item.id.into_array()),
+                                Entry::from_cbor(&item.record.0)?,
+                            ))
+                        })
+                        .collect::<Result<_, VaultError>>()?,
+                })
+            })
+            .collect::<Result<Vec<BackupVault>, VaultError>>()?;
+        if vaults
+            .iter()
+            .any(|vault| vault.entries.len() > crate::MAX_VAULT_ENTRIES)
+        {
+            return Err(VaultError::TooLarge);
+        }
+        let mut vault_ids = BTreeSet::new();
+        for vault in &vaults {
+            let mut items = BTreeSet::new();
+            let unique_items = vault
+                .folders
+                .iter()
+                .map(|(id, _)| id)
+                .chain(vault.entries.iter().map(|(id, _)| id))
+                .all(|id| items.insert(*id));
+            if !vault_ids.insert(vault.id) || !unique_items {
+                return Err(VaultError::InvalidField);
+            }
+        }
+        Ok(Self {
+            personal: VaultId(wire.personal.into_array()),
+            vaults,
+        })
+    }
+}
+
+impl BackupVault {
+    pub fn id(&self) -> VaultId {
+        self.id
+    }
+
+    pub fn vault(&self) -> &Vault {
+        &self.vault
+    }
+
+    pub fn folders(&self) -> &[(ItemId, Folder)] {
+        &self.folders
+    }
+
+    pub fn entries(&self) -> &[(ItemId, Entry)] {
+        &self.entries
+    }
+}
+
+impl VaultStore {
+    pub fn create_backup(
+        &self,
+        protection: BackupProtection<'_>,
+        credential: Option<Unlock<'_>>,
+    ) -> Result<Vec<u8>, VaultError> {
+        self.check_current()?;
+        let (recovery, backup_auth) = match protection {
+            BackupProtection::Password(_) => (None, None),
+            BackupProtection::RecoveryKey | BackupProtection::RecoveryKeyAndPassword(_) => (
+                Some(self.recovery_public().ok_or(VaultError::NoRecoveryKey)?),
+                Some(self.backup_auth().ok_or(VaultError::Tampered)?),
+            ),
+        };
+        let password = match protection {
+            BackupProtection::RecoveryKey => None,
+            BackupProtection::Password(password)
+            | BackupProtection::RecoveryKeyAndPassword(password) => Some(password),
+        };
+        let verified = credential.is_some();
+        if let Some(credential) = credential {
+            self.reauthenticate(credential)?;
+        }
+        if let Some(password) = password {
+            if self.has_master_password()? {
+                self.reauthenticate(Unlock::Password(password))?;
+            } else if verified {
+                crate::keys::require_strength(password)?;
+            } else {
+                return Err(VaultError::CredentialRequired);
+            }
+        }
+        let contents = self.backup_contents()?;
+        Ok(BackupFile::seal(
+            &contents.to_cbor(),
+            recovery.as_ref(),
+            password,
+            unix_now(),
+            backup_auth.as_deref(),
+        )?
+        .to_bytes())
+    }
+
+    fn backup_contents(&self) -> Result<BackupContents, VaultError> {
+        let vaults = self
+            .vaults()
+            .into_iter()
+            .filter(|(_, vault)| vault.kind() == VaultKind::Personal)
+            .map(|(id, vault)| {
+                let state = self.state(id)?;
+                Ok(BackupVault {
+                    id,
+                    vault: vault.clone(),
+                    folders: state
+                        .folders
+                        .iter()
+                        .map(|(item, sealed)| (*item, sealed.value.clone()))
+                        .collect(),
+                    entries: state
+                        .entries
+                        .iter()
+                        .filter(|(_, sealed)| sealed.value.trashed().is_none())
+                        .map(|(item, sealed)| Ok((*item, sealed.value.duplicate()?)))
+                        .collect::<Result<_, VaultError>>()?,
+                })
+            })
+            .collect::<Result<_, VaultError>>()?;
+        Ok(BackupContents {
+            personal: self.personal_vault(),
+            vaults,
+        })
+    }
+
+    pub fn restore_backup(
+        &mut self,
+        contents: &BackupContents,
+    ) -> Result<RestoreReport, VaultError> {
+        let preview = self.preview_restore(contents)?;
+        self.apply_restore(preview)
+    }
+
+    pub fn apply_restore(&mut self, preview: RestorePreview) -> Result<RestoreReport, VaultError> {
+        if preview.instance != self.instance || preview.revision != self.revision {
+            return Err(VaultError::PreviewOutdated);
+        }
+        self.apply(preview.changes)?;
+        Ok(preview.report)
+    }
+
+    pub fn preview_restore(&self, contents: &BackupContents) -> Result<RestorePreview, VaultError> {
+        let mut report = RestoreReport::default();
+        let mut changes = Vec::new();
+        let mut next_vault_order = match self.vaults().last() {
+            Some((_, vault)) => next_position(vault.order())?,
+            None => 0,
+        };
+        let mut favourites: Vec<(u64, usize, ItemId)> = contents
+            .vaults
+            .iter()
+            .enumerate()
+            .flat_map(|(index, vault)| {
+                vault.entries.iter().filter_map(move |(id, entry)| {
+                    entry.favourite().map(|position| (position, index, *id))
+                })
+            })
+            .collect();
+        favourites.sort();
+        let mut next_favourite = after_last(
+            self.vaults
+                .values()
+                .flat_map(|state| state.entries.values())
+                .filter_map(|sealed| sealed.value.favourite()),
+        )?;
+        let mut favourite_positions = BTreeMap::new();
+        for (_, index, id) in favourites {
+            favourite_positions.insert((index, id), next_favourite);
+            next_favourite = next_position(next_favourite)?;
+        }
+        let mut targets = BTreeSet::new();
+        for (index, backup) in contents.vaults.iter().enumerate() {
+            let target = if backup.id == contents.personal {
+                self.personal_vault()
+            } else if self.vaults.contains_key(&backup.id) {
+                backup.id
+            } else {
+                self.restored_vault_id(backup.id)?
+            };
+            if !targets.insert(target) {
+                return Err(VaultError::InvalidField);
+            }
+            let existing = self.vaults.get(&target);
+            if existing.is_some_and(|state| state.vault.kind() != VaultKind::Personal) {
+                return Err(VaultError::OrganisationVault);
+            }
+            let vault_name = existing
+                .map_or(backup.vault.name(), |state| state.vault.name())
+                .to_owned();
+            let backup_folders: HashMap<ItemId, &Folder> = backup
+                .folders
+                .iter()
+                .map(|(id, folder)| (*id, folder))
+                .collect();
+            let folder_name = |folder: Option<ItemId>| {
+                let folder = folder?;
+                existing
+                    .and_then(|state| state.folders.get(&folder))
+                    .map(|sealed| sealed.value.name())
+                    .or_else(|| backup_folders.get(&folder).map(|folder| folder.name()))
+                    .map(str::to_owned)
+            };
+            if existing.is_none() {
+                let mut vault = backup.vault.clone();
+                vault.set_order(next_vault_order);
+                next_vault_order = next_position(next_vault_order)?;
+                changes.push(Change::Vault(target, vault));
+                report.vaults_created += 1;
+            }
+            let mut taken: BTreeSet<ItemId> = existing
+                .map(|state| {
+                    state
+                        .entries
+                        .keys()
+                        .chain(state.folders.keys())
+                        .copied()
+                        .collect()
+                })
+                .unwrap_or_default();
+            let mut parents: BTreeMap<ItemId, Option<ItemId>> = existing
+                .map(|state| {
+                    state
+                        .folders
+                        .iter()
+                        .map(|(id, sealed)| (*id, sealed.value.parent()))
+                        .collect()
+                })
+                .unwrap_or_default();
+            let mut restored = Vec::new();
+            for (id, folder) in &backup.folders {
+                if taken.insert(*id) {
+                    parents.insert(*id, folder.parent());
+                    restored.push((*id, folder));
+                }
+            }
+            restored.sort_by_key(|(id, folder)| (folder.order(), *id));
+            let mut next_sibling: BTreeMap<Option<ItemId>, u64> = BTreeMap::new();
+            for (id, folder) in restored {
+                if let Some(parent) = folder.parent() {
+                    match parents.get(&parent) {
+                        _ if parent == id => return Err(VaultError::FolderDepth),
+                        None => return Err(VaultError::NotFound),
+                        Some(Some(_)) => return Err(VaultError::FolderDepth),
+                        Some(None) => {}
+                    }
+                }
+                let position = match next_sibling.get(&folder.parent()) {
+                    Some(position) => *position,
+                    None => after_last(
+                        existing
+                            .into_iter()
+                            .flat_map(|state| state.folders.values())
+                            .filter(|sealed| sealed.value.parent() == folder.parent())
+                            .map(|sealed| sealed.value.order()),
+                    )?,
+                };
+                next_sibling.insert(folder.parent(), next_position(position)?);
+                let mut folder = folder.clone();
+                folder.set_order(position);
+                changes.push(Change::Folder(target, id, folder));
+                report.folders_created += 1;
+            }
+            let mut present: HashMap<_, Vec<_>> = HashMap::new();
+            for (id, sealed) in existing.into_iter().flat_map(|state| &state.entries) {
+                present
+                    .entry(account_key(sealed.value.otp()))
+                    .or_default()
+                    .push((*id, &sealed.value, true));
+            }
+            let mut next_order = self.next_entry_order(target)?;
+            let mut entries: Vec<_> = backup.entries.iter().collect();
+            entries.sort_by_key(|(id, entry)| (entry.order(), *id));
+            for (id, entry) in entries {
+                let found = |item: ItemId, entry: &Entry| Existing {
+                    item,
+                    in_trash: entry.trashed().is_some(),
+                };
+                let key = account_key(entry.otp());
+                let same_account = present.get(&key).map(Vec::as_slice).unwrap_or_default();
+                let (outcome, matches) = if taken.insert(*id) {
+                    let duplicate = same_account.iter().find(|(_, other, _)| {
+                        classify(other.otp(), entry.otp()) == Match::Duplicate
+                    });
+                    let swaps = |stored: bool| -> Vec<Existing> {
+                        same_account
+                            .iter()
+                            .filter(|(_, other, in_store)| {
+                                *in_store == stored
+                                    && classify(other.otp(), entry.otp()) == Match::PossibleSeedSwap
+                            })
+                            .map(|(item, other, _)| found(*item, other))
+                            .collect()
+                    };
+                    let stored_swaps = swaps(true);
+                    match duplicate {
+                        Some((item, other, _)) => {
+                            (RestoreOutcome::AlreadyHere, vec![found(*item, other)])
+                        }
+                        None if !stored_swaps.is_empty() => {
+                            (RestoreOutcome::DifferentKey, stored_swaps)
+                        }
+                        None => (RestoreOutcome::Added, swaps(false)),
+                    }
+                } else {
+                    let same_id = existing
+                        .and_then(|state| state.entries.get(id))
+                        .map(|sealed| found(*id, &sealed.value));
+                    (RestoreOutcome::AlreadyHere, same_id.into_iter().collect())
+                };
+                match outcome {
+                    RestoreOutcome::AlreadyHere => report.duplicates += 1,
+                    RestoreOutcome::DifferentKey => report.seed_swaps += 1,
+                    RestoreOutcome::Added => {
+                        let mut restored = entry.duplicate()?;
+                        restored.set_order(next_order);
+                        next_order = next_position(next_order)?;
+                        restored.set_favourite(favourite_positions.get(&(index, *id)).copied());
+                        changes.push(Change::Entry(target, *id, Box::new(restored)));
+                        present.entry(key).or_default().push((*id, entry, false));
+                        report.added += 1;
+                    }
+                }
+                report.items.push(RestoreItem {
+                    vault: target,
+                    item: *id,
+                    vault_name: vault_name.clone(),
+                    folder_name: folder_name(entry.folder()),
+                    issuer: entry.issuer().map(str::to_owned),
+                    account: entry.account().to_owned(),
+                    name: entry.name().map(str::to_owned),
+                    outcome,
+                    matches,
+                });
+            }
+        }
+        Ok(RestorePreview {
+            instance: self.instance,
+            revision: self.revision,
+            changes,
+            report,
+        })
+    }
+}
+
+pub(crate) fn derive_restored_vault_id(
+    user_key: &SymmetricKey,
+    backup: VaultId,
+    retired: impl Fn(VaultId) -> bool,
+) -> Result<VaultId, VaultError> {
+    let key = user_key.derive(Purpose::RestoredVault);
+    let mut attempt = 0u64;
+    loop {
+        let digest = key.mac(&encode(&(ByteArray::new(backup.0), attempt)))?;
+        let mut id = [0; ID_LEN];
+        id.copy_from_slice(&digest[..ID_LEN]);
+        if !retired(VaultId(id)) {
+            return Ok(VaultId(id));
+        }
+        attempt = next_position(attempt)?;
+    }
+}
+
+fn header_aad(created: u64) -> Vec<u8> {
+    encode(&(BACKUP_LABEL, FORMAT_VERSION, Suite::One.id(), created))
+}
+
+#[derive(Serialize, Deserialize)]
+struct WireBackup {
+    v: u64,
+    ct: ByteBuf,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    mac: Option<ByteArray<KEY_LEN>>,
+    nonce: ByteArray<NONCE_LEN>,
+    suite: u64,
+    created: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    password: Option<ByteBuf>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    recovery: Option<WireRecoverySlot>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct WireRecoverySlot {
+    ct: ByteArray<WRAPPED_KEY_LEN>,
+    enc: ByteArray<ENCAPPED_KEY_LEN>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct WireContents {
+    vaults: Vec<WireVault>,
+    personal: ByteArray<ID_LEN>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct WireVault {
+    id: ByteArray<ID_LEN>,
+    meta: SecretBytes,
+    entries: Vec<WireItem>,
+    folders: Vec<WireItem>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct WireItem {
+    id: ByteArray<ID_LEN>,
+    record: SecretBytes,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tests::error_name;
+
+    #[derive(serde::Deserialize)]
+    struct Vectors {
+        recovery_key: String,
+        password_hex: String,
+        personal_vault_id_hex: String,
+        contents_hex: String,
+        entry_item_id_hex: String,
+        entry_record_hex: String,
+        folder_record_hex: String,
+        backup_hex: String,
+        recovery_only_backup_hex: String,
+        backup_auth_hex: String,
+        mac_hex: String,
+        decode_failures: Vec<Failure>,
+        open_failures: Vec<OpenFailure>,
+    }
+
+    #[derive(serde::Deserialize)]
+    struct Failure {
+        name: String,
+        backup_hex: String,
+        error: String,
+    }
+
+    #[derive(serde::Deserialize)]
+    struct OpenFailure {
+        name: String,
+        backup_hex: String,
+        error: Option<String>,
+    }
+
+    fn vectors() -> Vectors {
+        serde_json::from_str(include_str!(
+            "../../../../../spec/vectors/vault/backup.json"
+        ))
+        .unwrap()
+    }
+
+    fn file(text: &str) -> BackupFile {
+        BackupFile::from_bytes(&hex::decode(text).unwrap()).unwrap()
+    }
+
+    fn check_contents(vectors: &Vectors, contents: &BackupContents) {
+        assert_eq!(
+            hex::encode(contents.to_cbor().as_slice()),
+            vectors.contents_hex
+        );
+        assert_eq!(
+            hex::encode(contents.personal.0),
+            vectors.personal_vault_id_hex
+        );
+        let names: Vec<_> = contents
+            .vaults()
+            .iter()
+            .map(|vault| vault.vault().name())
+            .collect();
+        assert_eq!(names, ["Personal", "Calder Works"]);
+        let personal = &contents.vaults()[0];
+        assert_eq!(
+            hex::encode(personal.entries()[0].0.0),
+            vectors.entry_item_id_hex
+        );
+        assert_eq!(
+            hex::encode(personal.entries()[0].1.to_cbor().as_slice()),
+            vectors.entry_record_hex
+        );
+        assert_eq!(
+            hex::encode(personal.folders()[0].1.to_cbor()),
+            vectors.folder_record_hex
+        );
+    }
+
+    #[test]
+    fn the_shared_backup_opens_with_the_recovery_key_and_the_password() {
+        let vectors = vectors();
+        let recovery_key = RecoveryKey::parse(&vectors.recovery_key).unwrap();
+        assert_eq!(
+            hex::encode(*derive_backup_auth(&recovery_key)),
+            vectors.backup_auth_hex
+        );
+        let contents = hex::decode(&vectors.contents_hex).unwrap();
+        let backup_auth: [u8; KEY_LEN] = hex::decode(&vectors.backup_auth_hex)
+            .unwrap()
+            .try_into()
+            .unwrap();
+        let mac = SubKey::from_mac_bytes(Purpose::BackupAuth, &backup_auth)
+            .unwrap()
+            .mac(&contents)
+            .unwrap();
+        assert_eq!(hex::encode(mac), vectors.mac_hex);
+        let backup = file(&vectors.backup_hex);
+        assert_eq!(hex::encode(backup.to_bytes()), vectors.backup_hex);
+        assert!(backup.has_recovery_slot() && backup.has_password_slot());
+        check_contents(
+            &vectors,
+            &backup
+                .open(BackupUnlock::RecoveryKey(&recovery_key))
+                .unwrap(),
+        );
+        let password = hex::decode(&vectors.password_hex).unwrap();
+        check_contents(
+            &vectors,
+            &backup.open(BackupUnlock::Password(&password)).unwrap(),
+        );
+        assert!(
+            backup
+                .open(BackupUnlock::Password(b"wrong password"))
+                .is_err()
+        );
+        assert!(
+            backup
+                .open(BackupUnlock::RecoveryKey(&RecoveryKey::generate().unwrap()))
+                .is_err()
+        );
+        let recovery_only = file(&vectors.recovery_only_backup_hex);
+        assert!(!recovery_only.has_password_slot());
+        assert_eq!(
+            recovery_only.open(BackupUnlock::Password(&password)).err(),
+            Some(VaultError::NotFound)
+        );
+        check_contents(
+            &vectors,
+            &recovery_only
+                .open(BackupUnlock::RecoveryKey(&recovery_key))
+                .unwrap(),
+        );
+    }
+
+    #[test]
+    fn malformed_and_tampered_backups_are_rejected() {
+        let vectors = vectors();
+        for case in &vectors.decode_failures {
+            let error = BackupFile::from_bytes(&hex::decode(&case.backup_hex).unwrap())
+                .err()
+                .unwrap_or_else(|| panic!("accepted {}", case.name));
+            assert_eq!(error_name(error), case.error, "{}", case.name);
+        }
+        let recovery_key = RecoveryKey::parse(&vectors.recovery_key).unwrap();
+        assert!(
+            vectors
+                .open_failures
+                .iter()
+                .any(|case| case.name == "bad mac")
+        );
+        for case in &vectors.open_failures {
+            let error = file(&case.backup_hex)
+                .open(BackupUnlock::RecoveryKey(&recovery_key))
+                .err()
+                .unwrap_or_else(|| panic!("opened {}", case.name));
+            if let Some(expected) = &case.error {
+                assert_eq!(error_name(error), expected, "{}", case.name);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod restored_ids {
+    use super::*;
+    use serde_json::{Value, json};
+
+    const BACKUP_VAULT: VaultId = VaultId([0xa1; ID_LEN]);
+
+    fn user_key() -> SymmetricKey {
+        SymmetricKey::from_bytes([0x55; 32])
+    }
+
+    pub(super) fn render() -> Value {
+        let first = derive_restored_vault_id(&user_key(), BACKUP_VAULT, |_| false).unwrap();
+        let second = derive_restored_vault_id(&user_key(), BACKUP_VAULT, |id| id == first).unwrap();
+        json!({
+            "description": "Restored vault ids: the first 16 bytes of HMAC-SHA-256 under the User Key subkey HKDF-SHA-256(user key, \"obsidian/v1/restored-vault\") over the deterministic CBOR array [backup vault id, attempt], with attempt counting up from 0 past every retired id",
+            "confirmed_by": "HKDF, HMAC and the CBOR message rebuilt with the Python standard library in spec/tools/check_vectors.py",
+            "user_key_hex": hex::encode([0x55u8; 32]),
+            "backup_vault_id_hex": hex::encode(BACKUP_VAULT.0),
+            "cases": [
+                {"retired_hex": [], "id_hex": hex::encode(first.0)},
+                {"retired_hex": [hex::encode(first.0)], "id_hex": hex::encode(second.0)},
+            ],
+        })
+    }
+
+    #[test]
+    fn restored_ids_match_the_shared_vectors() {
+        let vectors: Value = serde_json::from_str(include_str!(
+            "../../../../../spec/vectors/vault/restored-vault.json"
+        ))
+        .unwrap();
+        assert_eq!(render(), vectors);
+    }
+
+    #[test]
+    fn restored_ids_depend_on_the_user_key() {
+        let other = SymmetricKey::from_bytes([0x56; 32]);
+        assert_ne!(
+            derive_restored_vault_id(&user_key(), BACKUP_VAULT, |_| false),
+            derive_restored_vault_id(&other, BACKUP_VAULT, |_| false)
+        );
+    }
+}
+
+#[cfg(test)]
+mod restore_tests {
+    use super::*;
+    use crate::{EntryEdit, Protection};
+    use obsidian_otp::{Algorithm, Digits, OtpKind, OtpUri, Period, Secret};
+
+    fn otp(issuer: &str, account: &str, secret: &[u8], hotp: bool) -> OtpUri {
+        let kind = if hotp {
+            OtpKind::Hotp { counter: 42 }
+        } else {
+            OtpKind::Totp {
+                period: Period::DEFAULT,
+            }
+        };
+        OtpUri::new(
+            kind,
+            Secret::from_bytes(secret.to_vec()).unwrap(),
+            Algorithm::Sha512,
+            Digits::new(8).unwrap(),
+            Some(issuer.to_owned()),
+            account.to_owned(),
+        )
+        .unwrap()
+    }
+
+    type Snapshot = Vec<(
+        bool,
+        String,
+        u64,
+        Vec<(ItemId, Vec<u8>)>,
+        Vec<(ItemId, Vec<u8>)>,
+    )>;
+
+    fn snapshot(store: &VaultStore, personal: VaultId) -> Snapshot {
+        store
+            .vaults()
+            .into_iter()
+            .map(|(id, vault)| {
+                let state = store.state(id).unwrap();
+                (
+                    id == personal,
+                    vault.name().to_owned(),
+                    vault.order(),
+                    state
+                        .entries
+                        .iter()
+                        .filter(|(_, sealed)| sealed.value.trashed().is_none())
+                        .map(|(item, sealed)| (*item, sealed.value.to_cbor().to_vec()))
+                        .collect(),
+                    state
+                        .folders
+                        .iter()
+                        .map(|(item, sealed)| (*item, sealed.value.to_cbor()))
+                        .collect(),
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_backup_restores_identical_entries_into_a_clean_store() {
+        let directory = std::env::temp_dir().join(format!(
+            "obsidian-restore-{}",
+            hex::encode(obsidian_crypto::random_bytes::<8>().unwrap())
+        ));
+        std::fs::create_dir_all(&directory).unwrap();
+        let protection = Protection::Password(b"source password", Argon2Profile::Constrained);
+        let mut source = VaultStore::create(&directory.join("source.sqlite"), protection).unwrap();
+        let personal = source.personal_vault();
+        let client = source.create_vault("Calder Works").unwrap();
+        let folder = source.create_folder(personal, "Work", None).unwrap();
+        let child = source
+            .create_folder(personal, "Clients", Some(folder))
+            .unwrap();
+        let mut items = Vec::new();
+        for (index, (vault, issuer)) in [
+            (personal, "GitHub"),
+            (personal, "GitLab"),
+            (client, "Fastmail"),
+            (client, "Linear"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let crate::AddOutcome::Added(item) = source
+                .add_entry(
+                    vault,
+                    otp(
+                        issuer,
+                        "luna",
+                        format!("seed number {index}").as_bytes(),
+                        index % 2 == 1,
+                    ),
+                    false,
+                )
+                .unwrap()
+            else {
+                panic!("not added");
+            };
+            items.push((vault, item));
+        }
+        source
+            .edit_entry(personal, items[0].1, EntryEdit::Folder(Some(child)))
+            .unwrap();
+        source
+            .edit_entry(
+                personal,
+                items[1].1,
+                EntryEdit::Name(Some("Work GitLab".to_owned())),
+            )
+            .unwrap();
+        source
+            .edit_entry(
+                client,
+                items[2].1,
+                EntryEdit::Tags(vec!["billing".to_owned()]),
+            )
+            .unwrap();
+        source.set_favourite(client, items[3].1, true).unwrap();
+        source.reorder_entry(personal, items[1].1, 0).unwrap();
+        let recovery_key = source.create_recovery_key().unwrap();
+        let bytes = source
+            .create_backup(BackupProtection::RecoveryKey, None)
+            .unwrap();
+        let expected = snapshot(&source, personal);
+
+        let mut target = VaultStore::create(
+            &directory.join("target.sqlite"),
+            Protection::Password(b"target password", Argon2Profile::Constrained),
+        )
+        .unwrap();
+        let target_personal = target.personal_vault();
+        let contents = BackupFile::from_bytes(&bytes)
+            .unwrap()
+            .open(BackupUnlock::RecoveryKey(&recovery_key))
+            .unwrap();
+        target.restore_backup(&contents).unwrap();
+        let restored = snapshot(&target, target_personal);
+        assert!(restored == expected);
+        drop(target);
+        let reopened = VaultStore::unlock(
+            &directory.join("target.sqlite"),
+            crate::Unlock::Password(b"target password"),
+        )
+        .unwrap();
+        assert!(snapshot(&reopened, target_personal) == expected);
+        let restored_client = reopened.vaults()[1].0;
+        assert_ne!(restored_client, client);
+        assert_eq!(reopened.favourites(), [(restored_client, items[3].1)]);
+        std::fs::remove_dir_all(&directory).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod review_regressions {
+    use super::*;
+    use crate::{AddOutcome, Protection, Unlock};
+    use obsidian_otp::{Algorithm, Digits, OtpKind, OtpUri, Period, Secret};
+
+    fn otp(account: &str, secret: &[u8]) -> OtpUri {
+        OtpUri::new(
+            OtpKind::Totp {
+                period: Period::DEFAULT,
+            },
+            Secret::from_bytes(secret.to_vec()).unwrap(),
+            Algorithm::Sha1,
+            Digits::DEFAULT,
+            Some("GitHub".to_owned()),
+            account.to_owned(),
+        )
+        .unwrap()
+    }
+
+    struct Fixture {
+        directory: std::path::PathBuf,
+        path: std::path::PathBuf,
+        store: VaultStore,
+    }
+
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.directory);
+        }
+    }
+
+    fn fixture() -> Fixture {
+        let directory = std::env::temp_dir().join(format!(
+            "obsidian-review-{}",
+            hex::encode(obsidian_crypto::random_bytes::<8>().unwrap())
+        ));
+        std::fs::create_dir_all(&directory).unwrap();
+        let path = directory.join("vault.sqlite");
+        let store = VaultStore::create(
+            &path,
+            Protection::Password(b"plain test password", Argon2Profile::Constrained),
+        )
+        .unwrap();
+        Fixture {
+            directory,
+            path,
+            store,
+        }
+    }
+
+    fn added(outcome: AddOutcome) -> ItemId {
+        match outcome {
+            AddOutcome::Added(id) => id,
+            other => panic!("not added: {other:?}"),
+        }
+    }
+
+    fn personal_backup(
+        folders: Vec<(ItemId, Folder)>,
+        entries: Vec<(ItemId, Entry)>,
+    ) -> BackupContents {
+        BackupContents {
+            personal: VaultId([1; ID_LEN]),
+            vaults: vec![BackupVault {
+                id: VaultId([1; ID_LEN]),
+                vault: Vault::new(VaultKind::Personal, "Personal".to_owned(), 0).unwrap(),
+                folders,
+                entries,
+            }],
+        }
+    }
+
+    fn folder(name: &str, parent: Option<ItemId>) -> Folder {
+        Folder::new(name.to_owned(), parent, 0).unwrap()
+    }
+
+    #[test]
+    fn a_restored_folder_with_an_entry_id_leaves_the_entry_intact() {
+        let mut fixture = fixture();
+        let personal = fixture.store.personal_vault();
+        let item = added(
+            fixture
+                .store
+                .add_entry(personal, otp("luna", b"12345678901234567890"), false)
+                .unwrap(),
+        );
+        let report = fixture
+            .store
+            .restore_backup(&personal_backup(
+                vec![(item, folder("Harmless", None))],
+                Vec::new(),
+            ))
+            .unwrap();
+        assert_eq!(report, RestoreReport::default());
+        let reopened =
+            VaultStore::unlock(&fixture.path, Unlock::Password(b"plain test password")).unwrap();
+        assert_eq!(reopened.entry(personal, item).unwrap().account(), "luna");
+        assert!(reopened.folders(personal).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_restored_entry_with_a_folder_id_is_skipped() {
+        let mut fixture = fixture();
+        let personal = fixture.store.personal_vault();
+        let existing = fixture.store.create_folder(personal, "Work", None).unwrap();
+        let entry = Entry::new(otp("luna", b"12345678901234567890"), 1);
+        let report = fixture
+            .store
+            .restore_backup(&personal_backup(Vec::new(), vec![(existing, entry)]))
+            .unwrap();
+        assert_eq!((report.added, report.duplicates), (0, 1));
+        let shared = ItemId([5; ID_LEN]);
+        let report = fixture
+            .store
+            .restore_backup(&personal_backup(
+                vec![(shared, folder("Clients", None))],
+                vec![(shared, Entry::new(otp("bot", b"abcdefghijabcdefghij"), 1))],
+            ))
+            .unwrap();
+        assert_eq!(
+            (report.folders_created, report.added, report.duplicates),
+            (1, 0, 1)
+        );
+        let reopened =
+            VaultStore::unlock(&fixture.path, Unlock::Password(b"plain test password")).unwrap();
+        assert_eq!(reopened.folders(personal).unwrap().len(), 2);
+        assert!(reopened.entries(personal).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_record_never_changes_kind() {
+        let mut fixture = fixture();
+        let personal = fixture.store.personal_vault();
+        let item = added(
+            fixture
+                .store
+                .add_entry(personal, otp("luna", b"12345678901234567890"), false)
+                .unwrap(),
+        );
+        assert_eq!(
+            fixture
+                .store
+                .apply(vec![Change::Folder(
+                    personal,
+                    item,
+                    folder("Takeover", None)
+                )])
+                .err(),
+            Some(VaultError::InvalidField)
+        );
+        let fresh = ItemId([6; ID_LEN]);
+        assert_eq!(
+            fixture
+                .store
+                .apply(vec![
+                    Change::Folder(personal, fresh, folder("New", None)),
+                    Change::Entry(
+                        personal,
+                        fresh,
+                        Box::new(Entry::new(otp("x", b"abcdefghijabcdefghij"), 1))
+                    ),
+                ])
+                .err(),
+            Some(VaultError::InvalidField)
+        );
+        let reopened =
+            VaultStore::unlock(&fixture.path, Unlock::Password(b"plain test password")).unwrap();
+        assert!(reopened.entry(personal, item).is_ok());
+        assert!(reopened.folders(personal).unwrap().is_empty());
+    }
+
+    #[test]
+    fn invalid_restored_folders_refuse_the_whole_restore() {
+        let mut fixture = fixture();
+        let personal = fixture.store.personal_vault();
+        let top = ItemId([2; ID_LEN]);
+        let middle = ItemId([3; ID_LEN]);
+        let entry = (
+            ItemId([9; ID_LEN]),
+            Entry::new(otp("luna", b"12345678901234567890"), 1),
+        );
+        let cases = [
+            (
+                vec![(middle, folder("Orphan", Some(ItemId([8; ID_LEN]))))],
+                VaultError::NotFound,
+            ),
+            (
+                vec![
+                    (top, folder("Top", None)),
+                    (middle, folder("Middle", Some(top))),
+                    (ItemId([4; ID_LEN]), folder("Bottom", Some(middle))),
+                ],
+                VaultError::FolderDepth,
+            ),
+            (
+                vec![(middle, folder("Itself", Some(middle)))],
+                VaultError::FolderDepth,
+            ),
+        ];
+        for (folders, error) in cases {
+            let backup = personal_backup(folders, vec![(entry.0, entry.1.duplicate().unwrap())]);
+            assert_eq!(fixture.store.restore_backup(&backup).err(), Some(error));
+            assert!(fixture.store.folders(personal).unwrap().is_empty());
+            assert!(fixture.store.entries(personal).unwrap().is_empty());
+        }
+    }
+
+    #[test]
+    fn restored_positions_are_renumbered_so_maximal_values_never_get_in() {
+        let mut fixture = fixture();
+        let personal = fixture.store.personal_vault();
+        let existing = added(
+            fixture
+                .store
+                .add_entry(personal, otp("existing", b"xxxxxxxxxxxxxxxxxxxx"), false)
+                .unwrap(),
+        );
+        let mut maximal = Entry::new(otp("max", b"abcdefghijabcdefghij"), 1);
+        maximal.set_order(u64::MAX);
+        maximal.set_favourite(Some(u64::MAX));
+        let mut second = Entry::new(otp("second", b"bcdefghijabcdefghija"), 1);
+        second.set_order(u64::MAX - 1);
+        let mut top = folder("Max", None);
+        top.set_order(u64::MAX);
+        let (max_id, second_id) = (ItemId([7; ID_LEN]), ItemId([8; ID_LEN]));
+        fixture
+            .store
+            .restore_backup(&personal_backup(
+                vec![(ItemId([2; ID_LEN]), top)],
+                vec![(max_id, maximal), (second_id, second)],
+            ))
+            .unwrap();
+        let order: Vec<_> = fixture
+            .store
+            .entries(personal)
+            .unwrap()
+            .into_iter()
+            .map(|(id, entry)| (id, entry.order()))
+            .collect();
+        assert_eq!(order, [(existing, 0), (second_id, 1), (max_id, 2)]);
+        assert_eq!(
+            fixture.store.entry(personal, max_id).unwrap().favourite(),
+            Some(0)
+        );
+        assert_eq!(fixture.store.folders(personal).unwrap()[0].1.order(), 0);
+        let next = added(
+            fixture
+                .store
+                .add_entry(personal, otp("next", b"zzzzzzzzzzzzzzzzzzzz"), false)
+                .unwrap(),
+        );
+        assert_eq!(fixture.store.entry(personal, next).unwrap().order(), 3);
+        fixture.store.create_folder(personal, "Next", None).unwrap();
+        fixture.store.set_favourite(personal, next, true).unwrap();
+        assert_eq!(
+            fixture.store.entry(personal, next).unwrap().favourite(),
+            Some(1)
+        );
+        assert_eq!(
+            next_position(u64::MAX).err(),
+            Some(VaultError::InvalidField)
+        );
+        assert_eq!(
+            after_last([3, u64::MAX].into_iter()).err(),
+            Some(VaultError::InvalidField)
+        );
+    }
+
+    fn vault(
+        id: VaultId,
+        folders: Vec<(ItemId, Folder)>,
+        entries: Vec<(ItemId, Entry)>,
+    ) -> BackupVault {
+        BackupVault {
+            id,
+            vault: Vault::new(VaultKind::Personal, "Vault".to_owned(), 0).unwrap(),
+            folders,
+            entries,
+        }
+    }
+
+    #[test]
+    fn duplicate_vault_or_item_ids_in_backup_contents_are_rejected() {
+        let entry = || Entry::new(otp("luna", b"12345678901234567890"), 1);
+        let (first, second) = (VaultId([1; ID_LEN]), VaultId([2; ID_LEN]));
+        let item = ItemId([3; ID_LEN]);
+        let cases = [
+            vec![
+                vault(first, Vec::new(), Vec::new()),
+                vault(first, Vec::new(), Vec::new()),
+            ],
+            vec![vault(
+                first,
+                Vec::new(),
+                vec![(item, entry()), (item, entry())],
+            )],
+            vec![vault(
+                first,
+                vec![(item, folder("Work", None))],
+                vec![(item, entry())],
+            )],
+            vec![vault(
+                first,
+                vec![(item, folder("Work", None)), (item, folder("Home", None))],
+                Vec::new(),
+            )],
+        ];
+        for vaults in cases {
+            let encoded = BackupContents {
+                personal: first,
+                vaults,
+            }
+            .to_cbor();
+            assert_eq!(
+                BackupContents::from_cbor(&encoded).err(),
+                Some(VaultError::InvalidField)
+            );
+        }
+        let distinct = BackupContents {
+            personal: first,
+            vaults: vec![
+                vault(first, Vec::new(), vec![(item, entry())]),
+                vault(second, Vec::new(), vec![(item, entry())]),
+            ],
+        }
+        .to_cbor();
+        assert!(BackupContents::from_cbor(&distinct).is_ok());
+    }
+
+    #[test]
+    fn two_backup_vaults_mapping_to_one_target_refuse_the_restore() {
+        let mut fixture = fixture();
+        let personal = fixture.store.personal_vault();
+        let backup = BackupContents {
+            personal: VaultId([1; ID_LEN]),
+            vaults: vec![
+                vault(
+                    VaultId([1; ID_LEN]),
+                    Vec::new(),
+                    vec![(
+                        ItemId([4; ID_LEN]),
+                        Entry::new(otp("one", b"12345678901234567890"), 1),
+                    )],
+                ),
+                vault(
+                    personal,
+                    Vec::new(),
+                    vec![(
+                        ItemId([5; ID_LEN]),
+                        Entry::new(otp("two", b"abcdefghijabcdefghij"), 1),
+                    )],
+                ),
+            ],
+        };
+        assert_eq!(
+            fixture.store.restore_backup(&backup).err(),
+            Some(VaultError::InvalidField)
+        );
+        assert!(fixture.store.entries(personal).unwrap().is_empty());
+    }
+
+    #[test]
+    fn two_seeds_for_one_account_inside_a_backup_are_both_kept_and_flagged() {
+        let mut fixture = fixture();
+        let first = Entry::new(otp("luna", b"the first seed bytes"), 1);
+        let second = Entry::new(otp("luna", b"another seed entirely"), 2);
+        let contents = personal_backup(
+            Vec::new(),
+            vec![(ItemId([2; ID_LEN]), first), (ItemId([3; ID_LEN]), second)],
+        );
+        let report = fixture.store.restore_backup(&contents).unwrap();
+        assert_eq!((report.added, report.seed_swaps), (2, 0));
+        assert!(report.items[0].matches.is_empty());
+        assert_eq!(report.items[1].outcome, RestoreOutcome::Added);
+        assert_eq!(
+            report.items[1].matches,
+            vec![Existing {
+                item: ItemId([2; ID_LEN]),
+                in_trash: false
+            }]
+        );
+        let personal = fixture.store.personal_vault();
+        assert_eq!(fixture.store.entries(personal).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn a_vault_holds_at_most_the_entry_cap_in_a_store_and_in_a_backup() {
+        let mut fixture = fixture();
+        let entries = |count: usize| -> Vec<(ItemId, Entry)> {
+            (0..count)
+                .map(|index| {
+                    let mut id = [0; ID_LEN];
+                    id[..8].copy_from_slice(&(index as u64 + 1).to_be_bytes());
+                    let account = format!("account {index}");
+                    (
+                        ItemId(id),
+                        Entry::new(otp(&account, b"a shared test seed"), 1),
+                    )
+                })
+                .collect()
+        };
+        let over = personal_backup(Vec::new(), entries(crate::MAX_VAULT_ENTRIES + 1));
+        assert_eq!(
+            BackupContents::from_cbor(&over.to_cbor()).err(),
+            Some(VaultError::TooLarge)
+        );
+        assert_eq!(
+            fixture.store.restore_backup(&over).err(),
+            Some(VaultError::TooLarge)
+        );
+        let full = personal_backup(Vec::new(), entries(crate::MAX_VAULT_ENTRIES));
+        let full = BackupContents::from_cbor(&full.to_cbor()).unwrap();
+        assert_eq!(
+            fixture.store.restore_backup(&full).unwrap().added,
+            crate::MAX_VAULT_ENTRIES
+        );
+        let personal = fixture.store.personal_vault();
+        assert_eq!(
+            fixture
+                .store
+                .add_entry(personal, otp("one more", b"a shared test seed"), false)
+                .err(),
+            Some(VaultError::TooLarge)
+        );
+        let other = fixture.store.create_vault("Other").unwrap();
+        assert!(
+            fixture
+                .store
+                .add_entry(other, otp("one more", b"a shared test seed"), false)
+                .is_ok()
+        );
+    }
+}
+
+#[cfg(test)]
+mod authentication {
+    use super::*;
+    use crate::Protection;
+    use obsidian_otp::{Algorithm, Digits, OtpKind, OtpUri, Period, Secret};
+
+    fn otp(account: &str) -> OtpUri {
+        OtpUri::new(
+            OtpKind::Totp {
+                period: Period::DEFAULT,
+            },
+            Secret::from_bytes(b"12345678901234567890".to_vec()).unwrap(),
+            Algorithm::Sha1,
+            Digits::DEFAULT,
+            Some("GitHub".to_owned()),
+            account.to_owned(),
+        )
+        .unwrap()
+    }
+
+    struct Fixture {
+        directory: std::path::PathBuf,
+        store: VaultStore,
+    }
+
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.directory);
+        }
+    }
+
+    fn fixture() -> Fixture {
+        let directory = std::env::temp_dir().join(format!(
+            "obsidian-backup-auth-{}",
+            hex::encode(obsidian_crypto::random_bytes::<8>().unwrap())
+        ));
+        std::fs::create_dir_all(&directory).unwrap();
+        let store = VaultStore::create(
+            &directory.join("vault.sqlite"),
+            Protection::Password(b"plain test password", Argon2Profile::Constrained),
+        )
+        .unwrap();
+        Fixture { directory, store }
+    }
+
+    #[test]
+    fn a_backup_resealed_with_only_the_recovery_sealing_key_fails_before_preview() {
+        let mut fixture = fixture();
+        let recovery_key = fixture.store.create_recovery_key().unwrap();
+        fixture.store.mark_recovery_key_displayed().unwrap();
+        let personal = fixture.store.personal_vault();
+        let crate::AddOutcome::Added(_) = fixture
+            .store
+            .add_entry(personal, otp("luna"), false)
+            .unwrap()
+        else {
+            panic!("not added");
+        };
+        let honest = fixture
+            .store
+            .create_backup(BackupProtection::RecoveryKey, None)
+            .unwrap();
+        let honest = BackupFile::from_bytes(&honest).unwrap();
+        let contents = honest
+            .open(BackupUnlock::RecoveryKey(&recovery_key))
+            .unwrap();
+        assert_eq!(
+            fixture
+                .store
+                .preview_restore(&contents)
+                .unwrap()
+                .report()
+                .added,
+            0
+        );
+        let public = recovery_key.sealing_key().unwrap().public_key();
+        let forged_contents = BackupContents {
+            personal: VaultId([9; ID_LEN]),
+            vaults: vec![BackupVault {
+                id: VaultId([9; ID_LEN]),
+                vault: Vault::new(VaultKind::Personal, "Planted".to_owned(), 0).unwrap(),
+                folders: Vec::new(),
+                entries: vec![(ItemId([4; ID_LEN]), Entry::new(otp("planted"), 1))],
+            }],
+        };
+        let plaintext = forged_contents.to_cbor();
+        let forged = BackupFile::seal(
+            &plaintext,
+            Some(&public),
+            None,
+            honest.created(),
+            Some(&[0xab; KEY_LEN]),
+        )
+        .unwrap();
+        assert_eq!(
+            forged.open(BackupUnlock::RecoveryKey(&recovery_key)).err(),
+            Some(VaultError::Tampered)
+        );
+        let preview = fixture.store.preview_restore(&forged_contents).unwrap();
+        assert_eq!(preview.report().added, 1);
+        assert!(fixture.store.entries(personal).unwrap().len() == 1);
+        assert!(
+            fixture
+                .store
+                .entries(personal)
+                .unwrap()
+                .iter()
+                .all(|(_, entry)| entry.account() == "luna")
+        );
+    }
+
+    #[test]
+    fn a_password_backup_carries_no_authenticator_and_a_bad_mac_still_opens_with_the_password() {
+        let mut fixture = fixture();
+        let recovery_key = fixture.store.create_recovery_key().unwrap();
+        let password_only = fixture
+            .store
+            .create_backup(BackupProtection::Password(b"plain test password"), None)
+            .unwrap();
+        let value: ciborium::Value = ciborium::from_reader(password_only.as_slice()).unwrap();
+        assert!(
+            value
+                .as_map()
+                .unwrap()
+                .iter()
+                .all(|(key, _)| key.as_text() != Some("mac"))
+        );
+        BackupFile::from_bytes(&password_only)
+            .unwrap()
+            .open(BackupUnlock::Password(b"plain test password"))
+            .unwrap();
+        let both = fixture
+            .store
+            .create_backup(
+                BackupProtection::RecoveryKeyAndPassword(b"plain test password"),
+                None,
+            )
+            .unwrap();
+        let mut wire: ciborium::Value = ciborium::from_reader(both.as_slice()).unwrap();
+        for (key, value) in wire.as_map_mut().unwrap() {
+            if key.as_text() == Some("mac") {
+                let mut mac = value.as_bytes().unwrap().to_vec();
+                mac[0] ^= 1;
+                *value = ciborium::Value::Bytes(mac);
+            }
+        }
+        let mut damaged = Vec::new();
+        ciborium::into_writer(&wire, &mut damaged).unwrap();
+        let damaged = BackupFile::from_bytes(&damaged).unwrap();
+        damaged
+            .open(BackupUnlock::Password(b"plain test password"))
+            .unwrap();
+        assert_eq!(
+            damaged.open(BackupUnlock::RecoveryKey(&recovery_key)).err(),
+            Some(VaultError::Tampered)
+        );
+    }
+
+    #[test]
+    fn sealing_without_backup_auth_cannot_use_the_recovery_sealing_key() {
+        let public = RecoveryKey::generate()
+            .unwrap()
+            .sealing_key()
+            .unwrap()
+            .public_key();
+        assert_eq!(
+            BackupFile::seal(b"contents", Some(&public), None, 1, None).err(),
+            Some(VaultError::InvalidField)
+        );
+        assert!(BackupFile::seal(b"contents", None, Some(b"backup password"), 1, None).is_ok());
+    }
+}

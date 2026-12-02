@@ -1,0 +1,140 @@
+{
+  "confirmed_by": "Constructed on Edwards25519 in Python and verified by obsidian-crypto VerifyingKey::from_bytes + verify (ed25519-dalek verify_strict) and spec/tools/check_signatures.py",
+  "control": {
+    "name": "valid control signature",
+    "public_hex": "48075a597e721a156e2e0799de5cc0c5324dc6e7eaf1cdd46250868ec53215dd",
+    "seed_hex": "3131313131313131313131313131313131313131313131313131313131313131",
+    "signature_hex": "39e78ff5e07d544c0b483b00d29dc13cbf429df85816b6b7efe807a70ae14a91f8e0f0f00d2d804217bf51f06bd668acd9299519d0330113daec1514dc909807",
+    "valid": true
+  },
+  "description": "Ed25519 strict verification edge cases (ADR 0003 A584, T36): valid control vector plus small-order public keys (all 8 points), small-order R, non-canonical S >= L, non-canonical R and public key encodings (y >= 2^255 - 19), and a torsion-component public key whose signature satisfies cofactored verification (8*S*B == 8*R + 8*k*A) but fails strict un-cofactored verification. Every negative row must be refused by ed25519-dalek verify_strict and @noble/curves zip215: false.",
+  "failures": [
+    {
+      "category": "small_order_public_key",
+      "name": "small-order public key #0 (order 1)",
+      "public_hex": "0100000000000000000000000000000000000000000000000000000000000000",
+      "signature_hex": "01000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+      "valid": false
+    },
+    {
+      "category": "small_order_public_key",
+      "name": "small-order public key #1 (order 8)",
+      "public_hex": "c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac037a",
+      "signature_hex": "c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac037a0000000000000000000000000000000000000000000000000000000000000000",
+      "valid": false
+    },
+    {
+      "category": "small_order_public_key",
+      "name": "small-order public key #2 (order 4)",
+      "public_hex": "0000000000000000000000000000000000000000000000000000000000000080",
+      "signature_hex": "00000000000000000000000000000000000000000000000000000000000000800000000000000000000000000000000000000000000000000000000000000000",
+      "valid": false
+    },
+    {
+      "category": "small_order_public_key",
+      "name": "small-order public key #3 (order 8)",
+      "public_hex": "26e8958fc2b227b045c3f489f2ef98f0d5dfac05d3c63339b13802886d53fc05",
+      "signature_hex": "26e8958fc2b227b045c3f489f2ef98f0d5dfac05d3c63339b13802886d53fc050000000000000000000000000000000000000000000000000000000000000000",
+      "valid": false
+    },
+    {
+      "category": "small_order_public_key",
+      "name": "small-order public key #4 (order 2)",
+      "public_hex": "ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+      "signature_hex": "ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f0000000000000000000000000000000000000000000000000000000000000000",
+      "valid": false
+    },
+    {
+      "category": "small_order_public_key",
+      "name": "small-order public key #5 (order 8)",
+      "public_hex": "26e8958fc2b227b045c3f489f2ef98f0d5dfac05d3c63339b13802886d53fc85",
+      "signature_hex": "26e8958fc2b227b045c3f489f2ef98f0d5dfac05d3c63339b13802886d53fc850000000000000000000000000000000000000000000000000000000000000000",
+      "valid": false
+    },
+    {
+      "category": "small_order_public_key",
+      "name": "small-order public key #6 (order 4)",
+      "public_hex": "0000000000000000000000000000000000000000000000000000000000000000",
+      "signature_hex": "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+      "valid": false
+    },
+    {
+      "category": "small_order_public_key",
+      "name": "small-order public key #7 (order 8)",
+      "public_hex": "c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac03fa",
+      "signature_hex": "c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac03fa0000000000000000000000000000000000000000000000000000000000000000",
+      "valid": false
+    },
+    {
+      "category": "small_order_r",
+      "name": "small-order R identity (order 1) with valid prime-order key",
+      "public_hex": "48075a597e721a156e2e0799de5cc0c5324dc6e7eaf1cdd46250868ec53215dd",
+      "signature_hex": "0100000000000000000000000000000000000000000000000000000000000000fde34157201eb6d51b8af88b3bd3e31f4c3b918294fd88b30254a2555480e000",
+      "valid": false
+    },
+    {
+      "category": "small_order_r",
+      "name": "small-order R (0, -1) (order 2) with valid prime-order key",
+      "public_hex": "48075a597e721a156e2e0799de5cc0c5324dc6e7eaf1cdd46250868ec53215dd",
+      "signature_hex": "ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7ffa14eb97a40fdb39e6679456719d22a5614c11e87dc9335411c3a2a8be30850b",
+      "valid": false
+    },
+    {
+      "category": "small_order_r",
+      "name": "small-order R order 8 point with valid prime-order key",
+      "public_hex": "48075a597e721a156e2e0799de5cc0c5324dc6e7eaf1cdd46250868ec53215dd",
+      "signature_hex": "c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac037a524466e5b9a4134a4a43280d5662ccc619669b39af99915041dc737c6fb22206",
+      "valid": false
+    },
+    {
+      "category": "non_canonical_s",
+      "name": "non-canonical S = S_valid + L (malleated signature)",
+      "public_hex": "48075a597e721a156e2e0799de5cc0c5324dc6e7eaf1cdd46250868ec53215dd",
+      "signature_hex": "39e78ff5e07d544c0b483b00d29dc13cbf429df85816b6b7efe807a70ae14a91e5b4e64d2890929aed5b49934ad047c1d9299519d0330113daec1514dc909817",
+      "valid": false
+    },
+    {
+      "category": "non_canonical_s",
+      "name": "non-canonical S = L",
+      "public_hex": "48075a597e721a156e2e0799de5cc0c5324dc6e7eaf1cdd46250868ec53215dd",
+      "signature_hex": "39e78ff5e07d544c0b483b00d29dc13cbf429df85816b6b7efe807a70ae14a91edd3f55c1a631258d69cf7a2def9de1400000000000000000000000000000010",
+      "valid": false
+    },
+    {
+      "category": "non_canonical_r",
+      "name": "non-canonical R encoding (y = p + 1 (non-canonical identity))",
+      "public_hex": "48075a597e721a156e2e0799de5cc0c5324dc6e7eaf1cdd46250868ec53215dd",
+      "signature_hex": "eeffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f925dc512d9555a5e7ff8e302e133eef1a1117b66ce41a783aa95a8b9ae03c501",
+      "valid": false
+    },
+    {
+      "category": "non_canonical_r",
+      "name": "non-canonical R encoding (y = p (non-canonical zero))",
+      "public_hex": "48075a597e721a156e2e0799de5cc0c5324dc6e7eaf1cdd46250868ec53215dd",
+      "signature_hex": "edffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7ffa67d3a9cfe07237c70b0c0d69ec4dd385d5d1f5847e63843250cf911022ff01",
+      "valid": false
+    },
+    {
+      "category": "non_canonical_r",
+      "name": "non-canonical R encoding (y = 2^255 - 1)",
+      "public_hex": "48075a597e721a156e2e0799de5cc0c5324dc6e7eaf1cdd46250868ec53215dd",
+      "signature_hex": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f7cca4dd8dc75f609d2c84d54927092a6cc0d528b5444c869ef8fa11cf3635b0e",
+      "valid": false
+    },
+    {
+      "category": "non_canonical_public_key",
+      "name": "non-canonical public key encoding (y = p + 1)",
+      "public_hex": "eeffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+      "signature_hex": "39e78ff5e07d544c0b483b00d29dc13cbf429df85816b6b7efe807a70ae14a91f8e0f0f00d2d804217bf51f06bd668acd9299519d0330113daec1514dc909807",
+      "valid": false
+    },
+    {
+      "category": "torsion_public_key",
+      "name": "torsion-component public key (passes cofactored, refused by strict verification)",
+      "public_hex": "2f9c0a05fbd49c8055da56fedb7f83022c9b0a2ae011140335927aae9f78c966",
+      "signature_hex": "17ffad8068dc0de9935d36636f3ad1b5de6de3413b12388e453b05f2a4c1d3db204269bcade73cf197219e6fa93113f102348b561773c8eaa2e0d4bf6a0deb07",
+      "valid": false
+    }
+  ],
+  "message_hex": "61737472612f76312f656432353531392d656467652d636173652d74657374"
+}

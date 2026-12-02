@@ -1,0 +1,29 @@
+{
+  "encrypted": false,
+  "collections": [],
+  "items": [
+    {
+      "id": "00000000-0000-0000-0000-d029f87e3d80",
+      "organizationId": null,
+      "folderId": null,
+      "type": 1,
+      "reprompt": 0,
+      "name": "Example",
+      "notes": null,
+      "favorite": false,
+      "collectionIds": null,
+      "login": {
+        "fido2Credentials": [],
+        "uris": [
+          {
+            "match": null,
+            "uri": "https://example.com"
+          }
+        ],
+        "username": "alice@example.com",
+        "password": "synthetic-password",
+        "totp": "otpauth://totp/Example:alice%40example.com?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&issuer=Example"
+      }
+    }
+  ]
+}
