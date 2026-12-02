@@ -10,6 +10,7 @@ fuzzing = []
 
 [dependencies]
 obsidian-crypto = { version = "0.0.0", path = "../obsidian-crypto" }
+obsidian-model = { version = "0.0.0", path = "../obsidian-model" }
 obsidian-otp = { version = "0.0.0", path = "../obsidian-otp" }
 ciborium = "0.2.2"
 rusqlite = { version = "0.43.0", features = ["bundled"] }

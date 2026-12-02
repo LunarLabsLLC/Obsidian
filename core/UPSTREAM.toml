@@ -172,3 +172,9 @@ crates = ["obsidian-crypto", "obsidian-vault"]
 change = "passwords normalise to NFKC instead of Astra's NFC; obsidian-crypto gained normalize_password, which obsidian-vault and obsidian-account both call"
 vectors = ["vault/password-normalization.json: description and the compatibility case, renamed compatibility_folded"]
 reason = "ADR 0002 implementation notes, account key layer item 6 and vault keys item 1"
+
+[[diverged]]
+date = "2026-12-02"
+crates = ["obsidian-vault"]
+change = "ItemId, VaultId, ID_LEN and the display and strict text rules moved to the new obsidian-model crate; obsidian-vault re-exports and calls them unchanged"
+reason = "ADR 0001 step 3; the Astra TOTP Entry stays in obsidian-vault, see ADR 0002 implementation notes, vault keys item 2"

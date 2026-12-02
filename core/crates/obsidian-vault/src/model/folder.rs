@@ -2,8 +2,9 @@ use serde::{Deserialize, Serialize};
 use serde_bytes::ByteArray;
 
 use crate::cbor::{decode_canonical, encode};
-use crate::model::entry::{MAX_RECORD_LEN, is_valid_display_text};
+use crate::model::entry::MAX_RECORD_LEN;
 use crate::{ID_LEN, ItemId, VaultError};
+use obsidian_model::is_valid_display_text;
 
 const FOLDER_TYPE: &str = "folder";
 

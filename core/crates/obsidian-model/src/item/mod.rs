@@ -1,0 +1,134 @@
+mod field;
+mod kind;
+mod template;
+
+use zeroize::Zeroizing;
+
+use crate::codec::{self, MapWriter, Reader, Unknown};
+use crate::{ModelError, is_valid_display_text};
+
+pub use field::{Field, MAX_LINE_LEN, MAX_MULTILINE_LEN};
+pub use kind::{FieldKind, ItemKind};
+pub use template::{MAX_TEMPLATE_FIELDS, TEMPLATE_VERSION, Template, TemplateField};
+
+pub const ITEM_VERSION: u64 = 1;
+pub const MAX_ITEM_LEN: usize = 64 * 1024;
+pub const MAX_FIELDS: usize = 128;
+
+pub struct Item {
+    kind: ItemKind,
+    title: String,
+    fields: Vec<Field>,
+    unknown: Unknown,
+}
+
+impl Item {
+    pub fn new(kind: ItemKind, title: &str) -> Result<Self, ModelError> {
+        if !kind.is_known() || !is_valid_display_text(title) {
+            return Err(ModelError::InvalidField);
+        }
+        Ok(Self {
+            kind,
+            title: title.to_owned(),
+            fields: Vec::new(),
+            unknown: Unknown::new(),
+        })
+    }
+
+    pub fn kind(&self) -> &ItemKind {
+        &self.kind
+    }
+
+    pub fn title(&self) -> &str {
+        &self.title
+    }
+
+    pub fn fields(&self) -> &[Field] {
+        &self.fields
+    }
+
+    pub fn field(&self, name: &str) -> Option<&Field> {
+        self.fields.iter().find(|field| field.name() == name)
+    }
+
+    pub fn set_title(&mut self, title: &str) -> Result<(), ModelError> {
+        if !is_valid_display_text(title) {
+            return Err(ModelError::InvalidField);
+        }
+        self.title = title.to_owned();
+        Ok(())
+    }
+
+    pub fn push(&mut self, field: Field) -> Result<(), ModelError> {
+        if self.fields.len() >= MAX_FIELDS {
+            return Err(ModelError::TooLarge);
+        }
+        self.fields.push(field);
+        Ok(())
+    }
+
+    pub fn set_fields(&mut self, fields: Vec<Field>) -> Result<(), ModelError> {
+        if fields.len() > MAX_FIELDS {
+            return Err(ModelError::TooLarge);
+        }
+        self.fields = fields;
+        Ok(())
+    }
+
+    pub fn to_cbor(&self) -> Result<Zeroizing<Vec<u8>>, ModelError> {
+        let mut map = MapWriter::default();
+        map.entry("v", codec::uint(ITEM_VERSION));
+        map.entry("type", codec::text(self.kind.name()));
+        map.entry("title", codec::text(&self.title));
+        let fields: Vec<_> = self.fields.iter().map(Field::encode).collect();
+        map.entry("fields", codec::array(&fields));
+        map.unknown(&self.unknown);
+        let encoded = map.finish();
+        if encoded.len() > MAX_ITEM_LEN {
+            return Err(ModelError::TooLarge);
+        }
+        Ok(encoded)
+    }
+
+    pub fn from_cbor(bytes: &[u8]) -> Result<Self, ModelError> {
+        if bytes.len() > MAX_ITEM_LEN {
+            return Err(ModelError::TooLarge);
+        }
+        let item = codec::whole(bytes, |reader| {
+            let (mut version, mut kind, mut title, mut fields) = (None, None, None, None);
+            let mut unknown = Unknown::new();
+            for (key, span) in reader.map()? {
+                match key {
+                    "v" => version = Some(codec::whole(span, Reader::uint)?),
+                    "type" => kind = Some(ItemKind::from_name(codec::whole(span, Reader::text)?)),
+                    "title" => title = Some(codec::whole(span, Reader::text)?.to_owned()),
+                    "fields" => fields = Some(span),
+                    _ => codec::keep_unknown(&mut unknown, key, span)?,
+                }
+            }
+            if version.ok_or(ModelError::Malformed)? != ITEM_VERSION {
+                return Err(ModelError::UnsupportedVersion);
+            }
+            let fields = codec::whole(fields.ok_or(ModelError::Malformed)?, |reader| {
+                let count = reader.array()?;
+                if count > MAX_FIELDS as u64 {
+                    return Err(ModelError::TooLarge);
+                }
+                (0..count).map(|_| Field::decode(reader)).collect()
+            })?;
+            Ok(Self {
+                kind: kind.ok_or(ModelError::Malformed)?,
+                title: title.ok_or(ModelError::Malformed)?,
+                fields,
+                unknown,
+            })
+        })?;
+        if !is_valid_display_text(&item.title) {
+            return Err(ModelError::InvalidField);
+        }
+        if item.to_cbor()?.as_slice() != bytes {
+            return Err(ModelError::NonCanonical);
+        }
+        Ok(item)
+    }
+}

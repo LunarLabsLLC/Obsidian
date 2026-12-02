@@ -994,6 +994,26 @@ def check_account_kit():
     expect("account kit: payload", payload, vectors["payload"])
 
 
+def from_description(value):
+    if isinstance(value, dict) and list(value) == ["bytes_hex"]:
+        return unhex(value["bytes_hex"])
+    if isinstance(value, dict):
+        return {key: from_description(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [from_description(item) for item in value]
+    return value
+
+
+def check_model_items():
+    vectors = json.loads((SPEC / "model" / "item.json").read_text())
+    for case in vectors["items"]:
+        expect(f"model item: {case['name']}", encode(from_description(case["item"])), unhex(case["cbor_hex"]))
+    structural = {"trailing_byte", "indefinite_length_text", "unsorted_keys", "non_minimal_integer"}
+    for case in vectors["decode_failures"]:
+        expect(f"model item failure: {case['name']}: canonical CBOR",
+               is_canonical(unhex(case["cbor_hex"])), case["name"] not in structural)
+
+
 def check_sync_non_canonical_cbor():
     vectors = load_sync("non-canonical-cbor.json")
     for item in vectors["valid"]:
@@ -1025,11 +1045,12 @@ def main():
     check_account_derivation()
     check_account_slots()
     check_account_kit()
+    check_model_items()
     for failure in failures:
         print(f"mismatch: {failure}", file=sys.stderr)
     if failures:
         sys.exit(1)
-    print("vault, sync and account vectors match the independent checks")
+    print("vault, sync, account and model vectors match the independent checks")
 
 
 if __name__ == "__main__":

@@ -6,19 +6,13 @@ use zeroize::Zeroizing;
 use crate::cbor::encode;
 
 pub const FORMAT_VERSION: u64 = 1;
-pub const ID_LEN: usize = 16;
+pub use obsidian_model::{ID_LEN, ItemId, VaultId};
 pub const MAX_ENVELOPE_LEN: usize = 1024 * 1024;
 pub const BUCKET_LEN: usize = 256;
 pub const AAD_LABEL: &[u8] = b"obsidian/v1/record";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct KeyId(pub [u8; ID_LEN]);
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct VaultId(pub [u8; ID_LEN]);
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct ItemId(pub [u8; ID_LEN]);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct DeviceId(pub [u8; ID_LEN]);

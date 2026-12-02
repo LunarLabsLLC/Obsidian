@@ -2,7 +2,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::VaultError;
 use crate::cbor::{decode_canonical, encode_secret};
-use crate::model::entry::{MAX_RECORD_LEN, is_valid_display_text};
+use crate::model::entry::MAX_RECORD_LEN;
+use obsidian_model::is_valid_display_text;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum VaultKind {

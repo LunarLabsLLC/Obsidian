@@ -1,0 +1,13 @@
+mod codec;
+mod error;
+mod id;
+mod item;
+mod text;
+
+pub use error::ModelError;
+pub use id::{AttachmentId, ID_LEN, ItemId, VaultId};
+pub use item::{
+    Field, FieldKind, ITEM_VERSION, Item, ItemKind, MAX_FIELDS, MAX_ITEM_LEN, MAX_LINE_LEN,
+    MAX_MULTILINE_LEN, MAX_TEMPLATE_FIELDS, TEMPLATE_VERSION, Template, TemplateField,
+};
+pub use text::{is_bounded_text, is_valid_display_text, is_valid_text};
