@@ -1014,6 +1014,120 @@ def check_model_items():
                is_canonical(unhex(case["cbor_hex"])), case["name"] not in structural)
 
 
+def load_keys(name):
+    return json.loads((SPEC / "keys" / name).read_text())
+
+
+def safety_number(fingerprint):
+    return " ".join(f"{int.from_bytes(fingerprint[at:at + 5], 'big') % 100000:05}" for at in range(0, 30, 5))
+
+
+def identity_fingerprint(keys):
+    return sha256(encode({"ask": unhex(keys["ask_pub_hex"]), "uek": unhex(keys["uek_pub_hex"])}))
+
+
+def check_keys_identity():
+    vectors = load_keys("identity.json")
+    for name in ("alice", "bob"):
+        keys = vectors[name]
+        fingerprint = identity_fingerprint(keys)
+        expect(f"keys identity: {name}: fingerprint", fingerprint, unhex(keys["fingerprint_hex"]))
+        expect(f"keys identity: {name}: safety number", safety_number(fingerprint), keys["safety_number"])
+
+
+def check_keys_directory():
+    vectors = load_keys("directory.json")
+    expect("keys directory: labels", (vectors["label"], vectors["continuity_label"]),
+           ("obsidian/v1/key-directory", "obsidian/v1/key-continuity"))
+    previous = None
+    for seq, name in ((1, "first"), (2, "rotated")):
+        case = vectors[name]
+        keys = case["keys"]
+        body = {"v": 1, "ask": unhex(keys["ask_pub_hex"]), "seq": seq, "uek": unhex(keys["uek_pub_hex"]),
+                "account": unhex(keys["account_id_hex"])}
+        if previous is not None:
+            body["previous"] = previous
+        expect(f"keys directory: {name}: body", encode(body), unhex(case["body_hex"]))
+        entry = unhex(case["entry_hex"])
+        canonical(f"keys directory: {name}: canonical", entry)
+        fields = decode(entry)
+        expect(f"keys directory: {name}: signature length", len(fields.get("sig", b"")), 64)
+        signed = {**body, "sig": fields.get("sig")}
+        if previous is not None:
+            expect(f"keys directory: {name}: continuity length", len(fields.get("cont", b"")), 64)
+            signed["cont"] = fields.get("cont")
+        expect(f"keys directory: {name}: layout", encode(signed), entry)
+        previous = identity_fingerprint(keys)
+    rotated = vectors["rotated"]["keys"]
+    pin = {"v": 1, "ask": unhex(rotated["ask_pub_hex"]), "seq": 2, "account": unhex(rotated["account_id_hex"]),
+           "fingerprint": previous, "out_of_band": False}
+    expect("keys directory: pin after rotation", encode(pin), unhex(vectors["pin_after_rotation_hex"]))
+
+
+def check_keys_vault():
+    vectors = load_keys("vault-keys.json")
+    vault, item, account = (unhex(vectors[key]) for key in ("vault_id_hex", "item_id_hex", "account_id_hex"))
+    epoch, user_epoch, version = vectors["epoch"], vectors["user_epoch"], vectors["item_version"]
+    header = {"v": 1, "suite": 1}
+    cases = [
+        ("vault_key", "obsidian/v1/vault-key",
+         {"kind": "vault-key", "epoch": epoch, "vault": vault, "account": account, "user_epoch": user_epoch},
+         {"epoch": epoch, "vault": vault, "account": account, "user_epoch": user_epoch}),
+        ("item_key", "obsidian/v1/item-key",
+         {"item": item, "kind": "item-key", "epoch": epoch, "vault": vault},
+         {"item": item, "epoch": epoch, "vault": vault}),
+    ]
+    for name, label, aad, layout in cases:
+        case = vectors[name]
+        expect(f"keys vault: {name}: label", case["label"], label)
+        expect(f"keys vault: {name}: aad", encode({**header, **aad, "label": label}), unhex(case["aad_hex"]))
+        wrapped = unhex(case["wrapped_hex"])
+        canonical(f"keys vault: {name}: canonical", wrapped)
+        ct = decode(wrapped).get("ct", b"")
+        expect(f"keys vault: {name}: ct length", len(ct), 32 + 16)
+        rebuilt = {**header, **layout, "ct": ct, "nonce": unhex(case["nonce_hex"])}
+        expect(f"keys vault: {name}: layout", encode(rebuilt), wrapped)
+    record = vectors["record"]
+    expect("keys vault: record label", record["label"], "obsidian/v1/item-record")
+    aad = {**header, "item": item, "kind": "item", "label": "obsidian/v1/item-record", "vault": vault,
+           "version": version}
+    expect("keys vault: record aad", encode(aad), unhex(record["aad_hex"]))
+    sealed = unhex(record["record_hex"])
+    canonical("keys vault: record canonical", sealed)
+    ct = decode(sealed).get("ct", b"")
+    padded = (len(unhex(record["plaintext_hex"])) // 256 + 1) * 256
+    expect("keys vault: record ct length", len(ct), padded + 16)
+    expect("keys vault: record layout", encode({**header, "ct": ct, "nonce": unhex(record["nonce_hex"])}), sealed)
+
+
+def check_keys_share():
+    vectors = load_keys("share.json")
+    identities = load_keys("identity.json")
+    alice, bob = identities["alice"], identities["bob"]
+    expect("keys share: label", vectors["label"], "obsidian/v1/vault-share")
+    common = {"v": 1, "role": vectors["role"], "epoch": vectors["epoch"], "suite": 1,
+              "vault": unhex(vectors["vault_id_hex"]), "sender": unhex(alice["account_id_hex"]),
+              "recipient": unhex(bob["account_id_hex"]), "sender_fp": unhex(alice["fingerprint_hex"]),
+              "recipient_fp": unhex(bob["fingerprint_hex"])}
+    expect("keys share: aad", encode({**common, "label": vectors["label"]}), unhex(vectors["aad_hex"]))
+    grant = unhex(vectors["grant_hex"])
+    canonical("keys share: canonical", grant)
+    fields = decode(grant)
+    expect("keys share: enc length", len(fields.get("enc", b"")), 32)
+    expect("keys share: ct length", len(fields.get("ct", b"")), 32 + 16)
+    body = {**common, "ct": fields.get("ct"), "enc": fields.get("enc")}
+    expect("keys share: body", encode(body), unhex(vectors["body_hex"]))
+    expect("keys share: layout", encode({**body, "sig": fields.get("sig")}), grant)
+
+
+def check_keys_rekey_job():
+    vectors = load_keys("rekey-job.json")
+    job = {"v": 1, "to": vectors["to"], "done": [unhex(item) for item in vectors["done_hex"]],
+           "from": vectors["from"], "vault": unhex(vectors["vault_id_hex"]),
+           "pending": [unhex(item) for item in vectors["pending_hex"]]}
+    expect("keys rekey job: layout", encode(job), unhex(vectors["job_hex"]))
+
+
 def check_sync_non_canonical_cbor():
     vectors = load_sync("non-canonical-cbor.json")
     for item in vectors["valid"]:
@@ -1046,11 +1160,16 @@ def main():
     check_account_slots()
     check_account_kit()
     check_model_items()
+    check_keys_identity()
+    check_keys_directory()
+    check_keys_vault()
+    check_keys_share()
+    check_keys_rekey_job()
     for failure in failures:
         print(f"mismatch: {failure}", file=sys.stderr)
     if failures:
         sys.exit(1)
-    print("vault, sync, account and model vectors match the independent checks")
+    print("vault, sync, account, model and keys vectors match the independent checks")
 
 
 if __name__ == "__main__":

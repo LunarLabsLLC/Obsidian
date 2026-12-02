@@ -8,6 +8,7 @@ from pathlib import Path
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
 from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey, X25519PublicKey
+from cryptography.hazmat.primitives.ciphers import Cipher, algorithms
 from cryptography.hazmat.primitives.ciphers.aead import ChaCha20Poly1305
 
 TOOLS = Path(__file__).resolve().parent
@@ -349,6 +350,84 @@ def check_sync_api():
             )
 
 
+KEYS = TOOLS.parent / "vectors" / "keys"
+
+
+def load_keys(name):
+    return json.loads((KEYS / name).read_text())
+
+
+def hchacha20(key, nonce16):
+    block = Cipher(algorithms.ChaCha20(key, nonce16), mode=None).encryptor().update(bytes(64))
+    words = [int.from_bytes(block[at:at + 4], "little") for at in range(0, 64, 4)]
+    initial = [0x61707865, 0x3320646E, 0x79622D32, 0x6B206574]
+    initial += [int.from_bytes(key[at:at + 4], "little") for at in range(0, 32, 4)]
+    initial += [int.from_bytes(nonce16[at:at + 4], "little") for at in range(0, 16, 4)]
+    rounds = [(word - start) % (1 << 32) for word, start in zip(words, initial)]
+    return b"".join(word.to_bytes(4, "little") for word in rounds[0:4] + rounds[12:16])
+
+
+def xchacha_open(key, nonce, ciphertext, aad):
+    try:
+        return ChaCha20Poly1305(hchacha20(key, nonce[:16])).decrypt(bytes(4) + nonce[16:], ciphertext, aad)
+    except Exception:
+        return None
+
+
+def check_keys():
+    identities = load_keys("identity.json")
+    for name in ("alice", "bob"):
+        keys = identities[name]
+        uek = X25519PrivateKey.from_private_bytes(bytes.fromhex(keys["uek_seed_hex"]))
+        ask = Ed25519PrivateKey.from_private_bytes(bytes.fromhex(keys["ask_seed_hex"]))
+        expect(f"keys identity: {name}: uek", raw(uek.public_key()).hex() == keys["uek_pub_hex"])
+        expect(f"keys identity: {name}: ask", raw(ask.public_key()).hex() == keys["ask_pub_hex"])
+    directory = load_keys("directory.json")
+    first, rotated = directory["first"], directory["rotated"]
+    for name, case in (("first", first), ("rotated", rotated)):
+        entry = decode(bytes.fromhex(case["entry_hex"]))
+        body = bytes.fromhex(case["body_hex"])
+        expect(f"keys directory: {name}: signature",
+               verifies(bytes.fromhex(case["keys"]["ask_pub_hex"]), entry["sig"],
+                        directory["label"].encode() + body))
+    expect("keys directory: continuity signed by the previous key",
+           verifies(bytes.fromhex(first["keys"]["ask_pub_hex"]),
+                    decode(bytes.fromhex(rotated["entry_hex"]))["cont"],
+                    directory["continuity_label"].encode() + bytes.fromhex(rotated["body_hex"])))
+    share = load_keys("share.json")
+    grant = decode(bytes.fromhex(share["grant_hex"]))
+    expect("keys share: signature by the sender",
+           verifies(bytes.fromhex(identities["alice"]["ask_pub_hex"]), grant["sig"],
+                    share["label"].encode() + bytes.fromhex(share["body_hex"])))
+    bob = X25519PrivateKey.from_private_bytes(bytes.fromhex(identities["bob"]["uek_seed_hex"]))
+    expect("keys share: HPKE opens to the vault key",
+           hpke_open_raw(bob, share["grant_hex"], share["label"], share["aad_hex"]) == share["vault_key_hex"])
+    alice = X25519PrivateKey.from_private_bytes(bytes.fromhex(identities["alice"]["uek_seed_hex"]))
+    expect("keys share: HPKE refuses another recipient",
+           hpke_open_raw(alice, share["grant_hex"], share["label"], share["aad_hex"]) == "")
+    vault = load_keys("vault-keys.json")
+    chain = [
+        ("vault_key", vault["user_key_hex"], "obsidian/v1/key-wrap", vault["vault_key_hex"]),
+        ("item_key", vault["vault_key_hex"], "obsidian/v1/key-wrap", vault["item_key_hex"]),
+    ]
+    for name, wrapping, label, expected in chain:
+        case = vault[name]
+        wrapped = decode(bytes.fromhex(case["wrapped_hex"]))
+        opened = xchacha_open(subkey(bytes.fromhex(wrapping), label.encode()), wrapped["nonce"], wrapped["ct"],
+                              bytes.fromhex(case["aad_hex"]))
+        expect(f"keys vault: {name}: XChaCha20-Poly1305 opens", opened is not None and opened.hex() == expected)
+    record = vault["record"]
+    sealed = decode(bytes.fromhex(record["record_hex"]))
+    padded = xchacha_open(subkey(bytes.fromhex(vault["item_key_hex"]), b"obsidian/v1/item"), sealed["nonce"],
+                          sealed["ct"], bytes.fromhex(record["aad_hex"]))
+    plaintext = bytes.fromhex(record["plaintext_hex"])
+    expect("keys vault: record opens and unpads",
+           padded is not None and padded.rstrip(b"\x00") == plaintext + b"\x80" and len(padded) % 256 == 0)
+    expect("keys vault: record refuses another version",
+           xchacha_open(subkey(bytes.fromhex(vault["item_key_hex"]), b"obsidian/v1/item"), sealed["nonce"],
+                        sealed["ct"], bytes.fromhex(record["aad_hex"])[:-1] + b"\x03") is None)
+
+
 check_registry()
 check_receipts()
 check_commits()
@@ -359,8 +438,9 @@ check_sync_recovery_proof()
 check_sync_pairing()
 check_sync_api()
 check_ed25519_edge_cases()
+check_keys()
 for failure in failures:
     print(f"mismatch: {failure}", file=sys.stderr)
 if failures:
     sys.exit(1)
-print("vault and sync signatures, public keys, HPKE blobs and Ed25519 edge cases verify independently")
+print("vault, sync and keys signatures, public keys, HPKE and XChaCha20-Poly1305 blobs and Ed25519 edge cases verify independently")

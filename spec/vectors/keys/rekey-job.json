@@ -1,0 +1,14 @@
+{
+  "description": "Re-encryption job after a member is removed: canonical CBOR {v, to, done, from, vault, pending}, item ids sorted ascending, done and pending disjoint. It holds no key material.",
+  "done_hex": [
+    "01010101010101010101010101010101"
+  ],
+  "from": 3,
+  "job_hex": "a661760162746f0464646f6e658150010101010101010101010101010101016466726f6d03657661756c74505a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a6770656e64696e67825002020202020202020202020202020202501e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e",
+  "pending_hex": [
+    "02020202020202020202020202020202",
+    "1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e"
+  ],
+  "to": 4,
+  "vault_id_hex": "5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a"
+}

@@ -1,0 +1,113 @@
+mod directory;
+
+use obsidian_crypto::{
+    KEY_LEN, PUBLIC_KEY_LEN, SEALING_PUBLIC_KEY_LEN, SealingKey, SealingPublicKey, SigningKey,
+    SymmetricKey, VerifyingKey, sha256,
+};
+use serde::Serialize;
+use serde_bytes::ByteArray;
+
+use crate::KeyError;
+use crate::cbor::encode;
+
+pub use directory::{
+    DIRECTORY_CONTINUITY_LABEL, DIRECTORY_LABEL, DirectoryEntry, Pin, Trust, VerifiedIdentity,
+};
+
+pub const FINGERPRINT_LEN: usize = 32;
+pub const SAFETY_NUMBER_GROUPS: usize = 6;
+
+pub struct IdentityKeys {
+    uek: SealingKey,
+    ask: SigningKey,
+}
+
+impl IdentityKeys {
+    pub fn generate() -> Result<Self, KeyError> {
+        Self::from_seeds(&SymmetricKey::generate()?, SymmetricKey::generate()?)
+    }
+
+    pub fn from_seeds(uek_seed: &SymmetricKey, ask_seed: SymmetricKey) -> Result<Self, KeyError> {
+        Ok(Self {
+            uek: SealingKey::from_seed(uek_seed)?,
+            ask: SigningKey::from_seed(ask_seed),
+        })
+    }
+
+    pub fn public(&self) -> IdentityPublic {
+        IdentityPublic {
+            uek: self.uek.public_key(),
+            ask: self.ask.verifying_key(),
+        }
+    }
+
+    pub(crate) fn sealing(&self) -> &SealingKey {
+        &self.uek
+    }
+
+    pub(crate) fn signing(&self) -> &SigningKey {
+        &self.ask
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct IdentityPublic {
+    uek: SealingPublicKey,
+    ask: VerifyingKey,
+}
+
+impl IdentityPublic {
+    pub fn from_bytes(
+        uek: [u8; SEALING_PUBLIC_KEY_LEN],
+        ask: &[u8; PUBLIC_KEY_LEN],
+    ) -> Result<Self, KeyError> {
+        Ok(Self {
+            uek: SealingPublicKey::from_bytes(uek)?,
+            ask: VerifyingKey::from_bytes(ask)?,
+        })
+    }
+
+    pub fn uek(&self) -> SealingPublicKey {
+        self.uek
+    }
+
+    pub fn ask(&self) -> VerifyingKey {
+        self.ask
+    }
+
+    pub fn fingerprint(&self) -> Fingerprint {
+        Fingerprint(sha256(&encode(&FingerprintInput {
+            ask: ByteArray::new(self.ask.to_bytes()),
+            uek: ByteArray::new(self.uek.to_bytes()),
+        })))
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Fingerprint(pub [u8; FINGERPRINT_LEN]);
+
+impl Fingerprint {
+    pub fn safety_number(&self) -> String {
+        self.0
+            .as_chunks::<5>()
+            .0
+            .iter()
+            .take(SAFETY_NUMBER_GROUPS)
+            .map(|chunk| {
+                let value = chunk
+                    .iter()
+                    .fold(0u64, |value, byte| value << 8 | u64::from(*byte));
+                format!("{:05}", value % 100_000)
+            })
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+}
+
+#[derive(Serialize)]
+struct FingerprintInput {
+    ask: ByteArray<PUBLIC_KEY_LEN>,
+    uek: ByteArray<SEALING_PUBLIC_KEY_LEN>,
+}
+
+const _: () = assert!(SAFETY_NUMBER_GROUPS * 5 <= FINGERPRINT_LEN && KEY_LEN == FINGERPRINT_LEN);
