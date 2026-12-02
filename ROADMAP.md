@@ -1,0 +1,104 @@
+# Obsidian roadmap
+
+Status on 2026-12-02: **Phase 0, discovery.** No product code exists. Nothing is implemented, tested, audited or released. Feature readiness lives in `docs/status.md` (local).
+
+Phases match the PRD. A phase ends only when every exit criterion is met and recorded; dates are not promised.
+
+## Platform feasibility spikes (before the architecture is locked)
+
+They are scoped and started in Phase 0 and finish in Phase 1. Their results gate the architecture lock at the end of Phase 1: a failed spike reopens the matching ADR decision. Each spike is throwaway code in `spikes/` with a written result.
+
+| # | Spike | Question it answers | Decision it gates |
+| --- | --- | --- | --- |
+| S1 | iOS / macOS AutoFill credential provider calling the Rust core over UniFFI | Memory and cold start inside the extension; passkey registration and assertion end to end; AAGUID and BE/BS flags actually emitted; behaviour on iOS 18 and current macOS | Native Apple apps, minimum iOS 18 |
+| S2 | Android `CredentialProviderService` (API 34+) plus `AutofillService` | Passkey create/get through Credential Manager; password fill in Chrome and in apps; StrongBox vs TEE reporting | Native Android, minimum versions |
+| S3 | Safari web extension (macOS and iOS) | Password autofill from the extension; confirm passkeys cannot be served for the site's origin from the extension, and that the OS provider covers Safari | Safari passkeys via OS provider only |
+| S4 | Chromium and Firefox MV3 extension with the WebAuthn shim | Page-world shim with isolated-world logic; `Permissions-Policy` honoured; Firefox event page lifecycle; native messaging to desktop | Extension architecture |
+| S5 | Linux desktop: Tauri 2 on GNOME and KDE, Wayland and X11, Flatpak and AppImage | GlobalShortcuts portal (approval dialog behaviour on GNOME 48+), SNI tray, Secret Service and Secret portal, clipboard clearing, native-messaging host from Flatpak, Orca | Tauri on Linux |
+| S6 | Core compiled to wasm in MV3 extensions and the web vault | `wasm-unsafe-eval` in extension CSP per browser; Argon2id `standard` time and memory in wasm; bundle size | Single core for web and extension |
+| S7 | OPAQUE + Secret Key login and WebAuthn PRF | `opaque-ke` 4.x interop native ↔ wasm; PRF availability per browser and platform authenticator | ADR 0002 §3 |
+| S8 | Windows: Tauri shell, Windows Hello gate, TPM/DPAPI key, plugin authenticator | Whether the passkey plugin needs package identity (MSIX) | Windows packaging |
+| S9 | Server data layer | sqlx on SQLite and PostgreSQL with one repository layer; migrations both ways; two S3 implementations in CI | Server stack |
+| S10 | (Only if the owner prefers Tauri on macOS) Embedding Swift AutoFill and Safari extension targets in a Tauri-built bundle | Signing, notarisation, extension discovery | macOS UI choice |
+
+## Phases
+
+### Phase 0: Discovery
+
+- PRD, parity matrix, threat model, key-hierarchy requirements, architecture overview, ADRs 0001–0005 written.
+- Owner approves: design direction, ADR 0001 stack, ADR 0002 key hierarchy and account mode, ADR 0003 server choice.
+- Spikes S1–S9 scoped (question, pass/fail criteria, owner) and started (S10 only if needed).
+- Toolkit bootstrap run for real after the first manifests exist; CI green on an empty workspace.
+
+**Exit:** ADRs 0001–0003 move from Proposed to Accepted, subject to spike results; spikes S1–S9 are scoped and started.
+
+### Phase 1: Core
+
+- Core crates extracted from Astra and relabelled `obsidian/v1`; item model for all `VLT-02` types; custom fields; generator; OTP.
+- Local encrypted vault with registry, commits, record-set digest, freshness anchor.
+- Local CLI: create, unlock, CRUD, search, generate, TOTP, JSON output.
+- Test vectors for every format in `spec/vectors/`, checked by an independent script.
+- Fuzzing of every parser (CBOR, envelopes, otpauth, item payloads).
+
+**Exit:** all vectors pass in Rust and the independent checker; fuzzers run in CI; internal crypto review of the core written down with findings closed; every spike has a written result and no spike failure is left unaddressed (architecture lock); `docs/status.md` updated with real levels.
+
+### Phase 2: Sync and desktop
+
+- `obsidian-server` with SQLite and PostgreSQL; accounts with OPAQUE + Secret Key; device enrolment, pairing, revocation, recovery kit and recovery hold.
+- Sync with CAS, merge, receipts; attachments on fs and S3; optional SMTP.
+- Desktop apps: Windows and Linux (Tauri), macOS (per ADR 0001 decision); biometric/keystore unlock; auto-lock; clipboard clearing.
+- Importers: Bitwarden (JSON, password-protected encrypted JSON), Proton Pass, CSV. Encrypted export.
+
+**Exit:** two devices stay consistent through scripted offline edits, conflicts and a rollback attempt by a test server (detected, not accepted); plaintext-canary test proves no vault plaintext in DB, logs or crash output; fresh self-hosted instance from docs in under 15 minutes on 1 vCPU / 1 GB, timed; Linux matrix (GNOME and KDE, Wayland and X11, Flatpak and AppImage) passes unlock and clipboard.
+
+### Phase 3: Browser extension
+
+- MV3 extension for Chrome, Edge, Brave, Firefox; Safari extension in the Apple app.
+- Autofill on user gesture, save prompts, generator, TOTP after fill, passkey provider in Chromium and Firefox, native-messaging unlock via desktop.
+
+**Exit:** autofill test corpus (login forms, iframes, cross-origin frames refused) passes in every browser; passkey registration and sign-in pass against a WebAuthn conformance test site in Chromium and Firefox; extension stores accept a build; independent review of the content-script and messaging boundary.
+
+### Phase 4: Mobile and tablet
+
+- iOS, iPadOS, Android apps; OS autofill and passkey providers; biometric unlock; iPad and Android tablet layouts.
+
+**Exit:** passkeys and passwords fill through the OS provider on iOS 18+ and Android 14+; extension memory and cold-start budgets met (from S1); TestFlight and Play internal testing builds; accessibility pass on VoiceOver and TalkBack.
+
+### Phase 5: Sharing, families, web
+
+- Shared vaults, item sharing, share links, emergency access, families, safety numbers, web vault (static SPA) with its trust model shown to the person.
+
+**Exit:** key-substitution test (malicious server swaps a UEK) caught on pinned contacts and by out-of-band invite checks; share revocation rotates keys and re-encrypts; emergency-access timing and collusion limit documented in-app; web vault served with CSP and SRI, build hash published.
+
+### Phase 6: Organizations and instance admin
+
+- Members, groups, custom roles with separation of duties, org policies (server and client parts), org log, server audit ledger with export, org recovery with member enrolment, instance admin console.
+
+**Exit:** cross-tenant test suite passes on both dialects; policy downgrade and unsigned-policy tests refuse; org recovery flow visible in both logs and on the member's devices; admin console shows no vault data (tested).
+
+### Phase 7: Developer
+
+- SSH agent (Ed25519, ECDSA, RSA) on Linux, macOS, Windows with per-use approval; Git signing; `.env` items; `obsidian run`; secret references; service accounts; CI integrations.
+
+**Exit:** OpenSSH and Git interop tests on all three OSes; service accounts cannot read unsealed vaults (tested); no unrestricted token exists (tested by enumerating credential types).
+
+### Phase 8: Security Center and integrations
+
+- Weak/reused/breached checks (k-anonymity), remaining importers (1PUX, LastPass, Dashlane, KDBX, browsers, Apple Passwords), Halo SSO and generic OIDC, SCIM, Astra otpauth handoff, Astra approvals if Astra Phase 5 has shipped.
+
+**Exit:** importer round-trip corpus passes; SSO never unlocks a vault (test: SSO-only new device stays locked); back-channel logout and SSF trigger locks; breach checks send only hash prefixes (captured in a test).
+
+### Phase 9: Hardening and 1.0
+
+- External cryptography and application audit (owner approval, paid), fixes for all high and critical findings, reproducible and signed builds, accessibility audit to WCAG 2.2 AA, post-quantum suite decision, key transparency evaluation, complete docs.
+
+**Exit:** published audit report; reproducible build verified by a second builder; SBOMs and cosign bundles on every artifact; every row in `docs/status.md` claimed for 1.0 is at least Security reviewed.
+
+## Owner decisions blocking progress
+
+1. Design direction (design authority's Phase 0 work).
+2. ADR 0001: Rust server; native mobile; SwiftUI or Tauri on macOS; minimum platform versions.
+3. ADR 0002: org recovery and emergency access semantics; external review. (Password + Secret Key with OPAQUE accepted 2026-12-02.)
+4. ADR 0003: whether Scala Studios hosts an instance. (New Rust server accepted 2026-12-02.)
+5. ADR 0004: whether Iconsax Pro ships in native builds.
+6. License: deferred by owner.

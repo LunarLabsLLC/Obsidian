@@ -1,0 +1,1127 @@
+{
+ "obsidian": {
+  "level": "AA",
+  "rows": [
+   {
+    "id": "text-primary",
+    "fg": "#EDECE8",
+    "need": 4.5,
+    "min": 11.84,
+    "worstBg": "bg.selected",
+    "worstBgHex": "#292C32",
+    "max": 17.13,
+    "n": 7,
+    "pass": true
+   },
+   {
+    "id": "text-secondary",
+    "fg": "#AEB2B9",
+    "need": 4.5,
+    "min": 6.58,
+    "worstBg": "bg.selected",
+    "worstBgHex": "#292C32",
+    "max": 9.52,
+    "n": 7,
+    "pass": true
+   },
+   {
+    "id": "text-tertiary",
+    "fg": "#959AA2",
+    "need": 4.5,
+    "min": 4.95,
+    "worstBg": "bg.selected",
+    "worstBgHex": "#292C32",
+    "max": 7.16,
+    "n": 7,
+    "pass": true
+   },
+   {
+    "id": "text-link",
+    "fg": "#86BAFE",
+    "need": 4.5,
+    "min": 6.98,
+    "worstBg": "bg.selected",
+    "worstBgHex": "#292C32",
+    "max": 10.1,
+    "n": 7,
+    "pass": true
+   },
+   {
+    "id": "text-on-accent",
+    "fg": "#0D0E10",
+    "need": 4.5,
+    "min": 13.02,
+    "worstBg": "accent.pressed",
+    "worstBgHex": "#D6D4CD",
+    "max": 19.31,
+    "n": 3,
+    "pass": true
+   },
+   {
+    "id": "accent-boundary",
+    "fg": "#EDECE8",
+    "need": 3.0,
+    "min": 13.3,
+    "worstBg": "bg.overlay",
+    "worstBgHex": "#212328",
+    "max": 16.34,
+    "n": 4,
+    "pass": true
+   },
+   {
+    "id": "border-strong",
+    "fg": "#7A7E86",
+    "need": 3.0,
+    "min": 3.86,
+    "worstBg": "bg.overlay",
+    "worstBgHex": "#212328",
+    "max": 4.97,
+    "n": 5,
+    "pass": true
+   },
+   {
+    "id": "border-focus",
+    "fg": "#86BAFE",
+    "need": 3.0,
+    "min": 6.98,
+    "worstBg": "bg.selected",
+    "worstBgHex": "#292C32",
+    "max": 10.1,
+    "n": 7,
+    "pass": true
+   },
+   {
+    "id": "border-selected",
+    "fg": "#EDECE8",
+    "need": 3.0,
+    "min": 11.84,
+    "worstBg": "bg.selected",
+    "worstBgHex": "#292C32",
+    "max": 11.84,
+    "n": 1,
+    "pass": true
+   },
+   {
+    "id": "status-success-fg",
+    "fg": "#78D694",
+    "need": 4.5,
+    "min": 8.87,
+    "worstBg": "bg.overlay",
+    "worstBgHex": "#212328",
+    "max": 10.89,
+    "n": 5,
+    "pass": true
+   },
+   {
+    "id": "status-success-on-solid",
+    "fg": "#0D0E10",
+    "need": 4.5,
+    "min": 7.74,
+    "worstBg": "status.success.solid",
+    "worstBgHex": "#3ABA6A",
+    "max": 7.74,
+    "n": 1,
+    "pass": true
+   },
+   {
+    "id": "status-success-solid",
+    "fg": "#3ABA6A",
+    "need": 3.0,
+    "min": 6.3,
+    "worstBg": "bg.overlay",
+    "worstBgHex": "#212328",
+    "max": 7.74,
+    "n": 4,
+    "pass": true
+   },
+   {
+    "id": "status-warning-fg",
+    "fg": "#F9BF60",
+    "need": 4.5,
+    "min": 9.47,
+    "worstBg": "bg.overlay",
+    "worstBgHex": "#212328",
+    "max": 11.63,
+    "n": 5,
+    "pass": true
+   },
+   {
+    "id": "status-warning-on-solid",
+    "fg": "#0D0E10",
+    "need": 4.5,
+    "min": 8.22,
+    "worstBg": "status.warning.solid",
+    "worstBgHex": "#DE9D14",
+    "max": 8.22,
+    "n": 1,
+    "pass": true
+   },
+   {
+    "id": "status-warning-solid",
+    "fg": "#DE9D14",
+    "need": 3.0,
+    "min": 6.69,
+    "worstBg": "bg.overlay",
+    "worstBgHex": "#212328",
+    "max": 8.22,
+    "n": 4,
+    "pass": true
+   },
+   {
+    "id": "status-danger-fg",
+    "fg": "#EE867B",
+    "need": 4.5,
+    "min": 6.24,
+    "worstBg": "bg.overlay",
+    "worstBgHex": "#212328",
+    "max": 7.66,
+    "n": 5,
+    "pass": true
+   },
+   {
+    "id": "status-danger-on-solid",
+    "fg": "#0D0E10",
+    "need": 4.5,
+    "min": 5.12,
+    "worstBg": "status.danger.solid",
+    "worstBgHex": "#D95B52",
+    "max": 5.12,
+    "n": 1,
+    "pass": true
+   },
+   {
+    "id": "status-danger-solid",
+    "fg": "#D95B52",
+    "need": 3.0,
+    "min": 4.17,
+    "worstBg": "bg.overlay",
+    "worstBgHex": "#212328",
+    "max": 5.12,
+    "n": 4,
+    "pass": true
+   },
+   {
+    "id": "status-info-fg",
+    "fg": "#86BAFE",
+    "need": 4.5,
+    "min": 7.84,
+    "worstBg": "bg.overlay",
+    "worstBgHex": "#212328",
+    "max": 9.63,
+    "n": 5,
+    "pass": true
+   },
+   {
+    "id": "status-info-on-solid",
+    "fg": "#0D0E10",
+    "need": 4.5,
+    "min": 6.64,
+    "worstBg": "status.info.solid",
+    "worstBgHex": "#4C99F8",
+    "max": 6.64,
+    "n": 1,
+    "pass": true
+   },
+   {
+    "id": "status-info-solid",
+    "fg": "#4C99F8",
+    "need": 3.0,
+    "min": 5.4,
+    "worstBg": "bg.overlay",
+    "worstBgHex": "#212328",
+    "max": 6.64,
+    "n": 4,
+    "pass": true
+   },
+   {
+    "id": "text-primary-on-status-bg",
+    "fg": "#EDECE8",
+    "need": 4.5,
+    "min": 14.47,
+    "worstBg": "status.success.bg",
+    "worstBgHex": "#0A2011",
+    "max": 14.76,
+    "n": 4,
+    "pass": true
+   },
+   {
+    "id": "status-neutral-fg",
+    "fg": "#AEB2B9",
+    "need": 4.5,
+    "min": 7.39,
+    "worstBg": "bg.overlay",
+    "worstBgHex": "#212328",
+    "max": 9.08,
+    "n": 5,
+    "pass": true
+   },
+   {
+    "id": "category-red",
+    "fg": "#EE867B",
+    "need": 3.0,
+    "min": 6.92,
+    "worstBg": "category.red.bg",
+    "worstBgHex": "#2B1310",
+    "max": 7.24,
+    "n": 2,
+    "pass": true
+   },
+   {
+    "id": "category-orange",
+    "fg": "#F99E65",
+    "need": 3.0,
+    "min": 8.39,
+    "worstBg": "category.orange.bg",
+    "worstBgHex": "#291508",
+    "max": 8.79,
+    "n": 2,
+    "pass": true
+   },
+   {
+    "id": "category-amber",
+    "fg": "#F9BF60",
+    "need": 3.0,
+    "min": 10.45,
+    "worstBg": "category.amber.bg",
+    "worstBgHex": "#251803",
+    "max": 11.0,
+    "n": 2,
+    "pass": true
+   },
+   {
+    "id": "category-green",
+    "fg": "#78D694",
+    "need": 3.0,
+    "min": 9.65,
+    "worstBg": "category.green.bg",
+    "worstBgHex": "#0A2011",
+    "max": 10.3,
+    "n": 2,
+    "pass": true
+   },
+   {
+    "id": "category-teal",
+    "fg": "#36DEDE",
+    "need": 3.0,
+    "min": 10.31,
+    "worstBg": "category.teal.bg",
+    "worstBgHex": "#002020",
+    "max": 11.01,
+    "n": 2,
+    "pass": true
+   },
+   {
+    "id": "category-blue",
+    "fg": "#86BAFE",
+    "need": 3.0,
+    "min": 8.64,
+    "worstBg": "category.blue.bg",
+    "worstBgHex": "#0D1B2D",
+    "max": 9.1,
+    "n": 2,
+    "pass": true
+   },
+   {
+    "id": "category-violet",
+    "fg": "#B7A0FB",
+    "need": 3.0,
+    "min": 7.82,
+    "worstBg": "category.violet.bg",
+    "worstBgHex": "#1C172B",
+    "max": 8.2,
+    "n": 2,
+    "pass": true
+   },
+   {
+    "id": "category-pink",
+    "fg": "#EB8AB9",
+    "need": 3.0,
+    "min": 7.42,
+    "worstBg": "category.pink.bg",
+    "worstBgHex": "#28121D",
+    "max": 7.71,
+    "n": 2,
+    "pass": true
+   }
+  ],
+  "exempt": {
+   "text.disabled": 2.8,
+   "border.subtle": 1.07,
+   "border.default": 1.4
+  },
+  "statusSeparation": {
+   "normal": [
+    0.155,
+    "warning/danger"
+   ],
+   "protan": [
+    0.059,
+    "success/warning"
+   ],
+   "deutan": [
+    0.063,
+    "success/danger"
+   ],
+   "tritan": [
+    0.043,
+    "success/info"
+   ]
+  },
+  "statusHex": {
+   "success": "#78D694",
+   "warning": "#F9BF60",
+   "danger": "#EE867B",
+   "info": "#86BAFE"
+  }
+ },
+ "snow": {
+  "level": "AA",
+  "rows": [
+   {
+    "id": "text-primary",
+    "fg": "#0D0E10",
+    "need": 4.5,
+    "min": 15.3,
+    "worstBg": "bg.selected",
+    "worstBgHex": "#E3E5E8",
+    "max": 19.31,
+    "n": 7,
+    "pass": true
+   },
+   {
+    "id": "text-secondary",
+    "fg": "#4D5159",
+    "need": 4.5,
+    "min": 6.31,
+    "worstBg": "bg.selected",
+    "worstBgHex": "#E3E5E8",
+    "max": 7.96,
+    "n": 7,
+    "pass": true
+   },
+   {
+    "id": "text-tertiary",
+    "fg": "#5F636B",
+    "need": 4.5,
+    "min": 4.78,
+    "worstBg": "bg.selected",
+    "worstBgHex": "#E3E5E8",
+    "max": 6.03,
+    "n": 7,
+    "pass": true
+   },
+   {
+    "id": "text-link",
+    "fg": "#0E5CAF",
+    "need": 4.5,
+    "min": 5.25,
+    "worstBg": "bg.selected",
+    "worstBgHex": "#E3E5E8",
+    "max": 6.63,
+    "n": 7,
+    "pass": true
+   },
+   {
+    "id": "text-on-accent",
+    "fg": "#FFFFFF",
+    "need": 4.5,
+    "min": 16.88,
+    "worstBg": "accent.hover",
+    "worstBgHex": "#1B1D21",
+    "max": 21.0,
+    "n": 3,
+    "pass": true
+   },
+   {
+    "id": "accent-boundary",
+    "fg": "#0D0E10",
+    "need": 3.0,
+    "min": 18.16,
+    "worstBg": "bg.canvas",
+    "worstBgHex": "#F7F8F9",
+    "max": 19.31,
+    "n": 4,
+    "pass": true
+   },
+   {
+    "id": "border-strong",
+    "fg": "#7A7E86",
+    "need": 3.0,
+    "min": 3.57,
+    "worstBg": "bg.inset",
+    "worstBgHex": "#EFF0F2",
+    "max": 4.07,
+    "n": 5,
+    "pass": true
+   },
+   {
+    "id": "border-focus",
+    "fg": "#0E5CAF",
+    "need": 3.0,
+    "min": 5.25,
+    "worstBg": "bg.selected",
+    "worstBgHex": "#E3E5E8",
+    "max": 6.63,
+    "n": 7,
+    "pass": true
+   },
+   {
+    "id": "border-selected",
+    "fg": "#0D0E10",
+    "need": 3.0,
+    "min": 15.3,
+    "worstBg": "bg.selected",
+    "worstBgHex": "#E3E5E8",
+    "max": 15.3,
+    "n": 1,
+    "pass": true
+   },
+   {
+    "id": "status-success-fg",
+    "fg": "#025D2D",
+    "need": 4.5,
+    "min": 7.25,
+    "worstBg": "status.success.bg",
+    "worstBgHex": "#E4F8E8",
+    "max": 8.06,
+    "n": 5,
+    "pass": true
+   },
+   {
+    "id": "status-success-on-solid",
+    "fg": "#FFFFFF",
+    "need": 4.5,
+    "min": 5.65,
+    "worstBg": "status.success.solid",
+    "worstBgHex": "#08773C",
+    "max": 5.65,
+    "n": 1,
+    "pass": true
+   },
+   {
+    "id": "status-success-solid",
+    "fg": "#08773C",
+    "need": 3.0,
+    "min": 5.32,
+    "worstBg": "bg.canvas",
+    "worstBgHex": "#F7F8F9",
+    "max": 5.65,
+    "n": 4,
+    "pass": true
+   },
+   {
+    "id": "status-warning-fg",
+    "fg": "#745004",
+    "need": 4.5,
+    "min": 6.46,
+    "worstBg": "status.warning.bg",
+    "worstBgHex": "#FDF0DC",
+    "max": 7.26,
+    "n": 5,
+    "pass": true
+   },
+   {
+    "id": "status-warning-on-solid",
+    "fg": "#FFFFFF",
+    "need": 4.5,
+    "min": 7.26,
+    "worstBg": "status.warning.solid",
+    "worstBgHex": "#745004",
+    "max": 7.26,
+    "n": 1,
+    "pass": true
+   },
+   {
+    "id": "status-warning-solid",
+    "fg": "#745004",
+    "need": 3.0,
+    "min": 6.83,
+    "worstBg": "bg.canvas",
+    "worstBgHex": "#F7F8F9",
+    "max": 7.26,
+    "n": 4,
+    "pass": true
+   },
+   {
+    "id": "status-danger-fg",
+    "fg": "#6C1614",
+    "need": 4.5,
+    "min": 10.53,
+    "worstBg": "status.danger.bg",
+    "worstBgHex": "#FFEDEB",
+    "max": 11.91,
+    "n": 5,
+    "pass": true
+   },
+   {
+    "id": "status-danger-on-solid",
+    "fg": "#FFFFFF",
+    "need": 4.5,
+    "min": 8.79,
+    "worstBg": "status.danger.solid",
+    "worstBgHex": "#901E1C",
+    "max": 8.79,
+    "n": 1,
+    "pass": true
+   },
+   {
+    "id": "status-danger-solid",
+    "fg": "#901E1C",
+    "need": 3.0,
+    "min": 8.27,
+    "worstBg": "bg.canvas",
+    "worstBgHex": "#F7F8F9",
+    "max": 8.79,
+    "n": 4,
+    "pass": true
+   },
+   {
+    "id": "status-info-fg",
+    "fg": "#0E4786",
+    "need": 4.5,
+    "min": 8.29,
+    "worstBg": "status.info.bg",
+    "worstBgHex": "#EAF3FF",
+    "max": 9.27,
+    "n": 5,
+    "pass": true
+   },
+   {
+    "id": "status-info-on-solid",
+    "fg": "#FFFFFF",
+    "need": 4.5,
+    "min": 6.63,
+    "worstBg": "status.info.solid",
+    "worstBgHex": "#0E5CAF",
+    "max": 6.63,
+    "n": 1,
+    "pass": true
+   },
+   {
+    "id": "status-info-solid",
+    "fg": "#0E5CAF",
+    "need": 3.0,
+    "min": 6.23,
+    "worstBg": "bg.canvas",
+    "worstBgHex": "#F7F8F9",
+    "max": 6.63,
+    "n": 4,
+    "pass": true
+   },
+   {
+    "id": "text-primary-on-status-bg",
+    "fg": "#0D0E10",
+    "need": 4.5,
+    "min": 17.07,
+    "worstBg": "status.danger.bg",
+    "worstBgHex": "#FFEDEB",
+    "max": 17.37,
+    "n": 4,
+    "pass": true
+   },
+   {
+    "id": "status-neutral-fg",
+    "fg": "#4D5159",
+    "need": 4.5,
+    "min": 6.98,
+    "worstBg": "status.neutral.bg",
+    "worstBgHex": "#EFF0F2",
+    "max": 7.96,
+    "n": 5,
+    "pass": true
+   },
+   {
+    "id": "category-red",
+    "fg": "#901E1C",
+    "need": 3.0,
+    "min": 7.77,
+    "worstBg": "category.red.bg",
+    "worstBgHex": "#FFEDEB",
+    "max": 8.79,
+    "n": 2,
+    "pass": true
+   },
+   {
+    "id": "category-orange",
+    "fg": "#914605",
+    "need": 3.0,
+    "min": 6.04,
+    "worstBg": "category.orange.bg",
+    "worstBgHex": "#FFEEE5",
+    "max": 6.81,
+    "n": 2,
+    "pass": true
+   },
+   {
+    "id": "category-amber",
+    "fg": "#916506",
+    "need": 3.0,
+    "min": 4.59,
+    "worstBg": "category.amber.bg",
+    "worstBgHex": "#FDF0DC",
+    "max": 5.16,
+    "n": 2,
+    "pass": true
+   },
+   {
+    "id": "category-green",
+    "fg": "#08773C",
+    "need": 3.0,
+    "min": 5.09,
+    "worstBg": "category.green.bg",
+    "worstBgHex": "#E4F8E8",
+    "max": 5.65,
+    "n": 2,
+    "pass": true
+   },
+   {
+    "id": "category-teal",
+    "fg": "#0A7878",
+    "need": 3.0,
+    "min": 4.77,
+    "worstBg": "category.teal.bg",
+    "worstBgHex": "#DCF9F8",
+    "max": 5.29,
+    "n": 2,
+    "pass": true
+   },
+   {
+    "id": "category-blue",
+    "fg": "#0E5CAF",
+    "need": 3.0,
+    "min": 5.92,
+    "worstBg": "category.blue.bg",
+    "worstBgHex": "#EAF3FF",
+    "max": 6.63,
+    "n": 2,
+    "pass": true
+   },
+   {
+    "id": "category-violet",
+    "fg": "#6040A1",
+    "need": 3.0,
+    "min": 6.76,
+    "worstBg": "category.violet.bg",
+    "worstBgHex": "#F2EFFF",
+    "max": 7.65,
+    "n": 2,
+    "pass": true
+   },
+   {
+    "id": "category-pink",
+    "fg": "#8D2661",
+    "need": 3.0,
+    "min": 7.19,
+    "worstBg": "category.pink.bg",
+    "worstBgHex": "#FFECF4",
+    "max": 8.13,
+    "n": 2,
+    "pass": true
+   }
+  ],
+  "exempt": {
+   "text.disabled": 2.0,
+   "border.subtle": 1.19,
+   "border.default": 1.38
+  },
+  "statusSeparation": {
+   "normal": [
+    0.129,
+    "success/warning"
+   ],
+   "protan": [
+    0.029,
+    "success/warning"
+   ],
+   "deutan": [
+    0.062,
+    "success/danger"
+   ],
+   "tritan": [
+    0.034,
+    "success/info"
+   ]
+  },
+  "statusHex": {
+   "success": "#025D2D",
+   "warning": "#745004",
+   "danger": "#6C1614",
+   "info": "#0E4786"
+  }
+ },
+ "high-contrast": {
+  "level": "AAA",
+  "rows": [
+   {
+    "id": "text-primary",
+    "fg": "#FFFFFF",
+    "need": 7.0,
+    "min": 12.1,
+    "worstBg": "bg.selected",
+    "worstBgHex": "#33363D",
+    "max": 21.0,
+    "n": 7,
+    "pass": true
+   },
+   {
+    "id": "text-secondary",
+    "fg": "#E3E5E8",
+    "need": 7.0,
+    "min": 9.59,
+    "worstBg": "bg.selected",
+    "worstBgHex": "#33363D",
+    "max": 16.64,
+    "n": 7,
+    "pass": true
+   },
+   {
+    "id": "text-tertiary",
+    "fg": "#D2D5DA",
+    "need": 7.0,
+    "min": 8.22,
+    "worstBg": "bg.selected",
+    "worstBgHex": "#33363D",
+    "max": 14.27,
+    "n": 7,
+    "pass": true
+   },
+   {
+    "id": "text-link",
+    "fg": "#B3D4FF",
+    "need": 7.0,
+    "min": 7.94,
+    "worstBg": "bg.selected",
+    "worstBgHex": "#33363D",
+    "max": 13.78,
+    "n": 7,
+    "pass": true
+   },
+   {
+    "id": "text-on-accent",
+    "fg": "#000000",
+    "need": 7.0,
+    "min": 14.27,
+    "worstBg": "accent.pressed",
+    "worstBgHex": "#D2D5DA",
+    "max": 21.0,
+    "n": 3,
+    "pass": true
+   },
+   {
+    "id": "accent-boundary",
+    "fg": "#FFFFFF",
+    "need": 4.5,
+    "min": 19.31,
+    "worstBg": "bg.overlay",
+    "worstBgHex": "#0D0E10",
+    "max": 21.0,
+    "n": 4,
+    "pass": true
+   },
+   {
+    "id": "border-strong",
+    "fg": "#FFFFFF",
+    "need": 4.5,
+    "min": 19.31,
+    "worstBg": "bg.overlay",
+    "worstBgHex": "#0D0E10",
+    "max": 21.0,
+    "n": 5,
+    "pass": true
+   },
+   {
+    "id": "border-focus",
+    "fg": "#A7EDEC",
+    "need": 4.5,
+    "min": 9.2,
+    "worstBg": "bg.selected",
+    "worstBgHex": "#33363D",
+    "max": 15.97,
+    "n": 7,
+    "pass": true
+   },
+   {
+    "id": "border-selected",
+    "fg": "#FFFFFF",
+    "need": 4.5,
+    "min": 12.1,
+    "worstBg": "bg.selected",
+    "worstBgHex": "#33363D",
+    "max": 12.1,
+    "n": 1,
+    "pass": true
+   },
+   {
+    "id": "status-success-fg",
+    "fg": "#B6E5C1",
+    "need": 7.0,
+    "min": 13.76,
+    "worstBg": "bg.overlay",
+    "worstBgHex": "#0D0E10",
+    "max": 14.97,
+    "n": 5,
+    "pass": true
+   },
+   {
+    "id": "status-success-on-solid",
+    "fg": "#000000",
+    "need": 7.0,
+    "min": 14.97,
+    "worstBg": "status.success.solid",
+    "worstBgHex": "#B6E5C1",
+    "max": 14.97,
+    "n": 1,
+    "pass": true
+   },
+   {
+    "id": "status-success-solid",
+    "fg": "#B6E5C1",
+    "need": 4.5,
+    "min": 13.76,
+    "worstBg": "bg.overlay",
+    "worstBgHex": "#0D0E10",
+    "max": 14.97,
+    "n": 4,
+    "pass": true
+   },
+   {
+    "id": "status-warning-fg",
+    "fg": "#FFE0B0",
+    "need": 7.0,
+    "min": 15.21,
+    "worstBg": "bg.overlay",
+    "worstBgHex": "#0D0E10",
+    "max": 16.54,
+    "n": 5,
+    "pass": true
+   },
+   {
+    "id": "status-warning-on-solid",
+    "fg": "#000000",
+    "need": 7.0,
+    "min": 16.54,
+    "worstBg": "status.warning.solid",
+    "worstBgHex": "#FFE0B0",
+    "max": 16.54,
+    "n": 1,
+    "pass": true
+   },
+   {
+    "id": "status-warning-solid",
+    "fg": "#FFE0B0",
+    "need": 4.5,
+    "min": 15.21,
+    "worstBg": "bg.overlay",
+    "worstBgHex": "#0D0E10",
+    "max": 16.54,
+    "n": 4,
+    "pass": true
+   },
+   {
+    "id": "status-danger-fg",
+    "fg": "#EBB0A9",
+    "need": 7.0,
+    "min": 10.41,
+    "worstBg": "bg.overlay",
+    "worstBgHex": "#0D0E10",
+    "max": 11.32,
+    "n": 5,
+    "pass": true
+   },
+   {
+    "id": "status-danger-on-solid",
+    "fg": "#000000",
+    "need": 7.0,
+    "min": 11.32,
+    "worstBg": "status.danger.solid",
+    "worstBgHex": "#EBB0A9",
+    "max": 11.32,
+    "n": 1,
+    "pass": true
+   },
+   {
+    "id": "status-danger-solid",
+    "fg": "#EBB0A9",
+    "need": 4.5,
+    "min": 10.41,
+    "worstBg": "bg.overlay",
+    "worstBgHex": "#0D0E10",
+    "max": 11.32,
+    "n": 4,
+    "pass": true
+   },
+   {
+    "id": "status-info-fg",
+    "fg": "#B3D4FF",
+    "need": 7.0,
+    "min": 12.67,
+    "worstBg": "bg.overlay",
+    "worstBgHex": "#0D0E10",
+    "max": 13.78,
+    "n": 5,
+    "pass": true
+   },
+   {
+    "id": "status-info-on-solid",
+    "fg": "#000000",
+    "need": 7.0,
+    "min": 13.78,
+    "worstBg": "status.info.solid",
+    "worstBgHex": "#B3D4FF",
+    "max": 13.78,
+    "n": 1,
+    "pass": true
+   },
+   {
+    "id": "status-info-solid",
+    "fg": "#B3D4FF",
+    "need": 4.5,
+    "min": 12.67,
+    "worstBg": "bg.overlay",
+    "worstBgHex": "#0D0E10",
+    "max": 13.78,
+    "n": 4,
+    "pass": true
+   },
+   {
+    "id": "text-primary-on-status-bg",
+    "fg": "#FFFFFF",
+    "need": 7.0,
+    "min": 21.0,
+    "worstBg": "status.danger.bg",
+    "worstBgHex": "#000000",
+    "max": 21.0,
+    "n": 4,
+    "pass": true
+   },
+   {
+    "id": "status-neutral-fg",
+    "fg": "#E3E5E8",
+    "need": 7.0,
+    "min": 15.3,
+    "worstBg": "bg.overlay",
+    "worstBgHex": "#0D0E10",
+    "max": 16.64,
+    "n": 5,
+    "pass": true
+   },
+   {
+    "id": "category-red",
+    "fg": "#EBB0A9",
+    "need": 4.5,
+    "min": 9.4,
+    "worstBg": "category.red.bg",
+    "worstBgHex": "#2B1310",
+    "max": 11.32,
+    "n": 2,
+    "pass": true
+   },
+   {
+    "id": "category-orange",
+    "fg": "#F7C5A7",
+    "need": 4.5,
+    "min": 11.2,
+    "worstBg": "category.orange.bg",
+    "worstBgHex": "#291508",
+    "max": 13.5,
+    "n": 2,
+    "pass": true
+   },
+   {
+    "id": "category-amber",
+    "fg": "#FFE0B0",
+    "need": 4.5,
+    "min": 13.66,
+    "worstBg": "category.amber.bg",
+    "worstBgHex": "#251803",
+    "max": 16.54,
+    "n": 2,
+    "pass": true
+   },
+   {
+    "id": "category-green",
+    "fg": "#B6E5C1",
+    "need": 4.5,
+    "min": 12.19,
+    "worstBg": "category.green.bg",
+    "worstBgHex": "#0A2011",
+    "max": 14.97,
+    "n": 2,
+    "pass": true
+   },
+   {
+    "id": "category-teal",
+    "fg": "#A7EDEC",
+    "need": 4.5,
+    "min": 13.01,
+    "worstBg": "category.teal.bg",
+    "worstBgHex": "#002020",
+    "max": 15.97,
+    "n": 2,
+    "pass": true
+   },
+   {
+    "id": "category-blue",
+    "fg": "#B3D4FF",
+    "need": 4.5,
+    "min": 11.37,
+    "worstBg": "category.blue.bg",
+    "worstBgHex": "#0D1B2D",
+    "max": 13.78,
+    "n": 2,
+    "pass": true
+   },
+   {
+    "id": "category-violet",
+    "fg": "#CDC2F4",
+    "need": 4.5,
+    "min": 10.46,
+    "worstBg": "category.violet.bg",
+    "worstBgHex": "#1C172B",
+    "max": 12.62,
+    "n": 2,
+    "pass": true
+   },
+   {
+    "id": "category-pink",
+    "fg": "#ECB5CE",
+    "need": 4.5,
+    "min": 10.1,
+    "worstBg": "category.pink.bg",
+    "worstBgHex": "#28121D",
+    "max": 12.07,
+    "n": 2,
+    "pass": true
+   }
+  ],
+  "exempt": {
+   "text.disabled": 6.83,
+   "border.subtle": 6.83,
+   "border.default": 9.08
+  },
+  "statusSeparation": {
+   "normal": [
+    0.094,
+    "success/warning"
+   ],
+   "protan": [
+    0.028,
+    "success/warning"
+   ],
+   "deutan": [
+    0.063,
+    "success/warning"
+   ],
+   "tritan": [
+    0.031,
+    "success/info"
+   ]
+  },
+  "statusHex": {
+   "success": "#B6E5C1",
+   "warning": "#FFE0B0",
+   "danger": "#EBB0A9",
+   "info": "#B3D4FF"
+  }
+ }
+}
