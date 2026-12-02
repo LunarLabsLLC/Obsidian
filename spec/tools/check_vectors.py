@@ -3,11 +3,13 @@ import hashlib
 import hmac
 import json
 import sys
+import unicodedata
 from pathlib import Path
 
 SPEC = Path(__file__).resolve().parents[1] / "vectors"
 VECTORS = SPEC / "vault"
 SYNC_VECTORS = SPEC / "sync"
+ACCOUNT_VECTORS = SPEC / "account"
 
 
 def head(major, value):
@@ -880,6 +882,107 @@ def check_sync_api():
             canonical(f"sync api failure: {failure['name']}: canonical", raw)
 
 
+def load_account(name):
+    return json.loads((ACCOUNT_VECTORS / name).read_text())
+
+
+def crockford(data):
+    standard = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567"
+    alphabet = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
+    return base64.b32encode(data).decode().rstrip("=").translate(str.maketrans(standard, alphabet))
+
+
+def grouped(symbols):
+    return "-".join(symbols[at : at + 4] for at in range(0, len(symbols), 4))
+
+
+def secret_key_text(account, key):
+    check = sha256(b"obsidian/v1/secret-key-check" + b"\x01" + account + key)[:4]
+    return "S1-" + grouped(crockford(key + check))
+
+
+def recovery_key_text(key):
+    return grouped(crockford(key + sha256(b"obsidian/v1/rk-check" + key)[:3]))
+
+
+def salted_subkey(salt, ikm, label):
+    prk = hmac.new(salt, ikm, hashlib.sha256).digest()
+    return hmac.new(prk, label.encode() + b"\x01", hashlib.sha256).digest()
+
+
+def check_account_secret_key():
+    vectors = load_account("secret-key.json")
+    account = unhex(vectors["account_id_hex"])
+    key = unhex(vectors["secret_key_hex"])
+    expect("account secret key: label", vectors["check_label"], "obsidian/v1/secret-key-check")
+    expect("account secret key: check", sha256(b"obsidian/v1/secret-key-check\x01" + account + key)[:4],
+           unhex(vectors["check_hex"]))
+    expect("account secret key: text", secret_key_text(account, key), vectors["encoded"])
+
+
+def check_account_derivation():
+    vectors = load_account("password-derivation.json")
+    secret_key = unhex(vectors["secret_key_hex"])
+    expect("account derivation: opaque label", vectors["opaque_password_label"], "obsidian/v1/opaque-password")
+    for case in vectors["opaque_inputs"]:
+        normalized = unicodedata.normalize("NFKC", case["password"]).encode()
+        expect(f"account derivation: {case['name']}: nfkc", normalized, unhex(case["normalized_hex"]))
+        built = hmac.new(secret_key, b"obsidian/v1/opaque-password" + normalized, hashlib.sha256).digest()
+        expect(f"account derivation: {case['name']}: opaque input", built, unhex(case["opaque_input_hex"]))
+    local = vectors["local"]
+    expect("account derivation: local label", local["label"], "obsidian/v1/local-password-wrap")
+    expect("account derivation: local password key",
+           salted_subkey(secret_key, unhex(local["stretched_hex"]), "obsidian/v1/local-password-wrap"),
+           unhex(local["local_password_key_hex"]))
+    expect("account derivation: password wrap label", vectors["password_wrap_label"], "obsidian/v1/password-wrap")
+    expect("account derivation: password wrapping key",
+           subkey(unhex(vectors["export_key_hex"]), "obsidian/v1/password-wrap"),
+           unhex(vectors["password_wrapping_key_hex"]))
+
+
+def check_account_slots():
+    vectors = load_account("root-key-slots.json")
+    account = unhex(vectors["account_id_hex"])
+    epoch = vectors["epoch"]
+    expect("account slots: label", vectors["label"], "obsidian/v1/account-slot")
+    header = {"v": 1, "epoch": epoch, "suite": 1, "account": account}
+    aad_base = {**header, "label": "obsidian/v1/account-slot"}
+    server = vectors["server_password"]
+    local = vectors["local_password"]
+    recovery = vectors["recovery"]
+    recovery_id = subkey(unhex(recovery["recovery_key_hex"]), "obsidian/v1/recovery-id")
+    expect("account slots: recovery id", recovery_id, unhex(recovery["recovery_id_hex"]))
+    argon2 = {"salt": unhex(local["salt_hex"]), "argon2": local["argon2"]}
+    cases = [
+        ("server-password", server, {}, {"nonce": unhex(server["nonce_hex"])}),
+        ("local-password", local, argon2, {"nonce": unhex(local["nonce_hex"]), **argon2}),
+        ("recovery", recovery, {"recovery_id": recovery_id}, None),
+    ]
+    for kind, case, extra_aad, extra_slot in cases:
+        expect(f"account slots: {kind}: aad", encode({**aad_base, "kind": kind, **extra_aad}), unhex(case["aad_hex"]))
+        slot = unhex(case["slot_hex"])
+        canonical(f"account slots: {kind}: canonical", slot)
+        fields = decode(slot)
+        expect(f"account slots: {kind}: ct length", len(fields.get("ct", b"")), 32 + 16)
+        if extra_slot is None:
+            expect(f"account slots: {kind}: enc length", len(fields.get("enc", b"")), 32)
+            extra_slot = {"enc": fields.get("enc")}
+        rebuilt = {**header, "kind": kind, "ct": fields.get("ct"), **extra_slot}
+        expect(f"account slots: {kind}: layout", encode(rebuilt), slot)
+
+
+def check_account_kit():
+    vectors = load_account("recovery-kit.json")
+    account = unhex(vectors["account_id_hex"])
+    payload = (
+        "obsidian-kit:1?account=" + account.hex()
+        + "&server=" + vectors["server"]
+        + "&sk=" + secret_key_text(account, unhex(vectors["secret_key_hex"]))
+        + "&rk=" + recovery_key_text(unhex(vectors["recovery_key_hex"]))
+    )
+    expect("account kit: payload", payload, vectors["payload"])
+
+
 def check_sync_non_canonical_cbor():
     vectors = load_sync("non-canonical-cbor.json")
     for item in vectors["valid"]:
@@ -906,11 +1009,15 @@ def main():
     check_sync_pairing()
     check_sync_api()
     check_sync_non_canonical_cbor()
+    check_account_secret_key()
+    check_account_derivation()
+    check_account_slots()
+    check_account_kit()
     for failure in failures:
         print(f"mismatch: {failure}", file=sys.stderr)
     if failures:
         sys.exit(1)
-    print("vault and sync vectors match the independent checks")
+    print("vault, sync and account vectors match the independent checks")
 
 
 if __name__ == "__main__":
