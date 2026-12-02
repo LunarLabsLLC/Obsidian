@@ -1,0 +1,3 @@
+folder,favorite,type,name,login_uri,login_totp
+,,1,Example,,otpauth://totp/Example%3Aalice%40example.com?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&algorithm=SHA1&digits=6&period=30&issuer=Example,Example,30,6
+,,1,Steam,,steam://MFRGGZDFMZTWQ2LKNNWG23TPOBYXE43U,Steam,30,5

@@ -44,7 +44,7 @@ impl RegistrationClient {
         profile: Argon2Profile,
         response: &[u8],
     ) -> Result<RegistrationOutcome, AccountError> {
-        let response = RegistrationResponse::deserialize(response).map_err(protocol_error)?;
+        let response = deserialize_exact!(RegistrationResponse<AccountSuite>, response);
         let stretching = key_stretching(profile)?;
         let finished = self
             .state
@@ -94,7 +94,7 @@ impl LoginClient {
         profile: Argon2Profile,
         response: &[u8],
     ) -> Result<LoginOutcome, AccountError> {
-        let response = CredentialResponse::deserialize(response).map_err(protocol_error)?;
+        let response = deserialize_exact!(CredentialResponse<AccountSuite>, response);
         let stretching = key_stretching(profile)?;
         let finished = self
             .state

@@ -207,6 +207,76 @@ fn the_server_setup_survives_serialization() {
     );
 }
 
+fn extended(bytes: &[u8]) -> Vec<u8> {
+    let mut extended = bytes.to_vec();
+    extended.push(0);
+    extended
+}
+
+#[test]
+fn trailing_bytes_after_any_opaque_message_are_refused() {
+    let refused = Some(AccountError::OpaqueMessage);
+    let server = OpaqueServer::generate();
+    assert_eq!(
+        OpaqueServer::from_bytes(&extended(&server.to_bytes())).err(),
+        refused
+    );
+
+    let secret_key = SecretKey::generate().unwrap();
+    let (client, request) = RegistrationClient::start(&secret_key, PASSWORD).unwrap();
+    assert_eq!(
+        server
+            .registration_response(ACCOUNT, &extended(&request))
+            .err(),
+        refused
+    );
+    let response = server.registration_response(ACCOUNT, &request).unwrap();
+    let (retry, _) = RegistrationClient::start(&secret_key, PASSWORD).unwrap();
+    let retry_response = server.registration_response(ACCOUNT, &request).unwrap();
+    assert_eq!(
+        retry
+            .finish(ACCOUNT, PROFILE, &extended(&retry_response))
+            .err(),
+        refused
+    );
+    let upload = client.finish(ACCOUNT, PROFILE, &response).unwrap().upload;
+    assert_eq!(
+        OpaqueServer::registration_record(&extended(&upload)).err(),
+        refused
+    );
+    let record = OpaqueServer::registration_record(&upload).unwrap();
+
+    let (client, request) = LoginClient::start(&secret_key, PASSWORD).unwrap();
+    assert_eq!(
+        server
+            .start_login(ACCOUNT, Some(&extended(&record)), &request)
+            .err(),
+        refused
+    );
+    assert_eq!(
+        server
+            .start_login(ACCOUNT, Some(&record), &extended(&request))
+            .err(),
+        refused
+    );
+    let (server_login, response) = server
+        .start_login(ACCOUNT, Some(&record), &request)
+        .unwrap();
+    assert_eq!(
+        LoginClient::start(&secret_key, PASSWORD)
+            .unwrap()
+            .0
+            .finish(ACCOUNT, PROFILE, &extended(&response))
+            .err(),
+        refused
+    );
+    let finalization = client
+        .finish(ACCOUNT, PROFILE, &response)
+        .unwrap()
+        .finalization;
+    assert_eq!(server_login.finish(&extended(&finalization)).err(), refused);
+}
+
 #[test]
 fn malformed_and_tampered_messages_are_rejected() {
     let server = OpaqueServer::generate();

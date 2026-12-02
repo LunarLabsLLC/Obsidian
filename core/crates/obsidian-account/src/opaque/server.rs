@@ -23,9 +23,7 @@ impl OpaqueServer {
     }
 
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, AccountError> {
-        ServerSetup::deserialize(bytes)
-            .map(Self)
-            .map_err(protocol_error)
+        Ok(Self(deserialize_exact!(ServerSetup<AccountSuite>, bytes)))
     }
 
     pub fn registration_response(
@@ -33,15 +31,14 @@ impl OpaqueServer {
         account: AccountId,
         request: &[u8],
     ) -> Result<Vec<u8>, AccountError> {
-        let request = RegistrationRequest::deserialize(request).map_err(protocol_error)?;
+        let request = deserialize_exact!(RegistrationRequest<AccountSuite>, request);
         let started = ServerRegistration::<AccountSuite>::start(&self.0, request, &account.0)
             .map_err(protocol_error)?;
         Ok(started.message.serialize().to_vec())
     }
 
     pub fn registration_record(upload: &[u8]) -> Result<Vec<u8>, AccountError> {
-        let upload =
-            RegistrationUpload::<AccountSuite>::deserialize(upload).map_err(protocol_error)?;
+        let upload = deserialize_exact!(RegistrationUpload<AccountSuite>, upload);
         Ok(ServerRegistration::finish(upload).serialize().to_vec())
     }
 
@@ -51,11 +48,11 @@ impl OpaqueServer {
         record: Option<&[u8]>,
         request: &[u8],
     ) -> Result<(LoginServer, Vec<u8>), AccountError> {
-        let record = record
-            .map(ServerRegistration::deserialize)
-            .transpose()
-            .map_err(protocol_error)?;
-        let request = CredentialRequest::deserialize(request).map_err(protocol_error)?;
+        let record = match record {
+            Some(record) => Some(deserialize_exact!(ServerRegistration<AccountSuite>, record)),
+            None => None,
+        };
+        let request = deserialize_exact!(CredentialRequest<AccountSuite>, request);
         let started = ServerLogin::start(
             &mut OsRng,
             &self.0,
@@ -86,8 +83,7 @@ pub struct LoginServer {
 
 impl LoginServer {
     pub fn finish(self, finalization: &[u8]) -> Result<SessionKey, AccountError> {
-        let finalization =
-            CredentialFinalization::deserialize(finalization).map_err(protocol_error)?;
+        let finalization = deserialize_exact!(CredentialFinalization<AccountSuite>, finalization);
         let finished = self
             .state
             .finish(

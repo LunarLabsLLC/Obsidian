@@ -10,8 +10,8 @@ paths = [
 ]
 
 [[allowlists]]
-description = "RFC 4226 and RFC 6238 public test seed 12345678901234567890 in base32 inside otpauth test vectors, otp tests and import fixtures, not a credential; carried over from Astra; owner engineering, no ticket, review by 2027-05-28"
-paths = ['''^(spec/vectors/otp/otpauth\.json|core/crates/obsidian-otp/tests/[a-z_]+\.rs|core/crates/obsidian-import/tests/fixtures/[a-z0-9.-]+)$''']
+description = "RFC 4226 and RFC 6238 public test seed 12345678901234567890 in base32 inside otpauth test vectors, otp tests, import fixtures and the otpauth and import fuzz seeds, not a credential; carried over from Astra; owner engineering, no ticket, review by 2027-05-28"
+paths = ['''^(spec/vectors/otp/otpauth\.json|core/crates/obsidian-otp/tests/[a-z_]+\.rs|core/crates/obsidian-import/tests/fixtures/[a-z0-9.-]+|core/fuzz/seeds/(otpauth_parse|import_parse)/[a-z0-9.-]+)$''']
 regexes = ['''(?i)GEZDGNBVGY3TQOJQ''']
 condition = "AND"
 

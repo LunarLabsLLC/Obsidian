@@ -1,3 +1,17 @@
+macro_rules! deserialize_exact {
+    ($message:ty, $bytes:expr) => {{
+        let bytes: &[u8] = $bytes;
+        let message = <$message>::deserialize(bytes).map_err(super::protocol_error)?;
+        let mut encoded = message.serialize();
+        let encoded_len = encoded.len();
+        zeroize::Zeroize::zeroize(encoded.as_mut_slice());
+        if encoded_len != bytes.len() {
+            return Err(AccountError::OpaqueMessage);
+        }
+        message
+    }};
+}
+
 mod client;
 mod server;
 

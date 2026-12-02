@@ -1,0 +1,6 @@
+folder,favorite,type,name,notes,fields,reprompt,archivedDate,login_uri,login_username,login_password,login_totp
+Work,,login,Example,,,0,,https://example.com,alice@example.com,pw,otpauth://totp/Example:alice%40example.com?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&issuer=Example
+,1,login,"Bare, Secret","multi
+line note",,0,,,bob,pw,JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP
+,,login,Steam,,,0,,,gamer,pw,steam://MFRGGZDFMZTWQ2LKNNWG23TPOBYXE43U
+,,note,A Note,text,,0,,,,,
