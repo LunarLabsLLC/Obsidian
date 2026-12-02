@@ -1,0 +1,54 @@
+pre-commit:
+  parallel: true
+  jobs:
+    - name: gitleaks
+      run: gitleaks git --pre-commit --staged --redact --verbose --no-banner
+    - name: sensitive-files
+      glob:
+        - "*.env"
+        - "*.env.*"
+        - "*.pem"
+        - "*.key"
+        - "*.p12"
+        - "*.pfx"
+        - "*.jks"
+        - "*.keystore"
+        - "*.tfstate"
+        - "*.tfvars"
+        - "id_rsa*"
+        - "*/id_rsa*"
+        - "id_ed25519*"
+        - "*/id_ed25519*"
+        - "id_ecdsa*"
+        - "*/id_ecdsa*"
+        - "*credentials.json"
+        - "*.npmrc"
+        - "*.pypirc"
+        - "*.netrc"
+      exclude:
+        - "*.env.example"
+        - "*.env.sample"
+        - "*.pub"
+      run: |
+        printf 'sensitive file staged, unstage it or extend the exclude list: %s\n' {staged_files} >&2
+        exit 1
+    - name: format
+      glob: "*.rs"
+      run: |
+        cargo fmt --all --check
+
+commit-msg:
+  jobs:
+    - name: commitlint
+      run: |
+        npx --yes -p @commitlint/cli@21.2.4 -p @commitlint/config-conventional@21.2.4 commitlint --edit {1}
+
+pre-push:
+  parallel: true
+  jobs:
+    - name: static-analysis
+      run: |
+        cargo clippy --all-targets --locked -- -D warnings
+    - name: test
+      run: |
+        cargo test --locked
