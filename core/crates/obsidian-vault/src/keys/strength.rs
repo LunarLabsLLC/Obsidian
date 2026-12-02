@@ -106,7 +106,7 @@ mod tests {
         assert_eq!(ligature.chars().count(), 7);
         assert_eq!(
             password_strength(ligature.as_bytes()),
-            PasswordStrength::Weak
+            PasswordStrength::Fair
         );
     }
 

@@ -3,8 +3,7 @@ use obsidian_crypto::{
 };
 use serde::{Deserialize, Serialize};
 use serde_bytes::{ByteArray, ByteBuf};
-use unicode_normalization::UnicodeNormalization;
-use zeroize::{Zeroize, Zeroizing};
+use zeroize::Zeroizing;
 
 use crate::cbor::{decode_canonical, encode};
 use crate::keys::strength::MAX_PASSWORD_LEN;
@@ -111,17 +110,10 @@ impl PasswordSlot {
 }
 
 pub fn normalize_password(password: &[u8]) -> Zeroizing<Vec<u8>> {
-    let Ok(text) = std::str::from_utf8(password) else {
-        return Zeroizing::new(password.to_vec());
-    };
-    let length = text.nfc().map(char::len_utf8).sum();
-    let mut normalized = Zeroizing::new(Vec::with_capacity(length));
-    let mut encoded = [0u8; 4];
-    for symbol in text.nfc() {
-        normalized.extend_from_slice(symbol.encode_utf8(&mut encoded).as_bytes());
+    match std::str::from_utf8(password) {
+        Ok(text) => obsidian_crypto::normalize_password(text),
+        Err(_) => Zeroizing::new(password.to_vec()),
     }
-    encoded.zeroize();
-    normalized
 }
 
 fn context(target: PasswordTarget, salt: [u8; SALT_LEN], profile: Argon2Profile) -> WrapContext {
@@ -155,7 +147,7 @@ mod tests {
     }
 
     #[test]
-    fn passwords_normalise_to_the_shared_nfc_vectors() {
+    fn passwords_normalise_to_the_shared_nfkc_vectors() {
         let vectors: Vectors = serde_json::from_str(include_str!(
             "../../../../../spec/vectors/vault/password-normalization.json"
         ))

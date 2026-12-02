@@ -258,6 +258,17 @@ def check_device_slots():
     expect("device slot: identity context", encode(context), unhex(vectors["identity"]["context_hex"]))
 
 
+def check_password_normalization():
+    vectors = load("password-normalization.json")
+    for case in vectors["cases"]:
+        raw = unhex(case["password_hex"])
+        try:
+            built = unicodedata.normalize("NFKC", raw.decode()).encode()
+        except UnicodeDecodeError:
+            built = raw
+        expect(f"password normalization: {case['name']}", built, unhex(case["normalized_hex"]))
+
+
 def check_password_identity():
     vectors = load("password-identity.json")
     aad = {
@@ -996,6 +1007,7 @@ def main():
     check_receipts()
     check_rotation_blob()
     check_device_slots()
+    check_password_normalization()
     check_password_identity()
     check_commits()
     check_key_wrap()

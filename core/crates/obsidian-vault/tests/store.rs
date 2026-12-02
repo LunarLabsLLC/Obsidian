@@ -1634,7 +1634,7 @@ fn normalization_case(name: &str) -> Vec<u8> {
 }
 
 #[test]
-fn composed_and_decomposed_forms_of_a_password_open_the_same_store() {
+fn canonically_and_compatibility_equivalent_passwords_open_the_same_store() {
     let directory = TempDir::new();
     let path = directory.path("vault.sqlite");
     let (composed, decomposed) = (normalization_case("nfc"), normalization_case("nfd"));
@@ -1661,7 +1661,7 @@ fn composed_and_decomposed_forms_of_a_password_open_the_same_store() {
                 .is_ok()
         );
     }
-    let compatibility = normalization_case("compatibility_not_folded");
+    let compatibility = normalization_case("compatibility_folded");
     let device_key = MemoryDeviceKey::new();
     let other = directory.path("other.sqlite");
     let mut store = VaultStore::create(&other, Protection::Device(&device_key)).unwrap();
@@ -1670,8 +1670,9 @@ fn composed_and_decomposed_forms_of_a_password_open_the_same_store() {
         .unwrap();
     drop(store);
     assert!(VaultStore::unlock(&other, Unlock::Password(&compatibility)).is_ok());
+    assert!(VaultStore::unlock(&other, Unlock::Password(b"five fullwidth words")).is_ok());
     assert_eq!(
-        VaultStore::unlock(&other, Unlock::Password(b"five fullwidth words")).err(),
+        VaultStore::unlock(&other, Unlock::Password(b"five fullwidth word")).err(),
         Some(VaultError::Crypto(obsidian_crypto::CryptoError::Decrypt))
     );
 }

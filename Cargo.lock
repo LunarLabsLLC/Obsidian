@@ -1221,7 +1221,6 @@ dependencies = [
  "sha2 0.11.3",
  "static_assertions",
  "thiserror",
- "unicode-normalization",
  "zeroize",
 ]
 
@@ -1243,6 +1242,7 @@ dependencies = [
  "sha2 0.11.3",
  "static_assertions",
  "thiserror",
+ "unicode-normalization",
  "zeroize",
 ]
 
@@ -1340,7 +1340,6 @@ dependencies = [
  "static_assertions",
  "subtle",
  "thiserror",
- "unicode-normalization",
  "zeroize",
 ]
 

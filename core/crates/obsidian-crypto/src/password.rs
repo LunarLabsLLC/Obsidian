@@ -6,6 +6,9 @@ compile_error!(
 #[cfg(not(any(feature = "argon2-rustcrypto", feature = "argon2-libsodium")))]
 compile_error!("select an Argon2id backend: enable the argon2-rustcrypto feature");
 
+use unicode_normalization::UnicodeNormalization;
+use zeroize::{Zeroize, Zeroizing};
+
 use crate::{CryptoError, KEY_LEN, SymmetricKey};
 
 pub const SALT_LEN: usize = 16;
@@ -59,6 +62,17 @@ impl Argon2Profile {
 }
 
 #[cfg(feature = "argon2-rustcrypto")]
+pub fn normalize_password(password: &str) -> Zeroizing<Vec<u8>> {
+    let length = password.nfkc().map(char::len_utf8).sum();
+    let mut normalized = Zeroizing::new(Vec::with_capacity(length));
+    let mut encoded = [0u8; 4];
+    for symbol in password.nfkc() {
+        normalized.extend_from_slice(symbol.encode_utf8(&mut encoded).as_bytes());
+    }
+    encoded.zeroize();
+    normalized
+}
+
 pub fn derive_password_key(
     password: &[u8],
     salt: &[u8; SALT_LEN],

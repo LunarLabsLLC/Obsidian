@@ -23,6 +23,7 @@ p256 = { version = "0.14.0", default-features = false, features = ["ecdh", "getr
 hpke = { version = "0.15.2", default-features = false, features = ["alloc", "chacha", "getrandom", "x25519"], optional = true }
 sha2 = { version = "0.11.2", features = ["zeroize"] }
 thiserror = "2.0.21"
+unicode-normalization = { version = "0.1.26", default-features = false }
 zeroize = "1.9.2"
 
 [dev-dependencies]

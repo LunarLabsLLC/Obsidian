@@ -2,8 +2,7 @@ use hkdf::Hkdf;
 use hmac::{Hmac, KeyInit, Mac};
 use obsidian_crypto::{Argon2Profile, KEY_LEN, SALT_LEN, derive_password_key};
 use sha2::Sha256;
-use unicode_normalization::UnicodeNormalization;
-use zeroize::{Zeroize, Zeroizing};
+use zeroize::Zeroizing;
 
 use crate::{AccountError, SecretKey};
 
@@ -15,14 +14,7 @@ pub(crate) fn normalize_password(password: &str) -> Result<Zeroizing<Vec<u8>>, A
     if password.is_empty() || password.len() > MAX_PASSWORD_LEN {
         return Err(AccountError::InvalidPassword);
     }
-    let length = password.nfkc().map(char::len_utf8).sum();
-    let mut normalized = Zeroizing::new(Vec::with_capacity(length));
-    let mut encoded = [0u8; 4];
-    for symbol in password.nfkc() {
-        normalized.extend_from_slice(symbol.encode_utf8(&mut encoded).as_bytes());
-    }
-    encoded.zeroize();
-    Ok(normalized)
+    Ok(obsidian_crypto::normalize_password(password))
 }
 
 pub(crate) fn opaque_password(

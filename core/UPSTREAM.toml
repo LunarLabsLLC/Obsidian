@@ -165,3 +165,10 @@ not-copied = [
   "core/fuzz: cargo-fuzz harness on nightly; obsidian-vault keeps its fuzzing feature for when a harness is added",
   "apps, spikes and Astra workflows",
 ]
+
+[[diverged]]
+date = "2026-12-02"
+crates = ["obsidian-crypto", "obsidian-vault"]
+change = "passwords normalise to NFKC instead of Astra's NFC; obsidian-crypto gained normalize_password, which obsidian-vault and obsidian-account both call"
+vectors = ["vault/password-normalization.json: description and the compatibility case, renamed compatibility_folded"]
+reason = "ADR 0002 implementation notes, account key layer item 6 and vault keys item 1"
