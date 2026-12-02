@@ -1,0 +1,232 @@
+{
+  "encrypted": false,
+  "folders": [
+    {
+      "id": "f0000000-0000-0000-0000-000000000001",
+      "name": "Work"
+    }
+  ],
+  "items": [
+    {
+      "id": "00000000-0000-0000-0000-d029f87e3d80",
+      "organizationId": null,
+      "folderId": null,
+      "type": 1,
+      "reprompt": 0,
+      "name": "Example",
+      "notes": null,
+      "favorite": false,
+      "collectionIds": null,
+      "login": {
+        "fido2Credentials": [],
+        "uris": [
+          {
+            "match": null,
+            "uri": "https://example.com"
+          }
+        ],
+        "username": "alice@example.com",
+        "password": "synthetic-password",
+        "totp": "otpauth://totp/Example:alice%40example.com?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&issuer=Example"
+      }
+    },
+    {
+      "id": "00000000-0000-0000-0000-417c3def9372",
+      "organizationId": null,
+      "folderId": null,
+      "type": 1,
+      "reprompt": 0,
+      "name": "Bare Secret",
+      "notes": null,
+      "favorite": false,
+      "collectionIds": null,
+      "login": {
+        "fido2Credentials": [],
+        "uris": [
+          {
+            "match": null,
+            "uri": "https://example.com"
+          }
+        ],
+        "username": "bob",
+        "password": "synthetic-password",
+        "totp": "jbsw y3dp ehpk 3pxp jbsw y3dp ehpk 3pxp"
+      }
+    },
+    {
+      "id": "00000000-0000-0000-0000-28654f2275c2",
+      "organizationId": null,
+      "folderId": null,
+      "type": 1,
+      "reprompt": 0,
+      "name": "Sha256 Service",
+      "notes": null,
+      "favorite": false,
+      "collectionIds": null,
+      "login": {
+        "fido2Credentials": [],
+        "uris": [
+          {
+            "match": null,
+            "uri": "https://example.com"
+          }
+        ],
+        "username": "carol",
+        "password": "synthetic-password",
+        "totp": "otpauth://totp/Sha256%20Service:carol?secret=KRUGS4ZANFZSAYJAORSXG5BAONSWGZLU&algorithm=SHA256&digits=8&period=60"
+      }
+    },
+    {
+      "id": "00000000-0000-0000-0000-f71a85030197",
+      "organizationId": null,
+      "folderId": null,
+      "type": 1,
+      "reprompt": 0,
+      "name": "Steam",
+      "notes": null,
+      "favorite": false,
+      "collectionIds": null,
+      "login": {
+        "fido2Credentials": [],
+        "uris": [
+          {
+            "match": null,
+            "uri": "https://example.com"
+          }
+        ],
+        "username": "gamer",
+        "password": "synthetic-password",
+        "totp": "steam://MFRGGZDFMZTWQ2LKNNWG23TPOBYXE43U"
+      }
+    },
+    {
+      "id": "00000000-0000-0000-0000-fc03527c04fb",
+      "organizationId": null,
+      "folderId": null,
+      "type": 1,
+      "reprompt": 0,
+      "name": "Counter Service",
+      "notes": null,
+      "favorite": false,
+      "collectionIds": null,
+      "login": {
+        "fido2Credentials": [],
+        "uris": [
+          {
+            "match": null,
+            "uri": "https://example.com"
+          }
+        ],
+        "username": "dave",
+        "password": "synthetic-password",
+        "totp": "otpauth://hotp/Counter%20Service:dave?secret=MFRGGZDFMZTWQ2LKNNWG23TPOBYXE43U&counter=42"
+      }
+    },
+    {
+      "id": "00000000-0000-0000-0000-5623253c3e65",
+      "organizationId": null,
+      "folderId": null,
+      "type": 1,
+      "reprompt": 0,
+      "name": "No Label",
+      "notes": null,
+      "favorite": false,
+      "collectionIds": null,
+      "login": {
+        "fido2Credentials": [],
+        "uris": [
+          {
+            "match": null,
+            "uri": "https://example.com"
+          }
+        ],
+        "username": "erin",
+        "password": "synthetic-password",
+        "totp": "otpauth://totp/?secret=JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP"
+      }
+    },
+    {
+      "id": "00000000-0000-0000-0000-cab6a859fda3",
+      "organizationId": null,
+      "folderId": null,
+      "type": 1,
+      "reprompt": 0,
+      "name": "Broken",
+      "notes": null,
+      "favorite": false,
+      "collectionIds": null,
+      "login": {
+        "fido2Credentials": [],
+        "uris": [
+          {
+            "match": null,
+            "uri": "https://example.com"
+          }
+        ],
+        "username": "frank",
+        "password": "synthetic-password",
+        "totp": "otpauth://totp/Broken:frank?secret=NOT*BASE32"
+      }
+    },
+    {
+      "id": "00000000-0000-0000-0000-77818fba78e7",
+      "organizationId": null,
+      "folderId": null,
+      "type": 1,
+      "reprompt": 0,
+      "name": "Plain Login",
+      "notes": null,
+      "favorite": false,
+      "collectionIds": null,
+      "login": {
+        "fido2Credentials": [],
+        "uris": [
+          {
+            "match": null,
+            "uri": "https://example.com"
+          }
+        ],
+        "username": "grace",
+        "password": "synthetic-password",
+        "totp": null
+      }
+    },
+    {
+      "id": "00000000-0000-0000-0000-ce62962f57ff",
+      "organizationId": null,
+      "folderId": null,
+      "type": 2,
+      "reprompt": 0,
+      "name": "A Note",
+      "notes": null,
+      "favorite": false,
+      "collectionIds": null,
+      "secureNote": {
+        "type": 0
+      }
+    },
+    {
+      "id": "00000000-0000-0000-0000-f7a544c199ab",
+      "organizationId": null,
+      "folderId": null,
+      "type": 1,
+      "reprompt": 0,
+      "name": "Example Again",
+      "notes": null,
+      "favorite": false,
+      "collectionIds": null,
+      "login": {
+        "fido2Credentials": [],
+        "uris": [
+          {
+            "match": null,
+            "uri": "https://example.com"
+          }
+        ],
+        "username": "alice@example.com",
+        "password": "synthetic-password",
+        "totp": "otpauth://totp/Example:alice%40example.com?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&issuer=Example"
+      }
+    }
+  ]
+}

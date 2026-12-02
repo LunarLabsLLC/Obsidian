@@ -53,6 +53,13 @@ from = "spec/tools"
 copied-at = "ae4611fb38087d52a2f387c21d7e27c0751621b8"
 
 [[files]]
+path = "core/fuzz"
+from = "core/fuzz"
+copied-at = "ae4611fb38087d52a2f387c21d7e27c0751621b8"
+copied = "2026-12-02"
+note = "cargo-fuzz harness: Cargo.toml, fuzz_targets and seeds; see [fuzz]"
+
+[[files]]
 path = "Cargo.lock"
 from = "core/Cargo.lock"
 copied-at = "ae4611fb38087d52a2f387c21d7e27c0751621b8"
@@ -162,6 +169,35 @@ scala-cloud-linking = [
   "tests for the above and the ignored Scala Cloud PostgreSQL integration tests with their curl transport",
 ]
 not-copied = [
-  "core/fuzz: cargo-fuzz harness on nightly; obsidian-vault keeps its fuzzing feature for when a harness is added",
   "apps, spikes and Astra workflows",
 ]
+
+[fuzz]
+ported = [
+  "backup_decode",
+  "commit_decode",
+  "contents_decode",
+  "envelope_decode",
+  "import_parse",
+  "otpauth_parse",
+  "password_rules",
+  "recovery_key_parse",
+  "registry_entry_decode",
+  "restore_preview",
+  "slot_decode",
+  "store_unlock",
+]
+added = [
+  "generator_options",
+  "opaque_server_messages",
+  "recovery_kit_parse",
+  "root_slot_decode",
+  "secret_key_parse",
+  "strength_score",
+  "sync_message_decode",
+]
+relabel = "package astra-fuzz to obsidian-fuzz, dependencies and Rust paths astra_<name> to obsidian_<name>; the targets hold no domain labels; the proprietary license field was dropped because Obsidian has no license yet"
+seeds = "the 135 Astra seed files are copied unchanged; none contains the string astra. Seeds for the added targets come from spec/vectors and from a real OPAQUE registration and login"
+lockfile = "core/fuzz/Cargo.lock was regenerated for the obsidian crate names and the added dependencies"
+deny = "deny.toml regains Astra's NCSA license exception for libfuzzer-sys, which bundles LLVM libFuzzer, pinned to 0.4.13 so a version bump needs a new review; only core/fuzz depends on it"
+ci = "fuzz job in .github/workflows/ci.yml, scheduled and manual only, not a need of ci-ok"

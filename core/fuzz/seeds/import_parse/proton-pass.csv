@@ -1,0 +1,4 @@
+type,name,url,autofillUrls,email,username,password,note,totp,createTime,modifyTime,vault
+login,Example,https://example.com,,,alice,pw,,otpauth://totp/Example:alice%40example.com?issuer=Example&secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&algorithm=SHA1&digits=6&period=30,1700000000,1700000000,Personal
+login,Bare,,,bare@example.com,,pw,,KRUGS4ZANFZSAYJAORSXG5BAONSWGZLU,1700000000,1700000000,Personal
+alias,Alias,,,alias@example.com,,,,,1700000000,1700000000,Personal

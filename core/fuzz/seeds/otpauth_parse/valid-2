@@ -1,0 +1,1 @@
+otpauth://hotp/bob?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&counter=42&digits=10&algorithm=SHA512
