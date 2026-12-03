@@ -296,7 +296,7 @@
   }
 
   function enforce(kind) {
-    const one = (which, text) => h('span', { class: 'enforce enforce--' + which }, icon('enforce.' + which, 12), text);
+    const one = (which, text) => h('span', { class: 'enforce enforce--' + which }, icon('enforce.' + which, 16), text);
     return h('span', { class: 'enforce-set' },
       kind !== 'client' && one('server', 'Server-enforced'),
       kind !== 'server' && one('client', 'Client-applied'));

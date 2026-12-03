@@ -66,9 +66,11 @@
   function icon(name, size = 16) {
     const nodes = window.OBSIDIAN_ICONS[name];
     if (!nodes) throw new Error('unknown icon ' + name);
+    const set = window.OBSIDIAN_ICON_SET;
+    size = Math.max(size, set.minSize || 0);
     const el = svg('svg', {
       class: 'icon', viewBox: '0 0 24 24', width: size, height: size, fill: 'none', stroke: 'currentColor',
-      'stroke-width': size >= 24 ? 1.5 : size >= 20 ? 1.75 : 2, 'stroke-linecap': 'round', 'stroke-linejoin': 'round', 'aria-hidden': 'true'
+      'stroke-width': set.strokeWidth || (size >= 24 ? 1.5 : size >= 20 ? 1.75 : 2), 'stroke-linecap': 'round', 'stroke-linejoin': 'round', 'aria-hidden': 'true'
     });
     el.style.width = el.style.height = size + 'px';
     for (const [tag, attrs] of nodes) el.append(svg(tag, attrs));
@@ -802,6 +804,7 @@
   moreContrast.addEventListener('change', applyAppearance);
   setInterval(() => { if (resolvedTheme() !== currentTheme()) applyAppearance(); }, 30000);
   if (params.get('density')) root.dataset.density = params.get('density');
+  root.dataset.iconSet = window.OBSIDIAN_ICON_SET.id;
   if (bare) root.dataset.bare = '';
 
   document.addEventListener('DOMContentLoaded', () => {

@@ -1,0 +1,20 @@
+Icons by Iconsax: https://iconsax.io
+
+The icon drawings embedded in design/icons/iconsax-free.js, and in the files
+generated from it (design/prototypes/shared/icons.js), are from Iconsax
+(https://iconsax.io). They are used under the Iconsax Free License, which is a
+proprietary license: https://docs.iconsax.io/license-and-terms/license
+
+These icons are not covered by the license of this repository.
+
+They are redistributed here only as part of this project's code. This
+repository holds no separate Iconsax icon files, fonts or icon packs. The
+module holds only the icons this project uses, with their shapes as Iconsax
+provides them.
+
+To use these icons outside this project you need your own license from
+Iconsax: https://iconsax.io
+
+Other icon sources in this directory are separate from the above:
+  open/      Lucide icons under the ISC License, see open/LICENSE.
+  obsidian/  Icons drawn for Obsidian by Scala Studios.
