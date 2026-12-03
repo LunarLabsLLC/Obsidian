@@ -2278,8 +2278,8 @@ fn linked_attachments(server: &Server) {
     );
     let interrupted = stdout_json(&interrupted);
     assert_eq!(interrupted["copies_erased"], false);
-    assert_eq!(interrupted["attachments_resealed"], 0);
-    assert_eq!(interrupted["attachments_pending"], true);
+    assert_eq!(interrupted["attachments"]["resealed"], 0);
+    assert!(interrupted["attachments"]["error"].is_string());
     assert_eq!(scan_id(), before);
     assert_parts(server, 2);
     let during = outside.root.join("during.png");
@@ -2288,13 +2288,21 @@ fn linked_attachments(server: &Server) {
         std::fs::read(&during).unwrap(),
         std::fs::read(&scan).unwrap()
     );
+    let stalled = stdout_json(&a.run_in(
+        &std::env::current_dir().unwrap(),
+        &["--json", "--password-stdin", "sync"],
+        &format!("{PASSWORD}\n"),
+        &[("OBSIDIAN_TEST_FAIL_SYNC_AFTER_SWAPS", "1")],
+    ));
+    assert_eq!(stalled["attachments"]["resealed"], 0);
+    assert!(stalled["attachments"]["error"].is_string());
     let resumed = a.json(&["--password-stdin", "sync"], &format!("{PASSWORD}\n"));
-    assert_eq!(resumed["attachments_resealed"], 1);
+    assert_eq!(resumed["attachments"]["resealed"], 1);
     let resealed = scan_id();
     assert_ne!(resealed, before);
     assert_parts(server, 2);
     let again = a.json(&["--password-stdin", "sync"], &format!("{PASSWORD}\n"));
-    assert_eq!(again["attachments_resealed"], 0);
+    assert_eq!(again["attachments"]["resealed"], 0);
     assert_eq!(scan_id(), resealed);
     let after = outside.root.join("after-revoke.png");
     assert!(!download(&b, "scan.png", &after).status.success());

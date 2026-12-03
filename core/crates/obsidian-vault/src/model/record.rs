@@ -40,7 +40,6 @@ pub enum RecordEdit {
     Folder(Option<ItemId>),
     Attach(Attachment),
     Detach(AttachmentId),
-    Replace(AttachmentId, Attachment),
 }
 
 impl std::fmt::Debug for Revision {
@@ -221,11 +220,17 @@ impl Record {
                 self.insert_attachment(attachment)?;
             }
             RecordEdit::Detach(id) => self.remove_attachment(id)?,
-            RecordEdit::Replace(old, attachment) => {
-                self.remove_attachment(old)?;
-                self.insert_attachment(attachment)?;
-            }
         }
+        self.touch(now);
+        self.validate()
+    }
+
+    pub(crate) fn add_attachment_copy(
+        &mut self,
+        attachment: Attachment,
+        now: u64,
+    ) -> Result<(), VaultError> {
+        self.insert_attachment(attachment)?;
         self.touch(now);
         self.validate()
     }

@@ -59,7 +59,7 @@ use crate::registry::{
 use crate::store::account::{AccountState, Keyring, RecoveryPublic};
 use crate::store::identity::{Identity, StoredIdentity, store_from_cbor, store_to_cbor};
 use crate::store::recovery::{RecoveryBlob, RecoverySlot};
-pub use crate::store::reseal::ResealPlan;
+pub use crate::store::reseal::{MAX_RESEAL_ATTEMPTS, ResealPlan, ResealSwap};
 pub use crate::store::rotation::{Rotation, RotationPassword, RotationRecovery};
 use crate::{
     AccountId, DeviceId, Folder, ItemId, PasswordSlot, PasswordTarget, Record, RecordContext,

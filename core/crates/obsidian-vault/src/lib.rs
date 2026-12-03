@@ -37,10 +37,10 @@ pub use receipt::{
 pub use registry::{Hash, ListedDevice, MAX_ACTIVE_DEVICES, MAX_ENTRY_LEN, MAX_VAULTS, Via};
 pub use store::{
     AccountCredential, AnchorStamp, AnchorWarning, ByteStore, Clock, FreshnessAnchor, ImportEntry,
-    ImportTarget, Monotonic, PendingEpoch, PendingIdentity, PreparedVault, Protection, ResealPlan,
-    Rotation, RotationPassword, RotationRecovery, SignInIdentity, StagedVault, SyncRecord,
-    SyncRecordState, SyncScope, SyncSigner, SyncState, Unlock, UnlockMethods, VaultStore,
-    sign_in_identity_device,
+    ImportTarget, MAX_RESEAL_ATTEMPTS, Monotonic, PendingEpoch, PendingIdentity, PreparedVault,
+    Protection, ResealPlan, ResealSwap, Rotation, RotationPassword, RotationRecovery,
+    SignInIdentity, StagedVault, SyncRecord, SyncRecordState, SyncScope, SyncSigner, SyncState,
+    Unlock, UnlockMethods, VaultStore, sign_in_identity_device,
 };
 
 #[cfg(feature = "fuzzing")]

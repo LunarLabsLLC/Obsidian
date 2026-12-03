@@ -278,7 +278,8 @@ pub fn delete_vault(
 pub fn sync(store: &mut VaultStore) -> Result<Reply, CliError> {
     let (mut client, http) = linked(store)?;
     Session::new(&http).sync(&mut client, store)?;
-    let (resealed, _, note) = super::attachment::reseal_revoked(&mut client, store, &http);
+    let resealed = super::attachment::reseal_with(&mut client, store, &http);
+    let note = resealed.note(true);
     let swept = super::attachment::sweep_unreferenced(&client, store, &http)?;
     let held = super::recovery::held(&client, store, &http)?;
     let items: usize = store
@@ -292,6 +293,6 @@ pub fn sync(store: &mut VaultStore) -> Result<Reply, CliError> {
             http.server,
             super::recovery::warning(&held)
         ),
-        json!({"server": http.server, "items": items, "recoveries_on_hold": held.len(), "attachments_resealed": resealed}),
+        json!({"server": http.server, "items": items, "recoveries_on_hold": held.len(), "attachments": resealed.json()}),
     ))
 }

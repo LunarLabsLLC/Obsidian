@@ -1,21 +1,24 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use obsidian_model::AttachmentId;
 use serde::{Deserialize, Serialize};
 use serde_bytes::ByteArray;
 
-use super::{Change, RESEAL_SLOT, VaultStore, db};
+use super::{Change, PENDING_EPOCH_SLOT, PENDING_ROTATION_SLOT, RESEAL_SLOT, VaultStore, db};
 use crate::cbor::{decode_canonical, encode};
 use crate::{
-    Attachment, DeviceId, FORMAT_VERSION, ID_LEN, ItemId, RecordEdit, VaultError, VaultId,
+    Attachment, DeviceId, FORMAT_VERSION, ID_LEN, ItemId, Record, RecordEdit, VaultError, VaultId,
 };
 
-const MAX_RESEAL_LEN: usize = 512 * 1024;
+const MAX_RESEAL_LEN: usize = 1024 * 1024;
+pub const MAX_RESEAL_ATTEMPTS: u64 = 3;
 
 #[derive(Debug, Default, PartialEq, Eq)]
 struct ResealIntent {
     devices: BTreeSet<DeviceId>,
     attachments: BTreeSet<AttachmentId>,
+    swaps: BTreeMap<AttachmentId, AttachmentId>,
+    failures: BTreeMap<AttachmentId, u64>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -23,6 +26,8 @@ struct WireReseal {
     v: u64,
     devices: Vec<ByteArray<ID_LEN>>,
     attachments: Vec<ByteArray<ID_LEN>>,
+    swaps: Vec<(ByteArray<ID_LEN>, ByteArray<ID_LEN>)>,
+    failures: Vec<(ByteArray<ID_LEN>, u64)>,
 }
 
 impl ResealIntent {
@@ -35,6 +40,16 @@ impl ResealIntent {
                 .iter()
                 .map(|id| ByteArray::new(id.0))
                 .collect(),
+            swaps: self
+                .swaps
+                .iter()
+                .map(|(old, new)| (ByteArray::new(old.0), ByteArray::new(new.0)))
+                .collect(),
+            failures: self
+                .failures
+                .iter()
+                .map(|(id, count)| (ByteArray::new(id.0), *count))
+                .collect(),
         })
     }
 
@@ -43,24 +58,47 @@ impl ResealIntent {
         if wire.v != FORMAT_VERSION {
             return Err(VaultError::UnsupportedVersion);
         }
+        let id = |bytes: ByteArray<ID_LEN>| AttachmentId(bytes.into_array());
         Ok(Self {
             devices: wire
                 .devices
                 .into_iter()
-                .map(|id| DeviceId(id.into_array()))
+                .map(|bytes| DeviceId(bytes.into_array()))
                 .collect(),
-            attachments: wire
-                .attachments
+            attachments: wire.attachments.into_iter().map(id).collect(),
+            swaps: wire
+                .swaps
                 .into_iter()
-                .map(|id| AttachmentId(id.into_array()))
+                .map(|(old, new)| (id(old), id(new)))
+                .collect(),
+            failures: wire
+                .failures
+                .into_iter()
+                .map(|(bytes, count)| (id(bytes), count))
                 .collect(),
         })
     }
+
+    fn given_up(&self, id: AttachmentId) -> bool {
+        self.failures
+            .get(&id)
+            .is_some_and(|count| *count >= MAX_RESEAL_ATTEMPTS)
+    }
+}
+
+pub struct ResealSwap {
+    pub vault: VaultId,
+    pub item: ItemId,
+    pub old: AttachmentId,
+    pub new: AttachmentId,
+    pub holds_old: bool,
 }
 
 pub struct ResealPlan {
-    pub retired: BTreeSet<AttachmentId>,
     pub due: Vec<(VaultId, ItemId, Attachment)>,
+    pub swapped: Vec<ResealSwap>,
+    pub stale: Vec<AttachmentId>,
+    pub failed: usize,
 }
 
 impl VaultStore {
@@ -70,63 +108,180 @@ impl VaultStore {
             .transpose()
     }
 
+    fn listed_intent(&self) -> Result<ResealIntent, VaultError> {
+        self.reseal_intent()?.ok_or(VaultError::NotFound)
+    }
+
     pub(super) fn reseal_change(&self, revoked: DeviceId) -> Result<Change, VaultError> {
         let mut intent = self.reseal_intent()?.unwrap_or_default();
         intent.devices.insert(revoked);
         intent.attachments.extend(self.attachments_in_use());
+        intent.failures.clear();
         Ok(Change::Slot(RESEAL_SLOT, intent.to_cbor()))
+    }
+
+    fn records(&self) -> impl Iterator<Item = (VaultId, ItemId, &Record)> {
+        self.vaults.iter().flat_map(|(vault, state)| {
+            state
+                .entries
+                .iter()
+                .map(move |(item, sealed)| (*vault, *item, &sealed.value))
+        })
     }
 
     pub fn reseal_plan(&self) -> Result<Option<ResealPlan>, VaultError> {
         let Some(intent) = self.reseal_intent()? else {
             return Ok(None);
         };
-        if intent
-            .devices
-            .iter()
-            .any(|device| self.registry.active(*device).is_some())
+        if db::slot(&self.connection, PENDING_ROTATION_SLOT)?.is_some()
+            || db::slot(&self.connection, PENDING_EPOCH_SLOT)?.is_some()
+            || intent
+                .devices
+                .iter()
+                .any(|device| self.registry.active(*device).is_some())
         {
             return Ok(None);
         }
-        let due = self
-            .vaults
-            .iter()
-            .flat_map(|(vault, state)| {
-                state
-                    .entries
-                    .iter()
-                    .map(move |(item, sealed)| (*vault, *item, &sealed.value))
-            })
-            .flat_map(|(vault, item, record)| {
-                record
-                    .attachments()
-                    .iter()
-                    .filter(|attachment| intent.attachments.contains(&attachment.id()))
-                    .map(move |attachment| (vault, item, attachment.clone()))
-            })
-            .collect();
-        Ok(Some(ResealPlan {
-            retired: intent.attachments,
-            due,
-        }))
+        let mut plan = ResealPlan {
+            due: Vec::new(),
+            swapped: Vec::new(),
+            stale: Vec::new(),
+            failed: 0,
+        };
+        for (old, new) in &intent.swaps {
+            let holder = self
+                .records()
+                .find(|(_, _, record)| record.attachment(*new).is_some());
+            match holder {
+                Some((vault, item, record)) => plan.swapped.push(ResealSwap {
+                    vault,
+                    item,
+                    old: *old,
+                    new: *new,
+                    holds_old: record.attachment(*old).is_some(),
+                }),
+                None => plan.stale.push(*old),
+            }
+        }
+        for (vault, item, record) in self.records() {
+            for attachment in record.attachments() {
+                let id = attachment.id();
+                if !intent.attachments.contains(&id) || intent.swaps.contains_key(&id) {
+                    continue;
+                }
+                if intent.given_up(id) {
+                    plan.failed += 1;
+                } else {
+                    plan.due.push((vault, item, attachment.clone()));
+                }
+            }
+        }
+        Ok(Some(plan))
     }
 
-    pub fn replace_attachment(
+    fn edit_reseal(
+        &mut self,
+        vault: VaultId,
+        item: ItemId,
+        intent: &ResealIntent,
+        edit: impl FnOnce(&mut Record, u64) -> Result<(), VaultError>,
+    ) -> Result<(), VaultError> {
+        self.personal_state(vault)?;
+        let mut entry = self.item(vault, item)?.duplicate()?;
+        edit(&mut entry, self.unix_now())?;
+        self.apply(vec![
+            Change::Item(vault, item, Box::new(entry)),
+            Change::Slot(RESEAL_SLOT, intent.to_cbor()),
+        ])
+    }
+
+    pub fn reseal_attachment(
         &mut self,
         vault: VaultId,
         item: ItemId,
         old: AttachmentId,
         new: Attachment,
     ) -> Result<(), VaultError> {
-        self.personal_state(vault)?;
-        let mut entry = self.item(vault, item)?.duplicate()?;
-        entry.apply(RecordEdit::Replace(old, new), self.unix_now())?;
-        self.apply(vec![Change::Item(vault, item, Box::new(entry))])
+        let mut intent = self.listed_intent()?;
+        if !intent.attachments.contains(&old)
+            || intent.swaps.contains_key(&old)
+            || self.item(vault, item)?.attachment(old).is_none()
+        {
+            return Err(VaultError::InvalidField);
+        }
+        intent.swaps.insert(old, new.id());
+        self.edit_reseal(vault, item, &intent, |record, now| {
+            record.add_attachment_copy(new, now)
+        })
+    }
+
+    pub fn switch_reseal(
+        &mut self,
+        vault: VaultId,
+        item: ItemId,
+        old: AttachmentId,
+    ) -> Result<(), VaultError> {
+        let intent = self.listed_intent()?;
+        let new = *intent.swaps.get(&old).ok_or(VaultError::NotFound)?;
+        let record = self.item(vault, item)?;
+        if record.attachment(new).is_none() {
+            return Err(VaultError::NotFound);
+        }
+        if record.attachment(old).is_none() {
+            return Ok(());
+        }
+        self.edit_reseal(vault, item, &intent, |record, now| {
+            record.apply(RecordEdit::Detach(old), now)
+        })
+    }
+
+    pub fn abandon_reseal(
+        &mut self,
+        vault: VaultId,
+        item: ItemId,
+        old: AttachmentId,
+    ) -> Result<(), VaultError> {
+        let mut intent = self.listed_intent()?;
+        let new = intent.swaps.remove(&old).ok_or(VaultError::NotFound)?;
+        let record = self.item(vault, item)?;
+        if record.attachment(old).is_none() {
+            return Err(VaultError::InvalidField);
+        }
+        if record.attachment(new).is_none() {
+            return self.apply(vec![Change::Slot(RESEAL_SLOT, intent.to_cbor())]);
+        }
+        self.edit_reseal(vault, item, &intent, |record, now| {
+            record.apply(RecordEdit::Detach(new), now)
+        })
+    }
+
+    pub fn retire_reseal(&mut self, old: AttachmentId) -> Result<(), VaultError> {
+        let mut intent = self.listed_intent()?;
+        if intent.swaps.remove(&old).is_none() {
+            return Ok(());
+        }
+        self.apply(vec![Change::Slot(RESEAL_SLOT, intent.to_cbor())])
+    }
+
+    pub fn reseal_failed(&mut self, old: AttachmentId) -> Result<bool, VaultError> {
+        let mut intent = self.listed_intent()?;
+        let count = intent.failures.entry(old).or_insert(0);
+        *count = count.saturating_add(1);
+        let given_up = intent.given_up(old);
+        self.apply(vec![Change::Slot(RESEAL_SLOT, intent.to_cbor())])?;
+        Ok(given_up)
     }
 
     pub fn finish_reseal(&mut self) -> Result<(), VaultError> {
         match self.reseal_plan()? {
-            Some(plan) if plan.due.is_empty() => self.apply(vec![Change::DeleteSlot(RESEAL_SLOT)]),
+            Some(plan)
+                if plan.due.is_empty()
+                    && plan.swapped.is_empty()
+                    && plan.stale.is_empty()
+                    && plan.failed == 0 =>
+            {
+                self.apply(vec![Change::DeleteSlot(RESEAL_SLOT)])
+            }
             Some(_) => Err(VaultError::Stale),
             None => Ok(()),
         }
@@ -142,12 +297,17 @@ mod tests {
         let intent = ResealIntent {
             devices: [DeviceId([1; ID_LEN])].into(),
             attachments: [AttachmentId([2; ID_LEN]), AttachmentId([3; ID_LEN])].into(),
+            swaps: [(AttachmentId([2; ID_LEN]), AttachmentId([4; ID_LEN]))].into(),
+            failures: [(AttachmentId([3; ID_LEN]), 2)].into(),
         };
         assert_eq!(ResealIntent::from_cbor(&intent.to_cbor()).unwrap(), intent);
+        assert!(!intent.given_up(AttachmentId([3; ID_LEN])));
         let other = encode(&WireReseal {
             v: FORMAT_VERSION + 1,
             devices: Vec::new(),
             attachments: Vec::new(),
+            swaps: Vec::new(),
+            failures: Vec::new(),
         });
         assert_eq!(
             ResealIntent::from_cbor(&other),
