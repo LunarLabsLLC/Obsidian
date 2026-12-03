@@ -1,9 +1,9 @@
 import { useEffect, useState } from 'react';
-import { api, type FieldView, type Detail as ItemDetail, type VaultView } from '../api';
+import { api, errorText, type FieldView, type Detail as ItemDetail, type ItemSummary, type VaultView } from '../api';
 import { CopyButton, Totp } from '../kit/controls';
-import { announce } from '../kit/overlay';
-import { Icon, Secret } from '../kit/visual';
-import { fieldLabel, formatDate, typeOf } from './model';
+import { announce, openDialog } from '../kit/overlay';
+import { Icon, Secret, Strength } from '../kit/visual';
+import { fieldLabel, formatDate, typeOf, versionText } from './model';
 import { ItemTile } from './Row';
 import { VaultTile } from './VaultTile';
 
@@ -22,6 +22,48 @@ function UrlValue({ value }: { value: string }) {
   }
 }
 
+const plural = (count: number) => `${count} ${count === 1 ? 'version' : 'versions'}`;
+
+export async function showHistory(item: Pick<ItemSummary, 'handle' | 'title' | 'kind'>) {
+  try {
+    const versions = await api.history(item.handle);
+    openDialog({
+      title: 'History',
+      body: () => (
+        <>
+          <p className="c-secondary t-body-sm">
+            {item.title} · {plural(versions.length)}
+          </p>
+          <ol className="history">
+            {versions.map((version, index) => (
+              <li key={version.saved ?? `oldest-${index}`}>
+                <div className="grow stack stack--4">
+                  <span className="t-title-sm">{versionText(item.kind, version)}</span>
+                  <span className="c-secondary t-body-sm">
+                    {version.saved === null ? 'Oldest kept version' : formatDate(version.saved)}
+                  </span>
+                </div>
+                {index === 0 && <span className="chip">Current</span>}
+              </li>
+            ))}
+          </ol>
+        </>
+      )
+    });
+  } catch (error) {
+    announce(errorText(error));
+  }
+}
+
+function website(value: string) {
+  try {
+    const url = new URL(value);
+    return /^https?:$/.test(url.protocol) && url.host ? url.host : null;
+  } catch {
+    return null;
+  }
+}
+
 function ConcealedValue({ handle, field, label }: { handle: number; field: FieldView; label: string }) {
   const [value, setValue] = useState<string | null>(null);
   const noun = label.toLowerCase();
@@ -31,6 +73,7 @@ function ConcealedValue({ handle, field, label }: { handle: number; field: Field
     <>
       <dd className="field-row__value">
         <Secret value={value} id={id} />
+        {field.strength !== null && <Strength score={field.strength} />}
       </dd>
       <dd className="field-row__actions">
         <button
@@ -57,7 +100,15 @@ function ConcealedValue({ handle, field, label }: { handle: number; field: Field
   );
 }
 
-function FieldRow({ detail, field }: { detail: ItemDetail; field: FieldView }) {
+function FieldRow({
+  detail,
+  field,
+  onOpen
+}: {
+  detail: ItemDetail;
+  field: FieldView;
+  onOpen: (field: string) => void;
+}) {
   const label = fieldLabel(detail.kind, field.name);
   const copy = (
     <CopyButton
@@ -88,6 +139,7 @@ function FieldRow({ detail, field }: { detail: ItemDetail; field: FieldView }) {
   }
   const value = field.value ?? '';
   const text = field.kind === 'boolean' ? (value === 'true' ? 'Yes' : 'No') : value;
+  const host = field.kind === 'url' ? website(value) : null;
   return (
     <div className="field-row">
       <dt className="field-row__label">{label}</dt>
@@ -100,7 +152,20 @@ function FieldRow({ detail, field }: { detail: ItemDetail; field: FieldView }) {
           <span className="ident">{text}</span>
         )}
       </dd>
-      <dd className="field-row__actions">{field.kind !== 'boolean' && field.value !== null && copy}</dd>
+      <dd className="field-row__actions">
+        {host && (
+          <button
+            type="button"
+            className="icon-btn"
+            aria-label={`Open ${host}`}
+            data-tip="top"
+            onClick={() => onOpen(field.name)}
+          >
+            <Icon name="action.open" />
+          </button>
+        )}
+        {field.kind !== 'boolean' && field.value !== null && copy}
+      </dd>
     </div>
   );
 }
@@ -112,7 +177,8 @@ export function DetailView({
   onFavourite,
   onMore,
   onRestore,
-  onDelete
+  onDelete,
+  onOpen
 }: {
   detail: ItemDetail;
   vault: VaultView | undefined;
@@ -121,6 +187,7 @@ export function DetailView({
   onMore: (anchor: HTMLElement) => void;
   onRestore: () => void;
   onDelete: () => void;
+  onOpen: (field: string) => void;
 }) {
   const type = typeOf(detail.kind);
   const sections: [string | null, FieldView[]][] = [];
@@ -195,7 +262,7 @@ export function DetailView({
               {title && <h2 className="section-head">{title}</h2>}
               <dl className="fields">
                 {fields.map(field => (
-                  <FieldRow key={field.name} detail={detail} field={field} />
+                  <FieldRow key={field.name} detail={detail} field={field} onOpen={onOpen} />
                 ))}
               </dl>
             </section>
@@ -203,9 +270,15 @@ export function DetailView({
           <footer className="detail__foot">
             <span>Modified {formatDate(detail.updated)}</span>
             <span>Created {formatDate(detail.created, false)}</span>
-            <span>
-              {detail.versions} {detail.versions === 1 ? 'version' : 'versions'}
-            </span>
+            <button
+              type="button"
+              className="btn btn--quiet"
+              aria-haspopup="dialog"
+              onClick={() => void showHistory(detail)}
+            >
+              <Icon name="action.history" size={14} />
+              History · {plural(detail.versions)}
+            </button>
           </footer>
         </div>
       </div>

@@ -245,3 +245,36 @@ proptest! {
         }
     }
 }
+
+#[test]
+fn a_text_field_takes_a_new_value_only_when_it_fits_its_type() {
+    let mut item = Item::new(ItemKind::Login, "Example").unwrap();
+    item.push(Field::text("url", FieldKind::Url, "https://example.com").unwrap())
+        .unwrap();
+    item.push(
+        Field::text("password", FieldKind::Hidden, "old")
+            .unwrap()
+            .with_section("Sign in")
+            .unwrap(),
+    )
+    .unwrap();
+    item.push(Field::boolean("enabled", true).unwrap()).unwrap();
+
+    item.field_mut("password").unwrap().set_text("new").unwrap();
+    let password = item.field("password").unwrap();
+    assert_eq!(password.as_text(), Some("new"));
+    assert_eq!(password.section(), Some("Sign in"));
+
+    let url = item.field_mut("url").unwrap();
+    assert!(matches!(
+        url.set_text("not a url"),
+        Err(ModelError::InvalidField)
+    ));
+    assert_eq!(
+        item.field("url").unwrap().as_text(),
+        Some("https://example.com")
+    );
+    assert!(item.field_mut("enabled").unwrap().set_text("yes").is_err());
+    assert_eq!(item.field("enabled").unwrap().as_bool(), Some(true));
+    assert!(item.field_mut("missing").is_none());
+}

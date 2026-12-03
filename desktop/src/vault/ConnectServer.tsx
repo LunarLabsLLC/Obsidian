@@ -1,0 +1,111 @@
+import { type FormEvent, useState } from 'react';
+import { api, errorCode, errorText } from '../api';
+import { Field, FieldError, RevealInput } from '../kit/controls';
+import { announce, openDialog } from '../kit/overlay';
+import { Icon, Spinner } from '../kit/visual';
+
+function ConnectForm({ close, onConnected }: { close: () => void; onConnected: () => void }) {
+  const [server, setServer] = useState('');
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [failure, setFailure] = useState('');
+  const submit = async (event: FormEvent) => {
+    event.preventDefault();
+    if (busy) return;
+    if (!server.trim() || !email.trim() || !password) {
+      return setFailure('Enter the server address, your email and your master password.');
+    }
+    setBusy(true);
+    setFailure('');
+    try {
+      await api.connectServer(server.trim(), email.trim(), password);
+      setPassword('');
+      close();
+      announce('Connected to the server');
+      onConnected();
+    } catch (error) {
+      setFailure(
+        errorCode(error) === 'wrong-password'
+          ? 'That password did not unlock this vault. Check Caps Lock and your keyboard layout.'
+          : errorText(error)
+      );
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <form className="stack stack--16" id="connect" onSubmit={submit} noValidate>
+      <p className="c-secondary">
+        Your vault is encrypted on this device before anything is sent to the server. Once connected, it syncs and you
+        can sign in on other devices.
+      </p>
+      <Field label="Server address" id="connect-server">
+        <input
+          className="input ident"
+          id="connect-server"
+          type="url"
+          placeholder="https://"
+          autoComplete="off"
+          spellCheck={false}
+          autoFocus
+          disabled={busy}
+          value={server}
+          onChange={event => setServer(event.target.value)}
+        />
+      </Field>
+      <Field label="Email" id="connect-email">
+        <input
+          className="input"
+          id="connect-email"
+          type="email"
+          autoComplete="off"
+          spellCheck={false}
+          disabled={busy}
+          value={email}
+          onChange={event => setEmail(event.target.value)}
+        />
+      </Field>
+      <Field label="Master password" id="connect-password">
+        <RevealInput
+          id="connect-password"
+          noun="master password"
+          autoComplete="current-password"
+          disabled={busy}
+          value={password}
+          onChange={event => setPassword(event.target.value)}
+        />
+      </Field>
+      <div className="banner status--neutral" role="note">
+        <Icon name="key.keyboard" />
+        <span>
+          Signing in on another device asks for the Secret Key from the recovery kit you saved for this vault.
+        </span>
+      </div>
+      {busy && (
+        <p className="cluster c-secondary t-body-sm" role="status">
+          <Spinner />
+          Connecting to the server
+        </p>
+      )}
+      {failure && <FieldError>{failure}</FieldError>}
+    </form>
+  );
+}
+
+export function connectServer(onConnected: () => void) {
+  openDialog({
+    title: 'Connect to a server',
+    body: close => <ConnectForm close={close} onConnected={onConnected} />,
+    actions: close => (
+      <>
+        <button type="button" className="btn" onClick={close}>
+          Cancel
+        </button>
+        <button type="submit" form="connect" className="btn btn--primary">
+          Connect
+        </button>
+      </>
+    )
+  });
+}

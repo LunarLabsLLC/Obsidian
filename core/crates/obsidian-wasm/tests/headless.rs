@@ -1,7 +1,8 @@
 #![cfg(all(target_arch = "wasm32", feature = "setup"))]
 
 use obsidian_wasm::{
-    Storage, Vault, create_vault, generate_passphrase, generate_password, password_strength,
+    Storage, Vault, create_vault, generate_passphrase, generate_password, passphrase_entropy,
+    password_entropy, password_strength,
 };
 use serde_json::Value;
 use wasm_bindgen::prelude::*;
@@ -57,7 +58,7 @@ fn a_vault_keeps_an_item_across_lock_and_unlock() {
     vault.lock();
 
     assert!(Vault::unlock(storage.clone(), "the wrong password entirely").is_err());
-    let vault = Vault::unlock(storage, PASSWORD).ok().unwrap();
+    let mut vault = Vault::unlock(storage, PASSWORD).ok().unwrap();
     let item = parse(vault.item(&personal, &id));
     assert_eq!(item["title"], "Example");
     assert_eq!(item["fields"][0]["value"], "mira");
@@ -67,6 +68,22 @@ fn a_vault_keeps_an_item_across_lock_and_unlock() {
     assert_eq!(
         vault.reveal(&personal, &id, "password").ok().unwrap(),
         "hunter2-hunter2"
+    );
+    let vaults = parse(Ok(vault.vaults()));
+    assert_eq!(vaults[0]["id"], personal.as_str());
+    assert!(
+        vault
+            .set_field(&personal, &id, "password", "changed-hunter3")
+            .is_ok()
+    );
+    assert!(vault.set_field(&personal, &id, "missing", "value").is_err());
+    assert_eq!(
+        vault.reveal(&personal, &id, "password").ok().unwrap(),
+        "changed-hunter3"
+    );
+    assert_eq!(
+        parse(vault.item(&personal, &id))["fields"][0]["value"],
+        "mira"
     );
     let found = parse(vault.search("examp"));
     assert_eq!(found[0]["id"], id.as_str());
@@ -121,6 +138,11 @@ fn generators_and_strength_run() {
             .count(),
         5
     );
+    let bits = password_entropy(20, true, true, true, false).ok().unwrap();
+    assert!(bits > 120.0 && bits < 20.0 * 90f64.log2());
+    let bits = passphrase_entropy(5, "-", false, false).ok().unwrap();
+    assert!((bits - 5.0 * 7776f64.log2()).abs() < 0.01);
+    assert!(password_entropy(0, true, true, true, false).is_err());
     assert_eq!(password_strength("password1234"), "weak");
     assert_eq!(password_strength(PASSWORD), "very-strong");
 }

@@ -48,6 +48,7 @@ pub struct FieldView {
     pub concealed: bool,
     pub value: Option<String>,
     pub section: Option<String>,
+    pub strength: Option<u8>,
 }
 
 #[derive(Serialize)]
@@ -57,6 +58,23 @@ pub struct Detail {
     pub summary: ItemSummary,
     pub fields: Vec<FieldView>,
     pub versions: usize,
+}
+
+#[derive(Serialize, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct FieldChange {
+    pub name: String,
+    pub kind: String,
+    pub change: &'static str,
+}
+
+#[derive(Serialize, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct Version {
+    pub saved: Option<u64>,
+    pub created: bool,
+    pub title: bool,
+    pub fields: Vec<FieldChange>,
 }
 
 #[derive(Serialize, Debug)]
@@ -144,6 +162,49 @@ fn summary(handles: &mut Handles, vault: VaultId, id: ItemId, record: &Record) -
         updated: record.updated(),
         trashed: record.trashed().is_some(),
     }
+}
+
+fn same(a: &Field, b: &Field) -> bool {
+    a.kind() == b.kind()
+        && a.as_text() == b.as_text()
+        && a.as_bool() == b.as_bool()
+        && a.reference_id() == b.reference_id()
+        && a.attachment_id() == b.attachment_id()
+        && a.section() == b.section()
+}
+
+fn changes(before: &Item, after: &Item) -> Vec<FieldChange> {
+    let change = |field: &Field, change| FieldChange {
+        name: field.name().to_owned(),
+        kind: field.kind().name().to_owned(),
+        change,
+    };
+    let mut found: Vec<FieldChange> = after
+        .fields()
+        .iter()
+        .filter_map(|field| match before.field(field.name()) {
+            None => Some(change(field, "added")),
+            Some(old) if !same(old, field) => Some(change(field, "changed")),
+            Some(_) => None,
+        })
+        .collect();
+    found.extend(
+        before
+            .fields()
+            .iter()
+            .filter(|field| after.field(field.name()).is_none())
+            .map(|field| change(field, "removed")),
+    );
+    found
+}
+
+pub fn website(text: &str) -> Option<&str> {
+    let lower = text.get(..8).unwrap_or(text).to_ascii_lowercase();
+    let rest = ["https://", "http://"]
+        .into_iter()
+        .find_map(|scheme| lower.starts_with(scheme).then(|| &text[scheme.len()..]))?;
+    let clean = !rest.is_empty() && !text.chars().any(|c| c.is_whitespace() || c.is_control());
+    clean.then_some(text)
 }
 
 pub fn vault_id(text: &str) -> AppResult<VaultId> {
@@ -279,6 +340,11 @@ impl Session {
                                 .or_else(|| field.as_bool().map(|value| value.to_string()))
                         },
                         section: field.section().map(str::to_owned),
+                        strength: (field.name() == "password" && concealed)
+                            .then(|| field.as_text())
+                            .flatten()
+                            .filter(|text| !text.is_empty())
+                            .map(crate::commands::meter),
                     }
                 })
                 .collect();
@@ -287,6 +353,54 @@ impl Session {
                 fields,
                 versions: record.history().len() + 1,
             })
+        })
+    }
+
+    pub fn history(&self, handle: u32) -> AppResult<Vec<Version>> {
+        self.with(|open| {
+            let (vault, id) = open.resolve(handle)?;
+            let record = open.store.item(vault, id)?;
+            let older = record
+                .history()
+                .iter()
+                .map(|revision| Ok(revision.item()?))
+                .collect::<AppResult<Vec<Item>>>()?;
+            let items: Vec<&Item> = older.iter().chain([record.item()]).collect();
+            let kept_all = record.history().len() < obsidian_vault::MAX_HISTORY;
+            let mut versions: Vec<Version> = items
+                .iter()
+                .enumerate()
+                .map(|(index, item)| {
+                    let before = index.checked_sub(1).map(|previous| items[previous]);
+                    Version {
+                        saved: match index {
+                            0 => kept_all.then(|| record.created()),
+                            _ => Some(record.history()[index - 1].saved()),
+                        },
+                        created: index == 0 && kept_all,
+                        title: before.is_some_and(|before| before.title() != item.title()),
+                        fields: before.map_or_else(Vec::new, |before| changes(before, item)),
+                    }
+                })
+                .collect();
+            versions.reverse();
+            Ok(versions)
+        })
+    }
+
+    pub fn website_of(&self, handle: u32, name: Option<&str>) -> AppResult<String> {
+        self.with(|open| {
+            let (vault, id) = open.resolve(handle)?;
+            let record = open.store.item(vault, id)?;
+            record
+                .item()
+                .fields()
+                .iter()
+                .filter(|field| *field.kind() == FieldKind::Url)
+                .filter(|field| name.is_none_or(|name| field.name() == name))
+                .find_map(|field| field.as_text().and_then(website))
+                .map(str::to_owned)
+                .ok_or_else(|| AppError::Invalid("this item has no website to open".to_owned()))
         })
     }
 
@@ -569,6 +683,79 @@ pub mod tests {
             "meadow-quartz-otter-ember-41"
         );
         assert!(session.totp(handle).is_ok());
+    }
+
+    #[test]
+    fn history_names_what_changed_per_version_without_values() {
+        let scratch = unlocked("history");
+        let session = &scratch.session;
+        let handle = add_login(session, "Example Travel");
+        let vault = session.snapshot().unwrap().vaults[0].id.clone();
+        session
+            .save_item(&ItemInput {
+                handle: Some(handle),
+                vault,
+                kind: "login".to_owned(),
+                title: "Example Travel Club".to_owned(),
+                fields: vec![
+                    field("username", "text", Some("mara.demo@example.com")),
+                    field("password", "hidden", Some("ember-otter-quartz-meadow-77")),
+                    field("totp", "totp", None),
+                ],
+            })
+            .unwrap();
+        let versions = session.history(handle).unwrap();
+        assert_eq!(versions.len(), 2);
+        assert!(versions[0].title);
+        assert!(!versions[0].created);
+        assert!(versions[0].saved.is_some());
+        let changed: Vec<(&str, &str)> = versions[0]
+            .fields
+            .iter()
+            .map(|change| (change.name.as_str(), change.change))
+            .collect();
+        assert_eq!(changed, [("password", "changed"), ("url", "removed")]);
+        assert!(versions[1].created);
+        assert!(versions[1].fields.is_empty());
+        let listed = serde_json::to_string(&versions).unwrap();
+        assert!(!listed.contains("meadow-quartz") && !listed.contains("ember-otter"));
+    }
+
+    #[test]
+    fn password_strength_is_scored_here_and_only_web_addresses_open() {
+        let scratch = unlocked("website");
+        let session = &scratch.session;
+        let handle = add_login(session, "Example Travel");
+        let detail = session.detail(handle).unwrap();
+        let strength = |name: &str| {
+            detail
+                .fields
+                .iter()
+                .find(|field| field.name == name)
+                .unwrap()
+                .strength
+        };
+        assert!(strength("password").is_some_and(|score| (1..=4).contains(&score)));
+        assert_eq!(strength("username"), None);
+        assert_eq!(
+            session.website_of(handle, None).unwrap(),
+            "https://travel.example.com/sign-in"
+        );
+        assert!(session.website_of(handle, Some("username")).is_err());
+        assert_eq!(
+            super::website("HTTP://example.com"),
+            Some("HTTP://example.com")
+        );
+        for refused in [
+            "javascript:alert(1)",
+            "file:///etc/passwd",
+            "https://",
+            "https://exa mple.com",
+            "example.com",
+            "ftp://example.com",
+        ] {
+            assert_eq!(super::website(refused), None, "{refused}");
+        }
     }
 
     #[test]

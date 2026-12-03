@@ -67,6 +67,20 @@ export interface FieldView {
   concealed: boolean;
   value: string | null;
   section: string | null;
+  strength: number | null;
+}
+
+export interface FieldChange {
+  name: string;
+  kind: string;
+  change: 'added' | 'changed' | 'removed';
+}
+
+export interface Version {
+  saved: number | null;
+  created: boolean;
+  title: boolean;
+  fields: FieldChange[];
 }
 
 export interface Detail extends ItemSummary {
@@ -143,13 +157,20 @@ export const api = {
   status: () => invoke<Status>('status'),
   createAccount: (password: string, server: string | null, email: string | null) =>
     invoke<Kit>('create_account', { password, server, email }),
-  confirmKit: () => invoke<void>('confirm_kit'),
+  confirmKit: (local = false) => invoke<void>('confirm_kit', { local }),
+  discardAccount: () => invoke<void>('discard_account'),
+  connectServer: (server: string, email: string, password: string) =>
+    invoke<void>('connect_server', { server, email, password }),
+  signOut: () => invoke<void>('sign_out'),
+  unsyncedChanges: () => invoke<number | null>('unsynced_changes'),
   saveKit: () => invoke<boolean>('save_kit'),
   unlock: (password: string, secretKey: string | null) => invoke<void>('unlock', { password, secretKey }),
   lock: () => invoke<void>('lock'),
   touch: () => invoke<void>('touch'),
   snapshot: () => invoke<Snapshot>('snapshot'),
   detail: (handle: number) => invoke<Detail>('item_detail', { handle }),
+  history: (handle: number) => invoke<Version[]>('item_history', { handle }),
+  openWebsite: (handle: number, field: string | null = null) => invoke<void>('open_website', { handle, field }),
   reveal: (handle: number, field: string) => invoke<string>('reveal', { handle, field }),
   copy: (handle: number, field: string) => invoke<number>('copy_field', { handle, field }),
   copyText: (text: string) => invoke<number>('copy_text', { text }),

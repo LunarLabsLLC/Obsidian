@@ -24,7 +24,9 @@ export function App() {
 
   const route = useCallback(async () => {
     const next = await refresh();
-    setScreen(!next.exists ? 'onboarding' : next.unlocked ? 'vault' : 'unlock');
+    setScreen(current =>
+      !next.exists ? (current === 'signin' ? current : 'onboarding') : next.unlocked ? 'vault' : 'unlock'
+    );
   }, [refresh]);
 
   const locked = useCallback(() => {
@@ -32,6 +34,12 @@ export function App() {
     setSession(n => n + 1);
     void route();
   }, [route]);
+
+  const signedOut = useCallback(() => {
+    closeOverlays();
+    setSession(n => n + 1);
+    void refresh().then(() => setScreen('signin'));
+  }, [refresh]);
 
   useEffect(() => {
     void route();
@@ -60,9 +68,11 @@ export function App() {
     <>
       {screen === 'onboarding' && <Onboarding onSignIn={() => setScreen('signin')} onDone={() => void route()} />}
       {screen === 'signin' && <SignIn onCreate={() => setScreen('onboarding')} onDone={() => void route()} />}
-      {screen === 'unlock' && status && <Unlock status={status} onUnlocked={() => void route()} />}
+      {screen === 'unlock' && status && (
+        <Unlock status={status} onUnlocked={() => void route()} onSignedOut={signedOut} />
+      )}
       {screen === 'vault' && status && (
-        <Vault key={session} status={status} onStatus={() => void refresh()} onLock={locked} />
+        <Vault key={session} status={status} onStatus={() => void refresh()} onLock={locked} onSignedOut={signedOut} />
       )}
       <OverlayHost />
     </>

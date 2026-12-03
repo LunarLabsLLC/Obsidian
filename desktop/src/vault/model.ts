@@ -1,4 +1,4 @@
-import type { ItemSummary } from '../api';
+import type { ItemSummary, Version } from '../api';
 
 export interface ItemType {
   label: string;
@@ -277,6 +277,20 @@ export function fieldLabel(kind: string, name: string) {
   if (!isTemplateField(kind, name)) return name;
   if (kind === 'login' && name === 'email') return 'Email';
   return LABELS[name] ?? name;
+}
+
+export function userLabel(field: string) {
+  return field === 'email' ? 'Email' : 'Username';
+}
+
+export function versionText(kind: string, version: Version) {
+  if (version.created) return 'Created';
+  const parts = [
+    ...(version.title ? ['Title changed'] : []),
+    ...version.fields.map(change => `${fieldLabel(kind, change.name)} ${change.change}`)
+  ];
+  if (!parts.length) return 'Edited';
+  return [parts[0], ...parts.slice(1).map(lowerType)].join(', ');
 }
 
 export function article(word: string) {

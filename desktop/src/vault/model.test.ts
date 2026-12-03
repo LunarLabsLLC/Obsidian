@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import type { ItemSummary } from '../api';
-import { fieldLabel, initials, matches, recency, typeOf } from './model';
+import { fieldLabel, initials, matches, recency, typeOf, userLabel, versionText } from './model';
 
 const at = (text: string) => new Date(text).getTime() / 1000;
 
@@ -57,5 +57,38 @@ describe('labels', () => {
   test('initials come from the name part of an email', () => {
     expect(initials('mara.demo@example.com')).toBe('MD');
     expect(initials('')).toBe('?');
+  });
+});
+
+describe('item menu and history wording', () => {
+  test('the copy action is named after the field it copies', () => {
+    expect(userLabel('email')).toBe('Email');
+    expect(userLabel('username')).toBe('Username');
+  });
+
+  test('versions say what changed in plain words', () => {
+    const version = { saved: 1, created: false, title: false, fields: [] };
+    expect(versionText('login', { ...version, created: true })).toBe('Created');
+    expect(versionText('login', version)).toBe('Edited');
+    expect(
+      versionText('login', {
+        ...version,
+        title: true,
+        fields: [
+          { name: 'password', kind: 'hidden', change: 'changed' },
+          { name: 'url', kind: 'url', change: 'removed' },
+          { name: 'Recovery email', kind: 'email', change: 'added' }
+        ]
+      })
+    ).toBe('Title changed, password changed, website removed, recovery email added');
+    expect(
+      versionText('card', {
+        ...version,
+        fields: [
+          { name: 'number', kind: 'hidden', change: 'changed' },
+          { name: 'pin', kind: 'hidden', change: 'added' }
+        ]
+      })
+    ).toBe('Card number changed, PIN added');
   });
 });

@@ -1,6 +1,7 @@
 import { type FormEvent, useEffect, useRef, useState } from 'react';
-import { api, errorText, type Kit } from '../api';
+import { api, errorCode, errorText, type Kit } from '../api';
 import { FieldError, RevealInput } from '../kit/controls';
+import { announce, openDialog } from '../kit/overlay';
 import { ThemePicker } from '../kit/theme';
 import { Icon, Mark, Spinner, Status, Strength, strengthWord } from '../kit/visual';
 import { ImportFlow } from './Import';
@@ -53,6 +54,8 @@ function Account({ onCreated, onSignIn }: { onCreated: (kit: Kit) => void; onSig
   const [pair, setPair] = useState(false);
   const [failure, setFailure] = useState('');
   const [busy, setBusy] = useState(false);
+  const serverRef = useRef<HTMLInputElement>(null);
+  const emailRef = useRef<HTMLInputElement>(null);
   const passwordRef = useRef<HTMLInputElement>(null);
   const repeatRef = useRef<HTMLInputElement>(null);
 
@@ -84,15 +87,13 @@ function Account({ onCreated, onSignIn }: { onCreated: (kit: Kit) => void; onSig
       : rated.meetsPolicy
         ? ''
         : `This password is rated ${strengthWord(rated.score)}. Make it longer or add another unrelated word until it is rated Good.`;
-    setPolicy(weak);
-    if (weak) return passwordRef.current?.focus();
     const mismatch = password !== repeat;
+    const half = Boolean(server.trim()) !== Boolean(email.trim());
+    setPolicy(weak);
     setDiffer(mismatch);
-    if (mismatch) return repeatRef.current?.focus();
-    const linked = Boolean(server.trim()) || Boolean(email.trim());
-    const both = Boolean(server.trim()) && Boolean(email.trim());
-    setPair(linked && !both);
-    if (linked && !both) return;
+    setPair(half);
+    const first = half ? (server.trim() ? emailRef : serverRef) : weak ? passwordRef : mismatch ? repeatRef : null;
+    if (first) return first.current?.focus();
     setBusy(true);
     setFailure('');
     try {
@@ -120,6 +121,7 @@ function Account({ onCreated, onSignIn }: { onCreated: (kit: Kit) => void; onSig
           Server address
         </label>
         <input
+          ref={serverRef}
           className="input ident"
           id="server"
           type="url"
@@ -139,8 +141,10 @@ function Account({ onCreated, onSignIn }: { onCreated: (kit: Kit) => void; onSig
           Email
         </label>
         <input
+          ref={emailRef}
           className="input"
           id="email"
+          aria-invalid={pair || undefined}
           type="email"
           autoComplete="off"
           spellCheck={false}
@@ -212,11 +216,71 @@ function Account({ onCreated, onSignIn }: { onCreated: (kit: Kit) => void; onSig
   );
 }
 
-function KitStep({ kit, onNext }: { kit: Kit; onNext: () => void }) {
-  const [saved, setSaved] = useState(false);
+function KitSheet({ kit, print }: { kit: Kit; print?: boolean }) {
+  const groups = kit.secretKey.split('-');
+  return (
+    <figure
+      className={print ? 'kit-sheet kit-print' : 'kit-sheet'}
+      data-theme={print ? 'snow' : undefined}
+      aria-label={print ? undefined : 'Recovery kit preview'}
+      aria-hidden={print || undefined}
+    >
+      <div className="kit-sheet__head">
+        <Mark size={20} />
+        Obsidian recovery kit
+      </div>
+      <dl>
+        <div>
+          <dt>Account</dt>
+          <dd className="ident">{kit.email ?? 'This device only'}</dd>
+        </div>
+        {kit.server && (
+          <div>
+            <dt>Server</dt>
+            <dd className="ident">{kit.server}</dd>
+          </div>
+        )}
+        <div>
+          <dt>Secret Key</dt>
+          <dd className="key key--secret">
+            {groups.flatMap((group, index) => {
+              const part = <span key={`g${index}`}>{index < groups.length - 1 ? `${group}-` : group}</span>;
+              return index === 5 ? [<span key="break" />, part] : [part];
+            })}
+          </dd>
+        </div>
+        <div>
+          <dt>Recovery Key</dt>
+          <dd className="key">
+            {kit.recoveryKey.split('-').map((group, index) => (
+              <span key={`r${index}`}>{group}</span>
+            ))}
+          </dd>
+        </div>
+      </dl>
+    </figure>
+  );
+}
+
+function KitStep({
+  kit,
+  saved,
+  onSaved,
+  onBack,
+  onNext
+}: {
+  kit: Kit;
+  saved: string;
+  onSaved: (how: string) => void;
+  onBack: () => void;
+  onNext: () => void;
+}) {
   const [missing, setMissing] = useState(false);
   const [failure, setFailure] = useState('');
-  const groups = kit.secretKey.split('-');
+  const done = (how: string) => {
+    onSaved(how);
+    setMissing(false);
+  };
   return (
     <div className="flow__col flow__col--split">
       <div className="stack stack--24">
@@ -260,10 +324,7 @@ function KitStep({ kit, onNext }: { kit: Kit; onNext: () => void }) {
               onClick={async () => {
                 setFailure('');
                 try {
-                  if (await api.saveKit()) {
-                    setSaved(true);
-                    setMissing(false);
-                  }
+                  if (await api.saveKit()) done('Saved as a text file');
                 } catch (error) {
                   setFailure(errorText(error));
                 }
@@ -272,12 +333,26 @@ function KitStep({ kit, onNext }: { kit: Kit; onNext: () => void }) {
               <Icon name="action.download" />
               Save kit
             </button>
+            <button
+              type="button"
+              className="btn"
+              onClick={() => {
+                window.print();
+                done('Sent to the printer');
+              }}
+            >
+              <Icon name="action.print" />
+              Print
+            </button>
           </div>
-          <p role="status">{saved && <Status kind="success" label="Saved as a text file" />}</p>
-          {missing && <FieldError>Save the kit before you continue.</FieldError>}
+          <p role="status">{saved && <Status kind="success" label={saved} />}</p>
+          {missing && <FieldError>Save or print the kit before you continue.</FieldError>}
           {failure && <FieldError>{failure}</FieldError>}
         </div>
         <div className="cluster">
+          <button type="button" className="btn" onClick={onBack}>
+            Back
+          </button>
           <button
             type="button"
             className={saved ? 'btn btn--primary' : 'btn'}
@@ -287,43 +362,18 @@ function KitStep({ kit, onNext }: { kit: Kit; onNext: () => void }) {
           </button>
         </div>
       </div>
-      <figure className="kit-sheet" aria-label="Recovery kit preview">
-        <div className="kit-sheet__head">
-          <Mark size={20} />
-          Obsidian recovery kit
-        </div>
-        <dl>
-          <div>
-            <dt>Account</dt>
-            <dd className="ident">{kit.email ?? 'This device only'}</dd>
-          </div>
-          {kit.server && (
-            <div>
-              <dt>Server</dt>
-              <dd className="ident">{kit.server}</dd>
-            </div>
-          )}
-          <div>
-            <dt>Secret Key</dt>
-            <dd className="key key--secret">
-              {groups.flatMap((group, index) => {
-                const part = <span key={`g${index}`}>{index < groups.length - 1 ? `${group}-` : group}</span>;
-                return index === 5 ? [<span key="break" />, part] : [part];
-              })}
-            </dd>
-          </div>
-          <div>
-            <dt>Recovery Key</dt>
-            <dd className="key">
-              {kit.recoveryKey.split('-').map((group, index) => (
-                <span key={`r${index}`}>{group}</span>
-              ))}
-            </dd>
-          </div>
-        </dl>
-      </figure>
+      <KitSheet kit={kit} />
+      <KitSheet kit={kit} print />
     </div>
   );
+}
+
+function host(server: string | null) {
+  try {
+    return server ? new URL(server).host : '';
+  } catch {
+    return server ?? '';
+  }
 }
 
 function Confirm({ kit, onBack, onConfirmed }: { kit: Kit; onBack: () => void; onConfirmed: () => void }) {
@@ -331,6 +381,17 @@ function Confirm({ kit, onBack, onConfirmed }: { kit: Kit; onBack: () => void; o
   const [wrong, setWrong] = useState(false);
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState('');
+  const keepLocal = async () => {
+    setBusy(true);
+    try {
+      await api.confirmKit(true);
+      onConfirmed();
+    } catch (error) {
+      setFailure(errorText(error));
+    } finally {
+      setBusy(false);
+    }
+  };
   const input = useRef<HTMLInputElement>(null);
   const submit = async (event: FormEvent) => {
     event.preventDefault();
@@ -344,7 +405,7 @@ function Confirm({ kit, onBack, onConfirmed }: { kit: Kit; onBack: () => void; o
       await api.confirmKit();
       onConfirmed();
     } catch (error) {
-      setFailure(errorText(error));
+      setFailure(errorCode(error) === 'unreachable' ? `${host(kit.server)} could not be reached.` : errorText(error));
     } finally {
       setBusy(false);
     }
@@ -389,18 +450,24 @@ function Confirm({ kit, onBack, onConfirmed }: { kit: Kit; onBack: () => void; o
         <div className="banner status--danger" role="alert">
           <Icon name="status.danger" />
           <span>
-            <strong>Your account was not registered with the server.</strong> {failure} Your vault is kept on this
-            device; try again when the server can be reached.
+            <strong>The server did not register your account.</strong> {failure} Your vault is ready on this device. Try
+            again, or continue on this device and connect to the server later in Settings › Security.
           </span>
         </div>
       )}
       <div className="cluster">
-        <button type="button" className="btn" onClick={onBack}>
-          Show the kit again
-        </button>
+        {failure ? (
+          <button type="button" className="btn" disabled={busy} onClick={keepLocal}>
+            Continue on this device
+          </button>
+        ) : (
+          <button type="button" className="btn" onClick={onBack}>
+            Show the kit again
+          </button>
+        )}
         <button type="submit" className="btn btn--primary" disabled={busy} aria-busy={busy}>
           {busy && <Spinner />}
-          Confirm
+          {failure ? 'Try again' : 'Confirm'}
         </button>
       </div>
     </form>
@@ -410,7 +477,47 @@ function Confirm({ kit, onBack, onConfirmed }: { kit: Kit; onBack: () => void; o
 export function Onboarding({ onSignIn, onDone }: { onSignIn: () => void; onDone: () => void }) {
   const [step, setStep] = useState<Step>('account');
   const [kit, setKit] = useState<Kit | null>(null);
+  const [saved, setSaved] = useState('');
   const main = useRef<HTMLElement>(null);
+  const startOver = async () => {
+    try {
+      await api.discardAccount();
+      setKit(null);
+      setSaved('');
+      setStep('account');
+    } catch (error) {
+      announce(errorText(error));
+    }
+  };
+  const leaveKit = () => {
+    if (!saved) return void startOver();
+    openDialog({
+      title: 'Go back and start over?',
+      body: () => (
+        <div className="stack stack--8">
+          <p>Going back makes new keys, so the kit you saved will not open the new account.</p>
+          <p className="c-secondary">Delete the saved kit after you go back, then save the new one.</p>
+        </div>
+      ),
+      actions: close => (
+        <>
+          <button type="button" className="btn" data-autofocus onClick={close}>
+            Stay here
+          </button>
+          <button
+            type="button"
+            className="btn btn--primary"
+            onClick={() => {
+              close();
+              void startOver();
+            }}
+          >
+            Go back
+          </button>
+        </>
+      )
+    });
+  };
   useEffect(() => {
     main.current?.querySelector<HTMLElement>('h1')?.focus();
   }, [step]);
@@ -429,7 +536,9 @@ export function Onboarding({ onSignIn, onDone }: { onSignIn: () => void; onDone:
             }}
           />
         )}
-        {step === 'kit' && kit && <KitStep kit={kit} onNext={() => setStep('confirm')} />}
+        {step === 'kit' && kit && (
+          <KitStep kit={kit} saved={saved} onSaved={setSaved} onBack={leaveKit} onNext={() => setStep('confirm')} />
+        )}
         {step === 'confirm' && kit && (
           <Confirm
             kit={kit}

@@ -1,0 +1,176 @@
+import init, { generatePassphrase, generatePassword, passphraseEntropy, passwordEntropy, Vault } from "obsidian-vault";
+import type { Candidate, Detail, DetailField, Generated, GeneratorOptions, VaultInfo } from "../shared/messages.ts";
+import { fillsOn, parseSiteUrl } from "../shared/site/site.ts";
+import { ByteStore, readStore } from "../shared/store.ts";
+
+interface Summary {
+  id: string;
+  vault: string;
+  title: string;
+  type: string;
+  username: string | null;
+}
+
+interface RawDetail extends Summary {
+  fields: DetailField[];
+}
+
+let ready: Promise<unknown> | undefined;
+let open: { vault: Vault; storage: ByteStore; index: Candidate[]; vaults: VaultInfo[] } | null = null;
+const listeners = new Set<(unlocked: boolean) => void>();
+
+function loadModule(): Promise<unknown> {
+  if (!ready) ready = init({ module_or_path: chrome.runtime.getURL("obsidian-vault_bg.wasm") });
+  return ready;
+}
+
+export function onLockChange(listener: (unlocked: boolean) => void): void {
+  listeners.add(listener);
+}
+
+export function isUnlocked(): boolean {
+  return open !== null;
+}
+
+export async function hasVault(): Promise<boolean> {
+  return (await readStore()) !== null;
+}
+
+function field(detail: RawDetail, name: string): DetailField | undefined {
+  return detail.fields.find((entry) => entry.name === name);
+}
+
+function candidate(detail: RawDetail): Candidate {
+  const url = field(detail, "url")?.value ?? null;
+  return {
+    id: detail.id,
+    vault: detail.vault,
+    title: detail.title,
+    username: field(detail, "username")?.value ?? field(detail, "email")?.value ?? null,
+    url,
+    host: url ? (parseSiteUrl(url)?.host ?? null) : null,
+    fills: false,
+    hasPassword: Boolean(field(detail, "password")),
+    hasTotp: Boolean(field(detail, "totp")),
+  };
+}
+
+function rawDetail(vault: Vault, vaultId: string, id: string): RawDetail {
+  return JSON.parse(vault.item(vaultId, id));
+}
+
+function reindex(): void {
+  if (!open) return;
+  const { vault } = open;
+  const summaries: Summary[] = JSON.parse(vault.search(""));
+  open.index = summaries.map((summary) => candidate(rawDetail(vault, summary.vault, summary.id)));
+  open.vaults = JSON.parse(vault.vaults());
+}
+
+function current() {
+  if (!open) throw new Error("locked");
+  return open;
+}
+
+export async function unlock(password: string): Promise<boolean> {
+  if (open) return true;
+  const bytes = await readStore();
+  if (!bytes) return false;
+  await loadModule();
+  const storage = new ByteStore(bytes);
+  let vault: Vault;
+  try {
+    vault = Vault.unlock(storage, password);
+  } catch {
+    return false;
+  }
+  open = { vault, storage, index: [], vaults: [] };
+  reindex();
+  await storage.flush();
+  for (const listener of listeners) listener(true);
+  return true;
+}
+
+export function lock(): void {
+  if (!open) return;
+  open.vault.lock();
+  open = null;
+  for (const listener of listeners) listener(false);
+}
+
+export function candidates(pageUrl: string | null): Candidate[] {
+  return current().index.map((entry) => ({ ...entry, fills: Boolean(entry.url && pageUrl && fillsOn(entry.url, false, pageUrl)) }));
+}
+
+export function find(vaultId: string, id: string, pageUrl: string | null): Candidate | undefined {
+  return candidates(pageUrl).find((entry) => entry.vault === vaultId && entry.id === id);
+}
+
+export function vaults(): VaultInfo[] {
+  return current().vaults;
+}
+
+export function personalVault(): string {
+  return current().vault.personalVault();
+}
+
+export function detail(vaultId: string, id: string, pageUrl: string | null): Detail {
+  const { vault, vaults } = current();
+  const raw = rawDetail(vault, vaultId, id);
+  const entry = find(vaultId, id, pageUrl) ?? candidate(raw);
+  return {
+    ...entry,
+    type: raw.type,
+    vaultName: vaults.find((info) => info.id === vaultId)?.name ?? "",
+    fields: raw.fields,
+  };
+}
+
+export function reveal(vaultId: string, id: string, name: string): string {
+  return current().vault.reveal(vaultId, id, name);
+}
+
+export function totp(vaultId: string, id: string): { code: string; secondsRemaining: number } {
+  return JSON.parse(current().vault.totpCode(vaultId, id));
+}
+
+export async function addLogin(vaultId: string, title: string, username: string, password: string, url: string): Promise<string> {
+  const { vault, storage } = current();
+  const fields = [
+    username && { name: "username", type: "text", value: username },
+    { name: "password", type: "hidden", value: password },
+    { name: "url", type: "url", value: url },
+  ].filter(Boolean);
+  const id = vault.addItem(vaultId, JSON.stringify({ type: "login", title, fields }));
+  reindex();
+  await storage.flush();
+  return id;
+}
+
+export async function setPassword(vaultId: string, id: string, password: string): Promise<void> {
+  const { vault, storage } = current();
+  vault.setField(vaultId, id, "password", password);
+  reindex();
+  await storage.flush();
+}
+
+export async function trash(vaultId: string, id: string): Promise<void> {
+  const { vault, storage } = current();
+  vault.trashItem(vaultId, id);
+  reindex();
+  await storage.flush();
+}
+
+export async function generate(options: GeneratorOptions): Promise<Generated> {
+  await loadModule();
+  if (options.kind === "passphrase") {
+    return {
+      value: generatePassphrase(options.words, "-", options.capitalize, options.includeDigit),
+      bits: passphraseEntropy(options.words, "-", options.capitalize, options.includeDigit),
+    };
+  }
+  return {
+    value: generatePassword(options.length, options.uppercase, options.digits, options.symbols, false),
+    bits: passwordEntropy(options.length, options.uppercase, options.digits, options.symbols, false),
+  };
+}
