@@ -1,0 +1,13 @@
+body:has(.popup) {
+  width: 360px;
+  height: 600px;
+}
+.setup-page {
+  min-height: 100%;
+  background: var(--color-bg-canvas);
+}
+.setup {
+  max-width: 480px;
+  margin: 0 auto;
+  padding: var(--space-48) var(--space-16);
+}

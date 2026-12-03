@@ -57,6 +57,18 @@ impl Field {
         Ok(self)
     }
 
+    pub fn set_text(&mut self, value: &str) -> Result<(), ModelError> {
+        let previous = std::mem::replace(
+            &mut self.value,
+            Value::Text(Zeroizing::new(value.to_owned())),
+        );
+        let checked = self.check();
+        if checked.is_err() {
+            self.value = previous;
+        }
+        checked
+    }
+
     pub fn name(&self) -> &str {
         &self.name
     }

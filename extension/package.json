@@ -1,0 +1,21 @@
+{
+  "name": "obsidian-extension",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "bun run scripts/build.ts",
+    "typecheck": "tsc --noEmit",
+    "lint": "biome check .",
+    "test": "bun test ./test/unit",
+    "test:browsers": "bun test ./test/e2e --timeout 60000"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "2.6.8",
+    "@types/bun": "1.4.4",
+    "@types/chrome": "0.3.7",
+    "playwright-core": "1.63.0",
+    "puppeteer-core": "25.18.1",
+    "typescript": "6.0.3"
+  }
+}

@@ -51,6 +51,10 @@ impl Item {
         self.fields.iter().find(|field| field.name() == name)
     }
 
+    pub fn field_mut(&mut self, name: &str) -> Option<&mut Field> {
+        self.fields.iter_mut().find(|field| field.name() == name)
+    }
+
     pub fn set_title(&mut self, title: &str) -> Result<(), ModelError> {
         if !is_valid_display_text(title) {
             return Err(ModelError::InvalidField);

@@ -52,3 +52,8 @@ pre-push:
     - name: test
       run: |
         cargo test --locked
+    - name: extension
+      root: extension/
+      glob: "extension/**"
+      run: |
+        bun install --frozen-lockfile --ignore-scripts && bun run lint && bun run test

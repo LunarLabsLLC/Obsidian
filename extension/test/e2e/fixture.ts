@@ -1,0 +1,51 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { createVault, initSync, Vault } from "obsidian-setup";
+
+export const PASSWORD = "e2e only master password, not a real one";
+export const BANK = { title: "Example Bank", username: "alice@bank.example", password: "e2e-Bank-pw-1!not-real", totp: "JBSWY3DPEHPK3PXP" };
+export const MAIL = { title: "Example Mail", username: "mara@mail.example", password: "e2e-Mail-pw-2!not-real" };
+export const CANARY = "e2e-canary-note-never-in-a-page";
+
+class Memory {
+  bytes: Uint8Array | undefined;
+  load() {
+    return this.bytes;
+  }
+  replace(bytes: Uint8Array) {
+    this.bytes = new Uint8Array(bytes);
+  }
+}
+
+export function vaultBytes(): Uint8Array {
+  initSync({ module: readFileSync(join(import.meta.dir, "../../../target/obsidian-wasm/setup/obsidian-setup_bg.wasm")) });
+  const storage = new Memory();
+  createVault(storage, PASSWORD, "constrained");
+  const vault = Vault.unlock(storage, PASSWORD);
+  const personal = vault.personalVault();
+  const login = (title: string, username: string, password: string, url: string, extra: object[] = []) =>
+    vault.addItem(
+      personal,
+      JSON.stringify({
+        type: "login",
+        title,
+        fields: [
+          { name: "username", type: "text", value: username },
+          { name: "password", type: "hidden", value: password },
+          { name: "url", type: "url", value: url },
+          ...extra,
+        ],
+      }),
+    );
+  login(BANK.title, BANK.username, BANK.password, "http://bank.example/login", [
+    { name: "totp", type: "totp", value: `otpauth://totp/Bank:alice?secret=${BANK.totp}&issuer=Bank` },
+  ]);
+  login(MAIL.title, MAIL.username, MAIL.password, "http://mail.example/");
+  vault.addItem(
+    personal,
+    JSON.stringify({ type: "note", title: "Private note", fields: [{ name: "note", type: "multiline", value: CANARY }] }),
+  );
+  vault.lock();
+  if (!storage.bytes) throw new Error("vault was not written");
+  return storage.bytes;
+}
