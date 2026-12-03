@@ -14,7 +14,7 @@
 <script src="shared/demo-data.js"></script>
 <script src="shared/items.js"></script>
 </head>
-<body data-autoheight data-states="save:Save new login,update:Update password,saved:Saved,locked:Locked,expired:Unlock window ended">
+<body data-autoheight data-states="save:Save new login,update:Update password,saved:Saved,never:Never ask on this site,locked:Locked,expired:Unlock window ended">
 <main class="inpage" aria-labelledby="title">
   <header class="inpage__head">
     <i data-mark="16"></i>
@@ -75,6 +75,15 @@
     </div>
   </div>
 
+  <div class="inpage__body" data-when="never" role="status">
+    <p>Obsidian will not offer to save or update logins on <strong class="ident">example.com</strong>. Filling saved logins there still works.</p>
+    <div class="inpage__actions">
+      <button type="button" class="btn" id="ask-again">Undo</button>
+      <button type="button" class="btn" data-dismiss>Close</button>
+    </div>
+    <p class="c-secondary t-label">The login you just used was not saved. To be asked again later, open Settings and look under Saving logins.</p>
+  </div>
+
   <div class="inpage__body" data-when="locked">
     <p>Obsidian is locked. Unlock it to save the login you just used on <strong class="ident">mail.example.com</strong>.</p>
     <div class="inpage__actions">
@@ -97,7 +106,7 @@ document.addEventListener('DOMContentLoaded', () => {
   const { h, menu } = Kit;
   const $ = id => document.getElementById(id);
   const tell = message => parent.postMessage({ obsidianInline: message }, '*');
-  const titles = { save: 'Save this login?', update: 'Update saved password?', saved: 'Saved', locked: 'Unlock to save this login', expired: 'Login not saved' };
+  const titles = { save: 'Save this login?', update: 'Update saved password?', saved: 'Saved', never: 'Not asking on this site', locked: 'Unlock to save this login', expired: 'Login not saved' };
   const mail = DEMO.items.find(item => item.id === 'mail');
   let vault = DEMO.vaults[0];
   let before = 'save';
@@ -112,15 +121,18 @@ document.addEventListener('DOMContentLoaded', () => {
   row.classList.add('row--two');
   $('update-item').append(row);
 
+  const go = state => { if (state !== 'save' && state !== 'update') before = Kit.state; Kit.setState(state); $('title').focus(); };
+  const back = () => go(before === 'update' ? 'update' : 'save');
   $('more').addEventListener('click', event => menu(event.currentTarget, [
-    { label: 'Never ask on mail.example.com', icon: 'action.remove', onSelect: () => tell({ close: true }) },
-    { label: 'Save and update settings', icon: 'nav.settings', onSelect: () => tell({ open: 'suggestions' }) }
+    { label: 'Never ask on example.com', hint: 'Stops save and update prompts on this site', icon: 'action.mute', onSelect: () => go('never') },
+    { label: 'Saving settings', icon: 'nav.settings', onSelect: () => open('extension-settings.html', '_top') }
   ], { label: 'Prompt options', align: 'end' }));
 
-  const done = event => { event.preventDefault(); before = Kit.state; Kit.setState('saved'); $('title').focus(); };
+  const done = event => { event.preventDefault(); go('saved'); };
   $('save').addEventListener('submit', done);
   $('update').addEventListener('submit', done);
-  $('undo').addEventListener('click', () => { Kit.setState(before === 'saved' ? 'save' : before); $('title').focus(); });
+  $('undo').addEventListener('click', back);
+  $('ask-again').addEventListener('click', back);
   $('close').addEventListener('click', () => tell({ close: true }));
   for (const el of document.querySelectorAll('[data-dismiss]')) el.addEventListener('click', () => tell({ close: true }));
   for (const el of document.querySelectorAll('[data-open]')) el.addEventListener('click', () => tell({ open: el.dataset.open }));
