@@ -582,6 +582,7 @@ impl SyncState {
                 Unlock::Password(password)
             }
             Protection::Account(credential, profile) => {
+                crate::keys::require_strength(credential.password.as_bytes())?;
                 let (slot, identity_key) = account_root_slot(
                     self.account(),
                     self.epoch(),

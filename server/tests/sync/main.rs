@@ -22,7 +22,8 @@ use obsidian_sync::session::{HttpRequest, HttpResponse, Session, SessionError, T
 use obsidian_sync::{
     Client, CommitsReadResponse, HeadsResponse, HttpMethod, MailboxReadResponse, PairingOffer,
     PairingScan, ReceiptVault, RegistryResponse, RequestProof, ServerInfo, ServerReceipt,
-    SnapshotPageResponse, SyncError, SyncErrorBody, SyncErrorCode, VaultHead, WireRecordState,
+    SnapshotPageResponse, SyncError, SyncErrorBody, SyncErrorCode, VaultHead, VerifiedPairing,
+    WireRecordState,
 };
 use obsidian_vault::{
     AccountCredential, ItemId, Protection, RecordEdit, Unlock, VaultError, VaultId, VaultStore,
@@ -219,7 +220,7 @@ fn stamp() -> obsidian_sync::RequestStamp {
     obsidian_sync::session::stamp().unwrap()
 }
 
-fn pair(session: &mut Session<Wire<'_>>, a: &mut Device) -> Device {
+fn verified_pairing(session: &mut Session<Wire<'_>>, a: &mut Device) -> VerifiedPairing {
     let now = now_ms();
     let offer = PairingOffer::new(PUBLIC_URL.to_owned(), now).unwrap();
     let code = offer.code().unwrap();
@@ -297,10 +298,12 @@ fn pair(session: &mut Session<Wire<'_>>, a: &mut Device) -> Device {
             .receive_snapshot(pin.vault, &history, page.records, receipt)
             .unwrap();
     }
+    bootstrap.finish(now).unwrap()
+}
+
+fn pair(session: &mut Session<Wire<'_>>, a: &mut Device) -> Device {
     let dir = Dir(temp_dir());
-    let store = bootstrap
-        .finish(now)
-        .unwrap()
+    let store = verified_pairing(session, a)
         .install(
             &dir.0.join("vault.sqlite"),
             Protection::Account(credential(), Argon2Profile::Constrained),
@@ -313,6 +316,28 @@ fn pair(session: &mut Session<Wire<'_>>, a: &mut Device) -> Device {
         store,
         client,
         _dir: dir,
+    }
+}
+
+#[test]
+fn a_paired_device_refuses_a_weak_password() {
+    let h = Harness::sqlite();
+    let (mut session, mut a, _b) = two_devices(&h);
+    let dir = Dir(temp_dir());
+    let weak = AccountCredential {
+        secret_key: &SECRET_KEY,
+        password: "7 chars",
+    };
+    for protection in [
+        Protection::Password(weak.password.as_bytes(), Argon2Profile::Constrained),
+        Protection::Account(weak, Argon2Profile::Constrained),
+    ] {
+        assert_eq!(
+            verified_pairing(&mut session, &mut a)
+                .install(&dir.0.join("vault.sqlite"), protection, None)
+                .err(),
+            Some(VaultError::WeakPassword)
+        );
     }
 }
 

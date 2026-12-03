@@ -360,6 +360,7 @@ impl VaultStore {
                 profile
             }
             Protection::Account(credential, profile) => {
+                crate::keys::require_strength(credential.password.as_bytes())?;
                 let (slot, identity_key) =
                     account_root_slot(account, registry.epoch(), &user_key, credential, profile)?;
                 changes.push(slot);
@@ -3428,7 +3429,6 @@ pub(crate) fn account_root_slot(
     credential: AccountCredential<'_>,
     profile: Argon2Profile,
 ) -> Result<(Change, SubKey), VaultError> {
-    crate::keys::require_strength(credential.password.as_bytes())?;
     let (slot, identity_root) = obsidian_account::RootKeySlot::seal_local_password_deriving(
         account_of(account),
         epoch,
@@ -3482,6 +3482,9 @@ fn password_identity_slot(
 
 #[cfg(test)]
 mod receiver_tests;
+
+#[cfg(test)]
+mod strength_tests;
 
 #[cfg(test)]
 mod tests {

@@ -249,6 +249,12 @@ crates = ["obsidian-vault"]
 change = "storage and clock seam for wasm32: VaultStore gained create_in, unlock_in and persist over the new ByteStore trait (load and atomic replace of the whole database) and takes an injected Clock (unix milliseconds and a Monotonic reading) for wall time and the enrolment window; the byte path runs SQLite in memory and stores a serialized snapshot when rows changed; on wasm32 the path-based create, unlock, unlock_methods, account_id, install_pairing and the system clock are compiled out; rusqlite gained the serialize feature"
 reason = "issue #76; spike S6 found std::fs, SystemTime and Instant in the store on wasm32"
 
+[[diverged]]
+date = "2026-12-02"
+crates = ["obsidian-vault"]
+change = "the master-password strength check moved out of account_root_slot into the paths that choose a password (create and install_pairing with an account credential; set_master_password, check_account_credential, rotation to a new password and a new backup password already checked), so re-sealing a password just accepted at unlock (the carried-epoch reseal and a rotation that keeps the account credential) no longer runs the estimator"
+reason = "issue #77; ADR 0008 gates choosing a password, not using one, and an unlock-only wasm module must not link zxcvbn"
+
 [fuzz]
 ported = [
   "backup_decode",
