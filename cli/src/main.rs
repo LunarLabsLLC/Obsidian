@@ -14,7 +14,7 @@ use obsidian_vault::{AccountCredential, Unlock, VaultStore};
 use serde_json::json;
 use zeroize::Zeroizing;
 
-use args::{AccountCommand, Cli, Command, ServerCommand};
+use args::{AccountCommand, Cli, Command, DeviceCommand, ServerCommand};
 use commands::{Reply, Secrets};
 use error::CliError;
 use paths::Paths;
@@ -101,11 +101,43 @@ fn run(cli: &Cli) -> Result<Reply, CliError> {
             };
             commands::server::signin(&paths, url, email, &password, &secret_key)
         }
+        Command::Server(ServerCommand::Recover {
+            url,
+            email,
+            kit_file,
+        }) => {
+            let recovery = prompt::secret("Recovery Key: ", cli.password_stdin)?;
+            commands::recovery::recover(
+                &paths,
+                url,
+                email,
+                &recovery,
+                || new_password(cli),
+                kit_file.as_deref(),
+            )
+        }
         Command::Server(ServerCommand::Signup { url, email }) => {
             initialised(&paths)?;
             lock_agent(&paths)?;
             let password = master_password(cli)?;
             commands::server::signup(&paths, url, email, &password)
+        }
+        Command::Device(DeviceCommand::Add { url }) => {
+            let password = master_password(cli)?;
+            commands::device::add(&paths, url, &password)
+        }
+        Command::Device(DeviceCommand::Approve { request, code }) => {
+            initialised(&paths)?;
+            lock_agent(&paths)?;
+            let password = master_password(cli)?;
+            commands::device::approve(&paths, &password, request, code)
+        }
+        Command::Device(DeviceCommand::Revoke { device }) => {
+            initialised(&paths)?;
+            lock_agent(&paths)?;
+            let password = master_password(cli)?;
+            let recovery = prompt::secret("Recovery Key: ", cli.password_stdin)?;
+            commands::account::rotate_keys(&paths, &password, &recovery, Some(device))
         }
         Command::Account(command) => {
             initialised(&paths)?;
@@ -119,9 +151,24 @@ fn run(cli: &Cli) -> Result<Reply, CliError> {
                 AccountCommand::RotateSecretKey { kit_file } => {
                     commands::account::rotate_secret_key(&paths, &password, kit_file.as_deref())
                 }
+                AccountCommand::RecoveryKit { kit_file, confirm } => {
+                    let typed = match confirm {
+                        true => Some(prompt::secret("Recovery Key: ", cli.password_stdin)?),
+                        false => None,
+                    };
+                    commands::account::recovery_kit(
+                        &paths,
+                        &password,
+                        kit_file.as_deref(),
+                        typed.as_deref().map(String::as_str),
+                    )
+                }
+                AccountCommand::ReplaceRecoveryKey { kit_file } => {
+                    commands::account::replace_recovery_key(&paths, &password, kit_file.as_deref())
+                }
                 AccountCommand::RotateKeys => {
                     let recovery = prompt::secret("Recovery Key: ", cli.password_stdin)?;
-                    commands::account::rotate_keys(&paths, &password, &recovery)
+                    commands::account::rotate_keys(&paths, &password, &recovery, None)
                 }
             }
         }

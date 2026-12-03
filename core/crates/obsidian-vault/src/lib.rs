@@ -32,7 +32,7 @@ pub use receipt::{
     CounterDrift, JTI_LEN, MAX_RECEIPT_LEN, RECEIPT_LABEL, Receipt, Receipt as ServerReceipt,
     ReceiptVault, counter_drift,
 };
-pub use registry::{Hash, MAX_ACTIVE_DEVICES, MAX_ENTRY_LEN, MAX_VAULTS};
+pub use registry::{Hash, ListedDevice, MAX_ACTIVE_DEVICES, MAX_ENTRY_LEN, MAX_VAULTS, Via};
 pub use store::{
     AccountCredential, AnchorStamp, AnchorWarning, ByteStore, Clock, FreshnessAnchor, ImportEntry,
     ImportTarget, Monotonic, PendingEpoch, PendingIdentity, PreparedVault, Protection, Rotation,

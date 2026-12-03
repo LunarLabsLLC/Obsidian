@@ -499,10 +499,9 @@ impl SyncState {
                     | EntryKind::ReplaceDevice { .. }
                     | EntryKind::RevokeDevice { .. }
                     | EntryKind::Epoch { .. }
-                    | EntryKind::AddDevice {
-                        via: Via::Pairing | Via::PasswordCredential | Via::DeviceCredential,
-                        ..
-                    }
+                    | EntryKind::SetRecovery { recovery: Some(_) }
+                    | EntryKind::Keyring { .. }
+                    | EntryKind::AddDevice { .. }
             )
         }) {
             return Err(VaultError::UnsupportedVersion);

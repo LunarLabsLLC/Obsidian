@@ -2,7 +2,7 @@ use obsidian_account::{AccountId, SecretKey};
 use obsidian_crypto::RecoveryKey;
 use obsidian_sync::session::Session;
 use obsidian_vault::{
-    AccountCredential, Rotation, RotationPassword, RotationRecovery, Unlock, VaultError,
+    AccountCredential, DeviceId, Rotation, RotationPassword, RotationRecovery, Unlock, VaultError,
     VaultStore, sign_in_identity_device,
 };
 use serde_json::json;
@@ -166,7 +166,12 @@ pub fn rotate_secret_key(
     kit(&done, account, &encoded, None, kit_file)
 }
 
-pub fn rotate_keys(paths: &Paths, password: &str, recovery: &str) -> Result<Reply, CliError> {
+pub fn rotate_keys(
+    paths: &Paths,
+    password: &str,
+    recovery: &str,
+    revoke: Option<&str>,
+) -> Result<Reply, CliError> {
     let secret_key = read_secret_key(paths)?;
     let account = VaultStore::account_id(&paths.store())?.ok_or(CliError::NotInitialised)?;
     let recovery_key = RecoveryKey::parse(recovery.trim())
@@ -182,12 +187,31 @@ pub fn rotate_keys(paths: &Paths, password: &str, recovery: &str) -> Result<Repl
         password: Some(RotationPassword::Account(credential)),
     };
     let linked = store.linked_server().is_some();
+    let revoke = revoke
+        .map(|wanted| super::device::resolve(&store, wanted))
+        .transpose()?;
+    if revoke == Some(store.device_id()) {
+        return Err(CliError::Invalid(
+            "this is the device you are using; revoke it from another device".to_owned(),
+        ));
+    }
     if linked {
-        rotate_on_server(&mut store, account, credential, rotation)?;
+        rotate_on_server(&mut store, account, credential, rotation, revoke)?;
+    } else if revoke.is_some() {
+        return Err(CliError::NotLinked);
     } else {
         store.rotate_keys(rotation)?;
     }
     let epoch = store.epoch();
+    if let Some(device) = revoke {
+        return Ok(Reply::new(
+            format!(
+                "Revoked device {} and replaced the account keys. The server refuses it from now on and your other devices stop trusting it on their next sync.\nRevocation cannot erase what that device already holds: items it synced before stay readable on it. Change any password you think it exposed.\n",
+                super::hex(device.0)
+            ),
+            json!({"revoked": super::hex(device.0), "epoch": epoch, "copies_erased": false}),
+        ));
+    }
     Ok(Reply::new(
         if linked {
             "Replaced the account keys. Your other devices switch to them on their next sync.\n"
@@ -204,6 +228,7 @@ fn rotate_on_server(
     account: AccountId,
     credential: AccountCredential<'_>,
     rotation: Rotation<'_>,
+    revoke: Option<DeviceId>,
 ) -> Result<(), CliError> {
     let (mut client, http) = super::server::linked(store)?;
     let login = auth::login(&http, account, credential.secret_key, credential.password)?;
@@ -215,10 +240,15 @@ fn rotate_on_server(
         .map(|identity| sign_in_identity_device(identity))
         .transpose()?
         .map(|(_, device)| device);
+    if revoke.is_some() && revoke == sign_in {
+        return Err(CliError::Invalid(
+            "that is the server sign-in identity; it is replaced at every key rotation".to_owned(),
+        ));
+    }
     if store.pending_linked_epoch()?.is_some()
         || store.account_root_key(credential)?.0.user_key_id() == on_server
     {
-        Session::new(&http).rotate_keys(&mut client, store, rotation, sign_in)?;
+        Session::new(&http).rotate_keys(&mut client, store, rotation, sign_in, revoke)?;
     }
     let (root_key, epoch) = store.account_root_key(credential)?;
     if root_key.user_key_id() != on_server {
@@ -232,4 +262,90 @@ fn rotate_on_server(
         )?;
     }
     Ok(())
+}
+
+pub fn recovery_kit(
+    paths: &Paths,
+    password: &str,
+    kit_file: Option<&std::path::Path>,
+    typed: Option<&str>,
+) -> Result<Reply, CliError> {
+    let secret_key = read_secret_key(paths)?;
+    let account = VaultStore::account_id(&paths.store())?.ok_or(CliError::NotInitialised)?;
+    let mut store = unlock(
+        paths,
+        AccountCredential {
+            secret_key: &secret_key,
+            password,
+        },
+    )?;
+    let pending = store.pending_recovery_key()?.ok_or_else(|| {
+        CliError::Invalid(
+            "the recovery kit is already confirmed and is never shown again; run `obsidian account replace-recovery-key` for a new one"
+                .to_owned(),
+        )
+    })?;
+    let Some(typed) = typed else {
+        return kit(
+            "Saved the recovery kit",
+            account,
+            &secret_key.encode(account),
+            Some(&pending.encode()),
+            kit_file,
+        )
+        .map(|reply| reply.with_hint(super::init::CONFIRM_HINT));
+    };
+    let entered = RecoveryKey::parse(typed.trim())
+        .map_err(|_| CliError::Invalid("that is not a Recovery Key".to_owned()))?;
+    if entered.recovery_id() != pending.recovery_id() {
+        return Err(CliError::Invalid(
+            "that is not the Recovery Key in your kit; run `obsidian account recovery-kit` to see it again"
+                .to_owned(),
+        ));
+    }
+    store.confirm_recovery_key()?;
+    Ok(Reply::new(
+        "Confirmed the recovery kit. It is not shown again.\n".to_owned(),
+        json!({"confirmed": true}),
+    ))
+}
+
+pub fn replace_recovery_key(
+    paths: &Paths,
+    password: &str,
+    kit_file: Option<&std::path::Path>,
+) -> Result<Reply, CliError> {
+    if let Some(kit_file) = kit_file
+        && kit_file.exists()
+    {
+        return Err(CliError::Invalid(format!(
+            "{} already exists",
+            kit_file.display()
+        )));
+    }
+    let secret_key = read_secret_key(paths)?;
+    let account = VaultStore::account_id(&paths.store())?.ok_or(CliError::NotInitialised)?;
+    let credential = AccountCredential {
+        secret_key: &secret_key,
+        password,
+    };
+    let mut store = unlock(paths, credential)?;
+    let recovery_key = RecoveryKey::generate()?;
+    let rotation = Rotation {
+        recovery: RotationRecovery::Replace(&recovery_key),
+        device_key: None,
+        password: Some(RotationPassword::Account(credential)),
+    };
+    if store.linked_server().is_some() {
+        rotate_on_server(&mut store, account, credential, rotation, None)?;
+    } else {
+        store.rotate_keys(rotation)?;
+    }
+    kit(
+        "Replaced the Recovery Key on every device; the old one no longer opens this account",
+        account,
+        &secret_key.encode(account),
+        Some(&recovery_key.encode()),
+        kit_file,
+    )
 }

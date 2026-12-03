@@ -5,6 +5,7 @@ use axum::body::Bytes;
 use axum::extract::{Path, RawQuery, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::Response;
+use obsidian_account::{RootKeySlot, SlotKind};
 use obsidian_crypto::sha256;
 use obsidian_sync::{EpochBlobResponse, EpochWriteRequest, EpochWriteResponse};
 use obsidian_vault::relay::{CommitWrite, RelayError, RelayRegistry};
@@ -56,6 +57,19 @@ pub async fn write(
         .collect();
     if blobs != rotated.sealed || request.recovery.as_deref().map(sha256) != rotated.recovery {
         return Err(SyncFailure::invalid());
+    }
+    match (&request.account_recovery, registry.recovery()) {
+        (Some(slot), Some(_)) => {
+            let parsed = RootKeySlot::from_cbor(slot).map_err(|_| SyncFailure::invalid())?;
+            if parsed.kind() != SlotKind::Recovery
+                || parsed.account() != principal.owner
+                || parsed.epoch() != rotated.epoch
+            {
+                return Err(SyncFailure::invalid());
+            }
+        }
+        (None, None) => {}
+        _ => return Err(SyncFailure::invalid()),
     }
     let stored_identity = accounts::sign_in_material(&mut *ledger.tx, principal.owner)
         .await?
@@ -173,6 +187,9 @@ pub async fn write(
         &request.blobs,
     )
     .await?;
+    if let Some(slot) = &request.account_recovery {
+        accounts::set_recovery_slot(&mut *ledger.tx, principal.owner, slot).await?;
+    }
     if let Some(sign_in) = &request.sign_in {
         accounts::set_sign_in(
             &mut *ledger.tx,

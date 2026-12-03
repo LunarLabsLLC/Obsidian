@@ -46,6 +46,8 @@ pub(crate) enum Operation {
     RotateIdentity,
     RotateEpoch,
     ReadEpoch(u64),
+    RecoveryClaims,
+    CancelRecovery,
 }
 
 pub struct ClientRequest {
@@ -522,6 +524,7 @@ impl Client {
             | Operation::PairingAppend
             | Operation::PairingMailbox
             | Operation::SignInIdentity => HttpMethod::Post,
+            Operation::CancelRecovery => HttpMethod::Delete,
             _ => HttpMethod::Get,
         };
         let proof = signer

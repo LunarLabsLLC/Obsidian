@@ -40,6 +40,8 @@ pub enum Command {
     Account(AccountCommand),
     #[command(subcommand, about = "Link this vault to a server or sign in from one")]
     Server(ServerCommand),
+    #[command(subcommand, about = "List, add, approve and revoke devices")]
+    Device(DeviceCommand),
     #[command(about = "Pull and push changes with the linked server")]
     Sync,
     #[command(subcommand, about = "Create, list and delete vaults")]
@@ -166,6 +168,34 @@ pub enum AccountCommand {
     },
     #[command(about = "Replace the account keys on every device; needs the Recovery Key")]
     RotateKeys,
+    #[command(about = "Show the recovery kit again until it is confirmed")]
+    RecoveryKit {
+        #[arg(long, help = "Write the recovery kit to this new file (mode 0600)")]
+        kit_file: Option<std::path::PathBuf>,
+        #[arg(long, help = "Type the Recovery Key back to confirm the kit is saved")]
+        confirm: bool,
+    },
+    #[command(about = "Replace the Recovery Key on every device and print a new kit")]
+    ReplaceRecoveryKey {
+        #[arg(long, help = "Write the recovery kit to this new file (mode 0600)")]
+        kit_file: Option<std::path::PathBuf>,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum DeviceCommand {
+    #[command(about = "List the devices enrolled on this account")]
+    List,
+    #[command(about = "Set up this computer by approving it from an enrolled device")]
+    Add { url: String },
+    #[command(about = "Approve a new device with its pairing request and verification code")]
+    Approve {
+        request: String,
+        #[arg(long, help = "The verification code the new device shows")]
+        code: String,
+    },
+    #[command(about = "Revoke a device and replace the account keys; needs the Recovery Key")]
+    Revoke { device: String },
 }
 
 #[derive(Subcommand)]
@@ -186,6 +216,19 @@ pub enum ServerCommand {
     },
     #[command(about = "Show the linked server and when each vault last synced")]
     Status,
+    #[command(about = "Recover a forgotten password with the Recovery Key after a 7-day hold")]
+    Recover {
+        url: String,
+        #[arg(long)]
+        email: String,
+        #[arg(long, help = "Write the new recovery kit to this new file (mode 0600)")]
+        kit_file: Option<std::path::PathBuf>,
+    },
+    #[command(about = "Show account recoveries on hold, or cancel them")]
+    Recovery {
+        #[arg(long, help = "Cancel every recovery on hold")]
+        cancel: bool,
+    },
 }
 
 #[derive(Subcommand)]

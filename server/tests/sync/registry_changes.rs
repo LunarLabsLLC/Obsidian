@@ -322,17 +322,30 @@ fn enrolling_a_device_key_on_a_linked_store_rotates_the_identity_over_sync() {
     assert_eq!(a.store.device_id(), before);
 
     session
-        .rotate_identity_then(&mut a.client, &mut a.store, |store| {
-            store.with_landed_identity(|store| {
-                store.set_device_key(&key, Some(Unlock::Account(credential())))
-            })
-        })
+        .rotate_identity_then(
+            &mut a.client,
+            &mut a.store,
+            Via::DeviceCredential,
+            |store| {
+                store.with_landed_identity(|store| {
+                    store.set_device_key(&key, Some(Unlock::Account(credential())))
+                })
+            },
+        )
         .unwrap();
     let after = a.store.device_id();
     assert_ne!(after, before);
     sync(&mut session, &mut b).unwrap();
     assert!(b.store.active_devices().contains(&after));
     assert!(!b.store.active_devices().contains(&before));
+    let listed = b
+        .store
+        .devices()
+        .into_iter()
+        .find(|listed| listed.device == after)
+        .unwrap();
+    assert_eq!(listed.via, Some(Via::DeviceCredential));
+    assert_eq!(listed.joined, None);
 
     reopen(&mut a, Unlock::Device(&key));
     assert_eq!(a.store.device_id(), after);
@@ -347,7 +360,9 @@ fn an_enrolment_the_server_accepted_is_finished_after_a_crash() {
     let h = Harness::sqlite();
     let (mut session, mut a, mut b) = two_devices(&h);
     sync(&mut session, &mut a).unwrap();
-    let rotation = IdentityRotation::prepare(&a.client, &mut a.store, stamp()).unwrap();
+    let rotation =
+        IdentityRotation::prepare(&a.client, &mut a.store, Via::PasswordCredential, stamp())
+            .unwrap();
     let fresh = a
         .store
         .pending_identity_rotation()
@@ -363,11 +378,16 @@ fn an_enrolment_the_server_accepted_is_finished_after_a_crash() {
 
     let key = MemoryKey::new();
     session
-        .rotate_identity_then(&mut a.client, &mut a.store, |store| {
-            store.with_landed_identity(|store| {
-                store.set_device_key(&key, Some(Unlock::Account(credential())))
-            })
-        })
+        .rotate_identity_then(
+            &mut a.client,
+            &mut a.store,
+            Via::DeviceCredential,
+            |store| {
+                store.with_landed_identity(|store| {
+                    store.set_device_key(&key, Some(Unlock::Account(credential())))
+                })
+            },
+        )
         .unwrap();
     assert_eq!(a.store.device_id(), fresh);
     assert!(a.store.pending_identity_rotation().unwrap().is_none());

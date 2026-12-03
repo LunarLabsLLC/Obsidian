@@ -222,7 +222,14 @@ impl VaultStore {
         }))
     }
 
-    pub fn prepare_identity_rotation(&mut self, state: &SyncState) -> Result<(), VaultError> {
+    pub fn prepare_identity_rotation(
+        &mut self,
+        state: &SyncState,
+        via: Via,
+    ) -> Result<(), VaultError> {
+        if !matches!(via, Via::PasswordCredential | Via::DeviceCredential) {
+            return Err(VaultError::InvalidField);
+        }
         self.linked_state(state)?;
         let local = self.sync_state()?;
         if !local.vault_ids().eq(state.vault_ids())
@@ -236,7 +243,7 @@ impl VaultStore {
             return Err(VaultError::RotationRequired);
         }
         let mut registry = self.registry.clone();
-        let (fresh, changes) = self.fresh_identity(&mut registry, Via::PasswordCredential)?;
+        let (fresh, changes) = self.fresh_identity(&mut registry, via)?;
         let fresh = fresh.ok_or(VaultError::InvalidField)?;
         let entries: Vec<Vec<u8>> = changes
             .into_iter()
@@ -315,15 +322,19 @@ impl VaultStore {
             .iter()
             .map(|entry| RegistryEntry::from_cbor(entry))
             .collect::<Result<Vec<_>, _>>()?;
-        let add = EntryKind::AddDevice {
-            device: identity.device,
-            key: identity.signer.verifying_key(),
-            encryption: Some(identity.encryption_public()?),
-            via: Via::PasswordCredential,
+        let added = |via| -> Result<EntryKind, VaultError> {
+            Ok(EntryKind::AddDevice {
+                device: identity.device,
+                key: identity.signer.verifying_key(),
+                encryption: Some(identity.encryption_public()?),
+                via,
+            })
         };
+        let by_password = added(Via::PasswordCredential)?;
+        let by_device = added(Via::DeviceCredential)?;
         match decoded.as_slice() {
             [first, second]
-                if first.kind == add
+                if (first.kind == by_password || first.kind == by_device)
                     && matches!(
                         second.kind,
                         EntryKind::ReplaceDevice { old, new, .. }
