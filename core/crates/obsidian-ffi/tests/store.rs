@@ -675,11 +675,15 @@ fn weak_passwords_are_refused_and_rated_without_leaving_the_core() {
     );
     assert_eq!(
         password_strength(b"8 letter".to_vec().into()),
+        PasswordStrength::Weak
+    );
+    assert_eq!(
+        password_strength(b"Tr0ub4dour&3".to_vec().into()),
         PasswordStrength::Fair
     );
     assert_eq!(
         password_strength(b"backup password".to_vec().into()),
-        PasswordStrength::Fair
+        PasswordStrength::Strong
     );
     assert_eq!(
         password_strength(b"correct horse battery staple again".to_vec().into()),

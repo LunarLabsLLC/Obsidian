@@ -204,11 +204,17 @@ fn empty_and_weak_passwords_are_refused_where_a_password_is_set() {
         Some(VaultError::WeakPassword)
     );
     assert!(!VaultStore::unlock_methods(&path).unwrap().password);
+    assert_eq!(
+        store
+            .set_master_password(b"Tr0ub4dour&3", Argon2Profile::Constrained, None)
+            .err(),
+        Some(VaultError::WeakPassword)
+    );
     store
-        .set_master_password(b"8 letter", Argon2Profile::Constrained, None)
+        .set_master_password(b"backup password", Argon2Profile::Constrained, None)
         .unwrap();
     drop(store);
-    assert!(VaultStore::unlock(&path, Unlock::Password(b"8 letter")).is_ok());
+    assert!(VaultStore::unlock(&path, Unlock::Password(b"backup password")).is_ok());
 }
 
 #[test]

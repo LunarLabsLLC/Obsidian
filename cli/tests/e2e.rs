@@ -129,6 +129,17 @@ fn init_shows_the_kit_once_and_keeps_the_secret_key_private() {
     let again = home.run(&["init", "--password-stdin"], &format!("{PASSWORD}\n"));
     assert!(!again.status.success());
 
+    for (weak, reason) in [
+        ("short pass", "shorter than 12 characters"),
+        ("password1234", "scores 1 of 4"),
+    ] {
+        let fresh = Home::new();
+        let refused = fresh.run(&["init", "--password-stdin"], &format!("{weak}\n"));
+        assert!(!refused.status.success());
+        assert!(String::from_utf8_lossy(&refused.stderr).contains(reason));
+        assert!(!fresh.data().join("vault.sqlite").exists());
+    }
+
     let other = Home::new();
     let kit_file = other.root.join("kit.txt");
     let output = other.ok(
@@ -143,6 +154,55 @@ fn init_shows_the_kit_once_and_keeps_the_secret_key_private() {
     assert!(!output.contains("S1-"));
     assert_eq!(mode(&kit_file), 0o600);
     assert!(std::fs::read_to_string(&kit_file).unwrap().contains("S1-"));
+}
+
+#[test]
+fn generate_needs_no_vault_and_reports_strength() {
+    let home = Home::new();
+    let password = home.json(
+        &["generate", "password", "--length", "32", "--no-symbols"],
+        "",
+    );
+    let value = password["value"].as_str().unwrap();
+    assert_eq!(value.chars().count(), 32);
+    assert!(value.chars().all(|c| c.is_ascii_alphanumeric()));
+    assert!(password["entropy_bits"].as_f64().unwrap() > 180.0);
+    assert_eq!(password["score"], 4);
+
+    let passphrase = home.json(
+        &["generate", "passphrase", "--words", "4", "--separator", "_"],
+        "",
+    );
+    assert_eq!(passphrase["value"].as_str().unwrap().split('_').count(), 4);
+    assert!(passphrase["entropy_bits"].as_f64().unwrap() > 51.0);
+
+    let username = home.json(&["generate", "username", "--digits", "0"], "");
+    assert!(
+        username["value"]
+            .as_str()
+            .unwrap()
+            .chars()
+            .all(|c| c.is_ascii_lowercase())
+    );
+    assert!(username.get("entropy_bits").is_none());
+
+    let text = home.run(&["generate", "password", "--length", "16"], "");
+    assert!(text.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&text.stdout).trim().chars().count(),
+        16
+    );
+    assert!(String::from_utf8_lossy(&text.stderr).contains("bits of entropy, strength"));
+
+    let copied = home.run(&["generate", "passphrase", "--copy"], "");
+    assert!(copied.status.success());
+    assert!(copied.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&copied.stderr).contains("no graphical session"));
+
+    let refused = home.run(&["generate", "password", "--length", "2"], "");
+    assert!(!refused.status.success());
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("required character classes"));
+    assert!(!home.data().join("vault.sqlite").exists());
 }
 
 #[test]
@@ -230,9 +290,6 @@ fn the_agent_serves_commands_until_locked_and_writes_nothing_readable() {
     let copied = home.run(&["item", "get", &id, "--copy", "password"], "");
     assert!(copied.status.success());
     assert!(String::from_utf8_lossy(&copied.stderr).contains("no graphical session"));
-    let generate = home.run(&["generate"], "");
-    assert!(!generate.status.success());
-    assert!(String::from_utf8_lossy(&generate.stderr).contains("not yet available"));
 
     let canaries = [
         ITEM_PASSWORD,

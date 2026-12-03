@@ -162,8 +162,9 @@ class EndToEndTest {
     @Test
     fun previewARestoreThenApplyItWithItsTicket() {
         assertEquals(PasswordStrength.WEAK, passwordStrength("7 chars".toByteArray()))
-        assertEquals(PasswordStrength.FAIR, passwordStrength("8 letter".toByteArray()))
-        assertEquals(PasswordStrength.FAIR, passwordStrength("backup password".toByteArray()))
+        assertEquals(PasswordStrength.WEAK, passwordStrength("8 letter".toByteArray()))
+        assertEquals(PasswordStrength.FAIR, passwordStrength("Tr0ub4dour&3".toByteArray()))
+        assertEquals(PasswordStrength.STRONG, passwordStrength("backup password".toByteArray()))
 
         val source = ObsidianStore(directory.resolve("source.sqlite").toString())
         source.create(NewProtection.Device(DeviceKey.Wrapping(SoftwareDeviceKey())))

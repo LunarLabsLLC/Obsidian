@@ -88,7 +88,7 @@ fn run(cli: &Cli) -> Result<Reply, CliError> {
                 json!({"locked": true}),
             )),
         },
-        Command::Generate => Err(CliError::NotAvailable("password generation")),
+        Command::Generate { copy, kind } => commands::generate::generate(kind, *copy, cli.json),
         command => {
             initialised(&paths)?;
             if let Some(stream) = client::connect(&paths) {

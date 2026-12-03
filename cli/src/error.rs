@@ -16,7 +16,6 @@ pub enum CliError {
     Ambiguous(String),
     Invalid(String),
     Agent(String),
-    NotAvailable(&'static str),
     Vault(VaultError),
     Io(std::io::Error),
 }
@@ -41,7 +40,6 @@ impl std::fmt::Display for CliError {
             Self::Ambiguous(what) => write!(formatter, "{what} matches more than one item"),
             Self::Invalid(why) => write!(formatter, "{why}"),
             Self::Agent(why) => write!(formatter, "agent: {why}"),
-            Self::NotAvailable(what) => write!(formatter, "{what} is not yet available"),
             Self::Vault(error) => write!(formatter, "{error}"),
             Self::Io(error) => write!(formatter, "{error}"),
         }
@@ -60,6 +58,12 @@ impl From<VaultError> for CliError {
 impl From<std::io::Error> for CliError {
     fn from(error: std::io::Error) -> Self {
         Self::Io(error)
+    }
+}
+
+impl From<obsidian_generator::GeneratorError> for CliError {
+    fn from(error: obsidian_generator::GeneratorError) -> Self {
+        Self::Invalid(error.to_string())
     }
 }
 

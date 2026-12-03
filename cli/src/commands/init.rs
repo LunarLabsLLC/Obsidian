@@ -1,5 +1,6 @@
 use obsidian_account::SecretKey;
 use obsidian_crypto::Argon2Profile;
+use obsidian_generator::MASTER_PASSWORD_POLICY;
 use obsidian_vault::{AccountCredential, Protection, VaultStore};
 use serde_json::json;
 use zeroize::Zeroizing;
@@ -27,6 +28,9 @@ pub fn init(
             kit_file.display()
         )));
     }
+    MASTER_PASSWORD_POLICY
+        .check(password, &[])
+        .map_err(|violation| CliError::Invalid(violation.to_string()))?;
     let created = create(paths, password, kit_file);
     if created.is_err() {
         let _ = std::fs::remove_file(paths.store());
