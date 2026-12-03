@@ -1,4 +1,5 @@
 mod account;
+mod attachment;
 mod epoch;
 pub mod error;
 mod mailbox;
@@ -29,6 +30,18 @@ pub fn routes(state: &AppState) -> Router<AppState> {
         .route("/v1/epochs/{epoch}", get(epoch::read))
         .route("/v1/mailboxes", post(mailbox::create))
         .route("/v1/mailboxes/{id}", delete(mailbox::delete))
+        .route(
+            "/v1/attachments",
+            get(attachment::list).post(attachment::create),
+        )
+        .route(
+            "/v1/attachments/{id}",
+            get(attachment::read).delete(attachment::delete),
+        )
+        .route(
+            "/v1/attachments/{id}/parts/{part}",
+            get(attachment::download).post(attachment::upload),
+        )
         .route("/v1/recovery/claims", get(recovery::list))
         .route("/v1/recovery/claims/{id}", delete(recovery::cancel))
         .route(

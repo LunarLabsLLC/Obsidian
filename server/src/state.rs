@@ -12,8 +12,10 @@ use crate::api::client_ip::TrustedProxies;
 use crate::api::wire::DEVICE_ID_LEN;
 use crate::auth::pending::{Expiring, RateLimiter};
 use crate::auth::setup_key;
-use crate::config::{Config, SignupMode};
+use crate::config::{BlobBackend, Config, SignupMode};
+use crate::mail::{MailError, Mailer};
 use crate::store;
+use crate::store::blobs::{BlobError, Blobs, FsBlobs};
 
 const PENDING_CAPACITY: usize = 10_000;
 const REPLAY_CAPACITY: usize = 100_000;
@@ -29,6 +31,7 @@ pub const SIGNUPS_PER_MINUTE: u32 = 5;
 pub const COMMITS_PER_MINUTE: u32 = 60;
 pub const PAIRINGS_PER_TEN_MINUTES: u32 = 5;
 pub const MAILBOX_READS_PER_MINUTE: u32 = 60;
+pub const ATTACHMENT_REQUESTS_PER_MINUTE: u32 = 600;
 
 pub struct PendingLogin {
     pub server: LoginServer,
@@ -60,8 +63,13 @@ pub struct Inner {
     pub commit_limiter: RateLimiter,
     pub pairing_limiter: RateLimiter,
     pub mailbox_limiter: RateLimiter,
+    pub attachment_limiter: RateLimiter,
     pub receipt_key: SigningKey,
     pub ledger: Mutex<()>,
+    pub blobs: Blobs,
+    pub max_attachment_bytes: u64,
+    pub default_quota_bytes: u64,
+    pub mailer: Option<Mailer>,
 }
 
 #[derive(Clone)]
@@ -85,6 +93,10 @@ pub enum StartError {
     UnsupportedDatabase,
     #[error("key file {0}: {1}")]
     KeyFile(String, String),
+    #[error("attachment storage: {0}")]
+    Blobs(#[from] BlobError),
+    #[error("mail: {0}")]
+    Mail(#[from] MailError),
 }
 
 impl AppState {
@@ -93,6 +105,14 @@ impl AppState {
         let opaque = setup_key::load_or_create(&config.opaque_setup_file)?;
         let receipt_key = setup_key::load_or_create_receipt_key(&config.receipt_key_file)?;
         let minute = Duration::from_secs(60);
+        let blobs = match &config.blobs {
+            BlobBackend::Fs(root) => Blobs::Fs(FsBlobs::new(root)?),
+            #[cfg(feature = "s3")]
+            BlobBackend::S3(s3) => Blobs::S3(crate::store::blobs::S3Blobs::new(s3)),
+            #[cfg(not(feature = "s3"))]
+            BlobBackend::S3(_) => return Err(BlobError::S3("not built in".to_owned()).into()),
+        };
+        let mailer = config.smtp.as_ref().map(Mailer::new).transpose()?;
         Ok(Self(Arc::new(Inner {
             db,
             opaque,
@@ -121,8 +141,17 @@ impl AppState {
                 LIMITER_CAPACITY,
             ),
             mailbox_limiter: RateLimiter::new(MAILBOX_READS_PER_MINUTE, minute, LIMITER_CAPACITY),
+            attachment_limiter: RateLimiter::new(
+                ATTACHMENT_REQUESTS_PER_MINUTE,
+                minute,
+                LIMITER_CAPACITY,
+            ),
             receipt_key,
             ledger: Mutex::new(()),
+            blobs,
+            max_attachment_bytes: config.max_attachment_bytes,
+            default_quota_bytes: config.default_quota_bytes,
+            mailer,
         })))
     }
 }

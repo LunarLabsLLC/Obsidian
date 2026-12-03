@@ -9,6 +9,7 @@ publish.workspace = true
 aws-sdk-s3 = { version = "1.159.0", default-features = false, features = ["rt-tokio", "default-https-client", "behavior-version-latest"], optional = true }
 axum = "0.8.9"
 data-encoding = "2.11.1"
+lettre = { version = "0.11.25", default-features = false, features = ["smtp-transport", "builder", "tokio1", "tokio1-rustls", "ring", "webpki-roots"] }
 obsidian-account = { version = "0.0.0", path = "../core/crates/obsidian-account" }
 obsidian-crypto = { version = "0.0.0", path = "../core/crates/obsidian-crypto" }
 obsidian-sync = { version = "0.0.0", path = "../core/crates/obsidian-sync" }

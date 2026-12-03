@@ -278,6 +278,7 @@ pub fn delete_vault(
 pub fn sync(store: &mut VaultStore) -> Result<Reply, CliError> {
     let (mut client, http) = linked(store)?;
     Session::new(&http).sync(&mut client, store)?;
+    let swept = super::attachment::sweep_unreferenced(&client, store, &http)?;
     let held = super::recovery::held(&client, store, &http)?;
     let items: usize = store
         .vaults()
@@ -286,7 +287,7 @@ pub fn sync(store: &mut VaultStore) -> Result<Reply, CliError> {
         .sum();
     Ok(Reply::new(
         format!(
-            "Synced with {}. {items} items.\n{}",
+            "Synced with {}. {items} items.\n{swept}{}",
             http.server,
             super::recovery::warning(&held)
         ),

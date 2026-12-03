@@ -471,6 +471,41 @@ def check_keys():
                         sealed["ct"], bytes.fromhex(record["aad_hex"])[:-1] + b"\x03") is None)
 
 
+def xchacha_seal(key, nonce, plaintext, aad):
+    return ChaCha20Poly1305(hchacha20(key, nonce[:16])).encrypt(bytes(4) + nonce[16:], plaintext, aad)
+
+
+def check_attachment_stream():
+    vectors = json.loads((VECTORS / "attachment.json").read_text())
+    chunk = vectors["chunk_len"]
+    key = subkey(bytes.fromhex(vectors["key_hex"]), vectors["label"].encode())
+    prefix = bytes.fromhex(vectors["nonce_prefix_hex"])
+    for case in vectors["cases"]:
+        name, size, chunks = case["name"], case["size"], case["chunks"]
+        aad = bytes.fromhex(case["aad_hex"])
+        padded = bytes(index % 251 for index in range(size)) + b"\x80"
+        padded += bytes(chunks * chunk - len(padded))
+        nonce = lambda index, last: prefix + index.to_bytes(4, "big") + bytes([last])
+        whole = hashlib.sha256()
+        sealed = []
+        for index in range(chunks):
+            ct = xchacha_seal(key, nonce(index, index == chunks - 1), padded[index * chunk:(index + 1) * chunk], aad)
+            sealed.append(ct)
+            whole.update(ct)
+            expect(f"attachment {name}: chunk {index} ciphertext",
+                   hashlib.sha256(ct).hexdigest() == case["chunk_sha256_hex"][index]
+                   and ct[-16:].hex() == case["tags_hex"][index])
+        expect(f"attachment {name}: whole stream", whole.hexdigest() == case["sealed_sha256_hex"])
+        last = chunks - 1
+        expect(f"attachment {name}: the last chunk refuses the middle flag",
+               xchacha_open(key, nonce(last, False), sealed[last], aad) is None)
+        expect(f"attachment {name}: a chunk refuses another position",
+               xchacha_open(key, nonce(last + 1, True), sealed[last], aad) is None)
+        expect(f"attachment {name}: a chunk refuses another chunk count",
+               xchacha_open(key, nonce(last, True), sealed[last], check_vectors.encode(
+                   {**decode(aad), "chunks": chunks + 1})) is None)
+
+
 check_registry()
 check_receipts()
 check_commits()
@@ -483,8 +518,9 @@ check_sync_api()
 check_ed25519_edge_cases()
 check_keys()
 check_import_export()
+check_attachment_stream()
 for failure in failures:
     print(f"mismatch: {failure}", file=sys.stderr)
 if failures:
     sys.exit(1)
-print("vault, sync, keys and export signatures, public keys, Argon2id keys, HPKE and XChaCha20-Poly1305 blobs and Ed25519 edge cases verify independently")
+print("vault, sync, keys and export signatures, public keys, Argon2id keys, HPKE and XChaCha20-Poly1305 blobs, attachment streams and Ed25519 edge cases verify independently")

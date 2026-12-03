@@ -111,9 +111,15 @@ OBSIDIAN_DATABASE_URL=postgres://obsidian:<the output>@postgres:5432/obsidian
 
 Then `docker compose up -d`. With TLS as well, use `COMPOSE_PROFILES=postgres,tls`. Run one server process per database; see [`README.md`](README.md#database).
 
+## Attachments and mail
+
+Devices encrypt attachments before upload; the server stores only sealed parts, under `/data/attachments` by default. Each account has a storage quota shared by vault data and attachments: 1024 MiB unless `OBSIDIAN_DEFAULT_QUOTA_MB` in `.env` says otherwise, and a single file may be at most `OBSIDIAN_MAX_ATTACHMENT_MB` (100 MiB by default). The published image stores attachments on the data volume; S3-compatible storage needs a server built with `--features s3` (see [`README.md`](README.md)).
+
+Mail is off until you set `OBSIDIAN_SMTP_HOST` and `OBSIDIAN_SMTP_FROM` (plus `OBSIDIAN_SMTP_USERNAME` and `OBSIDIAN_SMTP_PASSWORD` if the relay needs a login). The server then mails an account's address when someone starts recovering that account. The mail holds no secrets or vault data.
+
 ## Back up and restore
 
-Stop the server, then archive the data volume. The archive holds the database and the server key files.
+Stop the server, then archive the data volume. The archive holds the database, the encrypted attachments and the server key files.
 
 ```sh
 docker compose stop obsidian

@@ -8,6 +8,8 @@ use tokio::net::TcpListener;
 use tokio::signal::unix::{SignalKind, signal};
 use tracing_subscriber::EnvFilter;
 
+const UNFINISHED_UPLOAD_SECS: i64 = 7 * 24 * 3600;
+
 #[tokio::main]
 async fn main() -> ExitCode {
     let config = match Config::from_env() {
@@ -78,6 +80,25 @@ async fn run(config: &Config) -> Result<(), Box<dyn std::error::Error>> {
                 &sweeper,
                 std::time::Instant::now(),
             );
+        }
+    });
+    let collector = state.clone();
+    tokio::spawn(async move {
+        let mut interval = tokio::time::interval(std::time::Duration::from_secs(3600));
+        loop {
+            interval.tick().await;
+            let cutoff = obsidian_server::state::timestamp() - UNFINISHED_UPLOAD_SECS;
+            match obsidian_server::store::blobs::collect_unfinished(
+                &collector.db,
+                &collector.blobs,
+                cutoff,
+            )
+            .await
+            {
+                Ok(0) => {}
+                Ok(removed) => tracing::info!(removed, "unfinished attachments removed"),
+                Err(error) => tracing::warn!(%error, "unfinished attachment sweep failed"),
+            }
         }
     });
     let listener = TcpListener::bind(config.listen).await?;

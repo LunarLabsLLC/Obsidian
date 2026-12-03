@@ -131,12 +131,18 @@ impl Transport for &Http {
 pub fn refusal(response: &HttpResponse) -> CliError {
     let code = decode_canonical::<ErrorBody>(&response.body, MAX_AUTH_RESPONSE_LEN)
         .map(|body| body.error)
+        .or_else(|_| {
+            obsidian_sync::SyncErrorBody::from_cbor(&response.body)
+                .map(|body| body.error.as_str().to_owned())
+        })
         .unwrap_or_default();
     let why = match code.as_str() {
         "unauthorized" => return CliError::WrongCredentials,
         "conflict" => "that email or account is already registered there",
         "signup-closed" => "it does not accept new accounts",
         "rate-limited" => "too many attempts; wait a minute and try again",
+        "quota-exceeded" => "the account storage quota is used up",
+        "too-large" => "the file is larger than this server accepts",
         _ => "",
     };
     if why.is_empty() {

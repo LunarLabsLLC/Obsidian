@@ -5,15 +5,7 @@ use aws_sdk_s3::error::{DisplayErrorContext, SdkError};
 use aws_sdk_s3::primitives::ByteStream;
 use data_encoding::HEXLOWER;
 
-use super::{BlobError, BlobId, BlobStore};
-
-pub struct S3Config {
-    pub endpoint: String,
-    pub region: String,
-    pub bucket: String,
-    pub access_key_id: String,
-    pub secret_access_key: String,
-}
+use super::{BlobError, BlobId, BlobStore, S3Config};
 
 pub struct S3Blobs {
     client: aws_sdk_s3::Client,
@@ -44,9 +36,9 @@ impl S3Blobs {
     }
 }
 
-fn key(owner: BlobId, blob: BlobId) -> String {
+fn key(owner: BlobId, blob: BlobId, part: u64) -> String {
     format!(
-        "attachments/{}/{}",
+        "attachments/{}/{}/{part:08}",
         HEXLOWER.encode(&owner),
         HEXLOWER.encode(&blob)
     )
@@ -57,12 +49,18 @@ fn s3<E: std::error::Error + 'static, R: std::fmt::Debug>(error: SdkError<E, R>)
 }
 
 impl BlobStore for S3Blobs {
-    async fn put(&self, owner: BlobId, blob: BlobId, bytes: Vec<u8>) -> Result<(), BlobError> {
+    async fn put(
+        &self,
+        owner: BlobId,
+        blob: BlobId,
+        part: u64,
+        bytes: Vec<u8>,
+    ) -> Result<(), BlobError> {
         let sent = self
             .client
             .put_object()
             .bucket(&self.bucket)
-            .key(key(owner, blob))
+            .key(key(owner, blob, part))
             .if_none_match("*")
             .body(ByteStream::from(bytes))
             .send()
@@ -76,12 +74,17 @@ impl BlobStore for S3Blobs {
         }
     }
 
-    async fn get(&self, owner: BlobId, blob: BlobId) -> Result<Option<Vec<u8>>, BlobError> {
+    async fn get(
+        &self,
+        owner: BlobId,
+        blob: BlobId,
+        part: u64,
+    ) -> Result<Option<Vec<u8>>, BlobError> {
         let found = self
             .client
             .get_object()
             .bucket(&self.bucket)
-            .key(key(owner, blob))
+            .key(key(owner, blob, part))
             .send()
             .await;
         match found {
@@ -102,11 +105,11 @@ impl BlobStore for S3Blobs {
         }
     }
 
-    async fn delete(&self, owner: BlobId, blob: BlobId) -> Result<(), BlobError> {
+    async fn delete(&self, owner: BlobId, blob: BlobId, part: u64) -> Result<(), BlobError> {
         self.client
             .delete_object()
             .bucket(&self.bucket)
-            .key(key(owner, blob))
+            .key(key(owner, blob, part))
             .send()
             .await
             .map(drop)

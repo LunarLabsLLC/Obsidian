@@ -456,11 +456,11 @@ struct Server {
 
 impl Server {
     fn start(database_url: Option<String>) -> Self {
-        Self::launch(database_url, false)
+        Self::launch(database_url, false, &[])
     }
 
     fn traced(database_url: Option<String>) -> Self {
-        Self::launch(database_url, true)
+        Self::launch(database_url, true, &[])
     }
 
     fn log(&self) -> PathBuf {
@@ -471,7 +471,7 @@ impl Server {
         self.dir.with_extension("panic")
     }
 
-    fn launch(database_url: Option<String>, traced: bool) -> Self {
+    fn launch(database_url: Option<String>, traced: bool, env: &[(&str, String)]) -> Self {
         let binary = Path::new(env!("CARGO_BIN_EXE_obsidian")).with_file_name("obsidian-server");
         assert!(
             binary.exists(),
@@ -493,7 +493,8 @@ impl Server {
             .env("OBSIDIAN_LISTEN", format!("127.0.0.1:{port}"))
             .env("OBSIDIAN_DATA_DIR", &dir)
             .env("OBSIDIAN_SIGNUP_MODE", "open")
-            .env("OBSIDIAN_TEST_CLOCK_FILE", dir.join("clock"));
+            .env("OBSIDIAN_TEST_CLOCK_FILE", dir.join("clock"))
+            .envs(env.iter().map(|(name, value)| (name, value)));
         if traced {
             let log = std::fs::File::create(dir.with_extension("log")).unwrap();
             command
@@ -1305,6 +1306,42 @@ fn plaintext_stays_on_the_devices(server: &Server) {
         .contains(&edited_note)
     );
 
+    let outside = Home::new();
+    let attachment_name = format!("canary-attachment-name-{run}.pdf");
+    let attachment_body = format!("canary attachment body {run} ").repeat(9_000);
+    let attachment_source = outside.root.join("source");
+    std::fs::write(&attachment_source, &attachment_body).unwrap();
+    a.ok(
+        &[
+            "--password-stdin",
+            "item",
+            "attach",
+            &title,
+            attachment_source.to_str().unwrap(),
+            "--name",
+            &attachment_name,
+        ],
+        &format!("{master}\n"),
+    );
+    b.ok(&["--password-stdin", "sync"], &format!("{master}\n"));
+    let attachment_copy = outside.root.join("copy");
+    b.ok(
+        &[
+            "--password-stdin",
+            "item",
+            "download",
+            &title,
+            &attachment_name,
+            "--out",
+            attachment_copy.to_str().unwrap(),
+        ],
+        &format!("{master}\n"),
+    );
+    assert_eq!(
+        std::fs::read(&attachment_copy).unwrap(),
+        attachment_body.as_bytes()
+    );
+
     a.ok(
         &["--password-stdin", "vault", "create", &vault_name],
         &format!("{master}\n"),
@@ -1368,6 +1405,23 @@ fn plaintext_stays_on_the_devices(server: &Server) {
     assert_eq!(titles_with(&c, &next_master), titles_with(&a, &next_master));
     assert_eq!(titles_with(&b, &master), titles_with(&a, &next_master));
     assert!(titles_with(&c, &next_master).contains(&vault_item));
+    let rotated_copy = outside.root.join("after-rotation");
+    c.ok(
+        &[
+            "--password-stdin",
+            "item",
+            "download",
+            &title,
+            &attachment_name,
+            "--out",
+            rotated_copy.to_str().unwrap(),
+        ],
+        &format!("{next_master}\n"),
+    );
+    assert_eq!(
+        std::fs::read(&rotated_copy).unwrap(),
+        attachment_body.as_bytes()
+    );
 
     let mut canaries = Canaries(Vec::new());
     for (label, value) in [
@@ -1394,6 +1448,8 @@ fn plaintext_stays_on_the_devices(server: &Server) {
         ("vault item", &vault_item),
         ("totp secret", &totp),
         ("recovery key", &recovery_key),
+        ("attachment name", &attachment_name),
+        ("attachment body", &format!("canary attachment body {run} ")),
     ] {
         canaries.text(label, value);
     }
@@ -1970,6 +2026,330 @@ fn refused_with(output: &Output, reason: &str) {
     assert!(!output.status.success());
     let shown = String::from_utf8_lossy(&output.stdout);
     assert!(shown.contains(reason), "{shown}");
+}
+
+fn attach(home: &Home, file: &Path, env: &[(&str, &str)]) -> Output {
+    home.run_in(
+        &std::env::current_dir().unwrap(),
+        &[
+            "--json",
+            "--password-stdin",
+            "item",
+            "attach",
+            TITLE,
+            file.to_str().unwrap(),
+        ],
+        &format!("{PASSWORD}\n"),
+        env,
+    )
+}
+
+fn download(home: &Home, wanted: &str, out: &Path) -> Output {
+    home.run(
+        &[
+            "--password-stdin",
+            "item",
+            "download",
+            TITLE,
+            wanted,
+            "--out",
+            out.to_str().unwrap(),
+        ],
+        &format!("{PASSWORD}\n"),
+    )
+}
+
+fn attachment_names(home: &Home) -> Vec<String> {
+    home.json(
+        &["--password-stdin", "item", "attachments", TITLE],
+        &format!("{PASSWORD}\n"),
+    )
+    .as_array()
+    .unwrap()
+    .iter()
+    .map(|attachment| attachment["name"].as_str().unwrap().to_owned())
+    .collect()
+}
+
+fn assert_parts(server: &Server, expected: usize) {
+    let directory = server.dir.join("attachments");
+    if directory.exists() {
+        assert_eq!(files(&directory).len(), expected);
+    }
+}
+
+fn file_of(directory: &Path, name: &str, len: usize, seed: u8) -> PathBuf {
+    let path = directory.join(name);
+    let bytes: Vec<u8> = (0..len).map(|index| (index % 251) as u8 ^ seed).collect();
+    std::fs::write(&path, bytes).unwrap();
+    path
+}
+
+fn refused_for(output: &Output, reason: &str) {
+    assert!(!output.status.success());
+    let shown = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(shown.contains(reason), "{shown}");
+}
+
+fn linked_attachments(server: &Server) {
+    let a = Home::new();
+    let kit = a.init();
+    let secret_key = kit["secret_key"].as_str().unwrap().to_owned();
+    let recovery_key = kit["recovery_key"].as_str().unwrap().to_owned();
+    add_demo(&a);
+    let outside = Home::new();
+    let report = file_of(&outside.root, "report.pdf", 2_621_447, 0);
+    let offline = attach(&a, &report, &[]);
+    refused_for(&offline, "not linked");
+    a.with_password(
+        &["server", "signup", &server.url, "--email", &server.email],
+        "",
+    );
+    let b = signed_in(server, PASSWORD, &secret_key);
+
+    let attached = attach(&a, &report, &[]);
+    assert!(
+        attached.status.success(),
+        "{}",
+        String::from_utf8_lossy(&attached.stderr)
+    );
+    let attached = stdout_json(&attached);
+    assert_eq!(attached["resumed"], false);
+    assert_parts(server, 3);
+    b.with_password(&["sync"], "");
+    assert_eq!(attachment_names(&b), ["report.pdf"]);
+    let shown = b.json(
+        &["--password-stdin", "item", "get", TITLE],
+        &format!("{PASSWORD}\n"),
+    );
+    assert_eq!(shown["attachments"][0]["size"], 2_621_447);
+    let copy = outside.root.join("copy.pdf");
+    let saved = download(&b, "report.pdf", &copy);
+    assert!(
+        saved.status.success(),
+        "{}",
+        String::from_utf8_lossy(&saved.stderr)
+    );
+    assert_eq!(
+        std::fs::read(&copy).unwrap(),
+        std::fs::read(&report).unwrap()
+    );
+    assert_eq!(mode(&copy), 0o600);
+    assert!(!download(&b, "report.pdf", &copy).status.success());
+    assert!(
+        !download(&b, "missing.pdf", &outside.root.join("missing"))
+            .status
+            .success()
+    );
+
+    let huge = file_of(&outside.root, "huge.bin", 5 * 1024 * 1024, 1);
+    let refused = attach(&a, &huge, &[]);
+    refused_for(&refused, "larger than this server accepts");
+
+    let scan = file_of(&outside.root, "scan.png", 1_200_000, 2);
+    let crashed = attach(&a, &scan, &[("OBSIDIAN_TEST_STOP_AFTER_PARTS", "1")]);
+    assert!(!crashed.status.success());
+    b.with_password(&["sync"], "");
+    let early = outside.root.join("early.png");
+    refused_for(
+        &download(&b, "scan.png", &early),
+        "has not finished uploading",
+    );
+    assert!(!early.exists());
+    let resumed = attach(&a, &scan, &[]);
+    assert!(
+        resumed.status.success(),
+        "{}",
+        String::from_utf8_lossy(&resumed.stderr)
+    );
+    assert_eq!(stdout_json(&resumed)["resumed"], true);
+    let late = outside.root.join("late.png");
+    assert!(download(&b, "scan.png", &late).status.success());
+    assert_eq!(std::fs::read(&late).unwrap(), std::fs::read(&scan).unwrap());
+
+    let large = file_of(&outside.root, "large.bin", 4 * 1024 * 1024, 3);
+    refused_for(&attach(&a, &large, &[]), "storage quota is used up");
+
+    let detached = b.json(
+        &["--password-stdin", "item", "detach", TITLE, "report.pdf"],
+        &format!("{PASSWORD}\n"),
+    );
+    assert_eq!(detached["deleted_on_server"], true);
+    assert_parts(server, 2);
+    a.with_password(&["sync"], "");
+    assert_eq!(attachment_names(&a), ["scan.png"]);
+    refused_for(
+        &download(&a, "report.pdf", &outside.root.join("gone")),
+        "not found",
+    );
+
+    let rotated = rotate_keys(&a, &recovery_key);
+    assert_eq!(rotated["synced"], true);
+    let device_b = b.json(
+        &["--password-stdin", "server", "status"],
+        &format!("{PASSWORD}\n"),
+    )["device"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    a.json(
+        &["--password-stdin", "device", "revoke", &device_b],
+        &format!("{PASSWORD}\n{recovery_key}\n"),
+    );
+    let after = outside.root.join("after-revoke.png");
+    assert!(!download(&b, "scan.png", &after).status.success());
+    assert!(!after.exists());
+    let kept = outside.root.join("kept.png");
+    assert!(download(&a, "scan.png", &kept).status.success());
+    assert_eq!(std::fs::read(&kept).unwrap(), std::fs::read(&scan).unwrap());
+
+    a.with_password(&["item", "rm", TITLE], "");
+    a.with_password(&["item", "rm", TITLE, "--forever"], "");
+    a.with_password(&["sync"], "");
+    assert_parts(server, 2);
+    let swept = a.run_in(
+        &std::env::current_dir().unwrap(),
+        &["--json", "--password-stdin", "sync"],
+        &format!("{PASSWORD}\n"),
+        &[("OBSIDIAN_TEST_ATTACHMENT_GRACE_SECS", "0")],
+    );
+    assert!(
+        swept.status.success(),
+        "{}",
+        String::from_utf8_lossy(&swept.stderr)
+    );
+    assert_parts(server, 0);
+}
+
+fn attachment_server(database_url: Option<String>, blobs: &[(&str, String)]) -> Server {
+    let mut env = vec![
+        ("OBSIDIAN_MAX_ATTACHMENT_MB", "4".to_owned()),
+        ("OBSIDIAN_DEFAULT_QUOTA_MB", "6".to_owned()),
+    ];
+    env.extend_from_slice(blobs);
+    Server::launch(database_url, false, &env)
+}
+
+#[test]
+fn attachments_are_encrypted_shared_resumed_and_collected_on_sqlite() {
+    linked_attachments(&attachment_server(None, &[]));
+}
+
+#[test]
+fn attachments_are_encrypted_shared_resumed_and_collected_on_every_s3_server() {
+    let Ok(endpoints) = std::env::var("OBSIDIAN_TEST_S3_ENDPOINTS") else {
+        eprintln!("skipped: OBSIDIAN_TEST_S3_ENDPOINTS is not set");
+        return;
+    };
+    let var = |name: &str| std::env::var(name).unwrap();
+    for entry in endpoints.split(',') {
+        let (_, endpoint) = entry.split_once('=').unwrap();
+        linked_attachments(&attachment_server(
+            None,
+            &[
+                ("OBSIDIAN_BLOB_BACKEND", "s3".to_owned()),
+                ("OBSIDIAN_S3_ENDPOINT", endpoint.to_owned()),
+                ("OBSIDIAN_S3_REGION", var("OBSIDIAN_TEST_S3_REGION")),
+                ("OBSIDIAN_S3_BUCKET", var("OBSIDIAN_TEST_S3_BUCKET")),
+                (
+                    "OBSIDIAN_S3_ACCESS_KEY_ID",
+                    var("OBSIDIAN_TEST_S3_ACCESS_KEY"),
+                ),
+                (
+                    "OBSIDIAN_S3_SECRET_ACCESS_KEY",
+                    var("OBSIDIAN_TEST_S3_SECRET_KEY"),
+                ),
+            ],
+        ));
+    }
+}
+
+#[test]
+fn attachments_are_encrypted_shared_resumed_and_collected_on_postgres() {
+    if let Ok(base) = std::env::var("OBSIDIAN_TEST_POSTGRES_URL") {
+        linked_attachments(&attachment_server(Some(base), &[]));
+    }
+}
+
+fn mailpit(api: &str, path: &str) -> serde_json::Value {
+    let body = ureq::get(format!("{api}{path}"))
+        .call()
+        .unwrap()
+        .into_body()
+        .read_to_string()
+        .unwrap();
+    serde_json::from_str(&body).unwrap()
+}
+
+#[test]
+fn a_started_recovery_mails_a_notice_without_secrets_when_smtp_is_set() {
+    let (Ok(smtp), Ok(api)) = (
+        std::env::var("OBSIDIAN_TEST_SMTP_PORT"),
+        std::env::var("OBSIDIAN_TEST_MAILPIT_URL"),
+    ) else {
+        eprintln!("skipped: OBSIDIAN_TEST_SMTP_PORT and OBSIDIAN_TEST_MAILPIT_URL are not set");
+        return;
+    };
+    let server = Server::launch(
+        None,
+        false,
+        &[
+            ("OBSIDIAN_SMTP_HOST", "127.0.0.1".to_owned()),
+            ("OBSIDIAN_SMTP_PORT", smtp),
+            ("OBSIDIAN_SMTP_REQUIRE_TLS", "false".to_owned()),
+            (
+                "OBSIDIAN_SMTP_FROM",
+                "Obsidian <vault@example.com>".to_owned(),
+            ),
+        ],
+    );
+    let (a, _b, secret_key) = linked_pair(&server);
+    let recovery_key = replace_recovery_key(&a);
+    let search = format!("/api/v1/search?query=to:{}", server.email);
+    assert_eq!(mailpit(&api, &search)["messages_count"], 0);
+    let r = Home::new();
+    stdout_json(&recover(&r, &server, &recovery_key, NEW_PASSWORD));
+    let started = std::time::Instant::now();
+    let listed = loop {
+        let listed = mailpit(&api, &search);
+        if listed["messages_count"] != 0 || started.elapsed().as_secs() > 20 {
+            break listed;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    };
+    assert_eq!(listed["messages_count"], 1);
+    let id = listed["messages"][0]["ID"].as_str().unwrap();
+    let message = mailpit(&api, &format!("/api/v1/message/{id}"));
+    assert_eq!(message["Subject"], "Obsidian account recovery started");
+    assert_eq!(message["To"][0]["Address"], server.email.as_str());
+    let text = message["Text"].as_str().unwrap();
+    assert!(
+        text.contains(&server.url) && text.contains("7 days"),
+        "{text}"
+    );
+    let raw = ureq::get(format!("{api}/api/v1/message/{id}/raw"))
+        .call()
+        .unwrap()
+        .into_body()
+        .read_to_string()
+        .unwrap();
+    for secret in [
+        recovery_key.as_str(),
+        &recovery_key.replace(['-', ' '], ""),
+        secret_key.as_str(),
+        &secret_key.replace('-', ""),
+        PASSWORD,
+        NEW_PASSWORD,
+        TITLE,
+        USERNAME,
+        ITEM_PASSWORD,
+    ] {
+        assert!(!raw.contains(secret), "{secret}");
+    }
 }
 
 fn linked_recovery_hold(server: &Server) {

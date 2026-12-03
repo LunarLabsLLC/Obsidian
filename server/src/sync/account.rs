@@ -5,8 +5,7 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::Response;
 use obsidian_crypto::random_bytes;
 use obsidian_sync::{
-    AccountCreateRequest, AccountCreateResponse, DEFAULT_STORAGE_QUOTA_BYTES, ServerInfo,
-    ServerLimits, SignupMode, WIRE_VERSION,
+    AccountCreateRequest, AccountCreateResponse, ServerInfo, ServerLimits, SignupMode, WIRE_VERSION,
 };
 use obsidian_vault::relay::RelayRegistry;
 
@@ -27,7 +26,10 @@ pub async fn info(State(state): State<AppState>) -> Result<Response, SyncFailure
             config::SignupMode::Closed => SignupMode::Closed,
         },
         receipt_key: state.receipt_key.verifying_key(),
-        limits: ServerLimits::default(),
+        limits: ServerLimits {
+            max_storage: state.default_quota_bytes,
+            ..ServerLimits::default()
+        },
     }
     .to_cbor()?;
     Ok(cbor(StatusCode::OK, body))
@@ -77,7 +79,7 @@ pub async fn create(
                     id: account,
                     owner: principal.account,
                     head,
-                    quota: DEFAULT_STORAGE_QUOTA_BYTES,
+                    quota: state.default_quota_bytes,
                     created_at: timestamp(),
                 },
             )

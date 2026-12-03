@@ -116,12 +116,14 @@ pub async fn start(
         .ok_or_else(SyncFailure::not_found)?;
     let mut ledger = state.ledger().await?;
     let open = db::open_claims(&mut *ledger.tx, account).await?;
+    let mut started = false;
     let claim = match open
         .into_iter()
         .find(|claim| claim.recovery_id == recovery_id && claim.state == "held")
     {
         Some(claim) => claim,
         None => {
+            started = true;
             let started_at = hold_clock_ms();
             let claim = StoredClaim {
                 id: random_bytes()?,
@@ -139,11 +141,37 @@ pub async fn start(
         }
     };
     ledger.commit().await?;
+    if started {
+        tokio::spawn(notify_recovery_started(state.clone(), AccountId(owner)));
+    }
     let body = RecoveryClaims {
         claims: vec![view(&claim)],
     }
     .to_cbor()?;
     Ok(cbor(StatusCode::OK, body))
+}
+
+async fn notify_recovery_started(state: AppState, owner: AccountId) {
+    let Some(mailer) = &state.mailer else {
+        return;
+    };
+    let Ok(Some(address)) = crate::store::accounts::email(&state.db, owner).await else {
+        return;
+    };
+    let body = format!(
+        "Someone started recovering your Obsidian account on {}.\n\n\
+         The recovery completes in {} days. If this was not you, open Obsidian on a \
+         device you trust and cancel the recovery.\n",
+        state.public_url,
+        RECOVERY_HOLD_MS / 86_400_000,
+    );
+    if mailer
+        .send(&address, "Obsidian account recovery started", body)
+        .await
+        .is_err()
+    {
+        tracing::warn!("recovery notice not sent");
+    }
 }
 
 pub async fn list(

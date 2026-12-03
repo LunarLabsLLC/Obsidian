@@ -58,6 +58,10 @@
     {
       "label": "obsidian/v1/export",
       "okm_hex": "37c9162e2ad642e45f5dcde62a4df21824db81b665b2ffda1b448bd6c1f53b6e"
+    },
+    {
+      "label": "obsidian/v1/attachment",
+      "okm_hex": "8e2c1ce13e07c7f231c2cd5484c4bccbdef7deed224f15dc17922b0ab1b57a50"
     }
   ]
 }
