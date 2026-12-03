@@ -4,11 +4,40 @@ use std::path::PathBuf;
 use obsidian_sync::validate_server_url;
 
 use crate::api::client_ip::TrustedProxies;
+use crate::store::blobs::S3Config;
+
+const MIB: u64 = 1024 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SignupMode {
     Open,
     Closed,
+}
+
+#[derive(Debug, Clone)]
+pub enum BlobBackend {
+    Fs(PathBuf),
+    S3(S3Config),
+}
+
+#[derive(Clone)]
+pub struct SmtpConfig {
+    pub host: String,
+    pub port: u16,
+    pub credentials: Option<(String, String)>,
+    pub from: String,
+    pub require_tls: bool,
+}
+
+impl std::fmt::Debug for SmtpConfig {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("SmtpConfig")
+            .field("host", &self.host)
+            .field("port", &self.port)
+            .field("require_tls", &self.require_tls)
+            .finish_non_exhaustive()
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -21,6 +50,10 @@ pub struct Config {
     pub trusted_proxies: TrustedProxies,
     pub signup: SignupMode,
     pub log_level: String,
+    pub blobs: BlobBackend,
+    pub max_attachment_bytes: u64,
+    pub default_quota_bytes: u64,
+    pub smtp: Option<SmtpConfig>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -31,6 +64,74 @@ pub enum ConfigError {
     Invalid(&'static str),
     #[error("OBSIDIAN_SIGNUP_MODE=invite is not implemented yet; use open or closed")]
     InviteSignup,
+    #[error("OBSIDIAN_BLOB_BACKEND=s3 needs a server built with the s3 feature")]
+    S3Unavailable,
+}
+
+fn megabytes(
+    var: &impl Fn(&str) -> Option<String>,
+    name: &'static str,
+    default: u64,
+) -> Result<u64, ConfigError> {
+    var(name)
+        .map_or(Ok(default), |value| value.parse::<u64>())
+        .ok()
+        .filter(|value| *value > 0)
+        .and_then(|value| value.checked_mul(MIB))
+        .ok_or(ConfigError::Invalid(name))
+}
+
+fn blob_backend(
+    var: &impl Fn(&str) -> Option<String>,
+    data_dir: &std::path::Path,
+) -> Result<BlobBackend, ConfigError> {
+    match var("OBSIDIAN_BLOB_BACKEND").as_deref() {
+        None | Some("fs") => Ok(BlobBackend::Fs(
+            var("OBSIDIAN_BLOB_PATH").map_or_else(|| data_dir.join("attachments"), PathBuf::from),
+        )),
+        Some("s3") if cfg!(feature = "s3") => {
+            let required = |name: &'static str| var(name).ok_or(ConfigError::Missing(name));
+            Ok(BlobBackend::S3(S3Config {
+                endpoint: required("OBSIDIAN_S3_ENDPOINT")?,
+                region: required("OBSIDIAN_S3_REGION")?,
+                bucket: required("OBSIDIAN_S3_BUCKET")?,
+                access_key_id: required("OBSIDIAN_S3_ACCESS_KEY_ID")?,
+                secret_access_key: required("OBSIDIAN_S3_SECRET_ACCESS_KEY")?,
+            }))
+        }
+        Some("s3") => Err(ConfigError::S3Unavailable),
+        Some(_) => Err(ConfigError::Invalid("OBSIDIAN_BLOB_BACKEND")),
+    }
+}
+
+fn smtp(var: &impl Fn(&str) -> Option<String>) -> Result<Option<SmtpConfig>, ConfigError> {
+    let Some(host) = var("OBSIDIAN_SMTP_HOST") else {
+        return Ok(None);
+    };
+    let port = var("OBSIDIAN_SMTP_PORT")
+        .map_or(Ok(587), |port| port.parse())
+        .map_err(|_| ConfigError::Invalid("OBSIDIAN_SMTP_PORT"))?;
+    let from = var("OBSIDIAN_SMTP_FROM").ok_or(ConfigError::Missing("OBSIDIAN_SMTP_FROM"))?;
+    if from.parse::<lettre::message::Mailbox>().is_err() {
+        return Err(ConfigError::Invalid("OBSIDIAN_SMTP_FROM"));
+    }
+    let credentials = match (var("OBSIDIAN_SMTP_USERNAME"), var("OBSIDIAN_SMTP_PASSWORD")) {
+        (Some(username), Some(password)) => Some((username, password)),
+        (None, None) => None,
+        _ => return Err(ConfigError::Invalid("OBSIDIAN_SMTP_USERNAME")),
+    };
+    let require_tls = match var("OBSIDIAN_SMTP_REQUIRE_TLS").as_deref() {
+        None | Some("true") => true,
+        Some("false") => false,
+        Some(_) => return Err(ConfigError::Invalid("OBSIDIAN_SMTP_REQUIRE_TLS")),
+    };
+    Ok(Some(SmtpConfig {
+        host,
+        port,
+        credentials,
+        from,
+        require_tls,
+    }))
 }
 
 impl Config {
@@ -80,6 +181,10 @@ impl Config {
         ) {
             return Err(ConfigError::Invalid("OBSIDIAN_LOG_LEVEL"));
         }
+        let blobs = blob_backend(&var, &data_dir)?;
+        let max_attachment_bytes = megabytes(&var, "OBSIDIAN_MAX_ATTACHMENT_MB", 100)?;
+        let default_quota_bytes = megabytes(&var, "OBSIDIAN_DEFAULT_QUOTA_MB", 1024)?;
+        let smtp = smtp(&var)?;
         Ok(Self {
             public_url: public_url.trim_end_matches('/').to_owned(),
             listen,
@@ -89,6 +194,10 @@ impl Config {
             trusted_proxies,
             signup,
             log_level,
+            blobs,
+            max_attachment_bytes,
+            default_quota_bytes,
+            smtp,
         })
     }
 }

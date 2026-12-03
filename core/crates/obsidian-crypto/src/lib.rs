@@ -14,6 +14,7 @@ mod key;
 mod keywrap;
 mod password;
 mod recovery;
+mod stream;
 mod suite;
 
 pub use aead::{NONCE_LEN, Nonce, Plaintext, TAG_LEN, decrypt, encrypt};
@@ -39,4 +40,5 @@ pub use password::{Argon2Profile, SALT_LEN, derive_password_key, normalize_passw
 pub use recovery::{
     RK_CHECK_LABEL, RK_CHECK_LEN, RK_GROUP_LEN, RK_SYMBOLS, RecoveryKey, RecoveryKeyError,
 };
+pub use stream::{STREAM_NONCE_LEN, open_chunk, seal_chunk};
 pub use suite::Suite;

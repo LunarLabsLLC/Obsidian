@@ -262,3 +262,56 @@ fn a_password_only_store_cannot_rotate_without_a_password() {
         Ok(1)
     );
 }
+
+#[test]
+fn attachment_manifests_survive_a_rotation_that_replaces_every_item_key() {
+    use obsidian_vault::{Attachment, AttachmentId, RecordEdit};
+    let directory = TempDir::new();
+    let path = directory.path("vault.sqlite");
+    let device_key = MemoryDeviceKey::new();
+    let (mut store, recovery_key) = store(&path, &device_key);
+    let personal = store.personal_vault();
+    let item = store.items(personal).unwrap()[0].0;
+    let file = b"attached before rotation".to_vec();
+    let attachment = Attachment::new(
+        AttachmentId([0x44; 16]),
+        "scan.pdf",
+        file.len() as u64,
+        obsidian_crypto::sha256(&file),
+        1,
+    )
+    .unwrap();
+    let sealed = attachment.seal_chunk(0, &file).unwrap();
+    store
+        .edit_item(personal, item, RecordEdit::Attach(attachment))
+        .unwrap();
+    assert_eq!(
+        store
+            .edit_item(personal, item, RecordEdit::Detach(AttachmentId([0x45; 16])))
+            .err(),
+        Some(VaultError::NotFound)
+    );
+    let before = std::fs::read(&path).unwrap();
+    assert!(!before.windows(8).any(|window| window == b"scan.pdf"));
+    store
+        .rotate_keys(Rotation {
+            recovery: RotationRecovery::Entered(&recovery_key),
+            device_key: Some(&device_key),
+            password: None,
+        })
+        .unwrap();
+    drop(store);
+    let mut opened = VaultStore::unlock(&path, Unlock::Device(&device_key)).unwrap();
+    let record = opened.item(personal, item).unwrap();
+    let kept = record.attachment(AttachmentId([0x44; 16])).unwrap();
+    assert_eq!(kept.name(), "scan.pdf");
+    assert_eq!(kept.open_chunk(0, &sealed).unwrap().as_bytes(), file);
+    assert_eq!(
+        opened.attachments_in_use().into_iter().collect::<Vec<_>>(),
+        vec![AttachmentId([0x44; 16])]
+    );
+    opened
+        .edit_item(personal, item, RecordEdit::Detach(AttachmentId([0x44; 16])))
+        .unwrap();
+    assert!(opened.attachments_in_use().is_empty());
+}

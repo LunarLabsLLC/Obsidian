@@ -1,4 +1,5 @@
 pub mod account;
+pub mod attachment;
 pub mod device;
 pub mod export;
 pub mod generate;

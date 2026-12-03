@@ -4,8 +4,10 @@ use serde::{Deserialize, Serialize};
 use serde_bytes::ByteArray;
 use zeroize::Zeroizing;
 
+use super::attachment::{Attachment, MAX_ATTACHMENTS, WireAttachment, valid_set};
 use crate::cbor::{SecretBytes, decode_canonical, encode_secret};
 use crate::{ID_LEN, ItemId, VaultError};
+use obsidian_model::AttachmentId;
 
 pub const MAX_LIST_LEN: usize = 32;
 pub const MAX_RECORD_LEN: usize = 256 * 1024;
@@ -23,6 +25,7 @@ pub struct Record {
     updated: u64,
     trashed: Option<u64>,
     history: Vec<Revision>,
+    attachments: Vec<Attachment>,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -35,6 +38,8 @@ pub enum RecordEdit {
     Item(Item),
     Tags(Vec<String>),
     Folder(Option<ItemId>),
+    Attach(Attachment),
+    Detach(AttachmentId),
 }
 
 impl std::fmt::Debug for Revision {
@@ -92,6 +97,7 @@ impl Record {
             updated: now,
             trashed: None,
             history: Vec::new(),
+            attachments: Vec::new(),
         }
     }
 
@@ -106,6 +112,7 @@ impl Record {
             updated: fields.updated,
             trashed: fields.trashed,
             history: fields.history,
+            attachments: fields.attachments,
         };
         record.fit_history()?;
         record.validate()?;
@@ -146,6 +153,16 @@ impl Record {
 
     pub fn history(&self) -> &[Revision] {
         &self.history
+    }
+
+    pub fn attachments(&self) -> &[Attachment] {
+        &self.attachments
+    }
+
+    pub fn attachment(&self, id: AttachmentId) -> Option<&Attachment> {
+        self.attachments
+            .iter()
+            .find(|attachment| attachment.id() == id)
     }
 
     pub fn otp(&self) -> Option<OtpUri> {
@@ -196,6 +213,26 @@ impl Record {
             }
             RecordEdit::Tags(tags) => self.tags = tags,
             RecordEdit::Folder(folder) => self.folder = folder,
+            RecordEdit::Attach(attachment) => {
+                if self.attachments.len() >= MAX_ATTACHMENTS {
+                    return Err(VaultError::TooLarge);
+                }
+                match self
+                    .attachments
+                    .binary_search_by_key(&attachment.id().0, |kept| kept.id().0)
+                {
+                    Ok(_) => return Err(VaultError::InvalidField),
+                    Err(index) => self.attachments.insert(index, attachment),
+                }
+            }
+            RecordEdit::Detach(id) => {
+                let index = self
+                    .attachments
+                    .iter()
+                    .position(|kept| kept.id() == id)
+                    .ok_or(VaultError::NotFound)?;
+                self.attachments.remove(index);
+            }
         }
         self.touch(now);
         self.validate()
@@ -221,6 +258,7 @@ impl Record {
             updated: self.updated,
             trashed: self.trashed,
             history: self.history.clone(),
+            attachments: self.attachments.clone(),
         })
     }
 
@@ -246,6 +284,7 @@ impl Record {
             && self.tags.iter().all(|tag| is_valid_display_text(tag))
             && self.history.len() <= MAX_HISTORY
             && self.history.iter().all(|revision| revision.item().is_ok())
+            && valid_set(&self.attachments)
             && self.created <= self.updated;
         if valid {
             Ok(())
@@ -273,6 +312,7 @@ impl Record {
             trashed: self.trashed,
             updated: self.updated,
             favourite: self.favourite,
+            attachments: self.attachments.iter().map(Attachment::to_wire).collect(),
         };
         Ok(encode_secret(&wire, 1024))
     }
@@ -304,6 +344,11 @@ impl Record {
                 .into_iter()
                 .map(|revision| Revision::new(revision.item.0, revision.saved))
                 .collect(),
+            attachments: wire
+                .attachments
+                .into_iter()
+                .map(Attachment::from_wire)
+                .collect::<Result<_, _>>()?,
         };
         if !record.history.is_sorted_by_key(Revision::saved) {
             return Err(VaultError::InvalidField);
@@ -329,6 +374,8 @@ struct WireRecord {
     updated: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     favourite: Option<u64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    attachments: Vec<WireAttachment>,
 }
 
 #[derive(Serialize, Deserialize)]

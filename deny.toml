@@ -75,6 +75,10 @@ crate = "webpki-roots@1.0.12"
 allow = ["CDLA-Permissive-2.0"]
 
 [[licenses.exceptions]]
+crate = "quoted_printable@0.5.2"
+allow = ["0BSD"]
+
+[[licenses.exceptions]]
 crate = "clipboard-win@5.4.3"
 allow = ["BSL-1.0"]
 

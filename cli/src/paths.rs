@@ -51,14 +51,18 @@ pub fn private_dir(path: &Path) -> Result<(), CliError> {
     Ok(())
 }
 
-pub fn write_private(path: &Path, contents: &[u8]) -> Result<(), CliError> {
-    use std::io::Write;
+pub fn create_private(path: &Path) -> Result<std::fs::File, CliError> {
     use std::os::unix::fs::OpenOptionsExt;
-    let mut file = std::fs::OpenOptions::new()
+    Ok(std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
         .mode(0o600)
-        .open(path)?;
+        .open(path)?)
+}
+
+pub fn write_private(path: &Path, contents: &[u8]) -> Result<(), CliError> {
+    use std::io::Write;
+    let mut file = create_private(path)?;
     file.write_all(contents)?;
     file.sync_all()?;
     Ok(())

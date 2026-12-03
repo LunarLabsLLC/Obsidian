@@ -6,6 +6,7 @@ use zeroize::Zeroizing;
 
 use crate::cbor::{SecretBytes, decode_prefix, encode_secret};
 use crate::hlc::Hlc;
+use crate::model::attachment::{Attachment, WireAttachment};
 use crate::model::record::{MAX_HISTORY, Record, Revision};
 use crate::{ID_LEN, ItemId, VaultError};
 
@@ -29,6 +30,7 @@ pub(crate) struct Fields {
     pub(crate) history: Vec<Revision>,
     pub(crate) created: u64,
     pub(crate) updated: u64,
+    pub(crate) attachments: Vec<Attachment>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -322,6 +324,11 @@ fn merge_live(
     fields.trashed = *trashed.0;
     clock.trashed = trashed.1;
 
+    fields.attachments = merge_attachments(
+        base.map_or(&local.fields.attachments, |entry| &entry.fields.attachments),
+        &local.fields.attachments,
+        &remote.fields.attachments,
+    );
     fields.created = base.map_or(local.fields.created, |entry| entry.fields.created);
     fields.updated = local.fields.updated.max(remote.fields.updated);
 
@@ -330,6 +337,25 @@ fn merge_live(
         clock,
         version: local.version.max(remote.version),
     }))
+}
+
+fn merge_attachments(
+    base: &[Attachment],
+    local: &[Attachment],
+    remote: &[Attachment],
+) -> Vec<Attachment> {
+    let in_set = |set: &[Attachment], attachment: &Attachment| {
+        set.iter().any(|kept| kept.id() == attachment.id())
+    };
+    let mut merged = BTreeMap::new();
+    for (side, other) in [(remote, local), (local, remote)] {
+        for attachment in side {
+            if in_set(other, attachment) || !in_set(base, attachment) {
+                merged.insert(attachment.id().0, attachment.clone());
+            }
+        }
+    }
+    merged.into_values().collect()
 }
 
 fn merge_history(mut history: Vec<Revision>) -> Vec<Revision> {
@@ -440,6 +466,7 @@ fn same_user_fields(left: &Fields, right: &Fields) -> bool {
         && left.favourite == right.favourite
         && left.order == right.order
         && left.trashed == right.trashed
+        && left.attachments == right.attachments
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -473,6 +500,7 @@ pub(crate) fn live_from_record(
             history: record.history().to_vec(),
             created: record.created(),
             updated: record.updated(),
+            attachments: record.attachments().to_vec(),
         },
         clock,
         version,
@@ -556,6 +584,8 @@ struct WireLive {
     trashed: Option<u64>,
     updated: u64,
     version: u64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    attachments: Vec<WireAttachment>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -690,6 +720,12 @@ impl WireLive {
             trashed: entry.fields.trashed,
             updated: entry.fields.updated,
             version: entry.version,
+            attachments: entry
+                .fields
+                .attachments
+                .iter()
+                .map(Attachment::to_wire)
+                .collect(),
         }
     }
 
@@ -717,6 +753,11 @@ impl WireLive {
                     .collect(),
                 created: self.created,
                 updated: self.updated,
+                attachments: self
+                    .attachments
+                    .into_iter()
+                    .map(Attachment::from_wire)
+                    .collect::<Result<_, _>>()?,
             },
             clock: FieldClock {
                 item,
@@ -814,6 +855,7 @@ mod tests {
                 history: Vec::new(),
                 created: 10,
                 updated: 10,
+                attachments: Vec::new(),
             },
             clock: FieldClock::at(stamp),
             version: 1,
@@ -924,6 +966,87 @@ mod tests {
             None,
         );
         assert_eq!(merged(&swapped).fields, entry.fields);
+    }
+
+    fn attached(byte: u8) -> Attachment {
+        Attachment::from_parts(
+            obsidian_model::AttachmentId([byte; ID_LEN]),
+            [byte; 32],
+            [byte; obsidian_crypto::STREAM_NONCE_LEN],
+            "file.bin",
+            u64::from(byte),
+            [0; 32],
+        )
+    }
+
+    #[test]
+    fn attachments_merge_add_wins_per_id_even_when_the_item_content_conflicts() {
+        let mut base = entry("GitHub", hlc(10, 1));
+        base.fields.attachments = vec![attached(1), attached(2)];
+        let mut local = base.clone();
+        local.fields.item = content("GitHub work");
+        local.clock.item = hlc(20, 1);
+        local.fields.attachments = vec![attached(1), attached(3)];
+        let mut remote = base.clone();
+        remote.fields.item = content("GitHub home");
+        remote.clock.item = hlc(30, 2);
+        remote.fields.attachments = vec![attached(1), attached(2), attached(4)];
+        let ids = |rebased: &Rebased| {
+            merged(rebased)
+                .fields
+                .attachments
+                .iter()
+                .map(|attachment| attachment.id().0[0])
+                .collect::<Vec<_>>()
+        };
+        let forward = merge_one(
+            Some(&base),
+            &Presence::Live(Box::new(local.clone())),
+            Some(&Presence::Live(Box::new(remote.clone()))),
+            None,
+        );
+        assert_eq!(ids(&forward), vec![1, 3, 4]);
+        assert_eq!(merged(&forward).fields.item, content("GitHub home"));
+        let backward = merge_one(
+            Some(&base),
+            &Presence::Live(Box::new(remote)),
+            Some(&Presence::Live(Box::new(local))),
+            None,
+        );
+        assert_eq!(ids(&backward), vec![1, 3, 4]);
+    }
+
+    #[test]
+    fn an_attachment_added_to_a_deleted_item_brings_it_back() {
+        let base = entry("GitHub", hlc(10, 1));
+        let mut edited = base.clone();
+        edited.fields.attachments = vec![attached(7)];
+        let revived = merge_one(
+            Some(&base),
+            &Presence::Deleted,
+            Some(&Presence::Live(Box::new(edited))),
+            None,
+        );
+        assert_eq!(merged(&revived).fields.attachments, vec![attached(7)]);
+    }
+
+    #[test]
+    fn the_outbox_keeps_attachment_manifests() {
+        let mut live = entry("GitHub", hlc(10, 1));
+        live.fields.attachments = vec![attached(5), attached(6)];
+        let outbox = VaultOutbox {
+            items: BTreeMap::from([(
+                FIRST,
+                OutboxItem {
+                    base: None,
+                    local: Presence::Live(Box::new(live)),
+                },
+            )]),
+            meta: None,
+            delete_vault: false,
+        };
+        let bytes = vault_outbox_to_cbor(&outbox).unwrap();
+        assert_eq!(vault_outbox_from_cbor(&bytes).unwrap(), outbox);
     }
 
     #[test]

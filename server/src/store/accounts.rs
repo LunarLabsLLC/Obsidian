@@ -66,6 +66,17 @@ pub async fn by_email<'e>(
     Ok(id.and_then(|id| id.try_into().ok()).map(AccountId))
 }
 
+pub async fn email<'e>(
+    db: impl Executor<'e, Database = Any>,
+    account: AccountId,
+) -> Result<Option<String>, sqlx::Error> {
+    sqlx::query_scalar::<_, Option<String>>("SELECT email FROM accounts WHERE id = $1")
+        .bind(account.0.to_vec())
+        .fetch_optional(db)
+        .await
+        .map(Option::flatten)
+}
+
 pub struct SignInMaterial {
     pub server_slot: Vec<u8>,
     pub identity: Option<Vec<u8>>,

@@ -4,7 +4,7 @@ use obsidian_vault::{ItemId, Record, RecordEdit, VaultId, VaultStore};
 use serde_json::{Value, json};
 use zeroize::Zeroizing;
 
-use super::{Reply, Secrets, date_time, find_item, hex, unix_now, vault};
+use super::{Reply, Secrets, attachment, date_time, find_item, hex, unix_now, vault};
 use crate::args::{ItemCommand, ItemFields};
 use crate::error::CliError;
 
@@ -137,6 +137,19 @@ pub fn execute(
             }
             Ok(Reply::new(text, Value::Array(versions)))
         }
+        ItemCommand::Attach { item, file, name } => {
+            attachment::attach(store, item, file, name.as_deref())
+        }
+        ItemCommand::Attachments { item } => attachment::list(store, item),
+        ItemCommand::Download {
+            item,
+            attachment: wanted,
+            out,
+        } => attachment::download(store, item, wanted, out),
+        ItemCommand::Detach {
+            item,
+            attachment: wanted,
+        } => attachment::detach(store, item, wanted),
     }
 }
 
@@ -260,6 +273,14 @@ fn show(store: &VaultStore, vault: VaultId, id: ItemId, record: &Record, reveal:
     if let Some(trashed) = record.trashed() {
         text.push_str(&format!("{:<10}{}\n", "Trashed", date_time(trashed)));
     }
+    for attachment in record.attachments() {
+        text.push_str(&format!(
+            "{:<10}{} ({} bytes)\n",
+            "Attached",
+            attachment.name(),
+            attachment.size()
+        ));
+    }
     Reply::new(
         text,
         json!({
@@ -273,6 +294,7 @@ fn show(store: &VaultStore, vault: VaultId, id: ItemId, record: &Record, reveal:
             "updated": record.updated(),
             "trashed": record.trashed(),
             "versions": record.history().len(),
+            "attachments": attachment::summaries(record.attachments()),
         }),
     )
 }
