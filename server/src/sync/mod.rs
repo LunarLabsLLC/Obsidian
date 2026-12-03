@@ -2,7 +2,7 @@ mod account;
 pub mod error;
 mod mailbox;
 pub mod proof;
-mod receipt;
+pub(crate) mod receipt;
 mod registry;
 mod vault;
 
@@ -26,6 +26,10 @@ pub fn routes(state: &AppState) -> Router<AppState> {
         .route("/v1/vaults/{vault}/snapshot", get(vault::snapshot))
         .route("/v1/mailboxes", post(mailbox::create))
         .route("/v1/mailboxes/{id}", delete(mailbox::delete))
+        .route(
+            "/v1/sign-in",
+            post(crate::auth::opaque::store_sign_in_identity),
+        )
         .route_layer(from_fn_with_state(state.clone(), proof::require_sync_proof))
         .layer(DefaultBodyLimit::max(MAX_COMMIT_REQUEST_LEN));
     let enrolled = Router::new()

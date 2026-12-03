@@ -9,11 +9,15 @@ use common::{
     Account, CLIENT_IP, TestServer, config, enrol, enrolment_request, log_in, now_secs, proof,
     sign_up, sqlite_server, sqlite_url, start,
 };
-use obsidian_account::{AccountId, DeviceKind, LoginClient, RootKeySlot};
+use obsidian_account::{
+    AccountId, CredentialChange, DeviceKind, LoginClient, RegistrationClient, RootKeySlot,
+};
 use obsidian_crypto::{SigningKey, random_bytes};
 use obsidian_server::SignupMode;
 use obsidian_server::api::wire::{
-    DeviceList, LoginFinishRequest, LoginStartRequest, LoginStartResponse, RegisterStartRequest,
+    CredentialChangeFinishRequest, CredentialChangeStartRequest, CredentialChangeStartResponse,
+    DeviceList, LoginFinishRequest, LoginFinishResponse, LoginStartRequest, LoginStartResponse,
+    RegisterStartRequest,
 };
 use obsidian_server::audit::verify_chain;
 use obsidian_server::state::LOGIN_ATTEMPTS_PER_MINUTE;
@@ -190,10 +194,12 @@ async fn an_unknown_account_gets_the_same_login_responses_as_a_real_one() {
         let fake = login_start(&server, unknown, &format!("203.0.114.{round}")).await;
         assert_eq!(real.status, StatusCode::OK);
         assert_eq!(fake.status, StatusCode::OK);
-        assert_eq!(real.body.len(), fake.body.len());
         let real_body: LoginStartResponse = real.decode();
         let fake_body: LoginStartResponse = fake.decode();
-        assert_eq!(real_body.profile, fake_body.profile);
+        assert_eq!(
+            real.body.len() - real_body.profile.len(),
+            fake.body.len() - fake_body.profile.len()
+        );
         assert_eq!(real_body.response.len(), fake_body.response.len());
 
         for (started, ip) in [(&real_body, "203.0.115.1"), (&fake_body, "203.0.115.2")] {
@@ -254,6 +260,8 @@ async fn a_closed_server_refuses_sign_up() {
             "/v1/auth/opaque/register/start",
             CLIENT_IP,
             &RegisterStartRequest {
+                email: None,
+                account: None,
                 request: ByteBuf::from(vec![0; 32]),
             },
         )
@@ -344,4 +352,207 @@ async fn logs_carry_no_identifiers_credentials_or_proofs() {
     ] {
         assert!(!logs.contains(&canary), "logs contain {canary}");
     }
+}
+
+async fn profile_for(server: &TestServer, account: AccountId, round: usize) -> String {
+    let reply = login_start(
+        server,
+        account,
+        &format!("198.18.{}.{}", round / 250, round % 250),
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::OK);
+    reply.decode::<LoginStartResponse>().profile
+}
+
+#[tokio::test]
+async fn unknown_accounts_get_a_stable_decoy_profile_from_both_profiles() {
+    let server = sqlite_server().await;
+    let mut constrained = 0;
+    for round in 0..160 {
+        let unknown = AccountId(random_bytes().unwrap());
+        let first = profile_for(&server, unknown, round).await;
+        assert_eq!(first, profile_for(&server, unknown, round).await);
+        if first == "constrained" {
+            constrained += 1;
+        }
+    }
+    assert!((4..60).contains(&constrained), "{constrained} of 160");
+}
+
+#[tokio::test]
+async fn an_abandoned_login_is_recorded_once_it_expires() {
+    let server = sqlite_server().await;
+    let known = sign_up(&server, CLIENT_IP).await;
+    assert_eq!(
+        login_start(&server, known.id, CLIENT_IP).await.status,
+        StatusCode::OK
+    );
+    let unknown = AccountId(random_bytes().unwrap());
+    assert_eq!(
+        login_start(&server, unknown, CLIENT_IP).await.status,
+        StatusCode::OK
+    );
+    let count = |event: &'static str| {
+        let db = server.state.db.clone();
+        async move {
+            sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM audit_log WHERE event = $1")
+                .bind(event)
+                .fetch_one(&db)
+                .await
+                .unwrap()
+        }
+    };
+    obsidian_server::auth::opaque::record_abandoned_logins(
+        &server.state,
+        std::time::Instant::now(),
+    );
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(count("login.abandoned").await, 0);
+    obsidian_server::auth::opaque::record_abandoned_logins(
+        &server.state,
+        std::time::Instant::now() + Duration::from_secs(61),
+    );
+    for _ in 0..50 {
+        if count("login.abandoned").await == 1 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(count("login.abandoned").await, 1);
+    let account: Vec<u8> =
+        sqlx::query_scalar("SELECT account_id FROM audit_log WHERE event = 'login.abandoned'")
+            .fetch_one(&server.state.db)
+            .await
+            .unwrap();
+    assert_eq!(account, known.id.0.to_vec());
+    obsidian_server::auth::opaque::record_abandoned_logins(
+        &server.state,
+        std::time::Instant::now() + Duration::from_secs(61),
+    );
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(count("login.abandoned").await, 1);
+    verify_chain(&server.state.db).await.unwrap();
+}
+
+async fn change_credential(
+    server: &TestServer,
+    account: &Account,
+    new_password: &str,
+    tamper: bool,
+) -> StatusCode {
+    let session = log_in(server, account, CLIENT_IP).await;
+    let (client, request) = RegistrationClient::start(&account.secret_key, new_password).unwrap();
+    let started = server
+        .post(
+            "/v1/auth/opaque/change/start",
+            CLIENT_IP,
+            &CredentialChangeStartRequest {
+                login: ByteArray::new(session.login),
+                request: ByteBuf::from(request),
+            },
+        )
+        .await;
+    assert_eq!(started.status, StatusCode::OK);
+    let response: CredentialChangeStartResponse = started.decode();
+    let outcome = client
+        .finish(account.id, common::PROFILE, &response.response)
+        .unwrap();
+    let server_slot = RootKeySlot::seal_server_password(
+        account.id,
+        common::EPOCH,
+        &account.root_key,
+        &outcome.export_key,
+    )
+    .unwrap()
+    .to_cbor();
+    let mut mac = CredentialChange {
+        account: account.id,
+        login: session.login,
+        profile: common::PROFILE,
+        upload: &outcome.upload,
+        server_slot: &server_slot,
+    }
+    .authenticate(&session.session_key);
+    if tamper {
+        mac[0] ^= 1;
+    }
+    server
+        .post(
+            "/v1/auth/opaque/change/finish",
+            CLIENT_IP,
+            &CredentialChangeFinishRequest {
+                mac: ByteArray::new(mac),
+                login: ByteArray::new(session.login),
+                upload: ByteBuf::from(outcome.upload),
+                profile: common::PROFILE.name().to_owned(),
+                server_slot: ByteBuf::from(server_slot),
+            },
+        )
+        .await
+        .status
+}
+
+async fn logs_in_with(server: &TestServer, account: &Account, password: &str) -> bool {
+    let (client, request) = LoginClient::start(&account.secret_key, password).unwrap();
+    let started: LoginStartResponse = server
+        .post(
+            "/v1/auth/opaque/login/start",
+            CLIENT_IP,
+            &LoginStartRequest {
+                account: ByteArray::new(account.id.0),
+                request: ByteBuf::from(request),
+            },
+        )
+        .await
+        .decode();
+    let Ok(outcome) = client.finish(account.id, common::PROFILE, &started.response) else {
+        return false;
+    };
+    let finished = server
+        .post(
+            "/v1/auth/opaque/login/finish",
+            CLIENT_IP,
+            &LoginFinishRequest {
+                login: started.login,
+                finalization: ByteBuf::from(outcome.finalization),
+            },
+        )
+        .await;
+    finished.status == StatusCode::OK
+        && RootKeySlot::from_cbor(&finished.decode::<LoginFinishResponse>().server_slot)
+            .unwrap()
+            .open_server_password(account.id, &outcome.export_key)
+            .unwrap()
+            .user_key_id()
+            == account.root_key.user_key_id()
+}
+
+#[tokio::test]
+async fn a_credential_change_needs_the_login_session_and_replaces_the_password() {
+    const NEW_PASSWORD: &str = "a replacement password";
+    let server = sqlite_server().await;
+    let account = sign_up(&server, CLIENT_IP).await;
+    assert_eq!(
+        change_credential(&server, &account, NEW_PASSWORD, true).await,
+        StatusCode::UNAUTHORIZED
+    );
+    assert!(logs_in_with(&server, &account, common::PASSWORD).await);
+    assert_eq!(
+        change_credential(&server, &account, NEW_PASSWORD, false).await,
+        StatusCode::NO_CONTENT
+    );
+    assert!(logs_in_with(&server, &account, NEW_PASSWORD).await);
+    assert!(!logs_in_with(&server, &account, common::PASSWORD).await);
+    let replayed = server
+        .post(
+            "/v1/auth/opaque/change/start",
+            CLIENT_IP,
+            &CredentialChangeStartRequest {
+                login: ByteArray::new([0; 16]),
+                request: ByteBuf::from(vec![0; 32]),
+            },
+        )
+        .await;
+    assert_eq!(replayed.status, StatusCode::UNAUTHORIZED);
 }

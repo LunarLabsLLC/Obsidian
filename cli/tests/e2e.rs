@@ -394,3 +394,239 @@ fn files(directory: &Path) -> Vec<PathBuf> {
     }
     found
 }
+
+struct Server {
+    child: std::process::Child,
+    dir: PathBuf,
+    url: String,
+    email: String,
+}
+
+impl Server {
+    fn start(database_url: Option<String>) -> Self {
+        let binary = Path::new(env!("CARGO_BIN_EXE_obsidian")).with_file_name("obsidian-server");
+        assert!(
+            binary.exists(),
+            "{} is missing; run `cargo build -p obsidian-server` or `cargo test --workspace`",
+            binary.display()
+        );
+        let dir = Home::new().root.clone();
+        std::fs::create_dir_all(&dir).unwrap();
+        let port = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let url = format!("http://127.0.0.1:{port}");
+        let mut command = Command::new(binary);
+        command
+            .env_clear()
+            .env("OBSIDIAN_PUBLIC_URL", &url)
+            .env("OBSIDIAN_LISTEN", format!("127.0.0.1:{port}"))
+            .env("OBSIDIAN_DATA_DIR", &dir)
+            .env("OBSIDIAN_SIGNUP_MODE", "open")
+            .env("OBSIDIAN_LOG_LEVEL", "warn")
+            .stdout(Stdio::null())
+            .stderr(Stdio::inherit());
+        if let Some(database_url) = database_url {
+            command.env("OBSIDIAN_DATABASE_URL", database_url);
+        }
+        let mut child = command.spawn().unwrap();
+        let started = std::time::Instant::now();
+        while std::net::TcpStream::connect(("127.0.0.1", port)).is_err() {
+            assert!(
+                child.try_wait().unwrap().is_none(),
+                "obsidian-server exited"
+            );
+            assert!(
+                started.elapsed().as_secs() < 30,
+                "obsidian-server did not start"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        let email = format!(
+            "demo-{}@example.com",
+            data_encoding::HEXLOWER.encode(&obsidian_crypto::random_bytes::<4>().unwrap())
+        );
+        Self {
+            child,
+            dir,
+            url,
+            email,
+        }
+    }
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+fn titles(home: &Home) -> Vec<String> {
+    let mut titles: Vec<String> = home
+        .json(
+            &["--password-stdin", "item", "list"],
+            &format!("{PASSWORD}\n"),
+        )
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| item["title"].as_str().unwrap().to_owned())
+        .collect();
+    titles.sort();
+    titles
+}
+
+fn sign_in(server: &Server, password: &str, secret_key: &str) -> (Home, Output) {
+    let home = Home::new();
+    let output = home.run(
+        &[
+            "--password-stdin",
+            "server",
+            "signin",
+            &server.url,
+            "--email",
+            &server.email.to_uppercase(),
+        ],
+        &format!("{password}\n{secret_key}\n"),
+    );
+    (home, output)
+}
+
+fn two_devices_sync(server: &Server) {
+    const NEW_PASSWORD: &str = "a different demo password";
+    let a = Home::new();
+    let kit = a.init();
+    let secret_key = kit["secret_key"].as_str().unwrap().to_owned();
+    let account = kit["account"].as_str().unwrap().to_owned();
+    add_demo(&a);
+    let refused = a.run(&["--password-stdin", "sync"], &format!("{PASSWORD}\n"));
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("not linked"));
+    a.with_password(
+        &["server", "signup", &server.url, "--email", &server.email],
+        "",
+    );
+    let status = a.json(
+        &["--password-stdin", "server", "status"],
+        &format!("{PASSWORD}\n"),
+    );
+    assert_eq!(status["server"], server.url.as_str());
+    assert_eq!(status["account"], account.as_str());
+
+    let (b, signed_in) = sign_in(server, PASSWORD, &secret_key);
+    assert!(
+        signed_in.status.success(),
+        "{}",
+        String::from_utf8_lossy(&signed_in.stderr)
+    );
+    assert_eq!(titles(&b), titles(&a));
+    let shown = b.with_password(&["item", "get", TITLE, "--reveal"], "");
+    assert!(shown.contains(ITEM_PASSWORD) && shown.contains(USERNAME));
+
+    b.with_password(
+        &["item", "edit", TITLE, "--title", "canary-renamed-6e02"],
+        "",
+    );
+    b.with_password(&["sync"], "");
+    a.with_password(&["sync"], "");
+    a.with_password(&["item", "add", "--title", "canary-second-a1d7"], "");
+    a.with_password(&["sync"], "");
+    b.with_password(&["sync"], "");
+    assert_eq!(titles(&a), ["canary-renamed-6e02", "canary-second-a1d7"]);
+    assert_eq!(titles(&b), titles(&a));
+
+    let other_account = obsidian_account::AccountId(
+        data_encoding::HEXLOWER
+            .decode(account.as_bytes())
+            .unwrap()
+            .try_into()
+            .unwrap(),
+    );
+    let wrong_key = obsidian_account::SecretKey::generate()
+        .unwrap()
+        .encode(other_account);
+    for (password, key) in [
+        (PASSWORD, wrong_key.as_str()),
+        ("not the password", &secret_key),
+    ] {
+        let (home, refused) = sign_in(server, password, key);
+        assert!(!refused.status.success());
+        assert!(String::from_utf8_lossy(&refused.stderr).contains("wrong password or Secret Key"));
+        assert!(!home.data().join("vault.sqlite").exists());
+    }
+
+    for command in [
+        &["--password-stdin", "account", "change-password"][..],
+        &["--password-stdin", "account", "rotate-secret-key"],
+    ] {
+        let refused = a.run(command, &format!("{PASSWORD}\n{NEW_PASSWORD}\n"));
+        assert!(String::from_utf8_lossy(&refused.stderr).contains("synced vault is not supported"));
+    }
+    let refused = a.run(
+        &["--password-stdin", "vault", "create", "Work"],
+        &format!("{PASSWORD}\n"),
+    );
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("not supported yet"));
+    a.with_password(&["sync"], "");
+
+    let kit_file = a.root.join("kit.txt");
+    std::fs::write(
+        &kit_file,
+        format!("Account       {account}\nSecret Key    {secret_key}\n"),
+    )
+    .unwrap();
+    let d = Home::new();
+    d.ok(
+        &[
+            "--password-stdin",
+            "server",
+            "signin",
+            &format!("{}/", server.url),
+            "--email",
+            &server.email,
+            "--kit-file",
+            kit_file.to_str().unwrap(),
+        ],
+        &format!("{PASSWORD}\n"),
+    );
+    assert_eq!(titles(&d), titles(&a));
+
+    for path in files(&server.dir) {
+        let bytes = std::fs::read(&path).unwrap();
+        for needle in [
+            TITLE,
+            USERNAME,
+            ITEM_PASSWORD,
+            URL,
+            TAG,
+            TOTP_SECRET,
+            PASSWORD,
+            "canary-renamed-6e02",
+            "canary-second-a1d7",
+        ] {
+            assert!(
+                !bytes
+                    .windows(needle.len())
+                    .any(|window| window == needle.as_bytes()),
+                "{needle} reached {}",
+                path.display()
+            );
+        }
+    }
+}
+
+#[test]
+fn two_devices_sync_through_the_server_on_sqlite() {
+    two_devices_sync(&Server::start(None));
+}
+
+#[test]
+fn two_devices_sync_through_the_server_on_postgres() {
+    let Ok(base) = std::env::var("OBSIDIAN_TEST_POSTGRES_URL") else {
+        return;
+    };
+    two_devices_sync(&Server::start(Some(base)));
+}

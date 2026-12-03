@@ -4,8 +4,9 @@ use obsidian_crypto::random_bytes;
 use obsidian_vault::{SyncState, VaultId, VaultStore};
 
 use crate::{
-    Client, ClientRequest, HttpMethod, PushOutcome, RequestProof, RequestStamp, SyncError,
-    SyncErrorBody, SyncErrorCode,
+    Client, ClientRequest, CommitsReadResponse, HttpMethod, PendingPairing, PushOutcome,
+    RegistryResponse, RequestProof, RequestStamp, ServerReceipt, SnapshotPageResponse, SyncError,
+    SyncErrorBody, SyncErrorCode, VerifiedPairing,
 };
 
 pub const PROOF_HEADER: &str = "obsidian-proof";
@@ -129,6 +130,68 @@ impl<T: Transport> Session<T> {
         let body = self.expect_ok(http)?;
         client.accept_registration(store, &request, &body)?;
         Ok(())
+    }
+
+    pub fn join(
+        &mut self,
+        pending: PendingPairing,
+        now_ms: u64,
+    ) -> Result<VerifiedPairing, SessionError> {
+        let target = pending.registry().seq;
+        let mut entries: Vec<Vec<u8>> = Vec::new();
+        while (entries.len() as u64) <= target {
+            let after = entries.len().checked_sub(1).map(|last| last as u64);
+            let proof = pending.registry_request(after, now_ms, stamp()?)?;
+            let page =
+                RegistryResponse::from_cbor(&self.expect_ok(HttpRequest::from_proof(&proof))?)?;
+            if page.entries.is_empty() {
+                return Err(SyncError::StaleResponse.into());
+            }
+            entries.extend(page.entries);
+        }
+        let mut bootstrap = pending.verify_registry(entries, now_ms)?;
+        let pins = bootstrap.vault_pins().to_vec();
+        for pin in pins {
+            let mut token: Option<String> = None;
+            let mut records = Vec::new();
+            let (commit, receipt) = loop {
+                let proof =
+                    bootstrap.snapshot_request(pin.vault, token.as_deref(), now_ms, stamp()?)?;
+                let page = SnapshotPageResponse::from_cbor(
+                    &self.expect_ok(HttpRequest::from_proof(&proof))?,
+                )?;
+                let receipt = ServerReceipt::from_cbor(&page.receipt)?;
+                bootstrap.verify_snapshot_receipt(&proof, &receipt)?;
+                records.extend(page.records);
+                match page.next_page {
+                    Some(next) => token = Some(next),
+                    None => break (page.commit, receipt),
+                }
+            };
+            let head = receipt
+                .vaults
+                .iter()
+                .find(|head| head.vault == pin.vault)
+                .ok_or(SyncError::MissingVault)?
+                .seq;
+            let mut history: Vec<Vec<u8>> = Vec::new();
+            while history.last() != Some(&commit) {
+                if history.len() as u64 > head {
+                    return Err(SyncError::Tampered.into());
+                }
+                let after = history.len().checked_sub(1).map(|last| last as u64);
+                let proof = bootstrap.history_request(pin.vault, after, now_ms, stamp()?)?;
+                let page = CommitsReadResponse::from_cbor(
+                    &self.expect_ok(HttpRequest::from_proof(&proof))?,
+                )?;
+                if page.commits.is_empty() {
+                    return Err(SyncError::StaleResponse.into());
+                }
+                history.extend(page.commits);
+            }
+            bootstrap.receive_snapshot(pin.vault, &history, records, receipt)?;
+        }
+        Ok(bootstrap.finish(now_ms)?)
     }
 
     pub fn sync(

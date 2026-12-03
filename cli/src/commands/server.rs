@@ -1,0 +1,266 @@
+use obsidian_account::SecretKey;
+use obsidian_sync::auth::normalize_email;
+use obsidian_sync::session::{HttpRequest, Session, stamp};
+use obsidian_sync::{Client, RegistryResponse, RequestProof, ServerInfo, SignIn, SignInSetup};
+use obsidian_vault::{AccountCredential, Protection, Unlock, VaultStore};
+use serde_json::json;
+
+use super::init::read_secret_key;
+use super::{Reply, hex};
+use crate::error::CliError;
+use crate::net::auth::{self, PROFILE, Registration};
+use crate::net::http::{Http, refusal};
+use crate::paths::{Paths, private_dir, write_private};
+
+fn email(raw: &str) -> Result<String, CliError> {
+    normalize_email(raw).ok_or_else(|| CliError::Invalid(format!("{raw} is not an email address")))
+}
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_millis() as u64)
+}
+
+fn expect_ok(response: obsidian_sync::session::HttpResponse) -> Result<Vec<u8>, CliError> {
+    if (200..300).contains(&response.status) {
+        Ok(response.body)
+    } else {
+        Err(refusal(&response))
+    }
+}
+
+pub fn linked(store: &VaultStore) -> Result<(Client, Http), CliError> {
+    let client = Client::open(store).map_err(|_| CliError::NotLinked)?;
+    let (server, _) = client.state().server_pin().ok_or(CliError::NotLinked)?;
+    let http = Http::new(server)?;
+    Ok((client, http))
+}
+
+pub fn signup(
+    paths: &Paths,
+    url: &str,
+    email_address: &str,
+    password: &str,
+) -> Result<Reply, CliError> {
+    let http = Http::new(url)?;
+    let email = email(email_address)?;
+    let secret_key = read_secret_key(paths)?;
+    let credential = AccountCredential {
+        secret_key: &secret_key,
+        password,
+    };
+    let mut store = VaultStore::unlock(&paths.store(), Unlock::Account(credential))?;
+    let account = VaultStore::account_id(&paths.store())?.ok_or(CliError::NotInitialised)?;
+    let existing = Client::open(&store).ok();
+    if let Some((server, _)) = existing
+        .as_ref()
+        .and_then(|client| client.state().server_pin())
+        && server != http.server
+    {
+        return Err(CliError::Invalid(format!(
+            "this vault is already linked to {server}"
+        )));
+    }
+    let (root_key, epoch) = store.account_root_key(credential)?;
+    let recovery = store.recovery_target().ok_or_else(|| {
+        CliError::Invalid("this vault has no recovery key; it cannot be linked".to_owned())
+    })?;
+    let registered = auth::register(
+        &http,
+        &Registration {
+            email: &email,
+            account,
+            epoch,
+            root_key: &root_key,
+            recovery,
+        },
+        &secret_key,
+        password,
+    )?;
+    let login = auth::login(&http, account, &secret_key, password).map_err(|error| {
+        match (registered, error) {
+            (false, CliError::WrongCredentials) => {
+                CliError::Server("that email or account is already registered there".to_owned())
+            }
+            (_, error) => error,
+        }
+    })?;
+    let mut session = Session::new(&http);
+    let mut client = match existing {
+        Some(client) => client,
+        None => {
+            let info = ServerInfo::from_cbor(&expect_ok(http.get("/v1/info")?)?)?;
+            Client::turn_on_sync(&mut store, &http.server, info.receipt_key)?
+        }
+    };
+    if client.state().registry_receipt().is_none() {
+        let (owner_key, owner_device) = auth::enrol(&http, &login)?;
+        session.register(&mut client, &mut store, |request| {
+            let stamp = stamp()?;
+            Ok(RequestProof::sign(
+                &owner_key,
+                request.method,
+                &request.url,
+                stamp.now_secs,
+                stamp.jti,
+                &request.body,
+                obsidian_vault::AccountId(account.0),
+                obsidian_vault::DeviceId(owner_device),
+            )?
+            .to_header())
+        })?;
+    }
+    session.push(&mut client, &mut store)?;
+    if login.finished.identity.is_none() {
+        let setup = SignInSetup::prepare(&client, &store, Unlock::Account(credential), stamp()?)?;
+        let appended = expect_ok(session.send(HttpRequest::from_client(setup.request()))?)?;
+        let upload = setup.accept(&mut client, &mut store, &appended, stamp()?)?;
+        expect_ok(session.send(HttpRequest::from_client(&upload))?)?;
+    }
+    Ok(Reply::new(
+        format!(
+            "Linked account {} to {}. Sign in on another device with `obsidian server signin {} --email {email}`.\n",
+            hex(account.0),
+            http.server,
+            http.server
+        ),
+        json!({"account": hex(account.0), "server": http.server, "email": email}),
+    ))
+}
+
+pub fn signin(
+    paths: &Paths,
+    url: &str,
+    email_address: &str,
+    password: &str,
+    secret_key: &str,
+) -> Result<Reply, CliError> {
+    if paths.store().exists() || paths.secret_key().exists() {
+        return Err(CliError::AlreadyInitialised);
+    }
+    let http = Http::new(url)?;
+    let email = email(email_address)?;
+    let account = auth::lookup(&http, &email)?;
+    let secret_key =
+        SecretKey::parse(secret_key.trim(), account).map_err(|_| CliError::WrongCredentials)?;
+    let login = auth::login(&http, account, &secret_key, password)?;
+    let root_key = login.root_key()?;
+    let identity = login.finished.identity.as_deref().ok_or_else(|| {
+        CliError::Server(
+            "this account has no sign-in identity yet; finish `obsidian server signup` on the first device"
+                .to_owned(),
+        )
+    })?;
+    let sign_in = SignIn::new(
+        http.server.clone(),
+        obsidian_vault::AccountId(account.0),
+        root_key,
+        identity,
+        login
+            .finished
+            .recovery
+            .clone()
+            .map(serde_bytes::ByteBuf::into_vec),
+        now_ms(),
+    )?;
+    let mut session = Session::new(&http);
+    let registry = RegistryResponse::from_cbor(&expect_ok(session.send(
+        HttpRequest::from_proof(&sign_in.registry_request(stamp()?)?),
+    )?)?)?;
+    let append = sign_in.append(registry.entries, stamp()?)?;
+    let appended = expect_ok(session.send(append.request().clone())?)?;
+    let verified = session.join(append.accept(&appended)?, now_ms())?;
+    private_dir(&paths.data)?;
+    let installed = verified
+        .install(
+            &paths.store(),
+            Protection::Account(
+                AccountCredential {
+                    secret_key: &secret_key,
+                    password,
+                },
+                PROFILE,
+            ),
+            None,
+        )
+        .map_err(CliError::from)
+        .and_then(|store| {
+            let mut file = zeroize::Zeroizing::new(secret_key.encode(account).as_bytes().to_vec());
+            file.push(b'\n');
+            write_private(&paths.secret_key(), &file)?;
+            Ok(store)
+        });
+    let store = match installed {
+        Ok(store) => store,
+        Err(error) => {
+            let _ = std::fs::remove_file(paths.store());
+            let _ = std::fs::remove_file(paths.secret_key());
+            return Err(error);
+        }
+    };
+    let items: usize = store
+        .vaults()
+        .into_iter()
+        .map(|(vault, _)| store.items(vault).map_or(0, |items| items.len()))
+        .sum();
+    Ok(Reply::new(
+        format!(
+            "Signed in to {} as {email}. This device has {items} items.\n",
+            http.server
+        ),
+        json!({"account": hex(account.0), "server": http.server, "items": items}),
+    ))
+}
+
+pub fn status(store: &VaultStore) -> Result<Reply, CliError> {
+    let (client, http) = linked(store)?;
+    let state = client.state();
+    let vaults: Vec<_> = store
+        .vaults()
+        .into_iter()
+        .map(|(vault, named)| {
+            (
+                named.name().to_owned(),
+                client
+                    .last_synced(vault)
+                    .map(|ms| super::date_time(ms / 1000)),
+            )
+        })
+        .collect();
+    let mut text = format!(
+        "Server   {}\nAccount  {}\nDevice   {}\n",
+        http.server,
+        hex(state.account().0),
+        hex(state.device().0)
+    );
+    for (name, synced) in &vaults {
+        text.push_str(&format!(
+            "Vault    {name}: {}\n",
+            synced.as_deref().unwrap_or("never synced")
+        ));
+    }
+    Ok(Reply::new(
+        text,
+        json!({
+            "server": http.server,
+            "account": hex(state.account().0),
+            "device": hex(state.device().0),
+            "vaults": vaults.iter().map(|(name, synced)| json!({"name": name, "last_synced": synced})).collect::<Vec<_>>(),
+        }),
+    ))
+}
+
+pub fn sync(store: &mut VaultStore) -> Result<Reply, CliError> {
+    let (mut client, http) = linked(store)?;
+    Session::new(&http).sync(&mut client, store)?;
+    let items: usize = store
+        .vaults()
+        .into_iter()
+        .map(|(vault, _)| store.items(vault).map_or(0, |items| items.len()))
+        .sum();
+    Ok(Reply::new(
+        format!("Synced with {}. {items} items.\n", http.server),
+        json!({"server": http.server, "items": items}),
+    ))
+}

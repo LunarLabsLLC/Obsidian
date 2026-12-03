@@ -11,6 +11,7 @@ use crate::{AccountId, DeviceId, FORMAT_VERSION, ID_LEN, StoreId, VaultError};
 
 pub const WRAP_LABEL: &str = "obsidian/v1/key-wrap";
 const PASSWORD_IDENTITY_LABEL: &str = "obsidian/v1/password-identity";
+const SIGN_IN_IDENTITY_LABEL: &str = "obsidian/v1/sign-in-identity";
 const MAX_WRAPPED_KEY_LEN: usize = 128;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -42,6 +43,11 @@ pub enum WrapContext {
         generation: u64,
     },
     AccountKeyring {
+        account: AccountId,
+        epoch: u64,
+    },
+    SignInIdentity {
+        device: DeviceId,
         account: AccountId,
         epoch: u64,
     },
@@ -101,6 +107,17 @@ impl WrapContext {
             }
             Self::AccountKeyring { account, epoch } => {
                 aad.kind = "account-keyring";
+                aad.account = Some(ByteArray::new(account.0));
+                aad.epoch = Some(epoch);
+            }
+            Self::SignInIdentity {
+                device,
+                account,
+                epoch,
+            } => {
+                aad.label = SIGN_IN_IDENTITY_LABEL;
+                aad.kind = "sign-in-identity";
+                aad.device = Some(ByteArray::new(device.0));
                 aad.account = Some(ByteArray::new(account.0));
                 aad.epoch = Some(epoch);
             }

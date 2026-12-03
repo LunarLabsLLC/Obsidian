@@ -72,6 +72,9 @@ fn server_url_and_htu_validation_rules() {
         "https://[::1]/obsidian",
         "https://[2001:db8::1]/obsidian",
         "https://[2001:db8::1]:8443/obsidian",
+        "http://127.0.0.1:8080",
+        "http://localhost:41234/obsidian",
+        "http://[::1]:9000",
     ] {
         validate_server_url(valid).unwrap();
         validate_htu(valid).unwrap();
@@ -94,6 +97,11 @@ fn server_url_and_htu_validation_rules() {
         "local",
         "offline",
         "http://sync.example.com/obsidian",
+        "http://127.0.0.2:8080",
+        "http://localhost.example.com",
+        "http://[::2]:8080",
+        "http://10.0.0.1",
+        "ftp://127.0.0.1",
         "https://",
         "https:///path",
         "https://?after=1",

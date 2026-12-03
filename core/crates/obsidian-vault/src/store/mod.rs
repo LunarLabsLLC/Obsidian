@@ -5,8 +5,10 @@ mod device;
 mod identity;
 mod recovery;
 mod rotation;
+mod sign_in;
 mod sync;
 
+pub use sign_in::{SignInIdentity, sign_in_identity_device};
 pub use sync::{SyncRecord, SyncRecordState, SyncScope, SyncSigner, SyncState};
 
 use anchor::AnchorHandle;

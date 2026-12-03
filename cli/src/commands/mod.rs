@@ -2,6 +2,7 @@ pub mod account;
 pub mod generate;
 pub mod init;
 pub mod item;
+pub mod server;
 
 use std::collections::VecDeque;
 
@@ -10,7 +11,7 @@ use obsidian_vault::{ItemId, VaultId, VaultStore};
 use serde_json::{Value, json};
 use zeroize::Zeroizing;
 
-use crate::args::{Command, VaultCommand};
+use crate::args::{Command, ServerCommand, VaultCommand};
 use crate::error::CliError;
 
 pub struct Reply {
@@ -38,6 +39,11 @@ pub fn execute(
 ) -> Result<Reply, CliError> {
     match command {
         Command::Vault(VaultCommand::Create { name }) => {
+            if let Some(server) = store.linked_server() {
+                return Err(CliError::Invalid(format!(
+                    "this vault syncs with {server}; creating another vault on a synced account is not supported yet"
+                )));
+            }
             let id = store.create_vault(name)?;
             Ok(Reply::new(
                 format!("Created vault {name} ({})\n", hex(id.0)),
@@ -66,6 +72,8 @@ pub fn execute(
         Command::Item(command) => item::execute(command, store, secrets),
         Command::Search { query } => item::search(store, query),
         Command::Totp { item, copy } => item::totp(store, item, *copy),
+        Command::Server(ServerCommand::Status) => server::status(store),
+        Command::Sync => server::sync(store),
         _ => Err(CliError::Invalid(
             "this command does not use the store".to_owned(),
         )),

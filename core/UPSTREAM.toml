@@ -210,6 +210,13 @@ change = "records, commits and rotation use obsidian-keys: every record is an It
 vectors = ["vault/commit.json: regenerated at v4 by the ignored print_vectors test", "vault/key-wrap.json: the vault-key and item-key cases removed", "fuzz seeds commit_decode and relay_request: refreshed from the v4 vectors and the in-process sync tests"]
 reason = "issue #71; ADR 0002 implementation notes (store keys)"
 
+[[diverged]]
+date = "2026-12-02"
+crates = ["obsidian-vault", "obsidian-sync"]
+change = "sign-in identity: obsidian-vault gained SignInIdentity, sign_in_identity_device, WrapContext::SignInIdentity, VaultStore::account_root_key, recovery_target, prepare_sign_in_identity and linked_server, SyncState::open_sign_in_registry, sign_in_device and verify_sign_in_join, and accepts Via::PasswordCredential where pairing accepted Via::Pairing; obsidian-sync gained the auth module (OPAQUE and lookup wire types moved from the server), SignInSetup, SignIn, SignInAppend, Session::join and PendingPairing.signed_in; server URLs may be http:// for 127.0.0.1, localhost and [::1] in obsidian-sync's URL checks and the registry server entry"
+vectors = ["vault/sign-in-identity.json: new, checked by spec/tools/check_vectors.py"]
+reason = "issue #80; ADR 0003 implementation notes (CLI sign-in and sync)"
+
 [fuzz]
 ported = [
   "backup_decode",

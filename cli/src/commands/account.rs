@@ -10,13 +10,19 @@ use crate::error::CliError;
 use crate::paths::{Paths, write_private};
 
 fn open(paths: &Paths, secret_key: &SecretKey, password: &str) -> Result<VaultStore, CliError> {
-    Ok(VaultStore::unlock(
+    let store = VaultStore::unlock(
         &paths.store(),
         Unlock::Account(AccountCredential {
             secret_key,
             password,
         }),
-    )?)
+    )?;
+    if let Some(server) = store.linked_server() {
+        return Err(CliError::Invalid(format!(
+            "this vault syncs with {server}; changing the password or Secret Key of a synced vault is not supported yet"
+        )));
+    }
+    Ok(store)
 }
 
 pub fn change_password(paths: &Paths, current: &str, new: &str) -> Result<Reply, CliError> {

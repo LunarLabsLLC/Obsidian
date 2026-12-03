@@ -36,6 +36,17 @@ async fn main() -> ExitCode {
 
 async fn run(config: &Config) -> Result<(), Box<dyn std::error::Error>> {
     let state = AppState::open(config).await?;
+    let sweeper = state.clone();
+    tokio::spawn(async move {
+        let mut interval = tokio::time::interval(std::time::Duration::from_secs(15));
+        loop {
+            interval.tick().await;
+            obsidian_server::auth::opaque::record_abandoned_logins(
+                &sweeper,
+                std::time::Instant::now(),
+            );
+        }
+    });
     let listener = TcpListener::bind(config.listen).await?;
     tracing::info!(
         listen = %config.listen,

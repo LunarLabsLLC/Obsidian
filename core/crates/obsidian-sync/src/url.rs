@@ -5,10 +5,10 @@ use crate::SyncError;
 
 pub const MAX_URL_LEN: usize = 2048;
 
+const LOOPBACK_HOSTS: [&str; 3] = ["127.0.0.1", "localhost", "[::1]"];
+
 pub fn validate_server_url(url: &str) -> Result<(), SyncError> {
-    let rest = url
-        .strip_prefix("https://")
-        .ok_or(SyncError::InvalidField)?;
+    let (rest, secure) = split_scheme(url)?;
     if rest.is_empty()
         || url.len() > MAX_URL_LEN
         || rest.contains(['@', '#', '?'])
@@ -21,13 +21,12 @@ pub fn validate_server_url(url: &str) -> Result<(), SyncError> {
         .next()
         .filter(|part| !part.is_empty())
         .ok_or(SyncError::InvalidField)?;
-    validate_authority(authority)
+    validate_authority(authority)?;
+    require_tls_or_loopback(authority, secure)
 }
 
 pub fn validate_htu(url: &str) -> Result<(), SyncError> {
-    let rest = url
-        .strip_prefix("https://")
-        .ok_or(SyncError::InvalidField)?;
+    let (rest, secure) = split_scheme(url)?;
     if rest.is_empty() || url.len() > MAX_URL_LEN || rest.contains('#') || !has_only_url_ascii(rest)
     {
         return Err(SyncError::InvalidField);
@@ -40,7 +39,27 @@ pub fn validate_htu(url: &str) -> Result<(), SyncError> {
     if authority.contains('@') {
         return Err(SyncError::InvalidField);
     }
-    validate_authority(authority)
+    validate_authority(authority)?;
+    require_tls_or_loopback(authority, secure)
+}
+
+fn split_scheme(url: &str) -> Result<(&str, bool), SyncError> {
+    url.strip_prefix("https://")
+        .map(|rest| (rest, true))
+        .or_else(|| url.strip_prefix("http://").map(|rest| (rest, false)))
+        .ok_or(SyncError::InvalidField)
+}
+
+fn require_tls_or_loopback(authority: &str, secure: bool) -> Result<(), SyncError> {
+    let host = match authority.split_once(']') {
+        Some((host, _)) => &authority[..=host.len()],
+        None => authority.split(':').next().unwrap_or(authority),
+    };
+    if secure || LOOPBACK_HOSTS.contains(&host) {
+        Ok(())
+    } else {
+        Err(SyncError::InvalidField)
+    }
 }
 
 fn has_only_url_ascii(value: &str) -> bool {
