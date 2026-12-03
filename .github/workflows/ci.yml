@@ -98,7 +98,7 @@ jobs:
           fi
           files="$(git diff --name-only "$base" HEAD)"
           rust=false
-          if printf '%s\n' "$files" | grep -Eq '^(core/|server/|cli/|spec/|Cargo\.(toml|lock)$|rust-toolchain\.toml$|deny(-bindgen)?\.toml$|\.github/workflows/ci\.yml$)'; then rust=true; fi
+          if printf '%s\n' "$files" | grep -Eq '^(core/|server/|cli/|spec/|spikes/s9-server-data-layer/|Cargo\.(toml|lock)$|rust-toolchain\.toml$|deny(-bindgen)?\.toml$|\.github/workflows/ci\.yml$)'; then rust=true; fi
           echo "rust=$rust" >> "$GITHUB_OUTPUT"
 
   rust:
@@ -164,6 +164,8 @@ jobs:
         run: cargo deny --locked check
       - name: Dependency policy and advisories for the bindgen tool
         run: cargo deny --locked --features obsidian-ffi/bindgen --config deny-bindgen.toml check
+      - name: Start S3-compatible servers for the blob store tests
+        run: spikes/s9-server-data-layer/s3-servers.sh up >> "$GITHUB_ENV"
       - name: Test
         run: cargo test --workspace --locked
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0

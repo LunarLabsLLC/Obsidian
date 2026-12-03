@@ -26,6 +26,22 @@ crate = "zlib-rs@0.6.9"
 allow = ["Zlib"]
 
 [[licenses.exceptions]]
+crate = "aws-lc-rs@1.19.0"
+allow = ["ISC"]
+
+[[licenses.exceptions]]
+crate = "aws-lc-sys@0.47.0"
+allow = ["ISC"]
+
+[[licenses.exceptions]]
+crate = "rustls-webpki@0.103.17"
+allow = ["ISC"]
+
+[[licenses.exceptions]]
+crate = "untrusted@0.9.0"
+allow = ["ISC"]
+
+[[licenses.exceptions]]
 crate = "uniffi@0.33.0"
 allow = ["MPL-2.0"]
 
