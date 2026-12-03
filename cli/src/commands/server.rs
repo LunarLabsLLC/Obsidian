@@ -280,7 +280,10 @@ pub fn sync(store: &mut VaultStore) -> Result<Reply, CliError> {
     Session::new(&http).sync(&mut client, store)?;
     let resealed = super::attachment::reseal_with(&mut client, store, &http);
     let note = resealed.note(true);
-    let swept = super::attachment::sweep_unreferenced(&client, store, &http)?;
+    let swept =
+        super::attachment::sweep_unreferenced(&client, store, &http).unwrap_or_else(|error| {
+            format!("Removing unused attachments stopped ({error}); `obsidian sync` tries again.\n")
+        });
     let held = super::recovery::held(&client, store, &http)?;
     let items: usize = store
         .vaults()

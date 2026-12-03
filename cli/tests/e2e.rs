@@ -2785,3 +2785,194 @@ fn a_vault_rotated_before_its_first_link_links_on_sqlite() {
 fn a_vault_rotated_before_its_first_link_links_on_postgres() {
     on_postgres(rotated_before_first_link);
 }
+
+#[test]
+fn a_reseal_survives_a_second_device_sweep_between_swap_and_sync() {
+    let server = attachment_server(None, &[]);
+    let a = Home::new();
+    let kit = a.init();
+    let secret_key = kit["secret_key"].as_str().unwrap().to_owned();
+    let recovery_key = kit["recovery_key"].as_str().unwrap().to_owned();
+    add_demo(&a);
+    a.with_password(
+        &["server", "signup", &server.url, "--email", &server.email],
+        "",
+    );
+    let b = signed_in(&server, PASSWORD, &secret_key);
+    let c = signed_in(&server, PASSWORD, &secret_key);
+    let outside = Home::new();
+    let one = file_of(&outside.root, "one.bin", 1_200_000, 4);
+    let two = file_of(&outside.root, "two.bin", 1_200_000, 5);
+    assert!(attach(&a, &one, &[]).status.success());
+    assert!(attach(&a, &two, &[]).status.success());
+    assert_parts(&server, 4);
+    let original = attachment_ids(&a);
+    let device_b = b.json(
+        &["--password-stdin", "server", "status"],
+        &format!("{PASSWORD}\n"),
+    )["device"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    c.with_password(&["sync"], "");
+
+    let revoked = stdout_json(&a.run_in(
+        &std::env::current_dir().unwrap(),
+        &["--json", "--password-stdin", "device", "revoke", &device_b],
+        &format!("{PASSWORD}\n{recovery_key}\n"),
+        &[("OBSIDIAN_TEST_FAIL_SYNC_AFTER_SWAPS", "1")],
+    ));
+    assert_eq!(revoked["attachments"]["resealed"], 0);
+    assert!(revoked["attachments"]["error"].is_string());
+    assert_parts(&server, 6);
+
+    std::thread::sleep(std::time::Duration::from_secs(2));
+    let swept = c.run_in(
+        &std::env::current_dir().unwrap(),
+        &["--json", "--password-stdin", "sync"],
+        &format!("{PASSWORD}\n"),
+        &[("OBSIDIAN_TEST_ATTACHMENT_GRACE_SECS", "0")],
+    );
+    assert!(
+        swept.status.success(),
+        "{}",
+        String::from_utf8_lossy(&swept.stderr)
+    );
+    assert_parts(&server, 4);
+
+    let check = |home: &Home, tag: &str| {
+        for (name, source) in [("one.bin", &one), ("two.bin", &two)] {
+            let out = outside.root.join(format!("{tag}-{name}"));
+            let fetched = download(home, name, &out);
+            assert!(
+                fetched.status.success(),
+                "{tag} {name}: {}{}",
+                String::from_utf8_lossy(&fetched.stdout),
+                String::from_utf8_lossy(&fetched.stderr)
+            );
+            assert_eq!(std::fs::read(&out).unwrap(), std::fs::read(source).unwrap());
+        }
+    };
+
+    let first = a.json(&["--password-stdin", "sync"], &format!("{PASSWORD}\n"));
+    assert_eq!(first["attachments"]["resealed"], 1);
+    assert!(first["attachments"]["error"].is_null());
+    assert_eq!(attachment_ids(&a).len(), 2);
+    check(&a, "a1");
+    c.with_password(&["sync"], "");
+    check(&c, "c1");
+
+    let mut rounds = 0;
+    loop {
+        let next = a.json(&["--password-stdin", "sync"], &format!("{PASSWORD}\n"));
+        rounds += 1;
+        if next["attachments"]["resealed"] == 0 || rounds > 4 {
+            assert!(next["attachments"]["error"].is_null());
+            assert_eq!(next["attachments"]["failed"], 0);
+            assert_eq!(next["attachments"]["pending"], 0);
+            break;
+        }
+    }
+    let resealed = attachment_ids(&a);
+    assert_eq!(resealed.len(), 2);
+    assert!(resealed.iter().all(|id| !original.contains(id)));
+    assert_parts(&server, 4);
+    check(&a, "a2");
+    std::thread::sleep(std::time::Duration::from_secs(2));
+    let swept = c.run_in(
+        &std::env::current_dir().unwrap(),
+        &["--json", "--password-stdin", "sync"],
+        &format!("{PASSWORD}\n"),
+        &[("OBSIDIAN_TEST_ATTACHMENT_GRACE_SECS", "0")],
+    );
+    assert!(swept.status.success());
+    assert_eq!(attachment_ids(&c), resealed);
+    check(&c, "c2");
+    assert_parts(&server, 4);
+}
+
+fn revoking_setup(server: &Server) -> (Home, Home, String, String) {
+    let a = Home::new();
+    let kit = a.init();
+    let secret_key = kit["secret_key"].as_str().unwrap().to_owned();
+    let recovery_key = kit["recovery_key"].as_str().unwrap().to_owned();
+    add_demo(&a);
+    a.with_password(
+        &["server", "signup", &server.url, "--email", &server.email],
+        "",
+    );
+    let b = signed_in(server, PASSWORD, &secret_key);
+    let device_b = b.json(
+        &["--password-stdin", "server", "status"],
+        &format!("{PASSWORD}\n"),
+    )["device"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    (a, Home::new(), device_b, recovery_key)
+}
+
+fn revoke(a: &Home, device: &str, recovery_key: &str) -> serde_json::Value {
+    a.json(
+        &["--password-stdin", "device", "revoke", device],
+        &format!("{PASSWORD}\n{recovery_key}\n"),
+    )["attachments"]
+        .clone()
+}
+
+fn sync_attachments(a: &Home) -> serde_json::Value {
+    a.json(&["--password-stdin", "sync"], &format!("{PASSWORD}\n"))["attachments"].clone()
+}
+
+#[test]
+fn a_full_quota_postpones_a_reseal_without_using_up_its_tries() {
+    let server = attachment_server(None, &[]);
+    let (a, outside, device_b, recovery_key) = revoking_setup(&server);
+    let big = file_of(&outside.root, "big.bin", 3_500_000, 6);
+    assert!(attach(&a, &big, &[]).status.success());
+    let before = attachment_ids(&a);
+    let mut runs = vec![revoke(&a, &device_b, &recovery_key)];
+    runs.extend((0..4).map(|_| sync_attachments(&a)));
+    for run in runs {
+        assert_eq!(run["resealed"], 0);
+        assert_eq!(run["retrying"], 0);
+        assert_eq!(run["failed"], 0);
+        assert!(run["error"].as_str().unwrap().contains("quota"), "{run}");
+    }
+    assert_eq!(attachment_ids(&a), before);
+    let kept = outside.root.join("kept.bin");
+    assert!(download(&a, "big.bin", &kept).status.success());
+    assert_eq!(std::fs::read(&kept).unwrap(), std::fs::read(&big).unwrap());
+}
+
+#[test]
+fn a_damaged_attachment_is_given_up_and_reported_on_every_sync() {
+    let server = attachment_server(None, &[]);
+    let (a, outside, device_b, recovery_key) = revoking_setup(&server);
+    let scan = file_of(&outside.root, "scan.bin", 1_200_000, 7);
+    assert!(attach(&a, &scan, &[]).status.success());
+    let before = attachment_ids(&a);
+    let part = files(&server.dir.join("attachments"))[0].clone();
+    let mut bytes = std::fs::read(&part).unwrap();
+    let middle = bytes.len() / 2;
+    bytes[middle] ^= 1;
+    std::fs::write(&part, bytes).unwrap();
+
+    let first = revoke(&a, &device_b, &recovery_key);
+    let second = sync_attachments(&a);
+    let third = sync_attachments(&a);
+    for (run, retrying, failed) in [(first, 1, 0), (second, 1, 0), (third, 0, 1)] {
+        assert_eq!(run["retrying"], retrying, "{run}");
+        assert_eq!(run["failed"], failed, "{run}");
+        assert!(run["error"].is_null(), "{run}");
+    }
+    for _ in 0..2 {
+        let shown = a.with_password(&["sync"], "");
+        assert!(
+            shown.contains("1 attachment could not be re-encrypted after 3 tries"),
+            "{shown}"
+        );
+    }
+    assert_eq!(sync_attachments(&a)["failed"], 1);
+    assert_eq!(attachment_ids(&a), before);
+}
