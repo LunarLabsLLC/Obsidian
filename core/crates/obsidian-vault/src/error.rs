@@ -1,7 +1,5 @@
 use obsidian_crypto::CryptoError;
 
-use crate::EnvelopeError;
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum VaultError {
     #[error("the data exceeds the size limit")]
@@ -72,8 +70,6 @@ pub enum VaultError {
     Tampered,
     #[error("other users can write the vault store file or its folder")]
     InsecurePermissions,
-    #[error(transparent)]
-    Envelope(#[from] EnvelopeError),
     #[error(transparent)]
     Crypto(#[from] CryptoError),
 }

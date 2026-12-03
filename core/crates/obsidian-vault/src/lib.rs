@@ -1,9 +1,9 @@
 mod backup;
 mod cbor;
 mod commit;
-mod envelope;
 mod error;
 mod hlc;
+mod id;
 mod keys;
 mod merge;
 mod model;
@@ -16,11 +16,10 @@ pub use backup::{
     BackupContents, BackupFile, BackupProtection, BackupUnlock, BackupVault, RestoreItem,
     RestoreOutcome, RestorePreview, RestoreReport,
 };
-pub use envelope::{
-    AAD_LABEL, AccountId, BUCKET_LEN, DeviceId, Envelope, EnvelopeError, FORMAT_VERSION, ID_LEN,
-    ItemId, KeyId, MAX_ENVELOPE_LEN, RecordContext, StoreId, VaultId,
-};
 pub use error::VaultError;
+pub use id::{
+    AccountId, DeviceId, FORMAT_VERSION, ID_LEN, ItemId, RecordContext, StoreId, VaultId,
+};
 pub use keys::{
     MAX_PASSWORD_LEN, PasswordSlot, PasswordStrength, PasswordTarget, WRAP_LABEL, WrapContext,
     WrappedKey, normalize_password, password_strength,

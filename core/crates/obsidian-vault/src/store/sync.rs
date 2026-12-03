@@ -553,7 +553,7 @@ impl SyncState {
         {
             return Err(VaultError::Tampered);
         }
-        let store = StoreId(crate::envelope::random_id()?);
+        let store = StoreId(crate::id::random_id()?);
         let mut slots = vec![
             Change::Slot(STORE_SLOT, store_to_cbor(store)),
             Change::Slot(IDENTITY_SLOT, StoredIdentity::to_cbor(self.device)),

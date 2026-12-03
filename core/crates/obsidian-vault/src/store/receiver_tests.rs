@@ -12,7 +12,7 @@ fn password() -> Protection<'static> {
 }
 
 fn pair(store: &mut VaultStore) -> (DeviceId, SigningKey, SymmetricKey) {
-    let device = DeviceId(crate::envelope::random_id().unwrap());
+    let device = DeviceId(crate::id::random_id().unwrap());
     let key = SigningKey::generate().unwrap();
     let seed = SymmetricKey::generate().unwrap();
     let entry = store
@@ -128,7 +128,7 @@ fn a_received_batch_that_ends_over_the_device_cap_is_refused() {
         .clone()
         .append(
             EntryKind::AddDevice {
-                device: DeviceId(crate::envelope::random_id().unwrap()),
+                device: DeviceId(crate::id::random_id().unwrap()),
                 key: SigningKey::generate().unwrap().verifying_key(),
                 encryption: public_of(&SymmetricKey::generate().unwrap()),
                 via: Via::Pairing,

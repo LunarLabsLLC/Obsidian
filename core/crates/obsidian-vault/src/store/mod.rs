@@ -53,9 +53,8 @@ use crate::store::identity::{Identity, StoredIdentity, store_from_cbor, store_to
 use crate::store::recovery::{RecoveryBlob, RecoverySlot};
 pub use crate::store::rotation::{Rotation, RotationPassword, RotationRecovery};
 use crate::{
-    AccountId, DeviceId, EnvelopeError, Folder, ItemId, PasswordSlot, PasswordTarget, Record,
-    RecordContext, RecordEdit, StoreId, Vault, VaultError, VaultId, VaultKind, WrapContext,
-    WrappedKey,
+    AccountId, DeviceId, Folder, ItemId, PasswordSlot, PasswordTarget, Record, RecordContext,
+    RecordEdit, StoreId, Vault, VaultError, VaultId, VaultKind, WrapContext, WrappedKey,
 };
 use obsidian_keys::{ItemKey, VaultKey, WrappedVaultKey};
 use obsidian_model::Item;
@@ -277,9 +276,9 @@ impl VaultStore {
             return Err(VaultError::AlreadyExists);
         }
         let user_key = SymmetricKey::generate()?;
-        let store = StoreId(crate::envelope::random_id()?);
-        let account = AccountId(crate::envelope::random_id()?);
-        let personal = VaultId(crate::envelope::random_id()?);
+        let store = StoreId(crate::id::random_id()?);
+        let account = AccountId(crate::id::random_id()?);
+        let personal = VaultId(crate::id::random_id()?);
         let identity = Identity::generate()?;
         let keyring = Keyring::generate(None)?;
         let (registry, pending) = new_registry(
@@ -367,7 +366,7 @@ impl VaultStore {
             recovery_displayed: false,
             argon2,
             vaults: BTreeMap::new(),
-            instance: crate::envelope::random_id()?,
+            instance: crate::id::random_id()?,
             revision: 0,
             anchor,
             anchor_warning: None,
@@ -797,7 +796,7 @@ impl VaultStore {
             recovery_displayed,
             argon2,
             vaults: BTreeMap::new(),
-            instance: crate::envelope::random_id()?,
+            instance: crate::id::random_id()?,
             revision: 0,
             anchor: None,
             anchor_warning: None,
@@ -1446,7 +1445,7 @@ impl VaultStore {
     }
 
     pub fn create_vault(&mut self, name: &str) -> Result<VaultId, VaultError> {
-        let id = VaultId(crate::envelope::random_id()?);
+        let id = VaultId(crate::id::random_id()?);
         let order = after_last(self.vaults.values().map(|state| state.vault.order()))?;
         self.apply(vec![Change::Vault(
             id,
@@ -1528,7 +1527,7 @@ impl VaultStore {
             }
             entry.touch(now);
             let target = match only {
-                Some(_) => ItemId(crate::envelope::random_id()?),
+                Some(_) => ItemId(crate::id::random_id()?),
                 None => self.free_id(personal, *item)?,
             };
             changes.push(Change::Item(personal, target, Box::new(entry)));
@@ -1589,7 +1588,7 @@ impl VaultStore {
                 .filter(|sealed| sealed.value.parent() == parent)
                 .map(|sealed| sealed.value.order()),
         )?;
-        let id = ItemId(crate::envelope::random_id()?);
+        let id = ItemId(crate::id::random_id()?);
         self.apply(vec![Change::Folder(
             vault,
             id,
@@ -1704,7 +1703,7 @@ impl VaultStore {
         self.personal_state(vault)?;
         let mut record = Record::new(item, unix_now());
         record.set_order(self.next_entry_order(vault)?);
-        let id = ItemId(crate::envelope::random_id()?);
+        let id = ItemId(crate::id::random_id()?);
         self.apply(vec![Change::Item(vault, id, Box::new(record))])?;
         Ok(id)
     }
@@ -1731,7 +1730,7 @@ impl VaultStore {
             if folder.is_some() {
                 record.apply(RecordEdit::Folder(folder), now)?;
             }
-            let id = ItemId(crate::envelope::random_id()?);
+            let id = ItemId(crate::id::random_id()?);
             ids.push(id);
             changes.push(Change::Item(vault, id, Box::new(record)));
         }
@@ -2042,7 +2041,7 @@ impl VaultStore {
             state.entries.contains_key(&item) || state.folders.contains_key(&item)
         });
         if taken {
-            Ok(ItemId(crate::envelope::random_id()?))
+            Ok(ItemId(crate::id::random_id()?))
         } else {
             Ok(item)
         }
@@ -3184,14 +3183,7 @@ fn damage(error: VaultError) -> VaultError {
         | VaultError::NonCanonical
         | VaultError::InvalidField
         | VaultError::TooLarge
-        | VaultError::NotFound
-        | VaultError::Envelope(
-            EnvelopeError::Crypto(_)
-            | EnvelopeError::Malformed
-            | EnvelopeError::NonCanonical
-            | EnvelopeError::TooLarge
-            | EnvelopeError::WrongPurpose,
-        ) => VaultError::Damaged,
+        | VaultError::NotFound => VaultError::Damaged,
         other => other,
     }
 }
@@ -4211,7 +4203,7 @@ mod tests {
         store.mark_recovery_key_displayed().unwrap();
         let other_seed = SymmetricKey::generate().unwrap();
         let other_key = SealingKey::from_seed(&other_seed).unwrap();
-        let other = DeviceId(crate::envelope::random_id().unwrap());
+        let other = DeviceId(crate::id::random_id().unwrap());
         let signing = SigningKey::generate().unwrap();
         let mut registry = store.registry.clone();
         let added = registry
@@ -4404,7 +4396,7 @@ mod tests {
     }
 
     pub(super) fn paired_device(store: &mut VaultStore) -> (DeviceId, SigningKey) {
-        let device = DeviceId(crate::envelope::random_id().unwrap());
+        let device = DeviceId(crate::id::random_id().unwrap());
         let key = SigningKey::generate().unwrap();
         let mut registry = store.registry.clone();
         let entry = registry
@@ -4990,7 +4982,7 @@ mod tests {
         let mut changes = Vec::new();
         let mut added = Vec::new();
         for _ in 0..count {
-            let device = DeviceId(crate::envelope::random_id().unwrap());
+            let device = DeviceId(crate::id::random_id().unwrap());
             let key = SigningKey::generate().unwrap();
             changes.push(Change::Registry(
                 registry
@@ -5414,7 +5406,7 @@ mod tests {
                 .unwrap();
                 Change::Item(
                     personal,
-                    ItemId(crate::envelope::random_id().unwrap()),
+                    ItemId(crate::id::random_id().unwrap()),
                     Box::new(Record::new(crate::otp_item(&otp).unwrap(), 0)),
                 )
             })

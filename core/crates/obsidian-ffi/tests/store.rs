@@ -1324,7 +1324,7 @@ fn sync_verification_failures_map_to_sync_integrity_and_keep_wrong_credential_di
         AccountCreateRequest, AccountCreateResponse, ServerInfo, ServerLimits, ServerReceipt,
         SignupMode, SyncError, WIRE_VERSION,
     };
-    use obsidian_vault::{EnvelopeError, Unlock, VaultError, VaultStore};
+    use obsidian_vault::{Unlock, VaultError, VaultStore};
 
     for error in [
         SyncError::Vault(VaultError::Tampered),
@@ -1334,9 +1334,6 @@ fn sync_verification_failures_map_to_sync_integrity_and_keep_wrong_credential_di
         SyncError::Vault(VaultError::InvalidField),
         SyncError::Vault(VaultError::Crypto(CryptoError::Decrypt)),
         SyncError::Vault(VaultError::Crypto(CryptoError::Signature)),
-        SyncError::Vault(VaultError::Envelope(EnvelopeError::Crypto(
-            CryptoError::Decrypt,
-        ))),
         SyncError::Crypto(CryptoError::Decrypt),
         SyncError::Crypto(CryptoError::Signature),
     ] {

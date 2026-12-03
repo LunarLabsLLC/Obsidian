@@ -3,7 +3,7 @@ use obsidian_import::ImportError;
 use obsidian_otp::{SecretError, UriError};
 use obsidian_sync::session::SessionError;
 use obsidian_sync::{CounterDrift, SyncError, SyncErrorCode};
-use obsidian_vault::{EnvelopeError, VaultError};
+use obsidian_vault::VaultError;
 
 use crate::DeviceKeyError;
 
@@ -163,23 +163,7 @@ impl From<VaultError> for ObsidianError {
             VaultError::AlreadyExists => Self::AlreadyExists,
             VaultError::Storage | VaultError::InsecurePermissions => Self::Storage,
             VaultError::Stale => Self::Stale,
-            VaultError::Envelope(error) => error.into(),
             VaultError::Crypto(error) => error.into(),
-        }
-    }
-}
-
-impl From<EnvelopeError> for ObsidianError {
-    fn from(error: EnvelopeError) -> Self {
-        match error {
-            EnvelopeError::TooLarge | EnvelopeError::Malformed | EnvelopeError::NonCanonical => {
-                Self::InvalidData
-            }
-            EnvelopeError::UnsupportedVersion | EnvelopeError::UnsupportedSuite => {
-                Self::Unsupported
-            }
-            EnvelopeError::WrongPurpose => Self::Internal,
-            EnvelopeError::Crypto(error) => error.into(),
         }
     }
 }
@@ -256,10 +240,7 @@ impl From<SyncError> for ObsidianError {
                 | VaultError::Downgrade
                 | VaultError::RetirementBelowPin
                 | VaultError::InvalidField
-                | VaultError::Crypto(CryptoError::Decrypt | CryptoError::Signature)
-                | VaultError::Envelope(EnvelopeError::Crypto(
-                    CryptoError::Decrypt | CryptoError::Signature,
-                )),
+                | VaultError::Crypto(CryptoError::Decrypt | CryptoError::Signature),
             )
             | SyncError::Crypto(CryptoError::Decrypt | CryptoError::Signature) => {
                 Self::SyncIntegrity

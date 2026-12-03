@@ -20,7 +20,7 @@ pub(crate) struct Identity {
 impl Identity {
     pub(crate) fn generate() -> Result<Self, VaultError> {
         Ok(Self {
-            device: DeviceId(crate::envelope::random_id()?),
+            device: DeviceId(crate::id::random_id()?),
             signer: SigningKey::generate()?,
             encryption: SymmetricKey::generate()?,
         })

@@ -138,7 +138,6 @@ regenerated-by-python = [
   "crypto/recovery-key.json",
   "vault/device-slot.json",
   "vault/key-wrap.json",
-  "vault/envelope-suite1.json",
   "vault/restored-vault.json",
 ]
 python-method = "the generator first reproduced the Astra originals byte for byte with the old labels, then ran with the new ones; obsidian-crypto and obsidian-vault tests pass against its output"
@@ -156,7 +155,7 @@ unchanged-label-free = [
   "vault/password-normalization.json",
   "vault/pending-epoch.json",
 ]
-decode-only-cases-kept = "backup.json decode_failures and envelope-suite1.json decode_failures are byte mutations checked by the decoder only and stay as copied; open_failures were rebuilt from the new files"
+decode-only-cases-kept = "backup.json decode_failures are byte mutations checked by the decoder only and stay as copied"
 independent-checks = "spec/tools/check_vectors.py and spec/tools/check_signatures.py pass on the regenerated files"
 
 [removed]
@@ -166,6 +165,12 @@ scala-cloud-linking = [
   "obsidian-sync client: account_link_status, link_account and their accept and receipt checks",
   "obsidian-ffi: account_link_status, link_account, AccountLinkResult, SyncServerInfo.connect_url, errors AccountAlreadyLinked and LinkTokenInvalid",
   "tests for the above and the ignored Scala Cloud PostgreSQL integration tests with their curl transport",
+]
+astra-envelope = [
+  "obsidian-vault src/envelope.rs: Envelope, EnvelopeError, KeyId, AAD_LABEL, BUCKET_LEN and MAX_ENVELOPE_LEN; records are sealed by obsidian-keys ItemKey since issue #71, so nothing used them; DeviceId, StoreId, AccountId, RecordContext, FORMAT_VERSION and random_id moved unchanged to src/id.rs",
+  "VaultError::Envelope and the obsidian-ffi EnvelopeError mapping",
+  "spec/vectors/vault/envelope-suite1.json, read only by the removed envelope tests",
+  "fuzz target envelope_decode and its five seeds",
 ]
 not-copied = [
   "apps, spikes and Astra workflows",
@@ -243,7 +248,6 @@ ported = [
   "backup_decode",
   "commit_decode",
   "contents_decode",
-  "envelope_decode",
   "import_parse",
   "otpauth_parse",
   "password_rules",
