@@ -1,0 +1,213 @@
+<!doctype html>
+<html lang="en" data-density="compact">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Extension popup · Obsidian prototype</title>
+<meta name="description" content="Browser extension popup prototype for Obsidian at 360 by 600: locked, suggestions, site matching, search, item detail and generator.">
+<link rel="icon" href="../../assets/brand/favicon.svg">
+<link rel="stylesheet" href="../tokens/tokens.css">
+<link rel="stylesheet" href="shared/base.css">
+<link rel="stylesheet" href="shared/extension.css">
+<script src="shared/icons.js"></script>
+<script src="shared/kit.js"></script>
+<script src="shared/demo-data.js"></script>
+<script src="shared/items.js"></script>
+</head>
+<body data-states="suggestions:Suggestions,subdomain:Another address on the same site,locked:Locked,locked-save:Locked with a login waiting,locked-paired:Locked with the desktop app paired,search:Search,no-results:Search with no results,no-match:No login for this site,detail:Item detail,mismatch:Item for another site,generator:Generator">
+<main class="popup" id="popup"></main>
+<script>
+document.addEventListener('DOMContentLoaded', () => {
+  const { h, icon, mark, menu, flash } = Kit;
+  const I = Items;
+  const root = document.getElementById('popup');
+  const S = { view: 'list', site: 'mail.example.com', query: '', vault: null, item: null, pending: false, paired: false };
+
+  const iconButton = (glyph, label, attrs = {}) => h('button', { type: 'button', class: 'icon-btn', 'aria-label': label, 'data-tip': 'end', ...attrs }, icon(glyph));
+  const matchesSite = item => I.fillsOn(item, S.site);
+  const elsewhere = item => item.host && !matchesSite(item) ? ` · for ${item.host}, not this site` : '';
+  const pool = () => DEMO.items.filter(item => (!S.vault || item.vault === S.vault) && I.matches(item, S.query));
+
+  function show(view, item) {
+    S.view = view;
+    S.item = item || S.item;
+    render();
+    (root.querySelector('[autofocus]') || root.querySelector('h1'))?.focus();
+  }
+
+  function rowFor(item, suggested) {
+    const sub = () => li.querySelector('.row__sub');
+    const main = I.row(item, { tag: 'button', role: null, sub: suggested && item.host !== S.site ? `${item.sub} · ${item.host}` : item.sub });
+    main.type = 'button';
+    main.classList.toggle('row--two', Boolean(suggested));
+    main.setAttribute('aria-label', suggested ? `Fill ${item.title}, ${item.sub}, on ${item.host}` : `Open ${item.title}, ${item.sub}`);
+    main.addEventListener('click', () => suggested ? flash(sub(), 'Filled on ' + S.site) : show('detail', item));
+    const act = (glyph, label, done) => h('button', { type: 'button', class: 'icon-btn icon-btn--sm', tabindex: -1, 'aria-label': label, 'data-tip': 'top-end', onclick: () => done ? flash(sub(), done) : show('detail', item) }, icon(glyph, 14));
+    const li = h('li', { class: 'popup-row', dataset: { id: item.id } }, main,
+      h('span', { class: 'popup-row__actions' },
+        item.type === 'login' && act('field.username', 'Copy username', 'Username copied' + elsewhere(item)),
+        I.field(item, 'secret') && act('action.copy', 'Copy password', 'Password copied' + elsewhere(item)),
+        I.field(item, 'totp') && act('field.totp', 'Copy one-time code', 'One-time code copied' + elsewhere(item)),
+        act('chevron.right', 'Open details')));
+    return li;
+  }
+
+  function group(title, items, suggested, strong) {
+    if (!items.length) return null;
+    const id = 'g-' + title.replace(/\W+/g, '-');
+    return h('section', { 'aria-labelledby': id },
+      h('h2', { id, class: 'group-head' }, title, strong && h('strong', { class: 'ident', text: strong })),
+      h('ul', null, items.map(item => rowFor(item, suggested))));
+  }
+
+  function renderList() {
+    const items = pool();
+    const suggested = S.query ? [] : items.filter(matchesSite);
+    const rest = items.filter(item => !suggested.includes(item));
+    const recent = S.query ? [] : rest.slice(0, 3);
+    const list = h('div', { class: 'popup__scroll', id: 'results' });
+    const search = h('input', {
+      type: 'text', role: 'searchbox', 'aria-label': 'Search items', placeholder: 'Search items', value: S.query, autofocus: true, autocomplete: 'off', spellcheck: 'false',
+      oninput: event => { S.query = event.target.value; paint(); }
+    });
+    const vault = DEMO.vaults.find(v => v.id === S.vault);
+
+    function paint() {
+      const now = pool();
+      const sug = S.query ? [] : now.filter(matchesSite);
+      const others = now.filter(item => !sug.includes(item));
+      list.replaceChildren(...[
+        !S.query && !sug.length && h('div', { class: 'empty' },
+          h('p', { class: 'empty__title' }, 'No saved login for ', h('span', { class: 'ident', text: S.site })),
+          h('div', null, h('button', { type: 'button', class: 'btn btn--primary' }, icon('action.add'), 'New login for this site'))),
+        group('Suggested for ', sug, true, S.site),
+        S.query && !now.length && h('div', { class: 'empty' },
+          h('p', { class: 'empty__title', text: `No items match "${S.query}".` }),
+          h('div', null, h('button', { type: 'button', class: 'btn', onclick: () => { S.query = ''; search.value = ''; paint(); search.focus(); }, text: 'Clear search' }))),
+        S.query ? group(`${now.length} ${now.length === 1 ? 'result' : 'results'}`, others) : group('Recently used', others.slice(0, 3)),
+        !S.query && group('All items', others.slice(3))
+      ].filter(Boolean));
+      sync?.();
+    }
+
+    const rows = () => [...list.querySelectorAll('.popup-row .row')];
+    search.addEventListener('keydown', event => {
+      if (event.key === 'ArrowDown') { event.preventDefault(); rows()[0]?.focus(); }
+      else if (event.key === 'Enter') { event.preventDefault(); rows()[0]?.click(); }
+      else if (event.key === 'Escape' && S.query) { event.preventDefault(); S.query = ''; search.value = ''; paint(); }
+    });
+    list.addEventListener('keydown', event => {
+      const row = event.target.closest('.row');
+      if (!row) return;
+      const item = DEMO.items.find(entry => entry.id === row.parentElement.dataset.id);
+      const mod = event.ctrlKey || event.metaKey;
+      const sub = row.querySelector('.row__sub');
+      if (event.key === 'ArrowUp' && row === rows()[0]) { event.preventDefault(); search.focus(); }
+      else if (event.key === 'ArrowRight') { event.preventDefault(); show('detail', item); }
+      else if (mod && event.key.toLowerCase() === 'c' && I.field(item, 'secret')) { event.preventDefault(); flash(sub, 'Password copied' + elsewhere(item)); }
+      else if (mod && event.key.toLowerCase() === 'b') { event.preventDefault(); flash(sub, 'Username copied' + elsewhere(item)); }
+      else if (mod && event.key.toLowerCase() === 't' && I.field(item, 'totp')) { event.preventDefault(); flash(sub, 'One-time code copied' + elsewhere(item)); }
+      else if (event.key.length === 1 && !mod) search.focus();
+    });
+
+    const sync = Kit.roving(list, '.popup-row .row');
+    paint();
+    root.replaceChildren(
+      h('header', { class: 'popup__bar' },
+        h('h1', { class: 'sr-only', text: 'Obsidian' }),
+        h('div', { class: 'input-box' }, icon('action.search'), search),
+        iconButton(vault ? vault.icon : 'action.filter', vault ? 'Vault: ' + vault.name : 'Vault: all vaults', {
+          'aria-haspopup': 'menu', 'aria-expanded': 'false',
+          onclick: event => menu(event.currentTarget, [{ label: 'All vaults', icon: 'nav.all-items', checked: !S.vault, onSelect: () => { S.vault = null; render(); } },
+            ...DEMO.vaults.map(v => ({ label: v.name, tile: I.vaultTile(v, 20), checked: S.vault === v.id, onSelect: () => { S.vault = v.id; render(); } }))], { label: 'Show items from', align: 'end' })
+        }),
+        iconButton('action.lock', 'Lock', { onclick: () => show('locked') }),
+        iconButton('action.open-app', 'Open the full vault')),
+      list,
+      h('footer', { class: 'popup__foot' },
+        h('button', { type: 'button', class: 'btn', onclick: () => show('generator') }, icon('nav.generator', 14), 'Generator'),
+        h('button', { type: 'button', class: 'btn' }, icon('action.add', 14), 'New item'),
+        h('button', { type: 'button', class: 'btn' }, icon('nav.settings', 14), 'Settings')));
+  }
+
+  function renderLocked() {
+    const error = h('p', { class: 'field__error', hidden: true, role: 'alert' }, icon('status.danger', 14), h('span', { text: 'That password did not unlock this vault.' }));
+    const input = h('input', { id: 'pw', type: 'password', class: 't-secret', autofocus: true, autocomplete: 'current-password', spellcheck: 'false' });
+    root.replaceChildren(h('form', {
+      class: 'popup__locked', novalidate: true,
+      onsubmit: event => {
+        event.preventDefault();
+        if (input.value) return show('list');
+        error.hidden = false;
+        input.setAttribute('aria-invalid', 'true');
+        input.focus();
+      }
+    },
+    mark(32),
+    h('div', { class: 'stack stack--4' }, h('h1', { class: 't-heading', tabindex: -1, text: 'Obsidian is locked' }), h('p', { class: 'c-secondary ident', text: DEMO.account.email })),
+    S.pending && h('div', { class: 'banner status--info', role: 'status' }, icon('state.pending'),
+      h('span', null, 'A login for ', h('strong', { class: 'ident', text: S.site }), ' is waiting to be saved. It is held in memory for ', h('span', { class: 'tnum', role: 'timer', text: '4:48' }), ' more and dropped if you close this popup.')),
+    h('div', { class: 'field' }, h('label', { class: 'field__label', for: 'pw', text: 'Master password' }),
+      h('div', { class: 'input-box' }, input, h('button', { type: 'button', class: 'icon-btn', 'aria-label': 'Show master password', 'aria-pressed': 'false', 'aria-controls': 'pw', 'data-reveal': 'master password' }, icon('action.reveal'))), error),
+    h('div', { class: 'stack stack--8' },
+      h('button', { type: 'submit', class: 'btn btn--primary btn--block', text: S.pending ? 'Unlock and save' : 'Unlock' }),
+      S.paired && h('button', { type: 'button', class: 'btn btn--block', onclick: () => show('list') }, icon('device.desktop'), 'Unlock with the desktop app')),
+    h('p', { class: 'c-secondary t-label', text: 'The extension only asks for your master password here in the toolbar popup, never inside a page you are visiting.' })));
+  }
+
+  function renderDetail() {
+    const item = S.item;
+    const match = matchesSite(item);
+    root.replaceChildren(
+      h('header', { class: 'popup__bar' },
+        iconButton('action.back', 'Back to list', { 'data-tip': 'start', onclick: () => show('list') }),
+        I.itemTile(item, 20),
+        h('h1', { tabindex: -1, text: item.title }),
+        iconButton('action.edit', 'Edit'),
+        iconButton('action.open-app', 'Open in the full vault')),
+      h('div', { class: 'popup__scroll popup__scroll--padded' },
+        h('div', { class: 'detail__top' },
+          h('p', { class: 'cluster c-secondary t-label' }, I.vaultTile(I.vaultOf(item), 20), `${I.vaultOf(item).name} · ${I.typeOf(item).label}`),
+          !match && item.host && h('div', { class: 'banner status--warning', role: 'note' }, icon('status.warning'),
+            h('span', null, 'For ', h('strong', { class: 'ident', text: item.host }), ', not ', h('strong', { class: 'ident', text: S.site }), '. Fill is off here; copying still works.')),
+          match && item.host !== S.site && h('p', { class: 'c-secondary t-label' }, 'Saved for ', h('span', { class: 'ident', text: item.host }), '. Same site as this tab (', h('span', { class: 'ident', text: I.site(S.site) }), ').'),
+          match && h('button', { type: 'button', class: 'btn btn--primary btn--block', 'data-copy': 'Login', 'data-done': 'Filled', 'data-icon': 'action.fill' }, icon('action.fill'), h('span', { class: 'btn__label', text: 'Fill on ' + S.site }))),
+        I.sections(item)));
+    root.addEventListener('keydown', onEscape);
+  }
+
+  function renderGenerator() {
+    root.replaceChildren(
+      h('header', { class: 'popup__bar' },
+        iconButton('action.back', 'Back to list', { 'data-tip': 'start', onclick: () => show('list') }),
+        h('h1', { tabindex: -1, text: 'Generator' })),
+      h('div', { class: 'popup__scroll popup__scroll--padded' }, Kit.generator({ useLabel: 'Fill in the focused field', onUse: () => show('list') })));
+    root.addEventListener('keydown', onEscape);
+  }
+
+  function onEscape(event) {
+    if (event.key === 'Escape' && S.view !== 'list' && S.view !== 'locked' && !document.querySelector(':popover-open')) show('list');
+  }
+
+  function render() {
+    root.removeEventListener('keydown', onEscape);
+    ({ list: renderList, locked: renderLocked, detail: renderDetail, generator: renderGenerator })[S.view]();
+  }
+
+  Kit.onState(state => {
+    Object.assign(S, { view: 'list', site: 'mail.example.com', query: '', vault: null, item: DEMO.items.find(item => item.id === 'mail'), pending: state === 'locked-save', paired: state === 'locked-paired' });
+    if (state.startsWith('locked')) S.view = 'locked';
+    if (state === 'subdomain') S.site = 'accounts.example.com';
+    if (state === 'search') S.query = 'exam';
+    if (state === 'no-results') S.query = 'zebra';
+    if (state === 'no-match') S.site = 'docs.example.org';
+    if (state === 'detail') S.view = 'detail';
+    if (state === 'mismatch') Object.assign(S, { view: 'detail', item: DEMO.items.find(item => item.id === 'bank') });
+    if (state === 'generator') S.view = 'generator';
+    render();
+  });
+
+});
+</script>
+</body>
+</html>

@@ -58,6 +58,10 @@ Ask a maintainer before: major branding changes, finalizing the initial design d
 - Group source into subpackages by concern; tests mirror the source tree.
 - Reuse before writing: search the codebase and sibling Scala Studios repos before adding a component, helper or type.
 
+## Issue tracking
+
+All work is tracked in GitHub issues on `ScalaStudios/Obsidian`, grouped by `Phase N` milestones and `area:` / `type:` / `status:` labels. When work starts, add `status: in progress` and comment with the branch. Comment with real check results when a step lands, reference the issue in commit bodies (`Refs #N`, `Closes #N`), and close it only when its criteria are met on `main` or the item is otherwise resolved. Decisions needing a maintainer are `type: decision` issues.
+
 ## Boundaries
 
 Do not push, publish, deploy or release without explicit authorization from a maintainer.

@@ -36,16 +36,33 @@ LIFTED = ("200", "300", "400", "500", "600", "700")
 STATUS = ("success", "warning", "danger", "info")
 STATUS_HUE = {"success": "green", "warning": "amber", "danger": "red", "info": "blue"}
 CATEGORY = ("red", "orange", "amber", "green", "teal", "blue", "violet", "pink")
+TINT_L = {"0": 1.0, "10": .988, "25": .979, "50": .955, "100": .921, "200": .872, "300": .763, "400": .685, "450": .592, "500": .499,
+          "600": .434, "650": .385, "700": .333, "750": .293, "800": .256, "850": .230, "900": .196, "950": .164, "975": .123, "1000": 0.0}
+TINT = {"grey": (0, 0.0, 0.0), "sand": (85, .008, .007), "slate": (245, .006, .024), "navy": (266, .014, .042),
+        "mauve": (300, .008, .020), "pine": (160, .010, .024), "blush": (18, .006, .018)}
+MUTED = {"denim": (258, {"200": (.87, .060), "300": (.80, .085), "400": (.73, .090)}),
+         "ice": (220, {"200": (.89, .045), "300": (.82, .060), "400": (.75, .065)}),
+         "sage": (145, {"200": (.89, .050), "300": (.83, .065), "400": (.76, .070)}),
+         "lilac": (308, {"500": (.52, .100), "600": (.45, .105), "700": (.38, .100)}),
+         "rose": (0, {"500": (.565, .100), "600": (.52, .110), "700": (.45, .090)})}
+
+def tint(L, hue, c_light, c_dark):
+    return oklch_hex(L, c_light + (c_dark - c_light)*min(1.0, max(0.0, (.9 - L)/.5)), hue)
 
 primitive_color = {"$type": "color",
                    "neutral": {k: color(v) for k, v in NEUTRAL.items()},
                    "bone": {k: color(v) for k, v in BONE.items()}}
 for name, hue in HUES.items():
     primitive_color[name] = {k: color(oklch_hex(L + (LIFT[name] if k in LIFTED else 0.0), Ch, hue)) for k, (L, Ch) in STEPS.items()}
+for name, (hue, c_light, c_dark) in TINT.items():
+    primitive_color[name] = {k: color(tint(L, hue, c_light, c_dark)) for k, L in TINT_L.items()}
+for name, (hue, steps) in MUTED.items():
+    primitive_color[name] = {k: color(oklch_hex(L, Ch, hue)) for k, (L, Ch) in steps.items()}
 
 def n(k): return f"primitive.color.neutral.{k}"
 def b(k): return f"primitive.color.bone.{k}"
 def h(name, k): return f"primitive.color.{name}.{k}"
+def fam(name): return lambda k: h(name, k)
 
 def theme(desc, polarity, target, bg, text, border, accent, st_fg, st_bg, st_border, st_solid, cat_fg, cat_bg, neutral_status, shadows):
     status = {}
@@ -111,6 +128,83 @@ high_contrast = theme(
     neutral_status={"fg": n("100"), "bg": n("1000"), "border": n("300")},
     shadows={"raised": shadow("#000000", 0.0, 0, 0), "overlay": shadow("#000000", 0.0, 0, 0)})
 
+BG = ("canvas", "surface", "raised", "overlay", "inset", "hover", "selected")
+TEXT = ("primary", "secondary", "tertiary", "disabled")
+EDGE = ("subtle", "default", "strong")
+TRIO = ("default", "hover", "pressed")
+
+def tinted(desc, polarity, f, bg, text, border, accent, on_accent, tone=None, lift=0.5, signal=None):
+    g = lambda v: v if "." in v else f(v)
+    dark = polarity == "dark"
+    bg, text, border, accent = (dict(zip(keys, map(g, vals))) for keys, vals in ((BG, bg), (TEXT, text), (EDGE, border), (TRIO, accent)))
+    signal = signal or h("blue", "300" if dark else "600")
+    tone = tone or ("900" if dark else "100")
+    return theme(desc, polarity, "WCAG 2.2 AA", bg=bg,
+                 text={**text, "on-accent": g(on_accent), "link": signal},
+                 border={**border, "focus": signal, "selected": accent["default"]},
+                 accent=accent,
+                 st_fg="300" if dark else "700", st_bg=lambda hue: h(hue, tone), st_border=str(int(tone) - 100) if dark else "200",
+                 st_solid=dark_solid if dark else light_solid,
+                 cat_fg="300" if dark else "600", cat_bg=lambda c: h(c, tone),
+                 neutral_status={"fg": text["secondary"], "bg": bg["raised" if dark else "inset"], "border": border["default"]},
+                 shadows={"raised": shadow("#000000", 0.0, 0, 0), "overlay": shadow("#000000", lift, 8, 24)} if dark else
+                         {"raised": shadow("#0D0E10", 0.06, 1, 2), "overlay": shadow("#0D0E10", 0.14, 8, 24)})
+
+BONE_TRIO = (b("200"), b("50"), b("300"))
+
+midnight = tinted(
+    "Deep navy dark theme. Blue-black surfaces with a muted blue for primary actions and selection.",
+    "dark", fam("navy"), bg=("950", "900", "850", "800", "975", "850", "750"), text=("50", "300", "400", "500"),
+    border=("800", "700", "450"), accent=(h("denim", "300"), h("denim", "200"), h("denim", "400")), on_accent="950")
+
+ebony = tinted(
+    "True black dark theme for OLED panels. Window and panes are pure black, separated by hairlines; bone primary actions.",
+    "dark", fam("neutral"), bg=("1000", "1000", "950", "900", "950", "900", "800"), text=(b("200"), "300", "400", "500"),
+    border=("800", "700", "450"), accent=BONE_TRIO, on_accent="950")
+
+graphite = tinted(
+    "Dim neutral dark theme with no hue in its greys and a narrower contrast range, for bright rooms.",
+    "dark", fam("grey"), bg=("800", "750", "700", "700", "850", "700", "650"), text=("50", "200", "300", "450"),
+    border=("650", "600", "400"), accent=(h("grey", "100"), h("grey", "0"), h("grey", "200")), on_accent="950", tone="800", lift=0.4)
+
+carbon = tinted(
+    "Warm dark grey, matte like cast iron, a step lighter than Obsidian. Bone primary actions.",
+    "dark", fam("sand"), bg=("900", "850", "800", "750", "950", "800", "750"), text=(b("200"), "300", "400", "500"),
+    border=("750", "650", "450"), accent=BONE_TRIO, on_accent="950")
+
+glacier = tinted(
+    "Dim blue-grey dark theme with an ice-blue accent. An original arctic palette; it is not the Nord palette.",
+    "dark", fam("slate"), bg=("800", "750", "700", "700", "850", "700", "650"), text=("50", "200", "300", "450"),
+    border=("650", "600", "400"), accent=(h("ice", "300"), h("ice", "200"), h("ice", "400")), on_accent="950", tone="800", lift=0.4)
+
+forest = tinted(
+    "Green-black dark theme with a pale sage accent kept well away from the success green.",
+    "dark", fam("pine"), bg=("900", "850", "800", "750", "950", "800", "750"), text=("50", "300", "400", "500"),
+    border=("750", "650", "450"), accent=(h("sage", "300"), h("sage", "200"), h("sage", "400")), on_accent="950")
+
+ivory = tinted(
+    "Warm off-white light theme. Paper canvas, no pure white, warm ink text and primary actions.",
+    "light", fam("sand"), bg=("50", "10", "10", "10", "100", "50", "100"), text=("950", "600", "500", "300"),
+    border=("100", "200", "450"), accent=("950", "850", "1000"), on_accent="10")
+
+slate = tinted(
+    "Muted blue-grey light theme with reduced glare. No surface is brighter than a pale grey; slate-blue primary actions.",
+    "light", fam("slate"), bg=("100", "50", "25", "25", "200", "100", "200"), text=("950", "700", "600", "400"),
+    border=("200", "300", "500"), accent=("700", "650", "800"), on_accent="10", signal=h("blue", "700"))
+
+lavender = tinted(
+    "Light theme with a soft violet for primary actions and selection on faintly tinted neutrals.",
+    "light", fam("mauve"), bg=("25", "0", "0", "0", "50", "50", "100"), text=("950", "600", "500", "300"),
+    border=("100", "200", "450"), accent=(h("lilac", "600"), h("lilac", "500"), h("lilac", "700")), on_accent="0")
+
+rose = tinted(
+    "Light theme with a restrained warm pink for primary actions and selection, lighter and cooler than the danger red.",
+    "light", fam("blush"), bg=("25", "0", "0", "0", "50", "50", "100"), text=("950", "600", "500", "300"),
+    border=("100", "200", "450"), accent=(h("rose", "600"), h("rose", "500"), h("rose", "700")), on_accent="0")
+
+THEMES = {"obsidian": obsidian, "midnight": midnight, "ebony": ebony, "graphite": graphite, "carbon": carbon, "glacier": glacier, "forest": forest,
+          "snow": snow, "ivory": ivory, "slate": slate, "lavender": lavender, "rose": rose, "high-contrast": high_contrast}
+
 SANS = ["Inter", "system-ui", "-apple-system", "Segoe UI", "Roboto", "sans-serif"]
 MONO = ["JetBrains Mono", "ui-monospace", "SFMono-Regular", "Menlo", "Consolas", "monospace"]
 
@@ -140,32 +234,50 @@ pairs.append({"id": "status-neutral-fg", "fg": "status.neutral.fg", "bg": panes 
 for c in CATEGORY:
     pairs.append({"id": f"category-{c}", "fg": f"category.{c}.fg", "bg": [f"category.{c}.bg", "bg.surface"], "kind": "ui"})
 
-planned = [
-    {"name": "System", "polarity": "follows OS", "intent": "Not a palette. Resolves to Obsidian when the OS is dark and Snow when it is light; both sides are user-configurable."},
-    {"name": "Midnight", "polarity": "dark", "intent": "Blue-black surfaces with a blue accent."},
-    {"name": "Ebony", "polarity": "dark", "intent": "True black canvas for OLED panels, bone accent."},
-    {"name": "Graphite", "polarity": "dark", "intent": "Mid-grey dark with lower overall contrast range for bright rooms."},
-    {"name": "Carbon", "polarity": "dark", "intent": "Warm neutral dark, bone accent."},
-    {"name": "Ivory", "polarity": "light", "intent": "Warm paper-white light theme, ink accent."},
-    {"name": "Slate", "polarity": "light", "intent": "Cool grey light theme with reduced glare."},
-    {"name": "Lavender", "polarity": "light", "intent": "Light theme with a violet accent."},
-    {"name": "Nord", "polarity": "dark", "intent": "Built on the Nord palette; licence and attribution to confirm before shipping."},
-    {"name": "Forest", "polarity": "dark", "intent": "Green-tinted dark with a green accent; success status must stay distinguishable from the accent."},
-    {"name": "Rose", "polarity": "light", "intent": "Light theme with a rose accent; danger status must stay distinguishable from the accent."},
-]
-
 doc = {
     "$schema": "https://www.designtokens.org/schemas/2025.10/format.json",
     "$description": "Obsidian design tokens. Draft 0.1.0, pending design sign-off. Primitive values feed semantic theme tokens; product code reads semantic tokens only.",
     "$extensions": {EXT: {
-        "version": "0.1.0",
+        "version": "0.2.0",
         "status": "draft",
-        "verifiedThemes": ["obsidian", "snow", "high-contrast"],
-        "plannedThemes": planned,
+        "verifiedThemes": list(THEMES),
+        "renamed": {"nord": {"to": "glacier", "reason": "The Nord palette is MIT licensed, but its own status and comment colours fall below 4.5:1 on its backgrounds, so the theme is an original arctic palette and does not use the Nord name."}},
+        "appearance": {
+            "preferences": {"mode": ["system", "light", "dark", "schedule"], "light": "any theme with light polarity", "dark": "any theme with dark polarity",
+                            "schedule": "two local clock times, lightFrom and darkFrom"},
+            "defaults": {"mode": "system", "light": "snow", "dark": "obsidian", "schedule": {"lightFrom": "07:00", "darkFrom": "19:00"}},
+            "resolution": ["Mode light resolves to the light preference and mode dark to the dark preference.",
+                           "Mode system resolves to the light or dark preference from the operating system's colour scheme, and follows it when it changes.",
+                           "Mode schedule resolves to the light preference from lightFrom until darkFrom on the device clock and to the dark preference otherwise. It uses no location and no network.",
+                           "In system and schedule modes an operating-system request for more contrast resolves to high-contrast.",
+                           "System is a mode, not a palette: it has no token values of its own."],
+            "storage": "Read before unlock, so kept outside the vault on each device."},
+        "customAccent": {
+            "input": "One sRGB colour chosen by the user. It is resolved separately for every theme and never replaces the stored pick.",
+            "derives": {"accent.default": "The pick. The guard may move its OKLCH lightness; hue and chroma are kept.",
+                        "accent.hover": {"lightness": 0.05, "chroma": 0.9},
+                        "accent.pressed": {"lightness": -0.07, "chroma": 1.0},
+                        "text.on-accent": "The theme's text.on-accent or text.primary, whichever has the higher contrast on accent.default.",
+                        "border.selected": "accent.default"},
+            "fixed": ["bg", "text.primary", "text.secondary", "text.tertiary", "text.disabled", "text.link", "border.subtle", "border.default", "border.strong", "border.focus", "status", "category", "shadow"],
+            "guards": [{"id": "boundary", "fg": "accent.default", "bg": panes, "min": 3.0},
+                       {"id": "label", "fg": "text.on-accent", "bg": ["accent.default", "accent.hover", "accent.pressed"], "min": 4.5},
+                       {"id": "selection", "fg": "border.selected", "bg": ["bg.selected"], "min": 3.0},
+                       {"id": "status", "from": "accent.default", "to": "status.*.solid", "minDeltaE": 0.10}],
+            "search": {"step": 0.01, "maxShift": 0.25, "range": [0.2, 0.95]},
+            "outcomes": {"used": "Every guard passes with the pick as chosen.",
+                         "adjusted": "Lightness is moved to the nearest value within maxShift that passes every guard: lighter first in dark themes, darker first in light themes. The interface shows the pick and the adjusted colour side by side.",
+                         "refused": "No lightness within maxShift passes. The theme keeps its own accent and the interface names the guard that failed."},
+            "excludedThemes": ["high-contrast"],
+            "samples": ["#7C5CFF", "#0A84FF", "#E11D48", "#F5C400", "#2E7D32", "#1B1B1F", "#FFFFFF", "#8A8F98"]},
+        "separation": {
+            "method": "Euclidean distance in OKLab on resolved sRGB values. Colour-vision deficiency is simulated with the Machado et al. 2009 matrices at full severity.",
+            "floors": {"statusPairs": {"normal": 0.09, "cvd": 0.025}, "accentToStatusSolid": 0.10},
+            "basis": "The status-pair floors are the worst values measured on Obsidian, Snow and High Contrast, rounded down. They stop a theme from being worse than those three; they are not a perceptual guarantee."},
         "contrast": {
             "method": "WCAG 2.x relative luminance contrast ratio on resolved sRGB values",
             "thresholds": {"AA": {"text": 4.5, "ui": 3.0}, "AAA": {"text": 7.0, "ui": 4.5}},
-            "themeLevel": {"obsidian": "AA", "snow": "AA", "high-contrast": "AAA"},
+            "themeLevel": {name: "AAA" if name == "high-contrast" else "AA" for name in THEMES},
             "exempt": ["text.disabled", "border.subtle", "border.default"],
             "pairs": pairs}}},
     "primitive": {
@@ -187,7 +299,7 @@ doc = {
                 "comfortable": {"control-height": {"$value": px(32)}, "row-height": {"$value": px(44)}, "pane-padding": {"$value": px(16)}, "stack-gap": {"$value": px(12)}},
                 "spacious": {"control-height": {"$value": px(40)}, "row-height": {"$value": px(52)}, "pane-padding": {"$value": px(20)}, "stack-gap": {"$value": px(16)}},
                 "touch-target-min": {"$value": px(44), "$description": "Minimum hit area on touch platforms regardless of density."}},
-    "theme": {"obsidian": obsidian, "snow": snow, "high-contrast": high_contrast},
+    "theme": THEMES,
 }
 os.makedirs(os.path.dirname(OUT), exist_ok=True)
 with open(OUT, "w") as fh:

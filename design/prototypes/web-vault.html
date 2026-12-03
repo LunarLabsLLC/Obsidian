@@ -1,0 +1,204 @@
+<!doctype html>
+<html lang="en" data-density="comfortable">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Web vault · Obsidian prototype</title>
+<meta name="description" content="Web vault prototype for Obsidian: actions that need an installed app are shown with the reason and where to do them, plus the browser device, safety numbers and the single-key shortcut setting.">
+<link rel="icon" href="../../assets/brand/favicon.svg">
+<link rel="stylesheet" href="../tokens/tokens.css">
+<link rel="stylesheet" href="shared/base.css">
+<link rel="stylesheet" href="shared/vault.css">
+<script src="shared/icons.js"></script>
+<script src="shared/kit.js"></script>
+<script src="shared/demo-data.js"></script>
+<script src="shared/items.js"></script>
+<script src="shared/vault.js"></script>
+</head>
+<body data-proto="Web vault" data-densities="compact comfortable" data-states="settings:Security settings,appearance:Appearance settings,appearance-system:Appearance matching the system,appearance-schedule:Appearance on a schedule,appearance-accent:Own accent adjusted,appearance-accent-refused:Own accent not used,where:Where to do this,safety-number:Contact safety number,shortcuts-off:Single-key shortcuts off,forget-browser:Forget this browser,approve-device:Link to approve a device,export:Export,first-visit:First visit notice,vault:Vault,maintenance:Server in maintenance">
+<div class="proto-root" id="app"></div>
+<script>
+document.addEventListener('DOMContentLoaded', () => {
+  const { h, icon, status, popover, dialog } = Kit;
+  const TRUST = 'Using the web vault means trusting the server that delivers it on every visit.';
+  const PLACES = [
+    { icon: 'device.laptop', name: 'Laptop (Linux)', kind: 'Desktop app', seen: 'active today' },
+    { icon: 'device.phone', name: 'Phone (Android)', kind: 'Mobile app', seen: 'active today' },
+    { icon: 'device.extension', name: 'Firefox extension', kind: 'Browser extension', seen: 'active yesterday' }
+  ];
+
+  function where(anchor, action, path) {
+    popover(anchor, [
+      h('p', null, h('strong', { text: action }), ' is done in an installed Obsidian app, the browser extension or the CLI.'),
+      h('p', { class: 'c-secondary', text: 'This page is code sent by ' + DEMO.account.server + ' each time you open it, so Obsidian keeps the actions that change who can reach your vault out of it.' }),
+      h('ul', { 'aria-label': 'Your devices that can do this' }, PLACES.map(place => h('li', null, icon(place.icon),
+        h('span', { class: 'grow' }, h('span', { text: place.name }), h('span', { class: 'c-secondary', text: ` · ${place.kind}, ${place.seen}` }))))),
+      h('p', { class: 'where__path' }, 'There, open ', h('strong', { text: path }), '.'),
+      h('a', { class: 'btn btn--block', href: '#download' }, icon('action.download'), 'Get an Obsidian app')
+    ], { class: 'where', label: 'Where to ' + action.toLowerCase(), align: 'end' });
+  }
+
+  function setting({ glyph, title, desc, restricted, path, control }) {
+    return h('div', { class: 'setting' }, icon(glyph, 20),
+      h('div', { class: 'setting__body' }, h('span', { class: 'setting__title', text: title }), h('span', { class: 'setting__desc', text: desc }), restricted && control),
+      !restricted && control,
+      restricted && status('neutral', 'Needs an app', true),
+      restricted && h('button', { type: 'button', class: 'btn', 'aria-haspopup': 'dialog', 'aria-expanded': 'false', 'aria-label': `Where to ${restricted.toLowerCase()}`, onclick: event => where(event.currentTarget, restricted, path) }, 'Where to do this'));
+  }
+
+  function safetyDialog() {
+    const number = (label, when, groups) => h('div', { class: 'stack stack--4' },
+      h('span', { class: 'field__label', text: label }),
+      h('div', { class: 'well safety' }, groups.map(group => h('span', { text: group }))),
+      h('span', { class: 'c-secondary t-body-sm', text: when }));
+    dialog({
+      title: 'Safety numbers for devon.demo@example.com',
+      body: h('div', { class: 'stack stack--16' },
+        h('p', { class: 'c-secondary', text: 'Ask Devon to read out the safety number their Obsidian app shows, in person or on a call. Compare it with the new key below.' }),
+        number('Key you accepted', 'Accepted on Laptop (Linux), 14 Mar 2026', ['40213', '77518', '09346', '62801', '15590', '83472']),
+        number('New key', 'First seen 1 Dec 2026 · not accepted', ['91827', '30465', '58210', '74936', '02581', '69143']),
+        h('div', { class: 'banner status--neutral', role: 'note' }, icon('device.browser'),
+          h('span', { text: 'You can compare numbers here. Accepting the new key is done in an installed app, the browser extension or the CLI: Settings › Sharing › Contacts.' }))),
+      actions: [h('button', { type: 'button', class: 'btn btn--primary', autofocus: true, onclick: event => event.currentTarget.closest('dialog').close(), text: 'Close' })]
+    });
+  }
+
+  const group = (title, ...rows) => [h('h2', { class: 'section-head', text: title }), ...rows];
+
+  const settingsHead = current => h('header', { class: 'page__head' },
+    h('span', { class: 'page__crumb', text: 'Settings › ' + current }),
+    h('h1', { class: 't-heading', text: current }),
+    h('nav', { class: 'page__nav', 'aria-label': 'Settings sections' }, [['Security', 'settings'], ['Appearance', 'appearance']].map(([name, state]) =>
+      h('a', { href: '?state=' + state, 'aria-current': name === current ? 'page' : null, onclick: event => { event.preventDefault(); Kit.setState(state); }, text: name }))));
+
+  function appearancePage() {
+    return h('div', { class: 'page page--wide' }, settingsHead('Appearance'), Kit.themePicker({ detail: true }));
+  }
+
+  function forgetDialog() {
+    const el = dialog({
+      title: 'Forget this browser?',
+      body: h('div', { class: 'stack stack--8' },
+        h('p', { text: 'Your Secret Key is removed from this browser and you are signed out.' }),
+        h('p', { class: 'c-secondary', text: 'The next sign-in here asks for the Secret Key again. It is in your recovery kit, and under Settings › Devices on any device where you are signed in. Your vault and your other devices are not affected.' })),
+      actions: [
+        h('button', { type: 'button', class: 'btn', autofocus: true, onclick: () => el.close(), text: 'Cancel' }),
+        h('button', { type: 'button', class: 'btn btn--primary', onclick: () => { location.href = 'new-device.html?state=web-signin'; }, text: 'Forget and sign out' })
+      ]
+    });
+  }
+
+  function shortcutSetting() {
+    const input = h('input', { type: 'checkbox', class: 'switch', role: 'switch', id: 'single-keys', checked: vault.singleKeys, 'aria-describedby': 'single-keys-desc',
+      onchange: () => { vault.singleKeys = input.checked; Kit.announce('Single-key shortcuts ' + (input.checked ? 'on' : 'off')); desc.textContent = describe(); } });
+    const describe = () => vault.singleKeys
+      ? 'N opens a new item, T copies the one-time code and L pressed twice locks. They work only while the item list has focus.'
+      : 'Off. New item, copy one-time code and lock are still in the menus and on their buttons.';
+    const desc = h('span', { class: 'setting__desc', id: 'single-keys-desc', text: describe() });
+    return h('div', { class: 'setting' }, icon('key.keyboard', 20),
+      h('div', { class: 'setting__body' }, h('label', { class: 'setting__title', for: 'single-keys', text: 'Single-key shortcuts' }), desc,
+        h('span', { class: 'setting__desc', text: 'Saved in this browser only. Shortcuts that use Ctrl or ⌘ are not affected.' })),
+      input);
+  }
+
+  function securityPage() {
+    return h('div', { class: 'page' },
+      settingsHead('Security'),
+      h('div', { class: 'banner status--neutral', role: 'note' }, icon('device.browser'),
+        h('span', null, h('strong', { text: TRUST }), ' Some actions below are only offered in an installed app, the browser extension or the CLI.')),
+      h('div', null,
+        group('Recovery',
+          setting({ glyph: 'field.file', title: 'Recovery kit', desc: 'Created 2 Dec 2026. Holds your Secret Key and Recovery Key.', restricted: 'Replace the recovery kit', path: 'Settings › Security › Recovery kit' }),
+          setting({ glyph: 'state.shared', title: 'Emergency access', desc: 'Not set up.', restricted: 'Set up emergency access', path: 'Settings › Security › Emergency access' })),
+        group('Devices',
+          setting({ glyph: 'device.tablet', title: 'Tablet (iPadOS) is asking to join', desc: 'Requested 2 Dec 2026, 15:42. Not approved yet.', restricted: 'Approve a device', path: 'Settings › Devices' }),
+          ...PLACES.map(place => setting({ glyph: place.icon, title: place.name, desc: `${place.kind} · ${place.seen}` })),
+          setting({ glyph: 'device.browser', title: 'This browser', desc: 'Web vault · signed in now · keeps your Secret Key, so later visits ask for your email and master password only. It cannot open your vault offline.',
+            control: h('div', { class: 'cluster' },
+              h('button', { type: 'button', class: 'btn', onclick: forgetDialog }, 'Forget this browser'),
+              h('button', { type: 'button', class: 'btn', onclick: () => { location.href = 'new-device.html?state=web-return'; } }, 'Sign out')) })),
+        group('Keyboard', shortcutSetting()),
+        group('Sharing',
+          setting({ glyph: 'key.keyboard', title: 'A contact changed their key', desc: 'devon.demo@example.com has a new key. Items you share with them stay on the key you accepted until you accept the new one.', restricted: 'Accept a contact key change', path: 'Settings › Sharing › Contacts',
+            control: h('button', { type: 'button', class: 'btn', onclick: safetyDialog }, 'View safety numbers') })),
+        group('Export',
+          setting({ glyph: 'action.download', title: 'Export your vault', desc: 'Encrypted export works here. Unencrypted JSON and CSV need an app.', control: h('button', { type: 'button', class: 'btn', onclick: exportDialog }, 'Export') }))),
+      h('div', { class: 'proto-note' }, h('strong', { text: 'Prototype scope' }), h('span', { text: 'Security shows only the web vault restrictions. Appearance is complete. The rest of Settings comes in a later task.' })));
+  }
+
+  function approvePage() {
+    return h('div', { class: 'page' },
+      h('header', { class: 'page__head' },
+        h('span', null, status('neutral', 'Needs an app', true)),
+        h('h1', { class: 't-heading', tabindex: -1, text: 'Approve Tablet (iPadOS) in an Obsidian app' }),
+        h('p', { class: 'c-secondary', text: 'The link you followed opened the web vault, which cannot approve devices. Approving lets that device open your vault, so it is done from an installed app, the browser extension or the CLI.' })),
+      h('div', null,
+        group('Request',
+          setting({ glyph: 'device.tablet', title: 'Tablet (iPadOS)', desc: 'Requested 2 Dec 2026, 15:42 · not approved yet' })),
+        group('Approve it from one of these',
+          ...PLACES.map(place => setting({ glyph: place.icon, title: place.name, desc: `${place.kind} · ${place.seen} · open Settings › Devices` })))),
+      h('p', { class: 'c-secondary t-body-sm', text: 'Not expecting this request? Leave it unapproved and check your device list in an app.' }),
+      h('div', { class: 'cluster' },
+        h('button', { type: 'button', class: 'btn btn--primary', onclick: () => Kit.setState('vault') }, 'Back to the vault'),
+        h('a', { class: 'btn', href: '#download' }, icon('action.download'), 'Get an Obsidian app')));
+  }
+
+  function exportDialog() {
+    const format = (value, label, hint, disabled) => h('label', { class: 'option' },
+      h('input', { type: 'radio', class: 'radio', name: 'format', value, checked: !disabled, autofocus: !disabled, disabled, 'aria-describedby': disabled ? 'export-why' : null }),
+      h('span', { class: 'stack stack--2' }, h('span', { text: label }), h('span', { class: 'c-secondary t-body-sm', text: hint })));
+    dialog({
+      title: 'Export your vault',
+      body: h('form', { class: 'stack stack--12', id: 'export', method: 'dialog' },
+        h('fieldset', { class: 'stack stack--8' }, h('legend', { class: 'field__label', text: 'Format' }),
+          format('encrypted', 'Obsidian encrypted file', 'Can be imported back into Obsidian.'),
+          format('json', 'JSON, unencrypted', 'Needs an app', true),
+          format('csv', 'CSV, unencrypted', 'Needs an app', true)),
+        h('p', { class: 'banner status--neutral', id: 'export-why' }, icon('device.browser'),
+          h('span', { text: 'An unencrypted export is a readable copy of every item. Obsidian only makes one in an installed app or the CLI, after you confirm your master password.' }))),
+      actions: [
+        h('button', { type: 'submit', form: 'export', class: 'btn', value: 'cancel', text: 'Cancel' }),
+        h('button', { type: 'submit', form: 'export', class: 'btn btn--primary', value: 'export' }, icon('action.download'), 'Export encrypted file')
+      ],
+      onClose: value => { if (value === 'export') Kit.announce('Encrypted export downloaded'); }
+    });
+  }
+
+  function firstVisit() {
+    dialog({
+      title: 'Before you use the web vault',
+      body: h('div', { class: 'stack stack--12' },
+        h('p', null, h('strong', { text: TRUST })),
+        h('p', { class: 'c-secondary', text: `Your vault is decrypted in this browser by code that ${DEMO.account.server} sends each time you open this page. An installed app runs a signed release instead of code fetched on every visit.` }),
+        h('p', { class: 'c-secondary', text: 'Recovery, device approval, emergency access and unencrypted export are not offered here.' })),
+      actions: [
+        h('a', { class: 'btn', href: '#download' }, icon('action.download'), 'Get an Obsidian app'),
+        h('button', { type: 'button', class: 'btn btn--primary', autofocus: true, onclick: event => event.currentTarget.closest('dialog').close(), text: 'Continue in this browser' })
+      ]
+    });
+  }
+
+  const vault = Vault.mount(document.getElementById('app'), { platform: 'web', pages: { Settings: securityPage }, links: { 'Security Center': 'security-center.html' } });
+
+  Kit.onState(state => {
+    vault.singleKeys = state !== 'shortcuts-off';
+    vault.apply(state === 'maintenance' ? 'maintenance' : 'default');
+    if (['settings', 'where', 'export', 'safety-number', 'shortcuts-off', 'forget-browser'].includes(state)) vault.showPage('Settings', securityPage());
+    if (state.startsWith('appearance')) {
+      Kit.setAppearance({ 'appearance-system': { mode: 'system' }, 'appearance-schedule': { mode: 'schedule' }, 'appearance-accent': { accent: '#7C5CFF' }, 'appearance-accent-refused': { accent: '#F5C400' } }[state] || {}, false);
+      vault.showPage('Settings', appearancePage());
+    }
+    if (state === 'approve-device') vault.showPage('Approve a device', approvePage());
+    requestAnimationFrame(() => {
+      if (state === 'where') document.querySelector('.setting .btn[aria-haspopup]').click();
+      if (state === 'export') exportDialog();
+      if (state === 'safety-number') safetyDialog();
+      if (state === 'forget-browser') forgetDialog();
+      if (state === 'shortcuts-off') document.getElementById('single-keys').scrollIntoView({ block: 'center' });
+      if (state === 'first-visit') firstVisit();
+    });
+  });
+});
+</script>
+</body>
+</html>

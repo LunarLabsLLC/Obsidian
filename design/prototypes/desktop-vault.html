@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en" data-density="comfortable">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Desktop vault · Obsidian prototype</title>
+<meta name="description" content="Three-pane desktop vault prototype for Obsidian: vault navigation, searchable item list and item detail.">
+<link rel="icon" href="../../assets/brand/favicon.svg">
+<link rel="stylesheet" href="../tokens/tokens.css">
+<link rel="stylesheet" href="shared/base.css">
+<link rel="stylesheet" href="shared/vault.css">
+<script src="shared/icons.js"></script>
+<script src="shared/kit.js"></script>
+<script src="shared/demo-data.js"></script>
+<script src="shared/items.js"></script>
+<script src="shared/vault.js"></script>
+</head>
+<body data-proto="Desktop vault" data-densities="compact comfortable" data-states="default:Vault,rail:Sidebar collapsed,selection:Multiple selected,context-menu:Item context menu,scope-menu:Vault switcher,new-vault:New vault,history:Item history,type-picker:New item type picker,new-login:New login form,generator:Password generator,no-results:Search with no results,empty:Empty vault,loading:Loading,offline:Offline,maintenance:Server in maintenance">
+<div id="app" class="proto-root"></div>
+<script>
+document.addEventListener('DOMContentLoaded', () => {
+  const vault = Vault.mount(document.getElementById('app'), { platform: 'desktop', links: { 'Security Center': 'security-center.html' } });
+  Kit.onState(vault.apply);
+});
+</script>
+</body>
+</html>

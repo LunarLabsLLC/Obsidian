@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="en" data-density="comfortable">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Prototypes · Obsidian</title>
+<meta name="description" content="Index of the Obsidian reference prototypes: desktop vault, unlock, onboarding, new-device sign-in, browser extension, web vault, mobile and tablet.">
+<link rel="icon" href="../../assets/brand/favicon.svg">
+<link rel="stylesheet" href="../tokens/tokens.css">
+<link rel="stylesheet" href="shared/base.css">
+<style>
+.index { display: flex; flex-direction: column; gap: var(--space-32); max-width: 960px; margin: 0 auto; padding: var(--space-48) var(--space-24) var(--space-64); }
+.index__head { display: flex; flex-direction: column; gap: var(--space-8); }
+.index__head .mark { color: var(--color-text-primary); }
+.index__head p { max-width: 640px; color: var(--color-text-secondary); }
+.index table { width: 100%; border-collapse: collapse; }
+.index th { padding: var(--space-8) var(--space-16) var(--space-8) 0; border-bottom: 1px solid var(--color-border-strong); color: var(--color-text-secondary); font: var(--type-label); text-align: left; }
+.index td { padding: var(--space-12) var(--space-16) var(--space-12) 0; border-bottom: 1px solid var(--color-border-default); vertical-align: top; }
+.index td:first-child { width: 208px; font-weight: var(--font-weight-medium); white-space: nowrap; }
+.index td:nth-child(2) { width: 280px; color: var(--color-text-secondary); font: var(--type-body-sm); }
+.index__states { display: flex; flex-wrap: wrap; gap: var(--space-4) var(--space-12); font: var(--type-body-sm); }
+.index a { color: var(--color-text-link); text-underline-offset: 2px; }
+.index td:first-child a { color: var(--color-text-primary); }
+.index dl { display: grid; grid-template-columns: max-content 1fr; gap: var(--space-8) var(--space-24); margin: 0; font: var(--type-body-sm); }
+.index dt { font: var(--type-code); }
+.index dd { color: var(--color-text-secondary); }
+@media (max-width: 720px) {
+  .index table, .index tbody, .index tr, .index td { display: block; width: auto; }
+  .index thead { display: none; }
+  .index td { padding: var(--space-4) 0; border: 0; }
+  .index td:first-child, .index td:nth-child(2) { width: auto; white-space: normal; }
+  .index tr { padding: var(--space-12) 0; border-bottom: 1px solid var(--color-border-default); }
+  .index dl { grid-template-columns: 1fr; gap: var(--space-4); }
+  .index dd { margin-bottom: var(--space-8); }
+}
+</style>
+<script src="shared/icons.js"></script>
+<script src="shared/kit.js"></script>
+</head>
+<body data-proto="Index">
+<main class="proto-root">
+  <div class="index">
+    <header class="index__head">
+      <i data-mark="32"></i>
+      <h1 class="t-display">Obsidian prototypes</h1>
+      <p>Reference prototypes for the apps, the extension and the two admin surfaces. They run from these files with no network, use sample data only, and switch between all thirteen themes from the bar at the top. Settings › Appearance in the web vault has the full theme picker.</p>
+    </header>
+
+    <table>
+      <thead><tr><th scope="col">Prototype</th><th scope="col">Covers</th><th scope="col">States</th></tr></thead>
+      <tbody id="rows"></tbody>
+    </table>
+
+    <section class="stack stack--12" aria-labelledby="params">
+      <h2 class="t-title" id="params">Address options</h2>
+      <dl>
+        <dt>?state=name</dt><dd>Opens a prototype in one of its states. The State menu in the top bar sets it too.</dd>
+        <dt>?theme=obsidian · midnight · ebony · graphite · carbon · glacier · forest · snow · ivory · slate · lavender · rose · high-contrast · system</dt><dd>Sets the theme. Without it, the last appearance you picked is used.</dd>
+        <dt>?mode=system · light · dark · schedule, ?light=, ?dark=</dt><dd>Sets the appearance mode and the theme used for light and for dark.</dd>
+        <dt>?accent=7C5CFF</dt><dd>Tries a custom accent. It is adjusted or refused per theme by the contrast guard.</dd>
+        <dt>?density=compact · comfortable · spacious</dt><dd>Sets the density where a prototype supports it.</dd>
+        <dt>?platform=macos · windows · linux · ios · android</dt><dd>Sets the platform where labels depend on it, such as the biometric unlock button.</dd>
+        <dt>?freeze</dt><dd>Stops clocks and fixes generated values, for screenshots.</dd>
+        <dt>?bare</dt><dd>Hides the prototype bar.</dd>
+      </dl>
+    </section>
+  </div>
+</main>
+<script>
+document.addEventListener('DOMContentLoaded', () => {
+  const { h } = Kit;
+  const PAGES = [
+    ['desktop-vault.html', 'Desktop vault', 'Three panes, resizable and collapsible, compact and comfortable density, keyboard navigation.', ['default:Vault', 'rail:Sidebar collapsed', 'selection:Multiple selected', 'context-menu:Context menu', 'scope-menu:Vault switcher', 'new-vault:New vault', 'history:Item history', 'type-picker:Type picker', 'new-login:New login', 'generator:Generator', 'no-results:No results', 'empty:Empty vault', 'loading:Loading', 'offline:Offline', 'maintenance:Server in maintenance']],
+    ['unlock.html', 'Lock screen', 'Type the word correct to unlock. Anything else is refused, and the fifth refusal starts a pause. Biometric labels follow the Platform menu.', ['locked:Locked', 'biometric:Biometrics', 'unlocking:Decrypting', 'wrong:Wrong password', 'limited:Pause after misses', 'offline:Offline']],
+    ['onboarding.html', 'Signup in an app or the extension', 'Account with the password policy, Secret Key and recovery kit, confirmation, theme, import. The web vault has no signup.', ['account:Account', 'policy:Password below policy', 'kit:Recovery kit', 'confirm:Confirm saved', 'theme:Theme', 'theme-system:Theme matching the system', 'import:Import', 'preview:Import preview']],
+    ['new-device.html', 'New-device sign-in', 'Asks for the Secret Key once, typed or scanned. Also the web vault sign-in, which keeps the Secret Key per browser unless it is a shared computer, and the admin console sign-in with its required second step.', ['signin:Sign in', 'secret-key:Secret Key', 'scan:Camera', 'invalid:Key typo', 'mfa:Two-step code', 'wrong:Refused', 'limited:Too many attempts', 'registered:Registered', 'recover:Forgot password', 'recover-hold:Recovery hold', 'web-signin:Web vault, first sign-in in a browser', 'web-shared:Web vault, shared computer', 'web-return:Web vault, returning browser', 'web-registered:Web vault registered', 'web-registered-shared:Web vault, signed in for one visit', 'web-recover:Web vault, forgot password', 'web-off:Web vault turned off by an organization', 'admin-signin:Admin console sign-in', 'admin-mfa:Admin console second step', 'admin-refused:Admin without two-step']],
+    ['extension.html', 'Browser extension', 'Popup, inline autofill menu and save prompt over a sample page.', ['inline:Inline menu', 'inline-locked:Inline, locked', 'inline-none:Inline, no login', 'new-password:New password', 'save:Save prompt', 'update:Update prompt', 'save-locked:Save, locked', 'save-expired:Save, unlock window ended', 'popup:Popup', 'popup-subdomain:Same site, other address', 'popup-locked:Popup, locked', 'popup-locked-save:Locked, login waiting', 'popup-search:Search', 'popup-no-results:No results', 'popup-no-match:No login for site', 'popup-detail:Item detail', 'popup-mismatch:Item for another site', 'popup-generator:Generator']],
+    ['extension-popup.html', 'Extension popup alone', 'The popup document at its own size, 360 by 600.', ['suggestions:Suggestions', 'subdomain:Same site, other address', 'locked:Locked', 'locked-save:Locked, login waiting', 'locked-paired:Locked, desktop app paired', 'detail:Item detail', 'mismatch:Item for another site', 'generator:Generator']],
+    ['web-vault.html', 'Web vault', 'Actions that need an installed app, with the reason and where to do them. Shortcuts here are single keys that work when the list has focus, and a setting turns them off.', ['settings:Security settings', 'appearance:Appearance', 'appearance-system:Appearance matching the system', 'appearance-schedule:Appearance on a schedule', 'appearance-accent:Own accent adjusted', 'appearance-accent-refused:Own accent not used', 'where:Where to do this', 'safety-number:Contact safety number', 'approve-device:Approve-device link', 'export:Export', 'first-visit:First visit', 'vault:Vault', 'shortcuts-off:Single-key shortcuts off', 'forget-browser:Forget this browser', 'maintenance:Server in maintenance']],
+    ['mobile.html', 'Mobile', 'Phone screens in device frames.', ['vault:List, detail, sheet', 'entry:Unlock, scan, vault switcher', 'more:Search, empty, generator']],
+    ['mobile-app.html', 'Mobile app alone', 'One phone screen at a time, for a 390 by 844 window. Includes Security Center on a phone.', ['list:List', 'detail:Detail', 'sheet:Actions sheet', 'vaults:Vault switcher', 'unlock:Unlock', 'scan:Scan Secret Key', 'security:Security', 'security-attention:Needs attention', 'security-menu:Finding actions', 'security-breached:Breach check', 'security-first-run:Breach check first-run notice', 'security-devices:Devices and sign-ins', 'security-recovery:Recovery', 'security-hold:Recovery waiting', 'security-clear:All clear']],
+    ['tablet.html', 'Tablet', 'Three columns in landscape, list and detail with a drawer in portrait.', ['default:Vault', 'selection:Multiple selected', 'new-login:New login', 'empty:Empty vault']],
+    ['security-center.html', 'Security Center', 'Personal findings worked out on the device: weak, reused, breached, two-step, expiring, devices and recovery. Each one can be dismissed or excluded.', ['overview:Needs attention', 'finding-menu:Finding menu', 'dismissed:Dismissed', 'hidden:Dismissed and excluded', 'weak:Weak', 'reused:Reused', 'breached:Found in a breach', 'breach-explainer:How the breach check works', 'breach-first-run:First-run notice', 'breach-off:Breach check off', 'breach-mirror:Breach check on a mirror', 'breach-server-off:Breach check off for the server', 'two-step:Two-step available', 'expiring:Expiring or due', 'devices:Devices and sign-ins', 'recovery:Recovery', 'recovery-hold:Recovery waiting', 'all-clear:All clear']],
+    ['org-admin.html', 'Organization admin', 'A separate surface for people who run an organization. Shows members, access and policy, never vault contents.', ['overview:Overview', 'overview-one-officer:Fewer than two recovery officers', 'members:Members', 'members-selected:Bulk actions', 'member:Member details', 'invite:Invite', 'invite-codes:Invitation codes', 'remove:Remove a member', 'groups:Groups', 'group:Group details', 'roles:Roles and permissions', 'roles-conflict:Separation of duties', 'vaults:Vaults', 'vault:Vault access', 'vault-sealed:Vault you cannot open', 'policies:Policies', 'policy-edit:Changes pending', 'policy-publish:Review and publish', 'policy-web-off:Turn off the web vault', 'policy-minimum:Server minimum for two-step', 'sso:Single sign-on', 'sso-unlinked:Single sign-on not linked', 'recovery:Recovery as the owner', 'recovery-officer:Recovery as an officer', 'recovery-start:Start a recovery', 'recovery-approve:Approve a recovery', 'recovery-cancel:Cancel a recovery as an owner', 'recovery-one-officer:Recovery with one officer', 'audit:Audit log', 'audit-event:Audit entry', 'audit-empty:No matches', 'reports:Reports']],
+    ['instance-admin.html', 'Instance admin', 'The console for whoever runs a self-hosted server: health, accounts, access, services and maintenance. It cannot decrypt a vault.', ['overview:Overview', 'users:Users', 'user:User details', 'user-suspend:Suspend a user', 'orgs:Organizations', 'registration:Registration', 'invite-link:Invitation link', 'providers:Sign-in providers', 'minimum:Two-step minimum', 'minimum-confirm:Require two-step for everyone', 'minimum-pinned:Two-step minimum pinned by the environment', 'sessions:Admin sessions', 'limits:Rate limits', 'mail:Mail', 'mail-test-ok:Mail test delivered', 'mail-test-failed:Mail test failed', 'secret-replace:Replace a stored secret', 'storage:Storage', 'jobs:Background jobs', 'data:Database and backups', 'backup-failed:Last backup failed', 'logs:Service logs', 'config:Configuration', 'breach-mirror:Breach check on a mirror', 'breach-off:Breach check off for everyone', 'breach-pinned:Settings pinned by the environment', 'version:Version', 'update-available:Update available', 'maintenance:Maintenance', 'maintenance-confirm:Turn on maintenance', 'maintenance-on:Maintenance on']]
+  ];
+  document.getElementById('rows').append(...PAGES.map(([file, name, covers, states]) => h('tr', null,
+    h('td', null, h('a', { href: file, text: name })),
+    h('td', { text: covers }),
+    h('td', null, h('div', { class: 'index__states' }, states.map(entry => {
+      const [id, label] = entry.split(':');
+      return h('a', { href: `${file}?state=${id}`, text: label });
+    }))))));
+});
+</script>
+</body>
+</html>
