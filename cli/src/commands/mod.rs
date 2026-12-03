@@ -5,6 +5,7 @@ pub mod generate;
 pub mod import;
 pub mod init;
 pub mod item;
+pub mod recovery;
 pub mod server;
 
 use std::collections::VecDeque;
@@ -92,6 +93,7 @@ pub fn execute(
         Command::Totp { item, copy } => item::totp(store, item, *copy),
         Command::Server(ServerCommand::Status) => server::status(store),
         Command::Sync => server::sync(store),
+        Command::Server(ServerCommand::Recovery { cancel }) => recovery::claims(store, *cancel),
         Command::Device(DeviceCommand::List) => device::list(store),
         _ => Err(CliError::Invalid(
             "this command does not use the store".to_owned(),

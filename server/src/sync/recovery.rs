@@ -1,0 +1,271 @@
+use axum::Extension;
+use axum::body::Bytes;
+use axum::extract::{Path, RawQuery, State};
+use axum::http::{HeaderMap, Method, StatusCode};
+use axum::response::Response;
+use obsidian_account::{AccountId, SessionKey};
+use obsidian_crypto::{RecoveryId, random_bytes};
+use obsidian_sync::recovery::{
+    RECOVERY_HOLD_MS, RecoveryClaim, RecoveryClaims, RecoveryRelease, RecoveryStartRequest,
+};
+use obsidian_sync::{HttpMethod, RecoveryProof};
+use obsidian_vault::relay::RelayRegistry;
+use zeroize::Zeroizing;
+
+use super::error::SyncFailure;
+use super::proof::SyncPrincipal;
+use super::receipt::{cbor, require_cbor, require_empty, route_id};
+use crate::AppState;
+use crate::audit::Event;
+use crate::auth::proof::PROOF_HEADER;
+use crate::state::{PendingEnrolment, now_ms, now_secs};
+use crate::store::accounts;
+use crate::store::recovery::{self as db, StoredClaim};
+use crate::store::sync::{self as sync_db, SyncAccountId};
+
+const RECOVERY_REPLAY_DEVICE: [u8; 16] = [0xff; 16];
+const RESUME_WINDOW_MS: u64 = 60 * 60 * 1000;
+
+fn hold_clock_ms() -> u64 {
+    let now = now_ms();
+    #[cfg(debug_assertions)]
+    if let Some(offset) = std::env::var_os("OBSIDIAN_TEST_CLOCK_FILE")
+        .and_then(|path| std::fs::read_to_string(path).ok())
+        .and_then(|text| text.trim().parse::<u64>().ok())
+    {
+        return now.saturating_add(offset);
+    }
+    now
+}
+
+fn view(claim: &StoredClaim) -> RecoveryClaim {
+    RecoveryClaim {
+        claim: claim.id,
+        started_at: claim.started_at,
+        ready_at: claim.ready_at,
+    }
+}
+
+async fn current_recovery(
+    state: &AppState,
+    account: SyncAccountId,
+) -> Result<([u8; 32], obsidian_crypto::VerifyingKey), SyncFailure> {
+    let entries = sync_db::registry_entries(&state.db, account, None, usize::MAX).await?;
+    if entries.is_empty() {
+        return Err(SyncFailure::not_found());
+    }
+    RelayRegistry::from_stored(&entries)
+        .map_err(|_| SyncFailure::internal())?
+        .recovery()
+        .ok_or_else(SyncFailure::not_found)
+}
+
+async fn proven(
+    state: &AppState,
+    method: &Method,
+    path: &str,
+    headers: &HeaderMap,
+    body: &[u8],
+) -> Result<(SyncAccountId, [u8; 32]), SyncFailure> {
+    require_cbor(headers)?;
+    let request = RecoveryStartRequest::from_cbor(body)?;
+    let proof = headers
+        .get(PROOF_HEADER)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|header| RecoveryProof::from_header(header).ok())
+        .ok_or_else(SyncFailure::proof)?;
+    let (recovery_id, key) = current_recovery(state, request.account).await?;
+    let method = HttpMethod::parse(method.as_str()).map_err(|_| SyncFailure::proof())?;
+    proof
+        .verify(
+            &key,
+            method,
+            &format!("{}{path}", state.public_url),
+            body,
+            RecoveryId::from_bytes(recovery_id),
+            now_secs(),
+        )
+        .map_err(|_| SyncFailure::proof())?;
+    let replay = (request.account, RECOVERY_REPLAY_DEVICE, *proof.jti());
+    if state.replays.insert(replay, (), &[]).is_err() {
+        return Err(SyncFailure::proof());
+    }
+    Ok((request.account, recovery_id))
+}
+
+pub async fn start(
+    State(state): State<AppState>,
+    method: Method,
+    RawQuery(query): RawQuery,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Response, SyncFailure> {
+    if query.is_some() {
+        return Err(SyncFailure::invalid());
+    }
+    let (account, recovery_id) =
+        proven(&state, &method, "/v1/recovery/claims", &headers, &body).await?;
+    if !state
+        .pairing_limiter
+        .allow([b"recovery".as_slice(), &account].concat())
+    {
+        return Err(SyncFailure::rate_limited());
+    }
+    let owner = db::owner_of(&state.db, account)
+        .await?
+        .ok_or_else(SyncFailure::not_found)?;
+    let mut ledger = state.ledger().await?;
+    let open = db::open_claims(&mut *ledger.tx, account).await?;
+    let claim = match open
+        .into_iter()
+        .find(|claim| claim.recovery_id == recovery_id && claim.state == "held")
+    {
+        Some(claim) => claim,
+        None => {
+            let started_at = hold_clock_ms();
+            let claim = StoredClaim {
+                id: random_bytes()?,
+                recovery_id,
+                started_at,
+                ready_at: started_at.saturating_add(RECOVERY_HOLD_MS),
+                released_at: None,
+                state: "held".to_owned(),
+            };
+            db::insert_claim(&mut *ledger.tx, account, &claim).await?;
+            ledger
+                .append(Event::RecoveryStarted, Some(AccountId(owner)), None)
+                .await?;
+            claim
+        }
+    };
+    ledger.commit().await?;
+    let body = RecoveryClaims {
+        claims: vec![view(&claim)],
+    }
+    .to_cbor()?;
+    Ok(cbor(StatusCode::OK, body))
+}
+
+pub async fn list(
+    State(state): State<AppState>,
+    Extension(principal): Extension<SyncPrincipal>,
+    RawQuery(query): RawQuery,
+    body: Bytes,
+) -> Result<Response, SyncFailure> {
+    if query.is_some() {
+        return Err(SyncFailure::invalid());
+    }
+    require_empty(&body)?;
+    let current = current_recovery(&state, principal.account).await.ok();
+    let claims = db::open_claims(&state.db, principal.account)
+        .await?
+        .iter()
+        .filter(|claim| {
+            claim.state == "held" && Some(claim.recovery_id) == current.map(|(id, _)| id)
+        })
+        .map(view)
+        .collect();
+    let body = RecoveryClaims { claims }.to_cbor()?;
+    Ok(cbor(StatusCode::OK, body))
+}
+
+pub async fn cancel(
+    State(state): State<AppState>,
+    Extension(principal): Extension<SyncPrincipal>,
+    Path(id): Path<String>,
+    RawQuery(query): RawQuery,
+    body: Bytes,
+) -> Result<StatusCode, SyncFailure> {
+    if query.is_some() {
+        return Err(SyncFailure::invalid());
+    }
+    require_empty(&body)?;
+    let id = route_id(&id)?;
+    let mut ledger = state.ledger().await?;
+    if !db::set_state(&mut *ledger.tx, principal.account, id, "cancelled").await? {
+        return Err(SyncFailure::not_found());
+    }
+    ledger
+        .append(
+            Event::RecoveryCancelled,
+            Some(principal.owner),
+            Some(principal.device),
+        )
+        .await?;
+    ledger.commit().await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+pub async fn release(
+    State(state): State<AppState>,
+    method: Method,
+    Path(id): Path<String>,
+    RawQuery(query): RawQuery,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Response, SyncFailure> {
+    if query.is_some() {
+        return Err(SyncFailure::invalid());
+    }
+    let id = route_id(&id)?;
+    let path = format!(
+        "/v1/recovery/claims/{}/release",
+        data_encoding::HEXLOWER.encode(&id)
+    );
+    let (account, recovery_id) = proven(&state, &method, &path, &headers, &body).await?;
+    let owner = AccountId(
+        db::owner_of(&state.db, account)
+            .await?
+            .ok_or_else(SyncFailure::not_found)?,
+    );
+    let mut ledger = state.ledger().await?;
+    let claim = db::open_claims(&mut *ledger.tx, account)
+        .await?
+        .into_iter()
+        .find(|claim| claim.id == id && claim.recovery_id == recovery_id)
+        .ok_or_else(SyncFailure::not_found)?;
+    let now = hold_clock_ms();
+    if now < claim.ready_at {
+        return Err(SyncFailure::conflict());
+    }
+    if claim
+        .released_at
+        .is_some_and(|released| now > released.saturating_add(RESUME_WINDOW_MS))
+    {
+        return Err(SyncFailure::not_found());
+    }
+    let recovery_slot = accounts::recovery_slot(&mut *ledger.tx, owner)
+        .await?
+        .ok_or_else(SyncFailure::not_found)?;
+    let material = accounts::sign_in_material(&mut *ledger.tx, owner)
+        .await?
+        .ok_or_else(SyncFailure::not_found)?;
+    let identity = material.identity.ok_or_else(SyncFailure::not_found)?;
+    let login: [u8; 16] = random_bytes()?;
+    let session = Zeroizing::new(random_bytes()?);
+    db::release(&mut *ledger.tx, account, id, now).await?;
+    ledger
+        .append(Event::RecoveryReleased, Some(owner), None)
+        .await?;
+    ledger.commit().await?;
+    state
+        .enrolments
+        .insert(
+            login,
+            PendingEnrolment {
+                session: SessionKey::from_bytes(*session),
+                account: owner,
+            },
+            &[],
+        )
+        .map_err(|_| SyncFailure::busy())?;
+    let body = RecoveryRelease {
+        login,
+        session,
+        identity,
+        recovery_blob: material.recovery,
+        recovery_slot,
+    }
+    .to_cbor()?;
+    Ok(cbor(StatusCode::OK, body.to_vec()))
+}

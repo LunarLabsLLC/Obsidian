@@ -969,6 +969,27 @@ def rebuild_api_message(kind, fields):
         if "account_recovery_hex" in fields:
             obj["account_recovery"] = unhex(fields["account_recovery_hex"])
         return encode(obj)
+    if kind == "recovery_start_request":
+        return encode({"v": fields["v"], "account": unhex(fields["account_hex"])})
+    if kind == "recovery_claims":
+        return encode({
+            "v": fields["v"],
+            "claims": [
+                {"claim": unhex(claim["claim_hex"]), "ready_at": claim["ready_at"], "started_at": claim["started_at"]}
+                for claim in fields["claims"]
+            ],
+        })
+    if kind == "recovery_release":
+        obj = {
+            "v": fields["v"],
+            "login": unhex(fields["login_hex"]),
+            "session": unhex(fields["session_hex"]),
+            "identity": unhex(fields["identity_hex"]),
+            "recovery_slot": unhex(fields["recovery_slot_hex"]),
+        }
+        if "recovery_blob_hex" in fields:
+            obj["recovery_blob"] = unhex(fields["recovery_blob_hex"])
+        return encode(obj)
     if kind == "epoch_blob_response":
         obj = {"v": fields["v"], "blob": unhex(fields["blob_hex"]), "epoch": fields["epoch"]}
         if "recovery_hex" in fields:

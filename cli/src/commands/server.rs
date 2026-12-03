@@ -12,7 +12,7 @@ use crate::net::auth::{self, PROFILE, Registration};
 use crate::net::http::{Http, refusal};
 use crate::paths::{Paths, private_dir, write_private};
 
-fn email(raw: &str) -> Result<String, CliError> {
+pub fn email(raw: &str) -> Result<String, CliError> {
     normalize_email(raw).ok_or_else(|| CliError::Invalid(format!("{raw} is not an email address")))
 }
 
@@ -278,13 +278,18 @@ pub fn delete_vault(
 pub fn sync(store: &mut VaultStore) -> Result<Reply, CliError> {
     let (mut client, http) = linked(store)?;
     Session::new(&http).sync(&mut client, store)?;
+    let held = super::recovery::held(&client, store, &http)?;
     let items: usize = store
         .vaults()
         .into_iter()
         .map(|(vault, _)| store.items(vault).map_or(0, |items| items.len()))
         .sum();
     Ok(Reply::new(
-        format!("Synced with {}. {items} items.\n", http.server),
-        json!({"server": http.server, "items": items}),
+        format!(
+            "Synced with {}. {items} items.\n{}",
+            http.server,
+            super::recovery::warning(&held)
+        ),
+        json!({"server": http.server, "items": items, "recoveries_on_hold": held.len()}),
     ))
 }

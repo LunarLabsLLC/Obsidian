@@ -216,6 +216,19 @@ pub enum ServerCommand {
     },
     #[command(about = "Show the linked server and when each vault last synced")]
     Status,
+    #[command(about = "Recover a forgotten password with the Recovery Key after a 7-day hold")]
+    Recover {
+        url: String,
+        #[arg(long)]
+        email: String,
+        #[arg(long, help = "Write the new recovery kit to this new file (mode 0600)")]
+        kit_file: Option<std::path::PathBuf>,
+    },
+    #[command(about = "Show account recoveries on hold, or cancel them")]
+    Recovery {
+        #[arg(long, help = "Cancel every recovery on hold")]
+        cancel: bool,
+    },
 }
 
 #[derive(Subcommand)]

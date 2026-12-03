@@ -41,6 +41,18 @@ impl HttpRequest {
         }
     }
 
+    pub fn from_recovery(proof: &crate::RecoveryProof, body: Vec<u8>) -> Self {
+        Self {
+            method: proof.htm(),
+            url: proof.htu().to_owned(),
+            headers: vec![
+                ("content-type", CBOR_MEDIA_TYPE.to_owned()),
+                (PROOF_HEADER, proof.to_header()),
+            ],
+            body,
+        }
+    }
+
     pub fn from_proof(proof: &RequestProof) -> Self {
         Self {
             method: HttpMethod::Get,

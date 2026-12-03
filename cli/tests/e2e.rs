@@ -464,6 +464,7 @@ impl Server {
             .env("OBSIDIAN_DATA_DIR", &dir)
             .env("OBSIDIAN_SIGNUP_MODE", "open")
             .env("OBSIDIAN_LOG_LEVEL", "warn")
+            .env("OBSIDIAN_TEST_CLOCK_FILE", dir.join("clock"))
             .stdout(Stdio::null())
             .stderr(Stdio::inherit());
         if let Some(database_url) = database_url {
@@ -1487,4 +1488,116 @@ fn a_replaced_recovery_key_reaches_every_device_on_sqlite() {
 #[test]
 fn a_replaced_recovery_key_reaches_every_device_on_postgres() {
     on_postgres(linked_recovery_key_replacement);
+}
+
+fn recover(home: &Home, server: &Server, recovery_key: &str, password: &str) -> Output {
+    home.run(
+        &[
+            "--json",
+            "--password-stdin",
+            "server",
+            "recover",
+            &server.url,
+            "--email",
+            &server.email,
+        ],
+        &format!("{recovery_key}\n{password}\n"),
+    )
+}
+
+fn stdout_json(output: &Output) -> serde_json::Value {
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+    serde_json::from_slice(&output.stdout).unwrap()
+}
+
+fn refused_with(output: &Output, reason: &str) {
+    assert!(!output.status.success());
+    let shown = String::from_utf8_lossy(&output.stdout);
+    assert!(shown.contains(reason), "{shown}");
+}
+
+fn linked_recovery_hold(server: &Server) {
+    let (a, b, secret_key) = linked_pair(server);
+    let recovery_key = {
+        let replaced = replace_recovery_key(&a);
+        b.with_password(&["sync"], "");
+        replaced
+    };
+    let r = Home::new();
+    let started = stdout_json(&recover(&r, server, &recovery_key, NEW_PASSWORD));
+    assert_eq!(started["held"], true);
+    assert!(
+        a.with_password(&["sync"], "")
+            .contains("warning: someone with the Recovery Key")
+    );
+    refused_with(
+        &recover(&r, server, &recovery_key, NEW_PASSWORD),
+        "still on hold",
+    );
+    let cancelled = b.json(
+        &["--password-stdin", "server", "recovery", "--cancel"],
+        &format!("{PASSWORD}\n"),
+    );
+    assert_eq!(cancelled["cancelled"].as_array().unwrap().len(), 1);
+    refused_with(
+        &recover(&r, server, &recovery_key, NEW_PASSWORD),
+        "cancelled",
+    );
+    assert!(!a.with_password(&["sync"], "").contains("warning"));
+
+    stdout_json(&recover(&r, server, &recovery_key, NEW_PASSWORD));
+    std::fs::write(
+        server.dir.join("clock"),
+        (7 * 24 * 3600 * 1000 + 60_000).to_string(),
+    )
+    .unwrap();
+    let saved_claim = std::fs::read_to_string(r.data().join("recovery-claim")).unwrap();
+    refused_with(
+        &recover(&r, server, "not a recovery key", NEW_PASSWORD),
+        "not a Recovery Key",
+    );
+    refused_with(
+        &recover(&r, server, &recovery_key, "short pass"),
+        "shorter than 12",
+    );
+    assert!(!r.data().join("vault.sqlite").exists());
+    let recovered = stdout_json(&recover(&r, server, &recovery_key, NEW_PASSWORD));
+    let new_secret_key = recovered["secret_key"].as_str().unwrap().to_owned();
+    assert_ne!(new_secret_key, secret_key);
+    assert!(!r.data().join("recovery-claim").exists());
+    assert_eq!(titles_with(&r, NEW_PASSWORD), titles(&a));
+
+    refused_sign_in(server, PASSWORD, &secret_key);
+    let d = signed_in(server, NEW_PASSWORD, &new_secret_key);
+    assert_eq!(titles_with(&d, NEW_PASSWORD), titles(&a));
+    a.with_password(&["sync"], "");
+    b.with_password(&["sync"], "");
+    assert_eq!(titles(&a), titles(&b));
+    std::fs::write(
+        server.dir.join("clock"),
+        (7 * 24 * 3600 * 1000 + 2 * 3600 * 1000).to_string(),
+    )
+    .unwrap();
+    std::fs::rename(r.data(), r.root.join("recovered")).unwrap();
+    std::fs::create_dir_all(r.data()).unwrap();
+    std::fs::set_permissions(r.data(), std::fs::Permissions::from_mode(0o700)).unwrap();
+    std::fs::write(r.data().join("recovery-claim"), saved_claim).unwrap();
+    refused_with(
+        &recover(&r, server, &recovery_key, NEW_PASSWORD),
+        "cancelled",
+    );
+}
+
+#[test]
+fn a_recovery_waits_out_its_hold_can_be_cancelled_and_then_completes_on_sqlite() {
+    linked_recovery_hold(&Server::start(None));
+}
+
+#[test]
+fn a_recovery_waits_out_its_hold_can_be_cancelled_and_then_completes_on_postgres() {
+    on_postgres(linked_recovery_hold);
 }

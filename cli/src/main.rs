@@ -101,6 +101,21 @@ fn run(cli: &Cli) -> Result<Reply, CliError> {
             };
             commands::server::signin(&paths, url, email, &password, &secret_key)
         }
+        Command::Server(ServerCommand::Recover {
+            url,
+            email,
+            kit_file,
+        }) => {
+            let recovery = prompt::secret("Recovery Key: ", cli.password_stdin)?;
+            commands::recovery::recover(
+                &paths,
+                url,
+                email,
+                &recovery,
+                || new_password(cli),
+                kit_file.as_deref(),
+            )
+        }
         Command::Server(ServerCommand::Signup { url, email }) => {
             initialised(&paths)?;
             lock_agent(&paths)?;

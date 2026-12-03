@@ -1775,6 +1775,64 @@ fn render_api() -> Value {
             "cbor_hex": hex::encode(epoch_blob_resp.to_cbor().unwrap()),
         }),
         json!({
+            "name": "recovery start request",
+            "type": "recovery_start_request",
+            "fields": {
+                "v": 1,
+                "account_hex": hex::encode([0xa7u8; 16]),
+            },
+            "cbor_hex": hex::encode(
+                obsidian_sync::recovery::RecoveryStartRequest { account: [0xa7; 16] }.to_cbor()
+            ),
+        }),
+        json!({
+            "name": "recovery claims",
+            "type": "recovery_claims",
+            "fields": {
+                "v": 1,
+                "claims": [{
+                    "claim_hex": hex::encode([0xc1u8; 16]),
+                    "started_at": 1_700_000_000_000u64,
+                    "ready_at": 1_700_604_800_000u64,
+                }],
+            },
+            "cbor_hex": hex::encode(
+                obsidian_sync::recovery::RecoveryClaims {
+                    claims: vec![obsidian_sync::recovery::RecoveryClaim {
+                        claim: [0xc1; 16],
+                        started_at: 1_700_000_000_000,
+                        ready_at: 1_700_604_800_000,
+                    }],
+                }
+                .to_cbor()
+                .unwrap()
+            ),
+        }),
+        json!({
+            "name": "recovery release",
+            "type": "recovery_release",
+            "fields": {
+                "v": 1,
+                "login_hex": hex::encode([0xd1u8; 16]),
+                "session_hex": hex::encode([0xd2u8; 64]),
+                "identity_hex": hex::encode([0xd3u8; 24]),
+                "recovery_blob_hex": hex::encode([0xd4u8; 24]),
+                "recovery_slot_hex": hex::encode([0xd5u8; 24]),
+            },
+            "cbor_hex": hex::encode(
+                obsidian_sync::recovery::RecoveryRelease {
+                    login: [0xd1; 16],
+                    session: Zeroizing::new([0xd2; 64]),
+                    identity: vec![0xd3; 24],
+                    recovery_blob: Some(vec![0xd4; 24]),
+                    recovery_slot: vec![0xd5; 24],
+                }
+                .to_cbor()
+                .unwrap()
+                .as_slice()
+            ),
+        }),
+        json!({
             "name": "commit write response",
             "type": "commit_write_response",
             "fields": {
@@ -2345,6 +2403,13 @@ fn decode_api_message(kind: &str, bytes: &[u8]) -> Result<Vec<u8>, SyncError> {
         "commit_write_response" => CommitWriteResponse::from_cbor(bytes)?.to_cbor(),
         "epoch_write_request" => EpochWriteRequest::from_cbor(bytes)?.to_cbor(),
         "epoch_blob_response" => EpochBlobResponse::from_cbor(bytes)?.to_cbor(),
+        "recovery_start_request" => {
+            Ok(obsidian_sync::recovery::RecoveryStartRequest::from_cbor(bytes)?.to_cbor())
+        }
+        "recovery_claims" => obsidian_sync::recovery::RecoveryClaims::from_cbor(bytes)?.to_cbor(),
+        "recovery_release" => obsidian_sync::recovery::RecoveryRelease::from_cbor(bytes)?
+            .to_cbor()
+            .map(|bytes| bytes.to_vec()),
         "snapshot_page_response" => SnapshotPageResponse::from_cbor(bytes)?.to_cbor(),
         "mailbox_create_request" => MailboxCreateRequest::from_cbor(bytes)?.to_cbor(),
         "mailbox_create_response" => Ok(MailboxCreateResponse::from_cbor(bytes)?.to_cbor()),
