@@ -4,6 +4,7 @@ mod db;
 mod device;
 mod epoch;
 mod identity;
+mod import;
 mod linked;
 mod platform;
 mod recovery;
@@ -12,6 +13,7 @@ mod sign_in;
 mod sync;
 
 pub use epoch::{PendingEpoch, StagedVault};
+pub use import::{ImportEntry, ImportTarget};
 pub use linked::{PendingIdentity, PreparedVault};
 #[cfg(not(target_arch = "wasm32"))]
 use platform::SystemClock;
