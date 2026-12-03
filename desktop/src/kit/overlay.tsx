@@ -1,0 +1,343 @@
+import { type KeyboardEvent, type ReactNode, useLayoutEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
+import { Icon } from './visual';
+
+export type Anchor = HTMLElement | { x: number; y: number; focusTarget?: HTMLElement };
+
+interface Placement {
+  align?: 'start' | 'end';
+  side?: 'bottom' | 'top' | 'right';
+  gap?: number;
+}
+
+export interface MenuEntry {
+  label?: string;
+  icon?: string;
+  tile?: ReactNode;
+  hint?: string;
+  count?: number;
+  kbd?: string;
+  checked?: boolean;
+  danger?: boolean;
+  disabled?: boolean;
+  sep?: boolean;
+  heading?: string;
+  onSelect?: () => void;
+}
+
+interface Overlay {
+  id: number;
+  render: (close: () => void) => ReactNode;
+}
+
+const FOCUSABLE =
+  'button:not([disabled]):not([tabindex="-1"]), [href], input:not([disabled]), select, textarea, [tabindex="0"]';
+let seq = 0;
+let host: { push: (overlay: Overlay) => void; drop: (id: number) => void } | null = null;
+
+function open(render: Overlay['render']) {
+  host?.push({ id: ++seq, render });
+}
+
+export function OverlayHost() {
+  const [list, setList] = useState<Overlay[]>([]);
+  host = {
+    push: overlay => setList(current => [...current, overlay]),
+    drop: id => setList(current => current.filter(overlay => overlay.id !== id))
+  };
+  return list.map(overlay => <div key={overlay.id}>{overlay.render(() => host?.drop(overlay.id))}</div>);
+}
+
+export function closeOverlays() {
+  for (const el of document.querySelectorAll<HTMLElement>('.menu, .popover')) el.hidePopover();
+  for (const el of document.querySelectorAll<HTMLDialogElement>('dialog[open]')) el.close();
+}
+
+function trigger(anchor: Anchor) {
+  return anchor instanceof HTMLElement ? anchor : (anchor.focusTarget ?? null);
+}
+
+function place(el: HTMLElement, anchor: Anchor, { align = 'start', side = 'bottom', gap = 4 }: Placement) {
+  const rect =
+    anchor instanceof HTMLElement
+      ? anchor.getBoundingClientRect()
+      : { left: anchor.x, right: anchor.x, top: anchor.y, bottom: anchor.y };
+  const width = el.offsetWidth;
+  const height = el.offsetHeight;
+  const pad = 8;
+  let left = side === 'right' ? rect.right + gap : align === 'end' ? rect.right - width : rect.left;
+  let top = side === 'right' ? rect.top : side === 'top' ? rect.top - gap - height : rect.bottom + gap;
+  if (side === 'bottom' && top + height > innerHeight - pad && rect.top - gap - height >= pad) {
+    top = rect.top - gap - height;
+  }
+  if (side === 'right' && left + width > innerWidth - pad) left = rect.left - gap - width;
+  el.style.left = `${Math.max(pad, Math.min(left, innerWidth - width - pad))}px`;
+  el.style.top = `${Math.max(pad, Math.min(top, innerHeight - height - pad))}px`;
+}
+
+interface Holder<T> {
+  el: T | null;
+}
+
+function Floating({
+  holder,
+  anchor,
+  placement,
+  className,
+  role,
+  label,
+  onClosed,
+  onKeyDown,
+  initialFocus,
+  children
+}: {
+  holder: Holder<HTMLElement>;
+  anchor: Anchor;
+  placement: Placement;
+  className: string;
+  role: string;
+  label?: string;
+  onClosed: () => void;
+  onKeyDown?: (event: KeyboardEvent<HTMLDivElement>) => void;
+  initialFocus: (el: HTMLElement) => HTMLElement | null | undefined;
+  children: ReactNode;
+}) {
+  const ref = useRef<HTMLDivElement>(null);
+  const source = trigger(anchor);
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    holder.el = el;
+    const expandable = source?.hasAttribute('aria-haspopup') ? source : null;
+    el.showPopover();
+    place(el, anchor, placement);
+    expandable?.setAttribute('aria-expanded', 'true');
+    initialFocus(el)?.focus();
+    const toggled = (event: Event) => {
+      if ((event as ToggleEvent).newState === 'closed') onClosed();
+    };
+    el.addEventListener('toggle', toggled);
+    return () => {
+      el.removeEventListener('toggle', toggled);
+      expandable?.setAttribute('aria-expanded', 'false');
+      const active = document.activeElement;
+      if (!active || active === document.body || el.contains(active)) source?.focus();
+    };
+  }, []);
+  const container = source?.closest('dialog') ?? document.body;
+  return createPortal(
+    <div ref={ref} className={className} role={role} popover="auto" aria-label={label} onKeyDown={onKeyDown}>
+      {children}
+    </div>,
+    container
+  );
+}
+
+export function openMenu(
+  anchor: Anchor,
+  entries: (MenuEntry | false | null | undefined)[],
+  options: Placement & { label?: string; className?: string; onClose?: () => void } = {}
+) {
+  const holder: Holder<HTMLElement> = { el: null };
+  const hide = () => holder.el?.hidePopover();
+  const items = entries.filter((entry): entry is MenuEntry => Boolean(entry));
+  const keys = (event: KeyboardEvent<HTMLDivElement>) => {
+    const list = [...event.currentTarget.querySelectorAll<HTMLElement>('.menu__item')];
+    const index = list.indexOf(document.activeElement as HTMLElement);
+    const move = (
+      { ArrowDown: index + 1, ArrowUp: index - 1, Home: 0, End: list.length - 1 } as Record<string, number>
+    )[event.key];
+    if (move !== undefined) {
+      event.preventDefault();
+      list[(move + list.length) % list.length]?.focus();
+    } else if (event.key === 'Tab') {
+      event.preventDefault();
+      hide();
+    } else if (event.key.length === 1 && !event.ctrlKey && !event.metaKey) {
+      const starts = (el: HTMLElement) => el.textContent?.toLowerCase().startsWith(event.key.toLowerCase());
+      (list.find((el, i) => i > index && starts(el)) ?? list.find(starts))?.focus();
+    }
+  };
+  open(dispose => (
+    <Floating
+      holder={holder}
+      anchor={anchor}
+      placement={options}
+      className={`menu ${options.className ?? ''}`}
+      role="menu"
+      label={options.label ?? 'Menu'}
+      onKeyDown={keys}
+      onClosed={() => {
+        dispose();
+        options.onClose?.();
+      }}
+      initialFocus={el =>
+        el.querySelector<HTMLElement>('.menu__item[aria-checked="true"]') ??
+        el.querySelector<HTMLElement>('.menu__item')
+      }
+    >
+      {items.map((item, index) =>
+        item.sep ? (
+          <div key={index} className="menu__sep" role="separator" />
+        ) : item.heading ? (
+          <div key={index} className="menu__label" role="presentation">
+            {item.heading}
+          </div>
+        ) : (
+          <button
+            key={index}
+            type="button"
+            tabIndex={-1}
+            className={`menu__item${item.danger ? ' menu__item--danger' : ''}`}
+            role={item.checked === undefined ? 'menuitem' : 'menuitemradio'}
+            aria-checked={item.checked === undefined ? undefined : item.checked}
+            aria-disabled={item.disabled ? true : undefined}
+            onClick={() => {
+              if (item.disabled) return;
+              hide();
+              item.onSelect?.();
+            }}
+          >
+            {item.tile ?? (item.icon && <Icon name={item.icon} />)}
+            <span className="menu__text">
+              <span className="truncate">{item.label}</span>
+              {item.hint && <span className="menu__hint">{item.hint}</span>}
+            </span>
+            {item.count != null && <span className="count">{item.count}</span>}
+            {item.kbd && <span className="menu__kbd">{item.kbd}</span>}
+            {item.checked !== undefined && (
+              <span className="menu__check">
+                <Icon name="action.confirm" />
+              </span>
+            )}
+          </button>
+        )
+      )}
+    </Floating>
+  ));
+  return hide;
+}
+
+export function openPopover(
+  anchor: Anchor,
+  content: (close: () => void) => ReactNode,
+  options: Placement & { label: string; className?: string; onClose?: () => void }
+) {
+  const holder: Holder<HTMLElement> = { el: null };
+  const hide = () => holder.el?.hidePopover();
+  open(dispose => (
+    <Floating
+      holder={holder}
+      anchor={anchor}
+      placement={options}
+      className={`popover ${options.className ?? ''}`}
+      role="dialog"
+      label={options.label}
+      onClosed={() => {
+        dispose();
+        options.onClose?.();
+      }}
+      initialFocus={el => el.querySelector<HTMLElement>('[autofocus]') ?? el.querySelector<HTMLElement>(FOCUSABLE)}
+    >
+      {content(hide)}
+    </Floating>
+  ));
+  return hide;
+}
+
+let dialogSeq = 0;
+
+function DialogView({
+  holder,
+  title,
+  wide,
+  body,
+  actions,
+  onClosed
+}: {
+  holder: Holder<HTMLDialogElement>;
+  title: string;
+  wide?: boolean;
+  body: ReactNode;
+  actions?: ReactNode;
+  onClosed: () => void;
+}) {
+  const ref = useRef<HTMLDialogElement>(null);
+  const [id] = useState(() => `dialog-${++dialogSeq}`);
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    holder.el = el;
+    el.showModal();
+    (
+      el.querySelector<HTMLElement>('[autofocus]') ??
+      el.querySelector<HTMLElement>(`.dialog__body :is(${FOCUSABLE})`) ??
+      el.querySelector<HTMLElement>('.dialog__foot .btn--primary')
+    )?.focus();
+    el.addEventListener('close', onClosed);
+    return () => el.removeEventListener('close', onClosed);
+  }, []);
+  return createPortal(
+    <dialog ref={ref} className={wide ? 'dialog dialog--wide' : 'dialog'} aria-labelledby={id}>
+      <div className="dialog__head">
+        <h2 id={id} className="t-title">
+          {title}
+        </h2>
+        <button
+          type="button"
+          className="icon-btn"
+          aria-label="Close"
+          data-tip="end"
+          onClick={() => ref.current?.close()}
+        >
+          <Icon name="action.close" />
+        </button>
+      </div>
+      <div className="dialog__body">{body}</div>
+      {actions && <div className="dialog__foot">{actions}</div>}
+    </dialog>,
+    document.body
+  );
+}
+
+export function openDialog(spec: {
+  title: string;
+  wide?: boolean;
+  body: (close: () => void) => ReactNode;
+  actions?: (close: () => void) => ReactNode;
+  onClose?: () => void;
+}) {
+  const holder: Holder<HTMLDialogElement> = { el: null };
+  const hide = () => holder.el?.close();
+  open(dispose => (
+    <DialogView
+      holder={holder}
+      title={spec.title}
+      wide={spec.wide}
+      body={spec.body(hide)}
+      actions={spec.actions?.(hide)}
+      onClosed={() => {
+        dispose();
+        spec.onClose?.();
+      }}
+    />
+  ));
+  return hide;
+}
+
+export function announce(text: string) {
+  let region = document.getElementById('kit-live');
+  if (!region) {
+    region = document.createElement('div');
+    region.id = 'kit-live';
+    region.className = 'sr-only';
+    region.setAttribute('role', 'status');
+    region.setAttribute('aria-live', 'polite');
+    document.body.append(region);
+  }
+  const live = region;
+  live.textContent = '';
+  requestAnimationFrame(() => {
+    live.textContent = text;
+  });
+}

@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Extension popup · Obsidian prototype</title>
-<meta name="description" content="Browser extension popup prototype for Obsidian at 360 by 600: locked, suggestions, site matching, search, item detail and generator.">
+<meta name="description" content="Browser extension popup prototype for Obsidian at 360 by 600: no vault, locked, suggestions, site matching, search, item detail, new login and generator.">
 <link rel="icon" href="../../assets/brand/favicon.svg">
 <link rel="stylesheet" href="../tokens/tokens.css">
 <link rel="stylesheet" href="shared/base.css">
@@ -14,19 +14,26 @@
 <script src="shared/demo-data.js"></script>
 <script src="shared/items.js"></script>
 </head>
-<body data-states="suggestions:Suggestions,subdomain:Another address on the same site,locked:Locked,locked-save:Locked with a login waiting,locked-paired:Locked with the desktop app paired,search:Search,no-results:Search with no results,no-match:No login for this site,detail:Item detail,mismatch:Item for another site,generator:Generator">
+<body data-states="suggestions:Suggestions,subdomain:Another address on the same site,saved-unlock:Saved after unlock,update-unlock:Unlocked with an update waiting,never-site:Save prompts off for this site,no-vault:No vault in this browser,locked:Locked,locked-save:Locked with a login waiting,locked-paired:Locked with the desktop app paired,search:Search,no-results:Search with no results,no-match:No login for this site,detail:Item detail,mismatch:Item for another site,exact:Item set to its exact address,exact-other:Exact address item on another address,new-login:New login,new-login-error:New login without a password,generator:Generator">
 <main class="popup" id="popup"></main>
 <script>
 document.addEventListener('DOMContentLoaded', () => {
-  const { h, icon, mark, menu, flash } = Kit;
+  const { h, icon, mark, menu, flash, announce } = Kit;
   const I = Items;
   const root = document.getElementById('popup');
-  const S = { view: 'list', site: 'mail.example.com', query: '', vault: null, item: null, pending: false, paired: false };
+  const USED = ['bank', 'forge', 'sso'];
+  const CLEARS = ' for 30 s';
+  const S = { view: 'list', site: 'mail.example.com', query: '', vault: null, item: null, pending: false, paired: false, notice: null, never: false, missing: false };
+  let leaveForm = null;
 
   const iconButton = (glyph, label, attrs = {}) => h('button', { type: 'button', class: 'icon-btn', 'aria-label': label, 'data-tip': 'end', ...attrs }, icon(glyph));
   const matchesSite = item => I.fillsOn(item, S.site);
+  const ident = text => h('span', { class: 'ident', text });
+  const reach = host => host === I.site(host) ? ['Fills on any address at ', ident(host), '.'] : ['Fills on ', ident(host), ' and any other address at ', ident(I.site(host)), '.'];
   const elsewhere = item => item.host && !matchesSite(item) ? ` · for ${item.host}, not this site` : '';
   const pool = () => DEMO.items.filter(item => (!S.vault || item.vault === S.vault) && I.matches(item, S.query));
+  const settings = () => h('a', { class: 'btn', href: 'extension-settings.html', target: '_top' }, icon('nav.settings', 14), 'Settings');
+  const linkButton = (text, onclick) => h('button', { type: 'button', class: 'link-btn', text, onclick });
 
   function show(view, item) {
     S.view = view;
@@ -46,8 +53,8 @@ document.addEventListener('DOMContentLoaded', () => {
     const li = h('li', { class: 'popup-row', dataset: { id: item.id } }, main,
       h('span', { class: 'popup-row__actions' },
         item.type === 'login' && act('field.username', 'Copy username', 'Username copied' + elsewhere(item)),
-        I.field(item, 'secret') && act('action.copy', 'Copy password', 'Password copied' + elsewhere(item)),
-        I.field(item, 'totp') && act('field.totp', 'Copy one-time code', 'One-time code copied' + elsewhere(item)),
+        I.field(item, 'secret') && act('action.copy', 'Copy password', 'Password copied' + CLEARS + elsewhere(item)),
+        I.field(item, 'totp') && act('field.totp', 'Copy one-time code', 'Code copied' + CLEARS + elsewhere(item)),
         act('chevron.right', 'Open details')));
     return li;
   }
@@ -60,11 +67,18 @@ document.addEventListener('DOMContentLoaded', () => {
       h('ul', null, items.map(item => rowFor(item, suggested))));
   }
 
+  function notice() {
+    const close = text => { S.notice = null; S.never = false; render(); announce(text); root.querySelector('[role="searchbox"]').focus(); };
+    if (S.notice === 'saved') return h('div', { class: 'banner status--success popup__notice', role: 'status' }, icon('status.success'),
+      h('span', null, 'Saved the login for ', h('strong', { class: 'ident', text: S.site }), ' to Personal. ', linkButton('Undo', () => close('Removed the saved login'))));
+    if (S.notice === 'update') return h('div', { class: 'banner status--info popup__notice', role: 'status' }, icon('status.info'),
+      h('span', null, h('strong', { text: 'Example Mail' }), ' is already saved with a different password. Nothing was changed. The page now asks whether to update it.'));
+    if (S.never) return h('div', { class: 'banner status--neutral popup__notice', role: 'note' }, icon('action.mute'),
+      h('span', null, 'Not offering to save logins on ', h('strong', { class: 'ident', text: I.site(S.site) }), '. ', linkButton('Ask again', () => close('Obsidian will offer to save on ' + I.site(S.site) + ' again'))));
+    return null;
+  }
+
   function renderList() {
-    const items = pool();
-    const suggested = S.query ? [] : items.filter(matchesSite);
-    const rest = items.filter(item => !suggested.includes(item));
-    const recent = S.query ? [] : rest.slice(0, 3);
     const list = h('div', { class: 'popup__scroll', id: 'results' });
     const search = h('input', {
       type: 'text', role: 'searchbox', 'aria-label': 'Search items', placeholder: 'Search items', value: S.query, autofocus: true, autocomplete: 'off', spellcheck: 'false',
@@ -76,16 +90,18 @@ document.addEventListener('DOMContentLoaded', () => {
       const now = pool();
       const sug = S.query ? [] : now.filter(matchesSite);
       const others = now.filter(item => !sug.includes(item));
+      const recent = USED.map(id => others.find(item => item.id === id)).filter(Boolean);
       list.replaceChildren(...[
+        !S.query && notice(),
         !S.query && !sug.length && h('div', { class: 'empty' },
           h('p', { class: 'empty__title' }, 'No saved login for ', h('span', { class: 'ident', text: S.site })),
-          h('div', null, h('button', { type: 'button', class: 'btn btn--primary' }, icon('action.add'), 'New login for this site'))),
+          h('div', null, h('button', { type: 'button', class: 'btn btn--primary', onclick: () => show('new') }, icon('action.add'), 'New login for this site'))),
         group('Suggested for ', sug, true, S.site),
         S.query && !now.length && h('div', { class: 'empty' },
           h('p', { class: 'empty__title', text: `No items match "${S.query}".` }),
           h('div', null, h('button', { type: 'button', class: 'btn', onclick: () => { S.query = ''; search.value = ''; paint(); search.focus(); }, text: 'Clear search' }))),
-        S.query ? group(`${now.length} ${now.length === 1 ? 'result' : 'results'}`, others) : group('Recently used', others.slice(0, 3)),
-        !S.query && group('All items', others.slice(3))
+        S.query ? group(`${now.length} ${now.length === 1 ? 'result' : 'results'}`, others) : group('Recently used', recent),
+        !S.query && group('All items', others.filter(item => !recent.includes(item)))
       ].filter(Boolean));
       sync?.();
     }
@@ -104,9 +120,9 @@ document.addEventListener('DOMContentLoaded', () => {
       const sub = row.querySelector('.row__sub');
       if (event.key === 'ArrowUp' && row === rows()[0]) { event.preventDefault(); search.focus(); }
       else if (event.key === 'ArrowRight') { event.preventDefault(); show('detail', item); }
-      else if (mod && event.key.toLowerCase() === 'c' && I.field(item, 'secret')) { event.preventDefault(); flash(sub, 'Password copied' + elsewhere(item)); }
+      else if (mod && event.key.toLowerCase() === 'c' && I.field(item, 'secret')) { event.preventDefault(); flash(sub, 'Password copied' + CLEARS + elsewhere(item)); }
       else if (mod && event.key.toLowerCase() === 'b') { event.preventDefault(); flash(sub, 'Username copied' + elsewhere(item)); }
-      else if (mod && event.key.toLowerCase() === 't' && I.field(item, 'totp')) { event.preventDefault(); flash(sub, 'One-time code copied' + elsewhere(item)); }
+      else if (mod && event.key.toLowerCase() === 't' && I.field(item, 'totp')) { event.preventDefault(); flash(sub, 'Code copied' + CLEARS + elsewhere(item)); }
       else if (event.key.length === 1 && !mod) search.focus();
     });
 
@@ -121,13 +137,24 @@ document.addEventListener('DOMContentLoaded', () => {
           onclick: event => menu(event.currentTarget, [{ label: 'All vaults', icon: 'nav.all-items', checked: !S.vault, onSelect: () => { S.vault = null; render(); } },
             ...DEMO.vaults.map(v => ({ label: v.name, tile: I.vaultTile(v, 20), checked: S.vault === v.id, onSelect: () => { S.vault = v.id; render(); } }))], { label: 'Show items from', align: 'end' })
         }),
-        iconButton('action.lock', 'Lock', { onclick: () => show('locked') }),
-        iconButton('action.open-app', 'Open the full vault')),
+        iconButton('action.lock', 'Lock', { onclick: () => show('locked') })),
       list,
       h('footer', { class: 'popup__foot' },
         h('button', { type: 'button', class: 'btn', onclick: () => show('generator') }, icon('nav.generator', 14), 'Generator'),
-        h('button', { type: 'button', class: 'btn' }, icon('action.add', 14), 'New item'),
-        h('button', { type: 'button', class: 'btn' }, icon('nav.settings', 14), 'Settings')));
+        h('button', { type: 'button', class: 'btn', onclick: () => show('new') }, icon('action.add', 14), 'New login'),
+        settings()));
+  }
+
+  function renderEmpty() {
+    root.replaceChildren(
+      h('div', { class: 'popup__locked' },
+        mark(32),
+        h('div', { class: 'stack stack--4' },
+          h('h1', { class: 't-heading', tabindex: -1, text: 'No vault in this browser' }),
+          h('p', { class: 'c-secondary', text: 'Add your encrypted vault file to fill and save logins here.' })),
+        h('a', { class: 'btn btn--primary btn--block', href: 'extension-setup.html', target: '_top', autofocus: true }, icon('action.import'), 'Add a vault file'),
+        h('p', { class: 'c-secondary t-label', text: 'This version of the extension cannot create a vault. Make one with the Obsidian command-line tool, then add its file here.' })),
+      h('footer', { class: 'popup__foot popup__foot--end' }, settings()));
   }
 
   function renderLocked() {
@@ -152,28 +179,117 @@ document.addEventListener('DOMContentLoaded', () => {
     h('div', { class: 'stack stack--8' },
       h('button', { type: 'submit', class: 'btn btn--primary btn--block', text: S.pending ? 'Unlock and save' : 'Unlock' }),
       S.paired && h('button', { type: 'button', class: 'btn btn--block', onclick: () => show('list') }, icon('device.desktop'), 'Unlock with the desktop app')),
-    h('p', { class: 'c-secondary t-label', text: 'The extension only asks for your master password here in the toolbar popup, never inside a page you are visiting.' })));
+    h('p', { class: 'c-secondary t-label', text: 'The extension only asks for your master password here in the toolbar popup, never inside a page you are visiting.' })),
+    h('footer', { class: 'popup__foot popup__foot--end' }, settings()));
+  }
+
+  function autofill(item) {
+    const exact = item.match === 'exact';
+    const site = I.site(item.host);
+    return h('div', { class: 'option option--between popup__option' },
+      h('div', { class: 'stack stack--2' },
+        h('label', { for: 'exact', text: 'Fill on this exact address only' }),
+        h('span', { class: 'c-secondary t-label', id: 'exact-desc' }, exact ? ['Fills on ', ident(item.host), ' only.'] : reach(item.host))),
+      h('input', { id: 'exact', class: 'switch', type: 'checkbox', role: 'switch', checked: exact, 'aria-describedby': 'exact-desc',
+        onchange: event => {
+          item.match = event.target.checked ? 'exact' : 'site';
+          render();
+          document.getElementById('exact').focus();
+          announce(event.target.checked ? `Fills on ${item.host} only` : `Fills on any address at ${site}`);
+        } }));
   }
 
   function renderDetail() {
     const item = S.item;
     const match = matchesSite(item);
+    const sameSite = Boolean(item.host) && I.site(item.host) === I.site(S.site);
+    const [main, ...more] = I.sections(item);
     root.replaceChildren(
       h('header', { class: 'popup__bar' },
         iconButton('action.back', 'Back to list', { 'data-tip': 'start', onclick: () => show('list') }),
         I.itemTile(item, 20),
-        h('h1', { tabindex: -1, text: item.title }),
-        iconButton('action.edit', 'Edit'),
-        iconButton('action.open-app', 'Open in the full vault')),
+        h('h1', { tabindex: -1, text: item.title })),
       h('div', { class: 'popup__scroll popup__scroll--padded' },
         h('div', { class: 'detail__top' },
           h('p', { class: 'cluster c-secondary t-label' }, I.vaultTile(I.vaultOf(item), 20), `${I.vaultOf(item).name} · ${I.typeOf(item).label}`),
-          !match && item.host && h('div', { class: 'banner status--warning', role: 'note' }, icon('status.warning'),
+          !match && item.host && !sameSite && h('div', { class: 'banner status--warning', role: 'note' }, icon('status.warning'),
             h('span', null, 'For ', h('strong', { class: 'ident', text: item.host }), ', not ', h('strong', { class: 'ident', text: S.site }), '. Fill is off here; copying still works.')),
+          !match && sameSite && h('div', { class: 'banner status--neutral', role: 'note' }, icon('status.info'),
+            h('span', null, 'Set to fill on ', h('strong', { class: 'ident', text: item.host }), ' only. This tab is ', h('strong', { class: 'ident', text: S.site }), ', so fill is off here; copying still works.')),
           match && item.host !== S.site && h('p', { class: 'c-secondary t-label' }, 'Saved for ', h('span', { class: 'ident', text: item.host }), '. Same site as this tab (', h('span', { class: 'ident', text: I.site(S.site) }), ').'),
           match && h('button', { type: 'button', class: 'btn btn--primary btn--block', 'data-copy': 'Login', 'data-done': 'Filled', 'data-icon': 'action.fill' }, icon('action.fill'), h('span', { class: 'btn__label', text: 'Fill on ' + S.site }))),
-        I.sections(item)));
+        main, item.host && autofill(item), more));
     root.addEventListener('keydown', onEscape);
+  }
+
+  function renderNew() {
+    let vault = DEMO.vaults[0], dirty = false;
+    const leave = () => {
+      if (!dirty) return show('list');
+      const box = Kit.dialog({
+        title: 'Discard this login?',
+        body: h('p', { class: 'c-secondary', text: 'What you typed has not been saved.' }),
+        actions: [h('button', { type: 'button', class: 'btn', autofocus: true, text: 'Keep editing', onclick: () => box.close() }),
+          h('button', { type: 'button', class: 'btn btn--danger', text: 'Discard', onclick: () => { box.close(); show('list'); } })]
+      });
+    };
+    const password = h('input', { id: 'new-password', type: 'password', class: 't-secret', autocomplete: 'off', spellcheck: 'false', 'aria-describedby': 'new-password-error' });
+    const error = h('p', { class: 'field__error', id: 'new-password-error', hidden: !S.missing, role: 'alert' }, icon('status.danger', 14), h('span', { text: 'Enter a password, or generate one.' }));
+    const picker = h('button', { type: 'button', class: 'btn btn--start btn--block', 'aria-haspopup': 'menu', 'aria-expanded': 'false' });
+    const paintVault = () => picker.replaceChildren(I.vaultTile(vault, 20), h('span', { class: 'grow', text: 'Save to ' + vault.name }), icon('chevron.updown', 14));
+    paintVault();
+    picker.addEventListener('click', () => menu(picker, DEMO.vaults.map(entry => ({
+      label: entry.name, tile: I.vaultTile(entry, 20), checked: entry === vault, onSelect: () => { vault = entry; paintVault(); }
+    })), { label: 'Save to vault' }));
+    if (S.missing) password.setAttribute('aria-invalid', 'true');
+    const text = (id, label, value, attrs = {}) => h('div', { class: 'field' },
+      h('label', { class: 'field__label', for: id, text: label }),
+      h('input', { class: 'input', id, type: 'text', value, autocomplete: 'off', spellcheck: 'false', ...attrs }));
+    const form = h('form', {
+      class: 'popup__form', novalidate: true, oninput: () => { dirty = true; },
+      onsubmit: event => {
+        event.preventDefault();
+        if (!password.value) {
+          error.hidden = false;
+          password.setAttribute('aria-invalid', 'true');
+          return password.focus();
+        }
+        S.notice = 'saved';
+        show('list');
+      }
+    },
+    h('div', { class: 'popup__scroll popup__scroll--padded stack stack--12' },
+      text('new-name', 'Name', S.site, { autofocus: !S.missing }),
+      text('new-username', 'Username or email', ''),
+      h('div', { class: 'field' }, h('label', { class: 'field__label', for: 'new-password', text: 'Password' }),
+        h('div', { class: 'input-box' }, password,
+          h('button', { type: 'button', class: 'icon-btn', 'aria-label': 'Show password', 'aria-pressed': 'false', 'aria-controls': 'new-password', 'data-reveal': 'password', 'data-tip': 'top-end' }, icon('action.reveal')),
+          h('button', {
+            type: 'button', class: 'btn', text: 'Generate',
+            onclick: () => {
+              password.value = Kit.generate({ kind: 'password', length: 20, upper: true, digits: true, symbols: true }).value;
+              dirty = true;
+              password.type = 'text';
+              password.removeAttribute('aria-invalid');
+              error.hidden = true;
+              announce('Password generated, 20 characters');
+            }
+          })),
+        error),
+      h('div', { class: 'field' }, h('label', { class: 'field__label', for: 'new-url', text: 'Website' }),
+        h('input', { class: 'input ident', id: 'new-url', type: 'url', value: 'https://' + S.site, autocomplete: 'off', spellcheck: 'false', 'aria-describedby': 'new-url-hint' }),
+        h('p', { class: 'field__hint t-label', id: 'new-url-hint' }, reach(S.site))),
+      picker),
+    h('footer', { class: 'popup__actions' },
+      h('button', { type: 'button', class: 'btn', text: 'Cancel', onclick: leave }),
+      h('button', { type: 'submit', class: 'btn btn--primary', text: 'Save' })));
+    root.replaceChildren(
+      h('header', { class: 'popup__bar' },
+        iconButton('action.back', 'Back to list', { 'data-tip': 'start', onclick: leave }),
+        h('h1', { tabindex: -1, text: 'New login' })),
+      form);
+    root.addEventListener('keydown', onEscape);
+    leaveForm = leave;
   }
 
   function renderGenerator() {
@@ -186,23 +302,33 @@ document.addEventListener('DOMContentLoaded', () => {
   }
 
   function onEscape(event) {
-    if (event.key === 'Escape' && S.view !== 'list' && S.view !== 'locked' && !document.querySelector(':popover-open')) show('list');
+    if (event.key !== 'Escape' || document.querySelector(':popover-open, dialog[open]')) return;
+    if (S.view === 'new') { event.preventDefault(); leaveForm(); }
+    else if (S.view === 'detail' || S.view === 'generator') show('list');
   }
 
   function render() {
     root.removeEventListener('keydown', onEscape);
-    ({ list: renderList, locked: renderLocked, detail: renderDetail, generator: renderGenerator })[S.view]();
+    ({ list: renderList, locked: renderLocked, empty: renderEmpty, detail: renderDetail, new: renderNew, generator: renderGenerator })[S.view]();
   }
 
   Kit.onState(state => {
-    Object.assign(S, { view: 'list', site: 'mail.example.com', query: '', vault: null, item: DEMO.items.find(item => item.id === 'mail'), pending: state === 'locked-save', paired: state === 'locked-paired' });
+    const item = id => DEMO.items.find(entry => entry.id === id);
+    item('mail').match = state === 'exact' ? 'exact' : 'site';
+    item('mail-work').match = 'exact';
+    Object.assign(S, { view: 'list', site: 'mail.example.com', query: '', vault: null, item: item('mail'), pending: state === 'locked-save', paired: state === 'locked-paired', never: state === 'never-site', missing: state === 'new-login-error',
+      notice: { 'saved-unlock': 'saved', 'update-unlock': 'update' }[state] || null });
     if (state.startsWith('locked')) S.view = 'locked';
+    if (state === 'no-vault') S.view = 'empty';
+    if (state.startsWith('new-login')) Object.assign(S, { view: 'new', site: 'exampledocs.example' });
+    if (state === 'exact') S.view = 'detail';
+    if (state === 'exact-other') Object.assign(S, { view: 'detail', site: 'accounts.example.com', item: item('mail-work') });
     if (state === 'subdomain') S.site = 'accounts.example.com';
     if (state === 'search') S.query = 'exam';
     if (state === 'no-results') S.query = 'zebra';
-    if (state === 'no-match') S.site = 'docs.example.org';
+    if (state === 'no-match') S.site = 'exampledocs.example';
     if (state === 'detail') S.view = 'detail';
-    if (state === 'mismatch') Object.assign(S, { view: 'detail', item: DEMO.items.find(item => item.id === 'bank') });
+    if (state === 'mismatch') Object.assign(S, { view: 'detail', item: item('bank') });
     if (state === 'generator') S.view = 'generator';
     render();
   });

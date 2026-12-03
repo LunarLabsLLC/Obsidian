@@ -5,6 +5,10 @@ edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
 
+[lib]
+name = "obsidian_cli"
+path = "src/lib.rs"
+
 [[bin]]
 name = "obsidian"
 path = "src/main.rs"

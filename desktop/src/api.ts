@@ -1,0 +1,173 @@
+import { invoke } from '@tauri-apps/api/core';
+import { listen } from '@tauri-apps/api/event';
+
+export type ErrorCode =
+  | 'locked'
+  | 'no-vault'
+  | 'wrong-password'
+  | 'needs-secret-key'
+  | 'bad-secret-key'
+  | 'refused'
+  | 'unreachable'
+  | 'invalid'
+  | 'failed';
+
+export interface AppError {
+  code: ErrorCode;
+  message?: string;
+}
+
+export interface Status {
+  exists: boolean;
+  unlocked: boolean;
+  email: string | null;
+  server: string | null;
+  protection: 'password-only' | 'keystore';
+  autoLockMinutes: number;
+}
+
+export interface Kit {
+  account: string;
+  secretKey: string;
+  recoveryKey: string;
+  email: string | null;
+  server: string | null;
+}
+
+export interface VaultView {
+  id: string;
+  name: string;
+  personal: boolean;
+}
+
+export interface ItemSummary {
+  handle: number;
+  vault: string;
+  kind: string;
+  title: string;
+  sub: string;
+  host: string | null;
+  favourite: boolean;
+  copyable: string[];
+  tags: string[];
+  created: number;
+  updated: number;
+  trashed: boolean;
+}
+
+export interface Snapshot {
+  vaults: VaultView[];
+  items: ItemSummary[];
+  linked: boolean;
+}
+
+export interface FieldView {
+  name: string;
+  kind: string;
+  concealed: boolean;
+  value: string | null;
+  section: string | null;
+}
+
+export interface Detail extends ItemSummary {
+  fields: FieldView[];
+  versions: number;
+}
+
+export interface Code {
+  code: string;
+  remaining: number;
+  period: number;
+}
+
+export interface FieldInput {
+  name: string;
+  kind: string;
+  value: string | null;
+}
+
+export interface ItemInput {
+  handle: number | null;
+  vault: string;
+  kind: string;
+  title: string;
+  fields: FieldInput[];
+}
+
+export type GeneratorOptions =
+  | { kind: 'password'; length: number; upper: boolean; digits: boolean; symbols: boolean }
+  | { kind: 'passphrase'; words: number; capitalise: boolean; number: boolean };
+
+export interface Generated {
+  value: string;
+  score: number;
+}
+
+export interface Strength {
+  score: number;
+  tooShort: boolean;
+  meetsPolicy: boolean;
+}
+
+export interface Synced {
+  server: string;
+  items: number;
+}
+
+export interface ImportPreview {
+  file: string;
+  format: string | null;
+  needsPassword: boolean;
+  kinds: { kind: string; count: number; withCode: number }[];
+  total: number;
+  duplicates: number;
+  skipped: number;
+  warnings: number;
+}
+
+export function isAppError(value: unknown): value is AppError {
+  return typeof value === 'object' && value !== null && 'code' in value;
+}
+
+export function errorCode(value: unknown): ErrorCode {
+  return isAppError(value) ? value.code : 'failed';
+}
+
+export function errorText(value: unknown): string {
+  if (!isAppError(value)) return String(value);
+  const text = value.message ?? '';
+  return text ? text[0].toUpperCase() + text.slice(1) + (/[.!?]$/.test(text) ? '' : '.') : 'Something went wrong.';
+}
+
+export const api = {
+  status: () => invoke<Status>('status'),
+  createAccount: (password: string, server: string | null, email: string | null) =>
+    invoke<Kit>('create_account', { password, server, email }),
+  confirmKit: () => invoke<void>('confirm_kit'),
+  saveKit: () => invoke<boolean>('save_kit'),
+  unlock: (password: string, secretKey: string | null) => invoke<void>('unlock', { password, secretKey }),
+  lock: () => invoke<void>('lock'),
+  touch: () => invoke<void>('touch'),
+  snapshot: () => invoke<Snapshot>('snapshot'),
+  detail: (handle: number) => invoke<Detail>('item_detail', { handle }),
+  reveal: (handle: number, field: string) => invoke<string>('reveal', { handle, field }),
+  copy: (handle: number, field: string) => invoke<number>('copy_field', { handle, field }),
+  copyText: (text: string) => invoke<number>('copy_text', { text }),
+  totp: (handle: number) => invoke<Code>('totp', { handle }),
+  saveItem: (item: ItemInput) => invoke<number>('save_item', { item }),
+  trash: (handles: number[]) => invoke<void>('trash_items', { handles }),
+  restore: (handle: number) => invoke<void>('restore_item', { handle }),
+  deleteForever: (handle: number) => invoke<void>('delete_forever', { handle }),
+  setFavourite: (handle: number, favourite: boolean) => invoke<void>('set_favourite', { handle, favourite }),
+  createVault: (name: string) => invoke<string>('create_vault', { name }),
+  generate: (options: GeneratorOptions) => invoke<Generated>('generate', { options }),
+  strength: (password: string) => invoke<Strength>('strength', { password }),
+  signIn: (server: string, email: string, password: string, secretKey: string) =>
+    invoke<void>('sign_in', { server, email, password, secretKey }),
+  syncNow: () => invoke<Synced | null>('sync_now'),
+  importPick: (password: string | null = null) => invoke<ImportPreview | null>('import_pick', { password }),
+  importApply: (vault: string) => invoke<number>('import_apply', { vault }),
+  exportVault: (password: string) => invoke<number | null>('export_vault', { password }),
+  setAutoLock: (minutes: number) => invoke<void>('set_auto_lock', { minutes }),
+  onLocked: (handler: () => void) => listen('locked', handler)
+};
