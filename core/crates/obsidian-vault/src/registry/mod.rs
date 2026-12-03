@@ -933,9 +933,14 @@ fn signed_message(body: &[u8]) -> Vec<u8> {
 
 pub(crate) fn server_url(url: &str) -> Result<(), VaultError> {
     const MAX_SERVER_URL: usize = 2048;
-    let rest = url
-        .strip_prefix("https://")
-        .ok_or(VaultError::InvalidField)?;
+    let (rest, secure) = match url.strip_prefix("https://") {
+        Some(rest) => (rest, true),
+        None => (
+            url.strip_prefix("http://")
+                .ok_or(VaultError::InvalidField)?,
+            false,
+        ),
+    };
     if rest.is_empty()
         || url.len() > MAX_SERVER_URL
         || rest.contains(['@', '#', '?', ' '])
@@ -956,7 +961,15 @@ pub(crate) fn server_url(url: &str) -> Result<(), VaultError> {
     } else if authority.split(':').next().is_none_or(str::is_empty) {
         return Err(VaultError::InvalidField);
     }
-    Ok(())
+    let host = match authority.split_once(']') {
+        Some((host, _)) => &authority[..=host.len()],
+        None => authority.split(':').next().unwrap_or(authority),
+    };
+    if secure || ["127.0.0.1", "localhost", "[::1]"].contains(&host) {
+        Ok(())
+    } else {
+        Err(VaultError::InvalidField)
+    }
 }
 
 fn sealed_keyring(wire: &WireFields) -> Result<SealedKeyring, VaultError> {
@@ -2702,6 +2715,7 @@ mod tests {
         for url in [
             "local",
             "http://sync.example.com/obsidian",
+            "http://127.0.0.1.example.com",
             "https://",
             "https://user@sync.example.com/obsidian",
             "https://sync.example.com/obsidian?x",
@@ -2726,6 +2740,17 @@ mod tests {
             .append(
                 EntryKind::Server {
                     url: "https://[2001:db8::1]:8443/obsidian".to_owned(),
+                    receipt_key: receipt_signing_key(),
+                },
+                Signer::Device(FIRST),
+                &[&keys.first],
+            )
+            .unwrap();
+        genesis(&keys, LOCAL_SERVER)
+            .0
+            .append(
+                EntryKind::Server {
+                    url: "http://127.0.0.1:8080".to_owned(),
                     receipt_key: receipt_signing_key(),
                 },
                 Signer::Device(FIRST),

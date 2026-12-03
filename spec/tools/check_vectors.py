@@ -289,6 +289,29 @@ def check_password_identity():
     expect("password identity: ciphertext length", len(fields["ct"]), 2 * 32 + 16)
 
 
+def check_sign_in_identity():
+    vectors = load("sign-in-identity.json")
+    device, account = unhex(vectors["device_id_hex"]), unhex(vectors["account_id_hex"])
+    aad = {
+        "v": 1,
+        "kind": "sign-in-identity",
+        "epoch": vectors["epoch"],
+        "label": "obsidian/v1/sign-in-identity",
+        "suite": 1,
+        "device": device,
+        "account": account,
+    }
+    expect("sign-in identity: aad", encode(aad), unhex(vectors["aad_hex"]))
+    sealed = unhex(vectors["sealed_hex"])
+    canonical("sign-in identity: canonical", sealed)
+    fields = decode(sealed)
+    expect("sign-in identity: fields", sorted(fields), ["account", "ct", "device", "epoch", "nonce", "suite", "v"])
+    expect("sign-in identity: version", (fields["v"], fields["suite"], fields["epoch"]), (1, 1, vectors["epoch"]))
+    expect("sign-in identity: ids", (fields["device"], fields["account"]), (device, account))
+    expect("sign-in identity: nonce", fields["nonce"], unhex(vectors["nonce_hex"]))
+    expect("sign-in identity: ciphertext length", len(fields["ct"]), 2 * 32 + 16)
+
+
 def check_commits():
     vectors = load("commit.json")
     vault = unhex(vectors["vault_id_hex"])
@@ -1162,6 +1185,7 @@ def main():
     check_device_slots()
     check_password_normalization()
     check_password_identity()
+    check_sign_in_identity()
     check_commits()
     check_key_wrap()
     check_subkeys()

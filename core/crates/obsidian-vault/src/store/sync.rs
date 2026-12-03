@@ -88,21 +88,21 @@ impl SyncRecord {
 }
 
 #[derive(Clone)]
-struct SyncVault {
+pub(super) struct SyncVault {
     head: Commit,
     records: BTreeMap<ItemId, SyncRecord>,
 }
 
 #[derive(Clone)]
 pub struct SyncState {
-    registry: Registry,
-    entries: Vec<Vec<u8>>,
-    vaults: BTreeMap<VaultId, SyncVault>,
-    device: DeviceId,
-    checkpoint: Option<Hash>,
-    registry_receipt: Option<Receipt>,
-    receipts: BTreeMap<VaultId, Receipt>,
-    received: BTreeMap<VaultId, Vec<Commit>>,
+    pub(super) registry: Registry,
+    pub(super) entries: Vec<Vec<u8>>,
+    pub(super) vaults: BTreeMap<VaultId, SyncVault>,
+    pub(super) device: DeviceId,
+    pub(super) checkpoint: Option<Hash>,
+    pub(super) registry_receipt: Option<Receipt>,
+    pub(super) receipts: BTreeMap<VaultId, Receipt>,
+    pub(super) received: BTreeMap<VaultId, Vec<Commit>>,
 }
 
 impl VaultStore {
@@ -315,6 +315,12 @@ impl SyncSigner<'_> {
     }
 }
 
+impl VaultStore {
+    pub fn linked_server(&self) -> Option<&str> {
+        self.registry.receipt_key().map(|_| self.registry.server())
+    }
+}
+
 impl SyncState {
     pub fn server_pin(&self) -> Option<(&str, VerifyingKey)> {
         Some((self.registry.server(), self.registry.receipt_key()?))
@@ -340,6 +346,45 @@ impl SyncState {
         epoch: u64,
         user_key: &SymmetricKey,
     ) -> Result<Self, VaultError> {
+        Self::verify_joined_registry(
+            entries,
+            pin,
+            account,
+            identity,
+            epoch,
+            user_key,
+            Via::Pairing,
+        )
+    }
+
+    pub fn verify_sign_in_join(
+        entries: Vec<Vec<u8>>,
+        pin: (u64, Hash),
+        account: AccountId,
+        identity: (DeviceId, VerifyingKey, SealingPublicKey),
+        epoch: u64,
+        user_key: &SymmetricKey,
+    ) -> Result<Self, VaultError> {
+        Self::verify_joined_registry(
+            entries,
+            pin,
+            account,
+            identity,
+            epoch,
+            user_key,
+            Via::PasswordCredential,
+        )
+    }
+
+    fn verify_joined_registry(
+        entries: Vec<Vec<u8>>,
+        pin: (u64, Hash),
+        account: AccountId,
+        identity: (DeviceId, VerifyingKey, SealingPublicKey),
+        epoch: u64,
+        user_key: &SymmetricKey,
+        via: Via,
+    ) -> Result<Self, VaultError> {
         let (device, dsk, dek) = identity;
         let registry = Registry::from_entries(entries.iter().map(Vec::as_slice))?;
         let last = RegistryEntry::from_cbor(entries.last().ok_or(VaultError::NotFound)?)?;
@@ -359,7 +404,7 @@ impl SyncState {
                     device,
                     key: dsk,
                     encryption: Some(dek),
-                    via: Via::Pairing,
+                    via,
                 })
             || registry
                 .vaults()
@@ -442,7 +487,7 @@ impl SyncState {
                 EntryKind::VaultAdd { .. }
                     | EntryKind::VaultDelete { .. }
                     | EntryKind::AddDevice {
-                        via: Via::Pairing,
+                        via: Via::Pairing | Via::PasswordCredential,
                         ..
                     }
             )
@@ -1083,7 +1128,7 @@ impl VaultStore {
                         RegistryEntry::from_cbor(state.entries.last().ok_or(VaultError::Stale)?)?
                             .kind,
                         EntryKind::AddDevice {
-                            via: Via::Pairing,
+                            via: Via::Pairing | Via::PasswordCredential,
                             ..
                         }
                     )
