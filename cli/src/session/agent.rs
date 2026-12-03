@@ -14,6 +14,7 @@ use crate::commands::init::read_secret_key;
 use crate::commands::{Secrets, execute};
 use crate::error::CliError;
 use crate::paths::{Paths, private_dir};
+use crate::secret::SecretJson;
 use crate::secret::prompt::stdin_line;
 
 pub fn run(timeout: u64) -> std::process::ExitCode {
@@ -92,14 +93,13 @@ fn serve(paths: &Paths, listener: &UnixListener, store: VaultStore, timeout: Dur
             continue;
         };
         let Request { argv, secrets } = request;
-        let secrets = Zeroizing::new(secrets);
         let mut held = store
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let Some(vault) = held.as_mut() else {
             return;
         };
-        let (response, stop) = handle(&argv, vault, &secrets);
+        let (response, stop) = handle(&argv, vault, secrets);
         let _ = send(&mut stream, &response);
         if let Ok(mut at) = last_used.lock() {
             *at = Instant::now();
@@ -112,11 +112,12 @@ fn serve(paths: &Paths, listener: &UnixListener, store: VaultStore, timeout: Dur
     }
 }
 
-fn handle(argv: &[String], store: &mut VaultStore, secrets: &[String]) -> (Response, bool) {
-    let mut secrets: Secrets = secrets
-        .iter()
-        .map(|secret| Zeroizing::new(secret.clone()))
-        .collect();
+fn handle(
+    argv: &[String],
+    store: &mut VaultStore,
+    secrets: Vec<Zeroizing<String>>,
+) -> (Response, bool) {
+    let mut secrets: Secrets = secrets.into();
     let cli = match Cli::try_parse_from(argv) {
         Ok(cli) => cli,
         Err(error) => return (failure(error.to_string()), false),
@@ -124,8 +125,8 @@ fn handle(argv: &[String], store: &mut VaultStore, secrets: &[String]) -> (Respo
     if matches!(cli.command, Command::Lock) {
         return (
             Response {
-                text: "Locked\n".to_owned(),
-                json: serde_json::json!({"locked": true}),
+                text: Zeroizing::new("Locked\n".to_owned()),
+                json: SecretJson(serde_json::json!({"locked": true})),
                 error: None,
                 copy: None,
             },
@@ -135,10 +136,10 @@ fn handle(argv: &[String], store: &mut VaultStore, secrets: &[String]) -> (Respo
     match execute(&cli.command, store, &mut secrets) {
         Ok(reply) => (
             Response {
-                text: reply.text.to_string(),
+                text: reply.text,
                 json: reply.json,
                 error: None,
-                copy: reply.copy.map(|copy| copy.to_string()),
+                copy: reply.copy,
             },
             false,
         ),
@@ -148,8 +149,8 @@ fn handle(argv: &[String], store: &mut VaultStore, secrets: &[String]) -> (Respo
 
 fn failure(error: String) -> Response {
     Response {
-        text: String::new(),
-        json: serde_json::Value::Null,
+        text: Zeroizing::default(),
+        json: SecretJson::default(),
         error: Some(error),
         copy: None,
     }

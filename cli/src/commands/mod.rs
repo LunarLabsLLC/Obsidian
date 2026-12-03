@@ -13,10 +13,11 @@ use zeroize::Zeroizing;
 
 use crate::args::{Command, ServerCommand, VaultCommand};
 use crate::error::CliError;
+use crate::secret::SecretJson;
 
 pub struct Reply {
     pub text: Zeroizing<String>,
-    pub json: Value,
+    pub json: SecretJson,
     pub copy: Option<Zeroizing<String>>,
 }
 
@@ -24,7 +25,7 @@ impl Reply {
     pub fn new(text: String, json: Value) -> Self {
         Self {
             text: Zeroizing::new(text),
-            json,
+            json: SecretJson(json),
             copy: None,
         }
     }
