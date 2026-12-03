@@ -418,6 +418,9 @@ select.input {
 
 .switch:checked { border-color: var(--color-accent-default); background: var(--color-accent-default); }
 .switch:checked::before { translate: 12px 0; background: var(--color-text-on-accent); }
+.switch:disabled { border-color: var(--color-border-default); cursor: not-allowed; }
+.switch:disabled::before { background: var(--color-text-disabled); }
+.switch:checked:disabled { border-color: var(--color-bg-selected); background: var(--color-bg-selected); }
 
 .option {
   display: flex;
@@ -430,6 +433,17 @@ select.input {
 .option:has(> .stack) { align-items: flex-start; padding: var(--space-4) 0; }
 .option:has(> .stack) > input { margin-top: 2px; }
 .option:has(> input:disabled) > .stack > :first-child { color: var(--color-text-secondary); }
+
+.page { display: flex; flex-direction: column; gap: var(--space-16); max-width: 720px; margin-inline: auto; padding: var(--space-32) var(--space-32) var(--space-48); }
+.page__head { display: flex; flex-direction: column; gap: var(--space-4); }
+.page__crumb { color: var(--color-text-secondary); font: var(--type-label); }
+.page .section-head { color: var(--color-text-secondary); }
+.setting { display: flex; align-items: center; gap: var(--space-16); min-height: 56px; padding: var(--space-8) 0; border-bottom: 1px solid var(--color-border-default); }
+.setting > .icon { flex: none; color: var(--color-text-secondary); }
+.setting__body { display: flex; flex: 1; flex-direction: column; gap: 2px; min-width: 0; }
+.setting__title { font: var(--type-body); font-weight: var(--font-weight-medium); }
+.setting__desc { color: var(--color-text-secondary); font: var(--type-body-sm); }
+.setting__body > .btn { align-self: flex-start; margin-top: var(--space-4); }
 
 .segmented {
   display: inline-flex;
@@ -569,7 +583,7 @@ select.input {
 
 .banner > .icon { margin-top: 2px; color: var(--st-fg); }
 .banner strong { font-weight: var(--font-weight-semibold); }
-.banner a { color: inherit; }
+.banner a, .banner .link-btn { color: inherit; }
 
 .tile {
   display: inline-grid;

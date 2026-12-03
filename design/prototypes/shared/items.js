@@ -24,8 +24,10 @@
   }
 
   function recency(iso) {
-    const days = (NOW - new Date(iso)) / 86400000;
-    return days < 0.7 ? 'Today' : days < 7 ? 'Last 7 days' : days < 30 ? 'Last 30 days' : days < 365 ? 'Earlier this year' : 'Older';
+    const then = new Date(iso);
+    const days = (NOW - then) / 86400000;
+    if (then.toDateString() === NOW.toDateString()) return 'Today';
+    return days < 7 ? 'Last 7 days' : days < 30 ? 'Last 30 days' : then.getFullYear() === NOW.getFullYear() ? 'Earlier this year' : 'Older';
   }
 
   function marker(glyph, label, filled) {

@@ -1,0 +1,70 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { api, type Status } from './api';
+import { Onboarding } from './flows/Onboarding';
+import { SignIn } from './flows/SignIn';
+import { Unlock } from './flows/Unlock';
+import { closeOverlays, OverlayHost } from './kit/overlay';
+import { Vault } from './vault/Vault';
+
+type Screen = 'loading' | 'onboarding' | 'signin' | 'unlock' | 'vault';
+
+const TOUCH_EVERY = 15000;
+
+export function App() {
+  const [screen, setScreen] = useState<Screen>('loading');
+  const [status, setStatus] = useState<Status | null>(null);
+  const [session, setSession] = useState(0);
+  const touched = useRef(0);
+
+  const refresh = useCallback(async () => {
+    const next = await api.status();
+    setStatus(next);
+    return next;
+  }, []);
+
+  const route = useCallback(async () => {
+    const next = await refresh();
+    setScreen(!next.exists ? 'onboarding' : next.unlocked ? 'vault' : 'unlock');
+  }, [refresh]);
+
+  const locked = useCallback(() => {
+    closeOverlays();
+    setSession(n => n + 1);
+    void route();
+  }, [route]);
+
+  useEffect(() => {
+    void route();
+    const stop = api.onLocked(locked);
+    return () => {
+      void stop.then(unlisten => unlisten());
+    };
+  }, [route, locked]);
+
+  useEffect(() => {
+    if (screen !== 'vault') return;
+    const activity = () => {
+      const now = Date.now();
+      if (now - touched.current < TOUCH_EVERY) return;
+      touched.current = now;
+      void api.touch();
+    };
+    const events = ['keydown', 'pointerdown', 'wheel'] as const;
+    for (const name of events) addEventListener(name, activity, { passive: true });
+    return () => {
+      for (const name of events) removeEventListener(name, activity);
+    };
+  }, [screen]);
+
+  return (
+    <>
+      {screen === 'onboarding' && <Onboarding onSignIn={() => setScreen('signin')} onDone={() => void route()} />}
+      {screen === 'signin' && <SignIn onCreate={() => setScreen('onboarding')} onDone={() => void route()} />}
+      {screen === 'unlock' && status && <Unlock status={status} onUnlocked={() => void route()} />}
+      {screen === 'vault' && status && (
+        <Vault key={session} status={status} onStatus={() => void refresh()} onLock={locked} />
+      )}
+      <OverlayHost />
+    </>
+  );
+}

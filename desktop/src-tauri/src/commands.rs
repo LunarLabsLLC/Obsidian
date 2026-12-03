@@ -1,0 +1,367 @@
+use obsidian_generator::{MASTER_PASSWORD_POLICY, PassphraseOptions, PasswordOptions};
+use serde::{Deserialize, Serialize};
+use tauri::{AppHandle, Emitter, Manager};
+use tauri_plugin_dialog::{DialogExt, FileDialogBuilder};
+use zeroize::Zeroizing;
+
+use crate::error::{AppError, AppResult};
+use crate::platform::clipboard;
+use crate::sync::server::Synced;
+use crate::transfer::import::Preview;
+use crate::vault::Session;
+use crate::vault::account::{KitView, Status};
+use crate::vault::items::{Code, Detail, ItemInput, Snapshot};
+
+fn file_dialog(app: &AppHandle) -> FileDialogBuilder<tauri::Wry> {
+    let start = app.path().document_dir().or_else(|_| app.path().home_dir());
+    match start {
+        Ok(dir) => app.dialog().file().set_directory(dir),
+        Err(_) => app.dialog().file(),
+    }
+}
+
+async fn run<T: Send + 'static>(
+    app: AppHandle,
+    work: impl FnOnce(&AppHandle, &Session) -> AppResult<T> + Send + 'static,
+) -> AppResult<T> {
+    app.state::<Session>().touch();
+    observe(app, work).await
+}
+
+async fn observe<T: Send + 'static>(
+    app: AppHandle,
+    work: impl FnOnce(&AppHandle, &Session) -> AppResult<T> + Send + 'static,
+) -> AppResult<T> {
+    tauri::async_runtime::spawn_blocking(move || work(&app, &app.state::<Session>()))
+        .await
+        .map_err(|error| AppError::Failed(error.to_string()))?
+}
+
+pub fn lock_now(app: &AppHandle) {
+    if app.state::<Session>().lock() {
+        let _ = app.emit("locked", ());
+    }
+}
+
+#[tauri::command]
+pub async fn status(app: AppHandle) -> AppResult<Status> {
+    observe(app, |_, session| Ok(session.status())).await
+}
+
+#[tauri::command]
+pub async fn create_account(
+    app: AppHandle,
+    password: Zeroizing<String>,
+    server: Option<String>,
+    email: Option<String>,
+) -> AppResult<KitView> {
+    let filled = |value: Option<String>| value.filter(|value| !value.trim().is_empty());
+    let (server, email) = (filled(server), filled(email));
+    run(app, move |_, session| {
+        session.create_account(&password, server.as_deref(), email.as_deref())
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn confirm_kit(app: AppHandle) -> AppResult<()> {
+    run(app, |_, session| session.confirm_kit()).await
+}
+
+#[tauri::command]
+pub async fn save_kit(app: AppHandle) -> AppResult<bool> {
+    run(app, |app, session| {
+        let text = session.kit_text()?;
+        let Some(path) = file_dialog(app)
+            .set_file_name("obsidian-recovery-kit.txt")
+            .blocking_save_file()
+            .and_then(|path| path.into_path().ok())
+        else {
+            return Ok(false);
+        };
+        crate::platform::files::write_private(&path, text.as_bytes(), true)?;
+        Ok(true)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn unlock(
+    app: AppHandle,
+    password: Zeroizing<String>,
+    secret_key: Option<Zeroizing<String>>,
+) -> AppResult<()> {
+    run(app, move |_, session| {
+        session.unlock(&password, secret_key.as_deref().map(String::as_str))
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn lock(app: AppHandle) -> AppResult<()> {
+    lock_now(&app);
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn touch(app: AppHandle) -> AppResult<()> {
+    app.state::<Session>().touch();
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn snapshot(app: AppHandle) -> AppResult<Snapshot> {
+    run(app, |_, session| session.snapshot()).await
+}
+
+#[tauri::command]
+pub async fn item_detail(app: AppHandle, handle: u32) -> AppResult<Detail> {
+    run(app, move |_, session| session.detail(handle)).await
+}
+
+#[tauri::command]
+pub async fn reveal(app: AppHandle, handle: u32, field: String) -> AppResult<Zeroizing<String>> {
+    run(app, move |_, session| session.reveal(handle, &field)).await
+}
+
+#[tauri::command]
+pub async fn copy_field(app: AppHandle, handle: u32, field: String) -> AppResult<u32> {
+    run(app, move |app, session| {
+        let value = session.field_value(handle, &field)?;
+        app.run_on_main_thread(move || clipboard::copy(value))
+            .map_err(|error| AppError::Failed(error.to_string()))?;
+        Ok(clipboard::CLEAR_AFTER_SECONDS)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn copy_text(app: AppHandle, text: Zeroizing<String>) -> AppResult<u32> {
+    app.run_on_main_thread(move || clipboard::copy(text))
+        .map_err(|error| AppError::Failed(error.to_string()))?;
+    Ok(clipboard::CLEAR_AFTER_SECONDS)
+}
+
+#[tauri::command]
+pub async fn totp(app: AppHandle, handle: u32) -> AppResult<Code> {
+    observe(app, move |_, session| session.totp(handle)).await
+}
+
+#[tauri::command]
+pub async fn save_item(app: AppHandle, item: ItemInput) -> AppResult<u32> {
+    run(app, move |_, session| session.save_item(&item)).await
+}
+
+#[tauri::command]
+pub async fn trash_items(app: AppHandle, handles: Vec<u32>) -> AppResult<()> {
+    run(app, move |_, session| session.trash_items(&handles)).await
+}
+
+#[tauri::command]
+pub async fn restore_item(app: AppHandle, handle: u32) -> AppResult<()> {
+    run(app, move |_, session| session.restore_item(handle)).await
+}
+
+#[tauri::command]
+pub async fn delete_forever(app: AppHandle, handle: u32) -> AppResult<()> {
+    run(app, move |_, session| session.delete_forever(handle)).await
+}
+
+#[tauri::command]
+pub async fn set_favourite(app: AppHandle, handle: u32, favourite: bool) -> AppResult<()> {
+    run(app, move |_, session| {
+        session.set_favourite(handle, favourite)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn create_vault(app: AppHandle, name: String) -> AppResult<String> {
+    run(app, move |_, session| session.create_vault(&name)).await
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum GeneratorOptions {
+    #[serde(rename_all = "camelCase")]
+    Password {
+        length: usize,
+        upper: bool,
+        digits: bool,
+        symbols: bool,
+    },
+    #[serde(rename_all = "camelCase")]
+    Passphrase {
+        words: usize,
+        capitalise: bool,
+        number: bool,
+    },
+}
+
+#[derive(Serialize)]
+pub struct Generated {
+    value: Zeroizing<String>,
+    score: u8,
+}
+
+pub fn meter(password: &str) -> u8 {
+    obsidian_generator::score(password, &[]).max(1)
+}
+
+pub fn generate_value(options: &GeneratorOptions) -> AppResult<Generated> {
+    let value = match options {
+        GeneratorOptions::Password {
+            length,
+            upper,
+            digits,
+            symbols,
+        } => obsidian_generator::password(&PasswordOptions {
+            length: *length,
+            lowercase: true,
+            uppercase: *upper,
+            digits: *digits,
+            symbols: *symbols,
+            exclude_ambiguous: false,
+            exclude: String::new(),
+            require_each_class: true,
+        }),
+        GeneratorOptions::Passphrase {
+            words,
+            capitalise,
+            number,
+        } => obsidian_generator::passphrase(&PassphraseOptions {
+            words: *words,
+            separator: "-".to_owned(),
+            capitalize: *capitalise,
+            include_digit: *number,
+        }),
+    }
+    .map_err(|error| AppError::Invalid(error.to_string()))?;
+    let score = meter(&value);
+    Ok(Generated { value, score })
+}
+
+#[tauri::command]
+pub async fn generate(options: GeneratorOptions) -> AppResult<Generated> {
+    generate_value(&options)
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Strength {
+    score: u8,
+    too_short: bool,
+    meets_policy: bool,
+}
+
+#[tauri::command]
+pub async fn strength(password: Zeroizing<String>) -> AppResult<Strength> {
+    let checked = MASTER_PASSWORD_POLICY.check(&password, &[]);
+    Ok(Strength {
+        score: meter(&password),
+        too_short: matches!(
+            checked,
+            Err(obsidian_generator::PolicyViolation::TooShort { .. })
+        ),
+        meets_policy: checked.is_ok(),
+    })
+}
+
+#[tauri::command]
+pub async fn sign_in(
+    app: AppHandle,
+    server: String,
+    email: String,
+    password: Zeroizing<String>,
+    secret_key: Zeroizing<String>,
+) -> AppResult<()> {
+    run(app, move |_, session| {
+        session.sign_in(&server, &email, &password, &secret_key)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn sync_now(app: AppHandle) -> AppResult<Option<Synced>> {
+    run(app, |_, session| session.sync_now()).await
+}
+
+#[tauri::command]
+pub async fn import_pick(
+    app: AppHandle,
+    password: Option<Zeroizing<String>>,
+) -> AppResult<Option<Preview>> {
+    run(app, move |app, session| {
+        if let Some(password) = password {
+            return session.import_unlock(&password).map(Some);
+        }
+        let Some(path) = file_dialog(app)
+            .add_filter("Export files", &["json", "csv", "zip", "obsidian"])
+            .blocking_pick_file()
+            .and_then(|path| path.into_path().ok())
+        else {
+            return Ok(None);
+        };
+        session.import_read(&path).map(Some)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn import_apply(app: AppHandle, vault: String) -> AppResult<usize> {
+    run(app, move |_, session| session.import_apply(&vault)).await
+}
+
+#[tauri::command]
+pub async fn export_vault(app: AppHandle, password: Zeroizing<String>) -> AppResult<Option<usize>> {
+    run(app, move |app, session| {
+        if !session.is_unlocked() {
+            return Err(AppError::Locked);
+        }
+        let Some(path) = file_dialog(app)
+            .set_file_name("obsidian-export.json")
+            .blocking_save_file()
+            .and_then(|path| path.into_path().ok())
+        else {
+            return Ok(None);
+        };
+        session.export_to(&path, &password).map(Some)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn set_auto_lock(app: AppHandle, minutes: u32) -> AppResult<()> {
+    run(app, move |_, session| session.set_auto_lock(minutes)).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::GeneratorOptions;
+
+    #[test]
+    fn generated_values_follow_the_chosen_options() {
+        let generated = super::generate_value(&GeneratorOptions::Password {
+            length: 24,
+            upper: false,
+            digits: true,
+            symbols: false,
+        })
+        .unwrap();
+        assert_eq!(generated.value.len(), 24);
+        assert!(
+            generated
+                .value
+                .chars()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+        );
+        assert!(generated.score >= 3);
+        let phrase = super::generate_value(&GeneratorOptions::Passphrase {
+            words: 5,
+            capitalise: false,
+            number: false,
+        })
+        .unwrap();
+        assert_eq!(phrase.value.split('-').count(), 5);
+    }
+}
