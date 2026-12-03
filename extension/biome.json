@@ -1,0 +1,7 @@
+{
+  "$schema": "https://biomejs.dev/schemas/2.6.8/schema.json",
+  "files": { "includes": ["**", "!target", "!dist", "!node_modules", "!**/*.dat", "!test/unit/test_psl.txt"] },
+  "formatter": { "indentStyle": "space", "lineWidth": 140 },
+  "linter": { "rules": { "preset": "recommended" } },
+  "assist": { "enabled": true }
+}
