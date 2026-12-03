@@ -1,0 +1,38 @@
+[workspace]
+
+[package]
+name = "obsidian-s5"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.99"
+publish = false
+default-run = "obsidian-s5"
+
+[build-dependencies]
+tauri-build = { version = "2.7.6", features = [] }
+
+[dependencies]
+obsidian-crypto = { path = "../../core/crates/obsidian-crypto" }
+obsidian-model = { path = "../../core/crates/obsidian-model" }
+obsidian-vault = { path = "../../core/crates/obsidian-vault" }
+tauri = { version = "2.12.7", features = ["tray-icon", "image-png"] }
+oo7 = { version = "0.7.3", default-features = false, features = ["tokio", "native_crypto"] }
+gtk = "0.18.2"
+serde = { version = "1.0.229", features = ["derive"] }
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "time"] }
+x11rb = { version = "0.13", features = ["xtest"] }
+zeroize = "1.9.2"
+wayland-client = "0.31.15"
+wayland-protocols-plasma = { version = "0.3.12", features = ["client"] }
+
+[profile.dev]
+debug = false
+
+[profile.dev.package.argon2]
+opt-level = 3
+
+[profile.dev.package.blake2]
+opt-level = 3
+
+[profile.release]
+strip = true

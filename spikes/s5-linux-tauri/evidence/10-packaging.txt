@@ -1,0 +1,28 @@
+    Finished `release` profile [optimized] target(s) in 2m 09s
+       Built application at: $S/target/release/obsidian-s5
+        Info Patching $S/target/release/obsidian-s5 with bundle type information: appimage
+    Bundling obsidian-s5_0.0.0_amd64.AppImage ($S/target/release/bundle/appimage/obsidian-s5_0.0.0_amd64.AppImage)
+    Finished 1 bundle at:
+        $S/target/release/bundle/appimage/obsidian-s5_0.0.0_amd64.AppImage (107.80 MiB)
+exit=0
+113035768 target/release/bundle/appimage/obsidian-s5_0.0.0_amd64.AppImage
+
+# flatpak build-init/build-finish/build-export/build-bundle (no flatpak-builder)
+5297720 obsidian-s5.flatpak
+binary max GLIBC symbol: GLIBC_2.39
+
+# Flatpak run on Wayland
+T0 1796259826332
+SPIKE 1796259826598 main 2
+SPIKE 1796259826927 display gdk=Some("GdkWaylandDisplay") WAYLAND_DISPLAY=Some("s5-wl") DISPLAY=None
+SPIKE 1796259826928 webkit-loaded Some("/usr/lib/x86_64-linux-gnu/libwebkit2gtk-4.1.so.0.24.4")
+SPIKE 1796259827188 ready unlock screen interactive
+SPIKE 1796259828597 unlock-request len=15
+SPIKE 1796259828734 unlock-ok items=1000 ms=136
+SPIKE 1796259829234 clipboard-set accepted=true clear_after_s=6
+SPIKE 1796259829800 clipboard-served target=x-kde-passwordManagerHint
+SPIKE 1796259835180 clipboard-ownership-lost source released
+SPIKE 1796259835180 clipboard-cleared still owned the selection
+types: text/plain text/plain;charset=utf-8 text/plain;charset=utf-8 UTF8_STRING x-kde-passwordManagerHint 
+hint: secret
+after deadline: Nothing is copied
