@@ -2053,3 +2053,183 @@ fn a_recovery_waits_out_its_hold_can_be_cancelled_and_then_completes_on_sqlite()
 fn a_recovery_waits_out_its_hold_can_be_cancelled_and_then_completes_on_postgres() {
     on_postgres(linked_recovery_hold);
 }
+
+const WEAK_PASSWORD: &str = "password1";
+const SHARED_PASSWORD: &str = "orbit-lantern-quarry-71";
+
+fn hashes() -> Vec<(&'static str, String)> {
+    use sha1::Digest;
+    [ITEM_PASSWORD, WEAK_PASSWORD, SHARED_PASSWORD]
+        .into_iter()
+        .map(|password| {
+            let digest = sha1::Sha1::digest(password.as_bytes());
+            (password, data_encoding::HEXUPPER.encode(&digest))
+        })
+        .collect()
+}
+
+struct RangeServer {
+    url: String,
+    requests: std::sync::Arc<std::sync::Mutex<Vec<Vec<u8>>>>,
+}
+
+fn range_server() -> RangeServer {
+    use std::io::Read;
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let requests = std::sync::Arc::<std::sync::Mutex<Vec<Vec<u8>>>>::default();
+    let seen = std::sync::Arc::clone(&requests);
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let mut stream = stream.unwrap();
+            let mut raw = Vec::new();
+            let mut chunk = [0; 1024];
+            while !raw.windows(4).any(|window| window == b"\r\n\r\n") {
+                let read = stream.read(&mut chunk).unwrap();
+                if read == 0 {
+                    break;
+                }
+                raw.extend_from_slice(&chunk[..read]);
+            }
+            let path = String::from_utf8_lossy(&raw)
+                .split(' ')
+                .nth(1)
+                .unwrap_or_default()
+                .to_owned();
+            let mut body = String::from("0018A45C4D1DEF81644B54AB7F969B88D65:3\r\n");
+            for (password, hash) in hashes() {
+                if path == format!("/range/{}", &hash[..5]) {
+                    let count = if password == WEAK_PASSWORD { 42 } else { 0 };
+                    body.push_str(&format!("{}:{count}\r\n", &hash[5..]));
+                }
+            }
+            body.push_str("00D4F6E8FA6EECAD2A3AA415EEC418D38EC:0\r\n");
+            seen.lock().unwrap().push(raw);
+            write!(
+                stream,
+                "HTTP/1.1 200 OK\r\ncontent-type: text/plain\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                body.len()
+            )
+            .unwrap();
+        }
+    });
+    RangeServer { url, requests }
+}
+
+fn add_login(home: &Home, title: &str, password: &str) -> String {
+    let added = home.json(
+        &[
+            "--password-stdin",
+            "item",
+            "add",
+            "--title",
+            title,
+            "--password",
+        ],
+        &format!("{PASSWORD}\n{password}\n"),
+    );
+    added["id"].as_str().unwrap().to_owned()
+}
+
+fn ids(rows: &serde_json::Value) -> Vec<&str> {
+    rows.as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["id"].as_str().unwrap())
+        .collect()
+}
+
+#[test]
+fn the_security_report_and_breach_check_keep_passwords_on_the_device() {
+    let home = Home::new();
+    home.init();
+    let canary = add_demo(&home);
+    let shop = add_login(&home, "Shop", WEAK_PASSWORD);
+    let router = add_login(&home, "Router", SHARED_PASSWORD);
+    let television = add_login(&home, "Television", SHARED_PASSWORD);
+    home.with_password(&["unlock"], "");
+
+    let report = home.json(&["security", "report"], "");
+    assert_eq!(report["checked"], 4);
+    assert_eq!(ids(&report["weak"]), [shop.as_str()]);
+    let reused = report["reused"].as_array().unwrap();
+    assert_eq!(reused.len(), 1);
+    let mut group = ids(&reused[0]);
+    group.sort_unstable();
+    let mut expected = [router.as_str(), television.as_str()];
+    expected.sort_unstable();
+    assert_eq!(group, expected);
+    let text = home.ok(&["security", "report"], "");
+    assert!(text.contains("Weak (1)") && text.contains("Reused (1 group)"));
+
+    let range = range_server();
+    let offline = home.json(&["security", "breaches", "--source", &range.url], "");
+    assert_eq!(offline["sent"], false);
+    assert_eq!(offline["passwords"], 4);
+    assert_eq!(offline["prefixes"], 3);
+    assert!(range.requests.lock().unwrap().is_empty());
+    let refused = home.run(
+        &[
+            "security",
+            "breaches",
+            "--check",
+            "--source",
+            "http://breach.example",
+        ],
+        "",
+    );
+    assert!(!refused.status.success());
+
+    let checked = home.json(
+        &["security", "breaches", "--check", "--source", &range.url],
+        "",
+    );
+    assert_eq!(checked["sent"], true);
+    assert_eq!(ids(&checked["breached"]), [shop.as_str()]);
+    assert_eq!(checked["breached"][0]["count"], 42);
+    assert!(!ids(&checked["breached"]).contains(&canary.as_str()));
+
+    let requests = range.requests.lock().unwrap().clone();
+    assert_eq!(requests.len(), 3);
+    let mut canaries = Canaries(Vec::new());
+    for (password, hash) in hashes() {
+        canaries.text("password", password);
+        canaries.text("hash", &hash);
+        canaries.text("suffix", &hash[5..]);
+        canaries.add(
+            "digest",
+            &data_encoding::HEXUPPER.decode(hash.as_bytes()).unwrap(),
+        );
+    }
+    canaries.text("title", TITLE);
+    canaries.text("username", USERNAME);
+    canaries.text("url", URL);
+    let mut paths = Vec::new();
+    for raw in requests.iter() {
+        canaries.assert_absent("a range request", raw, &[]);
+        let head = String::from_utf8_lossy(raw).to_lowercase();
+        assert!(head.contains("\r\nadd-padding: true\r\n"), "{head}");
+        paths.push(head.split(' ').nth(1).unwrap().to_owned());
+    }
+    paths.sort_unstable();
+    let mut expected: Vec<String> = hashes()
+        .iter()
+        .map(|(_, hash)| format!("/range/{}", hash[..5].to_lowercase()))
+        .collect();
+    expected.sort_unstable();
+    assert_eq!(paths, expected);
+
+    for output in [
+        text,
+        home.ok(
+            &["security", "breaches", "--check", "--source", &range.url],
+            "",
+        ),
+    ] {
+        canaries.assert_absent(
+            "the output",
+            output.as_bytes(),
+            &["hash", "suffix", "digest"],
+        );
+    }
+}
