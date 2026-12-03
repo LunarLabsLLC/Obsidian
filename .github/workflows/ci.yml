@@ -389,7 +389,7 @@ jobs:
       - name: Trivy filesystem scan
         run: trivy fs --config trivy.yaml .
       - name: Trivy config scan
-        run: trivy config --config trivy.yaml .
+        run: docker run --rm -v "$GITHUB_WORKSPACE:/src:ro" -w /src aquasec/trivy:0.76.2@sha256:8f6bb947dbc528902e11f2f5be52f7b519f6a39d5d148f41166f2040499768fb config --config trivy.yaml .
       - name: Generate SBOM
         run: syft scan dir:. -c .syft.yaml
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
