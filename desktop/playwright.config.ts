@@ -11,7 +11,16 @@ export default defineConfig({
     viewport: { width: 1280, height: 800 },
     trace: 'off'
   },
-  projects: [{ name: 'chromium', use: { ...devices['Desktop Chrome'], viewport: { width: 1280, height: 800 } } }],
+  projects: [
+    {
+      name: 'chromium',
+      use: {
+        ...devices['Desktop Chrome'],
+        viewport: { width: 1280, height: 800 },
+        launchOptions: { executablePath: process.env.OBSIDIAN_E2E_CHROME }
+      }
+    }
+  ],
   webServer: {
     command: 'bunx vite --host 127.0.0.1 --port 1421 --strictPort',
     url: 'http://127.0.0.1:1421',
