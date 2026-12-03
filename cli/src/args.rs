@@ -36,6 +36,10 @@ pub enum Command {
     Lock,
     #[command(subcommand, about = "Change the account password or Secret Key")]
     Account(AccountCommand),
+    #[command(subcommand, about = "Link this vault to a server or sign in from one")]
+    Server(ServerCommand),
+    #[command(about = "Pull and push changes with the linked server")]
+    Sync,
     #[command(subcommand, about = "Create and list vaults")]
     Vault(VaultCommand),
     #[command(subcommand, about = "Add, read, change and delete items")]
@@ -124,6 +128,26 @@ pub enum AccountCommand {
         #[arg(long, help = "Write the recovery kit to this new file (mode 0600)")]
         kit_file: Option<std::path::PathBuf>,
     },
+}
+
+#[derive(Subcommand)]
+pub enum ServerCommand {
+    #[command(about = "Register this account on a server and upload the vault")]
+    Signup {
+        url: String,
+        #[arg(long)]
+        email: String,
+    },
+    #[command(about = "Set up this computer from an account on a server")]
+    Signin {
+        url: String,
+        #[arg(long)]
+        email: String,
+        #[arg(long, help = "Read the Secret Key from this recovery kit file")]
+        kit_file: Option<std::path::PathBuf>,
+    },
+    #[command(about = "Show the linked server and when each vault last synced")]
+    Status,
 }
 
 #[derive(Subcommand)]

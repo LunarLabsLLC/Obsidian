@@ -1,6 +1,7 @@
 mod args;
 mod commands;
 mod error;
+mod net;
 mod paths;
 mod secret;
 mod session;
@@ -13,7 +14,7 @@ use obsidian_vault::{AccountCredential, Unlock, VaultStore};
 use serde_json::json;
 use zeroize::Zeroizing;
 
-use args::{AccountCommand, Cli, Command};
+use args::{AccountCommand, Cli, Command, ServerCommand};
 use commands::{Reply, Secrets};
 use error::CliError;
 use paths::Paths;
@@ -89,17 +90,27 @@ fn run(cli: &Cli) -> Result<Reply, CliError> {
             )),
         },
         Command::Generate { copy, kind } => commands::generate::generate(kind, *copy, cli.json),
+        Command::Server(ServerCommand::Signin {
+            url,
+            email,
+            kit_file,
+        }) => {
+            let password = master_password(cli)?;
+            let secret_key = match kit_file {
+                Some(kit_file) => kit_secret_key(kit_file)?,
+                None => prompt::secret("Secret Key: ", cli.password_stdin)?,
+            };
+            commands::server::signin(&paths, url, email, &password, &secret_key)
+        }
+        Command::Server(ServerCommand::Signup { url, email }) => {
+            initialised(&paths)?;
+            lock_agent(&paths)?;
+            let password = master_password(cli)?;
+            commands::server::signup(&paths, url, email, &password)
+        }
         Command::Account(command) => {
             initialised(&paths)?;
-            if let Some(stream) = client::connect(&paths) {
-                client::call(
-                    stream,
-                    &Request {
-                        argv: vec!["obsidian".to_owned(), "lock".to_owned()],
-                        secrets: Vec::new(),
-                    },
-                )?;
-            }
+            lock_agent(&paths)?;
             let password = master_password(cli)?;
             match command {
                 AccountCommand::ChangePassword => {
@@ -130,6 +141,30 @@ fn run(cli: &Cli) -> Result<Reply, CliError> {
             commands::execute(command, &mut store, &mut secrets)
         }
     }
+}
+
+fn lock_agent(paths: &Paths) -> Result<(), CliError> {
+    if let Some(stream) = client::connect(paths) {
+        client::call(
+            stream,
+            &Request {
+                argv: vec!["obsidian".to_owned(), "lock".to_owned()],
+                secrets: Vec::new(),
+            },
+        )?;
+    }
+    Ok(())
+}
+
+fn kit_secret_key(path: &std::path::Path) -> Result<Zeroizing<String>, CliError> {
+    let text = Zeroizing::new(
+        std::fs::read_to_string(path)
+            .map_err(|_| CliError::Invalid(format!("cannot read {}", path.display())))?,
+    );
+    text.lines()
+        .find_map(|line| line.strip_prefix("Secret Key"))
+        .map(|value| Zeroizing::new(value.trim().to_owned()))
+        .ok_or_else(|| CliError::Invalid(format!("{} has no Secret Key line", path.display())))
 }
 
 fn initialised(paths: &Paths) -> Result<(), CliError> {

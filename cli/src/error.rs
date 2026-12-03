@@ -16,6 +16,8 @@ pub enum CliError {
     Ambiguous(String),
     Invalid(String),
     Agent(String),
+    Server(String),
+    NotLinked,
     Vault(VaultError),
     Io(std::io::Error),
 }
@@ -40,6 +42,11 @@ impl std::fmt::Display for CliError {
             Self::Ambiguous(what) => write!(formatter, "{what} matches more than one item"),
             Self::Invalid(why) => write!(formatter, "{why}"),
             Self::Agent(why) => write!(formatter, "agent: {why}"),
+            Self::Server(why) => write!(formatter, "server: {why}"),
+            Self::NotLinked => write!(
+                formatter,
+                "this vault is not linked to a server; run `obsidian server signup <url> --email <email>`"
+            ),
             Self::Vault(error) => write!(formatter, "{error}"),
             Self::Io(error) => write!(formatter, "{error}"),
         }
@@ -70,5 +77,31 @@ impl From<obsidian_generator::GeneratorError> for CliError {
 impl From<obsidian_model::ModelError> for CliError {
     fn from(error: obsidian_model::ModelError) -> Self {
         Self::Invalid(error.to_string())
+    }
+}
+
+impl From<obsidian_crypto::CryptoError> for CliError {
+    fn from(error: obsidian_crypto::CryptoError) -> Self {
+        Self::Invalid(error.to_string())
+    }
+}
+
+impl From<obsidian_sync::SyncError> for CliError {
+    fn from(error: obsidian_sync::SyncError) -> Self {
+        match error {
+            obsidian_sync::SyncError::WrongCredential => Self::WrongCredentials,
+            error => Self::Server(error.to_string()),
+        }
+    }
+}
+
+impl From<obsidian_sync::session::SessionError> for CliError {
+    fn from(error: obsidian_sync::session::SessionError) -> Self {
+        use obsidian_sync::session::SessionError;
+        match error {
+            SessionError::Sync(error) => error.into(),
+            SessionError::Unreachable => Self::Server("the server cannot be reached".to_owned()),
+            error => Self::Server(error.to_string()),
+        }
     }
 }
