@@ -22,7 +22,7 @@ export default defineConfig({
     }
   ],
   webServer: {
-    command: 'bunx vite --host 127.0.0.1 --port 1421 --strictPort',
+    command: 'bun run dev --host 127.0.0.1 --port 1421 --strictPort',
     url: 'http://127.0.0.1:1421',
     reuseExistingServer: false,
     timeout: 60_000,
