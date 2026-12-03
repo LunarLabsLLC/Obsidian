@@ -2,7 +2,7 @@ use obsidian_crypto::{
     NONCE_LEN, Nonce, Plaintext, Purpose, Suite, SymmetricKey, TAG_LEN, WRAPPED_KEY_LEN,
     unwrap_key, wrap_key,
 };
-use obsidian_model::{ID_LEN, Item, ItemId, MAX_ITEM_LEN, VaultId};
+use obsidian_model::{ID_LEN, Item, ItemId, VaultId};
 use serde::{Deserialize, Serialize};
 use serde_bytes::{ByteArray, ByteBuf};
 use zeroize::Zeroizing;
@@ -13,8 +13,9 @@ use crate::{FORMAT_VERSION, KeyError, VaultKey};
 pub const ITEM_KEY_LABEL: &str = "obsidian/v1/item-key";
 pub const ITEM_RECORD_LABEL: &str = "obsidian/v1/item-record";
 pub(crate) const BUCKET_LEN: usize = 256;
+pub const MAX_SEALED_LEN: usize = 256 * 1024;
 const MAX_WRAPPED_ITEM_KEY_LEN: usize = 160;
-const MAX_RECORD_LEN: usize = MAX_ITEM_LEN + 2 * BUCKET_LEN;
+const MAX_RECORD_LEN: usize = MAX_SEALED_LEN + 2 * BUCKET_LEN;
 
 pub struct ItemKey(SymmetricKey);
 
@@ -46,7 +47,7 @@ impl ItemKey {
         plaintext: &[u8],
         nonce: Nonce,
     ) -> Result<ItemRecord, KeyError> {
-        if plaintext.len() > MAX_ITEM_LEN {
+        if plaintext.len() > MAX_SEALED_LEN {
             return Err(KeyError::TooLarge);
         }
         let padded = pad(plaintext);
@@ -209,6 +210,10 @@ pub struct ItemRecord {
 }
 
 impl ItemRecord {
+    pub fn suite(&self) -> Suite {
+        Suite::One
+    }
+
     pub fn to_cbor(&self) -> Vec<u8> {
         encode(&WireRecord {
             v: FORMAT_VERSION,

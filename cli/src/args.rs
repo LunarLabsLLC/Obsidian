@@ -34,6 +34,8 @@ pub enum Command {
     },
     #[command(about = "Stop the background agent")]
     Lock,
+    #[command(subcommand, about = "Change the account password or Secret Key")]
+    Account(AccountCommand),
     #[command(subcommand, about = "Create and list vaults")]
     Vault(VaultCommand),
     #[command(subcommand, about = "Add, read, change and delete items")]
@@ -110,6 +112,17 @@ pub enum GenerateCommand {
         capitalize: bool,
         #[arg(long, default_value_t = UsernameOptions::default().digits)]
         digits: usize,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum AccountCommand {
+    #[command(about = "Set a new account password")]
+    ChangePassword,
+    #[command(about = "Replace the Secret Key and print a new recovery kit")]
+    RotateSecretKey {
+        #[arg(long, help = "Write the recovery kit to this new file (mode 0600)")]
+        kit_file: Option<std::path::PathBuf>,
     },
 }
 

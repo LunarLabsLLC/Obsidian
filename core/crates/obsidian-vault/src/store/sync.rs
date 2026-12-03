@@ -1,6 +1,7 @@
 use super::*;
 use crate::commit::Leaf;
-use crate::{Envelope, Receipt, ReceiptVault, counter_drift};
+use crate::{Receipt, ReceiptVault, counter_drift};
+use obsidian_keys::{ItemRecord, WrappedItemKey};
 use serde::{Deserialize, Serialize};
 use serde_bytes::ByteBuf;
 
@@ -521,7 +522,22 @@ impl SyncState {
                 )?);
                 Unlock::Password(password)
             }
-            Protection::Account(..) => return Err(VaultError::AccountUnsupported),
+            Protection::Account(credential, profile) => {
+                let (slot, identity_key) = account_root_slot(
+                    self.account(),
+                    self.epoch(),
+                    &user_key,
+                    credential,
+                    profile,
+                )?;
+                slots.push(slot);
+                slots.push(password_identity_slot(
+                    &identity_key,
+                    store,
+                    identity.parts(),
+                )?);
+                Unlock::Account(credential)
+            }
         };
         let keyring = Keyring::open(
             &user_key,
@@ -1322,16 +1338,13 @@ impl VaultStore {
             }
             None => &[],
         };
-        let key = prefix
+        let keyed = prefix
             .iter()
             .chain(commits)
             .rev()
-            .find_map(|commit| commit.header().vault_key)
-            .ok_or(VaultError::NotFound)?
-            .unwrap(
-                &self.user_key.derive(Purpose::KeyWrap),
-                &WrapContext::VaultKey { vault: id },
-            )?;
+            .find(|commit| commit.header().vault_key.is_some())
+            .ok_or(VaultError::NotFound)?;
+        let key = super::open_vault_key(keyed, self.registry.account(), &self.user_key)?;
         let mut remote = VaultState {
             vault: vault.head.open_meta(&key)?,
             key,
@@ -1349,8 +1362,8 @@ impl VaultStore {
                     vault: id,
                     item: record.item,
                     version: record.version,
-                    envelope: Envelope::from_cbor(envelope)?,
-                    wrapped_key: WrappedKey::from_cbor(wrapped_key)?,
+                    envelope: ItemRecord::from_cbor(envelope)?,
+                    wrapped_key: WrappedItemKey::from_cbor(wrapped_key)?,
                 })?,
                 SyncRecordState::Deleted => {
                     remote.tombstones.insert(record.item, record.version);
@@ -1391,6 +1404,15 @@ impl VaultStore {
             merged,
         })
     }
+}
+
+fn last_change(commits: &[Commit], item: ItemId) -> Option<Hlc> {
+    commits
+        .iter()
+        .flat_map(|commit| &commit.header().changes)
+        .filter(|change| change.item == item)
+        .map(|change| change.hlc)
+        .max()
 }
 
 impl VaultStore {
@@ -1434,7 +1456,14 @@ impl VaultStore {
                 continue;
             }
             if remote.records.get(item) != before {
-                return Err(VaultError::Stale);
+                let local_commits = db::commits(&self.connection, id)?
+                    .iter()
+                    .skip(base.head.header().seq as usize + 1)
+                    .map(|bytes| Commit::from_cbor(bytes))
+                    .collect::<Result<Vec<_>, _>>()?;
+                if last_change(&local_commits, *item) <= last_change(history.1, *item) {
+                    continue;
+                }
             }
             if let Some(folder) = local_folder {
                 folders.insert(*item);

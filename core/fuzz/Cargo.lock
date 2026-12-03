@@ -1267,6 +1267,7 @@ dependencies = [
  "obsidian-account",
  "obsidian-crypto",
  "obsidian-generator",
+ "obsidian-keys",
  "obsidian-model",
  "obsidian-otp",
  "rusqlite",

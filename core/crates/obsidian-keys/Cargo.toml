@@ -5,6 +5,9 @@ edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
 
+[features]
+vectors = []
+
 [dependencies]
 obsidian-account = { version = "0.0.0", path = "../obsidian-account" }
 obsidian-crypto = { version = "0.0.0", path = "../obsidian-crypto" }

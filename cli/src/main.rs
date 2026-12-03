@@ -13,7 +13,7 @@ use obsidian_vault::{AccountCredential, Unlock, VaultStore};
 use serde_json::json;
 use zeroize::Zeroizing;
 
-use args::{Cli, Command};
+use args::{AccountCommand, Cli, Command};
 use commands::{Reply, Secrets};
 use error::CliError;
 use paths::Paths;
@@ -89,6 +89,28 @@ fn run(cli: &Cli) -> Result<Reply, CliError> {
             )),
         },
         Command::Generate { copy, kind } => commands::generate::generate(kind, *copy, cli.json),
+        Command::Account(command) => {
+            initialised(&paths)?;
+            if let Some(stream) = client::connect(&paths) {
+                client::call(
+                    stream,
+                    &Request {
+                        argv: vec!["obsidian".to_owned(), "lock".to_owned()],
+                        secrets: Vec::new(),
+                    },
+                )?;
+            }
+            let password = master_password(cli)?;
+            match command {
+                AccountCommand::ChangePassword => {
+                    let new = new_password(cli)?;
+                    commands::account::change_password(&paths, &password, &new)
+                }
+                AccountCommand::RotateSecretKey { kit_file } => {
+                    commands::account::rotate_secret_key(&paths, &password, kit_file.as_deref())
+                }
+            }
+        }
         command => {
             initialised(&paths)?;
             if let Some(stream) = client::connect(&paths) {

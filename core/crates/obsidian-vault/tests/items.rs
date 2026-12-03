@@ -68,7 +68,7 @@ fn an_account_store_opens_only_with_its_secret_key_and_password() {
         store
             .set_master_password(b"another long password", Argon2Profile::Constrained, None)
             .err(),
-        Some(VaultError::AccountUnsupported)
+        Some(VaultError::CredentialRequired)
     );
     drop(store);
 

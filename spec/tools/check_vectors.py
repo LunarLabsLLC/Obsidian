@@ -315,7 +315,7 @@ def check_commits():
 
     def body(seq, prev, device, counters, registry, changes, nonce, extra):
         built = {
-            "v": 3,
+            "v": 4,
             "hlc": {"ms": 1_700_000_000_000, "device": first, "logical": 3},
             "seq": seq,
             "kind": "personal",
@@ -357,10 +357,32 @@ def check_commits():
                unhex(commit["commit_hex"]))
         canonical(f"commit: {name}: canonical commit", unhex(commit["commit_hex"]))
         canonical(f"commit: {name}: canonical body", unhex(commit["body_hex"]))
-    canonical("commit: wrapped vault key", opaque[0]["vault_key"])
-    canonical("commit: rekeyed vault key", opaque[2]["vault_key"])
+    account = unhex(vectors["account_id_hex"])
+    for name, at, epoch in (("wrapped vault key", 0, 0), ("rekeyed vault key", 2, 1)):
+        wrapped = opaque[at]["vault_key"]
+        canonical(f"commit: {name}", wrapped)
+        fields = decode(wrapped)
+        expect(f"commit: {name}: fields", sorted(fields),
+               ["account", "ct", "epoch", "nonce", "suite", "user_epoch", "v", "vault"])
+        expect(f"commit: {name}: ct length", len(fields.get("ct", b"")), 32 + 16)
+        rebuilt = {**vault_key_binding(vault, account, epoch), "ct": fields.get("ct", b""),
+                   "nonce": fields.get("nonce", b"")}
+        expect(f"commit: {name}: layout", encode(rebuilt), wrapped)
     for commit in vectors["chain_failures"]:
         canonical(f"commit: {commit['name']}: canonical", unhex(commit["commit_hex"]))
+
+
+def vault_key_binding(vault, account, epoch):
+    return {"v": 1, "epoch": epoch, "suite": 1, "vault": vault, "account": account, "user_epoch": epoch}
+
+
+def vault_key_aad(vault, account, epoch):
+    return encode({**vault_key_binding(vault, account, epoch), "kind": "vault-key",
+                   "label": "obsidian/v1/vault-key"})
+
+
+def meta_aad(vault, kind):
+    return encode(["obsidian/v1/vault-manifest", 1, vault, kind])
 
 
 def check_key_wrap():
@@ -370,9 +392,6 @@ def check_key_wrap():
         "store_id_hex": "store",
         "salt_hex": "salt",
         "argon2": "argon2",
-        "vault_id_hex": "vault",
-        "item_id_hex": "item",
-        "kid_hex": "kid",
         "generation": "generation",
         "account_id_hex": "account",
         "epoch": "epoch",

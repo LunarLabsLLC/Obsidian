@@ -1,8 +1,8 @@
 use std::collections::BTreeMap;
 
 use obsidian_crypto::{
-    Argon2Profile, KEY_LEN, NONCE_LEN, Nonce, Purpose, SIGNATURE_LEN, Signature, SigningKey, Suite,
-    SymmetricKey, TAG_LEN, VerifyingKey, sha256,
+    Argon2Profile, KEY_LEN, NONCE_LEN, Nonce, SIGNATURE_LEN, Signature, SigningKey, Suite, TAG_LEN,
+    VerifyingKey, sha256,
 };
 use serde::{Deserialize, Serialize};
 use serde_bytes::{ByteArray, ByteBuf};
@@ -10,15 +10,13 @@ use serde_bytes::{ByteArray, ByteBuf};
 use crate::cbor::{decode_canonical, encode};
 use crate::hlc::{Hlc, WireHlc};
 use crate::registry::{Hash, Registry};
-use crate::{
-    DeviceId, Envelope, FORMAT_VERSION, ID_LEN, ItemId, RecordContext, Vault, VaultError, VaultId,
-    VaultKind, WrapContext, WrappedKey,
-};
+use crate::{DeviceId, FORMAT_VERSION, ID_LEN, ItemId, Vault, VaultError, VaultId, VaultKind};
+use obsidian_keys::{ItemRecord, VaultKey, WrappedItemKey, WrappedVaultKey};
 
 pub(crate) const COMMIT_SIGNATURE_LABEL: &[u8] = b"obsidian/v1/vault-commit";
 pub(crate) const RECORD_SET_LABEL: &str = "obsidian/v1/record-set";
 pub(crate) const META_LABEL: &str = "obsidian/v1/vault-manifest";
-pub(crate) const COMMIT_VERSION: u64 = 3;
+pub(crate) const COMMIT_VERSION: u64 = 4;
 pub(crate) const MAX_COMMIT_LEN: usize = 2 * 1024 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -49,7 +47,7 @@ pub(crate) struct CommitHeader {
     pub(crate) counters: BTreeMap<DeviceId, u64>,
     pub(crate) registry: (u64, Hash),
     pub(crate) rekey: bool,
-    pub(crate) vault_key: Option<WrappedKey>,
+    pub(crate) vault_key: Option<WrappedVaultKey>,
     pub(crate) hlc: Hlc,
     pub(crate) changes: Vec<RecordChange>,
     pub(crate) records: (u64, Hash),
@@ -126,7 +124,7 @@ impl Commit {
     pub(crate) fn seal(
         signer: &SigningKey,
         header: CommitHeader,
-        vault_key: &SymmetricKey,
+        vault_key: &VaultKey,
         vault: &Vault,
     ) -> Result<Self, VaultError> {
         Self::seal_with_nonce(signer, header, vault_key, vault, Nonce::generate()?)
@@ -135,7 +133,7 @@ impl Commit {
     pub(crate) fn seal_with_nonce(
         signer: &SigningKey,
         header: CommitHeader,
-        vault_key: &SymmetricKey,
+        vault_key: &VaultKey,
         vault: &Vault,
         nonce: Nonce,
     ) -> Result<Self, VaultError> {
@@ -147,7 +145,7 @@ impl Commit {
             return Err(VaultError::InvalidField);
         }
         let ciphertext = obsidian_crypto::encrypt(
-            &vault_key.derive(Purpose::VaultManifest),
+            &vault_key.manifest_key(),
             &nonce,
             &meta_aad(header.vault, header.kind),
             &vault.meta_to_cbor(),
@@ -200,9 +198,9 @@ impl Commit {
             .map_err(|_| VaultError::Tampered)
     }
 
-    pub(crate) fn open_meta(&self, vault_key: &SymmetricKey) -> Result<Vault, VaultError> {
+    pub(crate) fn open_meta(&self, vault_key: &VaultKey) -> Result<Vault, VaultError> {
         let meta = obsidian_crypto::decrypt(
-            &vault_key.derive(Purpose::VaultManifest),
+            &vault_key.manifest_key(),
             &self.nonce,
             &meta_aad(self.header.vault, self.header.kind),
             &self.ciphertext,
@@ -309,13 +307,13 @@ pub(crate) struct Received<'a> {
 pub(crate) struct SealedRecord {
     pub(crate) item: ItemId,
     pub(crate) version: u64,
-    pub(crate) wrapped_key: WrappedKey,
-    pub(crate) envelope: Envelope,
+    pub(crate) wrapped_key: WrappedItemKey,
+    pub(crate) envelope: ItemRecord,
 }
 
 #[cfg_attr(not(test), allow(dead_code))]
 pub(crate) struct RekeyRecords<'a> {
-    pub(crate) key: &'a SymmetricKey,
+    pub(crate) key: &'a VaultKey,
     pub(crate) records: &'a [SealedRecord],
     pub(crate) tombstones: &'a BTreeMap<ItemId, u64>,
 }
@@ -344,32 +342,20 @@ pub(crate) fn verify_rekey(
 
 fn open_record_set(
     vault: VaultId,
-    vault_key: &SymmetricKey,
+    vault_key: &VaultKey,
     records: &[SealedRecord],
     min_suite: u64,
 ) -> Result<BTreeMap<ItemId, (u64, Vec<u8>)>, VaultError> {
+    if vault_key.vault() != vault {
+        return Err(VaultError::Tampered);
+    }
     let mut opened = BTreeMap::new();
     for record in records {
         if record.envelope.suite().id() < min_suite {
             return Err(VaultError::Downgrade);
         }
-        let kid = *record.envelope.kid();
-        let item_key = record.wrapped_key.unwrap(
-            &vault_key.derive(Purpose::KeyWrap),
-            &WrapContext::ItemKey {
-                vault,
-                item: record.item,
-                kid,
-            },
-        )?;
-        let plaintext = record.envelope.open(
-            &item_key.derive(Purpose::Item),
-            &RecordContext {
-                vault_id: vault,
-                item_id: record.item,
-                item_version: record.version,
-            },
-        )?;
+        let item_key = vault_key.open_item_key(&record.wrapped_key, record.item)?;
+        let plaintext = item_key.open(&record.envelope, vault, record.item, record.version)?;
         if opened
             .insert(record.item, (record.version, plaintext.as_bytes().to_vec()))
             .is_some()
@@ -597,8 +583,20 @@ impl WireBody {
         {
             return Err(VaultError::InvalidField);
         }
+        let vault = VaultId(self.vault.into_array());
+        let vault_key = self
+            .vault_key
+            .as_deref()
+            .map(|bytes| WrappedVaultKey::from_cbor(bytes))
+            .transpose()?;
+        if vault_key
+            .as_ref()
+            .is_some_and(|wrapped| wrapped.vault() != vault || wrapped.epoch() != self.epoch)
+        {
+            return Err(VaultError::InvalidField);
+        }
         let header = CommitHeader {
-            vault: VaultId(self.vault.into_array()),
+            vault,
             kind: VaultKind::from_name(&self.kind).ok_or(VaultError::InvalidField)?,
             epoch: self.epoch,
             seq: self.seq,
@@ -609,11 +607,7 @@ impl WireBody {
             registry: (self.registry.seq, self.registry.hash.into_array()),
             rekey: self.rekey,
             hlc: Hlc::from_wire(self.hlc.ok_or(VaultError::Malformed)?)?,
-            vault_key: self
-                .vault_key
-                .as_deref()
-                .map(|bytes| WrappedKey::from_cbor(bytes))
-                .transpose()?,
+            vault_key,
             changes,
             records: (self.records.count, self.records.digest.into_array()),
             min_suite: self.min_suite,
@@ -679,11 +673,13 @@ struct WireLeaf {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::vault::Vault as VaultModel;
     use crate::tests::error_name;
-    use crate::{WrapContext, model::vault::Vault as VaultModel};
+    use obsidian_crypto::SymmetricKey;
     use serde_json::{Value, json};
 
     const VAULT: VaultId = VaultId([0xa0; ID_LEN]);
+    const ACCOUNT: obsidian_account::AccountId = obsidian_account::AccountId([0x0a; ID_LEN]);
     const FIRST: DeviceId = DeviceId([0x11; ID_LEN]);
     const SECOND: DeviceId = DeviceId([0x22; ID_LEN]);
     const CHANGE_MS: u64 = 1_700_000_000_000;
@@ -692,8 +688,18 @@ mod tests {
         SigningKey::from_seed(SymmetricKey::from_bytes([byte; KEY_LEN]))
     }
 
-    fn vault_key() -> SymmetricKey {
-        SymmetricKey::from_bytes([0x42; KEY_LEN])
+    fn vault_key() -> VaultKey {
+        VaultKey::from_key(VAULT, 0, SymmetricKey::from_bytes([0x42; KEY_LEN]))
+    }
+
+    fn wrapped(key: &VaultKey, user_key: u8, nonce: u8) -> WrappedVaultKey {
+        key.wrap_for_user_at(
+            ACCOUNT,
+            key.epoch(),
+            &SymmetricKey::from_bytes([user_key; KEY_LEN]),
+            Nonce::from_bytes([nonce; NONCE_LEN]),
+        )
+        .unwrap()
     }
 
     fn meta() -> VaultModel {
@@ -734,15 +740,7 @@ mod tests {
     fn genesis() -> Commit {
         let mut header = CommitHeader::after(None, VAULT, VaultKind::Personal, FIRST).unwrap();
         header.registry = (1, [0x77; KEY_LEN]);
-        header.vault_key = Some(
-            WrappedKey::wrap_with_nonce(
-                &SymmetricKey::from_bytes([0x55; KEY_LEN]).derive(Purpose::KeyWrap),
-                &WrapContext::VaultKey { vault: VAULT },
-                Nonce::from_bytes([0x25; NONCE_LEN]),
-                &vault_key(),
-            )
-            .unwrap(),
-        );
+        header.vault_key = Some(wrapped(&vault_key(), 0x55, 0x25));
         header.changes = leaves()
             .iter()
             .enumerate()
@@ -792,6 +790,7 @@ mod tests {
                 }),
                 "invalid_field",
             ),
+            ("version 3", edit(&|body| body.v = 3), "unsupported_version"),
             (
                 "version 2",
                 edit(&|body| {
@@ -804,8 +803,27 @@ mod tests {
             ),
             (
                 "a newer version",
-                edit(&|body| body.v = 4),
+                edit(&|body| body.v = 5),
                 "unsupported_version",
+            ),
+            (
+                "a vault key wrapped for another vault",
+                edit(&|body| {
+                    let other = VaultKey::from_key(
+                        VaultId([0xa1; ID_LEN]),
+                        0,
+                        SymmetricKey::from_bytes([0x42; KEY_LEN]),
+                    );
+                    body.vault_key = Some(ByteBuf::from(wrapped(&other, 0x55, 0x25).to_cbor()));
+                }),
+                "invalid_field",
+            ),
+            (
+                "a vault key from another epoch",
+                edit(&|body| {
+                    body.vault_key = Some(ByteBuf::from(wrapped(&rekeyed(), 0x55, 0x25).to_cbor()));
+                }),
+                "invalid_field",
             ),
             (
                 "a change without an hlc",
@@ -904,7 +922,7 @@ mod tests {
             ),
             (
                 "a vault key outside genesis",
-                build(&|header| header.vault_key = genesis.header().vault_key),
+                build(&|header| header.vault_key = genesis.header().vault_key.clone()),
                 "invalid_field",
             ),
             (
@@ -921,7 +939,7 @@ mod tests {
                 "a rekey commit at the same epoch",
                 build(&|header| {
                     header.rekey = true;
-                    header.vault_key = genesis.header().vault_key;
+                    header.vault_key = genesis.header().vault_key.clone();
                 }),
                 "unsupported_version",
             ),
@@ -930,7 +948,11 @@ mod tests {
                 build(&|header| {
                     header.rekey = true;
                     header.epoch = 2;
-                    header.vault_key = genesis.header().vault_key;
+                    header.vault_key = Some(wrapped(
+                        &VaultKey::from_key(VAULT, 2, SymmetricKey::from_bytes([0x44; KEY_LEN])),
+                        0x55,
+                        0x29,
+                    ));
                 }),
                 "unsupported_version",
             ),
@@ -945,8 +967,8 @@ mod tests {
         ]
     }
 
-    fn rekeyed() -> SymmetricKey {
-        SymmetricKey::from_bytes([0x43; KEY_LEN])
+    fn rekeyed() -> VaultKey {
+        VaultKey::from_key(VAULT, 1, SymmetricKey::from_bytes([0x43; KEY_LEN]))
     }
 
     fn rekey(previous: &Commit) -> Commit {
@@ -955,15 +977,7 @@ mod tests {
         header.registry = (3, [0x79; KEY_LEN]);
         header.rekey = true;
         header.epoch = 1;
-        header.vault_key = Some(
-            WrappedKey::wrap_with_nonce(
-                &SymmetricKey::from_bytes([0x56; KEY_LEN]).derive(Purpose::KeyWrap),
-                &WrapContext::VaultKey { vault: VAULT },
-                Nonce::from_bytes([0x27; NONCE_LEN]),
-                &rekeyed(),
-            )
-            .unwrap(),
-        );
+        header.vault_key = Some(wrapped(&rekeyed(), 0x56, 0x27));
         header.records = (3, record_set_digest(VAULT, 1, &leaves()));
         Commit::seal_with_nonce(
             &signer(1),
@@ -989,8 +1003,9 @@ mod tests {
             })
         };
         json!({
-            "description": "Vault commits v3: deterministic CBOR {sig, body: bstr(commit_body)}; the signature covers \"obsidian/v1/vault-commit\" || commit_body; prev is SHA-256 of the previous commit_body; the body carries hlc {ms, device, logical} for the vault meta, copied forward when name and order do not change, and each change carries its own hlc for the commit's device; records.digest is SHA-256 of the record-set preimage, the CBOR array [\"obsidian/v1/record-set\", vault, epoch, [leaf...]] with leaves {env?, key?, item, live, version} sorted by item. Version 2 is refused",
-            "confirmed_by": "SHA-256 of the preimage and of each body, and every Ed25519 signature, checked with the Python cryptography package; the preimage, every body and commit rebuilt from field values by the standard-library CBOR encoder in spec/tools/check_vectors.py, which takes the signatures, the meta ciphertext and the wrapped vault key from this file",
+            "description": "Vault commits v4: deterministic CBOR {sig, body: bstr(commit_body)}; the signature covers \"obsidian/v1/vault-commit\" || commit_body; prev is SHA-256 of the previous commit_body; the body carries hlc {ms, device, logical} for the vault meta, copied forward when name and order do not change, and each change carries its own hlc for the commit's device; records.digest is SHA-256 of the record-set preimage, the CBOR array [\"obsidian/v1/record-set\", vault, epoch, [leaf...]] with leaves {env?, key?, item, live, version} sorted by item, where env and key are SHA-256 of the obsidian-keys item record and wrapped item key bytes; vault_key (genesis and rekey commits) is bstr(obsidian-keys WrappedVaultKey) whose vault and epoch must equal the commit's, wrapped for account_id_hex at user epoch = epoch under the user key. Versions 2 and 3 are refused",
+            "confirmed_by": "SHA-256 of the preimage and of each body, and every Ed25519 signature, checked with the Python cryptography package; the preimage, every body and commit rebuilt from field values by the standard-library CBOR encoder in spec/tools/check_vectors.py, which takes the signatures and the meta ciphertext from this file and rebuilds the wrapped vault key layout and AAD; spec/tools/check_signatures.py opens both wrapped vault keys with XChaCha20-Poly1305 and the meta with the opened keys",
+            "account_id_hex": hex::encode(ACCOUNT.0),
             "vault_id_hex": hex::encode(VAULT.0),
             "vault_key_hex": hex::encode([0x42u8; KEY_LEN]),
             "user_key_hex": hex::encode([0x55u8; KEY_LEN]),
@@ -1066,7 +1081,7 @@ mod tests {
                 CommitHeader::after(previous, VAULT, VaultKind::Personal, device).unwrap();
             header.registry = registry.head();
             if previous.is_none() {
-                header.vault_key = genesis().header().vault_key;
+                header.vault_key = genesis().header().vault_key.clone();
             }
             seal(header, key, 0x30)
         };
@@ -1152,7 +1167,7 @@ mod tests {
                 CommitHeader::after(previous, VAULT, VaultKind::Personal, device).unwrap();
             header.registry = joined;
             if previous.is_none() {
-                header.vault_key = genesis().header().vault_key;
+                header.vault_key = genesis().header().vault_key.clone();
             }
             seal(header, key, 0x30)
         };
@@ -1238,7 +1253,7 @@ mod tests {
             );
         }
         let mut header = CommitHeader::after(None, VAULT, VaultKind::Personal, FIRST).unwrap();
-        header.vault_key = genesis.header().vault_key;
+        header.vault_key = genesis.header().vault_key.clone();
         header.changes.push(RecordChange {
             item: ItemId([1; ID_LEN]),
             version: 1,
@@ -1283,24 +1298,24 @@ mod tests {
             "Personal"
         );
         assert!(rekeyed.open_meta(&vault_key()).is_err());
-        let wrapped = rekeyed.header().vault_key.unwrap();
-        let context = WrapContext::VaultKey { vault: VAULT };
+        let wrapped = rekeyed.header().vault_key.clone().unwrap();
         assert!(
             wrapped
-                .unwrap(
-                    &SymmetricKey::from_bytes([0x55; KEY_LEN]).derive(Purpose::KeyWrap),
-                    &context
-                )
+                .open(ACCOUNT, &SymmetricKey::from_bytes([0x55; KEY_LEN]))
                 .is_err()
         );
         assert!(
             wrapped
-                .unwrap(
-                    &SymmetricKey::from_bytes([0x56; KEY_LEN]).derive(Purpose::KeyWrap),
-                    &context
+                .open(
+                    obsidian_account::AccountId([0x0b; ID_LEN]),
+                    &SymmetricKey::from_bytes([0x56; KEY_LEN])
                 )
-                .is_ok()
+                .is_err()
         );
+        let opened = wrapped
+            .open(ACCOUNT, &SymmetricKey::from_bytes([0x56; KEY_LEN]))
+            .unwrap();
+        assert_eq!(rekeyed.open_meta(&opened).unwrap().name(), "Personal");
         genesis.verify(&signer(1).verifying_key()).unwrap();
         next.verify(&signer(2).verifying_key()).unwrap();
         assert_eq!(
@@ -1309,8 +1324,12 @@ mod tests {
         );
         assert_eq!(next.open_meta(&vault_key()).unwrap().name(), "Personal");
         assert!(
-            next.open_meta(&SymmetricKey::from_bytes([0; KEY_LEN]))
-                .is_err()
+            next.open_meta(&VaultKey::from_key(
+                VAULT,
+                0,
+                SymmetricKey::from_bytes([0; KEY_LEN])
+            ))
+            .is_err()
         );
         assert_eq!(next.check_genesis().err(), Some(VaultError::InvalidField));
         assert_eq!(

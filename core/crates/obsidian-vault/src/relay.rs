@@ -5,9 +5,9 @@ use obsidian_crypto::{VerifyingKey, sha256};
 use crate::commit::{Commit, Leaf, record_set_digest, verify_signer};
 use crate::registry::{Entry, EntryKind, Hash, Registry, Signer};
 use crate::{
-    AccountId, DeviceId, Envelope, ItemId, SyncRecord, SyncRecordState, VaultError, VaultId,
-    VaultKind, WrappedKey,
+    AccountId, DeviceId, ItemId, SyncRecord, SyncRecordState, VaultError, VaultId, VaultKind,
 };
+use obsidian_keys::{ItemRecord, WrappedItemKey};
 
 pub const MAX_HLC_LEAD_MS: u64 = 300_000;
 
@@ -260,7 +260,7 @@ impl CommitWrite<'_> {
         let mut provided = BTreeSet::new();
         let mut records = Vec::with_capacity(self.records.len());
         for record in self.records {
-            let leaf = record_leaf(record, last.min_suite)?;
+            let leaf = record_leaf(record, self.vault, last.epoch, last.min_suite)?;
             if !changed.contains(&record.item)
                 || !provided.insert(record.item)
                 || leaves.get(&record.item) != Some(&leaf)
@@ -299,21 +299,25 @@ impl CommitWrite<'_> {
     }
 }
 
-fn record_leaf(record: &SyncRecord, min_suite: u64) -> Result<Leaf, VaultError> {
+fn record_leaf(
+    record: &SyncRecord,
+    vault: VaultId,
+    epoch: u64,
+    min_suite: u64,
+) -> Result<Leaf, VaultError> {
     let live = match &record.state {
         SyncRecordState::Live {
             envelope,
             wrapped_key,
         } => {
-            if Envelope::from_cbor(envelope)
-                .map_err(|_| VaultError::Malformed)?
-                .suite()
-                .id()
-                < min_suite
-            {
+            if ItemRecord::from_cbor(envelope)?.suite().id() < min_suite {
                 return Err(VaultError::Downgrade);
             }
-            WrappedKey::from_cbor(wrapped_key)?;
+            let wrapped = WrappedItemKey::from_cbor(wrapped_key)?;
+            if wrapped.vault() != vault || wrapped.item() != record.item || wrapped.epoch() != epoch
+            {
+                return Err(VaultError::InvalidField);
+            }
             Some((sha256(envelope), sha256(wrapped_key)))
         }
         SyncRecordState::Deleted => None,

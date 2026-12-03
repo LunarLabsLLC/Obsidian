@@ -112,6 +112,26 @@ def check_commits():
         public = signers[decode(body)["device"]]
         expect(f"commit: {commit['name']}: signature",
                verifies(public, bytes.fromhex(commit["signature_hex"]), b"obsidian/v1/vault-commit" + body))
+    vault = bytes.fromhex(vectors["vault_id_hex"])
+    account = bytes.fromhex(vectors["account_id_hex"])
+    keys = {}
+    for at, epoch, user_key, expected in ((0, 0, "user_key_hex", "vault_key_hex"),
+                                          (2, 1, "rekey_user_key_hex", "rekey_vault_key_hex")):
+        wrapped = decode(decode(bytes.fromhex(vectors["commits"][at]["body_hex"]))["vault_key"])
+        wrapping = subkey(bytes.fromhex(vectors[user_key]), b"obsidian/v1/key-wrap")
+        aad = check_vectors.vault_key_aad(vault, account, epoch)
+        opened = xchacha_open(wrapping, wrapped["nonce"], wrapped["ct"], aad)
+        expect(f"commit: epoch {epoch} vault key opens", opened is not None and opened.hex() == vectors[expected])
+        expect(f"commit: epoch {epoch} vault key refuses another account",
+               xchacha_open(wrapping, wrapped["nonce"], wrapped["ct"],
+                            check_vectors.vault_key_aad(vault, bytes(16), epoch)) is None)
+        keys[epoch] = bytes.fromhex(vectors[expected])
+    for commit in vectors["commits"]:
+        body = decode(bytes.fromhex(commit["body_hex"]))
+        manifest = subkey(keys[body["epoch"]], b"obsidian/v1/vault-manifest")
+        meta = xchacha_open(manifest, body["meta"]["nonce"], body["meta"]["ct"],
+                            check_vectors.meta_aad(vault, body["kind"]))
+        expect(f"commit: {commit['name']}: meta opens with the epoch's vault key", meta is not None)
 
 
 def labeled_extract(salt, label, ikm, suite):

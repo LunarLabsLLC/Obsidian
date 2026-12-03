@@ -2,17 +2,16 @@ use std::path::Path;
 
 use std::collections::BTreeMap;
 
-use obsidian_crypto::{Purpose, SymmetricKey, sha256};
+use obsidian_crypto::sha256;
+use obsidian_keys::{ItemKey, ItemRecord, VaultKey, WrappedItemKey};
 use rusqlite::config::DbConfig;
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 
 use crate::commit::Leaf;
 use crate::registry::Hash;
-use crate::{
-    Envelope, ID_LEN, ItemId, KeyId, RecordContext, VaultError, VaultId, WrapContext, WrappedKey,
-};
+use crate::{ID_LEN, ItemId, RecordContext, VaultError, VaultId};
 
-const SCHEMA_VERSION: i64 = 3;
+const SCHEMA_VERSION: i64 = 4;
 
 const SLOTS_TABLE: &str = "
 CREATE TABLE slots (
@@ -289,8 +288,8 @@ pub(crate) struct RecordRow {
     pub(crate) vault: VaultId,
     pub(crate) item: ItemId,
     pub(crate) version: u64,
-    pub(crate) wrapped_key: WrappedKey,
-    pub(crate) envelope: Envelope,
+    pub(crate) wrapped_key: WrappedItemKey,
+    pub(crate) envelope: ItemRecord,
 }
 
 pub(crate) fn records(connection: &Connection) -> Result<Vec<RecordRow>, VaultError> {
@@ -314,40 +313,30 @@ pub(crate) fn records(connection: &Connection) -> Result<Vec<RecordRow>, VaultEr
                 vault: VaultId(id(&vault)?),
                 item: ItemId(id(&item)?),
                 version: from_sql(version)?,
-                wrapped_key: WrappedKey::from_cbor(&wrapped_key)?,
-                envelope: Envelope::from_cbor(&envelope)?,
+                wrapped_key: WrappedItemKey::from_cbor(&wrapped_key)?,
+                envelope: ItemRecord::from_cbor(&envelope)?,
             })
         })
         .collect()
 }
 
-pub(crate) struct RecordKeys<'a> {
-    pub(crate) vault_key: &'a SymmetricKey,
-    pub(crate) item_key: &'a SymmetricKey,
-    pub(crate) kid: KeyId,
-}
-
 pub(crate) fn put_record(
     connection: &Connection,
     context: &RecordContext,
-    keys: &RecordKeys,
+    vault_key: &VaultKey,
+    item_key: &ItemKey,
     plaintext: &[u8],
 ) -> Result<(Hash, Hash), VaultError> {
-    let envelope = Envelope::seal(
-        &keys.item_key.derive(Purpose::Item),
-        keys.kid,
-        context,
+    if vault_key.vault() != context.vault_id {
+        return Err(VaultError::InvalidField);
+    }
+    let envelope = item_key.seal(
+        context.vault_id,
+        context.item_id,
+        context.item_version,
         plaintext,
     )?;
-    let wrapped_key = WrappedKey::wrap(
-        &keys.vault_key.derive(Purpose::KeyWrap),
-        &WrapContext::ItemKey {
-            vault: context.vault_id,
-            item: context.item_id,
-            kid: keys.kid,
-        },
-        keys.item_key,
-    )?;
+    let wrapped_key = vault_key.wrap_item_key(context.item_id, item_key)?;
     let (wrapped_key, envelope) = (wrapped_key.to_cbor(), envelope.to_cbor());
     put_sealed_record(connection, context, &wrapped_key, &envelope)?;
     Ok((sha256(&envelope), sha256(&wrapped_key)))
@@ -589,29 +578,17 @@ fn sequence<P: rusqlite::Params>(
 
 pub(crate) fn open_record(
     row: &RecordRow,
-    vault_key: &SymmetricKey,
+    vault_key: &VaultKey,
     min_suite: u64,
-) -> Result<(SymmetricKey, obsidian_crypto::Plaintext), VaultError> {
+) -> Result<(ItemKey, obsidian_crypto::Plaintext), VaultError> {
     if row.envelope.suite().id() < min_suite {
         return Err(VaultError::Downgrade);
     }
-    let kid = *row.envelope.kid();
-    let item_key = row.wrapped_key.unwrap(
-        &vault_key.derive(Purpose::KeyWrap),
-        &WrapContext::ItemKey {
-            vault: row.vault,
-            item: row.item,
-            kid,
-        },
-    )?;
-    let plaintext = row.envelope.open(
-        &item_key.derive(Purpose::Item),
-        &RecordContext {
-            vault_id: row.vault,
-            item_id: row.item,
-            item_version: row.version,
-        },
-    )?;
+    if vault_key.vault() != row.vault {
+        return Err(VaultError::Tampered);
+    }
+    let item_key = vault_key.open_item_key(&row.wrapped_key, row.item)?;
+    let plaintext = item_key.open(&row.envelope, row.vault, row.item, row.version)?;
     Ok((item_key, plaintext))
 }
 
@@ -695,7 +672,7 @@ mod tests {
         assert_eq!(create(&path).err(), Some(VaultError::AlreadyExists));
         open(&path)
             .unwrap()
-            .pragma_update(None, "user_version", 4)
+            .pragma_update(None, "user_version", 3)
             .unwrap();
         assert_eq!(open(&path).err(), Some(VaultError::UnsupportedVersion));
         std::fs::remove_dir_all(&directory).unwrap();

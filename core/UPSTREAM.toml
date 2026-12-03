@@ -203,6 +203,13 @@ crates = ["obsidian-sync"]
 change = "new public module session with a blocking Session driver over a Transport trait; RequestProof::sign_with became public"
 reason = "ADR 0003 implementation notes, sync: one push and pull loop for clients and the in-process server tests"
 
+[[diverged]]
+date = "2026-12-02"
+crates = ["obsidian-vault", "obsidian-ffi"]
+change = "records, commits and rotation use obsidian-keys: every record is an ItemRecord sealed under its own ItemKey, wrapped by the per-vault VaultKey (WrappedItemKey bound to vault, item and epoch); genesis and rekey commits carry a WrappedVaultKey wrapped under the user key for the account; the commit meta is sealed under the vault key's manifest subkey; the store's own vault-key and item-key wrap contexts are gone; store schema 3 to 4 and commit format 3 to 4, older ones refused; the relay checks each wrapped item key's vault, item and epoch; account stores gain change_account_credential (password or Secret Key change), rotate_keys with RotationPassword::Account and sync join through Protection::Account; AccountUnsupported is removed"
+vectors = ["vault/commit.json: regenerated at v4 by the ignored print_vectors test", "vault/key-wrap.json: the vault-key and item-key cases removed", "fuzz seeds commit_decode and relay_request: refreshed from the v4 vectors and the in-process sync tests"]
+reason = "issue #71; ADR 0002 implementation notes (store keys)"
+
 [fuzz]
 ported = [
   "backup_decode",

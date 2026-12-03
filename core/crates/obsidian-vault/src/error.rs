@@ -68,12 +68,26 @@ pub enum VaultError {
     Tampered,
     #[error("other users can write the vault store file or its folder")]
     InsecurePermissions,
-    #[error("this action is not available for an account-protected store yet")]
-    AccountUnsupported,
     #[error(transparent)]
     Envelope(#[from] EnvelopeError),
     #[error(transparent)]
     Crypto(#[from] CryptoError),
+}
+
+impl From<obsidian_keys::KeyError> for VaultError {
+    fn from(error: obsidian_keys::KeyError) -> Self {
+        use obsidian_keys::KeyError;
+        match error {
+            KeyError::Crypto(error) => Self::Crypto(error),
+            KeyError::Malformed => Self::Malformed,
+            KeyError::NonCanonical => Self::NonCanonical,
+            KeyError::TooLarge => Self::TooLarge,
+            KeyError::UnsupportedVersion => Self::UnsupportedVersion,
+            KeyError::UnsupportedSuite => Self::UnsupportedSuite,
+            KeyError::WrongKey => Self::Tampered,
+            _ => Self::InvalidField,
+        }
+    }
 }
 
 impl From<rusqlite::Error> for VaultError {
