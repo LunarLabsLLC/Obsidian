@@ -53,8 +53,7 @@ fn main() {
         ])
         .setup(|app| {
             let dir = app.path().app_data_dir()?;
-            let keystore = std::env::var_os("OBSIDIAN_KEYSTORE").is_none_or(|value| value != "off");
-            app.manage(vault::Session::new(dir, keystore));
+            app.manage(vault::Session::new(dir, obsidian_keystore::wanted()));
             let handle = app.handle().clone();
             platform::tray::install(&handle, commands::lock_now);
             platform::lock_watch::start(&handle, commands::lock_now);

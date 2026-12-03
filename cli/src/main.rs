@@ -87,6 +87,12 @@ fn run(cli: &Cli) -> Result<Reply, CliError> {
                 json!({"locked": true}),
             )),
         },
+        Command::Status => {
+            initialised(&paths)?;
+            let (_, location) = commands::init::read_secret_key_from(&paths)?;
+            Ok(Reply::new(String::new(), json!({}))
+                .with_secret_key_storage(location, &paths.secret_key()))
+        }
         Command::Generate { copy, kind } => commands::generate::generate(kind, *copy, cli.json),
         Command::Server(ServerCommand::Signin {
             url,

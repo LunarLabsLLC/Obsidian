@@ -172,6 +172,7 @@ fn finish(
         None,
         kit_file,
     )
+    .map(|reply| reply.with_secret_key_storage(paths.secret_keys().location(), &paths.secret_key()))
 }
 
 pub fn held(

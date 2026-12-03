@@ -1,6 +1,7 @@
 use obsidian_account::{AccountId, SecretKey};
 use obsidian_crypto::{Argon2Profile, RecoveryKey};
 use obsidian_generator::MASTER_PASSWORD_POLICY;
+use obsidian_keystore::Location;
 use obsidian_vault::{AccountCredential, Protection, VaultStore};
 use serde_json::json;
 use zeroize::Zeroizing;
@@ -38,7 +39,7 @@ pub fn init(
     let created = create(paths, password, kit_file);
     if created.is_err() {
         let _ = std::fs::remove_file(paths.store());
-        let _ = std::fs::remove_file(paths.secret_key());
+        paths.secret_keys().forget();
     }
     created
 }
@@ -65,9 +66,7 @@ fn create(
     let recovery_key = RecoveryKey::generate()?;
     store.install_pending_recovery_key(&recovery_key)?;
     let recovery_key = recovery_key.encode();
-    let mut secret_key_file = Zeroizing::new(encoded_secret_key.as_bytes().to_vec());
-    secret_key_file.push(b'\n');
-    write_private(&paths.secret_key(), &secret_key_file)?;
+    paths.secret_keys().save(&encoded_secret_key)?;
     let reply = kit(
         "Created the vault",
         account,
@@ -75,7 +74,9 @@ fn create(
         Some(&recovery_key),
         kit_file,
     )?;
-    Ok(reply.with_hint(CONFIRM_HINT))
+    Ok(reply
+        .with_secret_key_storage(paths.secret_keys().location(), &paths.secret_key())
+        .with_hint(CONFIRM_HINT))
 }
 
 pub fn kit(
@@ -113,12 +114,45 @@ pub fn kit(
     }
 }
 
+fn secret_key_place(location: Location, file: &std::path::Path) -> String {
+    match location {
+        Location::SecretService => "the Secret Service keyring".to_owned(),
+        Location::SecretPortal => "the keyring behind the Secret portal".to_owned(),
+        Location::File => file.display().to_string(),
+    }
+}
+
+pub fn secret_key_storage(location: Location, file: &std::path::Path) -> String {
+    match location {
+        Location::File => format!(
+            "The Secret Key is kept in {} (mode 0600), not in a keystore, so on this device the vault is protected by the password only.\n",
+            file.display()
+        ),
+        keystore => format!(
+            "The Secret Key is kept in {}.\n",
+            secret_key_place(keystore, file)
+        ),
+    }
+}
+
 pub fn read_secret_key(paths: &Paths) -> Result<SecretKey, CliError> {
+    read_secret_key_from(paths).map(|(secret_key, _)| secret_key)
+}
+
+pub fn read_secret_key_from(paths: &Paths) -> Result<(SecretKey, Location), CliError> {
     let account = VaultStore::account_id(&paths.store())?.ok_or(CliError::NotInitialised)?;
-    let text =
-        Zeroizing::new(std::fs::read_to_string(paths.secret_key()).map_err(|_| {
-            CliError::Invalid(format!("cannot read {}", paths.secret_key().display()))
-        })?);
-    SecretKey::parse(text.trim(), account)
-        .map_err(|_| CliError::Invalid(format!("{} is damaged", paths.secret_key().display())))
+    let file = paths.secret_key();
+    let (text, location) = paths.secret_keys().load().ok_or_else(|| {
+        CliError::Invalid(format!(
+            "the Secret Key is not in {} and no keystore returned it; unlock your keyring and try again, or write the Secret Key from your recovery kit to that file (mode 0600)",
+            file.display()
+        ))
+    })?;
+    let secret_key = SecretKey::parse(text.trim(), account).map_err(|_| {
+        CliError::Invalid(format!(
+            "the Secret Key in {} is damaged",
+            secret_key_place(location, &file)
+        ))
+    })?;
+    Ok((secret_key, location))
 }

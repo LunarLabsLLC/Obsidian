@@ -2,7 +2,7 @@ use std::cell::RefCell;
 use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output, Stdio};
+use std::process::{Child, Command, Output, Stdio};
 
 const PASSWORD: &str = "demo password for tests";
 const ITEM_PASSWORD: &str = "canary-item-pass-31c9";
@@ -16,6 +16,7 @@ struct Home {
     root: PathBuf,
     runtime: PathBuf,
     stderr: RefCell<Vec<u8>>,
+    env: RefCell<Vec<(String, String)>>,
 }
 
 impl Home {
@@ -28,6 +29,15 @@ impl Home {
             root,
             runtime,
             stderr: RefCell::default(),
+            env: RefCell::default(),
+        }
+    }
+
+    fn set_env(&self, name: &str, value: Option<&str>) {
+        let mut env = self.env.borrow_mut();
+        env.retain(|(set, _)| set != name);
+        if let Some(value) = value {
+            env.push((name.to_owned(), value.to_owned()));
         }
     }
 
@@ -47,6 +57,11 @@ impl Home {
             .env("HOME", &self.root)
             .env("XDG_RUNTIME_DIR", &self.runtime)
             .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+            .env(
+                "DBUS_SESSION_BUS_ADDRESS",
+                format!("unix:path={}", self.runtime.join("no-bus").display()),
+            )
+            .envs(self.env.borrow().iter().cloned())
             .envs(env.iter().copied())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -147,6 +162,7 @@ fn init_shows_the_kit_until_it_is_confirmed_and_keeps_the_secret_key_private() {
     assert!(kit["recovery_key"].as_str().is_some());
     assert_eq!(mode(&home.data()), 0o700);
     assert_eq!(mode(&home.data().join("secret-key")), 0o600);
+    assert_eq!(kit["secret_key_storage"], "file");
     let mut names: Vec<_> = std::fs::read_dir(home.data())
         .unwrap()
         .map(|entry| entry.unwrap().file_name().into_string().unwrap())
@@ -2672,6 +2688,198 @@ fn the_security_report_and_breach_check_keep_passwords_on_the_device() {
             &["hash", "suffix", "digest"],
         );
     }
+}
+
+fn on_path(name: &str) -> Option<PathBuf> {
+    std::env::split_paths(&std::env::var_os("PATH")?)
+        .map(|dir| dir.join(name))
+        .find(|path| path.is_file())
+}
+
+struct PrivateKeyring {
+    dir: PathBuf,
+    address: String,
+    children: Vec<Child>,
+}
+
+impl PrivateKeyring {
+    fn start(home: &Home) -> Option<Self> {
+        let (Some(bus), Some(keyring), Some(send)) = (
+            on_path("dbus-daemon"),
+            on_path("gnome-keyring-daemon"),
+            on_path("dbus-send"),
+        ) else {
+            eprintln!("skipped: dbus-daemon, gnome-keyring-daemon or dbus-send is not installed");
+            return None;
+        };
+        let name = data_encoding::HEXLOWER.encode(&obsidian_crypto::random_bytes::<6>().unwrap());
+        let dir = PathBuf::from(format!("/tmp/obk-{name}"));
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let address = format!("unix:path={}", dir.join("bus").display());
+        assert!(address.starts_with("unix:path=/tmp/obk-"));
+        assert_ne!(
+            std::env::var("DBUS_SESSION_BUS_ADDRESS").ok().as_deref(),
+            Some(address.as_str())
+        );
+        let config = dir.join("bus.conf");
+        std::fs::write(
+            &config,
+            format!(
+                "<!DOCTYPE busconfig PUBLIC \"-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN\" \"http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd\">\n<busconfig><type>session</type><listen>{address}</listen><policy context=\"default\"><allow send_destination=\"*\" eavesdrop=\"true\"/><allow eavesdrop=\"true\"/><allow own=\"*\"/></policy></busconfig>\n"
+            ),
+        )
+        .unwrap();
+        let mut started = Self {
+            dir,
+            address,
+            children: Vec::new(),
+        };
+        let mut daemon = Command::new(bus)
+            .arg(format!("--config-file={}", config.display()))
+            .args(["--nofork", "--print-address=1"])
+            .env_clear()
+            .env("HOME", &home.root)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let mut printed = String::new();
+        std::io::BufRead::read_line(
+            &mut std::io::BufReader::new(daemon.stdout.take().unwrap()),
+            &mut printed,
+        )
+        .unwrap();
+        started.children.push(daemon);
+        assert!(printed.starts_with(&started.address));
+        let mut keyring = Command::new(keyring)
+            .args(["--foreground", "--components=secrets", "--unlock"])
+            .env_clear()
+            .env("HOME", &home.root)
+            .env("XDG_RUNTIME_DIR", &started.dir)
+            .env("DBUS_SESSION_BUS_ADDRESS", &started.address)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        keyring
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(b"scratch keyring\n")
+            .unwrap();
+        started.children.push(keyring);
+        let ready = (0..100).any(|_| {
+            let owned = Command::new(&send)
+                .args([
+                    "--session",
+                    "--print-reply",
+                    "--reply-timeout=1000",
+                    "--dest=org.freedesktop.DBus",
+                    "/org/freedesktop/DBus",
+                    "org.freedesktop.DBus.NameHasOwner",
+                    "string:org.freedesktop.secrets",
+                ])
+                .env_clear()
+                .env("DBUS_SESSION_BUS_ADDRESS", &started.address)
+                .output()
+                .unwrap();
+            let answered = String::from_utf8_lossy(&owned.stdout).contains("boolean true");
+            if !answered {
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+            answered
+        });
+        assert!(ready, "the private keyring did not start");
+        home.set_env("DBUS_SESSION_BUS_ADDRESS", Some(&started.address));
+        Some(started)
+    }
+}
+
+impl Drop for PrivateKeyring {
+    fn drop(&mut self) {
+        for child in self.children.iter_mut().rev() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+fn names(dir: &Path) -> Vec<String> {
+    let mut names: Vec<_> = std::fs::read_dir(dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    names.sort();
+    names
+}
+
+#[test]
+fn the_secret_key_lives_in_a_private_secret_service_when_one_answers() {
+    let home = Home::new();
+    let Some(keyring) = PrivateKeyring::start(&home) else {
+        return;
+    };
+    let kit = home.init();
+    assert_eq!(kit["secret_key_storage"], "secret-service");
+    assert_eq!(names(&home.data()), ["vault.sqlite"]);
+    assert_eq!(
+        home.json(&["status"], "")["secret_key_storage"],
+        "secret-service"
+    );
+    let text = home.ok(&["status"], "");
+    assert!(text.contains("Secret Service keyring"), "{text}");
+    assert!(!text.contains("S1-"));
+    add_demo(&home);
+    let rotated = home.json(
+        &["--password-stdin", "account", "rotate-secret-key"],
+        &format!("{PASSWORD}\n"),
+    );
+    assert_eq!(rotated["secret_key_storage"], "secret-service");
+    assert_ne!(rotated["secret_key"], kit["secret_key"]);
+    assert_eq!(names(&home.data()), ["vault.sqlite"]);
+    assert!(home.with_password(&["item", "list"], "").contains(TITLE));
+    drop(keyring);
+    let unreachable = home.run(
+        &["--password-stdin", "item", "list"],
+        &format!("{PASSWORD}\n"),
+    );
+    assert!(!unreachable.status.success());
+    assert!(
+        String::from_utf8_lossy(&unreachable.stderr).contains("no keystore returned it"),
+        "{}",
+        String::from_utf8_lossy(&unreachable.stderr)
+    );
+}
+
+#[test]
+fn an_existing_file_store_moves_into_the_secret_service_and_keeps_opening() {
+    let home = Home::new();
+    home.set_env("OBSIDIAN_KEYSTORE", Some("off"));
+    let kit = home.init();
+    assert_eq!(kit["secret_key_storage"], "file");
+    add_demo(&home);
+    let Some(_keyring) = PrivateKeyring::start(&home) else {
+        return;
+    };
+    assert_eq!(home.json(&["status"], "")["secret_key_storage"], "file");
+    home.set_env("OBSIDIAN_KEYSTORE", None);
+    assert!(home.with_password(&["item", "list"], "").contains(TITLE));
+    assert_eq!(names(&home.data()), ["vault.sqlite"]);
+    assert_eq!(
+        home.json(&["status"], "")["secret_key_storage"],
+        "secret-service"
+    );
+    assert!(home.with_password(&["item", "list"], "").contains(TITLE));
+    home.set_env("OBSIDIAN_KEYSTORE", Some("off"));
+    let off = home.run(
+        &["--password-stdin", "item", "list"],
+        &format!("{PASSWORD}\n"),
+    );
+    assert!(!off.status.success());
 }
 
 fn rotated_before_first_link(server: &Server) {

@@ -1,6 +1,8 @@
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
+use obsidian_keystore::SecretKeyStore;
+
 use crate::error::CliError;
 
 pub struct Paths {
@@ -29,6 +31,10 @@ impl Paths {
 
     pub fn secret_key(&self) -> PathBuf {
         self.data.join("secret-key")
+    }
+
+    pub fn secret_keys(&self) -> SecretKeyStore {
+        SecretKeyStore::platform(&self.data, obsidian_keystore::wanted())
     }
 
     pub fn socket(&self) -> PathBuf {

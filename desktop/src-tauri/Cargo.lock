@@ -3264,6 +3264,7 @@ dependencies = [
  "obsidian-crypto",
  "obsidian-generator",
  "obsidian-import",
+ "obsidian-keystore",
  "obsidian-model",
  "obsidian-otp",
  "obsidian-security",
@@ -3310,11 +3311,11 @@ dependencies = [
  "obsidian-crypto",
  "obsidian-generator",
  "obsidian-import",
+ "obsidian-keystore",
  "obsidian-model",
  "obsidian-otp",
  "obsidian-sync",
  "obsidian-vault",
- "oo7",
  "open",
  "serde",
  "serde_bytes",
@@ -3375,6 +3376,15 @@ dependencies = [
  "serde",
  "serde_bytes",
  "thiserror 2.0.21",
+ "zeroize",
+]
+
+[[package]]
+name = "obsidian-keystore"
+version = "0.0.0"
+dependencies = [
+ "oo7",
+ "tokio",
  "zeroize",
 ]
 

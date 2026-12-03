@@ -10,7 +10,7 @@ use super::{Reply, hex};
 use crate::error::CliError;
 use crate::net::auth::{self, PROFILE, Registration};
 use crate::net::http::{Http, refusal};
-use crate::paths::{Paths, private_dir, write_private};
+use crate::paths::{Paths, private_dir};
 
 pub fn email(raw: &str) -> Result<String, CliError> {
     normalize_email(raw).ok_or_else(|| CliError::Invalid(format!("{raw} is not an email address")))
@@ -184,7 +184,8 @@ pub fn signin(
             http.server
         ),
         json!({"account": hex(account.0), "server": http.server, "items": items}),
-    ))
+    )
+    .with_secret_key_storage(paths.secret_keys().location(), &paths.secret_key()))
 }
 
 pub fn install(
@@ -209,14 +210,12 @@ pub fn install(
         )
         .map_err(CliError::from)
         .and_then(|store| {
-            let mut file = zeroize::Zeroizing::new(secret_key.encode(account).as_bytes().to_vec());
-            file.push(b'\n');
-            write_private(&paths.secret_key(), &file)?;
+            paths.secret_keys().save(&secret_key.encode(account))?;
             Ok(store)
         });
     installed.inspect_err(|_| {
         let _ = std::fs::remove_file(paths.store());
-        let _ = std::fs::remove_file(paths.secret_key());
+        paths.secret_keys().forget();
     })
 }
 

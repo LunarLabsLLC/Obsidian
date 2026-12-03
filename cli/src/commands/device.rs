@@ -121,7 +121,8 @@ pub fn add(paths: &Paths, url: &str, password: &str) -> Result<Reply, CliError> 
             hex(store.device_id().0)
         ),
         json!({"account": hex(account.0), "server": http.server, "device": hex(store.device_id().0)}),
-    ))
+    )
+    .with_secret_key_storage(paths.secret_keys().location(), &paths.secret_key()))
 }
 
 fn expired(error: SyncError) -> CliError {
