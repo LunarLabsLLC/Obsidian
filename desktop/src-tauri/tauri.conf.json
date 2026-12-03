@@ -1,0 +1,56 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Obsidian",
+  "mainBinaryName": "obsidian-desktop",
+  "version": "0.0.0",
+  "identifier": "gg.scala.obsidian",
+  "build": {
+    "frontendDist": "../dist",
+    "devUrl": "http://localhost:1420",
+    "beforeDevCommand": "bun run dev",
+    "beforeBuildCommand": "bun run build"
+  },
+  "app": {
+    "withGlobalTauri": false,
+    "enableGTKAppId": true,
+    "windows": [
+      {
+        "label": "main",
+        "title": "Obsidian",
+        "width": 1280,
+        "height": 800,
+        "minWidth": 960,
+        "minHeight": 600
+      }
+    ],
+    "security": {
+      "csp": "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src ipc: http://ipc.localhost; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; object-src 'none'",
+      "freezePrototype": true
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": ["appimage", "deb", "nsis"],
+    "icon": [
+      "../../assets/brand/platform/linux/hicolor/32x32/apps/gg.scala.obsidian.png",
+      "../../assets/brand/platform/linux/hicolor/128x128/apps/gg.scala.obsidian.png",
+      "../../assets/brand/platform/linux/hicolor/256x256/apps/gg.scala.obsidian.png",
+      "../../assets/brand/platform/windows/obsidian.ico"
+    ],
+    "resources": {
+      "../../design/icons/NOTICE": "notices/ICONS",
+      "../../design/prototypes/shared/fonts/Inter-OFL.txt": "notices/Inter-OFL.txt",
+      "../../design/prototypes/shared/fonts/JetBrainsMono-OFL.txt": "notices/JetBrainsMono-OFL.txt"
+    },
+    "category": "Utility",
+    "shortDescription": "Password manager",
+    "copyright": "Scala Studios",
+    "publisher": "Scala Studios",
+    "linux": {
+      "deb": {
+        "depends": ["libayatana-appindicator3-1"],
+        "desktopTemplate": "gg.scala.obsidian.desktop"
+      }
+    }
+  }
+}
