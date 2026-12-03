@@ -146,6 +146,50 @@ fn init_shows_the_kit_once_and_keeps_the_secret_key_private() {
 }
 
 #[test]
+fn the_password_and_the_secret_key_can_be_replaced() {
+    const NEW_PASSWORD: &str = "a different demo password";
+    let home = Home::new();
+    let first = home.init();
+    add_demo(&home);
+    home.ok(
+        &["--password-stdin", "account", "change-password"],
+        &format!("{PASSWORD}\n{NEW_PASSWORD}\n"),
+    );
+    let old = home.run(
+        &["--password-stdin", "search", "canary"],
+        &format!("{PASSWORD}\n"),
+    );
+    assert!(!old.status.success());
+    let found = home.ok(
+        &["--password-stdin", "search", "canary"],
+        &format!("{NEW_PASSWORD}\n"),
+    );
+    assert!(found.contains(TITLE));
+
+    let secret_key_file = home.data().join("secret-key");
+    let before = std::fs::read_to_string(&secret_key_file).unwrap();
+    let kit = home.json(
+        &["--password-stdin", "account", "rotate-secret-key"],
+        &format!("{NEW_PASSWORD}\n"),
+    );
+    let secret_key = kit["secret_key"].as_str().unwrap();
+    assert!(secret_key.starts_with("S1-"));
+    assert_ne!(secret_key, first["secret_key"].as_str().unwrap());
+    assert!(kit["recovery_key"].is_null());
+    assert_eq!(kit["account"], first["account"]);
+    let after = std::fs::read_to_string(&secret_key_file).unwrap();
+    assert_ne!(after, before);
+    assert_eq!(after.trim(), secret_key);
+    assert_eq!(mode(&secret_key_file), 0o600);
+    assert!(!home.data().join("secret-key.new").exists());
+    let found = home.ok(
+        &["--password-stdin", "search", "canary"],
+        &format!("{NEW_PASSWORD}\n"),
+    );
+    assert!(found.contains(TITLE));
+}
+
+#[test]
 fn items_are_added_found_shown_masked_and_coded_without_an_agent() {
     let home = Home::new();
     home.init();

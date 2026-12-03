@@ -1,4 +1,4 @@
-use obsidian_account::SecretKey;
+use obsidian_account::{AccountId, SecretKey};
 use obsidian_crypto::Argon2Profile;
 use obsidian_vault::{AccountCredential, Protection, VaultStore};
 use serde_json::json;
@@ -7,6 +7,8 @@ use zeroize::Zeroizing;
 use super::{Reply, hex};
 use crate::error::CliError;
 use crate::paths::{Paths, private_dir, write_private};
+
+const RECOVERY_KEY_UNCHANGED: &str = "unchanged, keep the one from your first kit";
 
 pub const KIT_WARNING: &str = "This is the only time the Secret Key and the Recovery Key are shown. Keep them offline and away from this computer. The Recovery Key alone opens this vault.";
 
@@ -58,35 +60,50 @@ fn create(
     let mut secret_key_file = Zeroizing::new(encoded_secret_key.as_bytes().to_vec());
     secret_key_file.push(b'\n');
     write_private(&paths.secret_key(), &secret_key_file)?;
-    let kit = Zeroizing::new(format!(
-        "Obsidian recovery kit\n\nAccount       {}\nSecret Key    {}\nRecovery Key  {}\n\n{KIT_WARNING}\n",
+    let reply = kit(
+        "Created the vault",
+        account,
+        &encoded_secret_key,
+        Some(&recovery_key),
+        kit_file,
+    )?;
+    store.mark_recovery_key_displayed()?;
+    Ok(reply)
+}
+
+pub fn kit(
+    done: &str,
+    account: AccountId,
+    secret_key: &str,
+    recovery_key: Option<&str>,
+    kit_file: Option<&std::path::Path>,
+) -> Result<Reply, CliError> {
+    let text = Zeroizing::new(format!(
+        "Obsidian recovery kit\n\nAccount       {}\nSecret Key    {secret_key}\nRecovery Key  {}\n\n{KIT_WARNING}\n",
         hex(account.0),
-        encoded_secret_key.as_str(),
-        recovery_key.as_str(),
+        recovery_key.unwrap_or(RECOVERY_KEY_UNCHANGED),
     ));
-    let reply = match kit_file {
+    match kit_file {
         Some(kit_file) => {
-            write_private(kit_file, kit.as_bytes())?;
-            Reply::new(
+            write_private(kit_file, text.as_bytes())?;
+            Ok(Reply::new(
                 format!(
-                    "Created the vault. The recovery kit is in {} (mode 0600).\n{KIT_WARNING}\n",
+                    "{done}. The recovery kit is in {} (mode 0600).\n{KIT_WARNING}\n",
                     kit_file.display()
                 ),
                 json!({"account": hex(account.0), "kit_file": kit_file}),
-            )
+            ))
         }
-        None => Reply::new(
-            kit.to_string(),
+        None => Ok(Reply::new(
+            text.to_string(),
             json!({
                 "account": hex(account.0),
-                "secret_key": encoded_secret_key.as_str(),
-                "recovery_key": recovery_key.as_str(),
+                "secret_key": secret_key,
+                "recovery_key": recovery_key,
                 "warning": KIT_WARNING,
             }),
-        ),
-    };
-    store.mark_recovery_key_displayed()?;
-    Ok(reply)
+        )),
+    }
 }
 
 pub fn read_secret_key(paths: &Paths) -> Result<SecretKey, CliError> {
