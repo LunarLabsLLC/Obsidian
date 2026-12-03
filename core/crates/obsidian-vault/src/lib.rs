@@ -34,9 +34,9 @@ pub use receipt::{
 };
 pub use registry::{Hash, MAX_ACTIVE_DEVICES, MAX_ENTRY_LEN, MAX_VAULTS};
 pub use store::{
-    AnchorStamp, AnchorWarning, FreshnessAnchor, Protection, Rotation, RotationPassword,
-    RotationRecovery, SyncRecord, SyncRecordState, SyncScope, SyncSigner, SyncState, Unlock,
-    UnlockMethods, VaultStore,
+    AccountCredential, AnchorStamp, AnchorWarning, FreshnessAnchor, Protection, Rotation,
+    RotationPassword, RotationRecovery, SyncRecord, SyncRecordState, SyncScope, SyncSigner,
+    SyncState, Unlock, UnlockMethods, VaultStore,
 };
 
 #[cfg(feature = "fuzzing")]

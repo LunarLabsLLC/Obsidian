@@ -383,3 +383,31 @@ proptest! {
         );
     }
 }
+
+#[test]
+fn the_local_identity_key_is_the_same_on_seal_and_open_and_tied_to_the_slot() {
+    let (slot, sealed_identity) = RootKeySlot::seal_local_password_deriving(
+        ACCOUNT,
+        EPOCH,
+        &root_key(),
+        &secret_key(),
+        PASSWORD,
+        PROFILE,
+    )
+    .unwrap();
+    let (opened_root, opened_identity) = slot
+        .open_local_password_deriving(ACCOUNT, &secret_key(), PASSWORD)
+        .unwrap();
+    assert_eq!(opened_root.user_key_id(), root_key().user_key_id());
+    assert_eq!(opened_identity.user_key_id(), sealed_identity.user_key_id());
+    assert_ne!(opened_identity.user_key_id(), root_key().user_key_id());
+    let (_, other_identity) = local_slot()
+        .open_local_password_deriving(ACCOUNT, &secret_key(), PASSWORD)
+        .unwrap();
+    assert_ne!(other_identity.user_key_id(), sealed_identity.user_key_id());
+    assert_eq!(
+        slot.open_local_password_deriving(ACCOUNT, &SecretKey::from_bytes([0x12; 16]), PASSWORD)
+            .err(),
+        Some(AccountError::WrongCredentials)
+    );
+}

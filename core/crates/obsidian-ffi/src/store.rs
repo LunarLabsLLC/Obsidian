@@ -291,7 +291,7 @@ impl ObsidianStore {
                 let (device_key, typed) = match &unlock {
                     Unlock::Device(key) => (Some(*key), None),
                     Unlock::RecoveryKey(recovery_key) => (extra, Some(*recovery_key)),
-                    Unlock::Password(_) => (extra, None),
+                    Unlock::Password(_) | Unlock::Account(_) => (extra, None),
                 };
                 session.store.revoke_device(
                     device,
@@ -375,7 +375,7 @@ impl ObsidianStore {
                 let (device_key, typed) = match &unlock {
                     Unlock::Device(key) => (Some(*key), None),
                     Unlock::RecoveryKey(recovery_key) => (extra, Some(*recovery_key)),
-                    Unlock::Password(_) => (extra, None),
+                    Unlock::Password(_) | Unlock::Account(_) => (extra, None),
                 };
                 session.store.reauthenticate(unlock)?;
                 if !may_have_leaked {

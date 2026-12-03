@@ -1938,6 +1938,7 @@ dependencies = [
  "ciborium",
  "data-encoding",
  "hex",
+ "obsidian-account",
  "obsidian-crypto",
  "obsidian-model",
  "obsidian-otp",

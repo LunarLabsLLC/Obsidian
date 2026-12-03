@@ -9,6 +9,7 @@ use crate::{AccountError, SecretKey};
 pub const MAX_PASSWORD_LEN: usize = 1024;
 pub const OPAQUE_PASSWORD_LABEL: &str = "obsidian/v1/opaque-password";
 pub const LOCAL_PASSWORD_WRAP_LABEL: &str = "obsidian/v1/local-password-wrap";
+pub const LOCAL_IDENTITY_LABEL: &str = "obsidian/v1/local-identity";
 
 pub(crate) fn normalize_password(password: &str) -> Result<Zeroizing<Vec<u8>>, AccountError> {
     if password.is_empty() || password.len() > MAX_PASSWORD_LEN {
@@ -49,4 +50,14 @@ pub(crate) fn expand_local_password_key(
         .expand(LOCAL_PASSWORD_WRAP_LABEL.as_bytes(), key.as_mut_slice())
         .expect("32 bytes is a valid HKDF-SHA-256 output length");
     key
+}
+
+pub(crate) fn local_identity_key(
+    local_password_key: &[u8; KEY_LEN],
+) -> obsidian_crypto::SymmetricKey {
+    let mut key = [0u8; KEY_LEN];
+    Hkdf::<Sha256>::new(None, local_password_key)
+        .expand(LOCAL_IDENTITY_LABEL.as_bytes(), &mut key)
+        .expect("32 bytes is a valid HKDF-SHA-256 output length");
+    obsidian_crypto::SymmetricKey::from_bytes(key)
 }

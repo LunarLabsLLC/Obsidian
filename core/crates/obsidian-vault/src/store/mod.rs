@@ -68,9 +68,11 @@ const PENDING_EPOCH_SLOT: &str = "pending-epoch";
 const PENDING_REVOKE_SLOT: &str = "pending-revoke";
 const ROTATION_BLOBS_SLOT: &str = "rotation-blobs";
 const SYNC_SLOT: &str = "sync-checkpoint";
-const BOUND_SLOTS: [&str; 13] = [
+const ROOT_KEY_SLOT: &str = "account-root";
+const BOUND_SLOTS: [&str; 14] = [
     DEVICE_SLOT,
     PASSWORD_SLOT,
+    ROOT_KEY_SLOT,
     PASSWORD_IDENTITY_SLOT,
     RECOVERY_SLOT,
     RECOVERY_PUBLIC_SLOT,
@@ -89,12 +91,20 @@ const ENROLMENT_WINDOW: std::time::Duration = std::time::Duration::from_secs(300
 pub enum Protection<'a> {
     Device(&'a dyn DeviceWrappingKey),
     Password(&'a [u8], Argon2Profile),
+    Account(AccountCredential<'a>, Argon2Profile),
 }
 
 pub enum Unlock<'a> {
     Device(&'a dyn DeviceWrappingKey),
     RecoveryKey(&'a RecoveryKey),
     Password(&'a [u8]),
+    Account(AccountCredential<'a>),
+}
+
+#[derive(Clone, Copy)]
+pub struct AccountCredential<'a> {
+    pub secret_key: &'a obsidian_account::SecretKey,
+    pub password: &'a str,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -289,6 +299,26 @@ impl VaultStore {
                 )?);
                 profile
             }
+            Protection::Account(credential, profile) => {
+                crate::keys::require_strength(credential.password.as_bytes())?;
+                let (slot, identity_root) =
+                    obsidian_account::RootKeySlot::seal_local_password_deriving(
+                        obsidian_account::AccountId(account.0),
+                        registry.epoch(),
+                        &user_key,
+                        credential.secret_key,
+                        credential.password,
+                        profile,
+                    )
+                    .map_err(|_| VaultError::InvalidField)?;
+                changes.push(Change::Slot(ROOT_KEY_SLOT, slot.to_cbor()));
+                changes.push(password_identity_slot(
+                    &identity_root.derive(Purpose::PasswordIdentity),
+                    store,
+                    identity.parts(),
+                )?);
+                profile
+            }
         };
         changes.push(Change::Slot(
             IDENTITY_SLOT,
@@ -368,6 +398,16 @@ impl VaultStore {
         })
     }
 
+    pub fn account_id(path: &Path) -> Result<Option<obsidian_account::AccountId>, VaultError> {
+        db::slot(&db::open(path)?, ROOT_KEY_SLOT)?
+            .map(|slot| {
+                obsidian_account::RootKeySlot::from_cbor(&slot)
+                    .map(|slot| slot.account())
+                    .map_err(|_| VaultError::Damaged)
+            })
+            .transpose()
+    }
+
     pub fn unlock(path: &Path, unlock: Unlock<'_>) -> Result<Self, VaultError> {
         Self::unlock_with(path, unlock, None, Self::upgrade_identity)
     }
@@ -408,7 +448,7 @@ impl VaultStore {
                     crate::backup::derive_backup_auth(recovery_key),
                 )),
             ),
-            Unlock::Password(_) => (None, Some(Fallback::Password)),
+            Unlock::Password(_) | Unlock::Account(_) => (None, Some(Fallback::Password)),
         };
         let opened = open_user_key(&connection, store, unlock)?;
         let mut vault_store = Self::open_unlocked(
@@ -676,9 +716,13 @@ impl VaultStore {
                 .is_ok_and(|shown| *shown == public.to_bytes()),
             _ => false,
         };
-        let argon2 = password_slot
-            .as_ref()
-            .map_or(Argon2Profile::Constrained, PasswordSlot::profile);
+        let argon2 = match &password_slot {
+            Some(slot) => slot.profile(),
+            None => db::slot(&connection, ROOT_KEY_SLOT)?
+                .and_then(|slot| obsidian_account::RootKeySlot::from_cbor(&slot).ok())
+                .and_then(|slot| slot.argon2_profile())
+                .unwrap_or(Argon2Profile::Constrained),
+        };
         let mut vault_store = Self {
             connection,
             user_key,
@@ -945,6 +989,13 @@ impl VaultStore {
         self.device
     }
 
+    pub(crate) fn refuse_account_store(&self) -> Result<(), VaultError> {
+        match db::slot(&self.connection, ROOT_KEY_SLOT)? {
+            Some(_) => Err(VaultError::AccountUnsupported),
+            None => Ok(()),
+        }
+    }
+
     pub fn active_devices(&self) -> Vec<DeviceId> {
         self.registry.active_devices().collect()
     }
@@ -959,7 +1010,7 @@ impl VaultStore {
         let (via, opened) = match credential {
             Some(credential) => {
                 let via = match credential {
-                    Unlock::Password(_) => Via::PasswordCredential,
+                    Unlock::Password(_) | Unlock::Account(_) => Via::PasswordCredential,
                     Unlock::Device(_) | Unlock::RecoveryKey(_) => Via::DeviceCredential,
                 };
                 (via, Some(self.reauthenticated(credential)?))
@@ -1016,6 +1067,7 @@ impl VaultStore {
         profile: Argon2Profile,
         device_key: Option<&dyn DeviceWrappingKey>,
     ) -> Result<(), VaultError> {
+        self.refuse_account_store()?;
         crate::keys::require_strength(password)?;
         if self
             .vaults
@@ -2993,9 +3045,24 @@ fn open_user_key(
             password_identity: None,
             combined_slot: false,
         },
-        Unlock::Password(password) => {
-            let (user_key, identity_key) = PasswordSlot::from_cbor(&required(PASSWORD_SLOT)?)?
-                .open_deriving(password, PasswordTarget::UserKey)?;
+        Unlock::Password(_) | Unlock::Account(_) => {
+            let (user_key, identity_key) = match unlock {
+                Unlock::Password(password) => PasswordSlot::from_cbor(&required(PASSWORD_SLOT)?)?
+                    .open_deriving(password, PasswordTarget::UserKey)?,
+                Unlock::Account(credential) => {
+                    let slot = obsidian_account::RootKeySlot::from_cbor(&required(ROOT_KEY_SLOT)?)
+                        .map_err(|_| VaultError::Damaged)?;
+                    let (user_key, identity_root) = slot
+                        .open_local_password_deriving(
+                            slot.account(),
+                            credential.secret_key,
+                            credential.password,
+                        )
+                        .map_err(|_| VaultError::Crypto(CryptoError::Decrypt))?;
+                    (user_key, identity_root.derive(Purpose::PasswordIdentity))
+                }
+                _ => return Err(VaultError::NotFound),
+            };
             let session = db::slot(connection, PASSWORD_IDENTITY_SLOT)?
                 .map(|sealed| {
                     identity()

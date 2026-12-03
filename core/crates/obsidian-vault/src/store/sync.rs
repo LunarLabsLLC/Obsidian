@@ -521,6 +521,7 @@ impl SyncState {
                 )?);
                 Unlock::Password(password)
             }
+            Protection::Account(..) => return Err(VaultError::AccountUnsupported),
         };
         let keyring = Keyring::open(
             &user_key,

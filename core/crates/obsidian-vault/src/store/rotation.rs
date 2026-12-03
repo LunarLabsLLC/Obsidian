@@ -294,7 +294,7 @@ impl VaultStore {
         }
         let signer = match &credential {
             Unlock::RecoveryKey(key) => Some(*key),
-            Unlock::Device(_) | Unlock::Password(_) => None,
+            Unlock::Device(_) | Unlock::Password(_) | Unlock::Account(_) => None,
         };
         self.reauthenticated(credential)?;
         self.rotate_with(&rotation, Some(device), signer, |_| Ok(()))
@@ -343,6 +343,7 @@ impl VaultStore {
         recovery_signer: Option<&RecoveryKey>,
         interrupt: impl Fn(Stage) -> Result<(), VaultError>,
     ) -> Result<(), VaultError> {
+        self.refuse_account_store()?;
         let seals = self.rotation_seals(rotation)?;
         self.prepare_rotation(
             &rotation.recovery,
