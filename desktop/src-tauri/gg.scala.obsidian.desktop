@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Obsidian
+GenericName=Password manager
+Comment=Your secrets. Your control.
+Exec=obsidian-desktop
+Icon=gg.scala.obsidian
+Terminal=false
+Categories=Utility;Security;
+StartupWMClass=gg.scala.obsidian

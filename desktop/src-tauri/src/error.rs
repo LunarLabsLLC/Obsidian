@@ -1,0 +1,57 @@
+use obsidian_cli::error::CliError;
+use obsidian_vault::VaultError;
+use serde::Serialize;
+
+#[derive(Debug, Serialize, PartialEq, Eq)]
+#[serde(tag = "code", content = "message", rename_all = "kebab-case")]
+pub enum AppError {
+    Locked,
+    NoVault,
+    WrongPassword,
+    NeedsSecretKey,
+    BadSecretKey,
+    Refused,
+    Unreachable(String),
+    Invalid(String),
+    Failed(String),
+}
+
+impl std::fmt::Display for AppError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(formatter, "{self:?}")
+    }
+}
+
+impl From<VaultError> for AppError {
+    fn from(error: VaultError) -> Self {
+        match error {
+            VaultError::Crypto(_) => Self::WrongPassword,
+            other => Self::Failed(other.to_string()),
+        }
+    }
+}
+
+impl From<CliError> for AppError {
+    fn from(error: CliError) -> Self {
+        match error {
+            CliError::WrongCredentials => Self::Refused,
+            CliError::Server(why) if why.starts_with("cannot reach") => Self::Unreachable(why),
+            CliError::Vault(error) => error.into(),
+            other => Self::Invalid(other.to_string()),
+        }
+    }
+}
+
+impl From<std::io::Error> for AppError {
+    fn from(error: std::io::Error) -> Self {
+        Self::Failed(error.to_string())
+    }
+}
+
+impl From<obsidian_model::ModelError> for AppError {
+    fn from(error: obsidian_model::ModelError) -> Self {
+        Self::Invalid(error.to_string())
+    }
+}
+
+pub type AppResult<T> = Result<T, AppError>;

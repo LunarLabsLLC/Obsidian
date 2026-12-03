@@ -31,6 +31,10 @@ env:
   WASM_BINDGEN_SHA256: 9687f3bb551b9f66f37ed32a40d7913a00f7962db653054e56857bc306c3227f
   BINARYEN_VERSION: "133"
   BINARYEN_SHA256: 2dc9c7813f5375db93d96ead4b78222fcc3e2677bbb832297af4797782a37489
+  BUN_VERSION: 1.3.14
+  BUN_SHA256: 951ee2aee855f08595aeec6225226a298d3fea83a3dcd6465c09cbccdf7e848f
+  CHROME_FOR_TESTING_VERSION: 157.0.8103.78
+  CHROME_FOR_TESTING_SHA256: 9223832977a13db3646201b1341c1f9cf08afa3ceae92540116d7b0c062364fb
 
 jobs:
   conventional-commits:
@@ -87,6 +91,7 @@ jobs:
     outputs:
       rust: ${{ steps.diff.outputs.rust }}
       image: ${{ steps.diff.outputs.image }}
+      desktop: ${{ steps.diff.outputs.desktop }}
     steps:
       - name: Reclaim the workspace from earlier container jobs
         run: docker run --rm -v "$GITHUB_WORKSPACE:/w" -v "$RUNNER_TEMP:/t" busybox:1.37.0@sha256:a7dbc319b1438115a207e11930dc4bb3e643dcb3ec0bdd694bb36cd8fad289ec chown -R "$(id -u):$(id -g)" /w /t
@@ -106,6 +111,7 @@ jobs:
           if [ -z "$base" ] || ! git cat-file -e "${base}^{commit}" 2>/dev/null; then
             echo "rust=true" >> "$GITHUB_OUTPUT"
             echo "image=true" >> "$GITHUB_OUTPUT"
+            echo "desktop=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           files="$(git diff --name-only "$base" HEAD)"
@@ -115,6 +121,9 @@ jobs:
           image=false
           if printf '%s\n' "$files" | grep -Eq '^(core/crates/|server/|deploy/docker/|cli/Cargo\.toml$|Cargo\.(toml|lock)$|trivy\.yaml$|\.trivyignore\.yaml$|\.github/workflows/ci\.yml$)'; then image=true; fi
           echo "image=$image" >> "$GITHUB_OUTPUT"
+          desktop=false
+          if printf '%s\n' "$files" | grep -Eq '^(desktop/|core/crates/|cli/|design/(tokens|icons|prototypes/shared)/|rust-toolchain\.toml$|deny\.toml$|\.github/workflows/ci\.yml$)'; then desktop=true; fi
+          echo "desktop=$desktop" >> "$GITHUB_OUTPUT"
 
   rust:
     needs: changes
@@ -131,8 +140,6 @@ jobs:
         env:
           POSTGRES_DB: obsidian_test
           POSTGRES_HOST_AUTH_METHOD: trust
-        ports:
-          - 5432:5432
         options: >-
           --health-cmd "pg_isready -U postgres -d obsidian_test"
           --health-interval 5s
@@ -355,6 +362,101 @@ jobs:
       - name: Trivy image scan
         run: trivy image --config trivy.yaml obsidian-server:ci
 
+  desktop:
+    needs: changes
+    if: needs.changes.outputs.desktop == 'true'
+    runs-on: [self-hosted, ubuntu-latest, docker]
+    container:
+      image: rust:1.99.1-trixie@sha256:8a4e90c7946b74626488b1446f712c0fe0ed1a596cbd3d871684bc9c5433ae07
+    timeout-minutes: 40
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+      RUSTUP_AUTO_INSTALL: "0"
+    defaults:
+      run:
+        working-directory: desktop
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install system packages
+        working-directory: .
+        run: |
+          set -eu
+          apt-get update
+          apt-get install -y --no-install-recommends unzip libwebkit2gtk-4.1-dev \
+            libnss3 libnspr4 libatk1.0-0t64 libatk-bridge2.0-0t64 libcups2t64 libdrm2 libxkbcommon0 \
+            libxcomposite1 libxdamage1 libxfixes3 libxrandr2 libgbm1 libpango-1.0-0 libcairo2 \
+            libasound2t64 libx11-xcb1 libxtst6 libdbus-1-3 fonts-liberation
+      - name: Install Rust toolchain
+        run: |
+          set -eu
+          channel="$(sed -n 's/^channel = "\(.*\)"$/\1/p' ../rust-toolchain.toml)"
+          rustup toolchain install "$channel" --profile minimal --component rustfmt,clippy
+          rustc --version
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            /usr/local/cargo/registry/index
+            /usr/local/cargo/registry/cache
+            desktop/src-tauri/target
+          key: cargo-desktop-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml', 'desktop/src-tauri/Cargo.lock') }}
+          restore-keys: cargo-desktop-${{ runner.os }}-
+      - name: Install bun and cargo-deny
+        working-directory: ${{ runner.temp }}
+        run: |
+          set -eu
+          curl -fsSLO "https://github.com/oven-sh/bun/releases/download/bun-v${BUN_VERSION}/bun-linux-x64.zip"
+          echo "$BUN_SHA256  bun-linux-x64.zip" | sha256sum -c -
+          unzip -q bun-linux-x64.zip bun-linux-x64/bun
+          install -D -m 0755 bun-linux-x64/bun "$RUNNER_TEMP/bin/bun"
+          ln -s bun "$RUNNER_TEMP/bin/bunx"
+          deny="cargo-deny-${CARGO_DENY_VERSION}-x86_64-unknown-linux-musl"
+          curl -fsSLO "https://github.com/EmbarkStudios/cargo-deny/releases/download/${CARGO_DENY_VERSION}/$deny.tar.gz"
+          echo "$CARGO_DENY_SHA256  $deny.tar.gz" | sha256sum -c -
+          tar -xzf "$deny.tar.gz" "$deny/cargo-deny"
+          install -D -m 0755 "$deny/cargo-deny" "$RUNNER_TEMP/bin/cargo-deny"
+          curl -fsSLO "https://storage.googleapis.com/chrome-for-testing-public/${CHROME_FOR_TESTING_VERSION}/linux64/chrome-linux64.zip"
+          echo "$CHROME_FOR_TESTING_SHA256  chrome-linux64.zip" | sha256sum -c -
+          unzip -q chrome-linux64.zip
+          echo "CHROME_BIN=$RUNNER_TEMP/chrome-linux64/chrome" >> "$GITHUB_ENV"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+      - name: Install frontend dependencies
+        run: bun install --frozen-lockfile
+      - name: Lint and typecheck the frontend
+        run: |
+          bun run lint
+          bun run typecheck
+      - name: Frontend unit tests
+        run: bun run test
+      - name: Build the frontend
+        run: bun run build
+      - name: End-to-end test against the fake backend
+        run: |
+          set -eu
+          owner="$(stat -c %u:%g "$RUNNER_TEMP")"
+          chown -R "$owner" "$GITHUB_WORKSPACE" "$RUNNER_TEMP"
+          setpriv --reuid="${owner%:*}" --regid="${owner#*:}" --clear-groups \
+            env HOME="$RUNNER_TEMP" OBSIDIAN_E2E_CHROME="${CHROME_BIN:?}" bun run e2e
+      - name: Check formatting
+        working-directory: desktop/src-tauri
+        run: cargo fmt --check
+      - name: Static analysis
+        working-directory: desktop/src-tauri
+        run: cargo clippy --all-targets --locked -- -D warnings
+      - name: Dependency policy and advisories
+        working-directory: desktop/src-tauri
+        run: cargo deny --locked --config ../../deny.toml check
+      - name: Test the command layer
+        working-directory: desktop/src-tauri
+        run: cargo test --locked
+      - name: Return the workspace to the runner user
+        if: always()
+        working-directory: .
+        run: chown -R "$(stat -c %u:%g "$RUNNER_TEMP")" "$GITHUB_WORKSPACE" "$RUNNER_TEMP"
+
   scan:
     runs-on: [self-hosted, ubuntu-latest, docker]
     timeout-minutes: 15
@@ -474,7 +576,7 @@ jobs:
 
   ci-ok:
     if: always()
-    needs: [conventional-commits, secrets, changes, rust, wasm, image, scan]
+    needs: [conventional-commits, secrets, changes, rust, wasm, image, desktop, scan]
     runs-on: [self-hosted, ubuntu-latest, docker]
     timeout-minutes: 5
     steps:

@@ -13,7 +13,7 @@
 <script src="shared/kit.js"></script>
 <script src="shared/demo-data.js"></script>
 </head>
-<body data-proto="Sign-up in an app or the extension" data-states="account:1 Create account,policy:1 Password below policy,kit:2 Recovery kit,confirm:3 Confirm kit,theme:4 Theme,theme-system:4 Theme matching the system,import:5 Import,preview:5 Import preview">
+<body data-proto="Sign-up in an app or the extension" data-states="account:1 Create account,policy:1 Password below policy,local:1 Vault on this device only,kit:2 Recovery kit,kit-saved:2 Recovery kit saved,kit-back:2 Going back from a saved kit,kit-qr:2 Recovery kit with a scannable code,confirm:3 Confirm kit,not-registered:3 Server did not register the account,theme:4 Theme,theme-system:4 Theme matching the system,import:5 Import,preview:5 Import preview">
 <div class="proto-root flow">
   <header class="flow__bar">
     <i data-mark="20"></i>
@@ -22,7 +22,7 @@
   </header>
 
   <main class="flow__main">
-    <form class="flow__col" data-when="account policy" id="account" novalidate>
+    <form class="flow__col" data-when="account policy local" id="account" novalidate>
       <div class="flow__head">
         <h1 class="t-display">Create your account</h1>
         <p>Your vault is encrypted on this device before anything is sent to the server.</p>
@@ -30,7 +30,7 @@
       <div class="field">
         <label class="field__label" for="server">Server address</label>
         <input class="input ident" id="server" type="url" value="https://vault.example.org" autocomplete="off" spellcheck="false">
-        <p class="field__hint">The Obsidian server that stores your encrypted vault.</p>
+        <p class="field__hint">The Obsidian server that stores your encrypted vault. Leave it and the email empty to keep the vault on this device only.</p>
       </div>
       <div class="field">
         <label class="field__label" for="email">Email</label>
@@ -61,7 +61,7 @@
       </div>
     </form>
 
-    <div class="flow__col flow__col--split" data-when="kit">
+    <div class="flow__col flow__col--split" data-when="kit kit-saved kit-back kit-qr">
       <div class="stack stack--24">
         <div class="flow__head">
           <h1 class="t-display">Save your recovery kit</h1>
@@ -77,15 +77,15 @@
         </div>
         <div class="stack stack--8">
           <div class="cluster">
-            <button type="button" class="btn btn--primary" id="download"><i data-icon="action.download"></i>Download PDF</button>
+            <button type="button" class="btn btn--primary" id="download"><i data-icon="action.download"></i>Save kit</button>
             <button type="button" class="btn" id="print"><i data-icon="action.print"></i>Print</button>
           </div>
           <p id="kit-saved" role="status"></p>
-          <p class="field__error" id="kit-error" hidden role="alert"><i data-icon="status.danger" data-size="14"></i><span>Download or print the kit before you continue.</span></p>
+          <p class="field__error" id="kit-error" hidden role="alert"><i data-icon="status.danger" data-size="14"></i><span>Save or print the kit before you continue.</span></p>
         </div>
         <div class="cluster">
-          <button type="button" class="btn" data-go="account">Back</button>
-          <button type="button" class="btn btn--primary" id="kit-next">I saved it, continue</button>
+          <button type="button" class="btn" id="kit-leave">Back</button>
+          <button type="button" class="btn" id="kit-next">I saved it, continue</button>
         </div>
       </div>
       <figure class="kit-sheet" aria-label="Recovery kit preview">
@@ -96,11 +96,11 @@
           <div><dt>Secret Key</dt><dd class="key key--secret" id="kit-secret"></dd></div>
           <div><dt>Recovery Key</dt><dd class="key" id="kit-recovery"></dd></div>
         </dl>
-        <div class="kit-sheet__qr"><span id="kit-qr"></span><span>Scan this code with the Obsidian app on a new device instead of typing the Secret Key.</span></div>
+        <div class="kit-sheet__qr" data-when="kit-qr"><span id="kit-qr"></span><span>Scan this code with the Obsidian app on a new device instead of typing the Secret Key.</span></div>
       </figure>
     </div>
 
-    <form class="flow__col" data-when="confirm" id="confirm" novalidate>
+    <form class="flow__col" data-when="confirm not-registered" id="confirm" novalidate>
       <div class="flow__head">
         <h1 class="t-display">Check your kit</h1>
         <p>Open the kit you saved and enter the last four characters of the Recovery Key. This confirms the copy is readable.</p>
@@ -110,9 +110,14 @@
         <input class="input key-input" id="tail" type="text" maxlength="4" autocomplete="off" spellcheck="false" autocapitalize="characters" aria-describedby="tail-error" style="max-width:120px">
         <p class="field__error" id="tail-error" hidden role="alert"><i data-icon="status.danger" data-size="14"></i><span>That does not match your Recovery Key. Check the last group in your kit.</span></p>
       </div>
+      <div class="banner status--danger" data-when="not-registered" role="alert">
+        <i data-icon="status.danger"></i>
+        <span><strong>The server did not register your account.</strong> vault.example.org could not be reached. Your vault is ready on this device. Try again, or continue on this device and connect to the server later in Settings › Security.</span>
+      </div>
       <div class="cluster">
-        <button type="button" class="btn" data-go="kit">Show the kit again</button>
-        <button type="submit" class="btn btn--primary">Confirm</button>
+        <button type="button" class="btn" data-when="confirm" data-go="kit-saved">Show the kit again</button>
+        <button type="button" class="btn" data-when="not-registered" data-go="theme">Continue on this device</button>
+        <button type="submit" class="btn btn--primary" id="confirm-submit">Confirm</button>
       </div>
     </form>
 
@@ -164,8 +169,24 @@ document.addEventListener('DOMContentLoaded', () => {
   const { h, icon, tile } = Kit;
   const $ = id => document.getElementById(id);
   const ORDER = ['account', 'kit', 'confirm', 'theme', 'import'];
-  const NAMES = { account: 'Account', policy: 'Account', kit: 'Recovery kit', confirm: 'Confirm kit', theme: 'Theme', 'theme-system': 'Theme', import: 'Import', preview: 'Import' };
-  let kitSaved = false;
+  const NAMES = { account: 'Account', kit: 'Recovery kit', confirm: 'Confirm kit', theme: 'Theme', import: 'Import' };
+  const STEP = { policy: 'account', local: 'account', 'kit-saved': 'kit', 'kit-back': 'kit', 'kit-qr': 'kit', 'not-registered': 'confirm', 'theme-system': 'theme', preview: 'import' };
+  const kitSaved = () => Kit.state === 'kit-saved' || Kit.state === 'kit-back';
+  let savedAs = 'Saved as obsidian-recovery-kit.txt';
+
+  function leaveKit() {
+    const el = Kit.dialog({
+      title: 'Go back and start over?',
+      body: h('div', { class: 'stack stack--8' },
+        h('p', { text: 'Going back makes new keys, so the kit you saved will not open the new account.' }),
+        h('p', { class: 'c-secondary', text: 'Delete the saved kit after you go back, then save the new one.' })),
+      actions: [
+        h('button', { type: 'button', class: 'btn', autofocus: true, onclick: () => el.close(), text: 'Stay here' }),
+        h('button', { type: 'button', class: 'btn btn--primary', onclick: () => el.close('back'), text: 'Go back' })
+      ],
+      onClose: value => go(value === 'back' ? 'account' : 'kit-saved')
+    });
+  }
 
   const go = state => {
     Kit.setState(state);
@@ -173,10 +194,18 @@ document.addEventListener('DOMContentLoaded', () => {
   };
 
   Kit.onState(state => {
-    const at = ORDER.indexOf(state === 'preview' ? 'import' : state === 'policy' ? 'account' : state === 'theme-system' ? 'theme' : state);
+    const step = STEP[state] || state;
+    const at = ORDER.indexOf(step);
     if (state === 'theme-system') Kit.setAppearance({ mode: 'system' }, false);
+    if (state === 'local') $('server').value = $('email').value = '';
+    if (state === 'not-registered') $('tail').value = DEMO.recoveryKey.slice(-4);
+    $('confirm-submit').textContent = state === 'not-registered' ? 'Try again' : 'Confirm';
+    $('download').classList.toggle('btn--primary', !kitSaved());
+    $('kit-next').classList.toggle('btn--primary', kitSaved());
+    $('kit-saved').replaceChildren(...(kitSaved() ? [Kit.status('success', savedAs)] : []));
+    if (state === 'kit-back') leaveKit();
     $('steps').replaceChildren(
-      h('span', { text: `Step ${at + 1} of ${ORDER.length} · ${NAMES[state]}` }),
+      h('span', { text: `Step ${at + 1} of ${ORDER.length} · ${NAMES[step]}` }),
       h('span', { class: 'steps__bar', 'aria-hidden': 'true' }, ORDER.map((_, index) => h('i', { class: index < at ? 'is-done' : index === at ? 'is-current' : null }))));
   });
 
@@ -226,14 +255,15 @@ document.addEventListener('DOMContentLoaded', () => {
   });
 
   const saved = text => {
-    kitSaved = true;
+    savedAs = text;
     $('kit-error').hidden = true;
-    $('kit-saved').replaceChildren(Kit.status('success', text));
+    Kit.setState('kit-saved');
   };
-  $('download').addEventListener('click', () => saved('Saved as obsidian-recovery-kit.pdf'));
+  $('download').addEventListener('click', () => saved('Saved as obsidian-recovery-kit.txt'));
   $('print').addEventListener('click', () => saved('Sent to the printer'));
+  $('kit-leave').addEventListener('click', () => (kitSaved() ? Kit.setState('kit-back') : go('account')));
   $('kit-next').addEventListener('click', () => {
-    if (kitSaved) return go('confirm');
+    if (kitSaved()) return go('confirm');
     $('kit-error').hidden = false;
     $('download').focus();
   });

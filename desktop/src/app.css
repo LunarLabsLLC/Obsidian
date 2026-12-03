@@ -1,0 +1,21 @@
+html,
+body,
+#root {
+  height: 100%;
+}
+body {
+  overflow: hidden;
+}
+#root {
+  display: flex;
+  flex-direction: column;
+}
+#root > .flow {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+}
+#root > .vault {
+  flex: 1;
+  min-height: 0;
+}

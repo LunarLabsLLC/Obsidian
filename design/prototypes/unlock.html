@@ -12,7 +12,7 @@
 <script src="shared/icons.js"></script>
 <script src="shared/kit.js"></script>
 </head>
-<body data-proto="Lock screen" data-platforms="macos windows linux" data-states="locked:Locked,biometric:Waiting for biometrics,unlocking:Decrypting,wrong:Wrong password,limited:Pause after repeated misses,offline:Offline">
+<body data-proto="Lock screen" data-platforms="macos windows linux" data-states="locked:Locked,biometric:Waiting for biometrics,unlocking:Decrypting,wrong:Wrong password,limited:Pause after repeated misses,key:Secret Key needed again,key-invalid:Secret Key typo,local:Vault on this device only,sign-out:Sign out of this device,offline:Offline">
 <main class="proto-root flow">
   <div class="flow__main flow__main--center">
     <form class="flow__col" id="unlock" novalidate>
@@ -24,7 +24,7 @@
           </svg>
         </div>
         <h1 class="t-display">Unlock Obsidian</h1>
-        <p class="c-secondary ident">mara.demo@example.com · vault.example.org</p>
+        <p class="c-secondary ident" id="who"></p>
       </div>
 
       <div class="banner status--neutral" data-when="offline" role="status">
@@ -37,6 +37,11 @@
         <span><strong>Five passwords in a row did not match.</strong> You can try again in <span class="tnum" id="wait" role="timer">0:30</span>. Check Caps Lock and your keyboard layout while you wait.</span>
       </div>
 
+      <div class="banner status--neutral" data-when="key key-invalid" role="status">
+        <i data-icon="key.keyboard"></i>
+        <span><strong>This device no longer holds your Secret Key.</strong> Enter it from your recovery kit to unlock. It is then kept on this device again.</span>
+      </div>
+
       <div class="field">
         <label class="field__label" for="password">Master password</label>
         <div class="input-box">
@@ -44,6 +49,19 @@
           <button type="button" class="icon-btn" aria-label="Show master password" aria-pressed="false" aria-controls="password" data-reveal="master password"><i data-icon="action.reveal"></i></button>
         </div>
         <p class="field__error" id="password-error" data-when="wrong" role="alert"><i data-icon="status.danger" data-size="14"></i><span>That password did not unlock this vault. Check Caps Lock and your keyboard layout.</span></p>
+      </div>
+
+      <div class="field" data-when="key key-invalid">
+        <label class="field__label" for="secret-key">Secret Key</label>
+        <div class="input-box key-box">
+          <span class="key-box__prefix" aria-hidden="true">S1-</span>
+          <input class="key-input" id="secret-key" type="text" autocomplete="off" spellcheck="false" autocapitalize="characters" placeholder="XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX" aria-describedby="key-hint key-error">
+        </div>
+        <div class="cluster cluster--between">
+          <p class="field__hint" id="key-hint">Starts with S1, then 32 characters in 8 groups. Hyphens are added for you, and O is read as zero.</p>
+          <span class="count" id="key-count">0 / 32</span>
+        </div>
+        <p class="field__error" id="key-error" data-when="key-invalid" role="alert"><i data-icon="status.danger" data-size="14"></i><span>This key does not pass its check for this account. A character is mistyped, or the key belongs to a different account. Compare each group with your kit.</span></p>
       </div>
 
       <div class="flow__actions">
@@ -56,7 +74,7 @@
 
       <div class="flow__links">
         <a href="new-device.html?state=recover">Forgot your password?</a>
-        <a href="new-device.html">Sign out</a>
+        <button type="button" class="link-btn" id="sign-out">Sign out</button>
       </div>
     </form>
   </div>
@@ -69,13 +87,37 @@ document.addEventListener('DOMContentLoaded', () => {
   const biometric = document.getElementById('biometric');
   const mark = document.getElementById('mark');
   const wait = document.getElementById('wait');
+  const key = document.getElementById('secret-key');
+  const signOut = document.getElementById('sign-out');
   let timer, attempts = 0;
+
+  function signOutDialog() {
+    const el = Kit.dialog({
+      title: 'Sign out of this device?',
+      body: Kit.h('div', { class: 'stack stack--8' },
+        Kit.h('p', { text: 'Your vault and your Secret Key are removed from this device.' }),
+        Kit.h('p', { class: 'c-secondary', text: 'Signing in here again needs your email, your master password and the Secret Key from your recovery kit. Your account and your other devices are not affected.' })),
+      actions: [
+        Kit.h('button', { type: 'button', class: 'btn', autofocus: true, onclick: () => el.close(), text: 'Cancel' }),
+        Kit.h('button', { type: 'button', class: 'btn btn--primary', onclick: () => { location.href = 'new-device.html'; }, text: 'Sign out' })
+      ],
+      onClose: () => Kit.setState('locked')
+    });
+  }
 
   Kit.onState(state => {
     clearInterval(timer);
     if (state === 'biometric' && !Kit.platform().biometric) return Kit.setState('locked');
     const busy = state === 'unlocking';
     const limited = state === 'limited';
+    const local = state === 'local';
+    const needsKey = state === 'key' || state === 'key-invalid';
+    document.getElementById('who').textContent = local ? 'This device only' : 'mara.demo@example.com · vault.example.org';
+    form.classList.toggle('flow__col--wide', needsKey);
+    signOut.hidden = local;
+    key.toggleAttribute('aria-invalid', state === 'key-invalid');
+    if (state === 'key-invalid') key.setAttribute('aria-invalid', 'true');
+    if (state === 'sign-out') signOutDialog();
     password.disabled = busy || limited;
     password.toggleAttribute('aria-invalid', state === 'wrong');
     if (state === 'wrong') password.setAttribute('aria-invalid', 'true');
@@ -83,7 +125,7 @@ document.addEventListener('DOMContentLoaded', () => {
     submit.setAttribute('aria-busy', String(busy));
     submit.replaceChildren(...(busy ? [Kit.h('span', { class: 'spinner' }), 'Unlocking'] : ['Unlock']));
     const platform = Kit.platform();
-    biometric.hidden = !platform.biometric;
+    biometric.hidden = !platform.biometric || needsKey;
     biometric.disabled = busy || limited;
     biometric.setAttribute('aria-busy', String(state === 'biometric'));
     if (platform.biometric) {
@@ -105,6 +147,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
   form.addEventListener('submit', event => {
     event.preventDefault();
+    if (!key.closest('.field').hidden && key.value.replace(/-/g, '').length < 32) return Kit.setState('key-invalid');
     if (password.value === 'correct') {
       Kit.setState('unlocking');
       setTimeout(() => { location.href = 'desktop-vault.html'; }, 1400);
@@ -117,6 +160,13 @@ document.addEventListener('DOMContentLoaded', () => {
 
   password.addEventListener('input', () => { if (Kit.state === 'wrong') Kit.setState('locked'); });
   biometric.addEventListener('click', () => Kit.setState(Kit.state === 'biometric' ? 'locked' : 'biometric'));
+  signOut.addEventListener('click', () => Kit.setState('sign-out'));
+  key.addEventListener('input', () => {
+    const clean = key.value.toUpperCase().replace(/^\s*S1-/, '').replace(/O/g, '0').replace(/[^0-9A-Z]/g, '').slice(0, 32);
+    key.value = clean.replace(/(.{4})(?=.)/g, '$1-');
+    document.getElementById('key-count').textContent = `${clean.length} / 32`;
+    if (Kit.state === 'key-invalid') Kit.setState('key');
+  });
 });
 </script>
 </body>

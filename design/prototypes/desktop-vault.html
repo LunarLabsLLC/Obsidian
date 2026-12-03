@@ -9,18 +9,88 @@
 <link rel="stylesheet" href="../tokens/tokens.css">
 <link rel="stylesheet" href="shared/base.css">
 <link rel="stylesheet" href="shared/vault.css">
+<link rel="stylesheet" href="shared/flows.css">
 <script src="shared/icons.js"></script>
 <script src="shared/kit.js"></script>
 <script src="shared/demo-data.js"></script>
 <script src="shared/items.js"></script>
 <script src="shared/vault.js"></script>
 </head>
-<body data-proto="Desktop vault" data-densities="compact comfortable" data-states="default:Vault,rail:Sidebar collapsed,selection:Multiple selected,context-menu:Item context menu,scope-menu:Vault switcher,new-vault:New vault,history:Item history,type-picker:New item type picker,new-login:New login form,generator:Password generator,no-results:Search with no results,empty:Empty vault,loading:Loading,offline:Offline,maintenance:Server in maintenance">
+<body data-proto="Desktop vault" data-densities="compact comfortable" data-states="default:Vault,rail:Sidebar collapsed,selection:Multiple selected,context-menu:Item context menu,scope-menu:Vault switcher,new-vault:New vault,history:Item history,type-picker:New item type picker,new-login:New login form,generator:Password generator,no-results:Search with no results,empty:Empty vault,empty-local:Empty vault on this device only,settings:Security settings,settings-local:Security settings on this device only,settings-password-only:Security settings without a keystore,connect-server:Connect to a server,import:Import items,loading:Loading,offline:Offline,maintenance:Server in maintenance">
 <div id="app" class="proto-root"></div>
 <script>
 document.addEventListener('DOMContentLoaded', () => {
-  const vault = Vault.mount(document.getElementById('app'), { platform: 'desktop', links: { 'Security Center': 'security-center.html' } });
-  Kit.onState(vault.apply);
+  const { h, icon, tile, status, dialog } = Kit;
+  const LOCAL = ['empty-local', 'settings-local', 'connect-server'];
+  const group = (title, ...rows) => [h('h2', { class: 'section-head', text: title }), ...rows];
+  const button = (text, onclick) => h('button', { type: 'button', class: 'btn', onclick, text });
+  const setting = (glyph, title, desc, control) => h('div', { class: 'setting' }, icon(glyph, 20),
+    h('div', { class: 'setting__body' }, h('span', { class: 'setting__title', text: title }), h('span', { class: 'setting__desc', text: desc })), control);
+  const field = (id, label, control) => h('div', { class: 'field' }, h('label', { class: 'field__label', for: id, text: label }), control);
+
+  function connectDialog() {
+    const el = dialog({
+      title: 'Connect to a server',
+      body: h('form', { class: 'stack stack--16', id: 'connect', method: 'dialog' },
+        h('p', { class: 'c-secondary', text: 'Your vault is encrypted on this device before anything is sent to the server. Once connected, it syncs and you can sign in on other devices.' }),
+        field('connect-server', 'Server address', h('input', { class: 'input ident', id: 'connect-server', type: 'url', placeholder: 'https://', autocomplete: 'off', spellcheck: 'false' })),
+        field('connect-email', 'Email', h('input', { class: 'input', id: 'connect-email', type: 'email', autocomplete: 'off', spellcheck: 'false' })),
+        field('connect-password', 'Master password', h('div', { class: 'input-box' },
+          h('input', { id: 'connect-password', type: 'password', class: 't-secret', autocomplete: 'current-password', spellcheck: 'false' }),
+          h('button', { type: 'button', class: 'icon-btn', 'aria-label': 'Show master password', 'aria-pressed': 'false', 'aria-controls': 'connect-password', 'data-reveal': 'master password' }, icon('action.reveal')))),
+        h('div', { class: 'banner status--neutral', role: 'note' }, icon('key.keyboard'),
+          h('span', { text: 'Signing in on another device asks for the Secret Key from the recovery kit you saved for this vault.' }))),
+      actions: [
+        h('button', { type: 'button', class: 'btn', onclick: () => el.close(), text: 'Cancel' }),
+        h('button', { type: 'submit', form: 'connect', class: 'btn btn--primary', value: 'connect', text: 'Connect' })
+      ],
+      onClose: value => Kit.setState(value === 'connect' ? 'settings' : 'settings-local')
+    });
+  }
+
+  function securityPage() {
+    const local = LOCAL.includes(Kit.state);
+    const noKeystore = Kit.state === 'settings-password-only';
+    return h('div', { class: 'page' },
+      h('header', { class: 'page__head' }, h('span', { class: 'page__crumb', text: 'Settings › Security' }), h('h1', { class: 't-heading', text: 'Security' })),
+      h('div', null,
+        group('Lock', setting('action.lock', 'Lock after inactivity', 'Obsidian also locks when the screen locks or the computer goes to sleep.',
+          h('div', { class: 'segmented', role: 'radiogroup', 'aria-label': 'Lock after inactivity' },
+            [['1 min', 1], ['5 min', 5], ['15 min', 15], ['1 hour', 60]].map(([text, value]) => h('label', null, h('input', { type: 'radio', name: 'auto-lock', value, checked: value === 5 }), text))))),
+        group('This device', setting('key.keyboard', 'Secret Key',
+          noKeystore ? 'No keystore answered, so the Secret Key is kept in a file only you can read. On this device your vault is protected by your master password only.' : "Kept in this device's keystore.",
+          noKeystore && status('neutral', 'Password only', true))),
+        group('Account', local
+          ? setting('device.laptop', 'This device only', 'Items stay on this device and are not synced.', button('Connect to a server', () => Kit.setState('connect-server')))
+          : setting('state.synced', 'mara.demo@example.com', 'vault.example.org · Synced', h('div', { class: 'cluster' },
+            button('Sync now', () => Kit.announce('Synced')), button('Sign out', () => { location.href = 'unlock.html?state=sign-out'; })))),
+        group('Import and export',
+          setting('action.import', 'Import items', 'From Bitwarden, Proton Pass, a CSV file or an Obsidian export. The file is read on this device.', button('Import', () => Kit.setState('import'))),
+          setting('action.download', 'Export your vault', 'An encrypted file that can be imported back into Obsidian.', button('Export', () => Kit.announce('Export dialog'))))));
+  }
+
+  function importPage() {
+    return h('div', { class: 'page' },
+      h('header', { class: 'page__head' }, h('span', { class: 'page__crumb', text: 'Settings › Import' }), h('h1', { class: 't-heading', text: 'Import items' }),
+        h('p', { class: 'c-secondary', text: 'Export a file from your current password manager and open it here. The file is read on this device and is not uploaded.' })),
+      h('div', { class: 'source-list' }, [
+        ['Bitwarden', 'JSON, or password-protected encrypted JSON', 'blue'],
+        ['Proton Pass', 'Export file from Proton Pass', 'violet'],
+        ['CSV file', 'Any manager that exports comma-separated values', 'green'],
+        ['Obsidian export', 'An encrypted file exported from Obsidian', 'teal']
+      ].map(([name, hint, color]) => h('button', { type: 'button', class: 'source', onclick: () => { location.href = 'onboarding.html?state=preview'; } },
+        tile({ glyph: 'action.import', color }), h('span', { class: 'source__text' }, h('span', { text: name }), h('span', { text: hint })), icon('chevron.right')))),
+      h('div', { class: 'cluster' }, button('Cancel', () => Kit.setState('settings'))));
+  }
+
+  const vault = Vault.mount(document.getElementById('app'), { platform: 'desktop', pages: { Settings: securityPage }, connect: () => Kit.setState('connect-server'), links: { 'Security Center': 'security-center.html' } });
+  Kit.onState(state => {
+    vault.local = LOCAL.includes(state);
+    vault.apply(state === 'empty-local' ? 'empty' : state);
+    if (state.startsWith('settings') || state === 'connect-server') vault.showPage('Settings', securityPage());
+    if (state === 'import') vault.showPage('Settings', importPage());
+    if (state === 'connect-server') requestAnimationFrame(connectDialog);
+  });
 });
 </script>
 </body>
