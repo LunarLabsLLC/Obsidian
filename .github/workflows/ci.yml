@@ -121,6 +121,8 @@ jobs:
           --health-retries 10
     env:
       CARGO_TERM_COLOR: always
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
       RUSTUP_AUTO_INSTALL: "0"
       OBSIDIAN_TEST_POSTGRES_URL: postgres://postgres@127.0.0.1:5432/obsidian_test
     steps:
