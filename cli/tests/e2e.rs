@@ -468,9 +468,25 @@ impl Server {
         if let Some(database_url) = &database_url {
             command.env("OBSIDIAN_DATABASE_URL", database_url);
         }
+        let program = command.get_program().to_owned();
+        let envs: Vec<_> = command
+            .get_envs()
+            .filter_map(|(key, value)| Some((key.to_owned(), value?.to_owned())))
+            .collect();
+        let healthy = || {
+            Command::new(&program)
+                .arg("healthcheck")
+                .env_clear()
+                .envs(envs.iter().cloned())
+                .stderr(Stdio::null())
+                .status()
+                .unwrap()
+                .success()
+        };
+        assert!(!healthy());
         let mut child = command.spawn().unwrap();
         let started = std::time::Instant::now();
-        while std::net::TcpStream::connect(("127.0.0.1", port)).is_err() {
+        while !healthy() {
             assert!(
                 child.try_wait().unwrap().is_none(),
                 "obsidian-server exited"
