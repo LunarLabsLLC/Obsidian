@@ -2,10 +2,10 @@
 set -euo pipefail
 
 case "$1" in
-  rust) pattern='^(core/|server/|cli/|spec/|spikes/s9-server-data-layer/|Cargo\.(toml|lock)$|rust-toolchain\.toml$|deny(-bindgen)?\.toml$)' ;;
-  extension) pattern='^(extension/|core/|design/|assets/brand/|Cargo\.lock$|rust-toolchain\.toml$)' ;;
-  image) pattern='^(core/crates/|server/|deploy/docker/|cli/Cargo\.toml$|Cargo\.(toml|lock)$|trivy\.yaml$|\.trivyignore\.yaml$)' ;;
-  desktop) pattern='^(desktop/|core/crates/|cli/|design/(tokens|icons|prototypes/shared)/|rust-toolchain\.toml$|deny\.toml$)' ;;
+  rust) pattern='^(\.cargo/config\.toml$|core/|server/|cli/|spec/|spikes/s9-server-data-layer/|Cargo\.(toml|lock)$|rust-toolchain\.toml$|deny(-bindgen)?\.toml$)' ;;
+  extension) pattern='^(\.cargo/config\.toml$|extension/|core/|design/|assets/brand/|Cargo\.lock$|rust-toolchain\.toml$)' ;;
+  image) pattern='^(\.cargo/config\.toml$|core/crates/|server/|deploy/docker/|cli/Cargo\.toml$|Cargo\.(toml|lock)$|trivy\.yaml$|\.trivyignore\.yaml$)' ;;
+  desktop) pattern='^(\.cargo/config\.toml$|desktop/|core/crates/|cli/|design/(tokens|icons|prototypes/shared)/|rust-toolchain\.toml$|deny\.toml$)' ;;
   *) echo "unknown area: $1" >&2; exit 2 ;;
 esac
 
