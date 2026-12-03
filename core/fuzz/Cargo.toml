@@ -12,10 +12,16 @@ obsidian-account = { version = "0.0.0", path = "../crates/obsidian-account" }
 obsidian-crypto = { version = "0.0.0", path = "../crates/obsidian-crypto" }
 obsidian-generator = { version = "0.0.0", path = "../crates/obsidian-generator" }
 obsidian-import = { version = "0.0.0", path = "../crates/obsidian-import" }
+obsidian-keys = { version = "0.0.0", path = "../crates/obsidian-keys" }
+obsidian-model = { version = "0.0.0", path = "../crates/obsidian-model" }
 obsidian-otp = { version = "0.0.0", path = "../crates/obsidian-otp" }
 obsidian-sync = { version = "0.0.0", path = "../crates/obsidian-sync" }
 obsidian-vault = { version = "0.0.0", path = "../crates/obsidian-vault", features = ["fuzzing"] }
 libfuzzer-sys = "0.4.13"
+clap = { version = "4.6.10", features = ["derive"] }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+zeroize = "1.9.2"
 
 [workspace]
 members = ["."]
@@ -149,6 +155,41 @@ bench = false
 [[bin]]
 name = "strength_score"
 path = "fuzz_targets/strength_score.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "model_item_decode"
+path = "fuzz_targets/model_item_decode.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "keys_share_decode"
+path = "fuzz_targets/keys_share_decode.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "keys_directory_decode"
+path = "fuzz_targets/keys_directory_decode.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "keys_wrapped_decode"
+path = "fuzz_targets/keys_wrapped_decode.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "cli_agent_request"
+path = "fuzz_targets/cli_agent_request.rs"
 test = false
 doc = false
 bench = false
