@@ -122,6 +122,15 @@ pub enum Unlock<'a> {
     Account(AccountCredential<'a>),
 }
 
+impl Unlock<'_> {
+    pub fn enrolment_via(credential: Option<&Self>) -> Via {
+        match credential {
+            Some(Self::Password(_) | Self::Account(_)) => Via::PasswordCredential,
+            Some(Self::Device(_) | Self::RecoveryKey(_)) | None => Via::DeviceCredential,
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 pub struct AccountCredential<'a> {
     pub secret_key: &'a obsidian_account::SecretKey,
@@ -1150,6 +1159,10 @@ impl VaultStore {
         self.registry.active_devices().collect()
     }
 
+    pub fn devices(&self) -> Vec<crate::ListedDevice> {
+        self.registry.listed_devices()
+    }
+
     pub fn set_device_key(
         &mut self,
         device_key: &dyn DeviceWrappingKey,
@@ -1157,14 +1170,9 @@ impl VaultStore {
     ) -> Result<(), VaultError> {
         let enrolled = !self.needs_device_enrolment();
         let allowance = self.enrolment_until;
-        let (via, opened) = match credential {
-            Some(credential) => {
-                let via = match credential {
-                    Unlock::Password(_) | Unlock::Account(_) => Via::PasswordCredential,
-                    Unlock::Device(_) | Unlock::RecoveryKey(_) => Via::DeviceCredential,
-                };
-                (via, Some(self.reauthenticated(credential)?))
-            }
+        let via = Unlock::enrolment_via(credential.as_ref());
+        let opened = match credential {
+            Some(credential) => Some(self.reauthenticated(credential)?),
             None if enrolled
                 || allowance.is_none_or(|(until, wall)| {
                     self.time.monotonic() >= until || self.unix_now() >= wall
@@ -1172,7 +1180,7 @@ impl VaultStore {
             {
                 return Err(VaultError::CredentialRequired);
             }
-            None => (Via::DeviceCredential, None),
+            None => None,
         };
         let seals = Seals {
             device: Some(device_key),

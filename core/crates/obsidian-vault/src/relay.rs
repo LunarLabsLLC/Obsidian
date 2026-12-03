@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use obsidian_crypto::{VerifyingKey, sha256};
 
 use crate::commit::{Commit, Leaf, record_set_digest, verify_signer};
-use crate::registry::{Entry, EntryKind, Hash, Registry, Signer};
+use crate::registry::{Entry, EntryKind, Hash, Registry, Signer, Via};
 use crate::{
     AccountId, DeviceId, ItemId, SyncRecord, SyncRecordState, VaultError, VaultId, VaultKind,
 };
@@ -119,6 +119,8 @@ impl RelayRegistry {
                 EntryKind::AddDevice { .. }
                     | EntryKind::ReplaceDevice { .. }
                     | EntryKind::RevokeDevice { .. }
+                    | EntryKind::SetRecovery { recovery: Some(_) }
+                    | EntryKind::Keyring { .. }
                     | EntryKind::Epoch { .. }
             )
         }) {
@@ -165,6 +167,25 @@ impl RelayRegistry {
 
     pub fn epoch(&self) -> u64 {
         self.registry.epoch()
+    }
+
+    pub fn recovery(&self) -> Option<(Hash, VerifyingKey)> {
+        self.registry.recovery().map(|info| (info.id, info.sign))
+    }
+
+    pub fn recovered_devices(entries: &[Vec<u8>]) -> Result<Vec<DeviceId>, RelayError> {
+        let mut devices = Vec::new();
+        for entry in entries {
+            if let EntryKind::AddDevice {
+                device,
+                via: Via::Recovery,
+                ..
+            } = Entry::from_cbor(entry)?.kind
+            {
+                devices.push(device);
+            }
+        }
+        Ok(devices)
     }
 
     pub fn is_active(&self, device: DeviceId) -> bool {

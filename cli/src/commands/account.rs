@@ -218,7 +218,7 @@ fn rotate_on_server(
     if store.pending_linked_epoch()?.is_some()
         || store.account_root_key(credential)?.0.user_key_id() == on_server
     {
-        Session::new(&http).rotate_keys(&mut client, store, rotation, sign_in)?;
+        Session::new(&http).rotate_keys(&mut client, store, rotation, sign_in, None)?;
     }
     let (root_key, epoch) = store.account_root_key(credential)?;
     if root_key.user_key_id() != on_server {

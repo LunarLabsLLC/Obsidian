@@ -124,3 +124,28 @@ pub async fn replace_credential<'e>(
     .await
     .map(|done| done.rows_affected() == 1)
 }
+
+pub async fn set_recovery_slot<'e>(
+    db: impl Executor<'e, Database = Any>,
+    id: AccountId,
+    recovery_slot: &[u8],
+) -> Result<(), sqlx::Error> {
+    sqlx::query("UPDATE accounts SET recovery_slot = $1 WHERE id = $2")
+        .bind(recovery_slot.to_vec())
+        .bind(id.0.to_vec())
+        .execute(db)
+        .await
+        .map(drop)
+}
+
+pub async fn recovery_slot<'e>(
+    db: impl Executor<'e, Database = Any>,
+    id: AccountId,
+) -> Result<Option<Vec<u8>>, sqlx::Error> {
+    let row: Option<(Vec<u8>,)> =
+        sqlx::query_as("SELECT recovery_slot FROM accounts WHERE id = $1")
+            .bind(id.0.to_vec())
+            .fetch_optional(db)
+            .await?;
+    Ok(row.map(|(slot,)| slot))
+}

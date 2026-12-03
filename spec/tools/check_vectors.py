@@ -965,6 +965,8 @@ def rebuild_api_message(kind, fields):
             obj["sign_in"] = unhex(fields["sign_in_hex"])
         if "recovery_hex" in fields:
             obj["recovery"] = unhex(fields["recovery_hex"])
+        if "account_recovery_hex" in fields:
+            obj["account_recovery"] = unhex(fields["account_recovery_hex"])
         return encode(obj)
     if kind == "epoch_blob_response":
         obj = {"v": fields["v"], "blob": unhex(fields["blob_hex"]), "epoch": fields["epoch"]}

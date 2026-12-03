@@ -1538,6 +1538,7 @@ fn render_api() -> Value {
         entries: vec![entry_bytes.clone()],
         blobs: vec![(DEVICE, vec![0xb1; 24]), (OTHER_DEVICE, vec![0xb2; 24])],
         recovery: Some(vec![0xb3; 24]),
+        account_recovery: Some(vec![0xb5; 24]),
         sign_in: Some(vec![0xb4; 24]),
         vaults: vec![EpochVault {
             vault: VAULT_A,
@@ -1750,6 +1751,7 @@ fn render_api() -> Value {
                     {"device_hex": hex::encode(OTHER_DEVICE.0), "blob_hex": hex::encode([0xb2u8; 24])},
                 ],
                 "recovery_hex": hex::encode([0xb3u8; 24]),
+                "account_recovery_hex": hex::encode([0xb5u8; 24]),
                 "sign_in_hex": hex::encode([0xb4u8; 24]),
                 "vaults": [{
                     "vault_hex": hex::encode(VAULT_A.0),

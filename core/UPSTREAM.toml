@@ -57,7 +57,14 @@ path = "core/fuzz"
 from = "core/fuzz"
 copied-at = "ae4611fb38087d52a2f387c21d7e27c0751621b8"
 copied = "2026-12-02"
-note = "cargo-fuzz harness: Cargo.toml, fuzz_targets and seeds; see [fuzz]"
+note = "cargo-fuzz harness: Cargo.toml, fuzz_targets and seeds; see [[diverged]]
+date = "2026-12-03"
+crates = ["obsidian-vault", "obsidian-sync", "obsidian-ffi"]
+change = "device revocation and Recovery Key replacement go over sync: prepare_linked_epoch takes a device to revoke (refused with NotFound for this device or an inactive one) and accepts RotationRecovery::Replace, staging set-recovery and keyring entries in the same epoch batch; a new sign-in identity is made only when the old one is revoked; receivers and the completing device take the recovery public key from the new keyring; PendingEpoch carries an obsidian-account recovery RootKeySlot sealed to the epoch's Recovery Key for the server; RelayRegistry::rotate accepts set-recovery and keyring entries and gained recovery and recovered_devices; receive_registry accepts set-recovery, keyring and add-device of any path; Astra refused add-device via recovery on a server-pinned registry, Obsidian accepts it because the server enforces the recovery hold; Via and the new ListedDevice are public and DeviceRecord keeps the path each device joined by; prepare_identity_rotation, IdentityRotation::prepare and Session::rotate_identity_then take the enrolment path instead of assuming password-credential, and Unlock::enrolment_via names it; EpochWriteRequest gained account_recovery; obsidian-ffi passes the enrolment path"
+vectors = ["sync/api.json: epoch write request with account_recovery, checked by spec/tools/check_vectors.py"]
+reason = "issues #29 and #91; ADR 0003 section 4 and ADR 0008 ruling 8"
+
+[fuzz]"
 
 [[files]]
 path = "Cargo.lock"
