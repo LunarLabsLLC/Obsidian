@@ -115,7 +115,8 @@ pub fn rotate_secret_key(
     let current = read_secret_key(paths)?;
     let account = VaultStore::account_id(&paths.store())?.ok_or(CliError::NotInitialised)?;
     let staged = paths.secret_key().with_extension("new");
-    let staged_key = staged_secret_key(&staged, account);
+    let staged_key = staged_secret_key(&staged, account)
+        .filter(|staged| staged.encode(account) != current.encode(account));
     let resumed = staged_key.is_some();
     let new = match staged_key {
         Some(new) => new,
@@ -157,13 +158,16 @@ pub fn rotate_secret_key(
         }
         Err(error) => return Err(error.into()),
     };
-    std::fs::rename(&staged, paths.secret_key())?;
+    paths.secret_keys().save(&encoded)?;
+    std::fs::remove_file(&staged)?;
     let done = if unsynced(linked, synced) {
         format!("Replaced the Secret Key; {SYNC_LATER}")
     } else {
         "Replaced the Secret Key".to_owned()
     };
-    kit(&done, account, &encoded, None, kit_file)
+    kit(&done, account, &encoded, None, kit_file).map(|reply| {
+        reply.with_secret_key_storage(paths.secret_keys().location(), &paths.secret_key())
+    })
 }
 
 pub fn rotate_keys(

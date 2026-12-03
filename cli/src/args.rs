@@ -36,6 +36,8 @@ pub enum Command {
     },
     #[command(about = "Stop the background agent")]
     Lock,
+    #[command(about = "Show where this device keeps the Secret Key")]
+    Status,
     #[command(subcommand, about = "Change the account password or Secret Key")]
     Account(AccountCommand),
     #[command(subcommand, about = "Link this vault to a server or sign in from one")]

@@ -18,6 +18,7 @@ obsidian-account = { version = "0.0.0", path = "../core/crates/obsidian-account"
 obsidian-crypto = { version = "0.0.0", path = "../core/crates/obsidian-crypto" }
 obsidian-generator = { version = "0.0.0", path = "../core/crates/obsidian-generator" }
 obsidian-import = { version = "0.0.0", path = "../core/crates/obsidian-import" }
+obsidian-keystore = { version = "0.0.0", path = "../core/crates/obsidian-keystore" }
 obsidian-model = { version = "0.0.0", path = "../core/crates/obsidian-model" }
 obsidian-otp = { version = "0.0.0", path = "../core/crates/obsidian-otp" }
 obsidian-security = { version = "0.0.0", path = "../core/crates/obsidian-security" }

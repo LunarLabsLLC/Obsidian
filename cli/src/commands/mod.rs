@@ -42,6 +42,19 @@ impl Reply {
         self.text.push_str(hint);
         self
     }
+
+    pub fn with_secret_key_storage(
+        mut self,
+        location: obsidian_keystore::Location,
+        file: &std::path::Path,
+    ) -> Self {
+        self.text
+            .push_str(&init::secret_key_storage(location, file));
+        if let Value::Object(fields) = &mut self.json.0 {
+            fields.insert("secret_key_storage".to_owned(), location.id().into());
+        }
+        self
+    }
 }
 
 pub type Secrets = VecDeque<Zeroizing<String>>;
