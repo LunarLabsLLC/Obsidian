@@ -91,6 +91,7 @@ impl Session {
         self.dir.join("vault.sqlite")
     }
 
+    #[cfg(test)]
     pub fn secret_key_path(&self) -> PathBuf {
         self.dir.join("secret-key")
     }

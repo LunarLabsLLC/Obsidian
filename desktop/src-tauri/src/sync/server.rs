@@ -10,7 +10,7 @@ use serde::Serialize;
 
 use crate::error::{AppError, AppResult};
 use crate::vault::account::{Profile, parse_secret_key};
-use crate::vault::{Open, Session, hex};
+use crate::vault::{Open, Session};
 
 fn email(raw: &str) -> AppResult<String> {
     normalize_email(raw).ok_or_else(|| AppError::Invalid(format!("{raw} is not an email address")))
@@ -245,7 +245,6 @@ impl Session {
             .join(append.accept(&appended).map_err(sync_error)?, now_ms())
             .map_err(sync_error)?;
         crate::platform::files::private_dir(&self.dir)?;
-        let account_hex = hex(account.0);
         let installed = verified
             .install(
                 &self.store_path(),
@@ -260,7 +259,7 @@ impl Session {
             )
             .map_err(sync_error)
             .and_then(|store| {
-                self.keep_secret_key(&account_hex, &secret_key.encode(account))?;
+                self.keep_secret_key(&secret_key.encode(account))?;
                 self.save_profile(&Profile {
                     email: Some(email.clone()),
                     server: Some(http.server.clone()),
@@ -273,7 +272,7 @@ impl Session {
                 Ok(())
             }
             Err(error) => {
-                self.forget_device(&account_hex);
+                self.forget_device();
                 Err(error)
             }
         }

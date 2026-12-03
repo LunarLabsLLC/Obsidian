@@ -16,6 +16,7 @@ obsidian-cli = { version = "0.0.0", path = "../../cli" }
 obsidian-crypto = { version = "0.0.0", path = "../../core/crates/obsidian-crypto" }
 obsidian-generator = { version = "0.0.0", path = "../../core/crates/obsidian-generator" }
 obsidian-import = { version = "0.0.0", path = "../../core/crates/obsidian-import" }
+obsidian-keystore = { version = "0.0.0", path = "../../core/crates/obsidian-keystore" }
 obsidian-model = { version = "0.0.0", path = "../../core/crates/obsidian-model" }
 obsidian-otp = { version = "0.0.0", path = "../../core/crates/obsidian-otp" }
 obsidian-sync = { version = "0.0.0", path = "../../core/crates/obsidian-sync" }
@@ -32,7 +33,6 @@ zeroize = "1.9.2"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 gtk = "0.18.2"
-oo7 = { version = "0.7.3", default-features = false, features = ["tokio", "native_crypto"] }
 zbus = { version = "6.5.0", default-features = false, features = ["tokio"] }
 futures-util = "0.3.31"
 

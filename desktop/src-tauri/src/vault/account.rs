@@ -1,13 +1,14 @@
 use obsidian_account::{AccountId, SecretKey};
 use obsidian_crypto::Argon2Profile;
 use obsidian_generator::MASTER_PASSWORD_POLICY;
+use obsidian_keystore::{Location, SecretKeyStore};
 use obsidian_vault::{AccountCredential, Protection, Unlock, VaultStore};
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
 use super::{Kit, Open, Session, hex};
 use crate::error::{AppError, AppResult};
-use crate::platform::{files, keystore};
+use crate::platform::files;
 
 #[derive(Serialize, Deserialize, Default, Clone, Debug, PartialEq, Eq)]
 pub struct Profile {
@@ -68,43 +69,30 @@ impl Session {
             unlocked: self.is_unlocked(),
             email: profile.email,
             server: profile.server,
-            protection: if self.secret_key_path().exists() || !self.keystore {
-                "password-only"
-            } else {
-                "keystore"
+            protection: match self.secret_keys().location() {
+                Location::File => "password-only",
+                Location::SecretService | Location::SecretPortal => "keystore",
             },
             auto_lock_minutes: super::settings::load(&self.dir).auto_lock_minutes,
         }
     }
 
-    pub fn keep_secret_key(&self, account: &str, encoded: &str) -> AppResult<()> {
-        if self.keystore && keystore::put(account, encoded, keystore::STORE_TIMEOUT) {
-            let _ = std::fs::remove_file(self.secret_key_path());
-            return Ok(());
-        }
-        let mut file = Zeroizing::new(encoded.as_bytes().to_vec());
-        file.push(b'\n');
-        Ok(files::write_private(&self.secret_key_path(), &file, true)?)
+    fn secret_keys(&self) -> SecretKeyStore {
+        SecretKeyStore::platform(&self.dir, self.keystore)
     }
 
-    fn find_secret_key(&self, account: &str) -> Option<Zeroizing<String>> {
-        if self.keystore
-            && let Some(found) = keystore::get(account, keystore::LOAD_TIMEOUT)
-        {
-            return Some(found);
-        }
-        std::fs::read_to_string(self.secret_key_path())
-            .ok()
-            .map(Zeroizing::new)
+    pub fn keep_secret_key(&self, encoded: &str) -> AppResult<()> {
+        Ok(self.secret_keys().save(encoded)?)
     }
 
-    pub fn forget_device(&self, account: &str) {
+    fn find_secret_key(&self) -> Option<Zeroizing<String>> {
+        self.secret_keys().load().map(|(text, _)| text)
+    }
+
+    pub fn forget_device(&self) {
         let _ = std::fs::remove_file(self.store_path());
-        let _ = std::fs::remove_file(self.secret_key_path());
         let _ = std::fs::remove_file(self.profile_path());
-        if self.keystore {
-            keystore::remove(account, keystore::LOAD_TIMEOUT);
-        }
+        self.secret_keys().forget();
     }
 
     pub fn create_account(
@@ -130,10 +118,8 @@ impl Session {
         let secret_key =
             SecretKey::generate().map_err(|_| AppError::Failed("no randomness".to_owned()))?;
         let created = self.create_store(password, &secret_key, server, email);
-        if created.is_err()
-            && let Ok(Some(account)) = VaultStore::account_id(&self.store_path())
-        {
-            self.forget_device(&hex(account.0));
+        if created.is_err() && matches!(VaultStore::account_id(&self.store_path()), Ok(Some(_))) {
+            self.forget_device();
         }
         created
     }
@@ -158,7 +144,7 @@ impl Session {
         let encoded = secret_key.encode(account);
         let recovery_key = store.create_recovery_key()?.encode();
         let account_hex = hex(account.0);
-        self.keep_secret_key(&account_hex, &encoded)?;
+        self.keep_secret_key(&encoded)?;
         let kit = Kit {
             account: account_hex.clone(),
             password: Zeroizing::new(password.to_owned()),
@@ -203,9 +189,9 @@ impl Session {
                 "only an account whose kit is not confirmed can be discarded".to_owned(),
             ));
         }
-        let account = self.account()?;
+        self.account()?;
         self.lock();
-        self.forget_device(&hex(account.0));
+        self.forget_device();
         Ok(())
     }
 
@@ -216,9 +202,7 @@ impl Session {
             ));
         }
         let account = self.account()?;
-        let text = self
-            .find_secret_key(&hex(account.0))
-            .ok_or(AppError::NeedsSecretKey)?;
+        let text = self.find_secret_key().ok_or(AppError::NeedsSecretKey)?;
         let secret_key = parse_secret_key(&text, account, false)?;
         self.with(|open| {
             if !open.store.recovery_key_displayed() {
@@ -236,9 +220,9 @@ impl Session {
                 "this vault is kept on this device only, so signing out would delete it".to_owned(),
             ));
         }
-        let account = self.account()?;
+        self.account()?;
         self.lock();
-        self.forget_device(&hex(account.0));
+        self.forget_device();
         Ok(())
     }
 
@@ -295,12 +279,9 @@ impl Session {
             self.set_open(Open::new(store));
             return Ok(());
         };
-        let account_hex = hex(account.0);
         let text = match typed_key {
             Some(typed) => Zeroizing::new(typed.to_owned()),
-            None => self
-                .find_secret_key(&account_hex)
-                .ok_or(AppError::NeedsSecretKey)?,
+            None => self.find_secret_key().ok_or(AppError::NeedsSecretKey)?,
         };
         let secret_key = parse_secret_key(&text, account, typed_key.is_some())?;
         let store = VaultStore::unlock(
@@ -311,7 +292,7 @@ impl Session {
             }),
         )?;
         if typed_key.is_some() {
-            self.keep_secret_key(&account_hex, &secret_key.encode(account))?;
+            self.keep_secret_key(&secret_key.encode(account))?;
         }
         self.set_open(Open::new(store));
         Ok(())
