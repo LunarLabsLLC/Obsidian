@@ -31,8 +31,6 @@ env:
   WASM_BINDGEN_SHA256: 9687f3bb551b9f66f37ed32a40d7913a00f7962db653054e56857bc306c3227f
   BINARYEN_VERSION: "133"
   BINARYEN_SHA256: 2dc9c7813f5375db93d96ead4b78222fcc3e2677bbb832297af4797782a37489
-  RUSTUP_VERSION: 1.29.3
-  RUSTUP_SHA256: b1c8cb14e30889e7e2999e6b69e62d9e9b9ffc0f4df8180564d306d9680e6c55
 
 jobs:
   conventional-commits:
@@ -116,6 +114,10 @@ jobs:
     needs: changes
     if: needs.changes.outputs.rust == 'true'
     runs-on: [self-hosted, ubuntu-latest, docker]
+    container:
+      image: rust:1.99.1-trixie@sha256:8a4e90c7946b74626488b1446f712c0fe0ed1a596cbd3d871684bc9c5433ae07
+      volumes:
+        - /var/run/docker.sock:/var/run/docker.sock
     timeout-minutes: 45
     services:
       postgres:
@@ -135,31 +137,16 @@ jobs:
       CARGO_INCREMENTAL: "0"
       CARGO_PROFILE_DEV_DEBUG: line-tables-only
       RUSTUP_AUTO_INSTALL: "0"
-      OBSIDIAN_TEST_POSTGRES_URL: postgres://postgres@127.0.0.1:5432/obsidian_test
+      OBSIDIAN_TEST_POSTGRES_URL: postgres://postgres@postgres:5432/obsidian_test
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Install build tools
+      - name: Install system packages
         run: |
           set -eu
-          if ! command -v cc >/dev/null; then
-            id
-            sudo -n apt-get update
-            sudo -n apt-get install -y --no-install-recommends build-essential pkg-config
-          fi
-      - name: Install rustup
-        run: |
-          set -eu
-          if ! command -v rustup >/dev/null; then
-            cd "$RUNNER_TEMP"
-            curl -fsSLo rustup-init "https://static.rust-lang.org/rustup/archive/${RUSTUP_VERSION}/x86_64-unknown-linux-gnu/rustup-init"
-            echo "${RUSTUP_SHA256}  rustup-init" | sha256sum -c -
-            chmod +x rustup-init
-            ./rustup-init -y --no-modify-path --profile minimal --default-toolchain none
-            rm rustup-init
-          fi
-          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          apt-get update
+          apt-get install -y --no-install-recommends docker-cli python3-venv
       - name: Install Rust toolchain
         run: |
           set -eu
@@ -169,8 +156,8 @@ jobs:
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
-            ~/.cargo/registry/index
-            ~/.cargo/registry/cache
+            /usr/local/cargo/registry/index
+            /usr/local/cargo/registry/cache
             target
           key: cargo-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
           restore-keys: cargo-${{ runner.os }}-
@@ -198,14 +185,19 @@ jobs:
       - name: Dependency policy and advisories for the bindgen tool
         run: cargo deny --locked --features obsidian-ffi/bindgen --config deny-bindgen.toml check
       - name: Start S3-compatible servers for the blob store tests
+        env:
+          OBSIDIAN_S3_NETWORK: container:${{ job.container.id }}
+          OBSIDIAN_S3_SUFFIX: -${{ github.run_id }}-${{ github.run_attempt }}
         run: spikes/s9-server-data-layer/s3-servers.sh up >> "$GITHUB_ENV"
       - name: Test
         env:
           OBSIDIAN_TEST_PG_DUMP: docker exec ${{ job.services.postgres.id }} pg_dump -U postgres obsidian_test
         run: cargo test --workspace --locked
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: "3.13"
+      - name: Stop the S3-compatible servers
+        if: always()
+        env:
+          OBSIDIAN_S3_SUFFIX: -${{ github.run_id }}-${{ github.run_attempt }}
+        run: spikes/s9-server-data-layer/s3-servers.sh down
       - name: Rebuild the shared vectors with an independent CBOR encoder
         run: python3 -I spec/tools/check_vectors.py
       - name: Check the signature and encryption vectors with pyca/cryptography
@@ -235,6 +227,8 @@ jobs:
     needs: changes
     if: needs.changes.outputs.rust == 'true'
     runs-on: [self-hosted, ubuntu-latest, docker]
+    container:
+      image: rust:1.99.1-trixie@sha256:8a4e90c7946b74626488b1446f712c0fe0ed1a596cbd3d871684bc9c5433ae07
     timeout-minutes: 30
     env:
       CARGO_TERM_COLOR: always
@@ -248,26 +242,11 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Install build tools
+      - name: Install system packages
         run: |
           set -eu
-          if ! command -v cc >/dev/null; then
-            id
-            sudo -n apt-get update
-            sudo -n apt-get install -y --no-install-recommends build-essential pkg-config
-          fi
-      - name: Install rustup
-        run: |
-          set -eu
-          if ! command -v rustup >/dev/null; then
-            cd "$RUNNER_TEMP"
-            curl -fsSLo rustup-init "https://static.rust-lang.org/rustup/archive/${RUSTUP_VERSION}/x86_64-unknown-linux-gnu/rustup-init"
-            echo "${RUSTUP_SHA256}  rustup-init" | sha256sum -c -
-            chmod +x rustup-init
-            ./rustup-init -y --no-modify-path --profile minimal --default-toolchain none
-            rm rustup-init
-          fi
-          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          apt-get update
+          apt-get install -y --no-install-recommends clang-18 llvm-18
       - name: Install Rust toolchain
         run: |
           set -eu
@@ -277,8 +256,8 @@ jobs:
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
-            ~/.cargo/registry/index
-            ~/.cargo/registry/cache
+            /usr/local/cargo/registry/index
+            /usr/local/cargo/registry/cache
             target
           key: cargo-wasm-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
           restore-keys: cargo-wasm-${{ runner.os }}-
@@ -403,6 +382,8 @@ jobs:
   fuzz:
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: [self-hosted, ubuntu-latest, docker]
+    container:
+      image: rust:1.99.1-trixie@sha256:8a4e90c7946b74626488b1446f712c0fe0ed1a596cbd3d871684bc9c5433ae07
     timeout-minutes: ${{ github.event.schedule == '41 4 * * 6' && 150 || 45 }}
     env:
       CARGO_TERM_COLOR: always
@@ -413,26 +394,6 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Install build tools
-        run: |
-          set -eu
-          if ! command -v cc >/dev/null; then
-            id
-            sudo -n apt-get update
-            sudo -n apt-get install -y --no-install-recommends build-essential pkg-config
-          fi
-      - name: Install rustup
-        run: |
-          set -eu
-          if ! command -v rustup >/dev/null; then
-            cd "$RUNNER_TEMP"
-            curl -fsSLo rustup-init "https://static.rust-lang.org/rustup/archive/${RUSTUP_VERSION}/x86_64-unknown-linux-gnu/rustup-init"
-            echo "${RUSTUP_SHA256}  rustup-init" | sha256sum -c -
-            chmod +x rustup-init
-            ./rustup-init -y --no-modify-path --profile minimal --default-toolchain none
-            rm rustup-init
-          fi
-          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
       - name: Install Rust toolchains
         run: |
           set -eu
