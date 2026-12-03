@@ -1,0 +1,18 @@
+mod audit;
+mod breach;
+
+pub use audit::{Audit, WEAK_BELOW_SCORE, Weak, audit, password};
+pub use breach::{
+    BreachCheck, Breached, HIBP_RANGE_SOURCE, MAX_RANGE_RESPONSE_LEN, PADDING_HEADER, PREFIX_LEN,
+    range_url,
+};
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum SecurityError {
+    #[error("the system random number generator failed")]
+    Random,
+    #[error("the breach source sent a malformed range")]
+    MalformedRange,
+    #[error("no password was queried with this hash prefix")]
+    UnknownPrefix,
+}
