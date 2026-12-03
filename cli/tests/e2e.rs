@@ -30,10 +30,10 @@ impl Home {
     }
 
     fn run(&self, args: &[&str], stdin: &str) -> Output {
-        self.run_in(&std::env::current_dir().unwrap(), args, stdin)
+        self.run_in(&std::env::current_dir().unwrap(), args, stdin, &[])
     }
 
-    fn run_in(&self, directory: &Path, args: &[&str], stdin: &str) -> Output {
+    fn run_in(&self, directory: &Path, args: &[&str], stdin: &str, env: &[(&str, &str)]) -> Output {
         let mut child = Command::new(env!("CARGO_BIN_EXE_obsidian"))
             .args(args)
             .current_dir(directory)
@@ -41,6 +41,7 @@ impl Home {
             .env("HOME", &self.root)
             .env("XDG_RUNTIME_DIR", &self.runtime)
             .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+            .envs(env.iter().copied())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -1086,6 +1087,7 @@ fn an_export_opens_only_with_its_password_and_imports_back_through_the_agent() {
                 &home.root,
                 &["--json", "export", "--out", "vault.obsidian"],
                 &format!("{EXPORT_PASSWORD}\n"),
+                &[],
             )
             .stdout,
     )
@@ -1106,6 +1108,7 @@ fn an_export_opens_only_with_its_password_and_imports_back_through_the_agent() {
         &home.root,
         &["export", "--out", "vault.obsidian"],
         &format!("{EXPORT_PASSWORD}\n"),
+        &[],
     );
     assert!(String::from_utf8_lossy(&again.stderr).contains("already exists"));
 
@@ -1125,6 +1128,7 @@ fn an_export_opens_only_with_its_password_and_imports_back_through_the_agent() {
         file.parent().unwrap(),
         &["--json", "import", "vault.obsidian"],
         &format!("{EXPORT_PASSWORD}\n"),
+        &[],
     );
     assert!(
         relative.status.success(),
@@ -1168,4 +1172,73 @@ fn linked_import(server: &Server) {
 #[test]
 fn a_linked_import_reaches_every_device_on_sqlite() {
     linked_import(&Server::start(None));
+}
+
+fn overflowing_import(home: &Home) -> String {
+    let mut csv = String::from("title,username,password,vault\nRolled back,rb,rb-pass,Fresh\n");
+    for index in 1..obsidian_import::MAX_ITEMS {
+        csv.push_str(&format!(
+            "Overflow {index},user-{index},pass-{index},Personal\n"
+        ));
+    }
+    let source = home.root.join("overflow.csv");
+    std::fs::write(&source, csv).unwrap();
+    source.to_str().unwrap().to_owned()
+}
+
+fn failed_import(home: &Home, source: &str, env: &[(&str, &str)]) -> String {
+    let output = home.run_in(
+        &home.root,
+        &["--password-stdin", "import", source],
+        &format!("{PASSWORD}\n"),
+        env,
+    );
+    assert!(!output.status.success());
+    String::from_utf8(output.stderr).unwrap()
+}
+
+fn linked_import_rollback(server: &Server) {
+    let (a, b, _) = linked_pair(server);
+    a.with_password(&["item", "add", "--title", "Second"], "");
+    a.with_password(&["sync"], "");
+    let source = overflowing_import(&a);
+    let message = failed_import(&a, &source, &[]);
+    assert!(message.contains("nothing was imported"), "{message}");
+    assert!(!message.contains("could not be removed"), "{message}");
+    for home in [&a, &b] {
+        home.with_password(&["sync"], "");
+        assert_eq!(vaults_with(home, PASSWORD), ["Personal"]);
+        assert_eq!(titles_with(home, PASSWORD), ["Second", TITLE]);
+    }
+    if cfg!(debug_assertions) {
+        let message = failed_import(&a, &source, &[("OBSIDIAN_TEST_FAIL_VAULT_DELETE", "1")]);
+        let vaults = a.json(
+            &["--password-stdin", "vault", "list"],
+            &format!("{PASSWORD}\n"),
+        );
+        let fresh = vaults
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|vault| vault["name"] == "Fresh")
+            .unwrap();
+        assert_eq!(fresh["items"], 0);
+        let id = fresh["id"].as_str().unwrap();
+        assert!(
+            message.contains(&format!(
+                "1 new empty vault could not be removed: {id}; delete it with `obsidian vault delete`"
+            )),
+            "{message}"
+        );
+        for home in [&a, &b] {
+            home.with_password(&["sync"], "");
+            assert_eq!(vaults_with(home, PASSWORD), ["Fresh", "Personal"]);
+            assert_eq!(titles_with(home, PASSWORD), ["Second", TITLE]);
+        }
+    }
+}
+
+#[test]
+fn a_failed_linked_import_removes_its_new_vaults_on_sqlite() {
+    linked_import_rollback(&Server::start(None));
 }

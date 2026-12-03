@@ -253,7 +253,7 @@ fn apply(store: &mut VaultStore, groups: Vec<Group>) -> Result<(), CliError> {
 fn roll_back(store: &mut VaultStore, created: &[VaultId], error: CliError) -> CliError {
     let left: Vec<String> = created
         .iter()
-        .filter(|id| server::delete_vault(store, **id, false).is_err())
+        .filter(|id| !remove_vault(store, **id))
         .map(|id| hex(id.0))
         .collect();
     if left.is_empty() {
@@ -266,6 +266,14 @@ fn roll_back(store: &mut VaultStore, created: &[VaultId], error: CliError) -> Cl
             if left.len() == 1 { "it" } else { "them" }
         ))
     }
+}
+
+fn remove_vault(store: &mut VaultStore, vault: VaultId) -> bool {
+    #[cfg(debug_assertions)]
+    if std::env::var_os("OBSIDIAN_TEST_FAIL_VAULT_DELETE").is_some() {
+        return false;
+    }
+    server::delete_vault(store, vault, false).is_ok()
 }
 
 fn nothing_imported(error: impl std::fmt::Display) -> CliError {
