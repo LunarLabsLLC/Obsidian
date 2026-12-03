@@ -8,10 +8,26 @@ use crate::store::blobs::S3Config;
 
 const MIB: u64 = 1024 * 1024;
 
+pub const BREACH_SOURCE_VAR: &str = "OBSIDIAN_BREACH_SOURCE";
+pub const TWO_STEP_MINIMUM_VAR: &str = "OBSIDIAN_TWO_STEP_MINIMUM";
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SignupMode {
     Open,
     Closed,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BreachSource {
+    HaveIBeenPwned,
+    Mirror(String),
+    Off,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TwoStepMinimum {
+    NotRequired,
+    Required,
 }
 
 #[derive(Debug, Clone)]
@@ -54,6 +70,8 @@ pub struct Config {
     pub max_attachment_bytes: u64,
     pub default_quota_bytes: u64,
     pub smtp: Option<SmtpConfig>,
+    pub pinned_breach_source: Option<BreachSource>,
+    pub pinned_two_step_minimum: Option<TwoStepMinimum>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -101,6 +119,22 @@ fn blob_backend(
         }
         Some("s3") => Err(ConfigError::S3Unavailable),
         Some(_) => Err(ConfigError::Invalid("OBSIDIAN_BLOB_BACKEND")),
+    }
+}
+
+fn breach_source(
+    var: &impl Fn(&str) -> Option<String>,
+) -> Result<Option<BreachSource>, ConfigError> {
+    let Some(value) = var(BREACH_SOURCE_VAR) else {
+        return Ok(None);
+    };
+    match value.as_str() {
+        "hibp" => Ok(Some(BreachSource::HaveIBeenPwned)),
+        "off" => Ok(Some(BreachSource::Off)),
+        mirror if validate_server_url(mirror).is_ok() => Ok(Some(BreachSource::Mirror(
+            mirror.trim_end_matches('/').to_owned(),
+        ))),
+        _ => Err(ConfigError::Invalid(BREACH_SOURCE_VAR)),
     }
 }
 
@@ -185,6 +219,13 @@ impl Config {
         let max_attachment_bytes = megabytes(&var, "OBSIDIAN_MAX_ATTACHMENT_MB", 100)?;
         let default_quota_bytes = megabytes(&var, "OBSIDIAN_DEFAULT_QUOTA_MB", 1024)?;
         let smtp = smtp(&var)?;
+        let pinned_breach_source = breach_source(&var)?;
+        let pinned_two_step_minimum = match var(TWO_STEP_MINIMUM_VAR).as_deref() {
+            None => None,
+            Some("none") => Some(TwoStepMinimum::NotRequired),
+            Some("required") => Some(TwoStepMinimum::Required),
+            Some(_) => return Err(ConfigError::Invalid(TWO_STEP_MINIMUM_VAR)),
+        };
         Ok(Self {
             public_url: public_url.trim_end_matches('/').to_owned(),
             listen,
@@ -198,6 +239,8 @@ impl Config {
             max_attachment_bytes,
             default_quota_bytes,
             smtp,
+            pinned_breach_source,
+            pinned_two_step_minimum,
         })
     }
 }

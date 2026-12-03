@@ -619,7 +619,7 @@ document.addEventListener('DOMContentLoaded', () => {
           mode('mirror', 'Your own mirror', 'Apps send the same 5 characters to an address you run instead.', I.breach.mode === 'mirror' && h('span', { class: 'cluster' }, mirror, btn('Save', () => { I.breach.mirror = mirror.value.trim() || I.breach.mirror; announce('Mirror address saved'); }))),
           mode('off', 'Off for everyone', 'Apps signed in to this server do not run the breach check, and Security Center says that you turned it off.')))),
       h('div', { class: 'proto-note' }, h('strong', { text: 'Prototype note' }),
-        h('span', { text: 'ADR 0010 (F4): the breach source and the two-step minimum are console settings, stored by the server. An environment variable may pin either one, and the console then shows it read-only with the variable name. The two variable names used for that here are placeholders until engineering fixes them.' })));
+        h('span', { text: 'ADR 0010 (F4): the breach source and the two-step minimum are console settings, stored by the server. An environment variable may pin either one, and the console then shows it read-only with the variable name. The two variable names are the ones the server reads.' })));
   }
 
   app = A.mount(document.getElementById('app'), {

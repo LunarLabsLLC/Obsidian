@@ -77,6 +77,8 @@ pub fn config(dir: &Path, database_url: String, signup: SignupMode) -> Config {
         max_attachment_bytes: 4 * 1024 * 1024,
         default_quota_bytes: 16 * 1024 * 1024,
         smtp: None,
+        pinned_breach_source: None,
+        pinned_two_step_minimum: None,
     }
 }
 
