@@ -1,0 +1,520 @@
+import { type FormEvent, type ReactNode, useEffect, useId, useRef, useState } from 'react';
+import { api, type Detail, errorText, type FieldInput, type VaultView } from '../api';
+import { Field, FieldError, Generator, RevealInput } from '../kit/controls';
+import { announce, openMenu, openPopover } from '../kit/overlay';
+import { Icon, MASK, Strength, Tile } from '../kit/visual';
+import { CUSTOM_KINDS, fieldLabel, isTemplateField, lowerType, typeOf } from './model';
+import { VaultTile } from './VaultTile';
+
+interface Value {
+  kind: string;
+  value: string | null;
+  concealed: boolean;
+}
+
+interface Custom extends Value {
+  key: number;
+  name: string;
+}
+
+export type FormMode = { kind: 'new'; type: string; vault: string } | { kind: 'edit'; detail: Detail };
+
+const CONCEALED = new Set(['hidden', 'totp']);
+let customSeq = 0;
+
+function Control({
+  kind,
+  id,
+  value,
+  existing,
+  onChange,
+  onReveal,
+  label
+}: {
+  kind: string;
+  id: string;
+  value: string | null;
+  existing: boolean;
+  onChange: (value: string) => void;
+  onReveal?: () => Promise<boolean>;
+  label: string;
+}) {
+  if (kind === 'multiline') {
+    return (
+      <textarea
+        id={id}
+        className="input"
+        rows={label === 'Note' ? 3 : 4}
+        value={value ?? ''}
+        onChange={event => onChange(event.target.value)}
+      />
+    );
+  }
+  if (kind === 'hidden') {
+    return (
+      <RevealInput
+        id={id}
+        noun={label.toLowerCase()}
+        value={value ?? ''}
+        placeholder={existing && value === null ? MASK : undefined}
+        onReveal={existing && value === null ? onReveal : undefined}
+        onChange={event => onChange(event.target.value)}
+      />
+    );
+  }
+  const type = ({ url: 'url', email: 'email', phone: 'tel', date: 'date', number: 'number' } as Record<string, string>)[
+    kind
+  ];
+  return (
+    <input
+      id={id}
+      className="input"
+      type={type ?? 'text'}
+      placeholder={kind === 'url' ? 'https://' : undefined}
+      autoComplete="off"
+      spellCheck={false}
+      value={value ?? ''}
+      onChange={event => onChange(event.target.value)}
+    />
+  );
+}
+
+function Labelled({
+  label,
+  children,
+  hint,
+  error
+}: {
+  label: string;
+  children: (id: string) => ReactNode;
+  hint?: string;
+  error?: string;
+}) {
+  const id = useId();
+  return (
+    <Field label={label} id={id} hint={hint} error={error}>
+      {children(id)}
+    </Field>
+  );
+}
+
+export function ItemForm({
+  mode,
+  vaults,
+  onSaved,
+  onCancel,
+  onDirty
+}: {
+  mode: FormMode;
+  vaults: VaultView[];
+  onSaved: (handle: number) => void;
+  onCancel: () => void;
+  onDirty: (dirty: boolean) => void;
+}) {
+  const detail = mode.kind === 'edit' ? mode.detail : null;
+  const kind = detail ? detail.kind : mode.kind === 'new' ? mode.type : 'login';
+  const type = typeOf(kind);
+  const [title, setTitle] = useState(detail?.title ?? '');
+  const [titleError, setTitleError] = useState(false);
+  const [vault, setVault] = useState(detail ? detail.vault : mode.kind === 'new' ? mode.vault : '');
+  const [values, setValues] = useState<Record<string, Value>>(() => {
+    const initial: Record<string, Value> = {};
+    for (const [name, fieldKind] of type.fields) {
+      const existing = detail?.fields.find(field => field.name === name);
+      initial[name] = existing
+        ? {
+            kind: existing.kind,
+            value: existing.concealed ? null : (existing.value ?? ''),
+            concealed: existing.concealed
+          }
+        : { kind: fieldKind, value: '', concealed: CONCEALED.has(fieldKind) };
+    }
+    return initial;
+  });
+  const [custom, setCustom] = useState<Custom[]>(() =>
+    (detail?.fields ?? [])
+      .filter(field => !isTemplateField(kind, field.name) && CUSTOM_KINDS.some(([id]) => id === field.kind))
+      .map(field => ({
+        key: ++customSeq,
+        name: field.name,
+        kind: field.kind,
+        value: field.concealed ? null : (field.value ?? ''),
+        concealed: field.concealed
+      }))
+  );
+  const [totpOpen, setTotpOpen] = useState(Boolean(detail?.fields.some(field => field.name === 'totp')));
+  const [score, setScore] = useState(0);
+  const [failure, setFailure] = useState('');
+  const [busy, setBusy] = useState(false);
+  const titleRef = useRef<HTMLInputElement>(null);
+  const addField = useRef<HTMLButtonElement>(null);
+  const generateRef = useRef<HTMLButtonElement>(null);
+  const passwordRef = useRef<HTMLInputElement>(null);
+  const has = (name: string) => Boolean(detail?.fields.some(field => field.name === name));
+  const password = values.password?.value ?? '';
+
+  useEffect(() => {
+    titleRef.current?.focus();
+  }, []);
+
+  useEffect(() => {
+    let alive = true;
+    if (kind !== 'login' || !password) {
+      setScore(0);
+      return;
+    }
+    api
+      .strength(password)
+      .then(result => alive && setScore(result.score))
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, [kind, password]);
+
+  const set = (name: string, value: string) => {
+    setValues(current => ({ ...current, [name]: { ...current[name], value } }));
+    onDirty(true);
+  };
+
+  const reveal = (name: string) => async () => {
+    if (!detail) return true;
+    try {
+      const value = await api.reveal(detail.handle, name);
+      setValues(current => ({ ...current, [name]: { ...current[name], value } }));
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
+  const revealCustom = (row: Custom) => async () => {
+    if (!detail) return true;
+    try {
+      const value = await api.reveal(detail.handle, row.name);
+      setCustom(current => current.map(entry => (entry.key === row.key ? { ...entry, value } : entry)));
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
+  const save = async (event?: FormEvent) => {
+    event?.preventDefault();
+    if (busy) return;
+    if (!title.trim()) {
+      setTitleError(true);
+      return titleRef.current?.focus();
+    }
+    const fields: FieldInput[] = Object.entries(values).map(([name, entry]) => ({
+      name,
+      kind: entry.kind,
+      value: entry.value
+    }));
+    for (const row of custom) {
+      if (row.name.trim()) fields.push({ name: row.name.trim(), kind: row.kind, value: row.value });
+    }
+    const listed = new Set(fields.map(field => field.name));
+    for (const field of detail?.fields ?? []) {
+      const dropped = !isTemplateField(kind, field.name) && CUSTOM_KINDS.some(([id]) => id === field.kind);
+      if (!listed.has(field.name) && !dropped) fields.push({ name: field.name, kind: field.kind, value: null });
+    }
+    setBusy(true);
+    setFailure('');
+    try {
+      const handle = await api.saveItem({ handle: detail?.handle ?? null, vault, kind, title: title.trim(), fields });
+      onDirty(false);
+      announce(`${type.label} saved`);
+      onSaved(handle);
+    } catch (error) {
+      setFailure(errorText(error));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const target = vaults.find(entry => entry.id === vault);
+  const field = (name: string, label = fieldLabel(kind, name), hint?: string) => {
+    const entry = values[name];
+    if (!entry) return null;
+    return (
+      <Labelled key={name} label={label} hint={hint}>
+        {id => (
+          <Control
+            id={id}
+            kind={entry.kind}
+            label={label}
+            value={entry.value}
+            existing={has(name)}
+            onReveal={reveal(name)}
+            onChange={value => set(name, value)}
+          />
+        )}
+      </Labelled>
+    );
+  };
+
+  const loginFields = () => {
+    const both = has('email') && has('username');
+    const who = both ? null : has('email') && !has('username') ? 'email' : 'username';
+    return (
+      <>
+        {who ? field(who, 'Username or email') : [field('email'), field('username')]}
+        <div className="stack stack--4">
+          <Labelled label="Password">
+            {id => (
+              <RevealInput
+                id={id}
+                noun="password"
+                inputRef={passwordRef}
+                value={password}
+                placeholder={has('password') && values.password.value === null ? MASK : undefined}
+                onReveal={has('password') && values.password.value === null ? reveal('password') : undefined}
+                onChange={event => set('password', event.target.value)}
+              >
+                <button
+                  ref={generateRef}
+                  type="button"
+                  className="btn btn--ghost"
+                  aria-haspopup="dialog"
+                  aria-expanded="false"
+                  onClick={() =>
+                    openPopover(
+                      generateRef.current as HTMLElement,
+                      close => (
+                        <Generator
+                          onUse={value => {
+                            set('password', value);
+                            close();
+                            passwordRef.current?.focus();
+                          }}
+                        />
+                      ),
+                      { label: 'Password generator', align: 'end' }
+                    )
+                  }
+                >
+                  <Icon name="action.generate" />
+                  Generate
+                </button>
+              </RevealInput>
+            )}
+          </Labelled>
+          {score > 0 && (
+            <span>
+              <Strength score={score} />
+            </span>
+          )}
+        </div>
+        <div>
+          {totpOpen ? (
+            <div className="form__row">
+              <Labelled label="One-time code" hint="Paste the setup key the site shows next to its QR code.">
+                {id => (
+                  <input
+                    id={id}
+                    className="input input--mono"
+                    type="text"
+                    autoComplete="off"
+                    spellCheck={false}
+                    placeholder={has('totp') && values.totp.value === null ? MASK : 'Setup key or otpauth:// link'}
+                    value={values.totp.value ?? ''}
+                    onChange={event => set('totp', event.target.value)}
+                  />
+                )}
+              </Labelled>
+              <button
+                type="button"
+                className="icon-btn"
+                aria-label="Remove one-time code"
+                data-tip="top-end"
+                style={{ marginBottom: 28 }}
+                onClick={() => {
+                  set('totp', '');
+                  setTotpOpen(false);
+                }}
+              >
+                <Icon name="action.close" />
+              </button>
+            </div>
+          ) : (
+            <button type="button" className="btn" onClick={() => setTotpOpen(true)}>
+              <Icon name="field.totp" />
+              Add one-time code
+            </button>
+          )}
+        </div>
+        {field('url')}
+      </>
+    );
+  };
+
+  const shown =
+    kind === 'login' ? [] : type.fields.map(([name]) => name).filter(name => kind === 'note' || name !== 'note');
+
+  return (
+    <>
+      <header className="detail__head">
+        <Tile glyph={type.icon} color={type.color} size={40} />
+        <div className="detail__titles">
+          <h2 className="t-heading">{detail ? `Edit ${detail.title}` : `New ${lowerType(type.label)}`}</h2>
+          {detail && (
+            <div className="detail__meta">
+              <span>{type.label}</span>
+            </div>
+          )}
+        </div>
+        <div className="cluster">
+          {target && (
+            <button
+              type="button"
+              className="btn"
+              aria-haspopup="menu"
+              aria-expanded="false"
+              aria-label={`Vault: ${target.name}`}
+              onClick={event =>
+                openMenu(
+                  event.currentTarget,
+                  vaults.map(entry => ({
+                    label: entry.name,
+                    tile: <VaultTile vault={entry} />,
+                    checked: entry.id === vault,
+                    onSelect: () => {
+                      setVault(entry.id);
+                      onDirty(true);
+                    }
+                  })),
+                  { label: 'Save in vault', align: 'end' }
+                )
+              }
+            >
+              <VaultTile vault={target} />
+              <span className="truncate">{target.name}</span>
+              <Icon name="chevron.down" size={14} />
+            </button>
+          )}
+          <button type="button" className="btn" onClick={onCancel}>
+            Cancel
+          </button>
+          <button type="button" className="btn btn--primary" onClick={() => save()} disabled={busy} aria-busy={busy}>
+            Save
+          </button>
+        </div>
+      </header>
+      <div className="detail__scroll">
+        <div className="detail__col">
+          <form className="form" noValidate onSubmit={save}>
+            {failure && <FieldError>{failure}</FieldError>}
+            <Labelled label="Title" error={titleError ? 'Give this item a title.' : undefined}>
+              {id => (
+                <input
+                  ref={titleRef}
+                  id={id}
+                  className="input"
+                  type="text"
+                  autoComplete="off"
+                  required
+                  aria-required="true"
+                  aria-invalid={titleError || undefined}
+                  value={title}
+                  onChange={event => {
+                    setTitle(event.target.value);
+                    setTitleError(false);
+                    onDirty(true);
+                  }}
+                  onBlur={() => setTitleError(!title.trim())}
+                />
+              )}
+            </Labelled>
+            {kind === 'login' ? loginFields() : shown.map(name => field(name))}
+            <h3 className="section-head">Custom fields</h3>
+            <div className="stack stack--8">
+              {custom.map(row => {
+                const meta = CUSTOM_KINDS.find(([id]) => id === row.kind);
+                const update = (patch: Partial<Custom>) => {
+                  setCustom(current => current.map(entry => (entry.key === row.key ? { ...entry, ...patch } : entry)));
+                  onDirty(true);
+                };
+                return (
+                  <div key={row.key} className="custom-field">
+                    <Labelled label="Label">
+                      {id => (
+                        <input
+                          id={id}
+                          className="input"
+                          type="text"
+                          placeholder={meta?.[1]}
+                          value={row.name}
+                          onChange={event => update({ name: event.target.value })}
+                        />
+                      )}
+                    </Labelled>
+                    <Labelled label={meta?.[1] ?? row.kind}>
+                      {id => (
+                        <Control
+                          id={id}
+                          kind={row.kind}
+                          label={row.name || (meta?.[1] ?? '')}
+                          value={row.value}
+                          existing={Boolean(detail?.fields.some(entry => entry.name === row.name))}
+                          onReveal={revealCustom(row)}
+                          onChange={value => update({ value })}
+                        />
+                      )}
+                    </Labelled>
+                    <button
+                      type="button"
+                      className="icon-btn"
+                      aria-label="Remove field"
+                      data-tip="top-end"
+                      onClick={() => {
+                        setCustom(current => current.filter(entry => entry.key !== row.key));
+                        onDirty(true);
+                        addField.current?.focus();
+                      }}
+                    >
+                      <Icon name="action.close" />
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+            <div>
+              <button
+                ref={addField}
+                type="button"
+                className="btn"
+                aria-haspopup="menu"
+                aria-expanded="false"
+                onClick={event =>
+                  openMenu(
+                    event.currentTarget,
+                    [
+                      { heading: 'Field type' },
+                      ...CUSTOM_KINDS.map(([id, label, glyph]) => ({
+                        label,
+                        icon: glyph,
+                        onSelect: () => {
+                          setCustom(current => [
+                            ...current,
+                            { key: ++customSeq, name: '', kind: id, value: '', concealed: id === 'hidden' }
+                          ]);
+                          onDirty(true);
+                        }
+                      }))
+                    ],
+                    { label: 'Add field' }
+                  )
+                }
+              >
+                <Icon name="action.add" />
+                Add field
+              </button>
+            </div>
+            {kind !== 'note' && values.note && field('note')}
+          </form>
+        </div>
+      </div>
+    </>
+  );
+}

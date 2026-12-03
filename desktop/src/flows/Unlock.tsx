@@ -1,0 +1,194 @@
+import { type FormEvent, useEffect, useRef, useState } from 'react';
+import { api, errorCode, errorText, type Status as VaultStatus } from '../api';
+import { FieldError, RevealInput } from '../kit/controls';
+import { Icon, Spinner, Status } from '../kit/visual';
+import { SecretKeyField } from './SecretKeyField';
+
+type State = 'locked' | 'unlocking' | 'wrong' | 'limited' | 'key' | 'bad-key' | 'failed';
+
+const PAUSE = 30;
+
+function host(server: string) {
+  try {
+    return new URL(server).host;
+  } catch {
+    return server;
+  }
+}
+
+export function Unlock({ status, onUnlocked }: { status: VaultStatus; onUnlocked: () => void }) {
+  const [state, setState] = useState<State>('locked');
+  const [password, setPassword] = useState('');
+  const [secretKey, setSecretKey] = useState('');
+  const [failure, setFailure] = useState('');
+  const [wait, setWait] = useState(PAUSE);
+  const misses = useRef(0);
+  const input = useRef<HTMLInputElement>(null);
+  const askKey = state === 'key' || state === 'bad-key';
+
+  useEffect(() => {
+    if (state !== 'limited') return;
+    setWait(PAUSE);
+    const timer = setInterval(() => {
+      setWait(left => {
+        if (left <= 1) {
+          clearInterval(timer);
+          setState('locked');
+          return PAUSE;
+        }
+        return left - 1;
+      });
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [state]);
+
+  useEffect(() => {
+    if (state === 'wrong') input.current?.select();
+    if (state === 'locked') input.current?.focus();
+  }, [state]);
+
+  const submit = async (event: FormEvent) => {
+    event.preventDefault();
+    if (state === 'limited' || state === 'unlocking' || !password) return;
+    const typed = askKey ? `S1-${secretKey}` : null;
+    setState('unlocking');
+    try {
+      await api.unlock(password, typed);
+      misses.current = 0;
+      setPassword('');
+      onUnlocked();
+    } catch (error) {
+      const code = errorCode(error);
+      if (code === 'wrong-password') {
+        misses.current += 1;
+        if (misses.current >= 5) {
+          misses.current = 0;
+          setState('limited');
+        } else {
+          setState(askKey ? 'key' : 'wrong');
+          if (askKey) setFailure('wrong');
+        }
+      } else if (code === 'needs-secret-key') {
+        setState('key');
+      } else if (code === 'bad-secret-key') {
+        setState('bad-key');
+      } else {
+        setFailure(errorText(error));
+        setState('failed');
+      }
+    }
+  };
+
+  const busy = state === 'unlocking';
+  const limited = state === 'limited';
+  const who = [status.email, status.server && host(status.server)].filter(Boolean).join(' · ') || 'This device only';
+
+  return (
+    <main className="flow">
+      <div className="flow__main flow__main--center">
+        <form className={askKey ? 'flow__col flow__col--wide' : 'flow__col'} onSubmit={submit} noValidate>
+          <div className="unlock__who">
+            <div className="unlock__mark" data-open={busy || undefined}>
+              <svg viewBox="0 0 512 512" width="64" height="64" aria-hidden="true">
+                <mask id="mirror">
+                  <rect width="512" height="512" fill="#fff" />
+                  <ellipse cx="256" cy="256" rx="223.2" ry="139.2" transform="rotate(-40 256 256)" fill="#000" />
+                </mask>
+                <circle cx="256" cy="256" r="240" fill="currentColor" mask="url(#mirror)" />
+              </svg>
+            </div>
+            <h1 className="t-display">Unlock Obsidian</h1>
+            <p className="c-secondary ident">{who}</p>
+            {status.protection === 'password-only' && (
+              <span>
+                <Status kind="neutral" label="Password only" />
+              </span>
+            )}
+          </div>
+
+          {limited && (
+            <div className="banner status--neutral" role="alert">
+              <Icon name="state.pending" />
+              <span>
+                <strong>Five passwords in a row did not match.</strong> You can try again in{' '}
+                <span className="tnum" role="timer">
+                  0:{String(wait).padStart(2, '0')}
+                </span>
+                . Check Caps Lock and your keyboard layout while you wait.
+              </span>
+            </div>
+          )}
+
+          {askKey && (
+            <div className="banner status--neutral" role="status">
+              <Icon name="key.keyboard" />
+              <span>
+                This device no longer holds your Secret Key. Enter it from your recovery kit to unlock, and it is kept
+                on this device again.
+              </span>
+            </div>
+          )}
+
+          <div className="field">
+            <label className="field__label" htmlFor="password">
+              Master password
+            </label>
+            <RevealInput
+              id="password"
+              noun="master password"
+              inputRef={input}
+              autoComplete="current-password"
+              autoFocus
+              aria-describedby="password-error"
+              aria-invalid={state === 'wrong' || undefined}
+              disabled={busy || limited}
+              value={password}
+              onChange={event => {
+                setPassword(event.target.value);
+                if (state === 'wrong') setState('locked');
+              }}
+            />
+            {(state === 'wrong' || (askKey && failure === 'wrong')) && (
+              <FieldError id="password-error">
+                That password did not unlock this vault. Check Caps Lock and your keyboard layout.
+              </FieldError>
+            )}
+          </div>
+
+          {askKey && (
+            <SecretKeyField
+              value={secretKey}
+              invalid={state === 'bad-key'}
+              onChange={value => {
+                setSecretKey(value);
+                setFailure('');
+                if (state === 'bad-key') setState('key');
+              }}
+            />
+          )}
+
+          {state === 'failed' && <FieldError>{failure}</FieldError>}
+
+          <div className="flow__actions">
+            <button type="submit" className="btn btn--primary btn--block" disabled={limited} aria-busy={busy}>
+              {busy ? (
+                <>
+                  <Spinner />
+                  Unlocking
+                </>
+              ) : (
+                'Unlock'
+              )}
+            </button>
+          </div>
+
+          {busy && (
+            <p className="c-secondary t-body-sm" role="status">
+              Decrypting your vault on this device.
+            </p>
+          )}
+        </form>
+      </div>
+    </main>
+  );
+}

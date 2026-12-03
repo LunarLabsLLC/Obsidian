@@ -1,0 +1,459 @@
+import { type FormEvent, useEffect, useRef, useState } from 'react';
+import { api, errorText, type Kit } from '../api';
+import { FieldError, RevealInput } from '../kit/controls';
+import { ThemePicker } from '../kit/theme';
+import { Icon, Mark, Spinner, Status, Strength, strengthWord } from '../kit/visual';
+import { ImportFlow } from './Import';
+
+type Step = 'account' | 'kit' | 'confirm' | 'theme' | 'import';
+
+const ORDER: Step[] = ['account', 'kit', 'confirm', 'theme', 'import'];
+const NAMES: Record<Step, string> = {
+  account: 'Account',
+  kit: 'Recovery kit',
+  confirm: 'Confirm kit',
+  theme: 'Theme',
+  import: 'Import'
+};
+
+export function FlowBar({ label, children }: { label: string; children?: React.ReactNode }) {
+  return (
+    <header className="flow__bar">
+      <Mark size={20} />
+      <span>{label}</span>
+      {children}
+    </header>
+  );
+}
+
+function Steps({ step }: { step: Step }) {
+  const at = ORDER.indexOf(step);
+  return (
+    <div className="steps">
+      <span>
+        Step {at + 1} of {ORDER.length} · {NAMES[step]}
+      </span>
+      <span className="steps__bar" aria-hidden="true">
+        {ORDER.map((name, index) => (
+          <i key={name} className={index < at ? 'is-done' : index === at ? 'is-current' : undefined} />
+        ))}
+      </span>
+    </div>
+  );
+}
+
+function Account({ onCreated, onSignIn }: { onCreated: (kit: Kit) => void; onSignIn: () => void }) {
+  const [server, setServer] = useState('');
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+  const [repeat, setRepeat] = useState('');
+  const [score, setScore] = useState(0);
+  const [policy, setPolicy] = useState('');
+  const [differ, setDiffer] = useState(false);
+  const [pair, setPair] = useState(false);
+  const [failure, setFailure] = useState('');
+  const [busy, setBusy] = useState(false);
+  const passwordRef = useRef<HTMLInputElement>(null);
+  const repeatRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    let alive = true;
+    if (!password) {
+      setScore(0);
+      return;
+    }
+    api
+      .strength(password)
+      .then(result => {
+        if (!alive) return;
+        setScore(result.score);
+        if (result.meetsPolicy) setPolicy('');
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, [password]);
+
+  const submit = async (event: FormEvent) => {
+    event.preventDefault();
+    if (busy) return;
+    const rated = await api.strength(password);
+    const weak = rated.tooShort
+      ? 'Use at least 12 characters.'
+      : rated.meetsPolicy
+        ? ''
+        : `This password is rated ${strengthWord(rated.score)}. Make it longer or add another unrelated word until it is rated Good.`;
+    setPolicy(weak);
+    if (weak) return passwordRef.current?.focus();
+    const mismatch = password !== repeat;
+    setDiffer(mismatch);
+    if (mismatch) return repeatRef.current?.focus();
+    const linked = Boolean(server.trim()) || Boolean(email.trim());
+    const both = Boolean(server.trim()) && Boolean(email.trim());
+    setPair(linked && !both);
+    if (linked && !both) return;
+    setBusy(true);
+    setFailure('');
+    try {
+      const kit = await api.createAccount(password, server.trim() || null, email.trim() || null);
+      setPassword('');
+      setRepeat('');
+      onCreated(kit);
+    } catch (error) {
+      setFailure(errorText(error));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <form className="flow__col" onSubmit={submit} noValidate>
+      <div className="flow__head">
+        <h1 className="t-display" tabIndex={-1}>
+          Create your account
+        </h1>
+        <p>Your vault is encrypted on this device before anything is sent to the server.</p>
+      </div>
+      <div className="field">
+        <label className="field__label" htmlFor="server">
+          Server address
+        </label>
+        <input
+          className="input ident"
+          id="server"
+          type="url"
+          placeholder="https://"
+          autoComplete="off"
+          spellCheck={false}
+          value={server}
+          onChange={event => setServer(event.target.value)}
+        />
+        <p className="field__hint">
+          The Obsidian server that stores your encrypted vault. Leave it and the email empty to keep the vault on this
+          device only.
+        </p>
+      </div>
+      <div className="field">
+        <label className="field__label" htmlFor="email">
+          Email
+        </label>
+        <input
+          className="input"
+          id="email"
+          type="email"
+          autoComplete="off"
+          spellCheck={false}
+          value={email}
+          onChange={event => setEmail(event.target.value)}
+        />
+        {pair && <FieldError>Enter both a server address and an email, or leave both empty.</FieldError>}
+      </div>
+      <div className="field">
+        <label className="field__label" htmlFor="new-password">
+          Master password
+        </label>
+        <RevealInput
+          id="new-password"
+          noun="master password"
+          inputRef={passwordRef}
+          autoComplete="new-password"
+          aria-describedby="password-hint password-error"
+          aria-invalid={Boolean(policy) || undefined}
+          value={password}
+          onChange={event => setPassword(event.target.value)}
+        />
+        {score > 0 && (
+          <span>
+            <Strength score={score} />
+          </span>
+        )}
+        <p className="field__hint" id="password-hint">
+          At least 12 characters, rated Good or Strong. Several unrelated words work well; digits and symbols are not
+          required.
+        </p>
+        {policy && <FieldError id="password-error">{policy}</FieldError>}
+      </div>
+      <div className="field">
+        <label className="field__label" htmlFor="repeat-password">
+          Repeat master password
+        </label>
+        <input
+          ref={repeatRef}
+          className="input t-secret"
+          id="repeat-password"
+          type="password"
+          autoComplete="new-password"
+          spellCheck={false}
+          aria-invalid={differ || undefined}
+          value={repeat}
+          onChange={event => setRepeat(event.target.value)}
+        />
+        {differ && <FieldError>The two passwords are different.</FieldError>}
+      </div>
+      <div className="banner status--info">
+        <Icon name="status.info" />
+        <span>
+          Your master password is never sent to the server. If you forget it, you need the recovery kit from the next
+          step.
+        </span>
+      </div>
+      {failure && <FieldError>{failure}</FieldError>}
+      <div className="flow__actions">
+        <button type="submit" className="btn btn--primary btn--block" disabled={busy} aria-busy={busy}>
+          {busy && <Spinner />}
+          Continue
+        </button>
+        <button type="button" className="btn btn--ghost btn--block" onClick={onSignIn}>
+          I already have an account
+        </button>
+      </div>
+    </form>
+  );
+}
+
+function KitStep({ kit, onNext }: { kit: Kit; onNext: () => void }) {
+  const [saved, setSaved] = useState(false);
+  const [missing, setMissing] = useState(false);
+  const [failure, setFailure] = useState('');
+  const groups = kit.secretKey.split('-');
+  return (
+    <div className="flow__col flow__col--split">
+      <div className="stack stack--24">
+        <div className="flow__head">
+          <h1 className="t-display" tabIndex={-1}>
+            Save your recovery kit
+          </h1>
+          <p>The kit holds two keys made on this device. The server never receives either of them.</p>
+        </div>
+        <ul className="def-list">
+          <li>
+            <Icon name="item.passkey" />
+            <div>
+              <strong>Secret Key</strong>
+              <span>Needed once, together with your master password, when you sign in on a new device.</span>
+            </div>
+          </li>
+          <li>
+            <Icon name="item.recovery-codes" />
+            <div>
+              <strong>Recovery Key</strong>
+              <span>
+                Recovers your account by itself if you forget your master password. Keep it where only you can reach it.
+              </span>
+            </div>
+          </li>
+        </ul>
+        <div className="banner status--warning">
+          <Icon name="status.warning" />
+          <span>
+            If you forget your password and have neither this kit nor a signed-in device, nobody can restore your
+            account: not Scala Studios, and not the person who runs your server. Obsidian staff will never ask for your
+            Recovery Key.
+          </span>
+        </div>
+        <div className="stack stack--8">
+          <div className="cluster">
+            <button
+              type="button"
+              className="btn btn--primary"
+              onClick={async () => {
+                setFailure('');
+                try {
+                  if (await api.saveKit()) {
+                    setSaved(true);
+                    setMissing(false);
+                  }
+                } catch (error) {
+                  setFailure(errorText(error));
+                }
+              }}
+            >
+              <Icon name="action.download" />
+              Save kit
+            </button>
+          </div>
+          <p role="status">{saved && <Status kind="success" label="Saved as a text file" />}</p>
+          {missing && <FieldError>Save the kit before you continue.</FieldError>}
+          {failure && <FieldError>{failure}</FieldError>}
+        </div>
+        <div className="cluster">
+          <button type="button" className="btn btn--primary" onClick={() => (saved ? onNext() : setMissing(true))}>
+            I saved it, continue
+          </button>
+        </div>
+      </div>
+      <figure className="kit-sheet" aria-label="Recovery kit preview">
+        <div className="kit-sheet__head">
+          <Mark size={20} />
+          Obsidian recovery kit
+        </div>
+        <dl>
+          <div>
+            <dt>Account</dt>
+            <dd className="ident">{kit.email ?? 'This device only'}</dd>
+          </div>
+          {kit.server && (
+            <div>
+              <dt>Server</dt>
+              <dd className="ident">{kit.server}</dd>
+            </div>
+          )}
+          <div>
+            <dt>Secret Key</dt>
+            <dd className="key key--secret">
+              {groups.flatMap((group, index) => {
+                const part = <span key={`g${index}`}>{index < groups.length - 1 ? `${group}-` : group}</span>;
+                return index === 5 ? [<span key="break" />, part] : [part];
+              })}
+            </dd>
+          </div>
+          <div>
+            <dt>Recovery Key</dt>
+            <dd className="key">
+              {kit.recoveryKey.split('-').map((group, index) => (
+                <span key={`r${index}`}>{group}</span>
+              ))}
+            </dd>
+          </div>
+        </dl>
+      </figure>
+    </div>
+  );
+}
+
+function Confirm({ kit, onBack, onConfirmed }: { kit: Kit; onBack: () => void; onConfirmed: () => void }) {
+  const [tail, setTail] = useState('');
+  const [wrong, setWrong] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [failure, setFailure] = useState('');
+  const input = useRef<HTMLInputElement>(null);
+  const submit = async (event: FormEvent) => {
+    event.preventDefault();
+    const expected = kit.recoveryKey.replace(/-/g, '').slice(-4).toUpperCase();
+    const ok = tail.trim().toUpperCase().replace(/O/g, '0') === expected;
+    setWrong(!ok);
+    if (!ok) return input.current?.select();
+    setBusy(true);
+    setFailure('');
+    try {
+      await api.confirmKit();
+      onConfirmed();
+    } catch (error) {
+      setFailure(errorText(error));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <form className="flow__col" onSubmit={submit} noValidate>
+      <div className="flow__head">
+        <h1 className="t-display" tabIndex={-1}>
+          Check your kit
+        </h1>
+        <p>
+          Open the kit you saved and enter the last four characters of the Recovery Key. This confirms the copy is
+          readable.
+        </p>
+      </div>
+      <div className="field">
+        <label className="field__label" htmlFor="tail">
+          Last four characters of the Recovery Key
+        </label>
+        <input
+          ref={input}
+          className="input key-input"
+          id="tail"
+          type="text"
+          maxLength={4}
+          autoComplete="off"
+          spellCheck={false}
+          autoCapitalize="characters"
+          aria-describedby="tail-error"
+          aria-invalid={wrong || undefined}
+          style={{ maxWidth: 120 }}
+          value={tail}
+          onChange={event => setTail(event.target.value)}
+        />
+        {wrong && (
+          <FieldError id="tail-error">
+            That does not match your Recovery Key. Check the last group in your kit.
+          </FieldError>
+        )}
+      </div>
+      {failure && (
+        <div className="banner status--danger" role="alert">
+          <Icon name="status.danger" />
+          <span>
+            <strong>Your account was not registered with the server.</strong> {failure} Your vault is kept on this
+            device; try again when the server can be reached.
+          </span>
+        </div>
+      )}
+      <div className="cluster">
+        <button type="button" className="btn" onClick={onBack}>
+          Show the kit again
+        </button>
+        <button type="submit" className="btn btn--primary" disabled={busy} aria-busy={busy}>
+          {busy && <Spinner />}
+          Confirm
+        </button>
+      </div>
+    </form>
+  );
+}
+
+export function Onboarding({ onSignIn, onDone }: { onSignIn: () => void; onDone: () => void }) {
+  const [step, setStep] = useState<Step>('account');
+  const [kit, setKit] = useState<Kit | null>(null);
+  const main = useRef<HTMLElement>(null);
+  useEffect(() => {
+    main.current?.querySelector<HTMLElement>('h1')?.focus();
+  }, [step]);
+  return (
+    <div className="flow">
+      <FlowBar label="New account">
+        <Steps step={step} />
+      </FlowBar>
+      <main className="flow__main" ref={main}>
+        {step === 'account' && (
+          <Account
+            onSignIn={onSignIn}
+            onCreated={created => {
+              setKit(created);
+              setStep('kit');
+            }}
+          />
+        )}
+        {step === 'kit' && kit && <KitStep kit={kit} onNext={() => setStep('confirm')} />}
+        {step === 'confirm' && kit && (
+          <Confirm
+            kit={kit}
+            onBack={() => setStep('kit')}
+            onConfirmed={() => {
+              setKit(null);
+              setStep('theme');
+            }}
+          />
+        )}
+        {step === 'theme' && (
+          <div className="flow__col flow__col--picker">
+            <div className="flow__head">
+              <h1 className="t-display" tabIndex={-1}>
+                Choose a theme
+              </h1>
+              <p>Pick one for light and one for dark. You can change them later in Settings › Appearance.</p>
+            </div>
+            <ThemePicker />
+            <div className="cluster">
+              <button type="button" className="btn btn--primary" onClick={() => setStep('import')}>
+                Continue
+              </button>
+            </div>
+          </div>
+        )}
+        {step === 'import' && <ImportFlow onDone={onDone} skip={{ label: 'Skip for now' }} />}
+      </main>
+    </div>
+  );
+}
