@@ -1,0 +1,61 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+fetch="$(dirname "$0")/fetch.sh"
+scratch=$(mktemp -d)
+trap 'rm -rf "$scratch"' EXIT
+for tool in "$@"; do
+  case "$tool" in
+    gitleaks)
+      archive=$("$fetch" "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz" "$GITLEAKS_SHA256")
+      tar -xzf "$archive" -C /usr/local/bin gitleaks ;;
+    trivy)
+      archive=$("$fetch" "https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VERSION}/trivy_${TRIVY_VERSION}_Linux-64bit.tar.gz" "$TRIVY_SHA256")
+      tar -xzf "$archive" -C /usr/local/bin trivy ;;
+    syft)
+      archive=$("$fetch" "https://github.com/anchore/syft/releases/download/v${SYFT_VERSION}/syft_${SYFT_VERSION}_linux_amd64.tar.gz" "$SYFT_SHA256")
+      tar -xzf "$archive" -C /usr/local/bin syft ;;
+    cargo-deny)
+      name="cargo-deny-${CARGO_DENY_VERSION}-x86_64-unknown-linux-musl"
+      archive=$("$fetch" "https://github.com/EmbarkStudios/cargo-deny/releases/download/${CARGO_DENY_VERSION}/$name.tar.gz" "$CARGO_DENY_SHA256")
+      tar -xzf "$archive" -C "$scratch" "$name/cargo-deny"
+      install -m 0755 "$scratch/$name/cargo-deny" /usr/local/bin/cargo-deny ;;
+    cargo-fuzz)
+      archive=$("$fetch" "https://github.com/rust-fuzz/cargo-fuzz/releases/download/${CARGO_FUZZ_VERSION}/cargo-fuzz-${CARGO_FUZZ_VERSION}-x86_64-unknown-linux-musl.tar.gz" "$CARGO_FUZZ_SHA256")
+      tar -xzf "$archive" -C /usr/local/bin cargo-fuzz ;;
+    wasm-bindgen)
+      name="wasm-bindgen-${WASM_BINDGEN_VERSION}-x86_64-unknown-linux-musl"
+      archive=$("$fetch" "https://github.com/wasm-bindgen/wasm-bindgen/releases/download/${WASM_BINDGEN_VERSION}/$name.tar.gz" "$WASM_BINDGEN_SHA256")
+      tar -xzf "$archive" -C "$scratch" "$name/wasm-bindgen" "$name/wasm-bindgen-test-runner"
+      install -m 0755 "$scratch/$name/wasm-bindgen" "$scratch/$name/wasm-bindgen-test-runner" /usr/local/bin/ ;;
+    wasm-opt)
+      name="binaryen-version_${BINARYEN_VERSION}"
+      archive=$("$fetch" "https://github.com/WebAssembly/binaryen/releases/download/version_${BINARYEN_VERSION}/$name-x86_64-linux.tar.gz" "$BINARYEN_SHA256")
+      tar -xzf "$archive" -C "$scratch" "$name/bin/wasm-opt"
+      install -m 0755 "$scratch/$name/bin/wasm-opt" /usr/local/bin/wasm-opt ;;
+    bun)
+      archive=$("$fetch" "https://github.com/oven-sh/bun/releases/download/bun-v${BUN_VERSION}/bun-linux-x64.zip" "$BUN_SHA256")
+      unzip -q -o "$archive" bun-linux-x64/bun -d "$scratch"
+      install -m 0755 "$scratch/bun-linux-x64/bun" /usr/local/bin/bun
+      ln -sf bun /usr/local/bin/bunx ;;
+    chrome)
+      archive=$("$fetch" "https://storage.googleapis.com/chrome-for-testing-public/${CHROME_FOR_TESTING_VERSION}/linux64/chrome-linux64.zip" "$CHROME_FOR_TESTING_SHA256")
+      unzip -q -o "$archive" -d /opt ;;
+    firefox)
+      archive=$("$fetch" "https://ftp.mozilla.org/pub/firefox/releases/${FIREFOX_VERSION}/linux-x86_64/en-US/firefox-${FIREFOX_VERSION}.tar.xz" "$FIREFOX_SHA256")
+      tar -xJf "$archive" -C /opt ;;
+    node)
+      archive=$("$fetch" "https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}-linux-x64.tar.xz" "$NODE_SHA256")
+      mkdir -p /opt/node
+      tar -xJf "$archive" -C /opt/node --strip-components=1
+      ln -sf /opt/node/bin/node /usr/local/bin/node ;;
+    jdk)
+      archive=$("$fetch" "$TEMURIN_URL" "$TEMURIN_SHA256")
+      mkdir -p /opt/jdk
+      tar -xzf "$archive" -C /opt/jdk --strip-components=1 ;;
+    gradle)
+      archive=$("$fetch" "https://services.gradle.org/distributions/gradle-${GRADLE_VERSION}-bin.zip" "$GRADLE_SHA256")
+      unzip -q -o "$archive" -d /opt ;;
+    *) echo "unknown tool: $tool" >&2; exit 2 ;;
+  esac
+done

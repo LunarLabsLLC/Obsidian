@@ -28,6 +28,12 @@ expose() {
   fi
 }
 
+labels() {
+  for label in ${OBSIDIAN_S3_LABELS:-}; do
+    echo "--label $label"
+  done
+}
+
 wait_for() {
   tries=0
   until "$@" >/dev/null 2>&1; do
@@ -53,7 +59,7 @@ rpc_secret = "$(hex 32)"
 s3_region = "$REGION"
 api_bind_addr = "[::]:3900"
 EOF
-  docker create --rm --name "$GARAGE" $(expose 3900) --tmpfs /var/lib/garage "$GARAGE_IMAGE" >/dev/null
+  docker create --rm --name "$GARAGE" $(expose 3900) $(labels) --tmpfs /var/lib/garage "$GARAGE_IMAGE" >/dev/null
   docker cp "$CONFIG" "$GARAGE:/etc/garage.toml"
   docker start "$GARAGE" >/dev/null
   wait_for docker exec "$GARAGE" /garage status
@@ -64,11 +70,11 @@ EOF
   garage bucket create "$BUCKET"
   garage bucket allow --read --write --owner "$BUCKET" --key "$key_id"
 
-  docker run -d --rm --name "$VERSITYGW" $(expose 7070) --tmpfs /data \
+  docker run -d --rm --name "$VERSITYGW" $(expose 7070) $(labels) --tmpfs /data \
     "$VERSITYGW_IMAGE" --access "$key_id" --secret "$secret" --region "$REGION" posix /data >/dev/null
   wait_for curl -fsS --aws-sigv4 "aws:amz:$REGION:s3" --user "$key_id:$secret" -X PUT "http://127.0.0.1:7070/$BUCKET"
 
-  docker run -d --rm --name "$RUSTFS" $(expose 9000) --tmpfs /data:mode=1777 \
+  docker run -d --rm --name "$RUSTFS" $(expose 9000) $(labels) --tmpfs /data:mode=1777 \
     -e RUSTFS_ACCESS_KEY="$key_id" -e RUSTFS_SECRET_KEY="$secret" "$RUSTFS_IMAGE" >/dev/null
   wait_for curl -fsS --aws-sigv4 "aws:amz:$REGION:s3" --user "$key_id:$secret" -X PUT "http://127.0.0.1:9000/$BUCKET"
 
