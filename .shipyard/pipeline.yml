@@ -6,24 +6,28 @@ on:
     branches:
       - main
   pull_request:
+  schedule:
+    - cron: "17 3 * * *"
+      branch: main
 
 jobs:
   conventional-commits:
+    timeout_minutes: 15
     runner:
       os: linux
       labels:
         - linux
     env:
-      CONTAINER_ENV: "OBSIDIAN_CI_GITHUB_TOKEN"
       CONTAINER_TIMEOUT: "10m"
     steps:
       - uses: shipyard/checkout@v1
-      - name: fetch history
-        run: .shipyard/bin/history.sh
+        with:
+          fetch-depth: 0
       - name: commitlint
         run: .shipyard/bin/container.sh always NODE_IMAGE .shipyard/jobs/commits.sh
 
   secrets:
+    timeout_minutes: 15
     runner:
       os: linux
       labels:
@@ -32,12 +36,13 @@ jobs:
       CONTAINER_TIMEOUT: "10m"
     steps:
       - uses: shipyard/checkout@v1
-      - name: fetch history
-        run: .shipyard/bin/history.sh
+        with:
+          fetch-depth: 0
       - name: gitleaks
         run: .shipyard/bin/container.sh always RUST_IMAGE .shipyard/jobs/secrets.sh
 
   rust:
+    timeout_minutes: 65
     runner:
       os: linux
       labels:
@@ -49,12 +54,13 @@ jobs:
       CONTAINER_TIMEOUT: "60m"
     steps:
       - uses: shipyard/checkout@v1
-      - name: fetch history
-        run: .shipyard/bin/history.sh
+        with:
+          fetch-depth: 0
       - name: rust workspace, postgres, s3 servers, vectors and kotlin binding
         run: .shipyard/bin/container.sh rust RUST_IMAGE .shipyard/jobs/rust.sh
 
   wasm:
+    timeout_minutes: 35
     runner:
       os: linux
       labels:
@@ -64,12 +70,13 @@ jobs:
       CONTAINER_TIMEOUT: "30m"
     steps:
       - uses: shipyard/checkout@v1
-      - name: fetch history
-        run: .shipyard/bin/history.sh
+        with:
+          fetch-depth: 0
       - name: wasm32 clippy, node test and module builds
         run: .shipyard/bin/container.sh rust RUST_IMAGE .shipyard/jobs/wasm.sh
 
   extension:
+    timeout_minutes: 35
     runner:
       os: linux
       labels:
@@ -79,12 +86,13 @@ jobs:
       CONTAINER_TIMEOUT: "30m"
     steps:
       - uses: shipyard/checkout@v1
-      - name: fetch history
-        run: .shipyard/bin/history.sh
+        with:
+          fetch-depth: 0
       - name: extension build and chromium and firefox tests
         run: .shipyard/bin/container.sh extension RUST_IMAGE .shipyard/jobs/extension.sh
 
   image:
+    timeout_minutes: 35
     runner:
       os: linux
       labels:
@@ -95,12 +103,13 @@ jobs:
       CONTAINER_TIMEOUT: "30m"
     steps:
       - uses: shipyard/checkout@v1
-      - name: fetch history
-        run: .shipyard/bin/history.sh
+        with:
+          fetch-depth: 0
       - name: server image, read-only health check and trivy image scan
         run: .shipyard/bin/container.sh image RUST_IMAGE .shipyard/jobs/image.sh
 
   desktop:
+    timeout_minutes: 50
     runner:
       os: linux
       labels:
@@ -110,38 +119,64 @@ jobs:
       CONTAINER_TIMEOUT: "45m"
     steps:
       - uses: shipyard/checkout@v1
-      - name: fetch history
-        run: .shipyard/bin/history.sh
+        with:
+          fetch-depth: 0
       - name: desktop frontend, playwright e2e and tauri command layer
         run: .shipyard/bin/container.sh desktop RUST_IMAGE .shipyard/jobs/desktop.sh
 
   scan:
+    timeout_minutes: 20
     runner:
       os: linux
       labels:
         - linux
     env:
       CONTAINER_CACHES: "trivy:/root/.cache/trivy"
+      CONTAINER_OUTPUTS: "sbom.cdx.json sbom.spdx.json"
       CONTAINER_TIMEOUT: "15m"
     steps:
       - uses: shipyard/checkout@v1
+        with:
+          fetch-depth: 0
       - name: trivy and sbom
         run: .shipyard/bin/container.sh always RUST_IMAGE .shipyard/jobs/scan.sh
+      - uses: shipyard/upload-artifact@v1
+        with:
+          name: sbom-cyclonedx
+          path: sbom.cdx.json
+      - uses: shipyard/upload-artifact@v1
+        with:
+          name: sbom-spdx
+          path: sbom.spdx.json
 
   fuzz:
+    events:
+      - schedule
+      - manual
+    branches:
+      - main
+    timeout_minutes: 155
     runner:
       os: linux
       labels:
         - linux
     env:
       CONTAINER_CACHES: "registry:/usr/local/cargo/registry corpus:/w/core/fuzz/corpus"
-      CONTAINER_ENV: "FUZZ_SECONDS"
+      CONTAINER_ENV: "FUZZ_SECONDS FUZZ_LONG_SECONDS"
+      CONTAINER_OUTPUTS: "core/fuzz/artifacts"
+      CONTAINER_TIMEOUT: "150m"
+      FUZZ_LONG_SECONDS: "300"
       FUZZ_SECONDS: "60"
-      CONTAINER_TIMEOUT: "60m"
     steps:
       - uses: shipyard/checkout@v1
-      - name: fuzz every target on main
+      - name: fuzz every target, 300 s each on saturdays and 60 s otherwise
         run: .shipyard/bin/container.sh always RUST_IMAGE .shipyard/jobs/fuzz.sh
+      - uses: shipyard/upload-artifact@v1
+        with:
+          name: fuzz-artifacts
+          path: core/fuzz/artifacts
+      - name: fail on any fuzz finding
+        run: result=$(cat core/fuzz/artifacts/result) && [ "$result" = passed ] || { echo "fuzz targets failed:${result:- no result}" >&2; exit 1; }
 
   ci-ok:
     needs:

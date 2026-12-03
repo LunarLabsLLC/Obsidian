@@ -6,6 +6,10 @@ image_var="$2"
 script="$3"
 here=$(cd "$(dirname "$0")" && pwd)
 
+if [ "${SHIPYARD_EVENT:?}" = pull_request ]; then
+  git fetch -q origin "${SHIPYARD_PR_BASE_SHA:?}"
+fi
+
 if [ "$area" != always ]; then
   decision=$("$here/changed.sh" "$area")
   if [ "$decision" != run ]; then
@@ -30,8 +34,8 @@ cleanup() {
 }
 trap cleanup EXIT
 
-args=(--rm -i --init --name "$id" "${labels[@]}" --env-file "$here/../versions"
-  -e CI -e SHIPYARD_GIT_REF -e SHIPYARD_GIT_SHA -e "CI_ID=$id" -e "CI_LABELS=obsidian-ci.id=$id $extra_label")
+args=(-i --init --name "$id" "${labels[@]}" --env-file "$here/../versions"
+  -e CI -e SHIPYARD_EVENT -e SHIPYARD_GIT_REF -e SHIPYARD_GIT_SHA -e SHIPYARD_PR_BASE_SHA -e SHIPYARD_PR_TITLE -e "CI_ID=$id" -e "CI_LABELS=obsidian-ci.id=$id $extra_label")
 for var in ${CONTAINER_ENV:-}; do
   args+=(-e "$var")
 done
@@ -60,5 +64,10 @@ if [ "${CONTAINER_POSTGRES:-}" = 1 ]; then
     -e "OBSIDIAN_TEST_PG_DUMP=docker exec $id-postgres pg_dump -U postgres obsidian_test")
 fi
 
+status=0
 tar -C "${SHIPYARD_WORKSPACE:?}" -cf - . | timeout "${CONTAINER_TIMEOUT:-30m}" docker run "${args[@]}" \
-  -w /w --entrypoint sh "$image" -c 'tar --no-same-owner -xf - -C /w && exec bash -euo pipefail "$1"' sh "$script"
+  -w /w --entrypoint sh "$image" -c 'tar --no-same-owner -xf - -C /w && exec bash -euo pipefail "$1"' sh "$script" || status=$?
+for output in ${CONTAINER_OUTPUTS:-}; do
+  docker cp "$id:/w/$output" "$SHIPYARD_WORKSPACE/$output" || [ "$status" != 0 ] || status=1
+done
+exit "$status"
