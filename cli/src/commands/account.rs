@@ -292,7 +292,8 @@ pub fn recovery_kit(
             &secret_key.encode(account),
             Some(&pending.encode()),
             kit_file,
-        );
+        )
+        .map(|reply| reply.with_hint(super::init::CONFIRM_HINT));
     };
     let entered = RecoveryKey::parse(typed.trim())
         .map_err(|_| CliError::Invalid("that is not a Recovery Key".to_owned()))?;

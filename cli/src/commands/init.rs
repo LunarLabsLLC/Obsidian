@@ -11,7 +11,9 @@ use crate::paths::{Paths, private_dir, write_private};
 
 const RECOVERY_KEY_UNCHANGED: &str = "unchanged, keep the one from your first kit";
 
-pub const KIT_WARNING: &str = "Keep the Secret Key and the Recovery Key offline and away from this computer. The Recovery Key alone opens this vault. Confirm the kit with `obsidian account recovery-kit --confirm`; after that it is never shown again.";
+pub const KIT_WARNING: &str = "Keep the Secret Key and the Recovery Key offline and away from this computer. The Recovery Key alone opens this vault.";
+
+pub const CONFIRM_HINT: &str = "Confirm the kit with `obsidian account recovery-kit --confirm` before you link this vault; after that it is never shown again.\n";
 
 pub fn init(
     paths: &Paths,
@@ -73,7 +75,7 @@ fn create(
         Some(&recovery_key),
         kit_file,
     )?;
-    Ok(reply)
+    Ok(reply.with_hint(CONFIRM_HINT))
 }
 
 pub fn kit(

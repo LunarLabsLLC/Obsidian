@@ -35,6 +35,13 @@ impl Reply {
     }
 }
 
+impl Reply {
+    pub fn with_hint(mut self, hint: &str) -> Self {
+        self.text.push_str(hint);
+        self
+    }
+}
+
 pub type Secrets = VecDeque<Zeroizing<String>>;
 
 pub fn execute(

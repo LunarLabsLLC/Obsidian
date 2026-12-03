@@ -159,6 +159,11 @@ fn init_shows_the_kit_until_it_is_confirmed_and_keeps_the_secret_key_private() {
         .unwrap()
         .to_owned();
     assert!(!home.confirm_kit(&other_key).status.success());
+    let unconfirmed = home.ok(
+        &["--password-stdin", "account", "recovery-kit"],
+        &format!("{PASSWORD}\n"),
+    );
+    assert!(unconfirmed.contains("recovery-kit --confirm"));
     assert!(home.confirm_kit(recovery_key).status.success());
     let hidden = home.run(
         &["--password-stdin", "account", "recovery-kit"],
@@ -1389,6 +1394,7 @@ fn linked_device_lifecycle(server: &Server) {
     assert_eq!(revoked["copies_erased"], false);
     let refused = b.run(&["--password-stdin", "sync"], &format!("{PASSWORD}\n"));
     assert!(!refused.status.success());
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("was revoked"));
 
     a.with_password(&["item", "add", "--title", "canary-after-revoke-5d7e"], "");
     a.with_password(&["sync"], "");

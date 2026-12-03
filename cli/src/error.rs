@@ -111,6 +111,10 @@ impl From<obsidian_sync::session::SessionError> for CliError {
         match error {
             SessionError::Sync(error) => error.into(),
             SessionError::Unreachable => Self::Server("the server cannot be reached".to_owned()),
+            SessionError::Refused { status: 401, .. } => Self::Server(
+                "the server does not accept this device; it was revoked or is not enrolled"
+                    .to_owned(),
+            ),
             error => Self::Server(error.to_string()),
         }
     }
