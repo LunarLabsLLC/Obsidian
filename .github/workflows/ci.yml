@@ -33,13 +33,17 @@ env:
   BINARYEN_SHA256: 2dc9c7813f5375db93d96ead4b78222fcc3e2677bbb832297af4797782a37489
   BUN_VERSION: 1.3.14
   BUN_SHA256: 951ee2aee855f08595aeec6225226a298d3fea83a3dcd6465c09cbccdf7e848f
+  CHROME_FOR_TESTING_VERSION: 157.0.8103.78
+  CHROME_FOR_TESTING_SHA256: 9223832977a13db3646201b1341c1f9cf08afa3ceae92540116d7b0c062364fb
 
 jobs:
   conventional-commits:
     if: github.event_name == 'pull_request'
-    runs-on: ubuntu-24.04
+    runs-on: [self-hosted, ubuntu-latest, docker]
     timeout-minutes: 5
     steps:
+      - name: Reclaim the workspace from earlier container jobs
+        run: docker run --rm -v "$GITHUB_WORKSPACE:/w" -v "$RUNNER_TEMP:/t" busybox:1.37.0@sha256:a7dbc319b1438115a207e11930dc4bb3e643dcb3ec0bdd694bb36cd8fad289ec chown -R "$(id -u):$(id -g)" /w /t
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
@@ -58,9 +62,11 @@ jobs:
         run: npx --yes -p "@commitlint/cli@$COMMITLINT_VERSION" -p "@commitlint/config-conventional@$COMMITLINT_VERSION" commitlint --from "$BASE_SHA" --to "$HEAD_SHA"
 
   secrets:
-    runs-on: ubuntu-24.04
+    runs-on: [self-hosted, ubuntu-latest, docker]
     timeout-minutes: 10
     steps:
+      - name: Reclaim the workspace from earlier container jobs
+        run: docker run --rm -v "$GITHUB_WORKSPACE:/w" -v "$RUNNER_TEMP:/t" busybox:1.37.0@sha256:a7dbc319b1438115a207e11930dc4bb3e643dcb3ec0bdd694bb36cd8fad289ec chown -R "$(id -u):$(id -g)" /w /t
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
@@ -80,13 +86,15 @@ jobs:
         run: gitleaks git --redact --no-banner .
 
   changes:
-    runs-on: ubuntu-24.04
+    runs-on: [self-hosted, ubuntu-latest, docker]
     timeout-minutes: 5
     outputs:
       rust: ${{ steps.diff.outputs.rust }}
       image: ${{ steps.diff.outputs.image }}
       desktop: ${{ steps.diff.outputs.desktop }}
     steps:
+      - name: Reclaim the workspace from earlier container jobs
+        run: docker run --rm -v "$GITHUB_WORKSPACE:/w" -v "$RUNNER_TEMP:/t" busybox:1.37.0@sha256:a7dbc319b1438115a207e11930dc4bb3e643dcb3ec0bdd694bb36cd8fad289ec chown -R "$(id -u):$(id -g)" /w /t
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
@@ -120,7 +128,11 @@ jobs:
   rust:
     needs: changes
     if: needs.changes.outputs.rust == 'true'
-    runs-on: ubuntu-24.04
+    runs-on: [self-hosted, ubuntu-latest, docker]
+    container:
+      image: rust:1.99.1-trixie@sha256:8a4e90c7946b74626488b1446f712c0fe0ed1a596cbd3d871684bc9c5433ae07
+      volumes:
+        - /var/run/docker.sock:/var/run/docker.sock
     timeout-minutes: 45
     services:
       postgres:
@@ -140,11 +152,16 @@ jobs:
       CARGO_INCREMENTAL: "0"
       CARGO_PROFILE_DEV_DEBUG: line-tables-only
       RUSTUP_AUTO_INSTALL: "0"
-      OBSIDIAN_TEST_POSTGRES_URL: postgres://postgres@127.0.0.1:5432/obsidian_test
+      OBSIDIAN_TEST_POSTGRES_URL: postgres://postgres@postgres:5432/obsidian_test
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Install system packages
+        run: |
+          set -eu
+          apt-get update
+          apt-get install -y --no-install-recommends docker-cli python3-venv
       - name: Install Rust toolchain
         run: |
           set -eu
@@ -154,8 +171,8 @@ jobs:
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
-            ~/.cargo/registry/index
-            ~/.cargo/registry/cache
+            /usr/local/cargo/registry/index
+            /usr/local/cargo/registry/cache
             target
           key: cargo-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
           restore-keys: cargo-${{ runner.os }}-
@@ -183,14 +200,24 @@ jobs:
       - name: Dependency policy and advisories for the bindgen tool
         run: cargo deny --locked --features obsidian-ffi/bindgen --config deny-bindgen.toml check
       - name: Start S3-compatible servers for the blob store tests
+        env:
+          OBSIDIAN_S3_NETWORK: container:${{ job.container.id }}
+          OBSIDIAN_S3_SUFFIX: -${{ github.run_id }}-${{ github.run_attempt }}
         run: spikes/s9-server-data-layer/s3-servers.sh up >> "$GITHUB_ENV"
       - name: Test
         env:
           OBSIDIAN_TEST_PG_DUMP: docker exec ${{ job.services.postgres.id }} pg_dump -U postgres obsidian_test
-        run: cargo test --workspace --locked
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: "3.13"
+        run: |
+          set -eu
+          owner="$(stat -c %u:%g "$RUNNER_TEMP")"
+          chown -R "$owner" "$GITHUB_WORKSPACE" "$CARGO_HOME" "$RUSTUP_HOME"
+          setpriv --reuid="${owner%:*}" --regid="${owner#*:}" --groups="$(stat -c %g /var/run/docker.sock)" \
+            env HOME="$RUNNER_TEMP" cargo test --workspace --locked
+      - name: Stop the S3-compatible servers
+        if: always()
+        env:
+          OBSIDIAN_S3_SUFFIX: -${{ github.run_id }}-${{ github.run_attempt }}
+        run: spikes/s9-server-data-layer/s3-servers.sh down
       - name: Rebuild the shared vectors with an independent CBOR encoder
         run: python3 -I spec/tools/check_vectors.py
       - name: Check the signature and encryption vectors with pyca/cryptography
@@ -215,11 +242,16 @@ jobs:
       - name: Kotlin binding test
         working-directory: core/crates/obsidian-ffi/kotlin
         run: gradle --no-daemon test
+      - name: Return the workspace to the runner user
+        if: always()
+        run: chown -R "$(stat -c %u:%g "$RUNNER_TEMP")" "$GITHUB_WORKSPACE" "$RUNNER_TEMP"
 
   wasm:
     needs: changes
     if: needs.changes.outputs.rust == 'true'
-    runs-on: ubuntu-24.04
+    runs-on: [self-hosted, ubuntu-latest, docker]
+    container:
+      image: rust:1.99.1-trixie@sha256:8a4e90c7946b74626488b1446f712c0fe0ed1a596cbd3d871684bc9c5433ae07
     timeout-minutes: 30
     env:
       CARGO_TERM_COLOR: always
@@ -233,6 +265,11 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Install system packages
+        run: |
+          set -eu
+          apt-get update
+          apt-get install -y --no-install-recommends clang-18 llvm-18
       - name: Install Rust toolchain
         run: |
           set -eu
@@ -242,8 +279,8 @@ jobs:
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
-            ~/.cargo/registry/index
-            ~/.cargo/registry/cache
+            /usr/local/cargo/registry/index
+            /usr/local/cargo/registry/cache
             target
           key: cargo-wasm-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
           restore-keys: cargo-wasm-${{ runner.os }}-
@@ -278,13 +315,18 @@ jobs:
           core/crates/obsidian-wasm/build.sh vault
           core/crates/obsidian-wasm/build.sh setup
           core/crates/obsidian-wasm/build.sh strength
+      - name: Return the workspace to the runner user
+        if: always()
+        run: chown -R "$(stat -c %u:%g "$RUNNER_TEMP")" "$GITHUB_WORKSPACE" "$RUNNER_TEMP"
 
   image:
     needs: changes
     if: needs.changes.outputs.image == 'true'
-    runs-on: ubuntu-24.04
+    runs-on: [self-hosted, ubuntu-latest, docker]
     timeout-minutes: 30
     steps:
+      - name: Reclaim the workspace from earlier container jobs
+        run: docker run --rm -v "$GITHUB_WORKSPACE:/w" -v "$RUNNER_TEMP:/t" busybox:1.37.0@sha256:a7dbc319b1438115a207e11930dc4bb3e643dcb3ec0bdd694bb36cd8fad289ec chown -R "$(id -u):$(id -g)" /w /t
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -325,7 +367,9 @@ jobs:
   desktop:
     needs: changes
     if: needs.changes.outputs.desktop == 'true'
-    runs-on: ubuntu-24.04
+    runs-on: [self-hosted, ubuntu-latest, docker]
+    container:
+      image: rust:1.99.1-trixie@sha256:8a4e90c7946b74626488b1446f712c0fe0ed1a596cbd3d871684bc9c5433ae07
     timeout-minutes: 40
     env:
       CARGO_TERM_COLOR: always
@@ -339,10 +383,15 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Install WebKitGTK
+      - name: Install system packages
+        working-directory: .
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev
+          set -eu
+          apt-get update
+          apt-get install -y --no-install-recommends unzip libwebkit2gtk-4.1-dev \
+            libnss3 libnspr4 libatk1.0-0t64 libatk-bridge2.0-0t64 libcups2t64 libdrm2 libxkbcommon0 \
+            libxcomposite1 libxdamage1 libxfixes3 libxrandr2 libgbm1 libpango-1.0-0 libcairo2 \
+            libasound2t64 libx11-xcb1 libxtst6 libdbus-1-3 fonts-liberation
       - name: Install Rust toolchain
         run: |
           set -eu
@@ -352,8 +401,8 @@ jobs:
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
-            ~/.cargo/registry/index
-            ~/.cargo/registry/cache
+            /usr/local/cargo/registry/index
+            /usr/local/cargo/registry/cache
             desktop/src-tauri/target
           key: cargo-desktop-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml', 'desktop/src-tauri/Cargo.lock') }}
           restore-keys: cargo-desktop-${{ runner.os }}-
@@ -371,6 +420,10 @@ jobs:
           echo "$CARGO_DENY_SHA256  $deny.tar.gz" | sha256sum -c -
           tar -xzf "$deny.tar.gz" "$deny/cargo-deny"
           install -D -m 0755 "$deny/cargo-deny" "$RUNNER_TEMP/bin/cargo-deny"
+          curl -fsSLO "https://storage.googleapis.com/chrome-for-testing-public/${CHROME_FOR_TESTING_VERSION}/linux64/chrome-linux64.zip"
+          echo "$CHROME_FOR_TESTING_SHA256  chrome-linux64.zip" | sha256sum -c -
+          unzip -q chrome-linux64.zip
+          echo "CHROME_BIN=$RUNNER_TEMP/chrome-linux64/chrome" >> "$GITHUB_ENV"
           echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
       - name: Install frontend dependencies
         run: bun install --frozen-lockfile
@@ -385,7 +438,10 @@ jobs:
       - name: End-to-end test against the fake backend
         run: |
           set -eu
-          OBSIDIAN_E2E_CHROME="${CHROME_BIN:?}" bun run e2e
+          owner="$(stat -c %u:%g "$RUNNER_TEMP")"
+          chown -R "$owner" "$GITHUB_WORKSPACE" "$RUNNER_TEMP"
+          setpriv --reuid="${owner%:*}" --regid="${owner#*:}" --clear-groups \
+            env HOME="$RUNNER_TEMP" OBSIDIAN_E2E_CHROME="${CHROME_BIN:?}" bun run e2e
       - name: Check formatting
         working-directory: desktop/src-tauri
         run: cargo fmt --check
@@ -398,11 +454,17 @@ jobs:
       - name: Test the command layer
         working-directory: desktop/src-tauri
         run: cargo test --locked
+      - name: Return the workspace to the runner user
+        if: always()
+        working-directory: .
+        run: chown -R "$(stat -c %u:%g "$RUNNER_TEMP")" "$GITHUB_WORKSPACE" "$RUNNER_TEMP"
 
   scan:
-    runs-on: ubuntu-24.04
+    runs-on: [self-hosted, ubuntu-latest, docker]
     timeout-minutes: 15
     steps:
+      - name: Reclaim the workspace from earlier container jobs
+        run: docker run --rm -v "$GITHUB_WORKSPACE:/w" -v "$RUNNER_TEMP:/t" busybox:1.37.0@sha256:a7dbc319b1438115a207e11930dc4bb3e643dcb3ec0bdd694bb36cd8fad289ec chown -R "$(id -u):$(id -g)" /w /t
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -431,7 +493,7 @@ jobs:
       - name: Trivy filesystem scan
         run: trivy fs --config trivy.yaml .
       - name: Trivy config scan
-        run: trivy config --config trivy.yaml .
+        run: docker run --rm -v "$GITHUB_WORKSPACE:/src:ro" -w /src aquasec/trivy:0.76.2@sha256:8f6bb947dbc528902e11f2f5be52f7b519f6a39d5d148f41166f2040499768fb config --config trivy.yaml .
       - name: Generate SBOM
         run: syft scan dir:. -c .syft.yaml
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -444,7 +506,9 @@ jobs:
 
   fuzz:
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
-    runs-on: ubuntu-24.04
+    runs-on: [self-hosted, ubuntu-latest, docker]
+    container:
+      image: rust:1.99.1-trixie@sha256:8a4e90c7946b74626488b1446f712c0fe0ed1a596cbd3d871684bc9c5433ae07
     timeout-minutes: ${{ github.event.schedule == '41 4 * * 6' && 150 || 45 }}
     env:
       CARGO_TERM_COLOR: always
@@ -508,11 +572,14 @@ jobs:
           path: core/fuzz/artifacts/
           if-no-files-found: ignore
           retention-days: 30
+      - name: Return the workspace to the runner user
+        if: always()
+        run: chown -R "$(stat -c %u:%g "$RUNNER_TEMP")" "$GITHUB_WORKSPACE" "$RUNNER_TEMP"
 
   ci-ok:
     if: always()
     needs: [conventional-commits, secrets, changes, rust, wasm, image, desktop, scan]
-    runs-on: ubuntu-24.04
+    runs-on: [self-hosted, ubuntu-latest, docker]
     timeout-minutes: 5
     steps:
       - name: Require every job to pass or be skipped
