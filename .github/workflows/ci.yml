@@ -255,13 +255,14 @@ jobs:
       - name: Static analysis for wasm32
         run: |
           cargo clippy --locked --target wasm32-unknown-unknown -p obsidian-vault -p obsidian-wasm --lib -- -D warnings
-          cargo clippy --locked --target wasm32-unknown-unknown -p obsidian-wasm --all-targets -- -D warnings
+          cargo clippy --locked --target wasm32-unknown-unknown -p obsidian-wasm --all-targets --features setup -- -D warnings
           cargo clippy --locked --target wasm32-unknown-unknown -p obsidian-wasm --no-default-features --features strength -- -D warnings
       - name: Headless vault test in Node
-        run: cargo test --locked --target wasm32-unknown-unknown -p obsidian-wasm
-      - name: Build the vault and strength modules
+        run: cargo test --locked --target wasm32-unknown-unknown -p obsidian-wasm --features setup
+      - name: Build the vault, setup and strength modules
         run: |
           core/crates/obsidian-wasm/build.sh vault
+          core/crates/obsidian-wasm/build.sh setup
           core/crates/obsidian-wasm/build.sh strength
 
   scan:
