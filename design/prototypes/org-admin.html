@@ -721,7 +721,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
   function sourceTag(source) {
     const [glyph, text] = { org: ['nav.audit', 'Organization log'], server: ['enforce.server', 'Server'], client: ['enforce.client', 'Client-reported'] }[source];
-    return h('span', { class: 'enforce' + (source === 'client' ? ' enforce--client' : '') }, icon(glyph, 12), text);
+    return h('span', { class: 'enforce' + (source === 'client' ? ' enforce--client' : '') }, icon(glyph, 16), text);
   }
 
   function auditDrawer(entry) {

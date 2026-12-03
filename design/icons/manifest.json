@@ -1,6 +1,18 @@
 {
-  "version": 1,
+  "version": 2,
+  "default": "free",
   "sets": {
+    "free": {
+      "name": "Iconsax Free",
+      "style": "linear",
+      "strokeWidth": 1.5,
+      "minSize": 14,
+      "license": "Iconsax Free License (proprietary)",
+      "licenseUrl": "https://docs.iconsax.io/license-and-terms/license",
+      "noticeFile": "NOTICE",
+      "module": "iconsax-free.js",
+      "notice": "Icons from Iconsax (https://iconsax.io), used under the Iconsax Free License and not covered by the repository license. See design/icons/NOTICE."
+    },
     "open": {
       "name": "Lucide",
       "package": "lucide-static",
@@ -12,513 +24,853 @@
   },
   "icons": {
     "item.login": {
+      "free": "key",
+      "pro": "",
       "open": "key-round"
     },
     "item.note": {
+      "free": "stickynote",
+      "pro": "",
       "open": "sticky-note"
     },
     "item.card": {
+      "free": "card",
+      "pro": "",
       "open": "credit-card"
     },
     "item.identity": {
+      "free": "personalcard",
+      "pro": "",
       "open": "id-card"
     },
     "item.passkey": {
+      "free": "key-square",
+      "pro": "",
       "open": "key-square"
     },
     "item.ssh-key": {
+      "free": "code",
+      "pro": "",
       "open": "square-terminal"
     },
     "item.api-credential": {
+      "free": "programming-arrows",
+      "pro": "",
       "open": "braces"
     },
     "item.database": {
+      "free": "coin",
+      "pro": "",
       "open": "database"
     },
     "item.server": {
+      "free": "driver",
+      "pro": "",
       "open": "server"
     },
     "item.licence": {
+      "free": "receipt-text",
+      "pro": "",
       "open": "scroll-text"
     },
     "item.wifi": {
+      "free": "wifi",
+      "pro": "",
       "open": "wifi"
     },
     "item.recovery-codes": {
+      "free": "lifebuoy",
+      "pro": "",
       "open": "life-buoy"
     },
     "item.crypto-phrase": {
+      "free": "wallet-2",
+      "pro": "",
       "open": "wallet"
     },
     "item.document": {
+      "free": "document-text",
+      "pro": "",
       "open": "file-text"
     },
     "item.certificate": {
+      "free": "medal-star",
+      "pro": "",
       "open": "file-badge"
     },
     "item.env": {
+      "free": "document-code",
+      "pro": "",
       "open": "file-code"
     },
     "item.custom": {
+      "free": "add-square",
+      "pro": "",
       "open": "list-plus"
     },
     "action.copy": {
+      "free": "copy",
+      "pro": "",
       "open": "copy"
     },
     "action.reveal": {
+      "free": "eye",
+      "pro": "",
       "open": "eye"
     },
     "action.conceal": {
+      "free": "eye-slash",
+      "pro": "",
       "open": "eye-off"
     },
     "action.open": {
+      "free": "export-arrow2",
+      "pro": "",
       "open": "external-link"
     },
     "action.edit": {
+      "free": "edit-2",
+      "pro": "",
       "open": "pencil"
     },
     "action.share": {
+      "free": "profile-add",
+      "pro": "",
       "open": "user-plus"
     },
     "action.more": {
+      "free": "3-dots-more",
+      "pro": "",
       "open": "ellipsis"
     },
     "action.add": {
+      "free": "add",
+      "pro": "",
       "open": "plus"
     },
     "action.remove": {
+      "free": "minus",
+      "pro": "",
       "open": "minus"
     },
     "action.search": {
+      "free": "search-normal",
+      "pro": "",
       "open": "search"
     },
     "action.close": {
+      "free": "open/x",
+      "pro": "",
       "open": "x"
     },
     "action.delete": {
+      "free": "trash",
+      "pro": "",
       "open": "trash-2"
     },
     "action.regenerate": {
+      "free": "refresh-arrow2",
+      "pro": "",
       "open": "refresh-cw"
     },
     "action.generate": {
+      "free": "shuffle",
+      "pro": "",
       "open": "dices"
     },
     "action.history": {
+      "free": "rotate-left",
+      "pro": "",
       "open": "history"
     },
     "action.favourite": {
+      "free": "star",
+      "pro": "",
       "open": "star"
     },
     "action.lock": {
+      "free": "lock",
+      "pro": "",
       "open": "lock"
     },
     "action.unlock": {
+      "free": "unlock",
+      "pro": "",
       "open": "lock-open"
     },
     "action.settings": {
+      "free": "setting-2",
+      "pro": "",
       "open": "settings"
     },
     "action.filter": {
+      "free": "filter",
+      "pro": "",
       "open": "list-filter"
     },
     "action.sort": {
+      "free": "arrow-transfer2",
+      "pro": "",
       "open": "arrow-up-down"
     },
     "action.download": {
+      "free": "import-arrow",
+      "pro": "",
       "open": "download"
     },
     "action.print": {
+      "free": "printer",
+      "pro": "",
       "open": "printer"
     },
     "action.scan": {
+      "free": "scan-barcode",
+      "pro": "",
       "open": "scan-qr-code"
     },
     "action.back": {
+      "free": "open/arrow-left",
+      "pro": "",
       "open": "arrow-left"
     },
     "action.forward": {
+      "free": "open/arrow-right",
+      "pro": "",
       "open": "arrow-right"
     },
     "action.confirm": {
+      "free": "open/check",
+      "pro": "",
       "open": "check"
     },
     "action.fill": {
+      "free": "check",
+      "pro": "",
       "open": "text-cursor-input"
     },
     "action.import": {
+      "free": "import-arrow2",
+      "pro": "",
       "open": "import"
     },
     "action.upload": {
+      "free": "export-arrow",
+      "pro": "",
       "open": "upload"
     },
     "action.move": {
+      "free": "document-forward",
+      "pro": "",
       "open": "folder-input"
     },
     "action.duplicate": {
+      "free": "add-item",
+      "pro": "",
       "open": "copy-plus"
     },
     "action.restore": {
+      "free": "recovery-convert",
+      "pro": "",
       "open": "archive-restore"
     },
     "action.sign-out": {
+      "free": "logout",
+      "pro": "",
       "open": "log-out"
     },
     "action.drag": {
+      "free": "open/grip-vertical",
+      "pro": "",
       "open": "grip-vertical"
     },
     "action.collapse-sidebar": {
+      "free": "sidebar-left",
+      "pro": "",
       "open": "panel-left-close"
     },
     "action.expand-sidebar": {
+      "free": "sidebar-right",
+      "pro": "",
       "open": "panel-left-open"
     },
     "action.help": {
+      "free": "message-question",
+      "pro": "",
       "open": "circle-question-mark"
     },
     "action.new-vault": {
+      "free": "folder-add",
+      "pro": "",
       "open": "folder-plus"
     },
     "action.open-app": {
+      "free": "maximize-4",
+      "pro": "",
       "open": "app-window"
     },
     "action.menu": {
+      "free": "menu",
+      "pro": "",
       "open": "menu"
     },
     "action.torch": {
+      "free": "flash",
+      "pro": "",
       "open": "flashlight"
     },
     "action.select": {
+      "free": "tick-square",
+      "pro": "",
       "open": "square-check"
     },
     "nav.all-items": {
+      "free": "layer",
+      "pro": "",
       "open": "layers"
     },
     "nav.favourites": {
+      "free": "star",
+      "pro": "",
       "open": "star"
     },
     "nav.vault": {
+      "free": "strongbox",
+      "pro": "",
       "open": "vault"
     },
     "nav.tags": {
+      "free": "tag",
+      "pro": "",
       "open": "tag"
     },
     "nav.trash": {
+      "free": "trash",
+      "pro": "",
       "open": "trash-2"
     },
     "nav.security": {
+      "free": "shield-tick",
+      "pro": "",
       "open": "shield-check"
     },
     "nav.generator": {
+      "free": "shuffle",
+      "pro": "",
       "open": "dices"
     },
     "nav.settings": {
+      "free": "setting-2",
+      "pro": "",
       "open": "settings"
     },
     "vault.home": {
+      "free": "home-2",
+      "pro": "",
       "open": "house"
     },
     "vault.work": {
+      "free": "briefcase",
+      "pro": "",
       "open": "briefcase-business"
     },
     "vault.family": {
+      "free": "profile-2user",
+      "pro": "",
       "open": "users"
     },
     "vault.travel": {
+      "free": "airplane",
+      "pro": "",
       "open": "plane"
     },
     "vault.finance": {
+      "free": "bank",
+      "pro": "",
       "open": "landmark"
     },
     "vault.servers": {
+      "free": "driver",
+      "pro": "",
       "open": "server"
     },
     "vault.shopping": {
+      "free": "bag-2",
+      "pro": "",
       "open": "shopping-bag"
     },
     "vault.health": {
+      "free": "heart",
+      "pro": "",
       "open": "heart"
     },
     "vault.games": {
+      "free": "game",
+      "pro": "",
       "open": "gamepad-2"
     },
     "vault.study": {
+      "free": "teacher",
+      "pro": "",
       "open": "graduation-cap"
     },
     "status.success": {
+      "free": "tick-circle",
+      "pro": "",
       "open": "circle-check"
     },
     "status.warning": {
+      "free": "danger",
+      "pro": "",
       "open": "triangle-alert"
     },
     "status.danger": {
+      "free": "forbidden",
+      "pro": "",
       "open": "octagon-x"
     },
     "status.info": {
+      "free": "obsidian/square-info",
+      "pro": "",
       "open": "obsidian/square-info"
     },
     "status.neutral": {
+      "free": "minus-circle",
+      "pro": "",
       "open": "circle-minus"
     },
     "state.shared": {
+      "free": "profile-2user",
+      "pro": "",
       "open": "users"
     },
     "state.attachment": {
+      "free": "paperclip",
+      "pro": "",
       "open": "paperclip"
     },
     "state.offline": {
+      "free": "cloud-cross",
+      "pro": "",
       "open": "cloud-off"
     },
     "state.synced": {
+      "free": "cloud-change",
+      "pro": "",
       "open": "cloud-check"
     },
     "state.biometric": {
+      "free": "finger-scan",
+      "pro": "",
       "open": "fingerprint"
     },
     "state.face": {
+      "free": "open/scan-face",
+      "pro": "",
       "open": "scan-face"
     },
     "state.busy": {
+      "free": "open/loader-circle",
+      "pro": "",
       "open": "loader-circle"
     },
     "state.pinned": {
+      "free": "open/pin",
+      "pro": "",
       "open": "pin"
     },
     "field.username": {
+      "free": "user",
+      "pro": "",
       "open": "user"
     },
     "field.password": {
+      "free": "password-check",
+      "pro": "",
       "open": "square-asterisk"
     },
     "field.totp": {
+      "free": "timer",
+      "pro": "",
       "open": "timer"
     },
     "field.url": {
+      "free": "global",
+      "pro": "",
       "open": "globe"
     },
     "field.email": {
+      "free": "sms",
+      "pro": "",
       "open": "at-sign"
     },
     "field.phone": {
+      "free": "call",
+      "pro": "",
       "open": "phone"
     },
     "field.date": {
+      "free": "calendar-2",
+      "pro": "",
       "open": "calendar"
     },
     "field.text": {
+      "free": "text",
+      "pro": "",
       "open": "type"
     },
     "field.hidden": {
+      "free": "eye-slash",
+      "pro": "",
       "open": "eye-off"
     },
     "field.file": {
+      "free": "document",
+      "pro": "",
       "open": "file"
     },
     "field.reference": {
+      "free": "link-2",
+      "pro": "",
       "open": "link"
     },
     "field.note": {
+      "free": "stickynote",
+      "pro": "",
       "open": "sticky-note"
     },
     "field.section": {
+      "free": "smallcaps",
+      "pro": "",
       "open": "heading"
     },
     "device.desktop": {
+      "free": "monitor",
+      "pro": "",
       "open": "monitor"
     },
     "device.laptop": {
+      "free": "open/laptop",
+      "pro": "",
       "open": "laptop"
     },
     "device.phone": {
+      "free": "mobile",
+      "pro": "",
       "open": "smartphone"
     },
     "device.tablet": {
+      "free": "open/tablet",
+      "pro": "",
       "open": "tablet"
     },
     "device.extension": {
+      "free": "open/puzzle",
+      "pro": "",
       "open": "puzzle"
     },
     "device.cli": {
+      "free": "code",
+      "pro": "",
       "open": "terminal"
     },
     "device.browser": {
+      "free": "global",
+      "pro": "",
       "open": "globe"
     },
     "theme.system": {
+      "free": "monitor",
+      "pro": "",
       "open": "monitor"
     },
     "theme.dark": {
+      "free": "moon",
+      "pro": "",
       "open": "moon"
     },
     "theme.light": {
+      "free": "sun",
+      "pro": "",
       "open": "sun"
     },
     "theme.contrast": {
+      "free": "mask",
+      "pro": "",
       "open": "contrast"
     },
     "density.compact": {
+      "free": "open/rows-4",
+      "pro": "",
       "open": "rows-4"
     },
     "density.comfortable": {
+      "free": "open/rows-3",
+      "pro": "",
       "open": "rows-3"
     },
     "density.spacious": {
+      "free": "open/rows-2",
+      "pro": "",
       "open": "rows-2"
     },
     "chevron.right": {
+      "free": "arrow-right4",
+      "pro": "",
       "open": "chevron-right"
     },
     "chevron.down": {
+      "free": "arrow-down4",
+      "pro": "",
       "open": "chevron-down"
     },
     "chevron.left": {
+      "free": "arrow-left3",
+      "pro": "",
       "open": "chevron-left"
     },
     "chevron.up": {
+      "free": "arrow-up3",
+      "pro": "",
       "open": "chevron-up"
     },
     "chevron.updown": {
+      "free": "open/chevrons-up-down",
+      "pro": "",
       "open": "chevrons-up-down"
     },
     "key.enter": {
+      "free": "open/corner-down-left",
+      "pro": "",
       "open": "corner-down-left"
     },
     "key.keyboard": {
+      "free": "keyboard",
+      "pro": "",
       "open": "keyboard"
     },
     "nav.attention": {
+      "free": "task-square",
+      "pro": "",
       "open": "list-checks"
     },
     "nav.members": {
+      "free": "profile-2user",
+      "pro": "",
       "open": "users"
     },
     "nav.groups": {
+      "free": "people",
+      "pro": "",
       "open": "group"
     },
     "nav.roles": {
+      "free": "security-user",
+      "pro": "",
       "open": "user-cog"
     },
     "nav.policies": {
+      "free": "clipboard-tick",
+      "pro": "",
       "open": "clipboard-check"
     },
     "nav.audit": {
+      "free": "receipt-text",
+      "pro": "",
       "open": "scroll-text"
     },
     "nav.reports": {
+      "free": "chart-2",
+      "pro": "",
       "open": "chart-column"
     },
     "nav.recovery": {
+      "free": "lifebuoy",
+      "pro": "",
       "open": "life-buoy"
     },
     "nav.organization": {
+      "free": "building",
+      "pro": "",
       "open": "building-2"
     },
     "nav.health": {
+      "free": "activity",
+      "pro": "",
       "open": "activity"
     },
     "nav.mail": {
+      "free": "sms",
+      "pro": "",
       "open": "mail"
     },
     "nav.sign-in": {
+      "free": "login",
+      "pro": "",
       "open": "log-in"
     },
     "nav.storage": {
+      "free": "external-drive",
+      "pro": "",
       "open": "hard-drive"
     },
     "nav.limits": {
+      "free": "speedometer",
+      "pro": "",
       "open": "gauge"
     },
     "nav.sessions": {
+      "free": "monitor-mobile",
+      "pro": "",
       "open": "monitor-smartphone"
     },
     "nav.jobs": {
+      "free": "timer-start",
+      "pro": "",
       "open": "calendar-clock"
     },
     "nav.database": {
+      "free": "coin",
+      "pro": "",
       "open": "database"
     },
     "nav.backup": {
+      "free": "driver-refresh",
+      "pro": "",
       "open": "database-backup"
     },
     "nav.logs": {
+      "free": "note-text",
+      "pro": "",
       "open": "logs"
     },
     "nav.version": {
+      "free": "3dcube",
+      "pro": "",
       "open": "package"
     },
     "nav.maintenance": {
+      "free": "open/wrench",
+      "pro": "",
       "open": "wrench"
     },
     "nav.registration": {
+      "free": "ticket-2",
+      "pro": "",
       "open": "ticket"
     },
     "action.invite": {
+      "free": "sms-tracking",
+      "pro": "",
       "open": "mail-plus"
     },
     "action.suspend": {
+      "free": "pause-circle",
+      "pro": "",
       "open": "circle-pause"
     },
     "action.reactivate": {
+      "free": "play-circle",
+      "pro": "",
       "open": "circle-play"
     },
     "action.remove-member": {
+      "free": "profile-remove",
+      "pro": "",
       "open": "user-minus"
     },
     "action.send": {
+      "free": "send-2",
+      "pro": "",
       "open": "send"
     },
     "action.run": {
+      "free": "play",
+      "pro": "",
       "open": "play"
     },
     "action.mute": {
+      "free": "volume-slash",
+      "pro": "",
       "open": "bell-off"
     },
     "action.undo": {
+      "free": "undo-arrow",
+      "pro": "",
       "open": "undo-2"
     },
     "action.replace": {
+      "free": "refresh-arrow2",
+      "pro": "",
       "open": "refresh-cw"
     },
     "sort.ascending": {
+      "free": "arrow-up2",
+      "pro": "",
       "open": "arrow-up"
     },
     "sort.descending": {
+      "free": "arrow-down",
+      "pro": "",
       "open": "arrow-down"
     },
     "enforce.server": {
+      "free": "driver",
+      "pro": "",
       "open": "server"
     },
     "enforce.client": {
+      "free": "monitor-mobile",
+      "pro": "",
       "open": "monitor-smartphone"
     },
     "finding.weak": {
+      "free": "speedometer",
+      "pro": "",
       "open": "gauge"
     },
     "finding.reused": {
+      "free": "repeat",
+      "pro": "",
       "open": "repeat-2"
     },
     "finding.breached": {
+      "free": "shield-cross",
+      "pro": "",
       "open": "shield-alert"
     },
     "finding.two-step": {
+      "free": "timer",
+      "pro": "",
       "open": "timer"
     },
     "finding.expiring": {
+      "free": "calendar-remove",
+      "pro": "",
       "open": "calendar-clock"
     },
     "finding.devices": {
+      "free": "monitor-mobile",
+      "pro": "",
       "open": "monitor-smartphone"
     },
     "finding.recovery": {
+      "free": "lifebuoy",
+      "pro": "",
       "open": "life-buoy"
     },
     "state.pending": {
+      "free": "clock",
+      "pro": "",
       "open": "clock"
     },
     "state.hold": {
+      "free": "hourglass",
+      "pro": "",
       "open": "hourglass"
     },
     "state.unreadable": {
+      "free": "lock",
+      "pro": "",
       "open": "lock"
     }
   }
