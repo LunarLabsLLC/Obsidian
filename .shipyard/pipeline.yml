@@ -1,0 +1,162 @@
+pipeline:
+  name: obsidian ci
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+
+jobs:
+  conventional-commits:
+    runner:
+      os: linux
+      labels:
+        - linux
+    env:
+      CONTAINER_ENV: "OBSIDIAN_CI_GITHUB_TOKEN"
+      CONTAINER_TIMEOUT: "10m"
+    steps:
+      - uses: shipyard/checkout@v1
+      - name: fetch history
+        run: .shipyard/bin/history.sh
+      - name: commitlint
+        run: .shipyard/bin/container.sh always NODE_IMAGE .shipyard/jobs/commits.sh
+
+  secrets:
+    runner:
+      os: linux
+      labels:
+        - linux
+    env:
+      CONTAINER_TIMEOUT: "10m"
+    steps:
+      - uses: shipyard/checkout@v1
+      - name: fetch history
+        run: .shipyard/bin/history.sh
+      - name: gitleaks
+        run: .shipyard/bin/container.sh always RUST_IMAGE .shipyard/jobs/secrets.sh
+
+  rust:
+    runner:
+      os: linux
+      labels:
+        - linux
+    env:
+      CONTAINER_CACHES: "registry:/usr/local/cargo/registry target:/w/target"
+      CONTAINER_DOCKER: "1"
+      CONTAINER_POSTGRES: "1"
+      CONTAINER_TIMEOUT: "60m"
+    steps:
+      - uses: shipyard/checkout@v1
+      - name: fetch history
+        run: .shipyard/bin/history.sh
+      - name: rust workspace, postgres, s3 servers, vectors and kotlin binding
+        run: .shipyard/bin/container.sh rust RUST_IMAGE .shipyard/jobs/rust.sh
+
+  wasm:
+    runner:
+      os: linux
+      labels:
+        - linux
+    env:
+      CONTAINER_CACHES: "registry:/usr/local/cargo/registry target:/w/target"
+      CONTAINER_TIMEOUT: "30m"
+    steps:
+      - uses: shipyard/checkout@v1
+      - name: fetch history
+        run: .shipyard/bin/history.sh
+      - name: wasm32 clippy, node test and module builds
+        run: .shipyard/bin/container.sh rust RUST_IMAGE .shipyard/jobs/wasm.sh
+
+  extension:
+    runner:
+      os: linux
+      labels:
+        - linux
+    env:
+      CONTAINER_CACHES: "registry:/usr/local/cargo/registry target:/w/target"
+      CONTAINER_TIMEOUT: "30m"
+    steps:
+      - uses: shipyard/checkout@v1
+      - name: fetch history
+        run: .shipyard/bin/history.sh
+      - name: extension build and chromium and firefox tests
+        run: .shipyard/bin/container.sh extension RUST_IMAGE .shipyard/jobs/extension.sh
+
+  image:
+    runner:
+      os: linux
+      labels:
+        - linux
+    env:
+      CONTAINER_CACHES: "trivy:/root/.cache/trivy"
+      CONTAINER_DOCKER: "1"
+      CONTAINER_TIMEOUT: "30m"
+    steps:
+      - uses: shipyard/checkout@v1
+      - name: fetch history
+        run: .shipyard/bin/history.sh
+      - name: server image, read-only health check and trivy image scan
+        run: .shipyard/bin/container.sh image RUST_IMAGE .shipyard/jobs/image.sh
+
+  desktop:
+    runner:
+      os: linux
+      labels:
+        - linux
+    env:
+      CONTAINER_CACHES: "registry:/usr/local/cargo/registry target:/w/desktop/src-tauri/target"
+      CONTAINER_TIMEOUT: "45m"
+    steps:
+      - uses: shipyard/checkout@v1
+      - name: fetch history
+        run: .shipyard/bin/history.sh
+      - name: desktop frontend, playwright e2e and tauri command layer
+        run: .shipyard/bin/container.sh desktop RUST_IMAGE .shipyard/jobs/desktop.sh
+
+  scan:
+    runner:
+      os: linux
+      labels:
+        - linux
+    env:
+      CONTAINER_CACHES: "trivy:/root/.cache/trivy"
+      CONTAINER_TIMEOUT: "15m"
+    steps:
+      - uses: shipyard/checkout@v1
+      - name: trivy and sbom
+        run: .shipyard/bin/container.sh always RUST_IMAGE .shipyard/jobs/scan.sh
+
+  fuzz:
+    runner:
+      os: linux
+      labels:
+        - linux
+    env:
+      CONTAINER_CACHES: "registry:/usr/local/cargo/registry corpus:/w/core/fuzz/corpus"
+      CONTAINER_ENV: "FUZZ_SECONDS"
+      FUZZ_SECONDS: "60"
+      CONTAINER_TIMEOUT: "60m"
+    steps:
+      - uses: shipyard/checkout@v1
+      - name: fuzz every target on main
+        run: .shipyard/bin/container.sh always RUST_IMAGE .shipyard/jobs/fuzz.sh
+
+  ci-ok:
+    needs:
+      - conventional-commits
+      - secrets
+      - rust
+      - wasm
+      - extension
+      - image
+      - desktop
+      - scan
+    runner:
+      os: linux
+      labels:
+        - linux
+    steps:
+      - name: require every job to pass or skip
+        run: echo every required job passed or skipped

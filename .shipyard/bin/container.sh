@@ -1,0 +1,64 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+area="$1"
+image_var="$2"
+script="$3"
+here=$(cd "$(dirname "$0")" && pwd)
+
+if [ "$area" != always ]; then
+  decision=$("$here/changed.sh" "$area")
+  if [ "$decision" != run ]; then
+    echo "no $area changes in this pull request, skipped"
+    exit 0
+  fi
+fi
+
+set -a
+. "$here/../versions"
+set +a
+image="${!image_var:?unknown image variable $image_var}"
+
+docker version --format 'docker {{.Server.Version}}'
+id="obsidian-ci-${SHIPYARD_JOB_ID:?}-$$"
+extra_label="${OBSIDIAN_CI_LABEL:-obsidian-ci=shipyard}"
+labels=(--label "obsidian-ci.id=$id" --label "$extra_label")
+cleanup() {
+  docker ps -aq --filter "label=obsidian-ci.id=$id" | xargs -r docker rm -f >/dev/null
+  docker network rm "$id" >/dev/null 2>&1 || true
+  docker image ls -q --filter "label=obsidian-ci.id=$id" | xargs -r docker image rm -f >/dev/null
+}
+trap cleanup EXIT
+
+args=(--rm -i --init --name "$id" "${labels[@]}" --env-file "$here/../versions"
+  -e CI -e SHIPYARD_GIT_REF -e SHIPYARD_GIT_SHA -e "CI_ID=$id" -e "CI_LABELS=obsidian-ci.id=$id $extra_label")
+for var in ${CONTAINER_ENV:-}; do
+  args+=(-e "$var")
+done
+for cache in downloads:/var/cache/obsidian-ci ${CONTAINER_CACHES:-}; do
+  volume="obsidian-ci-${SHIPYARD_JOB_NAME:?}-${cache%%:*}"
+  [ "${cache%%:*}" = downloads ] && volume=obsidian-ci-downloads
+  docker volume create --label "$extra_label" "$volume" >/dev/null
+  args+=(-v "$volume:${cache#*:}")
+done
+if [ "${CONTAINER_DOCKER:-}" = 1 ]; then
+  args+=(-v /var/run/docker.sock:/var/run/docker.sock)
+fi
+if [ "${CONTAINER_POSTGRES:-}" = 1 ]; then
+  docker network create "${labels[@]}" "$id" >/dev/null
+  docker run -d --name "$id-postgres" "${labels[@]}" --network "$id" --network-alias postgres \
+    -e POSTGRES_DB=obsidian_test -e POSTGRES_HOST_AUTH_METHOD=trust \
+    --health-cmd "pg_isready -U postgres -d obsidian_test" --health-interval 2s --health-timeout 5s --health-retries 30 \
+    "$POSTGRES_IMAGE" >/dev/null
+  for _ in $(seq 60); do
+    [ "$(docker inspect -f '{{.State.Health.Status}}' "$id-postgres")" = healthy ] && break
+    sleep 2
+  done
+  [ "$(docker inspect -f '{{.State.Health.Status}}' "$id-postgres")" = healthy ] || { docker logs "$id-postgres"; exit 1; }
+  args+=(--network "$id"
+    -e OBSIDIAN_TEST_POSTGRES_URL=postgres://postgres@postgres:5432/obsidian_test
+    -e "OBSIDIAN_TEST_PG_DUMP=docker exec $id-postgres pg_dump -U postgres obsidian_test")
+fi
+
+tar -C "${SHIPYARD_WORKSPACE:?}" -cf - . | timeout "${CONTAINER_TIMEOUT:-30m}" docker run "${args[@]}" \
+  -w /w --entrypoint sh "$image" -c 'tar --no-same-owner -xf - -C /w && exec bash -euo pipefail "$1"' sh "$script"

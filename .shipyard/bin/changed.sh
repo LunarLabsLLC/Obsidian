@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+case "$1" in
+  rust) pattern='^(core/|server/|cli/|spec/|spikes/s9-server-data-layer/|Cargo\.(toml|lock)$|rust-toolchain\.toml$|deny(-bindgen)?\.toml$)' ;;
+  extension) pattern='^(extension/|core/|design/|assets/brand/|Cargo\.lock$|rust-toolchain\.toml$)' ;;
+  image) pattern='^(core/crates/|server/|deploy/docker/|cli/Cargo\.toml$|Cargo\.(toml|lock)$|trivy\.yaml$|\.trivyignore\.yaml$)' ;;
+  desktop) pattern='^(desktop/|core/crates/|cli/|design/(tokens|icons|prototypes/shared)/|rust-toolchain\.toml$|deny\.toml$)' ;;
+  *) echo "unknown area: $1" >&2; exit 2 ;;
+esac
+
+case "${SHIPYARD_GIT_REF:?}" in
+  refs/heads/* | refs/tags/*) echo run; exit 0 ;;
+esac
+
+if ! base=$(git merge-base origin/main HEAD 2>/dev/null); then
+  echo run
+  exit 0
+fi
+if git diff --name-only "$base" HEAD | grep -Eq "$pattern|^\.shipyard/"; then
+  echo run
+else
+  echo skip
+fi
