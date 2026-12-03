@@ -1,0 +1,34 @@
+# Wayland (kwin_wayland --virtual, scratch bus), mode alone
+SPIKE 1796258915135 ready unlock screen interactive
+SPIKE 1796258916528 unlock-request len=15
+SPIKE 1796258917247 unlock-ok items=1000 ms=718
+SPIKE 1796258917747 clipboard-set accepted=true clear_after_s=8
+SPIKE 1796258923321 clipboard-served target=text/plain;charset=utf-8
+SPIKE 1796258923343 clipboard-served target=x-kde-passwordManagerHint
+SPIKE 1796258926445 clipboard-ownership-lost source released
+SPIKE 1796258926445 clipboard-cleared still owned the selection
+== t=+0.5s after copy
+types: text/plain text/plain;charset=utf-8 text/plain;charset=utf-8 UTF8_STRING x-kde-passwordManagerHint 
+text: demo-pass-0000-Xq7
+hint: secret
+== after clear deadline (8 s)
+types: Nothing is copied 
+text: Nothing is copied
+
+# mode other-copies
+SPIKE 1796258943046 ready unlock screen interactive
+SPIKE 1796258944352 unlock-request len=15
+SPIKE 1796258945072 unlock-ok items=1000 ms=720
+SPIKE 1796258945572 clipboard-set accepted=true clear_after_s=8
+SPIKE 1796258946448 clipboard-served target=text/plain;charset=utf-8
+SPIKE 1796258946450 clipboard-served target=x-kde-passwordManagerHint
+SPIKE 1796258946452 clipboard-ownership-lost source released
+SPIKE 1796258953445 clipboard-clear-skipped another client owns the selection
+== before the clear deadline
+types: text/plain text/plain;charset=utf-8 text/plain;charset=utf-8 UTF8_STRING x-kde-passwordManagerHint 
+text: demo-pass-0000-Xq7
+hint: secret
+== other client copied OTHERAPPTEXT
+== after clear deadline (8 s)
+types: STRING TEXT text/plain text/plain;charset=utf-8 UTF8_STRING 
+text: OTHERAPPTEXT

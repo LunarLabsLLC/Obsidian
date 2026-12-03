@@ -1,0 +1,24 @@
+# X11 (Xvfb :87, scratch dbus-run-session), debug build, mode other-copies
+T0 1796258649575
+SPIKE 1796258649608 main 1159723
+SPIKE 1796258649704 display gdk=Some("GdkX11Display") WAYLAND_DISPLAY=None DISPLAY=Some(":87")
+SPIKE 1796258649707 webkit-loaded Some("/usr/lib/libwebkit2gtk-4.1.so.0.24.5")
+SPIKE 1796258649901 ready unlock screen interactive
+SPIKE 1796258651064 unlock-request len=15
+SPIKE 1796258651761 unlock-ok items=1000 ms=696
+SPIKE 1796258652261 clipboard-set accepted=true clear_after_s=8
+SPIKE 1796258652969 clipboard-served target=text/plain;charset=utf-8
+SPIKE 1796258652969 clipboard-served target=x-kde-passwordManagerHint
+SPIKE 1796258653096 clipboard-ownership-lost source released
+SPIKE 1796258660657 clipboard-clear-skipped another client owns the selection
+
+# reader (python GTK3 on the same X server)
+== t=+0.5s after copy
+targets: ['MULTIPLE', 'TARGETS', 'TIMESTAMP', 'UTF8_STRING', 'text/plain', 'text/plain;charset=utf-8', 'x-kde-passwordManagerHint']
+text: demo-pass-0000-Xq7
+hint: secret
+== other client copied OTHERAPPTEXT
+== after clear deadline (8 s)
+targets: ['COMPOUND_TEXT', 'MULTIPLE', 'SAVE_TARGETS', 'STRING', 'TARGETS', 'TEXT', 'TIMESTAMP', 'UTF8_STRING', 'text/plain', 'text/plain;charset=utf-8']
+text: OTHERAPPTEXT
+hint: None
