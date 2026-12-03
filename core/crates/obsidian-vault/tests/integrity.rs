@@ -2,8 +2,8 @@ mod support;
 
 use obsidian_crypto::{Argon2Profile, RecoveryKey};
 use obsidian_vault::{
-    AddOutcome, EntryEdit, ItemId, Protection, Rotation, RotationPassword, RotationRecovery,
-    Unlock, VaultError, VaultId, VaultStore,
+    ItemId, Protection, RecordEdit, Rotation, RotationPassword, RotationRecovery, Unlock,
+    VaultError, VaultId, VaultStore,
 };
 use rusqlite::{Connection, params};
 use support::{MemoryDeviceKey, TempDir, otp};
@@ -13,11 +13,8 @@ const PASSWORD: &[u8] = b"long master password";
 type Row = (i64, Vec<u8>, Vec<u8>);
 type Slots = Vec<(&'static str, Option<Vec<u8>>)>;
 
-fn added(outcome: AddOutcome) -> ItemId {
-    match outcome {
-        AddOutcome::Added(id) => id,
-        other => panic!("not added: {other:?}"),
-    }
+fn added(id: ItemId) -> ItemId {
+    id
 }
 
 fn open(path: &std::path::Path) -> Connection {
@@ -130,14 +127,14 @@ fn a_single_entry_rolled_back_to_an_older_row_is_refused() {
     let personal = store.personal_vault();
     let item = added(
         store
-            .add_entry(personal, otp("GitHub", "luna", b"first seed bytes"), false)
+            .add_item(personal, otp("GitHub", "luna", b"first seed bytes"))
             .unwrap(),
     );
     drop(store);
     let old = record(&path, personal, item);
     let mut store = VaultStore::unlock(&path, Unlock::Password(PASSWORD)).unwrap();
     store
-        .edit_entry(personal, item, EntryEdit::Name(Some("Renamed".to_owned())))
+        .edit_item(personal, item, RecordEdit::Tags(vec!["Renamed".to_owned()]))
         .unwrap();
     drop(store);
     let current = record(&path, personal, item);
@@ -148,7 +145,7 @@ fn a_single_entry_rolled_back_to_an_older_row_is_refused() {
     );
     put_record(&path, personal, item, &current);
     let store = VaultStore::unlock(&path, Unlock::Password(PASSWORD)).unwrap();
-    assert_eq!(store.entry(personal, item).unwrap().name(), Some("Renamed"));
+    assert_eq!(store.item(personal, item).unwrap().tags(), ["Renamed"]);
 }
 
 #[test]
@@ -160,7 +157,7 @@ fn a_deleted_entry_row_is_refused() {
     let personal = store.personal_vault();
     let item = added(
         store
-            .add_entry(personal, otp("GitHub", "luna", b"first seed bytes"), false)
+            .add_item(personal, otp("GitHub", "luna", b"first seed bytes"))
             .unwrap(),
     );
     drop(store);
@@ -186,18 +183,18 @@ fn an_entry_deleted_forever_cannot_be_brought_back() {
     let personal = store.personal_vault();
     let kept = added(
         store
-            .add_entry(personal, otp("GitHub", "luna", b"first seed bytes"), false)
+            .add_item(personal, otp("GitHub", "luna", b"first seed bytes"))
             .unwrap(),
     );
     let removed = added(
         store
-            .add_entry(personal, otp("GitLab", "luna", b"second seed bytes"), false)
+            .add_item(personal, otp("GitLab", "luna", b"second seed bytes"))
             .unwrap(),
     );
     drop(store);
     let old = record(&path, personal, removed);
     let mut store = VaultStore::unlock(&path, Unlock::Password(PASSWORD)).unwrap();
-    store.trash_entry(personal, removed).unwrap();
+    store.trash_item(personal, removed).unwrap();
     store.delete_forever(personal, removed).unwrap();
     drop(store);
     put_record(&path, personal, removed, &old);
@@ -240,21 +237,21 @@ fn a_deleted_item_id_can_be_used_again_with_a_higher_version() {
     let work = store.create_vault("Work").unwrap();
     let item = added(
         store
-            .add_entry(personal, otp("GitHub", "luna", b"first seed bytes"), false)
+            .add_item(personal, otp("GitHub", "luna", b"first seed bytes"))
             .unwrap(),
     );
     let moved = store
-        .move_entry_to_vault(personal, item, work, None)
+        .move_item_to_vault(personal, item, work, None)
         .unwrap();
     assert_eq!(moved, item);
     let back = store
-        .move_entry_to_vault(work, item, personal, None)
+        .move_item_to_vault(work, item, personal, None)
         .unwrap();
     assert_eq!(back, item);
     drop(store);
     let store = VaultStore::unlock(&path, Unlock::Password(PASSWORD)).unwrap();
-    assert_eq!(store.entry(personal, item).unwrap().account(), "luna");
-    assert!(store.entry(work, item).is_err());
+    assert_eq!(store.item(personal, item).unwrap().item().title(), "GitHub");
+    assert!(store.item(work, item).is_err());
     assert!(record(&path, personal, item).0 > 1);
 }
 
@@ -297,11 +294,7 @@ fn rotated_store(
     let personal = store.personal_vault();
     added(
         store
-            .add_entry(
-                personal,
-                otp("GitHub", "after", b"added after rotation"),
-                false,
-            )
+            .add_item(personal, otp("GitHub", "after", b"added after rotation"))
             .unwrap(),
     );
     drop(store);
@@ -384,7 +377,7 @@ fn old_recovery_and_password_slots_restored_into_the_current_file_are_refused() 
     ));
     restore(&current);
     let store = VaultStore::unlock(&path, Unlock::RecoveryKey(&new_key)).unwrap();
-    assert_eq!(store.entries(store.personal_vault()).unwrap().len(), 1);
+    assert_eq!(store.items(store.personal_vault()).unwrap().len(), 1);
 }
 
 #[test]
@@ -558,7 +551,7 @@ fn a_hidden_vault_is_refused() {
     let work = store.create_vault("Work").unwrap();
     added(
         store
-            .add_entry(work, otp("Cloud", "ops", b"a seed in work"), false)
+            .add_item(work, otp("Cloud", "ops", b"a seed in work"))
             .unwrap(),
     );
     drop(store);

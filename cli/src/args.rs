@@ -1,0 +1,150 @@
+use clap::{Args, Parser, Subcommand};
+
+#[derive(Parser)]
+#[command(name = "obsidian", version, about = "Obsidian local vault")]
+pub struct Cli {
+    #[arg(long, global = true, help = "Print JSON instead of text")]
+    pub json: bool,
+    #[arg(
+        long,
+        global = true,
+        help = "Read the account password from the first line of stdin"
+    )]
+    pub password_stdin: bool,
+    #[command(subcommand)]
+    pub command: Command,
+}
+
+#[derive(Subcommand)]
+pub enum Command {
+    #[command(about = "Create the account, the store and the recovery kit")]
+    Init {
+        #[arg(long, help = "Write the recovery kit to this new file (mode 0600)")]
+        kit_file: Option<std::path::PathBuf>,
+    },
+    #[command(about = "Keep the vault unlocked in a background agent")]
+    Unlock {
+        #[arg(
+            long,
+            default_value_t = 900,
+            help = "Lock after this many idle seconds"
+        )]
+        timeout: u64,
+    },
+    #[command(about = "Stop the background agent")]
+    Lock,
+    #[command(subcommand, about = "Create and list vaults")]
+    Vault(VaultCommand),
+    #[command(subcommand, about = "Add, read, change and delete items")]
+    Item(ItemCommand),
+    #[command(about = "Search titles, usernames, URLs and tags")]
+    Search { query: String },
+    #[command(about = "Show the current one-time code of an item")]
+    Totp {
+        item: String,
+        #[arg(long, help = "Copy the code to the clipboard")]
+        copy: bool,
+    },
+    #[command(about = "Generate a password")]
+    Generate,
+    #[command(name = "__agent", hide = true)]
+    Agent {
+        #[arg(long)]
+        timeout: u64,
+    },
+    #[command(name = "__clear-clipboard", hide = true)]
+    ClearClipboard {
+        #[arg(long)]
+        after: u64,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum VaultCommand {
+    Create { name: String },
+    List,
+}
+
+#[derive(Args)]
+pub struct ItemFields {
+    #[arg(long)]
+    pub title: Option<String>,
+    #[arg(long)]
+    pub username: Option<String>,
+    #[arg(long = "url")]
+    pub urls: Vec<String>,
+    #[arg(long = "tag")]
+    pub tags: Vec<String>,
+    #[arg(
+        long,
+        help = "Ask for the item password (no echo), or read it from stdin"
+    )]
+    pub password: bool,
+    #[arg(
+        long,
+        help = "Ask for an otpauth URI or Base32 secret, or read it from stdin"
+    )]
+    pub totp: bool,
+}
+
+#[derive(Subcommand)]
+pub enum ItemCommand {
+    Add {
+        #[arg(long)]
+        vault: Option<String>,
+        #[arg(long, default_value = "login")]
+        kind: String,
+        #[command(flatten)]
+        fields: ItemFields,
+    },
+    Get {
+        item: String,
+        #[arg(long, help = "Show hidden fields")]
+        reveal: bool,
+        #[arg(long, value_name = "FIELD", help = "Copy a field to the clipboard")]
+        copy: Option<String>,
+    },
+    Edit {
+        item: String,
+        #[command(flatten)]
+        fields: ItemFields,
+    },
+    Rm {
+        item: String,
+        #[arg(long, help = "Delete an item that is already in the trash")]
+        forever: bool,
+    },
+    Restore {
+        item: String,
+        #[arg(long, help = "Restore this entry of the item's history instead")]
+        version: Option<usize>,
+    },
+    List {
+        #[arg(long)]
+        vault: Option<String>,
+        #[arg(long, help = "List the trash")]
+        trash: bool,
+    },
+    History {
+        item: String,
+    },
+}
+
+impl Command {
+    pub fn secret_prompts(&self) -> Vec<&'static str> {
+        let fields = match self {
+            Command::Item(ItemCommand::Add { fields, .. } | ItemCommand::Edit { fields, .. }) => {
+                fields
+            }
+            _ => return Vec::new(),
+        };
+        let mut prompts = Vec::new();
+        if fields.password {
+            prompts.push("Item password: ");
+        }
+        if fields.totp {
+            prompts.push("otpauth URI or Base32 secret: ");
+        }
+        prompts
+    }
+}

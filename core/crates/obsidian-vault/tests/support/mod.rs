@@ -99,7 +99,11 @@ impl Drop for TempDir {
     }
 }
 
-pub fn otp(issuer: &str, account: &str, secret: &[u8]) -> OtpUri {
+pub fn otp(issuer: &str, account: &str, secret: &[u8]) -> obsidian_model::Item {
+    obsidian_vault::otp_item(&otp_uri(issuer, account, secret)).unwrap()
+}
+
+pub fn otp_uri(issuer: &str, account: &str, secret: &[u8]) -> OtpUri {
     OtpUri::new(
         OtpKind::Totp {
             period: Period::DEFAULT,

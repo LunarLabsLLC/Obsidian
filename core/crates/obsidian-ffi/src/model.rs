@@ -97,91 +97,12 @@ pub struct FolderView {
     pub parent_id: Option<String>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
-pub enum EntryKind {
-    Totp { period_seconds: u32 },
-    Hotp { counter: u64 },
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
-pub enum OtpAlgorithm {
-    Sha1,
-    Sha256,
-    Sha512,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct EntryView {
-    pub id: String,
-    pub vault_id: String,
-    pub vault_name: String,
-    pub issuer: Option<String>,
-    pub label: String,
-    pub custom_name: Option<String>,
-    pub domains: Vec<String>,
-    pub folder_id: Option<String>,
-    pub favourite: bool,
-    pub kind: EntryKind,
-    pub digits: u8,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct CurrentCode {
-    pub code: String,
-    pub seconds_remaining: Option<u32>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct ManualEntry {
-    pub issuer: Option<String>,
-    pub label: String,
-    pub kind: EntryKind,
-    pub algorithm: OtpAlgorithm,
-    pub digits: u8,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct ExistingEntry {
-    pub entry_id: String,
-    pub in_trash: bool,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
-pub enum AddResult {
-    Added { entry_id: String },
-    Duplicate { existing: ExistingEntry },
-    PossibleSeedSwap { existing: Vec<ExistingEntry> },
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct EntryRef {
-    pub vault_id: String,
-    pub entry_id: String,
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, uniffi::Enum)]
 pub enum PasswordStrength {
     Weak,
     Fair,
     Strong,
     VeryStrong,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
-pub enum EntryChange {
-    Issuer {
-        issuer: Option<String>,
-    },
-    Label {
-        label: String,
-    },
-    CustomName {
-        name: Option<String>,
-    },
-    Website {
-        previous: Option<String>,
-        hostname: Option<String>,
-    },
 }
 
 #[derive(uniffi::Enum)]
@@ -208,7 +129,6 @@ pub struct BackupInfo {
 pub enum RestoreOutcome {
     Added,
     AlreadyHere,
-    DifferentKey,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
@@ -216,11 +136,9 @@ pub struct RestoreItemView {
     pub vault_id: String,
     pub vault_name: String,
     pub folder_name: Option<String>,
-    pub issuer: Option<String>,
-    pub label: String,
-    pub custom_name: Option<String>,
+    pub title: String,
     pub outcome: RestoreOutcome,
-    pub matches: Vec<ExistingEntry>,
+    pub matches: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
@@ -229,7 +147,6 @@ pub struct RestoreSummary {
     pub folders_created: u32,
     pub added: u32,
     pub duplicates: u32,
-    pub seed_swaps: u32,
     pub items: Vec<RestoreItemView>,
 }
 

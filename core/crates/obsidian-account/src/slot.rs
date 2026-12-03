@@ -8,7 +8,7 @@ use serde_bytes::ByteArray;
 use zeroize::Zeroizing;
 
 use crate::cbor::{decode_canonical, encode};
-use crate::key::local_password_key;
+use crate::key::{local_identity_key, local_password_key};
 use crate::{ACCOUNT_ID_LEN, AccountError, AccountId, ExportKey, SecretKey};
 
 pub const SLOT_LABEL: &str = "obsidian/v1/account-slot";
@@ -106,15 +106,30 @@ impl RootKeySlot {
         password: &str,
         profile: Argon2Profile,
     ) -> Result<Self, AccountError> {
+        Self::seal_local_password_deriving(account, epoch, root_key, secret_key, password, profile)
+            .map(|(slot, _)| slot)
+    }
+
+    pub fn seal_local_password_deriving(
+        account: AccountId,
+        epoch: u64,
+        root_key: &SymmetricKey,
+        secret_key: &SecretKey,
+        password: &str,
+        profile: Argon2Profile,
+    ) -> Result<(Self, SymmetricKey), AccountError> {
         let salt = random_bytes()?;
-        Self::wrap(
+        let wrapping_key = local_password_key(secret_key, password, &salt, profile)?;
+        let identity = local_identity_key(&wrapping_key);
+        let slot = Self::wrap(
             account,
             epoch,
             Lock::LocalPassword { salt, profile },
-            local_password_key(secret_key, password, &salt, profile)?,
+            wrapping_key,
             Nonce::generate()?,
             root_key,
-        )
+        )?;
+        Ok((slot, identity))
     }
 
     pub fn seal_recovery(
@@ -174,14 +189,25 @@ impl RootKeySlot {
         secret_key: &SecretKey,
         password: &str,
     ) -> Result<SymmetricKey, AccountError> {
+        self.open_local_password_deriving(account, secret_key, password)
+            .map(|(root_key, _)| root_key)
+    }
+
+    pub fn open_local_password_deriving(
+        &self,
+        account: AccountId,
+        secret_key: &SecretKey,
+        password: &str,
+    ) -> Result<(SymmetricKey, SymmetricKey), AccountError> {
         match self.sealed {
             Sealed::Wrapped {
                 lock: Lock::LocalPassword { salt, profile },
                 ..
-            } => self.unwrap(
-                account,
-                local_password_key(secret_key, password, &salt, profile)?,
-            ),
+            } => {
+                let wrapping_key = local_password_key(secret_key, password, &salt, profile)?;
+                let identity = local_identity_key(&wrapping_key);
+                Ok((self.unwrap(account, wrapping_key)?, identity))
+            }
             _ => Err(AccountError::SlotKindMismatch),
         }
     }

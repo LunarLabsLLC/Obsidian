@@ -68,8 +68,8 @@ pub enum VaultError {
     Tampered,
     #[error("other users can write the vault store file or its folder")]
     InsecurePermissions,
-    #[error("the entry is not counter based")]
-    NotCounterBased,
+    #[error("this action is not available for an account-protected store yet")]
+    AccountUnsupported,
     #[error(transparent)]
     Envelope(#[from] EnvelopeError),
     #[error(transparent)]

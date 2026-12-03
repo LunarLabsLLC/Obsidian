@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 use serde_bytes::ByteArray;
 
 use crate::cbor::{decode_canonical, encode};
-use crate::model::entry::MAX_RECORD_LEN;
+use crate::model::record::{ITEM_TYPE, MAX_RECORD_LEN};
 use crate::{ID_LEN, ItemId, VaultError};
 use obsidian_model::is_valid_display_text;
 
@@ -93,7 +93,7 @@ struct RecordType {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum RecordKind {
-    Entry,
+    Item,
     Folder,
 }
 
@@ -101,7 +101,7 @@ pub(crate) fn record_kind(bytes: &[u8]) -> Result<RecordKind, VaultError> {
     let record: RecordType = crate::cbor::decode_prefix(bytes, MAX_RECORD_LEN)?;
     match record.kind.as_str() {
         FOLDER_TYPE => Ok(RecordKind::Folder),
-        "totp" | "hotp" => Ok(RecordKind::Entry),
+        ITEM_TYPE => Ok(RecordKind::Item),
         _ => Err(VaultError::InvalidField),
     }
 }

@@ -25,8 +25,8 @@ pub use keys::{
     PasswordTarget, WRAP_LABEL, WrapContext, WrappedKey, normalize_password, password_strength,
 };
 pub use model::{
-    Entry, EntryEdit, Folder, MAX_LIST_LEN, MAX_RECORD_LEN, MAX_VAULT_ENTRIES, Match, Vault,
-    VaultKind, classify,
+    Folder, MAX_HISTORY, MAX_LIST_LEN, MAX_RECORD_LEN, MAX_VAULT_ITEMS, Record, RecordEdit,
+    Revision, Vault, VaultKind, otp_item,
 };
 pub use receipt::{
     CounterDrift, JTI_LEN, MAX_RECEIPT_LEN, RECEIPT_LABEL, Receipt, Receipt as ServerReceipt,
@@ -34,7 +34,7 @@ pub use receipt::{
 };
 pub use registry::{Hash, MAX_ACTIVE_DEVICES, MAX_ENTRY_LEN, MAX_VAULTS};
 pub use store::{
-    AddOutcome, AnchorStamp, AnchorWarning, Existing, FreshnessAnchor, Protection, Rotation,
+    AccountCredential, AnchorStamp, AnchorWarning, FreshnessAnchor, Protection, Rotation,
     RotationPassword, RotationRecovery, SyncRecord, SyncRecordState, SyncScope, SyncSigner,
     SyncState, Unlock, UnlockMethods, VaultStore,
 };
@@ -83,12 +83,9 @@ pub mod fuzzing {
         let backup_entries: usize = contents
             .vaults()
             .iter()
-            .map(|vault| vault.entries().len())
+            .map(|vault| vault.items().len())
             .sum();
-        assert_eq!(
-            report.added + report.duplicates + report.seed_swaps,
-            report.items.len()
-        );
+        assert_eq!(report.added + report.duplicates, report.items.len());
         assert!(report.items.len() <= backup_entries);
         assert_eq!(preview.planned_entries(), report.added);
         true
@@ -164,8 +161,11 @@ pub mod fuzzing {
             return false;
         };
         for (vault, _) in store.vaults() {
-            for (_, entry) in store.entries(vault).unwrap_or_default() {
-                let _ = entry.code(59);
+            for (_, record) in store.items(vault).unwrap_or_default() {
+                let _ = record.otp().map(|otp| otp.to_uri());
+                for revision in record.history() {
+                    let _ = revision.item();
+                }
             }
             let _ = store.folders(vault);
         }
@@ -261,19 +261,19 @@ pub mod fuzzing {
                 ),
             ] {
                 let otp = obsidian_otp::OtpUri::parse(uri).expect("fuzz otp");
-                if let Ok(crate::AddOutcome::Added(item)) = store.add_entry(vault, otp, false)
+                if let Ok(item) = store.add_item(vault, crate::otp_item(&otp).expect("fuzz item"))
                     && vault == personal
                 {
                     let _ =
-                        store.edit_entry(personal, item, crate::EntryEdit::Folder(Some(folder)));
+                        store.edit_item(personal, item, crate::RecordEdit::Folder(Some(folder)));
                 }
             }
             let gone = obsidian_otp::OtpUri::parse(
                 "otpauth://totp/Gone:luna?secret=KRSXG5CTMVRXEZLUKRSXG5CTMVRXEZLU&issuer=Gone",
             )
             .expect("fuzz otp");
-            if let Ok(crate::AddOutcome::Added(item)) = store.add_entry(personal, gone, false) {
-                let _ = store.trash_entry(personal, item);
+            if let Ok(item) = store.add_item(personal, crate::otp_item(&gone).expect("fuzz item")) {
+                let _ = store.trash_item(personal, item);
                 let _ = store.delete_forever(personal, item);
             }
             let replacement = obsidian_crypto::RecoveryKey::generate().expect("fuzz recovery key");
@@ -345,9 +345,9 @@ pub mod fuzzing {
             "otpauth://totp/GitHub:luna?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&issuer=GitHub",
         )
         .expect("fuzz otp");
-        if let Ok(crate::AddOutcome::Added(item)) = store.add_entry(personal, otp, false) {
-            let _ = store.edit_entry(personal, item, crate::EntryEdit::Folder(Some(folder)));
-            let _ = store.trash_entry(personal, item);
+        if let Ok(item) = store.add_item(personal, crate::otp_item(&otp).expect("fuzz item")) {
+            let _ = store.edit_item(personal, item, crate::RecordEdit::Folder(Some(folder)));
+            let _ = store.trash_item(personal, item);
         }
         let _ = std::fs::remove_dir_all(&directory);
         store

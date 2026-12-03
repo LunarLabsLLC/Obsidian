@@ -4,7 +4,7 @@ use std::path::Path;
 
 use obsidian_crypto::RecoveryKey;
 use obsidian_vault::{
-    AddOutcome, ItemId, Protection, Rotation, RotationRecovery, Unlock, VaultError, VaultStore,
+    ItemId, Protection, Rotation, RotationRecovery, Unlock, VaultError, VaultStore,
 };
 use support::{MemoryDeviceKey, TempDir, otp};
 
@@ -17,11 +17,8 @@ const PLANTED_TRIGGERS: &str = "
         UPDATE slots SET data = OLD.data WHERE name = OLD.name;
     END;";
 
-fn added(outcome: AddOutcome) -> ItemId {
-    match outcome {
-        AddOutcome::Added(id) => id,
-        other => panic!("not added: {other:?}"),
-    }
+fn added(id: ItemId) -> ItemId {
+    id
 }
 
 fn plant(path: &Path, sql: &str) {
@@ -48,11 +45,7 @@ fn planted_triggers_that_undo_delete_forever_and_key_replacement_are_refused() {
     let personal = store.personal_vault();
     added(
         store
-            .add_entry(
-                personal,
-                otp("GitHub", "luna", b"a compromised seed"),
-                false,
-            )
+            .add_item(personal, otp("GitHub", "luna", b"a compromised seed"))
             .unwrap(),
     );
     drop(store);
@@ -79,15 +72,11 @@ fn triggers_planted_while_a_session_is_open_never_run_inside_its_writes() {
     let personal = store.personal_vault();
     let item = added(
         store
-            .add_entry(
-                personal,
-                otp("GitHub", "luna", b"a compromised seed"),
-                false,
-            )
+            .add_item(personal, otp("GitHub", "luna", b"a compromised seed"))
             .unwrap(),
     );
     plant(&path, PLANTED_TRIGGERS);
-    store.trash_entry(personal, item).unwrap();
+    store.trash_item(personal, item).unwrap();
     store.delete_forever(personal, item).unwrap();
     store.mark_recovery_key_displayed().unwrap();
     let new_key = RecoveryKey::generate().unwrap();
@@ -106,7 +95,7 @@ fn triggers_planted_while_a_session_is_open_never_run_inside_its_writes() {
     );
     assert!(VaultStore::unlock(&path, Unlock::RecoveryKey(&old_key)).is_err());
     let store = VaultStore::unlock(&path, Unlock::RecoveryKey(&new_key)).unwrap();
-    assert!(store.entry(personal, item).is_err());
+    assert!(store.item(personal, item).is_err());
     assert!(store.recovery_key_displayed());
 }
 
@@ -206,18 +195,14 @@ fn a_record_removed_behind_a_session_fails_its_delete_instead_of_passing() {
     let personal = store.personal_vault();
     let item = added(
         store
-            .add_entry(
-                personal,
-                otp("GitHub", "luna", b"a seed removed by hand"),
-                false,
-            )
+            .add_item(personal, otp("GitHub", "luna", b"a seed removed by hand"))
             .unwrap(),
     );
-    store.trash_entry(personal, item).unwrap();
+    store.trash_item(personal, item).unwrap();
     plant(&path, "DELETE FROM records");
     assert_eq!(
         store.delete_forever(personal, item).err(),
         Some(VaultError::Tampered)
     );
-    assert!(store.entry(personal, item).is_ok());
+    assert!(store.item(personal, item).is_ok());
 }

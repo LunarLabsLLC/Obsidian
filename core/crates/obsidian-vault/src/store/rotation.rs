@@ -294,7 +294,7 @@ impl VaultStore {
         }
         let signer = match &credential {
             Unlock::RecoveryKey(key) => Some(*key),
-            Unlock::Device(_) | Unlock::Password(_) => None,
+            Unlock::Device(_) | Unlock::Password(_) | Unlock::Account(_) => None,
         };
         self.reauthenticated(credential)?;
         self.rotate_with(&rotation, Some(device), signer, |_| Ok(()))
@@ -343,6 +343,7 @@ impl VaultStore {
         recovery_signer: Option<&RecoveryKey>,
         interrupt: impl Fn(Stage) -> Result<(), VaultError>,
     ) -> Result<(), VaultError> {
+        self.refuse_account_store()?;
         let seals = self.rotation_seals(rotation)?;
         self.prepare_rotation(
             &rotation.recovery,
@@ -1374,7 +1375,7 @@ mod tests {
     use super::*;
     use crate::store::RECOVERY_PENDING_SLOT;
     use crate::store::tests::{FixedKey, add_devices, fixture};
-    use crate::{AddOutcome, EntryEdit, ItemId, Protection};
+    use crate::{ItemId, Protection, RecordEdit};
 
     const PASSWORD: &[u8] = b"rotation master password";
 
@@ -1409,16 +1410,16 @@ mod tests {
                 "otpauth://totp/{issuer}:luna?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&issuer={issuer}"
             ))
             .unwrap();
-            let Ok(AddOutcome::Added(item)) = store.add_entry(vault, otp, false) else {
-                panic!("not added");
-            };
+            let item = store
+                .add_item(vault, crate::otp_item(&otp).unwrap())
+                .unwrap();
             if issuer == "Bank" {
                 store
-                    .edit_entry(vault, item, EntryEdit::Folder(Some(folder)))
+                    .edit_item(vault, item, RecordEdit::Folder(Some(folder)))
                     .unwrap();
             }
             if issuer == "Gone" {
-                store.trash_entry(vault, item).unwrap();
+                store.trash_item(vault, item).unwrap();
                 store.delete_forever(vault, item).unwrap();
             }
         }
@@ -1445,15 +1446,15 @@ mod tests {
             .into_iter()
             .flat_map(|(vault, _)| {
                 store
-                    .entries(vault)
+                    .items(vault)
                     .unwrap()
                     .into_iter()
                     .map(move |(item, entry)| {
                         (
                             vault,
                             item,
-                            entry.issuer().unwrap_or_default().to_owned(),
-                            entry.code(59).unwrap(),
+                            entry.item().title().to_owned(),
+                            entry.otp().unwrap().to_uri().to_string(),
                         )
                     })
                     .collect::<Vec<_>>()

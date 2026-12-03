@@ -1,10 +1,5 @@
-mod import;
 mod sync;
 
-pub use import::{
-    ImportCandidate, ImportFormat, ImportMatch, ImportPreview, ImportProgress, ImportSkipReason,
-    ImportSkipped, ImportSummary, ImportWarning,
-};
 pub use sync::{
     PairingOffer, PairingScan, SyncMethod, SyncRequest, SyncResponse, SyncServerInfo,
     SyncSignupMode, SyncStatus, SyncTransport, SyncTransportError, VaultSyncStatus, pairing_accept,
@@ -18,20 +13,16 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use data_encoding::HEXLOWER;
 use obsidian_crypto::{Argon2Profile, DeviceWrappingKey, RecoveryKey};
-use obsidian_otp::{Algorithm, Digits, OtpKind, OtpUri, Period, Secret};
 use obsidian_vault::{
-    AddOutcome, BackupFile, BackupUnlock, Entry, EntryEdit, Existing, ID_LEN, ItemId, MAX_LIST_LEN,
-    Protection, RestoreReport, Rotation, RotationPassword, RotationRecovery, Unlock, VaultError,
-    VaultId, VaultStore,
+    BackupFile, BackupUnlock, ID_LEN, ItemId, Protection, RestoreReport, Rotation,
+    RotationPassword, RotationRecovery, Unlock, VaultError, VaultId, VaultStore,
 };
-use zeroize::Zeroizing;
 
 use crate::anchor::{AnchorWarning, FreshnessAnchor, PlatformAnchor};
 use crate::device::PlatformKey;
 use crate::{
-    AddResult, BackupCredential, BackupInfo, BackupProtection, Credential, CurrentCode, DeviceKey,
-    EntryChange, EntryKind, EntryRef, EntryView, ExistingEntry, FolderView, ManualEntry,
-    NewProtection, ObsidianError, OtpAlgorithm, PasswordProfile, PasswordStrength, ProtectionLevel,
+    BackupCredential, BackupInfo, BackupProtection, Credential, DeviceKey, FolderView,
+    NewProtection, ObsidianError, PasswordProfile, PasswordStrength, ProtectionLevel,
     RecoveryKeyDisplay, RestoreItemView, RestoreOutcome, RestorePreview, RestoreSummary,
     SecretBytes, UnlockMethods, VaultView,
 };
@@ -42,7 +33,6 @@ struct Session {
     new_recovery_key: Option<RecoveryKey>,
     pending_recovery_key: Option<RecoveryKey>,
     pending_restore: Option<(String, obsidian_vault::RestorePreview)>,
-    pending_import: Option<import::PendingImport>,
 }
 
 impl Session {
@@ -53,7 +43,6 @@ impl Session {
             new_recovery_key: None,
             pending_recovery_key: None,
             pending_restore: None,
-            pending_import: None,
         }
     }
 }
@@ -302,7 +291,7 @@ impl ObsidianStore {
                 let (device_key, typed) = match &unlock {
                     Unlock::Device(key) => (Some(*key), None),
                     Unlock::RecoveryKey(recovery_key) => (extra, Some(*recovery_key)),
-                    Unlock::Password(_) => (extra, None),
+                    Unlock::Password(_) | Unlock::Account(_) => (extra, None),
                 };
                 session.store.revoke_device(
                     device,
@@ -386,7 +375,7 @@ impl ObsidianStore {
                 let (device_key, typed) = match &unlock {
                     Unlock::Device(key) => (Some(*key), None),
                     Unlock::RecoveryKey(recovery_key) => (extra, Some(*recovery_key)),
-                    Unlock::Password(_) => (extra, None),
+                    Unlock::Password(_) | Unlock::Account(_) => (extra, None),
                 };
                 session.store.reauthenticate(unlock)?;
                 if !may_have_leaked {
@@ -413,22 +402,6 @@ impl ObsidianStore {
                 },
             )
         })
-    }
-
-    pub fn export_entry_uri_confirmed(
-        &self,
-        vault_id: String,
-        entry_id: String,
-        credential: Credential,
-    ) -> Result<String, ObsidianError> {
-        let mut uri = self.with_released(|session| {
-            session.store.check_current()?;
-            reauthenticate(session, credential)?;
-            Ok(session
-                .store
-                .export_entry_uri(vault(&vault_id)?, item(&entry_id)?)?)
-        })?;
-        Ok(std::mem::take(&mut *uri))
     }
 
     pub fn vaults(&self) -> Result<Vec<VaultView>, ObsidianError> {
@@ -554,262 +527,6 @@ impl ObsidianStore {
             Ok(session
                 .store
                 .delete_folder(vault(&vault_id)?, item(&folder_id)?)?)
-        })
-    }
-
-    pub fn entries(&self, vault_id: String) -> Result<Vec<EntryView>, ObsidianError> {
-        self.with(|session| {
-            let vault = vault(&vault_id)?;
-            Ok(session
-                .store
-                .entries(vault)?
-                .into_iter()
-                .map(|(id, entry)| entry_view(&session.store, vault, id, entry))
-                .collect())
-        })
-    }
-
-    pub fn search(&self, query: String) -> Result<Vec<EntryView>, ObsidianError> {
-        self.with(|session| views(&session.store, session.store.search(&query)))
-    }
-
-    pub fn favourites(&self) -> Result<Vec<EntryView>, ObsidianError> {
-        self.with(|session| views(&session.store, session.store.favourites()))
-    }
-
-    pub fn trash(&self) -> Result<Vec<EntryView>, ObsidianError> {
-        self.with(|session| views(&session.store, session.store.trash()))
-    }
-
-    pub fn current_code(
-        &self,
-        vault_id: String,
-        entry_id: String,
-    ) -> Result<CurrentCode, ObsidianError> {
-        self.with(|session| {
-            let entry = session.store.entry(vault(&vault_id)?, item(&entry_id)?)?;
-            current_code(entry, unix_now())
-        })
-    }
-
-    pub fn next_code(
-        &self,
-        vault_id: String,
-        entry_id: String,
-    ) -> Result<CurrentCode, ObsidianError> {
-        self.with(|session| {
-            let (vault, item) = (vault(&vault_id)?, item(&entry_id)?);
-            let code = session.store.next_counter_code(vault, item)?;
-            Ok(CurrentCode {
-                code: code.as_str().to_owned(),
-                seconds_remaining: None,
-            })
-        })
-    }
-
-    pub fn add_from_uri(
-        &self,
-        vault_id: String,
-        uri: SecretBytes,
-        allow_seed_swap: bool,
-    ) -> Result<AddResult, ObsidianError> {
-        let otp = OtpUri::parse(uri.text()?)?;
-        self.add(&vault_id, otp, allow_seed_swap)
-    }
-
-    pub fn add_manual(
-        &self,
-        vault_id: String,
-        entry: ManualEntry,
-        secret_base32: SecretBytes,
-        allow_seed_swap: bool,
-    ) -> Result<AddResult, ObsidianError> {
-        let text = secret_base32.text()?;
-        let mut compact = Zeroizing::new(String::with_capacity(text.len()));
-        compact.extend(text.chars().filter(|symbol| !symbol.is_whitespace()));
-        let kind = match entry.kind {
-            EntryKind::Totp { period_seconds } => OtpKind::Totp {
-                period: Period::new(period_seconds).ok_or(ObsidianError::InvalidOtp)?,
-            },
-            EntryKind::Hotp { counter } => OtpKind::Hotp { counter },
-        };
-        let algorithm = match entry.algorithm {
-            OtpAlgorithm::Sha1 => Algorithm::Sha1,
-            OtpAlgorithm::Sha256 => Algorithm::Sha256,
-            OtpAlgorithm::Sha512 => Algorithm::Sha512,
-        };
-        let otp = OtpUri::new(
-            kind,
-            Secret::from_base32(&compact)?,
-            algorithm,
-            Digits::new(entry.digits).ok_or(ObsidianError::InvalidOtp)?,
-            entry.issuer,
-            entry.label,
-        )?;
-        self.add(&vault_id, otp, allow_seed_swap)
-    }
-
-    pub fn edit_entry(
-        &self,
-        vault_id: String,
-        entry_id: String,
-        change: EntryChange,
-    ) -> Result<(), ObsidianError> {
-        self.with(|session| {
-            let vault = vault(&vault_id)?;
-            let item = item(&entry_id)?;
-            let edit = match change {
-                EntryChange::Issuer { issuer } => EntryEdit::Issuer(issuer),
-                EntryChange::Label { label } => EntryEdit::Account(label),
-                EntryChange::CustomName { name } => EntryEdit::Name(name),
-                EntryChange::Website { previous, hostname } => {
-                    let entry = session.store.entry(vault, item)?;
-                    let mut domains = entry.domains().to_vec();
-                    let index = previous
-                        .map(|previous| {
-                            domains
-                                .iter()
-                                .position(|value| value == &previous)
-                                .ok_or(ObsidianError::NotFound)
-                        })
-                        .transpose()?;
-                    if let Some(hostname) = hostname {
-                        let hostname =
-                            website_hostname(&hostname).ok_or(ObsidianError::InvalidWebsite)?;
-                        if domains.iter().enumerate().any(|(offset, value)| {
-                            Some(offset) != index
-                                && website_hostname(value).as_deref() == Some(&hostname)
-                        }) {
-                            return Err(ObsidianError::DuplicateWebsite);
-                        }
-                        if let Some(index) = index {
-                            domains[index] = hostname;
-                        } else {
-                            if domains.len() == MAX_LIST_LEN {
-                                return Err(ObsidianError::TooManyWebsites);
-                            }
-                            domains.push(hostname);
-                        }
-                    } else if let Some(index) = index {
-                        domains.remove(index);
-                    } else {
-                        return Err(ObsidianError::InvalidInput);
-                    }
-                    if domains == entry.domains() {
-                        return Ok(());
-                    }
-                    EntryEdit::Domains(domains)
-                }
-            };
-            Ok(session.store.edit_entry(vault, item, edit)?)
-        })
-    }
-
-    pub fn move_entry_to_folder(
-        &self,
-        vault_id: String,
-        entry_id: String,
-        folder_id: Option<String>,
-    ) -> Result<(), ObsidianError> {
-        self.with(|session| {
-            Ok(session.store.edit_entry(
-                vault(&vault_id)?,
-                item(&entry_id)?,
-                EntryEdit::Folder(folder_id.as_deref().map(item).transpose()?),
-            )?)
-        })
-    }
-
-    pub fn move_entry_to_vault(
-        &self,
-        vault_id: String,
-        entry_id: String,
-        target_vault_id: String,
-        target_folder_id: Option<String>,
-    ) -> Result<String, ObsidianError> {
-        self.with(|session| {
-            let moved = session.store.move_entry_to_vault(
-                vault(&vault_id)?,
-                item(&entry_id)?,
-                vault(&target_vault_id)?,
-                target_folder_id.as_deref().map(item).transpose()?,
-            )?;
-            Ok(hex(&moved.0))
-        })
-    }
-
-    pub fn reorder_entry(
-        &self,
-        vault_id: String,
-        entry_id: String,
-        index: u32,
-    ) -> Result<(), ObsidianError> {
-        self.with(|session| {
-            Ok(session
-                .store
-                .reorder_entry(vault(&vault_id)?, item(&entry_id)?, position(index))?)
-        })
-    }
-
-    pub fn set_favourite(
-        &self,
-        vault_id: String,
-        entry_id: String,
-        favourite: bool,
-    ) -> Result<(), ObsidianError> {
-        self.with(|session| {
-            Ok(session
-                .store
-                .set_favourite(vault(&vault_id)?, item(&entry_id)?, favourite)?)
-        })
-    }
-
-    pub fn reorder_favourite(
-        &self,
-        vault_id: String,
-        entry_id: String,
-        index: u32,
-    ) -> Result<(), ObsidianError> {
-        self.with(|session| {
-            Ok(session.store.reorder_favourite(
-                vault(&vault_id)?,
-                item(&entry_id)?,
-                position(index),
-            )?)
-        })
-    }
-
-    pub fn trash_entry(&self, vault_id: String, entry_id: String) -> Result<(), ObsidianError> {
-        self.with(|session| {
-            Ok(session
-                .store
-                .trash_entry(vault(&vault_id)?, item(&entry_id)?)?)
-        })
-    }
-
-    pub fn restore_entry(&self, vault_id: String, entry_id: String) -> Result<(), ObsidianError> {
-        self.with(|session| {
-            Ok(session
-                .store
-                .restore_entry(vault(&vault_id)?, item(&entry_id)?)?)
-        })
-    }
-
-    pub fn delete_forever(&self, vault_id: String, entry_id: String) -> Result<(), ObsidianError> {
-        self.with(|session| {
-            Ok(session
-                .store
-                .delete_forever(vault(&vault_id)?, item(&entry_id)?)?)
-        })
-    }
-
-    pub fn delete_forever_selection(&self, entries: Vec<EntryRef>) -> Result<(), ObsidianError> {
-        self.with(|session| {
-            let selection = entries
-                .iter()
-                .map(|entry| Ok((vault(&entry.vault_id)?, item(&entry.entry_id)?)))
-                .collect::<Result<Vec<_>, ObsidianError>>()?;
-            Ok(session.store.delete_forever_selection(&selection)?)
         })
     }
 
@@ -1092,32 +809,6 @@ impl ObsidianStore {
             None => VaultStore::create(&self.path, protection),
         }
     }
-
-    fn add(
-        &self,
-        vault_id: &str,
-        otp: OtpUri,
-        allow_seed_swap: bool,
-    ) -> Result<AddResult, ObsidianError> {
-        self.with(|session| {
-            Ok(
-                match session
-                    .store
-                    .add_entry(vault(vault_id)?, otp, allow_seed_swap)?
-                {
-                    AddOutcome::Added(id) => AddResult::Added {
-                        entry_id: hex(&id.0),
-                    },
-                    AddOutcome::Duplicate(found) => AddResult::Duplicate {
-                        existing: existing(found),
-                    },
-                    AddOutcome::PossibleSeedSwap(found) => AddResult::PossibleSeedSwap {
-                        existing: found.into_iter().map(existing).collect(),
-                    },
-                },
-            )
-        })
-    }
 }
 
 #[uniffi::export]
@@ -1147,20 +838,12 @@ fn argon2(profile: PasswordProfile) -> Argon2Profile {
     }
 }
 
-fn existing(found: Existing) -> ExistingEntry {
-    ExistingEntry {
-        entry_id: hex(&found.item.0),
-        in_trash: found.in_trash,
-    }
-}
-
 fn summary(report: &RestoreReport) -> RestoreSummary {
     RestoreSummary {
         vaults_created: count(report.vaults_created),
         folders_created: count(report.folders_created),
         added: count(report.added),
         duplicates: count(report.duplicates),
-        seed_swaps: count(report.seed_swaps),
         items: report
             .items
             .iter()
@@ -1168,15 +851,12 @@ fn summary(report: &RestoreReport) -> RestoreSummary {
                 vault_id: hex(&item.vault.0),
                 vault_name: item.vault_name.clone(),
                 folder_name: item.folder_name.clone(),
-                issuer: item.issuer.clone(),
-                label: item.account.clone(),
-                custom_name: item.name.clone(),
+                title: item.title.clone(),
                 outcome: match item.outcome {
                     obsidian_vault::RestoreOutcome::Added => RestoreOutcome::Added,
                     obsidian_vault::RestoreOutcome::AlreadyHere => RestoreOutcome::AlreadyHere,
-                    obsidian_vault::RestoreOutcome::DifferentKey => RestoreOutcome::DifferentKey,
                 },
-                matches: item.matches.iter().copied().map(existing).collect(),
+                matches: item.matches.iter().map(|id| hex(&id.0)).collect(),
             })
             .collect(),
     }
@@ -1230,78 +910,6 @@ fn device_error(platform: &PlatformKey<'_>, error: VaultError) -> ObsidianError 
 
 fn recovery(text: &SecretBytes) -> Result<RecoveryKey, ObsidianError> {
     Ok(RecoveryKey::parse(text.text()?)?)
-}
-
-fn views(store: &VaultStore, ids: Vec<(VaultId, ItemId)>) -> Result<Vec<EntryView>, ObsidianError> {
-    ids.into_iter()
-        .map(|(vault, id)| Ok(entry_view(store, vault, id, store.entry(vault, id)?)))
-        .collect()
-}
-
-fn entry_view(store: &VaultStore, vault: VaultId, id: ItemId, entry: &Entry) -> EntryView {
-    EntryView {
-        id: hex(&id.0),
-        vault_id: hex(&vault.0),
-        vault_name: store
-            .vault(vault)
-            .map(|vault| vault.name().to_owned())
-            .unwrap_or_default(),
-        issuer: entry.issuer().map(str::to_owned),
-        label: entry.account().to_owned(),
-        custom_name: entry.name().map(str::to_owned),
-        domains: entry.domains().to_vec(),
-        folder_id: entry.folder().map(|folder| hex(&folder.0)),
-        favourite: entry.favourite().is_some(),
-        kind: match entry.kind() {
-            OtpKind::Totp { period } => EntryKind::Totp {
-                period_seconds: period.seconds(),
-            },
-            OtpKind::Hotp { counter } => EntryKind::Hotp { counter },
-        },
-        digits: entry.digits().get(),
-    }
-}
-
-fn website_hostname(input: &str) -> Option<String> {
-    let input = input.trim();
-    let hostname = input.strip_suffix('.').unwrap_or(input);
-    let (_, suffix) = hostname.rsplit_once('.')?;
-    let numeric_suffix = suffix.bytes().all(|byte| byte.is_ascii_digit())
-        || suffix
-            .get(..2)
-            .is_some_and(|prefix| prefix.eq_ignore_ascii_case("0x"))
-            && suffix[2..].bytes().all(|byte| byte.is_ascii_hexdigit());
-    if hostname.len() > 253 || numeric_suffix {
-        return None;
-    }
-    hostname
-        .split('.')
-        .all(|label| {
-            !label.is_empty()
-                && label.len() <= 63
-                && !label.starts_with('-')
-                && !label.ends_with('-')
-                && label
-                    .bytes()
-                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
-        })
-        .then(|| hostname.to_ascii_lowercase())
-}
-
-pub(crate) fn current_code(entry: &Entry, unix_seconds: u64) -> Result<CurrentCode, ObsidianError> {
-    Ok(CurrentCode {
-        code: entry.code(unix_seconds)?,
-        seconds_remaining: match entry.kind() {
-            OtpKind::Totp { period } => Some(obsidian_otp::seconds_remaining(unix_seconds, period)),
-            OtpKind::Hotp { .. } => None,
-        },
-    })
-}
-
-fn unix_now() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |elapsed| elapsed.as_secs())
 }
 
 fn vault(text: &str) -> Result<VaultId, ObsidianError> {

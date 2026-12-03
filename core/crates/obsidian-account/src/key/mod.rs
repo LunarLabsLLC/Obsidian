@@ -7,8 +7,10 @@ pub use kit::{
 };
 #[cfg(test)]
 pub(crate) use password::normalize_password;
-pub use password::{LOCAL_PASSWORD_WRAP_LABEL, MAX_PASSWORD_LEN, OPAQUE_PASSWORD_LABEL};
-pub(crate) use password::{local_password_key, opaque_password};
+pub use password::{
+    LOCAL_IDENTITY_LABEL, LOCAL_PASSWORD_WRAP_LABEL, MAX_PASSWORD_LEN, OPAQUE_PASSWORD_LABEL,
+};
+pub(crate) use password::{local_identity_key, local_password_key, opaque_password};
 #[cfg(test)]
 pub(crate) use secret_key::check as secret_key_check;
 pub use secret_key::{
