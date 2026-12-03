@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Browser extension · Obsidian prototype</title>
-<meta name="description" content="Browser extension prototype for Obsidian: toolbar popup, inline autofill menu and save prompt shown over a sample third-party page.">
+<meta name="description" content="Browser extension prototype for Obsidian: toolbar icon, popup, inline autofill menu and save prompt shown over a sample third-party page.">
 <link rel="icon" href="../../assets/brand/favicon.svg">
 <link rel="stylesheet" href="../tokens/tokens.css">
 <link rel="stylesheet" href="shared/base.css">
@@ -12,13 +12,13 @@
 <script src="shared/icons-open.js"></script>
 <script src="shared/kit.js"></script>
 </head>
-<body data-proto="Browser extension" data-states="inline:Inline menu,inline-locked:Inline menu · locked,inline-none:Inline menu · no saved login,new-password:Inline menu · new password,save:Save prompt,update:Update prompt,save-locked:Save prompt · locked,save-expired:Save prompt · unlock window ended,popup:Popup,popup-subdomain:Popup · another address on the same site,popup-locked:Popup · locked,popup-locked-save:Popup · locked with a login waiting,popup-search:Popup · search,popup-no-results:Popup · no results,popup-no-match:Popup · no login for site,popup-detail:Popup · item detail,popup-mismatch:Popup · item for another site,popup-generator:Popup · generator">
+<body data-proto="Browser extension" data-states="inline:Inline menu,inline-locked:Inline menu · locked,inline-none:Inline menu · no saved login,new-password:Inline menu · new password,save:Save prompt,update:Update prompt,save-locked:Save prompt · locked,save-expired:Save prompt · unlock window ended,save-never:Save prompt · never ask on this site,popup:Popup,popup-subdomain:Popup · another address on the same site,popup-no-vault:Popup · no vault in this browser,popup-locked:Popup · locked,popup-locked-save:Popup · locked with a login waiting,popup-saved-unlock:Popup · saved after unlock,popup-update-unlock:Popup · unlocked with an update waiting,popup-never-site:Popup · save prompts off for this site,popup-new-login:Popup · new login,popup-search:Popup · search,popup-no-results:Popup · no results,popup-no-match:Popup · no login for site,popup-detail:Popup · item detail,popup-mismatch:Popup · item for another site,popup-generator:Popup · generator">
 <div class="proto-root browser">
   <div class="browser__chrome" role="region" aria-label="Sample browser toolbar">
     <span aria-hidden="true"><i data-icon="chevron.left"></i></span>
     <span aria-hidden="true"><i data-icon="chevron.right"></i></span>
     <div class="browser__address"><i data-icon="action.lock" data-size="14"></i><span class="truncate">https://<strong id="address"></strong>/</span></div>
-    <button type="button" class="icon-btn browser__ext" id="ext" aria-label="Obsidian" aria-pressed="false" data-tip="start"><i data-mark="16"></i></button>
+    <button type="button" class="icon-btn browser__ext" id="ext" aria-pressed="false" data-tip="end"><img id="ext-icon" width="16" height="16" alt=""></button>
   </div>
 
   <main class="browser__view" id="view">
@@ -50,23 +50,29 @@ document.addEventListener('DOMContentLoaded', () => {
   const user = $('site-user'), pass = $('site-pass');
   const SITES = {
     mail: { host: 'mail.example.com', title: 'Example Mail', lead: 'Sign in to read your messages.', submit: 'Sign in', pass: 'Password' },
-    docs: { host: 'docs.example.org', title: 'Example Docs', lead: 'Sign in to open your documents.', submit: 'Sign in', pass: 'Password' },
+    docs: { host: 'exampledocs.example', title: 'Example Docs', lead: 'Sign in to open your documents.', submit: 'Sign in', pass: 'Password' },
     signup: { host: 'mail.example.com', title: 'Create your Example Mail account', lead: 'Pick an address and a password.', submit: 'Create account', pass: 'Choose a password' },
     inbox: { host: 'mail.example.com', title: 'Inbox', lead: 'You are signed in. No new messages.' }
   };
   const VIEWS = {
     inline: { inline: 'matches' },
-    'inline-locked': { inline: 'locked' },
+    'inline-locked': { inline: 'locked', locked: true },
     'inline-none': { inline: 'none', site: 'docs' },
     'new-password': { inline: 'new-password', site: 'signup', field: pass },
     save: { prompt: 'save', site: 'inbox' },
     update: { prompt: 'update', site: 'inbox' },
-    'save-locked': { prompt: 'locked', site: 'inbox' },
-    'save-expired': { prompt: 'expired', site: 'inbox' },
-    'popup-locked-save': { popup: 'locked-save', site: 'inbox' },
+    'save-locked': { prompt: 'locked', site: 'inbox', locked: true },
+    'save-expired': { prompt: 'expired', site: 'inbox', locked: true },
+    'save-never': { prompt: 'never', site: 'inbox' },
+    'popup-locked-save': { popup: 'locked-save', prompt: 'locked', site: 'inbox', locked: true },
+    'popup-saved-unlock': { popup: 'saved-unlock', prompt: 'saved', site: 'inbox' },
+    'popup-update-unlock': { popup: 'update-unlock', prompt: 'update', site: 'inbox' },
+    'popup-never-site': { popup: 'never-site' },
+    'popup-no-vault': { popup: 'no-vault', locked: 'no vault' },
+    'popup-new-login': { popup: 'new-login', site: 'docs' },
     'popup-subdomain': { popup: 'subdomain' },
     popup: { popup: 'suggestions' },
-    'popup-locked': { popup: 'locked' },
+    'popup-locked': { popup: 'locked', locked: true },
     'popup-search': { popup: 'search' },
     'popup-no-results': { popup: 'no-results' },
     'popup-no-match': { popup: 'no-match', site: 'docs' },
@@ -113,6 +119,8 @@ document.addEventListener('DOMContentLoaded', () => {
     marker.hidden = !site.submit;
     marker.setAttribute('aria-expanded', String(Boolean(view.inline)));
     $('ext').setAttribute('aria-pressed', String(Boolean(view.popup)));
+    $('ext').setAttribute('aria-label', `Obsidian (${view.locked === true ? 'locked' : view.locked || 'unlocked'})`);
+    $('ext-icon').src = `../../assets/brand/${view.locked ? 'favicon' : 'toolbar-unlocked'}.svg`;
     load(inline, 'extension-inline-menu.html', view.inline);
     load(prompt, 'extension-save-prompt.html', view.prompt);
     load(popup, 'extension-popup.html', view.popup);
@@ -140,7 +148,7 @@ document.addEventListener('DOMContentLoaded', () => {
   addEventListener('message', event => {
     const message = event.data?.obsidianInline;
     if (!message) return;
-    if (message.open) Kit.setState({ locked: 'popup-locked', 'locked-save': 'popup-locked-save', search: 'popup-search', 'no-match': 'popup-no-match', detail: 'popup-detail' }[message.open] || 'popup');
+    if (message.open) Kit.setState({ locked: 'popup-locked', 'locked-save': 'popup-locked-save', search: 'popup-search', 'new-login': 'popup-new-login', detail: 'popup-detail' }[message.open] || 'popup');
     else if (message.close) { prompt.hidden = true; closeInline(event.source === inline.contentWindow); }
     else {
       if (message.fill) user.value = message.fill;
