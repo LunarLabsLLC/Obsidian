@@ -4,9 +4,10 @@ set -eu
 GARAGE_IMAGE=dxflrs/garage:v2.5.0@sha256:677e5b758e4425a325b811c425c026bf35a4bf42f7ddbaa773de3f4fd779a5a5
 VERSITYGW_IMAGE=versity/versitygw:v1.11.0@sha256:8319a530d08d537426e2f855bae5280709795dc73a3f0c347973ef915d6343c5
 RUSTFS_IMAGE=rustfs/rustfs:1.0.6@sha256:ee717072290bec9b11abfc0365f8310b00df1cd9b3639943edae47bdef05044a
-GARAGE=obsidian-s9-garage
-VERSITYGW=obsidian-s9-versitygw
-RUSTFS=obsidian-s9-rustfs
+SUFFIX="${OBSIDIAN_S3_SUFFIX:-}"
+GARAGE="obsidian-s9-garage$SUFFIX"
+VERSITYGW="obsidian-s9-versitygw$SUFFIX"
+RUSTFS="obsidian-s9-rustfs$SUFFIX"
 BUCKET=obsidian-test
 REGION=us-east-1
 CONFIG="${RUNNER_TEMP:-${TMPDIR:-/tmp}}/obsidian-s9-garage.toml"
@@ -17,6 +18,14 @@ hex() {
 
 garage() {
   docker exec "$GARAGE" /garage "$@" >&2
+}
+
+expose() {
+  if [ -n "${OBSIDIAN_S3_NETWORK:-}" ]; then
+    echo "--network $OBSIDIAN_S3_NETWORK"
+  else
+    echo "-p 127.0.0.1:$1:$1"
+  fi
 }
 
 wait_for() {
@@ -44,8 +53,9 @@ rpc_secret = "$(hex 32)"
 s3_region = "$REGION"
 api_bind_addr = "[::]:3900"
 EOF
-  docker run -d --rm --name "$GARAGE" -p 127.0.0.1:3900:3900 --tmpfs /var/lib/garage \
-    -v "$CONFIG:/etc/garage.toml:ro" "$GARAGE_IMAGE" >/dev/null
+  docker create --rm --name "$GARAGE" $(expose 3900) --tmpfs /var/lib/garage "$GARAGE_IMAGE" >/dev/null
+  docker cp "$CONFIG" "$GARAGE:/etc/garage.toml"
+  docker start "$GARAGE" >/dev/null
   wait_for docker exec "$GARAGE" /garage status
   node="$(docker exec "$GARAGE" /garage node id -q | cut -d@ -f1)"
   garage layout assign -z local -c 1G "$node"
@@ -54,11 +64,11 @@ EOF
   garage bucket create "$BUCKET"
   garage bucket allow --read --write --owner "$BUCKET" --key "$key_id"
 
-  docker run -d --rm --name "$VERSITYGW" -p 127.0.0.1:7070:7070 --tmpfs /data \
+  docker run -d --rm --name "$VERSITYGW" $(expose 7070) --tmpfs /data \
     "$VERSITYGW_IMAGE" --access "$key_id" --secret "$secret" --region "$REGION" posix /data >/dev/null
   wait_for curl -fsS --aws-sigv4 "aws:amz:$REGION:s3" --user "$key_id:$secret" -X PUT "http://127.0.0.1:7070/$BUCKET"
 
-  docker run -d --rm --name "$RUSTFS" -p 127.0.0.1:9000:9000 --tmpfs /data:mode=1777 \
+  docker run -d --rm --name "$RUSTFS" $(expose 9000) --tmpfs /data:mode=1777 \
     -e RUSTFS_ACCESS_KEY="$key_id" -e RUSTFS_SECRET_KEY="$secret" "$RUSTFS_IMAGE" >/dev/null
   wait_for curl -fsS --aws-sigv4 "aws:amz:$REGION:s3" --user "$key_id:$secret" -X PUT "http://127.0.0.1:9000/$BUCKET"
 
