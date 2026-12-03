@@ -1,5 +1,6 @@
 #[path = "../common/mod.rs"]
 mod common;
+mod linked;
 
 use std::path::PathBuf;
 

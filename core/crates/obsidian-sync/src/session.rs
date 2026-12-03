@@ -1,12 +1,12 @@
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use obsidian_crypto::random_bytes;
-use obsidian_vault::{SyncState, VaultId, VaultStore};
+use obsidian_crypto::{DeviceWrappingKey, random_bytes};
+use obsidian_vault::{AccountCredential, SyncState, Unlock, VaultId, VaultStore};
 
 use crate::{
-    Client, ClientRequest, CommitsReadResponse, HttpMethod, PendingPairing, PushOutcome,
-    RegistryResponse, RequestProof, RequestStamp, ServerReceipt, SnapshotPageResponse, SyncError,
-    SyncErrorBody, SyncErrorCode, VerifiedPairing,
+    Client, ClientRequest, CommitsReadResponse, HttpMethod, IdentityRotation, PendingPairing,
+    PushOutcome, RegistryResponse, RequestProof, RequestStamp, ServerReceipt, SnapshotPageResponse,
+    SyncError, SyncErrorBody, SyncErrorCode, VaultCreate, VerifiedPairing,
 };
 
 pub const PROOF_HEADER: &str = "obsidian-proof";
@@ -301,6 +301,86 @@ impl<T: Transport> Session<T> {
             }
         }
         Err(SessionError::Contended)
+    }
+
+    pub fn create_vault(
+        &mut self,
+        client: &mut Client,
+        store: &mut VaultStore,
+        name: &str,
+    ) -> Result<VaultId, SessionError> {
+        for _ in 0..MAX_SYNC_ATTEMPTS {
+            self.pull(client, store)?;
+            let create = VaultCreate::prepare(client, store, name, stamp()?)?;
+            let response = self.send(HttpRequest::from_client(create.request()))?;
+            match response.status {
+                200 | 201 => {
+                    let vault = create.accept(client, &response.body)?;
+                    self.pull(client, store)?;
+                    return Ok(vault);
+                }
+                409 => {}
+                _ => return Err(refused(&response)),
+            }
+        }
+        Err(SessionError::Contended)
+    }
+
+    pub fn resume_identity_rotation(
+        &mut self,
+        client: &mut Client,
+        store: &mut VaultStore,
+        credential: AccountCredential<'_>,
+        device_key: Option<&dyn DeviceWrappingKey>,
+    ) -> Result<bool, SessionError> {
+        let Some(pending) = store.pending_identity_rotation()? else {
+            return Ok(false);
+        };
+        let response = self.send(IdentityRotation::probe(client, &pending, stamp()?)?)?;
+        if IdentityRotation::landed(&pending, response.status, &response.body)? {
+            self.complete_identity_rotation(client, store, credential, device_key)?;
+            return Ok(true);
+        }
+        store.discard_identity_rotation()?;
+        Ok(false)
+    }
+
+    pub fn rotate_identity(
+        &mut self,
+        client: &mut Client,
+        store: &mut VaultStore,
+        credential: AccountCredential<'_>,
+        device_key: Option<&dyn DeviceWrappingKey>,
+    ) -> Result<(), SessionError> {
+        if self.resume_identity_rotation(client, store, credential, device_key)? {
+            return Ok(());
+        }
+        for _ in 0..MAX_SYNC_ATTEMPTS {
+            self.sync(client, store)?;
+            let rotation = IdentityRotation::prepare(client, store, stamp()?)?;
+            let response = self.send(HttpRequest::from_client(rotation.request()))?;
+            match response.status {
+                200 | 201 => {
+                    rotation.accept(client, &response.body)?;
+                    return self.complete_identity_rotation(client, store, credential, device_key);
+                }
+                409 => store.discard_identity_rotation()?,
+                _ => return Err(refused(&response)),
+            }
+        }
+        Err(SessionError::Contended)
+    }
+
+    fn complete_identity_rotation(
+        &mut self,
+        client: &mut Client,
+        store: &mut VaultStore,
+        credential: AccountCredential<'_>,
+        device_key: Option<&dyn DeviceWrappingKey>,
+    ) -> Result<(), SessionError> {
+        store.complete_identity_rotation(Unlock::Account(credential), device_key)?;
+        *client = Client::open(store)?;
+        self.pull(client, store)
     }
 }
 

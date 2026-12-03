@@ -217,6 +217,13 @@ change = "sign-in identity: obsidian-vault gained SignInIdentity, sign_in_identi
 vectors = ["vault/sign-in-identity.json: new, checked by spec/tools/check_vectors.py"]
 reason = "issue #80; ADR 0003 implementation notes (CLI sign-in and sync)"
 
+[[diverged]]
+date = "2026-12-02"
+crates = ["obsidian-vault", "obsidian-sync", "obsidian-fuzz"]
+change = "registry changes after linking travel over sync: DeviceRecord gained successor, set by replace-device, and SyncState gained predecessors so a checkpoint receipt naming a replaced device stays valid; receive_registry and RelayRegistry::append accept replace-device, append takes the server's vault heads as counter pins, and the new RelayRegistry::add_vault accepts exactly one vault-add; a Pull may carry a local registry that is ahead of the checkpoint when the server's entries extend it; VaultStore gained check_account_credential, prepare_linked_vault, pending_vault, prepare_identity_rotation, pending_identity_rotation, discard_identity_rotation and complete_identity_rotation with the bound pending-identity slot (sealed under WrapContext::PendingIdentity) and pending-vault slot, refuses content writes while a rotation is pending, and change_account_credential on a linked store no longer rotates the identity locally but requires the rotation to have landed; CommitWriteRequest gained an optional registry field carrying one vault-add; obsidian-sync gained VaultCreate, IdentityRotation, Session::create_vault, rotate_identity and resume_identity_rotation, and begin_pull accepts this device's counter on an unknown vault only when it equals the pending-vault slot; the relay_request fuzz target passes no pins"
+vectors = ["vault/pending-identity.json: new, checked by spec/tools/check_vectors.py", "sync/api.json: commit write request (vault create) and two refusals, checked by spec/tools/check_vectors.py"]
+reason = "issue #86; ADR 0003 implementation notes (CLI sign-in and sync)"
+
 [fuzz]
 ported = [
   "backup_decode",

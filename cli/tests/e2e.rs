@@ -466,18 +466,7 @@ impl Drop for Server {
 }
 
 fn titles(home: &Home) -> Vec<String> {
-    let mut titles: Vec<String> = home
-        .json(
-            &["--password-stdin", "item", "list"],
-            &format!("{PASSWORD}\n"),
-        )
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|item| item["title"].as_str().unwrap().to_owned())
-        .collect();
-    titles.sort();
-    titles
+    titles_with(home, PASSWORD)
 }
 
 fn sign_in(server: &Server, password: &str, secret_key: &str) -> (Home, Output) {
@@ -497,7 +486,6 @@ fn sign_in(server: &Server, password: &str, secret_key: &str) -> (Home, Output) 
 }
 
 fn two_devices_sync(server: &Server) {
-    const NEW_PASSWORD: &str = "a different demo password";
     let a = Home::new();
     let kit = a.init();
     let secret_key = kit["secret_key"].as_str().unwrap().to_owned();
@@ -552,24 +540,9 @@ fn two_devices_sync(server: &Server) {
         (PASSWORD, wrong_key.as_str()),
         ("not the password", &secret_key),
     ] {
-        let (home, refused) = sign_in(server, password, key);
-        assert!(!refused.status.success());
-        assert!(String::from_utf8_lossy(&refused.stderr).contains("wrong password or Secret Key"));
-        assert!(!home.data().join("vault.sqlite").exists());
+        refused_sign_in(server, password, key);
     }
 
-    for command in [
-        &["--password-stdin", "account", "change-password"][..],
-        &["--password-stdin", "account", "rotate-secret-key"],
-    ] {
-        let refused = a.run(command, &format!("{PASSWORD}\n{NEW_PASSWORD}\n"));
-        assert!(String::from_utf8_lossy(&refused.stderr).contains("synced vault is not supported"));
-    }
-    let refused = a.run(
-        &["--password-stdin", "vault", "create", "Work"],
-        &format!("{PASSWORD}\n"),
-    );
-    assert!(String::from_utf8_lossy(&refused.stderr).contains("not supported yet"));
     a.with_password(&["sync"], "");
 
     let kit_file = a.root.join("kit.txt");
@@ -628,5 +601,219 @@ fn two_devices_sync_through_the_server_on_postgres() {
     let Ok(base) = std::env::var("OBSIDIAN_TEST_POSTGRES_URL") else {
         return;
     };
-    two_devices_sync(&Server::start(Some(base)));
+    two_devices_sync(&Server::start(Some(base.clone())));
+    linked_password_change(&Server::start(Some(base.clone())));
+    linked_secret_key_rotation(&Server::start(Some(base)));
+}
+
+const NEW_PASSWORD: &str = "a different demo password";
+
+fn run_with(home: &Home, args: &[&str], input: &str) -> String {
+    let mut all = vec!["--password-stdin"];
+    all.extend_from_slice(args);
+    home.ok(&all, input)
+}
+
+fn titles_with(home: &Home, password: &str) -> Vec<String> {
+    let mut titles: Vec<String> = home
+        .json(
+            &["--password-stdin", "item", "list"],
+            &format!("{password}\n"),
+        )
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| item["title"].as_str().unwrap().to_owned())
+        .collect();
+    titles.sort();
+    titles
+}
+
+fn vaults_with(home: &Home, password: &str) -> Vec<String> {
+    let mut names: Vec<String> = home
+        .json(
+            &["--password-stdin", "vault", "list"],
+            &format!("{password}\n"),
+        )
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|vault| vault["name"].as_str().unwrap().to_owned())
+        .collect();
+    names.sort();
+    names
+}
+
+fn refused_sign_in(server: &Server, password: &str, secret_key: &str) {
+    let (home, refused) = sign_in(server, password, secret_key);
+    assert!(!refused.status.success());
+    assert!(
+        String::from_utf8_lossy(&refused.stderr).contains("wrong password or Secret Key"),
+        "{}",
+        String::from_utf8_lossy(&refused.stderr)
+    );
+    assert!(!home.data().join("vault.sqlite").exists());
+}
+
+fn signed_in(server: &Server, password: &str, secret_key: &str) -> Home {
+    let (home, output) = sign_in(server, password, secret_key);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    home
+}
+
+fn linked_pair(server: &Server) -> (Home, Home, String) {
+    let a = Home::new();
+    let kit = a.init();
+    let secret_key = kit["secret_key"].as_str().unwrap().to_owned();
+    add_demo(&a);
+    a.with_password(
+        &["server", "signup", &server.url, "--email", &server.email],
+        "",
+    );
+    let b = signed_in(server, PASSWORD, &secret_key);
+    (a, b, secret_key)
+}
+
+fn linked_password_change(server: &Server) {
+    let (a, b, secret_key) = linked_pair(server);
+    let created = a.json(
+        &["--password-stdin", "vault", "create", "Work"],
+        &format!("{PASSWORD}\n"),
+    );
+    assert_eq!(created["name"], "Work");
+    a.with_password(
+        &[
+            "item",
+            "add",
+            "--vault",
+            "Work",
+            "--title",
+            "canary-work-5b1c",
+        ],
+        "",
+    );
+    a.with_password(&["sync"], "");
+    b.with_password(&["sync"], "");
+    assert_eq!(vaults_with(&b, PASSWORD), ["Personal", "Work"]);
+    assert_eq!(titles(&b), titles(&a));
+    assert!(titles(&b).contains(&"canary-work-5b1c".to_owned()));
+
+    let changed = a.json(
+        &["--password-stdin", "account", "change-password"],
+        &format!("{PASSWORD}\n{NEW_PASSWORD}\n"),
+    );
+    assert_eq!(changed["synced"], true);
+    let old = a.run(
+        &["--password-stdin", "item", "list"],
+        &format!("{PASSWORD}\n"),
+    );
+    assert!(!old.status.success());
+    b.with_password(
+        &["item", "edit", TITLE, "--title", "canary-edited-on-b"],
+        "",
+    );
+    b.with_password(&["sync"], "");
+    run_with(&a, &["sync"], &format!("{NEW_PASSWORD}\n"));
+    assert!(titles_with(&a, NEW_PASSWORD).contains(&"canary-edited-on-b".to_owned()));
+    run_with(
+        &a,
+        &["item", "add", "--title", "canary-after-change-2d8e"],
+        &format!("{NEW_PASSWORD}\n"),
+    );
+    run_with(&a, &["sync"], &format!("{NEW_PASSWORD}\n"));
+    b.with_password(&["sync"], "");
+    assert_eq!(titles(&b), titles_with(&a, NEW_PASSWORD));
+
+    refused_sign_in(server, PASSWORD, &secret_key);
+    let c = signed_in(server, NEW_PASSWORD, &secret_key);
+    assert_eq!(titles_with(&c, NEW_PASSWORD), titles(&b));
+    assert_eq!(vaults_with(&c, NEW_PASSWORD), ["Personal", "Work"]);
+
+    let resumed = b.json(
+        &["--password-stdin", "account", "change-password"],
+        &format!("{PASSWORD}\n{NEW_PASSWORD}\n"),
+    );
+    assert_eq!(resumed["synced"], true);
+    for home in [&a, &b, &c] {
+        run_with(home, &["sync"], &format!("{NEW_PASSWORD}\n"));
+    }
+    assert_eq!(titles_with(&b, NEW_PASSWORD), titles_with(&c, NEW_PASSWORD));
+}
+
+fn linked_secret_key_rotation(server: &Server) {
+    let (a, b, first_key) = linked_pair(server);
+    let rotated = a.json(
+        &["--password-stdin", "account", "rotate-secret-key"],
+        &format!("{PASSWORD}\n"),
+    );
+    let second_key = rotated["secret_key"].as_str().unwrap().to_owned();
+    assert_ne!(second_key, first_key);
+    b.with_password(&["sync"], "");
+    refused_sign_in(server, PASSWORD, &first_key);
+    let d = signed_in(server, PASSWORD, &second_key);
+    assert_eq!(titles(&d), titles(&a));
+
+    let staged = b.data().join("secret-key.new");
+    std::fs::write(&staged, format!("{second_key}\n")).unwrap();
+    std::fs::set_permissions(&staged, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let finished = b.json(
+        &["--password-stdin", "account", "rotate-secret-key"],
+        &format!("{PASSWORD}\n"),
+    );
+    assert_eq!(finished["secret_key"], second_key.as_str());
+    assert!(!staged.exists());
+    let key_file = b.data().join("secret-key");
+    assert_eq!(
+        std::fs::read_to_string(&key_file).unwrap().trim(),
+        second_key
+    );
+    std::fs::rename(&key_file, &staged).unwrap();
+    std::fs::write(&key_file, format!("{first_key}\n")).unwrap();
+    std::fs::set_permissions(&key_file, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let renamed = b.json(
+        &["--password-stdin", "account", "rotate-secret-key"],
+        &format!("{PASSWORD}\n"),
+    );
+    assert_eq!(renamed["secret_key"], second_key.as_str());
+    assert_eq!(
+        std::fs::read_to_string(&key_file).unwrap().trim(),
+        second_key
+    );
+
+    let created = d.json(
+        &["--password-stdin", "vault", "create", "Family"],
+        &format!("{PASSWORD}\n"),
+    );
+    assert_eq!(created["name"], "Family");
+    d.with_password(
+        &[
+            "item",
+            "add",
+            "--vault",
+            "Family",
+            "--title",
+            "canary-family-77a0",
+        ],
+        "",
+    );
+    d.with_password(&["sync"], "");
+    for home in [&a, &b] {
+        home.with_password(&["sync"], "");
+        assert_eq!(vaults_with(home, PASSWORD), ["Family", "Personal"]);
+        assert_eq!(titles(home), titles(&d));
+    }
+}
+
+#[test]
+fn a_linked_password_change_and_vault_reach_every_device_on_sqlite() {
+    linked_password_change(&Server::start(None));
+}
+
+#[test]
+fn a_linked_secret_key_rotation_reaches_every_device_on_sqlite() {
+    linked_secret_key_rotation(&Server::start(None));
 }

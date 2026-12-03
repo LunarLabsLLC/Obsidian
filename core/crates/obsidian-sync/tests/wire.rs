@@ -528,6 +528,7 @@ fn api_messages_round_trip_and_enforce_caps() {
         commit: vec![0xcc, 0xdd],
         records: records.clone(),
         upload: None,
+        registry: Vec::new(),
     };
     assert_eq!(
         CommitWriteRequest::from_cbor(&commit_write.to_cbor().unwrap()).unwrap(),
@@ -538,6 +539,7 @@ fn api_messages_round_trip_and_enforce_caps() {
         commit: vec![0xcc, 0xdd],
         records: vec![],
         upload: Some([0x77; ID_LEN]),
+        registry: Vec::new(),
     };
     assert_eq!(
         CommitWriteRequest::from_cbor(&commit_write_staged.to_cbor().unwrap()).unwrap(),
@@ -549,6 +551,7 @@ fn api_messages_round_trip_and_enforce_caps() {
             commit: vec![0xcc],
             records: records.clone(),
             upload: Some([0x77; ID_LEN]),
+            registry: Vec::new(),
         }
         .to_cbor()
         .err(),
@@ -567,6 +570,7 @@ fn api_messages_round_trip_and_enforce_caps() {
                 },
             }],
             upload: None,
+            registry: Vec::new(),
         }
         .to_cbor()
         .err(),
@@ -1015,6 +1019,7 @@ fn inline_commit_request_accepts_its_byte_limit_and_rejects_the_next_byte() {
             })
             .collect(),
         upload: None,
+        registry: Vec::new(),
     };
     let base_len = request.to_cbor().unwrap().len();
     request.commit.resize(

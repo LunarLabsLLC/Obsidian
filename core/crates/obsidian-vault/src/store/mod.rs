@@ -3,11 +3,13 @@ mod anchor;
 mod db;
 mod device;
 mod identity;
+mod linked;
 mod recovery;
 mod rotation;
 mod sign_in;
 mod sync;
 
+pub use linked::{PendingIdentity, PreparedVault};
 pub use sign_in::{SignInIdentity, sign_in_identity_device};
 pub use sync::{SyncRecord, SyncRecordState, SyncScope, SyncSigner, SyncState};
 
@@ -72,7 +74,9 @@ const PENDING_REVOKE_SLOT: &str = "pending-revoke";
 const ROTATION_BLOBS_SLOT: &str = "rotation-blobs";
 const SYNC_SLOT: &str = "sync-checkpoint";
 const ROOT_KEY_SLOT: &str = "account-root";
-const BOUND_SLOTS: [&str; 14] = [
+const PENDING_IDENTITY_SLOT: &str = "pending-identity";
+const PENDING_VAULT_SLOT: &str = "pending-vault";
+const BOUND_SLOTS: [&str; 16] = [
     DEVICE_SLOT,
     PASSWORD_SLOT,
     ROOT_KEY_SLOT,
@@ -87,6 +91,8 @@ const BOUND_SLOTS: [&str; 14] = [
     PENDING_REVOKE_SLOT,
     ROTATION_BLOBS_SLOT,
     SYNC_SLOT,
+    PENDING_IDENTITY_SLOT,
+    PENDING_VAULT_SLOT,
 ];
 const PERSONAL_NAME: &str = "Personal";
 const ENROLMENT_WINDOW: std::time::Duration = std::time::Duration::from_secs(300);
@@ -237,6 +243,7 @@ pub struct VaultStore {
     clock: Cell<Option<Hlc>>,
     outbox: BTreeMap<VaultId, VaultOutbox>,
     authenticated_ms: Option<u64>,
+    identity_rotated: bool,
 }
 
 impl VaultStore {
@@ -359,6 +366,7 @@ impl VaultStore {
             clock: Cell::new(None),
             outbox: BTreeMap::new(),
             authenticated_ms: None,
+            identity_rotated: false,
         };
         changes.push(Change::Vault(
             personal,
@@ -510,10 +518,20 @@ impl VaultStore {
         seals: Seals<'_>,
         via: Via,
         rotate: bool,
-        mut extra: Vec<Change>,
+        extra: Vec<Change>,
     ) -> Result<(), VaultError> {
         let mut registry = self.registry.clone();
-        let (fresh, mut entries) = self.identity_changes(&mut registry, via, rotate)?;
+        let (fresh, entries) = self.identity_changes(&mut registry, via, rotate)?;
+        self.install_identity(seals, fresh, entries, extra)
+    }
+
+    fn install_identity(
+        &mut self,
+        seals: Seals<'_>,
+        fresh: Option<Identity>,
+        mut entries: Vec<Change>,
+        mut extra: Vec<Change>,
+    ) -> Result<(), VaultError> {
         let parts = fresh.as_ref().map_or(self.parts(), Identity::parts);
         let sealed = db::slot(&self.connection, IDENTITY_SLOT)?
             .map(|slot| StoredIdentity::from_cbor(&slot))
@@ -743,6 +761,7 @@ impl VaultStore {
             clock: Cell::new(None),
             outbox: BTreeMap::new(),
             authenticated_ms: None,
+            identity_rotated: false,
         };
         vault_store.load()?;
         if let Some(fallback) = &fallback
@@ -1083,17 +1102,15 @@ impl VaultStore {
             .inspect_err(|_| self.argon2 = previous)
     }
 
-    pub fn change_account_credential(
-        &mut self,
-        current: AccountCredential<'_>,
+    pub fn check_account_credential(
+        &self,
         new: AccountCredential<'_>,
         profile: Argon2Profile,
-        device_key: Option<&dyn DeviceWrappingKey>,
     ) -> Result<(), VaultError> {
         if !self.is_account_store()? {
             return Err(VaultError::NotFound);
         }
-        self.reauthenticated(Unlock::Account(current))?;
+        crate::keys::require_strength(new.password.as_bytes())?;
         if self
             .vaults
             .values()
@@ -1101,8 +1118,24 @@ impl VaultStore {
         {
             return Err(VaultError::Downgrade);
         }
+        Ok(())
+    }
+
+    pub fn change_account_credential(
+        &mut self,
+        current: AccountCredential<'_>,
+        new: AccountCredential<'_>,
+        profile: Argon2Profile,
+        device_key: Option<&dyn DeviceWrappingKey>,
+    ) -> Result<(), VaultError> {
+        self.check_account_credential(new, profile)?;
+        self.reauthenticated(Unlock::Account(current))?;
         if db::slot(&self.connection, DEVICE_SLOT)?.is_some() {
             self.check_device_key(device_key.ok_or(VaultError::CredentialRequired)?)?;
+        }
+        let linked = self.linked_server().is_some();
+        if linked && !self.identity_rotated {
+            return Err(VaultError::RotationRequired);
         }
         let (slot, identity_key) = account_root_slot(
             self.registry.account(),
@@ -1118,8 +1151,10 @@ impl VaultStore {
             password: Some(&identity_key),
         };
         let previous = std::mem::replace(&mut self.argon2, profile);
-        self.reseal(seals, Via::PasswordCredential, true, extra)
-            .inspect_err(|_| self.argon2 = previous)
+        self.reseal(seals, Via::PasswordCredential, !linked, extra)
+            .inspect_err(|_| self.argon2 = previous)?;
+        self.identity_rotated = false;
+        Ok(())
     }
 
     pub fn create_recovery_key(&mut self) -> Result<RecoveryKey, VaultError> {
@@ -1927,6 +1962,16 @@ impl VaultStore {
         }
         if let Some(error) = self.read_only {
             return Err(error);
+        }
+        if self.account.slots.contains_key(PENDING_IDENTITY_SLOT)
+            && changes.iter().any(|change| {
+                !matches!(
+                    change,
+                    Change::Slot(..) | Change::DeleteSlot(_) | Change::Registry(_)
+                )
+            })
+        {
+            return Err(VaultError::RotationRequired);
         }
         self.enrolment_until = None;
         let mut staged = Staged::default();

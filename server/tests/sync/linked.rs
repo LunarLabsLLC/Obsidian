@@ -1,0 +1,261 @@
+use super::*;
+use obsidian_sync::{IdentityRotation, VaultCreate};
+
+fn reopen(device: &mut Device) {
+    let path = device._dir.0.join("vault.sqlite");
+    device.store = VaultStore::unlock(&path, Unlock::Account(credential())).unwrap();
+    device.client = Client::open(&device.store).unwrap();
+}
+
+fn rotate(session: &mut Session<Wire<'_>>, device: &mut Device) {
+    session
+        .rotate_identity(&mut device.client, &mut device.store, credential(), None)
+        .unwrap();
+}
+
+fn heads_proof(device: &Device) -> RequestProof {
+    let stamp = stamp();
+    RequestProof::sign_with(
+        HttpMethod::Get,
+        &format!("{PUBLIC_URL}/v1/heads"),
+        stamp.now_secs,
+        stamp.jti,
+        &[],
+        device.client.state().account(),
+        device.store.device_id(),
+        |body| {
+            Ok(device.store.sync_signer()?.sign_proof(
+                PUBLIC_URL,
+                device.client.state().account(),
+                device.store.device_id(),
+                body,
+            )?)
+        },
+    )
+    .unwrap()
+}
+
+fn converged(session: &mut Session<Wire<'_>>, a: &mut Device, b: &mut Device) {
+    let id = add_entry(a, "after-rotation@example.com", "JBSWY3DPEHPK3PXP");
+    sync(session, a).unwrap();
+    sync(session, b).unwrap();
+    rename(b, id, "renamed after rotation");
+    sync(session, b).unwrap();
+    sync(session, a).unwrap();
+    assert_eq!(snapshot(a), snapshot(b));
+    assert!(
+        snapshot(a)
+            .0
+            .iter()
+            .any(|(_, title)| title == "renamed after rotation")
+    );
+}
+
+#[test]
+fn a_rotated_identity_reaches_the_other_device_and_retires_the_old_key() {
+    let h = Harness::sqlite();
+    let (mut session, mut a, mut b) = two_devices(&h);
+    let before = a.store.device_id();
+    let stale = heads_proof(&a);
+    rotate(&mut session, &mut a);
+    assert_ne!(a.store.device_id(), before);
+    let refused = session.send(HttpRequest::from_proof(&stale)).unwrap();
+    assert_eq!(refused.status, 401);
+    sync(&mut session, &mut b).unwrap();
+    assert!(!b.store.active_devices().contains(&before));
+    assert!(b.store.active_devices().contains(&a.store.device_id()));
+    converged(&mut session, &mut a, &mut b);
+    reopen(&mut a);
+    sync(&mut session, &mut a).unwrap();
+}
+
+#[test]
+fn a_rotation_prepared_but_never_sent_is_discarded_and_redone() {
+    let h = Harness::sqlite();
+    let (mut session, mut a, mut b) = two_devices(&h);
+    let before = a.store.device_id();
+    sync(&mut session, &mut a).unwrap();
+    drop(IdentityRotation::prepare(&a.client, &mut a.store, stamp()).unwrap());
+    reopen(&mut a);
+    assert_eq!(
+        a.store
+            .add_item(
+                a.vault,
+                obsidian_model::Item::new(obsidian_model::ItemKind::Login, "blocked").unwrap()
+            )
+            .err(),
+        Some(VaultError::RotationRequired)
+    );
+    assert!(a.store.pending_identity_rotation().unwrap().is_some());
+    rotate(&mut session, &mut a);
+    assert!(a.store.pending_identity_rotation().unwrap().is_none());
+    assert_ne!(a.store.device_id(), before);
+    sync(&mut session, &mut b).unwrap();
+    converged(&mut session, &mut a, &mut b);
+}
+
+#[test]
+fn a_rotation_the_server_accepted_is_completed_after_a_crash() {
+    let h = Harness::sqlite();
+    let (mut session, mut a, mut b) = two_devices(&h);
+    let before = a.store.device_id();
+    sync(&mut session, &mut a).unwrap();
+    let rotation = IdentityRotation::prepare(&a.client, &mut a.store, stamp()).unwrap();
+    let fresh = a
+        .store
+        .pending_identity_rotation()
+        .unwrap()
+        .unwrap()
+        .device();
+    let sent = session
+        .send(HttpRequest::from_client(rotation.request()))
+        .unwrap();
+    assert_eq!(sent.status, 200);
+    drop(rotation);
+    reopen(&mut a);
+    assert_eq!(a.store.device_id(), before);
+    sync(&mut session, &mut b).unwrap();
+    assert!(b.store.active_devices().contains(&fresh));
+    rotate(&mut session, &mut a);
+    assert_eq!(a.store.device_id(), fresh);
+    converged(&mut session, &mut a, &mut b);
+}
+
+#[test]
+fn a_rotation_whose_head_moved_is_rebuilt_on_the_new_head() {
+    let h = Harness::sqlite();
+    let (mut session, mut a, mut b) = two_devices(&h);
+    sync(&mut session, &mut a).unwrap();
+    let rotation = IdentityRotation::prepare(&a.client, &mut a.store, stamp()).unwrap();
+    session
+        .create_vault(&mut b.client, &mut b.store, "Moved head")
+        .unwrap();
+    let sent = session
+        .send(HttpRequest::from_client(rotation.request()))
+        .unwrap();
+    assert_eq!(sent.status, 409);
+    drop(rotation);
+    rotate(&mut session, &mut a);
+    sync(&mut session, &mut b).unwrap();
+    assert!(b.store.active_devices().contains(&a.store.device_id()));
+    assert_eq!(a.store.vaults().len(), 2);
+    converged(&mut session, &mut a, &mut b);
+}
+
+#[test]
+fn a_created_vault_reaches_the_other_device() {
+    let h = Harness::sqlite();
+    let (mut session, mut a, mut b) = two_devices(&h);
+    let work = session
+        .create_vault(&mut a.client, &mut a.store, "Work")
+        .unwrap();
+    assert_eq!(a.store.vault(work).unwrap().name(), "Work");
+    let item = a
+        .store
+        .add_item(
+            work,
+            obsidian_model::Item::new(obsidian_model::ItemKind::Login, "canary-work").unwrap(),
+        )
+        .unwrap();
+    sync(&mut session, &mut a).unwrap();
+    sync(&mut session, &mut b).unwrap();
+    assert_eq!(b.store.vault(work).unwrap().name(), "Work");
+    assert_eq!(
+        b.store.item(work, item).unwrap().item().title(),
+        "canary-work"
+    );
+}
+
+#[test]
+fn a_vault_the_server_created_before_a_crash_arrives_on_the_next_sync() {
+    let h = Harness::sqlite();
+    let (mut session, mut a, mut b) = two_devices(&h);
+    sync(&mut session, &mut a).unwrap();
+    let create = VaultCreate::prepare(&a.client, &mut a.store, "Crashed", stamp()).unwrap();
+    let sent = session
+        .send(HttpRequest::from_client(create.request()))
+        .unwrap();
+    assert_eq!(sent.status, 201);
+    drop(create);
+    reopen(&mut a);
+    assert_eq!(a.store.vaults().len(), 1);
+    sync(&mut session, &mut b).unwrap();
+    sync(&mut session, &mut a).unwrap();
+    for device in [&a, &b] {
+        let names: Vec<_> = device
+            .store
+            .vaults()
+            .into_iter()
+            .map(|(_, vault)| vault.name().to_owned())
+            .collect();
+        assert!(names.contains(&"Crashed".to_owned()), "{names:?}");
+    }
+}
+
+#[test]
+fn a_vault_create_on_a_moved_head_is_refused_and_retried() {
+    let h = Harness::sqlite();
+    let (mut session, mut a, mut b) = two_devices(&h);
+    sync(&mut session, &mut a).unwrap();
+    let create = VaultCreate::prepare(&a.client, &mut a.store, "Late", stamp()).unwrap();
+    session
+        .create_vault(&mut b.client, &mut b.store, "Early")
+        .unwrap();
+    let sent = session
+        .send(HttpRequest::from_client(create.request()))
+        .unwrap();
+    assert_eq!(sent.status, 409);
+    session
+        .create_vault(&mut a.client, &mut a.store, "Late")
+        .unwrap();
+    sync(&mut session, &mut b).unwrap();
+    assert_eq!(a.store.vaults().len(), 3);
+    assert_eq!(b.store.vaults().len(), 3);
+}
+
+#[test]
+fn the_server_refuses_a_vault_add_for_another_vault_or_a_second_entry() {
+    let h = Harness::sqlite();
+    let (mut session, mut a, _b) = two_devices(&h);
+    sync(&mut session, &mut a).unwrap();
+    let create = VaultCreate::prepare(&a.client, &mut a.store, "Elsewhere", stamp()).unwrap();
+    let request = create.request();
+    let body = obsidian_sync::CommitWriteRequest::from_cbor(request.body()).unwrap();
+    let other = data_encoding::HEXLOWER.encode(&a.vault.0);
+    let url = format!("{PUBLIC_URL}/v1/vaults/{other}/commits");
+    let stamp = stamp();
+    let bytes = body.to_cbor().unwrap();
+    let proof = RequestProof::sign_with(
+        HttpMethod::Post,
+        &url,
+        stamp.now_secs,
+        stamp.jti,
+        &bytes,
+        a.client.state().account(),
+        a.store.device_id(),
+        |signed| {
+            Ok(a.store.sync_signer()?.sign_proof(
+                PUBLIC_URL,
+                a.client.state().account(),
+                a.store.device_id(),
+                signed,
+            )?)
+        },
+    )
+    .unwrap();
+    let refused = session
+        .send(HttpRequest {
+            method: HttpMethod::Post,
+            url,
+            headers: vec![
+                ("content-type", "application/cbor".to_owned()),
+                ("obsidian-proof", proof.to_header()),
+            ],
+            body: bytes,
+        })
+        .unwrap();
+    assert_eq!(refused.status, 400);
+    let mut doubled = body;
+    doubled.registry.push(doubled.registry[0].clone());
+    assert_eq!(doubled.to_cbor().err(), Some(SyncError::InvalidField));
+}

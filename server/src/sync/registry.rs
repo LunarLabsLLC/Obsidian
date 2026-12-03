@@ -64,7 +64,12 @@ pub async fn append(
     let stored = db::registry_entries(&mut *ledger.tx, principal.account, None, usize::MAX).await?;
     let mut registry = RelayRegistry::from_stored(&stored).map_err(|_| SyncFailure::internal())?;
     let before = registry.head();
-    match registry.append(&request.entries) {
+    let stored_heads = db::vault_heads(&mut *ledger.tx, principal.account).await?;
+    let pins: Vec<&[u8]> = stored_heads
+        .iter()
+        .map(|head| head.commit.as_slice())
+        .collect();
+    match registry.append(&request.entries, &pins) {
         Ok(()) => {}
         Err(RelayError::HeadMoved) => {
             return Err(SyncFailure::head_moved(before.0, before.1));

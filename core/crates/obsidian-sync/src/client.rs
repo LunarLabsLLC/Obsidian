@@ -41,6 +41,8 @@ pub(crate) enum Operation {
     StartUpload(VaultId),
     UploadChunk(VaultId, usize),
     WriteVault(VaultId),
+    CreateVault(VaultId),
+    RotateIdentity,
 }
 
 pub struct ClientRequest {
@@ -237,6 +239,7 @@ impl Client {
             commit,
             records,
             upload: None,
+            registry: Vec::new(),
         };
         let (request, chunks) = match payload.to_cbor() {
             Ok(body) => (
@@ -307,6 +310,7 @@ impl Client {
             history: Vec::new(),
             records: Vec::new(),
             upload: Some(upload),
+            registry: Vec::new(),
         }
         .to_cbor()
         .map_err(upload_too_large)?;
@@ -468,7 +472,7 @@ impl Client {
                         return Err(SyncError::Counter(drift));
                     }
                 }
-            } else {
+            } else if store.pending_vault()?.as_ref() != Some(head) {
                 check_counter(0, head.counter)?;
             }
         }
@@ -499,6 +503,8 @@ impl Client {
             | Operation::StartUpload(_)
             | Operation::UploadChunk(..)
             | Operation::WriteVault(_)
+            | Operation::CreateVault(_)
+            | Operation::RotateIdentity
             | Operation::PairingAppend
             | Operation::PairingMailbox
             | Operation::SignInIdentity => HttpMethod::Post,
