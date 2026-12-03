@@ -39,7 +39,7 @@ jobs:
     timeout-minutes: 5
     steps:
       - name: Reclaim the workspace from earlier container jobs
-        run: docker run --rm -v "$GITHUB_WORKSPACE:/w" busybox:1.37.0@sha256:a7dbc319b1438115a207e11930dc4bb3e643dcb3ec0bdd694bb36cd8fad289ec chown -R "$(id -u):$(id -g)" /w
+        run: docker run --rm -v "$GITHUB_WORKSPACE:/w" -v "$RUNNER_TEMP:/t" busybox:1.37.0@sha256:a7dbc319b1438115a207e11930dc4bb3e643dcb3ec0bdd694bb36cd8fad289ec chown -R "$(id -u):$(id -g)" /w /t
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
@@ -62,7 +62,7 @@ jobs:
     timeout-minutes: 10
     steps:
       - name: Reclaim the workspace from earlier container jobs
-        run: docker run --rm -v "$GITHUB_WORKSPACE:/w" busybox:1.37.0@sha256:a7dbc319b1438115a207e11930dc4bb3e643dcb3ec0bdd694bb36cd8fad289ec chown -R "$(id -u):$(id -g)" /w
+        run: docker run --rm -v "$GITHUB_WORKSPACE:/w" -v "$RUNNER_TEMP:/t" busybox:1.37.0@sha256:a7dbc319b1438115a207e11930dc4bb3e643dcb3ec0bdd694bb36cd8fad289ec chown -R "$(id -u):$(id -g)" /w /t
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
@@ -89,7 +89,7 @@ jobs:
       image: ${{ steps.diff.outputs.image }}
     steps:
       - name: Reclaim the workspace from earlier container jobs
-        run: docker run --rm -v "$GITHUB_WORKSPACE:/w" busybox:1.37.0@sha256:a7dbc319b1438115a207e11930dc4bb3e643dcb3ec0bdd694bb36cd8fad289ec chown -R "$(id -u):$(id -g)" /w
+        run: docker run --rm -v "$GITHUB_WORKSPACE:/w" -v "$RUNNER_TEMP:/t" busybox:1.37.0@sha256:a7dbc319b1438115a207e11930dc4bb3e643dcb3ec0bdd694bb36cd8fad289ec chown -R "$(id -u):$(id -g)" /w /t
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
@@ -317,7 +317,7 @@ jobs:
     timeout-minutes: 30
     steps:
       - name: Reclaim the workspace from earlier container jobs
-        run: docker run --rm -v "$GITHUB_WORKSPACE:/w" busybox:1.37.0@sha256:a7dbc319b1438115a207e11930dc4bb3e643dcb3ec0bdd694bb36cd8fad289ec chown -R "$(id -u):$(id -g)" /w
+        run: docker run --rm -v "$GITHUB_WORKSPACE:/w" -v "$RUNNER_TEMP:/t" busybox:1.37.0@sha256:a7dbc319b1438115a207e11930dc4bb3e643dcb3ec0bdd694bb36cd8fad289ec chown -R "$(id -u):$(id -g)" /w /t
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -360,7 +360,7 @@ jobs:
     timeout-minutes: 15
     steps:
       - name: Reclaim the workspace from earlier container jobs
-        run: docker run --rm -v "$GITHUB_WORKSPACE:/w" busybox:1.37.0@sha256:a7dbc319b1438115a207e11930dc4bb3e643dcb3ec0bdd694bb36cd8fad289ec chown -R "$(id -u):$(id -g)" /w
+        run: docker run --rm -v "$GITHUB_WORKSPACE:/w" -v "$RUNNER_TEMP:/t" busybox:1.37.0@sha256:a7dbc319b1438115a207e11930dc4bb3e643dcb3ec0bdd694bb36cd8fad289ec chown -R "$(id -u):$(id -g)" /w /t
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
