@@ -138,6 +138,7 @@
       const hadFocus = sidebar.contains(document.activeElement);
       const mode = sidebarMode();
       const usedTypes = Object.keys(D.types).filter(id => count({ kind: 'type', id }));
+      const usedTags = D.tags.filter(tag => count({ kind: 'tag', id: tag }));
       const pageRow = (label, name, total) => h('button', {
         type: 'button', class: 'nav-row', 'data-tip': 'right', 'data-label': label, 'aria-label': label,
         'aria-current': S.page?.title === label ? 'true' : null, onclick: () => outOfScope(label)
@@ -162,22 +163,22 @@
             });
             return row;
           })),
-          h('div', { class: 'nav-head nav-section--optional' },
+          usedTypes.length > 0 && h('div', { class: 'nav-head nav-section--optional' },
             h('button', { type: 'button', class: 'nav-head__toggle', 'aria-expanded': String(S.typesOpen), onclick: () => { S.typesOpen = !S.typesOpen; renderSidebar(); sidebar.querySelector('.nav-head__toggle').focus(); } },
               'Types', icon(S.typesOpen ? 'chevron.down' : 'chevron.right', 12))),
           S.typesOpen && h('div', { class: 'nav-list nav-section--optional' }, usedTypes.map(id => navRow(D.types[id].label, icon(D.types[id].icon, glyph), { kind: 'type', id }, count({ kind: 'type', id })))),
-          h('div', { class: 'nav-head nav-section--optional' }, h('span', { text: 'Tags' })),
-          h('div', { class: 'nav-list nav-section--optional' }, D.tags.map(tag => navRow(tag, icon('nav.tags', glyph), { kind: 'tag', id: tag }, count({ kind: 'tag', id: tag }))))),
+          usedTags.length > 0 && h('div', { class: 'nav-head nav-section--optional' }, h('span', { text: 'Tags' })),
+          h('div', { class: 'nav-list nav-section--optional' }, usedTags.map(tag => navRow(tag, icon('nav.tags', glyph), { kind: 'tag', id: tag }, count({ kind: 'tag', id: tag }))))),
         h('div', { class: 'sidebar__foot' },
           pageRow('Security Center', 'nav.security'),
           navRow('Trash', icon('nav.trash', glyph), { kind: 'trash' }, D.trash),
           pageRow('Settings', 'nav.settings'),
           h('div', { class: 'account' },
-            h('button', { type: 'button', class: 'account__who', 'aria-haspopup': 'menu', 'aria-expanded': 'false', 'aria-label': `Account: ${D.account.name}, ${S.offline ? 'offline' : 'synced'}`, onclick: event => accountMenu(event.currentTarget) },
-              h('span', { class: 'avatar', 'aria-hidden': 'true', text: D.account.initials }),
+            h('button', { type: 'button', class: 'account__who', 'aria-haspopup': 'menu', 'aria-expanded': 'false', 'aria-label': `Account: ${S.local ? 'local vault' : D.account.name}, ${S.local ? 'this device only' : S.offline ? 'offline' : 'synced'}`, onclick: event => accountMenu(event.currentTarget) },
+              S.local ? h('span', { class: 'avatar', 'aria-hidden': 'true' }, icon('device.laptop', 14)) : h('span', { class: 'avatar', 'aria-hidden': 'true', text: D.account.initials }),
               h('span', { class: 'account__text' },
-                h('span', { class: 'account__name', text: D.account.name }),
-                h('span', { class: 'account__sync' }, icon(S.offline ? 'state.offline' : 'state.synced', 12), S.offline ? 'Offline' : platform === 'web' ? 'Web vault' : 'Synced'))),
+                h('span', { class: 'account__name', text: S.local ? 'Local vault' : D.account.name }),
+                h('span', { class: 'account__sync' }, !S.local && icon(S.offline ? 'state.offline' : 'state.synced', 12), S.local ? 'This device only' : S.offline ? 'Offline' : platform === 'web' ? 'Web vault' : 'Synced'))),
             h('button', { type: 'button', class: 'icon-btn', 'aria-label': 'Lock', 'data-tip': mode === 'rail' ? 'right' : 'top', onclick: lock }, icon('action.lock', glyph)),
             mode !== 'drawer' && S.layout === 'wide' && h('button', { type: 'button', class: 'icon-btn', 'aria-label': S.collapsed ? 'Expand sidebar' : 'Collapse sidebar', 'data-tip': mode === 'rail' ? 'right' : 'top-end', onclick: () => toggleSidebar() },
               icon(S.collapsed ? 'action.expand-sidebar' : 'action.collapse-sidebar', glyph)))));
@@ -196,11 +197,12 @@
 
     function accountMenu(anchor) {
       menu(anchor, [
-        { heading: `${D.account.email} · ${D.account.server}` },
+        { heading: S.local ? 'This device only' : `${D.account.email} · ${D.account.server}` },
+        S.local && { label: 'Connect to a server', icon: 'state.synced', onSelect: () => opts.connect?.() },
         { label: 'Settings', icon: 'nav.settings', onSelect: () => outOfScope('Settings') },
         { label: 'Lock', icon: 'action.lock', kbd: key('lock'), onSelect: lock },
-        { sep: true },
-        { label: web ? 'Sign out of this browser' : 'Sign out of this device', icon: 'action.sign-out', onSelect: () => { location.href = web ? 'new-device.html?state=web-return' : 'new-device.html'; } }
+        !S.local && { sep: true },
+        !S.local && { label: web ? 'Sign out of this browser' : 'Sign out of this device', icon: 'action.sign-out', onSelect: () => { location.href = web ? 'new-device.html?state=web-return' : 'unlock.html?state=sign-out'; } }
       ], { label: 'Account', side: 'top' });
     }
 
@@ -296,7 +298,7 @@
         }
       });
       paint();
-      handle = popover(anchor, [h('div', { class: 'picker__search' }, input), list], { class: 'picker', label: 'New item', align: 'end' });
+      handle = popover(anchor, [h('div', { class: 'picker__search' }, input), list], { class: 'picker', label: 'New item', align: anchor === newButton ? 'end' : 'start' });
       return handle;
     }
 
@@ -656,11 +658,10 @@
         detail.focus();
       };
 
-      title.addEventListener('blur', () => {
-        const bad = !title.value.trim();
-        if (bad) title.setAttribute('aria-invalid', 'true');
-        else title.removeAttribute('aria-invalid');
-        titleField.querySelector('.field__error').hidden = !bad;
+      title.addEventListener('input', () => {
+        if (!title.value.trim()) return;
+        title.removeAttribute('aria-invalid');
+        titleField.querySelector('.field__error').hidden = true;
       });
 
       function addCustom(kind, label = '', value = '') {
@@ -966,7 +967,7 @@
     }
 
     render();
-    return { apply, showPage, setScope, get singleKeys() { return S.singleKeys; }, set singleKeys(on) { S.singleKeys = on; renderListHead(); } };
+    return { apply, showPage, setScope, get local() { return S.local; }, set local(on) { S.local = on; }, get singleKeys() { return S.singleKeys; }, set singleKeys(on) { S.singleKeys = on; renderListHead(); } };
   }
 
   window.Vault = { mount };
