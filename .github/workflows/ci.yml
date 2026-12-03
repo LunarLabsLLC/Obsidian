@@ -173,6 +173,8 @@ jobs:
       - name: Start S3-compatible servers for the blob store tests
         run: spikes/s9-server-data-layer/s3-servers.sh up >> "$GITHUB_ENV"
       - name: Test
+        env:
+          OBSIDIAN_TEST_PG_DUMP: docker exec ${{ job.services.postgres.id }} pg_dump -U postgres obsidian_test
         run: cargo test --workspace --locked
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
