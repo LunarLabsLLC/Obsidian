@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Obsidian S5</title>
+<link rel="stylesheet" href="style.css">
+<script src="app.js" defer></script>
+</head>
+<body>
+<main>
+<h1>Obsidian</h1>
+<form id="unlock">
+<label for="password">Master password</label>
+<input id="password" type="password" autocomplete="off" spellcheck="false" autofocus>
+<button type="submit">Unlock</button>
+</form>
+<p id="status" role="status"></p>
+<section id="vault" hidden>
+<h2 id="count"></h2>
+<button id="copy" type="button">Copy first password</button>
+<ul id="items" role="list" aria-label="Items"></ul>
+</section>
+</main>
+</body>
+</html>
