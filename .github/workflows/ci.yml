@@ -82,6 +82,7 @@ jobs:
     timeout-minutes: 5
     outputs:
       rust: ${{ steps.diff.outputs.rust }}
+      image: ${{ steps.diff.outputs.image }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -98,12 +99,16 @@ jobs:
           if [ "$EVENT" = pull_request ]; then base="$(git merge-base "$PR_BASE" HEAD || true)"; else base="$PUSH_BEFORE"; fi
           if [ -z "$base" ] || ! git cat-file -e "${base}^{commit}" 2>/dev/null; then
             echo "rust=true" >> "$GITHUB_OUTPUT"
+            echo "image=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           files="$(git diff --name-only "$base" HEAD)"
           rust=false
           if printf '%s\n' "$files" | grep -Eq '^(core/|server/|cli/|spec/|spikes/s9-server-data-layer/|Cargo\.(toml|lock)$|rust-toolchain\.toml$|deny(-bindgen)?\.toml$|\.github/workflows/ci\.yml$)'; then rust=true; fi
           echo "rust=$rust" >> "$GITHUB_OUTPUT"
+          image=false
+          if printf '%s\n' "$files" | grep -Eq '^(core/crates/|server/|deploy/docker/|cli/Cargo\.toml$|Cargo\.(toml|lock)$|trivy\.yaml$|\.trivyignore\.yaml$|\.github/workflows/ci\.yml$)'; then image=true; fi
+          echo "image=$image" >> "$GITHUB_OUTPUT"
 
   rust:
     needs: changes
@@ -267,6 +272,49 @@ jobs:
           core/crates/obsidian-wasm/build.sh setup
           core/crates/obsidian-wasm/build.sh strength
 
+  image:
+    needs: changes
+    if: needs.changes.outputs.image == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/trivy
+          key: trivy-db-${{ github.run_id }}
+          restore-keys: trivy-db-
+      - name: Install trivy
+        run: |
+          set -eu
+          cd "$RUNNER_TEMP"
+          base="https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VERSION}"
+          curl -fsSLO "$base/trivy_${TRIVY_VERSION}_Linux-64bit.tar.gz"
+          curl -fsSLO "$base/trivy_${TRIVY_VERSION}_checksums.txt"
+          grep " trivy_${TRIVY_VERSION}_Linux-64bit.tar.gz\$" "trivy_${TRIVY_VERSION}_checksums.txt" | sha256sum -c -
+          tar -xzf "trivy_${TRIVY_VERSION}_Linux-64bit.tar.gz" trivy
+          install -D -m 0755 trivy "$RUNNER_TEMP/bin/trivy"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+      - name: Build the server image
+        run: docker build -f deploy/docker/Dockerfile -t obsidian-server:ci .
+      - name: Check the image runs read-only and reports healthy
+        run: |
+          set -eu
+          docker run -d --name obsidian-ci --read-only --cap-drop ALL --security-opt no-new-privileges:true --tmpfs /tmp -e OBSIDIAN_PUBLIC_URL=http://127.0.0.1:8080 --health-interval 2s obsidian-server:ci
+          for _ in $(seq 30); do
+            if [ "$(docker inspect -f '{{.State.Health.Status}}' obsidian-ci)" = healthy ]; then
+              docker rm -f obsidian-ci
+              exit 0
+            fi
+            sleep 2
+          done
+          docker logs obsidian-ci
+          exit 1
+      - name: Trivy image scan
+        run: trivy image --config trivy.yaml obsidian-server:ci
+
   scan:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -379,7 +427,7 @@ jobs:
 
   ci-ok:
     if: always()
-    needs: [conventional-commits, secrets, changes, rust, wasm, scan]
+    needs: [conventional-commits, secrets, changes, rust, wasm, image, scan]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
