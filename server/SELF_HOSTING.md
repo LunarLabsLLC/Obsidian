@@ -4,7 +4,7 @@ This guide runs your own Obsidian sync server with Docker Compose: one container
 
 Obsidian is in early development. There are no published images or release binaries yet, so this guide builds the server image and the `obsidian` command-line client from source.
 
-Measured on 2026-12-03 by following this guide with the server build and container limited to 1 CPU and 1 GB of memory, and the client build to 1 CPU and 1 GB: 4 minutes 44 seconds from `git clone` to a healthy server (4 minutes 22 seconds of it building the image), and 7 minutes 50 seconds to a client signed up and synced (3 minutes 5 seconds of it building the client). Base images and crates were downloaded during the run over a fast connection.
+Measured on 2026-12-03 by following this guide with the server build and container limited to 1 CPU and 1 GB of memory, and the client build to 1 CPU and 1 GB: 4 minutes 43 seconds from `git clone` to a healthy server (4 minutes 21 seconds of it building the image), and 7 minutes 53 seconds to a client signed up and synced (3 minutes 9 seconds of it building the client). Base images and crates were downloaded during the run over a fast connection.
 
 ## What you need
 
