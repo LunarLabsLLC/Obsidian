@@ -3,6 +3,7 @@ use axum::response::{IntoResponse, Response};
 
 use super::cbor::Cbor;
 use super::wire::ErrorBody;
+use crate::store::busy;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ApiError {
@@ -64,6 +65,13 @@ impl From<sqlx::Error> for ApiError {
             .as_database_error()
             .and_then(|database| database.code())
             .map(|code| code.into_owned());
+        if busy(&error) {
+            tracing::warn!(
+                sqlstate = code.as_deref().unwrap_or("none"),
+                "database busy"
+            );
+            return Self::Busy;
+        }
         tracing::error!(
             sqlstate = code.as_deref().unwrap_or("none"),
             "database operation failed"

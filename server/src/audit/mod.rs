@@ -9,9 +9,11 @@ use tokio::sync::MutexGuard;
 use crate::AppState;
 use crate::state::timestamp;
 use crate::store::devices::DeviceId;
+use crate::store::{Dialect, begin_write};
 
 pub const AUDIT_HASH_LABEL: &str = "obsidian/v1/audit-log";
 pub const GENESIS_HASH: [u8; KEY_LEN] = [0; KEY_LEN];
+const CHAIN_LOCK: i64 = i64::from_be_bytes(*b"obsidian");
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Event {
@@ -52,10 +54,14 @@ pub struct Ledger<'a> {
 impl AppState {
     pub async fn ledger(&self) -> Result<Ledger<'_>, sqlx::Error> {
         let guard = self.ledger.lock().await;
-        Ok(Ledger {
-            _guard: guard,
-            tx: self.db.begin().await?,
-        })
+        let mut tx = begin_write(&self.db).await?;
+        if Dialect::of(&self.db) == Some(Dialect::Postgres) {
+            sqlx::query("SELECT pg_advisory_xact_lock($1)")
+                .bind(CHAIN_LOCK)
+                .execute(&mut *tx)
+                .await?;
+        }
+        Ok(Ledger { _guard: guard, tx })
     }
 }
 

@@ -102,8 +102,10 @@ impl IntoResponse for SyncFailure {
 
 impl From<sqlx::Error> for SyncFailure {
     fn from(error: sqlx::Error) -> Self {
-        let _ = ApiError::from(error);
-        Self::internal()
+        match ApiError::from(error) {
+            ApiError::Busy => Self::busy(),
+            _ => Self::internal(),
+        }
     }
 }
 

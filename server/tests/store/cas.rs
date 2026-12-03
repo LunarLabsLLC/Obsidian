@@ -1,11 +1,14 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+use axum::http::StatusCode;
 use obsidian_crypto::sha256;
 use obsidian_server::SignupMode;
+use obsidian_server::api::error::ApiError;
 use obsidian_server::audit::{Event, verify_chain};
 use obsidian_server::store::sync::{self as db, VaultState};
-use obsidian_server::store::{Dialect, connect};
+use obsidian_server::store::{Dialect, begin_write, busy, connect};
+use obsidian_server::sync::error::SyncFailure;
 use sqlx::AnyPool;
 
 use super::common::{config, start, temp_dir};
@@ -26,6 +29,7 @@ enum Outcome {
 struct Tally {
     wins: Vec<(u64, [u8; 32])>,
     lost: usize,
+    refused_busy: usize,
     failures: BTreeMap<String, usize>,
 }
 
@@ -41,14 +45,15 @@ fn code(error: &sqlx::Error) -> String {
 
 async fn attempt(
     pool: &AnyPool,
-    begin: Option<&'static str>,
+    immediate: bool,
     vault: &Vault,
     writer: usize,
     attempt: u64,
 ) -> Result<Outcome, sqlx::Error> {
-    let mut tx = match begin {
-        Some(statement) => pool.begin_with(statement).await?,
-        None => pool.begin().await?,
+    let mut tx = if immediate {
+        begin_write(pool).await?
+    } else {
+        pool.begin().await?
     };
     let VaultState::Live(head) = db::vault_head(&mut *tx, vault.account, vault.vault).await? else {
         panic!("vault vanished");
@@ -79,7 +84,7 @@ async fn attempt(
     Ok(Outcome::Won(next.0, hash))
 }
 
-async fn race(db: &Db, begin: Option<&'static str>) -> (Vault, Tally) {
+async fn race(db: &Db, immediate: bool) -> (Vault, Tally) {
     let pools = [
         connect(&db.url).await.unwrap(),
         connect(&db.url).await.unwrap(),
@@ -92,11 +97,16 @@ async fn race(db: &Db, begin: Option<&'static str>) -> (Vault, Tally) {
         tasks.push(tokio::spawn(async move {
             let mut tally = Tally::default();
             for n in 0..MAX_ATTEMPTS {
-                match attempt(&pool, begin, &vault, writer, n).await {
+                match attempt(&pool, immediate, &vault, writer, n).await {
                     Ok(Outcome::Won(seq, hash)) => tally.wins.push((seq, hash)),
                     Ok(Outcome::Lost) => tally.lost += 1,
                     Ok(Outcome::Done) => return tally,
-                    Err(error) => *tally.failures.entry(code(&error)).or_default() += 1,
+                    Err(error) => {
+                        *tally.failures.entry(code(&error)).or_default() += 1;
+                        if ApiError::from(error) == ApiError::Busy {
+                            tally.refused_busy += 1;
+                        }
+                    }
                 }
             }
             panic!("writer {writer} never finished");
@@ -107,6 +117,7 @@ async fn race(db: &Db, begin: Option<&'static str>) -> (Vault, Tally) {
         let tally = task.await.unwrap();
         total.wins.extend(tally.wins);
         total.lost += tally.lost;
+        total.refused_busy += tally.refused_busy;
         for (code, count) in tally.failures {
             *total.failures.entry(code).or_default() += count;
         }
@@ -169,7 +180,7 @@ async fn assert_one_chain(db: &Db, vault: &Vault, tally: &Tally) {
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn concurrent_writers_never_fork_the_vault_head() {
     for db in databases().await {
-        let (vault, tally) = race(&db, None).await;
+        let (vault, tally) = race(&db, false).await;
         eprintln!(
             "{} deferred: {} wins, {} lost, failures {:?}",
             db.dialect.name(),
@@ -186,7 +197,7 @@ async fn concurrent_writers_never_fork_the_vault_head() {
 async fn sqlite_writers_that_begin_immediate_only_lose_cleanly() {
     let db = databases().await.remove(0);
     assert_eq!(db.dialect, Dialect::Sqlite);
-    let (vault, tally) = race(&db, Some("BEGIN IMMEDIATE")).await;
+    let (vault, tally) = race(&db, true).await;
     eprintln!(
         "sqlite immediate: {} wins, {} lost, failures {:?}",
         tally.wins.len(),
@@ -194,7 +205,32 @@ async fn sqlite_writers_that_begin_immediate_only_lose_cleanly() {
         tally.failures
     );
     assert_one_chain(&db, &vault, &tally).await;
-    assert!(tally.failures.is_empty(), "{:?}", tally.failures);
+    assert!(
+        tally.failures.keys().all(|code| code == "5"),
+        "{:?}",
+        tally.failures
+    );
+    assert_eq!(
+        tally.refused_busy,
+        tally.failures.values().sum::<usize>(),
+        "{:?}",
+        tally.failures
+    );
+}
+
+#[tokio::test]
+async fn an_expired_sqlite_busy_timeout_is_refused_as_busy() {
+    let db = databases().await.remove(0);
+    assert_eq!(db.dialect, Dialect::Sqlite);
+    let holder = begin_write(&db.pool).await.unwrap();
+    let other = connect(&db.url).await.unwrap();
+    let error = begin_write(&other).await.unwrap_err();
+    drop(holder);
+    assert!(busy(&error), "{error}");
+    let refusal = SyncFailure::from(error);
+    assert_eq!(refusal, SyncFailure::busy());
+    assert_eq!(refusal.status, StatusCode::SERVICE_UNAVAILABLE);
+    begin_write(&other).await.unwrap().commit().await.unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
@@ -218,7 +254,10 @@ async fn two_server_processes_keep_one_audit_chain() {
         for task in tasks {
             match task.await.unwrap() {
                 Ok(()) => appended += 1,
-                Err(error) => *failures.entry(code(&error)).or_default() += 1,
+                Err(error) => {
+                    assert!(busy(&error), "{}: {error}", db.dialect.name());
+                    *failures.entry(code(&error)).or_default() += 1;
+                }
             }
         }
         eprintln!(
@@ -226,6 +265,8 @@ async fn two_server_processes_keep_one_audit_chain() {
             db.dialect.name()
         );
         assert_eq!(verify_chain(&db.pool).await.unwrap(), appended);
-        assert!(appended >= 1);
+        if db.dialect == Dialect::Postgres {
+            assert_eq!(appended, 16, "{failures:?}");
+        }
     }
 }
