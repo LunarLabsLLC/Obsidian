@@ -259,6 +259,15 @@ pub fn create_vault(
     Ok(Session::new(&http).create_vault(&mut client, store, name)?)
 }
 
+pub fn delete_vault(
+    store: &mut VaultStore,
+    vault: obsidian_vault::VaultId,
+    into_trash: bool,
+) -> Result<(), CliError> {
+    let (mut client, http) = linked(store)?;
+    Ok(Session::new(&http).delete_vault(&mut client, store, vault, into_trash)?)
+}
+
 pub fn sync(store: &mut VaultStore) -> Result<Reply, CliError> {
     let (mut client, http) = linked(store)?;
     Session::new(&http).sync(&mut client, store)?;

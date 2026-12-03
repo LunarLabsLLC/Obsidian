@@ -905,7 +905,13 @@ def rebuild_api_message(kind, fields):
             obj["receipt"] = unhex(fields["receipt_hex"])
         return encode(obj)
     if kind == "registry_append_request":
-        return encode({"v": fields["v"], "entries": [unhex(item) for item in fields["entries_hex"]]})
+        obj = {"v": fields["v"], "entries": [unhex(item) for item in fields["entries_hex"]]}
+        if "deleted" in fields:
+            obj["deleted"] = [
+                {"seq": pin["seq"], "hash": unhex(pin["hash_hex"]), "vault": unhex(pin["vault_hex"])}
+                for pin in fields["deleted"]
+            ]
+        return encode(obj)
     if kind == "heads_response":
         return encode({
             "v": fields["v"],

@@ -26,7 +26,7 @@ pub use api::{
 };
 pub use client::{Client, ClientRequest, Pull, PushOutcome, RequestStamp, VaultPush};
 pub use error::SyncError;
-pub use linked::{EpochRotation, IdentityRotation, VaultCreate};
+pub use linked::{EpochRotation, IdentityRotation, VaultCreate, VaultRemoval};
 pub use obsidian_vault::{
     CounterDrift, Hash, JTI_LEN, MAX_RECEIPT_LEN, RECEIPT_LABEL, Receipt, ReceiptVault,
     ServerReceipt, counter_drift,

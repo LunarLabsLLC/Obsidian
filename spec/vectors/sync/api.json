@@ -157,6 +157,12 @@
       "error": "non_canonical",
       "name": "registry_append_request: non-canonical unsorted map keys",
       "type": "registry_append_request"
+    },
+    {
+      "cbor_hex": "a361760167656e74726965738144a16161016764656c6574656481a36373657107646861736858209595959595959595959595959595959595959595959595959595959595959595657661756c74504d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d",
+      "error": "non_canonical",
+      "name": "registry_append_request: deleted pins in unsorted map keys",
+      "type": "registry_append_request"
     }
   ],
   "messages": [
@@ -267,6 +273,24 @@
         "v": 1
       },
       "name": "registry append request",
+      "type": "registry_append_request"
+    },
+    {
+      "cbor_hex": "a36176016764656c6574656481a36373657107646861736858209595959595959595959595959595959595959595959595959595959595959595657661756c74504d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d67656e74726965738144a1616101",
+      "fields": {
+        "deleted": [
+          {
+            "hash_hex": "9595959595959595959595959595959595959595959595959595959595959595",
+            "seq": 7,
+            "vault_hex": "4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d"
+          }
+        ],
+        "entries_hex": [
+          "a1616101"
+        ],
+        "v": 1
+      },
+      "name": "registry append request deleting a vault at its expected head",
       "type": "registry_append_request"
     },
     {

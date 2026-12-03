@@ -1,7 +1,8 @@
 use obsidian_crypto::{CryptoError, RecoveryKeyError};
 use obsidian_import::ImportError;
 use obsidian_otp::{SecretError, UriError};
-use obsidian_sync::{CounterDrift, SyncError};
+use obsidian_sync::session::SessionError;
+use obsidian_sync::{CounterDrift, SyncError, SyncErrorCode};
 use obsidian_vault::{EnvelopeError, VaultError};
 
 use crate::DeviceKeyError;
@@ -68,6 +69,8 @@ pub enum ObsidianError {
     Storage,
     #[error("this store has to rotate keys before it can be uploaded")]
     RotationRequired,
+    #[error("this store syncs with a server; make this change over sync")]
+    SyncRequired,
     #[error("the sync transport failed")]
     SyncTransport,
     #[error("the vault upload exceeds the inline sync limit")]
@@ -143,6 +146,7 @@ impl From<VaultError> for ObsidianError {
             | VaultError::Tampered => Self::Tampered,
             VaultError::CredentialRequired => Self::CredentialTooWeak,
             VaultError::RotationRequired | VaultError::LinkedRotation => Self::RotationRequired,
+            VaultError::LinkedChange => Self::SyncRequired,
             VaultError::NotEnrolled => Self::NotEnrolled,
             VaultError::NotFound => Self::NotFound,
             VaultError::PersonalVault
@@ -215,6 +219,21 @@ impl From<RecoveryKeyError> for ObsidianError {
             RecoveryKeyError::InvalidCharacter | RecoveryKeyError::InvalidLength => {
                 Self::InvalidInput
             }
+        }
+    }
+}
+
+impl From<SessionError> for ObsidianError {
+    fn from(error: SessionError) -> Self {
+        match error {
+            SessionError::Sync(error) => error.into(),
+            SessionError::Refused {
+                code: Some(SyncErrorCode::HeadMoved | SyncErrorCode::EpochRequired),
+                ..
+            }
+            | SessionError::Contended => Self::SyncHeadMoved,
+            SessionError::Refused { status, .. } => Self::SyncHttp { status },
+            SessionError::Unreachable => Self::SyncTransport,
         }
     }
 }

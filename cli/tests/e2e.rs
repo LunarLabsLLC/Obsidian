@@ -604,7 +604,8 @@ fn two_devices_sync_through_the_server_on_postgres() {
     two_devices_sync(&Server::start(Some(base.clone())));
     linked_password_change(&Server::start(Some(base.clone())));
     linked_secret_key_rotation(&Server::start(Some(base.clone())));
-    linked_key_rotation(&Server::start(Some(base)));
+    linked_key_rotation(&Server::start(Some(base.clone())));
+    linked_vault_delete(&Server::start(Some(base)));
 }
 
 const NEW_PASSWORD: &str = "a different demo password";
@@ -876,4 +877,61 @@ fn linked_key_rotation(server: &Server) {
 #[test]
 fn a_linked_key_rotation_reaches_every_device_on_sqlite() {
     linked_key_rotation(&Server::start(None));
+}
+
+fn linked_vault_delete(server: &Server) {
+    let (a, b, secret_key) = linked_pair(server);
+    a.json(
+        &["--password-stdin", "vault", "create", "Work"],
+        &format!("{PASSWORD}\n"),
+    );
+    a.with_password(
+        &[
+            "item",
+            "add",
+            "--vault",
+            "Work",
+            "--title",
+            "canary-work-delete-7d3a",
+        ],
+        "",
+    );
+    a.with_password(&["sync"], "");
+    b.with_password(&["sync"], "");
+    let c = signed_in(server, PASSWORD, &secret_key);
+    assert_eq!(vaults_with(&c, PASSWORD).len(), 2);
+    b.with_password(
+        &[
+            "item",
+            "add",
+            "--vault",
+            "Work",
+            "--title",
+            "canary-offline-in-work-2f91",
+        ],
+        "",
+    );
+    let deleted = a.json(
+        &["--password-stdin", "vault", "delete", "Work"],
+        &format!("{PASSWORD}\n"),
+    );
+    assert!(deleted["deleted"].is_string());
+    for home in [&b, &c, &a] {
+        home.with_password(&["sync"], "");
+    }
+    for home in [&a, &b, &c] {
+        let vaults = vaults_with(home, PASSWORD);
+        assert_eq!(vaults.len(), 1, "{vaults:?}");
+        assert!(!vaults.contains(&"Work".to_owned()));
+        let titles = titles(home);
+        for canary in ["canary-work-delete-7d3a", "canary-offline-in-work-2f91"] {
+            assert!(titles.contains(&canary.to_owned()), "{canary} {titles:?}");
+        }
+        assert_eq!(titles, self::titles(&a));
+    }
+}
+
+#[test]
+fn a_linked_vault_delete_reaches_every_device_on_sqlite() {
+    linked_vault_delete(&Server::start(None));
 }

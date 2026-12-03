@@ -1,6 +1,9 @@
 use std::collections::BTreeSet;
 
 use super::*;
+use obsidian_sync::session::{
+    HttpRequest, HttpResponse, PROOF_HEADER, Session as SyncSession, SessionError, Transport,
+};
 use obsidian_sync::{
     Client, ClientRequest, CommitsReadResponse, HttpMethod, MAX_COMMIT_REQUEST_LEN, MAX_INVITE_LEN,
     MAX_RECORDS_PER_VAULT, PairingBootstrap, PendingPairing, PushOutcome, RegistryResponse,
@@ -60,8 +63,12 @@ pub struct SyncResponse {
 impl SyncResponse {
     fn head_moved(&self) -> bool {
         self.status == 409
-            && SyncErrorBody::from_cbor(&self.body)
-                .is_ok_and(|body| body.error == SyncErrorCode::HeadMoved)
+            && SyncErrorBody::from_cbor(&self.body).is_ok_and(|body| {
+                matches!(
+                    body.error,
+                    SyncErrorCode::HeadMoved | SyncErrorCode::EpochRequired
+                )
+            })
     }
 
     fn body_for(&self, statuses: &[u16]) -> Result<&[u8], ObsidianError> {
@@ -570,7 +577,68 @@ impl ObsidianStore {
     }
 }
 
+pub(super) struct LinkedWire<'a> {
+    store: &'a ObsidianStore,
+    transport: &'a dyn SyncTransport,
+    failure: Option<ObsidianError>,
+}
+
+impl Transport for LinkedWire<'_> {
+    fn send(&mut self, request: HttpRequest) -> Result<HttpResponse, SessionError> {
+        let proof = request
+            .headers
+            .iter()
+            .find(|(name, _)| *name == PROOF_HEADER)
+            .map(|(_, value)| value.clone());
+        let request = SyncRequest {
+            method: if request.method == HttpMethod::Post {
+                SyncMethod::Post
+            } else {
+                SyncMethod::Get
+            },
+            url: request.url,
+            body: request.body,
+            proof,
+            mailbox_read_secret: None,
+        };
+        match self.store.send_sync(self.transport, request) {
+            Ok(response) => Ok(HttpResponse {
+                status: response.status,
+                body: response.body,
+            }),
+            Err(error) => {
+                self.failure = Some(error);
+                Err(SessionError::Unreachable)
+            }
+        }
+    }
+}
+
 impl ObsidianStore {
+    pub(super) fn over_sync<T>(
+        &self,
+        store: &mut VaultStore,
+        transport: &dyn SyncTransport,
+        run: impl FnOnce(
+            &mut SyncSession<LinkedWire<'_>>,
+            &mut Client,
+            &mut VaultStore,
+        ) -> Result<T, SessionError>,
+    ) -> Result<T, ObsidianError> {
+        let mut client = Client::open(store)?;
+        let mut session = SyncSession::new(LinkedWire {
+            store: self,
+            transport,
+            failure: None,
+        });
+        run(&mut session, &mut client, store).map_err(|error| {
+            match (error, session.transport.failure.take()) {
+                (SessionError::Unreachable, Some(failure)) => failure,
+                (error, _) => error.into(),
+            }
+        })
+    }
+
     fn send_sync(
         &self,
         transport: &dyn SyncTransport,
@@ -670,6 +738,10 @@ impl ObsidianStore {
                     Err(obsidian_sync::SyncError::HeadAdvanced) => continue 'retry,
                     result => result?,
                 }
+            }
+            if let Some(request) = pull.epoch(&signer, stamp()?)? {
+                let response = self.send_sync(transport, (&request).into())?;
+                pull.accept_epoch(&request, response.body_for(&[200])?)?;
             }
             for vault in pull.vault_ids().collect::<Vec<_>>() {
                 while let Some(request) = pull.vault(&signer, vault, stamp()?)? {

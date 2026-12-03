@@ -1093,6 +1093,9 @@ impl VaultStore {
         receipt_bytes: &[u8],
         scope: SyncScope,
     ) -> Result<(), VaultError> {
+        if matches!(scope, SyncScope::Pull) {
+            self.rescue_unsent(&state.registry)?;
+        }
         let local = self.sync_state()?;
         let base = self.read_sync_checkpoint(local.clone())?;
         let registration_pin = matches!(scope, SyncScope::Registration)
@@ -1322,7 +1325,9 @@ impl VaultStore {
         }
         if matches!(scope, SyncScope::Pull) {
             for id in base.vault_ids().filter(|id| !next.vaults.contains_key(id)) {
-                if base.receipt(id).is_none() || local.vault_head(id) != base.vault_head(id) {
+                if base.receipt(id).is_none()
+                    || (local.vault_head(id) != base.vault_head(id) && self.holds_unsent(id))
+                {
                     return Err(VaultError::Stale);
                 }
                 let state = self.vaults.get(&id).ok_or(VaultError::NotFound)?;
@@ -1423,6 +1428,13 @@ impl VaultStore {
         }
         for id in acknowledged {
             db::clear_outbox(&tx, *id)?;
+        }
+        if matches!(scope, SyncScope::Pull)
+            && self
+                .pending_vault()?
+                .is_some_and(|pending| next.vaults.contains_key(&pending.vault))
+        {
+            db::delete_slot(&tx, PENDING_VAULT_SLOT)?;
         }
         db::put_slot(&tx, SYNC_SLOT, bytes)?;
         db::put_authenticated_time(&tx, authenticated)?;

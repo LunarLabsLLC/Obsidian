@@ -7,7 +7,7 @@ use crate::session::HttpRequest;
 use crate::{
     Client, ClientRequest, CommitWriteRequest, CommitWriteResponse, EpochVault, EpochWriteRequest,
     EpochWriteResponse, HttpMethod, RegistryAppendRequest, RegistryAppendResponse,
-    RegistryResponse, RequestProof, RequestStamp, SyncError,
+    RegistryResponse, RequestProof, RequestStamp, SyncError, VaultPin,
 };
 
 pub struct VaultCreate {
@@ -78,6 +78,54 @@ impl VaultCreate {
     }
 }
 
+pub struct VaultRemoval {
+    request: ClientRequest,
+    candidate: SyncState,
+}
+
+impl VaultRemoval {
+    pub fn prepare(
+        client: &Client,
+        store: &VaultStore,
+        vault: VaultId,
+        stamp: RequestStamp,
+    ) -> Result<Self, SyncError> {
+        if client.needs_pull {
+            return Err(SyncError::StaleResponse);
+        }
+        let entry = store.prepare_vault_delete(client.state(), vault)?;
+        let (seq, hash, _) = client
+            .state()
+            .vault_head(vault)
+            .ok_or(SyncError::MissingVault)?;
+        let mut candidate = client.state().clone();
+        candidate.receive_registry(std::slice::from_ref(&entry))?;
+        let body = RegistryAppendRequest {
+            entries: vec![entry],
+            deleted: vec![VaultPin { vault, seq, hash }],
+        }
+        .to_cbor()?;
+        let request = client.request(
+            Some(&store.sync_signer()?),
+            Operation::DeleteVault(vault),
+            "/registry",
+            stamp,
+            body,
+        )?;
+        Ok(Self { request, candidate })
+    }
+
+    pub fn request(&self) -> &ClientRequest {
+        &self.request
+    }
+
+    pub fn accept(&self, client: &Client, response: &[u8]) -> Result<(), SyncError> {
+        let receipt = RegistryAppendResponse::from_cbor(response)?.parsed_receipt()?;
+        client.verify_receipt(&self.request, &receipt)?;
+        exact_head(self.candidate.registry_head(), receipt.registry)
+    }
+}
+
 pub struct IdentityRotation {
     request: ClientRequest,
     candidate: SyncState,
@@ -100,6 +148,7 @@ impl IdentityRotation {
         candidate.receive_registry(pending.entries())?;
         let body = RegistryAppendRequest {
             entries: pending.entries().to_vec(),
+            deleted: Vec::new(),
         }
         .to_cbor()?;
         let request = client.request(

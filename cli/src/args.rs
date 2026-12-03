@@ -40,7 +40,7 @@ pub enum Command {
     Server(ServerCommand),
     #[command(about = "Pull and push changes with the linked server")]
     Sync,
-    #[command(subcommand, about = "Create and list vaults")]
+    #[command(subcommand, about = "Create, list and delete vaults")]
     Vault(VaultCommand),
     #[command(subcommand, about = "Add, read, change and delete items")]
     Item(ItemCommand),
@@ -154,8 +154,16 @@ pub enum ServerCommand {
 
 #[derive(Subcommand)]
 pub enum VaultCommand {
-    Create { name: String },
+    Create {
+        name: String,
+    },
     List,
+    #[command(about = "Delete a vault and move its items into the personal vault")]
+    Delete {
+        vault: String,
+        #[arg(long, help = "Put the moved items in the trash")]
+        trash: bool,
+    },
 }
 
 #[derive(Args)]

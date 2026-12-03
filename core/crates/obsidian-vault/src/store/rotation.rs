@@ -366,8 +366,7 @@ impl VaultStore {
     }
 
     pub(super) fn linked_refused(&self) -> Result<(), VaultError> {
-        if self.linked_server().is_some() && db::slot(&self.connection, super::SYNC_SLOT)?.is_some()
-        {
+        if self.syncs_registry()? {
             Err(VaultError::LinkedRotation)
         } else {
             Ok(())
@@ -774,7 +773,10 @@ impl VaultStore {
             recovery_public = Some(public);
             recovery_displayed = true;
         }
-        let (fresh, identity) = self.identity_changes(&mut registry, seals.via, true)?;
+        if let Some(error) = self.read_only {
+            return Err(error);
+        }
+        let (fresh, identity) = self.fresh_identity(&mut registry, seals.via)?;
         let fresh = fresh.ok_or(VaultError::InvalidField)?;
         entries.extend(identity.into_iter().filter_map(|change| match change {
             Change::Registry(entry) => Some(entry),

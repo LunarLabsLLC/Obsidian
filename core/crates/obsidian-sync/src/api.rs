@@ -285,6 +285,7 @@ impl RegistryResponse {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RegistryAppendRequest {
     pub entries: Vec<Vec<u8>>,
+    pub deleted: Vec<VaultPin>,
 }
 
 impl RegistryAppendRequest {
@@ -292,6 +293,12 @@ impl RegistryAppendRequest {
         validate_registry_entries(&self.entries, false)?;
         let bytes = encode(&WireRegistryAppendRequest {
             v: WIRE_VERSION,
+            deleted: self
+                .deleted
+                .iter()
+                .copied()
+                .map(WireVaultPin::from_pin)
+                .collect(),
             entries: self.entries.iter().cloned().map(ByteBuf::from).collect(),
         });
         if bytes.len() > MAX_COMMIT_REQUEST_LEN {
@@ -307,6 +314,11 @@ impl RegistryAppendRequest {
         }
         let request = Self {
             entries: wire.entries.into_iter().map(ByteBuf::into_vec).collect(),
+            deleted: wire
+                .deleted
+                .into_iter()
+                .map(WireVaultPin::into_pin)
+                .collect(),
         };
         validate_registry_entries(&request.entries, false)?;
         Ok(request)
@@ -1365,6 +1377,8 @@ struct WireRegistryResponse {
 #[serde(deny_unknown_fields)]
 struct WireRegistryAppendRequest {
     v: u64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    deleted: Vec<WireVaultPin>,
     entries: Vec<ByteBuf>,
 }
 

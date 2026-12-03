@@ -42,6 +42,7 @@ pub(crate) enum Operation {
     UploadChunk(VaultId, usize),
     WriteVault(VaultId),
     CreateVault(VaultId),
+    DeleteVault(VaultId),
     RotateIdentity,
     RotateEpoch,
     ReadEpoch(u64),
@@ -515,6 +516,7 @@ impl Client {
             | Operation::UploadChunk(..)
             | Operation::WriteVault(_)
             | Operation::CreateVault(_)
+            | Operation::DeleteVault(_)
             | Operation::RotateIdentity
             | Operation::RotateEpoch
             | Operation::PairingAppend

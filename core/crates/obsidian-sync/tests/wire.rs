@@ -459,6 +459,7 @@ fn api_messages_round_trip_and_enforce_caps() {
 
     let reg_append = RegistryAppendRequest {
         entries: vec![vec![1, 2, 3]],
+        deleted: Vec::new(),
     };
     assert_eq!(
         RegistryAppendRequest::from_cbor(&reg_append.to_cbor().unwrap()).unwrap(),

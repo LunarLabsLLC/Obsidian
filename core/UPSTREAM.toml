@@ -231,6 +231,13 @@ change = "key rotation over sync: a linked store refuses local rotate_keys with 
 vectors = ["vault/pending-rotation.json: new, checked by spec/tools/check_vectors.py", "sync/api.json: epoch write request and epoch blob response, checked by spec/tools/check_vectors.py"]
 reason = "issue #78; ADR 0003 implementation notes (CLI sign-in and sync)"
 
+[[diverged]]
+date = "2026-12-02"
+crates = ["obsidian-vault", "obsidian-sync", "obsidian-ffi"]
+change = "device identity, vault create and vault delete on a linked store go over sync: identity_changes returns RotationRequired on a linked store unless the rotation landed, and with_landed_identity lets set_device_key or set_master_password install the pending identity the server accepted; an identity upgrade that needs a rotation no longer makes a linked store read-only at unlock; apply refuses a local vault-add or vault-delete on a linked store with the new LinkedChange error; delete_vault gained empty_vault and prepare_vault_delete, a pull that removes a vault first copies every unsent live item of it into the personal vault under a fresh id, and the pending-vault slot is deleted once a pull installs that vault; RegistryAppendRequest gained an optional deleted list of vault pins; obsidian-sync gained VaultRemoval, Session::delete_vault and rotate_identity_then; obsidian-ffi enrol_device, set_master_password, create_vault and delete_vault take an optional SyncTransport and run over sync on a linked store, pull_sync fetches the epoch blob, a 409 epoch-required counts as head-moved, LinkedChange maps to the new SyncRequired error"
+vectors = ["sync/api.json: registry append request deleting a vault and an unsorted-keys refusal, checked by spec/tools/check_vectors.py"]
+reason = "issue #90; ADR 0003 implementation notes (CLI sign-in and sync)"
+
 [fuzz]
 ported = [
   "backup_decode",

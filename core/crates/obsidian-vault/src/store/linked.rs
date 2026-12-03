@@ -178,6 +178,30 @@ impl VaultStore {
         })
     }
 
+    pub fn prepare_vault_delete(
+        &self,
+        state: &SyncState,
+        vault: VaultId,
+    ) -> Result<Vec<u8>, VaultError> {
+        self.linked_state(state)?;
+        if vault == self.registry.personal() {
+            return Err(VaultError::PersonalVault);
+        }
+        let held = self.personal_state(vault)?;
+        if !held.entries.is_empty()
+            || !held.folders.is_empty()
+            || self.sync_state()?.vault_head(vault) != state.vault_head(vault)
+        {
+            return Err(VaultError::Stale);
+        }
+        let mut registry = self.registry.clone();
+        registry.append(
+            EntryKind::VaultDelete { vault },
+            Signer::Device(self.device),
+            &[&self.signer],
+        )
+    }
+
     pub fn pending_vault(&self) -> Result<Option<ReceiptVault>, VaultError> {
         let Some(pending) = db::slot(&self.connection, PENDING_VAULT_SLOT)? else {
             return Ok(None);
@@ -212,8 +236,7 @@ impl VaultStore {
             return Err(VaultError::RotationRequired);
         }
         let mut registry = self.registry.clone();
-        let (fresh, changes) =
-            self.identity_changes(&mut registry, Via::PasswordCredential, true)?;
+        let (fresh, changes) = self.fresh_identity(&mut registry, Via::PasswordCredential)?;
         let fresh = fresh.ok_or(VaultError::InvalidField)?;
         let entries: Vec<Vec<u8>> = changes
             .into_iter()
@@ -282,7 +305,10 @@ impl VaultStore {
         Ok(())
     }
 
-    fn open_pending(&self, sealed: &[u8]) -> Result<(Identity, Vec<Vec<u8>>), VaultError> {
+    pub(super) fn open_pending(
+        &self,
+        sealed: &[u8],
+    ) -> Result<(Identity, Vec<Vec<u8>>), VaultError> {
         let (identity, entries) =
             open_pending_identity(&self.user_key, self.registry.account(), self.store, sealed)?;
         let decoded = entries

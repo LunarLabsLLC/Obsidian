@@ -48,6 +48,8 @@ pub enum VaultError {
     RotationRequired,
     #[error("this store syncs with a server; rotate its keys over sync")]
     LinkedRotation,
+    #[error("this store syncs with a server; make this change over sync")]
+    LinkedChange,
     #[error("a vault store already exists at this path")]
     AlreadyExists,
     #[error("the vault storage failed")]

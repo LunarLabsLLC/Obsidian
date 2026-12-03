@@ -39,6 +39,7 @@ impl SignInSetup {
                 error => error.into(),
             })?;
         let body = RegistryAppendRequest {
+            deleted: Vec::new(),
             entries: vec![
                 candidate
                     .registry_entries()
@@ -188,6 +189,7 @@ impl SignIn {
             qr.dek_pub(),
         )?;
         let body = RegistryAppendRequest {
+            deleted: Vec::new(),
             entries: vec![
                 state
                     .registry_entries()

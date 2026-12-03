@@ -49,6 +49,20 @@ pub fn execute(
                 json!({"id": hex(id.0), "name": name}),
             ))
         }
+        Command::Vault(VaultCommand::Delete {
+            vault: wanted,
+            trash,
+        }) => {
+            let id = vault(store, Some(wanted))?;
+            match store.linked_server() {
+                Some(_) => server::delete_vault(store, id, *trash)?,
+                None => store.delete_vault(id, *trash)?,
+            }
+            Ok(Reply::new(
+                format!("Deleted vault {wanted}; its items are in the personal vault\n"),
+                json!({"deleted": hex(id.0)}),
+            ))
+        }
         Command::Vault(VaultCommand::List) => {
             let vaults: Vec<_> = store
                 .vaults()

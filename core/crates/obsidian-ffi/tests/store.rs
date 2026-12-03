@@ -160,6 +160,7 @@ fn a_password_unlock_re_enrols_a_device_store_and_is_otherwise_not_enrolled() {
             false,
             None,
             None,
+            None,
         )
         .unwrap();
     store.lock();
@@ -167,25 +168,25 @@ fn a_password_unlock_re_enrols_a_device_store_and_is_otherwise_not_enrolled() {
     assert!(!store.needs_device_enrolment().unwrap());
     let replacement = TestKey::new(Ok(ProtectionLevel::Tee));
     assert_eq!(
-        store.enrol_device(wrapping(&replacement), None).err(),
+        store.enrol_device(wrapping(&replacement), None, None).err(),
         Some(ObsidianError::CredentialTooWeak)
     );
     store
-        .enrol_device(wrapping(&replacement), Some(password_credential()))
+        .enrol_device(wrapping(&replacement), Some(password_credential()), None)
         .unwrap();
-    store.create_vault("Work".to_owned()).unwrap();
+    store.create_vault("Work".to_owned(), None).unwrap();
     store.lock();
     store.unlock(recovery()).unwrap();
     let other = TestKey::new(Ok(ProtectionLevel::Tee));
-    store.enrol_device(wrapping(&other), None).unwrap();
+    store.enrol_device(wrapping(&other), None, None).unwrap();
     store.lock();
     store.unlock(password_credential()).unwrap();
     assert_eq!(
-        store.enrol_device(wrapping(&replacement), None).err(),
+        store.enrol_device(wrapping(&replacement), None, None).err(),
         Some(ObsidianError::NotEnrolled)
     );
     assert_eq!(
-        store.create_vault("Other".to_owned()).err(),
+        store.create_vault("Other".to_owned(), None).err(),
         Some(ObsidianError::NotEnrolled)
     );
 }
@@ -499,6 +500,7 @@ fn a_device_key_that_does_not_round_trip_is_never_enrolled() {
                 DeviceKey::Wrapping {
                     key: unwrap_fails.clone()
                 },
+                None,
                 None
             )
             .err(),
@@ -510,7 +512,8 @@ fn a_device_key_that_does_not_round_trip_is_never_enrolled() {
                 DeviceKey::Wrapping {
                     key: unwrap_fails.clone()
                 },
-                Some(password_credential())
+                Some(password_credential()),
+                None
             )
             .is_err()
     );
@@ -518,7 +521,8 @@ fn a_device_key_that_does_not_round_trip_is_never_enrolled() {
         store
             .enrol_device(
                 DeviceKey::Agreement { key: mismatched },
-                Some(password_credential())
+                Some(password_credential()),
+                None
             )
             .is_err()
     );
@@ -731,6 +735,7 @@ fn setting_a_master_password_needs_a_verified_credential() {
                 PasswordProfile::Constrained,
                 false,
                 None,
+                None,
                 None
             )
             .err(),
@@ -746,6 +751,7 @@ fn setting_a_master_password_needs_a_verified_credential() {
                 PasswordProfile::Constrained,
                 false,
                 None,
+                None,
                 None
             )
             .err(),
@@ -760,6 +766,7 @@ fn setting_a_master_password_needs_a_verified_credential() {
             false,
             None,
             None,
+            None,
         )
         .unwrap();
     assert_eq!(
@@ -771,6 +778,7 @@ fn setting_a_master_password_needs_a_verified_credential() {
                 password(),
                 PasswordProfile::Constrained,
                 false,
+                None,
                 None,
                 None
             )
@@ -815,6 +823,7 @@ fn setting_a_master_password_needs_a_verified_credential() {
                 PasswordProfile::Constrained,
                 false,
                 None,
+                None,
                 None
             )
             .err(),
@@ -841,6 +850,7 @@ fn a_weak_master_password_is_refused_before_any_prompt() {
                 PasswordProfile::Constrained,
                 false,
                 None,
+                None,
                 None
             )
             .err(),
@@ -853,6 +863,7 @@ fn a_weak_master_password_is_refused_before_any_prompt() {
                 b"long master password".to_vec().into(),
                 PasswordProfile::Constrained,
                 false,
+                None,
                 None,
                 None
             )
@@ -879,6 +890,7 @@ fn a_master_password_that_may_have_leaked_rotates_with_the_recovery_key() {
             false,
             None,
             None,
+            None,
         )
         .unwrap();
     let leaked = |recovery: Option<SecretBytes>| {
@@ -888,6 +900,7 @@ fn a_master_password_that_may_have_leaked_rotates_with_the_recovery_key() {
             PasswordProfile::Constrained,
             true,
             recovery,
+            None,
             None,
         )
     };
@@ -935,6 +948,7 @@ fn a_keyring_store_changes_its_master_password_with_the_device_key_passed_separa
             false,
             None,
             None,
+            None,
         )
         .unwrap();
     let change = |may_have_leaked: bool, key: Option<DeviceKey>| {
@@ -945,6 +959,7 @@ fn a_keyring_store_changes_its_master_password_with_the_device_key_passed_separa
             may_have_leaked,
             Some(recovery_key.grouped().into_bytes().into()),
             key,
+            None,
         )
     };
     assert_eq!(
@@ -977,6 +992,7 @@ fn a_replacement_recovery_key_confirms_only_with_the_master_password_and_after_a
             password(),
             PasswordProfile::Constrained,
             false,
+            None,
             None,
             None,
         )
@@ -1043,6 +1059,7 @@ fn a_rotation_that_drops_the_master_password_reports_it() {
             b"long master password".to_vec().into(),
             PasswordProfile::Constrained,
             false,
+            None,
             None,
             None,
         )
@@ -1577,6 +1594,19 @@ fn sync_retries_after_http_413_and_pairing_preserves_scan_after_wrong_credential
     assert!(!*pushed.lock().unwrap());
     store.sync_now(transport.clone()).unwrap();
     assert!(store.sync_status().unwrap().registered);
+    assert_eq!(
+        store.create_vault("Local only".to_owned(), None),
+        Err(ObsidianError::SyncRequired)
+    );
+    assert_eq!(
+        store.enrol_device(
+            wrapping(&TestKey::new(Ok(ProtectionLevel::Tee))),
+            Some(password_credential()),
+            None
+        ),
+        Err(ObsidianError::RotationRequired)
+    );
+    assert_eq!(store.vaults().unwrap().len(), 1);
 
     let offer = pairing_offer(SYNC_SERVER.to_owned()).unwrap();
     let scan = store.pairing_scan(offer.qr().unwrap()).unwrap();

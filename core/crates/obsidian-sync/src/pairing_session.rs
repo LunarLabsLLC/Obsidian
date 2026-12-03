@@ -195,6 +195,7 @@ impl PairingScan {
             }
             .to_cbor()?;
             let body = RegistryAppendRequest {
+                deleted: Vec::new(),
                 entries: vec![
                     candidate
                         .registry_entries()

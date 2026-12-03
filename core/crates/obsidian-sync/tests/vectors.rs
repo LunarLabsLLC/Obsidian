@@ -1346,6 +1346,13 @@ struct RawSyncErrorWithExtra {
 }
 
 #[derive(Serialize)]
+struct UnsortedRegistryDelete {
+    v: u64,
+    entries: Vec<ByteBuf>,
+    deleted: Vec<RawVaultPin>,
+}
+
+#[derive(Serialize)]
 struct UnsortedRegistryAppend {
     entries: Vec<ByteBuf>,
     v: u64,
@@ -1417,6 +1424,15 @@ fn render_api() -> Value {
     };
     let registry_append = RegistryAppendRequest {
         entries: vec![entry_bytes.clone()],
+        deleted: Vec::new(),
+    };
+    let registry_delete = RegistryAppendRequest {
+        entries: vec![entry_bytes.clone()],
+        deleted: vec![VaultPin {
+            vault: VaultId([0x4d; ID_LEN]),
+            seq: 7,
+            hash: [0x95; 32],
+        }],
     };
     let registry_append_resp = RegistryAppendResponse {
         receipt: receipt_bytes.clone(),
@@ -1629,6 +1645,20 @@ fn render_api() -> Value {
                 "entries_hex": [&entry_hex],
             },
             "cbor_hex": hex::encode(registry_append.to_cbor().unwrap()),
+        }),
+        json!({
+            "name": "registry append request deleting a vault at its expected head",
+            "type": "registry_append_request",
+            "fields": {
+                "v": 1,
+                "deleted": [{
+                    "seq": 7,
+                    "hash_hex": hex::encode([0x95u8; 32]),
+                    "vault_hex": hex::encode([0x4du8; ID_LEN]),
+                }],
+                "entries_hex": [&entry_hex],
+            },
+            "cbor_hex": hex::encode(registry_delete.to_cbor().unwrap()),
         }),
         json!({
             "name": "registry append response",
@@ -2262,8 +2292,22 @@ fn render_api() -> Value {
             "registry_append_request: non-canonical unsorted map keys",
             "registry_append_request",
             cbor::encode(&UnsortedRegistryAppend {
-                entries: vec![ByteBuf::from(entry_bytes)],
+                entries: vec![ByteBuf::from(entry_bytes.clone())],
                 v: 1,
+            }),
+            "non_canonical",
+        ),
+        fail(
+            "registry_append_request: deleted pins in unsorted map keys",
+            "registry_append_request",
+            cbor::encode(&UnsortedRegistryDelete {
+                v: 1,
+                entries: vec![ByteBuf::from(entry_bytes)],
+                deleted: vec![RawVaultPin {
+                    seq: 7,
+                    hash: ByteArray::new([0x95; 32]),
+                    vault: ByteArray::new([0x4d; ID_LEN]),
+                }],
             }),
             "non_canonical",
         ),
