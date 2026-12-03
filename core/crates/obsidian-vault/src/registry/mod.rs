@@ -879,6 +879,12 @@ impl Registry {
             .map(|record| record.key)
     }
 
+    pub(crate) fn device_keys(&self) -> impl Iterator<Item = (DeviceId, VerifyingKey, bool)> + '_ {
+        self.devices
+            .iter()
+            .map(|(device, record)| (*device, record.key, record.removed.is_none()))
+    }
+
     pub(crate) fn active_devices(&self) -> impl Iterator<Item = DeviceId> + '_ {
         self.devices
             .iter()

@@ -9,6 +9,7 @@ mod merge;
 mod model;
 mod receipt;
 mod registry;
+pub mod relay;
 mod store;
 
 pub use backup::{
