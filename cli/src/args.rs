@@ -1,4 +1,5 @@
 use clap::{Args, Parser, Subcommand};
+use obsidian_generator::{PassphraseOptions, PasswordOptions, UsernameOptions};
 
 #[derive(Parser)]
 #[command(name = "obsidian", version, about = "Obsidian local vault")]
@@ -45,8 +46,13 @@ pub enum Command {
         #[arg(long, help = "Copy the code to the clipboard")]
         copy: bool,
     },
-    #[command(about = "Generate a password")]
-    Generate,
+    #[command(about = "Generate a password, passphrase or username")]
+    Generate {
+        #[arg(long, global = true, help = "Copy the result to the clipboard")]
+        copy: bool,
+        #[command(subcommand)]
+        kind: GenerateCommand,
+    },
     #[command(name = "__agent", hide = true)]
     Agent {
         #[arg(long)]
@@ -56,6 +62,54 @@ pub enum Command {
     ClearClipboard {
         #[arg(long)]
         after: u64,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum GenerateCommand {
+    #[command(about = "A random password from the selected character classes")]
+    Password {
+        #[arg(long, default_value_t = PasswordOptions::default().length)]
+        length: usize,
+        #[arg(long)]
+        no_lowercase: bool,
+        #[arg(long)]
+        no_uppercase: bool,
+        #[arg(long)]
+        no_digits: bool,
+        #[arg(long)]
+        no_symbols: bool,
+        #[arg(long, help = "Leave out characters that look alike, such as 0 and O")]
+        exclude_ambiguous: bool,
+        #[arg(
+            long,
+            default_value = "",
+            hide_default_value = true,
+            help = "Leave out these characters"
+        )]
+        exclude: String,
+        #[arg(long, help = "Do not require one character from each selected class")]
+        any_class: bool,
+    },
+    #[command(about = "Random words from the EFF long wordlist")]
+    Passphrase {
+        #[arg(long, default_value_t = PassphraseOptions::default().words)]
+        words: usize,
+        #[arg(long, default_value_t = PassphraseOptions::default().separator)]
+        separator: String,
+        #[arg(long)]
+        capitalize: bool,
+        #[arg(long, help = "Add a digit to one of the words")]
+        include_digit: bool,
+    },
+    #[command(about = "Random words followed by digits")]
+    Username {
+        #[arg(long, default_value_t = UsernameOptions::default().words)]
+        words: usize,
+        #[arg(long)]
+        capitalize: bool,
+        #[arg(long, default_value_t = UsernameOptions::default().digits)]
+        digits: usize,
     },
 }
 

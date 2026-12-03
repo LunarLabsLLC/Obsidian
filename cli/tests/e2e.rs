@@ -157,6 +157,55 @@ fn init_shows_the_kit_once_and_keeps_the_secret_key_private() {
 }
 
 #[test]
+fn generate_needs_no_vault_and_reports_strength() {
+    let home = Home::new();
+    let password = home.json(
+        &["generate", "password", "--length", "32", "--no-symbols"],
+        "",
+    );
+    let value = password["value"].as_str().unwrap();
+    assert_eq!(value.chars().count(), 32);
+    assert!(value.chars().all(|c| c.is_ascii_alphanumeric()));
+    assert!(password["entropy_bits"].as_f64().unwrap() > 180.0);
+    assert_eq!(password["score"], 4);
+
+    let passphrase = home.json(
+        &["generate", "passphrase", "--words", "4", "--separator", "_"],
+        "",
+    );
+    assert_eq!(passphrase["value"].as_str().unwrap().split('_').count(), 4);
+    assert!(passphrase["entropy_bits"].as_f64().unwrap() > 51.0);
+
+    let username = home.json(&["generate", "username", "--digits", "0"], "");
+    assert!(
+        username["value"]
+            .as_str()
+            .unwrap()
+            .chars()
+            .all(|c| c.is_ascii_lowercase())
+    );
+    assert!(username.get("entropy_bits").is_none());
+
+    let text = home.run(&["generate", "password", "--length", "16"], "");
+    assert!(text.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&text.stdout).trim().chars().count(),
+        16
+    );
+    assert!(String::from_utf8_lossy(&text.stderr).contains("bits of entropy, strength"));
+
+    let copied = home.run(&["generate", "passphrase", "--copy"], "");
+    assert!(copied.status.success());
+    assert!(copied.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&copied.stderr).contains("no graphical session"));
+
+    let refused = home.run(&["generate", "password", "--length", "2"], "");
+    assert!(!refused.status.success());
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("required character classes"));
+    assert!(!home.data().join("vault.sqlite").exists());
+}
+
+#[test]
 fn items_are_added_found_shown_masked_and_coded_without_an_agent() {
     let home = Home::new();
     home.init();
@@ -241,9 +290,6 @@ fn the_agent_serves_commands_until_locked_and_writes_nothing_readable() {
     let copied = home.run(&["item", "get", &id, "--copy", "password"], "");
     assert!(copied.status.success());
     assert!(String::from_utf8_lossy(&copied.stderr).contains("no graphical session"));
-    let generate = home.run(&["generate"], "");
-    assert!(!generate.status.success());
-    assert!(String::from_utf8_lossy(&generate.stderr).contains("not yet available"));
 
     let canaries = [
         ITEM_PASSWORD,
