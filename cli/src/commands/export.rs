@@ -7,7 +7,7 @@ use obsidian_import::{ExportItem, ExportVault};
 use obsidian_vault::{PasswordStrength, VaultKind, VaultStore, password_strength};
 use serde_json::json;
 
-use super::{Reply, Secrets, unix_now, vault};
+use super::{Reply, Secrets, count, unix_now, vault};
 use crate::error::CliError;
 
 pub fn export(
@@ -63,7 +63,7 @@ pub fn export(
             items,
         });
     }
-    let count: usize = exported.iter().map(|vault| vault.items.len()).sum();
+    let items: usize = exported.iter().map(|vault| vault.items.len()).sum();
     let bytes = obsidian_import::export(&exported, &password, unix_now())?;
     let mut file = std::fs::OpenOptions::new()
         .write(true)
@@ -83,10 +83,11 @@ pub fn export(
     }
     Ok(Reply::new(
         format!(
-            "Exported {count} items from {} vaults to {}. The file opens only with the export password.\n",
-            exported.len(),
+            "Exported {} from {} to {}. The file opens only with the export password.\n",
+            count(items, "item"),
+            count(exported.len(), "vault"),
             out.display()
         ),
-        json!({"items": count, "vaults": exported.len(), "out": out.display().to_string()}),
+        json!({"items": items, "vaults": exported.len(), "out": out.display().to_string()}),
     ))
 }

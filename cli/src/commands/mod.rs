@@ -97,6 +97,14 @@ pub fn execute(
     }
 }
 
+pub fn count(number: usize, noun: &str) -> String {
+    if number == 1 {
+        format!("1 {noun}")
+    } else {
+        format!("{number} {noun}s")
+    }
+}
+
 pub fn hex(bytes: [u8; 16]) -> String {
     HEXLOWER.encode(&bytes)
 }

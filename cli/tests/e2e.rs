@@ -1014,6 +1014,11 @@ fn an_import_previews_skips_duplicates_and_lands_every_item() {
 
     let text = home.with_password(&["import", source], "");
     assert!(text.contains("Imported 2 items."), "{text}");
+    assert!(text.contains("1 new folder: Work"), "{text}");
+    assert!(
+        text.contains("2 duplicates skipped; pass --allow-duplicates to import them"),
+        "{text}"
+    );
     assert!(text.contains("delete it"), "{text}");
     assert_eq!(titles(&home), ["Fresh", "Plain note", TITLE]);
     let again = home.json(

@@ -7,7 +7,7 @@ use obsidian_vault::{ImportEntry, ImportTarget, VaultId, VaultStore};
 use serde_json::{Value, json};
 use zeroize::Zeroizing;
 
-use super::{Reply, Secrets, hex, server, vault};
+use super::{Reply, Secrets, count, hex, server, vault};
 use crate::args::{ImportArgs, SourceFormat};
 use crate::error::CliError;
 
@@ -260,8 +260,10 @@ fn roll_back(store: &mut VaultStore, created: &[VaultId], error: CliError) -> Cl
         nothing_imported(error)
     } else {
         CliError::Invalid(format!(
-            "nothing was imported ({error}); the new empty vaults {} could not be removed, delete them with `obsidian vault delete`",
-            left.join(", ")
+            "nothing was imported ({error}); {} could not be removed: {}; delete {} with `obsidian vault delete`",
+            count(left.len(), "new empty vault"),
+            left.join(", "),
+            if left.len() == 1 { "it" } else { "them" }
         ))
     }
 }
@@ -272,10 +274,11 @@ fn nothing_imported(error: impl std::fmt::Display) -> CliError {
 
 fn render(report: &Value, args: &ImportArgs, format: Format) -> String {
     let list = |key: &str| report[key].as_array().cloned().unwrap_or_default();
+    let number = |value: &Value| value.as_u64().unwrap_or(0) as usize;
     let mut text = format!(
-        "{}: {} items read\n",
+        "{}: {} read\n",
         format.name(),
-        report["read"].as_u64().unwrap_or(0)
+        count(number(&report["read"]), "item")
     );
     let by_type: Vec<String> = report["by_type"]
         .as_object()
@@ -289,8 +292,8 @@ fn render(report: &Value, args: &ImportArgs, format: Format) -> String {
         "Importing"
     };
     text.push_str(&format!(
-        "{verb} {} items{}\n",
-        report["to_import"].as_u64().unwrap_or(0),
+        "{verb} {}{}\n",
+        count(number(&report["to_import"]), "item"),
         if by_type.is_empty() {
             String::new()
         } else {
@@ -305,32 +308,34 @@ fn render(report: &Value, args: &ImportArgs, format: Format) -> String {
             .filter_map(Value::as_str)
             .collect();
         text.push_str(&format!(
-            "  into {} ({}): {} items{}\n",
+            "  into {} ({}): {}{}\n",
             vault["name"].as_str().unwrap_or(""),
             if vault["new"].as_bool() == Some(true) {
                 "new vault"
             } else {
                 "existing vault"
             },
-            vault["items"],
+            count(number(&vault["items"]), "item"),
             if folders.is_empty() {
                 String::new()
             } else {
-                format!(", new folders: {}", folders.join(", "))
+                format!(
+                    ", {}: {}",
+                    count(folders.len(), "new folder"),
+                    folders.join(", ")
+                )
             }
         ));
     }
     let duplicates = list("duplicates");
     if !duplicates.is_empty() {
+        let found = count(duplicates.len(), "duplicate");
         if args.allow_duplicates {
-            text.push_str(&format!(
-                "Duplicates imported anyway: {}\n",
-                duplicates.len()
-            ));
+            text.push_str(&format!("{found} kept by --allow-duplicates\n"));
         } else {
             text.push_str(&format!(
-                "Duplicates skipped: {} (pass --allow-duplicates to import them)\n",
-                duplicates.len()
+                "{found} skipped; pass --allow-duplicates to import {}\n",
+                if duplicates.len() == 1 { "it" } else { "them" }
             ));
         }
         for duplicate in &duplicates {
@@ -344,7 +349,7 @@ fn render(report: &Value, args: &ImportArgs, format: Format) -> String {
     }
     let skipped = list("skipped");
     if !skipped.is_empty() {
-        text.push_str(&format!("Not imported: {}\n", skipped.len()));
+        text.push_str(&format!("{} not imported:\n", count(skipped.len(), "item")));
         for item in &skipped {
             text.push_str(&format!(
                 "  {}: {}\n",
@@ -375,14 +380,18 @@ fn render(report: &Value, args: &ImportArgs, format: Format) -> String {
         .filter_map(|column| column.as_str().map(str::to_owned))
         .collect();
     if !ignored.is_empty() {
-        text.push_str(&format!("Columns not imported: {}\n", ignored.join(", ")));
+        text.push_str(&format!(
+            "{} not imported: {}\n",
+            count(ignored.len(), "column"),
+            ignored.join(", ")
+        ));
     }
     if args.dry_run {
         text.push_str("Dry run: nothing was changed.\n");
     } else {
         text.push_str(&format!(
-            "Imported {} items.\n",
-            report["imported"].as_u64().unwrap_or(0)
+            "Imported {}.\n",
+            count(number(&report["imported"]), "item")
         ));
     }
     if !format.is_encrypted() {
