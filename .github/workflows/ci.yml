@@ -35,7 +35,7 @@ env:
 jobs:
   conventional-commits:
     if: github.event_name == 'pull_request'
-    runs-on: ubuntu-24.04
+    runs-on: [self-hosted, ubuntu-latest, docker]
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -56,7 +56,7 @@ jobs:
         run: npx --yes -p "@commitlint/cli@$COMMITLINT_VERSION" -p "@commitlint/config-conventional@$COMMITLINT_VERSION" commitlint --from "$BASE_SHA" --to "$HEAD_SHA"
 
   secrets:
-    runs-on: ubuntu-24.04
+    runs-on: [self-hosted, ubuntu-latest, docker]
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -78,7 +78,7 @@ jobs:
         run: gitleaks git --redact --no-banner .
 
   changes:
-    runs-on: ubuntu-24.04
+    runs-on: [self-hosted, ubuntu-latest, docker]
     timeout-minutes: 5
     outputs:
       rust: ${{ steps.diff.outputs.rust }}
@@ -113,7 +113,7 @@ jobs:
   rust:
     needs: changes
     if: needs.changes.outputs.rust == 'true'
-    runs-on: ubuntu-24.04
+    runs-on: [self-hosted, ubuntu-latest, docker]
     timeout-minutes: 45
     services:
       postgres:
@@ -212,7 +212,7 @@ jobs:
   wasm:
     needs: changes
     if: needs.changes.outputs.rust == 'true'
-    runs-on: ubuntu-24.04
+    runs-on: [self-hosted, ubuntu-latest, docker]
     timeout-minutes: 30
     env:
       CARGO_TERM_COLOR: always
@@ -275,7 +275,7 @@ jobs:
   image:
     needs: changes
     if: needs.changes.outputs.image == 'true'
-    runs-on: ubuntu-24.04
+    runs-on: [self-hosted, ubuntu-latest, docker]
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -316,7 +316,7 @@ jobs:
         run: trivy image --config trivy.yaml obsidian-server:ci
 
   scan:
-    runs-on: ubuntu-24.04
+    runs-on: [self-hosted, ubuntu-latest, docker]
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -360,7 +360,7 @@ jobs:
 
   fuzz:
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
-    runs-on: ubuntu-24.04
+    runs-on: [self-hosted, ubuntu-latest, docker]
     timeout-minutes: ${{ github.event.schedule == '41 4 * * 6' && 150 || 45 }}
     env:
       CARGO_TERM_COLOR: always
@@ -428,7 +428,7 @@ jobs:
   ci-ok:
     if: always()
     needs: [conventional-commits, secrets, changes, rust, wasm, image, scan]
-    runs-on: ubuntu-24.04
+    runs-on: [self-hosted, ubuntu-latest, docker]
     timeout-minutes: 5
     steps:
       - name: Require every job to pass or be skipped
