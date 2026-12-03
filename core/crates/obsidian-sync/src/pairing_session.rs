@@ -151,24 +151,6 @@ impl PairingScan {
                 return Err(SyncError::StaleResponse);
             }
             let mut candidate = client.state().clone();
-            let mut vaults = Vec::new();
-            let mut receipts = vec![
-                candidate
-                    .registry_receipt()
-                    .ok_or(SyncError::StaleResponse)?
-                    .to_cbor(),
-            ];
-            for vault in candidate.vault_ids() {
-                let (seq, hash, _) = candidate.vault_head(vault).ok_or(SyncError::MissingVault)?;
-                let receipt = candidate
-                    .receipt(vault)
-                    .ok_or(SyncError::StaleResponse)?
-                    .to_cbor();
-                if !receipts.contains(&receipt) {
-                    receipts.push(receipt);
-                }
-                vaults.push(VaultPin { vault, seq, hash });
-            }
             let key = store
                 .prepare_pairing(
                     &mut candidate,
@@ -177,30 +159,8 @@ impl PairingScan {
                     qr.dek_pub(),
                     credential,
                 )
-                .map_err(|error| match error {
-                    VaultError::Crypto(obsidian_crypto::CryptoError::Decrypt)
-                    | VaultError::UnknownSigner => SyncError::WrongCredential,
-                    error => error.into(),
-                })?;
-            let (seq, hash) = candidate.registry_head();
-            let payload = PairingPayload::new(
-                key.into_zeroizing(),
-                candidate.epoch(),
-                candidate.account(),
-                HeadRef { seq, hash },
-                vaults,
-                receipts,
-            )?
-            .with_recovery_blob(store.pairing_recovery_blob()?)
-            .with_secret_key(self.1.clone());
-            let mailbox = MailboxCreateRequest {
-                kind: MailboxKind::Pairing {
-                    id: *qr.pairing_id(),
-                    read_secret_hash: qr.read_secret_hash(),
-                },
-                blob: SealedPairingPayload::seal(qr, &payload)?.to_cbor(),
-            }
-            .to_cbor()?;
+                .map_err(pairing_credential_error)?;
+            let mailbox = self.mailbox(store, &candidate, key)?;
             let body = RegistryAppendRequest {
                 deleted: Vec::new(),
                 entries: vec![
@@ -230,6 +190,105 @@ impl PairingScan {
             }),
             Err(error) => Err((self, error)),
         }
+    }
+
+    pub fn resume(
+        self,
+        client: &Client,
+        store: &VaultStore,
+        credential: Unlock<'_>,
+        confirmed_code: VerificationCode,
+        now_ms: u64,
+        stamp: RequestStamp,
+    ) -> Result<PairingMailbox, SyncError> {
+        let qr = &self.0;
+        check_server(client, qr)?;
+        check_code(qr, confirmed_code, now_ms)?;
+        if client.needs_pull {
+            return Err(SyncError::StaleResponse);
+        }
+        let state = client.state();
+        let key = store
+            .resume_pairing(
+                state,
+                DeviceId(*qr.pairing_id()),
+                qr.dsk_pub(),
+                qr.dek_pub(),
+                credential,
+            )
+            .map_err(pairing_credential_error)?;
+        let mailbox = self.mailbox(store, state, key)?;
+        let request = client.request(
+            Some(&store.sync_signer()?),
+            Operation::PairingMailbox,
+            "/mailboxes",
+            stamp,
+            mailbox,
+        )?;
+        let receipt = state
+            .registry_receipt()
+            .ok_or(SyncError::StaleResponse)?
+            .clone();
+        Ok(PairingMailbox {
+            qr: self.0,
+            request,
+            receipt,
+        })
+    }
+
+    fn mailbox(
+        &self,
+        store: &VaultStore,
+        state: &SyncState,
+        key: SymmetricKey,
+    ) -> Result<Vec<u8>, SyncError> {
+        let qr = &self.0;
+        let mut vaults = Vec::new();
+        let mut receipts = vec![
+            state
+                .registry_receipt()
+                .ok_or(SyncError::StaleResponse)?
+                .to_cbor(),
+        ];
+        for vault in state.vault_ids() {
+            let (seq, hash, _) = state.vault_head(vault).ok_or(SyncError::MissingVault)?;
+            let receipt = state
+                .receipt(vault)
+                .ok_or(SyncError::StaleResponse)?
+                .to_cbor();
+            if !receipts.contains(&receipt) {
+                receipts.push(receipt);
+            }
+            vaults.push(VaultPin { vault, seq, hash });
+        }
+        let (seq, hash) = state.registry_head();
+        let payload = PairingPayload::new(
+            key.into_zeroizing(),
+            state.epoch(),
+            state.account(),
+            HeadRef { seq, hash },
+            vaults,
+            receipts,
+        )?
+        .with_recovery_blob(store.pairing_recovery_blob()?)
+        .with_secret_key(self.1.clone());
+        MailboxCreateRequest {
+            kind: MailboxKind::Pairing {
+                id: *qr.pairing_id(),
+                read_secret_hash: qr.read_secret_hash(),
+            },
+            blob: SealedPairingPayload::seal(qr, &payload)?.to_cbor(),
+        }
+        .to_cbor()
+    }
+}
+
+fn pairing_credential_error(error: VaultError) -> SyncError {
+    match error {
+        VaultError::Crypto(obsidian_crypto::CryptoError::Decrypt) | VaultError::UnknownSigner => {
+            SyncError::WrongCredential
+        }
+        error => error.into(),
     }
 }
 

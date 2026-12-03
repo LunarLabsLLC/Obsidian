@@ -19,7 +19,9 @@ if (psl !== PSL_SHA256) throw new Error(`public suffix list does not match the p
 if (!existsSync(join(wasm, "obsidian-vault_bg.wasm")))
   throw new Error("build the vault module first: core/crates/obsidian-wasm/build.sh vault");
 
-const pages = ["popup", "inline-menu", "save-prompt", "setup", "offscreen"];
+const pages = ["popup", "inline-menu", "save-prompt", "setup", "settings", "offscreen"];
+const iconSizes = [16, 19, 32, 38, 48, 128];
+const icons = (art: string, sizes: number[]) => Object.fromEntries(sizes.map((size) => [size, `icons/${art}-${size}.png`]));
 const extensionPages = "script-src 'self' 'wasm-unsafe-eval'; object-src 'self'";
 
 function manifest(browser: "chromium" | "firefox") {
@@ -29,8 +31,9 @@ function manifest(browser: "chromium" | "firefox") {
     short_name: "Obsidian",
     description: "Your secrets. Your control. Fill and save logins from your Obsidian vault.",
     version,
-    icons: { 16: "icons/icon-16.png", 32: "icons/icon-32.png", 48: "icons/icon-48.png", 128: "icons/icon-128.png" },
-    action: { default_title: "Obsidian", default_popup: "popup.html", default_icon: { 16: "icons/icon-16.png", 32: "icons/icon-32.png" } },
+    icons: icons("locked", [16, 32, 48, 128]),
+    action: { default_title: "Obsidian", default_popup: "popup.html", default_icon: icons("locked", [16, 19, 32, 38]) },
+    options_ui: { page: "settings.html", open_in_tab: true },
     permissions: ["activeTab", "scripting", "storage", "idle", "clipboardWrite", ...(browser === "chromium" ? ["offscreen"] : [])],
     host_permissions: ["http://*/*", "https://*/*"],
     content_scripts: [{ matches: ["http://*/*", "https://*/*"], js: ["content.js"], run_at: "document_idle", all_frames: true }],
@@ -72,6 +75,7 @@ for (const browser of ["chromium", "firefox"] as const) {
       join(here, "src/frames/inline-menu.ts"),
       join(here, "src/frames/save-prompt.ts"),
       join(here, "src/setup/setup.ts"),
+      join(here, "src/settings/settings.ts"),
       join(here, "src/offscreen/offscreen.ts"),
     ],
     dir,
@@ -90,7 +94,9 @@ for (const browser of ["chromium", "firefox"] as const) {
   mkdirSync(join(dir, "licenses"), { recursive: true });
   cpSync(join(repo, "design/icons/open/LICENSE"), join(dir, "licenses/lucide-ISC.txt"));
   mkdirSync(join(dir, "icons"), { recursive: true });
-  for (const size of [16, 32, 48, 128]) cpSync(join(repo, `assets/brand/png/icon-${size}.png`), join(dir, `icons/icon-${size}.png`));
+  for (const art of ["locked", "unlocked"])
+    for (const size of iconSizes)
+      cpSync(join(repo, `assets/brand/platform/extension/${art}-${size}.png`), join(dir, `icons/${art}-${size}.png`));
   writeFileSync(join(dir, "manifest.json"), `${JSON.stringify(manifest(browser), null, 2)}\n`);
   await $`cd ${dir} && zip -qrX ${join(out, `obsidian-${browser}-${version}.zip`)} .`;
 }

@@ -1941,6 +1941,66 @@ fn a_paired_device_is_revoked_on_the_server_and_every_peer_on_postgres() {
     on_postgres(linked_device_lifecycle);
 }
 
+fn interrupted_approval(server: &Server) {
+    let a = Home::new();
+    a.init();
+    add_demo(&a);
+    a.with_password(
+        &["server", "signup", &server.url, "--email", &server.email],
+        "",
+    );
+    let (b, child, request, code) = start_pairing(server);
+    let approve = [
+        "--password-stdin",
+        "device",
+        "approve",
+        &request,
+        "--code",
+        &code,
+    ];
+    let stopped = a.run_in(
+        &a.root,
+        &approve,
+        &format!("{PASSWORD}\n"),
+        &[("OBSIDIAN_TEST_STOP_AFTER_APPEND", "1")],
+    );
+    assert!(!stopped.status.success());
+    let left = devices(&a)
+        .into_iter()
+        .find(|device| device["joined"] == "pairing")
+        .unwrap();
+    assert!(left["revoked"].is_null());
+    let approved = a.json(&approve, &format!("{PASSWORD}\n"));
+    assert_eq!(approved["approved"], left["device"]);
+    let added = child.wait_with_output().unwrap();
+    assert!(
+        added.status.success(),
+        "{}",
+        String::from_utf8_lossy(&added.stderr)
+    );
+    let joined: serde_json::Value = serde_json::from_slice(&added.stdout).unwrap();
+    assert_eq!(joined["device"], left["device"]);
+    assert_eq!(titles(&b), titles(&a));
+    b.with_password(&["item", "add", "--title", "canary-after-resume-81d0"], "");
+    b.with_password(&["sync"], "");
+    a.with_password(&["sync"], "");
+    assert!(titles(&a).contains(&"canary-after-resume-81d0".to_owned()));
+    assert_eq!(
+        devices(&a)
+            .iter()
+            .filter(|device| device["joined"] == "pairing")
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn an_interrupted_approval_finishes_when_it_is_run_again_on_sqlite() {
+    if cfg!(debug_assertions) {
+        interrupted_approval(&Server::start(None));
+    }
+}
+
 fn replace_recovery_key(home: &Home) -> String {
     home.json(
         &["--password-stdin", "account", "replace-recovery-key"],
@@ -2820,4 +2880,64 @@ fn an_existing_file_store_moves_into_the_secret_service_and_keeps_opening() {
         &format!("{PASSWORD}\n"),
     );
     assert!(!off.status.success());
+}
+
+fn rotated_before_first_link(server: &Server) {
+    let a = Home::new();
+    let kit = a.init();
+    let secret_key = kit["secret_key"].as_str().unwrap().to_owned();
+    let first = kit["recovery_key"].as_str().unwrap().to_owned();
+    add_demo(&a);
+    assert_eq!(rotate_keys(&a, &first)["synced"], false);
+    let next = replace_recovery_key(&a);
+    assert_eq!(rotate_keys(&a, &next)["synced"], false);
+    let signup = a.run(
+        &[
+            "--password-stdin",
+            "server",
+            "signup",
+            &server.url,
+            "--email",
+            &server.email,
+        ],
+        &format!("{PASSWORD}\n"),
+    );
+    assert!(
+        signup.status.success(),
+        "{}",
+        String::from_utf8_lossy(&signup.stderr)
+    );
+    let b = signed_in(server, PASSWORD, &secret_key);
+    assert_eq!(titles(&b), titles(&a));
+    refused_rotation(&b, &first);
+    assert_eq!(rotate_keys(&b, &next)["synced"], true);
+    a.with_password(&["sync"], "");
+    assert_eq!(titles(&a), titles(&b));
+
+    let c = Home::new();
+    let kit = c.init();
+    let c_secret_key = kit["secret_key"].as_str().unwrap().to_owned();
+    let c_first = kit["recovery_key"].as_str().unwrap().to_owned();
+    add_demo(&c);
+    let c_next = replace_recovery_key(&c);
+    let other = format!("other-{}", server.email);
+    c.with_password(&["server", "signup", &server.url, "--email", &other], "");
+    let d = Home::new();
+    d.with_password(
+        &["server", "signin", &server.url, "--email", &other],
+        &format!("{c_secret_key}\n"),
+    );
+    assert_eq!(titles(&d), titles(&c));
+    refused_rotation(&d, &c_first);
+    assert_eq!(rotate_keys(&d, &c_next)["synced"], true);
+}
+
+#[test]
+fn a_vault_rotated_before_its_first_link_links_on_sqlite() {
+    rotated_before_first_link(&Server::start(None));
+}
+
+#[test]
+fn a_vault_rotated_before_its_first_link_links_on_postgres() {
+    on_postgres(rotated_before_first_link);
 }

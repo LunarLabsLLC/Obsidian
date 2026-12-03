@@ -8,6 +8,7 @@ const TITLES = {
   update: "Update saved password?",
   saved: "Saved",
   updated: "Saved",
+  never: "Not asking on this site",
   locked: "Unlock to save this login",
   expired: "Login not saved",
 };
@@ -21,6 +22,7 @@ const openPopup = () => ask({ kind: "frame:open-popup" });
 let savedTitle = "";
 let savedVault = "";
 let countdown: ReturnType<typeof setInterval> | undefined;
+let shown: PromptView["state"] | undefined;
 
 function secretRow(text: string, value: string): HTMLElement {
   const id = `secret-${text.replace(/\W+/g, "-").toLowerCase()}`;
@@ -149,9 +151,65 @@ function savedBody(view: PromptView): HTMLElement {
       "div",
       { class: "inpage__actions" },
       h("button", { type: "button", class: "btn", text: "Undo", onclick: () => ask({ kind: "prompt:undo", token }) }),
-      h("button", { type: "button", class: "btn", text: "Open item", onclick: openPopup }),
+      view.canOpen && h("button", { type: "button", class: "btn", text: "Open item", onclick: () => ask({ kind: "prompt:open", token }) }),
     ),
   );
+}
+
+function neverBody(view: PromptView): HTMLElement {
+  return h(
+    "div",
+    { class: "inpage__body", role: "status" },
+    h(
+      "p",
+      null,
+      "Obsidian will not offer to save or update logins on ",
+      h("strong", { class: "ident", text: view.site }),
+      ". Filling saved logins there still works.",
+    ),
+    h(
+      "div",
+      { class: "inpage__actions" },
+      h("button", { type: "button", class: "btn", text: "Undo", onclick: () => ask({ kind: "prompt:ask-again", token }) }),
+      h("button", { type: "button", class: "btn", text: "Close", onclick: dismiss }),
+    ),
+    h("p", {
+      class: "c-secondary t-label",
+      text: "The login you just used was not saved. To be asked again later, open Settings and look under Saving logins.",
+    }),
+  );
+}
+
+function moreButton(view: PromptView): HTMLElement {
+  const button = h(
+    "button",
+    {
+      type: "button",
+      class: "icon-btn icon-btn--sm",
+      "aria-label": "More options",
+      "aria-haspopup": "menu",
+      "aria-expanded": "false",
+      "data-tip": "start",
+    },
+    icon("action.more", 14),
+  );
+  button.addEventListener("click", () =>
+    menu(
+      button,
+      [
+        {
+          label: `Never ask on ${view.site}`,
+          hint: "Stops save and update prompts on this site",
+          leading: icon("action.mute"),
+          onSelect: () => void ask({ kind: "prompt:never", token }),
+        },
+        { label: "Saving settings", leading: icon("nav.settings"), onSelect: () => void ask({ kind: "prompt:settings" }) },
+      ],
+      "Prompt options",
+      "end",
+    ),
+  );
+  return button;
 }
 
 function lockedBody(view: PromptView): HTMLElement {
@@ -210,6 +268,7 @@ async function render(): Promise<void> {
     update: updateBody,
     saved: savedBody,
     updated: savedBody,
+    never: neverBody,
     locked: lockedBody,
     expired: expiredBody,
   }[view.state](view);
@@ -219,6 +278,7 @@ async function render(): Promise<void> {
       { class: "inpage__head" },
       mark(16),
       h("h1", { id: "title", tabindex: -1, text: TITLES[view.state] }),
+      (view.state === "save" || view.state === "update") && moreButton(view),
       h(
         "button",
         { type: "button", class: "icon-btn icon-btn--sm", "aria-label": "Dismiss", "data-tip": "start", onclick: dismiss },
@@ -228,6 +288,8 @@ async function render(): Promise<void> {
     body,
   );
   root.setAttribute("aria-labelledby", "title");
+  if (shown && shown !== view.state) root.querySelector<HTMLElement>("#title")?.focus();
+  shown = view.state;
 }
 
 const port = chrome.runtime.connect({ name: `prompt:${token}` });

@@ -1,6 +1,6 @@
 mod item;
 
-use obsidian_model::Item;
+use obsidian_model::{Field, Item};
 use obsidian_otp::OtpKind;
 use obsidian_vault::{ItemId, RecordEdit, Unlock, VaultError, VaultId, VaultStore};
 use serde_json::{Value, json};
@@ -137,6 +137,26 @@ impl Vault {
             .ok_or_else(|| js_error(VaultError::NotFound))?
             .set_text(value)
             .map_err(js_error)?;
+        self.write(|store| store.edit_item(vault, id, RecordEdit::Item(edited)))
+    }
+
+    #[wasm_bindgen(js_name = setFlag)]
+    pub fn set_flag(
+        &mut self,
+        vault: &str,
+        id: &str,
+        name: &str,
+        value: bool,
+    ) -> Result<(), JsError> {
+        let (vault, id) = ids(vault, id)?;
+        let current = self.store.item(vault, id).map_err(js_error)?.item();
+        let mut edited =
+            Item::from_cbor(&current.to_cbor().map_err(js_error)?).map_err(js_error)?;
+        let flag = Field::boolean(name, value).map_err(js_error)?;
+        match edited.field_mut(name) {
+            Some(field) => *field = flag,
+            None => edited.push(flag).map_err(js_error)?,
+        }
         self.write(|store| store.edit_item(vault, id, RecordEdit::Item(edited)))
     }
 

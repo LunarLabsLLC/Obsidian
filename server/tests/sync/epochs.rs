@@ -258,3 +258,42 @@ fn an_edit_made_offline_during_a_rotation_is_rebased_under_the_new_key() {
     assert_eq!(snapshot(&a), snapshot(&b));
     assert!(titles(&a).contains(&"edited offline".to_owned()));
 }
+
+#[test]
+fn a_vault_rotated_before_its_first_link_is_uploaded_whole_and_checked() {
+    let h = Harness::sqlite();
+    let mut session = h.session();
+    let owner = h.owner();
+    let mut a = registered_device(&h, &mut session, &owner, |store| {
+        store.rotate_keys(rotation()).unwrap();
+    });
+    add_entry(&mut a, "after-rotation@example.com", "JBSWY3DPEHPK3PXP");
+    let rotated = folder(&a);
+    for forge in [
+        |body: &mut obsidian_sync::CommitWriteRequest, rotated: ItemId| {
+            body.records.retain(|record| record.item != rotated);
+        },
+        |body: &mut obsidian_sync::CommitWriteRequest, rotated: ItemId| {
+            let other = body
+                .records
+                .iter()
+                .position(|record| record.item != rotated)
+                .unwrap();
+            let kept = body.records[other].clone();
+            let target = body
+                .records
+                .iter_mut()
+                .find(|record| record.item == rotated)
+                .unwrap();
+            target.state = kept.state;
+        },
+    ] {
+        let response = push_forged(&mut session, &mut a, |body| forge(body, rotated));
+        assert_eq!(response.status, 400);
+    }
+    session.push(&mut a.client, &mut a.store).unwrap();
+    assert!(a.client.latest_receipt(a.vault).is_some());
+    let b = pair(&mut session, &mut a);
+    assert_eq!(b.store.epoch(), a.store.epoch());
+    assert_eq!(snapshot(&a), snapshot(&b));
+}

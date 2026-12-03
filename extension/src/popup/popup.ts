@@ -4,22 +4,17 @@ import type {
   DetailField,
   Generated,
   GeneratorOptions,
+  ListResponse,
   PopupRequest,
   PopupState,
-  VaultInfo,
 } from "../shared/messages.ts";
 import { DEFAULT_GENERATOR } from "../shared/messages.ts";
-import { announce, confirmButton, flash, h, icon, mark, menu, roving, setSecret, strength, tile } from "../shared/ui/ui.ts";
-
-interface ListResponse {
-  host: string | null;
-  items: Candidate[];
-  vaults: VaultInfo[];
-}
+import { registrableDomain } from "../shared/site/site.ts";
+import { announce, confirmButton, dialog, flash, h, icon, mark, menu, roving, setSecret, strength, tile } from "../shared/ui/ui.ts";
 
 const root = document.getElementById("popup") as HTMLElement;
 const S: {
-  view: "list" | "locked" | "empty" | "detail" | "generator";
+  view: "list" | "locked" | "empty" | "detail" | "generator" | "new";
   query: string;
   vault: string | null;
   detail: Detail | null;
@@ -42,6 +37,26 @@ const iconButton = (glyph: string, label: string, attrs: Record<string, unknown>
   h("button", { type: "button", class: "icon-btn", "aria-label": label, "data-tip": "end", ...attrs }, icon(glyph));
 
 const elsewhere = (item: Candidate) => (item.host && !item.fills && S.host ? ` · for ${item.host}, not this site` : "");
+const siteOf = (host: string) => registrableDomain(host) ?? host;
+const ident = (text: string) => h("span", { class: "ident", text });
+const reach = (host: string) =>
+  host === siteOf(host)
+    ? ["Fills on any address at ", ident(host), "."]
+    : ["Fills on ", ident(host), " and any other address at ", ident(siteOf(host)), "."];
+const linkButton = (text: string, onclick: () => void) => h("button", { type: "button", class: "link-btn", text, onclick });
+const settingsButton = () =>
+  h(
+    "button",
+    { type: "button", class: "btn", onclick: () => void chrome.runtime.openOptionsPage().then(() => window.close()) },
+    icon("nav.settings", 14),
+    "Settings",
+  );
+
+async function copied(item?: { vault: string; id: string }): Promise<string> {
+  const seconds = await ask<number | null>({ kind: "popup:copied", vault: item?.vault, id: item?.id });
+  if (seconds === null) return "";
+  return seconds < 60 ? ` for ${seconds} s` : ` for ${seconds / 60} min`;
+}
 
 async function copy(item: Candidate, field: "username" | "password" | "totp"): Promise<string> {
   const value =
@@ -51,8 +66,8 @@ async function copy(item: Candidate, field: "username" | "password" | "totp"): P
         ? await ask<string>({ kind: "popup:reveal", vault: item.vault, id: item.id, field: "password" })
         : (await ask<{ code: string }>({ kind: "popup:totp", vault: item.vault, id: item.id })).code;
   await navigator.clipboard.writeText(value);
-  if (field !== "username") await ask({ kind: "popup:copied" });
-  return { username: "Username copied", password: "Password copied", totp: "One-time code copied" }[field] + elsewhere(item);
+  const clears = field === "username" ? "" : await copied(item);
+  return { username: "Username copied", password: "Password copied", totp: "Code copied" }[field] + clears + elsewhere(item);
 }
 
 async function fill(item: Candidate): Promise<boolean> {
@@ -146,6 +161,59 @@ function group(title: string, items: Candidate[], suggested: boolean, strong?: s
   );
 }
 
+function notice(response: ListResponse): HTMLElement | null {
+  const close = (text: string) => {
+    announce(text);
+    void render().then(() => root.querySelector<HTMLElement>("[role=searchbox]")?.focus());
+  };
+  const shown = response.notice;
+  if (shown?.kind === "saved")
+    return h(
+      "div",
+      { class: "banner status--success popup__notice", role: "status" },
+      icon("status.success"),
+      h(
+        "span",
+        null,
+        "Saved the login for ",
+        h("strong", { class: "ident", text: shown.host }),
+        ` to ${shown.vault}. `,
+        linkButton("Undo", () => void ask<boolean>({ kind: "popup:undo" }).then(() => close("Removed the saved login"))),
+      ),
+    );
+  if (shown?.kind === "update")
+    return h(
+      "div",
+      { class: "banner status--info popup__notice", role: "status" },
+      icon("status.info"),
+      h(
+        "span",
+        null,
+        h("strong", { text: shown.title }),
+        " is already saved with a different password. Nothing was changed. The page now asks whether to update it.",
+      ),
+    );
+  const site = response.never;
+  if (site)
+    return h(
+      "div",
+      { class: "banner status--neutral popup__notice", role: "note" },
+      icon("action.mute"),
+      h(
+        "span",
+        null,
+        "Not offering to save logins on ",
+        h("strong", { class: "ident", text: site }),
+        ". ",
+        linkButton(
+          "Ask again",
+          () => void ask<boolean>({ kind: "popup:ask-again" }).then(() => close(`Obsidian will offer to save on ${site} again`)),
+        ),
+      ),
+    );
+  return null;
+}
+
 function pickVault(id: string | null): void {
   S.vault = id;
   void render();
@@ -163,18 +231,27 @@ async function renderList(): Promise<void> {
     autocomplete: "off",
     spellcheck: "false",
   });
-  let current: Candidate[] = [];
+  let shown: Candidate[] = [];
   let sync: ((active?: Element | null) => void) | undefined;
 
   async function paint(): Promise<void> {
     const response = await ask<ListResponse | { locked: true }>({ kind: "popup:list", query: S.query, vault: S.vault });
     if ("locked" in response) return show("locked");
     S.host = response.host;
-    current = response.items;
+    const current = response.items;
     const suggested = S.query ? [] : current.filter((item) => item.fills);
     const others = current.filter((item) => !suggested.includes(item));
+    const recent = S.query
+      ? []
+      : response.recent
+          .map((key) => others.find((item) => `${item.vault}:${item.id}` === key))
+          .filter((item): item is Candidate => Boolean(item))
+          .slice(0, 3);
+    const rest = others.filter((item) => !recent.includes(item));
+    shown = [...suggested, ...recent, ...rest];
     list.replaceChildren(
       ...[
+        !S.query && notice(response),
         !S.query &&
           !suggested.length &&
           S.host &&
@@ -182,6 +259,16 @@ async function renderList(): Promise<void> {
             "div",
             { class: "empty" },
             h("p", { class: "empty__title" }, "No saved login for ", h("span", { class: "ident", text: S.host })),
+            h(
+              "div",
+              null,
+              h(
+                "button",
+                { type: "button", class: "btn btn--primary", onclick: () => void show("new") },
+                icon("action.add"),
+                "New login for this site",
+              ),
+            ),
           ),
         group("Suggested for ", suggested, true, S.host),
         S.query &&
@@ -208,7 +295,8 @@ async function renderList(): Promise<void> {
           ),
         S.query
           ? group(`${current.length} ${current.length === 1 ? "result" : "results"}`, others, false)
-          : group("All items", others, false),
+          : group("Recently used", recent, false),
+        !S.query && group("All items", rest, false),
       ].filter((node): node is HTMLElement => Boolean(node)),
     );
     sync?.();
@@ -238,8 +326,7 @@ async function renderList(): Promise<void> {
     const row = (event.target as Element).closest(".row");
     if (!row) return;
     const index = rows().indexOf(row as HTMLElement);
-    const ordered = [...current.filter((item) => !S.query && item.fills), ...current.filter((item) => S.query || !item.fills)];
-    const item = ordered[index];
+    const item = shown[index];
     if (!item) return;
     const mod = event.ctrlKey || event.metaKey;
     const subLine = row.querySelector(".row__sub");
@@ -299,6 +386,8 @@ async function renderList(): Promise<void> {
       "footer",
       { class: "popup__foot" },
       h("button", { type: "button", class: "btn", onclick: () => void show("generator") }, icon("nav.generator", 14), "Generator"),
+      h("button", { type: "button", class: "btn", onclick: () => void show("new") }, icon("action.add", 14), "New login"),
+      settingsButton(),
     ),
   );
   sync = roving(list, ".popup-row .row");
@@ -401,6 +490,7 @@ function renderLocked(state: PopupState): void {
         text: "The extension only asks for your master password here in the toolbar popup, never inside a page you are visiting.",
       }),
     ),
+    h("footer", { class: "popup__foot popup__foot--end" }, settingsButton()),
   );
 }
 
@@ -410,15 +500,29 @@ function renderEmpty(): void {
       "div",
       { class: "popup__locked" },
       mark(32),
-      h("h1", { class: "t-heading", tabindex: -1, text: "No vault in this browser" }),
-      h("p", { class: "c-secondary", text: "Open an Obsidian vault file to use it in this browser." }),
-      h("button", {
-        type: "button",
-        class: "btn btn--primary btn--block",
-        text: "Open a vault file",
-        onclick: () => void chrome.tabs.create({ url: chrome.runtime.getURL("setup.html") }).then(() => window.close()),
+      h(
+        "div",
+        { class: "stack stack--4" },
+        h("h1", { class: "t-heading", tabindex: -1, text: "No vault in this browser" }),
+        h("p", { class: "c-secondary", text: "Add your encrypted vault file to fill and save logins here." }),
+      ),
+      h(
+        "button",
+        {
+          type: "button",
+          class: "btn btn--primary btn--block",
+          autofocus: true,
+          onclick: () => void chrome.tabs.create({ url: chrome.runtime.getURL("setup.html") }).then(() => window.close()),
+        },
+        icon("action.import"),
+        "Add a vault file",
+      ),
+      h("p", {
+        class: "c-secondary t-label",
+        text: "This version of the extension cannot create a vault. Make one with the Obsidian command-line tool, then add its file here.",
       }),
     ),
+    h("footer", { class: "popup__foot popup__foot--end" }, settingsButton()),
   );
 }
 
@@ -451,8 +555,8 @@ function fieldRow(detail: Detail, field: DetailField): HTMLElement {
               ? await ask<string>({ kind: "popup:reveal", vault: detail.vault, id: detail.id, field: field.name })
               : (field.value ?? "");
         await navigator.clipboard.writeText(text);
-        if (field.concealed) await ask({ kind: "popup:copied" });
-        confirmButton(copyButton, `${label(field)} copied`);
+        const clears = field.concealed ? await copied(detail) : "";
+        confirmButton(copyButton, `${field.type === "totp" ? "Code" : label(field)} copied${clears}`);
       },
     },
     icon("action.copy"),
@@ -517,6 +621,45 @@ function renderDetail(): void {
     if (!(await fill(item))) announce("Could not fill on this page");
   });
   const fields = item.fields.filter((field) => field.concealed || field.type === "totp" || field.value);
+  const sameSite = Boolean(item.host && S.host && siteOf(item.host) === siteOf(S.host));
+  const exact = item.host
+    ? h(
+        "div",
+        { class: "option option--between popup__option" },
+        h(
+          "div",
+          { class: "stack stack--2" },
+          h("label", { for: "exact", text: "Fill on this exact address only" }),
+          h(
+            "span",
+            { class: "c-secondary t-label", id: "exact-desc" },
+            item.exact ? ["Fills on ", ident(item.host), " only."] : reach(item.host),
+          ),
+        ),
+        h("input", {
+          id: "exact",
+          class: "switch",
+          type: "checkbox",
+          role: "switch",
+          checked: item.exact,
+          "aria-describedby": "exact-desc",
+          onchange: async (event: Event) => {
+            const on = (event.target as HTMLInputElement).checked;
+            const response = await ask<{ host: string | null; detail: Detail }>({
+              kind: "popup:exact",
+              vault: item.vault,
+              id: item.id,
+              exact: on,
+            });
+            S.detail = response.detail;
+            S.host = response.host;
+            renderDetail();
+            document.getElementById("exact")?.focus();
+            announce(on ? `Fills on ${item.host} only` : `Fills on any address at ${siteOf(item.host ?? "")}`);
+          },
+        }),
+      )
+    : null;
   root.replaceChildren(
     h(
       "header",
@@ -538,6 +681,7 @@ function renderDetail(): void {
         !item.fills &&
           item.host &&
           S.host &&
+          !sameSite &&
           h(
             "div",
             { class: "banner status--warning", role: "note" },
@@ -552,6 +696,22 @@ function renderDetail(): void {
               ". Fill is off here; copying still works.",
             ),
           ),
+        !item.fills &&
+          sameSite &&
+          h(
+            "div",
+            { class: "banner status--neutral", role: "note" },
+            icon("status.info"),
+            h(
+              "span",
+              null,
+              "Set to fill on ",
+              h("strong", { class: "ident", text: item.host ?? "" }),
+              " only. This tab is ",
+              h("strong", { class: "ident", text: S.host ?? "" }),
+              ", so fill is off here; copying still works.",
+            ),
+          ),
         item.fills &&
           item.host !== S.host &&
           h(
@@ -559,7 +719,9 @@ function renderDetail(): void {
             { class: "c-secondary t-label" },
             "Saved for ",
             h("span", { class: "ident", text: item.host }),
-            ". Same site as this tab.",
+            ". Same site as this tab (",
+            h("span", { class: "ident", text: siteOf(S.host ?? "") }),
+            ").",
           ),
         item.fills && fillButton,
       ),
@@ -572,7 +734,189 @@ function renderDetail(): void {
           fields.map((field) => fieldRow(item, field)),
         ),
       ),
+      exact,
     ),
+  );
+}
+
+let leaveForm: (() => void) | null = null;
+
+async function renderNew(): Promise<void> {
+  const response = await ask<ListResponse | { locked: true }>({ kind: "popup:list", query: "", vault: null });
+  if ("locked" in response) return show("locked");
+  const host = response.host ?? "";
+  let vault = response.vaults.find((entry) => entry.id === S.vault) ?? response.vaults[0];
+  let dirty = false;
+  const leave = () => {
+    if (!dirty) return void show("list");
+    const box = dialog("Discard this login?", h("p", { class: "c-secondary", text: "What you typed has not been saved." }), [
+      h("button", { type: "button", class: "btn", autofocus: true, text: "Keep editing", onclick: () => box.close() }),
+      h("button", {
+        type: "button",
+        class: "btn btn--danger",
+        text: "Discard",
+        onclick: () => {
+          box.close();
+          void show("list");
+        },
+      }),
+    ]);
+  };
+  leaveForm = leave;
+  const field = (id: string, text: string, value: string, attrs: Record<string, unknown> = {}) =>
+    h(
+      "div",
+      { class: "field" },
+      h("label", { class: "field__label", for: id, text }),
+      h("input", { class: "input", id, type: "text", value, autocomplete: "off", spellcheck: "false", ...attrs }),
+    );
+  const password = h("input", {
+    id: "new-password",
+    type: "password",
+    class: "t-secret",
+    autocomplete: "off",
+    spellcheck: "false",
+    "aria-describedby": "new-password-error",
+  });
+  const error = h(
+    "p",
+    { class: "field__error", id: "new-password-error", hidden: true, role: "alert" },
+    icon("status.danger", 14),
+    h("span", { text: "Enter a password, or generate one." }),
+  );
+  const reveal = h(
+    "button",
+    {
+      type: "button",
+      class: "icon-btn",
+      "aria-label": "Show password",
+      "aria-pressed": "false",
+      "aria-controls": "new-password",
+      "data-tip": "top-end",
+    },
+    icon("action.reveal"),
+  );
+  const showPassword = (shown: boolean) => {
+    password.type = shown ? "text" : "password";
+    reveal.setAttribute("aria-pressed", String(shown));
+    reveal.setAttribute("aria-label", `${shown ? "Hide" : "Show"} password`);
+    reveal.replaceChildren(icon(shown ? "action.conceal" : "action.reveal"));
+  };
+  reveal.addEventListener("click", () => showPassword(password.type === "password"));
+  const generate = h("button", {
+    type: "button",
+    class: "btn",
+    text: "Generate",
+    onclick: async () => {
+      const result = await ask<Generated>({ kind: "generate", options: DEFAULT_GENERATOR });
+      password.value = result.value;
+      dirty = true;
+      showPassword(true);
+      password.removeAttribute("aria-invalid");
+      error.hidden = true;
+      announce(`Password generated, ${result.value.length} characters`);
+    },
+  });
+  const urlError = h(
+    "p",
+    { class: "field__error", id: "new-url-error", hidden: true, role: "alert" },
+    icon("status.danger", 14),
+    h("span", { text: "That is not a website address Obsidian can fill on." }),
+  );
+  const picker = h("button", { type: "button", class: "btn btn--start btn--block", "aria-haspopup": "menu", "aria-expanded": "false" });
+  const paintVault = () =>
+    picker.replaceChildren(h("span", { class: "grow", text: `Save to ${vault?.name ?? ""}` }), icon("chevron.updown", 14));
+  paintVault();
+  picker.addEventListener("click", () =>
+    menu(
+      picker,
+      response.vaults.map((entry) => ({
+        label: entry.name,
+        checked: entry === vault,
+        onSelect: () => {
+          vault = entry;
+          paintVault();
+        },
+      })),
+      "Save to vault",
+    ),
+  );
+  const submit = h("button", { type: "submit", class: "btn btn--primary", text: "Save" });
+  const form = h(
+    "form",
+    {
+      class: "popup__form",
+      novalidate: true,
+      oninput: () => {
+        dirty = true;
+      },
+      onsubmit: async (event: SubmitEvent) => {
+        event.preventDefault();
+        const value = (id: string) => (form.querySelector(`#${id}`) as HTMLInputElement).value;
+        if (!password.value) {
+          error.hidden = false;
+          password.setAttribute("aria-invalid", "true");
+          return password.focus();
+        }
+        submit.disabled = true;
+        submit.setAttribute("aria-busy", "true");
+        const ok = await ask<boolean>({
+          kind: "popup:add",
+          vault: vault?.id ?? "",
+          title: value("new-name"),
+          username: value("new-username"),
+          password: password.value,
+          url: value("new-url"),
+        });
+        submit.disabled = false;
+        submit.removeAttribute("aria-busy");
+        if (ok) return void show("list");
+        const url = form.querySelector<HTMLElement>("#new-url");
+        urlError.hidden = false;
+        url?.setAttribute("aria-invalid", "true");
+        url?.focus();
+      },
+    },
+    h(
+      "div",
+      { class: "popup__scroll popup__scroll--padded stack stack--12" },
+      field("new-name", "Name", host, { autofocus: true }),
+      field("new-username", "Username or email", ""),
+      h(
+        "div",
+        { class: "field" },
+        h("label", { class: "field__label", for: "new-password", text: "Password" }),
+        h("div", { class: "input-box" }, password, reveal, generate),
+        error,
+      ),
+      h(
+        "div",
+        { class: "field" },
+        h("label", { class: "field__label", for: "new-url", text: "Website" }),
+        h("input", {
+          class: "input ident",
+          id: "new-url",
+          type: "url",
+          value: host ? `https://${host}` : "",
+          autocomplete: "off",
+          spellcheck: "false",
+          "aria-describedby": "new-url-hint new-url-error",
+        }),
+        host && h("p", { class: "field__hint t-label", id: "new-url-hint" }, reach(host)),
+        urlError,
+      ),
+      response.vaults.length > 1 && picker,
+    ),
+    h("footer", { class: "popup__actions" }, h("button", { type: "button", class: "btn", text: "Cancel", onclick: leave }), submit),
+  );
+  root.replaceChildren(
+    h(
+      "header",
+      { class: "popup__bar" },
+      iconButton("action.back", "Back to list", { "data-tip": "start", onclick: leave }),
+      h("h1", { tabindex: -1, text: "New login" }),
+    ),
+    form,
   );
 }
 
@@ -676,8 +1020,7 @@ function renderGenerator(): void {
   );
   copyButton.addEventListener("click", async () => {
     await navigator.clipboard.writeText(current);
-    await ask({ kind: "popup:copied" });
-    confirmButton(copyButton, "Generated password copied");
+    confirmButton(copyButton, `Generated password copied${await copied()}`);
   });
   renderControls();
   void roll();
@@ -732,16 +1075,27 @@ async function render(): Promise<void> {
   if (!state.hasVault) S.view = "empty";
   else if (!state.unlocked) S.view = "locked";
   else if (S.view === "locked" || S.view === "empty") S.view = "list";
+  if (state.open && S.view === "list") {
+    const response = await ask<{ host: string | null; detail: Detail }>({ kind: "popup:detail", ...state.open });
+    S.detail = response.detail;
+    S.host = response.host;
+    S.view = "detail";
+  }
+  leaveForm = null;
   if (S.view === "empty") renderEmpty();
   else if (S.view === "locked") renderLocked(state);
   else if (S.view === "detail") renderDetail();
   else if (S.view === "generator") renderGenerator();
+  else if (S.view === "new") await renderNew();
   else await renderList();
 }
 
 root.addEventListener("keydown", (event) => {
-  if (event.key === "Escape" && (S.view === "detail" || S.view === "generator") && !document.querySelector(":popover-open"))
-    void show("list");
+  if (event.key !== "Escape" || document.querySelector(":popover-open, dialog[open]")) return;
+  if (S.view === "new" && leaveForm) {
+    event.preventDefault();
+    leaveForm();
+  } else if (S.view === "detail" || S.view === "generator") void show("list");
 });
 
 void show("list");

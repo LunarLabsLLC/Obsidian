@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use obsidian_crypto::{VerifyingKey, sha256};
 
-use crate::commit::{Commit, Leaf, record_set_digest, verify_signer};
+use crate::commit::{Commit, CommitHeader, Leaf, record_set_digest, verify_signer};
 use crate::registry::{Entry, EntryKind, Hash, Registry, Signer, Via};
 use crate::{
     AccountId, DeviceId, ItemId, SyncRecord, SyncRecordState, VaultError, VaultId, VaultKind,
@@ -320,13 +320,14 @@ impl CommitWrite<'_> {
             .collect();
         let mut previous = head.as_ref();
         let mut changed = BTreeSet::new();
+        let mut unknown = BTreeSet::new();
         let deadline = self.now_ms.saturating_add(MAX_HLC_LEAD_MS);
         for commit in &chain {
             let header = commit.header();
             if header.vault != self.vault || header.kind != kind {
                 return Err(VaultError::InvalidField.into());
             }
-            if header.rekey {
+            if header.rekey && head.is_some() {
                 return Err(RelayError::Unsupported);
             }
             match previous {
@@ -337,7 +338,16 @@ impl CommitWrite<'_> {
             if header.hlc.ms() > deadline || header.changes.iter().any(|c| c.hlc.ms() > deadline) {
                 return Err(VaultError::InvalidField.into());
             }
+            if header.rekey {
+                unknown = leaves
+                    .values()
+                    .filter(|leaf| leaf.live.is_some())
+                    .map(|leaf| leaf.item)
+                    .collect();
+                changed.retain(|item| !unknown.contains(item));
+            }
             for change in &header.changes {
+                unknown.remove(&change.item);
                 let before = leaves.get(&change.item);
                 let version = before.map_or(0, |leaf| leaf.version);
                 if change.base != version
@@ -356,14 +366,8 @@ impl CommitWrite<'_> {
                 );
                 changed.insert(change.item);
             }
-            let set: Vec<_> = leaves.values().copied().collect();
-            if header.records
-                != (
-                    set.len() as u64,
-                    record_set_digest(self.vault, header.epoch, &set),
-                )
-            {
-                return Err(VaultError::Tampered.into());
+            if unknown.is_empty() {
+                check_record_set(self.vault, header, &leaves)?;
             }
             previous = Some(commit);
         }
@@ -375,10 +379,18 @@ impl CommitWrite<'_> {
         let mut records = Vec::with_capacity(self.records.len());
         for record in self.records {
             let leaf = record_leaf(record, self.vault, last.epoch, last.min_suite)?;
-            if !changed.contains(&record.item)
-                || !provided.insert(record.item)
-                || leaves.get(&record.item) != Some(&leaf)
-            {
+            if !provided.insert(record.item) {
+                return Err(VaultError::Tampered.into());
+            }
+            if unknown.remove(&record.item) {
+                if leaves.get(&record.item).map(|stored| stored.version) != Some(leaf.version)
+                    || leaf.live.is_none()
+                {
+                    return Err(VaultError::Tampered.into());
+                }
+                leaves.insert(record.item, leaf);
+                changed.insert(record.item);
+            } else if !changed.contains(&record.item) || leaves.get(&record.item) != Some(&leaf) {
                 return Err(VaultError::Tampered.into());
             }
             records.push(RelayLeaf {
@@ -387,9 +399,10 @@ impl CommitWrite<'_> {
                 live: leaf.live,
             });
         }
-        if provided != changed {
+        if provided != changed || !unknown.is_empty() {
             return Err(VaultError::Tampered.into());
         }
+        check_record_set(self.vault, last, &leaves)?;
         let start = match &head {
             Some(head) => head.header().seq + 1,
             None => 0,
@@ -489,6 +502,23 @@ impl CommitWrite<'_> {
             records,
         })
     }
+}
+
+fn check_record_set(
+    vault: VaultId,
+    header: &CommitHeader,
+    leaves: &BTreeMap<ItemId, Leaf>,
+) -> Result<(), VaultError> {
+    let set: Vec<_> = leaves.values().copied().collect();
+    if header.records
+        != (
+            set.len() as u64,
+            record_set_digest(vault, header.epoch, &set),
+        )
+    {
+        return Err(VaultError::Tampered);
+    }
+    Ok(())
 }
 
 fn record_leaf(

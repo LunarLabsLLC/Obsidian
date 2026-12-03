@@ -1,7 +1,20 @@
-import type { FrameRequest, MenuView, PageRequest, PopupRequest, PopupState, TabMessage } from "../shared/messages.ts";
+import type {
+  FrameRequest,
+  ListResponse,
+  MenuView,
+  Notice,
+  PageRequest,
+  PopupRequest,
+  PopupState,
+  SettingsRequest,
+  SettingsState,
+  TabMessage,
+} from "../shared/messages.ts";
 import { parseSiteUrl, siteKey } from "../shared/site/site.ts";
-import { scheduleClipboardClear, startLifecycle } from "./lifecycle.ts";
+import { readStore } from "../shared/store.ts";
+import { refreshIcon, scheduleClipboardClear, startLifecycle } from "./lifecycle.ts";
 import * as prompts from "./prompts.ts";
+import * as settings from "./settings.ts";
 import * as vault from "./vault.ts";
 
 interface MenuSession {
@@ -14,6 +27,8 @@ interface MenuSession {
 type Reply = (response?: unknown) => void;
 
 const menus = new Map<string, MenuSession>();
+let notice: { notice: Notice; undo: (() => Promise<boolean>) | null } | null = null;
+let openTarget: { vault: string; id: string } | null = null;
 const extensionPage = (page: string) => chrome.runtime.getURL(page);
 
 function isExtensionPage(sender: chrome.runtime.MessageSender, page: string): boolean {
@@ -54,6 +69,7 @@ async function fillFromPopup(vaultId: string, id: string): Promise<boolean> {
   if (!tab?.id || !tab.url) return false;
   const entry = vault.find(vaultId, id, tab.url);
   if (!entry?.fills) return false;
+  vault.touch(vaultId, id);
   return sendFill(tab.id, 0, {
     kind: "fill",
     origin: new URL(tab.url).origin,
@@ -69,7 +85,38 @@ async function popupState(): Promise<PopupState> {
     hasVault: vault.isUnlocked() || (await vault.hasVault()),
     unlocked: vault.isUnlocked(),
     pending: tab?.id ? prompts.lockedFor(tab.id) : null,
+    open: vault.isUnlocked() ? openTarget : null,
   };
+}
+
+async function neverSite(pageUrl: string | null): Promise<string | null> {
+  const page = pageUrl ? parseSiteUrl(pageUrl) : null;
+  const site = page ? siteKey(page.host) : null;
+  return site && (await settings.isNever(site)) ? site : null;
+}
+
+function text(value: unknown, max: number): string {
+  return typeof value === "string" ? value.trim().slice(0, max) : "";
+}
+
+async function addFromPopup(request: Extract<PopupRequest, { kind: "popup:add" }>): Promise<boolean> {
+  const password = typeof request.password === "string" ? request.password.slice(0, 4096) : "";
+  const typed = text(request.url, 2048);
+  const site = typed ? parseSiteUrl(typed) : null;
+  const vaultId = text(request.vault, 64);
+  if (!password || (typed && !site) || !vault.vaults().some((info) => info.id === vaultId)) return false;
+  const url = site ? (/^[a-z][a-z0-9+.-]*:/i.test(typed) ? typed : `https://${typed}`) : "";
+  const username = text(request.username, 4096);
+  const title = text(request.title, 256) || site?.host || username || "Login";
+  const id = await vault.addLogin(vaultId, title, username, password, url);
+  notice = {
+    notice: { kind: "saved", host: site?.host ?? title, vault: vault.vaults().find((info) => info.id === vaultId)?.name ?? "" },
+    undo: async () => {
+      await vault.trash(vaultId, id);
+      return true;
+    },
+  };
+  return true;
 }
 
 async function onPopup(request: PopupRequest): Promise<unknown> {
@@ -78,7 +125,7 @@ async function onPopup(request: PopupRequest): Promise<unknown> {
       return popupState();
     case "popup:unlock": {
       const ok = await vault.unlock(request.password);
-      if (ok) await prompts.afterUnlock();
+      if (ok) notice = await prompts.afterUnlock((await activeTab())?.id);
       return ok;
     }
     case "popup:lock":
@@ -98,23 +145,46 @@ async function onPopup(request: PopupRequest): Promise<unknown> {
         .filter((entry) => !request.vault || entry.vault === request.vault)
         .filter((entry) => !query || [entry.title, entry.username, entry.host].some((text) => text?.toLowerCase().includes(query)));
       const site = pageUrl ? parseSiteUrl(pageUrl) : null;
-      return { host: site?.host ?? null, items, vaults: vault.vaults() };
+      return {
+        host: site?.host ?? null,
+        items,
+        vaults: vault.vaults(),
+        recent: vault.recent(),
+        notice: notice?.notice ?? null,
+        never: await neverSite(pageUrl),
+      } satisfies ListResponse;
     }
     case "popup:detail":
+      if (openTarget?.vault === request.vault && openTarget.id === request.id) openTarget = null;
       return { host: pageUrl ? (parseSiteUrl(pageUrl)?.host ?? null) : null, detail: vault.detail(request.vault, request.id, pageUrl) };
     case "popup:reveal":
       return vault.reveal(request.vault, request.id, request.field);
     case "popup:totp":
       return vault.totp(request.vault, request.id);
     case "popup:copied":
-      scheduleClipboardClear();
-      return true;
+      if (typeof request.vault === "string" && typeof request.id === "string") vault.touch(request.vault, request.id);
+      return scheduleClipboardClear();
     case "popup:fill":
       return fillFromPopup(request.vault, request.id);
+    case "popup:exact":
+      await vault.setExact(request.vault, request.id, Boolean(request.exact));
+      return { host: pageUrl ? (parseSiteUrl(pageUrl)?.host ?? null) : null, detail: vault.detail(request.vault, request.id, pageUrl) };
+    case "popup:add":
+      return addFromPopup(request);
+    case "popup:undo": {
+      const undo = notice?.undo;
+      notice = null;
+      return undo ? undo() : false;
+    }
+    case "popup:ask-again": {
+      const site = await neverSite(pageUrl);
+      if (site) await settings.removeNever(site);
+      return Boolean(site);
+    }
   }
 }
 
-function onPage(request: PageRequest, frame: NonNullable<ReturnType<typeof pageFrame>>): unknown {
+async function onPage(request: PageRequest, frame: NonNullable<ReturnType<typeof pageFrame>>): Promise<unknown> {
   const trusted = frame.frameId === 0 || sameSite(frame.url, frame.topUrl);
   switch (request.kind) {
     case "page:hello":
@@ -128,7 +198,7 @@ function onPage(request: PageRequest, frame: NonNullable<ReturnType<typeof pageF
     }
     case "page:submitted": {
       if (!trusted || typeof request.username !== "string" || typeof request.password !== "string") return null;
-      const key = prompts.capture(frame.tabId, frame.url, request.username.slice(0, 4096), request.password.slice(0, 4096));
+      const key = await prompts.capture(frame.tabId, frame.url, request.username.slice(0, 4096), request.password.slice(0, 4096));
       if (key)
         void chrome.tabs
           .sendMessage(frame.tabId, { kind: "prompt:show", token: key } satisfies TabMessage, { frameId: 0 })
@@ -154,6 +224,11 @@ async function onFrame(request: FrameRequest, sender: chrome.runtime.MessageSend
   const tabId = sender.tab?.id;
   if (tabId === undefined) return null;
   if (request.kind === "generate") return vault.generate(request.options);
+  if (request.kind === "prompt:settings") {
+    if (!isExtensionPage(sender, "save-prompt.html")) return null;
+    await chrome.runtime.openOptionsPage();
+    return true;
+  }
   if (request.kind === "frame:open-popup") {
     await chrome.action.openPopup().catch(() => undefined);
     return true;
@@ -175,6 +250,7 @@ async function onFrame(request: FrameRequest, sender: chrome.runtime.MessageSend
         const entry = vault.isUnlocked() ? vault.find(vaultId, id, session.url) : undefined;
         if (!entry?.fills) return false;
         menus.delete(request.token);
+        vault.touch(vaultId, id);
         return sendFill(tabId, session.frameId, {
           kind: "fill",
           origin: new URL(session.url).origin,
@@ -209,9 +285,62 @@ async function onFrame(request: FrameRequest, sender: chrome.runtime.MessageSend
       case "prompt:dismiss":
         if (prompts.view(request.token, tabId)) prompts.drop(request.token);
         return true;
+      case "prompt:never":
+        return prompts.never(request.token, tabId);
+      case "prompt:ask-again":
+        return prompts.askAgain(request.token, tabId);
+      case "prompt:open": {
+        const target = prompts.savedItem(request.token, tabId);
+        if (!target || !vault.isUnlocked()) return false;
+        openTarget = target;
+        await chrome.action.openPopup().catch(() => undefined);
+        return true;
+      }
     }
   }
   return null;
+}
+
+async function settingsState(): Promise<SettingsState> {
+  const unlocked = vault.isUnlocked();
+  await vault.flush();
+  const bytes = await readStore();
+  const sites = await settings.neverSites();
+  const added = (await chrome.storage.local.get("vaultAdded")).vaultAdded;
+  return {
+    unlocked,
+    hasVault: Boolean(bytes),
+    settings: await settings.settings(),
+    sites: unlocked ? sites : null,
+    siteCount: sites.length,
+    vault: bytes ? { added: typeof added === "number" ? added : null, bytes: bytes.byteLength } : null,
+  };
+}
+
+async function onSettingsPage(request: SettingsRequest): Promise<unknown> {
+  switch (request.kind) {
+    case "settings:state":
+      return settingsState();
+    case "settings:flush":
+      await vault.flush();
+      return true;
+    case "settings:remove":
+      await vault.removeVault();
+      await settings.clearNever();
+      await chrome.storage.local.remove("vaultAdded");
+      await refreshIcon();
+      return true;
+  }
+  if (!vault.isUnlocked()) return false;
+  switch (request.kind) {
+    case "settings:set":
+      await settings.change(request.settings ?? {});
+      return true;
+    case "settings:ask-again":
+      await settings.removeNever(String(request.site));
+      return true;
+  }
+  return false;
 }
 
 function route(message: unknown, sender: chrome.runtime.MessageSender): Promise<unknown> | unknown {
@@ -219,6 +348,7 @@ function route(message: unknown, sender: chrome.runtime.MessageSender): Promise<
   const frame = pageFrame(sender);
   if (frame) return onPage(message as PageRequest, frame);
   if (isExtensionPage(sender, "popup.html")) return onPopup(message as PopupRequest);
+  if (isExtensionPage(sender, "settings.html")) return onSettingsPage(message as SettingsRequest);
   if (isExtensionPage(sender, "inline-menu.html") || isExtensionPage(sender, "save-prompt.html"))
     return onFrame(message as FrameRequest, sender);
   return null;
@@ -236,6 +366,7 @@ chrome.runtime.onConnect.addListener((port) => {
   if (!sender) return port.disconnect();
   if (port.name === "popup" && isExtensionPage(sender, "popup.html")) {
     port.onDisconnect.addListener(() => {
+      notice = null;
       if (!vault.isUnlocked()) prompts.dropLocked();
     });
     return;
@@ -255,7 +386,10 @@ vault.onLockChange((unlocked) => {
   if (!unlocked) {
     prompts.dropAll();
     menus.clear();
+    notice = null;
+    openTarget = null;
   }
+  void chrome.runtime.sendMessage({ kind: "state:changed" }).catch(() => undefined);
 });
 
 chrome.runtime.onInstalled.addListener(async ({ reason }) => {

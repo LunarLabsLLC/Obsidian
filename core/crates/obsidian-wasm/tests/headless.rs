@@ -77,6 +77,18 @@ fn a_vault_keeps_an_item_across_lock_and_unlock() {
             .is_ok()
     );
     assert!(vault.set_field(&personal, &id, "missing", "value").is_err());
+    assert!(vault.set_flag(&personal, &id, "url-exact", true).is_ok());
+    assert!(vault.set_flag(&personal, &id, "url-exact", false).is_ok());
+    let flags: Vec<Value> = parse(vault.item(&personal, &id))["fields"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|field| field["name"] == "url-exact")
+        .cloned()
+        .collect();
+    assert_eq!(flags.len(), 1);
+    assert_eq!(flags[0]["type"], "boolean");
+    assert_eq!(flags[0]["value"], "false");
     assert_eq!(
         vault.reveal(&personal, &id, "password").ok().unwrap(),
         "changed-hunter3"
