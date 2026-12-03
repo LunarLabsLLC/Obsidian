@@ -68,6 +68,7 @@ pub fn config(dir: &Path, database_url: String, signup: SignupMode) -> Config {
         listen: "127.0.0.1:0".parse().unwrap(),
         database_url,
         opaque_setup_file: dir.join("keys").join("opaque-server-setup"),
+        receipt_key_file: dir.join("keys").join("receipt-signing-key"),
         trusted_proxies: TrustedProxies::parse("127.0.0.1/32").unwrap(),
         signup,
         log_level: "info".to_owned(),

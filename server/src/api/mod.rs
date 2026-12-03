@@ -31,6 +31,7 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/auth/opaque/login/finish", post(opaque::login_finish))
         .route("/v1/auth/devices", post(device::enrol))
         .merge(signed)
+        .merge(crate::sync::routes(&state))
         .fallback(error::not_found)
         .layer(from_fn(observe::log_request))
         .layer(DefaultBodyLimit::max(cbor::MAX_BODY_LEN))

@@ -1,0 +1,100 @@
+use std::collections::BTreeSet;
+
+use axum::Extension;
+use axum::body::Bytes;
+use axum::extract::{RawQuery, State};
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::Response;
+use obsidian_sync::{
+    MAX_REGISTRY_BATCH_ENTRIES, RegistryAppendRequest, RegistryAppendResponse, RegistryResponse,
+};
+use obsidian_vault::relay::{RelayError, RelayRegistry};
+
+use super::error::SyncFailure;
+use super::proof::SyncPrincipal;
+use super::receipt::{cbor, cursor, require_cbor, require_empty, sign_for};
+use crate::AppState;
+use crate::audit::Event;
+use crate::state::timestamp;
+use crate::store::sync as db;
+
+pub async fn read(
+    State(state): State<AppState>,
+    Extension(principal): Extension<SyncPrincipal>,
+    RawQuery(query): RawQuery,
+    body: Bytes,
+) -> Result<Response, SyncFailure> {
+    require_empty(&body)?;
+    let after = match query.as_deref() {
+        None => None,
+        Some(query) => Some(cursor(
+            query
+                .strip_prefix("after=")
+                .ok_or_else(SyncFailure::invalid)?,
+        )?),
+    };
+    let entries = db::registry_entries(
+        &state.db,
+        principal.account,
+        after,
+        MAX_REGISTRY_BATCH_ENTRIES,
+    )
+    .await?;
+    let body = RegistryResponse {
+        entries,
+        receipt: None,
+    }
+    .to_cbor()?;
+    Ok(cbor(StatusCode::OK, body))
+}
+
+pub async fn append(
+    State(state): State<AppState>,
+    Extension(principal): Extension<SyncPrincipal>,
+    RawQuery(query): RawQuery,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Response, SyncFailure> {
+    if query.is_some() {
+        return Err(SyncFailure::invalid());
+    }
+    require_cbor(&headers)?;
+    let request = RegistryAppendRequest::from_cbor(&body)?;
+    let mut ledger = state.ledger().await?;
+    let stored = db::registry_entries(&mut *ledger.tx, principal.account, None, usize::MAX).await?;
+    let mut registry = RelayRegistry::from_stored(&stored).map_err(|_| SyncFailure::internal())?;
+    let before = registry.head();
+    match registry.append(&request.entries) {
+        Ok(()) => {}
+        Err(RelayError::HeadMoved) => {
+            return Err(SyncFailure::head_moved(before.0, before.1));
+        }
+        Err(error) => return Err(error.into()),
+    }
+    for (seq, entry) in (before.0 + 1..).zip(&request.entries) {
+        db::insert_entry(&mut *ledger.tx, principal.account, seq, entry).await?;
+    }
+    let head = registry.head();
+    db::set_registry_head(&mut *ledger.tx, principal.account, head).await?;
+    for device in registry.devices() {
+        db::upsert_device(&mut *ledger.tx, principal.account, &device).await?;
+    }
+    let kept: BTreeSet<_> = registry.vaults().collect();
+    for vault in db::vault_ids(&mut *ledger.tx, principal.account).await? {
+        if !kept.contains(&vault) {
+            db::mark_deleted(&mut *ledger.tx, principal.account, vault, timestamp()).await?;
+        }
+    }
+    let heads = db::vault_heads(&mut *ledger.tx, principal.account).await?;
+    ledger
+        .append(
+            Event::SyncRegistryAppended,
+            Some(principal.owner),
+            Some(principal.device),
+        )
+        .await?;
+    let receipt = sign_for(&state, &principal, head, &heads)?;
+    ledger.commit().await?;
+    let body = RegistryAppendResponse { receipt }.to_cbor()?;
+    Ok(cbor(StatusCode::OK, body))
+}

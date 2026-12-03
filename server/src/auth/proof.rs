@@ -1,11 +1,14 @@
-use axum::body::{Body, to_bytes};
+use std::future::Future;
+
+use axum::body::{Body, Bytes, to_bytes};
 use axum::extract::{Request, State};
+use axum::http::request::Parts;
 use axum::http::uri::PathAndQuery;
 use axum::middleware::Next;
 use axum::response::Response;
 use obsidian_account::AccountId;
 use obsidian_crypto::VerifyingKey;
-use obsidian_sync::{HttpMethod, RequestProof};
+use obsidian_sync::{HttpMethod, JTI_LEN, RequestProof};
 
 use super::pending::Rejected;
 use crate::AppState;
@@ -22,40 +25,74 @@ pub struct Principal {
     pub device: DeviceId,
 }
 
-pub async fn require_proof(
-    State(state): State<AppState>,
+pub enum ProofRejected {
+    Unauthorized,
+    TooLarge,
+    Busy,
+    Database(sqlx::Error),
+}
+
+impl From<ProofRejected> for ApiError {
+    fn from(rejected: ProofRejected) -> Self {
+        match rejected {
+            ProofRejected::Unauthorized => Self::Unauthorized,
+            ProofRejected::TooLarge => Self::Malformed,
+            ProofRejected::Busy => Self::Busy,
+            ProofRejected::Database(error) => error.into(),
+        }
+    }
+}
+
+pub struct Verified<T> {
+    pub parts: Parts,
+    pub body: Bytes,
+    pub account: [u8; 16],
+    pub device: DeviceId,
+    pub jti: [u8; JTI_LEN],
+    pub found: T,
+}
+
+pub async fn verify<T, F, Fut>(
+    state: &AppState,
     request: Request,
-    next: Next,
-) -> Result<Response, ApiError> {
-    let (mut parts, body) = request.into_parts();
+    limit: usize,
+    lookup: F,
+) -> Result<Verified<T>, ProofRejected>
+where
+    F: FnOnce([u8; 16], DeviceId) -> Fut,
+    Fut: Future<Output = Result<Option<(Vec<u8>, T)>, sqlx::Error>>,
+{
+    let (parts, body) = request.into_parts();
     let proof = parts
         .headers
         .get(PROOF_HEADER)
         .and_then(|value| value.to_str().ok())
         .and_then(|header| RequestProof::from_header(header).ok())
-        .ok_or(ApiError::Unauthorized)?;
+        .ok_or(ProofRejected::Unauthorized)?;
     let now = now_secs();
     proof
         .check_timestamp(now)
-        .map_err(|_| ApiError::Unauthorized)?;
-    let method = HttpMethod::parse(parts.method.as_str()).map_err(|_| ApiError::Unauthorized)?;
+        .map_err(|_| ProofRejected::Unauthorized)?;
+    let method =
+        HttpMethod::parse(parts.method.as_str()).map_err(|_| ProofRejected::Unauthorized)?;
     let htu = format!(
         "{}{}",
         state.public_url,
         parts.uri.path_and_query().map_or("/", PathAndQuery::as_str)
     );
-    let body = to_bytes(body, MAX_BODY_LEN)
+    let body = to_bytes(body, limit)
         .await
-        .map_err(|_| ApiError::Malformed)?;
-    let account = AccountId(proof.account().0);
+        .map_err(|_| ProofRejected::TooLarge)?;
+    let account = proof.account().0;
     let device = proof.device().0;
-    let stored = devices::active_signing_key(&state.db, account, device)
-        .await?
-        .ok_or(ApiError::Unauthorized)?;
+    let (stored, found) = lookup(account, device)
+        .await
+        .map_err(ProofRejected::Database)?
+        .ok_or(ProofRejected::Unauthorized)?;
     let key = <[u8; 32]>::try_from(stored.as_slice())
         .ok()
         .and_then(|bytes| VerifyingKey::from_bytes(&bytes).ok())
-        .ok_or(ApiError::Internal)?;
+        .ok_or(ProofRejected::Unauthorized)?;
     proof
         .verify(
             &key,
@@ -66,12 +103,46 @@ pub async fn require_proof(
             proof.device(),
             now,
         )
-        .map_err(|_| ApiError::Unauthorized)?;
-    match state.replays.insert((account.0, device, *proof.jti()), ()) {
+        .map_err(|_| ProofRejected::Unauthorized)?;
+    let jti = *proof.jti();
+    match state.replays.insert((account, device, jti), ()) {
         Ok(()) => {}
-        Err(Rejected::Duplicate) => return Err(ApiError::Unauthorized),
-        Err(Rejected::Full) => return Err(ApiError::Busy),
+        Err(Rejected::Duplicate) => return Err(ProofRejected::Unauthorized),
+        Err(Rejected::Full) => return Err(ProofRejected::Busy),
     }
-    parts.extensions.insert(Principal { account, device });
-    Ok(next.run(Request::from_parts(parts, Body::from(body))).await)
+    Ok(Verified {
+        parts,
+        body,
+        account,
+        device,
+        jti,
+        found,
+    })
+}
+
+pub async fn require_proof(
+    State(state): State<AppState>,
+    request: Request,
+    next: Next,
+) -> Result<Response, ApiError> {
+    let db = state.db.clone();
+    let verified = verify(
+        &state,
+        request,
+        MAX_BODY_LEN,
+        |account, device| async move {
+            Ok(devices::active_signing_key(&db, AccountId(account), device)
+                .await?
+                .map(|key| (key, ())))
+        },
+    )
+    .await?;
+    let mut parts = verified.parts;
+    parts.extensions.insert(Principal {
+        account: AccountId(verified.account),
+        device: verified.device,
+    });
+    Ok(next
+        .run(Request::from_parts(parts, Body::from(verified.body)))
+        .await)
 }

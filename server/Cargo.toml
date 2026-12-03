@@ -7,6 +7,7 @@ publish.workspace = true
 
 [dependencies]
 axum = "0.8.9"
+data-encoding = "2.11.1"
 obsidian-account = { version = "0.0.0", path = "../core/crates/obsidian-account" }
 obsidian-crypto = { version = "0.0.0", path = "../core/crates/obsidian-crypto" }
 obsidian-sync = { version = "0.0.0", path = "../core/crates/obsidian-sync" }
@@ -25,4 +26,5 @@ workspace = true
 
 [dev-dependencies]
 http-body-util = "0.1.5"
+obsidian-otp = { version = "0.0.0", path = "../core/crates/obsidian-otp" }
 tower = "0.5.3"

@@ -1,0 +1,395 @@
+use std::collections::BTreeMap;
+
+use axum::Extension;
+use axum::body::Bytes;
+use axum::extract::{Path, RawQuery, State};
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::Response;
+use obsidian_sync::{
+    CommitWriteRequest, CommitWriteResponse, CommitsReadResponse, HeadRef, HeadsResponse,
+    MAX_COMMIT_BATCH, MAX_COMMIT_REQUEST_LEN, MAX_RECORDS_PER_VAULT, SnapshotPageResponse,
+    VaultHead,
+};
+use obsidian_vault::relay::{CommitWrite, RelayError, RelayRegistry};
+use obsidian_vault::{ItemId, VaultId};
+
+use super::error::SyncFailure;
+use super::proof::SyncPrincipal;
+use super::receipt::{
+    cbor, cursor, receipt_heads, require_cbor, require_empty, route_id, sign_for, vault_id,
+};
+use crate::AppState;
+use crate::audit::Event;
+use crate::state::{now_ms, timestamp};
+use crate::store::sync::{self as db, StoredHead, VaultState, int};
+
+const RESPONSE_SLACK: usize = 32 * 1024;
+const RECORD_OVERHEAD: u64 = 96;
+
+pub async fn heads(
+    State(state): State<AppState>,
+    Extension(principal): Extension<SyncPrincipal>,
+    RawQuery(query): RawQuery,
+    body: Bytes,
+) -> Result<Response, SyncFailure> {
+    if query.is_some() {
+        return Err(SyncFailure::invalid());
+    }
+    require_empty(&body)?;
+    let mut tx = state.db.begin().await?;
+    let registry = db::registry_head(&mut *tx, principal.account).await?;
+    let stored = db::vault_heads(&mut *tx, principal.account).await?;
+    tx.commit().await?;
+    let vaults = receipt_heads(principal.device, &stored)?;
+    let receipt = sign_for(&state, &principal, registry, &stored)?;
+    let body = HeadsResponse {
+        registry: HeadRef {
+            seq: registry.0,
+            hash: registry.1,
+        },
+        vaults: vaults
+            .into_iter()
+            .map(|head| VaultHead {
+                vault: head.vault,
+                seq: head.seq,
+                hash: head.hash,
+                counter: head.counter,
+            })
+            .collect(),
+        receipt,
+    }
+    .to_cbor()?;
+    Ok(cbor(StatusCode::OK, body))
+}
+
+enum ReadMode {
+    After(Option<u64>),
+    History(Option<u64>),
+}
+
+fn read_mode(query: Option<&str>) -> Result<ReadMode, SyncFailure> {
+    match query {
+        None => Ok(ReadMode::After(None)),
+        Some("history") => Ok(ReadMode::History(None)),
+        Some(query) => {
+            if let Some(after) = query.strip_prefix("after=") {
+                Ok(ReadMode::After(Some(cursor(after)?)))
+            } else if let Some(after) = query.strip_prefix("history=") {
+                Ok(ReadMode::History(Some(cursor(after)?)))
+            } else {
+                Err(SyncFailure::invalid())
+            }
+        }
+    }
+}
+
+async fn live_head(
+    tx: &mut sqlx::Transaction<'static, sqlx::Any>,
+    account: db::SyncAccountId,
+    vault: VaultId,
+) -> Result<StoredHead, SyncFailure> {
+    match db::vault_head(&mut **tx, account, vault).await? {
+        VaultState::Live(head) => Ok(head),
+        VaultState::Missing | VaultState::Deleted => Err(SyncFailure::not_found()),
+    }
+}
+
+fn budget(receipt: &[u8]) -> u64 {
+    MAX_COMMIT_REQUEST_LEN.saturating_sub(receipt.len() + RESPONSE_SLACK) as u64
+}
+
+pub async fn read(
+    State(state): State<AppState>,
+    Extension(principal): Extension<SyncPrincipal>,
+    Path(vault): Path<String>,
+    RawQuery(query): RawQuery,
+    body: Bytes,
+) -> Result<Response, SyncFailure> {
+    require_empty(&body)?;
+    let vault = vault_id(&vault)?;
+    let mode = read_mode(query.as_deref())?;
+    let mut tx = state.db.begin().await?;
+    let head = live_head(&mut tx, principal.account, vault).await?;
+    let registry = db::registry_head(&mut *tx, principal.account).await?;
+    let heads = db::vault_heads(&mut *tx, principal.account).await?;
+    let receipt = sign_for(&state, &principal, registry, &heads)?;
+    let budget = budget(&receipt);
+    let response = match mode {
+        ReadMode::After(after) => {
+            if after.is_some_and(|after| after > head.seq) {
+                return Err(SyncFailure::head_moved(head.seq, head.hash));
+            }
+            let (count, size) = db::commits_size(&mut *tx, principal.account, vault, after).await?;
+            let records =
+                db::changed_records_size(&mut *tx, principal.account, vault, after).await?;
+            if count > MAX_COMMIT_BATCH as u64
+                || size.saturating_add(records).saturating_add(count * 16) > budget
+            {
+                return Err(SyncFailure::too_large());
+            }
+            CommitsReadResponse {
+                commits: db::commits(&mut *tx, principal.account, vault, after, MAX_COMMIT_BATCH)
+                    .await?,
+                records: db::changed_records(&mut *tx, principal.account, vault, after).await?,
+                receipt: Some(receipt),
+            }
+        }
+        ReadMode::History(after) => {
+            let mut used = 0u64;
+            let mut commits = Vec::new();
+            for commit in
+                db::commits(&mut *tx, principal.account, vault, after, MAX_COMMIT_BATCH).await?
+            {
+                used = used.saturating_add(commit.len() as u64 + 16);
+                if used > budget {
+                    break;
+                }
+                commits.push(commit);
+            }
+            if commits.is_empty() {
+                return Err(SyncFailure::too_large());
+            }
+            CommitsReadResponse {
+                commits,
+                records: Vec::new(),
+                receipt: Some(receipt),
+            }
+        }
+    };
+    tx.commit().await?;
+    Ok(cbor(StatusCode::OK, response.to_cbor()?))
+}
+
+fn page_token(query: Option<&str>) -> Result<Option<([u8; 32], ItemId)>, SyncFailure> {
+    let Some(query) = query else {
+        return Ok(None);
+    };
+    let (hash, item) = query
+        .strip_prefix("page=")
+        .and_then(|page| page.split_once('.'))
+        .ok_or_else(SyncFailure::invalid)?;
+    let hash = data_encoding::HEXLOWER
+        .decode(hash.as_bytes())
+        .ok()
+        .and_then(|bytes| <[u8; 32]>::try_from(bytes).ok())
+        .ok_or_else(SyncFailure::invalid)?;
+    Ok(Some((hash, ItemId(route_id(item)?))))
+}
+
+pub async fn snapshot(
+    State(state): State<AppState>,
+    Extension(principal): Extension<SyncPrincipal>,
+    Path(vault): Path<String>,
+    RawQuery(query): RawQuery,
+    body: Bytes,
+) -> Result<Response, SyncFailure> {
+    require_empty(&body)?;
+    let vault = vault_id(&vault)?;
+    let page = page_token(query.as_deref())?;
+    let mut tx = state.db.begin().await?;
+    let head = live_head(&mut tx, principal.account, vault).await?;
+    if page.is_some_and(|(hash, _)| hash != head.hash) {
+        return Err(SyncFailure::head_moved(head.seq, head.hash));
+    }
+    let registry = db::registry_head(&mut *tx, principal.account).await?;
+    let heads = db::vault_heads(&mut *tx, principal.account).await?;
+    let receipt = sign_for(&state, &principal, registry, &heads)?;
+    let budget = budget(&receipt).saturating_sub(head.commit.len() as u64);
+    let rows = db::record_page(
+        &mut *tx,
+        principal.account,
+        vault,
+        page.map(|(_, item)| item),
+        MAX_RECORDS_PER_VAULT + 1,
+    )
+    .await?;
+    tx.commit().await?;
+    let total = rows.len();
+    let mut used = 0u64;
+    let mut records = Vec::new();
+    for (record, size) in rows {
+        used = used.saturating_add(size + RECORD_OVERHEAD);
+        if used > budget {
+            break;
+        }
+        records.push(record);
+    }
+    if records.is_empty() && total > 0 {
+        return Err(SyncFailure::too_large());
+    }
+    let next_page = (records.len() < total).then(|| {
+        let last = records.last().map_or([0; 16], |record| record.item.0);
+        format!(
+            "{}.{}",
+            data_encoding::HEXLOWER.encode(&head.hash),
+            data_encoding::HEXLOWER.encode(&last)
+        )
+    });
+    let body = SnapshotPageResponse {
+        commit: head.commit,
+        records,
+        next_page,
+        receipt,
+    }
+    .to_cbor()?;
+    Ok(cbor(StatusCode::OK, body))
+}
+
+pub async fn write(
+    State(state): State<AppState>,
+    Extension(principal): Extension<SyncPrincipal>,
+    Path(vault): Path<String>,
+    RawQuery(query): RawQuery,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Response, SyncFailure> {
+    if query.is_some() {
+        return Err(SyncFailure::invalid());
+    }
+    require_cbor(&headers)?;
+    let vault = vault_id(&vault)?;
+    let mut limiter_key = principal.account.to_vec();
+    limiter_key.extend_from_slice(&principal.device);
+    if !state.commit_limiter.allow(limiter_key) {
+        return Err(SyncFailure::rate_limited());
+    }
+    let request = CommitWriteRequest::from_cbor(&body)?;
+    if request.upload.is_some() {
+        return Err(SyncFailure::unsupported());
+    }
+    let mut ledger = state.ledger().await?;
+    let entries =
+        db::registry_entries(&mut *ledger.tx, principal.account, None, usize::MAX).await?;
+    let registry = RelayRegistry::from_stored(&entries).map_err(|_| SyncFailure::internal())?;
+    if !registry.vaults().any(|id| id == vault) {
+        return Err(SyncFailure::not_found());
+    }
+    let head = match db::vault_head(&mut *ledger.tx, principal.account, vault).await? {
+        VaultState::Live(head) => Some(head),
+        VaultState::Missing => None,
+        VaultState::Deleted => return Err(SyncFailure::not_found()),
+    };
+    let stored = db::leaves(&mut *ledger.tx, principal.account, vault).await?;
+    let sizes: BTreeMap<_, _> = stored
+        .iter()
+        .map(|stored| (stored.leaf.item, stored.size))
+        .collect();
+    let leaves = stored
+        .into_iter()
+        .map(|stored| (stored.leaf.item, stored.leaf))
+        .collect();
+    let accepted = match (CommitWrite {
+        vault,
+        head: head.as_ref().map(|head| head.commit.as_slice()),
+        stored: &leaves,
+        history: &request.history,
+        commit: &request.commit,
+        records: &request.records,
+        now_ms: now_ms(),
+    })
+    .check(&registry)
+    {
+        Ok(accepted) => accepted,
+        Err(RelayError::HeadMoved) => {
+            let head = head.ok_or_else(SyncFailure::internal)?;
+            return Err(SyncFailure::head_moved(head.seq, head.hash));
+        }
+        Err(error) => return Err(error.into()),
+    };
+    let new_items = accepted
+        .records
+        .iter()
+        .filter(|leaf| !leaves.contains_key(&leaf.item))
+        .count();
+    if leaves.len() + new_items > MAX_RECORDS_PER_VAULT {
+        return Err(SyncFailure::too_large());
+    }
+    let added: u64 = accepted
+        .commits
+        .iter()
+        .map(|commit| commit.bytes.len() as u64)
+        .chain(request.records.iter().map(db::record_size))
+        .sum();
+    let removed: u64 = request
+        .records
+        .iter()
+        .filter_map(|record| sizes.get(&record.item))
+        .sum();
+    if !db::charge(
+        &mut *ledger.tx,
+        principal.account,
+        int(added) - int(removed),
+    )
+    .await?
+    {
+        return Err(SyncFailure::quota_exceeded());
+    }
+    let last = accepted.commits.last().ok_or_else(SyncFailure::internal)?;
+    let position = (last.seq, last.hash);
+    match &head {
+        Some(head) => {
+            if !db::move_head(
+                &mut *ledger.tx,
+                principal.account,
+                vault,
+                (head.seq, head.hash),
+                position,
+            )
+            .await?
+            {
+                return Err(SyncFailure::head_moved(head.seq, head.hash));
+            }
+        }
+        None => {
+            db::create_vault(
+                &mut *ledger.tx,
+                principal.account,
+                vault,
+                position,
+                timestamp(),
+            )
+            .await?;
+        }
+    }
+    for commit in &accepted.commits {
+        db::insert_commit(
+            &mut *ledger.tx,
+            principal.account,
+            vault,
+            (commit.seq, commit.hash),
+            &commit.bytes,
+        )
+        .await?;
+    }
+    for (record, leaf) in request.records.iter().zip(&accepted.records) {
+        db::upsert_record(
+            &mut *ledger.tx,
+            principal.account,
+            vault,
+            record,
+            leaf,
+            last.seq,
+        )
+        .await?;
+    }
+    let registry_head = db::registry_head(&mut *ledger.tx, principal.account).await?;
+    let heads = db::vault_heads(&mut *ledger.tx, principal.account).await?;
+    let receipt = sign_for(&state, &principal, registry_head, &heads)?;
+    ledger
+        .append(
+            Event::SyncCommitAccepted,
+            Some(principal.owner),
+            Some(principal.device),
+        )
+        .await?;
+    ledger.commit().await?;
+    let body = CommitWriteResponse { receipt }.to_cbor()?;
+    Ok(cbor(
+        if head.is_some() {
+            StatusCode::OK
+        } else {
+            StatusCode::CREATED
+        },
+        body,
+    ))
+}

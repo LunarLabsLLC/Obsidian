@@ -1954,9 +1954,11 @@ name = "obsidian-server"
 version = "0.0.0"
 dependencies = [
  "axum",
+ "data-encoding",
  "http-body-util",
  "obsidian-account",
  "obsidian-crypto",
+ "obsidian-otp",
  "obsidian-sync",
  "obsidian-vault",
  "serde",
