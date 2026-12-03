@@ -13,6 +13,7 @@ pub const WRAP_LABEL: &str = "obsidian/v1/key-wrap";
 const PASSWORD_IDENTITY_LABEL: &str = "obsidian/v1/password-identity";
 const SIGN_IN_IDENTITY_LABEL: &str = "obsidian/v1/sign-in-identity";
 const PENDING_IDENTITY_LABEL: &str = "obsidian/v1/pending-identity";
+const PENDING_ROTATION_LABEL: &str = "obsidian/v1/pending-rotation";
 const MAX_WRAPPED_KEY_LEN: usize = 128;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -56,6 +57,12 @@ pub enum WrapContext {
         device: DeviceId,
         account: AccountId,
         store: StoreId,
+    },
+    PendingRotation {
+        device: DeviceId,
+        account: AccountId,
+        store: StoreId,
+        epoch: u64,
     },
 }
 
@@ -137,6 +144,19 @@ impl WrapContext {
                 aad.device = Some(ByteArray::new(device.0));
                 aad.account = Some(ByteArray::new(account.0));
                 aad.store = Some(ByteArray::new(store.0));
+            }
+            Self::PendingRotation {
+                device,
+                account,
+                store,
+                epoch,
+            } => {
+                aad.label = PENDING_ROTATION_LABEL;
+                aad.kind = "pending-rotation";
+                aad.device = Some(ByteArray::new(device.0));
+                aad.account = Some(ByteArray::new(account.0));
+                aad.store = Some(ByteArray::new(store.0));
+                aad.epoch = Some(epoch);
             }
         }
         encode(&aad)

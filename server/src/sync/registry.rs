@@ -85,6 +85,25 @@ pub async fn append(
         db::upsert_device(&mut *ledger.tx, principal.account, &device).await?;
     }
     let kept: BTreeSet<_> = registry.vaults().collect();
+    let removed: Vec<_> = stored_heads
+        .iter()
+        .filter(|head| !kept.contains(&head.vault))
+        .collect();
+    let pinned: BTreeSet<_> = request.deleted.iter().map(|pin| pin.vault).collect();
+    if pinned.len() != request.deleted.len()
+        || pinned != removed.iter().map(|head| head.vault).collect()
+    {
+        return Err(SyncFailure::invalid());
+    }
+    for head in removed {
+        if request
+            .deleted
+            .iter()
+            .any(|pin| pin.vault == head.vault && (pin.seq, pin.hash) != (head.seq, head.hash))
+        {
+            return Err(SyncFailure::head_moved(head.seq, head.hash));
+        }
+    }
     for vault in db::vault_ids(&mut *ledger.tx, principal.account).await? {
         if !kept.contains(&vault) {
             db::mark_deleted(&mut *ledger.tx, principal.account, vault, timestamp()).await?;

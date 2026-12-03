@@ -13,18 +13,20 @@ pub mod url;
 
 pub use api::{
     AccountCreateRequest, AccountCreateResponse, CommitWriteRequest, CommitWriteResponse,
-    CommitsReadResponse, DEFAULT_STORAGE_QUOTA_BYTES, HeadRef, HeadsResponse, MAX_COMMIT_BATCH,
-    MAX_COMMIT_REQUEST_LEN, MAX_DEVICES_PER_ACCOUNT, MAX_ENVELOPE_WIRE_LEN, MAX_INVITE_LEN,
-    MAX_MAILBOX_BLOB_LEN, MAX_PAGE_TOKEN_LEN, MAX_RECORDS_PER_VAULT, MAX_REGISTRY_BATCH_ENTRIES,
-    MAX_VAULTS_PER_ACCOUNT, MAX_VERSIONS_LEN, MAX_WRAPPED_KEY_WIRE_LEN, MailboxCreateRequest,
-    MailboxCreateResponse, MailboxKind, MailboxReadResponse, RegistryAppendRequest,
-    RegistryAppendResponse, RegistryResponse, ServerInfo, ServerLimits, SignupMode,
-    SnapshotPageResponse, SyncErrorBody, SyncErrorCode, UploadChunkRequest, UploadCreateResponse,
-    VaultHead, VaultPin, WIRE_VERSION, WireRecord, WireRecordState,
+    CommitsReadResponse, DEFAULT_STORAGE_QUOTA_BYTES, EpochBlobResponse, EpochVault,
+    EpochWriteRequest, EpochWriteResponse, HeadRef, HeadsResponse, MAX_COMMIT_BATCH,
+    MAX_COMMIT_REQUEST_LEN, MAX_DEVICES_PER_ACCOUNT, MAX_ENVELOPE_WIRE_LEN, MAX_EPOCH_BLOB_LEN,
+    MAX_EPOCH_REQUEST_LEN, MAX_INVITE_LEN, MAX_MAILBOX_BLOB_LEN, MAX_PAGE_TOKEN_LEN,
+    MAX_RECORDS_PER_VAULT, MAX_REGISTRY_BATCH_ENTRIES, MAX_VAULTS_PER_ACCOUNT, MAX_VERSIONS_LEN,
+    MAX_WRAPPED_KEY_WIRE_LEN, MailboxCreateRequest, MailboxCreateResponse, MailboxKind,
+    MailboxReadResponse, RegistryAppendRequest, RegistryAppendResponse, RegistryResponse,
+    ServerInfo, ServerLimits, SignupMode, SnapshotPageResponse, SyncErrorBody, SyncErrorCode,
+    UploadChunkRequest, UploadCreateResponse, VaultHead, VaultPin, WIRE_VERSION, WireRecord,
+    WireRecordState,
 };
 pub use client::{Client, ClientRequest, Pull, PushOutcome, RequestStamp, VaultPush};
 pub use error::SyncError;
-pub use linked::{IdentityRotation, VaultCreate};
+pub use linked::{EpochRotation, IdentityRotation, VaultCreate, VaultRemoval};
 pub use obsidian_vault::{
     CounterDrift, Hash, JTI_LEN, MAX_RECEIPT_LEN, RECEIPT_LABEL, Receipt, ReceiptVault,
     ServerReceipt, counter_drift,

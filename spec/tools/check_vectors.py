@@ -336,6 +336,44 @@ def check_pending_identity():
     expect("pending identity: ciphertext length", len(fields["ct"]), 2 * 32 + 16)
 
 
+def check_pending_rotation():
+    vectors = load("pending-rotation.json")
+    device = unhex(vectors["device_id_hex"])
+    aad = {
+        "v": 1,
+        "kind": "pending-rotation",
+        "epoch": vectors["epoch"],
+        "label": "obsidian/v1/pending-rotation",
+        "store": unhex(vectors["store_id_hex"]),
+        "suite": 1,
+        "device": device,
+        "account": unhex(vectors["account_id_hex"]),
+    }
+    expect("pending rotation: aad", encode(aad), unhex(vectors["aad_hex"]))
+    sealed = unhex(vectors["sealed_hex"])
+    canonical("pending rotation: canonical", sealed)
+    fields = decode(sealed)
+    expect(
+        "pending rotation: fields",
+        sorted(fields),
+        sorted(["v", "ct", "own", "blobs", "epoch", "nonce", "suite", "device", "vaults", "entries", "sign_in", "recovery"]),
+    )
+    expect("pending rotation: version", (fields["v"], fields["suite"], fields["epoch"]), (1, 1, vectors["epoch"]))
+    expect("pending rotation: device", fields["device"], device)
+    expect("pending rotation: nonce", fields["nonce"], unhex(vectors["nonce_hex"]))
+    expect("pending rotation: own blob", fields["own"], unhex(vectors["own_hex"]))
+    expect(
+        "pending rotation: peer blobs",
+        fields["blobs"],
+        [{"blob": unhex(vectors["peer_blob_hex"]), "device": unhex(vectors["peer_id_hex"])}],
+    )
+    expect("pending rotation: vaults", fields["vaults"], [])
+    expect("pending rotation: entries", fields["entries"], [unhex(item) for item in vectors["entries_hex"]])
+    expect("pending rotation: sign-in", fields["sign_in"], unhex(vectors["sign_in_hex"]))
+    expect("pending rotation: recovery", fields["recovery"], unhex(vectors["recovery_hex"]))
+    expect("pending rotation: ciphertext length", len(fields["ct"]), 2 * 32 + 16)
+
+
 def check_commits():
     vectors = load("commit.json")
     vault = unhex(vectors["vault_id_hex"])
@@ -867,7 +905,13 @@ def rebuild_api_message(kind, fields):
             obj["receipt"] = unhex(fields["receipt_hex"])
         return encode(obj)
     if kind == "registry_append_request":
-        return encode({"v": fields["v"], "entries": [unhex(item) for item in fields["entries_hex"]]})
+        obj = {"v": fields["v"], "entries": [unhex(item) for item in fields["entries_hex"]]}
+        if "deleted" in fields:
+            obj["deleted"] = [
+                {"seq": pin["seq"], "hash": unhex(pin["hash_hex"]), "vault": unhex(pin["vault_hex"])}
+                for pin in fields["deleted"]
+            ]
+        return encode(obj)
     if kind == "heads_response":
         return encode({
             "v": fields["v"],
@@ -902,6 +946,30 @@ def rebuild_api_message(kind, fields):
             obj["upload"] = unhex(fields["upload_hex"])
         if "registry_hex" in fields:
             obj["registry"] = [unhex(item) for item in fields["registry_hex"]]
+        return encode(obj)
+    if kind == "epoch_write_request":
+        obj = {
+            "v": fields["v"],
+            "blobs": [{"blob": unhex(blob["blob_hex"]), "device": unhex(blob["device_hex"])} for blob in fields["blobs"]],
+            "vaults": [
+                {
+                    "vault": unhex(vault["vault_hex"]),
+                    "commit": unhex(vault["commit_hex"]),
+                    "records": rebuild_wire_records(vault["records"]),
+                }
+                for vault in fields["vaults"]
+            ],
+            "entries": [unhex(item) for item in fields["entries_hex"]],
+        }
+        if "sign_in_hex" in fields:
+            obj["sign_in"] = unhex(fields["sign_in_hex"])
+        if "recovery_hex" in fields:
+            obj["recovery"] = unhex(fields["recovery_hex"])
+        return encode(obj)
+    if kind == "epoch_blob_response":
+        obj = {"v": fields["v"], "blob": unhex(fields["blob_hex"]), "epoch": fields["epoch"]}
+        if "recovery_hex" in fields:
+            obj["recovery"] = unhex(fields["recovery_hex"])
         return encode(obj)
     if kind == "snapshot_page_response":
         obj = {
@@ -1213,6 +1281,7 @@ def main():
     check_password_identity()
     check_sign_in_identity()
     check_pending_identity()
+    check_pending_rotation()
     check_commits()
     check_key_wrap()
     check_subkeys()

@@ -189,21 +189,34 @@ impl ObsidianStore {
         &self,
         key: DeviceKey,
         credential: Option<Credential>,
+        transport: Option<Arc<dyn SyncTransport>>,
     ) -> Result<(), ObsidianError> {
         self.with_released_write(|session| {
             let platform = PlatformKey::new(&key);
+            let store = &mut session.store;
+            let linked = store.identity_needs_sync(!store.needs_device_enrolment())?;
+            let enrol = |store: &mut VaultStore, unlock: Option<Unlock<'_>>| match (
+                linked,
+                transport.as_deref(),
+            ) {
+                (true, Some(transport)) => {
+                    self.over_sync(store, transport, |sync, client, store| {
+                        sync.rotate_identity_then(client, store, |store| {
+                            store.with_landed_identity(|store| {
+                                store.set_device_key(&platform, unlock)
+                            })
+                        })
+                    })
+                }
+                _ => Ok(store.set_device_key(&platform, unlock)?),
+            };
             let enrolled = match credential {
                 Some(credential) => {
                     require_hardware(session, &credential)?;
-                    with_credential(credential, |unlock| {
-                        session.store.set_device_key(&platform, Some(unlock))
-                    })
-                    .map(|_| ())
+                    with_credential(credential, |unlock| enrol(&mut session.store, Some(unlock)))
+                        .map(|_| ())
                 }
-                None => session
-                    .store
-                    .set_device_key(&platform, None)
-                    .map_err(ObsidianError::from),
+                None => enrol(&mut session.store, None),
             };
             enrolled.map_err(|error| match platform.failure() {
                 Some(reason) => ObsidianError::DeviceKey { reason },
@@ -350,6 +363,7 @@ impl ObsidianStore {
         })
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn set_master_password(
         &self,
         credential: Credential,
@@ -358,6 +372,7 @@ impl ObsidianStore {
         may_have_leaked: bool,
         recovery_key: Option<SecretBytes>,
         key: Option<DeviceKey>,
+        transport: Option<Arc<dyn SyncTransport>>,
     ) -> Result<(), ObsidianError> {
         if obsidian_vault::password_strength(password.bytes())
             < obsidian_vault::PasswordStrength::Strong
@@ -379,26 +394,43 @@ impl ObsidianStore {
                 };
                 session.store.reauthenticate(unlock)?;
                 if !may_have_leaked {
-                    return Ok(session.store.set_master_password(
-                        password.bytes(),
-                        argon2(profile),
-                        device_key,
-                    ));
+                    let store = &mut session.store;
+                    let set = |store: &mut VaultStore| {
+                        store.set_master_password(password.bytes(), argon2(profile), device_key)
+                    };
+                    return Ok(
+                        match (
+                            store.identity_needs_sync(store.has_master_password()?)?,
+                            transport.as_deref(),
+                        ) {
+                            (true, Some(transport)) => {
+                                self.over_sync(store, transport, |sync, client, store| {
+                                    sync.rotate_identity_then(client, store, |store| {
+                                        store.with_landed_identity(set)
+                                    })
+                                })
+                            }
+                            _ => set(store).map_err(downgrade),
+                        },
+                    );
                 }
-                Ok(session.store.rotate_keys(Rotation {
-                    recovery: match typed.or(entered.as_ref()) {
-                        Some(recovery_key) => RotationRecovery::Entered(recovery_key),
-                        None => RotationRecovery::None,
-                    },
-                    device_key,
-                    password: Some(RotationPassword::New(password.bytes(), argon2(profile))),
-                }))
+                Ok(session
+                    .store
+                    .rotate_keys(Rotation {
+                        recovery: match typed.or(entered.as_ref()) {
+                            Some(recovery_key) => RotationRecovery::Entered(recovery_key),
+                            None => RotationRecovery::None,
+                        },
+                        device_key,
+                        password: Some(RotationPassword::New(password.bytes(), argon2(profile))),
+                    })
+                    .map_err(downgrade))
             })?;
             set.map_err(
                 |error| match (error, platform.as_ref().and_then(PlatformKey::failure)) {
-                    (VaultError::Downgrade, _) => ObsidianError::NotAllowed,
+                    (ObsidianError::NotAllowed, _) => ObsidianError::NotAllowed,
                     (_, Some(reason)) => ObsidianError::DeviceKey { reason },
-                    (other, None) => other.into(),
+                    (other, None) => other,
                 },
             )
         })
@@ -419,8 +451,25 @@ impl ObsidianStore {
         })
     }
 
-    pub fn create_vault(&self, name: String) -> Result<String, ObsidianError> {
-        self.with(|session| Ok(hex(&session.store.create_vault(&name)?.0)))
+    pub fn create_vault(
+        &self,
+        name: String,
+        transport: Option<Arc<dyn SyncTransport>>,
+    ) -> Result<String, ObsidianError> {
+        let Some(transport) = transport else {
+            return self.with(|session| Ok(hex(&session.store.create_vault(&name)?.0)));
+        };
+        self.with_released_write(|session| {
+            let store = &mut session.store;
+            let vault = if store.syncs_registry()? {
+                self.over_sync(store, transport.as_ref(), |sync, client, store| {
+                    sync.create_vault(client, store, &name)
+                })?
+            } else {
+                store.create_vault(&name)?
+            };
+            Ok(hex(&vault.0))
+        })
     }
 
     pub fn rename_vault(&self, vault_id: String, name: String) -> Result<(), ObsidianError> {
@@ -439,11 +488,21 @@ impl ObsidianStore {
         &self,
         vault_id: String,
         entries_to_trash: bool,
+        transport: Option<Arc<dyn SyncTransport>>,
     ) -> Result<(), ObsidianError> {
-        self.with(|session| {
-            Ok(session
-                .store
-                .delete_vault(vault(&vault_id)?, entries_to_trash)?)
+        let id = vault(&vault_id)?;
+        let Some(transport) = transport else {
+            return self.with(|session| Ok(session.store.delete_vault(id, entries_to_trash)?));
+        };
+        self.with_released_write(|session| {
+            let store = &mut session.store;
+            if store.syncs_registry()? {
+                self.over_sync(store, transport.as_ref(), |sync, client, store| {
+                    sync.delete_vault(client, store, id, entries_to_trash)
+                })
+            } else {
+                Ok(store.delete_vault(id, entries_to_trash)?)
+            }
         })
     }
 
@@ -883,6 +942,13 @@ where
             Ok((run(Unlock::RecoveryKey(&recovery(&recovery_key)?))?, None))
         }
         Credential::Password { password } => Ok((run(Unlock::Password(password.bytes()))?, None)),
+    }
+}
+
+fn downgrade(error: VaultError) -> ObsidianError {
+    match error {
+        VaultError::Downgrade => ObsidianError::NotAllowed,
+        other => other.into(),
     }
 }
 

@@ -828,3 +828,129 @@ fn a_linked_password_change_and_vault_reach_every_device_on_postgres() {
 fn a_linked_secret_key_rotation_reaches_every_device_on_postgres() {
     on_postgres(linked_secret_key_rotation);
 }
+
+fn rotate_keys(home: &Home, recovery_key: &str) -> serde_json::Value {
+    home.json(
+        &["--password-stdin", "account", "rotate-keys"],
+        &format!("{PASSWORD}\n{recovery_key}\n"),
+    )
+}
+
+fn linked_key_rotation(server: &Server) {
+    let a = Home::new();
+    let kit = a.init();
+    let secret_key = kit["secret_key"].as_str().unwrap().to_owned();
+    let recovery_key = kit["recovery_key"].as_str().unwrap().to_owned();
+    add_demo(&a);
+    a.with_password(
+        &["server", "signup", &server.url, "--email", &server.email],
+        "",
+    );
+    let b = signed_in(server, PASSWORD, &secret_key);
+    b.with_password(
+        &["item", "edit", TITLE, "--title", "canary-offline-edit-1c4f"],
+        "",
+    );
+    let refused = a.run(
+        &["--password-stdin", "account", "rotate-keys"],
+        &format!("{PASSWORD}\nnot a recovery key\n"),
+    );
+    assert!(!refused.status.success());
+    let rotated = rotate_keys(&a, &recovery_key);
+    assert_eq!(rotated["synced"], true);
+    let epoch = rotated["epoch"].as_u64().unwrap();
+    b.with_password(&["sync"], "");
+    a.with_password(&["sync"], "");
+    assert_eq!(titles(&a), titles(&b));
+    assert!(titles(&a).contains(&"canary-offline-edit-1c4f".to_owned()));
+
+    let c = signed_in(server, PASSWORD, &secret_key);
+    assert_eq!(titles(&c), titles(&a));
+
+    let again = rotate_keys(&b, &recovery_key);
+    assert_eq!(again["epoch"].as_u64().unwrap(), epoch + 1);
+    c.with_password(
+        &["item", "add", "--title", "canary-after-rotations-6e2b"],
+        "",
+    );
+    c.with_password(&["sync"], "");
+    for home in [&a, &b] {
+        home.with_password(&["sync"], "");
+        assert_eq!(titles(home), titles(&c));
+    }
+    assert!(titles(&a).contains(&"canary-after-rotations-6e2b".to_owned()));
+    let d = signed_in(server, PASSWORD, &secret_key);
+    assert_eq!(titles(&d), titles(&a));
+}
+
+#[test]
+fn a_linked_key_rotation_reaches_every_device_on_sqlite() {
+    linked_key_rotation(&Server::start(None));
+}
+
+fn linked_vault_delete(server: &Server) {
+    let (a, b, secret_key) = linked_pair(server);
+    a.json(
+        &["--password-stdin", "vault", "create", "Work"],
+        &format!("{PASSWORD}\n"),
+    );
+    a.with_password(
+        &[
+            "item",
+            "add",
+            "--vault",
+            "Work",
+            "--title",
+            "canary-work-delete-7d3a",
+        ],
+        "",
+    );
+    a.with_password(&["sync"], "");
+    b.with_password(&["sync"], "");
+    let c = signed_in(server, PASSWORD, &secret_key);
+    assert_eq!(vaults_with(&c, PASSWORD).len(), 2);
+    b.with_password(
+        &[
+            "item",
+            "add",
+            "--vault",
+            "Work",
+            "--title",
+            "canary-offline-in-work-2f91",
+        ],
+        "",
+    );
+    let deleted = a.json(
+        &["--password-stdin", "vault", "delete", "Work"],
+        &format!("{PASSWORD}\n"),
+    );
+    assert!(deleted["deleted"].is_string());
+    for home in [&b, &c, &a] {
+        home.with_password(&["sync"], "");
+    }
+    for home in [&a, &b, &c] {
+        let vaults = vaults_with(home, PASSWORD);
+        assert_eq!(vaults.len(), 1, "{vaults:?}");
+        assert!(!vaults.contains(&"Work".to_owned()));
+        let titles = titles(home);
+        for canary in ["canary-work-delete-7d3a", "canary-offline-in-work-2f91"] {
+            assert!(titles.contains(&canary.to_owned()), "{canary} {titles:?}");
+        }
+        assert_eq!(titles, self::titles(&a));
+    }
+}
+
+#[test]
+fn a_linked_vault_delete_reaches_every_device_on_sqlite() {
+    linked_vault_delete(&Server::start(None));
+}
+
+#[test]
+fn a_linked_key_rotation_reaches_every_device_on_postgres() {
+    on_postgres(linked_key_rotation);
+}
+
+#[test]
+fn a_linked_vault_delete_reaches_every_device_on_postgres() {
+    on_postgres(linked_vault_delete);
+}

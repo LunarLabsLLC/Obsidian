@@ -4,10 +4,10 @@ use obsidian_vault::{ID_LEN, SyncScope, SyncSigner, SyncState, VaultId, VaultSto
 
 use crate::{
     AccountCreateRequest, AccountCreateResponse, CommitWriteRequest, CommitWriteResponse,
-    CommitsReadResponse, HeadRef, HeadsResponse, HttpMethod, JTI_LEN, MAX_COMMIT_REQUEST_LEN,
-    MAX_RECORDS_PER_VAULT, RegistryResponse, RequestProof, ServerReceipt, SnapshotPageResponse,
-    SyncError, SyncErrorBody, SyncErrorCode, UploadChunkRequest, UploadCreateResponse, WireRecord,
-    WireRecordState, counter_drift, validate_server_url,
+    CommitsReadResponse, EpochBlobResponse, HeadRef, HeadsResponse, HttpMethod, JTI_LEN,
+    MAX_COMMIT_REQUEST_LEN, MAX_RECORDS_PER_VAULT, RegistryResponse, RequestProof, ServerReceipt,
+    SnapshotPageResponse, SyncError, SyncErrorBody, SyncErrorCode, UploadChunkRequest,
+    UploadCreateResponse, WireRecord, WireRecordState, counter_drift, validate_server_url,
 };
 
 const UPLOAD_CHUNK_BUDGET: usize = MAX_COMMIT_REQUEST_LEN - 4096;
@@ -42,7 +42,10 @@ pub(crate) enum Operation {
     UploadChunk(VaultId, usize),
     WriteVault(VaultId),
     CreateVault(VaultId),
+    DeleteVault(VaultId),
     RotateIdentity,
+    RotateEpoch,
+    ReadEpoch(u64),
 }
 
 pub struct ClientRequest {
@@ -107,6 +110,7 @@ impl VaultPush {
 
 pub struct Pull<'a> {
     client: &'a mut Client,
+    local_epoch: u64,
     candidate: SyncState,
     receipt: ServerReceipt,
     paged: Option<PagedRead>,
@@ -374,7 +378,12 @@ impl Client {
         {
             return Err(SyncError::StaleResponse);
         }
-        if status == 409 && SyncErrorBody::from_cbor(bytes)?.error == SyncErrorCode::HeadMoved {
+        if status == 409
+            && matches!(
+                SyncErrorBody::from_cbor(bytes)?.error,
+                SyncErrorCode::HeadMoved | SyncErrorCode::EpochRequired
+            )
+        {
             self.needs_pull = true;
             return Ok(PushOutcome::HeadMoved);
         }
@@ -468,7 +477,9 @@ impl Client {
                             && local.vault_head(head.vault)
                                 == Some((head.seq, head.hash, head.counter))
                     });
-                    if !matches_pending {
+                    if !matches_pending
+                        && !store.holds_own_commit(head.vault, head.seq, head.hash, head.counter)?
+                    {
                         return Err(SyncError::Counter(drift));
                     }
                 }
@@ -482,6 +493,7 @@ impl Client {
         let candidate = self.state.clone();
         Ok(Pull {
             client: self,
+            local_epoch: store.epoch(),
             candidate,
             receipt,
             paged: None,
@@ -504,7 +516,9 @@ impl Client {
             | Operation::UploadChunk(..)
             | Operation::WriteVault(_)
             | Operation::CreateVault(_)
+            | Operation::DeleteVault(_)
             | Operation::RotateIdentity
+            | Operation::RotateEpoch
             | Operation::PairingAppend
             | Operation::PairingMailbox
             | Operation::SignInIdentity => HttpMethod::Post,
@@ -622,6 +636,41 @@ impl Pull<'_> {
             check_vault_set(&candidate, &self.receipt)?;
         }
         self.candidate = candidate;
+        Ok(())
+    }
+
+    pub fn epoch(
+        &self,
+        signer: &SyncSigner<'_>,
+        stamp: RequestStamp,
+    ) -> Result<Option<ClientRequest>, SyncError> {
+        exact_head(self.receipt.registry, self.candidate.registry_head())?;
+        let epoch = self.candidate.epoch();
+        if epoch <= self.local_epoch || self.candidate.has_epoch_blob() {
+            return Ok(None);
+        }
+        self.client
+            .request(
+                Some(signer),
+                Operation::ReadEpoch(epoch),
+                &format!("/epochs/{epoch}"),
+                stamp,
+                Vec::new(),
+            )
+            .map(Some)
+    }
+
+    pub fn accept_epoch(&mut self, request: &ClientRequest, bytes: &[u8]) -> Result<(), SyncError> {
+        let epoch = self.candidate.epoch();
+        if request.operation != Operation::ReadEpoch(epoch) {
+            return Err(SyncError::StaleResponse);
+        }
+        let response = EpochBlobResponse::from_cbor(bytes)?;
+        if response.epoch != epoch {
+            return Err(SyncError::Tampered);
+        }
+        self.candidate
+            .receive_epoch_blob(response.blob, response.recovery)?;
         Ok(())
     }
 

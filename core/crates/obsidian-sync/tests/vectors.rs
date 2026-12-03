@@ -7,12 +7,12 @@ use obsidian_crypto::{
 };
 use obsidian_sync::{
     AccountCreateRequest, AccountCreateResponse, CommitWriteRequest, CommitWriteResponse,
-    CommitsReadResponse, HeadRef, HeadsResponse, HttpMethod, JTI_LEN, MAX_INVITE_LEN,
-    MailboxCreateRequest, MailboxCreateResponse, MailboxKind, MailboxReadResponse,
-    PAIRING_BLOB_INFO, PAIRING_OFFLINE_SERVER, PAIRING_TRANSCRIPT_LABEL, PROOF_CLOCK_WINDOW_SECS,
-    PairingPayload, PairingQr, RECOVERY_PROOF_LABEL, REQUEST_PROOF_LABEL, ReceiptVault,
-    RecoveryProof, RegistryAppendRequest, RegistryAppendResponse, RegistryResponse, RequestProof,
-    SealedPairingPayload, ServerInfo, ServerLimits, ServerReceipt, SignupMode,
+    CommitsReadResponse, EpochBlobResponse, EpochVault, EpochWriteRequest, HeadRef, HeadsResponse,
+    HttpMethod, JTI_LEN, MAX_INVITE_LEN, MailboxCreateRequest, MailboxCreateResponse, MailboxKind,
+    MailboxReadResponse, PAIRING_BLOB_INFO, PAIRING_OFFLINE_SERVER, PAIRING_TRANSCRIPT_LABEL,
+    PROOF_CLOCK_WINDOW_SECS, PairingPayload, PairingQr, RECOVERY_PROOF_LABEL, REQUEST_PROOF_LABEL,
+    ReceiptVault, RecoveryProof, RegistryAppendRequest, RegistryAppendResponse, RegistryResponse,
+    RequestProof, SealedPairingPayload, ServerInfo, ServerLimits, ServerReceipt, SignupMode,
     SnapshotPageResponse, SyncError, SyncErrorBody, SyncErrorCode, UploadChunkRequest,
     UploadCreateResponse, VaultHead, VaultPin, WIRE_VERSION, WireRecord, WireRecordState, cbor,
     pairing_aad, pairing_transcript_hash, pairing_verification_code,
@@ -1346,6 +1346,13 @@ struct RawSyncErrorWithExtra {
 }
 
 #[derive(Serialize)]
+struct UnsortedRegistryDelete {
+    v: u64,
+    entries: Vec<ByteBuf>,
+    deleted: Vec<RawVaultPin>,
+}
+
+#[derive(Serialize)]
 struct UnsortedRegistryAppend {
     entries: Vec<ByteBuf>,
     v: u64,
@@ -1417,6 +1424,15 @@ fn render_api() -> Value {
     };
     let registry_append = RegistryAppendRequest {
         entries: vec![entry_bytes.clone()],
+        deleted: Vec::new(),
+    };
+    let registry_delete = RegistryAppendRequest {
+        entries: vec![entry_bytes.clone()],
+        deleted: vec![VaultPin {
+            vault: VaultId([0x4d; ID_LEN]),
+            seq: 7,
+            hash: [0x95; 32],
+        }],
     };
     let registry_append_resp = RegistryAppendResponse {
         receipt: receipt_bytes.clone(),
@@ -1518,6 +1534,22 @@ fn render_api() -> Value {
     let mb_read_resp = MailboxReadResponse {
         blob: vec![0xfe; 48],
     };
+    let epoch_write = EpochWriteRequest {
+        entries: vec![entry_bytes.clone()],
+        blobs: vec![(DEVICE, vec![0xb1; 24]), (OTHER_DEVICE, vec![0xb2; 24])],
+        recovery: Some(vec![0xb3; 24]),
+        sign_in: Some(vec![0xb4; 24]),
+        vaults: vec![EpochVault {
+            vault: VAULT_A,
+            commit: commit_bytes.clone(),
+            records: sample_wire_records(),
+        }],
+    };
+    let epoch_blob_resp = EpochBlobResponse {
+        epoch: 5,
+        blob: vec![0xb1; 24],
+        recovery: Some(vec![0xb3; 24]),
+    };
     let err_gone = SyncErrorBody {
         error: SyncErrorCode::AccountGone,
         head: None,
@@ -1615,6 +1647,20 @@ fn render_api() -> Value {
             "cbor_hex": hex::encode(registry_append.to_cbor().unwrap()),
         }),
         json!({
+            "name": "registry append request deleting a vault at its expected head",
+            "type": "registry_append_request",
+            "fields": {
+                "v": 1,
+                "deleted": [{
+                    "seq": 7,
+                    "hash_hex": hex::encode([0x95u8; 32]),
+                    "vault_hex": hex::encode([0x4du8; ID_LEN]),
+                }],
+                "entries_hex": [&entry_hex],
+            },
+            "cbor_hex": hex::encode(registry_delete.to_cbor().unwrap()),
+        }),
+        json!({
             "name": "registry append response",
             "type": "registry_append_response",
             "fields": {
@@ -1692,6 +1738,37 @@ fn render_api() -> Value {
                 "registry_hex": [&entry_hex],
             },
             "cbor_hex": hex::encode(commit_write_vault.to_cbor().unwrap()),
+        }),
+        json!({
+            "name": "epoch write request",
+            "type": "epoch_write_request",
+            "fields": {
+                "v": 1,
+                "entries_hex": [&entry_hex],
+                "blobs": [
+                    {"device_hex": hex::encode(DEVICE.0), "blob_hex": hex::encode([0xb1u8; 24])},
+                    {"device_hex": hex::encode(OTHER_DEVICE.0), "blob_hex": hex::encode([0xb2u8; 24])},
+                ],
+                "recovery_hex": hex::encode([0xb3u8; 24]),
+                "sign_in_hex": hex::encode([0xb4u8; 24]),
+                "vaults": [{
+                    "vault_hex": hex::encode(VAULT_A.0),
+                    "commit_hex": &commit_hex,
+                    "records": wire_records_json(),
+                }],
+            },
+            "cbor_hex": hex::encode(epoch_write.to_cbor().unwrap()),
+        }),
+        json!({
+            "name": "epoch blob response",
+            "type": "epoch_blob_response",
+            "fields": {
+                "v": 1,
+                "epoch": 5,
+                "blob_hex": hex::encode([0xb1u8; 24]),
+                "recovery_hex": hex::encode([0xb3u8; 24]),
+            },
+            "cbor_hex": hex::encode(epoch_blob_resp.to_cbor().unwrap()),
         }),
         json!({
             "name": "commit write response",
@@ -2215,8 +2292,22 @@ fn render_api() -> Value {
             "registry_append_request: non-canonical unsorted map keys",
             "registry_append_request",
             cbor::encode(&UnsortedRegistryAppend {
-                entries: vec![ByteBuf::from(entry_bytes)],
+                entries: vec![ByteBuf::from(entry_bytes.clone())],
                 v: 1,
+            }),
+            "non_canonical",
+        ),
+        fail(
+            "registry_append_request: deleted pins in unsorted map keys",
+            "registry_append_request",
+            cbor::encode(&UnsortedRegistryDelete {
+                v: 1,
+                entries: vec![ByteBuf::from(entry_bytes)],
+                deleted: vec![RawVaultPin {
+                    seq: 7,
+                    hash: ByteArray::new([0x95; 32]),
+                    vault: ByteArray::new([0x4d; ID_LEN]),
+                }],
             }),
             "non_canonical",
         ),
@@ -2248,6 +2339,8 @@ fn decode_api_message(kind: &str, bytes: &[u8]) -> Result<Vec<u8>, SyncError> {
         "commits_read_response" => CommitsReadResponse::from_cbor(bytes)?.to_cbor(),
         "commit_write_request" => CommitWriteRequest::from_cbor(bytes)?.to_cbor(),
         "commit_write_response" => CommitWriteResponse::from_cbor(bytes)?.to_cbor(),
+        "epoch_write_request" => EpochWriteRequest::from_cbor(bytes)?.to_cbor(),
+        "epoch_blob_response" => EpochBlobResponse::from_cbor(bytes)?.to_cbor(),
         "snapshot_page_response" => SnapshotPageResponse::from_cbor(bytes)?.to_cbor(),
         "mailbox_create_request" => MailboxCreateRequest::from_cbor(bytes)?.to_cbor(),
         "mailbox_create_response" => Ok(MailboxCreateResponse::from_cbor(bytes)?.to_cbor()),

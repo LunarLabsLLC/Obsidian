@@ -1,11 +1,13 @@
-use obsidian_vault::{PendingIdentity, SyncState, VaultId, VaultStore};
+use obsidian_vault::{
+    DeviceId, PendingEpoch, PendingIdentity, Rotation, SyncState, VaultId, VaultStore,
+};
 
 use crate::client::{Operation, exact_head, vault_path};
 use crate::session::HttpRequest;
 use crate::{
-    Client, ClientRequest, CommitWriteRequest, CommitWriteResponse, HttpMethod,
-    RegistryAppendRequest, RegistryAppendResponse, RegistryResponse, RequestProof, RequestStamp,
-    SyncError,
+    Client, ClientRequest, CommitWriteRequest, CommitWriteResponse, EpochVault, EpochWriteRequest,
+    EpochWriteResponse, HttpMethod, RegistryAppendRequest, RegistryAppendResponse,
+    RegistryResponse, RequestProof, RequestStamp, SyncError, VaultPin,
 };
 
 pub struct VaultCreate {
@@ -76,6 +78,54 @@ impl VaultCreate {
     }
 }
 
+pub struct VaultRemoval {
+    request: ClientRequest,
+    candidate: SyncState,
+}
+
+impl VaultRemoval {
+    pub fn prepare(
+        client: &Client,
+        store: &VaultStore,
+        vault: VaultId,
+        stamp: RequestStamp,
+    ) -> Result<Self, SyncError> {
+        if client.needs_pull {
+            return Err(SyncError::StaleResponse);
+        }
+        let entry = store.prepare_vault_delete(client.state(), vault)?;
+        let (seq, hash, _) = client
+            .state()
+            .vault_head(vault)
+            .ok_or(SyncError::MissingVault)?;
+        let mut candidate = client.state().clone();
+        candidate.receive_registry(std::slice::from_ref(&entry))?;
+        let body = RegistryAppendRequest {
+            entries: vec![entry],
+            deleted: vec![VaultPin { vault, seq, hash }],
+        }
+        .to_cbor()?;
+        let request = client.request(
+            Some(&store.sync_signer()?),
+            Operation::DeleteVault(vault),
+            "/registry",
+            stamp,
+            body,
+        )?;
+        Ok(Self { request, candidate })
+    }
+
+    pub fn request(&self) -> &ClientRequest {
+        &self.request
+    }
+
+    pub fn accept(&self, client: &Client, response: &[u8]) -> Result<(), SyncError> {
+        let receipt = RegistryAppendResponse::from_cbor(response)?.parsed_receipt()?;
+        client.verify_receipt(&self.request, &receipt)?;
+        exact_head(self.candidate.registry_head(), receipt.registry)
+    }
+}
+
 pub struct IdentityRotation {
     request: ClientRequest,
     candidate: SyncState,
@@ -98,6 +148,7 @@ impl IdentityRotation {
         candidate.receive_registry(pending.entries())?;
         let body = RegistryAppendRequest {
             entries: pending.entries().to_vec(),
+            deleted: Vec::new(),
         }
         .to_cbor()?;
         let request = client.request(
@@ -149,6 +200,127 @@ impl IdentityRotation {
         status: u16,
         response: &[u8],
     ) -> Result<bool, SyncError> {
+        match status {
+            200 => {
+                let page = RegistryResponse::from_cbor(response)?;
+                if page.entries.starts_with(pending.entries()) {
+                    Ok(true)
+                } else {
+                    Err(SyncError::Tampered)
+                }
+            }
+            401 | 403 | 404 => Ok(false),
+            _ => Err(SyncError::InvalidField),
+        }
+    }
+}
+
+pub struct EpochRotation {
+    request: ClientRequest,
+    candidate: SyncState,
+}
+
+impl EpochRotation {
+    pub fn prepare(
+        client: &Client,
+        store: &mut VaultStore,
+        rotation: Rotation<'_>,
+        sign_in: Option<DeviceId>,
+        stamp: RequestStamp,
+    ) -> Result<Self, SyncError> {
+        if client.needs_pull {
+            return Err(SyncError::StaleResponse);
+        }
+        store.prepare_linked_epoch(client.state(), rotation, sign_in)?;
+        let pending = store
+            .pending_linked_epoch()?
+            .ok_or(SyncError::InvalidField)?;
+        let mut candidate = client.state().clone();
+        candidate.receive_registry(pending.entries())?;
+        for staged in pending.vaults() {
+            candidate.receive_vault(
+                staged.vault,
+                std::slice::from_ref(&staged.commit),
+                staged.records.clone(),
+            )?;
+        }
+        let body = Self::body(&pending)?;
+        let request = client.request(
+            Some(&store.sync_signer()?),
+            Operation::RotateEpoch,
+            "/epochs",
+            stamp,
+            body,
+        )?;
+        Ok(Self { request, candidate })
+    }
+
+    fn body(pending: &PendingEpoch) -> Result<Vec<u8>, SyncError> {
+        let mut blobs = pending.blobs().to_vec();
+        blobs.sort_by_key(|(device, _)| *device);
+        let mut vaults: Vec<EpochVault> = pending
+            .vaults()
+            .iter()
+            .map(|staged| EpochVault {
+                vault: staged.vault,
+                commit: staged.commit.clone(),
+                records: staged.records.clone(),
+            })
+            .collect();
+        vaults.sort_by_key(|vault| vault.vault);
+        EpochWriteRequest {
+            entries: pending.entries().to_vec(),
+            blobs,
+            recovery: pending.recovery().map(<[u8]>::to_vec),
+            sign_in: pending.sign_in().map(<[u8]>::to_vec),
+            vaults,
+        }
+        .to_cbor()
+    }
+
+    pub fn request(&self) -> &ClientRequest {
+        &self.request
+    }
+
+    pub fn accept(&self, client: &Client, response: &[u8]) -> Result<(), SyncError> {
+        let receipt = EpochWriteResponse::from_cbor(response)?.parsed_receipt()?;
+        client.verify_receipt(&self.request, &receipt)?;
+        exact_head(self.candidate.registry_head(), receipt.registry)?;
+        for head in &receipt.vaults {
+            let (seq, hash, _) = self
+                .candidate
+                .vault_head(head.vault)
+                .ok_or(SyncError::MissingVault)?;
+            exact_head((seq, hash), (head.seq, head.hash))?;
+        }
+        Ok(())
+    }
+
+    pub fn probe(
+        client: &Client,
+        pending: &PendingEpoch,
+        stamp: RequestStamp,
+    ) -> Result<HttpRequest, SyncError> {
+        let (server, _) = client.state().server_pin().ok_or(SyncError::InvalidField)?;
+        let url = format!(
+            "{}/v1/registry?after={}",
+            server.trim_end_matches('/'),
+            pending.after()
+        );
+        let proof = RequestProof::sign(
+            pending.signing_key(),
+            HttpMethod::Get,
+            &url,
+            stamp.now_secs,
+            stamp.jti,
+            &[],
+            client.state().account(),
+            pending.device(),
+        )?;
+        Ok(HttpRequest::from_proof(&proof))
+    }
+
+    pub fn landed(pending: &PendingEpoch, status: u16, response: &[u8]) -> Result<bool, SyncError> {
         match status {
             200 => {
                 let page = RegistryResponse::from_cbor(response)?;

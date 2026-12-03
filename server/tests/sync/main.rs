@@ -1,6 +1,8 @@
 #[path = "../common/mod.rs"]
 mod common;
+mod epochs;
 mod linked;
+mod registry_changes;
 
 use std::path::PathBuf;
 

@@ -44,7 +44,7 @@ struct WireSignInIdentity {
     account: ByteArray<ID_LEN>,
 }
 
-fn seal_identity(
+pub(super) fn seal_identity(
     user_key: &SymmetricKey,
     account: AccountId,
     epoch: u64,
@@ -225,6 +225,7 @@ impl SyncState {
             registry_receipt: None,
             receipts: BTreeMap::new(),
             received: BTreeMap::new(),
+            epoch_blob: None,
         })
     }
 

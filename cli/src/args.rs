@@ -40,7 +40,7 @@ pub enum Command {
     Server(ServerCommand),
     #[command(about = "Pull and push changes with the linked server")]
     Sync,
-    #[command(subcommand, about = "Create and list vaults")]
+    #[command(subcommand, about = "Create, list and delete vaults")]
     Vault(VaultCommand),
     #[command(subcommand, about = "Add, read, change and delete items")]
     Item(ItemCommand),
@@ -128,6 +128,8 @@ pub enum AccountCommand {
         #[arg(long, help = "Write the recovery kit to this new file (mode 0600)")]
         kit_file: Option<std::path::PathBuf>,
     },
+    #[command(about = "Replace the account keys on every device; needs the Recovery Key")]
+    RotateKeys,
 }
 
 #[derive(Subcommand)]
@@ -152,8 +154,16 @@ pub enum ServerCommand {
 
 #[derive(Subcommand)]
 pub enum VaultCommand {
-    Create { name: String },
+    Create {
+        name: String,
+    },
     List,
+    #[command(about = "Delete a vault and move its items into the personal vault")]
+    Delete {
+        vault: String,
+        #[arg(long, help = "Put the moved items in the trash")]
+        trash: bool,
+    },
 }
 
 #[derive(Args)]

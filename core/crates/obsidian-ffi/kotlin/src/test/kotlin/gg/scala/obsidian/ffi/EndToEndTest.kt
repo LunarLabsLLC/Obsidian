@@ -125,7 +125,7 @@ class EndToEndTest {
         assertTrue(store.recoveryKeyDisplayed())
         assertEquals(ProtectionLevel.SOFTWARE, store.deviceProtection())
 
-        val work = store.createVault("Work")
+        val work = store.createVault("Work", null)
 
         store.lock()
         assertTrue(store.isLocked())
@@ -146,12 +146,12 @@ class EndToEndTest {
         store.unlock(Credential.RecoveryKey(grouped.toByteArray()))
         assertEquals(null, store.deviceProtection())
         assertTrue(store.needsDeviceEnrolment())
-        store.enrolDevice(DeviceKey.Wrapping(key), null)
+        store.enrolDevice(DeviceKey.Wrapping(key), null, null)
         assertEquals(Pair(1, 1), key.takeCalls())
         assertEquals(ProtectionLevel.SOFTWARE, store.deviceProtection())
         assertFalse(store.needsDeviceEnrolment())
         assertFailsWith<ObsidianException.CredentialTooWeak> {
-            store.enrolDevice(DeviceKey.Wrapping(SoftwareDeviceKey()), null)
+            store.enrolDevice(DeviceKey.Wrapping(SoftwareDeviceKey()), null, null)
         }
         store.lock()
         store.unlock(Credential.Device(DeviceKey.Wrapping(key)))
@@ -169,7 +169,7 @@ class EndToEndTest {
         val source = ObsidianStore(directory.resolve("source.sqlite").toString())
         source.create(NewProtection.Device(DeviceKey.Wrapping(SoftwareDeviceKey())))
         val recoveryKey = source.takeNewRecoveryKey()!!.grouped().toByteArray()
-        source.createVault("Calder Works")
+        source.createVault("Calder Works", null)
         val password = "backup password".toByteArray()
         assertFailsWith<ObsidianException.CredentialTooWeak> {
             source.createBackup(BackupProtection.Password(password), null)

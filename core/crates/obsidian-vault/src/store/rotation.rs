@@ -37,6 +37,7 @@ use obsidian_keys::{ItemKey, VaultKey};
 const MAX_PLAN_LEN: usize = 128;
 pub(crate) const ROTATION_BLOB_INFO: &[u8] = b"obsidian/v1/rotation-blob";
 
+#[derive(Clone, Copy)]
 pub enum RotationRecovery<'a> {
     Entered(&'a RecoveryKey),
     Replace(&'a RecoveryKey),
@@ -50,6 +51,7 @@ pub enum RotationPassword<'a> {
     Account(AccountCredential<'a>),
 }
 
+#[derive(Clone, Copy)]
 pub struct Rotation<'a> {
     pub recovery: RotationRecovery<'a>,
     pub device_key: Option<&'a dyn DeviceWrappingKey>,
@@ -251,35 +253,35 @@ pub(crate) enum Stage {
 }
 
 pub(crate) struct RotationSeals<'a> {
-    device_key: Option<&'a dyn DeviceWrappingKey>,
+    pub(super) device_key: Option<&'a dyn DeviceWrappingKey>,
     password: Option<&'a [u8]>,
     account: Option<AccountCredential<'a>>,
     new_password: bool,
-    argon2: Argon2Profile,
-    via: Via,
+    pub(super) argon2: Argon2Profile,
+    pub(super) via: Via,
 }
 
-struct EpochRecovery {
-    blob: Option<Vec<u8>>,
-    public: Option<SealingPublicKey>,
-    displayed: bool,
-    backup_auth: Option<Zeroizing<[u8; obsidian_crypto::KEY_LEN]>>,
+pub(super) struct EpochRecovery {
+    pub(super) blob: Option<Vec<u8>>,
+    pub(super) public: Option<SealingPublicKey>,
+    pub(super) displayed: bool,
+    pub(super) backup_auth: Option<Zeroizing<[u8; obsidian_crypto::KEY_LEN]>>,
 }
 
-struct EpochState {
-    user_key: SymmetricKey,
-    registry: Registry,
-    account: AccountState,
-    account_slot: Option<Vec<u8>>,
-    keyring: Keyring,
-    identity: Option<(DeviceId, VerifyingKey)>,
-    device: DeviceId,
-    signer: SigningKey,
-    encryption: SymmetricKey,
-    argon2: Argon2Profile,
-    vaults: BTreeMap<VaultId, VaultState>,
-    recovery_public: Option<SealingPublicKey>,
-    recovery_displayed: bool,
+pub(super) struct EpochState {
+    pub(super) user_key: SymmetricKey,
+    pub(super) registry: Registry,
+    pub(super) account: AccountState,
+    pub(super) account_slot: Option<Vec<u8>>,
+    pub(super) keyring: Keyring,
+    pub(super) identity: Option<(DeviceId, VerifyingKey)>,
+    pub(super) device: DeviceId,
+    pub(super) signer: SigningKey,
+    pub(super) encryption: SymmetricKey,
+    pub(super) argon2: Argon2Profile,
+    pub(super) vaults: BTreeMap<VaultId, VaultState>,
+    pub(super) recovery_public: Option<SealingPublicKey>,
+    pub(super) recovery_displayed: bool,
 }
 
 impl VaultStore {
@@ -347,6 +349,7 @@ impl VaultStore {
         recovery_signer: Option<&RecoveryKey>,
         interrupt: impl Fn(Stage) -> Result<(), VaultError>,
     ) -> Result<(), VaultError> {
+        self.linked_refused()?;
         let seals = self.rotation_seals(rotation)?;
         self.prepare_rotation(
             &rotation.recovery,
@@ -360,6 +363,14 @@ impl VaultStore {
             RotationRecovery::Entered(_) | RotationRecovery::None => None,
         };
         self.finish_rotation(&seals, recovery_signer, replacement, &interrupt)
+    }
+
+    pub(super) fn linked_refused(&self) -> Result<(), VaultError> {
+        if self.syncs_registry()? {
+            Err(VaultError::LinkedRotation)
+        } else {
+            Ok(())
+        }
     }
 
     pub fn resume_with_keys(
@@ -430,7 +441,10 @@ impl VaultStore {
         Ok(())
     }
 
-    fn rotation_seals<'a>(&self, rotation: &Rotation<'a>) -> Result<RotationSeals<'a>, VaultError> {
+    pub(super) fn rotation_seals<'a>(
+        &self,
+        rotation: &Rotation<'a>,
+    ) -> Result<RotationSeals<'a>, VaultError> {
         if let Some(error) = self.read_only {
             return Err(error);
         }
@@ -497,7 +511,9 @@ impl VaultStore {
         )?
         .device;
         let opened = device::open_keys(device_key, sealed, self.store, &slot)?;
-        if opened.user_key.user_key_id() == self.user_key.user_key_id() {
+        if opened.user_key.user_key_id() == self.user_key.user_key_id()
+            || Self::carries_old_key(&self.connection, opened.user_key.user_key_id())?
+        {
             Ok(())
         } else {
             Err(VaultError::UnknownSigner)
@@ -557,7 +573,7 @@ impl VaultStore {
         self.apply(changes)
     }
 
-    fn check_entered(&self, recovery_key: &RecoveryKey) -> Result<(), VaultError> {
+    pub(super) fn check_entered(&self, recovery_key: &RecoveryKey) -> Result<(), VaultError> {
         self.require_confirmed_recovery_key()?;
         let info = self.registry.recovery().ok_or(VaultError::NoRecoveryKey)?;
         let public = recovery_key.sealing_key()?.public_key();
@@ -592,22 +608,30 @@ impl VaultStore {
         if let Some(error) = self.read_only {
             return Err(error);
         }
+        self.install_epoch(|store| {
+            let state = store.write_epoch(seals, recovery_signer, replacement, &BTreeSet::new())?;
+            interrupt(Stage::Written)?;
+            Ok(state)
+        })
+    }
+
+    pub(super) fn install_epoch(
+        &mut self,
+        write: impl FnOnce(&Self) -> Result<EpochState, VaultError>,
+    ) -> Result<(), VaultError> {
         self.enrolment_until = None;
         self.connection.execute_batch("BEGIN IMMEDIATE")?;
-        let outcome = self
-            .write_epoch(seals, recovery_signer, replacement)
-            .and_then(|state| {
-                interrupt(Stage::Written)?;
-                let previous = self.swap_epoch(state);
-                let verified = self
-                    .load()
-                    .and_then(|()| self.verify_epoch())
-                    .and_then(|()| Ok(self.connection.execute_batch("COMMIT")?));
-                if verified.is_err() {
-                    self.swap_epoch(previous);
-                }
-                verified
-            });
+        let outcome = write(self).and_then(|state| {
+            let previous = self.swap_epoch(state);
+            let verified = self
+                .load()
+                .and_then(|()| self.verify_epoch())
+                .and_then(|()| Ok(self.connection.execute_batch("COMMIT")?));
+            if verified.is_err() {
+                self.swap_epoch(previous);
+            }
+            verified
+        });
         if outcome.is_err() {
             let _ = self.connection.execute_batch("ROLLBACK");
         }
@@ -618,11 +642,12 @@ impl VaultStore {
         self.publish_anchor()
     }
 
-    fn write_epoch(
+    pub(super) fn write_epoch(
         &self,
         seals: &RotationSeals<'_>,
         recovery_signer: Option<&RecoveryKey>,
         replacement: Option<&RecoveryKey>,
+        revoked_too: &BTreeSet<DeviceId>,
     ) -> Result<EpochState, VaultError> {
         let connection = &self.connection;
         if db::slot(connection, ACCOUNT_SLOT)? != self.account_slot {
@@ -691,6 +716,7 @@ impl VaultStore {
             .iter()
             .copied()
             .chain(self.identity.map(|(device, _)| device))
+            .chain(revoked_too.iter().copied())
             .filter(|device| {
                 *device != self.device
                     && !revoked.contains(device)
@@ -747,7 +773,10 @@ impl VaultStore {
             recovery_public = Some(public);
             recovery_displayed = true;
         }
-        let (fresh, identity) = self.identity_changes(&mut registry, seals.via, true)?;
+        if let Some(error) = self.read_only {
+            return Err(error);
+        }
+        let (fresh, identity) = self.fresh_identity(&mut registry, seals.via)?;
         let fresh = fresh.ok_or(VaultError::InvalidField)?;
         entries.extend(identity.into_iter().filter_map(|change| match change {
             Change::Registry(entry) => Some(entry),
@@ -964,7 +993,7 @@ impl VaultStore {
         Ok(heads)
     }
 
-    fn write_epoch_slots(
+    pub(super) fn write_epoch_slots(
         &self,
         seals: &RotationSeals<'_>,
         fresh: &Identity,
@@ -1071,7 +1100,7 @@ impl VaultStore {
         Ok(())
     }
 
-    fn swap_epoch(&mut self, mut state: EpochState) -> EpochState {
+    pub(super) fn swap_epoch(&mut self, mut state: EpochState) -> EpochState {
         std::mem::swap(&mut self.user_key, &mut state.user_key);
         std::mem::swap(&mut self.registry, &mut state.registry);
         std::mem::swap(&mut self.account, &mut state.account);
