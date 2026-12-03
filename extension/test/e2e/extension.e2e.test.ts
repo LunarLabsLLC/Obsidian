@@ -100,7 +100,7 @@ for (const name of browsers) {
 
     beforeAll(async () => {
       dir = scratch(name);
-      writeFileSync(join(dir, "vault.obsidian"), vaultBytes());
+      writeFileSync(join(dir, "vault.obsidian"), vaultBytes(Number(server.port)));
       writeFileSync(join(dir, "not-a-vault.txt"), "hello");
       driver = name === "chromium" ? await chromiumDriver(dir, join(dist, "chromium")) : await firefoxDriver(dir, join(dist, "firefox"));
       current = driver;

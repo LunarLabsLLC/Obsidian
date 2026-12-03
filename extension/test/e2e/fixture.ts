@@ -17,7 +17,7 @@ class Memory {
   }
 }
 
-export function vaultBytes(): Uint8Array {
+export function vaultBytes(port: number): Uint8Array {
   initSync({ module: readFileSync(join(import.meta.dir, "../../../target/obsidian-wasm/setup/obsidian-setup_bg.wasm")) });
   const storage = new Memory();
   createVault(storage, PASSWORD, "constrained");
@@ -37,10 +37,10 @@ export function vaultBytes(): Uint8Array {
         ],
       }),
     );
-  login(BANK.title, BANK.username, BANK.password, "http://bank.example/login", [
+  login(BANK.title, BANK.username, BANK.password, `http://bank.example:${port}/login`, [
     { name: "totp", type: "totp", value: `otpauth://totp/Bank:alice?secret=${BANK.totp}&issuer=Bank` },
   ]);
-  login(MAIL.title, MAIL.username, MAIL.password, "http://mail.example/");
+  login(MAIL.title, MAIL.username, MAIL.password, `http://mail.example:${port}/`);
   vault.addItem(
     personal,
     JSON.stringify({ type: "note", title: "Private note", fields: [{ name: "note", type: "multiline", value: CANARY }] }),
