@@ -20,7 +20,6 @@ function ask<T>(request: FrameRequest): Promise<T> {
 const dismiss = () => ask({ kind: "prompt:dismiss", token });
 const openPopup = () => ask({ kind: "frame:open-popup" });
 let savedTitle = "";
-let savedVault = "";
 let countdown: ReturnType<typeof setInterval> | undefined;
 let shown: PromptView["state"] | undefined;
 
@@ -91,7 +90,6 @@ function saveBody(view: PromptView): HTMLElement {
       onsubmit: async (event: SubmitEvent) => {
         event.preventDefault();
         savedTitle = name.value.trim() || view.host;
-        savedVault = vault?.name ?? "";
         await ask({ kind: "prompt:save", token, title: savedTitle, vault: vault?.id ?? "" });
       },
     },
@@ -142,7 +140,7 @@ function savedBody(view: PromptView): HTMLElement {
   const text =
     view.state === "updated"
       ? ["Password updated in ", h("strong", { text: view.item?.title ?? view.host }), "."]
-      : [h("strong", { text: savedTitle || view.host }), savedVault ? ` saved to ${savedVault}.` : " saved."];
+      : [h("strong", { text: savedTitle || view.host }), view.savedTo ? ` saved to ${view.savedTo}.` : " saved."];
   return h(
     "div",
     { class: "inpage__body", role: "status" },

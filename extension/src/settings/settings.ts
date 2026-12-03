@@ -23,7 +23,7 @@ function ask<T>(request: SettingsRequest): Promise<T> {
 
 const slug = (text: string) => text.replace(/\W+/g, "-").toLowerCase();
 
-const setting = (title: string, desc: string, control: HTMLElement, id?: string) =>
+const setting = (title: string, desc: string, control: HTMLElement | (HTMLElement | false)[], id?: string) =>
   h(
     "div",
     { class: "setting" },
@@ -77,11 +77,13 @@ async function download(button: HTMLButtonElement): Promise<void> {
   button.removeAttribute("aria-busy");
   button.replaceChildren(icon("action.download"), "Save a copy");
   if (!bytes) return;
-  const name = `obsidian-vault-${new Date().toISOString().slice(0, 10)}.sqlite`;
+  const now = new Date();
+  const date = [now.getFullYear(), now.getMonth() + 1, now.getDate()].map((part) => String(part).padStart(2, "0")).join("-");
+  const name = `obsidian-vault-${date}.sqlite`;
   const url = URL.createObjectURL(new Blob([new Uint8Array(bytes)], { type: "application/vnd.sqlite3" }));
   h("a", { href: url, download: name }).click();
   setTimeout(() => URL.revokeObjectURL(url), 10_000);
-  announce(`Saved ${name} to your downloads`);
+  announce(`Download started: ${name}`);
 }
 
 function saveCopy(): HTMLButtonElement {
@@ -147,7 +149,13 @@ function removeDialog(): void {
 function sites(state: SettingsState): HTMLElement {
   const count = state.siteCount;
   if (!state.sites)
-    return h("p", { class: "ext-sites__note", text: `${count} ${count === 1 ? "site" : "sites"}. Unlock Obsidian to see or change them.` });
+    return h("p", {
+      class: "ext-sites__note",
+      text:
+        count === 0
+          ? "No sites."
+          : `${count} ${count === 1 ? "site" : "sites"}. Unlock Obsidian to see or change ${count === 1 ? "it" : "them"}.`,
+    });
   if (!state.sites.length)
     return h("p", { class: "ext-sites__note", text: "No sites. To add one, open More options in a save prompt and choose Never ask." });
   const list = state.sites;
@@ -221,12 +229,19 @@ async function render(): Promise<void> {
           "div",
           { class: "banner status--neutral", role: "status" },
           icon("action.lock"),
-          h(
-            "span",
-            null,
-            h("strong", { text: "Obsidian is locked." }),
-            " Unlock it from the toolbar popup to change these settings. This page never asks for your master password.",
-          ),
+          state.hasVault
+            ? h(
+                "span",
+                null,
+                h("strong", { text: "Obsidian is locked." }),
+                " Unlock it from the toolbar popup to change these settings. This page never asks for your master password.",
+              )
+            : h(
+                "span",
+                null,
+                h("strong", { text: "No vault in this browser." }),
+                " Add a vault file and unlock it to change these settings.",
+              ),
         ),
       h(
         "div",
@@ -263,19 +278,22 @@ async function render(): Promise<void> {
           setting(
             "Offer to save and update logins",
             "A prompt appears on the page after you sign in with a login that is new or has a changed password.",
-            h("input", {
-              id: "offer",
-              class: "switch",
-              type: "checkbox",
-              role: "switch",
-              checked: offer,
-              disabled: locked,
-              "aria-describedby": "offer-desc",
-              onchange: (event: Event) => {
-                const on = (event.target as HTMLInputElement).checked;
-                void change({ offer: on }, on ? "Save prompts on" : "Save prompts off");
-              },
-            }),
+            [
+              locked && h("span", { class: "c-secondary t-body-sm", "aria-hidden": "true", text: offer ? "On" : "Off" }),
+              h("input", {
+                id: "offer",
+                class: "switch",
+                type: "checkbox",
+                role: "switch",
+                checked: offer,
+                disabled: locked,
+                "aria-describedby": "offer-desc",
+                onchange: (event: Event) => {
+                  const on = (event.target as HTMLInputElement).checked;
+                  void change({ offer: on }, on ? "Save prompts on" : "Save prompts off");
+                },
+              }),
+            ],
             "offer",
           ),
           h("h3", { class: "ext-sites__title", id: "never-title", tabindex: -1, text: "Sites that are never asked" }),

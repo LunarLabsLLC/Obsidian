@@ -136,6 +136,7 @@ export function view(key: string, tabId: number): PromptView | null {
     canOpen: typeof chrome.action.openPopup === "function",
     title: entry.host,
     vaults: unlocked ? vault.vaults() : [],
+    savedTo: (unlocked && entry.state === "saved" && vault.vaults().find((info) => info.id === entry.saved?.vault)?.name) || "",
     item: entry.target ? { title: entry.target.title, username: entry.target.username } : null,
     secondsLeft: Math.max(0, Math.round((entry.createdAt + HOLD_MS - Date.now()) / 1000)),
   };
@@ -220,21 +221,27 @@ export async function afterUnlock(tabId: number | undefined): Promise<{ notice: 
       drop(entry.token);
       continue;
     }
-    const mine = entry.tabId === tabId;
+    if (entry.tabId !== tabId) {
+      refresh(entry);
+      continue;
+    }
     if (state === "update") {
       refresh(entry);
-      if (mine && entry.target) result = { notice: { kind: "update", title: entry.target.title }, undo: null };
+      if (entry.target) result = { notice: { kind: "update", title: entry.target.title }, undo: null };
       continue;
     }
     const personal = vault.personalVault();
     await store(entry, entry.host, personal);
-    if (mine)
-      result = {
-        notice: { kind: "saved", host: entry.host, vault: vault.vaults().find((info) => info.id === personal)?.name ?? "" },
-        undo: () => undo(entry.token, entry.tabId),
-      };
+    result = {
+      notice: { kind: "saved", host: entry.host, vault: vault.vaults().find((info) => info.id === personal)?.name ?? "" },
+      undo: () => undo(entry.token, entry.tabId),
+    };
   }
   return result;
+}
+
+export function dropTab(tabId: number): void {
+  for (const [key, entry] of pending) if (entry.tabId === tabId) drop(key);
 }
 
 export function dropLocked(): void {

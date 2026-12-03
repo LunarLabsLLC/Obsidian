@@ -265,6 +265,7 @@ h1[tabindex="-1"]:focus-visible { outline: 0; }
 [data-tip="start"]::after { left: 0; translate: 0 0; }
 [data-tip="top-end"]::after { top: auto; bottom: calc(100% + var(--space-4)); left: auto; right: 0; translate: 0 0; }
 [data-tip="top-start"]::after { top: auto; bottom: calc(100% + var(--space-4)); left: 0; translate: 0 0; }
+[data-tip][aria-expanded="true"]::after { display: none; }
 
 .input {
   width: 100%;
