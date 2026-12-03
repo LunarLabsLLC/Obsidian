@@ -256,7 +256,7 @@ function KitStep({ kit, onNext }: { kit: Kit; onNext: () => void }) {
           <div className="cluster">
             <button
               type="button"
-              className="btn btn--primary"
+              className={saved ? 'btn' : 'btn btn--primary'}
               onClick={async () => {
                 setFailure('');
                 try {
@@ -278,7 +278,11 @@ function KitStep({ kit, onNext }: { kit: Kit; onNext: () => void }) {
           {failure && <FieldError>{failure}</FieldError>}
         </div>
         <div className="cluster">
-          <button type="button" className="btn btn--primary" onClick={() => (saved ? onNext() : setMissing(true))}>
+          <button
+            type="button"
+            className={saved ? 'btn btn--primary' : 'btn'}
+            onClick={() => (saved ? onNext() : setMissing(true))}
+          >
             I saved it, continue
           </button>
         </div>

@@ -428,7 +428,7 @@ export function ItemForm({
             </Labelled>
             {kind === 'login' ? loginFields() : shown.map(name => field(name))}
             <h3 className="section-head">Custom fields</h3>
-            <div className="stack stack--8">
+            <div className="stack stack--8" hidden={!custom.length}>
               {custom.map(row => {
                 const meta = CUSTOM_KINDS.find(([id]) => id === row.kind);
                 const update = (patch: Partial<Custom>) => {
@@ -436,7 +436,7 @@ export function ItemForm({
                   onDirty(true);
                 };
                 return (
-                  <div key={row.key} className="custom-field">
+                  <div key={row.key} className="custom-field custom-field--fixed">
                     <Labelled label="Label">
                       {id => (
                         <input

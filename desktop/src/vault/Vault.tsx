@@ -327,7 +327,7 @@ export function Vault({ status, onStatus, onLock }: { status: VaultStatus; onSta
       {
         className: 'picker',
         label: 'New item',
-        align: 'end'
+        align: anchor === newButton.current ? 'end' : 'start'
       }
     );
   };
@@ -1015,16 +1015,18 @@ export function Vault({ status, onStatus, onLock }: { status: VaultStatus; onSta
               className="account__who"
               aria-haspopup="menu"
               aria-expanded="false"
-              aria-label={`Account: ${status.email ?? 'this device'}, ${syncLabel.toLowerCase()}`}
+              aria-label={`Account: ${status.email ?? 'local vault'}, ${syncLabel.toLowerCase()}`}
               onClick={event => accountMenu(event.currentTarget)}
             >
               <span className="avatar" aria-hidden="true">
                 {status.email ? initials(status.email) : <Icon name="device.laptop" size={14} />}
               </span>
               <span className="account__text">
-                <span className="account__name">{status.email ?? 'This device'}</span>
+                <span className="account__name">{status.email ?? 'Local vault'}</span>
                 <span className="account__sync">
-                  <Icon name={sync === 'offline' || sync === 'failed' ? 'state.offline' : 'state.synced'} size={12} />
+                  {sync !== 'local' && (
+                    <Icon name={sync === 'offline' || sync === 'failed' ? 'state.offline' : 'state.synced'} size={12} />
+                  )}
                   {syncLabel}
                 </span>
               </span>

@@ -144,10 +144,7 @@ export function SignIn({ onCreate, onDone }: { onCreate: () => void; onDone: () 
               <h1 className="t-display" tabIndex={-1}>
                 Enter your Secret Key
               </h1>
-              <p>
-                This device has not signed in to this account before. The Secret Key is in your recovery kit, and under
-                Settings › Devices on any device where you are signed in.
-              </p>
+              <p>This device has not signed in to this account before. The Secret Key is in your recovery kit.</p>
             </div>
             <SecretKeyField
               value={secretKey}
@@ -188,9 +185,7 @@ export function SignIn({ onCreate, onDone }: { onCreate: () => void; onDone: () 
               <Icon name="device.laptop" size={20} />
               <div className="stack stack--4">
                 <span className="t-title-sm">{deviceName()}</span>
-                <span className="c-secondary t-body-sm">
-                  Registered {formatDate(Date.now() / 1000, false)} · listed under Settings › Devices on every device
-                </span>
+                <span className="c-secondary t-body-sm">Registered {formatDate(Date.now() / 1000, false)}</span>
               </div>
             </div>
             <button type="button" className="btn btn--primary btn--block" onClick={onDone}>

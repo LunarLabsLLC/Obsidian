@@ -156,8 +156,8 @@ export function ImportFlow({ onDone, skip }: { onDone: (imported: number) => voi
           <div className="banner status--warning">
             <Icon name="status.warning" />
             <span>
-              {plural(preview.warnings, 'entry', 'entries')} could not be imported in full. They are imported without
-              the parts Obsidian cannot use.
+              {plural(preview.warnings, 'entry', 'entries')} could not be imported in full and{' '}
+              {preview.warnings === 1 ? 'is' : 'are'} imported without the parts Obsidian cannot use.
             </span>
           </div>
         )}

@@ -165,7 +165,9 @@ export function Settings({
             <div className="setting__body">
               <span className="setting__title">{status.email ?? 'This device only'}</span>
               <span className="setting__desc">
-                {status.server ? `${status.server} · ${syncLabel}` : 'Items stay on this device and are not synced.'}
+                {status.server
+                  ? `${status.server.replace(/^https?:\/\//, '')} · ${syncLabel}`
+                  : 'Items stay on this device and are not synced.'}
               </span>
             </div>
             {status.server && (

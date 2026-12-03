@@ -123,8 +123,8 @@ export function Unlock({ status, onUnlocked }: { status: VaultStatus; onUnlocked
             <div className="banner status--neutral" role="status">
               <Icon name="key.keyboard" />
               <span>
-                This device no longer holds your Secret Key. Enter it from your recovery kit to unlock, and it is kept
-                on this device again.
+                <strong>This device no longer holds your Secret Key.</strong> Enter it from your recovery kit to unlock.
+                It is then kept on this device again.
               </span>
             </div>
           )}
