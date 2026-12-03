@@ -72,6 +72,8 @@ pub enum Command {
         #[command(subcommand)]
         kind: GenerateCommand,
     },
+    #[command(subcommand, about = "Find weak, reused and breached passwords")]
+    Security(SecurityCommand),
     #[command(name = "__agent", hide = true)]
     Agent {
         #[arg(long)]
@@ -154,6 +156,25 @@ pub enum GenerateCommand {
         capitalize: bool,
         #[arg(long, default_value_t = UsernameOptions::default().digits)]
         digits: usize,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum SecurityCommand {
+    #[command(about = "List weak and reused passwords; nothing leaves this device")]
+    Report,
+    #[command(about = "Check passwords against a list of leaked passwords")]
+    Breaches {
+        #[arg(
+            long,
+            help = "Send the first 5 characters of each password's SHA-1 hash to the breach source"
+        )]
+        check: bool,
+        #[arg(
+            long,
+            help = "Breach range source or mirror [default: https://api.pwnedpasswords.com]"
+        )]
+        source: Option<String>,
     },
 }
 

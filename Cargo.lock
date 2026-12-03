@@ -2478,12 +2478,14 @@ dependencies = [
  "obsidian-import",
  "obsidian-model",
  "obsidian-otp",
+ "obsidian-security",
  "obsidian-sync",
  "obsidian-vault",
  "rustix",
  "serde",
  "serde_bytes",
  "serde_json",
+ "sha1",
  "sha2 0.11.3",
  "ureq",
  "zeroize",
@@ -2612,6 +2614,21 @@ dependencies = [
  "sha2 0.11.3",
  "static_assertions",
  "subtle",
+ "thiserror",
+ "zeroize",
+]
+
+[[package]]
+name = "obsidian-security"
+version = "0.0.0"
+dependencies = [
+ "data-encoding",
+ "hmac 0.13.0",
+ "obsidian-crypto",
+ "obsidian-generator",
+ "obsidian-model",
+ "sha1",
+ "sha2 0.11.3",
  "thiserror",
  "zeroize",
 ]
