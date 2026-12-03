@@ -9,7 +9,7 @@ use zeroize::Zeroizing;
 use crate::cbor::{SecretBytes, decode_canonical, encode, encode_secret};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-use crate::store::{Change, after_last, next_position, unix_now};
+use crate::store::{Change, after_last, next_position};
 use crate::{
     FORMAT_VERSION, Folder, ID_LEN, ItemId, PasswordSlot, PasswordTarget, Record, Unlock, Vault,
     VaultError, VaultId, VaultKind, VaultStore,
@@ -411,7 +411,7 @@ impl VaultStore {
             &contents.to_cbor()?,
             recovery.as_ref(),
             password,
-            unix_now(),
+            self.unix_now(),
             backup_auth.as_deref(),
         )?
         .to_bytes())

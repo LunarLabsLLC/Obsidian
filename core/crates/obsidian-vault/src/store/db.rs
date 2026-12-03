@@ -1,11 +1,14 @@
+#[cfg(not(target_arch = "wasm32"))]
 use std::path::Path;
 
 use std::collections::BTreeMap;
 
 use obsidian_crypto::sha256;
 use obsidian_keys::{ItemKey, ItemRecord, VaultKey, WrappedItemKey};
+#[cfg(not(target_arch = "wasm32"))]
+use rusqlite::OpenFlags;
 use rusqlite::config::DbConfig;
-use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
+use rusqlite::{Connection, MAIN_DB, OptionalExtension, params};
 
 use crate::commit::Leaf;
 use crate::registry::Hash;
@@ -60,17 +63,20 @@ fn schema_sql() -> String {
     [SLOTS_TABLE, RECORDS_TABLE, ADDED_TABLES].concat()
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) struct NewFile<'a> {
     path: &'a Path,
     keep: bool,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl NewFile<'_> {
     pub(crate) fn keep(mut self) {
         self.keep = true;
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl Drop for NewFile<'_> {
     fn drop(&mut self) {
         if !self.keep {
@@ -79,6 +85,7 @@ impl Drop for NewFile<'_> {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn create(path: &Path) -> Result<(Connection, NewFile<'_>), VaultError> {
     create_private_file(path)?;
     let file = NewFile { path, keep: false };
@@ -87,12 +94,37 @@ pub(crate) fn create(path: &Path) -> Result<(Connection, NewFile<'_>), VaultErro
         path,
         OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )?;
-    configure(&connection)?;
-    connection.execute_batch(&schema_sql())?;
-    connection.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+    configure(&connection, JOURNAL_MODE)?;
+    initialize(&connection)?;
     Ok((connection, file))
 }
 
+pub(crate) fn create_in_memory() -> Result<Connection, VaultError> {
+    let connection = Connection::open_in_memory()?;
+    configure(&connection, MEMORY_JOURNAL_MODE)?;
+    initialize(&connection)?;
+    Ok(connection)
+}
+
+fn initialize(connection: &Connection) -> Result<(), VaultError> {
+    connection.execute_batch(&schema_sql())?;
+    connection.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+    Ok(())
+}
+
+pub(crate) fn open_bytes(bytes: &[u8]) -> Result<Connection, VaultError> {
+    let mut connection = Connection::open_in_memory()?;
+    connection.deserialize_read_exact(MAIN_DB, bytes, bytes.len(), false)?;
+    configure(&connection, MEMORY_JOURNAL_MODE)?;
+    verify(&connection)?;
+    Ok(connection)
+}
+
+pub(crate) fn snapshot(connection: &mut Connection) -> Result<Vec<u8>, VaultError> {
+    Ok(connection.serialize(MAIN_DB)?.to_vec())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn remove(path: &Path) {
     for suffix in ["", "-journal", "-wal", "-shm"] {
         let mut file = path.as_os_str().to_owned();
@@ -101,6 +133,7 @@ pub(crate) fn remove(path: &Path) {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn create_private_file(path: &Path) -> Result<(), VaultError> {
     let mut directory = std::fs::DirBuilder::new();
     let mut file = std::fs::OpenOptions::new();
@@ -128,13 +161,19 @@ fn create_private_file(path: &Path) -> Result<(), VaultError> {
         })
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn open(path: &Path) -> Result<Connection, VaultError> {
     check_permissions(path)?;
     let connection = Connection::open_with_flags(
         path,
         OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )?;
-    configure(&connection)?;
+    configure(&connection, JOURNAL_MODE)?;
+    verify(&connection)?;
+    Ok(connection)
+}
+
+fn verify(connection: &Connection) -> Result<(), VaultError> {
     let checks: Vec<String> = connection
         .prepare("SELECT * FROM pragma_integrity_check")?
         .query_map([], |row| row.get(0))?
@@ -148,10 +187,10 @@ pub(crate) fn open(path: &Path) -> Result<Connection, VaultError> {
     }
     let expected = Connection::open_in_memory()?;
     expected.execute_batch(&schema_sql())?;
-    if schema(&connection)? != schema(&expected)? {
+    if schema(connection)? != schema(&expected)? {
         return Err(VaultError::Tampered);
     }
-    Ok(connection)
+    Ok(())
 }
 
 #[cfg(unix)]
@@ -172,12 +211,12 @@ fn check_permissions(path: &Path) -> Result<(), VaultError> {
     Ok(())
 }
 
-#[cfg(not(unix))]
+#[cfg(not(any(unix, target_arch = "wasm32")))]
 fn check_permissions(_: &Path) -> Result<(), VaultError> {
     Ok(())
 }
 
-fn configure(connection: &Connection) -> Result<(), VaultError> {
+fn configure(connection: &Connection, journal: &str) -> Result<(), VaultError> {
     for (config, enabled) in [
         (DbConfig::SQLITE_DBCONFIG_DEFENSIVE, true),
         (DbConfig::SQLITE_DBCONFIG_ENABLE_TRIGGER, false),
@@ -189,11 +228,11 @@ fn configure(connection: &Connection) -> Result<(), VaultError> {
             return Err(VaultError::Storage);
         }
     }
-    if journal_mode(connection)? != JOURNAL_MODE {
+    if journal_mode(connection)? != journal {
         return Err(VaultError::Tampered);
     }
-    connection.pragma_update(None, "journal_mode", JOURNAL_MODE)?;
-    if journal_mode(connection)? != JOURNAL_MODE {
+    connection.pragma_update(None, "journal_mode", journal)?;
+    if journal_mode(connection)? != journal {
         return Err(VaultError::Storage);
     }
     for (pragma, value) in [
@@ -203,7 +242,10 @@ fn configure(connection: &Connection) -> Result<(), VaultError> {
         ("foreign_keys", 0),
         ("cell_size_check", 1),
         ("mmap_size", 0),
-    ] {
+    ]
+    .into_iter()
+    .filter(|(pragma, _)| journal == JOURNAL_MODE || *pragma != "mmap_size")
+    {
         connection.pragma_update(None, pragma, value)?;
         let actual: i64 = connection.pragma_query_value(None, pragma, |row| row.get(0))?;
         if actual != value {
@@ -214,6 +256,7 @@ fn configure(connection: &Connection) -> Result<(), VaultError> {
 }
 
 const JOURNAL_MODE: &str = "delete";
+const MEMORY_JOURNAL_MODE: &str = "memory";
 
 fn journal_mode(connection: &Connection) -> Result<String, VaultError> {
     Ok(connection

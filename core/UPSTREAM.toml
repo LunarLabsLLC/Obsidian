@@ -138,7 +138,6 @@ regenerated-by-python = [
   "crypto/recovery-key.json",
   "vault/device-slot.json",
   "vault/key-wrap.json",
-  "vault/envelope-suite1.json",
   "vault/restored-vault.json",
 ]
 python-method = "the generator first reproduced the Astra originals byte for byte with the old labels, then ran with the new ones; obsidian-crypto and obsidian-vault tests pass against its output"
@@ -156,7 +155,7 @@ unchanged-label-free = [
   "vault/password-normalization.json",
   "vault/pending-epoch.json",
 ]
-decode-only-cases-kept = "backup.json decode_failures and envelope-suite1.json decode_failures are byte mutations checked by the decoder only and stay as copied; open_failures were rebuilt from the new files"
+decode-only-cases-kept = "backup.json decode_failures are byte mutations checked by the decoder only and stay as copied"
 independent-checks = "spec/tools/check_vectors.py and spec/tools/check_signatures.py pass on the regenerated files"
 
 [removed]
@@ -166,6 +165,12 @@ scala-cloud-linking = [
   "obsidian-sync client: account_link_status, link_account and their accept and receipt checks",
   "obsidian-ffi: account_link_status, link_account, AccountLinkResult, SyncServerInfo.connect_url, errors AccountAlreadyLinked and LinkTokenInvalid",
   "tests for the above and the ignored Scala Cloud PostgreSQL integration tests with their curl transport",
+]
+astra-envelope = [
+  "obsidian-vault src/envelope.rs: Envelope, EnvelopeError, KeyId, AAD_LABEL, BUCKET_LEN and MAX_ENVELOPE_LEN; records are sealed by obsidian-keys ItemKey since issue #71, so nothing used them; DeviceId, StoreId, AccountId, RecordContext, FORMAT_VERSION and random_id moved unchanged to src/id.rs",
+  "VaultError::Envelope and the obsidian-ffi EnvelopeError mapping",
+  "spec/vectors/vault/envelope-suite1.json, read only by the removed envelope tests",
+  "fuzz target envelope_decode and its five seeds",
 ]
 not-copied = [
   "apps, spikes and Astra workflows",
@@ -238,12 +243,23 @@ change = "device identity, vault create and vault delete on a linked store go ov
 vectors = ["sync/api.json: registry append request deleting a vault and an unsorted-keys refusal, checked by spec/tools/check_vectors.py"]
 reason = "issue #90; ADR 0003 implementation notes (CLI sign-in and sync)"
 
+[[diverged]]
+date = "2026-12-02"
+crates = ["obsidian-vault"]
+change = "storage and clock seam for wasm32: VaultStore gained create_in, unlock_in and persist over the new ByteStore trait (load and atomic replace of the whole database) and takes an injected Clock (unix milliseconds and a Monotonic reading) for wall time and the enrolment window; the byte path runs SQLite in memory and stores a serialized snapshot when rows changed; on wasm32 the path-based create, unlock, unlock_methods, account_id, install_pairing and the system clock are compiled out; rusqlite gained the serialize feature"
+reason = "issue #76; spike S6 found std::fs, SystemTime and Instant in the store on wasm32"
+
+[[diverged]]
+date = "2026-12-02"
+crates = ["obsidian-vault"]
+change = "the master-password strength check moved out of account_root_slot into the paths that choose a password (create and install_pairing with an account credential; set_master_password, check_account_credential, rotation to a new password and a new backup password already checked), so re-sealing a password just accepted at unlock (the carried-epoch reseal and a rotation that keeps the account credential) no longer runs the estimator"
+reason = "issue #77; ADR 0008 gates choosing a password, not using one, and an unlock-only wasm module must not link zxcvbn"
+
 [fuzz]
 ported = [
   "backup_decode",
   "commit_decode",
   "contents_decode",
-  "envelope_decode",
   "import_parse",
   "otpauth_parse",
   "password_rules",

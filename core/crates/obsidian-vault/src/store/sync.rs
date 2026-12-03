@@ -529,6 +529,7 @@ impl SyncState {
         Ok(())
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn install_pairing(
         self,
         path: &Path,
@@ -553,7 +554,7 @@ impl SyncState {
         {
             return Err(VaultError::Tampered);
         }
-        let store = StoreId(crate::envelope::random_id()?);
+        let store = StoreId(crate::id::random_id()?);
         let mut slots = vec![
             Change::Slot(STORE_SLOT, store_to_cbor(store)),
             Change::Slot(IDENTITY_SLOT, StoredIdentity::to_cbor(self.device)),
@@ -581,6 +582,7 @@ impl SyncState {
                 Unlock::Password(password)
             }
             Protection::Account(credential, profile) => {
+                crate::keys::require_strength(credential.password.as_bytes())?;
                 let (slot, identity_key) = account_root_slot(
                     self.account(),
                     self.epoch(),

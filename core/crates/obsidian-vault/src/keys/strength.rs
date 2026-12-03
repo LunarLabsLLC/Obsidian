@@ -5,6 +5,11 @@ use crate::keys::password::normalize_password;
 
 pub const MAX_PASSWORD_LEN: usize = 1024;
 
+#[cfg(test)]
+thread_local! {
+    pub(crate) static STRICTER_ESTIMATOR: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum PasswordStrength {
     Weak,
@@ -14,6 +19,10 @@ pub enum PasswordStrength {
 }
 
 pub fn password_strength(password: &[u8]) -> PasswordStrength {
+    #[cfg(test)]
+    if STRICTER_ESTIMATOR.get() {
+        return PasswordStrength::Weak;
+    }
     if password.len() > MAX_PASSWORD_LEN {
         return PasswordStrength::Weak;
     }

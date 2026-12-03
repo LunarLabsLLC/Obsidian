@@ -144,7 +144,7 @@ impl VaultStore {
         name: &str,
     ) -> Result<PreparedVault, VaultError> {
         self.linked_state(state)?;
-        let vault = VaultId(crate::envelope::random_id()?);
+        let vault = VaultId(crate::id::random_id()?);
         let order = after_last(self.vaults.values().map(|state| state.vault.order()))?;
         let meta = Vault::new(VaultKind::Personal, name.to_owned(), order)?;
         let mut registry = self.registry.clone();
