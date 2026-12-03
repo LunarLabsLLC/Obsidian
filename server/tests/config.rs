@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use obsidian_server::config::BlobBackend;
+use obsidian_server::config::{BlobBackend, BreachSource, TwoStepMinimum};
 use obsidian_server::{Config, ConfigError, SignupMode};
 
 fn load(pairs: &[(&str, &str)]) -> Result<Config, ConfigError> {
@@ -30,6 +30,35 @@ fn defaults_are_closed_signup_no_trusted_proxies_and_sqlite_in_the_data_dir() {
     assert_eq!(config.max_attachment_bytes, 100 * 1024 * 1024);
     assert_eq!(config.default_quota_bytes, 1024 * 1024 * 1024);
     assert!(config.smtp.is_none());
+    assert_eq!(config.pinned_breach_source, None);
+    assert_eq!(config.pinned_two_step_minimum, None);
+}
+
+#[test]
+fn the_environment_pins_the_breach_source_and_the_two_step_minimum() {
+    let url = ("OBSIDIAN_PUBLIC_URL", "https://vault.example.com");
+    for (value, expected) in [
+        ("hibp", BreachSource::HaveIBeenPwned),
+        ("off", BreachSource::Off),
+        (
+            "https://breach.example.com/",
+            BreachSource::Mirror("https://breach.example.com".to_owned()),
+        ),
+        (
+            "http://127.0.0.1:9100",
+            BreachSource::Mirror("http://127.0.0.1:9100".to_owned()),
+        ),
+    ] {
+        let config = load(&[url, ("OBSIDIAN_BREACH_SOURCE", value)]).unwrap();
+        assert_eq!(config.pinned_breach_source, Some(expected), "{value}");
+    }
+    for (value, expected) in [
+        ("none", TwoStepMinimum::NotRequired),
+        ("required", TwoStepMinimum::Required),
+    ] {
+        let config = load(&[url, ("OBSIDIAN_TWO_STEP_MINIMUM", value)]).unwrap();
+        assert_eq!(config.pinned_two_step_minimum, Some(expected), "{value}");
+    }
 }
 
 #[test]
@@ -89,6 +118,19 @@ fn invalid_or_unimplemented_settings_stop_the_start() {
         (
             ("OBSIDIAN_DEFAULT_QUOTA_MB", "lots"),
             "OBSIDIAN_DEFAULT_QUOTA_MB",
+        ),
+        (("OBSIDIAN_BREACH_SOURCE", "HIBP"), "OBSIDIAN_BREACH_SOURCE"),
+        (
+            ("OBSIDIAN_BREACH_SOURCE", "http://breach.example.com"),
+            "OBSIDIAN_BREACH_SOURCE",
+        ),
+        (
+            ("OBSIDIAN_BREACH_SOURCE", "https://user@breach.example.com"),
+            "OBSIDIAN_BREACH_SOURCE",
+        ),
+        (
+            ("OBSIDIAN_TWO_STEP_MINIMUM", "on"),
+            "OBSIDIAN_TWO_STEP_MINIMUM",
         ),
     ] {
         assert!(

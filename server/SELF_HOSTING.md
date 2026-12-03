@@ -117,6 +117,19 @@ Devices encrypt attachments before upload; the server stores only sealed parts, 
 
 Mail is off until you set `OBSIDIAN_SMTP_HOST` and `OBSIDIAN_SMTP_FROM` (plus `OBSIDIAN_SMTP_USERNAME` and `OBSIDIAN_SMTP_PASSWORD` if the relay needs a login). The server then mails an account's address when someone starts recovering that account. The mail holds no secrets or vault data.
 
+## Pinned settings
+
+Two settings are meant to be changed in the instance console, which does not exist yet. You can pin either one in `.env` instead:
+
+| Variable | Values | Pins |
+| --- | --- | --- |
+| `OBSIDIAN_BREACH_SOURCE` | `hibp`, `off`, or the address of your own range mirror, such as `https://breach.example.com` | Where apps check passwords against breach lists |
+| `OBSIDIAN_TWO_STEP_MINIMUM` | `none` or `required` | Whether every account must have two-step sign-in |
+
+Leave a variable unset to leave the setting to the console. A mirror address has to use `https://` unless it is a loopback address (`127.0.0.1`, `[::1]` or `localhost`), which is only useful for testing. The server refuses to start when either variable holds anything else.
+
+Today the server only reads and checks these values. It does not yet tell apps which breach source to use, and it does not yet refuse sign-in to an account without two-step sign-in, so setting `required` changes nothing for now. Each app still uses its own breach source setting.
+
 ## Back up and restore
 
 Stop the server, then archive the data volume. The archive holds the database, the encrypted attachments and the server key files.
