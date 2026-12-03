@@ -5,9 +5,9 @@ use serde::de::{Deserialize, Deserializer, Error, IgnoredAny, MapAccess, SeqAcce
 
 use crate::MAX_ITEMS;
 
-pub(super) const TOO_MANY: &str = "too many items";
+pub(crate) const TOO_MANY: &str = "too many items";
 
-pub(super) fn list<'de, D, T>(deserializer: D) -> Result<Vec<T>, D::Error>
+pub(crate) fn list<'de, D, T>(deserializer: D) -> Result<Vec<T>, D::Error>
 where
     D: Deserializer<'de>,
     T: Deserialize<'de>,
@@ -15,7 +15,7 @@ where
     deserializer.deserialize_seq(Bounded(PhantomData))
 }
 
-pub(super) fn map_values<'de, D, T>(deserializer: D) -> Result<Vec<T>, D::Error>
+pub(crate) fn map_values<'de, D, T>(deserializer: D) -> Result<Vec<T>, D::Error>
 where
     D: Deserializer<'de>,
     T: Deserialize<'de>,
@@ -23,7 +23,45 @@ where
     deserializer.deserialize_map(Bounded(PhantomData))
 }
 
+pub(crate) fn optional_list<'de, D, T>(deserializer: D) -> Result<Vec<T>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    deserializer.deserialize_option(Optional(PhantomData))
+}
+
+pub(crate) fn present_list<'de, D, T>(deserializer: D) -> Result<Option<Vec<T>>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    optional_list(deserializer).map(Some)
+}
+
 struct Bounded<T>(PhantomData<T>);
+
+struct Optional<T>(PhantomData<T>);
+
+impl<'de, T: Deserialize<'de>> Visitor<'de> for Optional<T> {
+    type Value = Vec<T>;
+
+    fn expecting(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
+        formatter.write_str("a bounded collection or null")
+    }
+
+    fn visit_none<E: Error>(self) -> Result<Vec<T>, E> {
+        Ok(Vec::new())
+    }
+
+    fn visit_unit<E: Error>(self) -> Result<Vec<T>, E> {
+        Ok(Vec::new())
+    }
+
+    fn visit_some<D: Deserializer<'de>>(self, deserializer: D) -> Result<Vec<T>, D::Error> {
+        list(deserializer)
+    }
+}
 
 impl<T> Bounded<T> {
     fn push<E: Error>(values: &mut Vec<T>, value: T) -> Result<(), E> {

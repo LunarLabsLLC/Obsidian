@@ -1,0 +1,6 @@
+name,url,username,password,note,extra column
+Router,http://192.168.1.1,admin,synthetic-router,,ignored
+Example,https://www.example.com/login,alice@example.com,synthetic-example,"two
+lines",
+,https://untitled.example.com,frank,synthetic-frank,,
+Recipe,,,,"synthetic recipe text",

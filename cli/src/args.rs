@@ -1,4 +1,6 @@
-use clap::{Args, Parser, Subcommand};
+use std::path::{Path, PathBuf};
+
+use clap::{Args, Parser, Subcommand, ValueEnum};
 use obsidian_generator::{PassphraseOptions, PasswordOptions, UsernameOptions};
 
 #[derive(Parser)]
@@ -46,6 +48,15 @@ pub enum Command {
     Item(ItemCommand),
     #[command(about = "Search titles, usernames, URLs and tags")]
     Search { query: String },
+    #[command(about = "Import items from a Bitwarden, Proton Pass, CSV or Obsidian export")]
+    Import(ImportArgs),
+    #[command(about = "Write the vaults to a password-encrypted Obsidian export file")]
+    Export {
+        #[arg(long, help = "Write the export to this new file (mode 0600)")]
+        out: PathBuf,
+        #[arg(long = "vault", help = "Export only this vault; repeat for more")]
+        vaults: Vec<String>,
+    },
     #[command(about = "Show the current one-time code of an item")]
     Totp {
         item: String,
@@ -69,6 +80,31 @@ pub enum Command {
         #[arg(long)]
         after: u64,
     },
+}
+
+#[derive(Args)]
+pub struct ImportArgs {
+    pub file: PathBuf,
+    #[arg(long, value_enum, default_value_t = SourceFormat::Auto)]
+    pub format: SourceFormat,
+    #[arg(
+        long,
+        help = "Put every item in this vault instead of the vaults named in the file"
+    )]
+    pub vault: Option<String>,
+    #[arg(long, help = "Show what would be imported and change nothing")]
+    pub dry_run: bool,
+    #[arg(long, help = "Also import items that match an item already in a vault")]
+    pub allow_duplicates: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum SourceFormat {
+    Auto,
+    Bitwarden,
+    Proton,
+    Csv,
+    Obsidian,
 }
 
 #[derive(Subcommand)]
@@ -240,7 +276,22 @@ pub enum ItemCommand {
 }
 
 impl Command {
-    pub fn secret_prompts(&self) -> Vec<&'static str> {
+    pub fn rebase(&mut self, directory: &Path) {
+        match self {
+            Command::Import(ImportArgs { file, .. }) => *file = directory.join(&*file),
+            Command::Export { out, .. } => *out = directory.join(&*out),
+            _ => {}
+        }
+    }
+
+    pub fn secret_prompts(&self, interactive: bool) -> Vec<&'static str> {
+        if let Command::Export { .. } = self {
+            return if interactive {
+                vec!["Export password: ", "Repeat the export password: "]
+            } else {
+                vec!["Export password: "]
+            };
+        }
         let fields = match self {
             Command::Item(ItemCommand::Add { fields, .. } | ItemCommand::Edit { fields, .. }) => {
                 fields

@@ -16,8 +16,8 @@ regexes = ['''(?i)GEZDGNBVGY3TQOJQ''']
 condition = "AND"
 
 [[allowlists]]
-description = "hex keys in published test vectors, derived from fixed public test inputs and never used outside tests; carried over from Astra; owner engineering, no ticket, review by 2027-05-28"
-paths = ['''^spec/vectors/(crypto|vault|sync)/[a-z0-9-]+\.json$''']
+description = "hex keys in published test vectors (crypto, vault, sync, import), derived from fixed public test inputs and never used outside tests; carried over from Astra; owner engineering, no ticket, review by 2027-05-28"
+paths = ['''^spec/vectors/(crypto|vault|sync|import)/[a-z0-9-]+\.json$''']
 regexes = ['''^[0-9a-f]{32,128}$''']
 condition = "AND"
 
