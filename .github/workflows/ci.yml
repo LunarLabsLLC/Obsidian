@@ -192,7 +192,12 @@ jobs:
       - name: Test
         env:
           OBSIDIAN_TEST_PG_DUMP: docker exec ${{ job.services.postgres.id }} pg_dump -U postgres obsidian_test
-        run: cargo test --workspace --locked
+        run: |
+          set -eu
+          owner="$(stat -c %u:%g "$RUNNER_TEMP")"
+          chown -R "$owner" "$GITHUB_WORKSPACE" "$CARGO_HOME" "$RUSTUP_HOME"
+          setpriv --reuid="${owner%:*}" --regid="${owner#*:}" --groups="$(stat -c %g /var/run/docker.sock)" \
+            env HOME="$RUNNER_TEMP" cargo test --workspace --locked
       - name: Stop the S3-compatible servers
         if: always()
         env:
@@ -222,6 +227,9 @@ jobs:
       - name: Kotlin binding test
         working-directory: core/crates/obsidian-ffi/kotlin
         run: gradle --no-daemon test
+      - name: Return the workspace to the runner user
+        if: always()
+        run: chown -R "$(stat -c %u:%g "$RUNNER_TEMP")" "$GITHUB_WORKSPACE" "$RUNNER_TEMP"
 
   wasm:
     needs: changes
@@ -292,6 +300,9 @@ jobs:
           core/crates/obsidian-wasm/build.sh vault
           core/crates/obsidian-wasm/build.sh setup
           core/crates/obsidian-wasm/build.sh strength
+      - name: Return the workspace to the runner user
+        if: always()
+        run: chown -R "$(stat -c %u:%g "$RUNNER_TEMP")" "$GITHUB_WORKSPACE" "$RUNNER_TEMP"
 
   image:
     needs: changes
@@ -447,6 +458,9 @@ jobs:
           path: core/fuzz/artifacts/
           if-no-files-found: ignore
           retention-days: 30
+      - name: Return the workspace to the runner user
+        if: always()
+        run: chown -R "$(stat -c %u:%g "$RUNNER_TEMP")" "$GITHUB_WORKSPACE" "$RUNNER_TEMP"
 
   ci-ok:
     if: always()
