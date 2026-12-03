@@ -164,6 +164,18 @@ impl Drop for Dir {
 }
 
 fn first_device(h: &Harness, session: &mut Session<Wire<'_>>, owner: &Owner) -> Device {
+    let mut device = registered_device(h, session, owner, |_| {});
+    session.push(&mut device.client, &mut device.store).unwrap();
+    assert!(device.client.latest_receipt(device.vault).is_some());
+    device
+}
+
+fn registered_device(
+    h: &Harness,
+    session: &mut Session<Wire<'_>>,
+    owner: &Owner,
+    prepare: impl FnOnce(&mut VaultStore),
+) -> Device {
     let dir = Dir(temp_dir());
     let mut store = VaultStore::create(
         &dir.0.join("vault.sqlite"),
@@ -172,6 +184,7 @@ fn first_device(h: &Harness, session: &mut Session<Wire<'_>>, owner: &Owner) -> 
     .unwrap();
     let vault = store.personal_vault();
     store.create_folder(vault, "Shared folder", None).unwrap();
+    prepare(&mut store);
     let info = session
         .send(HttpRequest {
             method: HttpMethod::Get,
@@ -197,8 +210,6 @@ fn first_device(h: &Harness, session: &mut Session<Wire<'_>>, owner: &Owner) -> 
             ))
         })
         .unwrap();
-    session.push(&mut client, &mut store).unwrap();
-    assert!(client.latest_receipt(vault).is_some());
     Device {
         store,
         client,

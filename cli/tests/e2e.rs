@@ -2613,3 +2613,63 @@ fn the_security_report_and_breach_check_keep_passwords_on_the_device() {
         );
     }
 }
+
+fn rotated_before_first_link(server: &Server) {
+    let a = Home::new();
+    let kit = a.init();
+    let secret_key = kit["secret_key"].as_str().unwrap().to_owned();
+    let first = kit["recovery_key"].as_str().unwrap().to_owned();
+    add_demo(&a);
+    assert_eq!(rotate_keys(&a, &first)["synced"], false);
+    let next = replace_recovery_key(&a);
+    assert_eq!(rotate_keys(&a, &next)["synced"], false);
+    let signup = a.run(
+        &[
+            "--password-stdin",
+            "server",
+            "signup",
+            &server.url,
+            "--email",
+            &server.email,
+        ],
+        &format!("{PASSWORD}\n"),
+    );
+    assert!(
+        signup.status.success(),
+        "{}",
+        String::from_utf8_lossy(&signup.stderr)
+    );
+    let b = signed_in(server, PASSWORD, &secret_key);
+    assert_eq!(titles(&b), titles(&a));
+    refused_rotation(&b, &first);
+    assert_eq!(rotate_keys(&b, &next)["synced"], true);
+    a.with_password(&["sync"], "");
+    assert_eq!(titles(&a), titles(&b));
+
+    let c = Home::new();
+    let kit = c.init();
+    let c_secret_key = kit["secret_key"].as_str().unwrap().to_owned();
+    let c_first = kit["recovery_key"].as_str().unwrap().to_owned();
+    add_demo(&c);
+    let c_next = replace_recovery_key(&c);
+    let other = format!("other-{}", server.email);
+    c.with_password(&["server", "signup", &server.url, "--email", &other], "");
+    let d = Home::new();
+    d.with_password(
+        &["server", "signin", &server.url, "--email", &other],
+        &format!("{c_secret_key}\n"),
+    );
+    assert_eq!(titles(&d), titles(&c));
+    refused_rotation(&d, &c_first);
+    assert_eq!(rotate_keys(&d, &c_next)["synced"], true);
+}
+
+#[test]
+fn a_vault_rotated_before_its_first_link_links_on_sqlite() {
+    rotated_before_first_link(&Server::start(None));
+}
+
+#[test]
+fn a_vault_rotated_before_its_first_link_links_on_postgres() {
+    on_postgres(rotated_before_first_link);
+}
