@@ -16,3 +16,11 @@ all = { level = "warn", priority = -1 }
 
 [profile.dev.package.argon2]
 opt-level = 3
+
+[profile.wasm-release]
+inherits = "release"
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = "debuginfo"
