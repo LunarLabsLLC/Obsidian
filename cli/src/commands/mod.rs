@@ -1,5 +1,7 @@
 pub mod account;
+pub mod export;
 pub mod generate;
+pub mod import;
 pub mod init;
 pub mod item;
 pub mod server;
@@ -83,6 +85,8 @@ pub fn execute(
             Ok(Reply::new(text, Value::Array(json)))
         }
         Command::Item(command) => item::execute(command, store, secrets),
+        Command::Import(args) => import::import(store, args, secrets),
+        Command::Export { out, vaults } => export::export(store, out, vaults, secrets),
         Command::Search { query } => item::search(store, query),
         Command::Totp { item, copy } => item::totp(store, item, *copy),
         Command::Server(ServerCommand::Status) => server::status(store),

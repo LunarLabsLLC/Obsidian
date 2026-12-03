@@ -24,6 +24,6 @@ fuzz_target!(|data: &[u8]| {
     assert_eq!(again.argv, request.argv);
     assert_eq!(again.secrets, request.secrets);
     if let Ok(cli) = args::Cli::try_parse_from(&request.argv) {
-        let _ = cli.command.secret_prompts();
+        let _ = cli.command.secret_prompts(true);
     }
 });

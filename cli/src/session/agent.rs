@@ -92,14 +92,14 @@ fn serve(paths: &Paths, listener: &UnixListener, store: VaultStore, timeout: Dur
         let Ok(request) = receive::<Request>(&stream) else {
             continue;
         };
-        let Request { argv, secrets } = request;
+        let Request { argv, secrets, cwd } = request;
         let mut held = store
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let Some(vault) = held.as_mut() else {
             return;
         };
-        let (response, stop) = handle(&argv, vault, secrets);
+        let (response, stop) = handle(&argv, cwd.as_deref(), vault, secrets);
         let _ = send(&mut stream, &response);
         if let Ok(mut at) = last_used.lock() {
             *at = Instant::now();
@@ -114,11 +114,12 @@ fn serve(paths: &Paths, listener: &UnixListener, store: VaultStore, timeout: Dur
 
 fn handle(
     argv: &[String],
+    cwd: Option<&std::path::Path>,
     store: &mut VaultStore,
     secrets: Vec<Zeroizing<String>>,
 ) -> (Response, bool) {
     let mut secrets: Secrets = secrets.into();
-    let cli = match Cli::try_parse_from(argv) {
+    let mut cli = match Cli::try_parse_from(argv) {
         Ok(cli) => cli,
         Err(error) => return (failure(error.to_string()), false),
     };
@@ -132,6 +133,9 @@ fn handle(
             },
             true,
         );
+    }
+    if let Some(cwd) = cwd {
+        cli.command.rebase(cwd);
     }
     match execute(&cli.command, store, &mut secrets) {
         Ok(reply) => (

@@ -2414,6 +2414,7 @@ dependencies = [
  "obsidian-account",
  "obsidian-crypto",
  "obsidian-generator",
+ "obsidian-import",
  "obsidian-model",
  "obsidian-otp",
  "obsidian-sync",

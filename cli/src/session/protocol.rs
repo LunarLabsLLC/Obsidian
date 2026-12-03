@@ -12,6 +12,8 @@ const MAX_MESSAGE_LEN: u64 = 1024 * 1024;
 pub struct Request {
     pub argv: Vec<String>,
     pub secrets: Vec<Zeroizing<String>>,
+    #[serde(default)]
+    pub cwd: Option<std::path::PathBuf>,
 }
 
 #[derive(Serialize, Deserialize)]

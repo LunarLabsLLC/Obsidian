@@ -30,8 +30,13 @@ impl Home {
     }
 
     fn run(&self, args: &[&str], stdin: &str) -> Output {
+        self.run_in(&std::env::current_dir().unwrap(), args, stdin)
+    }
+
+    fn run_in(&self, directory: &Path, args: &[&str], stdin: &str) -> Output {
         let mut child = Command::new(env!("CARGO_BIN_EXE_obsidian"))
             .args(args)
+            .current_dir(directory)
             .env_clear()
             .env("HOME", &self.root)
             .env("XDG_RUNTIME_DIR", &self.runtime)
@@ -953,4 +958,209 @@ fn a_linked_key_rotation_reaches_every_device_on_postgres() {
 #[test]
 fn a_linked_vault_delete_reaches_every_device_on_postgres() {
     on_postgres(linked_vault_delete);
+}
+
+const FIXTURES: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../core/crates/obsidian-import/tests/fixtures"
+);
+const EXPORT_PASSWORD: &str = "tumble orchard velvet lantern quiet harbor";
+
+fn fixture(name: &str) -> String {
+    format!("{FIXTURES}/{name}")
+}
+
+#[test]
+fn an_import_previews_skips_duplicates_and_lands_every_item() {
+    let home = Home::new();
+    home.init();
+    add_demo(&home);
+    let source = home.root.join("bitwarden-dupes.json");
+    std::fs::write(
+        &source,
+        format!(
+            r#"{{"encrypted":false,"folders":[{{"id":"f1","name":"Work"}}],"items":[
+{{"type":1,"name":"Same site","login":{{"username":"{}","uris":[{{"uri":"https://www.canary-site-4d1e.example/login"}}]}}}},
+{{"type":1,"name":"Fresh","folderId":"f1","login":{{"username":"zoe","uris":[{{"uri":"https://fresh.example"}}]}}}},
+{{"type":1,"name":"Fresh copy","login":{{"username":"ZOE","uris":[{{"uri":"https://fresh.example/other"}}]}}}},
+{{"type":2,"name":"Plain note","notes":"synthetic"}}]}}"#,
+            USERNAME.to_uppercase()
+        ),
+    )
+    .unwrap();
+    let source = source.to_str().unwrap();
+    let preview = home.json(
+        &["--password-stdin", "import", source, "--dry-run"],
+        &format!("{PASSWORD}\n"),
+    );
+    assert_eq!(preview["read"], 4);
+    assert_eq!(preview["to_import"], 2);
+    assert_eq!(preview["imported"], 0);
+    assert_eq!(
+        preview["by_type"],
+        serde_json::json!({"login": 1, "note": 1})
+    );
+    assert_eq!(preview["duplicates"][0]["title"], "Same site");
+    assert_eq!(preview["duplicates"][0]["matches"], "existing item");
+    assert_eq!(
+        preview["duplicates"][1]["matches"],
+        "earlier item in the file"
+    );
+    assert_eq!(
+        preview["vaults"][0]["new_folders"],
+        serde_json::json!(["Work"])
+    );
+    assert_eq!(titles(&home), [TITLE]);
+
+    let text = home.with_password(&["import", source], "");
+    assert!(text.contains("Imported 2 items."), "{text}");
+    assert!(text.contains("delete it"), "{text}");
+    assert_eq!(titles(&home), ["Fresh", "Plain note", TITLE]);
+    let again = home.json(
+        &["--password-stdin", "import", source],
+        &format!("{PASSWORD}\n"),
+    );
+    assert_eq!(again["imported"], 0);
+    let forced = home.json(
+        &["--password-stdin", "import", source, "--allow-duplicates"],
+        &format!("{PASSWORD}\n"),
+    );
+    assert_eq!(forced["imported"], 4);
+
+    let proton = fixture("proton-pass-items.json");
+    let wrong = home.run(
+        &[
+            "--password-stdin",
+            "import",
+            &proton,
+            "--format",
+            "bitwarden",
+        ],
+        &format!("{PASSWORD}\n"),
+    );
+    assert!(!wrong.status.success());
+    assert!(String::from_utf8_lossy(&wrong.stderr).contains("Proton Pass JSON"));
+    let mapped = home.json(
+        &["--password-stdin", "import", &proton],
+        &format!("{PASSWORD}\n"),
+    );
+    assert_eq!(mapped["imported"], 7);
+    assert_eq!(mapped["vaults"][1]["name"], "Work");
+    assert_eq!(mapped["vaults"][1]["new"], true);
+    assert_eq!(mapped["skipped"][0]["title"], "Hologram");
+    assert_eq!(vaults_with(&home, PASSWORD), ["Personal", "Work"]);
+
+    let refused = home.run(
+        &[
+            "--password-stdin",
+            "import",
+            &fixture("bitwarden-account-encrypted.json"),
+        ],
+        &format!("{PASSWORD}\n"),
+    );
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("encrypted with the account key"));
+}
+
+#[test]
+fn an_export_opens_only_with_its_password_and_imports_back_through_the_agent() {
+    let home = Home::new();
+    home.init();
+    add_demo(&home);
+    let weak = home.run(
+        &["--password-stdin", "export", "--out", "weak.obsidian"],
+        &format!("{PASSWORD}\nshort\n"),
+    );
+    assert!(String::from_utf8_lossy(&weak.stderr).contains("too weak"));
+    home.ok(
+        &["--password-stdin", "unlock", "--timeout", "60"],
+        &format!("{PASSWORD}\n"),
+    );
+    let exported: serde_json::Value = serde_json::from_slice(
+        &home
+            .run_in(
+                &home.root,
+                &["--json", "export", "--out", "vault.obsidian"],
+                &format!("{EXPORT_PASSWORD}\n"),
+            )
+            .stdout,
+    )
+    .unwrap();
+    assert_eq!(exported["items"], 1);
+    let file = home.root.join("vault.obsidian");
+    assert_eq!(mode(&file), 0o600);
+    let bytes = std::fs::read(&file).unwrap();
+    for canary in [TITLE, USERNAME, ITEM_PASSWORD, TOTP_SECRET, TAG] {
+        assert!(
+            !bytes
+                .windows(canary.len())
+                .any(|window| window == canary.as_bytes()),
+            "{canary} is readable in the export"
+        );
+    }
+    let again = home.run_in(
+        &home.root,
+        &["export", "--out", "vault.obsidian"],
+        &format!("{EXPORT_PASSWORD}\n"),
+    );
+    assert!(String::from_utf8_lossy(&again.stderr).contains("already exists"));
+
+    let other = Home::new();
+    other.init();
+    let wrong = other.run(
+        &["--password-stdin", "import", file.to_str().unwrap()],
+        &format!("{PASSWORD}\nnot the export password\n"),
+    );
+    assert!(String::from_utf8_lossy(&wrong.stderr).contains("password does not open"));
+    assert!(titles(&other).is_empty());
+    other.ok(
+        &["--password-stdin", "unlock", "--timeout", "60"],
+        &format!("{PASSWORD}\n"),
+    );
+    let relative = other.run_in(
+        file.parent().unwrap(),
+        &["--json", "import", "vault.obsidian"],
+        &format!("{EXPORT_PASSWORD}\n"),
+    );
+    assert!(
+        relative.status.success(),
+        "{}",
+        String::from_utf8_lossy(&relative.stderr)
+    );
+    let shown = other.json(&["item", "get", TITLE, "--reveal"], "");
+    let fields = shown["fields"].as_array().unwrap();
+    let value = |name: &str| {
+        fields
+            .iter()
+            .find(|field| field["name"] == name)
+            .map(|field| field["value"].clone())
+            .unwrap()
+    };
+    assert_eq!(value("password"), ITEM_PASSWORD);
+    assert_eq!(value("username"), USERNAME);
+    assert_eq!(shown["tags"], serde_json::json!([TAG]));
+    assert!(other.ok(&["totp", TITLE], "").contains("valid for"));
+}
+
+fn linked_import(server: &Server) {
+    let (a, b, _) = linked_pair(server);
+    let imported = a.json(
+        &[
+            "--password-stdin",
+            "import",
+            &fixture("proton-pass-items.json"),
+        ],
+        &format!("{PASSWORD}\n"),
+    );
+    assert_eq!(imported["imported"], 7);
+    a.with_password(&["sync"], "");
+    b.with_password(&["sync"], "");
+    assert_eq!(vaults_with(&b, PASSWORD), ["Personal", "Work"]);
+    let titles = titles_with(&b, PASSWORD);
+    assert!(titles.contains(&"Build server".to_owned()), "{titles:?}");
+    assert_eq!(titles.len(), 8);
+}
+
+#[test]
+fn a_linked_import_reaches_every_device_on_sqlite() {
+    linked_import(&Server::start(None));
 }
