@@ -243,6 +243,12 @@ change = "device identity, vault create and vault delete on a linked store go ov
 vectors = ["sync/api.json: registry append request deleting a vault and an unsorted-keys refusal, checked by spec/tools/check_vectors.py"]
 reason = "issue #90; ADR 0003 implementation notes (CLI sign-in and sync)"
 
+[[diverged]]
+date = "2026-12-02"
+crates = ["obsidian-vault"]
+change = "storage and clock seam for wasm32: VaultStore gained create_in, unlock_in and persist over the new ByteStore trait (load and atomic replace of the whole database) and takes an injected Clock (unix milliseconds and a Monotonic reading) for wall time and the enrolment window; the byte path runs SQLite in memory and stores a serialized snapshot when rows changed; on wasm32 the path-based create, unlock, unlock_methods, account_id, install_pairing and the system clock are compiled out; rusqlite gained the serialize feature"
+reason = "issue #76; spike S6 found std::fs, SystemTime and Instant in the store on wasm32"
+
 [fuzz]
 ported = [
   "backup_decode",

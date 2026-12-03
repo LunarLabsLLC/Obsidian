@@ -529,6 +529,7 @@ impl SyncState {
         Ok(())
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn install_pairing(
         self,
         path: &Path,

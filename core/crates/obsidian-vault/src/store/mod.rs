@@ -5,6 +5,7 @@ mod device;
 mod epoch;
 mod identity;
 mod linked;
+mod platform;
 mod recovery;
 mod rotation;
 mod sign_in;
@@ -12,6 +13,9 @@ mod sync;
 
 pub use epoch::{PendingEpoch, StagedVault};
 pub use linked::{PendingIdentity, PreparedVault};
+#[cfg(not(target_arch = "wasm32"))]
+use platform::SystemClock;
+pub use platform::{ByteStore, Clock, Monotonic};
 pub use sign_in::{SignInIdentity, sign_in_identity_device};
 pub use sync::{SyncRecord, SyncRecordState, SyncScope, SyncSigner, SyncState};
 
@@ -20,6 +24,7 @@ pub use anchor::{AnchorStamp, AnchorWarning, FreshnessAnchor};
 
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
+#[cfg(not(target_arch = "wasm32"))]
 use std::path::Path;
 use std::sync::Arc;
 
@@ -234,7 +239,7 @@ pub struct VaultStore {
     registry: Registry,
     pending: Vec<Vec<u8>>,
     read_only: Option<VaultError>,
-    enrolment_until: Option<(std::time::Instant, u64)>,
+    enrolment_until: Option<(Monotonic, u64)>,
     keyring: Keyring,
     account: AccountState,
     account_slot: Option<Vec<u8>>,
@@ -251,13 +256,17 @@ pub struct VaultStore {
     authenticated_ms: Option<u64>,
     identity_rotated: bool,
     identity_landed: bool,
+    time: Arc<dyn Clock>,
+    persisted: u64,
 }
 
 impl VaultStore {
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn create(path: &Path, protection: Protection<'_>) -> Result<Self, VaultError> {
         Self::create_with(path, protection, None, Self::apply)
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn create_anchored(
         path: &Path,
         protection: Protection<'_>,
@@ -266,6 +275,26 @@ impl VaultStore {
         Self::create_with(path, protection, Some(anchor), Self::apply)
     }
 
+    pub fn create_in(
+        storage: &dyn ByteStore,
+        time: Arc<dyn Clock>,
+        protection: Protection<'_>,
+    ) -> Result<Self, VaultError> {
+        if storage.load()?.is_some() {
+            return Err(VaultError::AlreadyExists);
+        }
+        let (mut store, ()) = Self::create_on(
+            || Ok((db::create_in_memory()?, ())),
+            time,
+            protection,
+            None,
+            Self::apply,
+        )?;
+        store.persist(storage)?;
+        Ok(store)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
     fn create_with(
         path: &Path,
         protection: Protection<'_>,
@@ -275,6 +304,24 @@ impl VaultStore {
         if path.exists() {
             return Err(VaultError::AlreadyExists);
         }
+        let (store, file) = Self::create_on(
+            || db::create(path),
+            Arc::new(SystemClock),
+            protection,
+            anchor,
+            apply,
+        )?;
+        file.keep();
+        Ok(store)
+    }
+
+    fn create_on<Guard>(
+        open: impl FnOnce() -> Result<(Connection, Guard), VaultError>,
+        time: Arc<dyn Clock>,
+        protection: Protection<'_>,
+        anchor: Option<AnchorHandle>,
+        apply: impl FnOnce(&mut Self, Vec<Change>) -> Result<(), VaultError>,
+    ) -> Result<(Self, Guard), VaultError> {
         let user_key = SymmetricKey::generate()?;
         let store = StoreId(crate::id::random_id()?);
         let account = AccountId(crate::id::random_id()?);
@@ -333,7 +380,7 @@ impl VaultStore {
             signer,
             encryption,
         } = identity;
-        let (connection, file) = db::create(path)?;
+        let (connection, file) = open()?;
         let server = registry.server().to_owned();
         let receipt_key = registry.receipt_key();
         let mut vault_store = Self {
@@ -375,24 +422,39 @@ impl VaultStore {
             authenticated_ms: None,
             identity_rotated: false,
             identity_landed: false,
+            time,
+            persisted: 0,
         };
         changes.push(Change::Vault(
             personal,
             Vault::new(VaultKind::Personal, PERSONAL_NAME.to_owned(), 0)?,
         ));
         apply(&mut vault_store, changes)?;
-        file.keep();
-        Ok(vault_store)
+        Ok((vault_store, file))
     }
 
     pub fn discard(self) {
-        let path = self.connection.path().map(std::path::PathBuf::from);
-        drop(self);
-        if let Some(path) = path.filter(|path| !path.as_os_str().is_empty()) {
-            db::remove(&path);
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let path = self.connection.path().map(std::path::PathBuf::from);
+            drop(self);
+            if let Some(path) = path.filter(|path| !path.as_os_str().is_empty()) {
+                db::remove(&path);
+            }
         }
     }
 
+    pub fn persist(&mut self, storage: &dyn ByteStore) -> Result<(), VaultError> {
+        let changes = self.connection.total_changes();
+        if changes == self.persisted {
+            return Ok(());
+        }
+        storage.replace(&db::snapshot(&mut self.connection)?)?;
+        self.persisted = changes;
+        Ok(())
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn unlock_methods(path: &Path) -> Result<UnlockMethods, VaultError> {
         let connection = db::open(path)?;
         Ok(UnlockMethods {
@@ -404,6 +466,7 @@ impl VaultStore {
         })
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn account_id(path: &Path) -> Result<Option<obsidian_account::AccountId>, VaultError> {
         db::slot(&db::open(path)?, ROOT_KEY_SLOT)?
             .map(|slot| {
@@ -414,25 +477,56 @@ impl VaultStore {
             .transpose()
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn unlock(path: &Path, unlock: Unlock<'_>) -> Result<Self, VaultError> {
-        Self::unlock_with(path, unlock, None, Self::upgrade_identity)
+        Self::unlock_with(
+            db::open(path)?,
+            Arc::new(SystemClock),
+            unlock,
+            None,
+            Self::upgrade_identity,
+        )
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn unlock_anchored(
         path: &Path,
         unlock: Unlock<'_>,
         anchor: Arc<dyn FreshnessAnchor>,
     ) -> Result<Self, VaultError> {
-        Self::unlock_with(path, unlock, Some(anchor), Self::upgrade_identity)
+        Self::unlock_with(
+            db::open(path)?,
+            Arc::new(SystemClock),
+            unlock,
+            Some(anchor),
+            Self::upgrade_identity,
+        )
+    }
+
+    pub fn unlock_in(
+        storage: &dyn ByteStore,
+        time: Arc<dyn Clock>,
+        unlock: Unlock<'_>,
+    ) -> Result<Self, VaultError> {
+        let bytes = storage.load()?.ok_or(VaultError::NotFound)?;
+        let mut store = Self::unlock_with(
+            db::open_bytes(&bytes)?,
+            time,
+            unlock,
+            None,
+            Self::upgrade_identity,
+        )?;
+        store.persist(storage)?;
+        Ok(store)
     }
 
     fn unlock_with(
-        path: &Path,
+        connection: Connection,
+        time: Arc<dyn Clock>,
         unlock: Unlock<'_>,
         anchor: Option<AnchorHandle>,
         upgrade: impl FnOnce(&mut Self, Seals<'_>) -> Result<(), VaultError>,
     ) -> Result<Self, VaultError> {
-        let connection = db::open(path)?;
         let required = |name| db::slot(&connection, name)?.ok_or(VaultError::NotFound);
         let store = store_from_cbor(&required(STORE_SLOT)?)?;
         let identity_slot = db::slot(&connection, IDENTITY_SLOT)?;
@@ -464,6 +558,7 @@ impl VaultStore {
         let carried = opened.carried;
         let mut vault_store = Self::open_unlocked(
             connection,
+            time,
             store,
             identity_slot,
             password_slot,
@@ -506,8 +601,10 @@ impl VaultStore {
         }
         if vault_store.needs_device_enrolment() {
             vault_store.enrolment_until = Some((
-                std::time::Instant::now() + ENROLMENT_WINDOW,
-                unix_now().saturating_add(ENROLMENT_WINDOW.as_secs()),
+                vault_store.time.monotonic() + ENROLMENT_WINDOW,
+                vault_store
+                    .unix_now()
+                    .saturating_add(ENROLMENT_WINDOW.as_secs()),
             ));
         }
         Ok(vault_store)
@@ -680,8 +777,10 @@ impl VaultStore {
         result
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn open_unlocked(
         connection: Connection,
+        time: Arc<dyn Clock>,
         store: StoreId,
         identity_slot: Option<Vec<u8>>,
         password_slot: Option<PasswordSlot>,
@@ -805,6 +904,8 @@ impl VaultStore {
             authenticated_ms: None,
             identity_rotated: false,
             identity_landed: false,
+            time,
+            persisted: 0,
         };
         vault_store.load()?;
         if let Some(fallback) = &fallback
@@ -1029,7 +1130,7 @@ impl VaultStore {
             self.authenticated_ms,
         );
         if delete_vault {
-            trash_surviving_entries(&mut rebased, unix_now());
+            trash_surviving_entries(&mut rebased, self.unix_now());
         }
         Ok(rebased)
     }
@@ -1063,7 +1164,7 @@ impl VaultStore {
             }
             None if enrolled
                 || allowance.is_none_or(|(until, wall)| {
-                    std::time::Instant::now() >= until || unix_now() >= wall
+                    self.time.monotonic() >= until || self.unix_now() >= wall
                 }) =>
             {
                 return Err(VaultError::CredentialRequired);
@@ -1508,7 +1609,7 @@ impl VaultStore {
         }
         self.personal_state(personal)?;
         let state = self.personal_state(vault)?;
-        let now = unix_now();
+        let now = self.unix_now();
         let mut moved: Vec<_> = state
             .entries
             .iter()
@@ -1701,7 +1802,7 @@ impl VaultStore {
 
     pub fn add_item(&mut self, vault: VaultId, item: Item) -> Result<ItemId, VaultError> {
         self.personal_state(vault)?;
-        let mut record = Record::new(item, unix_now());
+        let mut record = Record::new(item, self.unix_now());
         record.set_order(self.next_entry_order(vault)?);
         let id = ItemId(crate::id::random_id()?);
         self.apply(vec![Change::Item(vault, id, Box::new(record))])?;
@@ -1720,7 +1821,7 @@ impl VaultStore {
             self.folder(vault, folder)?;
         }
         let total = records.len();
-        let now = unix_now();
+        let now = self.unix_now();
         let mut order = self.next_entry_order(vault)?;
         let mut ids = Vec::with_capacity(total);
         let mut changes = Vec::with_capacity(total);
@@ -1747,7 +1848,7 @@ impl VaultStore {
         if let RecordEdit::Folder(Some(folder)) = edit {
             self.folder(vault, folder)?;
         }
-        let now = unix_now();
+        let now = self.unix_now();
         self.update_item(vault, item, |record| record.apply(edit, now))
     }
 
@@ -1757,7 +1858,7 @@ impl VaultStore {
         item: ItemId,
         revision: usize,
     ) -> Result<(), VaultError> {
-        let now = unix_now();
+        let now = self.unix_now();
         self.update_item(vault, item, |record| record.restore_revision(revision, now))
     }
 
@@ -1775,7 +1876,7 @@ impl VaultStore {
             if record.order() != order {
                 let mut updated = record.duplicate()?;
                 updated.set_order(order);
-                updated.touch(unix_now());
+                updated.touch(self.unix_now());
                 changes.push(Change::Item(vault, id, Box::new(updated)));
             }
         }
@@ -1794,7 +1895,7 @@ impl VaultStore {
         if let Some(folder) = folder {
             self.folder(target, folder)?;
         }
-        let now = unix_now();
+        let now = self.unix_now();
         let mut record = self.live_item(vault, item)?.duplicate()?;
         if vault == target {
             self.edit_item(vault, item, RecordEdit::Folder(folder))?;
@@ -1873,7 +1974,7 @@ impl VaultStore {
             if record.favourite() != Some(position) {
                 let mut updated = record.duplicate()?;
                 updated.set_favourite(Some(position));
-                updated.touch(unix_now());
+                updated.touch(self.unix_now());
                 changes.push(Change::Item(vault, item, Box::new(updated)));
             }
         }
@@ -1881,7 +1982,7 @@ impl VaultStore {
     }
 
     pub fn trash_item(&mut self, vault: VaultId, item: ItemId) -> Result<(), VaultError> {
-        let now = unix_now();
+        let now = self.unix_now();
         self.update_item(vault, item, |record| {
             record.set_trashed(Some(now));
             Ok(())
@@ -1891,7 +1992,7 @@ impl VaultStore {
     pub fn restore_item(&mut self, vault: VaultId, item: ItemId) -> Result<(), VaultError> {
         let mut record = self.trashed_item(vault, item)?.duplicate()?;
         record.set_trashed(None);
-        record.touch(unix_now());
+        record.touch(self.unix_now());
         self.apply(vec![Change::Item(vault, item, Box::new(record))])
     }
 
@@ -2022,7 +2123,7 @@ impl VaultStore {
     ) -> Result<(), VaultError> {
         let mut entry = self.live_item(vault, item)?.duplicate()?;
         change(&mut entry)?;
-        entry.touch(unix_now());
+        entry.touch(self.unix_now());
         self.apply(vec![Change::Item(vault, item, Box::new(entry))])
     }
 
@@ -3092,6 +3193,14 @@ pub(crate) fn after_last(positions: impl Iterator<Item = u64>) -> Result<u64, Va
 }
 
 impl VaultStore {
+    pub(crate) fn unix_now(&self) -> u64 {
+        self.time.unix_millis().map_or(0, |millis| millis / 1000)
+    }
+
+    fn unix_now_ms(&self) -> Result<u64, VaultError> {
+        self.time.unix_millis().ok_or(VaultError::InvalidField)
+    }
+
     fn observe_hlc(&self, seen: Hlc) {
         if seen.device() != self.device {
             return;
@@ -3103,7 +3212,7 @@ impl VaultStore {
     }
 
     fn next_hlc(&self) -> Result<Hlc, VaultError> {
-        let now = unix_now_ms()?;
+        let now = self.unix_now_ms()?;
         let next = match self.clock.get() {
             Some(clock) if clock.device() == self.device => clock.tick(now, self.device)?,
             _ => Hlc::at(now, self.device),
@@ -3113,6 +3222,7 @@ impl VaultStore {
     }
 }
 
+#[cfg(test)]
 pub(crate) fn unix_now() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -3168,6 +3278,7 @@ fn open_outboxes(
     Ok(outbox)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn unix_now_ms() -> Result<u64, VaultError> {
     let millis = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)

@@ -16,7 +16,7 @@ obsidian-otp = { version = "0.0.0", path = "../obsidian-otp" }
 obsidian-account = { version = "0.0.0", path = "../obsidian-account" }
 obsidian-keys = { version = "0.0.0", path = "../obsidian-keys" }
 ciborium = "0.2.2"
-rusqlite = { version = "0.43.0", features = ["bundled"] }
+rusqlite = { version = "0.43.0", features = ["bundled", "serialize"] }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_bytes = "0.11.19"
 subtle = "2.6.1"
