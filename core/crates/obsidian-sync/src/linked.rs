@@ -1,0 +1,165 @@
+use obsidian_vault::{PendingIdentity, SyncState, VaultId, VaultStore};
+
+use crate::client::{Operation, exact_head, vault_path};
+use crate::session::HttpRequest;
+use crate::{
+    Client, ClientRequest, CommitWriteRequest, CommitWriteResponse, HttpMethod,
+    RegistryAppendRequest, RegistryAppendResponse, RegistryResponse, RequestProof, RequestStamp,
+    SyncError,
+};
+
+pub struct VaultCreate {
+    request: ClientRequest,
+    vault: VaultId,
+    candidate: SyncState,
+}
+
+impl VaultCreate {
+    pub fn prepare(
+        client: &Client,
+        store: &mut VaultStore,
+        name: &str,
+        stamp: RequestStamp,
+    ) -> Result<Self, SyncError> {
+        if client.needs_pull {
+            return Err(SyncError::StaleResponse);
+        }
+        let prepared = store.prepare_linked_vault(client.state(), name)?;
+        let mut candidate = client.state().clone();
+        candidate.receive_registry(std::slice::from_ref(&prepared.entry))?;
+        candidate.receive_vault(
+            prepared.vault,
+            std::slice::from_ref(&prepared.commit),
+            Vec::new(),
+        )?;
+        let body = CommitWriteRequest {
+            commit: prepared.commit,
+            history: Vec::new(),
+            records: Vec::new(),
+            upload: None,
+            registry: vec![prepared.entry],
+        }
+        .to_cbor()?;
+        let request = client.request(
+            Some(&store.sync_signer()?),
+            Operation::CreateVault(prepared.vault),
+            &format!("/vaults/{}/commits", vault_path(prepared.vault)),
+            stamp,
+            body,
+        )?;
+        Ok(Self {
+            request,
+            vault: prepared.vault,
+            candidate,
+        })
+    }
+
+    pub fn request(&self) -> &ClientRequest {
+        &self.request
+    }
+
+    pub fn accept(self, client: &Client, response: &[u8]) -> Result<VaultId, SyncError> {
+        let receipt = CommitWriteResponse::from_cbor(response)?.parsed_receipt()?;
+        client.verify_receipt(&self.request, &receipt)?;
+        exact_head(self.candidate.registry_head(), receipt.registry)?;
+        let (seq, hash, _) = self
+            .candidate
+            .vault_head(self.vault)
+            .ok_or(SyncError::MissingVault)?;
+        let head = receipt
+            .vaults
+            .iter()
+            .find(|head| head.vault == self.vault)
+            .ok_or(SyncError::MissingVault)?;
+        exact_head((seq, hash), (head.seq, head.hash))?;
+        Ok(self.vault)
+    }
+}
+
+pub struct IdentityRotation {
+    request: ClientRequest,
+    candidate: SyncState,
+}
+
+impl IdentityRotation {
+    pub fn prepare(
+        client: &Client,
+        store: &mut VaultStore,
+        stamp: RequestStamp,
+    ) -> Result<Self, SyncError> {
+        if client.needs_pull {
+            return Err(SyncError::StaleResponse);
+        }
+        store.prepare_identity_rotation(client.state())?;
+        let pending = store
+            .pending_identity_rotation()?
+            .ok_or(SyncError::InvalidField)?;
+        let mut candidate = client.state().clone();
+        candidate.receive_registry(pending.entries())?;
+        let body = RegistryAppendRequest {
+            entries: pending.entries().to_vec(),
+        }
+        .to_cbor()?;
+        let request = client.request(
+            Some(&store.sync_signer()?),
+            Operation::RotateIdentity,
+            "/registry",
+            stamp,
+            body,
+        )?;
+        Ok(Self { request, candidate })
+    }
+
+    pub fn request(&self) -> &ClientRequest {
+        &self.request
+    }
+
+    pub fn accept(&self, client: &Client, response: &[u8]) -> Result<(), SyncError> {
+        let receipt = RegistryAppendResponse::from_cbor(response)?.parsed_receipt()?;
+        client.verify_receipt(&self.request, &receipt)?;
+        exact_head(self.candidate.registry_head(), receipt.registry)
+    }
+
+    pub fn probe(
+        client: &Client,
+        pending: &PendingIdentity,
+        stamp: RequestStamp,
+    ) -> Result<HttpRequest, SyncError> {
+        let (server, _) = client.state().server_pin().ok_or(SyncError::InvalidField)?;
+        let url = format!(
+            "{}/v1/registry?after={}",
+            server.trim_end_matches('/'),
+            pending.after()
+        );
+        let proof = RequestProof::sign(
+            pending.signing_key(),
+            HttpMethod::Get,
+            &url,
+            stamp.now_secs,
+            stamp.jti,
+            &[],
+            client.state().account(),
+            pending.device(),
+        )?;
+        Ok(HttpRequest::from_proof(&proof))
+    }
+
+    pub fn landed(
+        pending: &PendingIdentity,
+        status: u16,
+        response: &[u8],
+    ) -> Result<bool, SyncError> {
+        match status {
+            200 => {
+                let page = RegistryResponse::from_cbor(response)?;
+                if page.entries.starts_with(pending.entries()) {
+                    Ok(true)
+                } else {
+                    Err(SyncError::Tampered)
+                }
+            }
+            401 | 403 | 404 => Ok(false),
+            _ => Err(SyncError::InvalidField),
+        }
+    }
+}

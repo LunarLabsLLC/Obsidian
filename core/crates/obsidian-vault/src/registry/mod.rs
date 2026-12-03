@@ -414,6 +414,7 @@ struct DeviceRecord {
     added: u64,
     removed: Option<u64>,
     last: BTreeMap<VaultId, u64>,
+    successor: Option<DeviceId>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -511,6 +512,7 @@ impl Registry {
                     added: 0,
                     removed: None,
                     last: BTreeMap::new(),
+                    successor: None,
                 },
             )]),
             recovery: recovery.as_deref().copied(),
@@ -715,6 +717,7 @@ impl Registry {
                         added: entry.seq,
                         removed: None,
                         last: BTreeMap::new(),
+                        successor: None,
                     },
                 );
             }
@@ -727,6 +730,9 @@ impl Registry {
                     return Err(VaultError::InvalidField);
                 }
                 self.retire(*old, entry.seq, last.clone())?;
+                if let Some(record) = self.devices.get_mut(old) {
+                    record.successor = Some(*new);
+                }
             }
             EntryKind::SetRecovery { recovery } => {
                 self.recovery = Some(*recovery.as_deref().ok_or(VaultError::InvalidField)?);
@@ -877,6 +883,26 @@ impl Registry {
             .get(&device)
             .filter(|record| record.removed.is_none())
             .map(|record| record.key)
+    }
+
+    pub(crate) fn predecessors(&self, device: DeviceId) -> BTreeSet<DeviceId> {
+        let mut lineage = BTreeSet::from([device]);
+        loop {
+            let before = lineage.len();
+            lineage.extend(
+                self.devices
+                    .iter()
+                    .filter(|(_, record)| {
+                        record.successor.is_some_and(|next| lineage.contains(&next))
+                    })
+                    .map(|(id, _)| *id)
+                    .collect::<Vec<_>>(),
+            );
+            if lineage.len() == before {
+                lineage.remove(&device);
+                return lineage;
+            }
+        }
     }
 
     pub(crate) fn device_keys(&self) -> impl Iterator<Item = (DeviceId, VerifyingKey, bool)> + '_ {

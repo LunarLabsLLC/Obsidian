@@ -260,7 +260,20 @@ pub async fn write(
     let mut ledger = state.ledger().await?;
     let entries =
         db::registry_entries(&mut *ledger.tx, principal.account, None, usize::MAX).await?;
-    let registry = RelayRegistry::from_stored(&entries).map_err(|_| SyncFailure::internal())?;
+    let mut registry = RelayRegistry::from_stored(&entries).map_err(|_| SyncFailure::internal())?;
+    let registry_before = registry.head();
+    if !request.registry.is_empty() {
+        match registry.add_vault(vault, &request.registry) {
+            Ok(()) => {}
+            Err(RelayError::HeadMoved) => {
+                return Err(SyncFailure::head_moved(
+                    registry_before.0,
+                    registry_before.1,
+                ));
+            }
+            Err(error) => return Err(error.into()),
+        }
+    }
     if !registry.vaults().any(|id| id == vault) {
         return Err(SyncFailure::not_found());
     }
@@ -323,6 +336,12 @@ pub async fn write(
     .await?
     {
         return Err(SyncFailure::quota_exceeded());
+    }
+    for (seq, entry) in (registry_before.0 + 1..).zip(&request.registry) {
+        db::insert_entry(&mut *ledger.tx, principal.account, seq, entry).await?;
+    }
+    if !request.registry.is_empty() {
+        db::set_registry_head(&mut *ledger.tx, principal.account, registry.head()).await?;
     }
     let last = accepted.commits.last().ok_or_else(SyncFailure::internal)?;
     let position = (last.seq, last.hash);

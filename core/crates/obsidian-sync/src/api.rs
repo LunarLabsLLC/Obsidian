@@ -539,6 +539,7 @@ pub struct CommitWriteRequest {
     pub history: Vec<Vec<u8>>,
     pub records: Vec<WireRecord>,
     pub upload: Option<[u8; ID_LEN]>,
+    pub registry: Vec<Vec<u8>>,
 }
 
 impl CommitWriteRequest {
@@ -550,6 +551,7 @@ impl CommitWriteRequest {
             history: self.history.iter().cloned().map(ByteBuf::from).collect(),
             upload: self.upload.map(ByteArray::new),
             records: self.records.iter().map(record_to_wire).collect(),
+            registry: self.registry.iter().cloned().map(ByteBuf::from).collect(),
         });
         if bytes.len() > MAX_COMMIT_REQUEST_LEN {
             return Err(SyncError::TooLarge);
@@ -572,19 +574,27 @@ impl CommitWriteRequest {
             records,
             history: wire.history.into_iter().map(ByteBuf::into_vec).collect(),
             upload: wire.upload.map(ByteArray::into_array),
+            registry: wire.registry.into_iter().map(ByteBuf::into_vec).collect(),
         };
         request.validate()?;
         Ok(request)
     }
 
     fn validate(&self) -> Result<(), SyncError> {
-        if self.commit.is_empty() || self.history.iter().any(Vec::is_empty) {
+        if self.commit.is_empty()
+            || self.history.iter().any(Vec::is_empty)
+            || self.registry.iter().any(Vec::is_empty)
+            || self.registry.len() > 1
+        {
             return Err(SyncError::InvalidField);
         }
         if self.commit.len() > MAX_COMMIT_REQUEST_LEN {
             return Err(SyncError::TooLarge);
         }
-        if self.upload.is_some() && (!self.records.is_empty() || !self.history.is_empty()) {
+        if (self.upload.is_some() || !self.registry.is_empty()) && !self.history.is_empty() {
+            return Err(SyncError::InvalidField);
+        }
+        if self.upload.is_some() && (!self.records.is_empty() || !self.registry.is_empty()) {
             return Err(SyncError::InvalidField);
         }
         validate_records(&self.records)
@@ -1225,6 +1235,8 @@ struct WireCommitWriteRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     upload: Option<ByteArray<ID_LEN>>,
     records: Vec<WireRecordItem>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    registry: Vec<ByteBuf>,
 }
 
 #[derive(Serialize, Deserialize)]

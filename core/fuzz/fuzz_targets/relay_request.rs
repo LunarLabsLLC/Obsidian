@@ -36,7 +36,7 @@ fuzz_target!(|data: &[u8]| {
             return;
         };
         let (seq, _) = registry.head();
-        if registry.append(&append.entries).is_ok() {
+        if registry.append(&append.entries, &[]).is_ok() {
             assert_eq!(registry.head().0, seq + append.entries.len() as u64);
         }
     } else {

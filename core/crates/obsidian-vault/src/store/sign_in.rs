@@ -220,6 +220,7 @@ impl SyncState {
             entries,
             vaults: BTreeMap::new(),
             device: identity.device,
+            predecessors: BTreeSet::new(),
             checkpoint: None,
             registry_receipt: None,
             receipts: BTreeMap::new(),

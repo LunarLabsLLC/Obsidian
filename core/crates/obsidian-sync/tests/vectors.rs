@@ -1289,6 +1289,8 @@ struct RawCommitWrite {
     #[serde(skip_serializing_if = "Option::is_none")]
     upload: Option<ByteArray<ID_LEN>>,
     records: Vec<RawWireRecord>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    registry: Vec<ByteBuf>,
 }
 
 #[derive(Serialize)]
@@ -1450,12 +1452,21 @@ fn render_api() -> Value {
         commit: commit_bytes.clone(),
         records: records.clone(),
         upload: None,
+        registry: Vec::new(),
     };
     let commit_write_staged = CommitWriteRequest {
         history: Vec::new(),
         commit: commit_bytes.clone(),
         records: vec![],
         upload: Some([0x77; ID_LEN]),
+        registry: Vec::new(),
+    };
+    let commit_write_vault = CommitWriteRequest {
+        history: Vec::new(),
+        commit: commit_bytes.clone(),
+        records: vec![],
+        upload: None,
+        registry: vec![entry_bytes.clone()],
     };
     let commit_write_resp = CommitWriteResponse {
         receipt: receipt_bytes.clone(),
@@ -1670,6 +1681,17 @@ fn render_api() -> Value {
                 "upload_hex": hex::encode([0x77u8; ID_LEN]),
             },
             "cbor_hex": hex::encode(commit_write_staged.to_cbor().unwrap()),
+        }),
+        json!({
+            "name": "commit write request (vault create)",
+            "type": "commit_write_request",
+            "fields": {
+                "v": 1,
+                "commit_hex": &commit_hex,
+                "records": [],
+                "registry_hex": [&entry_hex],
+            },
+            "cbor_hex": hex::encode(commit_write_vault.to_cbor().unwrap()),
         }),
         json!({
             "name": "commit write response",
@@ -2008,6 +2030,7 @@ fn render_api() -> Value {
             "commit_write_request",
             cbor::encode(&RawCommitWrite {
                 v: 1,
+                registry: Vec::new(),
                 commit: ByteBuf::from(commit_bytes.clone()),
                 upload: Some(ByteArray::new([0x77; ID_LEN])),
                 records: vec![RawWireRecord {
@@ -2021,10 +2044,35 @@ fn render_api() -> Value {
             "invalid_field",
         ),
         fail(
+            "commit_write_request: two registry entries",
+            "commit_write_request",
+            cbor::encode(&RawCommitWrite {
+                v: 1,
+                commit: ByteBuf::from(commit_bytes.clone()),
+                upload: None,
+                records: vec![],
+                registry: vec![ByteBuf::from(entry_bytes.clone()); 2],
+            }),
+            "invalid_field",
+        ),
+        fail(
+            "commit_write_request: registry entry combined with upload",
+            "commit_write_request",
+            cbor::encode(&RawCommitWrite {
+                v: 1,
+                commit: ByteBuf::from(commit_bytes.clone()),
+                upload: Some(ByteArray::new([0x77; ID_LEN])),
+                records: vec![],
+                registry: vec![ByteBuf::from(entry_bytes.clone())],
+            }),
+            "invalid_field",
+        ),
+        fail(
             "commit_write_request: live record missing envelope",
             "commit_write_request",
             cbor::encode(&RawCommitWrite {
                 v: 1,
+                registry: Vec::new(),
                 commit: ByteBuf::from(commit_bytes.clone()),
                 upload: None,
                 records: vec![RawWireRecord {
@@ -2042,6 +2090,7 @@ fn render_api() -> Value {
             "commit_write_request",
             cbor::encode(&RawCommitWrite {
                 v: 1,
+                registry: Vec::new(),
                 commit: ByteBuf::from(commit_bytes.clone()),
                 upload: None,
                 records: vec![RawWireRecord {
@@ -2059,6 +2108,7 @@ fn render_api() -> Value {
             "commit_write_request",
             cbor::encode(&RawCommitWrite {
                 v: 1,
+                registry: Vec::new(),
                 commit: ByteBuf::from(commit_bytes.clone()),
                 upload: None,
                 records: vec![

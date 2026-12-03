@@ -99,6 +99,7 @@ pub struct SyncState {
     pub(super) entries: Vec<Vec<u8>>,
     pub(super) vaults: BTreeMap<VaultId, SyncVault>,
     pub(super) device: DeviceId,
+    pub(super) predecessors: BTreeSet<DeviceId>,
     pub(super) checkpoint: Option<Hash>,
     pub(super) registry_receipt: Option<Receipt>,
     pub(super) receipts: BTreeMap<VaultId, Receipt>,
@@ -182,6 +183,7 @@ impl VaultStore {
         }
         tx.commit()?;
         Ok(SyncState {
+            predecessors: registry.predecessors(self.device),
             registry,
             entries,
             vaults,
@@ -431,6 +433,7 @@ impl SyncState {
             entries,
             vaults: BTreeMap::new(),
             device,
+            predecessors: BTreeSet::new(),
             checkpoint: None,
             registry_receipt: None,
             receipts: BTreeMap::new(),
@@ -486,6 +489,7 @@ impl SyncState {
                 entry.kind,
                 EntryKind::VaultAdd { .. }
                     | EntryKind::VaultDelete { .. }
+                    | EntryKind::ReplaceDevice { .. }
                     | EntryKind::AddDevice {
                         via: Via::Pairing | Via::PasswordCredential,
                         ..
@@ -914,7 +918,7 @@ impl SyncState {
     fn verify_receipt(&self, receipt: &Receipt) -> Result<(), VaultError> {
         let (url, key) = self.server_pin().ok_or(VaultError::InvalidField)?;
         receipt.verify_for_pin(url, &key, self.account())?;
-        if receipt.device != self.device {
+        if receipt.device != self.device && !self.predecessors.contains(&receipt.device) {
             return Err(VaultError::UnknownSigner);
         }
         Ok(())
@@ -926,7 +930,14 @@ impl SyncState {
             .iter()
             .find(|head| head.vault == vault)
             .ok_or(VaultError::NotFound)?;
-        let (seq, hash, counter) = self.vault_head(vault).ok_or(VaultError::NotFound)?;
+        let head = &self.vaults.get(&vault).ok_or(VaultError::NotFound)?.head;
+        let (seq, hash) = (head.header().seq, head.hash());
+        let counter = head
+            .header()
+            .counters
+            .get(&receipt.device)
+            .copied()
+            .unwrap_or(0);
         if (seq, hash) != (expected.seq, expected.hash)
             || counter_drift(counter, expected.counter).is_some()
         {
@@ -1060,7 +1071,10 @@ impl VaultStore {
             || state.account() != base.account()
             || state.device != base.device
             || (!registration_pin && state.server_pin() != base.server_pin())
-            || local.registry_head() != base.registry_head()
+            || (local.registry_head() != base.registry_head()
+                && !(matches!(scope, SyncScope::Pull)
+                    && local.entries.starts_with(&base.entries)
+                    && state.entries.starts_with(&local.entries)))
             || !state.entries.starts_with(&base.entries)
         {
             return Err(VaultError::Stale);
@@ -1218,12 +1232,12 @@ impl VaultStore {
         if matches!(scope, SyncScope::Pull | SyncScope::Pairing)
             || (matches!(scope, SyncScope::Registration) && next.entries.len() > base.entries.len())
         {
-            let registry_entries = &next.entries[base.entries.len()..];
+            let registry_entries = &next.entries[local.entries.len()..];
             let registry = self.received_registry(&tx, registry_entries)?;
             if registry.head() != next.registry_head() {
                 return Err(VaultError::Tampered);
             }
-            for (seq, entry) in (next_position(base.registry_head().0)?..).zip(registry_entries) {
+            for (seq, entry) in (next_position(local.registry_head().0)?..).zip(registry_entries) {
                 db::put_registry(&tx, seq, entry)?;
             }
             account.registry = registry.head();

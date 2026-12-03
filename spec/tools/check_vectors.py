@@ -312,6 +312,30 @@ def check_sign_in_identity():
     expect("sign-in identity: ciphertext length", len(fields["ct"]), 2 * 32 + 16)
 
 
+def check_pending_identity():
+    vectors = load("pending-identity.json")
+    device = unhex(vectors["device_id_hex"])
+    aad = {
+        "v": 1,
+        "kind": "pending-identity",
+        "label": "obsidian/v1/pending-identity",
+        "store": unhex(vectors["store_id_hex"]),
+        "suite": 1,
+        "device": device,
+        "account": unhex(vectors["account_id_hex"]),
+    }
+    expect("pending identity: aad", encode(aad), unhex(vectors["aad_hex"]))
+    sealed = unhex(vectors["sealed_hex"])
+    canonical("pending identity: canonical", sealed)
+    fields = decode(sealed)
+    expect("pending identity: fields", sorted(fields), ["ct", "device", "entries", "nonce", "suite", "v"])
+    expect("pending identity: version", (fields["v"], fields["suite"]), (1, 1))
+    expect("pending identity: device", fields["device"], device)
+    expect("pending identity: nonce", fields["nonce"], unhex(vectors["nonce_hex"]))
+    expect("pending identity: entries", fields["entries"], [unhex(item) for item in vectors["entries_hex"]])
+    expect("pending identity: ciphertext length", len(fields["ct"]), 2 * 32 + 16)
+
+
 def check_commits():
     vectors = load("commit.json")
     vault = unhex(vectors["vault_id_hex"])
@@ -876,6 +900,8 @@ def rebuild_api_message(kind, fields):
         }
         if "upload_hex" in fields:
             obj["upload"] = unhex(fields["upload_hex"])
+        if "registry_hex" in fields:
+            obj["registry"] = [unhex(item) for item in fields["registry_hex"]]
         return encode(obj)
     if kind == "snapshot_page_response":
         obj = {
@@ -1186,6 +1212,7 @@ def main():
     check_password_normalization()
     check_password_identity()
     check_sign_in_identity()
+    check_pending_identity()
     check_commits()
     check_key_wrap()
     check_subkeys()
