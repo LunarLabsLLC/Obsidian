@@ -26,5 +26,6 @@ workspace = true
 
 [dev-dependencies]
 http-body-util = "0.1.5"
+obsidian-model = { version = "0.0.0", path = "../core/crates/obsidian-model" }
 obsidian-otp = { version = "0.0.0", path = "../core/crates/obsidian-otp" }
 tower = "0.5.3"

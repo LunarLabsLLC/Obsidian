@@ -22,7 +22,7 @@ use obsidian_sync::{
     SnapshotPageResponse, SyncError, SyncErrorBody, SyncErrorCode, VaultHead, WireRecordState,
 };
 use obsidian_vault::{
-    AddOutcome, EntryEdit, ItemId, Protection, Unlock, VaultError, VaultId, VaultStore,
+    ItemId, Protection, RecordEdit, Unlock, VaultError, VaultId, VaultStore, otp_item,
 };
 use tokio::runtime::Runtime;
 use tower::ServiceExt;
@@ -308,10 +308,25 @@ fn add_entry(device: &mut Device, account: &str, secret: &str) -> ItemId {
         "otpauth://totp/Example:{account}?secret={secret}&issuer=Example"
     ))
     .unwrap();
-    match device.store.add_entry(device.vault, otp, false).unwrap() {
-        AddOutcome::Added(id) => id,
-        _ => panic!("entry was not added"),
-    }
+    let mut item = otp_item(&otp).unwrap();
+    item.set_title(account).unwrap();
+    device.store.add_item(device.vault, item).unwrap()
+}
+
+fn rename(device: &mut Device, id: ItemId, title: &str) {
+    let stored = device
+        .store
+        .item(device.vault, id)
+        .unwrap()
+        .item()
+        .to_cbor()
+        .unwrap();
+    let mut item = obsidian_model::Item::from_cbor(&stored).unwrap();
+    item.set_title(title).unwrap();
+    device
+        .store
+        .edit_item(device.vault, id, RecordEdit::Item(item))
+        .unwrap();
 }
 
 fn folder(device: &Device) -> ItemId {
@@ -323,10 +338,10 @@ type Named = Vec<(ItemId, String)>;
 fn snapshot(device: &Device) -> (Named, Named) {
     let mut entries: Vec<_> = device
         .store
-        .entries(device.vault)
+        .items(device.vault)
         .unwrap()
         .into_iter()
-        .map(|(id, entry)| (id, entry.account().to_owned()))
+        .map(|(id, record)| (id, record.item().title().to_owned()))
         .collect();
     entries.sort();
     let mut folders: Vec<_> = device
@@ -365,20 +380,8 @@ fn converge(h: &Harness) {
     assert_eq!(snapshot(&a), snapshot(&b));
 
     let from_a = add_entry(&mut a, &format!("{CANARY}-a"), "JBSWY3DPEHPK3PXP");
-    a.store
-        .edit_entry(
-            a.vault,
-            contested,
-            EntryEdit::Account(format!("{CANARY}-on-a")),
-        )
-        .unwrap();
-    b.store
-        .edit_entry(
-            b.vault,
-            contested,
-            EntryEdit::Account(format!("{CANARY}-on-b")),
-        )
-        .unwrap();
+    rename(&mut a, contested, &format!("{CANARY}-on-a"));
+    rename(&mut b, contested, &format!("{CANARY}-on-b"));
     sync(&mut session, &mut a).unwrap();
 
     session.transport.log.clear();
