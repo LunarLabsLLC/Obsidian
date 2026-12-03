@@ -19,3 +19,26 @@ body {
   flex: 1;
   min-height: 0;
 }
+.kit-print {
+  display: none;
+}
+@media print {
+  html,
+  body {
+    background: none;
+  }
+  body * {
+    visibility: hidden;
+  }
+  .kit-sheet.kit-print {
+    display: flex;
+    position: fixed;
+    inset: 0 0 auto;
+    box-shadow: none;
+    color: var(--color-text-primary);
+  }
+  .kit-print,
+  .kit-print * {
+    visibility: visible;
+  }
+}

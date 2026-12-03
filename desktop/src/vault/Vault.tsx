@@ -18,6 +18,7 @@ import {
   type Status as VaultStatus
 } from '../api';
 import { ImportFlow } from '../flows/Import';
+import { confirmSignOut } from '../flows/SignOut';
 import {
   type Anchor,
   announce,
@@ -29,9 +30,10 @@ import {
 } from '../kit/overlay';
 import { useSplitter } from '../kit/splitter';
 import { Icon, Tile } from '../kit/visual';
-import { DetailView } from './Detail';
+import { connectServer } from './ConnectServer';
+import { DetailView, showHistory } from './Detail';
 import { type FormMode, ItemForm } from './ItemForm';
-import { initials, matches, recency, TYPES, typeOf } from './model';
+import { initials, matches, recency, TYPES, typeOf, userLabel } from './model';
 import { Row } from './Row';
 import { Settings, type SettingsTab } from './Settings';
 import { TypePicker } from './TypePicker';
@@ -47,7 +49,7 @@ type Scope =
   | { kind: 'tag'; id: string };
 
 type View = { kind: 'item' } | { kind: 'form'; mode: FormMode } | { kind: 'bulk' };
-type Page = null | { kind: 'settings'; tab: SettingsTab } | { kind: 'import' };
+type Page = null | { kind: 'settings'; tab: SettingsTab } | { kind: 'import'; back: Page };
 type Sync = 'local' | 'syncing' | 'synced' | 'offline' | 'failed';
 type Sort = 'recent' | 'title' | 'created';
 
@@ -81,7 +83,17 @@ function inScope(item: ItemSummary, scope: Scope) {
   );
 }
 
-export function Vault({ status, onStatus, onLock }: { status: VaultStatus; onStatus: () => void; onLock: () => void }) {
+export function Vault({
+  status,
+  onStatus,
+  onLock,
+  onSignedOut
+}: {
+  status: VaultStatus;
+  onStatus: () => void;
+  onLock: () => void;
+  onSignedOut: () => void;
+}) {
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
   const [scope, setScope] = useState<Scope>({ kind: 'all' });
   const [query, setQuery] = useState('');
@@ -231,7 +243,7 @@ export function Vault({ status, onStatus, onLock }: { status: VaultStatus; onSta
       body: () => <p className="c-secondary">What you entered has not been saved.</p>,
       actions: close => (
         <>
-          <button type="button" className="btn" autoFocus onClick={close}>
+          <button type="button" className="btn" data-autofocus onClick={close}>
             Keep editing
           </button>
           <button
@@ -373,7 +385,7 @@ export function Vault({ status, onStatus, onLock }: { status: VaultStatus; onSta
       ),
       actions: close => (
         <>
-          <button type="button" className="btn" autoFocus onClick={close}>
+          <button type="button" className="btn" data-autofocus onClick={close}>
             Cancel
           </button>
           <button
@@ -428,10 +440,10 @@ export function Vault({ status, onStatus, onLock }: { status: VaultStatus; onSta
     const who = userField(item);
     const entries: (MenuEntry | false)[] = [
       Boolean(who) && {
-        label: 'Copy username',
+        label: `Copy ${userLabel(who ?? '').toLowerCase()}`,
         icon: 'field.username',
         kbd: `${MOD}B`,
-        onSelect: () => void copyFrom(item, who as string, 'Username')
+        onSelect: () => void copyFrom(item, who as string, userLabel(who as string))
       },
       item.copyable.includes('password') && {
         label: 'Copy password',
@@ -444,6 +456,11 @@ export function Vault({ status, onStatus, onLock }: { status: VaultStatus; onSta
         icon: 'field.totp',
         kbd: `${MOD}T`,
         onSelect: () => void copyFrom(item, 'totp', 'One-time code')
+      },
+      Boolean(item.host) && {
+        label: 'Open website',
+        icon: 'action.open',
+        onSelect: () => void openWebsite(handle)
       },
       { sep: true },
       {
@@ -461,6 +478,7 @@ export function Vault({ status, onStatus, onLock }: { status: VaultStatus; onSta
         icon: 'action.favourite',
         onSelect: () => void toggleFavourite(item)
       },
+      { label: 'History', icon: 'action.history', onSelect: () => void showHistory(item) },
       { sep: true },
       { label: 'Move to trash', icon: 'action.delete', danger: true, onSelect: () => void trash([handle]) }
     ];
@@ -562,12 +580,32 @@ export function Vault({ status, onStatus, onLock }: { status: VaultStatus; onSta
             [status.email, status.server && new URL(status.server).host].filter(Boolean).join(' · ') ||
             'This device only'
         },
+        !status.server && { label: 'Connect to a server', icon: 'state.synced', onSelect: connect },
         linked && { label: 'Sync now', icon: 'state.synced', onSelect: () => void runSync() },
         { label: 'Settings', icon: 'action.settings', onSelect: () => showSettings('security') },
-        { label: 'Lock', icon: 'action.lock', kbd: `${MOD}Shift+L`, onSelect: lock }
+        { label: 'Lock', icon: 'action.lock', kbd: `${MOD}Shift+L`, onSelect: lock },
+        Boolean(status.server) && { sep: true },
+        Boolean(status.server) && { label: 'Sign out of this device', icon: 'action.sign-out', onSelect: signOut }
       ],
       { label: 'Account', side: 'top' }
     );
+
+  const connect = () =>
+    connectServer(() => {
+      onStatus();
+      setSync('synced');
+      void reload();
+    });
+
+  const signOut = () => guard(() => void confirmSignOut(onSignedOut));
+
+  const openWebsite = async (handle: number, field: string | null = null) => {
+    try {
+      await api.openWebsite(handle, field);
+    } catch (error) {
+      setFailure(errorText(error));
+    }
+  };
 
   const showSettings = (tab: SettingsTab) =>
     guard(() => {
@@ -659,7 +697,7 @@ export function Vault({ status, onStatus, onLock }: { status: VaultStatus; onSta
       if (!item) return;
       const key = event.key.toLowerCase();
       const field = key === 'c' ? 'password' : key === 't' ? 'totp' : userField(item);
-      const what = key === 'c' ? 'Password' : key === 't' ? 'One-time code' : 'Username';
+      const what = key === 'c' ? 'Password' : key === 't' ? 'One-time code' : userLabel(field ?? '');
       if (field && item.copyable.includes(field)) {
         event.preventDefault();
         void copyFrom(item, field, what);
@@ -811,7 +849,7 @@ export function Vault({ status, onStatus, onLock }: { status: VaultStatus; onSta
           <p>Add your first item, or bring your items from another password manager.</p>
           <div className="cluster cluster--wrap">
             {newHere}
-            <button type="button" className="btn" onClick={() => setPage({ kind: 'import' })}>
+            <button type="button" className="btn" onClick={() => setPage({ kind: 'import', back: null })}>
               <Icon name="action.import" />
               Import items
             </button>
@@ -854,9 +892,9 @@ export function Vault({ status, onStatus, onLock }: { status: VaultStatus; onSta
               setQuery('');
               setTypeFilter(null);
             }
+            await changed();
             setActive(handle);
             setCursor(handle);
-            await changed();
             detailEl.current?.focus();
           }}
         />
@@ -908,6 +946,7 @@ export function Vault({ status, onStatus, onLock }: { status: VaultStatus; onSta
         onMore={anchor => itemMenu(anchor, detail.handle)}
         onRestore={() => void restore(detail.handle)}
         onDelete={() => summary && deleteForever(summary)}
+        onOpen={field => void openWebsite(detail.handle, field)}
       />
     );
   };
@@ -1003,7 +1042,7 @@ export function Vault({ status, onStatus, onLock }: { status: VaultStatus; onSta
             data-tip="right"
             data-label="Settings"
             aria-label="Settings"
-            aria-current={page?.kind === 'settings' ? 'true' : undefined}
+            aria-current={page ? 'true' : undefined}
             onClick={() => showSettings('security')}
           >
             <Icon name="nav.settings" />
@@ -1265,19 +1304,20 @@ export function Vault({ status, onStatus, onLock }: { status: VaultStatus; onSta
                 }
               }}
               onSync={() => void runSync()}
-              onImport={() => setPage({ kind: 'import' })}
+              onImport={() => setPage({ kind: 'import', back: page })}
+              onConnect={connect}
+              onSignOut={signOut}
             />
           )}
           {page?.kind === 'import' && (
-            <div className="flow__main">
-              <ImportFlow
-                skip={{ label: 'Cancel' }}
-                onDone={async imported => {
-                  setPage(null);
-                  if (imported) await changed();
-                }}
-              />
-            </div>
+            <ImportFlow
+              page
+              skip={{ label: 'Cancel' }}
+              onDone={async imported => {
+                setPage(imported ? null : page.back);
+                if (imported) await changed();
+              }}
+            />
           )}
         </section>
       </main>

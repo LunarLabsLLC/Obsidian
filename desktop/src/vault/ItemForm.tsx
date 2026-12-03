@@ -422,7 +422,6 @@ export function ItemForm({
                     setTitleError(false);
                     onDirty(true);
                   }}
-                  onBlur={() => setTitleError(!title.trim())}
                 />
               )}
             </Labelled>

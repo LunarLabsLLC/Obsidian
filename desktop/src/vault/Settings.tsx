@@ -71,7 +71,9 @@ export function Settings({
   onTab,
   onAutoLock,
   onSync,
-  onImport
+  onImport,
+  onConnect,
+  onSignOut
 }: {
   tab: SettingsTab;
   status: VaultStatus;
@@ -80,6 +82,8 @@ export function Settings({
   onAutoLock: (minutes: number) => void;
   onSync: () => void;
   onImport: () => void;
+  onConnect: () => void;
+  onSignOut: () => void;
 }) {
   const current = tab === 'security' ? 'Security' : 'Appearance';
   return (
@@ -170,9 +174,18 @@ export function Settings({
                   : 'Items stay on this device and are not synced.'}
               </span>
             </div>
-            {status.server && (
-              <button type="button" className="btn" onClick={onSync}>
-                Sync now
+            {status.server ? (
+              <div className="cluster">
+                <button type="button" className="btn" onClick={onSync}>
+                  Sync now
+                </button>
+                <button type="button" className="btn" onClick={onSignOut}>
+                  Sign out
+                </button>
+              </div>
+            ) : (
+              <button type="button" className="btn" onClick={onConnect}>
+                Connect to a server
               </button>
             )}
           </div>
