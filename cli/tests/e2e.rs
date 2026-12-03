@@ -1,3 +1,4 @@
+use std::cell::RefCell;
 use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -14,6 +15,7 @@ const TAG: &str = "canary-tag-93aa";
 struct Home {
     root: PathBuf,
     runtime: PathBuf,
+    stderr: RefCell<Vec<u8>>,
 }
 
 impl Home {
@@ -22,7 +24,11 @@ impl Home {
         let root = std::env::temp_dir().join(format!("obsidian-cli-test-{name}"));
         let runtime = PathBuf::from(format!("/tmp/obs-{name}"));
         std::fs::create_dir_all(&root).unwrap();
-        Self { root, runtime }
+        Self {
+            root,
+            runtime,
+            stderr: RefCell::default(),
+        }
     }
 
     fn data(&self) -> PathBuf {
@@ -53,7 +59,9 @@ impl Home {
             .unwrap()
             .write_all(stdin.as_bytes())
             .unwrap();
-        child.wait_with_output().unwrap()
+        let output = child.wait_with_output().unwrap();
+        self.stderr.borrow_mut().extend_from_slice(&output.stderr);
+        output
     }
 
     fn ok(&self, args: &[&str], stdin: &str) -> String {
@@ -443,10 +451,27 @@ struct Server {
     dir: PathBuf,
     url: String,
     email: String,
+    database_url: Option<String>,
 }
 
 impl Server {
     fn start(database_url: Option<String>) -> Self {
+        Self::launch(database_url, false)
+    }
+
+    fn traced(database_url: Option<String>) -> Self {
+        Self::launch(database_url, true)
+    }
+
+    fn log(&self) -> PathBuf {
+        self.dir.with_extension("log")
+    }
+
+    fn panic_trigger(&self) -> PathBuf {
+        self.dir.with_extension("panic")
+    }
+
+    fn launch(database_url: Option<String>, traced: bool) -> Self {
         let binary = Path::new(env!("CARGO_BIN_EXE_obsidian")).with_file_name("obsidian-server");
         assert!(
             binary.exists(),
@@ -468,16 +493,44 @@ impl Server {
             .env("OBSIDIAN_LISTEN", format!("127.0.0.1:{port}"))
             .env("OBSIDIAN_DATA_DIR", &dir)
             .env("OBSIDIAN_SIGNUP_MODE", "open")
-            .env("OBSIDIAN_LOG_LEVEL", "warn")
-            .env("OBSIDIAN_TEST_CLOCK_FILE", dir.join("clock"))
-            .stdout(Stdio::null())
-            .stderr(Stdio::inherit());
-        if let Some(database_url) = database_url {
+            .env("OBSIDIAN_TEST_CLOCK_FILE", dir.join("clock"));
+        if traced {
+            let log = std::fs::File::create(dir.with_extension("log")).unwrap();
+            command
+                .env("OBSIDIAN_LOG_LEVEL", "trace")
+                .env("RUST_LOG", "trace")
+                .env("RUST_BACKTRACE", "full")
+                .env("OBSIDIAN_DEBUG_PANIC_FILE", dir.with_extension("panic"))
+                .stdout(log.try_clone().unwrap())
+                .stderr(log);
+        } else {
+            command
+                .env("OBSIDIAN_LOG_LEVEL", "warn")
+                .stdout(Stdio::null())
+                .stderr(Stdio::inherit());
+        }
+        if let Some(database_url) = &database_url {
             command.env("OBSIDIAN_DATABASE_URL", database_url);
         }
+        let program = command.get_program().to_owned();
+        let envs: Vec<_> = command
+            .get_envs()
+            .filter_map(|(key, value)| Some((key.to_owned(), value?.to_owned())))
+            .collect();
+        let healthy = || {
+            Command::new(&program)
+                .arg("healthcheck")
+                .env_clear()
+                .envs(envs.iter().cloned())
+                .stderr(Stdio::null())
+                .status()
+                .unwrap()
+                .success()
+        };
+        assert!(!healthy());
         let mut child = command.spawn().unwrap();
         let started = std::time::Instant::now();
-        while std::net::TcpStream::connect(("127.0.0.1", port)).is_err() {
+        while !healthy() {
             assert!(
                 child.try_wait().unwrap().is_none(),
                 "obsidian-server exited"
@@ -497,6 +550,7 @@ impl Server {
             dir,
             url,
             email,
+            database_url,
         }
     }
 }
@@ -506,6 +560,8 @@ impl Drop for Server {
         let _ = self.child.kill();
         let _ = self.child.wait();
         let _ = std::fs::remove_dir_all(&self.dir);
+        let _ = std::fs::remove_file(self.log());
+        let _ = std::fs::remove_file(self.panic_trigger());
     }
 }
 
@@ -997,6 +1053,396 @@ fn a_linked_key_rotation_reaches_every_device_on_postgres() {
 #[test]
 fn a_linked_vault_delete_reaches_every_device_on_postgres() {
     on_postgres(linked_vault_delete);
+}
+
+struct Canaries(Vec<(&'static str, Vec<u8>)>);
+
+impl Canaries {
+    fn add(&mut self, label: &'static str, raw: &[u8]) {
+        self.0
+            .extend(encodings(raw).into_iter().map(|form| (label, form)));
+    }
+
+    fn text(&mut self, label: &'static str, raw: &str) {
+        self.add(label, raw.as_bytes());
+    }
+
+    fn found(&self, haystack: &[u8], allowed: &[&str]) -> Option<(&str, String)> {
+        let text = String::from_utf8_lossy(haystack);
+        self.0
+            .iter()
+            .filter(|(label, _)| !allowed.contains(label))
+            .find(|(_, form)| match std::str::from_utf8(form) {
+                Ok(needle) if needle.is_ascii() => text.contains(needle),
+                _ => haystack.windows(form.len()).any(|window| window == form),
+            })
+            .map(|(label, form)| (*label, String::from_utf8_lossy(form).into_owned()))
+    }
+
+    fn assert_absent(&self, place: &str, haystack: &[u8], allowed: &[&str]) {
+        if let Some((label, form)) = self.found(haystack, allowed) {
+            panic!("{label} found in {place} as {form:?}");
+        }
+    }
+}
+
+fn encodings(raw: &[u8]) -> Vec<Vec<u8>> {
+    use data_encoding::{BASE32_NOPAD, BASE64_NOPAD, BASE64URL_NOPAD, HEXLOWER, HEXUPPER};
+    let mut forms = vec![
+        raw.to_vec(),
+        HEXLOWER.encode(raw).into_bytes(),
+        HEXUPPER.encode(raw).into_bytes(),
+    ];
+    for (encoding, bits, group) in [
+        (&BASE64_NOPAD, 6, 3),
+        (&BASE64URL_NOPAD, 6, 3),
+        (&BASE32_NOPAD, 5, 5),
+    ] {
+        for shift in 0..group {
+            let mut shifted = vec![0; shift];
+            shifted.extend_from_slice(raw);
+            let encoded = encoding.encode(&shifted).into_bytes();
+            forms.push(encoded[(shift * 8).div_ceil(bits)..shifted.len() * 8 / bits].to_vec());
+        }
+    }
+    if let Ok(text) = std::str::from_utf8(raw) {
+        forms.push(text.encode_utf16().flat_map(u16::to_le_bytes).collect());
+        forms.push(text.encode_utf16().flat_map(u16::to_be_bytes).collect());
+    }
+    forms
+}
+
+#[test]
+fn canary_encodings_cover_every_alignment() {
+    let canary = "canary-0123456789";
+    let mut canaries = Canaries(Vec::new());
+    canaries.text("canary", canary);
+    for prefix in 0..5 {
+        let mut message = vec![0x5a; prefix];
+        message.extend_from_slice(canary.as_bytes());
+        message.extend_from_slice(b"tail");
+        let utf16: Vec<u8> = String::from_utf8_lossy(&message)
+            .encode_utf16()
+            .flat_map(u16::to_be_bytes)
+            .collect();
+        for encoded in [
+            data_encoding::BASE64.encode(&message).into_bytes(),
+            data_encoding::BASE64URL.encode(&message).into_bytes(),
+            data_encoding::BASE32.encode(&message).into_bytes(),
+            data_encoding::HEXUPPER.encode(&message).into_bytes(),
+            utf16,
+        ] {
+            assert!(
+                canaries.found(&encoded, &[]).is_some(),
+                "missed {}",
+                String::from_utf8_lossy(&encoded)
+            );
+        }
+    }
+    assert!(canaries.found(b"canary-012345678", &[]).is_none());
+}
+
+fn database_contents(server: &Server) -> Vec<(String, Vec<u8>)> {
+    let mut contents: Vec<_> = files(&server.dir)
+        .into_iter()
+        .map(|path| {
+            let bytes = std::fs::read(&path).unwrap();
+            (path.display().to_string(), bytes)
+        })
+        .collect();
+    let Some(url) = &server.database_url else {
+        assert!(
+            contents
+                .iter()
+                .any(|(path, _)| path.ends_with("obsidian.db"))
+        );
+        return contents;
+    };
+    {
+        let command = std::env::var("OBSIDIAN_TEST_PG_DUMP")
+            .unwrap_or_else(|_| format!("pg_dump --dbname='{url}'"));
+        let output = Command::new("sh").arg("-c").arg(&command).output().unwrap();
+        assert!(
+            output.status.success(),
+            "{command}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let dump = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            dump.contains("CREATE TABLE public.audit_log")
+                && dump.contains("COPY public.sync_records")
+        );
+        contents.push(("pg_dump".to_owned(), output.stdout));
+    }
+    contents
+}
+
+fn plaintext_stays_on_the_devices(server: &Server) {
+    let run = data_encoding::HEXLOWER.encode(&obsidian_crypto::random_bytes::<4>().unwrap());
+    let digits = u64::from_be_bytes(obsidian_crypto::random_bytes::<8>().unwrap()) % 10u64.pow(12);
+    let master = format!("canary master {run} harbor quartz");
+    let next_master = format!("canary second master {run} lantern");
+    let title = format!("canary-title-{run}");
+    let username = format!("canary-user-{run}");
+    let item_password = format!("canary-item-pass-{run}");
+    let edited_password = format!("canary-edited-pass-{run}");
+    let host = format!("canary-site-{run}.example");
+    let url = format!("https://{host}/login");
+    let tag = format!("canary-tag-{run}");
+    let note = format!("canary note {run}\nsecond line of the note");
+    let edited_note = format!("canary edited note {run}");
+    let label = format!("canary-label-{run}");
+    let field_text = format!("canary-custom-text-{run}");
+    let field_email = format!("canary-mail-{run}@example.org");
+    let field_phone = format!("+1 555 {digits:012}");
+    let field_number = format!("7{digits:012}.5");
+    let field_date = "2087-11-23";
+    let field_url = format!("https://canary-custom-{run}.example");
+    let field_multiline = format!("canary multiline {run}\nline two");
+    let vault_name = format!("canary-vault-{run}");
+    let vault_item = format!("canary-vault-item-{run}");
+    let totp = data_encoding::BASE32_NOPAD.encode(&obsidian_crypto::random_bytes::<20>().unwrap());
+
+    let a = Home::new();
+    let kit = a.json(&["init", "--password-stdin"], &format!("{master}\n"));
+    let secret_key = kit["secret_key"].as_str().unwrap().to_owned();
+    let recovery_key = kit["recovery_key"].as_str().unwrap().to_owned();
+    a.ok(
+        &["--password-stdin", "account", "recovery-kit", "--confirm"],
+        &format!("{master}\n{recovery_key}\n"),
+    );
+    let account = obsidian_account::AccountId(
+        data_encoding::HEXLOWER
+            .decode(kit["account"].as_str().unwrap().as_bytes())
+            .unwrap()
+            .try_into()
+            .unwrap(),
+    );
+    a.ok(
+        &[
+            "--password-stdin",
+            "item",
+            "add",
+            "--title",
+            &title,
+            "--username",
+            &username,
+            "--url",
+            &url,
+            "--tag",
+            &tag,
+            "--note",
+            &note,
+            "--field",
+            &format!("{label}={field_text}"),
+            "--field",
+            &format!("contact:email={field_email}"),
+            "--field",
+            &format!("phone:phone={field_phone}"),
+            "--field",
+            &format!("amount:number={field_number}"),
+            "--field",
+            &format!("renewal:date={field_date}"),
+            "--field",
+            &format!("portal:url={field_url}"),
+            "--field",
+            &format!("memo:multiline={field_multiline}"),
+            "--password",
+            "--totp",
+        ],
+        &format!("{master}\n{item_password}\n{totp}\n"),
+    );
+    a.ok(
+        &[
+            "--password-stdin",
+            "server",
+            "signup",
+            &server.url,
+            "--email",
+            &server.email,
+        ],
+        &format!("{master}\n"),
+    );
+
+    let b = Home::new();
+    b.ok(
+        &[
+            "--password-stdin",
+            "server",
+            "signin",
+            &server.url,
+            "--email",
+            &server.email,
+        ],
+        &format!("{master}\n{secret_key}\n"),
+    );
+    let shown = b.ok(
+        &["--password-stdin", "item", "get", &title, "--reveal"],
+        &format!("{master}\n"),
+    );
+    for value in [&item_password, &note, &field_text, &field_email, &totp] {
+        assert!(shown.contains(value.as_str()), "{value} missing on b");
+    }
+    b.ok(
+        &[
+            "--password-stdin",
+            "item",
+            "edit",
+            &title,
+            "--note",
+            &edited_note,
+            "--password",
+        ],
+        &format!("{master}\n{edited_password}\n"),
+    );
+    b.ok(&["--password-stdin", "sync"], &format!("{master}\n"));
+    a.ok(&["--password-stdin", "sync"], &format!("{master}\n"));
+    assert!(
+        a.ok(
+            &["--password-stdin", "item", "get", &title],
+            &format!("{master}\n")
+        )
+        .contains(&edited_note)
+    );
+
+    a.ok(
+        &["--password-stdin", "vault", "create", &vault_name],
+        &format!("{master}\n"),
+    );
+    a.ok(
+        &[
+            "--password-stdin",
+            "item",
+            "add",
+            "--vault",
+            &vault_name,
+            "--title",
+            &vault_item,
+        ],
+        &format!("{master}\n"),
+    );
+    a.ok(&["--password-stdin", "sync"], &format!("{master}\n"));
+    b.ok(&["--password-stdin", "sync"], &format!("{master}\n"));
+
+    a.ok(
+        &["--password-stdin", "account", "change-password"],
+        &format!("{master}\n{next_master}\n"),
+    );
+    let rotated = a.json(
+        &["--password-stdin", "account", "rotate-secret-key"],
+        &format!("{next_master}\n"),
+    );
+    let next_secret_key = rotated["secret_key"].as_str().unwrap().to_owned();
+    let keys = a.json(
+        &["--password-stdin", "account", "rotate-keys"],
+        &format!("{next_master}\n{recovery_key}\n"),
+    );
+    assert_eq!(keys["synced"], true);
+
+    b.ok(&["--password-stdin", "sync"], &format!("{master}\n"));
+    b.ok(
+        &["--password-stdin", "vault", "delete", &vault_name],
+        &format!("{master}\n"),
+    );
+    b.ok(&["--password-stdin", "sync"], &format!("{master}\n"));
+    a.ok(&["--password-stdin", "sync"], &format!("{next_master}\n"));
+
+    std::fs::write(server.panic_trigger(), b"").unwrap();
+    let crashed = b.run(&["--password-stdin", "sync"], &format!("{master}\n"));
+    assert!(!crashed.status.success());
+    std::fs::remove_file(server.panic_trigger()).unwrap();
+    b.ok(&["--password-stdin", "sync"], &format!("{master}\n"));
+
+    let c = Home::new();
+    c.ok(
+        &[
+            "--password-stdin",
+            "server",
+            "signin",
+            &server.url,
+            "--email",
+            &server.email,
+        ],
+        &format!("{next_master}\n{next_secret_key}\n"),
+    );
+    assert_eq!(titles_with(&c, &next_master), titles_with(&a, &next_master));
+    assert_eq!(titles_with(&b, &master), titles_with(&a, &next_master));
+    assert!(titles_with(&c, &next_master).contains(&vault_item));
+
+    let mut canaries = Canaries(Vec::new());
+    for (label, value) in [
+        ("master password", master.as_str()),
+        ("new master password", &next_master),
+        ("title", &title),
+        ("username", &username),
+        ("item password", &item_password),
+        ("edited item password", &edited_password),
+        ("url", &url),
+        ("url host", &host),
+        ("tag", &tag),
+        ("note", &note),
+        ("edited note", &edited_note),
+        ("custom field name", &label),
+        ("custom text", &field_text),
+        ("custom email", &field_email),
+        ("custom phone", &field_phone),
+        ("custom number", &field_number),
+        ("custom date", field_date),
+        ("custom url", &field_url),
+        ("custom multiline", &field_multiline),
+        ("vault name", &vault_name),
+        ("vault item", &vault_item),
+        ("totp secret", &totp),
+        ("recovery key", &recovery_key),
+    ] {
+        canaries.text(label, value);
+    }
+    canaries.add(
+        "totp secret",
+        &data_encoding::BASE32_NOPAD.decode(totp.as_bytes()).unwrap(),
+    );
+    for key in [&secret_key, &next_secret_key] {
+        canaries.text("Secret Key", key);
+        canaries.text("Secret Key", &key.replace('-', ""));
+        let parsed = obsidian_account::SecretKey::parse(key, account).unwrap();
+        canaries.add("Secret Key", parsed.to_bytes().as_slice());
+    }
+    canaries.text("recovery key", &recovery_key.replace(['-', ' '], ""));
+
+    for (place, bytes) in database_contents(server) {
+        canaries.assert_absent(&place, &bytes, &[]);
+    }
+    let log = std::fs::read(server.log()).unwrap();
+    let log_text = String::from_utf8_lossy(&log);
+    assert!(log_text.contains("obsidian-server ready"));
+    assert!(log_text.contains("panicked at") && log_text.contains("debug panic trigger"));
+    canaries.assert_absent("the server log", &log, &[]);
+
+    for home in [&a, &b, &c] {
+        canaries.assert_absent("client stderr", &home.stderr.borrow(), &[]);
+        for directory in [&home.root, &home.runtime] {
+            for file in files(directory) {
+                let allowed: &[&str] = match file.file_name().and_then(|name| name.to_str()) {
+                    Some("secret-key" | "secret-key.new") => &["Secret Key"],
+                    _ => &[],
+                };
+                let bytes = std::fs::read(&file).unwrap_or_default();
+                canaries.assert_absent(&file.display().to_string(), &bytes, allowed);
+            }
+        }
+    }
+}
+
+#[test]
+fn plaintext_stays_on_the_devices_with_sqlite() {
+    plaintext_stays_on_the_devices(&Server::traced(None));
+}
+
+#[test]
+fn plaintext_stays_on_the_devices_with_postgres() {
+    if let Ok(base) = std::env::var("OBSIDIAN_TEST_POSTGRES_URL") {
+        plaintext_stays_on_the_devices(&Server::traced(Some(base)));
+    }
 }
 
 const FIXTURES: &str = concat!(

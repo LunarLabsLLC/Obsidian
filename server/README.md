@@ -2,6 +2,10 @@
 
 The sync server. It is configured only through environment variables.
 
+To run it with Docker Compose, follow [`SELF_HOSTING.md`](SELF_HOSTING.md).
+
+Run `obsidian-server healthcheck` with the same environment to check that a running server answers `/healthz`; it exits non-zero otherwise.
+
 | Variable | Default | Meaning |
 | --- | --- | --- |
 | `OBSIDIAN_PUBLIC_URL` | required | The URL clients use to reach this server |

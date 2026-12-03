@@ -4,6 +4,7 @@ target/
 dist/
 .env
 .env.*
+!.env.example
 *.pem
 *.key
 lefthook-local.yml
