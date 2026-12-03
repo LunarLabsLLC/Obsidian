@@ -39,12 +39,10 @@ pub fn execute(
 ) -> Result<Reply, CliError> {
     match command {
         Command::Vault(VaultCommand::Create { name }) => {
-            if let Some(server) = store.linked_server() {
-                return Err(CliError::Invalid(format!(
-                    "this vault syncs with {server}; creating another vault on a synced account is not supported yet"
-                )));
-            }
-            let id = store.create_vault(name)?;
+            let id = match store.linked_server() {
+                Some(_) => server::create_vault(store, name)?,
+                None => store.create_vault(name)?,
+            };
             Ok(Reply::new(
                 format!("Created vault {name} ({})\n", hex(id.0)),
                 json!({"id": hex(id.0), "name": name}),

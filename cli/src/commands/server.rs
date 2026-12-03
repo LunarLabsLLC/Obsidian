@@ -251,6 +251,14 @@ pub fn status(store: &VaultStore) -> Result<Reply, CliError> {
     ))
 }
 
+pub fn create_vault(
+    store: &mut VaultStore,
+    name: &str,
+) -> Result<obsidian_vault::VaultId, CliError> {
+    let (mut client, http) = linked(store)?;
+    Ok(Session::new(&http).create_vault(&mut client, store, name)?)
+}
+
 pub fn sync(store: &mut VaultStore) -> Result<Reply, CliError> {
     let (mut client, http) = linked(store)?;
     Session::new(&http).sync(&mut client, store)?;
