@@ -6,6 +6,7 @@ use axum::http::request::Parts;
 
 use super::error::ApiError;
 use crate::AppState;
+use crate::auth::pending::Quota;
 
 const FORWARDED_FOR: &str = "x-forwarded-for";
 
@@ -87,6 +88,38 @@ fn in_network(address: IpAddr, network: IpAddr, prefix: u8) -> bool {
         }
         _ => false,
     }
+}
+
+pub fn source_key(ip: IpAddr) -> Vec<u8> {
+    match ip.to_canonical() {
+        IpAddr::V4(address) => address.octets().to_vec(),
+        IpAddr::V6(address) => address.octets()[..8].to_vec(),
+    }
+}
+
+pub fn source_quotas(
+    scope: &[u8],
+    ip: IpAddr,
+    per_address: usize,
+    per_network: usize,
+) -> Vec<Quota> {
+    let owner = |level: u8, prefix: &[u8]| {
+        let mut owner = scope.to_vec();
+        owner.push(level);
+        owner.extend_from_slice(prefix);
+        owner
+    };
+    let mut quotas = vec![Quota {
+        owner: owner(0, &source_key(ip)),
+        limit: per_address,
+    }];
+    if let IpAddr::V6(address) = ip.to_canonical() {
+        quotas.push(Quota {
+            owner: owner(1, &address.octets()[..6]),
+            limit: per_network,
+        });
+    }
+    quotas
 }
 
 pub struct ClientIp(pub IpAddr);

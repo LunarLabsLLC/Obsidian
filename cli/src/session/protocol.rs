@@ -1,25 +1,25 @@
 use std::io::{BufRead, Read, Write};
 
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 use zeroize::Zeroizing;
 
 use crate::error::CliError;
+use crate::secret::SecretJson;
 
 const MAX_MESSAGE_LEN: u64 = 1024 * 1024;
 
 #[derive(Serialize, Deserialize)]
 pub struct Request {
     pub argv: Vec<String>,
-    pub secrets: Vec<String>,
+    pub secrets: Vec<Zeroizing<String>>,
 }
 
 #[derive(Serialize, Deserialize)]
 pub struct Response {
-    pub text: String,
-    pub json: Value,
+    pub text: Zeroizing<String>,
+    pub json: SecretJson,
     pub error: Option<String>,
-    pub copy: Option<String>,
+    pub copy: Option<Zeroizing<String>>,
 }
 
 pub fn send<T: Serialize>(mut writer: impl Write, message: &T) -> Result<(), CliError> {

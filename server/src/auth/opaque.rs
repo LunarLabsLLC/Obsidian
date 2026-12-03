@@ -13,7 +13,7 @@ use serde_bytes::{ByteArray, ByteBuf};
 
 use crate::AppState;
 use crate::api::cbor::Cbor;
-use crate::api::client_ip::ClientIp;
+use crate::api::client_ip::{ClientIp, source_key, source_quotas};
 use crate::api::error::ApiError;
 use crate::api::wire::{
     CredentialChangeFinishRequest, CredentialChangeStartRequest, CredentialChangeStartResponse,
@@ -22,8 +22,12 @@ use crate::api::wire::{
     RegisterStartResponse, SignInIdentityRequest,
 };
 use crate::audit::Event;
+use crate::auth::pending::Rejected;
 use crate::config::SignupMode;
-use crate::state::{PendingEnrolment, PendingLogin, timestamp};
+use crate::state::{
+    PENDING_LOGINS_PER_ADDRESS, PENDING_LOGINS_PER_NETWORK, PendingEnrolment, PendingLogin,
+    timestamp,
+};
 use crate::store::accounts::{self, NewAccount};
 use crate::sync::error::SyncFailure;
 use crate::sync::proof::SyncPrincipal;
@@ -61,7 +65,7 @@ pub async fn register_start(
         .map_err(|_| ApiError::Malformed)?;
     state
         .registrations
-        .insert(account, email)
+        .insert(account, email, &[])
         .map_err(|_| ApiError::Busy)?;
     Ok(Cbor(RegisterStartResponse {
         account: ByteArray::new(account.0),
@@ -146,9 +150,10 @@ pub async fn login_start(
 ) -> Result<Cbor<LoginStartResponse>, ApiError> {
     record_abandoned_logins(&state, Instant::now());
     let account = AccountId(body.account.into_array());
-    if !state
-        .login_limiter
-        .allow(limiter_key(b"login", &account.0, ip))
+    if !state.login_source_limiter.allow(source_key(ip))
+        || !state
+            .login_limiter
+            .allow(limiter_key(b"login", &account.0, ip))
     {
         return Err(ApiError::RateLimited);
     }
@@ -171,8 +176,17 @@ pub async fn login_start(
                 account,
                 known: stored.is_some(),
             },
+            &source_quotas(
+                b"login",
+                ip,
+                PENDING_LOGINS_PER_ADDRESS,
+                PENDING_LOGINS_PER_NETWORK,
+            ),
         )
-        .map_err(|_| ApiError::Busy)?;
+        .map_err(|rejected| match rejected {
+            Rejected::OverQuota => ApiError::RateLimited,
+            Rejected::Duplicate | Rejected::Full => ApiError::Busy,
+        })?;
     Ok(Cbor(LoginStartResponse {
         login: ByteArray::new(login),
         profile: profile.to_owned(),
@@ -201,7 +215,7 @@ pub async fn login_finish(
         .ok_or(ApiError::Unauthorized)?;
     state
         .enrolments
-        .insert(login, PendingEnrolment { session, account })
+        .insert(login, PendingEnrolment { session, account }, &[])
         .map_err(|_| ApiError::Busy)?;
     let mut ledger = state.ledger().await?;
     ledger
@@ -230,7 +244,7 @@ pub async fn credential_change_start(
         .map_err(|_| ApiError::Malformed)?;
     state
         .credential_changes
-        .insert(login, pending)
+        .insert(login, pending, &[])
         .map_err(|_| ApiError::Busy)?;
     Ok(Cbor(CredentialChangeStartResponse {
         response: ByteBuf::from(response),
@@ -378,9 +392,6 @@ fn limiter_key(scope: &[u8], subject: &[u8], ip: IpAddr) -> Vec<u8> {
     let mut key = scope.to_vec();
     key.push(0);
     key.extend_from_slice(subject);
-    match ip {
-        IpAddr::V4(address) => key.extend_from_slice(&address.octets()),
-        IpAddr::V6(address) => key.extend_from_slice(&address.octets()),
-    }
+    key.extend_from_slice(&source_key(ip));
     key
 }

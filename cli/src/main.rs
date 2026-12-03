@@ -34,10 +34,9 @@ fn main() -> ExitCode {
     match run(&cli) {
         Ok(reply) => {
             if cli.json {
-                println!(
-                    "{}",
-                    serde_json::to_string_pretty(&reply.json).unwrap_or_default()
-                );
+                let rendered =
+                    Zeroizing::new(serde_json::to_string_pretty(&*reply.json).unwrap_or_default());
+                println!("{}", rendered.as_str());
             } else {
                 print!("{}", reply.text.as_str());
             }
@@ -204,7 +203,7 @@ fn item_secrets(command: &Command) -> Result<Secrets, CliError> {
 fn request(secrets: &mut Secrets) -> Request {
     Request {
         argv: std::env::args().collect(),
-        secrets: secrets.drain(..).map(|secret| secret.to_string()).collect(),
+        secrets: secrets.drain(..).collect(),
     }
 }
 
@@ -213,8 +212,8 @@ fn agent_reply(response: session::protocol::Response) -> Result<Reply, CliError>
         return Err(CliError::Invalid(error));
     }
     Ok(Reply {
-        text: Zeroizing::new(response.text),
+        text: response.text,
         json: response.json,
-        copy: response.copy.map(Zeroizing::new),
+        copy: response.copy,
     })
 }

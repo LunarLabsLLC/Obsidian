@@ -1,6 +1,6 @@
-use std::fs::{self, DirBuilder, OpenOptions};
-use std::io::{ErrorKind, Write};
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
+use std::fs::{self, DirBuilder, File, OpenOptions};
+use std::io::{ErrorKind, Read, Write};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::path::Path;
 
 use obsidian_account::OpaqueServer;
@@ -42,20 +42,10 @@ fn load_or_create_file(
     generate: impl FnOnce() -> Result<Vec<u8>, String>,
 ) -> Result<Zeroizing<Vec<u8>>, StartError> {
     let fail = |reason: String| StartError::KeyFile(path.display().to_string(), reason);
-    match fs::read(path) {
-        Ok(bytes) => {
-            let bytes = Zeroizing::new(bytes);
-            let mode = fs::metadata(path)
-                .map_err(|error| fail(error.to_string()))?
-                .permissions()
-                .mode();
-            if mode & 0o077 != 0 {
-                return Err(fail(format!(
-                    "group or others can access it (mode {:o}); run chmod 600",
-                    mode & 0o777
-                )));
-            }
-            Ok(bytes)
+    match File::open(path) {
+        Ok(file) => {
+            warn_if_shared_directory(path, name);
+            read_private(file).map_err(fail)
         }
         Err(error) if error.kind() == ErrorKind::NotFound => {
             if let Some(parent) = path
@@ -82,5 +72,83 @@ fn load_or_create_file(
             Ok(bytes)
         }
         Err(error) => Err(fail(error.to_string())),
+    }
+}
+
+fn read_private(mut file: File) -> Result<Zeroizing<Vec<u8>>, String> {
+    let metadata = file.metadata().map_err(|error| error.to_string())?;
+    if !metadata.is_file() {
+        return Err("not a regular file".to_owned());
+    }
+    let owner = rustix::process::geteuid().as_raw();
+    if metadata.uid() != owner {
+        return Err(format!(
+            "owned by uid {}, not the server user {owner}",
+            metadata.uid()
+        ));
+    }
+    let mode = metadata.mode();
+    if mode & 0o077 != 0 {
+        return Err(format!(
+            "group or others can access it (mode {:o}); run chmod 600",
+            mode & 0o777
+        ));
+    }
+    let len = usize::try_from(metadata.len()).map_err(|error| error.to_string())?;
+    let mut bytes = Zeroizing::new(Vec::with_capacity(len.saturating_add(1)));
+    file.read_to_end(&mut bytes)
+        .map_err(|error| error.to_string())?;
+    Ok(bytes)
+}
+
+fn warn_if_shared_directory(path: &Path, name: &str) {
+    let shared = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .and_then(|parent| fs::metadata(parent).ok())
+        .is_some_and(|metadata| metadata.mode() & 0o022 != 0);
+    if shared {
+        tracing::warn!(
+            key = name,
+            "the key file directory is writable by group or others"
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::os::unix::fs::PermissionsExt;
+
+    use super::*;
+
+    fn write(path: &Path, bytes: &[u8], mode: u32) {
+        fs::write(path, bytes).unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+    }
+
+    #[test]
+    fn the_check_and_the_read_use_the_same_opened_file() {
+        let seed: [u8; 8] = random_bytes().unwrap();
+        let dir = std::env::temp_dir().join(format!(
+            "obsidian-key-{}",
+            data_encoding::HEXLOWER.encode(&seed)
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let key = dir.join("key");
+        let swap = dir.join("swap");
+
+        write(&key, b"private", 0o600);
+        let opened = File::open(&key).unwrap();
+        write(&swap, b"swapped", 0o644);
+        fs::rename(&swap, &key).unwrap();
+        assert_eq!(read_private(opened).unwrap().as_slice(), b"private");
+
+        let opened = File::open(&key).unwrap();
+        write(&swap, b"private", 0o600);
+        fs::rename(&swap, &key).unwrap();
+        assert!(read_private(opened).is_err());
+
+        assert!(read_private(File::open(&dir).unwrap()).is_err());
+        fs::remove_dir_all(&dir).unwrap();
     }
 }

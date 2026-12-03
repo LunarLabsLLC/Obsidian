@@ -25,7 +25,7 @@ impl Tool {
         }
     }
 
-    fn command(self, read: bool) -> Command {
+    fn command(self, read: bool, sensitive: bool) -> Command {
         let mut command = match self {
             Self::Wayland if read => Command::new("wl-paste"),
             Self::Wayland => Command::new("wl-copy"),
@@ -33,6 +33,7 @@ impl Tool {
         };
         match (self, read) {
             (Self::Wayland, true) => command.arg("--no-newline"),
+            (Self::Wayland, false) if sensitive => command.arg("--sensitive"),
             (Self::Wayland, false) => &mut command,
             (Self::X11, true) => command.args(["-selection", "clipboard", "-out"]),
             (Self::X11, false) => command.args(["-selection", "clipboard", "-in"]),
@@ -41,9 +42,9 @@ impl Tool {
         command
     }
 
-    fn set(self, value: &[u8]) -> std::io::Result<()> {
+    fn set(self, value: &[u8], sensitive: bool) -> std::io::Result<()> {
         let mut child = self
-            .command(false)
+            .command(false, sensitive)
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
             .spawn()?;
@@ -61,7 +62,7 @@ impl Tool {
 
     fn get(self) -> std::io::Result<Zeroizing<Vec<u8>>> {
         let mut child = self
-            .command(true)
+            .command(true, false)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .spawn()?;
@@ -78,9 +79,11 @@ impl Tool {
 
 pub fn copy(value: &str) -> Result<u64, &'static str> {
     let tool = Tool::detect().ok_or("no graphical session, so nothing was copied")?;
-    tool.set(value.as_bytes()).map_err(
-        |_| "no clipboard tool found (install wl-clipboard or xclip), so nothing was copied",
-    )?;
+    tool.set(value.as_bytes(), true)
+        .or_else(|_| tool.set(value.as_bytes(), false))
+        .map_err(
+            |_| "no clipboard tool found (install wl-clipboard or xclip), so nothing was copied",
+        )?;
     let digest = HEXLOWER.encode(&obsidian_crypto::sha256(value.as_bytes()));
     let scheduled = std::env::current_exe().and_then(|exe| {
         let mut child = Command::new(exe)
@@ -100,7 +103,7 @@ pub fn copy(value: &str) -> Result<u64, &'static str> {
     match scheduled {
         Ok(()) => Ok(CLEAR_AFTER_SECONDS),
         Err(_) => {
-            let _ = tool.set(b"");
+            let _ = tool.set(b"", false);
             Err("could not schedule clearing the clipboard, so it was cleared now")
         }
     }
@@ -119,6 +122,25 @@ pub fn clear_later(after: u64) {
         .get()
         .is_ok_and(|current| HEXLOWER.encode(&obsidian_crypto::sha256(&current)) == digest.trim());
     if unchanged {
-        let _ = tool.set(b"");
+        let _ = tool.set(b"", false);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Tool;
+
+    #[test]
+    fn wayland_copies_carry_the_sensitive_hint() {
+        let args = |read, sensitive| {
+            Tool::Wayland
+                .command(read, sensitive)
+                .get_args()
+                .map(|arg| arg.to_string_lossy().into_owned())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(args(false, true), ["--sensitive"]);
+        assert!(args(false, false).is_empty());
+        assert_eq!(args(true, false), ["--no-newline"]);
     }
 }

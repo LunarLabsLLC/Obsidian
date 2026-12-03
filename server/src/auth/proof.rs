@@ -1,7 +1,7 @@
 use std::future::Future;
 
 use axum::body::{Body, Bytes, to_bytes};
-use axum::extract::{Request, State};
+use axum::extract::{FromRequestParts, Request, State};
 use axum::http::request::Parts;
 use axum::http::uri::PathAndQuery;
 use axum::middleware::Next;
@@ -10,11 +10,12 @@ use obsidian_account::AccountId;
 use obsidian_crypto::VerifyingKey;
 use obsidian_sync::{HttpMethod, JTI_LEN, RequestProof};
 
-use super::pending::Rejected;
+use super::pending::{Quota, Rejected};
 use crate::AppState;
 use crate::api::cbor::MAX_BODY_LEN;
+use crate::api::client_ip::{ClientIp, source_quotas};
 use crate::api::error::ApiError;
-use crate::state::now_secs;
+use crate::state::{REPLAYS_PER_ADDRESS, REPLAYS_PER_DEVICE, REPLAYS_PER_NETWORK, now_secs};
 use crate::store::devices::{self, DeviceId};
 
 pub const PROOF_HEADER: &str = "obsidian-proof";
@@ -28,6 +29,7 @@ pub struct Principal {
 pub enum ProofRejected {
     Unauthorized,
     TooLarge,
+    RateLimited,
     Busy,
     Database(sqlx::Error),
 }
@@ -37,6 +39,7 @@ impl From<ProofRejected> for ApiError {
         match rejected {
             ProofRejected::Unauthorized => Self::Unauthorized,
             ProofRejected::TooLarge => Self::Malformed,
+            ProofRejected::RateLimited => Self::RateLimited,
             ProofRejected::Busy => Self::Busy,
             ProofRejected::Database(error) => error.into(),
         }
@@ -62,7 +65,7 @@ where
     F: FnOnce([u8; 16], DeviceId) -> Fut,
     Fut: Future<Output = Result<Option<(Vec<u8>, T)>, sqlx::Error>>,
 {
-    let (parts, body) = request.into_parts();
+    let (mut parts, body) = request.into_parts();
     let proof = parts
         .headers
         .get(PROOF_HEADER)
@@ -80,9 +83,6 @@ where
         state.public_url,
         parts.uri.path_and_query().map_or("/", PathAndQuery::as_str)
     );
-    let body = to_bytes(body, limit)
-        .await
-        .map_err(|_| ProofRejected::TooLarge)?;
     let account = proof.account().0;
     let device = proof.device().0;
     let (stored, found) = lookup(account, device)
@@ -94,6 +94,12 @@ where
         .and_then(|bytes| VerifyingKey::from_bytes(&bytes).ok())
         .ok_or(ProofRejected::Unauthorized)?;
     proof
+        .verify_signature(&key)
+        .map_err(|_| ProofRejected::Unauthorized)?;
+    let body = to_bytes(body, limit)
+        .await
+        .map_err(|_| ProofRejected::TooLarge)?;
+    proof
         .verify(
             &key,
             method,
@@ -104,10 +110,19 @@ where
             now,
         )
         .map_err(|_| ProofRejected::Unauthorized)?;
+    let ClientIp(ip) = ClientIp::from_request_parts(&mut parts, state)
+        .await
+        .map_err(|_| ProofRejected::Unauthorized)?;
+    let mut quotas = source_quotas(b"replay", ip, REPLAYS_PER_ADDRESS, REPLAYS_PER_NETWORK);
+    quotas.push(Quota {
+        owner: [account.as_slice(), device.as_slice()].concat(),
+        limit: REPLAYS_PER_DEVICE,
+    });
     let jti = *proof.jti();
-    match state.replays.insert((account, device, jti), ()) {
+    match state.replays.insert((account, device, jti), (), &quotas) {
         Ok(()) => {}
         Err(Rejected::Duplicate) => return Err(ProofRejected::Unauthorized),
+        Err(Rejected::OverQuota) => return Err(ProofRejected::RateLimited),
         Err(Rejected::Full) => return Err(ProofRejected::Busy),
     }
     Ok(Verified {
