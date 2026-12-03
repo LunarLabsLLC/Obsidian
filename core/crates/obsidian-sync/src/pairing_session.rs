@@ -90,6 +90,7 @@ impl PairingOffer {
         Ok(PendingPairing {
             offer: self,
             payload,
+            signed_in: false,
         })
     }
 }
@@ -325,8 +326,9 @@ impl PairingMailbox {
 }
 
 pub struct PendingPairing {
-    offer: PairingOffer,
-    payload: PairingPayload,
+    pub(crate) offer: PairingOffer,
+    pub(crate) payload: PairingPayload,
+    pub(crate) signed_in: bool,
 }
 
 impl PendingPairing {
@@ -378,7 +380,12 @@ impl PendingPairing {
         let qr = &self.offer.qr;
         check_expiry(qr, now_ms)?;
         let pin = self.payload.registry();
-        let state = SyncState::verify_pairing_registry(
+        let verify = if self.signed_in {
+            SyncState::verify_sign_in_join
+        } else {
+            SyncState::verify_pairing_registry
+        };
+        let state = verify(
             entries,
             (pin.seq, pin.hash),
             self.payload.account(),

@@ -29,6 +29,7 @@ pub struct RequestStamp {
 pub(crate) enum Operation {
     PairingAppend,
     PairingMailbox,
+    SignInIdentity,
     Register,
     Heads,
     Registry(HeadRef),
@@ -497,7 +498,8 @@ impl Client {
             | Operation::UploadChunk(..)
             | Operation::WriteVault(_)
             | Operation::PairingAppend
-            | Operation::PairingMailbox => HttpMethod::Post,
+            | Operation::PairingMailbox
+            | Operation::SignInIdentity => HttpMethod::Post,
             _ => HttpMethod::Get,
         };
         let proof = signer

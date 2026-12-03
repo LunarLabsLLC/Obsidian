@@ -6,6 +6,7 @@ rust-version.workspace = true
 publish.workspace = true
 
 [dependencies]
+obsidian-account = { version = "0.0.0", path = "../obsidian-account" }
 obsidian-crypto = { version = "0.0.0", path = "../obsidian-crypto" }
 obsidian-vault = { version = "0.0.0", path = "../obsidian-vault" }
 ciborium = "0.2.2"

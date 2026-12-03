@@ -1,4 +1,5 @@
 pub mod api;
+pub mod auth;
 pub mod cbor;
 mod client;
 mod error;
@@ -6,6 +7,7 @@ pub mod pairing;
 mod pairing_session;
 pub mod proof;
 pub mod session;
+mod sign_in;
 pub mod url;
 
 pub use api::{
@@ -39,4 +41,5 @@ pub use proof::{
     HttpMethod, MAX_PROOF_HEADER_LEN, PROOF_CLOCK_WINDOW_SECS, PROOF_VERSION, RECOVERY_PROOF_LABEL,
     REQUEST_PROOF_LABEL, RecoveryProof, RequestProof, check_proof_window,
 };
+pub use sign_in::{SignIn, SignInAppend, SignInSetup};
 pub use url::{MAX_URL_LEN, validate_htu, validate_server_url};
