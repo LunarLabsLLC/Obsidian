@@ -140,6 +140,14 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Install build tools
+        run: |
+          set -eu
+          if ! command -v cc >/dev/null; then
+            id
+            sudo -n apt-get update
+            sudo -n apt-get install -y --no-install-recommends build-essential pkg-config
+          fi
       - name: Install rustup
         run: |
           set -eu
@@ -240,6 +248,14 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Install build tools
+        run: |
+          set -eu
+          if ! command -v cc >/dev/null; then
+            id
+            sudo -n apt-get update
+            sudo -n apt-get install -y --no-install-recommends build-essential pkg-config
+          fi
       - name: Install rustup
         run: |
           set -eu
@@ -397,6 +413,14 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Install build tools
+        run: |
+          set -eu
+          if ! command -v cc >/dev/null; then
+            id
+            sudo -n apt-get update
+            sudo -n apt-get install -y --no-install-recommends build-essential pkg-config
+          fi
       - name: Install rustup
         run: |
           set -eu
