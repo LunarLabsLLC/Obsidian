@@ -84,7 +84,7 @@ impl RequestProof {
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn sign_with(
+    pub fn sign_with(
         htm: HttpMethod,
         htu: &str,
         iat: u64,
