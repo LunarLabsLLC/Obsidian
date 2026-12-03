@@ -7,7 +7,7 @@ use std::str::FromStr;
 
 use sqlx::any::{AnyConnectOptions, AnyPoolOptions, install_default_drivers};
 use sqlx::migrate::Migrator;
-use sqlx::{AnyPool, ConnectOptions};
+use sqlx::{Any, AnyPool, ConnectOptions, Transaction};
 
 use crate::state::StartError;
 
@@ -29,6 +29,10 @@ impl Dialect {
         } else {
             None
         }
+    }
+
+    pub fn of(pool: &AnyPool) -> Option<Self> {
+        Self::from_url(pool.connect_options().database_url.as_str())
     }
 
     pub const fn name(self) -> &'static str {
@@ -57,4 +61,19 @@ pub async fn connect(url: &str) -> Result<AnyPool, StartError> {
         Dialect::Postgres => POSTGRES_MIGRATIONS.run(&pool).await?,
     }
     Ok(pool)
+}
+
+pub async fn begin_write(pool: &AnyPool) -> Result<Transaction<'static, Any>, sqlx::Error> {
+    if Dialect::of(pool) == Some(Dialect::Sqlite) {
+        pool.begin_with("BEGIN IMMEDIATE").await
+    } else {
+        pool.begin().await
+    }
+}
+
+pub fn busy(error: &sqlx::Error) -> bool {
+    error
+        .as_database_error()
+        .and_then(|database| database.code())
+        .is_some_and(|code| matches!(&*code, "5" | "261" | "517" | "773"))
 }

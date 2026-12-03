@@ -8,6 +8,7 @@ use tokio::sync::MutexGuard;
 
 use crate::AppState;
 use crate::state::timestamp;
+use crate::store::begin_write;
 use crate::store::devices::DeviceId;
 
 pub const AUDIT_HASH_LABEL: &str = "obsidian/v1/audit-log";
@@ -54,7 +55,7 @@ impl AppState {
         let guard = self.ledger.lock().await;
         Ok(Ledger {
             _guard: guard,
-            tx: self.db.begin().await?,
+            tx: begin_write(&self.db).await?,
         })
     }
 }
