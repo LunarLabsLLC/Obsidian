@@ -596,16 +596,15 @@ fn two_devices_sync_through_the_server_on_sqlite() {
     two_devices_sync(&Server::start(None));
 }
 
+fn on_postgres(scenario: fn(&Server)) {
+    if let Ok(base) = std::env::var("OBSIDIAN_TEST_POSTGRES_URL") {
+        scenario(&Server::start(Some(base)));
+    }
+}
+
 #[test]
 fn two_devices_sync_through_the_server_on_postgres() {
-    let Ok(base) = std::env::var("OBSIDIAN_TEST_POSTGRES_URL") else {
-        return;
-    };
-    two_devices_sync(&Server::start(Some(base.clone())));
-    linked_password_change(&Server::start(Some(base.clone())));
-    linked_secret_key_rotation(&Server::start(Some(base.clone())));
-    linked_key_rotation(&Server::start(Some(base.clone())));
-    linked_vault_delete(&Server::start(Some(base)));
+    on_postgres(two_devices_sync);
 }
 
 const NEW_PASSWORD: &str = "a different demo password";
@@ -820,6 +819,16 @@ fn a_linked_secret_key_rotation_reaches_every_device_on_sqlite() {
     linked_secret_key_rotation(&Server::start(None));
 }
 
+#[test]
+fn a_linked_password_change_and_vault_reach_every_device_on_postgres() {
+    on_postgres(linked_password_change);
+}
+
+#[test]
+fn a_linked_secret_key_rotation_reaches_every_device_on_postgres() {
+    on_postgres(linked_secret_key_rotation);
+}
+
 fn rotate_keys(home: &Home, recovery_key: &str) -> serde_json::Value {
     home.json(
         &["--password-stdin", "account", "rotate-keys"],
@@ -934,4 +943,14 @@ fn linked_vault_delete(server: &Server) {
 #[test]
 fn a_linked_vault_delete_reaches_every_device_on_sqlite() {
     linked_vault_delete(&Server::start(None));
+}
+
+#[test]
+fn a_linked_key_rotation_reaches_every_device_on_postgres() {
+    on_postgres(linked_key_rotation);
+}
+
+#[test]
+fn a_linked_vault_delete_reaches_every_device_on_postgres() {
+    on_postgres(linked_vault_delete);
 }

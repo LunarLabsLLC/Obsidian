@@ -16,6 +16,7 @@ use super::receipt::{cbor, require_cbor, require_empty, route_id};
 use crate::AppState;
 use crate::api::client_ip::ClientIp;
 use crate::state::now_ms;
+use crate::store::begin_write;
 use crate::store::sync::{self as db, NewMailbox};
 
 pub async fn create(
@@ -46,7 +47,7 @@ pub async fn create(
         blob: request.blob,
         expires_at: now.saturating_add(PAIRING_TTL_MS),
     };
-    let mut tx = state.db.begin().await?;
+    let mut tx = begin_write(&state.db).await?;
     if db::insert_mailbox(&mut *tx, &mailbox).await? {
         if !state.pairing_limiter.allow(principal.account.to_vec()) {
             return Err(SyncFailure::rate_limited());
@@ -106,7 +107,7 @@ pub async fn read(
         .filter(|secret| secret.len() == READ_SECRET_LEN)
         .ok_or_else(SyncFailure::not_found)?;
     let now = now_ms();
-    let mut tx = state.db.begin().await?;
+    let mut tx = begin_write(&state.db).await?;
     let mailbox = db::mailbox(&mut *tx, id)
         .await?
         .filter(|mailbox| mailbox.expires_at > now && mailbox.read_secret_hash == sha256(&secret))
@@ -134,7 +135,7 @@ pub async fn delete(
     }
     require_empty(&body)?;
     let id = route_id(&id)?;
-    let mut tx = state.db.begin().await?;
+    let mut tx = begin_write(&state.db).await?;
     let owned = db::mailbox(&mut *tx, id).await?.is_some_and(|mailbox| {
         mailbox.account == principal.account
             && mailbox.device == principal.device

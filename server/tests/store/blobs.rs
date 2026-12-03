@@ -1,7 +1,13 @@
+use std::collections::HashMap;
+use std::sync::Mutex;
+
 use obsidian_crypto::random_bytes;
-use obsidian_server::store::blobs::{BlobError, BlobStore, FsBlobs, S3Blobs, S3Config};
+use obsidian_server::store::blobs::{
+    BlobError, BlobId, BlobStore, FsBlobs, S3Blobs, S3Config, store_attachment,
+};
 
 use super::common::temp_dir;
+use super::{databases, seed_vault};
 
 const LARGE: usize = 16 * 1024 * 1024;
 
@@ -92,5 +98,73 @@ async fn every_configured_s3_server_conforms() {
         let refuses_overwrite = !overwrites.split(',').any(|known| known == name);
         conforms(&store, name, refuses_overwrite).await;
         eprintln!("{name} conforms, refuses overwrite: {refuses_overwrite}");
+    }
+}
+
+#[derive(Default)]
+struct Overwriting(Mutex<HashMap<(BlobId, BlobId), Vec<u8>>>);
+
+impl BlobStore for Overwriting {
+    async fn put(&self, owner: BlobId, blob: BlobId, bytes: Vec<u8>) -> Result<(), BlobError> {
+        self.0.lock().unwrap().insert((owner, blob), bytes);
+        Ok(())
+    }
+
+    async fn get(&self, owner: BlobId, blob: BlobId) -> Result<Option<Vec<u8>>, BlobError> {
+        Ok(self.0.lock().unwrap().get(&(owner, blob)).cloned())
+    }
+
+    async fn delete(&self, owner: BlobId, blob: BlobId) -> Result<(), BlobError> {
+        self.0.lock().unwrap().remove(&(owner, blob));
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn attachment_ids_come_from_the_server_and_stay_write_once() {
+    for db in databases().await {
+        let name = db.dialect.name();
+        let owner = seed_vault(&db.pool).await.account;
+        let blobs = Overwriting::default();
+        let first = store_attachment(&db.pool, &blobs, owner, b"first".to_vec())
+            .await
+            .unwrap();
+        let second = store_attachment(&db.pool, &blobs, owner, b"second".to_vec())
+            .await
+            .unwrap();
+        assert_ne!(first, second, "{name}");
+        assert_eq!(
+            blobs.get(owner, first).await.unwrap().as_deref(),
+            Some(&b"first"[..]),
+            "{name}"
+        );
+
+        let reused =
+            sqlx::query("INSERT INTO attachments (id, owner_id, created_at) VALUES ($1, $2, 0)")
+                .bind(first.to_vec())
+                .bind(owner.to_vec())
+                .execute(&db.pool)
+                .await;
+        assert!(reused.is_err(), "{name}");
+        let refused = sqlx::query("UPDATE attachments SET id = $1 WHERE id = $2")
+            .bind(random_bytes::<16>().unwrap().to_vec())
+            .bind(first.to_vec())
+            .execute(&db.pool)
+            .await
+            .unwrap_err();
+        assert!(
+            refused.to_string().contains("write-once"),
+            "{name}: {refused}"
+        );
+
+        let stored: Vec<Vec<u8>> =
+            sqlx::query_scalar("SELECT id FROM attachments WHERE owner_id = $1 ORDER BY id")
+                .bind(owner.to_vec())
+                .fetch_all(&db.pool)
+                .await
+                .unwrap();
+        let mut expected = vec![first.to_vec(), second.to_vec()];
+        expected.sort();
+        assert_eq!(stored, expected, "{name}");
     }
 }

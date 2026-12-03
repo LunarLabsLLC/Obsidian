@@ -9,6 +9,9 @@ use aws_sdk_s3::config::{
 use aws_sdk_s3::error::{DisplayErrorContext, SdkError};
 use aws_sdk_s3::primitives::ByteStream;
 use data_encoding::HEXLOWER;
+use sqlx::AnyPool;
+
+use crate::state::timestamp;
 
 pub type BlobId = [u8; 16];
 
@@ -20,6 +23,32 @@ pub enum BlobError {
     Io(#[from] std::io::Error),
     #[error("blob s3: {0}")]
     S3(String),
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum AttachmentError {
+    #[error("attachment record: {0}")]
+    Database(#[from] sqlx::Error),
+    #[error(transparent)]
+    Blob(#[from] BlobError),
+}
+
+pub async fn store_attachment(
+    db: &AnyPool,
+    blobs: &impl BlobStore,
+    owner: BlobId,
+    bytes: Vec<u8>,
+) -> Result<BlobId, AttachmentError> {
+    let id: BlobId =
+        obsidian_crypto::random_bytes().map_err(|_| BlobError::Io(ErrorKind::Other.into()))?;
+    sqlx::query("INSERT INTO attachments (id, owner_id, created_at) VALUES ($1, $2, $3)")
+        .bind(id.to_vec())
+        .bind(owner.to_vec())
+        .bind(timestamp())
+        .execute(db)
+        .await?;
+    blobs.put(owner, id, bytes).await?;
+    Ok(id)
 }
 
 pub trait BlobStore: Send + Sync {

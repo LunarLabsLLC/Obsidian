@@ -1,3 +1,5 @@
+use std::path::{Path, PathBuf};
+
 use obsidian_server::store::Dialect;
 use obsidian_server::store::sync::{self as db, NewMailbox};
 
@@ -195,6 +197,75 @@ async fn connection_settings_differ_between_dialects() {
                         .unwrap();
                 assert_eq!(isolation, "read committed");
             }
+        }
+    }
+}
+
+const NON_PORTABLE_TYPES: [&str; 14] = [
+    "TIMESTAMP",
+    "TIMESTAMPTZ",
+    "DATE",
+    "TIME",
+    "INTERVAL",
+    "CURRENT_TIMESTAMP",
+    "CURRENT_DATE",
+    "NOW",
+    "BOOLEAN",
+    "BOOL",
+    "TRUE",
+    "FALSE",
+    "NUMERIC",
+    "DECIMAL",
+];
+
+fn files(dir: &Path, extension: &str, found: &mut Vec<PathBuf>) {
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            files(&path, extension, found);
+        } else if path.extension().is_some_and(|found| found == extension) {
+            found.push(path);
+        }
+    }
+}
+
+#[test]
+fn queries_and_migrations_keep_the_any_conventions() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut migrations = Vec::new();
+    files(&root.join("migrations"), "sql", &mut migrations);
+    assert!(migrations.len() >= 8);
+    for path in &migrations {
+        let sql = std::fs::read_to_string(path).unwrap().to_uppercase();
+        let found: Vec<&str> = sql
+            .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+            .filter(|word| NON_PORTABLE_TYPES.contains(word))
+            .collect();
+        assert!(found.is_empty(), "{}: {found:?}", path.display());
+    }
+    let mut sources = Vec::new();
+    files(&root.join("src"), "rs", &mut sources);
+    assert!(!sources.is_empty());
+    for path in &sources {
+        let code = std::fs::read_to_string(path).unwrap().to_uppercase();
+        for (at, _) in code.match_indices("SUM(") {
+            let word_start = code[..at]
+                .chars()
+                .next_back()
+                .is_none_or(|c| !c.is_ascii_alphanumeric() && c != '_' && c != '.');
+            assert!(
+                !word_start || code[..at].ends_with("CAST(COALESCE("),
+                "{}: SUM needs CAST(COALESCE(SUM(...), 0) AS BIGINT)",
+                path.display()
+            );
+        }
+        for banned in [
+            "CURRENT_TIMESTAMP",
+            "CURRENT_DATE",
+            ".BIND(TRUE",
+            ".BIND(FALSE",
+        ] {
+            assert!(!code.contains(banned), "{}: {banned}", path.display());
         }
     }
 }
