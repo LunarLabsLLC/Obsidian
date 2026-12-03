@@ -1,0 +1,18 @@
+sqlite: filled 100000 records in 140.2 s
+sqlite: append 100 records, commits 1-10 (0-1k records): median 3.49 ms, p95 5.31 ms; of which leaves(): median 1.29 ms, p95 2.25 ms
+sqlite: append 100 records, commits 91-100 (9k-10k records): median 26.50 ms, p95 29.05 ms; of which leaves(): median 22.92 ms, p95 25.49 ms
+sqlite: append 100 records, commits 991-1000 (99k-100k records): median 265.85 ms, p95 787.09 ms; of which leaves(): median 236.91 ms, p95 247.51 ms
+sqlite: changes since the last commit: 100 records, median 0.40 ms, p95 0.93 ms
+sqlite: changes since 100 commits ago: 10000 records, median 34.50 ms, p95 35.52 ms
+sqlite: changes since the start: 100000 records, median 360.43 ms, p95 364.34 ms
+sqlite: commits since 100 ago: 100, median 0.16 ms, p95 6.66 ms
+sqlite: first snapshot page: 10001 records, median 32.94 ms, p95 34.01 ms
+postgres: filled 100000 records in 50.6 s
+postgres: append 100 records, commits 1-10 (0-1k records): median 12.62 ms, p95 16.13 ms; of which leaves(): median 0.58 ms, p95 1.52 ms
+postgres: append 100 records, commits 91-100 (9k-10k records): median 18.07 ms, p95 20.15 ms; of which leaves(): median 6.89 ms, p95 7.38 ms
+postgres: append 100 records, commits 991-1000 (99k-100k records): median 83.68 ms, p95 91.22 ms; of which leaves(): median 70.36 ms, p95 80.34 ms
+postgres: changes since the last commit: 100 records, median 0.32 ms, p95 0.75 ms
+postgres: changes since 100 commits ago: 10000 records, median 16.08 ms, p95 18.13 ms
+postgres: changes since the start: 100000 records, median 169.56 ms, p95 210.73 ms
+postgres: commits since 100 ago: 100, median 0.36 ms, p95 1.43 ms
+postgres: first snapshot page: 10001 records, median 14.24 ms, p95 42.01 ms
