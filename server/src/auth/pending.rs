@@ -15,7 +15,7 @@ pub struct Expiring<K, V> {
     capacity: usize,
 }
 
-impl<K: Eq + Hash, V> Expiring<K, V> {
+impl<K: Eq + Hash + Clone, V> Expiring<K, V> {
     pub fn new(ttl: Duration, capacity: usize) -> Self {
         Self {
             entries: Mutex::new(HashMap::new()),
@@ -38,6 +38,20 @@ impl<K: Eq + Hash, V> Expiring<K, V> {
         }
         entries.insert(key, (now + self.ttl, value));
         Ok(())
+    }
+
+    pub fn take_expired(&self, now: Instant) -> Vec<V> {
+        let mut entries = lock(&self.entries);
+        let expired: Vec<K> = entries
+            .iter()
+            .filter(|(_, (expires, _))| *expires <= now)
+            .map(|(key, _)| key.clone())
+            .collect();
+        expired
+            .iter()
+            .filter_map(|key| entries.remove(key))
+            .map(|(_, value)| value)
+            .collect()
     }
 
     pub fn take(&self, key: &K) -> Option<V> {

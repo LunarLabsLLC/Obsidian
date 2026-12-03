@@ -185,6 +185,8 @@ pub async fn sign_up(server: &TestServer, client_ip: &str) -> Account {
             "/v1/auth/opaque/register/start",
             client_ip,
             &RegisterStartRequest {
+                email: None,
+                account: None,
                 request: ByteBuf::from(request),
             },
         )
