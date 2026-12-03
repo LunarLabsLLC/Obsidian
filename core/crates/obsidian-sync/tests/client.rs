@@ -638,6 +638,54 @@ fn exercise_pairing(forked: bool) {
             )
             .is_err()
     );
+    let mut resume = |qr: &[u8], code, at| {
+        PairingScan::new(&client, qr, now).unwrap().resume(
+            &client,
+            &store,
+            Unlock::Password(b"correct horse battery"),
+            code,
+            at,
+            server.stamp(),
+        )
+    };
+    assert!(matches!(
+        resume(
+            &alternative.qr().to_cbor().unwrap(),
+            alternative.code().unwrap(),
+            now
+        ),
+        Err(SyncError::Vault(VaultError::NotFound))
+    ));
+    let swapped = obsidian_sync::PairingQr::new(
+        id,
+        zeroize::Zeroizing::new(random_bytes().unwrap()),
+        alternative.qr().dek_pub(),
+        offer.qr().dsk_pub(),
+        SERVER.to_owned(),
+        now + PAIRING_TTL_MS - 1,
+    )
+    .unwrap();
+    assert!(matches!(
+        resume(
+            &swapped.to_cbor().unwrap(),
+            obsidian_sync::pairing_verification_code(&swapped).unwrap(),
+            now
+        ),
+        Err(SyncError::Vault(VaultError::NotFound))
+    ));
+    assert!(matches!(
+        resume(&qr, code, now + PAIRING_TTL_MS),
+        Err(SyncError::Expired)
+    ));
+    let resumed = resume(&qr, code, now).unwrap();
+    assert_eq!(
+        MailboxCreateRequest::from_cbor(resumed.request(now).unwrap().body())
+            .unwrap()
+            .kind,
+        MailboxCreateRequest::from_cbor(mailbox.request(now).unwrap().body())
+            .unwrap()
+            .kind
+    );
     let original_body = mailbox.request(now).unwrap().body().to_vec();
     let original_proof = mailbox.request(now).unwrap().proof().unwrap().to_owned();
     mailbox

@@ -1925,6 +1925,66 @@ fn a_paired_device_is_revoked_on_the_server_and_every_peer_on_postgres() {
     on_postgres(linked_device_lifecycle);
 }
 
+fn interrupted_approval(server: &Server) {
+    let a = Home::new();
+    a.init();
+    add_demo(&a);
+    a.with_password(
+        &["server", "signup", &server.url, "--email", &server.email],
+        "",
+    );
+    let (b, child, request, code) = start_pairing(server);
+    let approve = [
+        "--password-stdin",
+        "device",
+        "approve",
+        &request,
+        "--code",
+        &code,
+    ];
+    let stopped = a.run_in(
+        &a.root,
+        &approve,
+        &format!("{PASSWORD}\n"),
+        &[("OBSIDIAN_TEST_STOP_AFTER_APPEND", "1")],
+    );
+    assert!(!stopped.status.success());
+    let left = devices(&a)
+        .into_iter()
+        .find(|device| device["joined"] == "pairing")
+        .unwrap();
+    assert!(left["revoked"].is_null());
+    let approved = a.json(&approve, &format!("{PASSWORD}\n"));
+    assert_eq!(approved["approved"], left["device"]);
+    let added = child.wait_with_output().unwrap();
+    assert!(
+        added.status.success(),
+        "{}",
+        String::from_utf8_lossy(&added.stderr)
+    );
+    let joined: serde_json::Value = serde_json::from_slice(&added.stdout).unwrap();
+    assert_eq!(joined["device"], left["device"]);
+    assert_eq!(titles(&b), titles(&a));
+    b.with_password(&["item", "add", "--title", "canary-after-resume-81d0"], "");
+    b.with_password(&["sync"], "");
+    a.with_password(&["sync"], "");
+    assert!(titles(&a).contains(&"canary-after-resume-81d0".to_owned()));
+    assert_eq!(
+        devices(&a)
+            .iter()
+            .filter(|device| device["joined"] == "pairing")
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn an_interrupted_approval_finishes_when_it_is_run_again_on_sqlite() {
+    if cfg!(debug_assertions) {
+        interrupted_approval(&Server::start(None));
+    }
+}
+
 fn replace_recovery_key(home: &Home) -> String {
     home.json(
         &["--password-stdin", "account", "replace-recovery-key"],
