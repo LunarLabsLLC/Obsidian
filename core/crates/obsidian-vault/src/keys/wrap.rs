@@ -7,9 +7,7 @@ use serde_bytes::ByteArray;
 use zeroize::Zeroizing;
 
 use crate::cbor::{decode_canonical, encode};
-use crate::{
-    AccountId, DeviceId, FORMAT_VERSION, ID_LEN, ItemId, KeyId, StoreId, VaultError, VaultId,
-};
+use crate::{AccountId, DeviceId, FORMAT_VERSION, ID_LEN, StoreId, VaultError};
 
 pub const WRAP_LABEL: &str = "obsidian/v1/key-wrap";
 const PASSWORD_IDENTITY_LABEL: &str = "obsidian/v1/password-identity";
@@ -34,14 +32,6 @@ pub enum WrapContext {
         salt: [u8; SALT_LEN],
         profile: Argon2Profile,
     },
-    VaultKey {
-        vault: VaultId,
-    },
-    ItemKey {
-        vault: VaultId,
-        item: ItemId,
-        kid: KeyId,
-    },
     RecoveryPublicKey,
     BackupAuth,
     RecoveryKeyDisplayed,
@@ -61,15 +51,12 @@ impl WrapContext {
     pub fn aad(&self) -> Vec<u8> {
         let mut aad = WrapAad {
             v: FORMAT_VERSION,
-            kid: None,
-            item: None,
             kind: "",
             salt: None,
             epoch: None,
             label: WRAP_LABEL,
             store: None,
             suite: Suite::One.id(),
-            vault: None,
             argon2: None,
             device: None,
             account: None,
@@ -98,16 +85,6 @@ impl WrapContext {
                 aad.salt = Some(ByteArray::new(salt));
                 aad.argon2 = Some(profile.name());
             }
-            Self::VaultKey { vault } => {
-                aad.kind = "vault-key";
-                aad.vault = Some(ByteArray::new(vault.0));
-            }
-            Self::ItemKey { vault, item, kid } => {
-                aad.kind = "item-key";
-                aad.vault = Some(ByteArray::new(vault.0));
-                aad.item = Some(ByteArray::new(item.0));
-                aad.kid = Some(ByteArray::new(kid.0));
-            }
             Self::RecoveryPublicKey => aad.kind = "recovery-public-key",
             Self::BackupAuth => aad.kind = "backup-auth",
             Self::RecoveryKeyDisplayed => aad.kind = "recovery-key-displayed",
@@ -135,10 +112,6 @@ impl WrapContext {
 #[derive(Serialize)]
 struct WrapAad {
     v: u64,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    kid: Option<ByteArray<ID_LEN>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    item: Option<ByteArray<ID_LEN>>,
     kind: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
     salt: Option<ByteArray<SALT_LEN>>,
@@ -148,8 +121,6 @@ struct WrapAad {
     #[serde(skip_serializing_if = "Option::is_none")]
     store: Option<ByteArray<ID_LEN>>,
     suite: u64,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    vault: Option<ByteArray<ID_LEN>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     argon2: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -286,9 +257,6 @@ mod tests {
     #[derive(serde::Deserialize)]
     struct Case {
         context: String,
-        vault_id_hex: Option<String>,
-        item_id_hex: Option<String>,
-        kid_hex: Option<String>,
         device_id_hex: Option<String>,
         store_id_hex: Option<String>,
         account_id_hex: Option<String>,
@@ -330,14 +298,6 @@ mod tests {
                 salt: array(&case.salt_hex),
                 profile: profile(),
             },
-            "vault-key" => WrapContext::VaultKey {
-                vault: VaultId(array(&case.vault_id_hex)),
-            },
-            "item-key" => WrapContext::ItemKey {
-                vault: VaultId(array(&case.vault_id_hex)),
-                item: ItemId(array(&case.item_id_hex)),
-                kid: KeyId(array(&case.kid_hex)),
-            },
             "recovery-public-key" => WrapContext::RecoveryPublicKey,
             "backup-auth" => WrapContext::BackupAuth,
             "recovery-key-displayed" => WrapContext::RecoveryKeyDisplayed,
@@ -369,7 +329,7 @@ mod tests {
             .derive(Purpose::KeyWrap);
         let key: [u8; 32] = array(&Some(vectors.key_hex.clone()));
         let nonce = Nonce::from_bytes(array(&Some(vectors.nonce_hex.clone())));
-        assert_eq!(vectors.cases.len(), 12);
+        assert_eq!(vectors.cases.len(), 10);
         let mut aads = std::collections::HashSet::new();
         for case in &vectors.cases {
             let context = context(case);

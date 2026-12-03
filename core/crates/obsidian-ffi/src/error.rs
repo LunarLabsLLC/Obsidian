@@ -150,7 +150,6 @@ impl From<VaultError> for ObsidianError {
             | VaultError::FolderDepth
             | VaultError::Trashed
             | VaultError::NotTrashed
-            | VaultError::AccountUnsupported
             | VaultError::RecoveryKeyUnconfirmed => Self::NotAllowed,
             VaultError::WeakPassword => Self::PasswordTooWeak,
             VaultError::PasswordChangeRequired => Self::NewPasswordRequired,

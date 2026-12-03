@@ -47,10 +47,11 @@ use crate::store::identity::{Identity, StoredIdentity, store_from_cbor, store_to
 use crate::store::recovery::{RecoveryBlob, RecoverySlot};
 pub use crate::store::rotation::{Rotation, RotationPassword, RotationRecovery};
 use crate::{
-    AccountId, DeviceId, EnvelopeError, Folder, ItemId, KeyId, PasswordSlot, PasswordTarget,
-    Record, RecordContext, RecordEdit, StoreId, Vault, VaultError, VaultId, VaultKind, WrapContext,
+    AccountId, DeviceId, EnvelopeError, Folder, ItemId, PasswordSlot, PasswordTarget, Record,
+    RecordContext, RecordEdit, StoreId, Vault, VaultError, VaultId, VaultKind, WrapContext,
     WrappedKey,
 };
+use obsidian_keys::{ItemKey, VaultKey, WrappedVaultKey};
 use obsidian_model::Item;
 
 const DEVICE_SLOT: &str = "device";
@@ -118,13 +119,12 @@ pub struct UnlockMethods {
 pub(crate) struct Sealed<T> {
     pub(crate) value: T,
     version: u64,
-    key: SymmetricKey,
-    kid: KeyId,
+    key: ItemKey,
 }
 
 pub(crate) struct VaultState {
     pub(crate) vault: Vault,
-    key: SymmetricKey,
+    key: VaultKey,
     head: Commit,
     pub(crate) folders: BTreeMap<ItemId, Sealed<Folder>>,
     pub(crate) entries: BTreeMap<ItemId, Sealed<Record>>,
@@ -134,7 +134,6 @@ pub(crate) struct VaultState {
 impl VaultState {
     fn open_record(&mut self, row: &db::RecordRow) -> Result<(), VaultError> {
         let (key, plaintext) = db::open_record(row, &self.key, self.head.header().min_suite)?;
-        let kid = *row.envelope.kid();
         match record_kind(plaintext.as_bytes())? {
             RecordKind::Item => {
                 let value = Record::from_cbor(plaintext.as_bytes())?;
@@ -144,7 +143,6 @@ impl VaultState {
                         value,
                         version: row.version,
                         key,
-                        kid,
                     },
                 );
             }
@@ -156,7 +154,6 @@ impl VaultState {
                         value,
                         version: row.version,
                         key,
-                        kid,
                     },
                 );
             }
@@ -200,11 +197,11 @@ struct Opened {
 
 #[derive(Default)]
 struct Staged {
-    vault_keys: BTreeMap<VaultId, (SymmetricKey, WrappedKey)>,
+    vault_keys: BTreeMap<VaultId, (VaultKey, WrappedVaultKey)>,
     metas: BTreeMap<VaultId, Vault>,
     heads: BTreeMap<VaultId, Commit>,
     changes: BTreeMap<VaultId, BTreeMap<ItemId, RecordChange>>,
-    item_keys: BTreeMap<(VaultId, ItemId), (SymmetricKey, KeyId)>,
+    item_keys: BTreeMap<(VaultId, ItemId), ItemKey>,
     versions: BTreeMap<(VaultId, ItemId), u64>,
     tombstones: BTreeMap<(VaultId, ItemId), u64>,
     kinds: BTreeMap<(VaultId, ItemId), RecordKind>,
@@ -300,20 +297,11 @@ impl VaultStore {
                 profile
             }
             Protection::Account(credential, profile) => {
-                crate::keys::require_strength(credential.password.as_bytes())?;
-                let (slot, identity_root) =
-                    obsidian_account::RootKeySlot::seal_local_password_deriving(
-                        obsidian_account::AccountId(account.0),
-                        registry.epoch(),
-                        &user_key,
-                        credential.secret_key,
-                        credential.password,
-                        profile,
-                    )
-                    .map_err(|_| VaultError::InvalidField)?;
-                changes.push(Change::Slot(ROOT_KEY_SLOT, slot.to_cbor()));
+                let (slot, identity_key) =
+                    account_root_slot(account, registry.epoch(), &user_key, credential, profile)?;
+                changes.push(slot);
                 changes.push(password_identity_slot(
-                    &identity_root.derive(Purpose::PasswordIdentity),
+                    &identity_key,
                     store,
                     identity.parts(),
                 )?);
@@ -437,6 +425,10 @@ impl VaultStore {
             Unlock::Password(password) => Some(*password),
             _ => None,
         };
+        let account = match &unlock {
+            Unlock::Account(credential) => Some(*credential),
+            _ => None,
+        };
         let (device_key, fallback) = match &unlock {
             Unlock::Device(device_key) => (Some(*device_key), None),
             Unlock::RecoveryKey(recovery_key) => (
@@ -485,7 +477,7 @@ impl VaultStore {
             {
                 vault_store.read_only = Some(VaultError::NotEnrolled);
             }
-            vault_store.finish_on_unlock(device_key, password)?;
+            vault_store.finish_on_unlock(device_key, password, account)?;
         }
         if vault_store.needs_device_enrolment() {
             vault_store.enrolment_until = Some((
@@ -882,14 +874,7 @@ impl VaultStore {
             verified.push((*vault, keyed.clone(), head.clone()));
         }
         for (vault, keyed, head) in verified {
-            let key = keyed
-                .header()
-                .vault_key
-                .ok_or(VaultError::InvalidField)?
-                .unwrap(
-                    &self.user_key.derive(Purpose::KeyWrap),
-                    &WrapContext::VaultKey { vault },
-                )?;
+            let key = open_vault_key(&keyed, self.registry.account(), &self.user_key)?;
             self.vaults.insert(
                 vault,
                 VaultState {
@@ -989,11 +974,8 @@ impl VaultStore {
         self.device
     }
 
-    pub(crate) fn refuse_account_store(&self) -> Result<(), VaultError> {
-        match db::slot(&self.connection, ROOT_KEY_SLOT)? {
-            Some(_) => Err(VaultError::AccountUnsupported),
-            None => Ok(()),
-        }
+    pub(crate) fn is_account_store(&self) -> Result<bool, VaultError> {
+        Ok(db::slot(&self.connection, ROOT_KEY_SLOT)?.is_some())
     }
 
     pub fn active_devices(&self) -> Vec<DeviceId> {
@@ -1067,7 +1049,9 @@ impl VaultStore {
         profile: Argon2Profile,
         device_key: Option<&dyn DeviceWrappingKey>,
     ) -> Result<(), VaultError> {
-        self.refuse_account_store()?;
+        if self.is_account_store()? {
+            return Err(VaultError::CredentialRequired);
+        }
         crate::keys::require_strength(password)?;
         if self
             .vaults
@@ -1094,6 +1078,45 @@ impl VaultStore {
         };
         let previous = std::mem::replace(&mut self.argon2, profile);
         self.reseal(seals, Via::PasswordCredential, rotate, extra)
+            .inspect_err(|_| self.argon2 = previous)
+    }
+
+    pub fn change_account_credential(
+        &mut self,
+        current: AccountCredential<'_>,
+        new: AccountCredential<'_>,
+        profile: Argon2Profile,
+        device_key: Option<&dyn DeviceWrappingKey>,
+    ) -> Result<(), VaultError> {
+        if !self.is_account_store()? {
+            return Err(VaultError::NotFound);
+        }
+        self.reauthenticated(Unlock::Account(current))?;
+        if self
+            .vaults
+            .values()
+            .any(|state| profile.is_weaker_than(state.head.header().argon2))
+        {
+            return Err(VaultError::Downgrade);
+        }
+        if db::slot(&self.connection, DEVICE_SLOT)?.is_some() {
+            self.check_device_key(device_key.ok_or(VaultError::CredentialRequired)?)?;
+        }
+        let (slot, identity_key) = account_root_slot(
+            self.registry.account(),
+            self.registry.epoch(),
+            &self.user_key,
+            new,
+            profile,
+        )?;
+        let mut extra = vec![slot];
+        extra.extend(self.resign_all());
+        let seals = Seals {
+            device: device_key,
+            password: Some(&identity_key),
+        };
+        let previous = std::mem::replace(&mut self.argon2, profile);
+        self.reseal(seals, Via::PasswordCredential, true, extra)
             .inspect_err(|_| self.argon2 = previous)
     }
 
@@ -2149,7 +2172,14 @@ impl VaultStore {
         header.min_suite = header.min_suite.max(Suite::One.id());
         header.argon2 = self.argon2;
         if previous.is_none() {
-            header.vault_key = Some(staged.vault_keys.get(&vault).ok_or(VaultError::NotFound)?.1);
+            header.vault_key = Some(
+                staged
+                    .vault_keys
+                    .get(&vault)
+                    .ok_or(VaultError::NotFound)?
+                    .1
+                    .clone(),
+            );
         }
         header.changes = changes.into_values().collect();
         let unchanged =
@@ -2213,11 +2243,12 @@ impl VaultStore {
             Change::Registry(_) => {}
             Change::Vault(id, vault) => {
                 if !self.vaults.contains_key(id) && !staged.vault_keys.contains_key(id) {
-                    let key = SymmetricKey::generate()?;
-                    let wrapped = WrappedKey::wrap(
-                        &self.user_key.derive(Purpose::KeyWrap),
-                        &WrapContext::VaultKey { vault: *id },
-                        &key,
+                    let epoch = self.registry.epoch();
+                    let key = VaultKey::generate(*id, epoch)?;
+                    let wrapped = key.wrap_for_user(
+                        account_of(self.registry.account()),
+                        epoch,
+                        &self.user_key,
                     )?;
                     staged.vault_keys.insert(*id, (key, wrapped));
                 }
@@ -2315,14 +2346,8 @@ impl VaultStore {
         let existing = state
             .filter(|_| !staged.tombstones.contains_key(&(vault, item)))
             .and_then(|state| match kind {
-                RecordKind::Item => state
-                    .entries
-                    .get(&item)
-                    .map(|sealed| (&sealed.key, sealed.kid)),
-                RecordKind::Folder => state
-                    .folders
-                    .get(&item)
-                    .map(|sealed| (&sealed.key, sealed.kid)),
+                RecordKind::Item => state.entries.get(&item).map(|sealed| &sealed.key),
+                RecordKind::Folder => state.folders.get(&item).map(|sealed| &sealed.key),
             });
         if existing.is_none() && !staged.item_keys.contains_key(&(vault, item)) {
             if kind == RecordKind::Item {
@@ -2335,13 +2360,7 @@ impl VaultStore {
                     return Err(VaultError::TooLarge);
                 }
             }
-            staged.item_keys.insert(
-                (vault, item),
-                (
-                    SymmetricKey::generate()?,
-                    KeyId(crate::envelope::random_id()?),
-                ),
-            );
+            staged.item_keys.insert((vault, item), ItemKey::generate()?);
         }
         let base = self.base_version(vault, item);
         let version = next_position(
@@ -2352,12 +2371,11 @@ impl VaultStore {
                 .copied()
                 .unwrap_or(base),
         )?;
-        let (item_key, kid) = match existing {
-            Some((key, kid)) => (key, kid),
+        let item_key = match existing {
+            Some(key) => key,
             None => staged
                 .item_keys
                 .get(&(vault, item))
-                .map(|(key, kid)| (key, *kid))
                 .ok_or(VaultError::NotFound)?,
         };
         let hashes = db::put_record(
@@ -2367,11 +2385,8 @@ impl VaultStore {
                 item_id: item,
                 item_version: version,
             },
-            &db::RecordKeys {
-                vault_key: self.vault_key(staged, vault)?,
-                item_key,
-                kid,
-            },
+            self.vault_key(staged, vault)?,
+            item_key,
             plaintext,
         )?;
         staged.versions.insert((vault, item), version);
@@ -2539,7 +2554,7 @@ impl VaultStore {
         &'a self,
         staged: &'a Staged,
         vault: VaultId,
-    ) -> Result<&'a SymmetricKey, VaultError> {
+    ) -> Result<&'a VaultKey, VaultError> {
         self.vaults
             .get(&vault)
             .map(|state| &state.key)
@@ -2641,21 +2656,20 @@ fn insert<T>(
     item: ItemId,
     value: T,
     version: u64,
-    fresh: Option<(SymmetricKey, KeyId)>,
+    fresh: Option<ItemKey>,
 ) {
     match (records.get_mut(&item), fresh) {
         (Some(sealed), _) => {
             sealed.value = value;
             sealed.version = version;
         }
-        (None, Some((key, kid))) => {
+        (None, Some(key)) => {
             records.insert(
                 item,
                 Sealed {
                     value,
                     version,
                     key,
-                    kid,
                 },
             );
         }
@@ -3011,6 +3025,23 @@ fn open_recovery_public(
     Ok(SealingPublicKey::from_bytes(*public)?)
 }
 
+pub(crate) fn account_of(account: AccountId) -> obsidian_account::AccountId {
+    obsidian_account::AccountId(account.0)
+}
+
+pub(crate) fn open_vault_key(
+    keyed: &Commit,
+    account: AccountId,
+    user_key: &SymmetricKey,
+) -> Result<VaultKey, VaultError> {
+    let header = keyed.header();
+    let wrapped = header.vault_key.as_ref().ok_or(VaultError::InvalidField)?;
+    if wrapped.vault() != header.vault || wrapped.epoch() != header.epoch {
+        return Err(VaultError::Tampered);
+    }
+    Ok(wrapped.open(account_of(account), user_key)?)
+}
+
 fn open_user_key(
     connection: &Connection,
     store: StoreId,
@@ -3080,6 +3111,29 @@ fn open_user_key(
             }
         }
     })
+}
+
+pub(crate) fn account_root_slot(
+    account: AccountId,
+    epoch: u64,
+    user_key: &SymmetricKey,
+    credential: AccountCredential<'_>,
+    profile: Argon2Profile,
+) -> Result<(Change, SubKey), VaultError> {
+    crate::keys::require_strength(credential.password.as_bytes())?;
+    let (slot, identity_root) = obsidian_account::RootKeySlot::seal_local_password_deriving(
+        account_of(account),
+        epoch,
+        user_key,
+        credential.secret_key,
+        credential.password,
+        profile,
+    )
+    .map_err(|_| VaultError::InvalidField)?;
+    Ok((
+        Change::Slot(ROOT_KEY_SLOT, slot.to_cbor()),
+        identity_root.derive(Purpose::PasswordIdentity),
+    ))
 }
 
 fn device_slot(
@@ -3818,33 +3872,29 @@ mod tests {
             .unwrap();
         let (item_key, plaintext) =
             db::open_record(&row, &state.key, state.head.header().min_suite).unwrap();
-        let context = RecordContext {
-            vault_id: vault,
-            item_id: row.item,
-            item_version: row.version,
-        };
         let mut changed = plaintext.as_bytes().to_vec();
         changed[0] ^= 0x01;
-        let record = |envelope: crate::Envelope| crate::commit::SealedRecord {
+        let epoch = state.head.header().epoch + 1;
+        let next_key = VaultKey::generate(vault, epoch).unwrap();
+        let rewrapped = next_key.wrap_item_key(row.item, &item_key).unwrap();
+        let wrapped_next = || {
+            next_key
+                .wrap_for_user(account_of(store.registry.account()), epoch, &store.user_key)
+                .unwrap()
+        };
+        let record = |envelope: obsidian_keys::ItemRecord| crate::commit::SealedRecord {
             item: row.item,
             version: row.version,
-            wrapped_key: row.wrapped_key,
+            wrapped_key: rewrapped.clone(),
             envelope,
         };
         let commit = |records: &[crate::commit::SealedRecord], change: bool| {
             let mut header =
                 CommitHeader::after(Some(&state.head), vault, state.vault.kind(), device).unwrap();
             header.rekey = true;
-            header.epoch = state.head.header().epoch + 1;
+            header.epoch = epoch;
             header.registry = store.registry.head();
-            header.vault_key = Some(
-                WrappedKey::wrap(
-                    &store.user_key.derive(Purpose::KeyWrap),
-                    &WrapContext::VaultKey { vault },
-                    &state.key,
-                )
-                .unwrap(),
-            );
+            header.vault_key = Some(wrapped_next());
             if change {
                 header.changes.push(RecordChange {
                     item: row.item,
@@ -3869,17 +3919,13 @@ mod tests {
                 leaves.len() as u64,
                 record_set_digest(vault, header.epoch, &leaves),
             );
-            Commit::seal(&signer, header, &state.key, &state.vault).unwrap()
+            Commit::seal(&signer, header, &next_key, &state.vault).unwrap()
         };
         let before = std::fs::read(&fixture.path).unwrap();
         let changed_again = record(
-            crate::Envelope::seal(
-                &item_key.derive(Purpose::Item),
-                *row.envelope.kid(),
-                &context,
-                &changed,
-            )
-            .unwrap(),
+            item_key
+                .seal(vault, row.item, row.version, &changed)
+                .unwrap(),
         );
         assert_eq!(
             store
@@ -3893,13 +3939,9 @@ mod tests {
         );
         assert_eq!(std::fs::read(&fixture.path).unwrap(), before);
         let forged_commit = record(
-            crate::Envelope::seal(
-                &item_key.derive(Purpose::Item),
-                *row.envelope.kid(),
-                &context,
-                &changed,
-            )
-            .unwrap(),
+            item_key
+                .seal(vault, row.item, row.version, &changed)
+                .unwrap(),
         );
         assert_eq!(
             store
@@ -3925,22 +3967,15 @@ mod tests {
             let mut header =
                 CommitHeader::after(Some(&state.head), vault, state.vault.kind(), device).unwrap();
             header.rekey = true;
-            header.epoch = state.head.header().epoch + 1;
+            header.epoch = epoch;
             header.registry = store.registry.head();
-            header.vault_key = Some(
-                WrappedKey::wrap(
-                    &store.user_key.derive(Purpose::KeyWrap),
-                    &WrapContext::VaultKey { vault },
-                    &state.key,
-                )
-                .unwrap(),
-            );
+            header.vault_key = Some(wrapped_next());
             let leaves = [crate::commit::Leaf {
                 item: row.item,
                 version: row.version,
                 live: Some((
                     sha256(&row.envelope.to_cbor()),
-                    sha256(&row.wrapped_key.to_cbor()),
+                    sha256(&rewrapped.to_cbor()),
                 )),
             }];
             header.records = (1, record_set_digest(vault, header.epoch, &leaves));
@@ -3948,7 +3983,7 @@ mod tests {
             renamed_vault
                 .set_name("Renamed inside rekey".into())
                 .unwrap();
-            Commit::seal(&signer, header, &state.key, &renamed_vault).unwrap()
+            Commit::seal(&signer, header, &next_key, &renamed_vault).unwrap()
         };
         assert_eq!(
             store

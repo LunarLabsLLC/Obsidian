@@ -1093,6 +1093,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "obsidian-keys"
+version = "0.0.0"
+dependencies = [
+ "ciborium",
+ "obsidian-account",
+ "obsidian-crypto",
+ "obsidian-model",
+ "serde",
+ "serde_bytes",
+ "thiserror",
+ "zeroize",
+]
+
+[[package]]
 name = "obsidian-model"
 version = "0.0.0"
 dependencies = [
@@ -1138,6 +1152,7 @@ dependencies = [
  "ciborium",
  "obsidian-account",
  "obsidian-crypto",
+ "obsidian-keys",
  "obsidian-model",
  "obsidian-otp",
  "rusqlite",

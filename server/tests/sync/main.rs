@@ -22,12 +22,22 @@ use obsidian_sync::{
     SnapshotPageResponse, SyncError, SyncErrorBody, SyncErrorCode, VaultHead, WireRecordState,
 };
 use obsidian_vault::{
-    ItemId, Protection, RecordEdit, Unlock, VaultError, VaultId, VaultStore, otp_item,
+    AccountCredential, ItemId, Protection, RecordEdit, Unlock, VaultError, VaultId, VaultStore,
+    otp_item,
 };
 use tokio::runtime::Runtime;
 use tower::ServiceExt;
 
-const PASSWORD: &[u8] = b"correct horse battery";
+const PASSWORD: &str = "correct horse battery";
+static SECRET_KEY: std::sync::LazyLock<obsidian_account::SecretKey> =
+    std::sync::LazyLock::new(|| obsidian_account::SecretKey::from_bytes([0x5c; 16]));
+
+fn credential() -> AccountCredential<'static> {
+    AccountCredential {
+        secret_key: &SECRET_KEY,
+        password: PASSWORD,
+    }
+}
 const CANARY: &str = "canary-7f3a9c1e";
 
 type Tamper<'a> = Box<dyn FnMut(&HttpRequest, HttpResponse) -> HttpResponse + 'a>;
@@ -152,7 +162,7 @@ fn first_device(h: &Harness, session: &mut Session<Wire<'_>>, owner: &Owner) -> 
     let dir = Dir(temp_dir());
     let mut store = VaultStore::create(
         &dir.0.join("vault.sqlite"),
-        Protection::Password(PASSWORD, Argon2Profile::Constrained),
+        Protection::Account(credential(), Argon2Profile::Constrained),
     )
     .unwrap();
     let vault = store.personal_vault();
@@ -216,7 +226,7 @@ fn pair(session: &mut Session<Wire<'_>>, a: &mut Device) -> Device {
         .confirm(
             &a.client,
             &a.store,
-            Unlock::Password(PASSWORD),
+            Unlock::Account(credential()),
             code,
             now,
             stamp(),
@@ -290,7 +300,7 @@ fn pair(session: &mut Session<Wire<'_>>, a: &mut Device) -> Device {
         .unwrap()
         .install(
             &dir.0.join("vault.sqlite"),
-            Protection::Password(PASSWORD, Argon2Profile::Constrained),
+            Protection::Account(credential(), Argon2Profile::Constrained),
             None,
         )
         .unwrap();
@@ -753,11 +763,11 @@ fn vaults_are_scoped_to_their_account_and_quota_is_enforced_on_postgres() {
     }
 }
 
-#[test]
-fn the_server_refuses_commits_that_do_not_verify() {
-    let h = Harness::sqlite();
-    let (mut session, mut a, _b) = two_devices(&h);
-    add_entry(&mut a, "forged", "JBSWY3DPEHPK3PXP");
+fn push_forged(
+    session: &mut Session<Wire<'_>>,
+    a: &mut Device,
+    edit: impl Fn(&mut obsidian_sync::CommitWriteRequest),
+) -> HttpResponse {
     let local = a.store.sync_state().unwrap();
     let signer = a.store.sync_signer().unwrap();
     let push = a
@@ -766,11 +776,7 @@ fn the_server_refuses_commits_that_do_not_verify() {
         .unwrap();
     let honest = push.request().unwrap();
     let mut body = obsidian_sync::CommitWriteRequest::from_cbor(honest.body()).unwrap();
-    let WireRecordState::Live { envelope, .. } = &mut body.records[0].state else {
-        panic!("expected a live record");
-    };
-    let last = envelope.len() - 1;
-    envelope[last] ^= 1;
+    edit(&mut body);
     let bytes = body.to_cbor().unwrap();
     let account = a.client.state().account();
     let device = a.client.state().device();
@@ -785,7 +791,7 @@ fn the_server_refuses_commits_that_do_not_verify() {
         |message| Ok(signer.sign_proof(PUBLIC_URL, account, device, message)?),
     )
     .unwrap();
-    let response = session
+    session
         .send(HttpRequest {
             method: HttpMethod::Post,
             url: honest.url().to_owned(),
@@ -795,7 +801,44 @@ fn the_server_refuses_commits_that_do_not_verify() {
             ],
             body: bytes,
         })
-        .unwrap();
+        .unwrap()
+}
+
+#[test]
+fn the_server_refuses_commits_that_do_not_verify() {
+    let h = Harness::sqlite();
+    let (mut session, mut a, _b) = two_devices(&h);
+    add_entry(&mut a, "forged", "JBSWY3DPEHPK3PXP");
+    let response = push_forged(&mut session, &mut a, |body| {
+        let WireRecordState::Live { envelope, .. } = &mut body.records[0].state else {
+            panic!("expected a live record");
+        };
+        let last = envelope.len() - 1;
+        envelope[last] ^= 1;
+    });
+    assert_eq!(response.status, 400);
+    let before = head(&a).0;
+    sync(&mut session, &mut a).unwrap();
+    assert_eq!(head(&a).0, before + 1);
+}
+
+#[test]
+fn the_server_refuses_an_item_key_wrapped_for_another_item() {
+    let h = Harness::sqlite();
+    let (mut session, mut a, _b) = two_devices(&h);
+    add_entry(&mut a, "rebound", "JBSWY3DPEHPK3PXP");
+    let other = folder(&a).0;
+    let response = push_forged(&mut session, &mut a, |body| {
+        let record = &mut body.records[0];
+        let WireRecordState::Live { wrapped_key, .. } = &mut record.state else {
+            panic!("expected a live record");
+        };
+        let at = wrapped_key
+            .windows(16)
+            .position(|window| window == record.item.0)
+            .unwrap();
+        wrapped_key[at..at + 16].copy_from_slice(&other);
+    });
     assert_eq!(response.status, 400);
     let before = head(&a).0;
     sync(&mut session, &mut a).unwrap();
