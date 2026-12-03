@@ -1,0 +1,26 @@
+[package]
+name = "obsidian-cli"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "obsidian"
+path = "src/main.rs"
+
+[dependencies]
+obsidian-account = { version = "0.0.0", path = "../core/crates/obsidian-account" }
+obsidian-crypto = { version = "0.0.0", path = "../core/crates/obsidian-crypto" }
+obsidian-model = { version = "0.0.0", path = "../core/crates/obsidian-model" }
+obsidian-otp = { version = "0.0.0", path = "../core/crates/obsidian-otp" }
+obsidian-vault = { version = "0.0.0", path = "../core/crates/obsidian-vault" }
+clap = { version = "4.6.10", features = ["derive"] }
+data-encoding = "2.11.1"
+rustix = { version = "1.1.6", features = ["net", "process", "termios"] }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+zeroize = "1.9.2"
+
+[lints]
+workspace = true
