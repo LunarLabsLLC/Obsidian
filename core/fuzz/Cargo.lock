@@ -1138,6 +1138,7 @@ dependencies = [
  "ciborium",
  "obsidian-account",
  "obsidian-crypto",
+ "obsidian-generator",
  "obsidian-model",
  "obsidian-otp",
  "rusqlite",

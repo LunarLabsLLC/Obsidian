@@ -12,6 +12,7 @@ path = "src/main.rs"
 [dependencies]
 obsidian-account = { version = "0.0.0", path = "../core/crates/obsidian-account" }
 obsidian-crypto = { version = "0.0.0", path = "../core/crates/obsidian-crypto" }
+obsidian-generator = { version = "0.0.0", path = "../core/crates/obsidian-generator" }
 obsidian-model = { version = "0.0.0", path = "../core/crates/obsidian-model" }
 obsidian-otp = { version = "0.0.0", path = "../core/crates/obsidian-otp" }
 obsidian-vault = { version = "0.0.0", path = "../core/crates/obsidian-vault" }

@@ -360,7 +360,7 @@ impl ObsidianStore {
         key: Option<DeviceKey>,
     ) -> Result<(), ObsidianError> {
         if obsidian_vault::password_strength(password.bytes())
-            == obsidian_vault::PasswordStrength::Weak
+            < obsidian_vault::PasswordStrength::Strong
         {
             return Err(ObsidianError::PasswordTooWeak);
         }

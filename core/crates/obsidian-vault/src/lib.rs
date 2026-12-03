@@ -21,8 +21,8 @@ pub use envelope::{
 };
 pub use error::VaultError;
 pub use keys::{
-    MAX_PASSWORD_LEN, MIN_DISTINCT_CHARS, MIN_PASSWORD_CHARS, PasswordSlot, PasswordStrength,
-    PasswordTarget, WRAP_LABEL, WrapContext, WrappedKey, normalize_password, password_strength,
+    MAX_PASSWORD_LEN, PasswordSlot, PasswordStrength, PasswordTarget, WRAP_LABEL, WrapContext,
+    WrappedKey, normalize_password, password_strength,
 };
 pub use model::{
     Folder, MAX_HISTORY, MAX_LIST_LEN, MAX_RECORD_LEN, MAX_VAULT_ITEMS, Record, RecordEdit,

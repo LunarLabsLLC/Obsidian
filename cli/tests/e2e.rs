@@ -129,6 +129,17 @@ fn init_shows_the_kit_once_and_keeps_the_secret_key_private() {
     let again = home.run(&["init", "--password-stdin"], &format!("{PASSWORD}\n"));
     assert!(!again.status.success());
 
+    for (weak, reason) in [
+        ("short pass", "shorter than 12 characters"),
+        ("password1234", "scores 1 of 4"),
+    ] {
+        let fresh = Home::new();
+        let refused = fresh.run(&["init", "--password-stdin"], &format!("{weak}\n"));
+        assert!(!refused.status.success());
+        assert!(String::from_utf8_lossy(&refused.stderr).contains(reason));
+        assert!(!fresh.data().join("vault.sqlite").exists());
+    }
+
     let other = Home::new();
     let kit_file = other.root.join("kit.txt");
     let output = other.ok(
