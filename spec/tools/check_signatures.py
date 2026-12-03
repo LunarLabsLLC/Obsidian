@@ -3,6 +3,7 @@ import hmac
 import importlib.util
 import json
 import sys
+import unicodedata
 from pathlib import Path
 
 from cryptography.hazmat.primitives import serialization
@@ -10,6 +11,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey,
 from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey, X25519PublicKey
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms
 from cryptography.hazmat.primitives.ciphers.aead import ChaCha20Poly1305
+from cryptography.hazmat.primitives.kdf.argon2 import Argon2id
 
 TOOLS = Path(__file__).resolve().parent
 VECTORS = TOOLS.parent / "vectors" / "vault"
@@ -394,6 +396,27 @@ def xchacha_open(key, nonce, ciphertext, aad):
         return None
 
 
+def check_import_export():
+    vectors = json.loads((TOOLS.parent / "vectors" / "import" / "obsidian-export.json").read_text())
+    password = unicodedata.normalize("NFKC", vectors["password"]).encode()
+    key = Argon2id(salt=bytes.fromhex(vectors["salt_hex"]), length=32,
+                   iterations=vectors["argon2_iterations"], lanes=vectors["argon2_parallelism"],
+                   memory_cost=vectors["argon2_memory_kib"]).derive(password)
+    expect("export: argon2id password key", key == bytes.fromhex(vectors["password_key_hex"]))
+    export_key = subkey(key, vectors["label"].encode())
+    expect("export: export key", export_key == bytes.fromhex(vectors["export_key_hex"]))
+    nonce = bytes.fromhex(vectors["nonce_hex"])
+    ct = bytes.fromhex(vectors["ct_hex"])
+    aad = bytes.fromhex(vectors["aad_hex"])
+    payload = bytes.fromhex(vectors["payload_hex"])
+    expect("export: payload opens", xchacha_open(export_key, nonce, ct, aad) == payload)
+    expect("export: wrong aad refused", xchacha_open(export_key, nonce, ct, aad + b"\x00") is None)
+    wrong = Argon2id(salt=bytes.fromhex(vectors["salt_hex"]), length=32,
+                     iterations=vectors["argon2_iterations"], lanes=vectors["argon2_parallelism"],
+                     memory_cost=vectors["argon2_memory_kib"]).derive(password + b"!")
+    expect("export: wrong password refused", xchacha_open(subkey(wrong, vectors["label"].encode()), nonce, ct, aad) is None)
+
+
 def check_keys():
     identities = load_keys("identity.json")
     for name in ("alice", "bob"):
@@ -459,8 +482,9 @@ check_sync_pairing()
 check_sync_api()
 check_ed25519_edge_cases()
 check_keys()
+check_import_export()
 for failure in failures:
     print(f"mismatch: {failure}", file=sys.stderr)
 if failures:
     sys.exit(1)
-print("vault, sync and keys signatures, public keys, HPKE and XChaCha20-Poly1305 blobs and Ed25519 edge cases verify independently")
+print("vault, sync, keys and export signatures, public keys, Argon2id keys, HPKE and XChaCha20-Poly1305 blobs and Ed25519 edge cases verify independently")

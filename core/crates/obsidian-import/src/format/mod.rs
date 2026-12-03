@@ -1,5 +1,6 @@
 mod bitwarden;
-mod bounded;
+pub(crate) mod bounded;
+mod lenient;
 mod proton_authenticator;
 mod proton_pass;
 mod table;
@@ -7,14 +8,17 @@ mod table;
 use serde::Deserialize;
 use serde::de::IgnoredAny;
 
-use crate::{Import, ImportError, MAX_DATA_LEN, MAX_FILE_LEN};
+use crate::{Import, ImportError, MAX_DATA_LEN, MAX_FILE_LEN, export};
 
 const ZIP_MAGIC: &[u8] = b"PK\x03\x04";
 const PGP_ARMOR: &str = "-----BEGIN PGP MESSAGE-----";
 const UTF8_BOM: &[u8] = b"\xEF\xBB\xBF";
+const CBOR_MAPS: std::ops::RangeInclusive<u8> = 0xA0..=0xBF;
 
 #[derive(Deserialize)]
 struct Probe {
+    #[serde(rename = "passwordProtected")]
+    password_protected: Option<bool>,
     encrypted: Option<IgnoredAny>,
     items: Option<IgnoredAny>,
     vaults: Option<IgnoredAny>,
@@ -26,6 +30,9 @@ struct Probe {
 pub fn parse(file: &[u8], password: Option<&[u8]>) -> Result<Import, ImportError> {
     if file.len() > MAX_FILE_LEN {
         return Err(ImportError::TooLarge);
+    }
+    if file.first().is_some_and(|byte| CBOR_MAPS.contains(byte)) {
+        return export::open(file, password);
     }
     if file.starts_with(ZIP_MAGIC) {
         return proton_pass::parse_zip(file);
@@ -41,7 +48,36 @@ pub fn parse(file: &[u8], password: Option<&[u8]>) -> Result<Import, ImportError
     table::parse(text)
 }
 
-fn text(data: &[u8]) -> Result<&str, ImportError> {
+pub fn needs_password(file: &[u8]) -> bool {
+    if file.len() > MAX_FILE_LEN {
+        return false;
+    }
+    if file.first().is_some_and(|byte| CBOR_MAPS.contains(byte)) {
+        return export::decode_envelope(file).is_ok();
+    }
+    let Ok(text) = text(file) else {
+        return false;
+    };
+    if !text.trim_start().starts_with('{') {
+        return false;
+    }
+    matches!(
+        serde_json::from_str::<Probe>(text),
+        Ok(Probe {
+            password_protected: Some(true),
+            ..
+        }) | Ok(Probe {
+            vaults: None,
+            items: None,
+            entries: None,
+            salt: Some(_),
+            content: Some(_),
+            ..
+        })
+    )
+}
+
+pub(crate) fn text(data: &[u8]) -> Result<&str, ImportError> {
     if data.len() > MAX_DATA_LEN {
         return Err(ImportError::TooLarge);
     }
@@ -86,6 +122,7 @@ mod tests {
     #[test]
     fn unknown_and_hostile_inputs_fail_closed() {
         assert_eq!(parse(b"", None).err(), Some(ImportError::UnknownFormat));
+        assert_eq!(parse(b"\xA1", None).err(), Some(ImportError::Malformed));
         assert_eq!(parse(b"{}", None).err(), Some(ImportError::UnknownFormat));
         assert_eq!(parse(b"{", None).err(), Some(ImportError::Malformed));
         assert_eq!(

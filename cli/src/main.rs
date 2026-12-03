@@ -153,6 +153,7 @@ fn lock_agent(paths: &Paths) -> Result<(), CliError> {
             &Request {
                 argv: vec!["obsidian".to_owned(), "lock".to_owned()],
                 secrets: Vec::new(),
+                cwd: None,
             },
         )?;
     }
@@ -197,8 +198,13 @@ fn new_password(cli: &Cli) -> Result<Zeroizing<String>, CliError> {
 
 fn item_secrets(command: &Command) -> Result<Secrets, CliError> {
     let from_stdin = !std::io::stdin().is_terminal();
-    command
-        .secret_prompts()
+    let mut prompts = command.secret_prompts(!from_stdin);
+    if let Command::Import(args) = command
+        && commands::import::needs_password(&args.file)
+    {
+        prompts.push("Password of the file to import: ");
+    }
+    prompts
         .into_iter()
         .map(|label| prompt::secret(label, from_stdin))
         .collect()
@@ -208,6 +214,7 @@ fn request(secrets: &mut Secrets) -> Request {
     Request {
         argv: std::env::args().collect(),
         secrets: secrets.drain(..).collect(),
+        cwd: std::env::current_dir().ok(),
     }
 }
 

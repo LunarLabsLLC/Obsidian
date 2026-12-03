@@ -80,6 +80,12 @@ impl From<obsidian_model::ModelError> for CliError {
     }
 }
 
+impl From<obsidian_import::ImportError> for CliError {
+    fn from(error: obsidian_import::ImportError) -> Self {
+        Self::Invalid(error.to_string())
+    }
+}
+
 impl From<obsidian_crypto::CryptoError> for CliError {
     fn from(error: obsidian_crypto::CryptoError) -> Self {
         Self::Invalid(error.to_string())
