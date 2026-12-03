@@ -10,7 +10,7 @@ use crate::sync::server::Synced;
 use crate::transfer::import::Preview;
 use crate::vault::Session;
 use crate::vault::account::{KitView, Status};
-use crate::vault::items::{Code, Detail, ItemInput, Snapshot};
+use crate::vault::items::{Code, Detail, ItemInput, Snapshot, Version};
 
 fn file_dialog(app: &AppHandle) -> FileDialogBuilder<tauri::Wry> {
     let start = app.path().document_dir().or_else(|_| app.path().home_dir());
@@ -64,8 +64,36 @@ pub async fn create_account(
 }
 
 #[tauri::command]
-pub async fn confirm_kit(app: AppHandle) -> AppResult<()> {
-    run(app, |_, session| session.confirm_kit()).await
+pub async fn confirm_kit(app: AppHandle, local: bool) -> AppResult<()> {
+    run(app, move |_, session| session.confirm_kit(local)).await
+}
+
+#[tauri::command]
+pub async fn discard_account(app: AppHandle) -> AppResult<()> {
+    run(app, |_, session| session.discard_account()).await
+}
+
+#[tauri::command]
+pub async fn connect_server(
+    app: AppHandle,
+    server: String,
+    email: String,
+    password: Zeroizing<String>,
+) -> AppResult<()> {
+    run(app, move |_, session| {
+        session.connect_server(&server, &email, &password)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn sign_out(app: AppHandle) -> AppResult<()> {
+    observe(app, |_, session| session.sign_out()).await
+}
+
+#[tauri::command]
+pub async fn unsynced_changes(app: AppHandle) -> AppResult<Option<usize>> {
+    observe(app, |_, session| session.unsynced_changes()).await
 }
 
 #[tauri::command]
@@ -117,6 +145,20 @@ pub async fn snapshot(app: AppHandle) -> AppResult<Snapshot> {
 #[tauri::command]
 pub async fn item_detail(app: AppHandle, handle: u32) -> AppResult<Detail> {
     run(app, move |_, session| session.detail(handle)).await
+}
+
+#[tauri::command]
+pub async fn item_history(app: AppHandle, handle: u32) -> AppResult<Vec<Version>> {
+    run(app, move |_, session| session.history(handle)).await
+}
+
+#[tauri::command]
+pub async fn open_website(app: AppHandle, handle: u32, field: Option<String>) -> AppResult<()> {
+    run(app, move |_, session| {
+        let url = session.website_of(handle, field.as_deref())?;
+        open::that_detached(url).map_err(AppError::from)
+    })
+    .await
 }
 
 #[tauri::command]

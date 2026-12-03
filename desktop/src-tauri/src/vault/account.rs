@@ -182,30 +182,94 @@ impl Session {
         Ok(view)
     }
 
-    pub fn confirm_kit(&self) -> AppResult<()> {
+    pub fn confirm_kit(&self, local: bool) -> AppResult<()> {
         let mut pending = self.kit.lock().map_err(|_| AppError::Locked)?;
         let kit = pending.as_ref().ok_or(AppError::Locked)?;
         self.with(|open| {
             open.store.mark_recovery_key_displayed()?;
-            let (Some(server), Some(email)) = (&kit.server, &kit.email) else {
+            let (Some(server), Some(email), false) = (&kit.server, &kit.email, local) else {
                 return Ok(());
             };
-            let account = VaultStore::account_id(&self.store_path())?
-                .ok_or_else(|| AppError::Failed("the vault has no account".to_owned()))?;
-            let secret_key = parse_secret_key(&kit.secret_key, account, false)?;
-            let credential = AccountCredential {
-                secret_key: &secret_key,
-                password: &kit.password,
-            };
-            let (server, email) =
-                crate::sync::server::signup(&mut open.store, account, server, email, credential)?;
-            self.save_profile(&Profile {
-                email: Some(email),
-                server: Some(server),
-            })
+            let secret_key = parse_secret_key(&kit.secret_key, self.account()?, false)?;
+            self.link(open, server, email, &kit.password, &secret_key)
         })?;
         pending.take();
         Ok(())
+    }
+
+    pub fn discard_account(&self) -> AppResult<()> {
+        if self.kit.lock().map_err(|_| AppError::Locked)?.is_none() {
+            return Err(AppError::Invalid(
+                "only an account whose kit is not confirmed can be discarded".to_owned(),
+            ));
+        }
+        let account = self.account()?;
+        self.lock();
+        self.forget_device(&hex(account.0));
+        Ok(())
+    }
+
+    pub fn connect_server(&self, server: &str, email: &str, password: &str) -> AppResult<()> {
+        if self.profile().server.is_some() {
+            return Err(AppError::Invalid(
+                "this vault is already connected to a server".to_owned(),
+            ));
+        }
+        let account = self.account()?;
+        let text = self
+            .find_secret_key(&hex(account.0))
+            .ok_or(AppError::NeedsSecretKey)?;
+        let secret_key = parse_secret_key(&text, account, false)?;
+        self.with(|open| {
+            if !open.store.recovery_key_displayed() {
+                return Err(AppError::Invalid(
+                    "confirm your recovery kit before you connect to a server".to_owned(),
+                ));
+            }
+            self.link(open, server, email, password, &secret_key)
+        })
+    }
+
+    pub fn sign_out(&self) -> AppResult<()> {
+        if self.profile().server.is_none() {
+            return Err(AppError::Invalid(
+                "this vault is kept on this device only, so signing out would delete it".to_owned(),
+            ));
+        }
+        let account = self.account()?;
+        self.lock();
+        self.forget_device(&hex(account.0));
+        Ok(())
+    }
+
+    fn account(&self) -> AppResult<AccountId> {
+        VaultStore::account_id(&self.store_path())?
+            .ok_or_else(|| AppError::Failed("the vault has no account".to_owned()))
+    }
+
+    fn link(
+        &self,
+        open: &mut Open,
+        server: &str,
+        email: &str,
+        password: &str,
+        secret_key: &SecretKey,
+    ) -> AppResult<()> {
+        let credential = AccountCredential {
+            secret_key,
+            password,
+        };
+        let (server, email) = crate::sync::server::signup(
+            &mut open.store,
+            self.account()?,
+            server,
+            email,
+            credential,
+        )?;
+        self.save_profile(&Profile {
+            email: Some(email),
+            server: Some(server),
+        })
     }
 
     pub fn kit_text(&self) -> AppResult<Zeroizing<String>> {
@@ -280,7 +344,7 @@ mod tests {
         assert!(kit.secret_key.starts_with("S1-"));
         assert!(session.status().exists);
         assert_eq!(session.status().protection, "password-only");
-        session.confirm_kit().unwrap();
+        session.confirm_kit(false).unwrap();
         assert!(session.lock());
         assert_eq!(
             session.unlock("not the password at all", None),
@@ -322,5 +386,56 @@ mod tests {
             Err(AppError::Invalid(_))
         ));
         assert!(!session.store_path().exists());
+    }
+
+    #[test]
+    fn going_back_from_an_unconfirmed_kit_removes_the_new_vault() {
+        let scratch = Scratch::new("discard");
+        let session = &scratch.session;
+        session.create_account(PASSWORD, None, None).unwrap();
+        session.discard_account().unwrap();
+        assert!(!session.status().exists);
+        assert!(!session.secret_key_path().exists());
+        assert!(!session.is_unlocked());
+        session.create_account(PASSWORD, None, None).unwrap();
+        session.confirm_kit(false).unwrap();
+        assert!(matches!(
+            session.discard_account(),
+            Err(AppError::Invalid(_))
+        ));
+        assert!(session.status().exists);
+    }
+
+    #[test]
+    fn a_failed_registration_can_continue_on_this_device() {
+        let scratch = Scratch::new("unregistered");
+        let session = &scratch.session;
+        let port = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let server = format!("http://127.0.0.1:{port}");
+        session
+            .create_account(PASSWORD, Some(&server), Some("mara.demo@example.com"))
+            .unwrap();
+        assert!(session.confirm_kit(false).is_err());
+        assert!(session.kit_text().is_ok());
+        session.confirm_kit(true).unwrap();
+        assert!(session.kit_text().is_err());
+        let status = session.status();
+        assert_eq!((status.server, status.email), (None, None));
+        assert!(session.is_unlocked());
+    }
+
+    #[test]
+    fn a_vault_on_this_device_only_cannot_be_signed_out() {
+        let scratch = Scratch::new("local-sign-out");
+        let session = &scratch.session;
+        session.create_account(PASSWORD, None, None).unwrap();
+        session.confirm_kit(false).unwrap();
+        assert!(matches!(session.sign_out(), Err(AppError::Invalid(_))));
+        assert!(session.status().exists);
+        assert_eq!(session.unsynced_changes(), Ok(None));
     }
 }

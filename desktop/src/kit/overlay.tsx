@@ -270,7 +270,7 @@ function DialogView({
     holder.el = el;
     el.showModal();
     (
-      el.querySelector<HTMLElement>('[autofocus]') ??
+      el.querySelector<HTMLElement>('[autofocus], [data-autofocus]') ??
       el.querySelector<HTMLElement>(`.dialog__body :is(${FOCUSABLE})`) ??
       el.querySelector<HTMLElement>('.dialog__foot .btn--primary')
     )?.focus();

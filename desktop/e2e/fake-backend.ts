@@ -1,6 +1,19 @@
 export const MASTER_PASSWORD = ['lantern', 'quartz', 'meadow', 'otter', '41'].join('-');
 
-export function installFakeBackend(masterPassword: string) {
+export interface FakeOptions {
+  password: string;
+  exists?: boolean;
+  server?: string | null;
+  email?: string | null;
+  protection?: 'password-only' | 'keystore';
+  unlocked?: boolean;
+  unsynced?: number | null;
+  register?: 'ok' | 'unreachable';
+  items?: { kind: string; title: string; fields: { name: string; kind: string; value: string }[] }[];
+}
+
+export function installFakeBackend(options: FakeOptions) {
+  const masterPassword = options.password;
   type Field = { name: string; kind: string; value: string };
   type Item = {
     handle: number;
@@ -21,8 +34,24 @@ export function installFakeBackend(masterPassword: string) {
   const callbacks = new Map<number, (data: unknown) => void>();
   const calls: { cmd: string; args: Record<string, unknown> }[] = [];
   const items: Item[] = [];
-  let unlocked = false;
+  let unlocked = options.unlocked ?? false;
+  let exists = options.exists ?? true;
+  let server = options.server ?? null;
+  let email = options.email ?? null;
+  let pendingKit: { server: string | null; email: string | null } | null = null;
   let next = 1;
+  for (const seed of options.items ?? []) {
+    items.push({
+      ...seed,
+      handle: next++,
+      vault: 'personal',
+      favourite: false,
+      trashed: false,
+      created: 1_780_000_000,
+      updated: 1_780_000_000,
+      versions: 2
+    });
+  }
 
   const now = () => Math.floor(Date.now() / 1000);
   const fail = (code: string, message?: string): Promise<never> => Promise.reject({ code, message } as Fail);
@@ -55,13 +84,75 @@ export function installFakeBackend(masterPassword: string) {
 
   const commands: Record<string, (args: Record<string, unknown>) => unknown> = {
     status: () => ({
-      exists: true,
+      exists,
       unlocked,
-      email: null,
-      server: null,
-      protection: 'keystore',
+      email,
+      server,
+      protection: options.protection ?? 'keystore',
       autoLockMinutes: 5
     }),
+    create_account: args => {
+      exists = true;
+      unlocked = true;
+      pendingKit = { server: (args.server as string | null) ?? null, email: (args.email as string | null) ?? null };
+      return {
+        account: 'demo',
+        secretKey: 'S1-DEM0-N0TR-EA1K-EYEX-AMP1-E000-0000-0007',
+        recoveryKey: 'DEM0-REC0-VERY-KEY0-N0TR-EA1E-XAMP-1E00-0000-0000-0000-0000-0007',
+        email: pendingKit.email,
+        server: pendingKit.server
+      };
+    },
+    save_kit: () => true,
+    discard_account: () => {
+      exists = false;
+      unlocked = false;
+      pendingKit = null;
+      return null;
+    },
+    confirm_kit: args => {
+      if (!pendingKit) return fail('locked');
+      if (!args.local && pendingKit.server) {
+        if (options.register === 'unreachable') return fail('unreachable', `cannot reach ${pendingKit.server}`);
+        server = pendingKit.server;
+        email = pendingKit.email;
+      }
+      pendingKit = null;
+      return null;
+    },
+    connect_server: args => {
+      if (args.password !== masterPassword) return fail('wrong-password');
+      server = String(args.server);
+      email = String(args.email);
+      return null;
+    },
+    unsynced_changes: () => (unlocked ? (options.unsynced ?? 0) : null),
+    sign_out: () => {
+      if (!server) return fail('invalid', 'this vault is kept on this device only');
+      exists = false;
+      unlocked = false;
+      server = null;
+      email = null;
+      items.length = 0;
+      setTimeout(() => emit('locked'), 50);
+      return null;
+    },
+    import_pick: () => null,
+    sync_now: () => (server ? { server, items: items.length } : null),
+    open_website: () => null,
+    item_history: args => {
+      const item = find(args.handle);
+      if (!item) return fail('failed', 'item not found');
+      return Array.from({ length: item.versions }, (_, index) => {
+        const version = item.versions - index;
+        return {
+          saved: item.created + version,
+          created: version === 1,
+          title: false,
+          fields: version === 1 ? [] : [{ name: 'password', kind: 'hidden', change: 'changed' }]
+        };
+      });
+    },
     unlock: args => {
       if (args.password !== masterPassword) return fail('wrong-password');
       unlocked = true;
@@ -78,7 +169,7 @@ export function installFakeBackend(masterPassword: string) {
         ? {
             vaults: [{ id: 'personal', name: 'Personal', personal: true }],
             items: items.map(summary),
-            linked: false
+            linked: Boolean(server)
           }
         : fail('locked'),
     item_detail: args => {
@@ -92,7 +183,8 @@ export function installFakeBackend(masterPassword: string) {
           kind: field.kind,
           concealed: concealed.has(field.kind),
           value: concealed.has(field.kind) ? null : field.value,
-          section: null
+          section: null,
+          strength: field.name === 'password' ? 4 : null
         }))
       };
     },
@@ -187,6 +279,7 @@ export function installFakeBackend(masterPassword: string) {
   Object.assign(window, {
     __TAURI_INTERNALS__: internals,
     __TAURI_EVENT_PLUGIN_INTERNALS__: { unregisterListener: () => undefined },
-    __fakeCalls: calls
+    __fakeCalls: calls,
+    print: () => calls.push({ cmd: 'window.print', args: {} })
   });
 }

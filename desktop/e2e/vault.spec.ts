@@ -13,7 +13,7 @@ const calls = (page: Page, cmd: string) =>
   );
 
 test('unlock, add a login, copy its password and lock', async ({ page }) => {
-  await page.addInitScript(installFakeBackend, MASTER_PASSWORD);
+  await page.addInitScript(installFakeBackend, { password: MASTER_PASSWORD });
   await page.goto('/');
 
   await expect(page.getByRole('heading', { name: 'Unlock Obsidian' })).toBeVisible();

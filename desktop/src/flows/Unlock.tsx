@@ -1,8 +1,9 @@
 import { type FormEvent, useEffect, useRef, useState } from 'react';
 import { api, errorCode, errorText, type Status as VaultStatus } from '../api';
 import { FieldError, RevealInput } from '../kit/controls';
-import { Icon, Spinner, Status } from '../kit/visual';
+import { Icon, Spinner } from '../kit/visual';
 import { SecretKeyField } from './SecretKeyField';
+import { confirmSignOut } from './SignOut';
 
 type State = 'locked' | 'unlocking' | 'wrong' | 'limited' | 'key' | 'bad-key' | 'failed';
 
@@ -16,7 +17,15 @@ function host(server: string) {
   }
 }
 
-export function Unlock({ status, onUnlocked }: { status: VaultStatus; onUnlocked: () => void }) {
+export function Unlock({
+  status,
+  onUnlocked,
+  onSignedOut
+}: {
+  status: VaultStatus;
+  onUnlocked: () => void;
+  onSignedOut: () => void;
+}) {
   const [state, setState] = useState<State>('locked');
   const [password, setPassword] = useState('');
   const [secretKey, setSecretKey] = useState('');
@@ -99,11 +108,6 @@ export function Unlock({ status, onUnlocked }: { status: VaultStatus; onUnlocked
             </div>
             <h1 className="t-display">Unlock Obsidian</h1>
             <p className="c-secondary ident">{who}</p>
-            {status.protection === 'password-only' && (
-              <span>
-                <Status kind="neutral" label="Password only" />
-              </span>
-            )}
           </div>
 
           {limited && (
@@ -186,6 +190,14 @@ export function Unlock({ status, onUnlocked }: { status: VaultStatus; onUnlocked
             <p className="c-secondary t-body-sm" role="status">
               Decrypting your vault on this device.
             </p>
+          )}
+
+          {status.server && (
+            <div className="flow__links" style={{ justifyContent: 'flex-end' }}>
+              <button type="button" className="link-btn" onClick={() => void confirmSignOut(onSignedOut)}>
+                Sign out
+              </button>
+            </div>
           )}
         </form>
       </div>

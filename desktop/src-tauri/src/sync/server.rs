@@ -5,7 +5,7 @@ use obsidian_cli::net::http::{Http, refusal};
 use obsidian_sync::auth::normalize_email;
 use obsidian_sync::session::{HttpRequest, HttpResponse, Session as SyncSession, stamp};
 use obsidian_sync::{Client, RegistryResponse, RequestProof, ServerInfo, SignIn, SignInSetup};
-use obsidian_vault::{AccountCredential, Protection, Unlock, VaultStore};
+use obsidian_vault::{AccountCredential, Protection, SyncState, Unlock, VaultStore};
 use serde::Serialize;
 
 use crate::error::{AppError, AppResult};
@@ -156,7 +156,37 @@ pub fn sync(store: &mut VaultStore) -> AppResult<Synced> {
     })
 }
 
+pub fn unsynced(store: &VaultStore) -> AppResult<usize> {
+    let local = store.sync_state()?;
+    let synced = store.sync_checkpoint()?;
+    let records = |state: &SyncState, vault| {
+        state
+            .vault_snapshot(vault)
+            .map(|(_, records)| records)
+            .unwrap_or_default()
+    };
+    Ok(store
+        .vaults()
+        .into_iter()
+        .map(|(vault, _)| {
+            let known = records(&synced, vault);
+            records(&local, vault)
+                .into_iter()
+                .filter(|record| !known.contains(record))
+                .count()
+        })
+        .sum())
+}
+
 impl Session {
+    pub fn unsynced_changes(&self) -> AppResult<Option<usize>> {
+        let guard = self.guard();
+        match guard.as_ref() {
+            Some(open) if open.store.linked_server().is_some() => unsynced(&open.store).map(Some),
+            _ => Ok(None),
+        }
+    }
+
     pub fn sign_in(
         &self,
         url: &str,
@@ -332,7 +362,7 @@ mod tests {
             .create_account(PASSWORD, Some(&server.url), Some(&email))
             .unwrap();
         assert_eq!(first.session.status().server, None);
-        first.session.confirm_kit().unwrap();
+        first.session.confirm_kit(false).unwrap();
         assert_eq!(
             first.session.status().server.as_deref(),
             Some(server.url.as_str())
@@ -368,5 +398,44 @@ mod tests {
         assert_eq!(first.session.sync_now().unwrap().unwrap().items, 2);
         second.session.lock();
         second.session.unlock(PASSWORD, None).unwrap();
+    }
+
+    #[test]
+    fn a_local_vault_connects_later_and_signs_out_with_its_unsynced_count() {
+        let Some(server) = server() else {
+            return;
+        };
+        let email = format!(
+            "local-{}@example.com",
+            crate::vault::hex(obsidian_crypto::random_bytes::<16>().unwrap())
+        );
+        let local = Scratch::new("connect");
+        let session = &local.session;
+        session.create_account(PASSWORD, None, None).unwrap();
+        session.confirm_kit(false).unwrap();
+        add_login(session, "Example Travel");
+        assert_eq!(
+            session.connect_server(&server.url, &email, "a wrong password entirely"),
+            Err(crate::error::AppError::WrongPassword)
+        );
+        assert_eq!(session.status().server, None);
+        session
+            .connect_server(&server.url, &email, PASSWORD)
+            .unwrap();
+        assert_eq!(
+            session.status().server.as_deref(),
+            Some(server.url.as_str())
+        );
+        assert_eq!(session.unsynced_changes(), Ok(Some(0)));
+        add_login(session, "Example Forge");
+        assert_eq!(session.unsynced_changes(), Ok(Some(1)));
+        session.sync_now().unwrap();
+        assert_eq!(session.unsynced_changes(), Ok(Some(0)));
+        session.lock();
+        assert_eq!(session.unsynced_changes(), Ok(None));
+        session.sign_out().unwrap();
+        assert!(!session.status().exists);
+        assert!(!session.secret_key_path().exists());
+        assert_eq!(session.status().server, None);
     }
 }

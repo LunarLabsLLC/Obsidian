@@ -17,7 +17,36 @@ const SOURCES: [string, string, string][] = [
 
 const plural = (count: number, one: string, many = `${one}s`) => `${count} ${count === 1 ? one : many}`;
 
-export function ImportFlow({ onDone, skip }: { onDone: (imported: number) => void; skip: { label: string } }) {
+function Head({ page, title, children }: { page: boolean; title: string; children: React.ReactNode }) {
+  if (!page) {
+    return (
+      <div className="flow__head">
+        <h1 className="t-display">{title}</h1>
+        {children}
+      </div>
+    );
+  }
+  return (
+    <header className="page__head">
+      <span className="page__crumb">Settings › Import</span>
+      <h1 className="t-heading" tabIndex={-1}>
+        {title}
+      </h1>
+      {children}
+    </header>
+  );
+}
+
+export function ImportFlow({
+  onDone,
+  skip,
+  page = false
+}: {
+  onDone: (imported: number) => void;
+  skip: { label: string };
+  page?: boolean;
+}) {
+  const column = page ? 'page' : 'flow__col flow__col--wide';
   const [phase, setPhase] = useState<Phase>('sources');
   const [preview, setPreview] = useState<ImportPreview | null>(null);
   const [vaults, setVaults] = useState<VaultView[]>([]);
@@ -85,11 +114,10 @@ export function ImportFlow({ onDone, skip }: { onDone: (imported: number) => voi
 
   if (phase === 'password' && preview) {
     return (
-      <form className="flow__col flow__col--wide" onSubmit={unlockFile} noValidate>
-        <div className="flow__head">
-          <h1 className="t-display">Open the export</h1>
-          <p className="ident">{preview.file} · read on this device</p>
-        </div>
+      <form className={column} onSubmit={unlockFile} noValidate>
+        <Head page={page} title="Open the export">
+          <p className="ident c-secondary">{preview.file} · read on this device</p>
+        </Head>
         <div className="field">
           <label className="field__label" htmlFor="file-password">
             File password
@@ -118,11 +146,10 @@ export function ImportFlow({ onDone, skip }: { onDone: (imported: number) => voi
 
   if (phase === 'preview' && preview) {
     return (
-      <div className="flow__col flow__col--wide">
-        <div className="flow__head">
-          <h1 className="t-display">Review the import</h1>
-          <p className="ident">{preview.file} · read on this device</p>
-        </div>
+      <div className={column}>
+        <Head page={page} title="Review the import">
+          <p className="ident c-secondary">{preview.file} · read on this device</p>
+        </Head>
         {preview.kinds.length > 0 ? (
           <ul className="def-list">
             {preview.kinds.map(kind => {
@@ -213,14 +240,13 @@ export function ImportFlow({ onDone, skip }: { onDone: (imported: number) => voi
   }
 
   return (
-    <div className="flow__col flow__col--wide">
-      <div className="flow__head">
-        <h1 className="t-display">Bring your items</h1>
-        <p>
+    <div className={column}>
+      <Head page={page} title={page ? 'Import items' : 'Bring your items'}>
+        <p className={page ? 'c-secondary' : undefined}>
           Export a file from your current password manager and open it here. The file is read on this device and is not
           uploaded.
         </p>
-      </div>
+      </Head>
       <div className="source-list">
         {SOURCES.map(([name, hint, color]) => (
           <button key={name} type="button" className="source" onClick={pick}>
@@ -235,7 +261,7 @@ export function ImportFlow({ onDone, skip }: { onDone: (imported: number) => voi
       </div>
       {error && <FieldError>{error}</FieldError>}
       <div className="cluster">
-        <button type="button" className="btn btn--ghost" onClick={() => onDone(0)}>
+        <button type="button" className={page ? 'btn' : 'btn btn--ghost'} onClick={() => onDone(0)}>
           {skip.label}
         </button>
       </div>
