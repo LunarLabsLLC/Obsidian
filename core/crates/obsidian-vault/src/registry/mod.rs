@@ -712,6 +712,7 @@ impl Registry {
             } => {
                 if self.devices.contains_key(device)
                     || (*via == Via::Pairing && self.receipt_key.is_some() && encryption.is_none())
+                    || (*via == Via::Recovery && !self.is_local())
                 {
                     return Err(VaultError::InvalidField);
                 }
@@ -2820,7 +2821,7 @@ mod tests {
     }
 
     #[test]
-    fn a_pinned_registry_allows_pairing_and_recovery_signed_by_the_recovery_key() {
+    fn a_pinned_registry_allows_signed_pairing_but_refuses_recovery() {
         let keys = keys();
         let mut registry = genesis_with_recovery(&keys, LOCAL_SERVER);
         registry
@@ -2854,7 +2855,10 @@ mod tests {
                 .as_slice(),
             )
         };
-        assert!(enrol(&registry, Via::Recovery, true).is_ok());
+        assert_eq!(
+            enrol(&registry, Via::Recovery, true).err(),
+            Some(VaultError::InvalidField)
+        );
         assert_eq!(
             enrol(&registry, Via::Recovery, false).err(),
             Some(VaultError::InvalidField)
@@ -2867,8 +2871,11 @@ mod tests {
         assert!(enrol(&registry, Via::PasswordCredential, false).is_ok());
         let named = genesis_with_recovery(&keys, "https://sync.example.com");
         assert!(enrol(&named, Via::Pairing, false).is_ok());
-        assert!(enrol(&named, Via::Recovery, true).is_ok());
-        let mut recovered = registry.clone();
+        assert_eq!(
+            enrol(&named, Via::Recovery, true).err(),
+            Some(VaultError::InvalidField)
+        );
+        let mut recovered = genesis_with_recovery(&keys, LOCAL_SERVER);
         recovered
             .append(
                 EntryKind::AddDevice {

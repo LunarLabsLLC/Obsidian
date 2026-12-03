@@ -136,6 +136,21 @@ fn run(cli: &Cli) -> Result<Reply, CliError> {
                 AccountCommand::RotateSecretKey { kit_file } => {
                     commands::account::rotate_secret_key(&paths, &password, kit_file.as_deref())
                 }
+                AccountCommand::RecoveryKit { kit_file, confirm } => {
+                    let typed = match confirm {
+                        true => Some(prompt::secret("Recovery Key: ", cli.password_stdin)?),
+                        false => None,
+                    };
+                    commands::account::recovery_kit(
+                        &paths,
+                        &password,
+                        kit_file.as_deref(),
+                        typed.as_deref().map(String::as_str),
+                    )
+                }
+                AccountCommand::ReplaceRecoveryKey { kit_file } => {
+                    commands::account::replace_recovery_key(&paths, &password, kit_file.as_deref())
+                }
                 AccountCommand::RotateKeys => {
                     let recovery = prompt::secret("Recovery Key: ", cli.password_stdin)?;
                     commands::account::rotate_keys(&paths, &password, &recovery, None)

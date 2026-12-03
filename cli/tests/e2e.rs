@@ -72,8 +72,21 @@ impl Home {
         serde_json::from_str(&self.ok(&all, stdin)).unwrap()
     }
 
-    fn init(&self) -> serde_json::Value {
+    fn init_unconfirmed(&self) -> serde_json::Value {
         self.json(&["init", "--password-stdin"], &format!("{PASSWORD}\n"))
+    }
+
+    fn init(&self) -> serde_json::Value {
+        let kit = self.init_unconfirmed();
+        self.confirm_kit(kit["recovery_key"].as_str().unwrap());
+        kit
+    }
+
+    fn confirm_kit(&self, recovery_key: &str) -> Output {
+        self.run(
+            &["--password-stdin", "account", "recovery-kit", "--confirm"],
+            &format!("{PASSWORD}\n{recovery_key}\n"),
+        )
     }
 
     fn with_password(&self, args: &[&str], extra: &str) -> String {
@@ -118,9 +131,9 @@ fn mode(path: &Path) -> u32 {
 }
 
 #[test]
-fn init_shows_the_kit_once_and_keeps_the_secret_key_private() {
+fn init_shows_the_kit_until_it_is_confirmed_and_keeps_the_secret_key_private() {
     let home = Home::new();
-    let kit = home.init();
+    let kit = home.init_unconfirmed();
     let secret_key = kit["secret_key"].as_str().unwrap();
     assert!(secret_key.starts_with("S1-"));
     assert!(kit["recovery_key"].as_str().is_some());
@@ -134,6 +147,25 @@ fn init_shows_the_kit_once_and_keeps_the_secret_key_private() {
     assert_eq!(names, ["secret-key", "vault.sqlite"]);
     let again = home.run(&["init", "--password-stdin"], &format!("{PASSWORD}\n"));
     assert!(!again.status.success());
+    let recovery_key = kit["recovery_key"].as_str().unwrap();
+    let shown = home.json(
+        &["--password-stdin", "account", "recovery-kit"],
+        &format!("{PASSWORD}\n"),
+    );
+    assert_eq!(shown["recovery_key"], recovery_key);
+    assert_eq!(shown["secret_key"], secret_key);
+    let other_key = Home::new().init_unconfirmed()["recovery_key"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(!home.confirm_kit(&other_key).status.success());
+    assert!(home.confirm_kit(recovery_key).status.success());
+    let hidden = home.run(
+        &["--password-stdin", "account", "recovery-kit"],
+        &format!("{PASSWORD}\n"),
+    );
+    assert!(!hidden.status.success());
+    assert!(String::from_utf8_lossy(&hidden.stderr).contains("never shown again"));
 
     for (weak, reason) in [
         ("short pass", "shorter than 12 characters"),
@@ -1382,4 +1414,77 @@ fn a_paired_device_is_revoked_on_the_server_and_every_peer_on_sqlite() {
 #[test]
 fn a_paired_device_is_revoked_on_the_server_and_every_peer_on_postgres() {
     on_postgres(linked_device_lifecycle);
+}
+
+fn replace_recovery_key(home: &Home) -> String {
+    home.json(
+        &["--password-stdin", "account", "replace-recovery-key"],
+        &format!("{PASSWORD}\n"),
+    )["recovery_key"]
+        .as_str()
+        .unwrap()
+        .to_owned()
+}
+
+fn refused_rotation(home: &Home, recovery_key: &str) {
+    let refused = home.run(
+        &["--password-stdin", "account", "rotate-keys"],
+        &format!("{PASSWORD}\n{recovery_key}\n"),
+    );
+    assert!(!refused.status.success());
+}
+
+fn linked_recovery_key_replacement(server: &Server) {
+    let a = Home::new();
+    let kit = a.init_unconfirmed();
+    let secret_key = kit["secret_key"].as_str().unwrap().to_owned();
+    let first = kit["recovery_key"].as_str().unwrap().to_owned();
+    add_demo(&a);
+    let unconfirmed = a.run(
+        &[
+            "--password-stdin",
+            "server",
+            "signup",
+            &server.url,
+            "--email",
+            &server.email,
+        ],
+        &format!("{PASSWORD}\n"),
+    );
+    assert!(!unconfirmed.status.success());
+    assert!(String::from_utf8_lossy(&unconfirmed.stderr).contains("recovery-kit --confirm"));
+    assert!(a.confirm_kit(&first).status.success());
+
+    let offline = Home::new();
+    let offline_first = offline.init()["recovery_key"].as_str().unwrap().to_owned();
+    let offline_new = replace_recovery_key(&offline);
+    refused_rotation(&offline, &offline_first);
+    assert_eq!(rotate_keys(&offline, &offline_new)["synced"], false);
+
+    a.with_password(
+        &["server", "signup", &server.url, "--email", &server.email],
+        "",
+    );
+    let b = signed_in(server, PASSWORD, &secret_key);
+
+    let synced = replace_recovery_key(&a);
+    assert_ne!(synced, first);
+    b.with_password(&["sync"], "");
+    refused_rotation(&b, &first);
+    assert_eq!(rotate_keys(&b, &synced)["synced"], true);
+    a.with_password(&["sync"], "");
+    assert_eq!(titles(&a), titles(&b));
+    let c = signed_in(server, PASSWORD, &secret_key);
+    assert_eq!(titles(&c), titles(&a));
+    refused_rotation(&c, &first);
+}
+
+#[test]
+fn a_replaced_recovery_key_reaches_every_device_on_sqlite() {
+    linked_recovery_key_replacement(&Server::start(None));
+}
+
+#[test]
+fn a_replaced_recovery_key_reaches_every_device_on_postgres() {
+    on_postgres(linked_recovery_key_replacement);
 }

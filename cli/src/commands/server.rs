@@ -62,6 +62,7 @@ pub fn signup(
             "this vault is already linked to {server}"
         )));
     }
+    store.require_confirmed_recovery_key()?;
     let (root_key, epoch) = store.account_root_key(credential)?;
     let recovery = store.recovery_target().ok_or_else(|| {
         CliError::Invalid("this vault has no recovery key; it cannot be linked".to_owned())

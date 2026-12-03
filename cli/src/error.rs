@@ -57,6 +57,10 @@ impl From<VaultError> for CliError {
     fn from(error: VaultError) -> Self {
         match error {
             VaultError::Crypto(_) => Self::WrongCredentials,
+            VaultError::RecoveryKeyUnconfirmed => Self::Invalid(
+                "confirm the recovery kit first: run `obsidian account recovery-kit --confirm`"
+                    .to_owned(),
+            ),
             other => Self::Vault(other),
         }
     }

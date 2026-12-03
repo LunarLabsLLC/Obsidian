@@ -1503,7 +1503,7 @@ impl VaultStore {
         self.recovery_displayed
     }
 
-    pub(crate) fn require_confirmed_recovery_key(&self) -> Result<(), VaultError> {
+    pub fn require_confirmed_recovery_key(&self) -> Result<(), VaultError> {
         let unconfirmed = self.recovery_public.is_some()
             && (!self.recovery_displayed
                 || db::slot(&self.connection, RECOVERY_PENDING_SLOT)?.is_some());
@@ -2421,9 +2421,12 @@ impl VaultStore {
             .iter()
             .map(|bytes| RegistryEntry::from_cbor(bytes))
             .collect::<Result<Vec<_>, _>>()?;
-        if received.iter().any(|entry| {
+        if received.iter().enumerate().any(|(index, entry)| {
             matches!(entry.kind, EntryKind::SetRecovery { .. })
                 && entry.signer != Signer::Device(self.device)
+                && !received[index..]
+                    .iter()
+                    .any(|later| matches!(later.kind, EntryKind::Epoch { .. }))
         }) {
             return Err(VaultError::InvalidField);
         }

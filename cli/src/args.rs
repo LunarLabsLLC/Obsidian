@@ -168,6 +168,18 @@ pub enum AccountCommand {
     },
     #[command(about = "Replace the account keys on every device; needs the Recovery Key")]
     RotateKeys,
+    #[command(about = "Show the recovery kit again until it is confirmed")]
+    RecoveryKit {
+        #[arg(long, help = "Write the recovery kit to this new file (mode 0600)")]
+        kit_file: Option<std::path::PathBuf>,
+        #[arg(long, help = "Type the Recovery Key back to confirm the kit is saved")]
+        confirm: bool,
+    },
+    #[command(about = "Replace the Recovery Key on every device and print a new kit")]
+    ReplaceRecoveryKey {
+        #[arg(long, help = "Write the recovery kit to this new file (mode 0600)")]
+        kit_file: Option<std::path::PathBuf>,
+    },
 }
 
 #[derive(Subcommand)]

@@ -263,3 +263,88 @@ fn rotate_on_server(
     }
     Ok(())
 }
+
+pub fn recovery_kit(
+    paths: &Paths,
+    password: &str,
+    kit_file: Option<&std::path::Path>,
+    typed: Option<&str>,
+) -> Result<Reply, CliError> {
+    let secret_key = read_secret_key(paths)?;
+    let account = VaultStore::account_id(&paths.store())?.ok_or(CliError::NotInitialised)?;
+    let mut store = unlock(
+        paths,
+        AccountCredential {
+            secret_key: &secret_key,
+            password,
+        },
+    )?;
+    let pending = store.pending_recovery_key()?.ok_or_else(|| {
+        CliError::Invalid(
+            "the recovery kit is already confirmed and is never shown again; run `obsidian account replace-recovery-key` for a new one"
+                .to_owned(),
+        )
+    })?;
+    let Some(typed) = typed else {
+        return kit(
+            "Saved the recovery kit",
+            account,
+            &secret_key.encode(account),
+            Some(&pending.encode()),
+            kit_file,
+        );
+    };
+    let entered = RecoveryKey::parse(typed.trim())
+        .map_err(|_| CliError::Invalid("that is not a Recovery Key".to_owned()))?;
+    if entered.recovery_id() != pending.recovery_id() {
+        return Err(CliError::Invalid(
+            "that is not the Recovery Key in your kit; run `obsidian account recovery-kit` to see it again"
+                .to_owned(),
+        ));
+    }
+    store.confirm_recovery_key()?;
+    Ok(Reply::new(
+        "Confirmed the recovery kit. It is not shown again.\n".to_owned(),
+        json!({"confirmed": true}),
+    ))
+}
+
+pub fn replace_recovery_key(
+    paths: &Paths,
+    password: &str,
+    kit_file: Option<&std::path::Path>,
+) -> Result<Reply, CliError> {
+    if let Some(kit_file) = kit_file
+        && kit_file.exists()
+    {
+        return Err(CliError::Invalid(format!(
+            "{} already exists",
+            kit_file.display()
+        )));
+    }
+    let secret_key = read_secret_key(paths)?;
+    let account = VaultStore::account_id(&paths.store())?.ok_or(CliError::NotInitialised)?;
+    let credential = AccountCredential {
+        secret_key: &secret_key,
+        password,
+    };
+    let mut store = unlock(paths, credential)?;
+    let recovery_key = RecoveryKey::generate()?;
+    let rotation = Rotation {
+        recovery: RotationRecovery::Replace(&recovery_key),
+        device_key: None,
+        password: Some(RotationPassword::Account(credential)),
+    };
+    if store.linked_server().is_some() {
+        rotate_on_server(&mut store, account, credential, rotation, None)?;
+    } else {
+        store.rotate_keys(rotation)?;
+    }
+    kit(
+        "Replaced the Recovery Key on every device; the old one no longer opens this account",
+        account,
+        &secret_key.encode(account),
+        Some(&recovery_key.encode()),
+        kit_file,
+    )
+}
