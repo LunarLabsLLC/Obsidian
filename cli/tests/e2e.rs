@@ -603,7 +603,8 @@ fn two_devices_sync_through_the_server_on_postgres() {
     };
     two_devices_sync(&Server::start(Some(base.clone())));
     linked_password_change(&Server::start(Some(base.clone())));
-    linked_secret_key_rotation(&Server::start(Some(base)));
+    linked_secret_key_rotation(&Server::start(Some(base.clone())));
+    linked_key_rotation(&Server::start(Some(base)));
 }
 
 const NEW_PASSWORD: &str = "a different demo password";
@@ -816,4 +817,63 @@ fn a_linked_password_change_and_vault_reach_every_device_on_sqlite() {
 #[test]
 fn a_linked_secret_key_rotation_reaches_every_device_on_sqlite() {
     linked_secret_key_rotation(&Server::start(None));
+}
+
+fn rotate_keys(home: &Home, recovery_key: &str) -> serde_json::Value {
+    home.json(
+        &["--password-stdin", "account", "rotate-keys"],
+        &format!("{PASSWORD}\n{recovery_key}\n"),
+    )
+}
+
+fn linked_key_rotation(server: &Server) {
+    let a = Home::new();
+    let kit = a.init();
+    let secret_key = kit["secret_key"].as_str().unwrap().to_owned();
+    let recovery_key = kit["recovery_key"].as_str().unwrap().to_owned();
+    add_demo(&a);
+    a.with_password(
+        &["server", "signup", &server.url, "--email", &server.email],
+        "",
+    );
+    let b = signed_in(server, PASSWORD, &secret_key);
+    b.with_password(
+        &["item", "edit", TITLE, "--title", "canary-offline-edit-1c4f"],
+        "",
+    );
+    let refused = a.run(
+        &["--password-stdin", "account", "rotate-keys"],
+        &format!("{PASSWORD}\nnot a recovery key\n"),
+    );
+    assert!(!refused.status.success());
+    let rotated = rotate_keys(&a, &recovery_key);
+    assert_eq!(rotated["synced"], true);
+    let epoch = rotated["epoch"].as_u64().unwrap();
+    b.with_password(&["sync"], "");
+    a.with_password(&["sync"], "");
+    assert_eq!(titles(&a), titles(&b));
+    assert!(titles(&a).contains(&"canary-offline-edit-1c4f".to_owned()));
+
+    let c = signed_in(server, PASSWORD, &secret_key);
+    assert_eq!(titles(&c), titles(&a));
+
+    let again = rotate_keys(&b, &recovery_key);
+    assert_eq!(again["epoch"].as_u64().unwrap(), epoch + 1);
+    c.with_password(
+        &["item", "add", "--title", "canary-after-rotations-6e2b"],
+        "",
+    );
+    c.with_password(&["sync"], "");
+    for home in [&a, &b] {
+        home.with_password(&["sync"], "");
+        assert_eq!(titles(home), titles(&c));
+    }
+    assert!(titles(&a).contains(&"canary-after-rotations-6e2b".to_owned()));
+    let d = signed_in(server, PASSWORD, &secret_key);
+    assert_eq!(titles(&d), titles(&a));
+}
+
+#[test]
+fn a_linked_key_rotation_reaches_every_device_on_sqlite() {
+    linked_key_rotation(&Server::start(None));
 }

@@ -119,6 +119,10 @@ fn run(cli: &Cli) -> Result<Reply, CliError> {
                 AccountCommand::RotateSecretKey { kit_file } => {
                     commands::account::rotate_secret_key(&paths, &password, kit_file.as_deref())
                 }
+                AccountCommand::RotateKeys => {
+                    let recovery = prompt::secret("Recovery Key: ", cli.password_stdin)?;
+                    commands::account::rotate_keys(&paths, &password, &recovery)
+                }
             }
         }
         command => {

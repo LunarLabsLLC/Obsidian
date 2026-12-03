@@ -128,6 +128,8 @@ pub enum AccountCommand {
         #[arg(long, help = "Write the recovery kit to this new file (mode 0600)")]
         kit_file: Option<std::path::PathBuf>,
     },
+    #[command(about = "Replace the account keys on every device; needs the Recovery Key")]
+    RotateKeys,
 }
 
 #[derive(Subcommand)]
