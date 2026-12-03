@@ -4,6 +4,9 @@
 mod generate;
 #[cfg(feature = "vault")]
 mod platform;
+#[cfg(feature = "setup")]
+mod setup;
+#[cfg(feature = "strength")]
 mod strength;
 #[cfg(feature = "vault")]
 mod vault;
@@ -12,6 +15,9 @@ mod vault;
 pub use generate::{generate_passphrase, generate_password};
 #[cfg(feature = "vault")]
 pub use platform::Storage;
+#[cfg(feature = "setup")]
+pub use setup::{create_vault, password_strength};
+#[cfg(feature = "strength")]
 pub use strength::score;
 #[cfg(feature = "vault")]
-pub use vault::{Vault, create_vault, password_strength};
+pub use vault::Vault;

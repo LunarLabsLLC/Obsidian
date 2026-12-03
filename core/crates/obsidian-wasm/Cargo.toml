@@ -22,6 +22,7 @@ vault = [
   "dep:sqlite-wasm-rs",
 ]
 strength = []
+setup = ["vault", "strength"]
 
 [dependencies]
 obsidian-crypto = { version = "0.0.0", path = "../obsidian-crypto", optional = true }

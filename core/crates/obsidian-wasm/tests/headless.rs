@@ -1,4 +1,4 @@
-#![cfg(all(target_arch = "wasm32", feature = "vault"))]
+#![cfg(all(target_arch = "wasm32", feature = "setup"))]
 
 use obsidian_wasm::{
     Storage, Vault, create_vault, generate_passphrase, generate_password, password_strength,
