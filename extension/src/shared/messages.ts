@@ -8,6 +8,7 @@ export interface Candidate {
   url: string | null;
   host: string | null;
   fills: boolean;
+  exact: boolean;
   hasPassword: boolean;
   hasTotp: boolean;
 }
@@ -39,6 +40,33 @@ export interface PopupState {
   hasVault: boolean;
   unlocked: boolean;
   pending: PendingSummary | null;
+  open: { vault: string; id: string } | null;
+}
+
+export type Notice = { kind: "saved"; host: string; vault: string } | { kind: "update"; title: string };
+
+export interface ListResponse {
+  host: string | null;
+  items: Candidate[];
+  vaults: VaultInfo[];
+  recent: string[];
+  notice: Notice | null;
+  never: string | null;
+}
+
+export interface Settings {
+  lockMinutes: number;
+  clearSeconds: number | null;
+  offer: boolean;
+}
+
+export interface SettingsState {
+  unlocked: boolean;
+  hasVault: boolean;
+  settings: Settings;
+  sites: string[] | null;
+  siteCount: number;
+  vault: { added: number | null; bytes: number } | null;
 }
 
 export interface GeneratorOptions {
@@ -65,7 +93,7 @@ export interface MenuView {
   items: { id: string; title: string; username: string | null }[];
 }
 
-export type PromptState = "save" | "update" | "saved" | "updated" | "locked" | "expired";
+export type PromptState = "save" | "update" | "saved" | "updated" | "never" | "locked" | "expired";
 
 export interface PromptView {
   state: PromptState;
@@ -76,6 +104,8 @@ export interface PromptView {
   title: string;
   vaults: VaultInfo[];
   item: { title: string; username: string | null } | null;
+  site: string;
+  canOpen: boolean;
   secondsLeft: number;
 }
 
@@ -87,8 +117,12 @@ export type PopupRequest =
   | { kind: "popup:detail"; id: string; vault: string }
   | { kind: "popup:reveal"; id: string; vault: string; field: string }
   | { kind: "popup:totp"; id: string; vault: string }
-  | { kind: "popup:copied" }
+  | { kind: "popup:copied"; id?: string; vault?: string }
   | { kind: "popup:fill"; id: string; vault: string }
+  | { kind: "popup:exact"; id: string; vault: string; exact: boolean }
+  | { kind: "popup:add"; vault: string; title: string; username: string; password: string; url: string }
+  | { kind: "popup:undo" }
+  | { kind: "popup:ask-again" }
   | { kind: "generate"; options: GeneratorOptions };
 
 export type PageRequest =
@@ -107,7 +141,18 @@ export type FrameRequest =
   | { kind: "prompt:update"; token: string }
   | { kind: "prompt:undo"; token: string }
   | { kind: "prompt:dismiss"; token: string }
+  | { kind: "prompt:never"; token: string }
+  | { kind: "prompt:ask-again"; token: string }
+  | { kind: "prompt:open"; token: string }
+  | { kind: "prompt:settings" }
   | { kind: "generate"; options: GeneratorOptions };
+
+export type SettingsRequest =
+  | { kind: "settings:state" }
+  | { kind: "settings:set"; settings: Partial<Settings> }
+  | { kind: "settings:ask-again"; site: string }
+  | { kind: "settings:flush" }
+  | { kind: "settings:remove" };
 
 export type TabMessage =
   | { kind: "fill"; origin: string; username: string | null; password: string | null; fromMenu: boolean }

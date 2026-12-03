@@ -1,0 +1,299 @@
+import type { Settings, SettingsRequest, SettingsState } from "../shared/messages.ts";
+import { readStore } from "../shared/store.ts";
+import { announce, dialog, h, icon, mark } from "../shared/ui/ui.ts";
+
+const root = document.getElementById("page") as HTMLElement;
+const LOCK: [string, string][] = [
+  ["1", "1 minute"],
+  ["5", "5 minutes"],
+  ["15", "15 minutes"],
+  ["60", "1 hour"],
+  ["240", "4 hours"],
+];
+const CLEAR: [string, string][] = [
+  ["30", "After 30 seconds"],
+  ["60", "After 1 minute"],
+  ["120", "After 2 minutes"],
+  ["never", "Never"],
+];
+
+function ask<T>(request: SettingsRequest): Promise<T> {
+  return chrome.runtime.sendMessage(request);
+}
+
+const slug = (text: string) => text.replace(/\W+/g, "-").toLowerCase();
+
+const setting = (title: string, desc: string, control: HTMLElement, id?: string) =>
+  h(
+    "div",
+    { class: "setting" },
+    h(
+      "div",
+      { class: "setting__body" },
+      h(id ? "label" : "span", { class: "setting__title", for: id, text: title }),
+      h("span", { class: "setting__desc", id: id && `${id}-desc`, text: desc }),
+    ),
+    control,
+  );
+
+const group = (title: string, ...rows: HTMLElement[]) =>
+  h("section", { "aria-labelledby": `g-${slug(title)}` }, h("h2", { class: "section-head", id: `g-${slug(title)}`, text: title }), rows);
+
+function select(id: string, options: [string, string][], value: string, locked: boolean, onPick: (value: string, text: string) => void) {
+  return h(
+    "select",
+    {
+      class: "input",
+      id,
+      disabled: locked,
+      "aria-describedby": `${id}-desc`,
+      onchange: (event: Event) => {
+        const target = event.target as HTMLSelectElement;
+        onPick(target.value, target.selectedOptions[0].text);
+      },
+    },
+    options.map(([option, text]) => h("option", { value: option, selected: option === value, text })),
+  );
+}
+
+async function change(update: Partial<Settings>, said: string): Promise<void> {
+  if (await ask<boolean>({ kind: "settings:set", settings: update })) announce(said);
+  else await render();
+}
+
+function day(time: number): string {
+  return new Intl.DateTimeFormat(undefined, { day: "numeric", month: "short", year: "numeric" }).format(time);
+}
+
+function size(bytes: number): string {
+  return bytes >= 1048576 ? `${Math.round(bytes / 1048576)} MB` : `${Math.max(1, Math.round(bytes / 1024))} KB`;
+}
+
+async function download(button: HTMLButtonElement): Promise<void> {
+  button.setAttribute("aria-busy", "true");
+  button.replaceChildren(h("span", { class: "spinner" }), "Saving a copy");
+  await ask({ kind: "settings:flush" });
+  const bytes = await readStore();
+  button.removeAttribute("aria-busy");
+  button.replaceChildren(icon("action.download"), "Save a copy");
+  if (!bytes) return;
+  const name = `obsidian-vault-${new Date().toISOString().slice(0, 10)}.sqlite`;
+  const url = URL.createObjectURL(new Blob([new Uint8Array(bytes)], { type: "application/vnd.sqlite3" }));
+  h("a", { href: url, download: name }).click();
+  setTimeout(() => URL.revokeObjectURL(url), 10_000);
+  announce(`Saved ${name} to your downloads`);
+}
+
+function saveCopy(): HTMLButtonElement {
+  const button: HTMLButtonElement = h(
+    "button",
+    { type: "button", class: "btn", onclick: () => void download(button) },
+    icon("action.download"),
+    "Save a copy",
+  );
+  return button;
+}
+
+function removeDialog(): void {
+  const box = dialog(
+    "Remove the vault from this browser?",
+    h(
+      "div",
+      { class: "stack stack--16" },
+      h(
+        "ul",
+        { class: "facts" },
+        h(
+          "li",
+          null,
+          icon("action.delete"),
+          h("span", {
+            text: "This browser's encrypted copy is deleted, with every login saved in the extension since the vault was added.",
+          }),
+        ),
+        h(
+          "li",
+          null,
+          icon("field.file"),
+          h("span", { text: "The file you added it from is not changed. It does not hold the logins saved in this browser." }),
+        ),
+        h("li", null, icon("nav.settings"), h("span", { text: "The list of never-asked sites is cleared. The other settings are kept." })),
+      ),
+      h(
+        "div",
+        { class: "cluster cluster--12 cluster--wrap" },
+        h("span", { class: "c-secondary t-body-sm grow", text: "To keep those logins, save a copy first." }),
+        saveCopy(),
+      ),
+    ),
+    [
+      h("button", { type: "button", class: "btn", autofocus: true, text: "Keep the vault", onclick: () => box.close() }),
+      h("button", {
+        type: "button",
+        class: "btn btn--danger",
+        text: "Remove the vault",
+        onclick: async () => {
+          await ask({ kind: "settings:remove" });
+          box.close();
+          await render();
+          announce("Vault removed from this browser");
+          root.querySelector("h1")?.focus();
+        },
+      }),
+    ],
+  );
+}
+
+function sites(state: SettingsState): HTMLElement {
+  const count = state.siteCount;
+  if (!state.sites)
+    return h("p", { class: "ext-sites__note", text: `${count} ${count === 1 ? "site" : "sites"}. Unlock Obsidian to see or change them.` });
+  if (!state.sites.length)
+    return h("p", { class: "ext-sites__note", text: "No sites. To add one, open More options in a save prompt and choose Never ask." });
+  const list = state.sites;
+  return h(
+    "ul",
+    { class: "ext-sites", "aria-labelledby": "never-title" },
+    list.map((site, at) =>
+      h(
+        "li",
+        null,
+        h("span", { class: "ident grow truncate", text: site }),
+        h("button", {
+          type: "button",
+          class: "btn btn--quiet",
+          "aria-label": `Ask again on ${site}`,
+          text: "Ask again",
+          onclick: async () => {
+            await ask({ kind: "settings:ask-again", site });
+            await render();
+            announce(`Obsidian will offer to save on ${site} again`);
+            (
+              root.querySelectorAll<HTMLElement>(".ext-sites button")[Math.min(at, list.length - 2)] ??
+              document.getElementById("never-title")
+            )?.focus();
+          },
+        }),
+      ),
+    ),
+  );
+}
+
+function vaultRows(state: SettingsState): HTMLElement[] {
+  if (!state.vault)
+    return [
+      setting(
+        "No vault in this browser",
+        "Add your encrypted vault file to fill and save logins here.",
+        h("a", { class: "btn btn--primary", href: "setup.html" }, icon("action.import"), "Add a vault file"),
+      ),
+    ];
+  const added = state.vault.added === null ? "" : `Added ${day(state.vault.added)} · `;
+  return [
+    setting(
+      "Encrypted vault file",
+      `${added}${size(state.vault.bytes)}. Logins saved in the extension are in this copy only, until you save a copy.`,
+      saveCopy(),
+    ),
+    setting(
+      "Remove the vault from this browser",
+      "Deletes this browser's copy. The file you added it from is not changed.",
+      h("button", { type: "button", class: "btn", "aria-haspopup": "dialog", id: "remove", text: "Remove", onclick: removeDialog }),
+    ),
+  ];
+}
+
+async function render(): Promise<void> {
+  const state = await ask<SettingsState>({ kind: "settings:state" });
+  const active = document.activeElement?.id;
+  const locked = !state.unlocked;
+  const { lockMinutes, clearSeconds, offer } = state.settings;
+  root.replaceChildren(
+    ...[
+      h(
+        "header",
+        { class: "page__head" },
+        h("p", { class: "page__crumb ext-page__brand" }, mark(16), "Obsidian browser extension"),
+        h("h1", { class: "t-heading", tabindex: -1, text: "Settings" }),
+      ),
+      locked &&
+        h(
+          "div",
+          { class: "banner status--neutral", role: "status" },
+          icon("action.lock"),
+          h(
+            "span",
+            null,
+            h("strong", { text: "Obsidian is locked." }),
+            " Unlock it from the toolbar popup to change these settings. This page never asks for your master password.",
+          ),
+        ),
+      h(
+        "div",
+        null,
+        group(
+          "Locking",
+          setting(
+            "Lock after no activity",
+            "Counts time without any keyboard or pointer use on this computer. Obsidian also locks when the browser closes.",
+            select("lock", LOCK, String(lockMinutes), locked, (value, text) =>
+              change({ lockMinutes: Number(value) }, `Locks after ${text} without activity`),
+            ),
+            "lock",
+          ),
+        ),
+        group(
+          "Clipboard",
+          setting(
+            "Clear copied passwords and codes",
+            "Empties the clipboard when the time is up, even if you have copied something else since. Usernames are not cleared.",
+            select("clear", CLEAR, clearSeconds === null ? "never" : String(clearSeconds), locked, (value, text) =>
+              change(
+                { clearSeconds: value === "never" ? null : Number(value) },
+                value === "never" ? "Copied passwords are not cleared" : `Clears copied passwords ${text.toLowerCase()}`,
+              ),
+            ),
+            "clear",
+          ),
+        ),
+        h(
+          "section",
+          { "aria-labelledby": "g-saving", id: "saving" },
+          h("h2", { class: "section-head", id: "g-saving", text: "Saving logins" }),
+          setting(
+            "Offer to save and update logins",
+            "A prompt appears on the page after you sign in with a login that is new or has a changed password.",
+            h("input", {
+              id: "offer",
+              class: "switch",
+              type: "checkbox",
+              role: "switch",
+              checked: offer,
+              disabled: locked,
+              "aria-describedby": "offer-desc",
+              onchange: (event: Event) => {
+                const on = (event.target as HTMLInputElement).checked;
+                void change({ offer: on }, on ? "Save prompts on" : "Save prompts off");
+              },
+            }),
+            "offer",
+          ),
+          h("h3", { class: "ext-sites__title", id: "never-title", tabindex: -1, text: "Sites that are never asked" }),
+          sites(state),
+        ),
+        group("Vault in this browser", ...vaultRows(state)),
+      ),
+      h("p", { class: "c-tertiary t-label", text: `Obsidian browser extension ${chrome.runtime.getManifest().version}` }),
+    ].filter((node): node is HTMLElement => Boolean(node)),
+  );
+  if (active) document.getElementById(active)?.focus();
+}
+
+chrome.runtime.onMessage.addListener((message: { kind?: string }) => {
+  if (message?.kind === "state:changed" && !document.querySelector("dialog[open]")) void render();
+});
+addEventListener("focus", () => {
+  if (!document.querySelector("dialog[open]")) void render();
+});
+
+void render();

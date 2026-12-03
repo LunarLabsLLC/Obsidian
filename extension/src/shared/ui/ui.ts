@@ -177,6 +177,7 @@ export interface MenuEntry {
   label: string;
   checked?: boolean;
   leading?: Node;
+  hint?: string;
   onSelect: () => void;
 }
 
@@ -199,7 +200,12 @@ export function menu(anchor: HTMLElement, entries: MenuEntry[], label: string, a
           },
         },
         entry.leading,
-        h("span", { class: "menu__text" }, h("span", { class: "truncate", text: entry.label })),
+        h(
+          "span",
+          { class: "menu__text" },
+          h("span", { class: "truncate", text: entry.label }),
+          entry.hint && h("span", { class: "menu__hint", text: entry.hint }),
+        ),
         entry.checked !== undefined && h("span", { class: "menu__check" }, icon("action.confirm")),
       ),
     );
@@ -234,4 +240,29 @@ export function menu(anchor: HTMLElement, entries: MenuEntry[], label: string, a
 export function reportHeight(): void {
   if (parent === window) return;
   new ResizeObserver(() => parent.postMessage({ obsidianFrameHeight: document.body.offsetHeight }, "*")).observe(document.body);
+}
+
+export function dialog(title: string, body: Node, actions: Node[]): HTMLDialogElement {
+  const id = `dialog-${Math.random().toString(36).slice(2)}`;
+  const el = h(
+    "dialog",
+    { class: "dialog", "aria-labelledby": id },
+    h(
+      "div",
+      { class: "dialog__head" },
+      h("h2", { id, class: "t-title", text: title }),
+      h(
+        "button",
+        { type: "button", class: "icon-btn", "aria-label": "Close", "data-tip": "end", onclick: () => el.close() },
+        icon("action.close"),
+      ),
+    ),
+    h("div", { class: "dialog__body" }, body),
+    h("div", { class: "dialog__foot" }, actions),
+  );
+  el.addEventListener("close", () => el.remove());
+  document.body.append(el);
+  el.showModal();
+  el.querySelector<HTMLElement>("[autofocus]")?.focus();
+  return el;
 }
