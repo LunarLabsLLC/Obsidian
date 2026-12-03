@@ -39,13 +39,23 @@ impl Server {
         registry: (u64, obsidian_sync::Hash),
         vaults: Vec<ReceiptVault>,
     ) -> ServerReceipt {
+        self.receipt_at(client, registry, vaults, 100_000 + u64::from(self.next))
+    }
+
+    fn receipt_at(
+        &self,
+        client: &Client,
+        registry: (u64, obsidian_sync::Hash),
+        vaults: Vec<ReceiptVault>,
+        time: u64,
+    ) -> ServerReceipt {
         ServerReceipt::sign(
             &self.key,
             SERVER,
             client.state().account(),
             client.state().device(),
             [self.next; 16],
-            100_000 + u64::from(self.next),
+            time,
             registry,
             vaults,
         )
@@ -58,7 +68,17 @@ impl Server {
         registry: (u64, obsidian_sync::Hash),
         vaults: Vec<ReceiptVault>,
     ) -> Vec<u8> {
-        let receipt = self.receipt(client, registry, vaults);
+        self.heads_at(client, registry, vaults, 100_000 + u64::from(self.next))
+    }
+
+    fn heads_at(
+        &self,
+        client: &Client,
+        registry: (u64, obsidian_sync::Hash),
+        vaults: Vec<ReceiptVault>,
+        time: u64,
+    ) -> Vec<u8> {
+        let receipt = self.receipt_at(client, registry, vaults, time);
         HeadsResponse {
             registry: HeadRef {
                 seq: registry.0,
@@ -230,6 +250,37 @@ fn a_receipt_replay_fails_and_unchanged_heads_keep_last_synced() {
     assert_eq!(
         client.begin_pull(&store, &next, &response).err(),
         Some(SyncError::Tampered)
+    );
+}
+
+#[test]
+fn a_post_dated_receipt_is_refused_and_does_not_block_later_syncs() {
+    let (_dir, mut store, mut client, mut server, vault) = fixture();
+    let before = store.authenticated_time();
+    let registry = client.state().registry_head();
+    let request = client
+        .heads(&store.sync_signer().unwrap(), server.stamp())
+        .unwrap();
+    let year_ahead = (100 + 365 * 24 * 60 * 60) * 1000;
+    let post_dated = server.heads_at(&client, registry, vec![head(&client, vault)], year_ahead);
+    assert_eq!(
+        client.begin_pull(&store, &request, &post_dated).err(),
+        Some(SyncError::Expired)
+    );
+    assert_eq!(store.authenticated_time(), before);
+
+    let request = client
+        .heads(&store.sync_signer().unwrap(), server.stamp())
+        .unwrap();
+    let honest = server.heads(&client, registry, vec![head(&client, vault)]);
+    client
+        .begin_pull(&store, &request, &honest)
+        .unwrap()
+        .finish(&mut store)
+        .unwrap();
+    assert_eq!(
+        store.authenticated_time(),
+        Some(100_000 + u64::from(server.next))
     );
 }
 

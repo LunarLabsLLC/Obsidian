@@ -19,6 +19,8 @@ pub struct Client {
     moving_heads: Option<[ServerReceipt; 2]>,
 }
 
+const RECEIPT_AHEAD_LIMIT_SECS: u64 = 300;
+
 #[derive(Clone, Copy)]
 pub struct RequestStamp {
     pub now_secs: u64,
@@ -540,6 +542,14 @@ impl Client {
             || (request.proof.is_some() && receipt.jti != request.stamp.jti)
         {
             return Err(SyncError::Tampered);
+        }
+        let latest = request
+            .stamp
+            .now_secs
+            .saturating_add(RECEIPT_AHEAD_LIMIT_SECS)
+            .saturating_mul(1000);
+        if receipt.time > latest {
+            return Err(SyncError::Expired);
         }
         Ok(())
     }
