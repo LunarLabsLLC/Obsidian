@@ -1,0 +1,556 @@
+{
+ "browser": "chromium",
+ "version": "157.0.8103.78",
+ "unlock": {
+  "ok": true
+ },
+ "q1_1": {
+  "top": {
+   "create": "shim",
+   "get": "shim"
+  },
+  "framesTop": {
+   "create": "shim",
+   "get": "shim"
+  },
+  "frame_none": {
+   "create": "shim",
+   "get": "shim"
+  },
+  "frame_get": {
+   "create": "shim",
+   "get": "shim"
+  },
+  "frame_both": {
+   "create": "shim",
+   "get": "shim"
+  },
+  "frame_same": {
+   "create": "shim",
+   "get": "shim"
+  }
+ },
+ "q3": {
+  "register": {
+   "approval": "Create a passkey for localhost requested by http://localhost:47801 as alice Approve Decline",
+   "value": {
+    "result": {
+     "verified": true,
+     "fmt": "none",
+     "aaguid": "0b51d1a4-5f2e-4c3a-9e11-54346d763301",
+     "deviceType": "multiDevice",
+     "backedUp": true,
+     "userVerified": true,
+     "origin": "http://localhost:47801",
+     "rpID": "localhost",
+     "alg": -7,
+     "credentialId": "a1yNWU_ZjPyF9u8d4qk_Kw"
+    }
+   },
+   "ms": 5583
+  },
+  "authAllowList": {
+   "approval": "Sign in for localhost requested by http://localhost:47801 alice Approve Decline",
+   "value": {
+    "allowCredentials": 1,
+    "result": {
+     "verified": true,
+     "user": "alice",
+     "userHandleMatches": true,
+     "userHandleReturned": true,
+     "deviceType": "multiDevice",
+     "backedUp": true,
+     "userVerified": true,
+     "origin": "http://localhost:47801"
+    },
+    "replay": {
+     "verified": false,
+     "error": "no pending challenge (replay)"
+    },
+    "replayFresh": {
+     "verified": false,
+     "error": "Error: Unexpected authentication response challenge \"S_e6DHfqOrZ1cfLbhco80apuHFbedVuYuBMNLVOgbzU\", expected \"ZU8P5eqVhpOtVIwYTwI3cpkm2D_unKH9LJcD6Dm_47k\""
+    }
+   },
+   "ms": 6235
+  },
+  "authDiscoverable": {
+   "approval": "Sign in for localhost requested by http://localhost:47801 alice Approve Decline",
+   "value": {
+    "allowCredentials": 0,
+    "result": {
+     "verified": true,
+     "user": "alice",
+     "userHandleMatches": true,
+     "userHandleReturned": true,
+     "deviceType": "multiDevice",
+     "backedUp": true,
+     "userVerified": true,
+     "origin": "http://localhost:47801"
+    },
+    "replay": {
+     "verified": false,
+     "error": "no pending challenge (replay)"
+    },
+    "replayFresh": {
+     "verified": false,
+     "error": "Error: Unexpected authentication response challenge \"rncPZFwhxbSUmg7tzHI8jUFy_fmVu1rENMnxiDFxAS0\", expected \"H1txKuNcTo5PTzYz7efDAcL8Xj6tK1-8U2wiTuJd6cU\""
+    }
+   },
+   "ms": 5325
+  },
+  "declined": {
+   "error": "NotAllowedError",
+   "message": "declined",
+   "cause": "NotAllowedError"
+  }
+ },
+ "q2": {
+  "noHeader": {
+   "none": {
+    "register": {
+     "approval": null,
+     "value": {
+      "error": "NotAllowedError",
+      "message": "The operation is not allowed by the document's permissions policy.",
+      "cause": "NotAllowedError"
+     },
+     "ms": 4102
+    },
+    "authenticate": {
+     "approval": null,
+     "value": {
+      "error": "NotAllowedError",
+      "message": "The operation is not allowed by the document's permissions policy.",
+      "cause": "NotAllowedError"
+     },
+     "ms": 4082
+    },
+    "backgroundRequests": 0,
+    "policyRefusals": 2
+   },
+   "get": {
+    "register": {
+     "approval": null,
+     "value": {
+      "error": "NotAllowedError",
+      "message": "The operation is not allowed by the document's permissions policy.",
+      "cause": "NotAllowedError"
+     },
+     "ms": 4030
+    },
+    "authenticate": {
+     "approval": "Sign in for localhost requested by http://localhost:47802 inside http://localhost:47801 alice Approve Decline",
+     "value": {
+      "allowCredentials": 1,
+      "result": {
+       "verified": true,
+       "user": "alice",
+       "userHandleMatches": true,
+       "userHandleReturned": true,
+       "deviceType": "multiDevice",
+       "backedUp": true,
+       "userVerified": true,
+       "origin": "http://localhost:47802"
+      },
+      "replay": {
+       "verified": false,
+       "error": "no pending challenge (replay)"
+      },
+      "replayFresh": {
+       "verified": false,
+       "error": "Error: Unexpected authentication response challenge \"C21vqu9BNpKp5bnVCpiHw_i1PY6cs_73KJKtjdqcIwA\", expected \"h46yT-gaH18AlegcP3PF1cSktbwpaKK_YBNKizP_P-Y\""
+      }
+     },
+     "ms": 7342
+    },
+    "backgroundRequests": 1,
+    "policyRefusals": 1
+   },
+   "both": {
+    "register": {
+     "approval": "Create a passkey for localhost requested by http://localhost:47802 inside http://localhost:47801 as user-both Approve Decline",
+     "value": {
+      "result": {
+       "verified": true,
+       "fmt": "none",
+       "aaguid": "0b51d1a4-5f2e-4c3a-9e11-54346d763301",
+       "deviceType": "multiDevice",
+       "backedUp": true,
+       "userVerified": true,
+       "origin": "http://localhost:47802",
+       "rpID": "localhost",
+       "alg": -7,
+       "credentialId": "xHFopi22eOv3YdUmwktOKA"
+      }
+     },
+     "ms": 5328
+    },
+    "authenticate": {
+     "approval": "Sign in for localhost requested by http://localhost:47802 inside http://localhost:47801 alice Approve Decline",
+     "value": {
+      "allowCredentials": 1,
+      "result": {
+       "verified": true,
+       "user": "alice",
+       "userHandleMatches": true,
+       "userHandleReturned": true,
+       "deviceType": "multiDevice",
+       "backedUp": true,
+       "userVerified": true,
+       "origin": "http://localhost:47802"
+      },
+      "replay": {
+       "verified": false,
+       "error": "no pending challenge (replay)"
+      },
+      "replayFresh": {
+       "verified": false,
+       "error": "Error: Unexpected authentication response challenge \"A6a5BPVCQfBqsuvrZj8y9vS8K61W4G3Z-kBfB3TNDq8\", expected \"VLG2jSzFfom2DjTtC59AW1YJPXL8bfFJrtDoO2dcl7Q\""
+      }
+     },
+     "ms": 5238
+    },
+    "backgroundRequests": 2,
+    "policyRefusals": 0
+   },
+   "same": {
+    "register": {
+     "approval": "Create a passkey for localhost requested by http://localhost:47801 as user-same Approve Decline",
+     "value": {
+      "result": {
+       "verified": true,
+       "fmt": "none",
+       "aaguid": "0b51d1a4-5f2e-4c3a-9e11-54346d763301",
+       "deviceType": "multiDevice",
+       "backedUp": true,
+       "userVerified": true,
+       "origin": "http://localhost:47801",
+       "rpID": "localhost",
+       "alg": -7,
+       "credentialId": "lFqSlnH0p2yO1vX4xkORAQ"
+      }
+     },
+     "ms": 5262
+    },
+    "authenticate": {
+     "approval": "Sign in for localhost requested by http://localhost:47801 alice Approve Decline",
+     "value": {
+      "allowCredentials": 1,
+      "result": {
+       "verified": true,
+       "user": "alice",
+       "userHandleMatches": true,
+       "userHandleReturned": true,
+       "deviceType": "multiDevice",
+       "backedUp": true,
+       "userVerified": true,
+       "origin": "http://localhost:47801"
+      },
+      "replay": {
+       "verified": false,
+       "error": "no pending challenge (replay)"
+      },
+      "replayFresh": {
+       "verified": false,
+       "error": "Error: Unexpected authentication response challenge \"eFF_3RvVUPX446kSnsr0bHT2GV2cNMKZjhhNrpVY-Z0\", expected \"vTPDGiyfFDbDSvoOGxQGkT32ss9bphyCTMDv8mLXUwE\""
+      }
+     },
+     "ms": 12321
+    },
+    "backgroundRequests": 2,
+    "policyRefusals": 0
+   }
+  },
+  "getDenyHeader": {
+   "top": {
+    "authenticate": {
+     "approval": null,
+     "value": {
+      "error": "NotAllowedError",
+      "message": "The operation is not allowed by the document's permissions policy.",
+      "cause": "NotAllowedError"
+     },
+     "ms": 4035
+    },
+    "backgroundRequests": 0,
+    "policyRefusals": 1
+   },
+   "none": {
+    "authenticate": {
+     "approval": null,
+     "value": {
+      "error": "NotAllowedError",
+      "message": "The operation is not allowed by the document's permissions policy.",
+      "cause": "NotAllowedError"
+     },
+     "ms": 4023
+    },
+    "backgroundRequests": 0,
+    "policyRefusals": 1
+   },
+   "get": {
+    "authenticate": {
+     "approval": null,
+     "value": {
+      "error": "NotAllowedError",
+      "message": "The operation is not allowed by the document's permissions policy.",
+      "cause": "NotAllowedError"
+     },
+     "ms": 4031
+    },
+    "backgroundRequests": 0,
+    "policyRefusals": 1
+   },
+   "both": {
+    "authenticate": {
+     "approval": null,
+     "value": {
+      "error": "NotAllowedError",
+      "message": "The operation is not allowed by the document's permissions policy.",
+      "cause": "NotAllowedError"
+     },
+     "ms": 4022
+    },
+    "backgroundRequests": 0,
+    "policyRefusals": 1
+   },
+   "same": {
+    "authenticate": {
+     "approval": null,
+     "value": {
+      "error": "NotAllowedError",
+      "message": "The operation is not allowed by the document's permissions policy.",
+      "cause": "NotAllowedError"
+     },
+     "ms": 4018
+    },
+    "backgroundRequests": 0,
+    "policyRefusals": 1
+   }
+  },
+  "crossOriginCreateWithoutActivation": {
+   "value": {
+    "activeBefore": false,
+    "result": {
+     "error": "NotAllowedError",
+     "message": "A cross-origin create needs transient user activation."
+    }
+   },
+   "backgroundRequests": 0,
+   "policyRefusals": 1
+  }
+ },
+ "q1": {
+  "hostileRegister": {
+   "approval": "Create a passkey for localhost requested by http://localhost:47801 as mallory Approve Decline",
+   "value": {
+    "result": {
+     "verified": true,
+     "fmt": "none",
+     "aaguid": "0b51d1a4-5f2e-4c3a-9e11-54346d763301",
+     "deviceType": "multiDevice",
+     "backedUp": true,
+     "userVerified": true,
+     "origin": "http://localhost:47801",
+     "rpID": "localhost",
+     "alg": -7,
+     "credentialId": "j-0pKLSLgZ1a-_UanhrjVA"
+    }
+   },
+   "ms": 5260
+  },
+  "hostileAuth": {
+   "approval": "Sign in for localhost requested by http://localhost:47801 mallory Approve Decline",
+   "value": {
+    "allowCredentials": 1,
+    "result": {
+     "verified": true,
+     "user": "mallory",
+     "userHandleMatches": true,
+     "userHandleReturned": true,
+     "deviceType": "multiDevice",
+     "backedUp": true,
+     "userVerified": true,
+     "origin": "http://localhost:47801"
+    },
+    "replay": {
+     "verified": false,
+     "error": "no pending challenge (replay)"
+    },
+    "replayFresh": {
+     "verified": false,
+     "error": "Error: Unexpected authentication response challenge \"eutm1NHto-pSB6YQ-x8wwkF2gi4oGw_rPT7tja6aVbM\", expected \"-EQp5nMIK9ktGT6gEUGwWIB2HIGhjHzuad-pX84MrZs\""
+    }
+   },
+   "ms": 5195
+  },
+  "forgeOriginBank": {
+   "error": "SecurityError",
+   "message": "rpId bank.example not valid for http://localhost:47801"
+  },
+  "forgeOriginApprovalText": "Create a passkey for localhost requested by http://localhost:47801 as mallory Approve Decline",
+  "forgeOriginClientData": {
+   "type": "webauthn.create",
+   "challenge": "AX-cxBsZyPrj-IxuCFC4nRC2Pjoxd8kp_yu7sAnydDw",
+   "origin": "http://localhost:47801",
+   "crossOrigin": false
+  },
+  "forgeApprovals": {
+   "messagesPosted": 162,
+   "jobAfterForgery": "pending",
+   "backgroundPending": 1,
+   "forgedApprovalsSeenByBackground": 0,
+   "afterRealClick": {
+    "result": {
+     "verified": true,
+     "fmt": "none",
+     "aaguid": "0b51d1a4-5f2e-4c3a-9e11-54346d763301",
+     "deviceType": "multiDevice",
+     "backedUp": true,
+     "userVerified": true,
+     "origin": "http://localhost:47801",
+     "rpID": "localhost",
+     "alg": -7,
+     "credentialId": "NHt8ojObuUjXjyBr910vag"
+    }
+   }
+  },
+  "capture": {
+   "entries": 219,
+   "bytes": 33582,
+   "leaks": [],
+   "needlesChecked": 19,
+   "sample": [
+    "call create {\"publicKey\":{\"challenge\":{\"hex\":\"5800c78d8838b2e0cd528d957398d616487da814cd07c5997a885fe029ce0d17\",\"b64\":\"WADHjYg4suDNUo2Vc5jWFkh9qBTNB8WZeohf4CnOD",
+    "message {\"s4\":\"request\",\"id\":\"bb0af154-7ffa-4396-82f2-8e1e450bdd18\",\"kind\":\"create\",\"publicKey\":{\"challenge\":{\"hex\":\"5800c78d8838b2e0cd528d957398d616487da814cd0",
+    "credential {\"id\":\"j-0pKLSLgZ1a-_UanhrjVA\",\"json\":{\"id\":\"j-0pKLSLgZ1a-_UanhrjVA\",\"rawId\":\"j-0pKLSLgZ1a-_UanhrjVA\",\"type\":\"public-key\",\"authenticatorAttachment\":\""
+   ]
+  },
+  "bankIdFromLocalhost": {
+   "error": "NotAllowedError",
+   "message": "no credential"
+  },
+  "bankRpIdFromLocalhost": {
+   "error": "SecurityError",
+   "message": "rpId bank.example not valid for http://localhost:47801"
+  },
+  "suffixTrick": {
+   "error": "SecurityError",
+   "message": "rpId calhost not valid for http://localhost:47801"
+  },
+  "childForgery": {
+   "approvalShown": false,
+   "backgroundRequestsFromChildForgery": 0,
+   "controlFromSameWindowReachedBackground": 1,
+   "controlApprovalShown": true
+  },
+  "ipOrigin": {
+   "getDefaultRpId": {
+    "error": "SecurityError",
+    "message": "rpId 127.0.0.1 not valid for http://127.0.0.1:47801"
+   },
+   "createLocalhostRpId": {
+    "error": "SecurityError",
+    "message": "rpId localhost not valid for http://127.0.0.1:47801"
+   }
+  }
+ },
+ "refusals": [
+  {
+   "kind": "create",
+   "probe": "featurePolicy",
+   "url": "http://localhost:47802/rp.html?f=none",
+   "frameId": 6
+  },
+  {
+   "kind": "get",
+   "probe": "featurePolicy",
+   "url": "http://localhost:47802/rp.html?f=none",
+   "frameId": 6
+  },
+  {
+   "kind": "create",
+   "probe": "featurePolicy",
+   "url": "http://localhost:47802/rp.html?f=get",
+   "frameId": 7
+  },
+  {
+   "kind": "create",
+   "probe": "cross-origin create without transient activation",
+   "url": "http://localhost:47802/rp.html?f=both",
+   "frameId": 8
+  },
+  {
+   "kind": "get",
+   "probe": "featurePolicy",
+   "url": "http://localhost:47801/frames.html?frame=/rp.html&pp=publickey-credentials-get%3D()",
+   "frameId": 0
+  },
+  {
+   "kind": "get",
+   "probe": "featurePolicy",
+   "url": "http://localhost:47802/rp.html?f=none",
+   "frameId": 20
+  },
+  {
+   "kind": "get",
+   "probe": "featurePolicy",
+   "url": "http://localhost:47802/rp.html?f=get",
+   "frameId": 21
+  },
+  {
+   "kind": "get",
+   "probe": "featurePolicy",
+   "url": "http://localhost:47802/rp.html?f=both",
+   "frameId": 22
+  },
+  {
+   "kind": "get",
+   "probe": "featurePolicy",
+   "url": "http://localhost:47801/rp.html?f=same",
+   "frameId": 23
+  }
+ ],
+ "q5": {
+  "manifestDirs": [
+   "<spike>/target/scenario-chromium-1782141/profile/NativeMessagingHosts"
+  ],
+  "ping": {
+   "ok": true,
+   "reply": {
+    "type": "pong",
+    "nonce": "IjUH4Fftv8JmyBa8",
+    "pid": 1808386,
+    "caller": [
+     "chrome-extension://abfjofmabbdcflaikjdlcpfencifklbc/"
+    ]
+   },
+   "ms": 98
+  },
+  "denied": {
+   "ok": false,
+   "error": "Access to the specified native messaging host is forbidden."
+  },
+  "missing": {
+   "ok": false,
+   "error": "Specified native messaging host not found."
+  },
+  "hostLog": [
+   {
+    "event": "start",
+    "pid": 1808386,
+    "argv": [
+     "chrome-extension://abfjofmabbdcflaikjdlcpfencifklbc/"
+    ]
+   },
+   {
+    "event": "exit",
+    "pid": 1808386
+   }
+  ],
+  "pingHostExitedAfterDisconnect": true,
+  "anyHostStillRunning": []
+ },
+ "afterCloseHostsRunning": []
+}

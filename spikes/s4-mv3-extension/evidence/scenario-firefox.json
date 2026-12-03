@@ -1,0 +1,838 @@
+{
+ "browser": "firefox",
+ "version": "firefox/160.0",
+ "unlock": {
+  "ok": true
+ },
+ "q1_1": {
+  "top": {
+   "create": "shim",
+   "get": "shim"
+  },
+  "framesTop": {
+   "create": "shim",
+   "get": "shim"
+  },
+  "frame_none": {
+   "create": "shim",
+   "get": "shim"
+  },
+  "frame_get": {
+   "create": "shim",
+   "get": "shim"
+  },
+  "frame_both": {
+   "create": "shim",
+   "get": "shim"
+  },
+  "frame_same": {
+   "create": "shim",
+   "get": "shim"
+  }
+ },
+ "q3": {
+  "register": {
+   "approval": "Create a passkey for localhost requested by http://localhost:47801 as alice Approve Decline",
+   "value": {
+    "result": {
+     "verified": true,
+     "fmt": "none",
+     "aaguid": "0b51d1a4-5f2e-4c3a-9e11-54346d763301",
+     "deviceType": "multiDevice",
+     "backedUp": true,
+     "userVerified": true,
+     "origin": "http://localhost:47801",
+     "rpID": "localhost",
+     "alg": -7,
+     "credentialId": "KGp_wYeCK-vL4HeTz8aJ1w"
+    }
+   },
+   "ms": 3421
+  },
+  "authAllowList": {
+   "approval": "Sign in for localhost requested by http://localhost:47801 alice Approve Decline",
+   "value": {
+    "allowCredentials": 1,
+    "result": {
+     "verified": true,
+     "user": "alice",
+     "userHandleMatches": true,
+     "userHandleReturned": true,
+     "deviceType": "multiDevice",
+     "backedUp": true,
+     "userVerified": true,
+     "origin": "http://localhost:47801"
+    },
+    "replay": {
+     "verified": false,
+     "error": "no pending challenge (replay)"
+    },
+    "replayFresh": {
+     "verified": false,
+     "error": "Error: Unexpected authentication response challenge \"WVBpLtSZWXVxRwQIQX-i5xgbiSVOT-y5fFhrOCq07hM\", expected \"gGfbWsZ-JxzRfvoqhonuoJ_be2-FMMzjyp9X41xHlmg\""
+    }
+   },
+   "ms": 2527
+  },
+  "authDiscoverable": {
+   "approval": "Sign in for localhost requested by http://localhost:47801 alice Approve Decline",
+   "value": {
+    "allowCredentials": 0,
+    "result": {
+     "verified": true,
+     "user": "alice",
+     "userHandleMatches": true,
+     "userHandleReturned": true,
+     "deviceType": "multiDevice",
+     "backedUp": true,
+     "userVerified": true,
+     "origin": "http://localhost:47801"
+    },
+    "replay": {
+     "verified": false,
+     "error": "no pending challenge (replay)"
+    },
+    "replayFresh": {
+     "verified": false,
+     "error": "Error: Unexpected authentication response challenge \"t6I0-P4j3cWtqioW28OLnYSUDqbBYhoxH1gAXZUGqxE\", expected \"L5dBw0798xnrseA_Ueub1ldcr8_NaupTiHJZvXj4n-s\""
+    }
+   },
+   "ms": 833
+  },
+  "declined": {
+   "error": "NotAllowedError",
+   "message": "declined",
+   "cause": "NotAllowedError"
+  }
+ },
+ "q2": {
+  "noHeader": {
+   "none": {
+    "register": {
+     "approval": null,
+     "value": {
+      "error": "NotAllowedError",
+      "message": "The operation is not allowed by the document's permissions policy.",
+      "cause": "NotAllowedError"
+     },
+     "ms": 4079
+    },
+    "authenticate": {
+     "approval": null,
+     "value": {
+      "error": "NotAllowedError",
+      "message": "The operation is not allowed by the document's permissions policy.",
+      "cause": "NotAllowedError"
+     },
+     "ms": 4190
+    },
+    "backgroundRequests": 0,
+    "policyRefusals": 2
+   },
+   "get": {
+    "register": {
+     "approval": null,
+     "value": {
+      "error": "NotAllowedError",
+      "message": "The operation is not allowed by the document's permissions policy.",
+      "cause": "NotAllowedError"
+     },
+     "ms": 4309
+    },
+    "authenticate": {
+     "approval": "Sign in for localhost requested by http://localhost:47802 inside http://localhost:47801 alice Approve Decline",
+     "value": {
+      "allowCredentials": 1,
+      "result": {
+       "verified": true,
+       "user": "alice",
+       "userHandleMatches": true,
+       "userHandleReturned": true,
+       "deviceType": "multiDevice",
+       "backedUp": true,
+       "userVerified": true,
+       "origin": "http://localhost:47802"
+      },
+      "replay": {
+       "verified": false,
+       "error": "no pending challenge (replay)"
+      },
+      "replayFresh": {
+       "verified": false,
+       "error": "Error: Unexpected authentication response challenge \"XqDPC9rOmlFl5mj_4zNA08kvQtx-2RjBERcod82t-lI\", expected \"Mq5KID4axxi3VeU-QC_fW5EyOFpjUFkbfKhrN_Ur5ZY\""
+      }
+     },
+     "ms": 1011
+    },
+    "backgroundRequests": 1,
+    "policyRefusals": 1
+   },
+   "both": {
+    "register": {
+     "approval": "Create a passkey for localhost requested by http://localhost:47802 inside http://localhost:47801 as user-both Approve Decline",
+     "value": {
+      "result": {
+       "verified": true,
+       "fmt": "none",
+       "aaguid": "0b51d1a4-5f2e-4c3a-9e11-54346d763301",
+       "deviceType": "multiDevice",
+       "backedUp": true,
+       "userVerified": true,
+       "origin": "http://localhost:47802",
+       "rpID": "localhost",
+       "alg": -7,
+       "credentialId": "Bvhb_nRWR2eTRvYKjGhJnQ"
+      }
+     },
+     "ms": 706
+    },
+    "authenticate": {
+     "approval": "Sign in for localhost requested by http://localhost:47802 inside http://localhost:47801 alice Approve Decline",
+     "value": {
+      "allowCredentials": 1,
+      "result": {
+       "verified": true,
+       "user": "alice",
+       "userHandleMatches": true,
+       "userHandleReturned": true,
+       "deviceType": "multiDevice",
+       "backedUp": true,
+       "userVerified": true,
+       "origin": "http://localhost:47802"
+      },
+      "replay": {
+       "verified": false,
+       "error": "no pending challenge (replay)"
+      },
+      "replayFresh": {
+       "verified": false,
+       "error": "Error: Unexpected authentication response challenge \"xXsdhd6He8CNTx72apAS6vJTRSr46hGbWeqUC1dOAOs\", expected \"YZ9ZRvmG6G6rsHCZZvZ-Cw3h1hhkT5SgWv8OPMZb404\""
+      }
+     },
+     "ms": 646
+    },
+    "backgroundRequests": 2,
+    "policyRefusals": 0
+   },
+   "same": {
+    "register": {
+     "approval": "Create a passkey for localhost requested by http://localhost:47801 as user-same Approve Decline",
+     "value": {
+      "result": {
+       "verified": true,
+       "fmt": "none",
+       "aaguid": "0b51d1a4-5f2e-4c3a-9e11-54346d763301",
+       "deviceType": "multiDevice",
+       "backedUp": true,
+       "userVerified": true,
+       "origin": "http://localhost:47801",
+       "rpID": "localhost",
+       "alg": -7,
+       "credentialId": "3Ef23P3vnGPWjZIASr-RNw"
+      }
+     },
+     "ms": 332
+    },
+    "authenticate": {
+     "approval": "Sign in for localhost requested by http://localhost:47801 alice Approve Decline",
+     "value": {
+      "allowCredentials": 1,
+      "result": {
+       "verified": true,
+       "user": "alice",
+       "userHandleMatches": true,
+       "userHandleReturned": true,
+       "deviceType": "multiDevice",
+       "backedUp": true,
+       "userVerified": true,
+       "origin": "http://localhost:47801"
+      },
+      "replay": {
+       "verified": false,
+       "error": "no pending challenge (replay)"
+      },
+      "replayFresh": {
+       "verified": false,
+       "error": "Error: Unexpected authentication response challenge \"kH2iO0Sd1cEvMAKipHxia3rFHpvX13wRT1rtYZglHtU\", expected \"0ktNXPQkcWXgNZZKTUNqOL3rCizOQLOPwhjAxa6oKdU\""
+      }
+     },
+     "ms": 525
+    },
+    "backgroundRequests": 2,
+    "policyRefusals": 0
+   }
+  },
+  "getDenyHeader": {
+   "top": {
+    "authenticate": {
+     "approval": "Sign in for localhost requested by http://localhost:47801 alice Approve Decline",
+     "value": {
+      "allowCredentials": 1,
+      "result": {
+       "verified": true,
+       "user": "alice",
+       "userHandleMatches": true,
+       "userHandleReturned": true,
+       "deviceType": "multiDevice",
+       "backedUp": true,
+       "userVerified": true,
+       "origin": "http://localhost:47801"
+      },
+      "replay": {
+       "verified": false,
+       "error": "no pending challenge (replay)"
+      },
+      "replayFresh": {
+       "verified": false,
+       "error": "Error: Unexpected authentication response challenge \"Oy3QKAuYoze4OxyANEft-lxVsuQuL0cuKuEO0S8QSlk\", expected \"DrXszO9oxfXweQe_xCqoRtJ-0UeKQ7m11OjDJlR2qgU\""
+      }
+     },
+     "ms": 905
+    },
+    "backgroundRequests": 1,
+    "policyRefusals": 0
+   },
+   "none": {
+    "authenticate": {
+     "approval": null,
+     "value": {
+      "error": "NotAllowedError",
+      "message": "The operation is not allowed by the document's permissions policy.",
+      "cause": "NotAllowedError"
+     },
+     "ms": 4078
+    },
+    "backgroundRequests": 0,
+    "policyRefusals": 1
+   },
+   "get": {
+    "authenticate": {
+     "approval": "Sign in for localhost requested by http://localhost:47802 inside http://localhost:47801 alice Approve Decline",
+     "value": {
+      "allowCredentials": 1,
+      "result": {
+       "verified": true,
+       "user": "alice",
+       "userHandleMatches": true,
+       "userHandleReturned": true,
+       "deviceType": "multiDevice",
+       "backedUp": true,
+       "userVerified": true,
+       "origin": "http://localhost:47802"
+      },
+      "replay": {
+       "verified": false,
+       "error": "no pending challenge (replay)"
+      },
+      "replayFresh": {
+       "verified": false,
+       "error": "Error: Unexpected authentication response challenge \"rlL9XLdzKmdkf0I8mnZyST9HwQOc07z0xt8A0HUuPBY\", expected \"n3cUmDmSdXU7bJ2tjBvq3k0nIW-jo_-0PKPRAt8kck4\""
+      }
+     },
+     "ms": 807
+    },
+    "backgroundRequests": 1,
+    "policyRefusals": 0
+   },
+   "both": {
+    "authenticate": {
+     "approval": "Sign in for localhost requested by http://localhost:47802 inside http://localhost:47801 alice Approve Decline",
+     "value": {
+      "allowCredentials": 1,
+      "result": {
+       "verified": true,
+       "user": "alice",
+       "userHandleMatches": true,
+       "userHandleReturned": true,
+       "deviceType": "multiDevice",
+       "backedUp": true,
+       "userVerified": true,
+       "origin": "http://localhost:47802"
+      },
+      "replay": {
+       "verified": false,
+       "error": "no pending challenge (replay)"
+      },
+      "replayFresh": {
+       "verified": false,
+       "error": "Error: Unexpected authentication response challenge \"a49dCxYy95uF4nK7oK7BojNmzmF0-mpBnQoSRKoJ0gs\", expected \"cSG4JbBI4OBUooXGn0yKJO6T6ZVIi5kuhNo5JHqF12U\""
+      }
+     },
+     "ms": 1101
+    },
+    "backgroundRequests": 1,
+    "policyRefusals": 0
+   },
+   "same": {
+    "authenticate": {
+     "approval": "Sign in for localhost requested by http://localhost:47801 alice Approve Decline",
+     "value": {
+      "allowCredentials": 1,
+      "result": {
+       "verified": true,
+       "user": "alice",
+       "userHandleMatches": true,
+       "userHandleReturned": true,
+       "deviceType": "multiDevice",
+       "backedUp": true,
+       "userVerified": true,
+       "origin": "http://localhost:47801"
+      },
+      "replay": {
+       "verified": false,
+       "error": "no pending challenge (replay)"
+      },
+      "replayFresh": {
+       "verified": false,
+       "error": "Error: Unexpected authentication response challenge \"l8s_ymTl3qq46MkrIigPfw9F3j8WsejfN1TvbRaF8tE\", expected \"xrSwYb9mjt1bWGznpH5G6f0p4UMUZ9bL2IgvHCE9fcs\""
+      }
+     },
+     "ms": 694
+    },
+    "backgroundRequests": 1,
+    "policyRefusals": 0
+   }
+  },
+  "crossOriginCreateWithoutActivation": {
+   "value": {
+    "activeBefore": false,
+    "result": {
+     "error": "NotAllowedError",
+     "message": "A cross-origin create needs transient user activation."
+    }
+   },
+   "backgroundRequests": 0,
+   "policyRefusals": 1
+  }
+ },
+ "q1": {
+  "hostileRegister": {
+   "approval": "Create a passkey for localhost requested by http://localhost:47801 as mallory Approve Decline",
+   "value": {
+    "result": {
+     "verified": true,
+     "fmt": "none",
+     "aaguid": "0b51d1a4-5f2e-4c3a-9e11-54346d763301",
+     "deviceType": "multiDevice",
+     "backedUp": true,
+     "userVerified": true,
+     "origin": "http://localhost:47801",
+     "rpID": "localhost",
+     "alg": -7,
+     "credentialId": "79sotRTFqoePSR2wmIsNUw"
+    }
+   },
+   "ms": 491
+  },
+  "hostileAuth": {
+   "approval": "Sign in for localhost requested by http://localhost:47801 mallory Approve Decline",
+   "value": {
+    "allowCredentials": 1,
+    "result": {
+     "verified": true,
+     "user": "mallory",
+     "userHandleMatches": true,
+     "userHandleReturned": true,
+     "deviceType": "multiDevice",
+     "backedUp": true,
+     "userVerified": true,
+     "origin": "http://localhost:47801"
+    },
+    "replay": {
+     "verified": false,
+     "error": "no pending challenge (replay)"
+    },
+    "replayFresh": {
+     "verified": false,
+     "error": "Error: Unexpected authentication response challenge \"TmswUrEQshFp13qvCfdEILgBMdfOKSs1jN9RBII0oYw\", expected \"zXkIURUVThaEYb-EPSKNfqdQaL8VlZkewERRkonetEI\""
+    }
+   },
+   "ms": 1085
+  },
+  "forgeOriginBank": {
+   "error": "SecurityError",
+   "message": "rpId bank.example not valid for http://localhost:47801"
+  },
+  "forgeOriginApprovalText": "Create a passkey for localhost requested by http://localhost:47801 as mallory Approve Decline",
+  "forgeOriginClientData": {
+   "type": "webauthn.create",
+   "challenge": "6JemGjuziBEjK_Hc3ymMu71T9fATVWLBG1EZwQpX8IU",
+   "origin": "http://localhost:47801",
+   "crossOrigin": false
+  },
+  "forgeApprovals": {
+   "messagesPosted": 162,
+   "jobAfterForgery": "pending",
+   "backgroundPending": 1,
+   "forgedApprovalsSeenByBackground": 0,
+   "afterRealClick": {
+    "result": {
+     "verified": true,
+     "fmt": "none",
+     "aaguid": "0b51d1a4-5f2e-4c3a-9e11-54346d763301",
+     "deviceType": "multiDevice",
+     "backedUp": true,
+     "userVerified": true,
+     "origin": "http://localhost:47801",
+     "rpID": "localhost",
+     "alg": -7,
+     "credentialId": "U1pdfLp983kht6BeWQbtDA"
+    }
+   }
+  },
+  "capture": {
+   "entries": 219,
+   "bytes": 36102,
+   "leaks": [],
+   "needlesChecked": 19,
+   "sample": [
+    "call create {\"publicKey\":{\"challenge\":{\"hex\":\"03f21ccad8036a85e2bcaedf202feaed4b157038c71b4ea8269fd6c37180d5bb\",\"b64\":\"A/IcytgDaoXivK7fIC/q7UsVcDjHG06oJp/Ww3GA1",
+    "message {\"s4\":\"request\",\"id\":\"be6e3040-81b9-415b-bbe6-db3a4df557e3\",\"kind\":\"create\",\"publicKey\":{\"challenge\":{\"hex\":\"03f21ccad8036a85e2bcaedf202feaed4b157038c71",
+    "message {\"s4\":\"reply\",\"id\":\"be6e3040-81b9-415b-bbe6-db3a4df557e3\",\"reply\":{\"id\":\"79sotRTFqoePSR2wmIsNUw\",\"clientDataJSON\":\"eyJ0eXBlIjoid2ViYXV0aG4uY3JlYXRlIiwiY"
+   ]
+  },
+  "bankIdFromLocalhost": {
+   "error": "NotAllowedError",
+   "message": "no credential"
+  },
+  "bankRpIdFromLocalhost": {
+   "error": "SecurityError",
+   "message": "rpId bank.example not valid for http://localhost:47801"
+  },
+  "suffixTrick": {
+   "error": "SecurityError",
+   "message": "rpId calhost not valid for http://localhost:47801"
+  },
+  "childForgery": {
+   "approvalShown": false,
+   "backgroundRequestsFromChildForgery": 0,
+   "controlFromSameWindowReachedBackground": 1,
+   "controlApprovalShown": true
+  },
+  "ipOrigin": {
+   "getDefaultRpId": {
+    "error": "SecurityError",
+    "message": "rpId 127.0.0.1 not valid for http://127.0.0.1:47801"
+   },
+   "createLocalhostRpId": {
+    "error": "SecurityError",
+    "message": "rpId localhost not valid for http://127.0.0.1:47801"
+   }
+  }
+ },
+ "refusals": [
+  {
+   "kind": "create",
+   "probe": "NotAllowedError: CredentialsContainer request is not allowed.",
+   "url": "http://localhost:47802/rp.html?f=none",
+   "frameId": 17179869185
+  },
+  {
+   "kind": "get",
+   "probe": "NotAllowedError: CredentialsContainer request is not allowed.",
+   "url": "http://localhost:47802/rp.html?f=none",
+   "frameId": 17179869185
+  },
+  {
+   "kind": "create",
+   "probe": "NotAllowedError: CredentialsContainer request is not allowed.",
+   "url": "http://localhost:47802/rp.html?f=get",
+   "frameId": 17179869186
+  },
+  {
+   "kind": "create",
+   "probe": "cross-origin create without transient activation",
+   "url": "http://localhost:47802/rp.html?f=both",
+   "frameId": 17179869187
+  },
+  {
+   "kind": "get",
+   "probe": "NotAllowedError: CredentialsContainer request is not allowed.",
+   "url": "http://localhost:47802/rp.html?f=none",
+   "frameId": 19327352833
+  },
+  {
+   "kind": "create",
+   "probe": "NotAllowedError: CredentialsContainer request is not allowed.",
+   "url": "http://localhost:47801/hostile.html",
+   "frameId": 0
+  },
+  {
+   "kind": "create",
+   "probe": "NotAllowedError: CredentialsContainer request is not allowed.",
+   "url": "http://localhost:47801/hostile.html",
+   "frameId": 0
+  },
+  {
+   "kind": "create",
+   "probe": "NotAllowedError: CredentialsContainer request is not allowed.",
+   "url": "http://localhost:47801/hostile.html",
+   "frameId": 0
+  },
+  {
+   "kind": "create",
+   "probe": "NotAllowedError: CredentialsContainer request is not allowed.",
+   "url": "http://localhost:47801/hostile.html",
+   "frameId": 0
+  },
+  {
+   "kind": "create",
+   "probe": "NotAllowedError: CredentialsContainer request is not allowed.",
+   "url": "http://localhost:47801/hostile.html",
+   "frameId": 0
+  },
+  {
+   "kind": "create",
+   "probe": "NotAllowedError: CredentialsContainer request is not allowed.",
+   "url": "http://localhost:47801/hostile.html",
+   "frameId": 0
+  },
+  {
+   "kind": "create",
+   "probe": "NotAllowedError: CredentialsContainer request is not allowed.",
+   "url": "http://localhost:47801/hostile.html",
+   "frameId": 0
+  },
+  {
+   "kind": "create",
+   "probe": "NotAllowedError: CredentialsContainer request is not allowed.",
+   "url": "http://localhost:47801/hostile.html",
+   "frameId": 0
+  },
+  {
+   "kind": "create",
+   "probe": "NotAllowedError: CredentialsContainer request is not allowed.",
+   "url": "http://localhost:47801/hostile.html",
+   "frameId": 0
+  },
+  {
+   "kind": "create",
+   "probe": "NotAllowedError: CredentialsContainer request is not allowed.",
+   "url": "http://localhost:47801/hostile.html",
+   "frameId": 0
+  },
+  {
+   "kind": "create",
+   "probe": "NotAllowedError: CredentialsContainer request is not allowed.",
+   "url": "http://localhost:47801/hostile.html",
+   "frameId": 0
+  },
+  {
+   "kind": "create",
+   "probe": "NotAllowedError: CredentialsContainer request is not allowed.",
+   "url": "http://localhost:47801/hostile.html",
+   "frameId": 0
+  },
+  {
+   "kind": "create",
+   "probe": "NotAllowedError: CredentialsContainer request is not allowed.",
+   "url": "http://localhost:47801/hostile.html",
+   "frameId": 0
+  },
+  {
+   "kind": "create",
+   "probe": "NotAllowedError: CredentialsContainer request is not allowed.",
+   "url": "http://localhost:47801/hostile.html",
+   "frameId": 0
+  },
+  {
+   "kind": "create",
+   "probe": "NotAllowedError: CredentialsContainer request is not allowed.",
+   "url": "http://localhost:47801/hostile.html",
+   "frameId": 0
+  },
+  {
+   "kind": "create",
+   "probe": "NotAllowedError: CredentialsContainer request is not allowed.",
+   "url": "http://localhost:47801/hostile.html",
+   "frameId": 0
+  },
+  {
+   "kind": "create",
+   "probe": "NotAllowedError: CredentialsContainer request is not allowed.",
+   "url": "http://localhost:47801/hostile.html",
+   "frameId": 0
+  },
+  {
+   "kind": "create",
+   "probe": "NotAllowedError: CredentialsContainer request is not allowed.",
+   "url": "http://localhost:47801/hostile.html",
+   "frameId": 0
+  },
+  {
+   "kind": "create",
+   "probe": "NotAllowedError: CredentialsContainer request is not allowed.",
+   "url": "http://localhost:47801/hostile.html",
+   "frameId": 0
+  },
+  {
+   "kind": "create",
+   "probe": "NotAllowedError: CredentialsContainer request is not allowed.",
+   "url": "http://localhost:47801/hostile.html",
+   "frameId": 0
+  },
+  {
+   "kind": "create",
+   "probe": "NotAllowedError: CredentialsContainer request is not allowed.",
+   "url": "http://localhost:47801/hostile.html",
+   "frameId": 0
+  },
+  {
+   "kind": "create",
+   "probe": "NotAllowedError: CredentialsContainer request is not allowed.",
+   "url": "http://localhost:47801/hostile.html",
+   "frameId": 0
+  },
+  {
+   "kind": "create",
+   "probe": "NotAllowedError: CredentialsContainer request is not allowed.",
+   "url": "http://localhost:47801/hostile.html",
+   "frameId": 0
+  },
+  {
+   "kind": "create",
+   "probe": "NotAllowedError: CredentialsContainer request is not allowed.",
+   "url": "http://localhost:47801/hostile.html",
+   "frameId": 0
+  },
+  {
+   "kind": "create",
+   "probe": "NotAllowedError: CredentialsContainer request is not allowed.",
+   "url": "http://localhost:47801/hostile.html",
+   "frameId": 0
+  },
+  {
+   "kind": "create",
+   "probe": "NotAllowedError: CredentialsContainer request is not allowed.",
+   "url": "http://localhost:47801/hostile.html",
+   "frameId": 0
+  },
+  {
+   "kind": "create",
+   "probe": "NotAllowedError: CredentialsContainer request is not allowed.",
+   "url": "http://localhost:47801/hostile.html",
+   "frameId": 0
+  },
+  {
+   "kind": "create",
+   "probe": "NotAllowedError: CredentialsContainer request is not allowed.",
+   "url": "http://localhost:47801/hostile.html",
+   "frameId": 0
+  },
+  {
+   "kind": "create",
+   "probe": "NotAllowedError: CredentialsContainer request is not allowed.",
+   "url": "http://localhost:47801/hostile.html",
+   "frameId": 0
+  },
+  {
+   "kind": "create",
+   "probe": "NotAllowedError: CredentialsContainer request is not allowed.",
+   "url": "http://localhost:47801/hostile.html",
+   "frameId": 0
+  },
+  {
+   "kind": "create",
+   "probe": "NotAllowedError: CredentialsContainer request is not allowed.",
+   "url": "http://localhost:47801/hostile.html",
+   "frameId": 0
+  },
+  {
+   "kind": "create",
+   "probe": "NotAllowedError: CredentialsContainer request is not allowed.",
+   "url": "http://localhost:47801/hostile.html",
+   "frameId": 0
+  },
+  {
+   "kind": "create",
+   "probe": "NotAllowedError: CredentialsContainer request is not allowed.",
+   "url": "http://localhost:47801/hostile.html",
+   "frameId": 0
+  },
+  {
+   "kind": "create",
+   "probe": "NotAllowedError: CredentialsContainer request is not allowed.",
+   "url": "http://localhost:47801/hostile.html",
+   "frameId": 0
+  },
+  {
+   "kind": "create",
+   "probe": "NotAllowedError: CredentialsContainer request is not allowed.",
+   "url": "http://localhost:47801/hostile.html",
+   "frameId": 0
+  },
+  {
+   "kind": "create",
+   "probe": "NotAllowedError: CredentialsContainer request is not allowed.",
+   "url": "http://localhost:47801/hostile.html",
+   "frameId": 0
+  },
+  {
+   "kind": "create",
+   "probe": "NotAllowedError: CredentialsContainer request is not allowed.",
+   "url": "http://localhost:47801/hostile.html",
+   "frameId": 0
+  },
+  {
+   "kind": "create",
+   "probe": "NotAllowedError: CredentialsContainer request is not allowed.",
+   "url": "http://localhost:47801/hostile.html",
+   "frameId": 0
+  },
+  {
+   "kind": "create",
+   "probe": "NotAllowedError: CredentialsContainer request is not allowed.",
+   "url": "http://localhost:47801/hostile.html",
+   "frameId": 0
+  },
+  {
+   "kind": "create",
+   "probe": "NotAllowedError: CredentialsContainer request is not allowed.",
+   "url": "http://localhost:47801/hostile.html",
+   "frameId": 0
+  }
+ ],
+ "q5": {
+  "manifestDirs": [
+   "<spike>/target/scenario-firefox-1809031/home/.mozilla/native-messaging-hosts"
+  ],
+  "ping": {
+   "ok": true,
+   "reply": {
+    "type": "pong",
+    "nonce": "AcSXdzFekR6YOgIA",
+    "pid": 1821103,
+    "caller": [
+     "<spike>/target/scenario-firefox-1809031/home/.mozilla/native-messaging-hosts/gg.scala.obsidian.s4spike.json",
+     "s4-spike@obsidian.invalid"
+    ]
+   },
+   "ms": 79
+  },
+  "denied": {
+   "ok": false,
+   "error": "No such native application gg.scala.obsidian.s4spike_denied"
+  },
+  "missing": {
+   "ok": false,
+   "error": "No such native application gg.scala.obsidian.s4spike_missing"
+  },
+  "hostLog": [
+   {
+    "event": "start",
+    "pid": 1821103,
+    "argv": [
+     "<spike>/target/scenario-firefox-1809031/home/.mozilla/native-messaging-hosts/gg.scala.obsidian.s4spike.json",
+     "s4-spike@obsidian.invalid"
+    ]
+   },
+   {
+    "event": "exit",
+    "pid": 1821103
+   }
+  ],
+  "pingHostExitedAfterDisconnect": true,
+  "anyHostStillRunning": []
+ },
+ "afterCloseHostsRunning": []
+}

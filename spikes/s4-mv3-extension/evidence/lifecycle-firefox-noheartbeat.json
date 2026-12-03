@@ -1,0 +1,99 @@
+{
+ "idleTimeoutMs": 3000,
+ "browser": "firefox",
+ "variant": "-noheartbeat",
+ "version": "firefox/160.0",
+ "s0": {
+  "instanceId": "9e8ea697",
+  "boots": 1,
+  "memoryUnlocked": false,
+  "sessionUnlocked": false,
+  "pending": 0,
+  "nativeHeld": false
+ },
+ "s1_unlocked": {
+  "instanceId": "9e8ea697",
+  "boots": 1,
+  "memoryUnlocked": true,
+  "sessionUnlocked": true,
+  "pending": 0,
+  "nativeHeld": false
+ },
+ "s3_afterIdleWokenByContentScript": {
+  "approvalShown": true,
+  "register": true,
+  "status": {
+   "instanceId": "a34e98de",
+   "boots": 2,
+   "memoryUnlocked": false,
+   "sessionUnlocked": true,
+   "pending": 0,
+   "nativeHeld": false
+  }
+ },
+ "s4_pendingAcrossIdle": {
+  "waitedMs": 12000,
+  "before": {
+   "instanceId": "a34e98de",
+   "boots": 2,
+   "memoryUnlocked": false,
+   "sessionUnlocked": true,
+   "pending": 1,
+   "nativeHeld": false
+  },
+  "during": {
+   "instanceId": "d48f9ff3",
+   "boots": 3,
+   "memoryUnlocked": false,
+   "sessionUnlocked": true,
+   "pending": 0,
+   "nativeHeld": false
+  },
+  "page": {
+   "error": "NotAllowedError",
+   "message": "background disconnected",
+   "cause": "NotAllowedError"
+  },
+  "after": {
+   "instanceId": "d48f9ff3",
+   "boots": 3,
+   "memoryUnlocked": false,
+   "sessionUnlocked": true,
+   "pending": 0,
+   "nativeHeld": false
+  }
+ },
+ "s6_nativePortHeldAcrossIdle": {
+  "ping": true,
+  "hostPid": 1774715,
+  "before": {
+   "instanceId": "d48f9ff3",
+   "boots": 3,
+   "memoryUnlocked": false,
+   "sessionUnlocked": true,
+   "pending": 0,
+   "nativeHeld": true
+  },
+  "after": {
+   "instanceId": "d48f9ff3",
+   "boots": 3,
+   "memoryUnlocked": false,
+   "sessionUnlocked": true,
+   "pending": 0,
+   "nativeHeld": true
+  },
+  "hostEvents": [
+   "start:1774715",
+   "exit:1774715"
+  ]
+ },
+ "s7_afterBrowserRestart": {
+  "instanceId": "ae68cdfa",
+  "boots": 4,
+  "memoryUnlocked": false,
+  "sessionUnlocked": false,
+  "pending": 0,
+  "nativeHeld": false
+ },
+ "debugMessageRetries": []
+}
