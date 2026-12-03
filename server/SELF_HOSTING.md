@@ -4,6 +4,8 @@ This guide runs your own Obsidian sync server with Docker Compose: one container
 
 Obsidian is in early development. There are no published images or release binaries yet, so this guide builds the server image and the `obsidian` command-line client from source.
 
+Measured on 2026-12-03 by following this guide with the server build and container limited to 1 CPU and 1 GB of memory, and the client build to 1 CPU and 1 GB: 4 minutes 44 seconds from `git clone` to a healthy server (4 minutes 22 seconds of it building the image), and 7 minutes 50 seconds to a client signed up and synced (3 minutes 5 seconds of it building the client). Base images and crates were downloaded during the run over a fast connection.
+
 ## What you need
 
 - A Linux host with Docker Engine and Docker Compose 2.20 or newer (`docker compose version`). 1 CPU and 1 GB of memory are enough.
@@ -140,7 +142,7 @@ docker compose up -d --build
 
 ## How the container is hardened
 
-- The image is a two-stage build. The runtime stage is `gcr.io/distroless/cc-debian13:nonroot`, pinned by digest, with the server binary and nothing else: no shell and no package manager.
+- The image is a two-stage build. The runtime stage is `gcr.io/distroless/base-nossl-debian13:nonroot`, pinned by digest, plus the server binary and the `libgcc_s` runtime it links: no shell, no package manager and no OpenSSL. The server does not terminate TLS itself; the proxy does.
 - The server runs as user and group 65532, not root.
 - Compose runs it with a read-only root file system, all Linux capabilities dropped and `no-new-privileges`. It writes only to the `/data` volume and a `/tmp` tmpfs.
 - The port is published on `127.0.0.1` only. Other machines reach the server through the TLS proxy.

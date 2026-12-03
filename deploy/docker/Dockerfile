@@ -6,9 +6,12 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
     --mount=type=cache,target=/src/target,sharing=locked \
     cargo build --release --locked -p obsidian-server \
     && install -D -m 0755 target/release/obsidian-server /out/obsidian-server \
-    && install -d -m 0700 -o 65532 -g 65532 /out/data
+    && install -d -m 0700 -o 65532 -g 65532 /out/data \
+    && libgcc="/usr/lib/$(uname -m)-linux-gnu/libgcc_s.so.1" \
+    && install -D -m 0644 "$libgcc" "/out/root$libgcc"
 
-FROM gcr.io/distroless/cc-debian13:nonroot@sha256:29ee70762214fe8190cea04ef1c0a84a8365879e047ce8f911ae5a5ab2355fa2
+FROM gcr.io/distroless/base-nossl-debian13:nonroot@sha256:4006ac92504be607b70de01d1f64f38288c69fcd8faa820f6d3aed266ea32ac5
+COPY --from=build /out/root/ /
 COPY --from=build /out/obsidian-server /usr/local/bin/obsidian-server
 COPY --from=build --chown=65532:65532 /out/data /data
 ENV OBSIDIAN_DATA_DIR=/data \
