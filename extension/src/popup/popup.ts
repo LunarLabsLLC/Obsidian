@@ -9,7 +9,7 @@ import type {
   PopupState,
 } from "../shared/messages.ts";
 import { DEFAULT_GENERATOR } from "../shared/messages.ts";
-import { registrableDomain } from "../shared/site/site.ts";
+import { parseSiteUrl, registrableDomain } from "../shared/site/site.ts";
 import { announce, confirmButton, dialog, flash, h, icon, mark, menu, roving, setSecret, strength, tile } from "../shared/ui/ui.ts";
 
 const root = document.getElementById("popup") as HTMLElement;
@@ -821,8 +821,15 @@ async function renderNew(): Promise<void> {
     "p",
     { class: "field__error", id: "new-url-error", hidden: true, role: "alert" },
     icon("status.danger", 14),
-    h("span", { text: "That is not a website address Obsidian can fill on." }),
+    h("span", { text: "Enter a website address, such as example.com, or leave this empty." }),
   );
+  const hint = h("p", { class: "field__hint t-label", id: "new-url-hint" });
+  const paintHint = () => {
+    const typed = (form.querySelector("#new-url") as HTMLInputElement).value.trim();
+    const site = parseSiteUrl(typed);
+    hint.hidden = !urlError.hidden || Boolean(typed && !site);
+    hint.replaceChildren(...(site ? reach(site.host) : ["Without a website, this login is never suggested for filling."]));
+  };
   const picker = h("button", { type: "button", class: "btn btn--start btn--block", "aria-haspopup": "menu", "aria-expanded": "false" });
   const paintVault = () =>
     picker.replaceChildren(h("span", { class: "grow", text: `Save to ${vault?.name ?? ""}` }), icon("chevron.updown", 14));
@@ -874,6 +881,7 @@ async function renderNew(): Promise<void> {
         const url = form.querySelector<HTMLElement>("#new-url");
         urlError.hidden = false;
         url?.setAttribute("aria-invalid", "true");
+        paintHint();
         url?.focus();
       },
     },
@@ -897,18 +905,20 @@ async function renderNew(): Promise<void> {
           class: "input ident",
           id: "new-url",
           type: "url",
-          value: host ? `https://${host}` : "",
+          value: host ? `${response.scheme}//${host}` : "",
           autocomplete: "off",
           spellcheck: "false",
           "aria-describedby": "new-url-hint new-url-error",
+          oninput: paintHint,
         }),
-        host && h("p", { class: "field__hint t-label", id: "new-url-hint" }, reach(host)),
+        hint,
         urlError,
       ),
       response.vaults.length > 1 && picker,
     ),
     h("footer", { class: "popup__actions" }, h("button", { type: "button", class: "btn", text: "Cancel", onclick: leave }), submit),
   );
+  paintHint();
   root.replaceChildren(
     h(
       "header",

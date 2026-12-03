@@ -62,6 +62,7 @@ function isolatedEnv(dir: string): Record<string, string> {
     XDG_RUNTIME_DIR: `${dir}/home/run`,
     DBUS_SESSION_BUS_ADDRESS: "unix:path=/dev/null",
     LANG: "C.UTF-8",
+    TZ: "Asia/Tokyo",
   };
 }
 

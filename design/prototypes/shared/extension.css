@@ -107,6 +107,13 @@ html:has(body[data-autoheight]), body[data-autoheight] { height: auto; max-width
 .ext-page__brand { display: flex; align-items: center; gap: var(--space-8); }
 .ext-page__brand .mark { color: var(--color-text-primary); }
 .ext-page__icon { display: inline-block; vertical-align: -3px; }
+.ext-page__icon { outline: 1px solid var(--color-border-default); border-radius: var(--radius-sm); }
+.ext-page .setting > select:disabled {
+  padding-right: var(--space-12);
+  background-image: none;
+  color: var(--color-text-secondary);
+  opacity: 1;
+}
 .ext-page__inline { display: inline-grid; vertical-align: middle; }
 .ext-page > section > .section-head, .ext-page section:first-child > .section-head { padding-top: 0; }
 .ext-page .setting > select { flex: none; width: auto; }

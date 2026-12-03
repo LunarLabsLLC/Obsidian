@@ -1,6 +1,16 @@
+html:has(.popup) {
+  scrollbar-width: none;
+}
 body:has(.popup) {
   width: 360px;
   height: 600px;
+}
+.popup {
+  position: fixed;
+  top: 0;
+  left: 0;
+  width: 360px;
+  max-height: 600px;
 }
 .setup-page {
   min-height: 100%;

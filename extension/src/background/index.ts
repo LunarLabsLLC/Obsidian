@@ -147,6 +147,7 @@ async function onPopup(request: PopupRequest): Promise<unknown> {
       const site = pageUrl ? parseSiteUrl(pageUrl) : null;
       return {
         host: site?.host ?? null,
+        scheme: site?.scheme ?? null,
         items,
         vaults: vault.vaults(),
         recent: vault.recent(),
@@ -379,6 +380,7 @@ chrome.runtime.onConnect.addListener((port) => {
 });
 
 chrome.tabs.onRemoved.addListener((tabId) => {
+  prompts.dropTab(tabId);
   for (const [key, session] of menus) if (session.tabId === tabId) menus.delete(key);
 });
 

@@ -43,7 +43,7 @@ async function newPassword(): Promise<HTMLElement> {
       output,
       h(
         "button",
-        { type: "button", class: "icon-btn icon-btn--sm", "aria-label": "Generate another", "data-tip": "top-end", onclick: roll },
+        { type: "button", class: "icon-btn icon-btn--sm", "aria-label": "Generate another", "data-tip": "end", onclick: roll },
         icon("action.regenerate", 14),
       ),
     ),
@@ -120,7 +120,7 @@ async function render(): Promise<void> {
     body = await newPassword();
   }
   root.replaceChildren(h("h1", { class: "sr-only", text: `Obsidian for ${view.host}` }), body, footer(view.host));
-  root.querySelector<HTMLElement>(":is(button, input)")?.focus({ preventScroll: true });
+  root.querySelector<HTMLElement>(view.state === "new-password" ? ".btn--primary" : ":is(button, input)")?.focus({ preventScroll: true });
 }
 
 window.addEventListener("keydown", (event) => {

@@ -47,6 +47,7 @@ export type Notice = { kind: "saved"; host: string; vault: string } | { kind: "u
 
 export interface ListResponse {
   host: string | null;
+  scheme: string | null;
   items: Candidate[];
   vaults: VaultInfo[];
   recent: string[];
@@ -103,6 +104,7 @@ export interface PromptView {
   password: string;
   title: string;
   vaults: VaultInfo[];
+  savedTo: string;
   item: { title: string; username: string | null } | null;
   site: string;
   canOpen: boolean;
