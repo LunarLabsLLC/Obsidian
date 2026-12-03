@@ -6,7 +6,7 @@ rust-version.workspace = true
 publish.workspace = true
 
 [dependencies]
-aws-sdk-s3 = { version = "1.159.0", default-features = false, features = ["rt-tokio", "default-https-client", "behavior-version-latest"] }
+aws-sdk-s3 = { version = "1.159.0", default-features = false, features = ["rt-tokio", "default-https-client", "behavior-version-latest"], optional = true }
 axum = "0.8.9"
 data-encoding = "2.11.1"
 obsidian-account = { version = "0.0.0", path = "../core/crates/obsidian-account" }
@@ -23,11 +23,15 @@ tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", features = ["json", "env-filter"] }
 zeroize = "1.9.2"
 
+[features]
+s3 = ["dep:aws-sdk-s3"]
+
 [lints]
 workspace = true
 
 [dev-dependencies]
 http-body-util = "0.1.5"
+obsidian-server = { path = ".", features = ["s3"] }
 obsidian-model = { version = "0.0.0", path = "../core/crates/obsidian-model" }
 obsidian-otp = { version = "0.0.0", path = "../core/crates/obsidian-otp" }
 tower = "0.5.3"

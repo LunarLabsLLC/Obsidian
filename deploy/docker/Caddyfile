@@ -1,0 +1,3 @@
+{$OBSIDIAN_DOMAIN} {
+	reverse_proxy obsidian:8080
+}

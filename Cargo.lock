@@ -2565,6 +2565,7 @@ dependencies = [
  "obsidian-crypto",
  "obsidian-model",
  "obsidian-otp",
+ "obsidian-server",
  "obsidian-sync",
  "obsidian-vault",
  "rustix",

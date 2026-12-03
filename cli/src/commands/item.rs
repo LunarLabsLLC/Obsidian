@@ -317,8 +317,39 @@ fn apply_fields(
         let uri = otp_uri(&input, item.title(), account)?;
         set("totp", FieldKind::Totp, &uri.to_uri())?;
     }
+    if let Some(note) = &fields.note {
+        set("note", FieldKind::Multiline, note)?;
+    }
+    for custom in &fields.custom {
+        let (name, kind, value) = custom_field(custom)?;
+        set(name, kind, value)?;
+    }
     item.set_fields(kept)?;
     Ok(())
+}
+
+fn custom_field(input: &str) -> Result<(&str, FieldKind, &str), CliError> {
+    let invalid = || {
+        CliError::Invalid(
+            "--field takes NAME[:TYPE]=VALUE with TYPE text, url, email, phone, date, number or multiline"
+                .to_owned(),
+        )
+    };
+    let (name, value) = input.split_once('=').ok_or_else(invalid)?;
+    let (name, kind) = match name.rsplit_once(':') {
+        Some((name, kind)) => (name, FieldKind::from_name(kind)),
+        None => (name, FieldKind::Text),
+    };
+    match kind {
+        FieldKind::Text
+        | FieldKind::Url
+        | FieldKind::Email
+        | FieldKind::Phone
+        | FieldKind::Date
+        | FieldKind::Number
+        | FieldKind::Multiline => Ok((name, kind, value)),
+        _ => Err(invalid()),
+    }
 }
 
 fn otp_uri(input: &str, issuer: &str, account: String) -> Result<OtpUri, CliError> {
