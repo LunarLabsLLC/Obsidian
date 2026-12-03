@@ -21,6 +21,7 @@ use obsidian_server::api::wire::{
     LoginStartRequest, LoginStartResponse, RegisterFinishRequest, RegisterFinishResponse,
     RegisterStartRequest, RegisterStartResponse,
 };
+use obsidian_server::config::BlobBackend;
 use obsidian_server::{AppState, Config, SignupMode, router};
 use obsidian_sync::cbor::{decode_canonical, encode};
 use obsidian_sync::{HttpMethod, RequestProof};
@@ -72,6 +73,10 @@ pub fn config(dir: &Path, database_url: String, signup: SignupMode) -> Config {
         trusted_proxies: TrustedProxies::parse("127.0.0.1/32").unwrap(),
         signup,
         log_level: "info".to_owned(),
+        blobs: BlobBackend::Fs(dir.join("attachments")),
+        max_attachment_bytes: 4 * 1024 * 1024,
+        default_quota_bytes: 16 * 1024 * 1024,
+        smtp: None,
     }
 }
 

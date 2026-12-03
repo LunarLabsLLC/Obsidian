@@ -1320,6 +1320,37 @@ def check_keys_rekey_job():
     expect("keys rekey job: layout", encode(job), unhex(vectors["job_hex"]))
 
 
+def check_attachment_stream():
+    vectors = load("attachment.json")
+    label, chunk = vectors["label"], vectors["chunk_len"]
+    expect("attachment: label", label, "obsidian/v1/attachment")
+    expect("attachment: sealed chunk length", vectors["sealed_chunk_len"], chunk + 16)
+    key, prefix = unhex(vectors["key_hex"]), unhex(vectors["nonce_prefix_hex"])
+    ident = unhex(vectors["attachment_id_hex"])
+    expect("attachment: prefix length", len(prefix), 19)
+    expect("attachment: subkey", subkey(key, label), unhex(vectors["subkey_hex"]))
+    for case in vectors["cases"]:
+        name, size = case["name"], case["size"]
+        data = bytes(index % 251 for index in range(size))
+        chunks = size // chunk + 1
+        expect(f"attachment {name}: plaintext", sha256(data), unhex(case["plaintext_sha256_hex"]))
+        expect(f"attachment {name}: chunks", case["chunks"], chunks)
+        expect(f"attachment {name}: sealed length", case["sealed_len"], chunks * (chunk + 16))
+        aad = encode({"v": 1, "kind": "attachment-chunk", "label": label, "suite": 1, "chunks": chunks,
+                      "attachment": ident})
+        expect(f"attachment {name}: aad", aad, unhex(case["aad_hex"]))
+        nonces = [prefix + index.to_bytes(4, "big") + bytes([index == chunks - 1]) for index in range(chunks)]
+        expect(f"attachment {name}: nonces", [nonce.hex() for nonce in nonces], case["nonces_hex"])
+        expect(f"attachment {name}: one hash and tag per chunk",
+               (len(case["chunk_sha256_hex"]), len(case["tags_hex"])), (chunks, chunks))
+    manifest = vectors["manifest"]
+    last = vectors["cases"][-1]
+    fields = {"id": ident, "key": key, "name": manifest["name"], "size": manifest["size"],
+              "added": manifest["added"], "nonce": prefix, "sha256": unhex(last["plaintext_sha256_hex"])}
+    canonical("attachment manifest: canonical", unhex(manifest["manifest_hex"]))
+    expect("attachment manifest: layout", encode(fields), unhex(manifest["manifest_hex"]))
+
+
 def check_sync_non_canonical_cbor():
     vectors = load_sync("non-canonical-cbor.json")
     for item in vectors["valid"]:
@@ -1361,11 +1392,12 @@ def main():
     check_keys_share()
     check_keys_rekey_job()
     check_import_export()
+    check_attachment_stream()
     for failure in failures:
         print(f"mismatch: {failure}", file=sys.stderr)
     if failures:
         sys.exit(1)
-    print("vault, sync, account, model, keys and import vectors match the independent checks")
+    print("vault, sync, account, model, keys, import and attachment vectors match the independent checks")
 
 
 if __name__ == "__main__":

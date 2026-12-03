@@ -337,13 +337,38 @@ pub enum ItemCommand {
     History {
         item: String,
     },
+    #[command(about = "Encrypt a file and attach it to an item (needs a linked server)")]
+    Attach {
+        item: String,
+        file: PathBuf,
+        #[arg(long, help = "Name to store instead of the file name")]
+        name: Option<String>,
+    },
+    #[command(about = "List an item's attachments")]
+    Attachments {
+        item: String,
+    },
+    #[command(about = "Download and decrypt an attachment into a new file")]
+    Download {
+        item: String,
+        attachment: String,
+        #[arg(long, short)]
+        out: PathBuf,
+    },
+    #[command(about = "Remove an attachment from an item and delete it on the server")]
+    Detach {
+        item: String,
+        attachment: String,
+    },
 }
 
 impl Command {
     pub fn rebase(&mut self, directory: &Path) {
         match self {
             Command::Import(ImportArgs { file, .. }) => *file = directory.join(&*file),
-            Command::Export { out, .. } => *out = directory.join(&*out),
+            Command::Export { out, .. }
+            | Command::Item(ItemCommand::Attach { file: out, .. })
+            | Command::Item(ItemCommand::Download { out, .. }) => *out = directory.join(&*out),
             _ => {}
         }
     }

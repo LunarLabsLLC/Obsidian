@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 
+use obsidian_server::config::BlobBackend;
 use obsidian_server::{Config, ConfigError, SignupMode};
 
 fn load(pairs: &[(&str, &str)]) -> Result<Config, ConfigError> {
@@ -23,6 +24,42 @@ fn defaults_are_closed_signup_no_trusted_proxies_and_sqlite_in_the_data_dir() {
     assert_eq!(config.trusted_proxies, Default::default());
     assert_eq!(config.signup, SignupMode::Closed);
     assert_eq!(config.log_level, "info");
+    assert!(
+        matches!(&config.blobs, BlobBackend::Fs(path) if path.to_str() == Some("/data/attachments"))
+    );
+    assert_eq!(config.max_attachment_bytes, 100 * 1024 * 1024);
+    assert_eq!(config.default_quota_bytes, 1024 * 1024 * 1024);
+    assert!(config.smtp.is_none());
+}
+
+#[test]
+fn smtp_and_s3_secrets_stay_out_of_debug_output() {
+    let config = load(&[
+        ("OBSIDIAN_PUBLIC_URL", "https://vault.example.com"),
+        ("OBSIDIAN_BLOB_BACKEND", "s3"),
+        ("OBSIDIAN_S3_ENDPOINT", "http://127.0.0.1:9000"),
+        ("OBSIDIAN_S3_REGION", "us-east-1"),
+        ("OBSIDIAN_S3_BUCKET", "obsidian"),
+        ("OBSIDIAN_S3_ACCESS_KEY_ID", "access-canary"),
+        ("OBSIDIAN_S3_SECRET_ACCESS_KEY", "secret-canary"),
+        ("OBSIDIAN_SMTP_HOST", "mail.example.com"),
+        ("OBSIDIAN_SMTP_FROM", "Obsidian <vault@example.com>"),
+        ("OBSIDIAN_SMTP_USERNAME", "user-canary"),
+        ("OBSIDIAN_SMTP_PASSWORD", "password-canary"),
+    ])
+    .unwrap();
+    let smtp = config.smtp.as_ref().unwrap();
+    assert_eq!(smtp.port, 587);
+    assert!(smtp.require_tls);
+    let shown = format!("{config:?}");
+    for secret in [
+        "access-canary",
+        "secret-canary",
+        "user-canary",
+        "password-canary",
+    ] {
+        assert!(!shown.contains(secret), "{secret}");
+    }
 }
 
 #[test]
@@ -44,6 +81,15 @@ fn invalid_or_unimplemented_settings_stop_the_start() {
         ),
         (("OBSIDIAN_SIGNUP_MODE", "maybe"), "OBSIDIAN_SIGNUP_MODE"),
         (("OBSIDIAN_LOG_LEVEL", "loud"), "OBSIDIAN_LOG_LEVEL"),
+        (("OBSIDIAN_BLOB_BACKEND", "tape"), "OBSIDIAN_BLOB_BACKEND"),
+        (
+            ("OBSIDIAN_MAX_ATTACHMENT_MB", "0"),
+            "OBSIDIAN_MAX_ATTACHMENT_MB",
+        ),
+        (
+            ("OBSIDIAN_DEFAULT_QUOTA_MB", "lots"),
+            "OBSIDIAN_DEFAULT_QUOTA_MB",
+        ),
     ] {
         assert!(
             matches!(load(&[url, pair]), Err(ConfigError::Invalid(name)) if name == expected),
@@ -54,4 +100,39 @@ fn invalid_or_unimplemented_settings_stop_the_start() {
         load(&[url, ("OBSIDIAN_SIGNUP_MODE", "invite")]),
         Err(ConfigError::InviteSignup)
     ));
+    assert!(matches!(
+        load(&[url, ("OBSIDIAN_BLOB_BACKEND", "s3")]),
+        Err(ConfigError::Missing("OBSIDIAN_S3_ENDPOINT"))
+    ));
+    let smtp = ("OBSIDIAN_SMTP_HOST", "mail.example.com");
+    assert!(matches!(
+        load(&[url, smtp]),
+        Err(ConfigError::Missing("OBSIDIAN_SMTP_FROM"))
+    ));
+    for (pair, expected) in [
+        (
+            ("OBSIDIAN_SMTP_FROM", "not an address"),
+            "OBSIDIAN_SMTP_FROM",
+        ),
+        (
+            ("OBSIDIAN_SMTP_USERNAME", "only-a-user"),
+            "OBSIDIAN_SMTP_USERNAME",
+        ),
+        (("OBSIDIAN_SMTP_PORT", "smtp"), "OBSIDIAN_SMTP_PORT"),
+        (
+            ("OBSIDIAN_SMTP_REQUIRE_TLS", "maybe"),
+            "OBSIDIAN_SMTP_REQUIRE_TLS",
+        ),
+    ] {
+        let from = ("OBSIDIAN_SMTP_FROM", "vault@example.com");
+        let pairs = if pair.0 == from.0 {
+            vec![url, smtp, pair]
+        } else {
+            vec![url, smtp, from, pair]
+        };
+        assert!(
+            matches!(load(&pairs), Err(ConfigError::Invalid(name)) if name == expected),
+            "{pair:?}"
+        );
+    }
 }

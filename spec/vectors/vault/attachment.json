@@ -1,0 +1,99 @@
+{
+  "attachment_id_hex": "6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a",
+  "cases": [
+    {
+      "aad_hex": "a6617601646b696e64706174746163686d656e742d6368756e6b656c6162656c766f6273696469616e2f76312f6174746163686d656e7465737569746501666368756e6b73016a6174746163686d656e74506a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a",
+      "chunk_sha256_hex": [
+        "b8e15152845b9d40aaef0f99efdb01bd505f4ae89dc41afd4717a697d8f68d17"
+      ],
+      "chunks": 1,
+      "name": "empty file",
+      "nonces_hex": [
+        "505152535455565758595a5b5c5d5e5f6061620000000001"
+      ],
+      "plaintext_sha256_hex": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "sealed_len": 65552,
+      "sealed_sha256_hex": "b8e15152845b9d40aaef0f99efdb01bd505f4ae89dc41afd4717a697d8f68d17",
+      "size": 0,
+      "tags_hex": [
+        "110fc2f0705f7ea4628bad5496d28216"
+      ]
+    },
+    {
+      "aad_hex": "a6617601646b696e64706174746163686d656e742d6368756e6b656c6162656c766f6273696469616e2f76312f6174746163686d656e7465737569746501666368756e6b73016a6174746163686d656e74506a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a",
+      "chunk_sha256_hex": [
+        "fd62f4b22ce360b40eedcfca8c2cfb58a0bed2e8f580364ec9675967ff43d21e"
+      ],
+      "chunks": 1,
+      "name": "one byte short of a chunk",
+      "nonces_hex": [
+        "505152535455565758595a5b5c5d5e5f6061620000000001"
+      ],
+      "plaintext_sha256_hex": "dda402a2c028f0cbbdbc5c6ebae965eed9c75f71236e7022b0386d3455d5ae2f",
+      "sealed_len": 65552,
+      "sealed_sha256_hex": "fd62f4b22ce360b40eedcfca8c2cfb58a0bed2e8f580364ec9675967ff43d21e",
+      "size": 65535,
+      "tags_hex": [
+        "179e5ff89153b075ded17111ca9e1f9b"
+      ]
+    },
+    {
+      "aad_hex": "a6617601646b696e64706174746163686d656e742d6368756e6b656c6162656c766f6273696469616e2f76312f6174746163686d656e7465737569746501666368756e6b73026a6174746163686d656e74506a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a",
+      "chunk_sha256_hex": [
+        "ded2a78658d88fff4d7335306f7783ec28f3cc6365ec57bd3159d6abbb49f783",
+        "66b6d0d38fccf8f26d380f360804768ff42942a49abdf329cfe9a48eab3f9b38"
+      ],
+      "chunks": 2,
+      "name": "exactly one chunk",
+      "nonces_hex": [
+        "505152535455565758595a5b5c5d5e5f6061620000000000",
+        "505152535455565758595a5b5c5d5e5f6061620000000101"
+      ],
+      "plaintext_sha256_hex": "4b640d85ab3ba30fd02c9fc9db4a8928f416322ad27022ea58a65aaee68a4df2",
+      "sealed_len": 131104,
+      "sealed_sha256_hex": "7f85f578123ecbf11669bfe42e52e596e6a65c6f805764cb8951b0b12f298f7e",
+      "size": 65536,
+      "tags_hex": [
+        "85f7a190e8eb43ac27ed3c1cba8383b7",
+        "04e7c91b5f3a7ff211c2ba472711d3cb"
+      ]
+    },
+    {
+      "aad_hex": "a6617601646b696e64706174746163686d656e742d6368756e6b656c6162656c766f6273696469616e2f76312f6174746163686d656e7465737569746501666368756e6b73036a6174746163686d656e74506a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a",
+      "chunk_sha256_hex": [
+        "bd12873ee0d0df1a61364b091301bce9fba21af417076b7eacb38e44ab6b78f6",
+        "49fd71464de8cf46e861b8d3abe319442bb9e84fb9a606e5519894f26b900794",
+        "b55830de21db5e6de868e2eb94fc50169a7e175cd13a3bd376d25fc3a13d0871"
+      ],
+      "chunks": 3,
+      "name": "two chunks and a tail",
+      "nonces_hex": [
+        "505152535455565758595a5b5c5d5e5f6061620000000000",
+        "505152535455565758595a5b5c5d5e5f6061620000000100",
+        "505152535455565758595a5b5c5d5e5f6061620000000201"
+      ],
+      "plaintext_sha256_hex": "14959b78e9a3db42d9708e444df7e55a1af4584ec8b4f967b009843c3fb738d3",
+      "sealed_len": 196656,
+      "sealed_sha256_hex": "b1c6e33e65cbd351c3ca3e44529a36f38826d261736fd433921791c9788cc68a",
+      "size": 131079,
+      "tags_hex": [
+        "cc6f665801b3e6e0a8c4a2163600a65d",
+        "c34afa13ce1e09c3d2e821b7fc50502f",
+        "7de72852c6545da99d0a1551f5835807"
+      ]
+    }
+  ],
+  "chunk_len": 65536,
+  "description": "Attachment stream: STREAM (RustCrypto StreamBE32) over XChaCha20-Poly1305 under the HKDF-SHA-256 subkey obsidian/v1/attachment of the per-file attachment key. The file is padded with 0x80 then zeros to a whole number of 65536-byte chunks, so an empty file is one chunk and a file of exactly one chunk is two. Chunk i uses the nonce prefix (19 bytes) || i as a big-endian u32 || 0x01 for the last chunk else 0x00. Every chunk has the same AAD, the canonical CBOR map {v, kind, label, suite, chunks, attachment}. Byte i of each test file is i mod 251. The manifest is the canonical CBOR map stored in the item record's attachments list, sealed by the item key with the record; the server never sees it.",
+  "key_hex": "4141414141414141414141414141414141414141414141414141414141414141",
+  "label": "obsidian/v1/attachment",
+  "manifest": {
+    "added": 1764374400,
+    "manifest_hex": "a7626964506a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a636b657958204141414141414141414141414141414141414141414141414141414141414141646e616d657170617373706f7274207363616e2e7064666473697a651a000200076561646465641a692a3780656e6f6e636553505152535455565758595a5b5c5d5e5f60616266736861323536582014959b78e9a3db42d9708e444df7e55a1af4584ec8b4f967b009843c3fb738d3",
+    "name": "passport scan.pdf",
+    "size": 131079
+  },
+  "nonce_prefix_hex": "505152535455565758595a5b5c5d5e5f606162",
+  "sealed_chunk_len": 65552,
+  "subkey_hex": "a507be1078f1c23486940503fd94e98c060f8e47047ad3ef36fff28eeb84c7d3"
+}

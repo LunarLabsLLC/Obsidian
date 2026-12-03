@@ -2,6 +2,7 @@ pub mod api;
 pub mod audit;
 pub mod auth;
 pub mod config;
+pub mod mail;
 pub mod state;
 pub mod store;
 pub mod sync;

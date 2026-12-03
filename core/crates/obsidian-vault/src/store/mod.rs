@@ -2028,6 +2028,15 @@ impl VaultStore {
         )
     }
 
+    pub fn attachments_in_use(&self) -> BTreeSet<obsidian_model::AttachmentId> {
+        self.vaults
+            .values()
+            .flat_map(|state| state.entries.values())
+            .flat_map(|sealed| sealed.value.attachments())
+            .map(crate::Attachment::id)
+            .collect()
+    }
+
     pub fn trash(&self) -> Vec<(VaultId, ItemId)> {
         let mut trashed: Vec<_> = self
             .vaults

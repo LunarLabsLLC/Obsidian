@@ -17,6 +17,16 @@ Run `obsidian-server healthcheck` with the same environment to check that a runn
 | `OBSIDIAN_TRUSTED_PROXIES` | `none` | Comma-separated reverse proxy networks whose forwarded client address is trusted, or `none` |
 | `OBSIDIAN_SIGNUP_MODE` | `closed` | `open` or `closed` |
 | `OBSIDIAN_LOG_LEVEL` | `info` | `error`, `warn`, `info`, `debug` or `trace` |
+| `OBSIDIAN_BLOB_BACKEND` | `fs` | Where encrypted attachments live: `fs` or `s3` (`s3` needs a server built with `--features s3`) |
+| `OBSIDIAN_BLOB_PATH` | `$OBSIDIAN_DATA_DIR/attachments` | Attachment directory for the `fs` backend |
+| `OBSIDIAN_S3_ENDPOINT`, `OBSIDIAN_S3_REGION`, `OBSIDIAN_S3_BUCKET`, `OBSIDIAN_S3_ACCESS_KEY_ID`, `OBSIDIAN_S3_SECRET_ACCESS_KEY` | required for `s3` | S3-compatible bucket for attachments |
+| `OBSIDIAN_MAX_ATTACHMENT_MB` | `100` | Largest attachment a client may upload, in MiB |
+| `OBSIDIAN_DEFAULT_QUOTA_MB` | `1024` | Storage quota of a new sync account, in MiB, shared by vault data and attachments |
+| `OBSIDIAN_SMTP_HOST` | unset | SMTP relay for account notices; mail is off when unset |
+| `OBSIDIAN_SMTP_PORT` | `587` | SMTP port; `465` uses implicit TLS, any other port STARTTLS |
+| `OBSIDIAN_SMTP_FROM` | required with SMTP | Sender address |
+| `OBSIDIAN_SMTP_USERNAME`, `OBSIDIAN_SMTP_PASSWORD` | unset | SMTP login, both or neither |
+| `OBSIDIAN_SMTP_REQUIRE_TLS` | `true` | `false` sends without TLS, for a relay on the same host only |
 
 ## Database
 

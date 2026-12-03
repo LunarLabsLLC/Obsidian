@@ -30,6 +30,8 @@ pub enum Event {
     RecoveryStarted,
     RecoveryCancelled,
     RecoveryReleased,
+    AttachmentStored,
+    AttachmentDeleted,
 }
 
 impl Event {
@@ -48,6 +50,8 @@ impl Event {
             Self::RecoveryStarted => "recovery.started",
             Self::RecoveryCancelled => "recovery.cancelled",
             Self::RecoveryReleased => "recovery.released",
+            Self::AttachmentStored => "attachment.stored",
+            Self::AttachmentDeleted => "attachment.deleted",
         }
     }
 }

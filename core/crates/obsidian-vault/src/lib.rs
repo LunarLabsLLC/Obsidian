@@ -25,9 +25,11 @@ pub use keys::{
     WrappedKey, normalize_password, password_strength,
 };
 pub use model::{
-    Folder, MAX_HISTORY, MAX_LIST_LEN, MAX_RECORD_LEN, MAX_VAULT_ITEMS, Record, RecordEdit,
-    Revision, Vault, VaultKind, otp_item,
+    ATTACHMENT_LABEL, Attachment, CHUNK_LEN, Folder, MAX_ATTACHMENT_LEN, MAX_ATTACHMENTS,
+    MAX_HISTORY, MAX_LIST_LEN, MAX_RECORD_LEN, MAX_VAULT_ITEMS, Record, RecordEdit, Revision,
+    SEALED_CHUNK_LEN, Vault, VaultKind, chunk_count, otp_item, sealed_len,
 };
+pub use obsidian_model::AttachmentId;
 pub use receipt::{
     CounterDrift, JTI_LEN, MAX_RECEIPT_LEN, RECEIPT_LABEL, Receipt, Receipt as ServerReceipt,
     ReceiptVault, counter_drift,
