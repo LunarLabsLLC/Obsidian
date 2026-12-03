@@ -13,7 +13,7 @@ use anchor::AnchorHandle;
 pub use anchor::{AnchorStamp, AnchorWarning, FreshnessAnchor};
 
 use std::cell::Cell;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::Arc;
 
@@ -21,7 +21,6 @@ use obsidian_crypto::{
     Argon2Profile, CryptoError, DeviceWrappingKey, Nonce, Purpose, RecoveryKey, SealingKey,
     SealingPublicKey, SigningKey, SubKey, Suite, SymmetricKey, VerifyingKey, sha256,
 };
-use obsidian_otp::{OtpKind, OtpUri};
 use rusqlite::Connection;
 
 use serde_bytes::ByteArray;
@@ -35,11 +34,10 @@ use crate::commit::{
 };
 use crate::hlc::Hlc;
 use crate::merge::{
-    FieldClock, LiveEntry, MergeFlag, MetaDelta, MetaSides, OUTBOX_LIMIT, OutboxItem, Presence,
-    Rebased, VaultMeta, VaultOutbox, live_from_entry, rebase, rerun_vault_delete, stamp_edit,
+    FieldClock, LiveRecord, MergeFlag, MetaDelta, MetaSides, OUTBOX_LIMIT, OutboxItem, Presence,
+    Rebased, VaultMeta, VaultOutbox, live_from_record, rebase, rerun_vault_delete, stamp_edit,
     vault_outbox_from_cbor, vault_outbox_to_cbor,
 };
-use crate::model::duplicates::account_key;
 use crate::model::folder::{RecordKind, record_kind};
 use crate::registry::{
     Entry as RegistryEntry, EntryKind, Hash, RecoveryInfo, Registry, Signer, Via,
@@ -49,10 +47,11 @@ use crate::store::identity::{Identity, StoredIdentity, store_from_cbor, store_to
 use crate::store::recovery::{RecoveryBlob, RecoverySlot};
 pub use crate::store::rotation::{Rotation, RotationPassword, RotationRecovery};
 use crate::{
-    AccountId, DeviceId, Entry, EntryEdit, EnvelopeError, Folder, ItemId, KeyId, Match,
-    PasswordSlot, PasswordTarget, RecordContext, StoreId, Vault, VaultError, VaultId, VaultKind,
-    WrapContext, WrappedKey, classify,
+    AccountId, DeviceId, EnvelopeError, Folder, ItemId, KeyId, PasswordSlot, PasswordTarget,
+    Record, RecordContext, RecordEdit, StoreId, Vault, VaultError, VaultId, VaultKind, WrapContext,
+    WrappedKey,
 };
+use obsidian_model::Item;
 
 const DEVICE_SLOT: &str = "device";
 const RECOVERY_SLOT: &str = "recovery";
@@ -106,19 +105,6 @@ pub struct UnlockMethods {
     pub password: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Existing {
-    pub item: ItemId,
-    pub in_trash: bool,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum AddOutcome {
-    Added(ItemId),
-    Duplicate(Existing),
-    PossibleSeedSwap(Vec<Existing>),
-}
-
 pub(crate) struct Sealed<T> {
     pub(crate) value: T,
     version: u64,
@@ -131,7 +117,7 @@ pub(crate) struct VaultState {
     key: SymmetricKey,
     head: Commit,
     pub(crate) folders: BTreeMap<ItemId, Sealed<Folder>>,
-    pub(crate) entries: BTreeMap<ItemId, Sealed<Entry>>,
+    pub(crate) entries: BTreeMap<ItemId, Sealed<Record>>,
     tombstones: BTreeMap<ItemId, u64>,
 }
 
@@ -140,8 +126,8 @@ impl VaultState {
         let (key, plaintext) = db::open_record(row, &self.key, self.head.header().min_suite)?;
         let kid = *row.envelope.kid();
         match record_kind(plaintext.as_bytes())? {
-            RecordKind::Entry => {
-                let value = Entry::from_cbor(plaintext.as_bytes())?;
+            RecordKind::Item => {
+                let value = Record::from_cbor(plaintext.as_bytes())?;
                 self.entries.insert(
                     row.item,
                     Sealed {
@@ -175,7 +161,7 @@ pub(crate) enum Change {
     Registry(Vec<u8>),
     Vault(VaultId, Vault),
     DeleteVault(VaultId),
-    Entry(VaultId, ItemId, Box<Entry>),
+    Item(VaultId, ItemId, Box<Record>),
     Folder(VaultId, ItemId, Folder),
     Delete(VaultId, ItemId),
 }
@@ -799,15 +785,6 @@ impl VaultStore {
         }
     }
 
-    pub fn export_entry_uri(
-        &self,
-        vault: VaultId,
-        item: ItemId,
-    ) -> Result<zeroize::Zeroizing<String>, VaultError> {
-        self.check_current()?;
-        Ok(self.entry(vault, item)?.export_uri())
-    }
-
     pub fn needs_device_enrolment(&self) -> bool {
         self.identity
             .is_none_or(|(device, _)| device != self.device)
@@ -947,7 +924,6 @@ impl VaultStore {
         let items = outbox
             .map(|outbox| outbox.items.clone())
             .unwrap_or_default();
-        let mut spawned = crate::envelope::random_id()?;
         let mut rebased = rebase(
             &items,
             snapshot,
@@ -958,10 +934,6 @@ impl VaultStore {
                 remote: remote_meta,
             },
             self.authenticated_ms,
-            &mut || {
-                spawned[15] = spawned[15].wrapping_add(1);
-                ItemId(spawned)
-            },
         );
         if delete_vault {
             trash_surviving_entries(&mut rebased, unix_now());
@@ -1343,7 +1315,7 @@ impl VaultStore {
         let mut order = self.next_entry_order(personal)?;
         for (item, sealed) in moved {
             let mut entry = sealed.value.duplicate()?;
-            entry.apply(EntryEdit::Folder(None))?;
+            entry.apply(RecordEdit::Folder(None), now)?;
             entry.set_order(order);
             order = next_position(order)?;
             if into_trash && entry.trashed().is_none() {
@@ -1351,7 +1323,7 @@ impl VaultStore {
             }
             entry.touch(now);
             let target = self.free_id(personal, *item)?;
-            changes.push(Change::Entry(personal, target, Box::new(entry)));
+            changes.push(Change::Item(personal, target, Box::new(entry)));
         }
         changes.push(Change::DeleteVault(vault));
         self.apply(changes)
@@ -1466,7 +1438,7 @@ impl VaultStore {
         self.apply(changes)
     }
 
-    pub fn entry(&self, vault: VaultId, item: ItemId) -> Result<&Entry, VaultError> {
+    pub fn item(&self, vault: VaultId, item: ItemId) -> Result<&Record, VaultError> {
         self.state(vault)?
             .entries
             .get(&item)
@@ -1474,153 +1446,110 @@ impl VaultStore {
             .ok_or(VaultError::NotFound)
     }
 
-    pub fn entry_folder(&self, vault: VaultId, item: ItemId) -> Result<Option<ItemId>, VaultError> {
+    pub fn item_folder(&self, vault: VaultId, item: ItemId) -> Result<Option<ItemId>, VaultError> {
         let state = self.state(vault)?;
         Ok(self
-            .entry(vault, item)?
+            .item(vault, item)?
             .folder()
             .filter(|folder| state.folders.contains_key(folder)))
     }
 
-    pub fn entries(&self, vault: VaultId) -> Result<Vec<(ItemId, &Entry)>, VaultError> {
-        let mut entries: Vec<_> = self
+    pub fn items(&self, vault: VaultId) -> Result<Vec<(ItemId, &Record)>, VaultError> {
+        let mut items: Vec<_> = self
             .state(vault)?
             .entries
             .iter()
             .filter(|(_, sealed)| sealed.value.trashed().is_none())
             .map(|(id, sealed)| (*id, &sealed.value))
             .collect();
-        entries.sort_by_key(|(id, entry)| (entry.order(), *id));
-        Ok(entries)
+        items.sort_by_key(|(id, record)| (record.order(), *id));
+        Ok(items)
     }
 
-    pub fn match_entry(
-        &self,
-        vault: VaultId,
-        otp: &OtpUri,
-    ) -> Result<Option<AddOutcome>, VaultError> {
-        let state = self.personal_state(vault)?;
-        let mut seed_swaps = Vec::new();
-        for (id, sealed) in &state.entries {
-            let existing = Existing {
-                item: *id,
-                in_trash: sealed.value.trashed().is_some(),
-            };
-            match classify(sealed.value.otp(), otp) {
-                Match::Duplicate => return Ok(Some(AddOutcome::Duplicate(existing))),
-                Match::PossibleSeedSwap => seed_swaps.push(existing),
-                Match::Distinct => {}
-            }
-        }
-        Ok((!seed_swaps.is_empty()).then_some(AddOutcome::PossibleSeedSwap(seed_swaps)))
-    }
-
-    pub fn add_entry(
-        &mut self,
-        vault: VaultId,
-        otp: OtpUri,
-        allow_seed_swap: bool,
-    ) -> Result<AddOutcome, VaultError> {
-        match self.match_entry(vault, &otp)? {
-            Some(AddOutcome::PossibleSeedSwap(_)) if allow_seed_swap => {}
-            Some(outcome) => return Ok(outcome),
-            None => {}
-        }
-        let mut entry = Entry::new(otp, unix_now());
-        entry.set_order(self.next_entry_order(vault)?);
+    pub fn add_item(&mut self, vault: VaultId, item: Item) -> Result<ItemId, VaultError> {
+        self.personal_state(vault)?;
+        let mut record = Record::new(item, unix_now());
+        record.set_order(self.next_entry_order(vault)?);
         let id = ItemId(crate::envelope::random_id()?);
-        self.apply(vec![Change::Entry(vault, id, Box::new(entry))])?;
-        Ok(AddOutcome::Added(id))
+        self.apply(vec![Change::Item(vault, id, Box::new(record))])?;
+        Ok(id)
     }
 
-    pub fn import_entries(
+    pub fn import_items(
         &mut self,
         vault: VaultId,
-        otps: Vec<OtpUri>,
+        records: Vec<Record>,
         folder: Option<ItemId>,
         progress: &mut dyn FnMut(usize, usize),
-    ) -> Result<Vec<AddOutcome>, VaultError> {
+    ) -> Result<Vec<ItemId>, VaultError> {
+        self.personal_state(vault)?;
         if let Some(folder) = folder {
             self.folder(vault, folder)?;
         }
-        let total = otps.len();
+        let total = records.len();
+        let now = unix_now();
         let mut order = self.next_entry_order(vault)?;
-        let mut outcomes = Vec::with_capacity(total);
-        let mut batch: Vec<(ItemId, Box<Entry>)> = Vec::new();
-        let mut by_account: HashMap<(String, String), Vec<usize>> = HashMap::new();
-        for otp in otps {
-            let key = account_key(&otp);
-            let found = match self.match_entry(vault, &otp)? {
-                Some(AddOutcome::Duplicate(existing)) => Some(existing),
-                _ => by_account
-                    .get(&key)
-                    .into_iter()
-                    .flatten()
-                    .map(|&index| &batch[index])
-                    .find(|(_, entry)| classify(entry.otp(), &otp) == Match::Duplicate)
-                    .map(|(item, _)| Existing {
-                        item: *item,
-                        in_trash: false,
-                    }),
-            };
-            if let Some(existing) = found {
-                outcomes.push(AddOutcome::Duplicate(existing));
-                continue;
-            }
-            let mut entry = Entry::new(otp, unix_now());
-            entry.set_order(order);
+        let mut ids = Vec::with_capacity(total);
+        let mut changes = Vec::with_capacity(total);
+        for mut record in records {
+            record.set_order(order);
             order = next_position(order)?;
             if folder.is_some() {
-                entry.apply(EntryEdit::Folder(folder))?;
+                record.apply(RecordEdit::Folder(folder), now)?;
             }
             let id = ItemId(crate::envelope::random_id()?);
-            outcomes.push(AddOutcome::Added(id));
-            by_account.entry(key).or_default().push(batch.len());
-            batch.push((id, Box::new(entry)));
+            ids.push(id);
+            changes.push(Change::Item(vault, id, Box::new(record)));
         }
-        let skipped = total - batch.len();
-        let changes = batch
-            .into_iter()
-            .map(|(id, entry)| Change::Entry(vault, id, entry))
-            .collect();
-        self.apply_reporting(changes, &mut |written| progress(skipped + written, total))?;
-        Ok(outcomes)
+        self.apply_reporting(changes, &mut |written| progress(written, total))?;
+        Ok(ids)
     }
 
-    pub fn edit_entry(
+    pub fn edit_item(
         &mut self,
         vault: VaultId,
         item: ItemId,
-        edit: EntryEdit,
+        edit: RecordEdit,
     ) -> Result<(), VaultError> {
-        if let EntryEdit::Folder(Some(folder)) = edit {
+        if let RecordEdit::Folder(Some(folder)) = edit {
             self.folder(vault, folder)?;
         }
-        self.update_entry(vault, item, |entry| entry.apply(edit))
+        let now = unix_now();
+        self.update_item(vault, item, |record| record.apply(edit, now))
     }
 
-    pub fn reorder_entry(
+    pub fn restore_revision(
+        &mut self,
+        vault: VaultId,
+        item: ItemId,
+        revision: usize,
+    ) -> Result<(), VaultError> {
+        let now = unix_now();
+        self.update_item(vault, item, |record| record.restore_revision(revision, now))
+    }
+
+    pub fn reorder_item(
         &mut self,
         vault: VaultId,
         item: ItemId,
         index: usize,
     ) -> Result<(), VaultError> {
-        self.live_entry(vault, item)?;
-        let ids: Vec<ItemId> = self.entries(vault)?.into_iter().map(|(id, _)| id).collect();
+        self.live_item(vault, item)?;
+        let ids: Vec<ItemId> = self.items(vault)?.into_iter().map(|(id, _)| id).collect();
         let mut changes = Vec::new();
         for (id, order) in renumber(&ids, item, index) {
-            let entry = self.entry(vault, id)?;
-            if entry.order() != order {
-                let mut updated = entry.duplicate()?;
+            let record = self.item(vault, id)?;
+            if record.order() != order {
+                let mut updated = record.duplicate()?;
                 updated.set_order(order);
                 updated.touch(unix_now());
-                changes.push(Change::Entry(vault, id, Box::new(updated)));
+                changes.push(Change::Item(vault, id, Box::new(updated)));
             }
         }
         self.apply(changes)
     }
 
-    pub fn move_entry_to_vault(
+    pub fn move_item_to_vault(
         &mut self,
         vault: VaultId,
         item: ItemId,
@@ -1632,38 +1561,20 @@ impl VaultStore {
         if let Some(folder) = folder {
             self.folder(target, folder)?;
         }
-        let mut entry = self.live_entry(vault, item)?.duplicate()?;
+        let now = unix_now();
+        let mut record = self.live_item(vault, item)?.duplicate()?;
         if vault == target {
-            self.edit_entry(vault, item, EntryEdit::Folder(folder))?;
+            self.edit_item(vault, item, RecordEdit::Folder(folder))?;
             return Ok(item);
         }
-        entry.apply(EntryEdit::Folder(folder))?;
-        entry.set_order(self.next_entry_order(target)?);
-        entry.touch(unix_now());
+        record.apply(RecordEdit::Folder(folder), now)?;
+        record.set_order(self.next_entry_order(target)?);
         let moved = self.free_id(target, item)?;
         self.apply(vec![
             Change::Delete(vault, item),
-            Change::Entry(target, moved, Box::new(entry)),
+            Change::Item(target, moved, Box::new(record)),
         ])?;
         Ok(moved)
-    }
-
-    pub fn advance_counter(&mut self, vault: VaultId, item: ItemId) -> Result<(), VaultError> {
-        self.update_entry(vault, item, Entry::advance_counter)
-    }
-
-    pub fn next_counter_code(
-        &mut self,
-        vault: VaultId,
-        item: ItemId,
-    ) -> Result<zeroize::Zeroizing<String>, VaultError> {
-        let entry = self.live_entry(vault, item)?;
-        let OtpKind::Hotp { .. } = entry.kind() else {
-            return Err(VaultError::NotCounterBased);
-        };
-        let code = zeroize::Zeroizing::new(entry.code(0)?);
-        self.advance_counter(vault, item)?;
-        Ok(code)
     }
 
     pub fn set_favourite(
@@ -1682,11 +1593,11 @@ impl VaultStore {
                 )
             })
             .transpose()?;
-        if self.live_entry(vault, item)?.favourite().is_some() == favourite {
+        if self.live_item(vault, item)?.favourite().is_some() == favourite {
             return Ok(());
         }
-        self.update_entry(vault, item, |entry| {
-            entry.set_favourite(position);
+        self.update_item(vault, item, |record| {
+            record.set_favourite(position);
             Ok(())
         })
     }
@@ -1701,9 +1612,9 @@ impl VaultStore {
                     .iter()
                     .map(move |(item, sealed)| (*vault, *item, &sealed.value))
             })
-            .filter(|(_, _, entry)| entry.trashed().is_none())
-            .filter_map(|(vault, item, entry)| {
-                entry.favourite().map(|position| (position, vault, item))
+            .filter(|(_, _, record)| record.trashed().is_none())
+            .filter_map(|(vault, item, record)| {
+                record.favourite().map(|position| (position, vault, item))
             })
             .collect();
         favourites.sort();
@@ -1719,40 +1630,40 @@ impl VaultStore {
         item: ItemId,
         index: usize,
     ) -> Result<(), VaultError> {
-        if self.live_entry(vault, item)?.favourite().is_none() {
+        if self.live_item(vault, item)?.favourite().is_none() {
             return Err(VaultError::NotFound);
         }
         let ids = self.favourites();
         let mut changes = Vec::new();
         for ((vault, item), position) in renumber(&ids, (vault, item), index) {
-            let entry = self.entry(vault, item)?;
-            if entry.favourite() != Some(position) {
-                let mut updated = entry.duplicate()?;
+            let record = self.item(vault, item)?;
+            if record.favourite() != Some(position) {
+                let mut updated = record.duplicate()?;
                 updated.set_favourite(Some(position));
                 updated.touch(unix_now());
-                changes.push(Change::Entry(vault, item, Box::new(updated)));
+                changes.push(Change::Item(vault, item, Box::new(updated)));
             }
         }
         self.apply(changes)
     }
 
-    pub fn trash_entry(&mut self, vault: VaultId, item: ItemId) -> Result<(), VaultError> {
+    pub fn trash_item(&mut self, vault: VaultId, item: ItemId) -> Result<(), VaultError> {
         let now = unix_now();
-        self.update_entry(vault, item, |entry| {
-            entry.set_trashed(Some(now));
+        self.update_item(vault, item, |record| {
+            record.set_trashed(Some(now));
             Ok(())
         })
     }
 
-    pub fn restore_entry(&mut self, vault: VaultId, item: ItemId) -> Result<(), VaultError> {
-        let mut entry = self.trashed_entry(vault, item)?.duplicate()?;
-        entry.set_trashed(None);
-        entry.touch(unix_now());
-        self.apply(vec![Change::Entry(vault, item, Box::new(entry))])
+    pub fn restore_item(&mut self, vault: VaultId, item: ItemId) -> Result<(), VaultError> {
+        let mut record = self.trashed_item(vault, item)?.duplicate()?;
+        record.set_trashed(None);
+        record.touch(unix_now());
+        self.apply(vec![Change::Item(vault, item, Box::new(record))])
     }
 
     pub fn delete_forever(&mut self, vault: VaultId, item: ItemId) -> Result<(), VaultError> {
-        self.trashed_entry(vault, item)?;
+        self.trashed_item(vault, item)?;
         self.apply(vec![Change::Delete(vault, item)])
     }
 
@@ -1762,7 +1673,7 @@ impl VaultStore {
     ) -> Result<(), VaultError> {
         let unique: BTreeSet<(VaultId, ItemId)> = selection.iter().copied().collect();
         for (vault, item) in &unique {
-            self.trashed_entry(*vault, *item)?;
+            self.trashed_item(*vault, *item)?;
         }
         self.apply(
             unique
@@ -1782,8 +1693,8 @@ impl VaultStore {
                     .iter()
                     .map(move |(item, sealed)| (*vault, *item, &sealed.value))
             })
-            .filter_map(|(vault, item, entry)| {
-                entry
+            .filter_map(|(vault, item, record)| {
+                record
                     .trashed()
                     .map(|when| (std::cmp::Reverse(when), vault, item))
             })
@@ -1797,47 +1708,16 @@ impl VaultStore {
 
     pub fn search(&self, query: &str) -> Vec<(VaultId, ItemId)> {
         let query = query.trim().to_lowercase();
-        let matches = |text: &str| text.to_lowercase().contains(&query);
         self.vaults()
             .into_iter()
             .flat_map(|(vault, _)| {
-                self.entries(vault)
+                self.items(vault)
                     .unwrap_or_default()
                     .into_iter()
-                    .filter(|(_, entry)| {
-                        entry.issuer().is_some_and(matches)
-                            || matches(entry.account())
-                            || entry.name().is_some_and(matches)
-                            || entry.tags().iter().any(|tag| matches(tag))
-                    })
+                    .filter(|(_, record)| record.matches(&query))
                     .map(move |(item, _)| (vault, item))
             })
             .collect()
-    }
-
-    pub fn possible_seed_swaps(&self, vault: VaultId) -> Result<BTreeSet<ItemId>, VaultError> {
-        let mut groups: HashMap<(String, String), Vec<(ItemId, &Entry)>> = HashMap::new();
-        for (id, sealed) in &self.state(vault)?.entries {
-            if sealed.value.trashed().is_some() {
-                continue;
-            }
-            groups
-                .entry(account_key(sealed.value.otp()))
-                .or_default()
-                .push((*id, &sealed.value));
-        }
-        let mut flagged = BTreeSet::new();
-        for members in groups.values() {
-            for (index, (first, first_entry)) in members.iter().enumerate() {
-                for (second, second_entry) in &members[index + 1..] {
-                    if classify(first_entry.otp(), second_entry.otp()) == Match::PossibleSeedSwap {
-                        flagged.insert(*first);
-                        flagged.insert(*second);
-                    }
-                }
-            }
-        }
-        Ok(flagged)
     }
 
     #[cfg(test)]
@@ -1883,34 +1763,34 @@ impl VaultStore {
         }
     }
 
-    fn live_entry(&self, vault: VaultId, item: ItemId) -> Result<&Entry, VaultError> {
+    fn live_item(&self, vault: VaultId, item: ItemId) -> Result<&Record, VaultError> {
         self.personal_state(vault)?;
-        let entry = self.entry(vault, item)?;
+        let entry = self.item(vault, item)?;
         match entry.trashed() {
             Some(_) => Err(VaultError::Trashed),
             None => Ok(entry),
         }
     }
 
-    fn trashed_entry(&self, vault: VaultId, item: ItemId) -> Result<&Entry, VaultError> {
+    fn trashed_item(&self, vault: VaultId, item: ItemId) -> Result<&Record, VaultError> {
         self.personal_state(vault)?;
-        let entry = self.entry(vault, item)?;
+        let entry = self.item(vault, item)?;
         match entry.trashed() {
             Some(_) => Ok(entry),
             None => Err(VaultError::NotTrashed),
         }
     }
 
-    fn update_entry(
+    fn update_item(
         &mut self,
         vault: VaultId,
         item: ItemId,
-        change: impl FnOnce(&mut Entry) -> Result<(), VaultError>,
+        change: impl FnOnce(&mut Record) -> Result<(), VaultError>,
     ) -> Result<(), VaultError> {
-        let mut entry = self.live_entry(vault, item)?.duplicate()?;
+        let mut entry = self.live_item(vault, item)?.duplicate()?;
         change(&mut entry)?;
         entry.touch(unix_now());
-        self.apply(vec![Change::Entry(vault, item, Box::new(entry))])
+        self.apply(vec![Change::Item(vault, item, Box::new(entry))])
     }
 
     pub(crate) fn next_entry_order(&self, vault: VaultId) -> Result<u64, VaultError> {
@@ -2033,7 +1913,7 @@ impl VaultStore {
             .iter()
             .filter_map(|change| match change {
                 Change::Vault(vault, _)
-                | Change::Entry(vault, ..)
+                | Change::Item(vault, ..)
                 | Change::Folder(vault, ..)
                 | Change::Delete(vault, _) => Some(*vault),
                 _ => None,
@@ -2299,13 +2179,13 @@ impl VaultStore {
                 db::delete_vault(connection, *id, known)?;
                 self.staged_outbox(staged, *id).delete_vault = true;
             }
-            Change::Entry(vault, item, entry) => self.write_record(
+            Change::Item(vault, item, entry) => self.write_record(
                 connection,
                 staged,
                 *vault,
                 *item,
-                RecordKind::Entry,
-                &entry.to_cbor(),
+                RecordKind::Item,
+                &entry.to_cbor()?,
             )?,
             Change::Folder(vault, item, folder) => self.write_record(
                 connection,
@@ -2369,7 +2249,7 @@ impl VaultStore {
     ) -> Result<(), VaultError> {
         let state = self.vaults.get(&vault);
         let other_kind = state.is_some_and(|state| match kind {
-            RecordKind::Entry => state.folders.contains_key(&item),
+            RecordKind::Item => state.folders.contains_key(&item),
             RecordKind::Folder => state.entries.contains_key(&item),
         });
         if other_kind
@@ -2383,7 +2263,7 @@ impl VaultStore {
         let existing = state
             .filter(|_| !staged.tombstones.contains_key(&(vault, item)))
             .and_then(|state| match kind {
-                RecordKind::Entry => state
+                RecordKind::Item => state
                     .entries
                     .get(&item)
                     .map(|sealed| (&sealed.key, sealed.kid)),
@@ -2393,13 +2273,13 @@ impl VaultStore {
                     .map(|sealed| (&sealed.key, sealed.kid)),
             });
         if existing.is_none() && !staged.item_keys.contains_key(&(vault, item)) {
-            if kind == RecordKind::Entry {
+            if kind == RecordKind::Item {
                 let count = staged
                     .entry_counts
                     .entry(vault)
                     .or_insert_with(|| state.map_or(0, |state| state.entries.len()));
                 *count += 1;
-                if *count > crate::MAX_VAULT_ENTRIES {
+                if *count > crate::MAX_VAULT_ITEMS {
                     return Err(VaultError::TooLarge);
                 }
             }
@@ -2456,14 +2336,14 @@ impl VaultStore {
                 put: Some(hashes),
             },
         );
-        if kind == RecordKind::Entry {
+        if kind == RecordKind::Item {
             self.stage_entry(
                 staged,
                 vault,
                 item,
                 version,
                 hlc,
-                &Entry::from_cbor(plaintext)?,
+                &Record::from_cbor(plaintext)?,
             )?;
         }
         Ok(())
@@ -2483,7 +2363,7 @@ impl VaultStore {
         item: ItemId,
         version: u64,
         hlc: Hlc,
-        entry: &Entry,
+        entry: &Record,
     ) -> Result<(), VaultError> {
         let previous = self.staged_outbox(staged, vault).items.get(&item).cloned();
         let (base, local) = match previous {
@@ -2494,9 +2374,7 @@ impl VaultStore {
                 };
                 let live = match &slot.local {
                     Presence::Live(before) => stamp_edit(before, entry, version, hlc)?,
-                    Presence::Deleted { .. } => {
-                        live_from_entry(entry, version, FieldClock::at(hlc))?
-                    }
+                    Presence::Deleted => live_from_record(entry, version, FieldClock::at(hlc))?,
                 };
                 (base, Presence::Live(Box::new(live)))
             }
@@ -2504,7 +2382,7 @@ impl VaultStore {
                 let base = self.landed_ancestor(vault, item, None)?;
                 let local = match &base {
                     Some(before) => stamp_edit(before, entry, version, hlc)?,
-                    None => live_from_entry(entry, version, FieldClock::at(hlc))?,
+                    None => live_from_record(entry, version, FieldClock::at(hlc))?,
                 };
                 (base, Presence::Live(Box::new(local)))
             }
@@ -2522,24 +2400,6 @@ impl VaultStore {
         item: ItemId,
     ) -> Result<(), VaultError> {
         let existing = self.staged_outbox(staged, vault).items.get(&item).cloned();
-        let counter = existing
-            .as_ref()
-            .map(|slot| match &slot.local {
-                Presence::Live(entry) => entry.fields.counter,
-                Presence::Deleted { counter } => *counter,
-            })
-            .or_else(|| {
-                self.vaults.get(&vault).and_then(|state| {
-                    state
-                        .entries
-                        .get(&item)
-                        .map(|sealed| match sealed.value.kind() {
-                            obsidian_otp::OtpKind::Hotp { counter } => counter,
-                            obsidian_otp::OtpKind::Totp { .. } => 0,
-                        })
-                })
-            })
-            .unwrap_or(0);
         let base = match existing {
             Some(slot) => match slot.base {
                 Some(base) => Some(base),
@@ -2551,7 +2411,7 @@ impl VaultStore {
             item,
             OutboxItem {
                 base,
-                local: Presence::Deleted { counter },
+                local: Presence::Deleted,
             },
         );
         Ok(())
@@ -2561,8 +2421,8 @@ impl VaultStore {
         &self,
         vault: VaultId,
         item: ItemId,
-        hint: Option<&LiveEntry>,
-    ) -> Result<Option<LiveEntry>, VaultError> {
+        hint: Option<&LiveRecord>,
+    ) -> Result<Option<LiveRecord>, VaultError> {
         let Some(sealed) = self
             .vaults
             .get(&vault)
@@ -2572,7 +2432,7 @@ impl VaultStore {
         };
         let clock = match hint {
             Some(hint) => {
-                let current = live_from_entry(&sealed.value, sealed.version, hint.clock)?;
+                let current = live_from_record(&sealed.value, sealed.version, hint.clock)?;
                 if current.fields == hint.fields {
                     hint.clock
                 } else {
@@ -2581,7 +2441,11 @@ impl VaultStore {
             }
             None => self.field_clock_from_commits(vault, item)?,
         };
-        Ok(Some(live_from_entry(&sealed.value, sealed.version, clock)?))
+        Ok(Some(live_from_record(
+            &sealed.value,
+            sealed.version,
+            clock,
+        )?))
     }
 
     fn field_clock_from_commits(
@@ -2657,7 +2521,7 @@ impl VaultStore {
                 Change::DeleteVault(id) => {
                     self.vaults.remove(&id);
                 }
-                Change::Entry(vault, item, entry) => {
+                Change::Item(vault, item, entry) => {
                     let version = staged.versions.get(&(vault, item)).copied().unwrap_or(1);
                     let fresh = staged.item_keys.remove(&(vault, item));
                     if let Some(state) = self.vaults.get_mut(&vault) {
@@ -2695,10 +2559,10 @@ impl VaultStore {
     }
 }
 
-fn live_hint(local: &Presence) -> Option<&LiveEntry> {
+fn live_hint(local: &Presence) -> Option<&LiveRecord> {
     match local {
         Presence::Live(entry) => Some(entry),
-        Presence::Deleted { .. } => None,
+        Presence::Deleted => None,
     }
 }
 
@@ -3373,10 +3237,7 @@ mod tests {
         store.clock.set(Some(future));
         let first =
             otp("otpauth://totp/GitHub:luna?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&issuer=GitHub");
-        assert!(matches!(
-            store.add_entry(vault, first, false).unwrap(),
-            AddOutcome::Added(_)
-        ));
+        store.add_item(vault, first).unwrap();
         let stamped = newest_device_hlc(&store, vault);
         assert!(stamped > future);
         let unchanged = store.vaults.get(&vault).unwrap().vault.clone();
@@ -3390,10 +3251,7 @@ mod tests {
         let mut store = unlock_with_password(&fixture.path);
         let second =
             otp("otpauth://totp/GitLab:luna?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&issuer=GitLab");
-        assert!(matches!(
-            store.add_entry(vault, second, false).unwrap(),
-            AddOutcome::Added(_)
-        ));
+        store.add_item(vault, second).unwrap();
         let restored = newest_device_hlc(&store, vault);
         assert!(restored > stamped);
         store.rename_vault(vault, "Renamed").unwrap();
@@ -3407,10 +3265,7 @@ mod tests {
         let mut store = unlock_with_password(&fixture.path);
         let third =
             otp("otpauth://totp/Code:luna?secret=KRSXG5CTMVRXEZLUKRSXG5CTMVRXEZLU&issuer=Code");
-        assert!(matches!(
-            store.add_entry(vault, third, false).unwrap(),
-            AddOutcome::Added(_)
-        ));
+        store.add_item(vault, third).unwrap();
         assert!(newest_device_hlc(&store, vault) > rename_hlc);
     }
 
@@ -3419,16 +3274,12 @@ mod tests {
         let fixture = fixture();
         let mut store = VaultStore::create(&fixture.path, password()).unwrap();
         let vault = store.personal_vault();
-        let AddOutcome::Added(item) = store
-            .add_entry(
+        let item = store
+            .add_item(
                 vault,
-                otp("otpauth://totp/GitHub:luna?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&issuer=GitHub"),
-                false,
+                otp("otpauth://totp/GitHub:luna?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&issuer=GitHub")
             )
-            .unwrap()
-        else {
-            panic!("entry was not added");
-        };
+            .unwrap();
         store.rename_vault(vault, "Renamed").unwrap();
         let authenticated = 1_700_000_000_000;
         store.note_authenticated_time(authenticated).unwrap();
@@ -3476,18 +3327,18 @@ mod tests {
         let before = live_of(&store, vault, item);
         assert!(store.outbox[&vault].items[&item].base.is_none());
         store
-            .edit_entry(vault, item, EntryEdit::Name(Some("Local".to_owned())))
+            .edit_item(vault, item, RecordEdit::Tags(vec!["Local".to_owned()]))
             .unwrap();
         let slot = &store.outbox[&vault].items[&item];
         let base = slot.base.as_ref().expect("committed create");
-        assert_eq!(base.fields.name, before.fields.name);
-        assert_eq!(base.clock.name, before.clock.name);
-        assert_ne!(base.clock.name.ms(), 0);
+        assert_eq!(base.fields.tags, before.fields.tags);
+        assert_eq!(base.clock.tags, before.clock.tags);
+        assert_ne!(base.clock.tags.ms(), 0);
         let Presence::Live(local) = &slot.local else {
             panic!("rename dropped the entry");
         };
-        assert_eq!(local.fields.name.as_deref(), Some("Local"));
-        assert!(local.clock.name > base.clock.name);
+        assert_eq!(local.fields.tags, ["Local"]);
+        assert!(local.clock.tags > base.clock.tags);
         let rebased = store
             .rebase_outbox(
                 vault,
@@ -3499,7 +3350,7 @@ mod tests {
         let Presence::Live(merged) = &rebased.entries[&item] else {
             panic!("rename dropped");
         };
-        assert_eq!(merged.fields.name.as_deref(), Some("Local"));
+        assert_eq!(merged.fields.tags, ["Local"]);
     }
 
     #[test]
@@ -3509,11 +3360,11 @@ mod tests {
         let vault = store.personal_vault();
         let item = added(&mut store, vault);
         let before = live_of(&store, vault, item);
-        store.trash_entry(vault, item).unwrap();
+        store.trash_item(vault, item).unwrap();
         store.delete_forever(vault, item).unwrap();
         let slot = &store.outbox[&vault].items[&item];
         assert!(slot.base.is_some());
-        assert!(matches!(slot.local, Presence::Deleted { .. }));
+        assert!(matches!(slot.local, Presence::Deleted));
         let rebased = store
             .rebase_outbox(
                 vault,
@@ -3524,7 +3375,7 @@ mod tests {
             .unwrap();
         assert!(matches!(
             rebased.entries.get(&item),
-            Some(Presence::Deleted { .. })
+            Some(Presence::Deleted)
         ));
         assert!(
             !rebased
@@ -3543,15 +3394,14 @@ mod tests {
         let written = put_hlc(&store, vault, item);
         assert!(written.ms() > 1_700_000_000_000);
         store.outbox.get_mut(&vault).unwrap().items.remove(&item);
-        store.trash_entry(vault, item).unwrap();
+        store.trash_item(vault, item).unwrap();
         let base = store.outbox[&vault].items[&item]
             .base
             .clone()
             .expect("vault ancestor");
-        assert_eq!(base.clock.name, written);
-        assert_eq!(base.clock.account, written);
-        assert_eq!(base.clock.secret, written);
-        assert_eq!(base.clock.issuer, written);
+        assert_eq!(base.clock.tags, written);
+        assert_eq!(base.clock.item, written);
+        assert_eq!(base.clock.folder, written);
         store.delete_forever(vault, item).unwrap();
         let mut remote = base.clone();
         remote.clock = FieldClock::at(Hlc::at(1_700_000_000_000, DeviceId([0x44; crate::ID_LEN])));
@@ -3565,7 +3415,7 @@ mod tests {
             .unwrap();
         assert!(matches!(
             rebased.entries.get(&item),
-            Some(Presence::Deleted { .. })
+            Some(Presence::Deleted)
         ));
         assert!(
             !rebased
@@ -3582,11 +3432,11 @@ mod tests {
         let client = store.create_vault("Calder").unwrap();
         store.delete_vault(client, true).unwrap();
         assert!(store.outbox.get(&client).unwrap().delete_vault);
-        let entry = Entry::new(
+        let entry = Record::new(
             otp("otpauth://totp/GitHub:luna?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&issuer=GitHub"),
             10,
         );
-        let live = live_from_entry(&entry, 1, FieldClock::at(Hlc::at(50, store.device))).unwrap();
+        let live = live_from_record(&entry, 1, FieldClock::at(Hlc::at(50, store.device))).unwrap();
         let item = ItemId([0xab; crate::ID_LEN]);
         let remote = VaultMeta {
             name: "Calder".to_owned(),
@@ -3607,28 +3457,23 @@ mod tests {
         assert!(merged.fields.trashed.is_some());
         assert_eq!(merged.fields.folder, None);
         assert!(rebased.flags.iter().any(|flag| {
-            flag.item == item && flag.kind == crate::merge::FlagKind::VaultEntriesMoved
+            flag.item == item && flag.kind == crate::merge::FlagKind::VaultItemsMoved
         }));
     }
 
     fn added(store: &mut VaultStore, vault: VaultId) -> ItemId {
-        let AddOutcome::Added(item) = store
-            .add_entry(
+        store
+            .add_item(
                 vault,
                 otp("otpauth://totp/GitHub:luna?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&issuer=GitHub"),
-                false,
             )
             .unwrap()
-        else {
-            panic!("entry was not added");
-        };
-        item
     }
 
-    fn live_of(store: &VaultStore, vault: VaultId, item: ItemId) -> LiveEntry {
+    fn live_of(store: &VaultStore, vault: VaultId, item: ItemId) -> LiveRecord {
         match &store.outbox[&vault].items[&item].local {
             Presence::Live(entry) => (**entry).clone(),
-            Presence::Deleted { .. } => panic!("entry was deleted"),
+            Presence::Deleted => panic!("entry was deleted"),
         }
     }
 
@@ -3653,8 +3498,12 @@ mod tests {
             .unwrap()
     }
 
-    fn otp(uri: &str) -> OtpUri {
-        OtpUri::parse(uri).unwrap()
+    fn otp(uri: &str) -> obsidian_model::Item {
+        crate::otp_item(&otp_uri(uri)).unwrap()
+    }
+
+    fn otp_uri(uri: &str) -> obsidian_otp::OtpUri {
+        obsidian_otp::OtpUri::parse(uri).unwrap()
     }
 
     fn newest_device_hlc(store: &VaultStore, vault: VaultId) -> Hlc {
@@ -3699,53 +3548,49 @@ mod tests {
     }
 
     #[test]
-    fn an_import_writes_every_entry_in_one_commit_and_reports_counts() {
+    fn an_import_writes_every_item_in_one_commit_and_reports_progress() {
         let fixture = fixture();
         let mut store = VaultStore::create(&fixture.path, password()).unwrap();
         let vault = store.personal_vault();
-        let existing = added(&mut store, vault);
+        added(&mut store, vault);
         let folder = store.create_folder(vault, "Work", None).unwrap();
         let commits = db::commits(&store.connection, vault).unwrap().len();
         let first = "otpauth://totp/Example:mira?secret=JBSWY3DPEHPK3PXP&issuer=Example";
         let mut reported = Vec::new();
-        let outcomes = store
-            .import_entries(
+        let imported = store
+            .import_items(
                 vault,
                 vec![
-                    otp("otpauth://totp/GitHub:luna?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&issuer=GitHub"),
-                    otp(first),
-                    otp(first),
-                    otp("otpauth://totp/Other:mira?secret=KRSXG5CTMVRXEZLU&issuer=Other"),
+                    Record::new(otp(first), 1),
+                    Record::new(
+                        otp("otpauth://totp/Other:mira?secret=KRSXG5CTMVRXEZLU&issuer=Other"),
+                        1,
+                    ),
                 ],
                 Some(folder),
                 &mut |done, total| reported.push((done, total)),
             )
             .unwrap();
-        assert!(matches!(outcomes[0], AddOutcome::Duplicate(found) if found.item == existing));
-        let AddOutcome::Added(imported) = outcomes[1] else {
-            panic!("entry was not added");
-        };
-        assert!(matches!(outcomes[2], AddOutcome::Duplicate(found) if found.item == imported));
-        assert!(matches!(outcomes[3], AddOutcome::Added(_)));
-        assert_eq!(reported, [(3, 4), (4, 4)]);
+        assert_eq!(imported.len(), 2);
+        assert_eq!(reported, [(1, 2), (2, 2)]);
         assert_eq!(
             db::commits(&store.connection, vault).unwrap().len(),
             commits + 1
         );
-        let entries = store.entries(vault).unwrap();
-        assert_eq!(entries.len(), 3);
+        let items = store.items(vault).unwrap();
+        assert_eq!(items.len(), 3);
         assert_eq!(
-            entries
+            items
                 .iter()
-                .filter(|(_, entry)| entry.folder() == Some(folder))
+                .filter(|(_, record)| record.folder() == Some(folder))
                 .count(),
             2
         );
         assert_eq!(
             store
-                .import_entries(
+                .import_items(
                     vault,
-                    vec![otp(first)],
+                    vec![Record::new(otp(first), 1)],
                     Some(ItemId([7; 16])),
                     &mut |_, _| {}
                 )
@@ -3766,32 +3611,35 @@ mod tests {
                     let issuer = "i".repeat(obsidian_otp::MAX_TEXT_LEN);
                     let account =
                         format!("{index:04}{}", "a".repeat(obsidian_otp::MAX_TEXT_LEN - 4));
-                    otp(&format!(
-                        "otpauth://totp/{issuer}:{account}?secret={secret}"
-                    ))
+                    Record::new(
+                        otp(&format!(
+                            "otpauth://totp/{issuer}:{account}?secret={secret}"
+                        )),
+                        1,
+                    )
                 })
                 .collect()
         };
 
         store
-            .import_entries(vault, batch(0, 32), None, &mut |_, _| {})
+            .import_items(vault, batch(0, 32), None, &mut |_, _| {})
             .unwrap();
         drop(store);
         let mut store = VaultStore::unlock(&fixture.path, password_unlock()).unwrap();
-        assert_eq!(store.entries(vault).unwrap().len(), 32);
+        assert_eq!(store.items(vault).unwrap().len(), 32);
         let head = store.vaults[&vault].head.hash();
         assert_eq!(
             store
-                .import_entries(vault, batch(32, 9_900), None, &mut |_, _| {})
+                .import_items(vault, batch(32, 9_900), None, &mut |_, _| {})
                 .err(),
             Some(VaultError::TooLarge)
         );
         assert_eq!(store.vaults[&vault].head.hash(), head);
-        assert_eq!(store.entries(vault).unwrap().len(), 32);
+        assert_eq!(store.items(vault).unwrap().len(), 32);
         drop(store);
         let store = VaultStore::unlock(&fixture.path, password_unlock()).unwrap();
         assert_eq!(store.vaults[&vault].head.hash(), head);
-        assert_eq!(store.entries(vault).unwrap().len(), 32);
+        assert_eq!(store.items(vault).unwrap().len(), 32);
         assert_eq!(store.outbox[&vault].items.len(), 32);
     }
 
@@ -3891,7 +3739,9 @@ mod tests {
             "otpauth://totp/GitHub:luna?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&issuer=GitHub",
         )
         .unwrap();
-        store.add_entry(vault, otp, false).unwrap();
+        store
+            .add_item(vault, crate::otp_item(&otp).unwrap())
+            .unwrap();
         let (device, signer) = paired_device(&mut store);
         let state = &store.vaults[&vault];
         let row = db::records(&store.connection)
@@ -5249,16 +5099,16 @@ mod tests {
         let fixture = fixture();
         let mut store = VaultStore::create(&fixture.path, password()).unwrap();
         let personal = store.personal_vault();
-        let changes = (0..crate::MAX_VAULT_ENTRIES)
+        let changes = (0..crate::MAX_VAULT_ITEMS)
             .map(|index| {
-                let otp = OtpUri::parse(&format!(
+                let otp = obsidian_otp::OtpUri::parse(&format!(
                     "otpauth://totp/Bulk:user{index}?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&issuer=Bulk"
                 ))
                 .unwrap();
-                Change::Entry(
+                Change::Item(
                     personal,
                     ItemId(crate::envelope::random_id().unwrap()),
-                    Box::new(Entry::new(otp, 0)),
+                    Box::new(Record::new(crate::otp_item(&otp).unwrap(), 0)),
                 )
             })
             .collect();

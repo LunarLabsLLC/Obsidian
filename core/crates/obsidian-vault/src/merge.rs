@@ -1,13 +1,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use obsidian_otp::{Algorithm, Digits, OtpKind};
 use serde::{Deserialize, Serialize};
-use serde_bytes::{ByteArray, ByteBuf};
+use serde_bytes::ByteArray;
 use zeroize::Zeroizing;
 
-use crate::cbor::{decode_prefix, encode_secret};
+use crate::cbor::{SecretBytes, decode_prefix, encode_secret};
 use crate::hlc::Hlc;
-use crate::model::entry::{ConflictField, Entry, MAX_CONFLICTS};
+use crate::model::record::{MAX_HISTORY, Record, Revision};
 use crate::{ID_LEN, ItemId, VaultError};
 
 pub(crate) const REMOTE_HLC_LIMIT_MS: u64 = 24 * 60 * 60 * 1000;
@@ -20,61 +19,22 @@ pub(crate) fn remote_hlc_accepted(hlc: Hlc, authenticated_ms: Option<u64>) -> bo
 }
 
 #[derive(Clone, PartialEq, Eq, Debug)]
-pub(crate) struct SecretMaterial {
-    pub(crate) hotp: bool,
-    pub(crate) period: u32,
-    pub(crate) secret: Vec<u8>,
-    pub(crate) algorithm: Algorithm,
-    pub(crate) digits: Digits,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, Debug, PartialOrd, Ord)]
-pub(crate) enum TextField {
-    Issuer,
-    Account,
-    Name,
-    Icon,
-    Tags,
-    Domains,
-}
-
-#[derive(Clone, PartialEq, Eq, Debug)]
-pub(crate) struct FieldConflict {
-    pub(crate) field: TextField,
-    pub(crate) text: Option<String>,
-    pub(crate) texts: Option<Vec<String>>,
-    pub(crate) hlc: Hlc,
-}
-
-#[derive(Clone, PartialEq, Eq, Debug)]
 pub(crate) struct Fields {
-    pub(crate) secret: SecretMaterial,
-    pub(crate) counter: u64,
-    pub(crate) issuer: Option<String>,
-    pub(crate) account: String,
-    pub(crate) name: Option<String>,
-    pub(crate) icon: Option<String>,
+    pub(crate) item: Zeroizing<Vec<u8>>,
     pub(crate) tags: Vec<String>,
-    pub(crate) domains: Vec<String>,
     pub(crate) folder: Option<ItemId>,
     pub(crate) favourite: Option<u64>,
     pub(crate) order: u64,
     pub(crate) trashed: Option<u64>,
-    pub(crate) conflicts: Vec<FieldConflict>,
+    pub(crate) history: Vec<Revision>,
     pub(crate) created: u64,
     pub(crate) updated: u64,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) struct FieldClock {
-    pub(crate) secret: Hlc,
-    pub(crate) counter: Hlc,
-    pub(crate) issuer: Hlc,
-    pub(crate) account: Hlc,
-    pub(crate) name: Hlc,
-    pub(crate) icon: Hlc,
+    pub(crate) item: Hlc,
     pub(crate) tags: Hlc,
-    pub(crate) domains: Hlc,
     pub(crate) folder: Hlc,
     pub(crate) favourite: Hlc,
     pub(crate) order: Hlc,
@@ -84,24 +44,29 @@ pub(crate) struct FieldClock {
 impl FieldClock {
     pub(crate) fn at(hlc: Hlc) -> Self {
         Self {
-            secret: hlc,
-            counter: hlc,
-            issuer: hlc,
-            account: hlc,
-            name: hlc,
-            icon: hlc,
+            item: hlc,
             tags: hlc,
-            domains: hlc,
             folder: hlc,
             favourite: hlc,
             order: hlc,
             trashed: hlc,
         }
     }
+
+    fn stamps(&self) -> [Hlc; 6] {
+        [
+            self.item,
+            self.tags,
+            self.folder,
+            self.favourite,
+            self.order,
+            self.trashed,
+        ]
+    }
 }
 
 #[derive(Clone, PartialEq, Eq, Debug)]
-pub(crate) struct LiveEntry {
+pub(crate) struct LiveRecord {
     pub(crate) fields: Fields,
     pub(crate) clock: FieldClock,
     pub(crate) version: u64,
@@ -109,8 +74,8 @@ pub(crate) struct LiveEntry {
 
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub(crate) enum Presence {
-    Live(Box<LiveEntry>),
-    Deleted { counter: u64 },
+    Live(Box<LiveRecord>),
+    Deleted,
 }
 
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -122,16 +87,15 @@ pub(crate) struct VaultMeta {
 
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub(crate) struct OutboxItem {
-    pub(crate) base: Option<LiveEntry>,
+    pub(crate) base: Option<LiveRecord>,
     pub(crate) local: Presence,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum FlagKind {
-    SecretSplit,
-    FieldConflict,
+    ItemConflict,
     Revived,
-    VaultEntriesMoved,
+    VaultItemsMoved,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -156,9 +120,7 @@ pub(crate) struct MetaSides<'a> {
 struct MergeCtx<'a> {
     folders: &'a BTreeSet<ItemId>,
     authenticated_ms: Option<u64>,
-    new_id: &'a mut dyn FnMut() -> ItemId,
     flags: &'a mut Vec<MergeFlag>,
-    spawned: &'a mut Vec<(ItemId, LiveEntry)>,
 }
 
 pub(crate) fn rebase(
@@ -167,10 +129,8 @@ pub(crate) fn rebase(
     folders: &BTreeSet<ItemId>,
     metas: MetaSides<'_>,
     authenticated_ms: Option<u64>,
-    new_id: &mut dyn FnMut() -> ItemId,
 ) -> Rebased {
     let mut flags = Vec::new();
-    let mut spawned = Vec::new();
     let mut ids = BTreeSet::new();
     ids.extend(snapshot.keys().copied());
     ids.extend(outbox.keys().copied());
@@ -187,18 +147,13 @@ pub(crate) fn rebase(
                     &mut MergeCtx {
                         folders,
                         authenticated_ms,
-                        new_id,
                         flags: &mut flags,
-                        spawned: &mut spawned,
                     },
                 ),
             );
         } else if let Some(remote) = snapshot.get(&id) {
             entries.insert(id, remote.clone());
         }
-    }
-    for (id, entry) in spawned {
-        entries.insert(id, Presence::Live(Box::new(entry)));
     }
     for presence in entries.values_mut() {
         if let Presence::Live(entry) = presence {
@@ -217,10 +172,10 @@ pub(crate) fn rebase(
 
 #[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn rerun_vault_delete(
-    entries: &[LiveEntry],
+    entries: &[LiveRecord],
     now: u64,
-) -> (Vec<LiveEntry>, Option<FlagKind>) {
-    let flagged = (!entries.is_empty()).then_some(FlagKind::VaultEntriesMoved);
+) -> (Vec<LiveRecord>, Option<FlagKind>) {
+    let flagged = (!entries.is_empty()).then_some(FlagKind::VaultItemsMoved);
     let moved = entries
         .iter()
         .map(|entry| {
@@ -252,66 +207,29 @@ fn merge_meta(metas: MetaSides<'_>, authenticated_ms: Option<u64>) -> VaultMeta 
 
 fn merge_presence(
     item: ItemId,
-    base: Option<&LiveEntry>,
+    base: Option<&LiveRecord>,
     local: &Presence,
     remote: Option<&Presence>,
     ctx: &mut MergeCtx<'_>,
 ) -> Presence {
+    let mut revive = |side: &LiveRecord| {
+        if user_edit(base, side) {
+            ctx.flags.push(MergeFlag {
+                item,
+                kind: FlagKind::Revived,
+            });
+            Presence::Live(Box::new(side.clone()))
+        } else {
+            Presence::Deleted
+        }
+    };
     match (local, remote) {
-        (Presence::Live(local_entry), None) => {
-            if base.is_none() {
-                return Presence::Live(local_entry.clone());
-            }
-            if user_edit(base, local_entry) {
-                ctx.flags.push(MergeFlag {
-                    item,
-                    kind: FlagKind::Revived,
-                });
-                let mut revived = local_entry.clone();
-                revived.fields.counter = revived.fields.counter.max(base_counter(base));
-                Presence::Live(revived)
-            } else {
-                Presence::Deleted {
-                    counter: local_entry.fields.counter.max(base_counter(base)),
-                }
-            }
+        (Presence::Live(local_entry), None) if base.is_none() => {
+            Presence::Live(local_entry.clone())
         }
-        (Presence::Deleted { counter }, None) => Presence::Deleted { counter: *counter },
-        (Presence::Deleted { counter }, Some(Presence::Deleted { counter: remote })) => {
-            Presence::Deleted {
-                counter: (*counter).max(*remote),
-            }
-        }
-        (Presence::Deleted { counter }, Some(Presence::Live(remote_entry))) => {
-            if user_edit(base, remote_entry) {
-                ctx.flags.push(MergeFlag {
-                    item,
-                    kind: FlagKind::Revived,
-                });
-                let mut revived = remote_entry.clone();
-                revived.fields.counter = revived.fields.counter.max(*counter);
-                Presence::Live(revived)
-            } else {
-                Presence::Deleted {
-                    counter: (*counter).max(remote_entry.fields.counter),
-                }
-            }
-        }
-        (Presence::Live(local_entry), Some(Presence::Deleted { counter })) => {
-            if user_edit(base, local_entry) {
-                ctx.flags.push(MergeFlag {
-                    item,
-                    kind: FlagKind::Revived,
-                });
-                let mut revived = local_entry.clone();
-                revived.fields.counter = revived.fields.counter.max(*counter);
-                Presence::Live(revived)
-            } else {
-                Presence::Deleted {
-                    counter: local_entry.fields.counter.max(*counter),
-                }
-            }
-        }
+        (Presence::Live(local_entry), None | Some(Presence::Deleted)) => revive(local_entry),
+        (Presence::Deleted, None | Some(Presence::Deleted)) => Presence::Deleted,
+        (Presence::Deleted, Some(Presence::Live(remote_entry))) => revive(remote_entry),
         (Presence::Live(local_entry), Some(Presence::Live(remote_entry))) => {
             merge_live(item, base, local_entry, remote_entry, ctx)
         }
@@ -320,151 +238,49 @@ fn merge_presence(
 
 fn merge_live(
     item: ItemId,
-    base: Option<&LiveEntry>,
-    local: &LiveEntry,
-    remote: &LiveEntry,
+    base: Option<&LiveRecord>,
+    local: &LiveRecord,
+    remote: &LiveRecord,
     ctx: &mut MergeCtx<'_>,
 ) -> Presence {
-    let remote_secret_ok = remote_hlc_accepted(remote.clock.secret, ctx.authenticated_ms);
-    let base_secret = base.map(|entry| &entry.fields.secret);
-    let local_secret_changed = base_secret.is_none_or(|secret| secret != &local.fields.secret);
-    let remote_secret_changed =
-        remote_secret_ok && base_secret.is_none_or(|secret| secret != &remote.fields.secret);
-    if local_secret_changed && remote_secret_changed && local.fields.secret != remote.fields.secret
-    {
-        ctx.flags.push(MergeFlag {
-            item,
-            kind: FlagKind::SecretSplit,
-        });
-        let remote_wins = remote_secret_ok && remote.clock.secret > local.clock.secret;
-        let (kept, other) = if remote_wins {
-            (remote, local)
-        } else {
-            (local, remote)
-        };
-        let mut copy = other.clone();
-        copy.version = 1;
-        let spawned_id = (ctx.new_id)();
-        ctx.flags.push(MergeFlag {
-            item: spawned_id,
-            kind: FlagKind::SecretSplit,
-        });
-        ctx.spawned.push((spawned_id, copy));
-        let mut kept = kept.clone();
-        kept.version = local.version.max(remote.version);
-        return Presence::Live(Box::new(kept));
-    }
-
+    let authenticated_ms = ctx.authenticated_ms;
     let mut fields = local.fields.clone();
     let mut clock = local.clock;
-    let secret = three_way(
-        base_secret.unwrap_or(&local.fields.secret),
-        &local.fields.secret,
-        local.clock.secret,
-        &remote.fields.secret,
-        remote.clock.secret,
-        ctx.authenticated_ms,
-    );
-    fields.secret = secret.value;
-    clock.secret = secret.hlc;
 
-    let counter = merge_counter(
-        local.fields.counter,
-        local.clock.counter,
-        remote.fields.counter,
-        remote.clock.counter,
-        ctx.authenticated_ms,
+    let content = three_way(
+        base.map_or(&local.fields.item, |entry| &entry.fields.item),
+        &local.fields.item,
+        local.clock.item,
+        &remote.fields.item,
+        remote.clock.item,
+        authenticated_ms,
     );
-    fields.counter = counter.0;
-    clock.counter = counter.1;
+    fields.item = content.value;
+    clock.item = content.hlc;
 
-    let authenticated_ms = ctx.authenticated_ms;
-    let folders = ctx.folders;
-    let mut losers = Vec::new();
-    assign_text(
-        TextMerge {
-            slot: &mut fields.issuer,
-            clock: &mut clock.issuer,
-            base: base.map(|entry| &entry.fields.issuer),
-            local: &local.fields.issuer,
-            local_hlc: local.clock.issuer,
-            remote: &remote.fields.issuer,
-            remote_hlc: remote.clock.issuer,
-            authenticated_ms,
-            field: TextField::Issuer,
-        },
-        &mut losers,
+    let mut history = local.fields.history.clone();
+    if remote_hlc_accepted(remote.clock.item, authenticated_ms) {
+        history.extend(remote.fields.history.iter().cloned());
+    }
+    if let Some((loser, hlc)) = content.loser {
+        ctx.flags.push(MergeFlag {
+            item,
+            kind: FlagKind::ItemConflict,
+        });
+        history.push(Revision::new(loser, hlc.ms() / 1000));
+    }
+    fields.history = merge_history(history);
+
+    let tags = three_way(
+        base.map_or(&local.fields.tags, |entry| &entry.fields.tags),
+        &local.fields.tags,
+        local.clock.tags,
+        &remote.fields.tags,
+        remote.clock.tags,
+        authenticated_ms,
     );
-    assign_text(
-        TextMerge {
-            slot: &mut fields.account,
-            clock: &mut clock.account,
-            base: base.map(|entry| &entry.fields.account),
-            local: &local.fields.account,
-            local_hlc: local.clock.account,
-            remote: &remote.fields.account,
-            remote_hlc: remote.clock.account,
-            authenticated_ms,
-            field: TextField::Account,
-        },
-        &mut losers,
-    );
-    assign_text(
-        TextMerge {
-            slot: &mut fields.name,
-            clock: &mut clock.name,
-            base: base.map(|entry| &entry.fields.name),
-            local: &local.fields.name,
-            local_hlc: local.clock.name,
-            remote: &remote.fields.name,
-            remote_hlc: remote.clock.name,
-            authenticated_ms,
-            field: TextField::Name,
-        },
-        &mut losers,
-    );
-    assign_text(
-        TextMerge {
-            slot: &mut fields.icon,
-            clock: &mut clock.icon,
-            base: base.map(|entry| &entry.fields.icon),
-            local: &local.fields.icon,
-            local_hlc: local.clock.icon,
-            remote: &remote.fields.icon,
-            remote_hlc: remote.clock.icon,
-            authenticated_ms,
-            field: TextField::Icon,
-        },
-        &mut losers,
-    );
-    assign_text(
-        TextMerge {
-            slot: &mut fields.tags,
-            clock: &mut clock.tags,
-            base: base.map(|entry| &entry.fields.tags),
-            local: &local.fields.tags,
-            local_hlc: local.clock.tags,
-            remote: &remote.fields.tags,
-            remote_hlc: remote.clock.tags,
-            authenticated_ms,
-            field: TextField::Tags,
-        },
-        &mut losers,
-    );
-    assign_text(
-        TextMerge {
-            slot: &mut fields.domains,
-            clock: &mut clock.domains,
-            base: base.map(|entry| &entry.fields.domains),
-            local: &local.fields.domains,
-            local_hlc: local.clock.domains,
-            remote: &remote.fields.domains,
-            remote_hlc: remote.clock.domains,
-            authenticated_ms,
-            field: TextField::Domains,
-        },
-        &mut losers,
-    );
+    fields.tags = tags.value;
+    clock.tags = tags.hlc;
 
     let folder = higher(
         &local.fields.folder,
@@ -473,7 +289,7 @@ fn merge_live(
         remote.clock.folder,
         authenticated_ms,
     );
-    fields.folder = (*folder.0).filter(|folder| folders.contains(folder));
+    fields.folder = (*folder.0).filter(|folder| ctx.folders.contains(folder));
     clock.folder = folder.1;
 
     let favourite = higher(
@@ -506,98 +322,26 @@ fn merge_live(
     fields.trashed = *trashed.0;
     clock.trashed = trashed.1;
 
-    if !losers.is_empty() {
-        ctx.flags.push(MergeFlag {
-            item,
-            kind: FlagKind::FieldConflict,
-        });
-    }
-    let mut conflicts = local.fields.conflicts.clone();
-    conflicts.extend(remote.fields.conflicts.clone());
-    conflicts.extend(losers);
-    fields.conflicts = cap_conflicts(conflicts);
     fields.created = base.map_or(local.fields.created, |entry| entry.fields.created);
     fields.updated = local.fields.updated.max(remote.fields.updated);
 
-    Presence::Live(Box::new(LiveEntry {
+    Presence::Live(Box::new(LiveRecord {
         fields,
         clock,
         version: local.version.max(remote.version),
     }))
 }
 
-struct TextMerge<'a, T> {
-    slot: &'a mut T,
-    clock: &'a mut Hlc,
-    base: Option<&'a T>,
-    local: &'a T,
-    local_hlc: Hlc,
-    remote: &'a T,
-    remote_hlc: Hlc,
-    authenticated_ms: Option<u64>,
-    field: TextField,
-}
-
-fn assign_text<T: Clone + PartialEq + ConflictValue>(
-    merge: TextMerge<'_, T>,
-    losers: &mut Vec<FieldConflict>,
-) {
-    let TextMerge {
-        slot,
-        clock,
-        base,
-        local,
-        local_hlc,
-        remote,
-        remote_hlc,
-        authenticated_ms,
-        field,
-    } = merge;
-    let merged = three_way(
-        base.unwrap_or(local),
-        local,
-        local_hlc,
-        remote,
-        remote_hlc,
-        authenticated_ms,
-    );
-    *slot = merged.value;
-    *clock = merged.hlc;
-    if let Some((value, hlc)) = merged.loser {
-        losers.push(conflict_from(field, &value, hlc));
-    }
-}
-
-fn conflict_from<T: ConflictValue>(field: TextField, value: &T, hlc: Hlc) -> FieldConflict {
-    let (text, texts) = value.conflict_parts();
-    FieldConflict {
-        field,
-        text,
-        texts,
-        hlc,
-    }
-}
-
-trait ConflictValue {
-    fn conflict_parts(&self) -> (Option<String>, Option<Vec<String>>);
-}
-
-impl ConflictValue for Option<String> {
-    fn conflict_parts(&self) -> (Option<String>, Option<Vec<String>>) {
-        (self.clone(), None)
-    }
-}
-
-impl ConflictValue for String {
-    fn conflict_parts(&self) -> (Option<String>, Option<Vec<String>>) {
-        (Some(self.clone()), None)
-    }
-}
-
-impl ConflictValue for Vec<String> {
-    fn conflict_parts(&self) -> (Option<String>, Option<Vec<String>>) {
-        (None, Some(self.clone()))
-    }
+fn merge_history(mut history: Vec<Revision>) -> Vec<Revision> {
+    history.sort_by(|left, right| {
+        left.saved()
+            .cmp(&right.saved())
+            .then_with(|| left.bytes().as_slice().cmp(right.bytes().as_slice()))
+    });
+    history.dedup();
+    let excess = history.len().saturating_sub(MAX_HISTORY);
+    history.drain(..excess);
+    history
 }
 
 struct Picked<T> {
@@ -645,7 +389,7 @@ fn three_way<T: Clone + PartialEq>(
             }
         }
         (true, true) => {
-            if remote_ok && remote_hlc > local_hlc {
+            if remote_hlc > local_hlc {
                 Picked {
                     value: remote.clone(),
                     hlc: remote_hlc,
@@ -655,7 +399,7 @@ fn three_way<T: Clone + PartialEq>(
                 Picked {
                     value: local.clone(),
                     hlc: local_hlc,
-                    loser: remote_ok.then(|| (remote.clone(), remote_hlc)),
+                    loser: Some((remote.clone(), remote_hlc)),
                 }
             }
         }
@@ -676,75 +420,26 @@ fn higher<'a, T>(
     }
 }
 
-fn merge_counter(
-    local: u64,
-    local_hlc: Hlc,
-    remote: u64,
-    remote_hlc: Hlc,
-    authenticated_ms: Option<u64>,
-) -> (u64, Hlc) {
-    let remote_ok = remote_hlc_accepted(remote_hlc, authenticated_ms);
-    let remote_counter = if remote_ok { remote } else { local };
-    let counter = local.max(remote_counter);
-    let hlc =
-        if counter == remote_counter && remote_ok && (counter > local || remote_hlc > local_hlc) {
-            remote_hlc
-        } else {
-            local_hlc
-        };
-    (counter, hlc)
-}
-
-fn cap_conflicts(mut conflicts: Vec<FieldConflict>) -> Vec<FieldConflict> {
-    conflicts.sort_by(|left, right| right.hlc.cmp(&left.hlc).then(left.field.cmp(&right.field)));
-    conflicts.dedup_by(|left, right| {
-        left.field == right.field
-            && left.text == right.text
-            && left.texts == right.texts
-            && left.hlc == right.hlc
-    });
-    conflicts.truncate(MAX_CONFLICTS);
-    conflicts.sort_by(|left, right| left.field.cmp(&right.field).then(left.hlc.cmp(&right.hlc)));
-    conflicts
-}
-
-fn user_edit(base: Option<&LiveEntry>, side: &LiveEntry) -> bool {
+fn user_edit(base: Option<&LiveRecord>, side: &LiveRecord) -> bool {
     let Some(base) = base else {
         return true;
     };
-    !same_user_fields(&base.fields, &side.fields) || newer_user_clock(&base.clock, &side.clock)
-}
-
-fn newer_user_clock(base: &FieldClock, side: &FieldClock) -> bool {
-    side.secret > base.secret
-        || side.issuer > base.issuer
-        || side.account > base.account
-        || side.name > base.name
-        || side.icon > base.icon
-        || side.tags > base.tags
-        || side.domains > base.domains
-        || side.folder > base.folder
-        || side.favourite > base.favourite
-        || side.order > base.order
-        || side.trashed > base.trashed
+    !same_user_fields(&base.fields, &side.fields)
+        || side
+            .clock
+            .stamps()
+            .iter()
+            .zip(base.clock.stamps())
+            .any(|(side, base)| *side > base)
 }
 
 fn same_user_fields(left: &Fields, right: &Fields) -> bool {
-    left.secret == right.secret
-        && left.issuer == right.issuer
-        && left.account == right.account
-        && left.name == right.name
-        && left.icon == right.icon
+    left.item == right.item
         && left.tags == right.tags
-        && left.domains == right.domains
         && left.folder == right.folder
         && left.favourite == right.favourite
         && left.order == right.order
         && left.trashed == right.trashed
-}
-
-fn base_counter(base: Option<&LiveEntry>) -> u64 {
-    base.map_or(0, |entry| entry.fields.counter)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -762,92 +457,42 @@ pub(crate) struct VaultOutbox {
 
 pub(crate) const OUTBOX_LIMIT: usize = 8 * 1024 * 1024;
 
-pub(crate) fn live_from_entry(
-    entry: &Entry,
+pub(crate) fn live_from_record(
+    record: &Record,
     version: u64,
     clock: FieldClock,
-) -> Result<LiveEntry, VaultError> {
-    let (hotp, period, counter) = match entry.kind() {
-        OtpKind::Totp { period } => (false, period.seconds(), 0),
-        OtpKind::Hotp { counter } => (true, PeriodOrHotp::HOTP_PERIOD, counter),
-    };
-    let conflicts = entry
-        .conflicts()
-        .iter()
-        .map(|conflict| FieldConflict {
-            field: TextField::from_conflict(conflict.field()),
-            text: conflict.text().map(str::to_owned),
-            texts: conflict.texts().map(|texts| texts.to_vec()),
-            hlc: conflict.hlc(),
-        })
-        .collect();
-    Ok(LiveEntry {
+) -> Result<LiveRecord, VaultError> {
+    Ok(LiveRecord {
         fields: Fields {
-            secret: SecretMaterial {
-                hotp,
-                period,
-                secret: entry.otp().secret().expose().to_vec(),
-                algorithm: entry.algorithm(),
-                digits: entry.digits(),
-            },
-            counter,
-            issuer: entry.issuer().map(str::to_owned),
-            account: entry.account().to_owned(),
-            name: entry.name().map(str::to_owned),
-            icon: entry.icon().map(str::to_owned),
-            tags: entry.tags().to_vec(),
-            domains: entry.domains().to_vec(),
-            folder: entry.folder(),
-            favourite: entry.favourite(),
-            order: entry.order(),
-            trashed: entry.trashed(),
-            conflicts,
-            created: entry.created(),
-            updated: entry.updated(),
+            item: record.item_bytes()?,
+            tags: record.tags().to_vec(),
+            folder: record.folder(),
+            favourite: record.favourite(),
+            order: record.order(),
+            trashed: record.trashed(),
+            history: record.history().to_vec(),
+            created: record.created(),
+            updated: record.updated(),
         },
         clock,
         version,
     })
 }
 
-struct PeriodOrHotp;
-
-impl PeriodOrHotp {
-    const HOTP_PERIOD: u32 = 30;
-}
-
 pub(crate) fn stamp_edit(
-    before: &LiveEntry,
-    after: &Entry,
+    before: &LiveRecord,
+    after: &Record,
     version: u64,
     hlc: Hlc,
-) -> Result<LiveEntry, VaultError> {
-    let mut live = live_from_entry(after, version, before.clock)?;
+) -> Result<LiveRecord, VaultError> {
+    let mut live = live_from_record(after, version, before.clock)?;
     let previous = &before.fields;
     let next = &live.fields;
-    if previous.secret != next.secret {
-        live.clock.secret = hlc;
-    }
-    if previous.counter != next.counter {
-        live.clock.counter = hlc;
-    }
-    if previous.issuer != next.issuer {
-        live.clock.issuer = hlc;
-    }
-    if previous.account != next.account {
-        live.clock.account = hlc;
-    }
-    if previous.name != next.name {
-        live.clock.name = hlc;
-    }
-    if previous.icon != next.icon {
-        live.clock.icon = hlc;
+    if previous.item != next.item {
+        live.clock.item = hlc;
     }
     if previous.tags != next.tags {
         live.clock.tags = hlc;
-    }
-    if previous.domains != next.domains {
-        live.clock.domains = hlc;
     }
     if previous.folder != next.folder {
         live.clock.folder = hlc;
@@ -862,55 +507,6 @@ pub(crate) fn stamp_edit(
         live.clock.trashed = hlc;
     }
     Ok(live)
-}
-
-impl From<TextField> for ConflictField {
-    fn from(field: TextField) -> Self {
-        match field {
-            TextField::Issuer => Self::Issuer,
-            TextField::Account => Self::Account,
-            TextField::Name => Self::Name,
-            TextField::Icon => Self::Icon,
-            TextField::Tags => Self::Tags,
-            TextField::Domains => Self::Domains,
-        }
-    }
-}
-
-impl TextField {
-    fn from_conflict(field: ConflictField) -> Self {
-        match field {
-            ConflictField::Issuer => Self::Issuer,
-            ConflictField::Account => Self::Account,
-            ConflictField::Name => Self::Name,
-            ConflictField::Icon => Self::Icon,
-            ConflictField::Tags => Self::Tags,
-            ConflictField::Domains => Self::Domains,
-        }
-    }
-
-    fn name(self) -> &'static str {
-        match self {
-            Self::Issuer => "issuer",
-            Self::Account => "account",
-            Self::Name => "name",
-            Self::Icon => "icon",
-            Self::Tags => "tags",
-            Self::Domains => "domains",
-        }
-    }
-
-    fn parse(name: &str) -> Result<Self, VaultError> {
-        Ok(match name {
-            "issuer" => Self::Issuer,
-            "account" => Self::Account,
-            "name" => Self::Name,
-            "icon" => Self::Icon,
-            "tags" => Self::Tags,
-            "domains" => Self::Domains,
-            _ => return Err(VaultError::InvalidField),
-        })
-    }
 }
 
 pub(crate) fn vault_outbox_to_cbor(outbox: &VaultOutbox) -> Result<Zeroizing<Vec<u8>>, VaultError> {
@@ -938,7 +534,6 @@ struct WireVaultOutbox {
 struct WireItem {
     #[serde(skip_serializing_if = "Option::is_none")]
     base: Option<WireLive>,
-    counter: u64,
     deleted: bool,
     item: ByteArray<ID_LEN>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -947,28 +542,15 @@ struct WireItem {
 
 #[derive(Serialize, Deserialize)]
 struct WireLive {
-    account: String,
-    algorithm: String,
     clocks: Vec<WireStamp>,
-    conflicts: Vec<WireFieldConflict>,
-    counter: u64,
     created: u64,
-    digits: u8,
-    domains: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     favourite: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     folder: Option<ByteArray<ID_LEN>>,
-    hotp: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    icon: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    issuer: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    name: Option<String>,
+    history: Vec<WireRevision>,
+    item: SecretBytes,
     order: u64,
-    period: u32,
-    secret: ByteBuf,
     tags: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     trashed: Option<u64>,
@@ -977,22 +559,16 @@ struct WireLive {
 }
 
 #[derive(Serialize, Deserialize)]
+struct WireRevision {
+    item: SecretBytes,
+    saved: u64,
+}
+
+#[derive(Serialize, Deserialize)]
 struct WireStamp {
     device: ByteArray<ID_LEN>,
     logical: u32,
     ms: u64,
-}
-
-#[derive(Serialize, Deserialize)]
-struct WireFieldConflict {
-    device: ByteArray<ID_LEN>,
-    field: String,
-    logical: u32,
-    ms: u64,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    text: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    texts: Option<Vec<String>>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -1059,32 +635,23 @@ impl WireVaultOutbox {
 
 impl WireItem {
     fn from_item(item: ItemId, slot: &OutboxItem) -> Self {
-        let (deleted, counter, local) = match &slot.local {
-            Presence::Deleted { counter } => (true, *counter, None),
-            Presence::Live(entry) => (
-                false,
-                entry.fields.counter,
-                Some(WireLive::from_live(entry)),
-            ),
+        let local = match &slot.local {
+            Presence::Deleted => None,
+            Presence::Live(entry) => Some(WireLive::from_live(entry)),
         };
         Self {
             base: slot.base.as_ref().map(WireLive::from_live),
-            counter,
-            deleted,
+            deleted: local.is_none(),
             item: ByteArray::new(item.0),
             local,
         }
     }
 
     fn into_item(self) -> Result<(ItemId, OutboxItem), VaultError> {
-        let local = if self.deleted {
-            Presence::Deleted {
-                counter: self.counter,
-            }
-        } else {
-            Presence::Live(Box::new(
-                self.local.ok_or(VaultError::Malformed)?.into_live()?,
-            ))
+        let local = match (self.deleted, self.local) {
+            (true, None) => Presence::Deleted,
+            (false, Some(local)) => Presence::Live(Box::new(local.into_live()?)),
+            _ => return Err(VaultError::Malformed),
         };
         Ok((
             ItemId(self.item.into_array()),
@@ -1097,47 +664,28 @@ impl WireItem {
 }
 
 impl WireLive {
-    fn from_live(entry: &LiveEntry) -> Self {
-        let clock = entry.clock;
+    fn from_live(entry: &LiveRecord) -> Self {
         Self {
-            account: entry.fields.account.clone(),
-            algorithm: entry.fields.secret.algorithm.name().to_owned(),
-            clocks: [
-                clock.secret,
-                clock.counter,
-                clock.issuer,
-                clock.account,
-                clock.name,
-                clock.icon,
-                clock.tags,
-                clock.domains,
-                clock.folder,
-                clock.favourite,
-                clock.order,
-                clock.trashed,
-            ]
-            .into_iter()
-            .map(WireStamp::from_hlc)
-            .collect(),
-            conflicts: entry
-                .fields
-                .conflicts
-                .iter()
-                .map(WireFieldConflict::from_conflict)
+            clocks: entry
+                .clock
+                .stamps()
+                .into_iter()
+                .map(WireStamp::from_hlc)
                 .collect(),
-            counter: entry.fields.counter,
             created: entry.fields.created,
-            digits: entry.fields.secret.digits.get(),
-            domains: entry.fields.domains.clone(),
             favourite: entry.fields.favourite,
             folder: entry.fields.folder.map(|folder| ByteArray::new(folder.0)),
-            hotp: entry.fields.secret.hotp,
-            icon: entry.fields.icon.clone(),
-            issuer: entry.fields.issuer.clone(),
-            name: entry.fields.name.clone(),
+            history: entry
+                .fields
+                .history
+                .iter()
+                .map(|revision| WireRevision {
+                    item: SecretBytes(revision.bytes().clone()),
+                    saved: revision.saved(),
+                })
+                .collect(),
+            item: SecretBytes(entry.fields.item.clone()),
             order: entry.fields.order,
-            period: entry.fields.secret.period,
-            secret: ByteBuf::from(entry.fields.secret.secret.clone()),
             tags: entry.fields.tags.clone(),
             trashed: entry.fields.trashed,
             updated: entry.fields.updated,
@@ -1145,84 +693,40 @@ impl WireLive {
         }
     }
 
-    fn into_live(self) -> Result<LiveEntry, VaultError> {
-        if self.clocks.len() != 12 {
+    fn into_live(self) -> Result<LiveRecord, VaultError> {
+        let stamps = self
+            .clocks
+            .iter()
+            .map(WireStamp::hlc)
+            .collect::<Result<Vec<_>, _>>()?;
+        let [item, tags, folder, favourite, order, trashed] = stamps[..] else {
             return Err(VaultError::Malformed);
-        }
-        let mut stamps = self.clocks.iter().map(WireStamp::hlc);
-        let clock = FieldClock {
-            secret: stamps.next().unwrap()?,
-            counter: stamps.next().unwrap()?,
-            issuer: stamps.next().unwrap()?,
-            account: stamps.next().unwrap()?,
-            name: stamps.next().unwrap()?,
-            icon: stamps.next().unwrap()?,
-            tags: stamps.next().unwrap()?,
-            domains: stamps.next().unwrap()?,
-            folder: stamps.next().unwrap()?,
-            favourite: stamps.next().unwrap()?,
-            order: stamps.next().unwrap()?,
-            trashed: stamps.next().unwrap()?,
         };
-        Ok(LiveEntry {
+        Ok(LiveRecord {
             fields: Fields {
-                secret: SecretMaterial {
-                    hotp: self.hotp,
-                    period: self.period,
-                    secret: self.secret.into_vec(),
-                    algorithm: Algorithm::from_name(&self.algorithm)
-                        .ok_or(VaultError::InvalidField)?,
-                    digits: Digits::new(self.digits).ok_or(VaultError::InvalidField)?,
-                },
-                counter: self.counter,
-                issuer: self.issuer,
-                account: self.account,
-                name: self.name,
-                icon: self.icon,
+                item: self.item.0,
                 tags: self.tags,
-                domains: self.domains,
                 folder: self.folder.map(|folder| ItemId(folder.into_array())),
                 favourite: self.favourite,
                 order: self.order,
                 trashed: self.trashed,
-                conflicts: self
-                    .conflicts
+                history: self
+                    .history
                     .into_iter()
-                    .map(WireFieldConflict::into_conflict)
-                    .collect::<Result<_, _>>()?,
+                    .map(|revision| Revision::new(revision.item.0, revision.saved))
+                    .collect(),
                 created: self.created,
                 updated: self.updated,
             },
-            clock,
+            clock: FieldClock {
+                item,
+                tags,
+                folder,
+                favourite,
+                order,
+                trashed,
+            },
             version: self.version,
-        })
-    }
-}
-
-impl WireFieldConflict {
-    fn from_conflict(conflict: &FieldConflict) -> Self {
-        let stamp = WireStamp::from_hlc(conflict.hlc);
-        Self {
-            device: stamp.device,
-            field: conflict.field.name().to_owned(),
-            logical: stamp.logical,
-            ms: stamp.ms,
-            text: conflict.text.clone(),
-            texts: conflict.texts.clone(),
-        }
-    }
-
-    fn into_conflict(self) -> Result<FieldConflict, VaultError> {
-        Ok(FieldConflict {
-            field: TextField::parse(&self.field)?,
-            text: self.text,
-            texts: self.texts,
-            hlc: WireStamp {
-                device: self.device,
-                logical: self.logical,
-                ms: self.ms,
-            }
-            .hlc()?,
         })
     }
 }
@@ -1275,10 +779,11 @@ impl WireMetaDelta {
 mod tests {
     use super::*;
     use crate::{DeviceId, ID_LEN};
+    use obsidian_model::{Item, ItemKind};
     use proptest::prelude::*;
 
-    const HOTP: ItemId = ItemId([0x10; ID_LEN]);
-    const TOTP: ItemId = ItemId([0x20; ID_LEN]);
+    const FIRST: ItemId = ItemId([0x10; ID_LEN]);
+    const SECOND: ItemId = ItemId([0x20; ID_LEN]);
     const FOLDER: ItemId = ItemId([0x30; ID_LEN]);
     const MISSING_FOLDER: ItemId = ItemId([0x31; ID_LEN]);
 
@@ -1290,32 +795,23 @@ mod tests {
         Hlc::new(ms, 0, device(byte))
     }
 
-    fn secret(byte: u8) -> SecretMaterial {
-        SecretMaterial {
-            hotp: byte == 1,
-            period: 30,
-            secret: vec![byte; 16],
-            algorithm: Algorithm::Sha1,
-            digits: Digits::DEFAULT,
-        }
+    fn content(title: &str) -> Zeroizing<Vec<u8>> {
+        Item::new(ItemKind::Login, title)
+            .unwrap()
+            .to_cbor()
+            .unwrap()
     }
 
-    fn entry(byte: u8, counter: u64, stamp: Hlc) -> LiveEntry {
-        LiveEntry {
+    fn entry(title: &str, stamp: Hlc) -> LiveRecord {
+        LiveRecord {
             fields: Fields {
-                secret: secret(byte),
-                counter,
-                issuer: Some("GitHub".to_owned()),
-                account: "luna".to_owned(),
-                name: None,
-                icon: None,
+                item: content(title),
                 tags: Vec::new(),
-                domains: Vec::new(),
                 folder: None,
                 favourite: None,
                 order: 0,
                 trashed: None,
-                conflicts: Vec::new(),
+                history: Vec::new(),
                 created: 10,
                 updated: 10,
             },
@@ -1324,8 +820,8 @@ mod tests {
         }
     }
 
-    fn live(byte: u8, counter: u64, stamp: Hlc) -> Presence {
-        Presence::Live(Box::new(entry(byte, counter, stamp)))
+    fn live(title: &str, stamp: Hlc) -> Presence {
+        Presence::Live(Box::new(entry(title, stamp)))
     }
 
     fn meta(name: &str, order: u64, stamp: Hlc) -> VaultMeta {
@@ -1336,28 +832,23 @@ mod tests {
         }
     }
 
-    fn one(item: ItemId, presence: Presence) -> BTreeMap<ItemId, Presence> {
-        BTreeMap::from([(item, presence)])
-    }
-
     fn merge_one(
-        base: Option<&LiveEntry>,
+        base: Option<&LiveRecord>,
         local: &Presence,
         remote: Option<&Presence>,
         auth: Option<u64>,
     ) -> Rebased {
         let base_meta = meta("Personal", 0, hlc(1, 1));
-        let mut ids = 0x80u8;
         rebase(
             &BTreeMap::from([(
-                HOTP,
+                FIRST,
                 OutboxItem {
                     base: base.cloned(),
                     local: local.clone(),
                 },
             )]),
             &remote
-                .map(|remote| one(HOTP, remote.clone()))
+                .map(|remote| BTreeMap::from([(FIRST, remote.clone())]))
                 .unwrap_or_default(),
             &BTreeSet::from([FOLDER]),
             MetaSides {
@@ -1366,42 +857,14 @@ mod tests {
                 remote: &base_meta,
             },
             auth,
-            &mut || {
-                ids += 1;
-                ItemId([ids; ID_LEN])
-            },
         )
     }
 
-    #[test]
-    fn the_hotp_counter_never_decreases() {
-        let base = entry(1, 3, hlc(10, 1));
-        let mut local = base.clone();
-        local.fields.counter = 4;
-        local.clock.counter = hlc(20, 1);
-        let mut remote = base.clone();
-        remote.fields.counter = 9;
-        remote.clock.counter = hlc(15, 2);
-        let merged = merge_one(
-            Some(&base),
-            &Presence::Live(Box::new(local.clone())),
-            Some(&Presence::Live(Box::new(remote.clone()))),
-            None,
-        );
-        let Presence::Live(entry) = &merged.entries[&HOTP] else {
-            panic!("entry dropped");
-        };
-        assert_eq!(entry.fields.counter, 9);
-        let swapped = merge_one(
-            Some(&base),
-            &Presence::Live(Box::new(remote)),
-            Some(&Presence::Live(Box::new(local))),
-            None,
-        );
-        let Presence::Live(entry) = &swapped.entries[&HOTP] else {
-            panic!("entry dropped");
-        };
-        assert_eq!(entry.fields.counter, 9);
+    fn merged(rebased: &Rebased) -> &LiveRecord {
+        match &rebased.entries[&FIRST] {
+            Presence::Live(entry) => entry,
+            Presence::Deleted => panic!("item dropped"),
+        }
     }
 
     #[test]
@@ -1413,64 +876,77 @@ mod tests {
             hlc(authenticated + REMOTE_HLC_LIMIT_MS, 2),
             Some(authenticated)
         ));
-        let base = entry(1, 2, hlc(authenticated, 1));
-        let local = base.clone();
-        let mut remote = base.clone();
-        remote.fields.name = Some("Remote".to_owned());
-        remote.fields.counter = 50;
-        remote.fields.secret = secret(9);
-        remote.clock = FieldClock::at(hlc(ahead, 2));
-        remote.fields.account = "other".to_owned();
-        let merged = merge_one(
+        let base = entry("GitHub", hlc(authenticated, 1));
+        let mut remote = entry("Planted", hlc(ahead, 2));
+        remote.fields.tags = vec!["planted".to_owned()];
+        remote.fields.history = vec![Revision::new(content("Old"), 1)];
+        let rebased = merge_one(
             Some(&base),
-            &Presence::Live(Box::new(local)),
+            &Presence::Live(Box::new(base.clone())),
             Some(&Presence::Live(Box::new(remote))),
             Some(authenticated),
         );
-        let Presence::Live(entry) = &merged.entries[&HOTP] else {
-            panic!("entry dropped");
-        };
-        assert_eq!(entry.fields.name, None);
-        assert_eq!(entry.fields.counter, 2);
-        assert_eq!(entry.fields.secret, secret(1));
-        assert_eq!(entry.fields.account, "luna");
-        assert!(entry.fields.conflicts.is_empty());
+        let entry = merged(&rebased);
+        assert_eq!(entry.fields.item, content("GitHub"));
+        assert!(entry.fields.tags.is_empty());
+        assert!(entry.fields.history.is_empty());
     }
 
     #[test]
-    fn a_counter_only_change_never_revives_a_deleted_entry() {
-        let base = entry(1, 4, hlc(10, 1));
+    fn an_item_edited_on_both_sides_keeps_the_newer_and_the_other_in_history() {
+        let base = entry("GitHub", hlc(10, 1));
         let mut local = base.clone();
-        local.fields.counter = 8;
-        local.clock.counter = hlc(30, 1);
-        let merged = merge_one(
+        local.fields.item = content("GitHub work");
+        local.clock.item = hlc(20, 1);
+        let mut remote = base.clone();
+        remote.fields.item = content("GitHub home");
+        remote.clock.item = hlc(30, 2);
+        let rebased = merge_one(
             Some(&base),
-            &Presence::Live(Box::new(local)),
-            Some(&Presence::Deleted { counter: 4 }),
+            &Presence::Live(Box::new(local.clone())),
+            Some(&Presence::Live(Box::new(remote.clone()))),
             None,
         );
-        assert_eq!(merged.entries[&HOTP], Presence::Deleted { counter: 8 });
+        let entry = merged(&rebased);
+        assert_eq!(entry.fields.item, content("GitHub home"));
+        assert_eq!(entry.fields.history.len(), 1);
+        assert_eq!(*entry.fields.history[0].bytes(), content("GitHub work"));
         assert!(
-            !merged
+            rebased
                 .flags
                 .iter()
-                .any(|flag| flag.kind == FlagKind::Revived)
+                .any(|flag| flag.kind == FlagKind::ItemConflict)
         );
-        let revived = merge_one(
+        let swapped = merge_one(
             Some(&base),
-            &Presence::Deleted { counter: 4 },
-            Some(&Presence::Live(Box::new({
-                let mut edited = base.clone();
-                edited.fields.name = Some("Kept".to_owned());
-                edited.clock.name = hlc(40, 2);
-                edited
-            }))),
+            &Presence::Live(Box::new(remote)),
+            Some(&Presence::Live(Box::new(local))),
             None,
         );
-        let Presence::Live(entry) = &revived.entries[&HOTP] else {
-            panic!("edit lost to delete");
-        };
-        assert_eq!(entry.fields.name.as_deref(), Some("Kept"));
+        assert_eq!(merged(&swapped).fields, entry.fields);
+    }
+
+    #[test]
+    fn a_metadata_only_change_never_revives_a_deleted_item() {
+        let base = entry("GitHub", hlc(10, 1));
+        let gone = merge_one(
+            Some(&base),
+            &Presence::Live(Box::new(base.clone())),
+            Some(&Presence::Deleted),
+            None,
+        );
+        assert_eq!(gone.entries[&FIRST], Presence::Deleted);
+        assert!(gone.flags.is_empty());
+        let mut edited = base.clone();
+        edited.fields.item = content("Kept");
+        edited.clock.item = hlc(40, 2);
+        let revived = merge_one(
+            Some(&base),
+            &Presence::Deleted,
+            Some(&Presence::Live(Box::new(edited))),
+            None,
+        );
+        assert_eq!(merged(&revived).fields.item, content("Kept"));
         assert!(
             revived
                 .flags
@@ -1480,131 +956,37 @@ mod tests {
     }
 
     #[test]
-    fn a_secret_changed_on_both_sides_is_kept_twice() {
-        let base = entry(1, 1, hlc(10, 1));
-        let mut local = base.clone();
-        local.fields.secret = secret(2);
-        local.clock.secret = hlc(20, 1);
-        let mut remote = base.clone();
-        remote.fields.secret = secret(3);
-        remote.clock.secret = hlc(30, 2);
-        let merged = merge_one(
-            Some(&base),
-            &Presence::Live(Box::new(local)),
-            Some(&Presence::Live(Box::new(remote))),
-            None,
-        );
-        let secrets = secrets_of(&merged.entries);
-        assert!(secrets.contains(&secret(2)));
-        assert!(secrets.contains(&secret(3)));
-        assert_eq!(
-            merged
-                .flags
-                .iter()
-                .filter(|flag| flag.kind == FlagKind::SecretSplit)
-                .count(),
-            2
-        );
-    }
-
-    #[test]
     fn trash_follows_the_hlc_and_a_deleted_folder_clears() {
-        let base = entry(1, 1, hlc(10, 1));
+        let base = entry("GitHub", hlc(10, 1));
         let mut local = base.clone();
         local.fields.trashed = Some(5);
         local.clock.trashed = hlc(20, 1);
-        local.fields.name = Some("Local".to_owned());
-        local.clock.name = hlc(20, 1);
+        local.fields.tags = vec!["local".to_owned()];
+        local.clock.tags = hlc(20, 1);
         local.fields.folder = Some(FOLDER);
         local.clock.folder = hlc(12, 1);
         let mut remote = base.clone();
-        remote.fields.trashed = None;
         remote.clock.trashed = hlc(40, 2);
         remote.fields.folder = Some(MISSING_FOLDER);
         remote.clock.folder = hlc(40, 2);
-        let merged = merge_one(
+        let rebased = merge_one(
             Some(&base),
             &Presence::Live(Box::new(local)),
             Some(&Presence::Live(Box::new(remote))),
             None,
         );
-        let Presence::Live(entry) = &merged.entries[&HOTP] else {
-            panic!("entry dropped");
-        };
+        let entry = merged(&rebased);
         assert_eq!(entry.fields.trashed, None);
-        assert_eq!(entry.fields.name.as_deref(), Some("Local"));
+        assert_eq!(entry.fields.tags, vec!["local".to_owned()]);
         assert_eq!(entry.fields.folder, None);
     }
 
     #[test]
-    fn rebase_keeps_a_create_revives_an_edit_and_drops_a_pruned_item() {
-        let base_entry = entry(1, 1, hlc(10, 1));
-        let created = entry(4, 0, hlc(50, 1));
-        let mut edited = base_entry.clone();
-        edited.fields.issuer = Some("Lab".to_owned());
-        edited.clock.issuer = hlc(60, 1);
-        let base_meta = meta("Personal", 0, hlc(10, 1));
-        let mut local_meta = base_meta.clone();
-        local_meta.name = "Renamed".to_owned();
-        local_meta.hlc = hlc(70, 1);
-        let mut remote_meta = base_meta.clone();
-        remote_meta.order = 2;
-        remote_meta.hlc = hlc(40, 2);
-        let outbox = BTreeMap::from([
-            (
-                ItemId([0x41; ID_LEN]),
-                OutboxItem {
-                    base: None,
-                    local: Presence::Live(Box::new(created.clone())),
-                },
-            ),
-            (
-                HOTP,
-                OutboxItem {
-                    base: Some(base_entry.clone()),
-                    local: Presence::Live(Box::new(edited)),
-                },
-            ),
-        ]);
-        let snapshot = BTreeMap::from([(TOTP, Presence::Live(Box::new(entry(5, 0, hlc(10, 2)))))]);
-        let rebased = rebase(
-            &outbox,
-            &snapshot,
-            &BTreeSet::new(),
-            MetaSides {
-                base: &base_meta,
-                local: &local_meta,
-                remote: &remote_meta,
-            },
-            None,
-            &mut || ItemId([0x99; ID_LEN]),
-        );
-        assert!(matches!(
-            rebased.entries.get(&ItemId([0x41; ID_LEN])),
-            Some(Presence::Live(_))
-        ));
-        assert!(
-            rebased
-                .flags
-                .iter()
-                .any(|flag| { flag.item == HOTP && flag.kind == FlagKind::Revived })
-        );
-        let Presence::Live(entry) = &rebased.entries[&HOTP] else {
-            panic!("edit lost");
-        };
-        assert_eq!(entry.fields.issuer.as_deref(), Some("Lab"));
-        assert!(rebased.entries.contains_key(&TOTP));
-        assert!(!rebased.entries.contains_key(&ItemId([0x99; ID_LEN])));
-        assert_eq!(rebased.meta.name, "Renamed");
-        assert_eq!(rebased.meta.order, 0);
-    }
-
-    #[test]
-    fn vault_delete_against_later_adds_moves_entries_to_trash() {
-        let mut added = entry(1, 1, hlc(10, 1));
+    fn vault_delete_against_later_adds_moves_items_to_trash() {
+        let mut added = entry("GitHub", hlc(10, 1));
         added.fields.folder = Some(FOLDER);
         let (moved, flagged) = rerun_vault_delete(&[added], 80);
-        assert_eq!(flagged, Some(FlagKind::VaultEntriesMoved));
+        assert_eq!(flagged, Some(FlagKind::VaultItemsMoved));
         assert_eq!(moved[0].fields.folder, None);
         assert_eq!(moved[0].fields.trashed, Some(80));
         let (none, flagged) = rerun_vault_delete(&[], 80);
@@ -1612,59 +994,64 @@ mod tests {
         assert!(none.is_empty());
     }
 
-    fn secrets_of(entries: &BTreeMap<ItemId, Presence>) -> Vec<SecretMaterial> {
-        entries
-            .values()
-            .filter_map(|presence| match presence {
-                Presence::Live(entry) => Some(entry.fields.secret.clone()),
-                Presence::Deleted { .. } => None,
-            })
-            .collect()
+    #[test]
+    fn the_outbox_round_trips() {
+        let mut edited = entry("GitHub", hlc(20, 1));
+        edited.fields.history = vec![Revision::new(content("Old"), 3)];
+        edited.fields.folder = Some(FOLDER);
+        edited.fields.trashed = Some(9);
+        let outbox = VaultOutbox {
+            items: BTreeMap::from([
+                (
+                    FIRST,
+                    OutboxItem {
+                        base: Some(entry("GitHub", hlc(10, 1))),
+                        local: Presence::Live(Box::new(edited)),
+                    },
+                ),
+                (
+                    SECOND,
+                    OutboxItem {
+                        base: None,
+                        local: Presence::Deleted,
+                    },
+                ),
+            ]),
+            meta: Some(MetaDelta {
+                base: meta("Personal", 0, hlc(1, 1)),
+                local: meta("Renamed", 1, hlc(2, 1)),
+            }),
+            delete_vault: false,
+        };
+        let bytes = vault_outbox_to_cbor(&outbox).unwrap();
+        assert_eq!(vault_outbox_from_cbor(&bytes).unwrap(), outbox);
     }
 
     #[derive(Clone, Copy, Debug)]
     enum Op {
-        Name,
-        Issuer,
-        Account,
+        Edit,
         Tags,
-        Icon,
         Trash,
         Untrash,
         Favourite,
         Order,
-        Counter,
         Delete,
         Create,
         Folder,
         MetaName,
-        MetaOrder,
-        Secret,
-        Algorithm,
-        Digits,
-        Period,
     }
 
-    const OPS: [Op; 19] = [
-        Op::Name,
-        Op::Issuer,
-        Op::Account,
+    const OPS: [Op; 10] = [
+        Op::Edit,
         Op::Tags,
-        Op::Icon,
         Op::Trash,
         Op::Untrash,
         Op::Favourite,
         Op::Order,
-        Op::Counter,
         Op::Delete,
         Op::Create,
         Op::Folder,
         Op::MetaName,
-        Op::MetaOrder,
-        Op::Secret,
-        Op::Algorithm,
-        Op::Digits,
-        Op::Period,
     ];
 
     #[derive(Clone, Debug)]
@@ -1676,29 +1063,37 @@ mod tests {
     fn ancestor() -> Sim {
         let stamp = hlc(1_000, 9);
         Sim {
-            entries: BTreeMap::from([(HOTP, live(1, 1, stamp)), (TOTP, live(2, 0, stamp))]),
+            entries: BTreeMap::from([
+                (FIRST, live("First", stamp)),
+                (SECOND, live("Second", stamp)),
+            ]),
             meta: meta("Personal", 0, stamp),
         }
     }
 
-    fn fork(ancestor: &Sim, replica: u8, ops: &[Op]) -> Sim {
+    fn fork(ancestor: &Sim, replica: u8, ops: &[u8]) -> Sim {
         let mut sim = ancestor.clone();
         for (step, op) in ops.iter().enumerate() {
-            apply(&mut sim, replica, u32::try_from(step).unwrap(), *op);
+            apply(
+                &mut sim,
+                replica,
+                u32::try_from(step).unwrap(),
+                OPS[usize::from(*op)],
+            );
         }
         sim
     }
 
     fn apply(sim: &mut Sim, replica: u8, step: u32, op: Op) {
         let stamp = hlc(10_000 + u64::from(replica) * 100 + u64::from(step), replica);
-        let item = if step.is_multiple_of(2) { HOTP } else { TOTP };
+        let item = if step.is_multiple_of(2) {
+            FIRST
+        } else {
+            SECOND
+        };
         match op {
             Op::MetaName => {
                 sim.meta.name = format!("Vault{replica}");
-                sim.meta.hlc = stamp;
-            }
-            Op::MetaOrder => {
-                sim.meta.order = u64::from(replica) + 1;
                 sim.meta.hlc = stamp;
             }
             Op::Create => {
@@ -1706,12 +1101,11 @@ mod tests {
                 id[0] = replica;
                 id[1] = u8::try_from(step).unwrap_or(0);
                 sim.entries
-                    .insert(ItemId(id), live(replica.wrapping_add(3), 0, stamp));
+                    .insert(ItemId(id), live(&format!("new {replica}"), stamp));
             }
             Op::Delete => {
-                if let Some(Presence::Live(entry)) = sim.entries.get(&item) {
-                    let counter = entry.fields.counter;
-                    sim.entries.insert(item, Presence::Deleted { counter });
+                if let Some(Presence::Live(_)) = sim.entries.get(&item) {
+                    sim.entries.insert(item, Presence::Deleted);
                 }
             }
             other => {
@@ -1719,25 +1113,13 @@ mod tests {
                     return;
                 };
                 match other {
-                    Op::Name => {
-                        entry.fields.name = Some(format!("n{replica}"));
-                        entry.clock.name = stamp;
-                    }
-                    Op::Issuer => {
-                        entry.fields.issuer = Some(format!("i{replica}"));
-                        entry.clock.issuer = stamp;
-                    }
-                    Op::Account => {
-                        entry.fields.account = format!("a{replica}");
-                        entry.clock.account = stamp;
+                    Op::Edit => {
+                        entry.fields.item = content(&format!("edit {replica} {step}"));
+                        entry.clock.item = stamp;
                     }
                     Op::Tags => {
                         entry.fields.tags = vec![format!("t{replica}")];
                         entry.clock.tags = stamp;
-                    }
-                    Op::Icon => {
-                        entry.fields.icon = Some(format!("c{replica}"));
-                        entry.clock.icon = stamp;
                     }
                     Op::Trash => {
                         entry.fields.trashed = Some(u64::from(replica) + 1);
@@ -1755,11 +1137,6 @@ mod tests {
                         entry.fields.order = u64::from(step) + u64::from(replica);
                         entry.clock.order = stamp;
                     }
-                    Op::Counter if entry.fields.secret.hotp => {
-                        entry.fields.counter =
-                            entry.fields.counter.saturating_add(1 + u64::from(replica));
-                        entry.clock.counter = stamp;
-                    }
                     Op::Folder => {
                         entry.fields.folder = Some(if step.is_multiple_of(4) {
                             MISSING_FOLDER
@@ -1768,39 +1145,7 @@ mod tests {
                         });
                         entry.clock.folder = stamp;
                     }
-                    Op::Secret => {
-                        let tag = u8::try_from(step).unwrap_or(0);
-                        entry.fields.secret.secret =
-                            vec![replica.wrapping_add(0x40), tag, 1, 2, 3, 4, 5, 6, 7, 8];
-                        entry.clock.secret = stamp;
-                    }
-                    Op::Algorithm => {
-                        entry.fields.secret.algorithm = match (replica + (step as u8)) % 3 {
-                            0 => Algorithm::Sha1,
-                            1 => Algorithm::Sha256,
-                            _ => Algorithm::Sha512,
-                        };
-                        entry.clock.secret = stamp;
-                    }
-                    Op::Digits => {
-                        let digits = 6 + ((replica + (step as u8)) % 3);
-                        entry.fields.secret.digits = Digits::new(digits).unwrap();
-                        entry.clock.secret = stamp;
-                    }
-                    Op::Period if !entry.fields.secret.hotp => {
-                        entry.fields.secret.period = match (replica + (step as u8)) % 3 {
-                            0 => 15,
-                            1 => 60,
-                            _ => 45,
-                        };
-                        entry.clock.secret = stamp;
-                    }
-                    Op::Counter
-                    | Op::Period
-                    | Op::Create
-                    | Op::Delete
-                    | Op::MetaName
-                    | Op::MetaOrder => {}
+                    Op::Create | Op::Delete | Op::MetaName => {}
                 }
                 entry.fields.updated = entry.fields.updated.max(u64::from(step));
                 entry.version = entry.version.saturating_add(1);
@@ -1812,37 +1157,31 @@ mod tests {
         let mut ids = BTreeSet::new();
         ids.extend(base.entries.keys().copied());
         ids.extend(local.entries.keys().copied());
-        let mut outbox = BTreeMap::new();
-        for id in ids {
-            let before = base.entries.get(&id);
-            let after = local.entries.get(&id);
-            if before == after {
-                continue;
-            }
-            let base_entry = match before {
-                Some(Presence::Live(entry)) => Some((**entry).clone()),
-                _ => None,
-            };
-            let local = after.cloned().unwrap_or(Presence::Deleted { counter: 0 });
-            outbox.insert(
-                id,
-                OutboxItem {
-                    base: base_entry,
-                    local,
-                },
-            );
-        }
-        outbox
+        ids.into_iter()
+            .filter(|id| base.entries.get(id) != local.entries.get(id))
+            .map(|id| {
+                let base_entry = match base.entries.get(&id) {
+                    Some(Presence::Live(entry)) => Some((**entry).clone()),
+                    _ => None,
+                };
+                let local = local.entries.get(&id).cloned().unwrap_or(Presence::Deleted);
+                (
+                    id,
+                    OutboxItem {
+                        base: base_entry,
+                        local,
+                    },
+                )
+            })
+            .collect()
     }
 
     fn sync_sequence(order: &[&Sim], ancestor: &Sim, folders: &BTreeSet<ItemId>) -> Rebased {
         let mut entries = order[0].entries.clone();
         let mut meta = order[0].meta.clone();
-        let mut next = 0x90u8;
         for replica in &order[1..] {
-            let outbox = diff(ancestor, replica);
             let rebased = rebase(
-                &outbox,
+                &diff(ancestor, replica),
                 &entries,
                 folders,
                 MetaSides {
@@ -1851,10 +1190,6 @@ mod tests {
                     remote: &meta,
                 },
                 None,
-                &mut || {
-                    next += 1;
-                    ItemId([next; ID_LEN])
-                },
             );
             entries = rebased.entries;
             meta = rebased.meta;
@@ -1866,244 +1201,94 @@ mod tests {
         }
     }
 
-    #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Debug)]
-    struct SecretKey {
-        hotp: bool,
-        period: u32,
-        secret: Vec<u8>,
-        algorithm: &'static str,
-        digits: u8,
-    }
-
-    fn secret_key(material: &SecretMaterial) -> SecretKey {
-        SecretKey {
-            hotp: material.hotp,
-            period: material.period,
-            secret: material.secret.clone(),
-            algorithm: material.algorithm.name(),
-            digits: material.digits.get(),
-        }
-    }
-
-    #[derive(PartialEq, Eq, PartialOrd, Ord, Debug)]
-    #[allow(clippy::large_enum_variant)]
-    enum Canon {
-        Live {
-            secret: SecretKey,
-            counter: u64,
-            issuer: Option<String>,
-            account: String,
-            name: Option<String>,
-            icon: Option<String>,
-            tags: Vec<String>,
-            domains: Vec<String>,
-            folder: Option<ItemId>,
-            favourite: Option<u64>,
-            order: u64,
-            trashed: Option<u64>,
-        },
-        Deleted {
-            counter: u64,
-        },
-    }
+    type Canon = Option<(
+        Zeroizing<Vec<u8>>,
+        Vec<String>,
+        Option<ItemId>,
+        Option<u64>,
+        u64,
+        Option<u64>,
+    )>;
 
     fn canon(presence: &Presence) -> Canon {
         match presence {
-            Presence::Deleted { counter } => Canon::Deleted { counter: *counter },
-            Presence::Live(entry) => Canon::Live {
-                secret: secret_key(&entry.fields.secret),
-                counter: entry.fields.counter,
-                issuer: entry.fields.issuer.clone(),
-                account: entry.fields.account.clone(),
-                name: entry.fields.name.clone(),
-                icon: entry.fields.icon.clone(),
-                tags: entry.fields.tags.clone(),
-                domains: entry.fields.domains.clone(),
-                folder: entry.fields.folder,
-                favourite: entry.fields.favourite,
-                order: entry.fields.order,
-                trashed: entry.fields.trashed,
-            },
+            Presence::Deleted => None,
+            Presence::Live(entry) => Some((
+                entry.fields.item.clone(),
+                entry.fields.tags.clone(),
+                entry.fields.folder,
+                entry.fields.favourite,
+                entry.fields.order,
+                entry.fields.trashed,
+            )),
         }
     }
 
-    fn project(
-        rebased: &Rebased,
-        original: &BTreeSet<ItemId>,
-    ) -> (BTreeMap<ItemId, Canon>, Vec<Canon>, VaultMeta) {
-        let mut known = BTreeMap::new();
-        let mut spawned = Vec::new();
-        for (id, presence) in &rebased.entries {
-            if original.contains(id) {
-                known.insert(*id, canon(presence));
-            } else if let Presence::Live(_) = presence {
-                spawned.push(canon(presence));
-            }
-        }
-        spawned.sort();
-        (known, spawned, rebased.meta.clone())
+    fn project(rebased: &Rebased) -> (BTreeMap<ItemId, Canon>, VaultMeta) {
+        (
+            rebased
+                .entries
+                .iter()
+                .map(|(id, presence)| (*id, canon(presence)))
+                .collect(),
+            rebased.meta.clone(),
+        )
     }
 
-    fn live_secret_keys(entries: &BTreeMap<ItemId, Presence>) -> BTreeSet<SecretKey> {
-        entries
-            .values()
-            .filter_map(|presence| match presence {
-                Presence::Live(entry) => Some(secret_key(&entry.fields.secret)),
-                Presence::Deleted { .. } => None,
-            })
-            .collect()
-    }
-
-    fn secret_split_items(ancestor: &Sim, replicas: &[&Sim]) -> BTreeSet<ItemId> {
-        let mut splits = BTreeSet::new();
-        for (id, base_presence) in &ancestor.entries {
-            let Presence::Live(base) = base_presence else {
-                continue;
-            };
-            let mut changed = BTreeSet::new();
-            for replica in replicas {
-                if let Some(Presence::Live(entry)) = replica.entries.get(id)
-                    && entry.fields.secret != base.fields.secret
-                {
-                    changed.insert(secret_key(&entry.fields.secret));
-                }
+    fn kept(rebased: &Rebased, id: ItemId, bytes: &Zeroizing<Vec<u8>>) -> bool {
+        match rebased.entries.get(&id) {
+            Some(Presence::Live(entry)) => {
+                entry.fields.item == *bytes
+                    || entry
+                        .fields
+                        .history
+                        .iter()
+                        .any(|revision| revision.bytes() == bytes)
             }
-            if changed.len() >= 2 {
-                splits.insert(*id);
-            }
+            _ => true,
         }
-        splits
-    }
-
-    fn required_secrets(ancestor: &Sim, replicas: &[&Sim]) -> BTreeSet<SecretKey> {
-        let mut required = BTreeSet::new();
-        for replica in replicas {
-            for (id, presence) in &replica.entries {
-                let Presence::Live(entry) = presence else {
-                    continue;
-                };
-                match ancestor.entries.get(id) {
-                    Some(Presence::Live(base)) => {
-                        if entry.fields.secret != base.fields.secret {
-                            required.insert(secret_key(&entry.fields.secret));
-                        } else {
-                            let replaced = replicas.iter().any(|other| {
-                                matches!(
-                                    other.entries.get(id),
-                                    Some(Presence::Live(other_entry))
-                                        if other_entry.fields.secret != base.fields.secret
-                                )
-                            });
-                            let any_deleted = replicas.iter().any(|other| {
-                                matches!(other.entries.get(id), Some(Presence::Deleted { .. }))
-                            });
-                            if !replaced && (!any_deleted || user_edit(Some(base), entry)) {
-                                required.insert(secret_key(&entry.fields.secret));
-                            }
-                        }
-                    }
-                    _ => {
-                        required.insert(secret_key(&entry.fields.secret));
-                    }
-                }
-            }
-        }
-        required
     }
 
     proptest! {
         #![proptest_config(ProptestConfig::with_cases(64))]
         #[test]
-        fn two_and_three_replicas_converge(
-            left in prop::collection::vec(0u8..19, 0..8),
-            middle in prop::collection::vec(0u8..19, 0..8),
-            right in prop::collection::vec(0u8..19, 0..8),
+        fn replicas_converge_and_no_edit_of_a_live_item_is_lost(
+            left in prop::collection::vec(0u8..10, 0..8),
+            middle in prop::collection::vec(0u8..10, 0..8),
+            right in prop::collection::vec(0u8..10, 0..8),
         ) {
             let ancestor = ancestor();
             let folders = BTreeSet::from([FOLDER]);
-            let replicas = [
-                fork(&ancestor, 1, &left.iter().map(|op| OPS[usize::from(*op)]).collect::<Vec<_>>()),
-                fork(&ancestor, 2, &middle.iter().map(|op| OPS[usize::from(*op)]).collect::<Vec<_>>()),
-                fork(&ancestor, 3, &right.iter().map(|op| OPS[usize::from(*op)]).collect::<Vec<_>>()),
-            ];
+            let replicas = [fork(&ancestor, 1, &left), fork(&ancestor, 2, &middle), fork(&ancestor, 3, &right)];
             for (a, b) in [(0, 1), (0, 2), (1, 2)] {
-                let mut pair_ids = BTreeSet::new();
-                pair_ids.extend(replicas[a].entries.keys().copied());
-                pair_ids.extend(replicas[b].entries.keys().copied());
                 let ab = sync_sequence(&[&replicas[a], &replicas[b]], &ancestor, &folders);
                 let ba = sync_sequence(&[&replicas[b], &replicas[a]], &ancestor, &folders);
-                prop_assert_eq!(project(&ab, &pair_ids), project(&ba, &pair_ids));
-                let present = live_secret_keys(&ab.entries);
-                for secret in required_secrets(&ancestor, &[&replicas[a], &replicas[b]]) {
-                    prop_assert!(present.contains(&secret));
-                }
+                prop_assert_eq!(project(&ab), project(&ba));
             }
-            let mut original = BTreeSet::new();
-            for replica in &replicas {
-                original.extend(replica.entries.keys().copied());
-            }
-            let orders = [
-                [0, 1, 2],
-                [0, 2, 1],
-                [1, 0, 2],
-                [1, 2, 0],
-                [2, 0, 1],
-                [2, 1, 0],
-            ];
+            let orders = [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]];
             let merged: Vec<Rebased> = orders
                 .into_iter()
-                .map(|order| {
-                    sync_sequence(
-                        &[&replicas[order[0]], &replicas[order[1]], &replicas[order[2]]],
-                        &ancestor,
-                        &folders,
-                    )
-                })
+                .map(|order| sync_sequence(
+                    &[&replicas[order[0]], &replicas[order[1]], &replicas[order[2]]],
+                    &ancestor,
+                    &folders,
+                ))
                 .collect();
-            let splits = secret_split_items(&ancestor, &[&replicas[0], &replicas[1], &replicas[2]]);
-            let expected = project(&merged[0], &original);
-            let expected_secrets = live_secret_keys(&merged[0].entries);
-            for rebased in &merged[1..] {
-                if splits.is_empty() {
-                    prop_assert_eq!(&project(rebased, &original), &expected);
-                } else {
-                    prop_assert_eq!(&rebased.meta, &merged[0].meta);
-                    prop_assert_eq!(live_secret_keys(&rebased.entries), expected_secrets.clone());
-                    for id in &original {
-                        if splits.contains(id) {
-                            let winner = |map: &BTreeMap<ItemId, Presence>| match map.get(id) {
-                                Some(Presence::Live(entry)) => Some(secret_key(&entry.fields.secret)),
-                                _ => None,
-                            };
-                            prop_assert_eq!(winner(&rebased.entries), winner(&merged[0].entries));
-                        } else {
-                            prop_assert_eq!(
-                                rebased.entries.get(id).map(canon),
-                                merged[0].entries.get(id).map(canon)
-                            );
+            for rebased in &merged {
+                prop_assert_eq!(project(rebased), project(&merged[0]));
+                for replica in &replicas {
+                    for (id, presence) in &replica.entries {
+                        let unchanged = matches!(
+                            (ancestor.entries.get(id), presence),
+                            (Some(Presence::Live(base)), Presence::Live(entry))
+                                if base.fields.item == entry.fields.item
+                        );
+                        if let Presence::Live(entry) = presence && !unchanged {
+                            prop_assert!(kept(rebased, *id, &entry.fields.item));
                         }
                     }
                 }
             }
-            let required = required_secrets(&ancestor, &[&replicas[0], &replicas[1], &replicas[2]]);
-            for rebased in &merged {
-                let present = live_secret_keys(&rebased.entries);
-                for secret in &required {
-                    prop_assert!(present.contains(secret));
-                }
-                for replica in &replicas {
-                    if let Some(Presence::Live(local)) = replicas_hotp(replica)
-                        && let Some(Presence::Live(merged_entry)) = rebased.entries.get(&HOTP)
-                        && local.fields.secret == merged_entry.fields.secret
-                    {
-                        prop_assert!(merged_entry.fields.counter >= local.fields.counter);
-                    }
-                }
-            }
         }
-    }
-
-    fn replicas_hotp(sim: &Sim) -> Option<&Presence> {
-        sim.entries.get(&HOTP)
     }
 }

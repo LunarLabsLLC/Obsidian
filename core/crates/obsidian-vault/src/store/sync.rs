@@ -1454,12 +1454,12 @@ impl VaultStore {
             let clock = *clocks.get(item).ok_or(VaultError::Tampered)?;
             snapshot.insert(
                 *item,
-                Presence::Live(Box::new(live_from_entry(&row.value, row.version, clock)?)),
+                Presence::Live(Box::new(live_from_record(&row.value, row.version, clock)?)),
             );
         }
         for item in target.tombstones.keys() {
             if outbox.items.contains_key(item) {
-                snapshot.insert(*item, Presence::Deleted { counter: 0 });
+                snapshot.insert(*item, Presence::Deleted);
             }
         }
         let meta = |state: &VaultState| VaultMeta {
@@ -1470,8 +1470,6 @@ impl VaultStore {
         let remote_meta = meta(target);
         let local_meta = meta(previous);
         let delta = outbox.meta.as_ref();
-        let mut fresh = BTreeSet::new();
-        let mut random_error = None;
         let rebased = rebase(
             &outbox.items,
             &snapshot,
@@ -1482,26 +1480,7 @@ impl VaultStore {
                 remote: &remote_meta,
             },
             Some(authenticated),
-            &mut || match crate::envelope::random_id() {
-                Ok(bytes) => {
-                    let item = ItemId(bytes);
-                    if !fresh.insert(item)
-                        || local.records.contains_key(&item)
-                        || remote.records.contains_key(&item)
-                    {
-                        random_error = Some(VaultError::InvalidField);
-                    }
-                    item
-                }
-                Err(error) => {
-                    random_error = Some(error.into());
-                    ItemId([0; crate::ID_LEN])
-                }
-            },
         );
-        if let Some(error) = random_error {
-            return Err(error);
-        }
         if (remote_meta.name, remote_meta.order) != (rebased.meta.name.clone(), rebased.meta.order)
         {
             changes.push(Change::Vault(
@@ -1517,13 +1496,13 @@ impl VaultStore {
                         Some(Presence::Live(remote)) if remote.fields == entry.fields
                     ) =>
                 {
-                    changes.push(Change::Entry(
+                    changes.push(Change::Item(
                         id,
                         *item,
-                        Box::new(Entry::from_merged(entry.fields.clone())?),
+                        Box::new(crate::Record::from_merged(entry.fields.clone())?),
                     ))
                 }
-                Presence::Deleted { .. } if target.entries.contains_key(item) => {
+                Presence::Deleted if target.entries.contains_key(item) => {
                     changes.push(Change::Delete(id, *item));
                 }
                 _ => {}
@@ -1547,10 +1526,9 @@ mod tests {
         )
         .unwrap();
         let id = store.personal_vault();
-        let otp = OtpUri::parse("otpauth://totp/Synthetic?secret=JBSWY3DPEHPK3PXP").unwrap();
-        let AddOutcome::Added(item) = store.add_entry(id, otp, false).unwrap() else {
-            panic!("expected synthetic entry");
-        };
+        let otp = obsidian_otp::OtpUri::parse("otpauth://totp/Synthetic?secret=JBSWY3DPEHPK3PXP")
+            .unwrap();
+        let item = store.add_item(id, crate::otp_item(&otp).unwrap()).unwrap();
         let (peer, peer_key) = super::super::tests::paired_device(&mut store);
         let key = SigningKey::generate().unwrap();
         store
@@ -1598,7 +1576,14 @@ mod tests {
         remote.signer = peer_key;
         let remote_folder = remote.create_folder(id, "Remote", None).unwrap();
         remote
-            .edit_entry(id, item, EntryEdit::Name(Some("Peer label".into())))
+            .edit_item(
+                id,
+                item,
+                RecordEdit::Item(
+                    obsidian_model::Item::new(obsidian_model::ItemKind::Login, "Peer label")
+                        .unwrap(),
+                ),
+            )
             .unwrap();
         let remote_view = remote.sync_state().unwrap();
         let (_, records) = remote_view.vault_snapshot(id).unwrap();
@@ -1613,7 +1598,7 @@ mod tests {
             .rename_folder(id, local_folder, "Offline rename")
             .unwrap();
         store
-            .edit_entry(id, item, EntryEdit::Tags(vec!["offline".into()]))
+            .edit_item(id, item, RecordEdit::Tags(vec!["offline".into()]))
             .unwrap();
         let local_head = store.sync_state().unwrap().vault_head(id).unwrap();
         let mut corrupt = records.clone();
@@ -1686,8 +1671,8 @@ mod tests {
             store.sync_checkpoint().unwrap().vault_head(id),
             Some(accepted)
         );
-        let entry = store.entry(id, item).unwrap();
-        assert_eq!(entry.name(), Some("Peer label"));
+        let entry = store.item(id, item).unwrap();
+        assert_eq!(entry.item().title(), "Peer label");
         assert_eq!(entry.tags(), &["offline"]);
         assert_eq!(store.authenticated_time(), Some(now + 2));
         assert_eq!(

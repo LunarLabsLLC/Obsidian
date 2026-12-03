@@ -2,8 +2,8 @@ mod support;
 
 use obsidian_crypto::{Argon2Profile, RecoveryKey};
 use obsidian_vault::{
-    AddOutcome, ItemId, Protection, Rotation, RotationPassword, RotationRecovery, Unlock,
-    VaultError, VaultStore,
+    ItemId, Protection, Rotation, RotationPassword, RotationRecovery, Unlock, VaultError,
+    VaultStore,
 };
 use rusqlite::Connection;
 use support::{MemoryDeviceKey, TempDir, otp};
@@ -11,11 +11,8 @@ use support::{MemoryDeviceKey, TempDir, otp};
 const PASSWORD: &[u8] = b"long master password";
 const NEW_PASSWORD: &[u8] = b"another long master password";
 
-fn added(outcome: AddOutcome) -> ItemId {
-    match outcome {
-        AddOutcome::Added(id) => id,
-        other => panic!("not added: {other:?}"),
-    }
+fn added(id: ItemId) -> ItemId {
+    id
 }
 
 fn slot(path: &std::path::Path, name: &str) -> Option<Vec<u8>> {
@@ -47,11 +44,7 @@ fn store(path: &std::path::Path, device_key: &MemoryDeviceKey) -> (VaultStore, R
     let personal = store.personal_vault();
     added(
         store
-            .add_entry(
-                personal,
-                otp("GitHub", "before", b"added before rotation"),
-                false,
-            )
+            .add_item(personal, otp("GitHub", "before", b"added before rotation"))
             .unwrap(),
     );
     (store, recovery_key)
@@ -89,11 +82,7 @@ fn an_old_recovery_key_an_old_password_and_an_old_file_open_nothing_written_afte
     let personal = store.personal_vault();
     added(
         store
-            .add_entry(
-                personal,
-                otp("GitHub", "after", b"added after rotation"),
-                false,
-            )
+            .add_item(personal, otp("GitHub", "after", b"added after rotation"))
             .unwrap(),
     );
     drop(store);
@@ -105,17 +94,17 @@ fn an_old_recovery_key_an_old_password_and_an_old_file_open_nothing_written_afte
         Unlock::Device(&device_key),
     ] {
         let opened = VaultStore::unlock(&path, unlock).unwrap();
-        assert_eq!(opened.entries(personal).unwrap().len(), 2);
+        assert_eq!(opened.items(personal).unwrap().len(), 2);
     }
     for unlock in [Unlock::RecoveryKey(&old_key), Unlock::Password(PASSWORD)] {
         let old = VaultStore::unlock(&old_file, unlock).unwrap();
         let accounts: Vec<_> = old
-            .entries(personal)
+            .items(personal)
             .unwrap()
             .into_iter()
-            .map(|(_, entry)| entry.account().to_owned())
+            .map(|(_, entry)| entry.item().title().to_owned())
             .collect();
-        assert_eq!(accounts, ["before"]);
+        assert_eq!(accounts, ["GitHub"]);
     }
     for (name, data) in &old_slots {
         let planted = directory.path(&format!("planted-{name}.sqlite"));

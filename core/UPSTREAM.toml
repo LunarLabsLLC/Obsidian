@@ -146,7 +146,6 @@ unchanged-label-free = [
   "otp/otpauth.json",
   "sync/non-canonical-cbor.json",
   "vault/display-text.json",
-  "vault/entry-payload.json",
   "vault/password-normalization.json",
   "vault/pending-epoch.json",
 ]
@@ -178,3 +177,10 @@ date = "2026-12-02"
 crates = ["obsidian-vault"]
 change = "ItemId, VaultId, ID_LEN and the display and strict text rules moved to the new obsidian-model crate; obsidian-vault re-exports and calls them unchanged"
 reason = "ADR 0001 step 3; the Astra TOTP Entry stays in obsidian-vault, see ADR 0002 implementation notes, vault keys item 2"
+
+[[diverged]]
+date = "2026-12-02"
+crates = ["obsidian-vault", "obsidian-ffi"]
+change = "the store holds obsidian-model Items in a Record (tags, folder, favourite, order, trash, up to 20 previous versions) instead of the Astra TOTP Entry; Entry, AddOutcome, Existing, the NotCounterBased error (replaced by AccountUnsupported), seed-swap matching, HOTP counter advance and URI export are gone; a new account-root slot seals the user key with obsidian-account's local-password RootKeySlot (Secret Key and password), and key rotation, set_master_password and sync join refuse account-protected stores with AccountUnsupported; obsidian-ffi lost its entry, code, import and export API and the tests that used it"
+vectors = ["vault/backup.json: contents, ciphertexts and mac resealed for the item record by the ignored backup refresh_vectors test", "vault/entry-payload.json: removed, no reader left"]
+reason = "issues #19 and #20; ADR 0002 implementation notes (local vault and CLI)"

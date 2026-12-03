@@ -2,18 +2,15 @@ mod support;
 
 use obsidian_crypto::Argon2Profile;
 use obsidian_vault::{
-    AddOutcome, EntryEdit, Existing, Protection, Rotation, RotationRecovery, Unlock, UnlockMethods,
-    VaultError, VaultStore,
+    Protection, RecordEdit, Rotation, RotationRecovery, Unlock, UnlockMethods, VaultError,
+    VaultStore,
 };
 use support::{MemoryDeviceKey, TempDir, UnwrapFailsKey, otp};
 
 const SECRET: &[u8] = b"12345678901234567890";
 
-fn added(outcome: AddOutcome) -> obsidian_vault::ItemId {
-    match outcome {
-        AddOutcome::Added(id) => id,
-        other => panic!("not added: {other:?}"),
-    }
+fn added(id: obsidian_vault::ItemId) -> obsidian_vault::ItemId {
+    id
 }
 
 #[test]
@@ -25,14 +22,14 @@ fn each_unlock_method_opens_the_store_on_its_own() {
     let personal = store.personal_vault();
     let item = added(
         store
-            .add_entry(personal, otp("GitHub", "luna", SECRET), false)
+            .add_item(personal, otp("GitHub", "luna", SECRET))
             .unwrap(),
     );
     let recovery_key = store.create_recovery_key().unwrap();
     store
         .set_master_password(b"correct horse battery", Argon2Profile::Constrained, None)
         .unwrap();
-    let code = store.entry(personal, item).unwrap().code(59).unwrap();
+    let code = store.item(personal, item).unwrap().otp().unwrap().to_uri();
     drop(store);
     assert_eq!(
         VaultStore::unlock_methods(&path).unwrap(),
@@ -50,7 +47,10 @@ fn each_unlock_method_opens_the_store_on_its_own() {
     ] {
         let store = VaultStore::unlock(&path, unlock).unwrap();
         assert_eq!(store.personal_vault(), personal);
-        assert_eq!(store.entry(personal, item).unwrap().code(59).unwrap(), code);
+        assert_eq!(
+            store.item(personal, item).unwrap().otp().unwrap().to_uri(),
+            code
+        );
     }
     assert!(VaultStore::unlock(&path, Unlock::Password(b"wrong")).is_err());
     assert!(VaultStore::unlock(&path, Unlock::Device(&MemoryDeviceKey::new())).is_err());
@@ -234,50 +234,42 @@ fn vaults_folders_favourites_and_order_survive_a_restart() {
     store.reorder_folder(personal, other, 0).unwrap();
     let first = added(
         store
-            .add_entry(personal, otp("GitHub", "personal", SECRET), false)
+            .add_item(personal, otp("GitHub", "personal", SECRET))
             .unwrap(),
     );
     let second = added(
         store
-            .add_entry(
-                personal,
-                otp("GitHub", "work", b"another secret seed"),
-                false,
-            )
+            .add_item(personal, otp("GitHub", "work", b"another secret seed"))
             .unwrap(),
     );
     let third = added(
         store
-            .add_entry(
-                client,
-                otp("Fastmail", "billing", b"third secret seed!"),
-                false,
-            )
+            .add_item(client, otp("Fastmail", "billing", b"third secret seed!"))
             .unwrap(),
     );
-    store.reorder_entry(personal, second, 0).unwrap();
+    store.reorder_item(personal, second, 0).unwrap();
     store
-        .edit_entry(personal, second, EntryEdit::Folder(Some(nested)))
+        .edit_item(personal, second, RecordEdit::Folder(Some(nested)))
         .unwrap();
     store
-        .edit_entry(
+        .edit_item(
             personal,
             second,
-            EntryEdit::Name(Some("Work GitHub".to_owned())),
+            RecordEdit::Tags(vec!["Work GitHub".to_owned()]),
         )
         .unwrap();
     store
-        .edit_entry(personal, first, EntryEdit::Tags(vec!["home".to_owned()]))
+        .edit_item(personal, first, RecordEdit::Tags(vec!["home".to_owned()]))
         .unwrap();
     store.set_favourite(personal, first, true).unwrap();
     store.set_favourite(client, third, true).unwrap();
     store.reorder_favourite(client, third, 0).unwrap();
     assert_eq!(
         store
-            .edit_entry(
+            .edit_item(
                 personal,
                 first,
-                EntryEdit::Folder(Some(obsidian_vault::ItemId([0; 16])))
+                RecordEdit::Folder(Some(obsidian_vault::ItemId([0; 16])))
             )
             .err(),
         Some(VaultError::NotFound)
@@ -311,18 +303,18 @@ fn vaults_folders_favourites_and_order_survive_a_restart() {
         .collect();
     assert_eq!(children, [nested]);
     let entries: Vec<_> = store
-        .entries(personal)
+        .items(personal)
         .unwrap()
         .into_iter()
         .map(|(id, _)| id)
         .collect();
     assert_eq!(entries, [second, first]);
-    assert_eq!(store.entry_folder(personal, second).unwrap(), Some(nested));
+    assert_eq!(store.item_folder(personal, second).unwrap(), Some(nested));
     assert_eq!(
-        store.entry(personal, second).unwrap().name(),
-        Some("Work GitHub")
+        store.item(personal, second).unwrap().tags(),
+        ["Work GitHub"]
     );
-    assert_eq!(store.entry(personal, first).unwrap().tags(), ["home"]);
+    assert_eq!(store.item(personal, first).unwrap().tags(), ["home"]);
     assert_eq!(store.favourites(), [(client, third), (personal, first)]);
 }
 
@@ -335,43 +327,39 @@ fn trash_restores_and_deletes_forever() {
     let personal = store.personal_vault();
     let item = added(
         store
-            .add_entry(personal, otp("GitHub", "luna", SECRET), false)
+            .add_item(personal, otp("GitHub", "luna", SECRET))
             .unwrap(),
     );
     let kept = added(
         store
-            .add_entry(personal, otp("GitLab", "luna", SECRET), false)
+            .add_item(personal, otp("GitLab", "luna", SECRET))
             .unwrap(),
     );
     assert_eq!(
         store.delete_forever(personal, item).err(),
         Some(VaultError::NotTrashed)
     );
-    store.trash_entry(personal, item).unwrap();
+    store.trash_item(personal, item).unwrap();
     assert_eq!(store.trash(), [(personal, item)]);
-    assert_eq!(store.entries(personal).unwrap().len(), 1);
-    assert_eq!(
-        store.entry(personal, item).unwrap().code(59).err(),
-        Some(VaultError::Trashed)
-    );
+    assert_eq!(store.items(personal).unwrap().len(), 1);
     assert_eq!(
         store
-            .edit_entry(personal, item, EntryEdit::Name(Some("x".to_owned())))
+            .edit_item(personal, item, RecordEdit::Tags(vec!["x".to_owned()]))
             .err(),
         Some(VaultError::Trashed)
     );
     assert_eq!(
-        store.trash_entry(personal, item).err(),
+        store.trash_item(personal, item).err(),
         Some(VaultError::Trashed)
     );
     assert!(store.search("github").is_empty());
-    store.restore_entry(personal, item).unwrap();
+    store.restore_item(personal, item).unwrap();
     assert!(store.trash().is_empty());
     assert_eq!(
-        store.restore_entry(personal, item).err(),
+        store.restore_item(personal, item).err(),
         Some(VaultError::NotTrashed)
     );
-    store.trash_entry(personal, item).unwrap();
+    store.trash_item(personal, item).unwrap();
     drop(store);
 
     let mut store = VaultStore::unlock(&path, Unlock::Device(&device_key)).unwrap();
@@ -379,76 +367,9 @@ fn trash_restores_and_deletes_forever() {
     store.delete_forever(personal, item).unwrap();
     drop(store);
     let store = VaultStore::unlock(&path, Unlock::Device(&device_key)).unwrap();
-    assert_eq!(
-        store.entry(personal, item).err(),
-        Some(VaultError::NotFound)
-    );
+    assert_eq!(store.item(personal, item).err(), Some(VaultError::NotFound));
     assert!(store.trash().is_empty());
-    assert!(store.entry(personal, kept).is_ok());
-}
-
-#[test]
-fn duplicates_are_skipped_and_seed_swaps_need_an_explicit_choice() {
-    let directory = TempDir::new();
-    let device_key = MemoryDeviceKey::new();
-    let mut store = VaultStore::create(
-        &directory.path("vault.sqlite"),
-        Protection::Device(&device_key),
-    )
-    .unwrap();
-    let personal = store.personal_vault();
-    let first = added(
-        store
-            .add_entry(personal, otp("GitHub", "luna", SECRET), false)
-            .unwrap(),
-    );
-    assert_eq!(
-        store
-            .add_entry(personal, otp("github", "LUNA", SECRET), false)
-            .unwrap(),
-        AddOutcome::Duplicate(Existing {
-            item: first,
-            in_trash: false
-        })
-    );
-    assert_eq!(
-        store
-            .add_entry(personal, otp("GitHub", "luna", b"a different seed"), false)
-            .unwrap(),
-        AddOutcome::PossibleSeedSwap(vec![Existing {
-            item: first,
-            in_trash: false
-        }])
-    );
-    assert_eq!(store.entries(personal).unwrap().len(), 1);
-    let swapped = added(
-        store
-            .add_entry(personal, otp("GitHub", "luna", b"a different seed"), true)
-            .unwrap(),
-    );
-    assert_eq!(
-        store
-            .possible_seed_swaps(personal)
-            .unwrap()
-            .into_iter()
-            .collect::<Vec<_>>()
-            .len(),
-        2
-    );
-    store
-        .edit_entry(personal, swapped, EntryEdit::Account("luna-old".to_owned()))
-        .unwrap();
-    assert!(store.possible_seed_swaps(personal).unwrap().is_empty());
-    for account in ["work", "bot"] {
-        added(
-            store
-                .add_entry(personal, otp("GitHub", account, SECRET), false)
-                .unwrap(),
-        );
-    }
-    assert_eq!(store.entries(personal).unwrap().len(), 4);
-    assert!(store.possible_seed_swaps(personal).unwrap().is_empty());
-    assert_eq!(store.search("github").len(), 4);
+    assert!(store.item(personal, kept).is_ok());
 }
 
 #[test]
@@ -471,52 +392,45 @@ fn deleting_folders_and_vaults_keeps_their_entries() {
         .unwrap();
     let item = added(
         store
-            .add_entry(personal, otp("GitHub", "luna", SECRET), false)
+            .add_item(personal, otp("GitHub", "luna", SECRET))
             .unwrap(),
     );
     store
-        .edit_entry(personal, item, EntryEdit::Folder(Some(folder)))
+        .edit_item(personal, item, RecordEdit::Folder(Some(folder)))
         .unwrap();
     store.delete_folder(personal, folder).unwrap();
-    assert_eq!(store.entry_folder(personal, item).unwrap(), None);
+    assert_eq!(store.item_folder(personal, item).unwrap(), None);
     assert_eq!(store.folders(personal).unwrap()[0].1.parent(), None);
     assert_eq!(store.folders(personal).unwrap()[0].0, child);
 
     let client = store.create_vault("Calder Works").unwrap();
     let kept = added(
         store
-            .add_entry(client, otp("Fastmail", "billing", SECRET), false)
+            .add_item(client, otp("Fastmail", "billing", SECRET))
             .unwrap(),
     );
     let trashed = added(
         store
-            .add_entry(client, otp("Linear", "billing", SECRET), false)
+            .add_item(client, otp("Linear", "billing", SECRET))
             .unwrap(),
     );
-    store.trash_entry(client, trashed).unwrap();
+    store.trash_item(client, trashed).unwrap();
     store.delete_vault(client, false).unwrap();
     assert!(store.vault(client).is_none());
-    assert!(store.entry(personal, kept).unwrap().trashed().is_none());
-    assert!(store.entry(personal, trashed).unwrap().trashed().is_some());
+    assert!(store.item(personal, kept).unwrap().trashed().is_none());
+    assert!(store.item(personal, trashed).unwrap().trashed().is_some());
 
     let other = store.create_vault("Old client").unwrap();
-    let moved = added(
-        store
-            .add_entry(other, otp("Slack", "old", SECRET), false)
-            .unwrap(),
-    );
+    let moved = added(store.add_item(other, otp("Slack", "old", SECRET)).unwrap());
     store.delete_vault(other, true).unwrap();
-    assert!(store.entry(personal, moved).unwrap().trashed().is_some());
+    assert!(store.item(personal, moved).unwrap().trashed().is_some());
 
     let target = store.create_vault("Target").unwrap();
     store
-        .move_entry_to_vault(personal, item, target, None)
+        .move_item_to_vault(personal, item, target, None)
         .unwrap();
-    assert_eq!(
-        store.entry(personal, item).err(),
-        Some(VaultError::NotFound)
-    );
-    assert_eq!(store.entry(target, item).unwrap().account(), "luna");
+    assert_eq!(store.item(personal, item).err(), Some(VaultError::NotFound));
+    assert_eq!(store.item(target, item).unwrap().item().title(), "GitHub");
 }
 
 #[test]
@@ -532,28 +446,27 @@ fn storage_holds_no_plaintext_and_only_opaque_columns() {
     let secret = b"MarkerSecretSeed0123";
     let item = added(
         store
-            .add_entry(
+            .add_item(
                 vault,
                 otp("MarkerIssuer", "marker-account@example.com", secret),
-                false,
             )
             .unwrap(),
     );
     store
-        .edit_entry(vault, item, EntryEdit::Folder(Some(folder)))
+        .edit_item(vault, item, RecordEdit::Folder(Some(folder)))
         .unwrap();
     store
-        .edit_entry(
+        .edit_item(
             vault,
             item,
-            EntryEdit::Name(Some("MarkerCustomName".to_owned())),
+            RecordEdit::Tags(vec!["MarkerCustomName".to_owned()]),
         )
         .unwrap();
     store
-        .edit_entry(vault, item, EntryEdit::Tags(vec!["MarkerTag".to_owned()]))
+        .edit_item(vault, item, RecordEdit::Tags(vec!["MarkerTag".to_owned()]))
         .unwrap();
-    store.trash_entry(vault, item).unwrap();
-    store.restore_entry(vault, item).unwrap();
+    store.trash_item(vault, item).unwrap();
+    store.restore_item(vault, item).unwrap();
     store.create_recovery_key().unwrap();
     drop(store);
 
@@ -978,7 +891,7 @@ fn a_read_only_file_still_unlocks_with_every_method() {
     let personal = store.personal_vault();
     let item = added(
         store
-            .add_entry(personal, otp("GitHub", "luna", SECRET), false)
+            .add_item(personal, otp("GitHub", "luna", SECRET))
             .unwrap(),
     );
     drop(store);
@@ -990,7 +903,7 @@ fn a_read_only_file_still_unlocks_with_every_method() {
         Unlock::Device(&device_key),
     ] {
         let mut store = VaultStore::unlock(&path, unlock).unwrap();
-        assert_eq!(store.entry(personal, item).unwrap().account(), "luna");
+        assert_eq!(store.item(personal, item).unwrap().item().title(), "GitHub");
         assert_eq!(
             store.rename_vault(personal, "Read only").err(),
             Some(VaultError::Storage)
@@ -1353,7 +1266,7 @@ fn a_damaged_vault_is_told_apart_from_a_wrong_credential() {
     let personal = store.personal_vault();
     added(
         store
-            .add_entry(personal, otp("GitHub", "luna", SECRET), false)
+            .add_item(personal, otp("GitHub", "luna", SECRET))
             .unwrap(),
     );
     let recovery_key = store.create_recovery_key().unwrap();
@@ -1392,136 +1305,6 @@ fn a_damaged_vault_is_told_apart_from_a_wrong_credential() {
 }
 
 #[test]
-fn trash_is_matched_on_add_and_left_out_of_the_marker() {
-    let directory = TempDir::new();
-    let device_key = MemoryDeviceKey::new();
-    let mut store = VaultStore::create(
-        &directory.path("vault.sqlite"),
-        Protection::Device(&device_key),
-    )
-    .unwrap();
-    let personal = store.personal_vault();
-    let first = added(
-        store
-            .add_entry(personal, otp("GitHub", "luna", SECRET), false)
-            .unwrap(),
-    );
-    let second = added(
-        store
-            .add_entry(personal, otp("GitHub", "luna", b"a different seed"), true)
-            .unwrap(),
-    );
-    assert_eq!(store.possible_seed_swaps(personal).unwrap().len(), 2);
-    store.trash_entry(personal, first).unwrap();
-    assert!(store.possible_seed_swaps(personal).unwrap().is_empty());
-    let in_trash = Existing {
-        item: first,
-        in_trash: true,
-    };
-    assert_eq!(
-        store
-            .add_entry(personal, otp("github", "LUNA", SECRET), false)
-            .unwrap(),
-        AddOutcome::Duplicate(in_trash)
-    );
-    let AddOutcome::PossibleSeedSwap(mut matches) = store
-        .add_entry(
-            personal,
-            otp("GitHub", "luna", b"a third seed value"),
-            false,
-        )
-        .unwrap()
-    else {
-        panic!("not flagged");
-    };
-    matches.sort_by_key(|found| found.in_trash);
-    assert_eq!(
-        matches,
-        [
-            Existing {
-                item: second,
-                in_trash: false
-            },
-            in_trash
-        ]
-    );
-}
-
-fn hotp(account: &str, counter: u64) -> obsidian_otp::OtpUri {
-    obsidian_otp::OtpUri::new(
-        obsidian_otp::OtpKind::Hotp { counter },
-        obsidian_otp::Secret::from_bytes(SECRET.to_vec()).unwrap(),
-        obsidian_otp::Algorithm::Sha1,
-        obsidian_otp::Digits::DEFAULT,
-        Some("Bank".to_owned()),
-        account.to_owned(),
-    )
-    .unwrap()
-}
-
-#[test]
-fn advancing_a_counter_is_stored_before_the_next_code_is_shown() {
-    use std::os::unix::fs::PermissionsExt;
-    let directory = TempDir::new();
-    let path = directory.path("vault.sqlite");
-    let device_key = MemoryDeviceKey::new();
-    let mut store = VaultStore::create(&path, Protection::Device(&device_key)).unwrap();
-    let personal = store.personal_vault();
-    let counter = added(store.add_entry(personal, hotp("luna", 0), false).unwrap());
-    let maximal = added(
-        store
-            .add_entry(personal, hotp("maximal", u64::MAX), false)
-            .unwrap(),
-    );
-    let timed = added(
-        store
-            .add_entry(personal, otp("GitHub", "luna", SECRET), false)
-            .unwrap(),
-    );
-    let trashed = added(store.add_entry(personal, hotp("gone", 7), false).unwrap());
-    store.trash_entry(personal, trashed).unwrap();
-    assert_eq!(
-        store.entry(personal, counter).unwrap().code(0).unwrap(),
-        "755224"
-    );
-    store.advance_counter(personal, counter).unwrap();
-    assert_eq!(
-        store.entry(personal, counter).unwrap().code(0).unwrap(),
-        "287082"
-    );
-    assert_eq!(
-        store.advance_counter(personal, maximal).err(),
-        Some(VaultError::InvalidField)
-    );
-    assert_eq!(
-        store.advance_counter(personal, timed).err(),
-        Some(VaultError::NotCounterBased)
-    );
-    assert_eq!(
-        store.advance_counter(personal, trashed).err(),
-        Some(VaultError::Trashed)
-    );
-    drop(store);
-    let mut store = VaultStore::unlock(&path, Unlock::Device(&device_key)).unwrap();
-    assert_eq!(
-        store.entry(personal, counter).unwrap().kind(),
-        obsidian_otp::OtpKind::Hotp { counter: 1 }
-    );
-    drop(store);
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o400)).unwrap();
-    store = VaultStore::unlock(&path, Unlock::Device(&device_key)).unwrap();
-    assert_eq!(
-        store.advance_counter(personal, counter).err(),
-        Some(VaultError::Storage)
-    );
-    assert_eq!(
-        store.entry(personal, counter).unwrap().code(0).unwrap(),
-        "287082"
-    );
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
-}
-
-#[test]
 fn a_selection_is_deleted_forever_together_or_not_at_all() {
     let directory = TempDir::new();
     let path = directory.path("vault.sqlite");
@@ -1531,21 +1314,21 @@ fn a_selection_is_deleted_forever_together_or_not_at_all() {
     let client = store.create_vault("Calder Works").unwrap();
     let first = added(
         store
-            .add_entry(personal, otp("GitHub", "luna", SECRET), false)
+            .add_item(personal, otp("GitHub", "luna", SECRET))
             .unwrap(),
     );
     let second = added(
         store
-            .add_entry(client, otp("Namecheap", "luna", SECRET), false)
+            .add_item(client, otp("Namecheap", "luna", SECRET))
             .unwrap(),
     );
     let live = added(
         store
-            .add_entry(personal, otp("Stripe", "luna", SECRET), false)
+            .add_item(personal, otp("Stripe", "luna", SECRET))
             .unwrap(),
     );
-    store.trash_entry(personal, first).unwrap();
-    store.trash_entry(client, second).unwrap();
+    store.trash_item(personal, first).unwrap();
+    store.trash_item(client, second).unwrap();
     assert_eq!(
         store
             .delete_forever_selection(&[(personal, first), (client, second), (personal, live)])
@@ -1562,14 +1345,11 @@ fn a_selection_is_deleted_forever_together_or_not_at_all() {
     let store = VaultStore::unlock(&path, Unlock::Device(&device_key)).unwrap();
     assert!(store.trash().is_empty());
     assert_eq!(
-        store.entry(personal, first).err(),
+        store.item(personal, first).err(),
         Some(VaultError::NotFound)
     );
-    assert_eq!(
-        store.entry(client, second).err(),
-        Some(VaultError::NotFound)
-    );
-    assert!(store.entry(personal, live).is_ok());
+    assert_eq!(store.item(client, second).err(), Some(VaultError::NotFound));
+    assert!(store.item(personal, live).is_ok());
 }
 
 #[test]
@@ -1584,39 +1364,36 @@ fn a_move_to_another_vault_can_land_in_one_of_its_folders() {
     let ci = store.create_folder(client, "CI", None).unwrap();
     let item = added(
         store
-            .add_entry(personal, otp("GitHub", "luna", SECRET), false)
+            .add_item(personal, otp("GitHub", "luna", SECRET))
             .unwrap(),
     );
     store
-        .edit_entry(personal, item, EntryEdit::Folder(Some(home)))
+        .edit_item(personal, item, RecordEdit::Folder(Some(home)))
         .unwrap();
     assert_eq!(
         store
-            .move_entry_to_vault(personal, item, client, Some(home))
+            .move_item_to_vault(personal, item, client, Some(home))
             .err(),
         Some(VaultError::NotFound)
     );
-    assert_eq!(store.entry_folder(personal, item).unwrap(), Some(home));
+    assert_eq!(store.item_folder(personal, item).unwrap(), Some(home));
     let moved = store
-        .move_entry_to_vault(personal, item, client, Some(ci))
+        .move_item_to_vault(personal, item, client, Some(ci))
         .unwrap();
     assert_eq!(
         store
-            .move_entry_to_vault(client, moved, client, None)
+            .move_item_to_vault(client, moved, client, None)
             .unwrap(),
         moved
     );
-    assert_eq!(store.entry_folder(client, moved).unwrap(), None);
+    assert_eq!(store.item_folder(client, moved).unwrap(), None);
     store
-        .move_entry_to_vault(client, moved, client, Some(ci))
+        .move_item_to_vault(client, moved, client, Some(ci))
         .unwrap();
     drop(store);
     let store = VaultStore::unlock(&path, Unlock::Device(&device_key)).unwrap();
-    assert_eq!(
-        store.entry(personal, item).err(),
-        Some(VaultError::NotFound)
-    );
-    assert_eq!(store.entry_folder(client, moved).unwrap(), Some(ci));
+    assert_eq!(store.item(personal, item).err(), Some(VaultError::NotFound));
+    assert_eq!(store.item_folder(client, moved).unwrap(), Some(ci));
 }
 
 fn normalization_case(name: &str) -> Vec<u8> {
@@ -1687,7 +1464,7 @@ fn display_text_with_bidirectional_or_invisible_characters_is_refused() {
     let folder = store.create_folder(personal, "Work", None).unwrap();
     let item = added(
         store
-            .add_entry(personal, otp("GitHub", "luna", SECRET), false)
+            .add_item(personal, otp("GitHub", "luna", SECRET))
             .unwrap(),
     );
     for spoofed in [
@@ -1703,23 +1480,18 @@ fn display_text_with_bidirectional_or_invisible_characters_is_refused() {
             store.rename_folder(personal, folder, spoofed).err(),
             Some(VaultError::InvalidField)
         );
-        for edit in [
-            EntryEdit::Name(Some(spoofed.to_owned())),
-            EntryEdit::Icon(Some(spoofed.to_owned())),
-            EntryEdit::Tags(vec![spoofed.to_owned()]),
-            EntryEdit::Domains(vec![spoofed.to_owned()]),
-        ] {
-            assert_eq!(
-                store.edit_entry(personal, item, edit).err(),
-                Some(VaultError::InvalidField)
-            );
-        }
+        assert_eq!(
+            store
+                .edit_item(personal, item, RecordEdit::Tags(vec![spoofed.to_owned()]))
+                .err(),
+            Some(VaultError::InvalidField)
+        );
     }
     store
-        .edit_entry(
+        .edit_item(
             personal,
             item,
-            EntryEdit::Name(Some("GitHub (work)".to_owned())),
+            RecordEdit::Tags(vec!["GitHub (work)".to_owned()]),
         )
         .unwrap();
 }
@@ -1776,74 +1548,4 @@ fn a_store_is_never_created_where_other_users_can_write() {
     assert!(!path.exists());
     std::fs::set_permissions(&shared, std::fs::Permissions::from_mode(0o700)).unwrap();
     assert!(VaultStore::create(&path, Protection::Device(&MemoryDeviceKey::new())).is_ok());
-}
-
-#[derive(serde::Deserialize)]
-struct HotpCase {
-    counter: u64,
-    hotp_6: String,
-}
-
-#[derive(serde::Deserialize)]
-struct HotpVectors {
-    cases: Vec<HotpCase>,
-}
-
-#[cfg(unix)]
-#[test]
-fn the_next_counter_code_is_for_the_stored_counter_and_saved_first() {
-    use std::os::unix::fs::PermissionsExt;
-    let vectors: HotpVectors = serde_json::from_str(include_str!(
-        "../../../../spec/vectors/otp/hotp-rfc4226.json"
-    ))
-    .unwrap();
-    let directory = TempDir::new();
-    let path = directory.path("vault.sqlite");
-    let device_key = MemoryDeviceKey::new();
-    let mut store = VaultStore::create(&path, Protection::Device(&device_key)).unwrap();
-    let personal = store.personal_vault();
-    let counter = added(store.add_entry(personal, hotp("luna", 0), false).unwrap());
-    for case in &vectors.cases[..5] {
-        assert_eq!(
-            store.entry(personal, counter).unwrap().kind(),
-            obsidian_otp::OtpKind::Hotp {
-                counter: case.counter
-            }
-        );
-        assert_eq!(
-            *store.next_counter_code(personal, counter).unwrap(),
-            case.hotp_6
-        );
-    }
-    drop(store);
-    let mut store = VaultStore::unlock(&path, Unlock::Device(&device_key)).unwrap();
-    for case in &vectors.cases[5..] {
-        assert_eq!(
-            *store.next_counter_code(personal, counter).unwrap(),
-            case.hotp_6
-        );
-    }
-    let timed = added(
-        store
-            .add_entry(personal, otp("GitHub", "luna", SECRET), false)
-            .unwrap(),
-    );
-    assert_eq!(
-        store.next_counter_code(personal, timed).err(),
-        Some(VaultError::NotCounterBased)
-    );
-    drop(store);
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o400)).unwrap();
-    let mut store = VaultStore::unlock(&path, Unlock::Device(&device_key)).unwrap();
-    assert_eq!(
-        store.next_counter_code(personal, counter).err(),
-        Some(VaultError::Storage)
-    );
-    assert_eq!(
-        store.entry(personal, counter).unwrap().kind(),
-        obsidian_otp::OtpKind::Hotp {
-            counter: vectors.cases.len() as u64
-        }
-    );
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
 }

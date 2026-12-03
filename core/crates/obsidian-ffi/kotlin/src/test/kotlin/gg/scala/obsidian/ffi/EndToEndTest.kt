@@ -1,11 +1,9 @@
 package gg.scala.obsidian.ffi
 
-import java.nio.ByteBuffer
 import java.nio.file.Files
 import java.security.SecureRandom
 import javax.crypto.AEADBadTagException
 import javax.crypto.Cipher
-import javax.crypto.Mac
 import javax.crypto.spec.GCMParameterSpec
 import javax.crypto.spec.SecretKeySpec
 import kotlin.test.AfterTest
@@ -72,7 +70,6 @@ class SoftwareDeviceKey : WrappingKey {
  */
 class EndToEndTest {
     private val directory = Files.createTempDirectory("obsidian-ffi-kotlin")
-    private val seed = "kotlin binding test seed 0123".toByteArray()
 
     @AfterTest
     fun cleanUp() {
@@ -113,7 +110,7 @@ class EndToEndTest {
     }
 
     @Test
-    fun createAddCodeLockAndUnlockWithAKotlinDeviceKey() {
+    fun createLockAndUnlockWithAKotlinDeviceKey() {
         val key = SoftwareDeviceKey()
         val store = ObsidianStore(directory.resolve("vault.sqlite").toString())
         assertFalse(store.exists())
@@ -128,26 +125,11 @@ class EndToEndTest {
         assertTrue(store.recoveryKeyDisplayed())
         assertEquals(ProtectionLevel.SOFTWARE, store.deviceProtection())
 
-        val personal = store.vaults().single { it.personal }.id
-        val uri = "otpauth://totp/Forge:luna?secret=${base32(seed)}&issuer=Forge".toByteArray()
-        val added = store.addFromUri(personal, uri, false) as AddResult.Added
-        uri.fill(0)
-
-        val entry = store.entries(personal).single()
-        assertEquals("Forge", entry.issuer)
-        assertEquals("luna", entry.label)
-        assertEquals(EntryKind.Totp(30u), entry.kind)
-        assertFalse(entry.toString().contains(base32(seed)))
-
-        val before = System.currentTimeMillis() / 1000
-        val code = store.currentCode(personal, added.entryId)
-        val after = System.currentTimeMillis() / 1000
-        assertTrue(code.code in setOf(totp(seed, before), totp(seed, after)), code.code)
-        assertTrue(code.secondsRemaining!! in 1u..30u)
+        val work = store.createVault("Work")
 
         store.lock()
         assertTrue(store.isLocked())
-        assertFailsWith<ObsidianException.Locked> { store.currentCode(personal, added.entryId) }
+        assertFailsWith<ObsidianException.Locked> { store.vaults() }
 
         assertFailsWith<ObsidianException.DeviceKey> {
             store.unlock(Credential.Device(DeviceKey.Wrapping(SoftwareDeviceKey())))
@@ -158,9 +140,7 @@ class EndToEndTest {
         assertEquals(Pair(0, 1), key.takeCalls())
         assertFalse(store.needsDeviceEnrolment())
         assertEquals(ProtectionLevel.SOFTWARE, store.deviceProtection())
-        val reopened = store.currentCode(personal, added.entryId)
-        val now = System.currentTimeMillis() / 1000
-        assertTrue(reopened.code in setOf(totp(seed, now - 1), totp(seed, now)), reopened.code)
+        assertTrue(store.vaults().any { it.id == work && it.name == "Work" })
 
         store.lock()
         store.unlock(Credential.RecoveryKey(grouped.toByteArray()))
@@ -188,9 +168,7 @@ class EndToEndTest {
         val source = ObsidianStore(directory.resolve("source.sqlite").toString())
         source.create(NewProtection.Device(DeviceKey.Wrapping(SoftwareDeviceKey())))
         val recoveryKey = source.takeNewRecoveryKey()!!.grouped().toByteArray()
-        val personal = source.vaults().single { it.personal }.id
-        val uri = "otpauth://totp/Forge:luna?secret=${base32(seed)}&issuer=Forge".toByteArray()
-        source.addFromUri(personal, uri, false)
+        source.createVault("Calder Works")
         val password = "backup password".toByteArray()
         assertFailsWith<ObsidianException.CredentialTooWeak> {
             source.createBackup(BackupProtection.Password(password), null)
@@ -203,32 +181,14 @@ class EndToEndTest {
 
         val target = ObsidianStore(directory.resolve("target.sqlite").toString())
         target.create(NewProtection.Device(DeviceKey.Wrapping(SoftwareDeviceKey())))
-        val targetPersonal = target.vaults().single { it.personal }.id
         val preview = target.previewRestore(backup, BackupCredential.Password(password))
-        val item = preview.summary.items.single()
-        assertEquals(RestoreOutcome.ADDED, item.outcome)
-        assertEquals("Forge", item.issuer)
-        assertEquals("luna", item.label)
-        assertTrue(target.entries(targetPersonal).isEmpty())
+        assertEquals(1u, preview.summary.vaultsCreated)
+        assertTrue(preview.summary.items.isEmpty())
+        assertEquals(1, target.vaults().size)
         assertFailsWith<ObsidianException.NoPendingRestore> { target.applyRestore("stale") }
 
         assertEquals(preview.summary, target.applyRestore(preview.ticket))
-        assertEquals("luna", target.entries(targetPersonal).single().label)
+        assertTrue(target.vaults().any { it.name == "Calder Works" })
         target.close()
-    }
-
-    private fun totp(secret: ByteArray, unixSeconds: Long): String {
-        val mac = Mac.getInstance("HmacSHA1")
-        mac.init(SecretKeySpec(secret, "HmacSHA1"))
-        val digest = mac.doFinal(ByteBuffer.allocate(8).putLong(unixSeconds / 30).array())
-        val offset = digest.last().toInt() and 0x0f
-        val binary = ByteBuffer.wrap(digest, offset, 4).int and 0x7fffffff
-        return (binary % 1_000_000).toString().padStart(6, '0')
-    }
-
-    private fun base32(bytes: ByteArray): String {
-        val alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567"
-        val bits = bytes.joinToString("") { (it.toInt() and 0xff).toString(2).padStart(8, '0') }
-        return bits.chunked(5).joinToString("") { alphabet[it.padEnd(5, '0').toInt(2)].toString() }
     }
 }
