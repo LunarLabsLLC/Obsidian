@@ -7,6 +7,8 @@ mod args;
 mod error;
 #[path = "../../../cli/src/session/protocol.rs"]
 mod protocol;
+#[path = "../../../cli/src/secret/json.rs"]
+mod secret;
 
 use clap::Parser;
 use libfuzzer_sys::fuzz_target;
