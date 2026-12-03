@@ -1,0 +1,107 @@
+use std::path::PathBuf;
+
+use obsidian_vault::VaultError;
+
+#[derive(Debug)]
+pub enum CliError {
+    NoHome,
+    NotInitialised,
+    AlreadyInitialised,
+    InsecureDirectory(PathBuf),
+    WrongCredentials,
+    NoPassword,
+    PasswordMismatch,
+    NoTerminal,
+    NotFound(String),
+    Ambiguous(String),
+    Invalid(String),
+    Agent(String),
+    Server(String),
+    NotLinked,
+    Vault(VaultError),
+    Io(std::io::Error),
+}
+
+impl std::fmt::Display for CliError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NoHome => write!(formatter, "HOME is not set"),
+            Self::NotInitialised => write!(formatter, "no vault here yet; run `obsidian init`"),
+            Self::AlreadyInitialised => write!(formatter, "a vault already exists here"),
+            Self::InsecureDirectory(path) => {
+                write!(formatter, "{} belongs to another user", path.display())
+            }
+            Self::WrongCredentials => write!(formatter, "wrong password or Secret Key"),
+            Self::NoPassword => write!(formatter, "no password given"),
+            Self::PasswordMismatch => write!(formatter, "the passwords do not match"),
+            Self::NoTerminal => write!(
+                formatter,
+                "no terminal to ask for a secret; use --password-stdin or pipe the value"
+            ),
+            Self::NotFound(what) => write!(formatter, "{what} not found"),
+            Self::Ambiguous(what) => write!(formatter, "{what} matches more than one item"),
+            Self::Invalid(why) => write!(formatter, "{why}"),
+            Self::Agent(why) => write!(formatter, "agent: {why}"),
+            Self::Server(why) => write!(formatter, "server: {why}"),
+            Self::NotLinked => write!(
+                formatter,
+                "this vault is not linked to a server; run `obsidian server signup <url> --email <email>`"
+            ),
+            Self::Vault(error) => write!(formatter, "{error}"),
+            Self::Io(error) => write!(formatter, "{error}"),
+        }
+    }
+}
+
+impl From<VaultError> for CliError {
+    fn from(error: VaultError) -> Self {
+        match error {
+            VaultError::Crypto(_) => Self::WrongCredentials,
+            other => Self::Vault(other),
+        }
+    }
+}
+
+impl From<std::io::Error> for CliError {
+    fn from(error: std::io::Error) -> Self {
+        Self::Io(error)
+    }
+}
+
+impl From<obsidian_generator::GeneratorError> for CliError {
+    fn from(error: obsidian_generator::GeneratorError) -> Self {
+        Self::Invalid(error.to_string())
+    }
+}
+
+impl From<obsidian_model::ModelError> for CliError {
+    fn from(error: obsidian_model::ModelError) -> Self {
+        Self::Invalid(error.to_string())
+    }
+}
+
+impl From<obsidian_crypto::CryptoError> for CliError {
+    fn from(error: obsidian_crypto::CryptoError) -> Self {
+        Self::Invalid(error.to_string())
+    }
+}
+
+impl From<obsidian_sync::SyncError> for CliError {
+    fn from(error: obsidian_sync::SyncError) -> Self {
+        match error {
+            obsidian_sync::SyncError::WrongCredential => Self::WrongCredentials,
+            error => Self::Server(error.to_string()),
+        }
+    }
+}
+
+impl From<obsidian_sync::session::SessionError> for CliError {
+    fn from(error: obsidian_sync::session::SessionError) -> Self {
+        use obsidian_sync::session::SessionError;
+        match error {
+            SessionError::Sync(error) => error.into(),
+            SessionError::Unreachable => Self::Server("the server cannot be reached".to_owned()),
+            error => Self::Server(error.to_string()),
+        }
+    }
+}

@@ -1,0 +1,59 @@
+{
+  "description": "HKDF-SHA-256 subkeys, salt absent (RFC 5869 zero-filled HashLen salt), info is the purpose label, 32-byte output",
+  "confirmed_by": "Python standard library hmac implementation of RFC 5869",
+  "ikm_hex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+  "cases": [
+    {
+      "label": "obsidian/v1/item",
+      "okm_hex": "cb341a5a42b3683b28ca991fdfcad970ee9e7e950251a617735bf003948c48be"
+    },
+    {
+      "label": "obsidian/v1/vault-manifest",
+      "okm_hex": "f967554f5c0ee005fa2ed24b03488e541dadc668498237db45ef4d87e4782061"
+    },
+    {
+      "label": "obsidian/v1/backup",
+      "okm_hex": "f70356d8d70df1a3df323a09bccb32fe3b5708f6c1ca23fe9bd18de51214b27a"
+    },
+    {
+      "label": "obsidian/v1/secret-portal",
+      "okm_hex": "cac46dd81ed0599bba0fb7283473a92c4183ac0f836eed743584e2a2c7f64f18"
+    },
+    {
+      "label": "obsidian/v1/recovery-id",
+      "okm_hex": "b045dff0966d9eb16cbd2058830cf4b67a644a7dea53f33f78bb8dbebe6fc065"
+    },
+    {
+      "label": "obsidian/v1/user-key-id",
+      "okm_hex": "4759f8afb39e48a8127e558ef3254bfc6debe0a4f3aaa7b7a73d6a4cd3e7a324"
+    },
+    {
+      "label": "obsidian/v1/recovery-sign",
+      "okm_hex": "13d714299a73b44ba4af9689688db27c5814bfd375d759ef555da5d10fcf546b"
+    },
+    {
+      "label": "obsidian/v1/recovery-seal",
+      "okm_hex": "10f1964c52eeb2f13e8c7f3c98744677d9bd02dadc846931f14a0b2650c64e03"
+    },
+    {
+      "label": "obsidian/v1/key-wrap",
+      "okm_hex": "812684ddd85be9668776e5d0609f09eec267b34db0be65ba4eb70e122ff49cce"
+    },
+    {
+      "label": "obsidian/v1/account-keyring",
+      "okm_hex": "252c5963ca19fab88a8d1f3e55c0bd8696ed985767e08e4aa3ba477f7d9eec06"
+    },
+    {
+      "label": "obsidian/v1/restored-vault",
+      "okm_hex": "472709bcd9fa5568827927b90af4d3bd9421f7c203723be8d4c729190204099c"
+    },
+    {
+      "label": "obsidian/v1/password-identity",
+      "okm_hex": "be2b26de7f02942a54c385b3089644467550220114600636dd68e320c464f82d"
+    },
+    {
+      "label": "obsidian/v1/backup-auth",
+      "okm_hex": "78539f44a4f51a816a59639f138884fbb7fb1e5bfc6d279a20f53e233b0b1491"
+    }
+  ]
+}

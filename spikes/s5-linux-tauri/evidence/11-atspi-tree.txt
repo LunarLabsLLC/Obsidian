@@ -1,0 +1,22 @@
+fake_input typed 15 keys enter=false
+registered_apps ['xdg-desktop-portal-gtk', 'obsidian-s5']
+[application] 'obsidian-s5'
+  [frame] 'Obsidian S5'
+    [filler] ''
+      [filler] ''
+        [filler] ''
+          [scroll pane] '' actions=[''] focusable focused
+            [document web] 'Obsidian S5' actions=[''] focusable focused
+              [landmark] '' actions=['']
+                [heading] 'Obsidian' actions=['']
+                [form] '' actions=['']
+                  [label] '' actions=['']
+                  [password text] 'Master password' actions=['activate'] focusable focused editable
+                  [button] 'Unlock' actions=['press'] focusable
+                [status bar] '' actions=['']
+password field interfaces ['Accessible', 'Action', 'Collection', 'Component', 'Hyperlink', 'Text']
+password field text: chars 15 distinct ['•'] equals_typed False
+press Unlock True
+SPIKE 1796259060338 ready unlock screen interactive
+SPIKE 1796259064612 unlock-request len=15
+SPIKE 1796259065357 unlock-ok items=1000 ms=744

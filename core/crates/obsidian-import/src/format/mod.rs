@@ -1,0 +1,127 @@
+mod bitwarden;
+mod bounded;
+mod proton_authenticator;
+mod proton_pass;
+mod table;
+
+use serde::Deserialize;
+use serde::de::IgnoredAny;
+
+use crate::{Import, ImportError, MAX_DATA_LEN, MAX_FILE_LEN};
+
+const ZIP_MAGIC: &[u8] = b"PK\x03\x04";
+const PGP_ARMOR: &str = "-----BEGIN PGP MESSAGE-----";
+const UTF8_BOM: &[u8] = b"\xEF\xBB\xBF";
+
+#[derive(Deserialize)]
+struct Probe {
+    encrypted: Option<IgnoredAny>,
+    items: Option<IgnoredAny>,
+    vaults: Option<IgnoredAny>,
+    entries: Option<IgnoredAny>,
+    salt: Option<IgnoredAny>,
+    content: Option<IgnoredAny>,
+}
+
+pub fn parse(file: &[u8], password: Option<&[u8]>) -> Result<Import, ImportError> {
+    if file.len() > MAX_FILE_LEN {
+        return Err(ImportError::TooLarge);
+    }
+    if file.starts_with(ZIP_MAGIC) {
+        return proton_pass::parse_zip(file);
+    }
+    let text = text(file)?;
+    let start = text.trim_start();
+    if start.starts_with(PGP_ARMOR) {
+        return Err(ImportError::EncryptedUnsupported);
+    }
+    if start.starts_with('{') {
+        return parse_json(text, password);
+    }
+    table::parse(text)
+}
+
+fn text(data: &[u8]) -> Result<&str, ImportError> {
+    if data.len() > MAX_DATA_LEN {
+        return Err(ImportError::TooLarge);
+    }
+    let data = data.strip_prefix(UTF8_BOM).unwrap_or(data);
+    std::str::from_utf8(data).map_err(|_| ImportError::UnknownFormat)
+}
+
+fn parse_json(text: &str, password: Option<&[u8]>) -> Result<Import, ImportError> {
+    let probe: Probe = serde_json::from_str(text).map_err(json_error)?;
+    match probe {
+        Probe {
+            vaults: Some(_), ..
+        } => proton_pass::parse_json(text),
+        Probe {
+            encrypted: Some(_), ..
+        }
+        | Probe { items: Some(_), .. } => bitwarden::parse_json(text, password),
+        Probe {
+            entries: Some(_), ..
+        } => proton_authenticator::parse_json(text),
+        Probe {
+            salt: Some(_),
+            content: Some(_),
+            ..
+        } => proton_authenticator::parse_encrypted(text, password),
+        _ => Err(ImportError::UnknownFormat),
+    }
+}
+
+fn json_error(error: serde_json::Error) -> ImportError {
+    if error.to_string().starts_with(bounded::TOO_MANY) {
+        ImportError::TooManyItems
+    } else {
+        ImportError::Malformed
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unknown_and_hostile_inputs_fail_closed() {
+        assert_eq!(parse(b"", None).err(), Some(ImportError::UnknownFormat));
+        assert_eq!(parse(b"{}", None).err(), Some(ImportError::UnknownFormat));
+        assert_eq!(parse(b"{", None).err(), Some(ImportError::Malformed));
+        assert_eq!(
+            parse(b"\xFF\xFE", None).err(),
+            Some(ImportError::UnknownFormat)
+        );
+        assert_eq!(
+            parse(&vec![b' '; MAX_FILE_LEN + 1], None).err(),
+            Some(ImportError::TooLarge)
+        );
+        assert_eq!(
+            parse(&vec![b' '; MAX_DATA_LEN + 1], None).err(),
+            Some(ImportError::TooLarge)
+        );
+        let deep = format!(
+            "{{\"items\":{}{}}}",
+            "[".repeat(100_000),
+            "]".repeat(100_000)
+        );
+        assert_eq!(
+            parse(deep.as_bytes(), None).err(),
+            Some(ImportError::Malformed)
+        );
+        assert_eq!(
+            parse(b"-----BEGIN PGP MESSAGE-----\n\nwy4E\n", None).err(),
+            Some(ImportError::EncryptedUnsupported)
+        );
+    }
+
+    #[test]
+    fn item_lists_are_capped_while_parsing() {
+        let items = vec![r#"{"type":2}"#; crate::MAX_ITEMS + 1].join(",");
+        let file = format!("{{\"encrypted\":false,\"items\":[{items}]}}");
+        assert_eq!(
+            parse(file.as_bytes(), None).err(),
+            Some(ImportError::TooManyItems)
+        );
+    }
+}

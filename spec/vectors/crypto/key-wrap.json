@@ -1,0 +1,10 @@
+{
+  "description": "XChaCha20-Poly1305 under HKDF-SHA-256(wrapping key, \"obsidian/v1/key-wrap\") wraps a 32-byte key; the output is ciphertext || 16-byte tag",
+  "confirmed_by": "HKDF from the Python standard library; XChaCha20-Poly1305 from libsodium (PyNaCl) crypto_aead_xchacha20poly1305_ietf_encrypt",
+  "wrapping_key_hex": "606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f",
+  "key_wrap_subkey_hex": "d2902f4a3406754ea2298834fabcc5ac992fb0ffd4ed9d6131b35ddf0876d529",
+  "nonce_hex": "808182838485868788898a8b8c8d8e8f9091929394959697",
+  "aad_hex": "6f6273696469616e2f76312f6b65792d77726170207465737420766563746f72",
+  "key_hex": "a0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebf",
+  "wrapped_hex": "cf026bf4e53ee6848d9ebd79b938defbd48fed0d1fe39dd8dafb38a281e5abc7fff37fbf0499259be5bc3ad5d0f6ce0c"
+}

@@ -1,0 +1,505 @@
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use obsidian_crypto::{DeviceWrappingKey, random_bytes};
+use obsidian_vault::{
+    AccountCredential, DeviceId, Rotation, SyncState, Unlock, VaultId, VaultStore,
+};
+
+use crate::{
+    Client, ClientRequest, CommitsReadResponse, EpochRotation, HttpMethod, IdentityRotation,
+    PendingPairing, PushOutcome, RegistryResponse, RequestProof, RequestStamp, ServerReceipt,
+    SnapshotPageResponse, SyncError, SyncErrorBody, SyncErrorCode, VaultCreate, VaultRemoval,
+    VerifiedPairing,
+};
+
+pub const PROOF_HEADER: &str = "obsidian-proof";
+pub const MAX_SYNC_ATTEMPTS: usize = 5;
+const CBOR_MEDIA_TYPE: &str = "application/cbor";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HttpRequest {
+    pub method: HttpMethod,
+    pub url: String,
+    pub headers: Vec<(&'static str, String)>,
+    pub body: Vec<u8>,
+}
+
+impl HttpRequest {
+    pub fn from_client(request: &ClientRequest) -> Self {
+        let mut headers = Vec::new();
+        if !request.body().is_empty() {
+            headers.push(("content-type", CBOR_MEDIA_TYPE.to_owned()));
+        }
+        if let Some(proof) = request.proof() {
+            headers.push((PROOF_HEADER, proof.to_owned()));
+        }
+        Self {
+            method: request.method(),
+            url: request.url().to_owned(),
+            headers,
+            body: request.body().to_vec(),
+        }
+    }
+
+    pub fn from_proof(proof: &RequestProof) -> Self {
+        Self {
+            method: HttpMethod::Get,
+            url: proof.htu().to_owned(),
+            headers: vec![(PROOF_HEADER, proof.to_header())],
+            body: Vec::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HttpResponse {
+    pub status: u16,
+    pub body: Vec<u8>,
+}
+
+pub trait Transport {
+    fn send(&mut self, request: HttpRequest) -> Result<HttpResponse, SessionError>;
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum SessionError {
+    #[error(transparent)]
+    Sync(#[from] SyncError),
+    #[error("the server refused the request with status {status}")]
+    Refused {
+        status: u16,
+        code: Option<SyncErrorCode>,
+    },
+    #[error("the request did not reach the server")]
+    Unreachable,
+    #[error("the vault head kept moving after {MAX_SYNC_ATTEMPTS} attempts")]
+    Contended,
+}
+
+impl From<obsidian_vault::VaultError> for SessionError {
+    fn from(error: obsidian_vault::VaultError) -> Self {
+        Self::Sync(error.into())
+    }
+}
+
+impl From<obsidian_crypto::CryptoError> for SessionError {
+    fn from(error: obsidian_crypto::CryptoError) -> Self {
+        Self::Sync(error.into())
+    }
+}
+
+pub fn stamp() -> Result<RequestStamp, SessionError> {
+    Ok(RequestStamp {
+        now_secs: SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_err(|_| SessionError::Sync(SyncError::Expired))?
+            .as_secs(),
+        jti: random_bytes()?,
+    })
+}
+
+pub struct Session<T> {
+    pub transport: T,
+}
+
+impl<T: Transport> Session<T> {
+    pub fn new(transport: T) -> Self {
+        Self { transport }
+    }
+
+    pub fn send(&mut self, request: HttpRequest) -> Result<HttpResponse, SessionError> {
+        self.transport.send(request)
+    }
+
+    fn expect_ok(&mut self, request: HttpRequest) -> Result<Vec<u8>, SessionError> {
+        let response = self.send(request)?;
+        if matches!(response.status, 200 | 201) {
+            Ok(response.body)
+        } else {
+            Err(refused(&response))
+        }
+    }
+
+    pub fn register(
+        &mut self,
+        client: &mut Client,
+        store: &mut VaultStore,
+        owner_proof: impl FnOnce(&HttpRequest) -> Result<String, SessionError>,
+    ) -> Result<(), SessionError> {
+        let request = client.register(None, stamp()?)?;
+        let mut http = HttpRequest::from_client(&request);
+        let proof = owner_proof(&http)?;
+        http.headers.push((PROOF_HEADER, proof));
+        let body = self.expect_ok(http)?;
+        client.accept_registration(store, &request, &body)?;
+        Ok(())
+    }
+
+    pub fn join(
+        &mut self,
+        pending: PendingPairing,
+        now_ms: u64,
+    ) -> Result<VerifiedPairing, SessionError> {
+        let target = pending.registry().seq;
+        let mut entries: Vec<Vec<u8>> = Vec::new();
+        while (entries.len() as u64) <= target {
+            let after = entries.len().checked_sub(1).map(|last| last as u64);
+            let proof = pending.registry_request(after, now_ms, stamp()?)?;
+            let page =
+                RegistryResponse::from_cbor(&self.expect_ok(HttpRequest::from_proof(&proof))?)?;
+            if page.entries.is_empty() {
+                return Err(SyncError::StaleResponse.into());
+            }
+            entries.extend(page.entries);
+        }
+        let mut bootstrap = pending.verify_registry(entries, now_ms)?;
+        let pins = bootstrap.vault_pins().to_vec();
+        for pin in pins {
+            let mut token: Option<String> = None;
+            let mut records = Vec::new();
+            let (commit, receipt) = loop {
+                let proof =
+                    bootstrap.snapshot_request(pin.vault, token.as_deref(), now_ms, stamp()?)?;
+                let page = SnapshotPageResponse::from_cbor(
+                    &self.expect_ok(HttpRequest::from_proof(&proof))?,
+                )?;
+                let receipt = ServerReceipt::from_cbor(&page.receipt)?;
+                bootstrap.verify_snapshot_receipt(&proof, &receipt)?;
+                records.extend(page.records);
+                match page.next_page {
+                    Some(next) => token = Some(next),
+                    None => break (page.commit, receipt),
+                }
+            };
+            let head = receipt
+                .vaults
+                .iter()
+                .find(|head| head.vault == pin.vault)
+                .ok_or(SyncError::MissingVault)?
+                .seq;
+            let mut history: Vec<Vec<u8>> = Vec::new();
+            while history.last() != Some(&commit) {
+                if history.len() as u64 > head {
+                    return Err(SyncError::Tampered.into());
+                }
+                let after = history.len().checked_sub(1).map(|last| last as u64);
+                let proof = bootstrap.history_request(pin.vault, after, now_ms, stamp()?)?;
+                let page = CommitsReadResponse::from_cbor(
+                    &self.expect_ok(HttpRequest::from_proof(&proof))?,
+                )?;
+                if page.commits.is_empty() {
+                    return Err(SyncError::StaleResponse.into());
+                }
+                history.extend(page.commits);
+            }
+            bootstrap.receive_snapshot(pin.vault, &history, records, receipt)?;
+        }
+        Ok(bootstrap.finish(now_ms)?)
+    }
+
+    pub fn sync(
+        &mut self,
+        client: &mut Client,
+        store: &mut VaultStore,
+    ) -> Result<(), SessionError> {
+        self.pull(client, store)?;
+        self.push(client, store)
+    }
+
+    pub fn pull(
+        &mut self,
+        client: &mut Client,
+        store: &mut VaultStore,
+    ) -> Result<(), SessionError> {
+        for _ in 0..MAX_SYNC_ATTEMPTS {
+            match self.pull_once(client, store) {
+                Err(SessionError::Sync(SyncError::HeadAdvanced)) => {}
+                outcome => return outcome,
+            }
+        }
+        Err(SessionError::Contended)
+    }
+
+    fn pull_once(
+        &mut self,
+        client: &mut Client,
+        store: &mut VaultStore,
+    ) -> Result<(), SessionError> {
+        let signer = store.sync_signer()?;
+        let heads = client.heads(&signer, stamp()?)?;
+        let body = self.expect_ok(HttpRequest::from_client(&heads))?;
+        let mut pull = client.begin_pull(store, &heads, &body)?;
+        while let Some(request) = pull.registry(&signer, stamp()?)? {
+            let body = self.expect_ok(HttpRequest::from_client(&request))?;
+            pull.accept_registry(&request, &body)?;
+        }
+        if let Some(request) = pull.epoch(&signer, stamp()?)? {
+            let body = self.expect_ok(HttpRequest::from_client(&request))?;
+            pull.accept_epoch(&request, &body)?;
+        }
+        let vaults: Vec<VaultId> = pull.vault_ids().collect();
+        for vault in vaults {
+            while let Some(request) = pull.vault(&signer, vault, stamp()?)? {
+                let response = self.send(HttpRequest::from_client(&request))?;
+                if response.status == 413 && pull.page_vault(&request)? {
+                    continue;
+                }
+                if !matches!(response.status, 200 | 201) {
+                    return Err(refused(&response));
+                }
+                pull.accept_vault(&request, &response.body)?;
+            }
+        }
+        pull.finish(store)?;
+        Ok(())
+    }
+
+    pub fn push(
+        &mut self,
+        client: &mut Client,
+        store: &mut VaultStore,
+    ) -> Result<(), SessionError> {
+        let local = store.sync_state()?;
+        let pending: Vec<VaultId> = local
+            .vault_ids()
+            .filter(|vault| local.vault_head(*vault).is_some() && !synced(client, &local, *vault))
+            .collect();
+        for vault in pending {
+            self.push_vault(client, store, vault)?;
+        }
+        Ok(())
+    }
+
+    fn push_vault(
+        &mut self,
+        client: &mut Client,
+        store: &mut VaultStore,
+        vault: VaultId,
+    ) -> Result<(), SessionError> {
+        for _ in 0..MAX_SYNC_ATTEMPTS {
+            let local = store.sync_state()?;
+            if synced(client, &local, vault) {
+                return Ok(());
+            }
+            let signer = store.sync_signer()?;
+            let mut push = match client.push_vault(&signer, &local, vault, stamp()?) {
+                Err(SyncError::StaleResponse) => {
+                    self.pull(client, store)?;
+                    continue;
+                }
+                push => push?,
+            };
+            while let Some(request) = client.next_upload(&signer, &mut push, stamp()?)? {
+                let body = self.expect_ok(HttpRequest::from_client(&request))?;
+                client.accept_upload(&mut push, &request, &body)?;
+            }
+            let request = push.request().ok_or(SyncError::InvalidField)?;
+            let response = self.send(HttpRequest::from_client(request))?;
+            if !matches!(response.status, 200 | 201 | 409) {
+                return Err(refused(&response));
+            }
+            match client.accept_push(store, push, response.status, &response.body) {
+                Ok(PushOutcome::Accepted) => return Ok(()),
+                Ok(PushOutcome::HeadMoved) => self.pull(client, store)?,
+                Err(SyncError::InvalidField) if response.status == 409 => {
+                    return Err(refused(&response));
+                }
+                Err(error) => return Err(error.into()),
+            }
+        }
+        Err(SessionError::Contended)
+    }
+
+    pub fn create_vault(
+        &mut self,
+        client: &mut Client,
+        store: &mut VaultStore,
+        name: &str,
+    ) -> Result<VaultId, SessionError> {
+        for _ in 0..MAX_SYNC_ATTEMPTS {
+            self.pull(client, store)?;
+            let create = VaultCreate::prepare(client, store, name, stamp()?)?;
+            let response = self.send(HttpRequest::from_client(create.request()))?;
+            match response.status {
+                200 | 201 => {
+                    let vault = create.accept(client, &response.body)?;
+                    self.pull(client, store)?;
+                    return Ok(vault);
+                }
+                409 => {}
+                _ => return Err(refused(&response)),
+            }
+        }
+        Err(SessionError::Contended)
+    }
+
+    pub fn delete_vault(
+        &mut self,
+        client: &mut Client,
+        store: &mut VaultStore,
+        vault: VaultId,
+        into_trash: bool,
+    ) -> Result<(), SessionError> {
+        let mut sent = false;
+        for _ in 0..MAX_SYNC_ATTEMPTS {
+            self.sync(client, store)?;
+            if client.state().vault_head(vault).is_none() {
+                return if sent {
+                    Ok(())
+                } else {
+                    Err(obsidian_vault::VaultError::NotFound.into())
+                };
+            }
+            store.empty_vault(vault, into_trash)?;
+            self.push(client, store)?;
+            let removal = VaultRemoval::prepare(client, store, vault, stamp()?)?;
+            let response = self.send(HttpRequest::from_client(removal.request()))?;
+            sent = true;
+            match response.status {
+                200 | 201 => {
+                    removal.accept(client, &response.body)?;
+                    return self.pull(client, store);
+                }
+                409 => {}
+                _ => return Err(refused(&response)),
+            }
+        }
+        Err(SessionError::Contended)
+    }
+
+    pub fn rotate_identity(
+        &mut self,
+        client: &mut Client,
+        store: &mut VaultStore,
+        credential: AccountCredential<'_>,
+        device_key: Option<&dyn DeviceWrappingKey>,
+    ) -> Result<(), SessionError> {
+        self.rotate_identity_then(client, store, |store| {
+            store.complete_identity_rotation(Unlock::Account(credential), device_key)
+        })
+    }
+
+    pub fn rotate_identity_then<V>(
+        &mut self,
+        client: &mut Client,
+        store: &mut VaultStore,
+        finish: impl FnOnce(&mut VaultStore) -> Result<V, obsidian_vault::VaultError>,
+    ) -> Result<V, SessionError> {
+        if !self.identity_landed(client, store)? {
+            self.land_identity(client, store)?;
+        }
+        let value = finish(store)?;
+        *client = Client::open(store)?;
+        self.pull(client, store)?;
+        Ok(value)
+    }
+
+    fn identity_landed(
+        &mut self,
+        client: &Client,
+        store: &mut VaultStore,
+    ) -> Result<bool, SessionError> {
+        let Some(pending) = store.pending_identity_rotation()? else {
+            return Ok(false);
+        };
+        let response = self.send(IdentityRotation::probe(client, &pending, stamp()?)?)?;
+        if IdentityRotation::landed(&pending, response.status, &response.body)? {
+            return Ok(true);
+        }
+        store.discard_identity_rotation()?;
+        Ok(false)
+    }
+
+    fn land_identity(
+        &mut self,
+        client: &mut Client,
+        store: &mut VaultStore,
+    ) -> Result<(), SessionError> {
+        for _ in 0..MAX_SYNC_ATTEMPTS {
+            self.sync(client, store)?;
+            let rotation = IdentityRotation::prepare(client, store, stamp()?)?;
+            let response = self.send(HttpRequest::from_client(rotation.request()))?;
+            match response.status {
+                200 | 201 => return Ok(rotation.accept(client, &response.body)?),
+                409 => store.discard_identity_rotation()?,
+                _ => return Err(refused(&response)),
+            }
+        }
+        Err(SessionError::Contended)
+    }
+}
+
+impl<T: Transport> Session<T> {
+    pub fn resume_key_rotation(
+        &mut self,
+        client: &mut Client,
+        store: &mut VaultStore,
+        rotation: Rotation<'_>,
+    ) -> Result<bool, SessionError> {
+        let Some(pending) = store.pending_linked_epoch()? else {
+            return Ok(false);
+        };
+        let response = self.send(EpochRotation::probe(client, &pending, stamp()?)?)?;
+        if EpochRotation::landed(&pending, response.status, &response.body)? {
+            self.complete_key_rotation(client, store, rotation)?;
+            return Ok(true);
+        }
+        store.discard_linked_epoch()?;
+        Ok(false)
+    }
+
+    pub fn rotate_keys(
+        &mut self,
+        client: &mut Client,
+        store: &mut VaultStore,
+        rotation: Rotation<'_>,
+        sign_in: Option<DeviceId>,
+    ) -> Result<(), SessionError> {
+        if self.resume_key_rotation(client, store, rotation)? {
+            return Ok(());
+        }
+        for _ in 0..MAX_SYNC_ATTEMPTS {
+            self.sync(client, store)?;
+            let prepared = EpochRotation::prepare(client, store, rotation, sign_in, stamp()?)?;
+            let response = self.send(HttpRequest::from_client(prepared.request()))?;
+            match response.status {
+                200 | 201 => {
+                    prepared.accept(client, &response.body)?;
+                    return self.complete_key_rotation(client, store, rotation);
+                }
+                409 => store.discard_linked_epoch()?,
+                status if status >= 500 => return Err(refused(&response)),
+                _ => {
+                    store.discard_linked_epoch()?;
+                    return Err(refused(&response));
+                }
+            }
+        }
+        Err(SessionError::Contended)
+    }
+
+    fn complete_key_rotation(
+        &mut self,
+        client: &mut Client,
+        store: &mut VaultStore,
+        rotation: Rotation<'_>,
+    ) -> Result<(), SessionError> {
+        store.complete_linked_epoch(rotation)?;
+        *client = Client::open(store)?;
+        self.pull(client, store)
+    }
+}
+
+fn synced(client: &Client, local: &SyncState, vault: VaultId) -> bool {
+    client.latest_receipt(vault).is_some()
+        && local.vault_head(vault) == client.state().vault_head(vault)
+}
+
+fn refused(response: &HttpResponse) -> SessionError {
+    SessionError::Refused {
+        status: response.status,
+        code: SyncErrorBody::from_cbor(&response.body)
+            .ok()
+            .map(|body| body.error),
+    }
+}

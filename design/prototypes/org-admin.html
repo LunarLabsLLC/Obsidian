@@ -1,0 +1,942 @@
+<!doctype html>
+<html lang="en" data-density="compact">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Organization admin · Obsidian prototype</title>
+<meta name="description" content="Organization admin prototype for Obsidian: members, groups, roles, vault access, policies, single sign-on, recovery, audit log and reports, without access to vault contents.">
+<link rel="icon" href="../../assets/brand/favicon.svg">
+<link rel="stylesheet" href="../tokens/tokens.css">
+<link rel="stylesheet" href="shared/base.css">
+<link rel="stylesheet" href="shared/vault.css">
+<link rel="stylesheet" href="shared/admin.css">
+<script src="shared/icons.js"></script>
+<script src="shared/kit.js"></script>
+<script src="shared/demo-data.js"></script>
+<script src="shared/org-data.js"></script>
+<script src="shared/admin.js"></script>
+</head>
+<body data-proto="Organization admin" data-states="overview:Overview,overview-one-officer:Fewer than two recovery officers,members:Members,members-selected:Members selected,member:Member details,invite:Invite members,invite-codes:Invitation codes,remove:Remove a member,groups:Groups,group:Group details,roles:Roles and permissions,roles-conflict:Role blocked by separation of duties,vaults:Vaults,vault:Vault access,vault-sealed:Vault you cannot open,policies:Policies,policy-edit:Policy changes pending,policy-publish:Review and publish,policy-web-off:Turning off the web vault,policy-minimum:Policy below the server minimum,sso:Single sign-on,sso-unlinked:Single sign-on not linked,recovery:Recovery as the owner,recovery-officer:Recovery as a recovery officer,recovery-approve:Approve a recovery,recovery-start:Start a recovery,recovery-cancel:Cancel a recovery as an owner,recovery-one-officer:Recovery with one officer,audit:Audit log,audit-event:Audit entry,audit-empty:Audit log no matches,reports:Reports">
+<div class="proto-root" id="app"></div>
+<script>
+document.addEventListener('DOMContentLoaded', () => {
+  const { h, icon, status, menu, dialog, announce, tile } = Kit;
+  const A = Admin;
+  const O = ORG;
+  const S = {};
+  const HELPDESK = O.roles.find(role => role.custom);
+  const DEVICE_ICON = { iOS: 'device.phone', Android: 'device.phone', 'Web vault': 'device.browser', CLI: 'device.cli' };
+  let app;
+  let fieldId = 0;
+
+  const byId = (list, id) => list.find(entry => entry.id === id);
+  const roleName = id => byId(O.roles, id).name;
+  const groupName = id => byId(O.groups, id).name;
+  const initials = name => name.split(' ').map(word => word[0]).join('').slice(0, 2).toUpperCase();
+  const joined = () => O.members.filter(member => member.status !== 'invited');
+  const invited = () => O.members.filter(member => member.status === 'invited');
+  const noMfa = () => joined().filter(member => !member.mfa.length);
+  const plural = (n, one, many = one + 's') => `${n} ${n === 1 ? one : many}`;
+  const lower = text => text[0].toLowerCase() + text.slice(1);
+  const btn = (text, onclick, cls = '') => h('button', { type: 'button', class: 'btn ' + cls, onclick, text });
+  const dash = text => h('span', { class: 'c-secondary' }, h('span', { 'aria-hidden': 'true', text: '—' }), h('span', { class: 'sr-only', text }));
+  const avatar = member => h('span', { class: 'avatar', 'aria-hidden': 'true' }, member.status === 'invited' ? icon('nav.mail', 12) : initials(member.name));
+  const deviceIcon = platform => DEVICE_ICON[platform] || (platform.includes('extension') ? 'device.extension' : 'device.laptop');
+  const vaultTile = (vault, size) => tile({ glyph: vault.icon, color: vault.color, size });
+  const groupMembers = id => joined().filter(member => member.groups.includes(id));
+  const lines = (label, items) => h('ul', { class: 'lines', 'aria-label': label }, items);
+  const line = (lead, title, sub, action) => h('li', null, lead, h('span', { class: 'lines__text' }, h('span', { text: title }), sub && h('span', { text: sub })), action);
+  const sub = (title, ...body) => h('div', { class: 'stack stack--4' }, h('h3', { text: title }), body);
+  const viewer = () => byId(O.members, S.viewer);
+  const can = id => byId(O.roles, viewer().role).grants.includes(id);
+  const officer = () => !can('policy.write');
+  const officers = () => joined().filter(member => byId(O.roles, member.role).grants.includes('recovery.perform'));
+  const names = list => list.map(member => member.name).join(', ');
+  const MINIMUM = { twoStep: ['not required', 'required for every account'], methods: ['any of the three methods', 'security key or passkey'] };
+
+  function reset() {
+    S.members = { q: '', status: 'all', role: 'all', mfa: 'all', recovery: 'all' };
+    S.audit = { q: '', period: '7', actor: 'all', category: 'all', source: 'all' };
+    S.draft = {};
+    S.grants = new Set(HELPDESK.grants);
+    S.preselect = [];
+    S.viewer = 'mara';
+    S.approved = false;
+    byId(O.members, 'kwame').role = 'recovery';
+    O.sso.linked = true;
+    Object.assign(O.serverMinimum, { twoStep: 0, methods: 0 });
+  }
+
+  function field(label, control, hint) {
+    control.id ||= 'field-' + (++fieldId);
+    return h('div', { class: 'field' }, h('label', { class: 'field__label', for: control.id, text: label }), control, hint && h('p', { class: 'field__hint', text: hint }));
+  }
+
+  function select(options, value) {
+    return h('select', { class: 'input' }, options.map(([id, text]) => h('option', { value: id, selected: id === value, text })));
+  }
+
+  function vaultPeople(vault) {
+    const ids = new Set();
+    for (const [kind, id] of vault.access) (kind === 'group' ? groupMembers(id) : [byId(O.members, id)]).forEach(member => ids.add(member.id));
+    return ids.size;
+  }
+
+  function memberVaults(member) {
+    const rank = ['View', 'Edit', 'Manage'];
+    return O.vaults.map(vault => {
+      const grant = vault.access.filter(([kind, id]) => kind === 'member' ? id === member.id : member.groups.includes(id))
+        .sort((a, b) => rank.indexOf(b[2]) - rank.indexOf(a[2]))[0];
+      return grant && [vault, grant[2], grant[0] === 'group' ? 'through ' + groupName(grant[1]) : 'added directly'];
+    }).filter(Boolean);
+  }
+
+  function oneOfficer() {
+    byId(O.members, 'kwame').role = 'member';
+  }
+
+  function show(page, patch) {
+    reset();
+    patch?.();
+    app.go(page);
+  }
+
+  function task(kind, label, title, detail, actions, extra) {
+    return h('li', { class: 'task' },
+      h('span', { class: 'task__status' }, status(kind, label)),
+      h('div', { class: 'task__body' }, h('span', { class: 'task__title', text: title }), h('span', { class: 'task__detail', text: detail }), extra),
+      h('div', { class: 'task__actions' }, actions));
+  }
+
+  function overviewPage() {
+    const rotating = O.vaults.filter(vault => vault.rotation);
+    const devices = joined().flatMap(member => member.devices.map(device => ({ member, platform: device[0], ack: device[3] })));
+    const reached = devices.filter(device => device.ack === O.policyVersion).length;
+    const old = devices.filter(device => device.ack < O.policyVersion - 1);
+    const held = officers();
+    const short = held.length < 2;
+    const second = held.filter(member => member.id !== 'sofia');
+    const pickOfficer = () => show('members', oneOfficer);
+    const steps = [
+      ['Organization created', '4 Feb 2025'],
+      ['Recovery key created', `Held by ${plural(held.length, 'recovery officer')}`],
+      short && ['Name a second recovery officer', `${names(held)} is the only one. A recovery needs one officer to start it and another to approve.`, btn('Choose', pickOfficer), true],
+      ['Policies published', 'Version ' + O.policyVersion],
+      ['Groups set up', plural(O.groups.length, 'group')],
+      ['Members joined', joined().length + ' of ' + O.members.length + ' invited'],
+      ['Add a second owner', 'Mara Demo is the only owner. If that account is lost, nobody can change roles.', btn('Choose', () => show('members', () => { S.members.role = 'admin'; })), true],
+      O.sso.linked ? ['Single sign-on linked', O.sso.providers[0].name + ' confirms who a member is. It never unlocks a vault.']
+        : ['Link single sign-on', 'Optional. It confirms who a member is; it never unlocks a vault.', btn('Set up', () => show('sso', () => { O.sso.linked = false; }))]
+    ].filter(Boolean);
+    const done = steps.filter(step => !step[2]).length;
+    return A.page({
+      title: 'Overview',
+      lead: `${plural(joined().length, 'member')} · ${plural(O.vaults.length, 'vault')} · policy version ${O.policyVersion}`,
+      actions: h('button', { type: 'button', class: 'btn btn--primary', onclick: inviteDialog }, icon('action.invite'), 'Invite members')
+    }, h('div', { class: 'apage__cols' },
+      h('div', { class: 'stack stack--24' },
+        A.section('Needs attention', { count: short ? 6 : 5 }, h('ul', null,
+          short && task('warning', `${held.length} of 2`, 'Only 1 recovery officer',
+            `A recovery takes two: one officer starts it and a different one approves. ${names(held)} is the only officer, so no recovery can be approved until you name a second.`,
+            btn('Choose an officer', pickOfficer)),
+          task('warning', 'Due 15 Dec', `${plural(noMfa().length, 'member has', 'members have')} no two-step sign-in`,
+            'Two-step sign-in becomes required on 15 Dec 2026. From then the server refuses their sign-in until they set one up.',
+            [btn('Review members', () => show('members', () => { S.members.mfa = 'none'; })), btn('Send reminder', () => announce(`Reminder sent to ${plural(noMfa().length, 'member')}`), 'btn--quiet')]),
+          task('warning', 'Expires tomorrow', `${plural(invited().length, 'invitation is', 'invitations are')} waiting`,
+            'yusuf.kaya@example.com expires tomorrow. An expired invitation cannot be accepted; send a new one instead.',
+            [btn('Review invitations', () => show('members', () => { S.members.status = 'invited'; })), btn('Resend all', () => announce('3 invitations sent again'), 'btn--quiet')]),
+          task('info', 'In progress', 'Vault keys are being replaced after a removal',
+            'Sam Okafor was removed on 1 Dec. Both vaults have new keys, and items move to them as members\' apps come online. What Sam already synced stays on Sam\'s devices, so change those passwords.',
+            btn('Open vaults', () => show('vaults')),
+            rotating.map(vault => A.meter(vault.rotation[0], vault.rotation[1], { label: vault.name, text: `${vault.rotation[0]} of ${vault.rotation[1]} items` }))),
+          task(short ? 'warning' : 'info', short ? 'Cannot be approved' : '18 h of hold left', 'Recovery of Felix Braun\'s account is on hold',
+            `Started by Sofia Rossi today at 10:02. A second recovery officer has to approve it, and ${short ? 'there is none to ask' : names(second) + ' has not answered yet'}. Nothing is released before that approval and the end of the hold on 3 Dec at 10:02. Felix was told on 2 devices and by email.`,
+            btn('Review', () => show('recovery'))),
+          task('neutral', `${reached} of ${devices.length} devices`, `Policy version ${O.policyVersion} is still reaching devices`,
+            `Published today at 15:42. A device acknowledges a version when its app next syncs. ${plural(old.length, 'device is', 'devices are')} more than one version behind: ${[...new Set(old.map(device => device.member.name))].join(', ')}, last active in October.`,
+            btn('Open report', () => show('reports'))))),
+        A.section('Recent admin activity', { action: h('button', { type: 'button', class: 'link-btn', onclick: () => show('audit'), text: 'Open audit log' }) },
+          h('ul', { class: 'feed' }, O.audit.filter(entry => entry.source === 'org').slice(0, 6).map(entry => h('li', null,
+            h('span', { class: 'feed__what' }, h('strong', { text: entry.actor }), ' ' + lower(entry.event), entry.category !== 'Policy' && ' · ' + entry.target),
+            h('span', { class: 'feed__when', text: entry.time })))))),
+      h('div', { class: 'stack stack--24' },
+        A.section('Setup', { count: `${done} of ${steps.length}` }, h('ul', { class: 'checklist' }, steps.map(([title, detail, action, required]) => h('li', null,
+          action ? status(required ? 'warning' : 'neutral', required ? 'To do' : 'Optional') : status('success', 'Done'),
+          h('span', { class: 'checklist__text' }, h('span', { text: title }), h('span', { text: detail })), action)))),
+        A.section('Organization', {}, A.kv([
+          ['Members', `${joined().filter(member => member.status === 'active').length} active, 1 suspended`],
+          ['Invitations', String(invited().length)],
+          ['Recovery officers', short ? status('warning', `${held.length} of 2 needed`) : String(held.length), names(held)],
+          ['Policy', `Version ${O.policyVersion}`, 'published 2 Dec, 15:42 by Aiko Tanaka'],
+          ['Organization log', O.logEntries.toLocaleString('en') + ' entries', 'every one signed'],
+          ['Server', h('span', { class: 'ident', text: DEMO.account.server })]
+        ])),
+        A.sealed('No vault contents here', 'This console manages people, access and rules. It does not show item names, passwords or anything else stored in a vault.'))));
+  }
+
+  function mfaCell(member) {
+    if (member.status === 'invited') return dash('Not joined yet');
+    return member.mfa.length ? status('success', member.mfa.join(', ')) : status('warning', 'None');
+  }
+
+  function statusCell(member) {
+    const kind = { active: 'success', suspended: 'neutral', invited: 'info' }[member.status];
+    const label = { active: 'Active', suspended: 'Suspended', invited: 'Invited' }[member.status];
+    return h('div', { class: 'table__lines' }, status(kind, label),
+      member.status === 'invited' && h('span', { class: 'table__sub', text: member.expires === 1 ? 'Expires tomorrow' : `Expires in ${member.expires} days` }));
+  }
+
+  function memberMenu(member) {
+    if (member.status === 'invited') return [
+      { label: 'Send again', icon: 'action.send', onSelect: () => announce('Invitation sent again to ' + member.email) },
+      { label: 'Show invitation code', icon: 'device.phone', onSelect: () => codesDialog([member.email]) },
+      { sep: true },
+      { label: 'Withdraw invitation', icon: 'action.remove', danger: true, onSelect: () => A.confirm({ title: 'Withdraw this invitation?', body: h('p', { class: 'c-secondary', text: `The link sent to ${member.email} stops working. Nothing else changes.` }), action: 'Withdraw', danger: true, onConfirm: () => { O.members.splice(O.members.indexOf(member), 1); app.refresh(); announce('Invitation withdrawn'); } }) }
+    ];
+    return [
+      { label: 'Change role', icon: 'nav.roles', onSelect: () => roleDialog(member) },
+      !member.mfa.length && { label: 'Send two-step reminder', icon: 'action.send', onSelect: () => announce('Reminder sent to ' + member.name) },
+      { sep: true },
+      member.status === 'suspended'
+        ? { label: 'Reactivate', icon: 'action.reactivate', onSelect: () => setSuspended([member], false) }
+        : { label: 'Suspend', icon: 'action.suspend', disabled: member.you, hint: member.you ? 'You cannot suspend yourself' : null, onSelect: () => suspendDialog([member]) },
+      { label: 'Remove from organization', icon: 'action.remove-member', danger: true, disabled: member.you, onSelect: () => removeDialog(member) }
+    ];
+  }
+
+  function setSuspended(members, suspended) {
+    for (const member of members) {
+      member.status = suspended ? 'suspended' : 'active';
+      member.statusText = suspended ? 'Suspended today by Mara Demo' : null;
+    }
+    app.refresh();
+    announce(`${members.length === 1 ? members[0].name : plural(members.length, 'member')} ${suspended ? 'suspended' : 'reactivated'}`);
+  }
+
+  function suspendDialog(members) {
+    const who = members.filter(member => !member.you && member.status === 'active');
+    A.confirm({
+      title: who.length === 1 ? `Suspend ${who[0].name}?` : `Suspend ${plural(who.length, 'member')}?`,
+      body: h('div', { class: 'stack stack--8' },
+        h('p', { text: 'The server refuses their sign-in and sync until you reactivate them. Their role, groups and vault access are kept.' }),
+        h('p', { class: 'c-secondary', text: 'Suspending does not erase anything. A device that is already unlocked keeps what it has synced.' }),
+        who.length > 1 && h('p', { class: 'c-secondary', text: who.map(member => member.name).join(', ') })),
+      action: 'Suspend', danger: true, onConfirm: () => setSuspended(who, true)
+    });
+  }
+
+  function roleDialog(member) {
+    const onlyOwner = member.role === 'owner' && O.members.filter(entry => entry.role === 'owner').length === 1;
+    const el = dialog({
+      title: 'Role for ' + member.name,
+      body: h('form', { class: 'stack stack--12', id: 'role-form', onsubmit: event => {
+        event.preventDefault();
+        member.role = new FormData(event.target).get('role');
+        el.close();
+        app.refresh();
+        announce(`${member.name} is now ${roleName(member.role)}`);
+      } },
+      onlyOwner && h('div', { class: 'banner status--warning', role: 'note' }, icon('status.warning'), h('span', { text: `${member.name} is the only owner. Make someone else an owner before changing this role.` })),
+      h('fieldset', { class: 'radio-list', disabled: onlyOwner }, h('legend', { class: 'sr-only', text: 'Role' }),
+        O.roles.map(role => h('label', { class: 'option' },
+          h('input', { type: 'radio', class: 'radio', name: 'role', value: role.id, checked: role.id === member.role }),
+          h('span', { class: 'stack stack--2' }, h('span', { text: role.name }),
+            h('span', { class: 'c-secondary t-body-sm', text: role.grants.length ? plural(role.grants.length, 'admin permission') : 'No admin permissions. Uses the vaults they are given.' }))))),
+      h('p', { class: 'c-secondary t-body-sm', text: 'A role change is signed by your app and added to the organization log.' })),
+      actions: [btn('Cancel', () => el.close()), h('button', { type: 'submit', form: 'role-form', class: 'btn btn--primary', disabled: onlyOwner, text: 'Save role' })]
+    });
+  }
+
+  function removeDialog(member) {
+    const vaults = memberVaults(member).map(([vault]) => vault.name);
+    A.confirmTyped({
+      title: `Remove ${member.name} from Example Works`,
+      phrase: member.email, label: 'To confirm, type', action: 'Remove member',
+      body: h('ul', { class: 'facts' },
+        h('li', null, icon('action.remove-member'), h('span', { text: vaults.length ? `They lose ${plural(vaults.length, 'organization vault')} now: ${vaults.join(', ')}.` : 'They are in no organization vaults.' })),
+        h('li', null, icon('action.regenerate'), h('span', { text: 'Each of those vaults gets a new key straight away. Items move to it in the background, and this console shows progress until it is complete.' })),
+        h('li', null, icon('status.warning'), h('span', { text: 'Anything they already opened or synced stays on their devices. Change the passwords they could read.' })),
+        h('li', null, icon('nav.vault'), h('span', { text: 'Their personal vaults stay theirs. If they enrolled in organization recovery, that ends and their vault key is replaced.' }))),
+      onConfirm: () => {
+        O.members.splice(O.members.indexOf(member), 1);
+        app.refresh();
+        announce(member.name + ' removed. Vault keys are being replaced.');
+      }
+    });
+  }
+
+  function memberDrawer(member) {
+    const vaults = memberVaults(member);
+    const pending = member.status === 'invited';
+    A.drawer({
+      title: member.name, sub: pending ? 'Invited by ' + member.invitedBy : member.email, lead: avatar(member),
+      body: [
+        A.kv([
+          ['Status', [statusCell(member).firstChild, member.statusText && h('span', { class: 'kv__source', text: member.statusText })]],
+          ['Role', [roleName(member.role), btn('Change', () => roleDialog(member))]],
+          ['Groups', member.groups.map(groupName).join(', ') || dash('No groups')],
+          !pending && ['Joined', member.joined],
+          !pending && ['Last active', member.seenText]
+        ]),
+        !pending && sub('Two-step sign-in', member.mfa.length
+          ? lines('Two-step methods', member.mfa.map(method => line(icon('finding.two-step'), method)))
+          : h('p', { class: 'inline-result' }, status('warning', 'None set'), h('span', { class: 'c-secondary', text: 'Required from 15 Dec 2026.' }))),
+        !pending && sub('Devices',
+          lines('Devices', member.devices.map(([platform, version, seen, ack]) => line(icon(deviceIcon(platform)), platform, `App ${version} · active ${seen} · acknowledged policy version ${ack}`,
+            btn('Revoke', () => A.confirm({ title: `Revoke this ${platform} device?`, body: h('p', { class: 'c-secondary', text: 'It can no longer sign in or sync. Revoking cannot erase what the device already holds.' }), action: 'Revoke', danger: true, onConfirm: () => announce('Device revoked') }))))),
+          h('p', { class: 'asection__note', text: 'Device names are encrypted, so you see the platform and app version only.' })),
+        sub('Organization vaults', vaults.length
+          ? lines('Organization vaults', vaults.map(([vault, level, how]) => line(vaultTile(vault, 20), vault.name, `${level} · ${how}`)))
+          : h('p', { class: 'c-secondary t-body-sm', text: 'None.' })),
+        !pending && sub('Organization recovery', h('p', { class: 'inline-result' },
+          member.enrolled ? status('success', 'Enrolled') : status('neutral', 'Not enrolled'),
+          h('span', { class: 'c-secondary', text: member.enrolled ? `${member.name} enrolled their personal vaults on ${member.enrolled} and can undo it.` : `Only ${member.name} can enrol their personal vaults.` }))),
+        A.sealed('Personal vaults are not shown', 'The organization is not told how many personal vaults or items a member has, or what is in them.')
+      ],
+      actions: pending
+        ? [btn('Send again', () => announce('Invitation sent again')), btn('Show invitation code', () => codesDialog([member.email]))]
+        : [member.status === 'suspended' ? btn('Reactivate', () => setSuspended([member], false)) : h('button', { type: 'button', class: 'btn', disabled: member.you, onclick: () => suspendDialog([member]), text: 'Suspend' }),
+          h('button', { type: 'button', class: 'btn btn--danger', disabled: member.you, onclick: () => removeDialog(member), text: 'Remove from organization' })]
+    });
+  }
+
+  function inviteDialog() {
+    const emails = h('textarea', { class: 'input', rows: 3, autofocus: true, spellcheck: 'false', 'aria-describedby': 'invite-error', placeholder: 'name@example.com' });
+    const role = select(O.roles.map(entry => [entry.id, entry.name]), 'member');
+    const error = h('p', { class: 'field__error', id: 'invite-error', hidden: true, role: 'alert' }, icon('status.danger', 14), h('span', { text: 'Enter at least one email address, one per line.' }));
+    const el = dialog({
+      title: 'Invite members', wide: true,
+      body: h('form', { class: 'stack stack--16', id: 'invite-form', onsubmit: event => {
+        event.preventDefault();
+        const list = emails.value.split(/[\s,]+/).filter(entry => entry.includes('@'));
+        if (!list.length) { error.hidden = false; emails.setAttribute('aria-invalid', 'true'); return emails.focus(); }
+        el.close();
+        codesDialog(list);
+      } },
+      h('div', { class: 'field' }, h('label', { class: 'field__label', for: 'invite-emails', text: 'Email addresses, one per line' }), Object.assign(emails, { id: 'invite-emails' }), error),
+      field('Role', role),
+      h('fieldset', { class: 'stack stack--4' }, h('legend', { class: 'field__label', text: 'Groups' }),
+        h('div', { class: 'cluster' }, O.groups.map(group => h('label', { class: 'option' }, h('input', { type: 'checkbox', class: 'check', name: 'group', value: group.id }), h('span', { text: group.name }))))),
+      h('ul', { class: 'facts' },
+        h('li', null, icon('nav.mail'), h('span', { text: 'Each person gets an email with a link that works for 7 days.' })),
+        h('li', null, icon('device.phone'), h('span', { text: 'You also get a short code for each person. Give it to them yourself, by phone or in person. It proves the invitation reached the right person and was not swapped on the way.' })))),
+      actions: [btn('Cancel', () => el.close()), h('button', { type: 'submit', form: 'invite-form', class: 'btn btn--primary', text: 'Send invitations' })]
+    });
+    return emails;
+  }
+
+  function codesDialog(list) {
+    const codes = ['58204 19376', '07731 46092', '93518 20647', '61450 83729'];
+    const el = dialog({
+      title: list.length === 1 ? 'Invitation code' : 'Invitations sent', wide: true,
+      body: h('div', { class: 'stack stack--12' },
+        h('p', { text: 'Pass each code to its person by phone or in person, not by email. Their app asks for it before they join.' }),
+        lines('Invitation codes', list.map((email, index) => line(icon('nav.mail'), email, 'Expires 9 Dec 2026',
+          h('span', { class: 'cluster' }, h('code', { class: 'mono', text: codes[index % codes.length] }),
+            h('button', { type: 'button', class: 'icon-btn', 'aria-label': 'Copy code for ' + email, onclick: () => announce('Code copied') }, icon('action.copy')))))),
+        h('p', { class: 'c-secondary t-body-sm', text: 'You can show a code again from the member\'s row until the invitation is accepted or expires.' })),
+      actions: [h('button', { type: 'button', class: 'btn btn--primary', autofocus: true, onclick: () => el.close(), text: 'Done' })]
+    });
+  }
+
+  function membersPage() {
+    const f = S.members;
+    const text = member => (member.name + ' ' + member.email).toLowerCase();
+    const match = member => text(member).includes(f.q.toLowerCase())
+      && (f.status === 'all' || member.status === f.status)
+      && (f.role === 'all' || member.role === f.role)
+      && (f.mfa === 'all' || (member.status !== 'invited' && (f.mfa === 'none') === !member.mfa.length))
+      && (f.recovery === 'all' || (member.status !== 'invited' && (f.recovery === 'enrolled') === Boolean(member.enrolled)));
+    const rows = () => O.members.filter(match);
+    const bulk = h('div', { class: 'bulkbar', hidden: true, role: 'region', 'aria-label': 'Actions for selected members' });
+    const chosen = set => O.members.filter(member => set.has(member.id));
+
+    const table = A.dataTable({
+      caption: 'Members and invitations', noun: 'members', selectable: true, sort: 'name',
+      rows: rows(), id: member => member.id, name: member => member.name,
+      onOpen: (member, trigger) => { trigger?.focus(); memberDrawer(member); },
+      rowMenu: memberMenu,
+      onSelection: set => {
+        const picked = chosen(set);
+        bulk.hidden = !picked.length;
+        bulk.replaceChildren(
+          h('span', { class: 'bulkbar__count', text: picked.length + ' selected' }),
+          btn('Send two-step reminder', () => { announce(`Reminder sent to ${plural(picked.filter(member => !member.mfa.length).length, 'member')} without two-step sign-in`); table.clear(); }),
+          h('button', { type: 'button', class: 'btn', 'aria-haspopup': 'menu', 'aria-expanded': 'false', onclick: event => menu(event.currentTarget, O.groups.map(group => ({ label: group.name, onSelect: () => { picked.forEach(member => member.groups.includes(group.id) || member.groups.push(group.id)); table.clear(); announce(`${plural(picked.length, 'member')} added to ${group.name}`); } })), { label: 'Add to group' }) }, 'Add to group', icon('chevron.down', 12)),
+          btn('Suspend', () => suspendDialog(picked)),
+          h('span', { class: 'grow' }),
+          btn('Clear selection', () => table.clear(), 'btn--quiet'));
+      },
+      columns: [
+        { key: 'name', label: 'Member', primary: true, sortable: true, lead: avatar, sub: member => member.status === 'invited' ? 'Invited by ' + member.invitedBy : member.email,
+          render: member => [member.name, member.you && h('span', { class: 'table__you', text: ' (you)' })] },
+        { key: 'role', label: 'Role', sortable: true, cls: 'col-nowrap', sortValue: member => roleName(member.role), render: member => roleName(member.role) },
+        { key: 'groups', label: 'Groups', priority: 3, render: member => member.groups.map(groupName).join(', ') || dash('No groups') },
+        { key: 'mfa', label: 'Two-step sign-in', sortable: true, sortValue: member => member.mfa.length, render: mfaCell },
+        { key: 'devices', label: 'Devices', cls: 'col-num', priority: 2, sortable: true, sortValue: member => member.devices.length, render: member => member.devices.length || dash('No devices') },
+        { key: 'recovery', label: 'Recovery', priority: 3, cls: 'col-nowrap', render: member => member.status === 'invited' ? dash('Not joined yet') : member.enrolled ? 'Enrolled' : h('span', { class: 'c-secondary', text: 'Not enrolled' }) },
+        { key: 'seen', label: 'Last active', cls: 'col-time', priority: 2, sortable: true, sortValue: member => member.seen, render: member => member.seenText },
+        { key: 'status', label: 'Status', sortable: true, render: statusCell }
+      ],
+      empty: () => A.noResults('No members match these filters', () => bar.clear())
+    });
+
+    const bar = A.filterBar({
+      search: { label: 'Search name or email', get: () => f.q, set: value => { f.q = value; } },
+      filters: [
+        { key: 'status', label: 'Status', options: [['all', 'All'], ['active', 'Active'], ['suspended', 'Suspended'], ['invited', 'Invited']], get: () => f.status, set: value => { f.status = value; } },
+        { key: 'role', label: 'Role', options: [['all', 'Any'], ...O.roles.map(role => [role.id, role.name])], get: () => f.role, set: value => { f.role = value; } },
+        { key: 'mfa', label: 'Two-step', options: [['all', 'Any'], ['none', 'None'], ['some', 'Has one']], get: () => f.mfa, set: value => { f.mfa = value; } },
+        { key: 'recovery', label: 'Recovery', options: [['all', 'Any'], ['enrolled', 'Enrolled'], ['open', 'Not enrolled']], get: () => f.recovery, set: value => { f.recovery = value; } }
+      ],
+      count: () => `${rows().length} of ${O.members.length}`,
+      onChange: () => table.setRows(rows())
+    });
+
+    if (S.preselect.length) {
+      S.preselect.forEach(id => table.state.selected.add(id));
+      table.setRows(rows());
+    }
+
+    return A.page({
+      title: 'Members',
+      lead: `${plural(joined().length, 'member')} and ${plural(invited().length, 'invitation')}. Two-step, device and recovery status come from the server; nothing here is read from a vault.`,
+      actions: h('button', { type: 'button', class: 'btn btn--primary', onclick: inviteDialog }, icon('action.invite'), 'Invite members')
+    }, bar.el, table.el, bulk);
+  }
+
+  function groupDrawer(group) {
+    const members = groupMembers(group.id);
+    A.drawer({
+      title: group.name, sub: plural(members.length, 'member'), lead: h('span', { class: 'avatar', 'aria-hidden': 'true' }, icon('nav.groups', 12)),
+      body: [
+        sub('Members', lines('Members of ' + group.name, members.map(member => line(avatar(member), member.name, roleName(member.role),
+          h('button', { type: 'button', class: 'icon-btn', 'aria-label': `Remove ${member.name} from ${group.name}`, onclick: () => announce(`${member.name} removed from ${group.name}. Vault keys are being replaced.`) }, icon('action.remove')))))),
+        sub('Vaults this group can open', lines('Vaults', group.vaults.map(name => {
+          const vault = O.vaults.find(entry => entry.name === name);
+          return line(vaultTile(vault, 20), name, vault.access.find(([kind, id]) => kind === 'group' && id === group.id)[2]);
+        }))),
+        h('p', { class: 'asection__note', text: 'A group is a list of people. Each member gets their own sealed copy of a vault key, so removing someone from a group replaces the keys of the vaults it opened.' })
+      ],
+      actions: [btn('Add members', () => announce('Adding members is not part of this prototype')), btn('Rename', () => announce('Renaming is not part of this prototype'))]
+    });
+  }
+
+  function groupsPage() {
+    const table = A.dataTable({
+      caption: 'Groups', noun: 'groups', sort: 'name', rows: O.groups, id: group => group.id, name: group => group.name,
+      onOpen: (group, trigger) => { trigger?.focus(); groupDrawer(group); },
+      rowMenu: group => [{ label: 'Open', icon: 'action.open', onSelect: () => groupDrawer(group) }, { label: 'Rename', icon: 'action.edit' }, { sep: true }, { label: 'Delete group', icon: 'action.delete', danger: true }],
+      columns: [
+        { key: 'name', label: 'Group', primary: true, sortable: true },
+        { key: 'members', label: 'Members', cls: 'col-num', sortable: true, sortValue: group => groupMembers(group.id).length, render: group => groupMembers(group.id).length },
+        { key: 'vaults', label: 'Vaults it can open', render: group => group.vaults.join(', ') },
+        { key: 'changed', label: 'Changed', cls: 'col-time', priority: 2 }
+      ]
+    });
+    return A.page({
+      title: 'Groups', lead: 'Give a group access to a vault once instead of adding people one at a time.',
+      actions: h('button', { type: 'button', class: 'btn btn--primary', onclick: () => announce('New group is not part of this prototype') }, icon('action.add'), 'New group')
+    }, table.el);
+  }
+
+  function rolesPage() {
+    const roles = O.roles.filter(role => !role.hidden);
+    const dirty = S.grants.size !== HELPDESK.grants.length || HELPDESK.grants.some(id => !S.grants.has(id));
+    const blockedBy = id => id === 'policy.write' && S.grants.has('recovery.perform') ? 'it can perform recovery'
+      : id === 'recovery.perform' && S.grants.has('policy.write') ? 'it can change policies' : null;
+    const cell = (role, id, label) => {
+      if (!role.custom) return role.grants.includes(id)
+        ? h('span', { class: 'matrix__cell' }, icon('action.confirm'), h('span', { class: 'sr-only', text: 'Allowed' }))
+        : h('span', { class: 'matrix__cell matrix__cell--off' }, h('span', { 'aria-hidden': 'true', text: '·' }), h('span', { class: 'sr-only', text: 'Not allowed' }));
+      if (blockedBy(id)) return h('span', { class: 'matrix__cell matrix__cell--blocked' }, icon('state.unreadable'), h('span', { class: 'sr-only', text: `Not available to ${role.name} while ${blockedBy(id)}` }));
+      return h('input', { type: 'checkbox', class: 'check', checked: S.grants.has(id), 'aria-label': `${role.name}: ${label}`, dataset: { grant: id },
+        onchange: event => { event.target.checked ? S.grants.add(id) : S.grants.delete(id); app.refresh(); document.querySelector(`[data-grant="${id}"]`)?.focus(); } });
+    };
+    return A.page({
+      title: 'Roles and permissions',
+      lead: 'A role is a set of admin permissions. Built-in roles are fixed; custom roles can be edited. Roles decide who can manage the organization, never who can read a vault.',
+      actions: h('button', { type: 'button', class: 'btn btn--primary', onclick: () => announce('New role is not part of this prototype') }, icon('action.add'), 'New role')
+    },
+    h('div', { class: 'matrix-wrap' }, h('table', { class: 'matrix' },
+      h('caption', { class: 'sr-only', text: 'Permissions by role' }),
+      h('thead', null, h('tr', null, h('th', { scope: 'col', text: 'Permission' }),
+        roles.map(role => h('th', { scope: 'col', 'data-custom': role.custom ? '' : null }, h('span', { class: 'matrix__role' },
+          h('span', { text: role.name }), h('span', { text: `${role.kind} · ${O.members.filter(member => member.role === role.id).length}` })))))),
+      h('tbody', null, O.permissions.flatMap(([group, list]) => [
+        h('tr', { class: 'matrix__group' }, h('th', { scope: 'colgroup', colspan: roles.length + 1, text: group })),
+        ...list.map(([id, label]) => h('tr', null,
+          h('th', { scope: 'row' }, label, h('code', { text: id }),
+            blockedBy(id) && h('span', { class: 'matrix__why' }, icon('state.unreadable', 12), `Not available to ${HELPDESK.name} while ${blockedBy(id)}`)),
+          roles.map(role => h('td', { 'data-custom': role.custom ? '' : null }, cell(role, id, label)))))
+      ])))),
+    h('div', { class: 'banner status--neutral', role: 'note' }, icon('status.info'),
+      h('span', null, h('strong', { text: 'One role cannot both perform recovery and change policies.' }), ' The server and every app refuse a role that holds both. Owner and Admin can change policies, so recovery is done by Recovery officers. No role can delete the organization log.')),
+    dirty && h('div', { class: 'publish', role: 'region', 'aria-label': 'Unsaved role changes' },
+      h('strong', { text: `${HELPDESK.name} has unsaved changes` }),
+      h('span', { class: 'c-secondary grow', text: 'Saving signs the role and adds it to the organization log.' }),
+      btn('Discard', () => { S.grants = new Set(HELPDESK.grants); app.refresh(); }),
+      btn('Save role', () => { HELPDESK.grants = [...S.grants]; app.refresh(); announce(HELPDESK.name + ' role saved'); }, 'btn--primary')));
+  }
+
+  function keyCell(vault) {
+    if (!vault.rotation) return status('success', 'Current');
+    const [done, total] = vault.rotation;
+    return h('div', { class: 'table__lines' }, status('info', 'Being replaced'), A.meter(done, total, { inline: true, text: `${done} of ${total}` }));
+  }
+
+  function vaultDrawer(vault) {
+    const access = vault.access.map(([kind, id, level]) => {
+      const group = kind === 'group' && byId(O.groups, id);
+      const member = kind === 'member' && byId(O.members, id);
+      return line(group ? h('span', { class: 'avatar', 'aria-hidden': 'true' }, icon('nav.groups', 12)) : avatar(member),
+        group ? group.name : member.name, group ? 'Group · ' + plural(groupMembers(id).length, 'member') : 'Added directly',
+        h('button', { type: 'button', class: 'btn', 'aria-haspopup': 'menu', 'aria-expanded': 'false', 'aria-label': `Access for ${group ? group.name : member.name}: ${level}`,
+          onclick: event => menu(event.currentTarget, [...['View', 'Edit', 'Manage'].map(option => ({ label: option, checked: option === level, hint: { View: 'Read items', Edit: 'Read and change items', Manage: 'Also change who can open it' }[option] })), { sep: true }, { label: 'Remove access', danger: true }], { label: 'Access level', align: 'end' }) },
+        level, icon('chevron.down', 12)));
+    });
+    A.drawer({
+      title: vault.name, sub: 'Organization vault', lead: vaultTile(vault, 40),
+      body: [
+        A.kv([['Items', String(vault.items), 'counted by the server; names and contents are encrypted']]),
+        sub(`Who can open it · ${plural(vaultPeople(vault), 'person', 'people')}`, lines('Who can open ' + vault.name, access)),
+        sub('Rules for this vault', A.kv([
+          ['Sharing', [vault.sharing, A.enforce('both')]],
+          ['Export', [vault.exporting, A.enforce('client')]]
+        ])),
+        sub('Vault key', vault.rotation
+          ? h('div', { class: 'stack stack--8' }, h('p', { class: 'inline-result' }, status('info', 'Being replaced'), h('span', { class: 'c-secondary', text: 'New key since 1 Dec, 17:46, after Sam Okafor was removed.' })),
+            A.meter(vault.rotation[0], vault.rotation[1], { text: `${vault.rotation[0]} of ${vault.rotation[1]} items on the new key` }),
+            h('p', { class: 'asection__note', text: 'Items move to the new key when a member\'s app that can open the vault is online. Until then they stay readable with the old key by anyone who kept it.' }))
+          : h('p', { class: 'inline-result' }, status('success', 'Current'), h('span', { class: 'c-secondary', text: 'No replacement pending.' }))),
+        vault.mine
+          ? A.sealed('Items are not listed here', `You can open this vault as a member (${vault.mine}). Its items are in your own vault view, not in the admin console.`,
+            h('a', { class: 'btn', href: 'desktop-vault.html' }, 'Open in my vault'))
+          : A.sealed('You cannot open this vault', 'You are not one of its members. Your role manages vaults, so you see its name, how many items it holds and how far key replacement has got. Item names and contents are not available to you. You can add yourself: that is written to the organization log and its members are told.',
+            btn('Add myself', () => A.confirm({
+              title: `Add yourself to ${vault.name}?`,
+              body: h('div', { class: 'stack stack--8' }, h('p', { text: 'You will be able to read every item in this vault.' }),
+                h('p', { class: 'c-secondary', text: `It is recorded in the organization log under your name, and the ${plural(vaultPeople(vault), 'person', 'people')} who can open ${vault.name} are told.` })),
+              action: 'Add myself', onConfirm: () => { vault.mine = 'View'; vault.access.push(['member', 'mara', 'View']); document.querySelector('dialog[open]')?.close(); app.refresh(); announce(`You were added to ${vault.name}. Its members have been told.`); }
+            })))
+      ],
+      actions: [btn('Add people or groups', () => announce('Adding access is not part of this prototype'))]
+    });
+  }
+
+  function vaultsPage() {
+    const table = A.dataTable({
+      caption: 'Organization vaults', noun: 'vaults', sort: 'name', rows: O.vaults, id: vault => vault.id, name: vault => vault.name,
+      onOpen: (vault, trigger) => { trigger?.focus(); vaultDrawer(vault); },
+      columns: [
+        { key: 'name', label: 'Vault', primary: true, sortable: true, lead: vault => vaultTile(vault, 20) },
+        { key: 'access', label: 'Who can open it', priority: 2, render: vault => {
+          const groups = vault.access.filter(([kind]) => kind === 'group').map(([, id]) => groupName(id));
+          const direct = vault.access.length - groups.length;
+          return [groups.join(', '), direct > 0 && h('span', { class: 'c-secondary', text: `${groups.length ? ' + ' : ''}${direct} added directly` })];
+        } },
+        { key: 'people', label: 'People', cls: 'col-num', sortable: true, sortValue: vaultPeople, render: vaultPeople },
+        { key: 'mine', label: 'Your access', sortable: true, sortValue: vault => vault.mine || '', render: vault => vault.mine || h('span', { class: 'c-secondary', text: 'Not a member' }) },
+        { key: 'items', label: 'Items', cls: 'col-num', priority: 3, sortable: true },
+        { key: 'key', label: 'Vault key', render: keyCell }
+      ]
+    });
+    return A.page({
+      title: 'Vaults', lead: 'Organization vaults and who can open them. Item counts and key replacement progress come from the server\'s own records. Item names and contents are never shown here.',
+      actions: h('button', { type: 'button', class: 'btn btn--primary', onclick: () => announce('New vault is not part of this prototype') }, icon('action.new-vault'), 'New vault')
+    }, table.el,
+    h('p', { class: 'asection__note', text: 'Vault names are encrypted for admins who manage vaults; the people who run the server cannot read them. Personal vaults are not listed. The organization has no access to them and is not told how many a member has.' }));
+  }
+
+  function publishDialog() {
+    const all = O.policies.flatMap(([, list]) => list);
+    const next = O.policyVersion + 1;
+    const browsers = joined().filter(member => member.devices.some(device => device[0] === 'Web vault'));
+    const effect = policy => policy.id === 'mfa' && S.draft.mfa === 'Required now' ? `${plural(noMfa().length, 'member has', 'members have')} no second step. The server refuses their sign-in until they set one up.`
+      : policy.id === 'web' && S.draft.web?.startsWith('On') ? `${names(browsers)} ${browsers.length === 1 ? 'has a registered browser' : 'have registered browsers'}. The server refuses ${browsers.length === 1 ? 'it' : 'them'} as soon as this is published, and refuses new browsers for every member. Installed apps and the browser extension keep working: the extension is its own kind of device.`
+      : policy.enforce === 'client' ? 'Reaches each device when its app next syncs. The server cannot confirm that an app applies it.'
+      : 'Applies at the server as soon as it is published.';
+    const el = dialog({
+      title: `Publish policy version ${next}`, wide: true,
+      body: h('div', { class: 'stack stack--16' },
+        h('ul', { class: 'changes', 'aria-label': 'Changes' }, Object.entries(S.draft).map(([id, value]) => {
+          const policy = byId(all, id);
+          return h('li', null,
+            h('span', { class: 'policy__title' }, policy.title, A.enforce(policy.enforce)),
+            h('span', null, h('span', { class: 'c-secondary', text: policy.value }), ' → ', h('strong', { text: value })),
+            h('span', { class: 'c-secondary', text: effect(policy) }));
+        })),
+        h('p', { class: 'c-secondary t-body-sm', text: `Publishing signs version ${next} with your account key and adds it to the organization log, where every member can see who changed what.` })),
+      actions: [btn('Cancel', () => el.close()), h('button', { type: 'button', class: 'btn btn--primary', autofocus: true, text: 'Publish version ' + next, onclick: () => {
+        for (const [id, value] of Object.entries(S.draft)) Object.assign(byId(all, id), { value, note: null });
+        O.policyVersion = next;
+        S.draft = {};
+        el.close();
+        app.refresh();
+        announce(`Policy version ${next} published`);
+      } })]
+    });
+  }
+
+  function policiesPage() {
+    const pending = Object.keys(S.draft).length;
+    const row = policy => {
+      const value = S.draft[policy.id] || policy.value;
+      const changed = value !== policy.value;
+      const floor = policy.minimum ? O.serverMinimum[policy.minimum] : 0;
+      return h('div', { class: 'policy', 'data-changed': changed ? '' : null, dataset: { policy: policy.id } },
+        h('div', { class: 'policy__body' }, h('span', { class: 'policy__title', text: policy.title }), h('span', { class: 'policy__desc', text: policy.desc })),
+        A.enforce(policy.enforce),
+        h('div', { class: 'policy__value' }, h('span', { text: value }),
+          changed ? h('span', { class: 'c-secondary', text: 'Published: ' + policy.value }) : policy.note && h('span', { class: 'c-secondary', text: policy.note }),
+          policy.minimum && h('span', { class: 'c-secondary', text: `Server minimum: ${MINIMUM[policy.minimum][floor]}` })),
+        h('button', { type: 'button', class: 'btn', 'aria-haspopup': 'menu', 'aria-expanded': 'false', 'aria-label': 'Change ' + lower(policy.title),
+          onclick: event => menu(event.currentTarget, policy.options.map((option, index) => ({ label: option, checked: option === value, disabled: index < floor, hint: index < floor ? `Below the minimum set for ${DEMO.account.server}` : null, onSelect: () => {
+            if (option === policy.value) delete S.draft[policy.id]; else S.draft[policy.id] = option;
+            app.refresh();
+            document.querySelector(`[data-policy="${policy.id}"] .btn`)?.focus();
+          } })), { label: policy.title, align: 'end' }) }, 'Change'));
+    };
+    return A.page({
+      title: 'Policies',
+      lead: `Version ${O.policyVersion}, published 2 Dec 2026 at 15:42 by Aiko Tanaka. Every rule says where it is enforced, because the two kinds do not protect you equally.`
+    },
+    h('div', { class: 'legend' },
+      h('div', null, A.enforce('server'), h('span', { text: 'The server checks it on every request. Changing the app does not get around it.' })),
+      h('div', null, A.enforce('client'), h('span', { text: 'Each member\'s app applies it after reading the signed policy. A modified app, or copying a value by hand, gets around it. The server cannot tell.' }))),
+    O.policies.map(([group, list]) => A.section(group, group === 'Sign-in' ? { note: `The people who run ${DEMO.account.server} set a minimum for two-step sign-in. You can make these rules stricter than the minimum, not looser.` } : {}, list.map(row))),
+    pending > 0 && h('div', { class: 'publish', role: 'region', 'aria-label': 'Unpublished policy changes' },
+      h('strong', { text: plural(pending, 'unpublished change') }),
+      h('span', { class: 'c-secondary grow', text: `Members stay on version ${O.policyVersion} until you publish.` }),
+      btn('Discard', () => { S.draft = {}; app.refresh(); }),
+      btn('Review and publish', publishDialog, 'btn--primary')));
+  }
+
+  function cancelRecovery() {
+    A.confirm({
+      title: 'Cancel the recovery of Felix Braun?',
+      body: h('p', { class: 'c-secondary', text: `The hold ends now and the recovery key is not released. Cancelling needs no second approval. Felix and the recovery officers are told, and the cancellation is added to the organization log.` }),
+      action: 'Cancel recovery', danger: true, onConfirm: () => announce('Recovery cancelled')
+    });
+  }
+
+  function approveRecovery() {
+    const el = dialog({
+      title: 'Approve the recovery of Felix Braun?',
+      body: h('ul', { class: 'facts' },
+        h('li', null, icon('nav.recovery'), h('span', { text: 'Sofia Rossi started it today at 10:02. Reason given: forgot master password after leave.' })),
+        h('li', null, icon('finding.devices'), h('span', { text: 'Check with Felix yourself first, on a call or in person. Felix was told on 2 devices and by email, and has not objected.' })),
+        h('li', null, icon('state.hold'), h('span', { text: 'Approving does not shorten the hold. Nothing is released before 3 Dec at 10:02.' })),
+        h('li', null, icon('nav.audit'), h('span', { text: 'Your approval is added to the organization log, and Felix is told.' }))),
+      actions: [btn('Not now', () => el.close()), h('button', { type: 'button', class: 'btn btn--primary', autofocus: true, text: 'Approve', onclick: () => {
+        S.approved = true;
+        el.close();
+        app.refresh();
+        announce('Recovery approved. The key is released when the hold ends on 3 Dec at 10:02.');
+      } })]
+    });
+  }
+
+  function startRecovery(member) {
+    const reason = h('input', { class: 'input', type: 'text', value: '' });
+    const others = officers().filter(entry => entry.id !== S.viewer);
+    A.confirmTyped({
+      title: 'Start recovery for ' + member.name, phrase: member.email, label: 'To confirm, type', action: 'Start 24-hour hold', danger: false,
+      body: [
+        h('ul', { class: 'facts' },
+          h('li', null, icon('state.hold'), h('span', { text: `A 24-hour hold starts now. Nothing is unlocked during it.` })),
+          h('li', null, icon('nav.roles'), h('span', { text: `A second recovery officer has to approve before anything is released. ${names(others)} will be asked.` })),
+          h('li', null, icon('finding.devices'), h('span', { text: `${member.name}'s ${plural(member.devices.length, 'device is', 'devices are')} told straight away, and any of them can stop the recovery.` })),
+          h('li', null, icon('key.keyboard'), h('span', { text: `After the hold and the approval you set a new master password with ${member.name}. Their vault key is replaced the next time they unlock.` })),
+          h('li', null, icon('nav.audit'), h('span', { text: `Every step is added to the organization log and to ${member.name}'s own account history.` }))),
+        field('Reason, shown to the member and kept in the log', reason)
+      ],
+      onConfirm: () => announce(`Recovery of ${member.name} started. ${names(others)} has been asked to approve. Hold ends tomorrow.`)
+    });
+  }
+
+  function recoveryPage() {
+    const enrolled = joined().filter(member => member.enrolled);
+    const perform = can('recovery.perform');
+    const owner = viewer().role === 'owner';
+    const short = officers().length < 2;
+    const approve = perform && S.viewer !== 'sofia' && !S.approved;
+    const waiting = officers().filter(member => member.id !== 'sofia');
+    const gate = (kind, label, title, detail) => h('li', null, status(kind, label), h('span', { class: 'checklist__text' }, h('span', { text: title }), h('span', { text: detail })));
+    const table = A.dataTable({
+      caption: 'Personal vault recovery by member', noun: 'members', sort: 'name', rows: joined(), id: member => member.id, name: member => member.name,
+      rowMenu: member => member.id === S.viewer ? [{ label: 'Enrol from your own Settings › Security', icon: 'nav.settings', disabled: true }] : member.enrolled
+        ? [{ label: 'Start recovery', icon: 'nav.recovery', disabled: !perform || short, hint: !perform ? 'Needs the recovery permission' : short ? 'Needs a second recovery officer' : null, onSelect: () => startRecovery(member) }]
+        : [{ label: 'Ask to enrol', icon: 'action.send', hint: 'They decide in their own app', onSelect: () => announce(`Request sent to ${member.name}. They decide in their own app.`) }],
+      columns: [
+        { key: 'name', label: 'Member', sortable: true, render: member => h('div', { class: 'table__primary' }, avatar(member), h('span', { text: member.name })) },
+        { key: 'enrolled', label: 'Personal vaults', sortable: true, sortValue: member => member.enrolled ? 0 : 1,
+          render: member => member.enrolled ? status('success', 'Enrolled') : status('neutral', 'Not enrolled') },
+        { key: 'since', label: 'Since', cls: 'col-time', priority: 2, render: member => member.enrolled || dash('Not enrolled') },
+        { key: 'state', label: 'Recovery', render: member => member.id === 'felix' ? status('info', 'On hold until 3 Dec, 10:02') : dash('None in progress') }
+      ]
+    });
+    return A.page({
+      title: 'Recovery',
+      lead: 'Organization recovery restores access when a member loses their master password. It never happens silently: each use takes two recovery officers, waits out a hold, is logged, and is shown to the member.'
+    }, h('div', { class: 'apage__cols' },
+      h('div', { class: 'stack stack--24' },
+        A.section('In progress', { count: 1 }, h('ul', null, task('info', '18 h of hold left', 'Felix Braun',
+          'Started by Sofia Rossi on 2 Dec at 10:02. Reason given: forgot master password after leave. Felix was told on 2 devices and by email, and any of those devices can stop it.',
+          [approve && btn('Approve', approveRecovery, 'btn--primary'), (perform || owner) && btn('Cancel recovery', cancelRecovery)],
+          h('ul', { class: 'checklist checklist--gates', 'aria-label': 'What has to happen before the key is released' },
+            S.approved ? gate('success', 'Done', 'Second approval', 'You approved today at 16:00')
+              : gate('warning', 'Waiting', 'Second approval', approve ? 'Sofia Rossi started it, so it needs you' : waiting.length ? `From ${names(waiting)}` : 'There is no second recovery officer to ask'),
+            gate('info', 'Running', 'Hold', 'Ends 3 Dec at 10:02'))))),
+        h('div', { class: 'proto-note' }, h('strong', { text: 'Prototype note' }),
+          h('span', { text: 'The 24-hour hold and the approval by a second recovery officer are the engineering defaults from ADR 0010 (O6). Both are pending owner decision in #61. Cancelling follows ADR 0010 (F2): the member from any registered device, any recovery officer and any owner, with no second approval.' })),
+        A.section('What recovery covers', {}, h('ul', { class: 'checklist' },
+          h('li', null, status('success', 'Always'), h('span', { class: 'checklist__text' }, h('span', { text: 'Organization vaults' }), h('span', { text: 'The organization can always give access to its own vaults again.' }))),
+          h('li', null, status('neutral', 'Opt-in'), h('span', { class: 'checklist__text' }, h('span', { text: 'Personal vaults' }), h('span', { text: `Only for members who enrol themselves. ${enrolled.length} of ${joined().length} have. Nobody can enrol on a member's behalf.` }))))),
+        A.section('Members', { count: `${enrolled.length} of ${joined().length} enrolled` }, table.el)),
+      h('div', { class: 'stack stack--24' },
+        short && h('div', { class: 'banner status--warning', role: 'note' }, icon('status.warning'),
+          h('span', null, h('strong', { text: 'Only 1 recovery officer.' }), ` A recovery takes two, so none can be started or approved until an owner names a second. ${names(officers())} can still cancel the one on hold.`)),
+        !perform && A.sealed(owner ? 'Owners can cancel a recovery, not start or approve one' : 'Your role cannot start or approve a recovery',
+          `${roleName(viewer().role)} can change policies, and one role cannot do both. Recovery officers: ${names(officers())}.`),
+        A.section('Recovery key', {}, A.kv([
+          ['Created', O.recoveryKey.created],
+          ['Held by', names(officers()), 'everyone with the recovery permission'],
+          ['Hold', '24 hours', 'set in Policies'],
+          ['Approval', 'A second recovery officer', 'someone other than the person who started it'],
+          ['Cancelling', 'The member, any recovery officer, any owner', 'no second approval']
+        ])),
+        h('figure', { class: 'preview' },
+          h('figcaption', { class: 'preview__label', text: 'What a member sees when asked to enrol' }),
+          h('div', { class: 'preview__frame' },
+            h('h3', { text: 'Let Example Works recover your personal vaults?' }),
+            h('ul', null,
+              h('li', null, icon('nav.recovery'), h('span', { text: 'If you lose your master password, a recovery officer at Example Works can restore your access.' })),
+              h('li', null, icon('state.hold'), h('span', { text: 'A recovery takes two recovery officers and waits 24 hours first. All your devices are told, and any of them can stop it.' })),
+              h('li', null, icon('action.undo'), h('span', { text: 'You can see this and undo it under Settings › Security. Undoing it replaces your vault key.' }))),
+            h('p', { class: 'preview__quote', text: 'From Example Works: “We use recovery only when you ask us to, after checking it is you on a call.”' }),
+            h('div', { class: 'cluster' }, h('span', { class: 'btn btn--primary', text: 'Not now' }), h('span', { class: 'btn', text: 'Enrol' }))),
+          h('p', { class: 'asection__note', text: 'Not now is the default. Organization vaults stay covered either way.' })))));
+  }
+
+  function sourceTag(source) {
+    const [glyph, text] = { org: ['nav.audit', 'Organization log'], server: ['enforce.server', 'Server'], client: ['enforce.client', 'Client-reported'] }[source];
+    return h('span', { class: 'enforce' + (source === 'client' ? ' enforce--client' : '') }, icon(glyph, 12), text);
+  }
+
+  function auditDrawer(entry) {
+    const about = {
+      org: 'Signed by the admin\'s app and chained to the entry before it. Every member\'s app can check it.',
+      server: 'Written by the server about something it handled itself.',
+      client: 'Reported by the member\'s app. A modified app could leave events out, so a missing event proves nothing.'
+    }[entry.source];
+    A.drawer({
+      title: entry.event, sub: entry.time,
+      body: [
+        A.kv([['Who', entry.actor], ['What', entry.target], ['Category', entry.category], ['Source', [sourceTag(entry.source), h('span', { class: 'kv__source', text: about })]], ['Entry', h('code', { class: 'mono', text: entry.id })], ...entry.detail]),
+        entry.category === 'Items' && A.sealed('The item\'s name is not in the log', 'Item names are encrypted. The log holds the item\'s id; people who can open the vault see the name in their app.'),
+        h('p', { class: 'asection__note', text: 'Audit entries never hold a password, a code or any other secret value.' })
+      ],
+      actions: [btn('Copy entry as JSON', () => announce('Entry copied'))]
+    });
+  }
+
+  function auditPage() {
+    const f = S.audit;
+    const text = entry => `${entry.actor} ${entry.event} ${entry.target}`.toLowerCase();
+    const match = entry => text(entry).includes(f.q.toLowerCase()) && entry.day < Number(f.period)
+      && (f.actor === 'all' || entry.actor === f.actor) && (f.category === 'all' || entry.category === f.category) && (f.source === 'all' || entry.source === f.source);
+    const rows = () => O.audit.filter(match);
+    const unique = key => [...new Set(O.audit.map(entry => entry[key]))].sort().map(value => [value, value]);
+    const table = A.dataTable({
+      caption: 'Audit log', noun: 'entries', rows: rows(), id: entry => entry.id, name: entry => entry.event,
+      onOpen: (entry, trigger) => { trigger?.focus(); auditDrawer(entry); },
+      columns: [
+        { key: 'time', label: 'Time', cls: 'col-time' },
+        { key: 'actor', label: 'Who', cls: 'col-nowrap' },
+        { key: 'event', label: 'Event', primary: true },
+        { key: 'target', label: 'What', priority: 2 },
+        { key: 'category', label: 'Category', priority: 3 },
+        { key: 'source', label: 'Source', render: entry => sourceTag(entry.source) }
+      ],
+      empty: () => A.noResults('No entries match these filters', () => bar.clear())
+    });
+    const bar = A.filterBar({
+      search: { label: 'Search who, event or target', get: () => f.q, set: value => { f.q = value; } },
+      filters: [
+        { key: 'period', label: 'Period', options: [['7', 'Last 7 days'], ['1', 'Today'], ['3', 'Last 3 days']], get: () => f.period, set: value => { f.period = value; } },
+        { key: 'actor', label: 'Who', options: [['all', 'Anyone'], ...unique('actor')], get: () => f.actor, set: value => { f.actor = value; } },
+        { key: 'category', label: 'Category', options: [['all', 'All'], ...unique('category')], get: () => f.category, set: value => { f.category = value; } },
+        { key: 'source', label: 'Source', options: [['all', 'All'], ['org', 'Organization log'], ['server', 'Server'], ['client', 'Client-reported']], get: () => f.source, set: value => { f.source = value; } }
+      ],
+      count: () => plural(rows().length, 'entry', 'entries'),
+      onChange: () => table.setRows(rows())
+    });
+    return A.page({
+      title: 'Audit log',
+      lead: 'Who did what, from three sources: the organization log signed by admins\' apps, the server\'s own record, and events that members\' apps report. No entry holds a secret value.',
+      actions: h('button', { type: 'button', class: 'btn', onclick: () => A.confirm({ title: 'Export the audit log?', body: h('p', { class: 'c-secondary', text: `${plural(rows().length, 'entry', 'entries')} matching the current filters, as JSON lines. The export is itself added to the log.` }), action: 'Export', onConfirm: () => announce('Audit log exported') }) }, icon('action.download'), 'Export')
+    },
+    h('p', { class: 'inline-result' }, status('success', 'Organization log verified'),
+      h('span', { class: 'c-secondary', text: `All ${O.logEntries.toLocaleString('en')} entries carry a valid signature and follow the one before. Checked on this device at 15:58.` })),
+    bar.el, table.el,
+    h('p', { class: 'asection__note', text: `No role can delete entries from the organization log. How long entries are kept is set by the people who run ${DEMO.account.server}, and entries are exported before they are pruned.` }));
+  }
+
+  function ssoPage() {
+    const sso = O.sso;
+    const provider = sso.providers[0];
+    const link = () => A.confirm({
+      title: `Link ${provider.name} to ${O.name}?`,
+      body: h('div', { class: 'stack stack--8' }, h('p', { text: `Members can then prove who they are through ${provider.name} when they sign in.` }),
+        h('p', { class: 'c-secondary', text: 'They still unlock with a registered device, or with their master password and Secret Key. The link is added to the organization log.' })),
+      action: 'Link provider', onConfirm: () => { sso.linked = true; app.refresh(); announce(provider.name + ' linked'); }
+    });
+    const unlink = () => A.confirm({
+      title: `Unlink ${provider.name}?`,
+      body: h('p', { class: 'c-secondary', text: 'Members go back to signing in with their master password. Nobody loses access to a vault, and the group mapping is kept in case you link it again.' }),
+      action: 'Unlink', danger: true, onConfirm: () => { sso.linked = false; app.refresh(); announce(provider.name + ' unlinked'); }
+    });
+    const table = sso.linked && A.dataTable({
+      caption: 'Group mapping', noun: 'mappings', rows: sso.mappings.map(([claim, group]) => ({ claim, group })), id: row => row.claim, name: row => row.claim,
+      rowMenu: row => [{ label: 'Change group', icon: 'action.edit', onSelect: () => announce('Changing a mapping is not part of this prototype') }, { sep: true }, { label: 'Remove mapping', icon: 'action.remove', danger: true, onSelect: () => announce('Removing a mapping is not part of this prototype') }],
+      columns: [
+        { key: 'claim', label: `Group at ${provider.name}`, render: row => h('code', { class: 'mono', text: row.claim }) },
+        { key: 'group', label: 'Obsidian group', render: row => groupName(row.group) },
+        { key: 'members', label: 'Members now', cls: 'col-num', render: row => groupMembers(row.group).length }
+      ]
+    });
+    return A.page({ title: 'Single sign-on', text: true, lead: 'Single sign-on confirms who a member is when they sign in. It never unlocks a vault: that still takes a registered device, or the master password with the Secret Key.' },
+      A.section('Provider', { note: `Providers are set up by the people who run ${DEMO.account.server}. An organization links one of them.` },
+        lines('Providers on this server', sso.providers.map(entry => line(icon('nav.sign-in'), entry.name, `${entry.kind} · ${entry.issuer}`,
+          sso.linked ? h('span', { class: 'cluster' }, status('success', 'Linked'), btn('Unlink', unlink)) : btn('Link', link, 'btn--primary')))),
+        sso.linked && A.kv([
+          ['Linked', sso.since, 'by ' + sso.by],
+          ['Last sign-in through it', sso.last]
+        ])),
+      A.section('Group mapping', sso.linked ? { count: sso.mappings.length, action: h('button', { type: 'button', class: 'link-btn', onclick: () => announce('Adding a mapping is not part of this prototype'), text: 'Add mapping' }),
+        note: `${provider.name} reports which of its groups a member is in. A change to an Obsidian group still has to be signed by an admin's app: the server cannot add anyone to a group or a vault by itself.` } : {},
+        sso.linked ? table.el : h('p', { class: 'c-secondary t-body-sm', text: 'Link a provider to map its groups to yours.' })),
+      A.sealed('A provider can sign someone in, not unlock their vault', 'Single sign-on tells the server who someone is. Vault keys never go to the provider or to the server, so neither can open a vault.'),
+      h('div', { class: 'proto-note' }, h('strong', { text: 'Prototype note' }),
+        h('span', { text: 'ADR 0010 (O9) says an organization links one provider and maps its groups. It does not say how a mapped change reaches an Obsidian group. The prototype assumes an admin\'s app still signs each change, as ADR 0002 requires for membership.' })));
+  }
+
+  function reportsPage() {
+    const people = joined();
+    const bars = rows => h('div', { class: 'bars' }, rows.map(([label, value, max, note]) => h('div', { class: 'bars__row' },
+      h('span', { text: label }),
+      h('span', { class: 'meter__bar', 'aria-hidden': 'true' }, h('span', { class: 'meter__fill', style: `width:${Math.round(value / max * 100)}%` })),
+      h('span', { class: 'bars__value', text: note || `${value} of ${max}` }))));
+    const methods = ['Security key', 'Passkey', 'Authenticator app'].map(method => [method, people.filter(member => member.mfa.includes(method)).length, people.length]);
+    const devices = people.flatMap(member => member.devices);
+    const versions = [...new Set(devices.map(device => device[3]))].sort((a, b) => b - a);
+    const all = O.policies.flatMap(([, list]) => list);
+    const behind = A.dataTable({
+      caption: 'Acknowledged policy version by member', noun: 'members', sort: 'oldest', rows: people, id: member => member.id, name: member => member.name,
+      columns: [
+        { key: 'name', label: 'Member', sortable: true },
+        { key: 'devices', label: 'Devices', cls: 'col-num', render: member => member.devices.length },
+        { key: 'current', label: `On version ${O.policyVersion}`, cls: 'col-num', sortable: true, sortValue: member => member.devices.filter(device => device[3] === O.policyVersion).length,
+          render: member => `${member.devices.filter(device => device[3] === O.policyVersion).length} of ${member.devices.length}` },
+        { key: 'oldest', label: 'Oldest acknowledged', sortable: true, sortValue: member => Math.min(...member.devices.map(device => device[3])),
+          render: member => { const oldest = Math.min(...member.devices.map(device => device[3])); return oldest === O.policyVersion ? status('success', 'Version ' + oldest) : status(oldest < O.policyVersion - 1 ? 'warning' : 'neutral', 'Version ' + oldest); } },
+        { key: 'seen', label: 'Last active', cls: 'col-time', priority: 2, render: member => member.seenText }
+      ]
+    });
+    const exportButton = name => h('button', { type: 'button', class: 'link-btn', onclick: () => announce(name + ' exported as CSV'), text: 'Export CSV' });
+    return A.page({
+      title: 'Reports', text: true,
+      lead: 'Built only from what the server knows about accounts and devices. Nothing here is computed from vault contents.'
+    },
+    A.section('Two-step sign-in', { action: exportButton('Two-step report') },
+      bars([['Any second step', people.length - noMfa().length, people.length], ...methods, ['None', noMfa().length, people.length]]),
+      h('p', { class: 'asection__note' }, 'Without one: ', noMfa().map(member => member.name).join(', '), '. A member can have more than one method.')),
+    A.section('Policy version by device', { action: exportButton('Policy version report'),
+      note: 'The server records the signed policy version each device last acknowledged. An acknowledgement shows the device received that version. It does not show that a modified app applies the client-applied rules.' },
+      bars(versions.map(version => [`Version ${version}${version === O.policyVersion ? ', current' : ''} · ${O.policyHistory[version]}`, devices.filter(device => device[3] === version).length, devices.length])),
+      behind.el),
+    A.section('Policy compliance', { action: exportButton('Compliance report') },
+      bars([['Members meeting two-step rule', people.length - noMfa().length, people.length]]),
+      A.kv([
+        ['Server-enforced rules', `${all.filter(policy => policy.enforce !== 'client').length} rules`, 'apply to every request, so every member complies'],
+        ['Client-applied rules', `${all.filter(policy => policy.enforce === 'client').length} rules`, 'not measurable: the server cannot see whether an app applies them']
+      ])),
+    A.section('Membership', { action: exportButton('Membership report') }, A.kv([
+      ['Active', String(people.filter(member => member.status === 'active').length)],
+      ['Suspended', '1', 'Noor Rahman'],
+      ['Invited, not joined', String(invited().length)],
+      ['No sign-in for 30 days', '1', 'Felix Braun, 41 days'],
+      ['Enrolled in recovery', `${people.filter(member => member.enrolled).length} of ${people.length}`]
+    ])),
+    A.sealed('Password health is not reported to the organization', 'Weak, reused and breached checks run inside each member\'s app, in their own Security Center. No count or item leaves their device for this page.'));
+  }
+
+  app = A.mount(document.getElementById('app'), {
+    kind: 'Organization admin', name: O.name, role: 'Owner',
+    viewer: () => ({ name: viewer().name, initials: initials(viewer().name), role: roleName(viewer().role) }),
+    tile: () => tile({ text: 'EW', color: 'teal' }),
+    back: { href: 'desktop-vault.html', label: 'Back to my vault' },
+    nav: [
+      { id: 'overview', label: 'Overview', icon: 'nav.attention', count: () => officers().length < 2 ? 6 : 5, hidden: officer },
+      { id: 'members', label: 'Members', icon: 'nav.members', hidden: officer },
+      { id: 'groups', label: 'Groups', icon: 'nav.groups', hidden: officer },
+      { id: 'roles', label: 'Roles', icon: 'nav.roles', hidden: officer },
+      { id: 'vaults', label: 'Vaults', icon: 'nav.vault', hidden: officer },
+      { heading: 'Security' },
+      { id: 'policies', label: 'Policies', icon: 'nav.policies', hidden: officer },
+      { id: 'sso', label: 'Single sign-on', icon: 'nav.sign-in', hidden: officer },
+      { id: 'recovery', label: 'Recovery', icon: 'nav.recovery' },
+      { id: 'audit', label: 'Audit log', icon: 'nav.audit' },
+      { id: 'reports', label: 'Reports', icon: 'nav.reports', hidden: officer }
+    ],
+    pages: { overview: overviewPage, members: membersPage, groups: groupsPage, roles: rolesPage, vaults: vaultsPage, policies: policiesPage, sso: ssoPage, recovery: recoveryPage, audit: auditPage, reports: reportsPage }
+  });
+
+  const open = id => document.querySelector(`tr[data-id="${id}"] .table__open`)?.click();
+  const STATES = {
+    overview: ['overview'],
+    'overview-one-officer': ['overview', oneOfficer],
+    members: ['members'],
+    'members-selected': ['members', () => { S.members.mfa = 'none'; S.preselect = ['tomas', 'chloe', 'ines', 'dmitri']; }],
+    member: ['members', null, () => open('aiko')],
+    invite: ['members', null, () => { inviteDialog().value = 'li.wei@example.com\nana.pereira@example.com'; }],
+    'invite-codes': ['members', null, () => codesDialog(['li.wei@example.com', 'ana.pereira@example.com'])],
+    remove: ['members', null, () => removeDialog(byId(O.members, 'priya'))],
+    groups: ['groups'],
+    group: ['groups', null, () => open('finance')],
+    roles: ['roles'],
+    'roles-conflict': ['roles', () => { S.grants.add('recovery.perform'); }, () => document.querySelector('.matrix__why').scrollIntoView({ block: 'center' })],
+    vaults: ['vaults'],
+    vault: ['vaults', null, () => open('finance')],
+    'vault-sealed': ['vaults', null, () => open('sales')],
+    policies: ['policies'],
+    'policy-edit': ['policies', () => { S.draft = { mfa: 'Required now', lock: '5 minutes at most' }; }],
+    'policy-publish': ['policies', () => { S.draft = { mfa: 'Required now', lock: '5 minutes at most' }; }, publishDialog],
+    'policy-web-off': ['policies', () => { S.draft = { web: 'On: the web vault is turned off' }; }, publishDialog],
+    'policy-minimum': ['policies', () => { O.serverMinimum.twoStep = 1; }, () => document.querySelector('[data-policy="mfa"] .btn').click()],
+    sso: ['sso'],
+    'sso-unlinked': ['sso', () => { O.sso.linked = false; }],
+    recovery: ['recovery'],
+    'recovery-officer': ['recovery', () => { S.viewer = 'kwame'; }],
+    'recovery-approve': ['recovery', () => { S.viewer = 'kwame'; }, approveRecovery],
+    'recovery-start': ['recovery', () => { S.viewer = 'kwame'; }, () => startRecovery(byId(O.members, 'jonas'))],
+    'recovery-cancel': ['recovery', null, cancelRecovery],
+    'recovery-one-officer': ['recovery', () => { oneOfficer(); S.viewer = 'sofia'; }],
+    audit: ['audit'],
+    'audit-event': ['audit', null, () => open('c50177')],
+    'audit-empty': ['audit', () => { S.audit.q = 'export'; S.audit.source = 'client'; }],
+    reports: ['reports']
+  };
+
+  Kit.onState(state => {
+    const [page, patch, after] = STATES[state] || STATES.overview;
+    reset();
+    patch?.();
+    app.go(page, { focus: false });
+    after?.();
+  });
+});
+</script>
+</body>
+</html>

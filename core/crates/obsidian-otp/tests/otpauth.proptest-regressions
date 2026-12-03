@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 5b6dd9948896a2fbf3c2bc261c54b5bcee94857f74273db6be3491c11fc8130c # shrinks to secret = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0], is_totp = false, period = 10, counter = 0, algorithm = 0, digits = 6, issuer = None, account = "\u{ffa0}"

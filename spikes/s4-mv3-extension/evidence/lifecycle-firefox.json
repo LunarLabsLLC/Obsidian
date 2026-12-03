@@ -1,0 +1,107 @@
+{
+ "idleTimeoutMs": 3000,
+ "browser": "firefox",
+ "version": "firefox/160.0",
+ "s0": {
+  "instanceId": "c766793c",
+  "boots": 1,
+  "memoryUnlocked": false,
+  "sessionUnlocked": false,
+  "pending": 0,
+  "nativeHeld": false
+ },
+ "s1_unlocked": {
+  "instanceId": "c766793c",
+  "boots": 1,
+  "memoryUnlocked": true,
+  "sessionUnlocked": true,
+  "pending": 0,
+  "nativeHeld": false
+ },
+ "s3_afterIdleWokenByContentScript": {
+  "approvalShown": true,
+  "register": true,
+  "status": {
+   "instanceId": "7a674a1f",
+   "boots": 2,
+   "memoryUnlocked": false,
+   "sessionUnlocked": true,
+   "pending": 0,
+   "nativeHeld": false
+  }
+ },
+ "s4_pendingAcrossIdle": {
+  "waitedMs": 12000,
+  "before": {
+   "instanceId": "7a674a1f",
+   "boots": 2,
+   "memoryUnlocked": false,
+   "sessionUnlocked": true,
+   "pending": 1,
+   "nativeHeld": false
+  },
+  "during": {
+   "instanceId": "7a674a1f",
+   "boots": 2,
+   "memoryUnlocked": false,
+   "sessionUnlocked": true,
+   "pending": 1,
+   "nativeHeld": false
+  },
+  "page": {
+   "result": {
+    "verified": true,
+    "fmt": "none",
+    "aaguid": "0b51d1a4-5f2e-4c3a-9e11-54346d763301",
+    "deviceType": "multiDevice",
+    "backedUp": true,
+    "userVerified": true,
+    "origin": "http://localhost:47801",
+    "rpID": "localhost",
+    "alg": -7,
+    "credentialId": "sh_Zcts_3780sS8H8ikPuQ"
+   }
+  },
+  "after": {
+   "instanceId": "7a674a1f",
+   "boots": 2,
+   "memoryUnlocked": false,
+   "sessionUnlocked": true,
+   "pending": 0,
+   "nativeHeld": false
+  }
+ },
+ "s6_nativePortHeldAcrossIdle": {
+  "ping": true,
+  "hostPid": 1763865,
+  "before": {
+   "instanceId": "7a674a1f",
+   "boots": 2,
+   "memoryUnlocked": false,
+   "sessionUnlocked": true,
+   "pending": 0,
+   "nativeHeld": true
+  },
+  "after": {
+   "instanceId": "7a674a1f",
+   "boots": 2,
+   "memoryUnlocked": false,
+   "sessionUnlocked": true,
+   "pending": 0,
+   "nativeHeld": true
+  },
+  "hostEvents": [
+   "start:1763865",
+   "exit:1763865"
+  ]
+ },
+ "s7_afterBrowserRestart": {
+  "instanceId": "eabc171b",
+  "boots": 3,
+  "memoryUnlocked": false,
+  "sessionUnlocked": false,
+  "pending": 0,
+  "nativeHeld": false
+ },
+ "debugMessageRetries": []
+}

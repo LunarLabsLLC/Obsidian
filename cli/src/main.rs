@@ -1,0 +1,223 @@
+mod args;
+mod commands;
+mod error;
+mod net;
+mod paths;
+mod secret;
+mod session;
+
+use std::io::IsTerminal;
+use std::process::ExitCode;
+
+use clap::Parser;
+use obsidian_vault::{AccountCredential, Unlock, VaultStore};
+use serde_json::json;
+use zeroize::Zeroizing;
+
+use args::{AccountCommand, Cli, Command, ServerCommand};
+use commands::{Reply, Secrets};
+use error::CliError;
+use paths::Paths;
+use secret::{clipboard, prompt};
+use session::{client, protocol::Request};
+
+fn main() -> ExitCode {
+    let cli = Cli::parse();
+    match cli.command {
+        Command::Agent { timeout } => return session::agent::run(timeout),
+        Command::ClearClipboard { after } => {
+            clipboard::clear_later(after);
+            return ExitCode::SUCCESS;
+        }
+        _ => {}
+    }
+    match run(&cli) {
+        Ok(reply) => {
+            if cli.json {
+                let rendered =
+                    Zeroizing::new(serde_json::to_string_pretty(&*reply.json).unwrap_or_default());
+                println!("{}", rendered.as_str());
+            } else {
+                print!("{}", reply.text.as_str());
+            }
+            if let Some(value) = reply.copy {
+                match clipboard::copy(&value) {
+                    Ok(seconds) => eprintln!("Copied. The clipboard clears in {seconds} seconds."),
+                    Err(reason) => eprintln!("warning: {reason}"),
+                }
+            }
+            ExitCode::SUCCESS
+        }
+        Err(error) => {
+            if cli.json {
+                println!("{}", json!({"error": error.to_string()}));
+            } else {
+                eprintln!("obsidian: {error}");
+            }
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn run(cli: &Cli) -> Result<Reply, CliError> {
+    let paths = Paths::from_env()?;
+    match &cli.command {
+        Command::Init { kit_file } => {
+            let password = new_password(cli)?;
+            commands::init::init(&paths, &password, kit_file.as_deref())
+        }
+        Command::Unlock { timeout } => {
+            initialised(&paths)?;
+            if client::connect(&paths).is_some() {
+                return Ok(Reply::new(
+                    "Already unlocked\n".to_owned(),
+                    json!({"unlocked": true}),
+                ));
+            }
+            let password = master_password(cli)?;
+            client::spawn(&paths, &password, *timeout)?;
+            Ok(Reply::new(
+                format!("Unlocked. Locks after {timeout} idle seconds or `obsidian lock`.\n"),
+                json!({"unlocked": true, "timeout": timeout}),
+            ))
+        }
+        Command::Lock => match client::connect(&paths) {
+            Some(stream) => agent_reply(client::call(stream, &request(&mut Secrets::new()))?),
+            None => Ok(Reply::new(
+                "Not unlocked\n".to_owned(),
+                json!({"locked": true}),
+            )),
+        },
+        Command::Generate { copy, kind } => commands::generate::generate(kind, *copy, cli.json),
+        Command::Server(ServerCommand::Signin {
+            url,
+            email,
+            kit_file,
+        }) => {
+            let password = master_password(cli)?;
+            let secret_key = match kit_file {
+                Some(kit_file) => kit_secret_key(kit_file)?,
+                None => prompt::secret("Secret Key: ", cli.password_stdin)?,
+            };
+            commands::server::signin(&paths, url, email, &password, &secret_key)
+        }
+        Command::Server(ServerCommand::Signup { url, email }) => {
+            initialised(&paths)?;
+            lock_agent(&paths)?;
+            let password = master_password(cli)?;
+            commands::server::signup(&paths, url, email, &password)
+        }
+        Command::Account(command) => {
+            initialised(&paths)?;
+            lock_agent(&paths)?;
+            let password = master_password(cli)?;
+            match command {
+                AccountCommand::ChangePassword => {
+                    let new = new_password(cli)?;
+                    commands::account::change_password(&paths, &password, &new)
+                }
+                AccountCommand::RotateSecretKey { kit_file } => {
+                    commands::account::rotate_secret_key(&paths, &password, kit_file.as_deref())
+                }
+                AccountCommand::RotateKeys => {
+                    let recovery = prompt::secret("Recovery Key: ", cli.password_stdin)?;
+                    commands::account::rotate_keys(&paths, &password, &recovery)
+                }
+            }
+        }
+        command => {
+            initialised(&paths)?;
+            if let Some(stream) = client::connect(&paths) {
+                let mut secrets = item_secrets(command)?;
+                return agent_reply(client::call(stream, &request(&mut secrets))?);
+            }
+            let password = master_password(cli)?;
+            let mut secrets = item_secrets(command)?;
+            let secret_key = commands::init::read_secret_key(&paths)?;
+            let mut store = VaultStore::unlock(
+                &paths.store(),
+                Unlock::Account(AccountCredential {
+                    secret_key: &secret_key,
+                    password: &password,
+                }),
+            )?;
+            commands::execute(command, &mut store, &mut secrets)
+        }
+    }
+}
+
+fn lock_agent(paths: &Paths) -> Result<(), CliError> {
+    if let Some(stream) = client::connect(paths) {
+        client::call(
+            stream,
+            &Request {
+                argv: vec!["obsidian".to_owned(), "lock".to_owned()],
+                secrets: Vec::new(),
+            },
+        )?;
+    }
+    Ok(())
+}
+
+fn kit_secret_key(path: &std::path::Path) -> Result<Zeroizing<String>, CliError> {
+    let text = Zeroizing::new(
+        std::fs::read_to_string(path)
+            .map_err(|_| CliError::Invalid(format!("cannot read {}", path.display())))?,
+    );
+    text.lines()
+        .find_map(|line| line.strip_prefix("Secret Key"))
+        .map(|value| Zeroizing::new(value.trim().to_owned()))
+        .ok_or_else(|| CliError::Invalid(format!("{} has no Secret Key line", path.display())))
+}
+
+fn initialised(paths: &Paths) -> Result<(), CliError> {
+    if paths.store().exists() {
+        Ok(())
+    } else {
+        Err(CliError::NotInitialised)
+    }
+}
+
+fn master_password(cli: &Cli) -> Result<Zeroizing<String>, CliError> {
+    prompt::secret("Password: ", cli.password_stdin)
+}
+
+fn new_password(cli: &Cli) -> Result<Zeroizing<String>, CliError> {
+    if cli.password_stdin {
+        return prompt::secret("", true);
+    }
+    let first = prompt::secret("New password: ", false)?;
+    let second = prompt::secret("Repeat the password: ", false)?;
+    if first == second {
+        Ok(first)
+    } else {
+        Err(CliError::PasswordMismatch)
+    }
+}
+
+fn item_secrets(command: &Command) -> Result<Secrets, CliError> {
+    let from_stdin = !std::io::stdin().is_terminal();
+    command
+        .secret_prompts()
+        .into_iter()
+        .map(|label| prompt::secret(label, from_stdin))
+        .collect()
+}
+
+fn request(secrets: &mut Secrets) -> Request {
+    Request {
+        argv: std::env::args().collect(),
+        secrets: secrets.drain(..).collect(),
+    }
+}
+
+fn agent_reply(response: session::protocol::Response) -> Result<Reply, CliError> {
+    if let Some(error) = response.error {
+        return Err(CliError::Invalid(error));
+    }
+    Ok(Reply {
+        text: response.text,
+        json: response.json,
+        copy: response.copy,
+    })
+}

@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en" data-density="comfortable">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Security Center · Obsidian prototype</title>
+<meta name="description" content="Security Center prototype for Obsidian: weak, reused and breached passwords, two-step suggestions, expiring items, devices and recovery readiness, each one dismissible.">
+<link rel="icon" href="../../assets/brand/favicon.svg">
+<link rel="stylesheet" href="../tokens/tokens.css">
+<link rel="stylesheet" href="shared/base.css">
+<link rel="stylesheet" href="shared/vault.css">
+<link rel="stylesheet" href="shared/security.css">
+<script src="shared/icons.js"></script>
+<script src="shared/kit.js"></script>
+<script src="shared/demo-data.js"></script>
+<script src="shared/items.js"></script>
+<script src="shared/vault.js"></script>
+<script src="shared/security.js"></script>
+</head>
+<body data-proto="Security Center" data-densities="compact comfortable" data-states="overview:Needs attention,finding-menu:Finding menu,dismissed:Finding dismissed,hidden:Dismissed and excluded,weak:Weak passwords,reused:Reused passwords,breached:Found in a breach,breach-explainer:How the breach check works,breach-first-run:Breach check first-run notice,breach-off:Breach check off,breach-mirror:Breach check on a mirror,breach-server-off:Breach check off for the whole server,two-step:Two-step available,expiring:Expiring or due,devices:Devices and sign-ins,recovery:Recovery,recovery-hold:Recovery waiting,all-clear:Nothing needs attention">
+<div class="proto-root" id="app"></div>
+<script>
+document.addEventListener('DOMContentLoaded', () => {
+  let view;
+  const vault = Vault.mount(document.getElementById('app'), { platform: 'desktop', pages: { 'Security Center': () => view.el } });
+  const CATEGORY = { overview: 'attention', 'finding-menu': 'attention', dismissed: 'weak', 'breach-explainer': 'breached', 'breach-off': 'breached', 'breach-first-run': 'breached', 'breach-mirror': 'breached', 'breach-server-off': 'breached', 'recovery-hold': 'attention', 'all-clear': 'attention' };
+
+  Kit.onState(state => {
+    document.querySelectorAll('dialog[open]').forEach(el => el.close());
+    view = Security.create();
+    vault.apply('default');
+    vault.showPage('Security Center', view.el);
+    view.set({ breach: state !== 'breach-off', notice: state === 'breach-first-run', source: { 'breach-mirror': 'mirror', 'breach-server-off': 'off' }[state] || 'default', hold: state === 'recovery-hold', clear: state === 'all-clear' });
+    if (state === 'hidden') { view.hide('weak', 'dismissed'); view.hide('reuse-router', 'excluded'); }
+    view.go(CATEGORY[state] || state, false);
+    if (state === 'dismissed') view.hide('weak', 'dismissed');
+    if (state === 'finding-menu') view.el.querySelector('.finding .icon-btn').click();
+    if (state === 'breach-explainer') [...view.el.querySelectorAll('.sc__note .btn')].find(button => button.textContent === 'How it works').click();
+  });
+});
+</script>
+</body>
+</html>

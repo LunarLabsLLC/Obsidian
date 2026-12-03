@@ -1,0 +1,222 @@
+use std::collections::BTreeMap;
+
+use axum::Extension;
+use axum::body::Bytes;
+use axum::extract::{Path, RawQuery, State};
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::Response;
+use obsidian_crypto::sha256;
+use obsidian_sync::{EpochBlobResponse, EpochWriteRequest, EpochWriteResponse};
+use obsidian_vault::relay::{CommitWrite, RelayError, RelayRegistry};
+use obsidian_vault::{DeviceId, sign_in_identity_device};
+
+use super::error::SyncFailure;
+use super::proof::SyncPrincipal;
+use super::receipt::{cbor, cursor, require_cbor, require_empty, sign_for};
+use crate::AppState;
+use crate::audit::Event;
+use crate::state::now_ms;
+use crate::store::accounts;
+use crate::store::epochs;
+use crate::store::sync::{self as db, int};
+
+pub async fn write(
+    State(state): State<AppState>,
+    Extension(principal): Extension<SyncPrincipal>,
+    RawQuery(query): RawQuery,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Response, SyncFailure> {
+    if query.is_some() {
+        return Err(SyncFailure::invalid());
+    }
+    require_cbor(&headers)?;
+    let mut limiter_key = principal.account.to_vec();
+    limiter_key.extend_from_slice(&principal.device);
+    if !state.commit_limiter.allow(limiter_key) {
+        return Err(SyncFailure::rate_limited());
+    }
+    let request = EpochWriteRequest::from_cbor(&body)?;
+    let mut ledger = state.ledger().await?;
+    let entries =
+        db::registry_entries(&mut *ledger.tx, principal.account, None, usize::MAX).await?;
+    let mut registry = RelayRegistry::from_stored(&entries).map_err(|_| SyncFailure::internal())?;
+    let before = registry.head();
+    let heads = db::vault_heads(&mut *ledger.tx, principal.account).await?;
+    let pins: Vec<&[u8]> = heads.iter().map(|head| head.commit.as_slice()).collect();
+    let rotated = match registry.rotate(&request.entries, &pins) {
+        Ok(rotated) => rotated,
+        Err(RelayError::HeadMoved) => return Err(SyncFailure::head_moved(before.0, before.1)),
+        Err(error) => return Err(error.into()),
+    };
+    let blobs: BTreeMap<DeviceId, [u8; 32]> = request
+        .blobs
+        .iter()
+        .map(|(device, blob)| (*device, sha256(blob)))
+        .collect();
+    if blobs != rotated.sealed || request.recovery.as_deref().map(sha256) != rotated.recovery {
+        return Err(SyncFailure::invalid());
+    }
+    let stored_identity = accounts::sign_in_material(&mut *ledger.tx, principal.owner)
+        .await?
+        .and_then(|material| material.identity);
+    match (stored_identity, &request.sign_in) {
+        (None, None) => {}
+        (Some(stored), Some(next)) => {
+            let (_, old) = sign_in_identity_device(&stored).map_err(|_| SyncFailure::internal())?;
+            let (account, new) =
+                sign_in_identity_device(next).map_err(|_| SyncFailure::invalid())?;
+            if account.0 != principal.account || registry.is_active(old) || !registry.is_active(new)
+            {
+                return Err(SyncFailure::invalid());
+            }
+        }
+        _ => return Err(SyncFailure::invalid()),
+    }
+    if !request
+        .vaults
+        .iter()
+        .map(|vault| vault.vault)
+        .eq(heads.iter().map(|head| head.vault))
+        || !registry.vaults().eq(heads.iter().map(|head| head.vault))
+    {
+        return Err(SyncFailure::conflict());
+    }
+    let now = now_ms();
+    let mut delta = 0i64;
+    let mut accepted = Vec::with_capacity(heads.len());
+    for (staged, head) in request.vaults.iter().zip(&heads) {
+        let stored = db::leaves(&mut *ledger.tx, principal.account, staged.vault).await?;
+        let sizes: BTreeMap<_, _> = stored
+            .iter()
+            .map(|stored| (stored.leaf.item, stored.size))
+            .collect();
+        let leaves = stored
+            .into_iter()
+            .map(|stored| (stored.leaf.item, stored.leaf))
+            .collect();
+        let write = match (CommitWrite {
+            vault: staged.vault,
+            head: Some(&head.commit),
+            stored: &leaves,
+            history: &[],
+            commit: &staged.commit,
+            records: &staged.records,
+            now_ms: now,
+        })
+        .check_rekey(&registry)
+        {
+            Ok(write) => write,
+            Err(RelayError::HeadMoved) => {
+                return Err(SyncFailure::head_moved(head.seq, head.hash));
+            }
+            Err(error) => return Err(error.into()),
+        };
+        let added: u64 =
+            staged.commit.len() as u64 + staged.records.iter().map(db::record_size).sum::<u64>();
+        let removed: u64 = staged
+            .records
+            .iter()
+            .filter_map(|record| sizes.get(&record.item))
+            .sum();
+        delta += int(added) - int(removed);
+        accepted.push(write);
+    }
+    if !db::charge(&mut *ledger.tx, principal.account, delta).await? {
+        return Err(SyncFailure::quota_exceeded());
+    }
+    for (seq, entry) in (before.0 + 1..).zip(&request.entries) {
+        db::insert_entry(&mut *ledger.tx, principal.account, seq, entry).await?;
+    }
+    db::set_registry_head(&mut *ledger.tx, principal.account, registry.head()).await?;
+    for device in registry.devices() {
+        db::upsert_device(&mut *ledger.tx, principal.account, &device).await?;
+    }
+    for ((staged, head), write) in request.vaults.iter().zip(&heads).zip(&accepted) {
+        let commit = write.commits.first().ok_or_else(SyncFailure::internal)?;
+        if !db::move_head(
+            &mut *ledger.tx,
+            principal.account,
+            staged.vault,
+            (head.seq, head.hash),
+            (commit.seq, commit.hash),
+        )
+        .await?
+        {
+            return Err(SyncFailure::head_moved(head.seq, head.hash));
+        }
+        db::insert_commit(
+            &mut *ledger.tx,
+            principal.account,
+            staged.vault,
+            (commit.seq, commit.hash),
+            &commit.bytes,
+        )
+        .await?;
+        for (record, leaf) in staged.records.iter().zip(&write.records) {
+            db::upsert_record(
+                &mut *ledger.tx,
+                principal.account,
+                staged.vault,
+                record,
+                leaf,
+                commit.seq,
+            )
+            .await?;
+        }
+    }
+    epochs::replace_epoch(
+        &mut ledger.tx,
+        principal.account,
+        rotated.epoch,
+        request.recovery.as_deref(),
+        &request.blobs,
+    )
+    .await?;
+    if let Some(sign_in) = &request.sign_in {
+        accounts::set_sign_in(
+            &mut *ledger.tx,
+            principal.owner,
+            sign_in,
+            request.recovery.as_deref(),
+        )
+        .await?;
+    }
+    let heads = db::vault_heads(&mut *ledger.tx, principal.account).await?;
+    ledger
+        .append(
+            Event::SyncRegistryAppended,
+            Some(principal.owner),
+            Some(principal.device),
+        )
+        .await?;
+    let receipt = sign_for(&state, &principal, registry.head(), &heads)?;
+    ledger.commit().await?;
+    let body = EpochWriteResponse { receipt }.to_cbor()?;
+    Ok(cbor(StatusCode::OK, body))
+}
+
+pub async fn read(
+    State(state): State<AppState>,
+    Extension(principal): Extension<SyncPrincipal>,
+    Path(epoch): Path<String>,
+    RawQuery(query): RawQuery,
+    body: Bytes,
+) -> Result<Response, SyncFailure> {
+    if query.is_some() {
+        return Err(SyncFailure::invalid());
+    }
+    require_empty(&body)?;
+    let epoch = cursor(&epoch)?;
+    let stored = epochs::epoch_blob(&state.db, principal.account, principal.device)
+        .await?
+        .filter(|stored| stored.epoch == epoch)
+        .ok_or_else(SyncFailure::not_found)?;
+    let body = EpochBlobResponse {
+        epoch,
+        blob: stored.blob,
+        recovery: stored.recovery,
+    }
+    .to_cbor()?;
+    Ok(cbor(StatusCode::OK, body))
+}

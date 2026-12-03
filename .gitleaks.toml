@@ -1,0 +1,34 @@
+title = "project gitleaks config"
+
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "lockfiles carry integrity hashes, not credentials"
+paths = [
+  '''(^|/)(package-lock\.json|pnpm-lock\.yaml|yarn\.lock|bun\.lock|Cargo\.lock|go\.sum|uv\.lock|poetry\.lock|gradle\.lockfile)$''',
+]
+
+[[allowlists]]
+description = "RFC 4226 and RFC 6238 public test seed 12345678901234567890 in base32 inside otpauth test vectors, otp tests, import fixtures and the otpauth and import fuzz seeds, not a credential; carried over from Astra; owner engineering, no ticket, review by 2027-05-28"
+paths = ['''^(spec/vectors/otp/otpauth\.json|core/crates/obsidian-otp/tests/[a-z_]+\.rs|core/crates/obsidian-import/tests/fixtures/[a-z0-9.-]+|core/fuzz/seeds/(otpauth_parse|import_parse)/[a-z0-9.-]+)$''']
+regexes = ['''(?i)GEZDGNBVGY3TQOJQ''']
+condition = "AND"
+
+[[allowlists]]
+description = "hex keys in published test vectors, derived from fixed public test inputs and never used outside tests; carried over from Astra; owner engineering, no ticket, review by 2027-05-28"
+paths = ['''^spec/vectors/(crypto|vault|sync)/[a-z0-9-]+\.json$''']
+regexes = ['''^[0-9a-f]{32,128}$''']
+condition = "AND"
+
+[[allowlists]]
+description = "hex keys in the account test vectors, built from fixed public test bytes and never used outside tests; owner engineering, no ticket, review by 2027-03-01"
+paths = ['''^spec/vectors/account/[a-z0-9-]+\.json$''']
+regexes = ['''^[0-9a-f]{32,128}$''']
+condition = "AND"
+
+[[allowlists]]
+description = "Recovery Key encodings in published test vectors, derived from fixed public test bytes and never used outside tests; carried over from Astra; owner engineering, no ticket, review by 2027-05-28"
+paths = ['''^spec/vectors/(crypto|vault)/[a-z0-9-]+\.json$''']
+regexes = ['''^([0-9A-HJKMNP-TV-Z]{4}-){13}[0-9A-HJKMNP-TV-Z]{4}$''']
+condition = "AND"

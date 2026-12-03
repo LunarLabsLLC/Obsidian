@@ -1,0 +1,251 @@
+use clap::{Args, Parser, Subcommand};
+use obsidian_generator::{PassphraseOptions, PasswordOptions, UsernameOptions};
+
+#[derive(Parser)]
+#[command(name = "obsidian", version, about = "Obsidian local vault")]
+pub struct Cli {
+    #[arg(long, global = true, help = "Print JSON instead of text")]
+    pub json: bool,
+    #[arg(
+        long,
+        global = true,
+        help = "Read the account password from the first line of stdin"
+    )]
+    pub password_stdin: bool,
+    #[command(subcommand)]
+    pub command: Command,
+}
+
+#[derive(Subcommand)]
+pub enum Command {
+    #[command(about = "Create the account, the store and the recovery kit")]
+    Init {
+        #[arg(long, help = "Write the recovery kit to this new file (mode 0600)")]
+        kit_file: Option<std::path::PathBuf>,
+    },
+    #[command(about = "Keep the vault unlocked in a background agent")]
+    Unlock {
+        #[arg(
+            long,
+            default_value_t = 900,
+            help = "Lock after this many idle seconds"
+        )]
+        timeout: u64,
+    },
+    #[command(about = "Stop the background agent")]
+    Lock,
+    #[command(subcommand, about = "Change the account password or Secret Key")]
+    Account(AccountCommand),
+    #[command(subcommand, about = "Link this vault to a server or sign in from one")]
+    Server(ServerCommand),
+    #[command(about = "Pull and push changes with the linked server")]
+    Sync,
+    #[command(subcommand, about = "Create, list and delete vaults")]
+    Vault(VaultCommand),
+    #[command(subcommand, about = "Add, read, change and delete items")]
+    Item(ItemCommand),
+    #[command(about = "Search titles, usernames, URLs and tags")]
+    Search { query: String },
+    #[command(about = "Show the current one-time code of an item")]
+    Totp {
+        item: String,
+        #[arg(long, help = "Copy the code to the clipboard")]
+        copy: bool,
+    },
+    #[command(about = "Generate a password, passphrase or username")]
+    Generate {
+        #[arg(long, global = true, help = "Copy the result to the clipboard")]
+        copy: bool,
+        #[command(subcommand)]
+        kind: GenerateCommand,
+    },
+    #[command(name = "__agent", hide = true)]
+    Agent {
+        #[arg(long)]
+        timeout: u64,
+    },
+    #[command(name = "__clear-clipboard", hide = true)]
+    ClearClipboard {
+        #[arg(long)]
+        after: u64,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum GenerateCommand {
+    #[command(about = "A random password from the selected character classes")]
+    Password {
+        #[arg(long, default_value_t = PasswordOptions::default().length)]
+        length: usize,
+        #[arg(long)]
+        no_lowercase: bool,
+        #[arg(long)]
+        no_uppercase: bool,
+        #[arg(long)]
+        no_digits: bool,
+        #[arg(long)]
+        no_symbols: bool,
+        #[arg(long, help = "Leave out characters that look alike, such as 0 and O")]
+        exclude_ambiguous: bool,
+        #[arg(
+            long,
+            default_value = "",
+            hide_default_value = true,
+            help = "Leave out these characters"
+        )]
+        exclude: String,
+        #[arg(long, help = "Do not require one character from each selected class")]
+        any_class: bool,
+    },
+    #[command(about = "Random words from the EFF long wordlist")]
+    Passphrase {
+        #[arg(long, default_value_t = PassphraseOptions::default().words)]
+        words: usize,
+        #[arg(long, default_value_t = PassphraseOptions::default().separator)]
+        separator: String,
+        #[arg(long)]
+        capitalize: bool,
+        #[arg(long, help = "Add a digit to one of the words")]
+        include_digit: bool,
+    },
+    #[command(about = "Random words followed by digits")]
+    Username {
+        #[arg(long, default_value_t = UsernameOptions::default().words)]
+        words: usize,
+        #[arg(long)]
+        capitalize: bool,
+        #[arg(long, default_value_t = UsernameOptions::default().digits)]
+        digits: usize,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum AccountCommand {
+    #[command(about = "Set a new account password")]
+    ChangePassword,
+    #[command(about = "Replace the Secret Key and print a new recovery kit")]
+    RotateSecretKey {
+        #[arg(long, help = "Write the recovery kit to this new file (mode 0600)")]
+        kit_file: Option<std::path::PathBuf>,
+    },
+    #[command(about = "Replace the account keys on every device; needs the Recovery Key")]
+    RotateKeys,
+}
+
+#[derive(Subcommand)]
+pub enum ServerCommand {
+    #[command(about = "Register this account on a server and upload the vault")]
+    Signup {
+        url: String,
+        #[arg(long)]
+        email: String,
+    },
+    #[command(about = "Set up this computer from an account on a server")]
+    Signin {
+        url: String,
+        #[arg(long)]
+        email: String,
+        #[arg(long, help = "Read the Secret Key from this recovery kit file")]
+        kit_file: Option<std::path::PathBuf>,
+    },
+    #[command(about = "Show the linked server and when each vault last synced")]
+    Status,
+}
+
+#[derive(Subcommand)]
+pub enum VaultCommand {
+    Create {
+        name: String,
+    },
+    List,
+    #[command(about = "Delete a vault and move its items into the personal vault")]
+    Delete {
+        vault: String,
+        #[arg(long, help = "Put the moved items in the trash")]
+        trash: bool,
+    },
+}
+
+#[derive(Args)]
+pub struct ItemFields {
+    #[arg(long)]
+    pub title: Option<String>,
+    #[arg(long)]
+    pub username: Option<String>,
+    #[arg(long = "url")]
+    pub urls: Vec<String>,
+    #[arg(long = "tag")]
+    pub tags: Vec<String>,
+    #[arg(
+        long,
+        help = "Ask for the item password (no echo), or read it from stdin"
+    )]
+    pub password: bool,
+    #[arg(
+        long,
+        help = "Ask for an otpauth URI or Base32 secret, or read it from stdin"
+    )]
+    pub totp: bool,
+}
+
+#[derive(Subcommand)]
+pub enum ItemCommand {
+    Add {
+        #[arg(long)]
+        vault: Option<String>,
+        #[arg(long, default_value = "login")]
+        kind: String,
+        #[command(flatten)]
+        fields: ItemFields,
+    },
+    Get {
+        item: String,
+        #[arg(long, help = "Show hidden fields")]
+        reveal: bool,
+        #[arg(long, value_name = "FIELD", help = "Copy a field to the clipboard")]
+        copy: Option<String>,
+    },
+    Edit {
+        item: String,
+        #[command(flatten)]
+        fields: ItemFields,
+    },
+    Rm {
+        item: String,
+        #[arg(long, help = "Delete an item that is already in the trash")]
+        forever: bool,
+    },
+    Restore {
+        item: String,
+        #[arg(long, help = "Restore this entry of the item's history instead")]
+        version: Option<usize>,
+    },
+    List {
+        #[arg(long)]
+        vault: Option<String>,
+        #[arg(long, help = "List the trash")]
+        trash: bool,
+    },
+    History {
+        item: String,
+    },
+}
+
+impl Command {
+    pub fn secret_prompts(&self) -> Vec<&'static str> {
+        let fields = match self {
+            Command::Item(ItemCommand::Add { fields, .. } | ItemCommand::Edit { fields, .. }) => {
+                fields
+            }
+            _ => return Vec::new(),
+        };
+        let mut prompts = Vec::new();
+        if fields.password {
+            prompts.push("Item password: ");
+        }
+        if fields.totp {
+            prompts.push("otpauth URI or Base32 secret: ");
+        }
+        prompts
+    }
+}

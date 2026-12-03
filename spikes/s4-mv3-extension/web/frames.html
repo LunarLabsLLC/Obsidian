@@ -1,0 +1,14 @@
+<!doctype html><meta charset="utf-8"><title>frames</title>
+<script>window.firstScriptSaw = { create: String(navigator.credentials.create).includes("native code") ? "native" : "shim", get: String(navigator.credentials.get).includes("native code") ? "native" : "shim" };</script>
+<script src="/probe.js"></script>
+<script type="module" src="/rp.js"></script>
+<button id="go" onclick="rp.start(...window.armed)">go</button>
+<iframe id="none"></iframe>
+<iframe id="get" allow="publickey-credentials-get"></iframe>
+<iframe id="both" allow="publickey-credentials-get; publickey-credentials-create"></iframe>
+<iframe id="same"></iframe>
+<script>
+const other = location.origin.replace(/:(\d+)$/, (_, p) => ":" + (Number(p) + 1));
+const page = new URLSearchParams(location.search).get("frame") ?? "/probe.html";
+for (const id of ["none", "get", "both", "same"]) document.getElementById(id).src = (id === "same" ? "" : other) + page + (page.includes("?") ? "&" : "?") + "f=" + id;
+</script>

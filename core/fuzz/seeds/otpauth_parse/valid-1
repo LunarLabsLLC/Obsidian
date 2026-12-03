@@ -1,0 +1,1 @@
+otpauth://totp/ACME%20Co:john.doe%40email.com?secret=gezdgnbvgy3tqojqgezdgnbvgy3tqojq&issuer=ACME%20Co&algorithm=sha256&digits=8&period=60

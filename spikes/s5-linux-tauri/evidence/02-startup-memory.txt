@@ -1,0 +1,41 @@
+# release build, 1,000-item vault, Argon2id standard (64 MiB, t=3, p=4)
+# start_to_ready = shell timestamp before exec -> JS ready() after two animation frames
+# pss = sum of /proc/PID/smaps_rollup Pss for the app and its WebKit children, 5 s after unlock
+
+## X11 (Xvfb)
+run=1 start_to_ready_ms=1423 unlock_items_ms="1000 151" pss_total_kib=262002
+run=2 start_to_ready_ms=307 unlock_items_ms="1000 125" pss_total_kib=257610
+run=3 start_to_ready_ms=328 unlock_items_ms="1000 128" pss_total_kib=255661
+run=4 start_to_ready_ms=329 unlock_items_ms="1000 129" pss_total_kib=260120
+run=5 start_to_ready_ms=364 unlock_items_ms="1000 151" pss_total_kib=258006
+run=6 start_to_ready_ms=351 unlock_items_ms="1000 127" pss_total_kib=266707
+
+pss_kib=101059 rss_kib=199200 pid=1308015 comm=obsidian-s5
+pss_kib=19530 rss_kib=52340 pid=1308032 comm=WebKitNetworkPr
+pss_kib=135072 rss_kib=237632 pid=1308076 comm=WebKitWebProces
+pss_total_kib=255661
+
+## Wayland (kwin_wayland --virtual)
+run=1 start_to_ready_ms=805 unlock_items_ms="1000 263" pss_total_kib=277378
+run=2 start_to_ready_ms=1311 unlock_items_ms="1000 172" pss_total_kib=270659
+run=3 start_to_ready_ms=302 unlock_items_ms="1000 137" pss_total_kib=281059
+run=4 start_to_ready_ms=301 unlock_items_ms="1000 133" pss_total_kib=289157
+run=5 start_to_ready_ms=324 unlock_items_ms="1000 142" pss_total_kib=283097
+run=6 start_to_ready_ms=322 unlock_items_ms="1000 131" pss_total_kib=294924
+
+pss_kib=121241 rss_kib=217236 pid=1318477 comm=obsidian-s5
+pss_kib=31147 rss_kib=62844 pid=1318522 comm=WebKitNetworkPr
+pss_kib=136769 rss_kib=234868 pid=1318548 comm=WebKitWebProces
+pss_total_kib=289157
+
+## AppImage on Wayland (first run, includes squashfs mount)
+T0 1796259617612
+SPIKE 1796259617803 main 1336203
+SPIKE 1796259618526 ready unlock screen interactive
+SPIKE 1796259619994 unlock-ok items=1000 ms=139
+
+## Flatpak (flatpak build, GNOME 51 runtime) on Wayland
+T0 1796259826332
+SPIKE 1796259826598 main 2
+SPIKE 1796259827188 ready unlock screen interactive
+SPIKE 1796259828734 unlock-ok items=1000 ms=136

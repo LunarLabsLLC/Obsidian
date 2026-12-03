@@ -1,0 +1,65 @@
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
+use std::path::{Path, PathBuf};
+
+use crate::error::CliError;
+
+pub struct Paths {
+    pub data: PathBuf,
+    pub runtime: PathBuf,
+}
+
+impl Paths {
+    pub fn from_env() -> Result<Self, CliError> {
+        let home = || std::env::var_os("HOME").filter(|home| !home.is_empty());
+        let data = match std::env::var_os("XDG_DATA_HOME").filter(|path| !path.is_empty()) {
+            Some(path) => PathBuf::from(path),
+            None => PathBuf::from(home().ok_or(CliError::NoHome)?).join(".local/share"),
+        }
+        .join("obsidian");
+        let runtime = match std::env::var_os("XDG_RUNTIME_DIR").filter(|path| !path.is_empty()) {
+            Some(path) => PathBuf::from(path).join("obsidian"),
+            None => data.join("run"),
+        };
+        Ok(Self { data, runtime })
+    }
+
+    pub fn store(&self) -> PathBuf {
+        self.data.join("vault.sqlite")
+    }
+
+    pub fn secret_key(&self) -> PathBuf {
+        self.data.join("secret-key")
+    }
+
+    pub fn socket(&self) -> PathBuf {
+        self.runtime.join("agent.sock")
+    }
+}
+
+pub fn private_dir(path: &Path) -> Result<(), CliError> {
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(path)?;
+    let metadata = std::fs::metadata(path)?;
+    if metadata.uid() != rustix::process::getuid().as_raw() {
+        return Err(CliError::InsecureDirectory(path.to_owned()));
+    }
+    if metadata.permissions().mode() & 0o077 != 0 {
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700))?;
+    }
+    Ok(())
+}
+
+pub fn write_private(path: &Path, contents: &[u8]) -> Result<(), CliError> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(path)?;
+    file.write_all(contents)?;
+    file.sync_all()?;
+    Ok(())
+}

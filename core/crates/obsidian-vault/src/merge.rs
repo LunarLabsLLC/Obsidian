@@ -1,0 +1,1294 @@
+use std::collections::{BTreeMap, BTreeSet};
+
+use serde::{Deserialize, Serialize};
+use serde_bytes::ByteArray;
+use zeroize::Zeroizing;
+
+use crate::cbor::{SecretBytes, decode_prefix, encode_secret};
+use crate::hlc::Hlc;
+use crate::model::record::{MAX_HISTORY, Record, Revision};
+use crate::{ID_LEN, ItemId, VaultError};
+
+pub(crate) const REMOTE_HLC_LIMIT_MS: u64 = 24 * 60 * 60 * 1000;
+
+pub(crate) fn remote_hlc_accepted(hlc: Hlc, authenticated_ms: Option<u64>) -> bool {
+    match authenticated_ms {
+        Some(authenticated) => hlc.ms().saturating_sub(authenticated) <= REMOTE_HLC_LIMIT_MS,
+        None => true,
+    }
+}
+
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub(crate) struct Fields {
+    pub(crate) item: Zeroizing<Vec<u8>>,
+    pub(crate) tags: Vec<String>,
+    pub(crate) folder: Option<ItemId>,
+    pub(crate) favourite: Option<u64>,
+    pub(crate) order: u64,
+    pub(crate) trashed: Option<u64>,
+    pub(crate) history: Vec<Revision>,
+    pub(crate) created: u64,
+    pub(crate) updated: u64,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) struct FieldClock {
+    pub(crate) item: Hlc,
+    pub(crate) tags: Hlc,
+    pub(crate) folder: Hlc,
+    pub(crate) favourite: Hlc,
+    pub(crate) order: Hlc,
+    pub(crate) trashed: Hlc,
+}
+
+impl FieldClock {
+    pub(crate) fn at(hlc: Hlc) -> Self {
+        Self {
+            item: hlc,
+            tags: hlc,
+            folder: hlc,
+            favourite: hlc,
+            order: hlc,
+            trashed: hlc,
+        }
+    }
+
+    fn stamps(&self) -> [Hlc; 6] {
+        [
+            self.item,
+            self.tags,
+            self.folder,
+            self.favourite,
+            self.order,
+            self.trashed,
+        ]
+    }
+}
+
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub(crate) struct LiveRecord {
+    pub(crate) fields: Fields,
+    pub(crate) clock: FieldClock,
+    pub(crate) version: u64,
+}
+
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub(crate) enum Presence {
+    Live(Box<LiveRecord>),
+    Deleted,
+}
+
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub(crate) struct VaultMeta {
+    pub(crate) name: String,
+    pub(crate) order: u64,
+    pub(crate) hlc: Hlc,
+}
+
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub(crate) struct OutboxItem {
+    pub(crate) base: Option<LiveRecord>,
+    pub(crate) local: Presence,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum FlagKind {
+    ItemConflict,
+    Revived,
+    VaultItemsMoved,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) struct MergeFlag {
+    pub(crate) item: ItemId,
+    pub(crate) kind: FlagKind,
+}
+
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub(crate) struct Rebased {
+    pub(crate) entries: BTreeMap<ItemId, Presence>,
+    pub(crate) meta: VaultMeta,
+    pub(crate) flags: Vec<MergeFlag>,
+}
+
+pub(crate) struct MetaSides<'a> {
+    pub(crate) base: &'a VaultMeta,
+    pub(crate) local: &'a VaultMeta,
+    pub(crate) remote: &'a VaultMeta,
+}
+
+struct MergeCtx<'a> {
+    folders: &'a BTreeSet<ItemId>,
+    authenticated_ms: Option<u64>,
+    flags: &'a mut Vec<MergeFlag>,
+}
+
+pub(crate) fn rebase(
+    outbox: &BTreeMap<ItemId, OutboxItem>,
+    snapshot: &BTreeMap<ItemId, Presence>,
+    folders: &BTreeSet<ItemId>,
+    metas: MetaSides<'_>,
+    authenticated_ms: Option<u64>,
+) -> Rebased {
+    let mut flags = Vec::new();
+    let mut ids = BTreeSet::new();
+    ids.extend(snapshot.keys().copied());
+    ids.extend(outbox.keys().copied());
+    let mut entries = BTreeMap::new();
+    for id in ids {
+        if let Some(item) = outbox.get(&id) {
+            entries.insert(
+                id,
+                merge_presence(
+                    id,
+                    item.base.as_ref(),
+                    &item.local,
+                    snapshot.get(&id),
+                    &mut MergeCtx {
+                        folders,
+                        authenticated_ms,
+                        flags: &mut flags,
+                    },
+                ),
+            );
+        } else if let Some(remote) = snapshot.get(&id) {
+            entries.insert(id, remote.clone());
+        }
+    }
+    for presence in entries.values_mut() {
+        if let Presence::Live(entry) = presence {
+            entry.fields.folder = entry
+                .fields
+                .folder
+                .filter(|folder| folders.contains(folder));
+        }
+    }
+    Rebased {
+        entries,
+        meta: merge_meta(metas, authenticated_ms),
+        flags,
+    }
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn rerun_vault_delete(
+    entries: &[LiveRecord],
+    now: u64,
+) -> (Vec<LiveRecord>, Option<FlagKind>) {
+    let flagged = (!entries.is_empty()).then_some(FlagKind::VaultItemsMoved);
+    let moved = entries
+        .iter()
+        .map(|entry| {
+            let mut copy = entry.clone();
+            copy.fields.folder = None;
+            if copy.fields.trashed.is_none() {
+                copy.fields.trashed = Some(now);
+            }
+            copy
+        })
+        .collect();
+    (moved, flagged)
+}
+
+fn merge_meta(metas: MetaSides<'_>, authenticated_ms: Option<u64>) -> VaultMeta {
+    let MetaSides {
+        base,
+        local,
+        remote,
+    } = metas;
+    if remote_hlc_accepted(remote.hlc, authenticated_ms) && remote.hlc > local.hlc {
+        remote.clone()
+    } else if local.hlc >= base.hlc {
+        local.clone()
+    } else {
+        base.clone()
+    }
+}
+
+fn merge_presence(
+    item: ItemId,
+    base: Option<&LiveRecord>,
+    local: &Presence,
+    remote: Option<&Presence>,
+    ctx: &mut MergeCtx<'_>,
+) -> Presence {
+    let mut revive = |side: &LiveRecord| {
+        if user_edit(base, side) {
+            ctx.flags.push(MergeFlag {
+                item,
+                kind: FlagKind::Revived,
+            });
+            Presence::Live(Box::new(side.clone()))
+        } else {
+            Presence::Deleted
+        }
+    };
+    match (local, remote) {
+        (Presence::Live(local_entry), None) if base.is_none() => {
+            Presence::Live(local_entry.clone())
+        }
+        (Presence::Live(local_entry), None | Some(Presence::Deleted)) => revive(local_entry),
+        (Presence::Deleted, None | Some(Presence::Deleted)) => Presence::Deleted,
+        (Presence::Deleted, Some(Presence::Live(remote_entry))) => revive(remote_entry),
+        (Presence::Live(local_entry), Some(Presence::Live(remote_entry))) => {
+            merge_live(item, base, local_entry, remote_entry, ctx)
+        }
+    }
+}
+
+fn merge_live(
+    item: ItemId,
+    base: Option<&LiveRecord>,
+    local: &LiveRecord,
+    remote: &LiveRecord,
+    ctx: &mut MergeCtx<'_>,
+) -> Presence {
+    let authenticated_ms = ctx.authenticated_ms;
+    let mut fields = local.fields.clone();
+    let mut clock = local.clock;
+
+    let content = three_way(
+        base.map_or(&local.fields.item, |entry| &entry.fields.item),
+        &local.fields.item,
+        local.clock.item,
+        &remote.fields.item,
+        remote.clock.item,
+        authenticated_ms,
+    );
+    fields.item = content.value;
+    clock.item = content.hlc;
+
+    let mut history = local.fields.history.clone();
+    if remote_hlc_accepted(remote.clock.item, authenticated_ms) {
+        history.extend(remote.fields.history.iter().cloned());
+    }
+    if let Some((loser, hlc)) = content.loser {
+        ctx.flags.push(MergeFlag {
+            item,
+            kind: FlagKind::ItemConflict,
+        });
+        history.push(Revision::new(loser, hlc.ms() / 1000));
+    }
+    fields.history = merge_history(history);
+
+    let tags = three_way(
+        base.map_or(&local.fields.tags, |entry| &entry.fields.tags),
+        &local.fields.tags,
+        local.clock.tags,
+        &remote.fields.tags,
+        remote.clock.tags,
+        authenticated_ms,
+    );
+    fields.tags = tags.value;
+    clock.tags = tags.hlc;
+
+    let folder = higher(
+        &local.fields.folder,
+        local.clock.folder,
+        &remote.fields.folder,
+        remote.clock.folder,
+        authenticated_ms,
+    );
+    fields.folder = (*folder.0).filter(|folder| ctx.folders.contains(folder));
+    clock.folder = folder.1;
+
+    let favourite = higher(
+        &local.fields.favourite,
+        local.clock.favourite,
+        &remote.fields.favourite,
+        remote.clock.favourite,
+        authenticated_ms,
+    );
+    fields.favourite = *favourite.0;
+    clock.favourite = favourite.1;
+
+    let order = higher(
+        &local.fields.order,
+        local.clock.order,
+        &remote.fields.order,
+        remote.clock.order,
+        authenticated_ms,
+    );
+    fields.order = *order.0;
+    clock.order = order.1;
+
+    let trashed = higher(
+        &local.fields.trashed,
+        local.clock.trashed,
+        &remote.fields.trashed,
+        remote.clock.trashed,
+        authenticated_ms,
+    );
+    fields.trashed = *trashed.0;
+    clock.trashed = trashed.1;
+
+    fields.created = base.map_or(local.fields.created, |entry| entry.fields.created);
+    fields.updated = local.fields.updated.max(remote.fields.updated);
+
+    Presence::Live(Box::new(LiveRecord {
+        fields,
+        clock,
+        version: local.version.max(remote.version),
+    }))
+}
+
+fn merge_history(mut history: Vec<Revision>) -> Vec<Revision> {
+    history.sort_by(|left, right| {
+        left.saved()
+            .cmp(&right.saved())
+            .then_with(|| left.bytes().as_slice().cmp(right.bytes().as_slice()))
+    });
+    history.dedup();
+    let excess = history.len().saturating_sub(MAX_HISTORY);
+    history.drain(..excess);
+    history
+}
+
+struct Picked<T> {
+    value: T,
+    hlc: Hlc,
+    loser: Option<(T, Hlc)>,
+}
+
+fn three_way<T: Clone + PartialEq>(
+    base: &T,
+    local: &T,
+    local_hlc: Hlc,
+    remote: &T,
+    remote_hlc: Hlc,
+    authenticated_ms: Option<u64>,
+) -> Picked<T> {
+    let remote_ok = remote_hlc_accepted(remote_hlc, authenticated_ms);
+    let local_changed = local != base;
+    let remote_changed = remote_ok && remote != base;
+    match (local_changed, remote_changed) {
+        (false, false) => {
+            let (_, hlc) = higher(base, local_hlc, base, remote_hlc, authenticated_ms);
+            Picked {
+                value: base.clone(),
+                hlc,
+                loser: None,
+            }
+        }
+        (true, false) => Picked {
+            value: local.clone(),
+            hlc: local_hlc,
+            loser: None,
+        },
+        (false, true) => Picked {
+            value: remote.clone(),
+            hlc: remote_hlc,
+            loser: None,
+        },
+        (true, true) if local == remote => {
+            let (_, hlc) = higher(local, local_hlc, remote, remote_hlc, authenticated_ms);
+            Picked {
+                value: local.clone(),
+                hlc,
+                loser: None,
+            }
+        }
+        (true, true) => {
+            if remote_hlc > local_hlc {
+                Picked {
+                    value: remote.clone(),
+                    hlc: remote_hlc,
+                    loser: Some((local.clone(), local_hlc)),
+                }
+            } else {
+                Picked {
+                    value: local.clone(),
+                    hlc: local_hlc,
+                    loser: Some((remote.clone(), remote_hlc)),
+                }
+            }
+        }
+    }
+}
+
+fn higher<'a, T>(
+    local: &'a T,
+    local_hlc: Hlc,
+    remote: &'a T,
+    remote_hlc: Hlc,
+    authenticated_ms: Option<u64>,
+) -> (&'a T, Hlc) {
+    if remote_hlc_accepted(remote_hlc, authenticated_ms) && remote_hlc > local_hlc {
+        (remote, remote_hlc)
+    } else {
+        (local, local_hlc)
+    }
+}
+
+fn user_edit(base: Option<&LiveRecord>, side: &LiveRecord) -> bool {
+    let Some(base) = base else {
+        return true;
+    };
+    !same_user_fields(&base.fields, &side.fields)
+        || side
+            .clock
+            .stamps()
+            .iter()
+            .zip(base.clock.stamps())
+            .any(|(side, base)| *side > base)
+}
+
+fn same_user_fields(left: &Fields, right: &Fields) -> bool {
+    left.item == right.item
+        && left.tags == right.tags
+        && left.folder == right.folder
+        && left.favourite == right.favourite
+        && left.order == right.order
+        && left.trashed == right.trashed
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct MetaDelta {
+    pub(crate) base: VaultMeta,
+    pub(crate) local: VaultMeta,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
+pub(crate) struct VaultOutbox {
+    pub(crate) items: BTreeMap<ItemId, OutboxItem>,
+    pub(crate) meta: Option<MetaDelta>,
+    pub(crate) delete_vault: bool,
+}
+
+pub(crate) const OUTBOX_LIMIT: usize = 8 * 1024 * 1024;
+
+pub(crate) fn live_from_record(
+    record: &Record,
+    version: u64,
+    clock: FieldClock,
+) -> Result<LiveRecord, VaultError> {
+    Ok(LiveRecord {
+        fields: Fields {
+            item: record.item_bytes()?,
+            tags: record.tags().to_vec(),
+            folder: record.folder(),
+            favourite: record.favourite(),
+            order: record.order(),
+            trashed: record.trashed(),
+            history: record.history().to_vec(),
+            created: record.created(),
+            updated: record.updated(),
+        },
+        clock,
+        version,
+    })
+}
+
+pub(crate) fn stamp_edit(
+    before: &LiveRecord,
+    after: &Record,
+    version: u64,
+    hlc: Hlc,
+) -> Result<LiveRecord, VaultError> {
+    let mut live = live_from_record(after, version, before.clock)?;
+    let previous = &before.fields;
+    let next = &live.fields;
+    if previous.item != next.item {
+        live.clock.item = hlc;
+    }
+    if previous.tags != next.tags {
+        live.clock.tags = hlc;
+    }
+    if previous.folder != next.folder {
+        live.clock.folder = hlc;
+    }
+    if previous.favourite != next.favourite {
+        live.clock.favourite = hlc;
+    }
+    if previous.order != next.order {
+        live.clock.order = hlc;
+    }
+    if previous.trashed != next.trashed {
+        live.clock.trashed = hlc;
+    }
+    Ok(live)
+}
+
+pub(crate) fn vault_outbox_to_cbor(outbox: &VaultOutbox) -> Result<Zeroizing<Vec<u8>>, VaultError> {
+    let bytes = encode_secret(&WireVaultOutbox::from_outbox(outbox), 0);
+    if bytes.len() > OUTBOX_LIMIT {
+        return Err(VaultError::TooLarge);
+    }
+    Ok(bytes)
+}
+
+pub(crate) fn vault_outbox_from_cbor(bytes: &[u8]) -> Result<VaultOutbox, VaultError> {
+    let wire: WireVaultOutbox = decode_prefix(bytes, OUTBOX_LIMIT)?;
+    wire.into_outbox()
+}
+
+#[derive(Serialize, Deserialize)]
+struct WireVaultOutbox {
+    delete_vault: bool,
+    items: Vec<WireItem>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    meta: Option<WireMetaDelta>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct WireItem {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    base: Option<WireLive>,
+    deleted: bool,
+    item: ByteArray<ID_LEN>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    local: Option<WireLive>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct WireLive {
+    clocks: Vec<WireStamp>,
+    created: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    favourite: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    folder: Option<ByteArray<ID_LEN>>,
+    history: Vec<WireRevision>,
+    item: SecretBytes,
+    order: u64,
+    tags: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    trashed: Option<u64>,
+    updated: u64,
+    version: u64,
+}
+
+#[derive(Serialize, Deserialize)]
+struct WireRevision {
+    item: SecretBytes,
+    saved: u64,
+}
+
+#[derive(Serialize, Deserialize)]
+struct WireStamp {
+    device: ByteArray<ID_LEN>,
+    logical: u32,
+    ms: u64,
+}
+
+#[derive(Serialize, Deserialize)]
+struct WireMetaDelta {
+    base_device: ByteArray<ID_LEN>,
+    base_logical: u32,
+    base_ms: u64,
+    base_name: String,
+    base_order: u64,
+    local_device: ByteArray<ID_LEN>,
+    local_logical: u32,
+    local_ms: u64,
+    local_name: String,
+    local_order: u64,
+}
+
+impl WireStamp {
+    fn from_hlc(hlc: Hlc) -> Self {
+        let wire = hlc.wire();
+        Self {
+            device: wire.device,
+            logical: u32::try_from(wire.logical).unwrap_or(u32::MAX),
+            ms: wire.ms,
+        }
+    }
+
+    fn hlc(&self) -> Result<Hlc, VaultError> {
+        Hlc::from_wire(crate::hlc::WireHlc {
+            ms: self.ms,
+            device: self.device,
+            logical: u64::from(self.logical),
+        })
+    }
+}
+
+impl WireVaultOutbox {
+    fn from_outbox(outbox: &VaultOutbox) -> Self {
+        Self {
+            delete_vault: outbox.delete_vault,
+            items: outbox
+                .items
+                .iter()
+                .map(|(item, slot)| WireItem::from_item(*item, slot))
+                .collect(),
+            meta: outbox.meta.as_ref().map(WireMetaDelta::from_delta),
+        }
+    }
+
+    fn into_outbox(self) -> Result<VaultOutbox, VaultError> {
+        let mut items = BTreeMap::new();
+        for item in self.items {
+            let (id, slot) = item.into_item()?;
+            if items.insert(id, slot).is_some() {
+                return Err(VaultError::InvalidField);
+            }
+        }
+        Ok(VaultOutbox {
+            items,
+            meta: self.meta.map(WireMetaDelta::into_delta).transpose()?,
+            delete_vault: self.delete_vault,
+        })
+    }
+}
+
+impl WireItem {
+    fn from_item(item: ItemId, slot: &OutboxItem) -> Self {
+        let local = match &slot.local {
+            Presence::Deleted => None,
+            Presence::Live(entry) => Some(WireLive::from_live(entry)),
+        };
+        Self {
+            base: slot.base.as_ref().map(WireLive::from_live),
+            deleted: local.is_none(),
+            item: ByteArray::new(item.0),
+            local,
+        }
+    }
+
+    fn into_item(self) -> Result<(ItemId, OutboxItem), VaultError> {
+        let local = match (self.deleted, self.local) {
+            (true, None) => Presence::Deleted,
+            (false, Some(local)) => Presence::Live(Box::new(local.into_live()?)),
+            _ => return Err(VaultError::Malformed),
+        };
+        Ok((
+            ItemId(self.item.into_array()),
+            OutboxItem {
+                base: self.base.map(WireLive::into_live).transpose()?,
+                local,
+            },
+        ))
+    }
+}
+
+impl WireLive {
+    fn from_live(entry: &LiveRecord) -> Self {
+        Self {
+            clocks: entry
+                .clock
+                .stamps()
+                .into_iter()
+                .map(WireStamp::from_hlc)
+                .collect(),
+            created: entry.fields.created,
+            favourite: entry.fields.favourite,
+            folder: entry.fields.folder.map(|folder| ByteArray::new(folder.0)),
+            history: entry
+                .fields
+                .history
+                .iter()
+                .map(|revision| WireRevision {
+                    item: SecretBytes(revision.bytes().clone()),
+                    saved: revision.saved(),
+                })
+                .collect(),
+            item: SecretBytes(entry.fields.item.clone()),
+            order: entry.fields.order,
+            tags: entry.fields.tags.clone(),
+            trashed: entry.fields.trashed,
+            updated: entry.fields.updated,
+            version: entry.version,
+        }
+    }
+
+    fn into_live(self) -> Result<LiveRecord, VaultError> {
+        let stamps = self
+            .clocks
+            .iter()
+            .map(WireStamp::hlc)
+            .collect::<Result<Vec<_>, _>>()?;
+        let [item, tags, folder, favourite, order, trashed] = stamps[..] else {
+            return Err(VaultError::Malformed);
+        };
+        Ok(LiveRecord {
+            fields: Fields {
+                item: self.item.0,
+                tags: self.tags,
+                folder: self.folder.map(|folder| ItemId(folder.into_array())),
+                favourite: self.favourite,
+                order: self.order,
+                trashed: self.trashed,
+                history: self
+                    .history
+                    .into_iter()
+                    .map(|revision| Revision::new(revision.item.0, revision.saved))
+                    .collect(),
+                created: self.created,
+                updated: self.updated,
+            },
+            clock: FieldClock {
+                item,
+                tags,
+                folder,
+                favourite,
+                order,
+                trashed,
+            },
+            version: self.version,
+        })
+    }
+}
+
+impl WireMetaDelta {
+    fn from_delta(delta: &MetaDelta) -> Self {
+        let base = WireStamp::from_hlc(delta.base.hlc);
+        let local = WireStamp::from_hlc(delta.local.hlc);
+        Self {
+            base_device: base.device,
+            base_logical: base.logical,
+            base_ms: base.ms,
+            base_name: delta.base.name.clone(),
+            base_order: delta.base.order,
+            local_device: local.device,
+            local_logical: local.logical,
+            local_ms: local.ms,
+            local_name: delta.local.name.clone(),
+            local_order: delta.local.order,
+        }
+    }
+
+    fn into_delta(self) -> Result<MetaDelta, VaultError> {
+        Ok(MetaDelta {
+            base: VaultMeta {
+                name: self.base_name,
+                order: self.base_order,
+                hlc: WireStamp {
+                    device: self.base_device,
+                    logical: self.base_logical,
+                    ms: self.base_ms,
+                }
+                .hlc()?,
+            },
+            local: VaultMeta {
+                name: self.local_name,
+                order: self.local_order,
+                hlc: WireStamp {
+                    device: self.local_device,
+                    logical: self.local_logical,
+                    ms: self.local_ms,
+                }
+                .hlc()?,
+            },
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{DeviceId, ID_LEN};
+    use obsidian_model::{Item, ItemKind};
+    use proptest::prelude::*;
+
+    const FIRST: ItemId = ItemId([0x10; ID_LEN]);
+    const SECOND: ItemId = ItemId([0x20; ID_LEN]);
+    const FOLDER: ItemId = ItemId([0x30; ID_LEN]);
+    const MISSING_FOLDER: ItemId = ItemId([0x31; ID_LEN]);
+
+    fn device(byte: u8) -> DeviceId {
+        DeviceId([byte; ID_LEN])
+    }
+
+    fn hlc(ms: u64, byte: u8) -> Hlc {
+        Hlc::new(ms, 0, device(byte))
+    }
+
+    fn content(title: &str) -> Zeroizing<Vec<u8>> {
+        Item::new(ItemKind::Login, title)
+            .unwrap()
+            .to_cbor()
+            .unwrap()
+    }
+
+    fn entry(title: &str, stamp: Hlc) -> LiveRecord {
+        LiveRecord {
+            fields: Fields {
+                item: content(title),
+                tags: Vec::new(),
+                folder: None,
+                favourite: None,
+                order: 0,
+                trashed: None,
+                history: Vec::new(),
+                created: 10,
+                updated: 10,
+            },
+            clock: FieldClock::at(stamp),
+            version: 1,
+        }
+    }
+
+    fn live(title: &str, stamp: Hlc) -> Presence {
+        Presence::Live(Box::new(entry(title, stamp)))
+    }
+
+    fn meta(name: &str, order: u64, stamp: Hlc) -> VaultMeta {
+        VaultMeta {
+            name: name.to_owned(),
+            order,
+            hlc: stamp,
+        }
+    }
+
+    fn merge_one(
+        base: Option<&LiveRecord>,
+        local: &Presence,
+        remote: Option<&Presence>,
+        auth: Option<u64>,
+    ) -> Rebased {
+        let base_meta = meta("Personal", 0, hlc(1, 1));
+        rebase(
+            &BTreeMap::from([(
+                FIRST,
+                OutboxItem {
+                    base: base.cloned(),
+                    local: local.clone(),
+                },
+            )]),
+            &remote
+                .map(|remote| BTreeMap::from([(FIRST, remote.clone())]))
+                .unwrap_or_default(),
+            &BTreeSet::from([FOLDER]),
+            MetaSides {
+                base: &base_meta,
+                local: &base_meta,
+                remote: &base_meta,
+            },
+            auth,
+        )
+    }
+
+    fn merged(rebased: &Rebased) -> &LiveRecord {
+        match &rebased.entries[&FIRST] {
+            Presence::Live(entry) => entry,
+            Presence::Deleted => panic!("item dropped"),
+        }
+    }
+
+    #[test]
+    fn a_remote_hlc_twenty_five_hours_ahead_never_wins() {
+        let authenticated = 1_700_000_000_000;
+        let ahead = authenticated + 25 * 60 * 60 * 1000;
+        assert!(!remote_hlc_accepted(hlc(ahead, 2), Some(authenticated)));
+        assert!(remote_hlc_accepted(
+            hlc(authenticated + REMOTE_HLC_LIMIT_MS, 2),
+            Some(authenticated)
+        ));
+        let base = entry("GitHub", hlc(authenticated, 1));
+        let mut remote = entry("Planted", hlc(ahead, 2));
+        remote.fields.tags = vec!["planted".to_owned()];
+        remote.fields.history = vec![Revision::new(content("Old"), 1)];
+        let rebased = merge_one(
+            Some(&base),
+            &Presence::Live(Box::new(base.clone())),
+            Some(&Presence::Live(Box::new(remote))),
+            Some(authenticated),
+        );
+        let entry = merged(&rebased);
+        assert_eq!(entry.fields.item, content("GitHub"));
+        assert!(entry.fields.tags.is_empty());
+        assert!(entry.fields.history.is_empty());
+    }
+
+    #[test]
+    fn an_item_edited_on_both_sides_keeps_the_newer_and_the_other_in_history() {
+        let base = entry("GitHub", hlc(10, 1));
+        let mut local = base.clone();
+        local.fields.item = content("GitHub work");
+        local.clock.item = hlc(20, 1);
+        let mut remote = base.clone();
+        remote.fields.item = content("GitHub home");
+        remote.clock.item = hlc(30, 2);
+        let rebased = merge_one(
+            Some(&base),
+            &Presence::Live(Box::new(local.clone())),
+            Some(&Presence::Live(Box::new(remote.clone()))),
+            None,
+        );
+        let entry = merged(&rebased);
+        assert_eq!(entry.fields.item, content("GitHub home"));
+        assert_eq!(entry.fields.history.len(), 1);
+        assert_eq!(*entry.fields.history[0].bytes(), content("GitHub work"));
+        assert!(
+            rebased
+                .flags
+                .iter()
+                .any(|flag| flag.kind == FlagKind::ItemConflict)
+        );
+        let swapped = merge_one(
+            Some(&base),
+            &Presence::Live(Box::new(remote)),
+            Some(&Presence::Live(Box::new(local))),
+            None,
+        );
+        assert_eq!(merged(&swapped).fields, entry.fields);
+    }
+
+    #[test]
+    fn a_metadata_only_change_never_revives_a_deleted_item() {
+        let base = entry("GitHub", hlc(10, 1));
+        let gone = merge_one(
+            Some(&base),
+            &Presence::Live(Box::new(base.clone())),
+            Some(&Presence::Deleted),
+            None,
+        );
+        assert_eq!(gone.entries[&FIRST], Presence::Deleted);
+        assert!(gone.flags.is_empty());
+        let mut edited = base.clone();
+        edited.fields.item = content("Kept");
+        edited.clock.item = hlc(40, 2);
+        let revived = merge_one(
+            Some(&base),
+            &Presence::Deleted,
+            Some(&Presence::Live(Box::new(edited))),
+            None,
+        );
+        assert_eq!(merged(&revived).fields.item, content("Kept"));
+        assert!(
+            revived
+                .flags
+                .iter()
+                .any(|flag| flag.kind == FlagKind::Revived)
+        );
+    }
+
+    #[test]
+    fn trash_follows_the_hlc_and_a_deleted_folder_clears() {
+        let base = entry("GitHub", hlc(10, 1));
+        let mut local = base.clone();
+        local.fields.trashed = Some(5);
+        local.clock.trashed = hlc(20, 1);
+        local.fields.tags = vec!["local".to_owned()];
+        local.clock.tags = hlc(20, 1);
+        local.fields.folder = Some(FOLDER);
+        local.clock.folder = hlc(12, 1);
+        let mut remote = base.clone();
+        remote.clock.trashed = hlc(40, 2);
+        remote.fields.folder = Some(MISSING_FOLDER);
+        remote.clock.folder = hlc(40, 2);
+        let rebased = merge_one(
+            Some(&base),
+            &Presence::Live(Box::new(local)),
+            Some(&Presence::Live(Box::new(remote))),
+            None,
+        );
+        let entry = merged(&rebased);
+        assert_eq!(entry.fields.trashed, None);
+        assert_eq!(entry.fields.tags, vec!["local".to_owned()]);
+        assert_eq!(entry.fields.folder, None);
+    }
+
+    #[test]
+    fn vault_delete_against_later_adds_moves_items_to_trash() {
+        let mut added = entry("GitHub", hlc(10, 1));
+        added.fields.folder = Some(FOLDER);
+        let (moved, flagged) = rerun_vault_delete(&[added], 80);
+        assert_eq!(flagged, Some(FlagKind::VaultItemsMoved));
+        assert_eq!(moved[0].fields.folder, None);
+        assert_eq!(moved[0].fields.trashed, Some(80));
+        let (none, flagged) = rerun_vault_delete(&[], 80);
+        assert_eq!(flagged, None);
+        assert!(none.is_empty());
+    }
+
+    #[test]
+    fn the_outbox_round_trips() {
+        let mut edited = entry("GitHub", hlc(20, 1));
+        edited.fields.history = vec![Revision::new(content("Old"), 3)];
+        edited.fields.folder = Some(FOLDER);
+        edited.fields.trashed = Some(9);
+        let outbox = VaultOutbox {
+            items: BTreeMap::from([
+                (
+                    FIRST,
+                    OutboxItem {
+                        base: Some(entry("GitHub", hlc(10, 1))),
+                        local: Presence::Live(Box::new(edited)),
+                    },
+                ),
+                (
+                    SECOND,
+                    OutboxItem {
+                        base: None,
+                        local: Presence::Deleted,
+                    },
+                ),
+            ]),
+            meta: Some(MetaDelta {
+                base: meta("Personal", 0, hlc(1, 1)),
+                local: meta("Renamed", 1, hlc(2, 1)),
+            }),
+            delete_vault: false,
+        };
+        let bytes = vault_outbox_to_cbor(&outbox).unwrap();
+        assert_eq!(vault_outbox_from_cbor(&bytes).unwrap(), outbox);
+    }
+
+    #[derive(Clone, Copy, Debug)]
+    enum Op {
+        Edit,
+        Tags,
+        Trash,
+        Untrash,
+        Favourite,
+        Order,
+        Delete,
+        Create,
+        Folder,
+        MetaName,
+    }
+
+    const OPS: [Op; 10] = [
+        Op::Edit,
+        Op::Tags,
+        Op::Trash,
+        Op::Untrash,
+        Op::Favourite,
+        Op::Order,
+        Op::Delete,
+        Op::Create,
+        Op::Folder,
+        Op::MetaName,
+    ];
+
+    #[derive(Clone, Debug)]
+    struct Sim {
+        entries: BTreeMap<ItemId, Presence>,
+        meta: VaultMeta,
+    }
+
+    fn ancestor() -> Sim {
+        let stamp = hlc(1_000, 9);
+        Sim {
+            entries: BTreeMap::from([
+                (FIRST, live("First", stamp)),
+                (SECOND, live("Second", stamp)),
+            ]),
+            meta: meta("Personal", 0, stamp),
+        }
+    }
+
+    fn fork(ancestor: &Sim, replica: u8, ops: &[u8]) -> Sim {
+        let mut sim = ancestor.clone();
+        for (step, op) in ops.iter().enumerate() {
+            apply(
+                &mut sim,
+                replica,
+                u32::try_from(step).unwrap(),
+                OPS[usize::from(*op)],
+            );
+        }
+        sim
+    }
+
+    fn apply(sim: &mut Sim, replica: u8, step: u32, op: Op) {
+        let stamp = hlc(10_000 + u64::from(replica) * 100 + u64::from(step), replica);
+        let item = if step.is_multiple_of(2) {
+            FIRST
+        } else {
+            SECOND
+        };
+        match op {
+            Op::MetaName => {
+                sim.meta.name = format!("Vault{replica}");
+                sim.meta.hlc = stamp;
+            }
+            Op::Create => {
+                let mut id = [0x50; ID_LEN];
+                id[0] = replica;
+                id[1] = u8::try_from(step).unwrap_or(0);
+                sim.entries
+                    .insert(ItemId(id), live(&format!("new {replica}"), stamp));
+            }
+            Op::Delete => {
+                if let Some(Presence::Live(_)) = sim.entries.get(&item) {
+                    sim.entries.insert(item, Presence::Deleted);
+                }
+            }
+            other => {
+                let Some(Presence::Live(entry)) = sim.entries.get_mut(&item) else {
+                    return;
+                };
+                match other {
+                    Op::Edit => {
+                        entry.fields.item = content(&format!("edit {replica} {step}"));
+                        entry.clock.item = stamp;
+                    }
+                    Op::Tags => {
+                        entry.fields.tags = vec![format!("t{replica}")];
+                        entry.clock.tags = stamp;
+                    }
+                    Op::Trash => {
+                        entry.fields.trashed = Some(u64::from(replica) + 1);
+                        entry.clock.trashed = stamp;
+                    }
+                    Op::Untrash => {
+                        entry.fields.trashed = None;
+                        entry.clock.trashed = stamp;
+                    }
+                    Op::Favourite => {
+                        entry.fields.favourite = Some(u64::from(step));
+                        entry.clock.favourite = stamp;
+                    }
+                    Op::Order => {
+                        entry.fields.order = u64::from(step) + u64::from(replica);
+                        entry.clock.order = stamp;
+                    }
+                    Op::Folder => {
+                        entry.fields.folder = Some(if step.is_multiple_of(4) {
+                            MISSING_FOLDER
+                        } else {
+                            FOLDER
+                        });
+                        entry.clock.folder = stamp;
+                    }
+                    Op::Create | Op::Delete | Op::MetaName => {}
+                }
+                entry.fields.updated = entry.fields.updated.max(u64::from(step));
+                entry.version = entry.version.saturating_add(1);
+            }
+        }
+    }
+
+    fn diff(base: &Sim, local: &Sim) -> BTreeMap<ItemId, OutboxItem> {
+        let mut ids = BTreeSet::new();
+        ids.extend(base.entries.keys().copied());
+        ids.extend(local.entries.keys().copied());
+        ids.into_iter()
+            .filter(|id| base.entries.get(id) != local.entries.get(id))
+            .map(|id| {
+                let base_entry = match base.entries.get(&id) {
+                    Some(Presence::Live(entry)) => Some((**entry).clone()),
+                    _ => None,
+                };
+                let local = local.entries.get(&id).cloned().unwrap_or(Presence::Deleted);
+                (
+                    id,
+                    OutboxItem {
+                        base: base_entry,
+                        local,
+                    },
+                )
+            })
+            .collect()
+    }
+
+    fn sync_sequence(order: &[&Sim], ancestor: &Sim, folders: &BTreeSet<ItemId>) -> Rebased {
+        let mut entries = order[0].entries.clone();
+        let mut meta = order[0].meta.clone();
+        for replica in &order[1..] {
+            let rebased = rebase(
+                &diff(ancestor, replica),
+                &entries,
+                folders,
+                MetaSides {
+                    base: &ancestor.meta,
+                    local: &replica.meta,
+                    remote: &meta,
+                },
+                None,
+            );
+            entries = rebased.entries;
+            meta = rebased.meta;
+        }
+        Rebased {
+            entries,
+            meta,
+            flags: Vec::new(),
+        }
+    }
+
+    type Canon = Option<(
+        Zeroizing<Vec<u8>>,
+        Vec<String>,
+        Option<ItemId>,
+        Option<u64>,
+        u64,
+        Option<u64>,
+    )>;
+
+    fn canon(presence: &Presence) -> Canon {
+        match presence {
+            Presence::Deleted => None,
+            Presence::Live(entry) => Some((
+                entry.fields.item.clone(),
+                entry.fields.tags.clone(),
+                entry.fields.folder,
+                entry.fields.favourite,
+                entry.fields.order,
+                entry.fields.trashed,
+            )),
+        }
+    }
+
+    fn project(rebased: &Rebased) -> (BTreeMap<ItemId, Canon>, VaultMeta) {
+        (
+            rebased
+                .entries
+                .iter()
+                .map(|(id, presence)| (*id, canon(presence)))
+                .collect(),
+            rebased.meta.clone(),
+        )
+    }
+
+    fn kept(rebased: &Rebased, id: ItemId, bytes: &Zeroizing<Vec<u8>>) -> bool {
+        match rebased.entries.get(&id) {
+            Some(Presence::Live(entry)) => {
+                entry.fields.item == *bytes
+                    || entry
+                        .fields
+                        .history
+                        .iter()
+                        .any(|revision| revision.bytes() == bytes)
+            }
+            _ => true,
+        }
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(64))]
+        #[test]
+        fn replicas_converge_and_no_edit_of_a_live_item_is_lost(
+            left in prop::collection::vec(0u8..10, 0..8),
+            middle in prop::collection::vec(0u8..10, 0..8),
+            right in prop::collection::vec(0u8..10, 0..8),
+        ) {
+            let ancestor = ancestor();
+            let folders = BTreeSet::from([FOLDER]);
+            let replicas = [fork(&ancestor, 1, &left), fork(&ancestor, 2, &middle), fork(&ancestor, 3, &right)];
+            for (a, b) in [(0, 1), (0, 2), (1, 2)] {
+                let ab = sync_sequence(&[&replicas[a], &replicas[b]], &ancestor, &folders);
+                let ba = sync_sequence(&[&replicas[b], &replicas[a]], &ancestor, &folders);
+                prop_assert_eq!(project(&ab), project(&ba));
+            }
+            let orders = [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]];
+            let merged: Vec<Rebased> = orders
+                .into_iter()
+                .map(|order| sync_sequence(
+                    &[&replicas[order[0]], &replicas[order[1]], &replicas[order[2]]],
+                    &ancestor,
+                    &folders,
+                ))
+                .collect();
+            for rebased in &merged {
+                prop_assert_eq!(project(rebased), project(&merged[0]));
+                for replica in &replicas {
+                    for (id, presence) in &replica.entries {
+                        let unchanged = matches!(
+                            (ancestor.entries.get(id), presence),
+                            (Some(Presence::Live(base)), Presence::Live(entry))
+                                if base.fields.item == entry.fields.item
+                        );
+                        if let Presence::Live(entry) = presence && !unchanged {
+                            prop_assert!(kept(rebased, *id, &entry.fields.item));
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

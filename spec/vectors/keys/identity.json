@@ -1,0 +1,21 @@
+{
+  "alice": {
+    "account_id_hex": "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a",
+    "ask_pub_hex": "a09aa5f47a6759802ff955f8dc2d2a14a5c99d23be97f864127ff9383455a4f0",
+    "ask_seed_hex": "2222222222222222222222222222222222222222222222222222222222222222",
+    "fingerprint_hex": "8fb0bdb1091ca2ef790871b5579b22c2c97d8bbc25de50fc682b94ae5eb9fadf",
+    "safety_number": "44969 87368 21890 03612 39400 49209",
+    "uek_pub_hex": "7d34a4815fa6b982535e60af3bd9b49556816080f1641ff81d2b7c8ae8268a44",
+    "uek_seed_hex": "2121212121212121212121212121212121212121212121212121212121212121"
+  },
+  "bob": {
+    "account_id_hex": "0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b",
+    "ask_pub_hex": "5e212c0980e4b39fc09721134aa02109374edfd260c0d3d03cb501c8d65457a9",
+    "ask_seed_hex": "3232323232323232323232323232323232323232323232323232323232323232",
+    "fingerprint_hex": "357d2728fa62e20463f998d0b4b7492fbe2728d77c9bdd794d79607fb86b52c6",
+    "safety_number": "85082 33561 33321 00311 27693 25835",
+    "uek_pub_hex": "04f5f29162c31a8defa18e6e742224ee806fc1718a278be859ba5620402b8f3a",
+    "uek_seed_hex": "3131313131313131313131313131313131313131313131313131313131313131"
+  },
+  "description": "Identity keys: UEK is X25519 from its 32-byte seed, ASK is Ed25519 from its 32-byte seed. Fingerprint = SHA-256 of canonical CBOR {ask, uek}. The safety number reads the first 30 fingerprint bytes as six big-endian 40-bit integers, each modulo 100000, printed as five digits and joined by spaces."
+}

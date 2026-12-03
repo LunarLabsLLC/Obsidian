@@ -1,0 +1,29 @@
+# X11: XTEST typing into <input type=password>, then Return
+SPIKE 1796258649704 display gdk=Some("GdkX11Display") WAYLAND_DISPLAY=None DISPLAY=Some(":87")
+SPIKE 1796258649901 ready unlock screen interactive
+SPIKE 1796258651064 unlock-request len=15
+SPIKE 1796258651761 unlock-ok items=1000 ms=696
+
+# Wayland: wtype, then KWin org_kde_kwin_fake_input (authorised by a scratch .desktop file)
+Compositor does not support the virtual keyboard protocol
+wtype exit=1
+fake_input typed 15 keys plus Enter
+fake_input exit=0
+SPIKE 1796258914966 display gdk=Some("GdkWaylandDisplay") WAYLAND_DISPLAY=Some("s5-wl") DISPLAY=None
+SPIKE 1796258915135 ready unlock screen interactive
+SPIKE 1796258916528 unlock-request len=15
+SPIKE 1796258917247 unlock-ok items=1000 ms=718
+
+# Wayland, first attempt with XTEST through the nested Xwayland: keys did not reach the native Wayland window (no unlock-request logged)
+
+# WAYLAND_DEBUG=1 excerpt, password field focused (release build, alone mode)
+[01:00:02.048127] {Default Queue}  -> xdg_toplevel#30.set_app_id("obsidian-s5")
+[01:00:02.126903] {Default Queue}  -> wl_registry#41.bind(68, "zwp_text_input_manager_v3", 1, new id [unknown]#40)
+[01:00:02.270899] {Default Queue}  -> zwp_text_input_v3#32.enable()
+[01:00:02.270921] {Default Queue}  -> zwp_text_input_v3#32.set_content_type(192, 8)
+[01:00:03.705211] {Default Queue}  -> zwp_text_input_v3#32.set_content_type(192, 8)
+[01:00:03.706435] {Default Queue}  -> zwp_text_input_v3#32.set_content_type(192, 8)
+[01:00:03.706476] {Default Queue}  -> zwp_text_input_v3#32.set_content_type(192, 8)
+[01:00:03.706520] {Default Queue}  -> zwp_text_input_v3#32.set_content_type(192, 8)
+
+purpose 8 = password; hints 192 = 0x40 hidden_text | 0x80 sensitive_data (text-input-unstable-v3)

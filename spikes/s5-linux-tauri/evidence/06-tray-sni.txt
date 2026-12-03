@@ -1,0 +1,32 @@
+watcher-ready
+registered :1.46/org/ayatana/NotificationItem/tray_icon_tray_app_obsidian
+
+watcher_items 1 app_items 1
+item :1.46 /org/ayatana/NotificationItem/tray_icon_tray_app_obsidian
+prop Id 'tray-icon tray app obsidian'
+prop Category 'ApplicationStatus'
+prop Status 'Active'
+prop Title 'obsidian-s5'
+prop IconName '$T/wl/run/tray-icon/tray-icon-obsidian-0.png'
+prop ItemIsMenu None
+prop Menu '/org/ayatana/NotificationItem/tray_icon_tray_app_obsidian/Menu'
+menu [(2, 'Open Obsidian'), (3, 'Lock'), (4, 'Quit')]
+clicked Lock id 3
+
+# app log
+SPIKE 1796258982597 main 1201210
+SPIKE 1796258982692 display gdk=Some("GdkWaylandDisplay") WAYLAND_DISPLAY=Some("s5-wl") DISPLAY=None
+SPIKE 1796258982695 webkit-loaded Some("/usr/lib/libwebkit2gtk-4.1.so.0.24.5")
+SPIKE 1796258982701 tray-built id=obsidian
+SPIKE 1796258982863 ready unlock screen interactive
+SPIKE 1796258986629 tray-menu-event lock
+SPIKE 1796258986629 locked store dropped
+(obsidian-s5:1201210): libayatana-appindicator-WARNING **: 19:49:42.699: libayatana-appindicator is deprecated. Please use libayatana-appindicator-glib in newly written code.
+
+# Flatpak (GNOME 51 runtime) with the tray enabled
+thread 'main' (2) panicked at ~/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/libappindicator-sys-0.9.0/src/lib.rs:41:5:
+Failed to load ayatana-appindicator3 or appindicator3 dynamic library
+libayatana-appindicator3.so.1: cannot open shared object file: No such file or directory
+libappindicator3.so.1: cannot open shared object file: No such file or directory
+libayatana-appindicator3.so: cannot open shared object file: No such file or directory
+libappindicator3.so: cannot open shared object file: No such file or directory

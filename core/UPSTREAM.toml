@@ -1,0 +1,275 @@
+[source]
+repository = "ScalaStudios/Astra"
+path = "core/crates"
+commit = "ae4611fb38087d52a2f387c21d7e27c0751621b8"
+commit-date = "2026-12-02T16:11:39-05:00"
+copied = "2026-12-02"
+toolchain = "1.99.1"
+
+[[crate]]
+name = "obsidian-crypto"
+from = "core/crates/astra-crypto"
+copied-at = "ae4611fb38087d52a2f387c21d7e27c0751621b8"
+last-sync = "ae4611fb38087d52a2f387c21d7e27c0751621b8"
+
+[[crate]]
+name = "obsidian-vault"
+from = "core/crates/astra-vault"
+copied-at = "ae4611fb38087d52a2f387c21d7e27c0751621b8"
+last-sync = "ae4611fb38087d52a2f387c21d7e27c0751621b8"
+
+[[crate]]
+name = "obsidian-otp"
+from = "core/crates/astra-otp"
+copied-at = "ae4611fb38087d52a2f387c21d7e27c0751621b8"
+last-sync = "ae4611fb38087d52a2f387c21d7e27c0751621b8"
+
+[[crate]]
+name = "obsidian-sync"
+from = "core/crates/astra-sync"
+copied-at = "ae4611fb38087d52a2f387c21d7e27c0751621b8"
+last-sync = "ae4611fb38087d52a2f387c21d7e27c0751621b8"
+
+[[crate]]
+name = "obsidian-import"
+from = "core/crates/astra-import"
+copied-at = "ae4611fb38087d52a2f387c21d7e27c0751621b8"
+last-sync = "ae4611fb38087d52a2f387c21d7e27c0751621b8"
+
+[[crate]]
+name = "obsidian-ffi"
+from = "core/crates/astra-ffi"
+copied-at = "ae4611fb38087d52a2f387c21d7e27c0751621b8"
+last-sync = "ae4611fb38087d52a2f387c21d7e27c0751621b8"
+
+[[files]]
+path = "spec/vectors"
+from = "spec/vectors"
+copied-at = "ae4611fb38087d52a2f387c21d7e27c0751621b8"
+
+[[files]]
+path = "spec/tools"
+from = "spec/tools"
+copied-at = "ae4611fb38087d52a2f387c21d7e27c0751621b8"
+
+[[files]]
+path = "core/fuzz"
+from = "core/fuzz"
+copied-at = "ae4611fb38087d52a2f387c21d7e27c0751621b8"
+copied = "2026-12-02"
+note = "cargo-fuzz harness: Cargo.toml, fuzz_targets and seeds; see [fuzz]"
+
+[[files]]
+path = "Cargo.lock"
+from = "core/Cargo.lock"
+copied-at = "ae4611fb38087d52a2f387c21d7e27c0751621b8"
+note = "same dependency versions; only the workspace crate names changed"
+
+[[files]]
+path = "deny.toml"
+from = "core/deny.toml"
+copied-at = "ae4611fb38087d52a2f387c21d7e27c0751621b8"
+
+[[files]]
+path = "rust-toolchain.toml"
+from = "rust-toolchain.toml"
+copied-at = "ae4611fb38087d52a2f387c21d7e27c0751621b8"
+
+[labels]
+rule = "every domain-separation, HKDF info, AAD, HPKE info and signing-context label astra/v1/<purpose> became obsidian/v1/<purpose>; no Astra label is reused"
+count = 28
+renamed = [
+  "account-keyring",
+  "backup",
+  "backup-auth",
+  "backup-recovery-seal",
+  "device-agreement",
+  "item",
+  "key-wrap",
+  "outbox",
+  "pairing-blob",
+  "pairing-transcript",
+  "password-identity",
+  "record",
+  "record-set",
+  "recovery-blob",
+  "recovery-id",
+  "recovery-proof",
+  "recovery-seal",
+  "recovery-sign",
+  "registry-entry",
+  "request-proof",
+  "restored-vault",
+  "rk-check",
+  "rotation-blob",
+  "secret-portal",
+  "server-receipt",
+  "user-key-id",
+  "vault-commit",
+  "vault-manifest",
+]
+
+[renames]
+crates = "astra-<name> to obsidian-<name>, Rust paths astra_<name> to obsidian_<name>"
+types = ["AstraError to ObsidianError", "AstraStore to ObsidianStore"]
+bindings = ["Kotlin package gg.scala.astra.ffi to gg.scala.obsidian.ffi", "Swift module AstraFFI to ObsidianFFI", "Gradle project astra-ffi-kotlin to obsidian-ffi-kotlin"]
+strings = ["error messages naming Astra now name Obsidian", "temporary file prefixes astra-* to obsidian-*", "request proof header name in vector descriptions Astra-Proof to Obsidian-Proof"]
+test-fixtures = ["server URL https://sync.scala.gg/astra to https://sync.example.com/obsidian", "vector input strings that spelled astra now spell obsidian"]
+build = "Kotlin harness now resolves the Cargo workspace at the repository root instead of core/"
+
+[vectors]
+regenerated-by-rust = [
+  "vault/registry.json",
+  "vault/receipt.json",
+  "vault/rotation-blob.json",
+  "vault/recovery-blob.json",
+  "vault/password-identity.json",
+  "vault/commit.json",
+  "vault/backup.json",
+  "sync/request-proof.json",
+  "sync/recovery-proof.json",
+  "sync/pairing.json",
+  "sync/api.json",
+]
+regenerated-by-python = [
+  "crypto/hkdf-subkeys.json",
+  "crypto/key-wrap.json",
+  "crypto/device-agreement.json",
+  "crypto/recovery-key.json",
+  "vault/device-slot.json",
+  "vault/key-wrap.json",
+  "vault/envelope-suite1.json",
+  "vault/restored-vault.json",
+]
+python-method = "the generator first reproduced the Astra originals byte for byte with the old labels, then ran with the new ones; obsidian-crypto and obsidian-vault tests pass against its output"
+unchanged-raw-primitive-kats = [
+  "crypto/argon2id.json",
+  "sync/ed25519-edge-cases.json",
+  "otp/hotp-rfc4226.json",
+  "otp/totp-rfc6238.json",
+]
+unchanged-note = "argon2id.json and ed25519-edge-cases.json keep test input bytes that spell astra; they are primitive inputs, not labels, and the Ed25519 torsion and small-order signatures cannot be rebuilt without the original construction"
+unchanged-label-free = [
+  "otp/otpauth.json",
+  "sync/non-canonical-cbor.json",
+  "vault/display-text.json",
+  "vault/password-normalization.json",
+  "vault/pending-epoch.json",
+]
+decode-only-cases-kept = "backup.json decode_failures and envelope-suite1.json decode_failures are byte mutations checked by the decoder only and stay as copied; open_failures were rebuilt from the new files"
+independent-checks = "spec/tools/check_vectors.py and spec/tools/check_signatures.py pass on the regenerated files"
+
+[removed]
+scala-cloud-linking = [
+  "obsidian-sync src/connect.rs: Scala Cloud PKCE sign-in, gateway token URLs and SCALA_CLOUD_* constants",
+  "obsidian-sync api: ServerInfo.connect_url, AccountLinkStatusResponse, AccountLinkRequest, AccountLinkResponse, AccountLinkOutcome, MAX_ACCOUNT_LINK_REQUEST_LEN, SyncErrorCode LinkTokenInvalid and AlreadyLinked",
+  "obsidian-sync client: account_link_status, link_account and their accept and receipt checks",
+  "obsidian-ffi: account_link_status, link_account, AccountLinkResult, SyncServerInfo.connect_url, errors AccountAlreadyLinked and LinkTokenInvalid",
+  "tests for the above and the ignored Scala Cloud PostgreSQL integration tests with their curl transport",
+]
+not-copied = [
+  "apps, spikes and Astra workflows",
+]
+
+[[diverged]]
+date = "2026-12-02"
+crates = ["obsidian-crypto", "obsidian-vault"]
+change = "passwords normalise to NFKC instead of Astra's NFC; obsidian-crypto gained normalize_password, which obsidian-vault and obsidian-account both call"
+vectors = ["vault/password-normalization.json: description and the compatibility case, renamed compatibility_folded"]
+reason = "ADR 0002 implementation notes, account key layer item 6 and vault keys item 1"
+
+[[diverged]]
+date = "2026-12-02"
+crates = ["obsidian-vault"]
+change = "ItemId, VaultId, ID_LEN and the display and strict text rules moved to the new obsidian-model crate; obsidian-vault re-exports and calls them unchanged"
+reason = "ADR 0001 step 3; the Astra TOTP Entry stays in obsidian-vault, see ADR 0002 implementation notes, vault keys item 2"
+
+[[diverged]]
+date = "2026-12-02"
+crates = ["obsidian-vault", "obsidian-ffi"]
+change = "the store holds obsidian-model Items in a Record (tags, folder, favourite, order, trash, up to 20 previous versions) instead of the Astra TOTP Entry; Entry, AddOutcome, Existing, the NotCounterBased error (replaced by AccountUnsupported), seed-swap matching, HOTP counter advance and URI export are gone; a new account-root slot seals the user key with obsidian-account's local-password RootKeySlot (Secret Key and password), and key rotation, set_master_password and sync join refuse account-protected stores with AccountUnsupported; obsidian-ffi lost its entry, code, import and export API and the tests that used it"
+vectors = ["vault/backup.json: contents, ciphertexts and mac resealed for the item record by the ignored backup refresh_vectors test", "vault/entry-payload.json: removed, no reader left"]
+reason = "issues #19 and #20; ADR 0002 implementation notes (local vault and CLI)"
+
+[[diverged]]
+date = "2026-12-02"
+crates = ["obsidian-vault"]
+change = "new public module relay with RelayRegistry, CommitWrite and commit_counter, a server-side facade over the registry and commit verification; Registry gained the crate-private device_keys"
+reason = "ADR 0003 implementation notes, sync: the server verifies registry appends and commit writes with the same code clients use"
+
+[[diverged]]
+date = "2026-12-02"
+crates = ["obsidian-sync"]
+change = "new public module session with a blocking Session driver over a Transport trait; RequestProof::sign_with became public"
+reason = "ADR 0003 implementation notes, sync: one push and pull loop for clients and the in-process server tests"
+
+[[diverged]]
+date = "2026-12-02"
+crates = ["obsidian-vault", "obsidian-ffi"]
+change = "records, commits and rotation use obsidian-keys: every record is an ItemRecord sealed under its own ItemKey, wrapped by the per-vault VaultKey (WrappedItemKey bound to vault, item and epoch); genesis and rekey commits carry a WrappedVaultKey wrapped under the user key for the account; the commit meta is sealed under the vault key's manifest subkey; the store's own vault-key and item-key wrap contexts are gone; store schema 3 to 4 and commit format 3 to 4, older ones refused; the relay checks each wrapped item key's vault, item and epoch; account stores gain change_account_credential (password or Secret Key change), rotate_keys with RotationPassword::Account and sync join through Protection::Account; AccountUnsupported is removed"
+vectors = ["vault/commit.json: regenerated at v4 by the ignored print_vectors test", "vault/key-wrap.json: the vault-key and item-key cases removed", "fuzz seeds commit_decode and relay_request: refreshed from the v4 vectors and the in-process sync tests"]
+reason = "issue #71; ADR 0002 implementation notes (store keys)"
+
+[[diverged]]
+date = "2026-12-02"
+crates = ["obsidian-vault", "obsidian-sync"]
+change = "sign-in identity: obsidian-vault gained SignInIdentity, sign_in_identity_device, WrapContext::SignInIdentity, VaultStore::account_root_key, recovery_target, prepare_sign_in_identity and linked_server, SyncState::open_sign_in_registry, sign_in_device and verify_sign_in_join, and accepts Via::PasswordCredential where pairing accepted Via::Pairing; obsidian-sync gained the auth module (OPAQUE and lookup wire types moved from the server), SignInSetup, SignIn, SignInAppend, Session::join and PendingPairing.signed_in; server URLs may be http:// for 127.0.0.1, localhost and [::1] in obsidian-sync's URL checks and the registry server entry"
+vectors = ["vault/sign-in-identity.json: new, checked by spec/tools/check_vectors.py"]
+reason = "issue #80; ADR 0003 implementation notes (CLI sign-in and sync)"
+
+[[diverged]]
+date = "2026-12-02"
+crates = ["obsidian-vault", "obsidian-sync", "obsidian-fuzz"]
+change = "registry changes after linking travel over sync: DeviceRecord gained successor, set by replace-device, and SyncState gained predecessors so a checkpoint receipt naming a replaced device stays valid; receive_registry and RelayRegistry::append accept replace-device, append takes the server's vault heads as counter pins, and the new RelayRegistry::add_vault accepts exactly one vault-add; a Pull may carry a local registry that is ahead of the checkpoint when the server's entries extend it; VaultStore gained check_account_credential, prepare_linked_vault, pending_vault, prepare_identity_rotation, pending_identity_rotation, discard_identity_rotation and complete_identity_rotation with the bound pending-identity slot (sealed under WrapContext::PendingIdentity) and pending-vault slot, refuses content writes while a rotation is pending, and change_account_credential on a linked store no longer rotates the identity locally but requires the rotation to have landed; CommitWriteRequest gained an optional registry field carrying one vault-add; obsidian-sync gained VaultCreate, IdentityRotation, Session::create_vault, rotate_identity and resume_identity_rotation, and begin_pull accepts this device's counter on an unknown vault only when it equals the pending-vault slot; the relay_request fuzz target passes no pins"
+vectors = ["vault/pending-identity.json: new, checked by spec/tools/check_vectors.py", "sync/api.json: commit write request (vault create) and two refusals, checked by spec/tools/check_vectors.py"]
+reason = "issue #86; ADR 0003 implementation notes (CLI sign-in and sync)"
+
+[[diverged]]
+date = "2026-12-02"
+crates = ["obsidian-vault", "obsidian-sync", "obsidian-ffi"]
+change = "key rotation over sync: a linked store refuses local rotate_keys with the new LinkedRotation error and rotates through prepare_linked_epoch, pending_linked_epoch, discard_linked_epoch and complete_linked_epoch with a bound pending-rotation slot (WrapContext::PendingRotation) that holds the rekey commits, every live record re-wrapped, the rotation blobs and, when the account has a sign-in identity, a fresh one sealed under the next user key; receivers adopt a newer epoch during a pull from the rotation blob sealed to their device encryption key and keep a carried-epoch slot so credential slots sealed under the old user key still unlock once and are resealed; receive_vault accepts rekey commits up to the registry epoch, rekeyed records fill in the item set, received rekeys are checked to keep every plaintext, and a pull treats commits this store already holds as acknowledged; Unlock is passed by reference inside the store; RelayRegistry gained rotate, epoch and is_active and CommitWrite gained check_rekey; obsidian-sync gained EpochWriteRequest, EpochVault, EpochBlobResponse, EpochRotation, Pull::epoch and accept_epoch, Session::rotate_keys and resume_key_rotation, and treats a 409 epoch-required push like head-moved; obsidian-ffi maps LinkedRotation to RotationRequired"
+vectors = ["vault/pending-rotation.json: new, checked by spec/tools/check_vectors.py", "sync/api.json: epoch write request and epoch blob response, checked by spec/tools/check_vectors.py"]
+reason = "issue #78; ADR 0003 implementation notes (CLI sign-in and sync)"
+
+[[diverged]]
+date = "2026-12-02"
+crates = ["obsidian-vault", "obsidian-sync", "obsidian-ffi"]
+change = "device identity, vault create and vault delete on a linked store go over sync: identity_changes returns RotationRequired on a linked store unless the rotation landed, and with_landed_identity lets set_device_key or set_master_password install the pending identity the server accepted; an identity upgrade that needs a rotation no longer makes a linked store read-only at unlock; apply refuses a local vault-add or vault-delete on a linked store with the new LinkedChange error; delete_vault gained empty_vault and prepare_vault_delete, a pull that removes a vault first copies every unsent live item of it into the personal vault under a fresh id, and the pending-vault slot is deleted once a pull installs that vault; RegistryAppendRequest gained an optional deleted list of vault pins; obsidian-sync gained VaultRemoval, Session::delete_vault and rotate_identity_then; obsidian-ffi enrol_device, set_master_password, create_vault and delete_vault take an optional SyncTransport and run over sync on a linked store, pull_sync fetches the epoch blob, a 409 epoch-required counts as head-moved, LinkedChange maps to the new SyncRequired error"
+vectors = ["sync/api.json: registry append request deleting a vault and an unsorted-keys refusal, checked by spec/tools/check_vectors.py"]
+reason = "issue #90; ADR 0003 implementation notes (CLI sign-in and sync)"
+
+[fuzz]
+ported = [
+  "backup_decode",
+  "commit_decode",
+  "contents_decode",
+  "envelope_decode",
+  "import_parse",
+  "otpauth_parse",
+  "password_rules",
+  "recovery_key_parse",
+  "registry_entry_decode",
+  "restore_preview",
+  "slot_decode",
+  "store_unlock",
+]
+added = [
+  "generator_options",
+  "opaque_server_messages",
+  "recovery_kit_parse",
+  "root_slot_decode",
+  "secret_key_parse",
+  "strength_score",
+  "sync_message_decode",
+  "relay_request",
+  "model_item_decode",
+  "keys_share_decode",
+  "keys_directory_decode",
+  "keys_wrapped_decode",
+  "cli_agent_request",
+]
+relabel = "package astra-fuzz to obsidian-fuzz, dependencies and Rust paths astra_<name> to obsidian_<name>; the targets hold no domain labels; the proprietary license field was dropped because Obsidian has no license yet"
+seeds = "the 135 Astra seed files are copied unchanged; none contains the string astra. Seeds for the added targets come from spec/vectors and from a real OPAQUE registration and login; relay_request seeds are request bodies captured from the in-process sync tests"
+lockfile = "core/fuzz/Cargo.lock was regenerated for the obsidian crate names and the added dependencies"
+deny = "deny.toml regains Astra's NCSA license exception for libfuzzer-sys, which bundles LLVM libFuzzer, pinned to 0.4.13 so a version bump needs a new review; only core/fuzz depends on it"
+ci = "fuzz job in .github/workflows/ci.yml, scheduled and manual only, not a need of ci-ok"

@@ -1,0 +1,102 @@
+{
+  "source": "RFC 6238 Appendix B, Table 1; seeds per hash from the reference implementation in Appendix A (20, 32 and 64 bytes)",
+  "period": 30,
+  "digits": 8,
+  "secrets_hex": {
+    "SHA1": "3132333435363738393031323334353637383930",
+    "SHA256": "3132333435363738393031323334353637383930313233343536373839303132",
+    "SHA512": "31323334353637383930313233343536373839303132333435363738393031323334353637383930313233343536373839303132333435363738393031323334"
+  },
+  "cases": [
+    {
+      "time": 59,
+      "algorithm": "SHA1",
+      "totp": "94287082"
+    },
+    {
+      "time": 59,
+      "algorithm": "SHA256",
+      "totp": "46119246"
+    },
+    {
+      "time": 59,
+      "algorithm": "SHA512",
+      "totp": "90693936"
+    },
+    {
+      "time": 1111111109,
+      "algorithm": "SHA1",
+      "totp": "07081804"
+    },
+    {
+      "time": 1111111109,
+      "algorithm": "SHA256",
+      "totp": "68084774"
+    },
+    {
+      "time": 1111111109,
+      "algorithm": "SHA512",
+      "totp": "25091201"
+    },
+    {
+      "time": 1111111111,
+      "algorithm": "SHA1",
+      "totp": "14050471"
+    },
+    {
+      "time": 1111111111,
+      "algorithm": "SHA256",
+      "totp": "67062674"
+    },
+    {
+      "time": 1111111111,
+      "algorithm": "SHA512",
+      "totp": "99943326"
+    },
+    {
+      "time": 1234567890,
+      "algorithm": "SHA1",
+      "totp": "89005924"
+    },
+    {
+      "time": 1234567890,
+      "algorithm": "SHA256",
+      "totp": "91819424"
+    },
+    {
+      "time": 1234567890,
+      "algorithm": "SHA512",
+      "totp": "93441116"
+    },
+    {
+      "time": 2000000000,
+      "algorithm": "SHA1",
+      "totp": "69279037"
+    },
+    {
+      "time": 2000000000,
+      "algorithm": "SHA256",
+      "totp": "90698825"
+    },
+    {
+      "time": 2000000000,
+      "algorithm": "SHA512",
+      "totp": "38618901"
+    },
+    {
+      "time": 20000000000,
+      "algorithm": "SHA1",
+      "totp": "65353130"
+    },
+    {
+      "time": 20000000000,
+      "algorithm": "SHA256",
+      "totp": "77737706"
+    },
+    {
+      "time": 20000000000,
+      "algorithm": "SHA512",
+      "totp": "47863826"
+    }
+  ]
+}

@@ -1,0 +1,67 @@
+{
+  "source": "RFC 4226 Appendix D, Table 2; the 10-digit value is the truncated decimal value zero-padded to 10 digits",
+  "algorithm": "SHA1",
+  "secret_hex": "3132333435363738393031323334353637383930",
+  "cases": [
+    {
+      "counter": 0,
+      "truncated": 1284755224,
+      "hotp_6": "755224",
+      "hotp_10": "1284755224"
+    },
+    {
+      "counter": 1,
+      "truncated": 1094287082,
+      "hotp_6": "287082",
+      "hotp_10": "1094287082"
+    },
+    {
+      "counter": 2,
+      "truncated": 137359152,
+      "hotp_6": "359152",
+      "hotp_10": "0137359152"
+    },
+    {
+      "counter": 3,
+      "truncated": 1726969429,
+      "hotp_6": "969429",
+      "hotp_10": "1726969429"
+    },
+    {
+      "counter": 4,
+      "truncated": 1640338314,
+      "hotp_6": "338314",
+      "hotp_10": "1640338314"
+    },
+    {
+      "counter": 5,
+      "truncated": 868254676,
+      "hotp_6": "254676",
+      "hotp_10": "0868254676"
+    },
+    {
+      "counter": 6,
+      "truncated": 1918287922,
+      "hotp_6": "287922",
+      "hotp_10": "1918287922"
+    },
+    {
+      "counter": 7,
+      "truncated": 82162583,
+      "hotp_6": "162583",
+      "hotp_10": "0082162583"
+    },
+    {
+      "counter": 8,
+      "truncated": 673399871,
+      "hotp_6": "399871",
+      "hotp_10": "0673399871"
+    },
+    {
+      "counter": 9,
+      "truncated": 645520489,
+      "hotp_6": "520489",
+      "hotp_10": "0645520489"
+    }
+  ]
+}

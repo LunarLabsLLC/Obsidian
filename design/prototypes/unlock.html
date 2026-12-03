@@ -1,0 +1,123 @@
+<!doctype html>
+<html lang="en" data-density="comfortable">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Unlock · Obsidian prototype</title>
+<meta name="description" content="Lock screen prototype for Obsidian: password and platform biometric unlock, decrypting, wrong password and the pause after repeated misses.">
+<link rel="icon" href="../../assets/brand/favicon.svg">
+<link rel="stylesheet" href="../tokens/tokens.css">
+<link rel="stylesheet" href="shared/base.css">
+<link rel="stylesheet" href="shared/flows.css">
+<script src="shared/icons.js"></script>
+<script src="shared/kit.js"></script>
+</head>
+<body data-proto="Lock screen" data-platforms="macos windows linux" data-states="locked:Locked,biometric:Waiting for biometrics,unlocking:Decrypting,wrong:Wrong password,limited:Pause after repeated misses,offline:Offline">
+<main class="proto-root flow">
+  <div class="flow__main flow__main--center">
+    <form class="flow__col" id="unlock" novalidate>
+      <div class="unlock__who">
+        <div class="unlock__mark" id="mark">
+          <svg viewBox="0 0 512 512" width="64" height="64" aria-hidden="true">
+            <mask id="mirror"><rect width="512" height="512" fill="#fff"/><ellipse cx="256" cy="256" rx="223.2" ry="139.2" transform="rotate(-40 256 256)" fill="#000"/></mask>
+            <circle cx="256" cy="256" r="240" fill="currentColor" mask="url(#mirror)"/>
+          </svg>
+        </div>
+        <h1 class="t-display">Unlock Obsidian</h1>
+        <p class="c-secondary ident">mara.demo@example.com · vault.example.org</p>
+      </div>
+
+      <div class="banner status--neutral" data-when="offline" role="status">
+        <i data-icon="state.offline"></i>
+        <span>Offline. This device unlocks without a connection, and changes sync when you reconnect.</span>
+      </div>
+
+      <div class="banner status--neutral" data-when="limited" role="alert">
+        <i data-icon="state.pending"></i>
+        <span><strong>Five passwords in a row did not match.</strong> You can try again in <span class="tnum" id="wait" role="timer">0:30</span>. Check Caps Lock and your keyboard layout while you wait.</span>
+      </div>
+
+      <div class="field">
+        <label class="field__label" for="password">Master password</label>
+        <div class="input-box">
+          <input id="password" type="password" class="t-secret" autocomplete="current-password" spellcheck="false" autofocus aria-describedby="password-error">
+          <button type="button" class="icon-btn" aria-label="Show master password" aria-pressed="false" aria-controls="password" data-reveal="master password"><i data-icon="action.reveal"></i></button>
+        </div>
+        <p class="field__error" id="password-error" data-when="wrong" role="alert"><i data-icon="status.danger" data-size="14"></i><span>That password did not unlock this vault. Check Caps Lock and your keyboard layout.</span></p>
+      </div>
+
+      <div class="flow__actions">
+        <button type="submit" class="btn btn--primary btn--block" id="submit">Unlock</button>
+        <button type="button" class="btn btn--block" id="biometric"></button>
+      </div>
+
+      <p class="c-secondary t-body-sm" data-when="biometric" role="status" id="biometric-prompt"></p>
+      <p class="c-secondary t-body-sm" data-when="unlocking" role="status">Decrypting your vault on this device.</p>
+
+      <div class="flow__links">
+        <a href="new-device.html?state=recover">Forgot your password?</a>
+        <a href="new-device.html">Sign out</a>
+      </div>
+    </form>
+  </div>
+</main>
+<script>
+document.addEventListener('DOMContentLoaded', () => {
+  const form = document.getElementById('unlock');
+  const password = document.getElementById('password');
+  const submit = document.getElementById('submit');
+  const biometric = document.getElementById('biometric');
+  const mark = document.getElementById('mark');
+  const wait = document.getElementById('wait');
+  let timer, attempts = 0;
+
+  Kit.onState(state => {
+    clearInterval(timer);
+    if (state === 'biometric' && !Kit.platform().biometric) return Kit.setState('locked');
+    const busy = state === 'unlocking';
+    const limited = state === 'limited';
+    password.disabled = busy || limited;
+    password.toggleAttribute('aria-invalid', state === 'wrong');
+    if (state === 'wrong') password.setAttribute('aria-invalid', 'true');
+    submit.disabled = limited;
+    submit.setAttribute('aria-busy', String(busy));
+    submit.replaceChildren(...(busy ? [Kit.h('span', { class: 'spinner' }), 'Unlocking'] : ['Unlock']));
+    const platform = Kit.platform();
+    biometric.hidden = !platform.biometric;
+    biometric.disabled = busy || limited;
+    biometric.setAttribute('aria-busy', String(state === 'biometric'));
+    if (platform.biometric) {
+      biometric.replaceChildren(...(state === 'biometric' ? [Kit.h('span', { class: 'spinner' }), Kit.h('span', { text: 'Waiting for ' + platform.biometric })] : [Kit.icon(platform.glyph), Kit.h('span', { text: 'Unlock with ' + platform.biometric })]));
+      document.getElementById('biometric-prompt').textContent = platform.prompt + ' You can still type your password.';
+    }
+    mark.toggleAttribute('data-open', busy);
+    if (limited) {
+      let left = 30;
+      wait.textContent = '0:30';
+      if (!Kit.frozen) timer = setInterval(() => {
+        left -= 1;
+        wait.textContent = '0:' + String(left).padStart(2, '0');
+        if (left <= 0) Kit.setState('locked');
+      }, 1000);
+    }
+    if (state === 'wrong') password.select();
+  });
+
+  form.addEventListener('submit', event => {
+    event.preventDefault();
+    if (password.value === 'correct') {
+      Kit.setState('unlocking');
+      setTimeout(() => { location.href = 'desktop-vault.html'; }, 1400);
+    } else {
+      attempts += 1;
+      Kit.setState(attempts >= 5 ? 'limited' : 'wrong');
+      if (attempts >= 5) attempts = 0;
+    }
+  });
+
+  password.addEventListener('input', () => { if (Kit.state === 'wrong') Kit.setState('locked'); });
+  biometric.addEventListener('click', () => Kit.setState(Kit.state === 'biometric' ? 'locked' : 'biometric'));
+});
+</script>
+</body>
+</html>

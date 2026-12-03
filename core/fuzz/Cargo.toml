@@ -1,0 +1,202 @@
+[package]
+name = "obsidian-fuzz"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+obsidian-account = { version = "0.0.0", path = "../crates/obsidian-account" }
+obsidian-crypto = { version = "0.0.0", path = "../crates/obsidian-crypto" }
+obsidian-generator = { version = "0.0.0", path = "../crates/obsidian-generator" }
+obsidian-import = { version = "0.0.0", path = "../crates/obsidian-import" }
+obsidian-keys = { version = "0.0.0", path = "../crates/obsidian-keys" }
+obsidian-model = { version = "0.0.0", path = "../crates/obsidian-model" }
+obsidian-otp = { version = "0.0.0", path = "../crates/obsidian-otp" }
+obsidian-sync = { version = "0.0.0", path = "../crates/obsidian-sync" }
+obsidian-vault = { version = "0.0.0", path = "../crates/obsidian-vault", features = ["fuzzing"] }
+libfuzzer-sys = "0.4.13"
+clap = { version = "4.6.10", features = ["derive"] }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+zeroize = "1.9.2"
+
+[workspace]
+members = ["."]
+
+[[bin]]
+name = "otpauth_parse"
+path = "fuzz_targets/otpauth_parse.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "envelope_decode"
+path = "fuzz_targets/envelope_decode.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "backup_decode"
+path = "fuzz_targets/backup_decode.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "commit_decode"
+path = "fuzz_targets/commit_decode.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "registry_entry_decode"
+path = "fuzz_targets/registry_entry_decode.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "contents_decode"
+path = "fuzz_targets/contents_decode.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "recovery_key_parse"
+path = "fuzz_targets/recovery_key_parse.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "restore_preview"
+path = "fuzz_targets/restore_preview.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "store_unlock"
+path = "fuzz_targets/store_unlock.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "slot_decode"
+path = "fuzz_targets/slot_decode.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "password_rules"
+path = "fuzz_targets/password_rules.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "import_parse"
+path = "fuzz_targets/import_parse.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "secret_key_parse"
+path = "fuzz_targets/secret_key_parse.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "recovery_kit_parse"
+path = "fuzz_targets/recovery_kit_parse.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "root_slot_decode"
+path = "fuzz_targets/root_slot_decode.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "opaque_server_messages"
+path = "fuzz_targets/opaque_server_messages.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "sync_message_decode"
+path = "fuzz_targets/sync_message_decode.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "generator_options"
+path = "fuzz_targets/generator_options.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "strength_score"
+path = "fuzz_targets/strength_score.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "relay_request"
+path = "fuzz_targets/relay_request.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "model_item_decode"
+path = "fuzz_targets/model_item_decode.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "keys_share_decode"
+path = "fuzz_targets/keys_share_decode.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "keys_directory_decode"
+path = "fuzz_targets/keys_directory_decode.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "keys_wrapped_decode"
+path = "fuzz_targets/keys_wrapped_decode.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "cli_agent_request"
+path = "fuzz_targets/cli_agent_request.rs"
+test = false
+doc = false
+bench = false

@@ -1,0 +1,98 @@
+checks accounts 2
+checks audit_log 5
+checks devices 4
+checks sync_accounts 5
+checks sync_commits 2
+checks sync_devices 3
+checks sync_mailboxes 3
+checks sync_records 9
+checks sync_registry_entries 1
+checks sync_vaults 3
+column accounts.created_at int not-null
+column accounts.id bytes not-null
+column accounts.opaque_record bytes not-null
+column accounts.recovery_slot bytes not-null
+column accounts.server_slot bytes not-null
+column accounts.stretching_profile text not-null
+column audit_log.account_id bytes null
+column audit_log.at int not-null
+column audit_log.device_id bytes null
+column audit_log.event text not-null
+column audit_log.hash bytes not-null
+column audit_log.prev_hash bytes not-null
+column audit_log.seq int not-null
+column devices.account_id bytes not-null
+column devices.created_at int not-null
+column devices.id bytes not-null
+column devices.kind text not-null
+column devices.revoked_at int null
+column devices.signing_key bytes not-null
+column devices.status text not-null
+column sync_accounts.created_at int not-null
+column sync_accounts.id bytes not-null
+column sync_accounts.owner_id bytes not-null
+column sync_accounts.quota_bytes int not-null
+column sync_accounts.registry_hash bytes not-null
+column sync_accounts.registry_seq int not-null
+column sync_accounts.used_bytes int not-null
+column sync_commits.account_id bytes not-null
+column sync_commits.body bytes not-null
+column sync_commits.hash bytes not-null
+column sync_commits.seq int not-null
+column sync_commits.vault_id bytes not-null
+column sync_devices.account_id bytes not-null
+column sync_devices.active int not-null
+column sync_devices.device_id bytes not-null
+column sync_devices.signing_key bytes not-null
+column sync_mailboxes.account_id bytes not-null
+column sync_mailboxes.blob bytes null
+column sync_mailboxes.consumed_at int null
+column sync_mailboxes.device_id bytes not-null
+column sync_mailboxes.expires_at int not-null
+column sync_mailboxes.id bytes not-null
+column sync_mailboxes.read_secret_hash bytes not-null
+column sync_records.account_id bytes not-null
+column sync_records.changed_seq int not-null
+column sync_records.envelope bytes null
+column sync_records.envelope_hash bytes null
+column sync_records.item_id bytes not-null
+column sync_records.key_hash bytes null
+column sync_records.size int not-null
+column sync_records.vault_id bytes not-null
+column sync_records.version int not-null
+column sync_records.wrapped_key bytes null
+column sync_registry_entries.account_id bytes not-null
+column sync_registry_entries.entry bytes not-null
+column sync_registry_entries.seq int not-null
+column sync_vaults.account_id bytes not-null
+column sync_vaults.created_at int not-null
+column sync_vaults.deleted_at int null
+column sync_vaults.head_hash bytes not-null
+column sync_vaults.head_seq int not-null
+column sync_vaults.vault_id bytes not-null
+fk devices (account_id) -> accounts (id)
+fk sync_accounts (owner_id) -> accounts (id)
+fk sync_commits (account_id,vault_id) -> sync_vaults (account_id,vault_id)
+fk sync_devices (account_id) -> sync_accounts (id)
+fk sync_mailboxes (account_id) -> sync_accounts (id)
+fk sync_records (account_id,vault_id) -> sync_vaults (account_id,vault_id)
+fk sync_registry_entries (account_id) -> sync_accounts (id)
+fk sync_vaults (account_id) -> sync_accounts (id)
+index devices (account_id)
+index sync_records (account_id,vault_id,changed_seq)
+migration 1 accounts devices audit
+migration 2 sync
+pk accounts (id)
+pk audit_log (seq)
+pk devices (id)
+pk sync_accounts (id)
+pk sync_commits (account_id,vault_id,seq)
+pk sync_devices (account_id,device_id)
+pk sync_mailboxes (id)
+pk sync_records (account_id,vault_id,item_id)
+pk sync_registry_entries (account_id,seq)
+pk sync_vaults (account_id,vault_id)
+unique audit_log (hash)
+unique audit_log (prev_hash)
+unique devices (signing_key)
+unique sync_accounts (owner_id)

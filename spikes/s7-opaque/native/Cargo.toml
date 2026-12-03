@@ -1,0 +1,9 @@
+[package]
+name = "s7-native"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+s7-wasm = { path = "../wasm" }
+ureq = { version = "=3.5.2", default-features = false }

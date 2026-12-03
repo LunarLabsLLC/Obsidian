@@ -1,0 +1,155 @@
+<!doctype html>
+<html lang="en" data-density="compact">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Browser extension · Obsidian prototype</title>
+<meta name="description" content="Browser extension prototype for Obsidian: toolbar popup, inline autofill menu and save prompt shown over a sample third-party page.">
+<link rel="icon" href="../../assets/brand/favicon.svg">
+<link rel="stylesheet" href="../tokens/tokens.css">
+<link rel="stylesheet" href="shared/base.css">
+<link rel="stylesheet" href="shared/extension.css">
+<script src="shared/icons.js"></script>
+<script src="shared/kit.js"></script>
+</head>
+<body data-proto="Browser extension" data-states="inline:Inline menu,inline-locked:Inline menu · locked,inline-none:Inline menu · no saved login,new-password:Inline menu · new password,save:Save prompt,update:Update prompt,save-locked:Save prompt · locked,save-expired:Save prompt · unlock window ended,popup:Popup,popup-subdomain:Popup · another address on the same site,popup-locked:Popup · locked,popup-locked-save:Popup · locked with a login waiting,popup-search:Popup · search,popup-no-results:Popup · no results,popup-no-match:Popup · no login for site,popup-detail:Popup · item detail,popup-mismatch:Popup · item for another site,popup-generator:Popup · generator">
+<div class="proto-root browser">
+  <div class="browser__chrome" role="region" aria-label="Sample browser toolbar">
+    <span aria-hidden="true"><i data-icon="chevron.left"></i></span>
+    <span aria-hidden="true"><i data-icon="chevron.right"></i></span>
+    <div class="browser__address"><i data-icon="action.lock" data-size="14"></i><span class="truncate">https://<strong id="address"></strong>/</span></div>
+    <button type="button" class="icon-btn browser__ext" id="ext" aria-label="Obsidian" aria-pressed="false" data-tip="start"><i data-mark="16"></i></button>
+  </div>
+
+  <main class="browser__view" id="view">
+    <h1 class="sr-only">Browser extension prototype</h1>
+    <form class="site" id="site" novalidate>
+      <h2 id="site-title"></h2>
+      <p id="site-lead"></p>
+      <div id="site-fields">
+        <label for="site-user">Email address</label>
+        <input id="site-user" type="text" autocomplete="off" spellcheck="false">
+        <label for="site-pass" id="site-pass-label">Password</label>
+        <input id="site-pass" type="password" autocomplete="off">
+        <button type="submit" id="site-submit">Sign in</button>
+      </div>
+    </form>
+
+    <button type="button" class="site__marker" id="marker" aria-label="Obsidian autofill" aria-expanded="false" hidden><i data-mark="16"></i></button>
+    <iframe class="browser__inpage" id="inline" data-autoheight title="Obsidian autofill menu" hidden></iframe>
+    <iframe class="browser__inpage browser__inpage--prompt" id="prompt" data-autoheight title="Obsidian save prompt" hidden></iframe>
+    <iframe class="browser__popup" id="popup" title="Obsidian popup" hidden></iframe>
+
+    <p class="proto-note browser__caption"><strong>Sample third-party page.</strong><span>The menu, the prompt and the popup are separate documents in extension frames. The page gets a marker and an empty frame to position, and no credential is drawn in the page itself.</span></p>
+  </main>
+</div>
+<script>
+document.addEventListener('DOMContentLoaded', () => {
+  const $ = id => document.getElementById(id);
+  const inline = $('inline'), prompt = $('prompt'), popup = $('popup'), marker = $('marker');
+  const user = $('site-user'), pass = $('site-pass');
+  const SITES = {
+    mail: { host: 'mail.example.com', title: 'Example Mail', lead: 'Sign in to read your messages.', submit: 'Sign in', pass: 'Password' },
+    docs: { host: 'docs.example.org', title: 'Example Docs', lead: 'Sign in to open your documents.', submit: 'Sign in', pass: 'Password' },
+    signup: { host: 'mail.example.com', title: 'Create your Example Mail account', lead: 'Pick an address and a password.', submit: 'Create account', pass: 'Choose a password' },
+    inbox: { host: 'mail.example.com', title: 'Inbox', lead: 'You are signed in. No new messages.' }
+  };
+  const VIEWS = {
+    inline: { inline: 'matches' },
+    'inline-locked': { inline: 'locked' },
+    'inline-none': { inline: 'none', site: 'docs' },
+    'new-password': { inline: 'new-password', site: 'signup', field: pass },
+    save: { prompt: 'save', site: 'inbox' },
+    update: { prompt: 'update', site: 'inbox' },
+    'save-locked': { prompt: 'locked', site: 'inbox' },
+    'save-expired': { prompt: 'expired', site: 'inbox' },
+    'popup-locked-save': { popup: 'locked-save', site: 'inbox' },
+    'popup-subdomain': { popup: 'subdomain' },
+    popup: { popup: 'suggestions' },
+    'popup-locked': { popup: 'locked' },
+    'popup-search': { popup: 'search' },
+    'popup-no-results': { popup: 'no-results' },
+    'popup-no-match': { popup: 'no-match', site: 'docs' },
+    'popup-detail': { popup: 'detail' },
+    'popup-mismatch': { popup: 'mismatch' },
+    'popup-generator': { popup: 'generator' }
+  };
+  let field = user;
+
+  function load(frame, page, state) {
+    frame.hidden = !state;
+    if (!state) return;
+    const src = `${page}?state=${state}${Kit.frozen ? '&freeze' : ''}`;
+    if (frame.dataset.page === src) return;
+    frame.dataset.page = src;
+    frame.src = src;
+  }
+
+  function place() {
+    marker.style.top = field.offsetTop + 6 + 'px';
+    marker.style.left = field.offsetLeft + field.offsetWidth - 34 + 'px';
+    inline.style.top = field.offsetTop + field.offsetHeight + 4 + 'px';
+    inline.style.left = field.offsetLeft + 'px';
+  }
+
+  function closeInline(refocus) {
+    inline.hidden = true;
+    marker.setAttribute('aria-expanded', 'false');
+    if (refocus) field.focus();
+  }
+
+  Kit.onState(state => {
+    const view = VIEWS[state];
+    const site = SITES[view.site || 'mail'];
+    $('address').textContent = site.host;
+    $('site-title').textContent = site.title;
+    $('site-lead').textContent = site.lead;
+    $('site-fields').hidden = !site.submit;
+    $('site-submit').textContent = site.submit || '';
+    $('site-pass-label').textContent = site.pass || '';
+    user.value = view.site === 'signup' ? 'mara.second' : '';
+    pass.value = '';
+    field = view.field || user;
+    marker.hidden = !site.submit;
+    marker.setAttribute('aria-expanded', String(Boolean(view.inline)));
+    $('ext').setAttribute('aria-pressed', String(Boolean(view.popup)));
+    load(inline, 'extension-inline-menu.html', view.inline);
+    load(prompt, 'extension-save-prompt.html', view.prompt);
+    load(popup, 'extension-popup.html', view.popup);
+    place();
+  });
+
+  addEventListener('resize', place);
+  for (const input of [user, pass]) {
+    input.addEventListener('focus', () => { field = input; place(); });
+    input.addEventListener('keydown', event => {
+      if (event.key === 'ArrowDown' && !inline.hidden) { event.preventDefault(); inline.contentWindow.postMessage({ obsidianInlineFocus: true }, '*'); inline.contentWindow.focus(); }
+      else if (event.key === 'ArrowDown') { event.preventDefault(); Kit.setState(input === pass && Kit.state === 'new-password' ? 'new-password' : Kit.state.startsWith('inline') ? Kit.state : 'inline'); }
+      else if (event.key === 'Escape') closeInline(false);
+    });
+  }
+
+  marker.addEventListener('click', () => {
+    if (!inline.hidden) return closeInline(true);
+    Kit.setState(Kit.state.startsWith('inline') || Kit.state === 'new-password' ? Kit.state : 'inline');
+  });
+  $('ext').addEventListener('click', () => Kit.setState(popup.hidden ? 'popup' : 'inline'));
+  $('site').addEventListener('submit', event => { event.preventDefault(); Kit.setState(Kit.state === 'new-password' ? 'save' : 'update'); });
+  $('site').addEventListener('pointerdown', () => { if (!popup.hidden) { popup.hidden = true; $('ext').setAttribute('aria-pressed', 'false'); } });
+
+  addEventListener('message', event => {
+    const message = event.data?.obsidianInline;
+    if (!message) return;
+    if (message.open) Kit.setState({ locked: 'popup-locked', 'locked-save': 'popup-locked-save', search: 'popup-search', 'no-match': 'popup-no-match', detail: 'popup-detail' }[message.open] || 'popup');
+    else if (message.close) { prompt.hidden = true; closeInline(event.source === inline.contentWindow); }
+    else {
+      if (message.fill) user.value = message.fill;
+      pass.value = 'demo-not-real';
+      closeInline(true);
+      Kit.announce(message.fill ? 'Filled ' + message.fill : 'Password filled');
+    }
+  });
+});
+</script>
+</body>
+</html>

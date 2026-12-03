@@ -1,0 +1,466 @@
+import hashlib
+import hmac
+import importlib.util
+import json
+import sys
+from pathlib import Path
+
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
+from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey, X25519PublicKey
+from cryptography.hazmat.primitives.ciphers import Cipher, algorithms
+from cryptography.hazmat.primitives.ciphers.aead import ChaCha20Poly1305
+
+TOOLS = Path(__file__).resolve().parent
+VECTORS = TOOLS.parent / "vectors" / "vault"
+spec = importlib.util.spec_from_file_location("check_vectors", TOOLS / "check_vectors.py")
+check_vectors = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(check_vectors)
+decode = check_vectors.decode
+
+failures = []
+
+
+def expect(name, ok):
+    if not ok:
+        failures.append(name)
+
+
+def raw(key):
+    return key.public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
+
+
+def subkey(root, label):
+    prk = hmac.new(bytes(32), root, hashlib.sha256).digest()
+    return hmac.new(prk, label + b"\x01", hashlib.sha256).digest()
+
+
+def verifies(public, signature, message):
+    try:
+        Ed25519PublicKey.from_public_bytes(public).verify(signature, message)
+        return True
+    except Exception:
+        return False
+
+
+def check_registry():
+    vectors = json.loads((VECTORS / "registry.json").read_text())
+    keys = vectors["keys"]
+    devices = {}
+    for name, byte in (("first", 0x11), ("second", 0x22), ("third", 0x33), ("fourth", 0x44)):
+        signing = Ed25519PrivateKey.from_private_bytes(bytes.fromhex(keys[name]["seed_hex"]))
+        expect(f"registry: {name} public key", raw(signing.public_key()).hex() == keys[name]["public_hex"])
+        dek = X25519PrivateKey.from_private_bytes(bytes.fromhex(keys[name]["dek_seed_hex"]))
+        expect(f"registry: {name} dek", raw(dek.public_key()).hex() == keys[name]["dek_public_hex"])
+        devices[bytes([byte] * 16)] = raw(signing.public_key())
+    recoveries = {}
+    for name in ("recovery", "next_recovery"):
+        recovery_key = bytes.fromhex(keys[name]["recovery_key_hex"])
+        public = raw(Ed25519PrivateKey.from_private_bytes(subkey(recovery_key, b"obsidian/v1/recovery-sign")).public_key())
+        expect(f"registry: {name} public key", public.hex() == keys[name]["public_hex"])
+        recoveries[bytes.fromhex(keys[name]["recovery_id_hex"])] = public
+    uek = X25519PrivateKey.from_private_bytes(bytes.fromhex(keys["uek"]["seed_hex"]))
+    expect("registry: uek public key", raw(uek.public_key()).hex() == keys["uek"]["public_hex"])
+    ask = Ed25519PrivateKey.from_private_bytes(bytes.fromhex(keys["ask"]["seed_hex"]))
+    expect("registry: ask public key", raw(ask.public_key()).hex() == keys["ask"]["public_hex"])
+    receipt = Ed25519PrivateKey.from_private_bytes(bytes.fromhex(keys["receipt"]["seed_hex"]))
+    expect("registry: receipt public key", raw(receipt.public_key()).hex() == keys["receipt"]["public_hex"])
+    for entry in vectors["entries"]:
+        body = bytes.fromhex(entry["body_hex"])
+        expect(f"registry: {entry['name']}: hash", hashlib.sha256(body).hexdigest() == entry["hash_hex"])
+        fields = decode(body)
+        signer = fields["signer"]
+        signers = [devices[signer["device"]] if "device" in signer else recoveries[signer["recovery"]]]
+        if fields["type"] == "replace-device":
+            signers.append(devices[fields["body"]["old"]])
+        elif fields["type"] in ("genesis", "set-recovery") and "recovery" in fields["body"]:
+            signers.append(fields["body"]["recovery"]["sign_pub"])
+        signatures = [bytes.fromhex(signature) for signature in entry["signatures_hex"]]
+        expect(f"registry: {entry['name']}: signature count", len(signatures) == len(signers))
+        for public, signature in zip(signers, signatures):
+            expect(f"registry: {entry['name']}: signature", verifies(public, signature, b"obsidian/v1/registry-entry" + body))
+
+
+def check_receipts():
+    vectors = json.loads((VECTORS / "receipt.json").read_text())
+    signing = Ed25519PrivateKey.from_private_bytes(bytes.fromhex(vectors["receipt_seed_hex"]))
+    public = raw(signing.public_key())
+    expect("receipt public key", public.hex() == vectors["receipt_public_hex"])
+    body = bytes.fromhex(vectors["body_hex"])
+    expect(
+        "receipt signature",
+        verifies(public, bytes.fromhex(vectors["signature_hex"]), b"obsidian/v1/server-receipt" + body),
+    )
+    other = next(failure for failure in vectors["failures"] if failure["name"] == "signed by another key")
+    opened = decode(bytes.fromhex(other["receipt_hex"]))
+    expect(
+        "receipt signed by another key",
+        not verifies(public, opened["sig"], b"obsidian/v1/server-receipt" + opened["body"]),
+    )
+
+
+def check_commits():
+    vectors = json.loads((VECTORS / "commit.json").read_text())
+    signers = {}
+    for signer in vectors["signers"]:
+        signing = Ed25519PrivateKey.from_private_bytes(bytes.fromhex(signer["seed_hex"]))
+        expect(f"commit: {signer['device_id_hex']} public key", raw(signing.public_key()).hex() == signer["public_hex"])
+        signers[bytes.fromhex(signer["device_id_hex"])] = raw(signing.public_key())
+    for commit in vectors["commits"]:
+        body = bytes.fromhex(commit["body_hex"])
+        expect(f"commit: {commit['name']}: hash", hashlib.sha256(body).hexdigest() == commit["hash_hex"])
+        public = signers[decode(body)["device"]]
+        expect(f"commit: {commit['name']}: signature",
+               verifies(public, bytes.fromhex(commit["signature_hex"]), b"obsidian/v1/vault-commit" + body))
+    vault = bytes.fromhex(vectors["vault_id_hex"])
+    account = bytes.fromhex(vectors["account_id_hex"])
+    keys = {}
+    for at, epoch, user_key, expected in ((0, 0, "user_key_hex", "vault_key_hex"),
+                                          (2, 1, "rekey_user_key_hex", "rekey_vault_key_hex")):
+        wrapped = decode(decode(bytes.fromhex(vectors["commits"][at]["body_hex"]))["vault_key"])
+        wrapping = subkey(bytes.fromhex(vectors[user_key]), b"obsidian/v1/key-wrap")
+        aad = check_vectors.vault_key_aad(vault, account, epoch)
+        opened = xchacha_open(wrapping, wrapped["nonce"], wrapped["ct"], aad)
+        expect(f"commit: epoch {epoch} vault key opens", opened is not None and opened.hex() == vectors[expected])
+        expect(f"commit: epoch {epoch} vault key refuses another account",
+               xchacha_open(wrapping, wrapped["nonce"], wrapped["ct"],
+                            check_vectors.vault_key_aad(vault, bytes(16), epoch)) is None)
+        keys[epoch] = bytes.fromhex(vectors[expected])
+    for commit in vectors["commits"]:
+        body = decode(bytes.fromhex(commit["body_hex"]))
+        manifest = subkey(keys[body["epoch"]], b"obsidian/v1/vault-manifest")
+        meta = xchacha_open(manifest, body["meta"]["nonce"], body["meta"]["ct"],
+                            check_vectors.meta_aad(vault, body["kind"]))
+        expect(f"commit: {commit['name']}: meta opens with the epoch's vault key", meta is not None)
+
+
+def labeled_extract(salt, label, ikm, suite):
+    return hmac.new(salt or bytes(32), b"HPKE-v1" + suite + label + ikm, hashlib.sha256).digest()
+
+
+def labeled_expand(prk, label, info, length, suite):
+    labeled = length.to_bytes(2, "big") + b"HPKE-v1" + suite + label + info
+    output, block, counter = b"", b"", 1
+    while len(output) < length:
+        block = hmac.new(prk, block + labeled + bytes([counter]), hashlib.sha256).digest()
+        output += block
+        counter += 1
+    return output[:length]
+
+
+def check_recovery_blob():
+    vectors = json.loads((VECTORS / "recovery-blob.json").read_text())
+    recovery_key = bytes.fromhex(vectors["recovery_key_hex"])
+    seal = X25519PrivateKey.from_private_bytes(subkey(recovery_key, b"obsidian/v1/recovery-seal"))
+    expect("recovery blob: opens to the user key", hpke_open(seal, vectors) == vectors["user_key_hex"])
+
+
+def check_rotation_blob():
+    vectors = json.loads((VECTORS / "rotation-blob.json").read_text())
+    dek = X25519PrivateKey.from_private_bytes(bytes.fromhex(vectors["dek_seed_hex"]))
+    expect("rotation blob: opens to the user key", hpke_open(dek, vectors) == vectors["user_key_hex"])
+
+
+def hpke_open_raw(seal, blob_hex, info, aad_hex):
+    blob = decode(bytes.fromhex(blob_hex))
+    kem = b"KEM" + (0x0020).to_bytes(2, "big")
+    suite = b"HPKE" + (0x0020).to_bytes(2, "big") + (0x0001).to_bytes(2, "big") + (0x0003).to_bytes(2, "big")
+    shared = seal.exchange(X25519PublicKey.from_public_bytes(blob["enc"]))
+    eae = labeled_extract(b"", b"eae_prk", shared, kem)
+    secret = labeled_expand(eae, b"shared_secret", blob["enc"] + raw(seal.public_key()), 32, kem)
+    context = (bytes([0]) + labeled_extract(b"", b"psk_id_hash", b"", suite)
+               + labeled_extract(b"", b"info_hash", info.encode(), suite))
+    schedule = labeled_extract(secret, b"secret", b"", suite)
+    key = labeled_expand(schedule, b"key", context, 32, suite)
+    nonce = labeled_expand(schedule, b"base_nonce", context, 12, suite)
+    try:
+        return ChaCha20Poly1305(key).decrypt(nonce, blob["ct"], bytes.fromhex(aad_hex)).hex()
+    except Exception:
+        return ""
+
+
+def hpke_open(seal, vectors):
+    return hpke_open_raw(seal, vectors["blob_hex"], vectors["info"], vectors["aad_hex"])
+
+
+SYNC_VECTORS = TOOLS.parent / "vectors" / "sync"
+
+
+def b64url_decode(part):
+    import base64
+    padded = part + "=" * ((4 - len(part) % 4) % 4)
+    return base64.urlsafe_b64decode(padded.encode("ascii"))
+
+
+def check_sync_request_proof():
+    vectors = json.loads((SYNC_VECTORS / "request-proof.json").read_text())
+    label = vectors["label"].encode()
+    device_pub = raw(Ed25519PrivateKey.from_private_bytes(bytes.fromhex(vectors["keys"]["device"]["seed_hex"])).public_key())
+    expect("sync request-proof: device public key", device_pub.hex() == vectors["keys"]["device"]["public_hex"])
+    other_pub = raw(Ed25519PrivateKey.from_private_bytes(bytes.fromhex(vectors["keys"]["other"]["seed_hex"])).public_key())
+    expect("sync request-proof: other public key", other_pub.hex() == vectors["keys"]["other"]["public_hex"])
+    for case in vectors["cases"]:
+        body = bytes.fromhex(case["body_cbor_hex"])
+        sig = bytes.fromhex(case["signature_hex"])
+        expect(f"sync request-proof: {case['name']}: signature", verifies(device_pub, sig, label + body))
+    for failure in vectors["failures"]:
+        if failure["error"] == "tampered":
+            body_part, sig_part = failure["header"].split(".")
+            body = b64url_decode(body_part)
+            sig = b64url_decode(sig_part)
+            expect(f"sync request-proof failure: {failure['name']}", not verifies(device_pub, sig, label + body))
+
+
+def check_sync_recovery_proof():
+    vectors = json.loads((SYNC_VECTORS / "recovery-proof.json").read_text())
+    label = vectors["label"].encode()
+    rk = bytes.fromhex(vectors["recovery_key_hex"])
+    pub = raw(Ed25519PrivateKey.from_private_bytes(subkey(rk, b"obsidian/v1/recovery-sign")).public_key())
+    expect("sync recovery-proof: recovery public key", pub.hex() == vectors["recovery_sign_public_hex"])
+    expect("sync recovery-proof: recovery id", subkey(rk, b"obsidian/v1/recovery-id").hex() == vectors["recovery_id_hex"])
+    other_pub = raw(Ed25519PrivateKey.from_private_bytes(bytes.fromhex(vectors["other_key"]["seed_hex"])).public_key())
+    expect("sync recovery-proof: other public key", other_pub.hex() == vectors["other_key"]["public_hex"])
+    for case in vectors["cases"]:
+        body = bytes.fromhex(case["body_cbor_hex"])
+        sig = bytes.fromhex(case["signature_hex"])
+        expect(f"sync recovery-proof: {case['name']}: signature", verifies(pub, sig, label + body))
+    for failure in vectors["failures"]:
+        if failure["error"] == "tampered":
+            body_part, sig_part = failure["header"].split(".")
+            body = b64url_decode(body_part)
+            sig = b64url_decode(sig_part)
+            expect(f"sync recovery-proof failure: {failure['name']}", not verifies(pub, sig, label + body))
+
+
+def check_sync_pairing():
+    vectors = json.loads((SYNC_VECTORS / "pairing.json").read_text())
+    keys = vectors["keys"]
+    dek = X25519PrivateKey.from_private_bytes(bytes.fromhex(keys["dek"]["seed_hex"]))
+    other_dek = X25519PrivateKey.from_private_bytes(bytes.fromhex(keys["other_dek"]["seed_hex"]))
+    dsk = Ed25519PrivateKey.from_private_bytes(bytes.fromhex(keys["dsk"]["seed_hex"]))
+    receipt = Ed25519PrivateKey.from_private_bytes(bytes.fromhex(keys["receipt"]["seed_hex"]))
+    expect("sync pairing: dek public key", raw(dek.public_key()).hex() == keys["dek"]["public_hex"])
+    expect("sync pairing: other_dek public key", raw(other_dek.public_key()).hex() == keys["other_dek"]["public_hex"])
+    expect("sync pairing: dsk public key", raw(dsk.public_key()).hex() == keys["dsk"]["public_hex"])
+    expect("sync pairing: receipt public key", raw(receipt.public_key()).hex() == keys["receipt"]["public_hex"])
+
+    opened = hpke_open_raw(dek, vectors["sealed_hex"], vectors["info"], vectors["qr"]["aad_hex"])
+    expect("sync pairing: hpke open matches payload", opened == vectors["payload"]["cbor_hex"])
+    expect("sync pairing: wrong dek fails", hpke_open_raw(other_dek, vectors["sealed_hex"], vectors["info"], vectors["qr"]["aad_hex"]) == "")
+    expect("sync pairing: offline aad fails", hpke_open_raw(dek, vectors["sealed_hex"], vectors["info"], vectors["offline_qr"]["aad_hex"]) == "")
+
+    receipt_raw = decode(bytes.fromhex(vectors["payload"]["receipts_hex"][0]))
+    expect(
+        "sync pairing: embedded receipt verifies",
+        verifies(raw(receipt.public_key()), receipt_raw["sig"], b"obsidian/v1/server-receipt" + receipt_raw["body"]),
+    )
+
+
+def check_ed25519_edge_cases():
+    vectors = json.loads((SYNC_VECTORS / "ed25519-edge-cases.json").read_text())
+    message = bytes.fromhex(vectors["message_hex"])
+    control = vectors["control"]
+    control_pub = raw(Ed25519PrivateKey.from_private_bytes(bytes.fromhex(control["seed_hex"])).public_key())
+    expect("ed25519 edge cases: control public key", control_pub.hex() == control["public_hex"])
+    expect("ed25519 edge cases: control signature", verifies(control_pub, bytes.fromhex(control["signature_hex"]), message))
+
+    p = (1 << 255) - 19
+    l_order = (1 << 252) + 27742317777372353535851937790883648493
+    d = (-121665 * pow(121666, p - 2, p)) % p
+    i_const = pow(2, (p - 1) // 4, p)
+
+    def ed_add(pt1, pt2):
+        x1, y1 = pt1
+        x2, y2 = pt2
+        x1x2 = (x1 * x2) % p
+        y1y2 = (y1 * y2) % p
+        dxxyy = (d * x1x2 * y1y2) % p
+        x3 = ((x1 * y2 + y1 * x2) * pow((1 + dxxyy) % p, p - 2, p)) % p
+        y3 = ((y1y2 + x1x2) * pow((1 - dxxyy) % p, p - 2, p)) % p
+        return (x3, y3)
+
+    def ed_mul(pt, scalar):
+        res = (0, 1)
+        cur = pt
+        while scalar > 0:
+            if scalar & 1:
+                res = ed_add(res, cur)
+            cur = ed_add(cur, cur)
+            scalar >>= 1
+        return res
+
+    def decode_point(raw_bytes):
+        y = int.from_bytes(raw_bytes, "little") & ((1 << 255) - 1)
+        sign = raw_bytes[31] >> 7
+        if y >= p:
+            return None
+        y2 = (y * y) % p
+        u = (y2 - 1) % p
+        v = (d * y2 + 1) % p
+        x2 = (u * pow(v, p - 2, p)) % p
+        x = pow(x2, (p + 3) // 8, p)
+        if (x * x - x2) % p != 0:
+            x = (x * i_const) % p
+        if (x * x - x2) % p != 0:
+            return None
+        if x == 0 and sign == 1:
+            return None
+        if (x & 1) != sign:
+            x = (p - x) % p
+        return (x, y)
+
+    by = (4 * pow(5, p - 2, p)) % p
+    bx = 15112221349535400772501151409588531511454012693041857206046113283949847762202
+    base_pt = (bx, by)
+    identity = (0, 1)
+
+    small_order_keys = set()
+    for failure in vectors["failures"]:
+        cat = failure["category"]
+        name = f"ed25519 edge case: {failure['name']}"
+        pub_bytes = bytes.fromhex(failure["public_hex"])
+        sig_bytes = bytes.fromhex(failure["signature_hex"])
+        r_bytes, s_bytes = sig_bytes[:32], sig_bytes[32:]
+        s_int = int.from_bytes(s_bytes, "little")
+        if cat == "small_order_public_key":
+            pt = decode_point(pub_bytes)
+            expect(name, pt is not None and ed_mul(pt, 8) == identity)
+            small_order_keys.add(pub_bytes)
+        elif cat == "small_order_r":
+            r_pt = decode_point(r_bytes)
+            expect(name, r_pt is not None and ed_mul(r_pt, 8) == identity and s_int < l_order)
+        elif cat == "non_canonical_s":
+            expect(name, s_int >= l_order)
+        elif cat == "non_canonical_r":
+            r_y = int.from_bytes(r_bytes, "little") & ((1 << 255) - 1)
+            expect(name, r_y >= p)
+        elif cat == "non_canonical_public_key":
+            a_y = int.from_bytes(pub_bytes, "little") & ((1 << 255) - 1)
+            expect(name, a_y >= p)
+        elif cat == "torsion_public_key":
+            a_pt = decode_point(pub_bytes)
+            r_pt = decode_point(r_bytes)
+            k = int.from_bytes(hashlib.sha512(r_bytes + pub_bytes + message).digest(), "little") % l_order
+            lhs = ed_mul(base_pt, s_int)
+            rhs = ed_add(r_pt, ed_mul(a_pt, k))
+            expect(name, a_pt is not None and r_pt is not None and s_int < l_order
+                   and ed_mul(lhs, 8) == ed_mul(rhs, 8) and lhs != rhs)
+        else:
+            expect(name, False)
+    expect("ed25519 edge cases: all 8 small-order public keys covered", len(small_order_keys) == 8)
+
+
+def check_sync_api():
+    vectors = json.loads((SYNC_VECTORS / "api.json").read_text())
+    receipt_key = vectors["receipt_key"]
+    pub = raw(
+        Ed25519PrivateKey.from_private_bytes(bytes.fromhex(receipt_key["seed_hex"])).public_key()
+    )
+    expect("sync api: receipt public key", pub.hex() == receipt_key["public_hex"])
+    receipt_raw = decode(bytes.fromhex(vectors["sample_receipt_hex"]))
+    expect(
+        "sync api: sample receipt verifies",
+        verifies(pub, receipt_raw["sig"], b"obsidian/v1/server-receipt" + receipt_raw["body"]),
+    )
+    for message in vectors["messages"]:
+        if message["type"] == "server_info":
+            expect(
+                f"sync api: {message['name']}: receipt_key matches",
+                message["fields"]["receipt_key_hex"] == pub.hex(),
+            )
+
+
+KEYS = TOOLS.parent / "vectors" / "keys"
+
+
+def load_keys(name):
+    return json.loads((KEYS / name).read_text())
+
+
+def hchacha20(key, nonce16):
+    block = Cipher(algorithms.ChaCha20(key, nonce16), mode=None).encryptor().update(bytes(64))
+    words = [int.from_bytes(block[at:at + 4], "little") for at in range(0, 64, 4)]
+    initial = [0x61707865, 0x3320646E, 0x79622D32, 0x6B206574]
+    initial += [int.from_bytes(key[at:at + 4], "little") for at in range(0, 32, 4)]
+    initial += [int.from_bytes(nonce16[at:at + 4], "little") for at in range(0, 16, 4)]
+    rounds = [(word - start) % (1 << 32) for word, start in zip(words, initial)]
+    return b"".join(word.to_bytes(4, "little") for word in rounds[0:4] + rounds[12:16])
+
+
+def xchacha_open(key, nonce, ciphertext, aad):
+    try:
+        return ChaCha20Poly1305(hchacha20(key, nonce[:16])).decrypt(bytes(4) + nonce[16:], ciphertext, aad)
+    except Exception:
+        return None
+
+
+def check_keys():
+    identities = load_keys("identity.json")
+    for name in ("alice", "bob"):
+        keys = identities[name]
+        uek = X25519PrivateKey.from_private_bytes(bytes.fromhex(keys["uek_seed_hex"]))
+        ask = Ed25519PrivateKey.from_private_bytes(bytes.fromhex(keys["ask_seed_hex"]))
+        expect(f"keys identity: {name}: uek", raw(uek.public_key()).hex() == keys["uek_pub_hex"])
+        expect(f"keys identity: {name}: ask", raw(ask.public_key()).hex() == keys["ask_pub_hex"])
+    directory = load_keys("directory.json")
+    first, rotated = directory["first"], directory["rotated"]
+    for name, case in (("first", first), ("rotated", rotated)):
+        entry = decode(bytes.fromhex(case["entry_hex"]))
+        body = bytes.fromhex(case["body_hex"])
+        expect(f"keys directory: {name}: signature",
+               verifies(bytes.fromhex(case["keys"]["ask_pub_hex"]), entry["sig"],
+                        directory["label"].encode() + body))
+    expect("keys directory: continuity signed by the previous key",
+           verifies(bytes.fromhex(first["keys"]["ask_pub_hex"]),
+                    decode(bytes.fromhex(rotated["entry_hex"]))["cont"],
+                    directory["continuity_label"].encode() + bytes.fromhex(rotated["body_hex"])))
+    share = load_keys("share.json")
+    grant = decode(bytes.fromhex(share["grant_hex"]))
+    expect("keys share: signature by the sender",
+           verifies(bytes.fromhex(identities["alice"]["ask_pub_hex"]), grant["sig"],
+                    share["label"].encode() + bytes.fromhex(share["body_hex"])))
+    bob = X25519PrivateKey.from_private_bytes(bytes.fromhex(identities["bob"]["uek_seed_hex"]))
+    expect("keys share: HPKE opens to the vault key",
+           hpke_open_raw(bob, share["grant_hex"], share["label"], share["aad_hex"]) == share["vault_key_hex"])
+    alice = X25519PrivateKey.from_private_bytes(bytes.fromhex(identities["alice"]["uek_seed_hex"]))
+    expect("keys share: HPKE refuses another recipient",
+           hpke_open_raw(alice, share["grant_hex"], share["label"], share["aad_hex"]) == "")
+    vault = load_keys("vault-keys.json")
+    chain = [
+        ("vault_key", vault["user_key_hex"], "obsidian/v1/key-wrap", vault["vault_key_hex"]),
+        ("item_key", vault["vault_key_hex"], "obsidian/v1/key-wrap", vault["item_key_hex"]),
+    ]
+    for name, wrapping, label, expected in chain:
+        case = vault[name]
+        wrapped = decode(bytes.fromhex(case["wrapped_hex"]))
+        opened = xchacha_open(subkey(bytes.fromhex(wrapping), label.encode()), wrapped["nonce"], wrapped["ct"],
+                              bytes.fromhex(case["aad_hex"]))
+        expect(f"keys vault: {name}: XChaCha20-Poly1305 opens", opened is not None and opened.hex() == expected)
+    record = vault["record"]
+    sealed = decode(bytes.fromhex(record["record_hex"]))
+    padded = xchacha_open(subkey(bytes.fromhex(vault["item_key_hex"]), b"obsidian/v1/item"), sealed["nonce"],
+                          sealed["ct"], bytes.fromhex(record["aad_hex"]))
+    plaintext = bytes.fromhex(record["plaintext_hex"])
+    expect("keys vault: record opens and unpads",
+           padded is not None and padded.rstrip(b"\x00") == plaintext + b"\x80" and len(padded) % 256 == 0)
+    expect("keys vault: record refuses another version",
+           xchacha_open(subkey(bytes.fromhex(vault["item_key_hex"]), b"obsidian/v1/item"), sealed["nonce"],
+                        sealed["ct"], bytes.fromhex(record["aad_hex"])[:-1] + b"\x03") is None)
+
+
+check_registry()
+check_receipts()
+check_commits()
+check_recovery_blob()
+check_rotation_blob()
+check_sync_request_proof()
+check_sync_recovery_proof()
+check_sync_pairing()
+check_sync_api()
+check_ed25519_edge_cases()
+check_keys()
+for failure in failures:
+    print(f"mismatch: {failure}", file=sys.stderr)
+if failures:
+    sys.exit(1)
+print("vault, sync and keys signatures, public keys, HPKE and XChaCha20-Poly1305 blobs and Ed25519 edge cases verify independently")

@@ -1,0 +1,277 @@
+use obsidian_crypto::{CryptoError, RecoveryKeyError};
+use obsidian_import::ImportError;
+use obsidian_otp::{SecretError, UriError};
+use obsidian_sync::session::SessionError;
+use obsidian_sync::{CounterDrift, SyncError, SyncErrorCode};
+use obsidian_vault::{EnvelopeError, VaultError};
+
+use crate::DeviceKeyError;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Error, thiserror::Error)]
+pub enum ObsidianError {
+    #[error("the vault store is locked")]
+    Locked,
+    #[error("the vault store is already unlocked")]
+    AlreadyUnlocked,
+    #[error("the vault store is busy with another operation; try again")]
+    Busy,
+    #[error("a vault store already exists at this path")]
+    AlreadyExists,
+    #[error("no vault, folder or entry has this id")]
+    NotFound,
+    #[error("the input is invalid")]
+    InvalidInput,
+    #[error("enter a valid website hostname")]
+    InvalidWebsite,
+    #[error("this website is already saved for the entry")]
+    DuplicateWebsite,
+    #[error("the entry has reached its website limit")]
+    TooManyWebsites,
+    #[error("the otpauth URI or secret is invalid")]
+    InvalidOtp,
+    #[error("the Recovery Key is mistyped")]
+    RecoveryKeyMistyped,
+    #[error("the credential does not open this vault store")]
+    WrongCredential,
+    #[error("this action needs the Recovery Key or the master password")]
+    CredentialTooWeak,
+    #[error(
+        "this device is not enrolled; unlock with the Recovery Key or pair it from an enrolled device"
+    )]
+    NotEnrolled,
+    #[error("the keystore refused the operation")]
+    DeviceKey { reason: DeviceKeyError },
+    #[error("the operation is not allowed on this item")]
+    NotAllowed,
+    #[error("no Recovery Key was created for this vault store")]
+    NoRecoveryKey,
+    #[error("no replacement Recovery Key is waiting for confirmation")]
+    NoPendingRecoveryKey,
+    #[error("the master password may have leaked; set a new one to finish the key rotation")]
+    NewPasswordRequired,
+    #[error("the data is damaged or not an Obsidian file")]
+    InvalidData,
+    #[error("the data was made by a newer version of Obsidian")]
+    Unsupported,
+    #[error("the vault data failed an integrity check")]
+    Tampered,
+    #[error("the credential was accepted but the data it opens is damaged")]
+    Damaged,
+    #[error("the password is too weak")]
+    PasswordTooWeak,
+    #[error("no restore preview with this ticket is waiting")]
+    NoPendingRestore,
+    #[error("the vault store changed after the restore preview; preview again")]
+    RestoreOutdated,
+    #[error("another session changed the vault store; unlock it again")]
+    Stale,
+    #[error("the vault storage failed")]
+    Storage,
+    #[error("this store has to rotate keys before it can be uploaded")]
+    RotationRequired,
+    #[error("this store syncs with a server; make this change over sync")]
+    SyncRequired,
+    #[error("the sync transport failed")]
+    SyncTransport,
+    #[error("the vault upload exceeds the inline sync limit")]
+    SyncUploadTooLarge,
+    #[error("the sync server returned HTTP {status}")]
+    SyncHttp { status: u16 },
+    #[error("the sync response failed an integrity check")]
+    SyncIntegrity,
+    #[error("the sync server presented a conflicting history")]
+    SyncFork,
+    #[error("the sync server or local store presented an older history")]
+    SyncRollback,
+    #[error("the server counter disagrees with the local device counter")]
+    SyncCounterDispute,
+    #[error("the sync head moved or the response is stale")]
+    SyncHeadMoved,
+    #[error("the pairing session expired")]
+    PairingExpired,
+    #[error("the pairing session was already used")]
+    PairingUsed,
+    #[error("the device enrolment may have been appended without publishing the pairing mailbox")]
+    PairingIncomplete,
+    #[error("the import file could not be read")]
+    Import { reason: ImportFailure },
+    #[error("no import preview with this ticket is waiting")]
+    NoPendingImport,
+    #[error("an internal error occurred")]
+    Internal,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum ImportFailure {
+    TooLarge,
+    TooManyItems,
+    UnknownFormat,
+    Malformed,
+    PasswordRequired,
+    WrongPassword,
+    UnsupportedKdf,
+    EncryptedUnsupported,
+    AccountEncrypted,
+}
+
+impl From<ImportError> for ObsidianError {
+    fn from(error: ImportError) -> Self {
+        Self::Import {
+            reason: match error {
+                ImportError::TooLarge => ImportFailure::TooLarge,
+                ImportError::TooManyItems => ImportFailure::TooManyItems,
+                ImportError::UnknownFormat => ImportFailure::UnknownFormat,
+                ImportError::Malformed => ImportFailure::Malformed,
+                ImportError::PasswordRequired => ImportFailure::PasswordRequired,
+                ImportError::WrongPassword => ImportFailure::WrongPassword,
+                ImportError::UnsupportedKdf => ImportFailure::UnsupportedKdf,
+                ImportError::EncryptedUnsupported => ImportFailure::EncryptedUnsupported,
+                ImportError::AccountEncrypted => ImportFailure::AccountEncrypted,
+            },
+        }
+    }
+}
+
+impl From<VaultError> for ObsidianError {
+    fn from(error: VaultError) -> Self {
+        match error {
+            VaultError::TooLarge | VaultError::InvalidField => Self::InvalidInput,
+            VaultError::Malformed | VaultError::NonCanonical => Self::InvalidData,
+            VaultError::UnsupportedVersion | VaultError::UnsupportedSuite => Self::Unsupported,
+            VaultError::Downgrade
+            | VaultError::Fork
+            | VaultError::Rollback
+            | VaultError::RetirementBelowPin
+            | VaultError::UnknownSigner
+            | VaultError::Tampered => Self::Tampered,
+            VaultError::CredentialRequired => Self::CredentialTooWeak,
+            VaultError::RotationRequired | VaultError::LinkedRotation => Self::RotationRequired,
+            VaultError::LinkedChange => Self::SyncRequired,
+            VaultError::NotEnrolled => Self::NotEnrolled,
+            VaultError::NotFound => Self::NotFound,
+            VaultError::PersonalVault
+            | VaultError::OrganisationVault
+            | VaultError::FolderDepth
+            | VaultError::Trashed
+            | VaultError::NotTrashed
+            | VaultError::RecoveryKeyUnconfirmed => Self::NotAllowed,
+            VaultError::WeakPassword => Self::PasswordTooWeak,
+            VaultError::PasswordChangeRequired => Self::NewPasswordRequired,
+            VaultError::Damaged => Self::Damaged,
+            VaultError::PreviewOutdated => Self::RestoreOutdated,
+            VaultError::NoRecoveryKey => Self::NoRecoveryKey,
+            VaultError::AlreadyExists => Self::AlreadyExists,
+            VaultError::Storage | VaultError::InsecurePermissions => Self::Storage,
+            VaultError::Stale => Self::Stale,
+            VaultError::Envelope(error) => error.into(),
+            VaultError::Crypto(error) => error.into(),
+        }
+    }
+}
+
+impl From<EnvelopeError> for ObsidianError {
+    fn from(error: EnvelopeError) -> Self {
+        match error {
+            EnvelopeError::TooLarge | EnvelopeError::Malformed | EnvelopeError::NonCanonical => {
+                Self::InvalidData
+            }
+            EnvelopeError::UnsupportedVersion | EnvelopeError::UnsupportedSuite => {
+                Self::Unsupported
+            }
+            EnvelopeError::WrongPurpose => Self::Internal,
+            EnvelopeError::Crypto(error) => error.into(),
+        }
+    }
+}
+
+impl From<CryptoError> for ObsidianError {
+    fn from(error: CryptoError) -> Self {
+        match error {
+            CryptoError::Decrypt | CryptoError::Signature => Self::WrongCredential,
+            CryptoError::DeviceKey => Self::DeviceKey {
+                reason: DeviceKeyError::Failed,
+            },
+            CryptoError::InvalidPublicKey => Self::InvalidData,
+            CryptoError::Random
+            | CryptoError::WrongPurpose
+            | CryptoError::Encrypt
+            | CryptoError::PasswordKdf => Self::Internal,
+        }
+    }
+}
+
+impl From<UriError> for ObsidianError {
+    fn from(_: UriError) -> Self {
+        Self::InvalidOtp
+    }
+}
+
+impl From<SecretError> for ObsidianError {
+    fn from(_: SecretError) -> Self {
+        Self::InvalidOtp
+    }
+}
+
+impl From<RecoveryKeyError> for ObsidianError {
+    fn from(error: RecoveryKeyError) -> Self {
+        match error {
+            RecoveryKeyError::Mistyped => Self::RecoveryKeyMistyped,
+            RecoveryKeyError::InvalidCharacter | RecoveryKeyError::InvalidLength => {
+                Self::InvalidInput
+            }
+        }
+    }
+}
+
+impl From<SessionError> for ObsidianError {
+    fn from(error: SessionError) -> Self {
+        match error {
+            SessionError::Sync(error) => error.into(),
+            SessionError::Refused {
+                code: Some(SyncErrorCode::HeadMoved | SyncErrorCode::EpochRequired),
+                ..
+            }
+            | SessionError::Contended => Self::SyncHeadMoved,
+            SessionError::Refused { status, .. } => Self::SyncHttp { status },
+            SessionError::Unreachable => Self::SyncTransport,
+        }
+    }
+}
+
+impl From<SyncError> for ObsidianError {
+    fn from(error: SyncError) -> Self {
+        match error {
+            SyncError::UploadTooLarge => Self::SyncUploadTooLarge,
+            SyncError::TooLarge | SyncError::Malformed | SyncError::NonCanonical => {
+                Self::InvalidData
+            }
+            SyncError::UnsupportedVersion | SyncError::UnsupportedSuite => Self::Unsupported,
+            SyncError::InvalidField => Self::InvalidInput,
+            SyncError::WrongCredential => Self::WrongCredential,
+            SyncError::Tampered
+            | SyncError::MissingVault
+            | SyncError::Vault(
+                VaultError::Tampered
+                | VaultError::UnknownSigner
+                | VaultError::Downgrade
+                | VaultError::RetirementBelowPin
+                | VaultError::InvalidField
+                | VaultError::Crypto(CryptoError::Decrypt | CryptoError::Signature)
+                | VaultError::Envelope(EnvelopeError::Crypto(
+                    CryptoError::Decrypt | CryptoError::Signature,
+                )),
+            )
+            | SyncError::Crypto(CryptoError::Decrypt | CryptoError::Signature) => {
+                Self::SyncIntegrity
+            }
+            SyncError::Fork | SyncError::Vault(VaultError::Fork) => Self::SyncFork,
+            SyncError::Counter(CounterDrift::RolledBack)
+            | SyncError::Vault(VaultError::Rollback) => Self::SyncRollback,
+            SyncError::Counter(_) => Self::SyncCounterDispute,
+            SyncError::Expired => Self::PairingExpired,
+            SyncError::StaleResponse | SyncError::HeadAdvanced => Self::SyncHeadMoved,
+            SyncError::Vault(error) => error.into(),
+            SyncError::Crypto(error) => error.into(),
+        }
+    }
+}

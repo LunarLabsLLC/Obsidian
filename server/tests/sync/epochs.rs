@@ -1,0 +1,254 @@
+use super::*;
+use obsidian_sync::EpochRotation;
+use obsidian_vault::{Rotation, RotationPassword, RotationRecovery};
+
+fn rotation() -> Rotation<'static> {
+    Rotation {
+        recovery: RotationRecovery::None,
+        device_key: None,
+        password: Some(RotationPassword::Account(credential())),
+    }
+}
+
+fn rotate_keys(session: &mut Session<Wire<'_>>, device: &mut Device) {
+    session
+        .rotate_keys(&mut device.client, &mut device.store, rotation(), None)
+        .unwrap();
+}
+
+fn reopen(device: &mut Device) {
+    let path = device._dir.0.join("vault.sqlite");
+    device.store = VaultStore::unlock(&path, Unlock::Account(credential())).unwrap();
+    device.client = Client::open(&device.store).unwrap();
+}
+
+fn user_key(device: &Device) -> SymmetricKey {
+    device.store.account_root_key(credential()).unwrap().0
+}
+
+fn titles(device: &Device) -> Vec<String> {
+    snapshot(device)
+        .0
+        .into_iter()
+        .map(|(_, title)| title)
+        .collect()
+}
+
+fn assert_key_absent(h: &Harness, key: SymmetricKey) {
+    let found = h.rt.block_on(async {
+        let db = &h.server.state.db;
+        let mut blobs = Vec::new();
+        for query in [
+            "SELECT entry FROM sync_registry_entries",
+            "SELECT body FROM sync_commits",
+            "SELECT wrapped_key FROM sync_records WHERE wrapped_key IS NOT NULL",
+            "SELECT blob FROM sync_epoch_blobs",
+        ] {
+            blobs.extend(
+                sqlx::query_scalar::<_, Vec<u8>>(query)
+                    .fetch_all(db)
+                    .await
+                    .unwrap(),
+            );
+        }
+        blobs
+    });
+    let needle = *key.into_zeroizing();
+    for blob in found {
+        assert!(!blob.windows(needle.len()).any(|window| window == needle));
+    }
+}
+
+#[test]
+fn a_key_rotation_reaches_every_device_and_every_item_stays_readable() {
+    let h = Harness::sqlite();
+    let (mut session, mut a, mut b) = two_devices(&h);
+    let mut c = pair(&mut session, &mut a);
+    let before = add_entry(&mut a, "before-rotation@example.com", "JBSWY3DPEHPK3PXP");
+    sync(&mut session, &mut a).unwrap();
+    sync(&mut session, &mut b).unwrap();
+    sync(&mut session, &mut c).unwrap();
+    let old = user_key(&a);
+    let epoch = a.store.epoch();
+    rotate_keys(&mut session, &mut a);
+    assert_eq!(a.store.epoch(), epoch + 1);
+    let next = user_key(&a);
+    assert_ne!(next.user_key_id(), old.user_key_id());
+    let next_id = next.user_key_id();
+    sync(&mut session, &mut b).unwrap();
+    assert_eq!(b.store.epoch(), epoch + 1);
+    assert_eq!(user_key(&b).user_key_id(), next_id);
+    assert_eq!(titles(&a), titles(&b));
+    let renamed = format!("{CANARY}-after-rotation");
+    rename(&mut b, before, &renamed);
+    sync(&mut session, &mut b).unwrap();
+    sync(&mut session, &mut c).unwrap();
+    sync(&mut session, &mut a).unwrap();
+    assert_eq!(c.store.epoch(), epoch + 1);
+    assert_eq!(snapshot(&a), snapshot(&b));
+    assert_eq!(snapshot(&a), snapshot(&c));
+    assert!(titles(&c).contains(&renamed));
+    reopen(&mut b);
+    reopen(&mut b);
+    sync(&mut session, &mut b).unwrap();
+    assert_eq!(snapshot(&a), snapshot(&b));
+    assert_key_absent(&h, next);
+    assert_key_absent(&h, old);
+    assert_no_plaintext(&h, &[CANARY, "JBSWY3DPEHPK3PXP"]);
+}
+
+#[test]
+fn a_device_that_missed_two_rotations_catches_up_in_one_sync() {
+    let h = Harness::sqlite();
+    let (mut session, mut a, mut b) = two_devices(&h);
+    let id = add_entry(&mut a, "missed@example.com", "JBSWY3DPEHPK3PXP");
+    sync(&mut session, &mut a).unwrap();
+    sync(&mut session, &mut b).unwrap();
+    let epoch = b.store.epoch();
+    rotate_keys(&mut session, &mut a);
+    rename(&mut a, id, "between rotations");
+    sync(&mut session, &mut a).unwrap();
+    rotate_keys(&mut session, &mut a);
+    assert_eq!(a.store.epoch(), epoch + 2);
+    sync(&mut session, &mut b).unwrap();
+    assert_eq!(b.store.epoch(), epoch + 2);
+    assert_eq!(snapshot(&a), snapshot(&b));
+    assert!(titles(&b).contains(&"between rotations".to_owned()));
+    reopen(&mut b);
+    rename(&mut b, id, "after catching up");
+    sync(&mut session, &mut b).unwrap();
+    sync(&mut session, &mut a).unwrap();
+    assert_eq!(snapshot(&a), snapshot(&b));
+}
+
+#[test]
+fn a_rotation_prepared_but_never_sent_blocks_edits_and_is_redone() {
+    let h = Harness::sqlite();
+    let (mut session, mut a, mut b) = two_devices(&h);
+    sync(&mut session, &mut a).unwrap();
+    let epoch = a.store.epoch();
+    drop(EpochRotation::prepare(&a.client, &mut a.store, rotation(), None, stamp()).unwrap());
+    reopen(&mut a);
+    assert_eq!(
+        a.store
+            .add_item(
+                a.vault,
+                obsidian_model::Item::new(obsidian_model::ItemKind::Login, "blocked").unwrap()
+            )
+            .err(),
+        Some(VaultError::RotationRequired)
+    );
+    assert!(sync(&mut session, &mut a).is_err());
+    rotate_keys(&mut session, &mut a);
+    assert!(a.store.pending_linked_epoch().unwrap().is_none());
+    assert_eq!(a.store.epoch(), epoch + 1);
+    sync(&mut session, &mut b).unwrap();
+    assert_eq!(b.store.epoch(), epoch + 1);
+    let id = add_entry(&mut a, "redone@example.com", "JBSWY3DPEHPK3PXP");
+    sync(&mut session, &mut a).unwrap();
+    sync(&mut session, &mut b).unwrap();
+    assert_eq!(snapshot(&a), snapshot(&b));
+    assert!(snapshot(&b).0.iter().any(|(item, _)| *item == id));
+}
+
+#[test]
+fn a_rotation_the_server_accepted_is_completed_after_a_crash() {
+    let h = Harness::sqlite();
+    let (mut session, mut a, mut b) = two_devices(&h);
+    add_entry(&mut a, "crashed@example.com", "JBSWY3DPEHPK3PXP");
+    sync(&mut session, &mut a).unwrap();
+    let epoch = a.store.epoch();
+    let prepared =
+        EpochRotation::prepare(&a.client, &mut a.store, rotation(), None, stamp()).unwrap();
+    let sent = session
+        .send(HttpRequest::from_client(prepared.request()))
+        .unwrap();
+    assert_eq!(sent.status, 200);
+    drop(prepared);
+    reopen(&mut a);
+    assert_eq!(a.store.epoch(), epoch);
+    sync(&mut session, &mut b).unwrap();
+    assert_eq!(b.store.epoch(), epoch + 1);
+    rotate_keys(&mut session, &mut a);
+    assert_eq!(a.store.epoch(), epoch + 1);
+    assert_eq!(user_key(&a).user_key_id(), user_key(&b).user_key_id());
+    let first = snapshot(&b).0[0].0;
+    rename(&mut b, first, "after the crash");
+    sync(&mut session, &mut b).unwrap();
+    sync(&mut session, &mut a).unwrap();
+    assert_eq!(snapshot(&a), snapshot(&b));
+}
+
+#[test]
+fn a_rotation_completed_before_a_crash_needs_only_a_sync() {
+    let h = Harness::sqlite();
+    let (mut session, mut a, mut b) = two_devices(&h);
+    sync(&mut session, &mut a).unwrap();
+    let epoch = a.store.epoch();
+    let prepared =
+        EpochRotation::prepare(&a.client, &mut a.store, rotation(), None, stamp()).unwrap();
+    let sent = session
+        .send(HttpRequest::from_client(prepared.request()))
+        .unwrap();
+    prepared.accept(&a.client, &sent.body).unwrap();
+    a.store.complete_linked_epoch(rotation()).unwrap();
+    reopen(&mut a);
+    assert_eq!(a.store.epoch(), epoch + 1);
+    assert!(
+        !session
+            .resume_key_rotation(&mut a.client, &mut a.store, rotation())
+            .unwrap()
+    );
+    add_entry(&mut a, "completed@example.com", "JBSWY3DPEHPK3PXP");
+    sync(&mut session, &mut a).unwrap();
+    sync(&mut session, &mut b).unwrap();
+    assert_eq!(snapshot(&a), snapshot(&b));
+}
+
+#[test]
+fn an_edit_pushed_before_the_rotation_lands_is_carried_into_the_new_epoch() {
+    let h = Harness::sqlite();
+    let (mut session, mut a, mut b) = two_devices(&h);
+    let id = add_entry(&mut a, "contested@example.com", "JBSWY3DPEHPK3PXP");
+    sync(&mut session, &mut a).unwrap();
+    sync(&mut session, &mut b).unwrap();
+    let prepared =
+        EpochRotation::prepare(&a.client, &mut a.store, rotation(), None, stamp()).unwrap();
+    rename(&mut b, id, "pushed first");
+    sync(&mut session, &mut b).unwrap();
+    let sent = session
+        .send(HttpRequest::from_client(prepared.request()))
+        .unwrap();
+    assert_eq!(sent.status, 409);
+    drop(prepared);
+    rotate_keys(&mut session, &mut a);
+    sync(&mut session, &mut b).unwrap();
+    assert_eq!(a.store.epoch(), b.store.epoch());
+    assert_eq!(snapshot(&a), snapshot(&b));
+    assert!(titles(&a).contains(&"pushed first".to_owned()));
+}
+
+#[test]
+fn an_edit_made_offline_during_a_rotation_is_rebased_under_the_new_key() {
+    let h = Harness::sqlite();
+    let (mut session, mut a, mut b) = two_devices(&h);
+    let id = add_entry(&mut a, "offline@example.com", "JBSWY3DPEHPK3PXP");
+    sync(&mut session, &mut a).unwrap();
+    sync(&mut session, &mut b).unwrap();
+    rename(&mut b, id, "edited offline");
+    rotate_keys(&mut session, &mut a);
+    session.transport.log.clear();
+    session.push(&mut b.client, &mut b.store).unwrap();
+    let statuses: Vec<_> = session
+        .transport
+        .log
+        .iter()
+        .map(|(_, status)| *status)
+        .collect();
+    assert_eq!(statuses.first(), Some(&409), "{:?}", session.transport.log);
+    assert_eq!(statuses.last(), Some(&200), "{:?}", session.transport.log);
+    sync(&mut session, &mut a).unwrap();
+    assert_eq!(a.store.epoch(), b.store.epoch());
+    assert_eq!(snapshot(&a), snapshot(&b));
+    assert!(titles(&a).contains(&"edited offline".to_owned()));
+}

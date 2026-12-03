@@ -1,0 +1,1870 @@
+use super::*;
+use crate::commit::Leaf;
+use crate::{Receipt, ReceiptVault, counter_drift};
+use obsidian_keys::{ItemRecord, WrappedItemKey};
+use serde::{Deserialize, Serialize};
+use serde_bytes::ByteBuf;
+
+#[derive(Clone, Copy)]
+pub enum SyncScope {
+    Registration,
+    Push(VaultId),
+    Pull,
+    Pairing,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Checkpoint {
+    registry: ByteBuf,
+    vaults: Vec<CheckpointVault>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct CheckpointVault {
+    receipt: ByteBuf,
+    vault: ByteArray<{ crate::ID_LEN }>,
+    head: ByteBuf,
+    records: Vec<CheckpointRecord>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct CheckpointRecord {
+    item: ByteArray<{ crate::ID_LEN }>,
+    version: u64,
+    live: Option<(ByteBuf, ByteBuf)>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SyncRecord {
+    pub item: ItemId,
+    pub version: u64,
+    pub state: SyncRecordState,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SyncRecordState {
+    Live {
+        envelope: Vec<u8>,
+        wrapped_key: Vec<u8>,
+    },
+    Deleted,
+}
+
+impl SyncRecord {
+    fn leaf(&self) -> Leaf {
+        Leaf {
+            item: self.item,
+            version: self.version,
+            live: match &self.state {
+                SyncRecordState::Live {
+                    envelope,
+                    wrapped_key,
+                } => Some((sha256(envelope), sha256(wrapped_key))),
+                SyncRecordState::Deleted => None,
+            },
+        }
+    }
+
+    pub(super) fn persist(
+        &self,
+        connection: &Connection,
+        vault: VaultId,
+    ) -> Result<(), VaultError> {
+        match &self.state {
+            SyncRecordState::Live {
+                wrapped_key,
+                envelope,
+            } => db::put_sealed_record(
+                connection,
+                &RecordContext {
+                    vault_id: vault,
+                    item_id: self.item,
+                    item_version: self.version,
+                },
+                wrapped_key,
+                envelope,
+            ),
+            SyncRecordState::Deleted => {
+                db::put_sync_tombstone(connection, vault, self.item, self.version)
+            }
+        }
+    }
+}
+
+#[derive(Clone)]
+pub(super) struct SyncVault {
+    pub(super) head: Commit,
+    pub(super) records: BTreeMap<ItemId, SyncRecord>,
+}
+
+#[derive(Clone)]
+pub struct SyncState {
+    pub(super) registry: Registry,
+    pub(super) entries: Vec<Vec<u8>>,
+    pub(super) vaults: BTreeMap<VaultId, SyncVault>,
+    pub(super) device: DeviceId,
+    pub(super) predecessors: BTreeSet<DeviceId>,
+    pub(super) checkpoint: Option<Hash>,
+    pub(super) registry_receipt: Option<Receipt>,
+    pub(super) receipts: BTreeMap<VaultId, Receipt>,
+    pub(super) received: BTreeMap<VaultId, Vec<Commit>>,
+    pub(super) epoch_blob: Option<(Vec<u8>, Option<Vec<u8>>)>,
+}
+
+impl VaultStore {
+    pub fn sync_state(&self) -> Result<SyncState, VaultError> {
+        self.sync_ready()?;
+        self.require_confirmed_recovery_key()?;
+        if let Some(error) = self.read_only {
+            return Err(error);
+        }
+        let tx = self.connection.unchecked_transaction()?;
+        if db::slot(&tx, ACCOUNT_SLOT)? != self.account_slot {
+            return Err(VaultError::Stale);
+        }
+        if db::slot(&tx, PENDING_EPOCH_SLOT)?.is_some()
+            || db::slot(&tx, PENDING_REVOKE_SLOT)?.is_some()
+        {
+            return Err(VaultError::RotationRequired);
+        }
+        let mut vaults: BTreeMap<_, _> = self
+            .vaults
+            .iter()
+            .map(|(id, state)| {
+                (
+                    *id,
+                    SyncVault {
+                        head: state.head.clone(),
+                        records: BTreeMap::new(),
+                    },
+                )
+            })
+            .collect();
+        for row in db::records(&tx)? {
+            let vault = vaults.get_mut(&row.vault).ok_or(VaultError::Tampered)?;
+            vault.records.insert(
+                row.item,
+                SyncRecord {
+                    item: row.item,
+                    version: row.version,
+                    state: SyncRecordState::Live {
+                        envelope: row.envelope.to_cbor(),
+                        wrapped_key: row.wrapped_key.to_cbor(),
+                    },
+                },
+            );
+        }
+        for (id, item, version) in db::tombstones(&tx)? {
+            let vault = vaults.get_mut(&id).ok_or(VaultError::Tampered)?;
+            if vault
+                .records
+                .insert(
+                    item,
+                    SyncRecord {
+                        item,
+                        version,
+                        state: SyncRecordState::Deleted,
+                    },
+                )
+                .is_some()
+            {
+                return Err(VaultError::Tampered);
+            }
+        }
+        for (id, vault) in &vaults {
+            if vault.head.header().kind == VaultKind::Organisation {
+                return Err(VaultError::OrganisationVault);
+            }
+            verify_records(
+                *id,
+                &vault.head,
+                vault.records.values().map(SyncRecord::leaf),
+            )?;
+        }
+        let entries = db::registry(&tx)?;
+        let registry = Registry::from_entries(entries.iter().map(Vec::as_slice))?;
+        if registry.head() != self.registry.head() {
+            return Err(VaultError::Tampered);
+        }
+        tx.commit()?;
+        Ok(SyncState {
+            predecessors: registry.predecessors(self.device),
+            registry,
+            entries,
+            vaults,
+            device: self.device,
+            checkpoint: None,
+            registry_receipt: None,
+            receipts: BTreeMap::new(),
+            received: BTreeMap::new(),
+            epoch_blob: None,
+        })
+    }
+
+    pub fn prepare_server_pin(
+        &self,
+        url: &str,
+        receipt_key: VerifyingKey,
+    ) -> Result<SyncState, VaultError> {
+        let mut state = self.sync_state()?;
+        if state.server_pin().is_some() {
+            return Err(VaultError::InvalidField);
+        }
+        let mut registry = state.registry.clone();
+        let entry = registry.append(
+            EntryKind::Server {
+                url: url.to_owned(),
+                receipt_key,
+            },
+            Signer::Device(self.device),
+            &[&self.signer],
+        )?;
+        self.check_current()?;
+        state.registry = registry;
+        state.entries.push(entry);
+        Ok(state)
+    }
+
+    pub fn prepare_pairing(
+        &self,
+        state: &mut SyncState,
+        device: DeviceId,
+        dsk: VerifyingKey,
+        dek: SealingPublicKey,
+        credential: Unlock<'_>,
+    ) -> Result<SymmetricKey, VaultError> {
+        let local = self.sync_state()?;
+        if local.registry_head() != state.registry_head()
+            || local.account() != state.account()
+            || local.device() != state.device()
+            || state.registry_receipt().is_none()
+            || state.server_pin().is_none()
+        {
+            return Err(VaultError::Stale);
+        }
+        let opened = self.reauthenticated(credential)?;
+        let mut registry = state.registry.clone();
+        let entry = registry.append(
+            EntryKind::AddDevice {
+                device,
+                key: dsk,
+                encryption: Some(dek),
+                via: Via::Pairing,
+            },
+            Signer::Device(self.device),
+            &[&self.signer],
+        )?;
+        if !registry.within_cap() {
+            return Err(VaultError::TooLarge);
+        }
+        self.check_current()?;
+        state.registry = registry;
+        state.entries.push(entry);
+        Ok(opened.user_key)
+    }
+
+    pub fn pairing_recovery_blob(&self) -> Result<Option<Vec<u8>>, VaultError> {
+        self.check_current()?;
+        db::slot(&self.connection, RECOVERY_SLOT)
+    }
+
+    pub fn sync_signer(&self) -> Result<SyncSigner<'_>, VaultError> {
+        self.check_current()?;
+        if self.read_only.is_some()
+            || self.registry.is_local()
+            || self.registry.active(self.device) != Some(self.signer.verifying_key())
+        {
+            return Err(VaultError::UnknownSigner);
+        }
+        Ok(SyncSigner {
+            server: self.registry.server(),
+            account: self.registry.account(),
+            device: self.device,
+            key: &self.signer,
+            connection: &self.connection,
+        })
+    }
+}
+
+pub struct SyncSigner<'a> {
+    server: &'a str,
+    account: AccountId,
+    device: DeviceId,
+    key: &'a SigningKey,
+    connection: &'a Connection,
+}
+
+impl SyncSigner<'_> {
+    pub fn first_upload_history(
+        &self,
+        vault: VaultId,
+        head: &[u8],
+    ) -> Result<Vec<Vec<u8>>, VaultError> {
+        let mut commits = db::commits(self.connection, vault)?;
+        if commits.pop().as_deref() != Some(head) {
+            return Err(VaultError::Stale);
+        }
+        Ok(commits)
+    }
+
+    pub fn sign_proof(
+        &self,
+        server: &str,
+        account: AccountId,
+        device: DeviceId,
+        body: &[u8],
+    ) -> Result<obsidian_crypto::Signature, VaultError> {
+        if self.server != server || self.account != account || self.device != device {
+            return Err(VaultError::UnknownSigner);
+        }
+        Ok(self
+            .key
+            .sign(&[b"obsidian/v1/request-proof", body].concat()))
+    }
+}
+
+impl VaultStore {
+    pub fn linked_server(&self) -> Option<&str> {
+        self.registry.receipt_key().map(|_| self.registry.server())
+    }
+}
+
+impl SyncState {
+    pub fn server_pin(&self) -> Option<(&str, VerifyingKey)> {
+        Some((self.registry.server(), self.registry.receipt_key()?))
+    }
+
+    pub fn account(&self) -> AccountId {
+        self.registry.account()
+    }
+
+    pub fn device(&self) -> DeviceId {
+        self.device
+    }
+
+    pub fn epoch(&self) -> u64 {
+        self.registry.epoch()
+    }
+
+    pub fn verify_pairing_registry(
+        entries: Vec<Vec<u8>>,
+        pin: (u64, Hash),
+        account: AccountId,
+        identity: (DeviceId, VerifyingKey, SealingPublicKey),
+        epoch: u64,
+        user_key: &SymmetricKey,
+    ) -> Result<Self, VaultError> {
+        Self::verify_joined_registry(
+            entries,
+            pin,
+            account,
+            identity,
+            epoch,
+            user_key,
+            Via::Pairing,
+        )
+    }
+
+    pub fn verify_sign_in_join(
+        entries: Vec<Vec<u8>>,
+        pin: (u64, Hash),
+        account: AccountId,
+        identity: (DeviceId, VerifyingKey, SealingPublicKey),
+        epoch: u64,
+        user_key: &SymmetricKey,
+    ) -> Result<Self, VaultError> {
+        Self::verify_joined_registry(
+            entries,
+            pin,
+            account,
+            identity,
+            epoch,
+            user_key,
+            Via::PasswordCredential,
+        )
+    }
+
+    fn verify_joined_registry(
+        entries: Vec<Vec<u8>>,
+        pin: (u64, Hash),
+        account: AccountId,
+        identity: (DeviceId, VerifyingKey, SealingPublicKey),
+        epoch: u64,
+        user_key: &SymmetricKey,
+        via: Via,
+    ) -> Result<Self, VaultError> {
+        let (device, dsk, dek) = identity;
+        let registry = Registry::from_entries(entries.iter().map(Vec::as_slice))?;
+        let last = RegistryEntry::from_cbor(entries.last().ok_or(VaultError::NotFound)?)?;
+        if registry.head().0 < pin.0 {
+            return Err(VaultError::Rollback);
+        }
+        if registry.head().0 != pin.0 {
+            return Err(VaultError::Stale);
+        }
+        if registry.head().1 != pin.1 {
+            return Err(VaultError::Fork);
+        }
+        if registry.account() != account
+            || registry.epoch() != epoch
+            || last.kind
+                != (EntryKind::AddDevice {
+                    device,
+                    key: dsk,
+                    encryption: Some(dek),
+                    via,
+                })
+            || registry
+                .vaults()
+                .values()
+                .any(|kind| *kind == VaultKind::Organisation)
+        {
+            return Err(VaultError::Tampered);
+        }
+        if registry
+            .user_key_id()
+            .is_some_and(|id| id != user_key.user_key_id())
+        {
+            return Err(VaultError::Tampered);
+        }
+        let keyring = Keyring::open(
+            user_key,
+            account,
+            epoch,
+            registry.keyring().ok_or(VaultError::Tampered)?,
+        )?;
+        check_account_keys(&registry, &keyring)?;
+        Ok(Self {
+            registry,
+            entries,
+            vaults: BTreeMap::new(),
+            device,
+            predecessors: BTreeSet::new(),
+            checkpoint: None,
+            registry_receipt: None,
+            receipts: BTreeMap::new(),
+            received: BTreeMap::new(),
+            epoch_blob: None,
+        })
+    }
+
+    pub fn registry_entry_hash(&self, seq: u64) -> Option<Hash> {
+        let bytes = self.entries.get(usize::try_from(seq).ok()?)?;
+        Some(RegistryEntry::from_cbor(bytes).ok()?.hash())
+    }
+
+    pub fn registry_head(&self) -> (u64, Hash) {
+        self.registry.head()
+    }
+
+    pub fn registry_entries(&self) -> &[Vec<u8>] {
+        &self.entries
+    }
+
+    pub fn vault_ids(&self) -> impl Iterator<Item = VaultId> + '_ {
+        self.registry.vaults().keys().copied()
+    }
+
+    pub fn vault_head(&self, vault: VaultId) -> Option<(u64, Hash, u64)> {
+        let head = &self.vaults.get(&vault)?.head;
+        Some((
+            head.header().seq,
+            head.hash(),
+            head.header()
+                .counters
+                .get(&self.device)
+                .copied()
+                .unwrap_or(0),
+        ))
+    }
+
+    pub fn vault_snapshot(&self, vault: VaultId) -> Option<(Vec<u8>, Vec<SyncRecord>)> {
+        let state = self.vaults.get(&vault)?;
+        Some((
+            state.head.to_cbor(),
+            state.records.values().cloned().collect(),
+        ))
+    }
+
+    pub fn receive_registry(&mut self, entries: &[Vec<u8>]) -> Result<(), VaultError> {
+        let decoded = entries
+            .iter()
+            .map(|entry| RegistryEntry::from_cbor(entry))
+            .collect::<Result<Vec<_>, _>>()?;
+        if decoded.iter().any(|entry| {
+            !matches!(
+                entry.kind,
+                EntryKind::VaultAdd { .. }
+                    | EntryKind::VaultDelete { .. }
+                    | EntryKind::ReplaceDevice { .. }
+                    | EntryKind::RevokeDevice { .. }
+                    | EntryKind::Epoch { .. }
+                    | EntryKind::AddDevice {
+                        via: Via::Pairing | Via::PasswordCredential | Via::DeviceCredential,
+                        ..
+                    }
+            )
+        }) {
+            return Err(VaultError::UnsupportedVersion);
+        }
+        let counters = self
+            .vaults
+            .iter()
+            .map(|(id, vault)| (*id, vault.head.header().counters.clone()))
+            .collect();
+        let mut registry = self.registry.clone();
+        registry.receive(&decoded, &counters)?;
+        if registry
+            .vaults()
+            .values()
+            .any(|kind| *kind == VaultKind::Organisation)
+        {
+            return Err(VaultError::OrganisationVault);
+        }
+        self.vaults
+            .retain(|id, _| registry.vaults().contains_key(id));
+        self.registry = registry;
+        self.entries.extend_from_slice(entries);
+        self.received.retain(|id, _| self.vaults.contains_key(id));
+        Ok(())
+    }
+
+    pub fn install_pairing(
+        self,
+        path: &Path,
+        protection: Protection<'_>,
+        anchor: Option<Arc<dyn FreshnessAnchor>>,
+        keys: (SymmetricKey, SigningKey, SymmetricKey),
+        recovery_blob: Option<&[u8]>,
+    ) -> Result<VaultStore, VaultError> {
+        if path.exists() {
+            return Err(VaultError::AlreadyExists);
+        }
+        let (user_key, signer, encryption) = keys;
+        let identity = Identity {
+            device: self.device,
+            signer,
+            encryption,
+        };
+        if self.registry.active(self.device) != Some(identity.signer.verifying_key())
+            || self.registry.encryption_key(self.device) != Some(identity.encryption_public()?)
+            || !self.vault_ids().eq(self.receipts.keys().copied())
+            || !self.vault_ids().eq(self.received.keys().copied())
+        {
+            return Err(VaultError::Tampered);
+        }
+        let store = StoreId(crate::envelope::random_id()?);
+        let mut slots = vec![
+            Change::Slot(STORE_SLOT, store_to_cbor(store)),
+            Change::Slot(IDENTITY_SLOT, StoredIdentity::to_cbor(self.device)),
+            Change::Slot(SYNC_SLOT, self.encode_checkpoint()?),
+        ];
+        let unlock = match protection {
+            Protection::Device(key) => {
+                slots.push(device_slot(key, store, identity.parts(), &user_key)?);
+                Unlock::Device(key)
+            }
+            Protection::Password(password, profile) => {
+                crate::keys::require_strength(password)?;
+                let (slot, identity_key) = PasswordSlot::seal_deriving(
+                    password,
+                    profile,
+                    PasswordTarget::UserKey,
+                    &user_key,
+                )?;
+                slots.push(Change::Slot(PASSWORD_SLOT, slot.to_cbor()));
+                slots.push(password_identity_slot(
+                    &identity_key,
+                    store,
+                    identity.parts(),
+                )?);
+                Unlock::Password(password)
+            }
+            Protection::Account(credential, profile) => {
+                let (slot, identity_key) = account_root_slot(
+                    self.account(),
+                    self.epoch(),
+                    &user_key,
+                    credential,
+                    profile,
+                )?;
+                slots.push(slot);
+                slots.push(password_identity_slot(
+                    &identity_key,
+                    store,
+                    identity.parts(),
+                )?);
+                Unlock::Account(credential)
+            }
+        };
+        let keyring = Keyring::open(
+            &user_key,
+            self.account(),
+            self.epoch(),
+            self.registry.keyring().ok_or(VaultError::Tampered)?,
+        )?;
+        let recovery_public = keyring.recovery.map(|public| public.seal);
+        if recovery_public.is_some() != recovery_blob.is_some() {
+            return Err(VaultError::Tampered);
+        }
+        check_recovery(
+            &self.registry,
+            &keyring,
+            recovery_public,
+            recovery_blob,
+            None,
+        )?;
+        let wrapping = user_key.derive(Purpose::KeyWrap);
+        if let (Some(public), Some(blob)) = (recovery_public, recovery_blob) {
+            slots.push(Change::Slot(RECOVERY_SLOT, blob.to_vec()));
+            for (name, context) in [
+                (RECOVERY_PUBLIC_SLOT, WrapContext::RecoveryPublicKey),
+                (RECOVERY_DISPLAYED_SLOT, WrapContext::RecoveryKeyDisplayed),
+            ] {
+                let sealed = WrappedKey::seal_bytes(&wrapping, &context, &public.to_bytes())?;
+                slots.push(Change::Slot(name, sealed.to_cbor()));
+            }
+        }
+        if let Some(auth) = keyring.backup_auth() {
+            let sealed = WrappedKey::seal_bytes(&wrapping, &WrapContext::BackupAuth, &auth)?;
+            slots.push(Change::Slot(BACKUP_AUTH_SLOT, sealed.to_cbor()));
+        }
+
+        let temporary = path.with_file_name(format!(
+            ".obsidian-pairing-{:032x}",
+            u128::from_be_bytes(store.0)
+        ));
+        let (mut connection, _file) = db::create(&temporary)?;
+        let tx = connection.transaction()?;
+        for change in slots {
+            if let Change::Slot(name, bytes) = change {
+                db::put_slot(&tx, name, &bytes)?;
+            }
+        }
+        for (seq, entry) in self.entries.iter().enumerate() {
+            db::put_registry(&tx, seq as u64, entry)?;
+        }
+        let mut vaults = BTreeMap::new();
+        for (id, vault) in &self.vaults {
+            vaults.insert(*id, (vault.head.header().seq, vault.head.hash()));
+            for commit in &self.received[id] {
+                db::put_commit(&tx, *id, commit.header().seq, &commit.to_cbor())?;
+            }
+            for record in vault.records.values() {
+                record.persist(&tx, *id)?;
+            }
+        }
+        let mut account = AccountState {
+            account: self.account(),
+            generation: 1,
+            epoch: self.epoch(),
+            registry: self.registry_head(),
+            vaults,
+            slots: slot_digests(&tx)?,
+            stale: BTreeSet::new(),
+            password_reentry: false,
+            server: String::new(),
+            receipt_key: None,
+        };
+        account.adopt_server(&self.registry);
+        db::put_slot(&tx, ACCOUNT_SLOT, &account.seal(&user_key, store)?)?;
+        db::put_authenticated_time(
+            &tx,
+            self.registry_receipt
+                .as_ref()
+                .ok_or(VaultError::NotFound)?
+                .time,
+        )?;
+        tx.commit()?;
+        drop(connection);
+        let mut opened = VaultStore::unlock(&temporary, unlock)?;
+        opened.sync_checkpoint()?;
+        opened.anchor = anchor;
+        opened.reconcile_anchor()?;
+        std::fs::hard_link(&temporary, path).map_err(|error| match error.kind() {
+            std::io::ErrorKind::AlreadyExists => VaultError::AlreadyExists,
+            _ => VaultError::Storage,
+        })?;
+        match db::open(path) {
+            Ok(connection) => {
+                opened.connection = connection;
+                Ok(opened)
+            }
+            Err(error) => {
+                db::remove(path);
+                Err(error)
+            }
+        }
+    }
+
+    pub fn receive_pairing_snapshot(
+        &mut self,
+        vault: VaultId,
+        pin: (u64, Hash),
+        history: &[Vec<u8>],
+        records: Vec<SyncRecord>,
+        receipt: Receipt,
+    ) -> Result<(), VaultError> {
+        self.verify_receipt(&receipt)?;
+        if self.vaults.contains_key(&vault) || receipt.registry != self.registry_head() {
+            return Err(VaultError::Stale);
+        }
+        let commits = history
+            .iter()
+            .map(|entry| Commit::from_cbor(entry))
+            .collect::<Result<Vec<_>, _>>()?;
+        let expected = receipt
+            .vaults
+            .iter()
+            .find(|head| head.vault == vault)
+            .ok_or(VaultError::NotFound)?;
+        if expected.seq < pin.0 {
+            return Err(VaultError::Rollback);
+        }
+        let first = commits.first().ok_or(VaultError::Rollback)?;
+        if commits
+            .get(usize::try_from(pin.0).map_err(|_| VaultError::InvalidField)?)
+            .ok_or(VaultError::Rollback)?
+            .hash()
+            != pin.1
+        {
+            return Err(VaultError::Fork);
+        }
+        let (_, head) = verify_chain(
+            &self.registry,
+            &commits,
+            (0, first.hash()),
+            (expected.seq, expected.hash),
+        )?;
+        let header = head.header();
+        if header.vault != vault
+            || self.registry.vaults().get(&vault) != Some(&header.kind)
+            || header.epoch != self.registry.epoch()
+            || expected.counter != 0
+            || header.counters.contains_key(&self.device)
+        {
+            return Err(VaultError::InvalidField);
+        }
+        for commit in &commits {
+            let h = commit.header();
+            let cited = self
+                .entries
+                .get(usize::try_from(h.registry.0).map_err(|_| VaultError::InvalidField)?)
+                .ok_or(VaultError::Rollback)?;
+            if RegistryEntry::from_cbor(cited)?.epoch != h.epoch {
+                return Err(VaultError::Tampered);
+            }
+        }
+        let mut received = BTreeMap::new();
+        for record in records {
+            if received.insert(record.item, record).is_some() {
+                return Err(VaultError::Tampered);
+            }
+        }
+        verify_records(vault, head, received.values().map(SyncRecord::leaf))?;
+        self.vaults.insert(
+            vault,
+            SyncVault {
+                head: head.clone(),
+                records: received,
+            },
+        );
+        self.received.insert(vault, commits);
+        if self
+            .registry_receipt
+            .as_ref()
+            .is_none_or(|old| (old.registry.0, old.time) <= (receipt.registry.0, receipt.time))
+        {
+            self.registry_receipt = Some(receipt.clone());
+        }
+        self.receipts.insert(vault, receipt);
+        Ok(())
+    }
+
+    pub fn receive_vault(
+        &mut self,
+        vault: VaultId,
+        commits: &[Vec<u8>],
+        records: Vec<SyncRecord>,
+    ) -> Result<(), VaultError> {
+        self.receive_vault_with_pins(vault, commits, records, &[])
+    }
+
+    pub fn receive_vault_with_pins(
+        &mut self,
+        vault: VaultId,
+        commits: &[Vec<u8>],
+        records: Vec<SyncRecord>,
+        pins: &[ReceiptVault],
+    ) -> Result<(), VaultError> {
+        if commits.is_empty() {
+            return Err(VaultError::Rollback);
+        }
+        let kind = self
+            .registry
+            .vaults()
+            .get(&vault)
+            .ok_or(VaultError::NotFound)?;
+        let commits = commits
+            .iter()
+            .map(|commit| Commit::from_cbor(commit))
+            .collect::<Result<Vec<_>, _>>()?;
+        let previous = self.vaults.get(&vault);
+        let mut head = previous.map(|state| &state.head);
+        let mut leaves: BTreeMap<_, _> = previous
+            .into_iter()
+            .flat_map(|state| state.records.values())
+            .map(|record| (record.item, record.leaf()))
+            .collect();
+        let mut changed = BTreeSet::new();
+        let mut unknown = BTreeSet::new();
+        for commit in &commits {
+            let header = commit.header();
+            if header.vault != vault || header.kind != *kind || header.epoch > self.registry.epoch()
+            {
+                return Err(VaultError::InvalidField);
+            }
+            if let Some(previous) = head {
+                commit.check_follows(previous)?;
+            } else {
+                commit.check_genesis()?;
+            }
+            verify_signer(&self.registry, commit)?;
+            for pin in pins.iter().filter(|pin| pin.seq == header.seq) {
+                if pin.hash != commit.hash() {
+                    return Err(VaultError::Fork);
+                }
+                if header.counters.get(&self.device).copied().unwrap_or(0) != pin.counter {
+                    return Err(VaultError::Tampered);
+                }
+            }
+            if header.rekey {
+                unknown = leaves
+                    .values()
+                    .filter(|leaf| leaf.live.is_some())
+                    .map(|leaf| leaf.item)
+                    .collect();
+                changed.retain(|item| !unknown.contains(item));
+            }
+            for change in &header.changes {
+                unknown.remove(&change.item);
+                let before = leaves.get(&change.item);
+                let version = before.map_or(0, |leaf| leaf.version);
+                if change.base != version
+                    || change.version <= version
+                    || (before.is_none() && change.put.is_none())
+                {
+                    return Err(VaultError::Rollback);
+                }
+                leaves.insert(
+                    change.item,
+                    Leaf {
+                        item: change.item,
+                        version: change.version,
+                        live: change.put,
+                    },
+                );
+                changed.insert(change.item);
+            }
+            if unknown.is_empty() {
+                verify_records(vault, commit, leaves.values().copied())?;
+            }
+            head = Some(commit);
+        }
+        let head = head.ok_or(VaultError::Rollback)?;
+        if head.header().epoch != self.registry.epoch() {
+            return Err(VaultError::RotationRequired);
+        }
+        let mut received = BTreeMap::new();
+        for record in records {
+            if unknown.remove(&record.item) {
+                if leaves.get(&record.item).map(|leaf| leaf.version) != Some(record.version)
+                    || record.leaf().live.is_none()
+                {
+                    return Err(VaultError::Tampered);
+                }
+                leaves.insert(record.item, record.leaf());
+            } else if !changed.remove(&record.item)
+                || leaves.get(&record.item) != Some(&record.leaf())
+            {
+                return Err(VaultError::Tampered);
+            }
+            received.insert(record.item, record);
+        }
+        if !changed.is_empty() || !unknown.is_empty() {
+            return Err(VaultError::Tampered);
+        }
+        verify_records(vault, head, leaves.values().copied())?;
+        let mut records = previous
+            .map(|state| state.records.clone())
+            .unwrap_or_default();
+        records.append(&mut received);
+        self.vaults.insert(
+            vault,
+            SyncVault {
+                head: head.clone(),
+                records,
+            },
+        );
+        self.received.entry(vault).or_default().extend(commits);
+        Ok(())
+    }
+}
+
+fn verify_records(
+    vault: VaultId,
+    commit: &Commit,
+    leaves: impl Iterator<Item = Leaf>,
+) -> Result<(), VaultError> {
+    let leaves: Vec<_> = leaves.collect();
+    if commit.header().records
+        != (
+            leaves.len() as u64,
+            record_set_digest(vault, commit.header().epoch, &leaves),
+        )
+    {
+        return Err(VaultError::Tampered);
+    }
+    Ok(())
+}
+
+impl SyncState {
+    pub fn stage_first_upload(&mut self, local: &Self, vault: VaultId) -> Result<(), VaultError> {
+        if self.registry_head() != local.registry_head() || self.receipts.contains_key(&vault) {
+            return Err(VaultError::Stale);
+        }
+        let snapshot = local.vaults.get(&vault).ok_or(VaultError::NotFound)?;
+        self.vaults.insert(vault, snapshot.clone());
+        Ok(())
+    }
+
+    pub fn registry_receipt(&self) -> Option<&Receipt> {
+        self.registry_receipt.as_ref()
+    }
+
+    pub fn receipt(&self, vault: VaultId) -> Option<&Receipt> {
+        self.receipts.get(&vault)
+    }
+
+    fn verify_receipt(&self, receipt: &Receipt) -> Result<(), VaultError> {
+        let (url, key) = self.server_pin().ok_or(VaultError::InvalidField)?;
+        receipt.verify_for_pin(url, &key, self.account())?;
+        if receipt.device != self.device && !self.predecessors.contains(&receipt.device) {
+            return Err(VaultError::UnknownSigner);
+        }
+        Ok(())
+    }
+
+    fn check_receipt_head(&self, vault: VaultId, receipt: &Receipt) -> Result<(), VaultError> {
+        let expected = receipt
+            .vaults
+            .iter()
+            .find(|head| head.vault == vault)
+            .ok_or(VaultError::NotFound)?;
+        let head = &self.vaults.get(&vault).ok_or(VaultError::NotFound)?.head;
+        let (seq, hash) = (head.header().seq, head.hash());
+        let counter = head
+            .header()
+            .counters
+            .get(&receipt.device)
+            .copied()
+            .unwrap_or(0);
+        if (seq, hash) != (expected.seq, expected.hash)
+            || counter_drift(counter, expected.counter).is_some()
+        {
+            return Err(VaultError::Rollback);
+        }
+        Ok(())
+    }
+
+    fn encode_checkpoint(&self) -> Result<Vec<u8>, VaultError> {
+        let registry = self.registry_receipt.as_ref().ok_or(VaultError::NotFound)?;
+        let vaults = self
+            .receipts
+            .iter()
+            .map(|(id, receipt)| {
+                let vault = self.vaults.get(id).ok_or(VaultError::NotFound)?;
+                Ok(CheckpointVault {
+                    receipt: ByteBuf::from(receipt.to_cbor()),
+                    vault: ByteArray::new(id.0),
+                    head: ByteBuf::from(vault.head.to_cbor()),
+                    records: vault
+                        .records
+                        .values()
+                        .map(|record| CheckpointRecord {
+                            item: ByteArray::new(record.item.0),
+                            version: record.version,
+                            live: match &record.state {
+                                SyncRecordState::Live {
+                                    envelope,
+                                    wrapped_key,
+                                } => Some((
+                                    ByteBuf::from(envelope.clone()),
+                                    ByteBuf::from(wrapped_key.clone()),
+                                )),
+                                SyncRecordState::Deleted => None,
+                            },
+                        })
+                        .collect(),
+                })
+            })
+            .collect::<Result<Vec<_>, VaultError>>()?;
+        Ok(encode(&Checkpoint {
+            registry: ByteBuf::from(registry.to_cbor()),
+            vaults,
+        }))
+    }
+}
+
+impl VaultStore {
+    pub fn sync_checkpoint(&self) -> Result<SyncState, VaultError> {
+        let local = self.sync_state()?;
+        self.read_sync_checkpoint(local)
+    }
+
+    fn read_sync_checkpoint(&self, mut state: SyncState) -> Result<SyncState, VaultError> {
+        let bytes = db::slot(&self.connection, SYNC_SLOT)?;
+        if bytes.as_deref().map(sha256).as_ref() != self.account.slots.get(SYNC_SLOT) {
+            return Err(VaultError::Tampered);
+        }
+        let Some(bytes) = bytes else {
+            return Ok(state);
+        };
+        state.checkpoint = Some(sha256(&bytes));
+        let checkpoint: Checkpoint = crate::cbor::decode_canonical(&bytes, bytes.len())?;
+        let registry = Receipt::from_cbor(&checkpoint.registry)?;
+        state.verify_receipt(&registry)?;
+        let count = usize::try_from(next_position(registry.registry.0)?)
+            .map_err(|_| VaultError::Rollback)?;
+        if count > state.entries.len() {
+            return Err(VaultError::Rollback);
+        }
+        state.entries.truncate(count);
+        state.registry = Registry::from_entries(state.entries.iter().map(Vec::as_slice))?;
+        if state.registry_head() != registry.registry {
+            return Err(VaultError::Rollback);
+        }
+        state.registry_receipt = Some(registry);
+        state
+            .vaults
+            .retain(|id, _| state.registry.vaults().contains_key(id));
+        for vault in checkpoint.vaults {
+            let id = VaultId(vault.vault.into_array());
+            let receipt = Receipt::from_cbor(&vault.receipt)?;
+            state.verify_receipt(&receipt)?;
+            let head = Commit::from_cbor(&vault.head)?;
+            if head.header().vault != id
+                || state.registry.vaults().get(&id) != Some(&head.header().kind)
+            {
+                return Err(VaultError::Tampered);
+            }
+            let mut records = BTreeMap::new();
+            for record in vault.records {
+                let item = ItemId(record.item.into_array());
+                let record = SyncRecord {
+                    item,
+                    version: record.version,
+                    state: match record.live {
+                        Some((envelope, wrapped_key)) => SyncRecordState::Live {
+                            envelope: envelope.into_vec(),
+                            wrapped_key: wrapped_key.into_vec(),
+                        },
+                        None => SyncRecordState::Deleted,
+                    },
+                };
+                if records.insert(item, record).is_some() {
+                    return Err(VaultError::Tampered);
+                }
+            }
+            verify_records(id, &head, records.values().map(SyncRecord::leaf))?;
+            state.vaults.insert(id, SyncVault { head, records });
+            state.check_receipt_head(id, &receipt)?;
+            if state.receipts.insert(id, receipt).is_some() {
+                return Err(VaultError::Tampered);
+            }
+        }
+        self.check_current()?;
+        Ok(state)
+    }
+
+    pub fn persist_sync(
+        &mut self,
+        state: &mut SyncState,
+        receipt_bytes: &[u8],
+        scope: SyncScope,
+    ) -> Result<(), VaultError> {
+        if matches!(scope, SyncScope::Pull) {
+            self.rescue_unsent(&state.registry)?;
+        }
+        let local = self.sync_state()?;
+        let base = self.read_sync_checkpoint(local.clone())?;
+        let registration_pin = matches!(scope, SyncScope::Registration)
+            && base.server_pin().is_none()
+            && state.server_pin().is_some();
+        if state.checkpoint != base.checkpoint
+            || state.account() != base.account()
+            || state.device != base.device
+            || (!registration_pin && state.server_pin() != base.server_pin())
+            || (local.registry_head() != base.registry_head()
+                && !(matches!(scope, SyncScope::Pull)
+                    && local.entries.starts_with(&base.entries)
+                    && state.entries.starts_with(&local.entries)))
+            || !state.entries.starts_with(&base.entries)
+        {
+            return Err(VaultError::Stale);
+        }
+        let receipt = Receipt::from_cbor(receipt_bytes)?;
+        state.verify_receipt(&receipt)?;
+        let previous_time = base
+            .registry_receipt
+            .iter()
+            .chain(base.receipts.values())
+            .map(|receipt| receipt.time)
+            .max();
+        if previous_time.is_some_and(|time| receipt.time < time)
+            || state.registry_head() != receipt.registry
+        {
+            return Err(VaultError::Rollback);
+        }
+        for head in &receipt.vaults {
+            state.check_receipt_head(head.vault, &receipt)?;
+        }
+        let mut next = state.clone();
+        let mut acknowledged = BTreeSet::new();
+        match scope {
+            SyncScope::Registration => {
+                if base.registry_receipt.is_some() || !receipt.vaults.is_empty() {
+                    return Err(VaultError::InvalidField);
+                }
+                if registration_pin {
+                    if state.entries.len() != base.entries.len() + 1
+                        || !matches!(
+                            RegistryEntry::from_cbor(
+                                state.entries.last().ok_or(VaultError::Stale)?
+                            )?
+                            .kind,
+                            EntryKind::Server { .. }
+                        )
+                    {
+                        return Err(VaultError::Stale);
+                    }
+                } else if state.registry_head() != local.registry_head() {
+                    return Err(VaultError::InvalidField);
+                }
+            }
+            SyncScope::Push(vault) => {
+                if base.registry_receipt.is_none()
+                    || state.registry_head() != local.registry_head()
+                    || state.vault_head(vault) != local.vault_head(vault)
+                {
+                    return Err(VaultError::Stale);
+                }
+                state.check_receipt_head(vault, &receipt)?;
+                if receipt.vaults.iter().any(|head| {
+                    head.vault != vault
+                        && base.vault_head(head.vault) != state.vault_head(head.vault)
+                }) {
+                    return Err(VaultError::Stale);
+                }
+                next.receipts.insert(vault, receipt.clone());
+                acknowledged.insert(vault);
+            }
+            SyncScope::Pairing => {
+                if base.registry_receipt.is_none()
+                    || state.entries.len() != base.entries.len() + 1
+                    || !matches!(
+                        RegistryEntry::from_cbor(state.entries.last().ok_or(VaultError::Stale)?)?
+                            .kind,
+                        EntryKind::AddDevice {
+                            via: Via::Pairing | Via::PasswordCredential,
+                            ..
+                        }
+                    )
+                    || !state.vault_ids().eq(base.vault_ids())
+                    || state
+                        .vault_ids()
+                        .any(|vault| state.vault_head(vault) != base.vault_head(vault))
+                {
+                    return Err(VaultError::Stale);
+                }
+            }
+            SyncScope::Pull => {
+                if base.registry_receipt.is_none()
+                    || !state
+                        .vault_ids()
+                        .eq(receipt.vaults.iter().map(|head| head.vault))
+                {
+                    return Err(VaultError::InvalidField);
+                }
+                next.receipts
+                    .retain(|vault, _| state.vault_head(*vault).is_some());
+                for head in &receipt.vaults {
+                    let vault = head.vault;
+                    if base.receipt(vault).is_none()
+                        || base.vault_head(vault) != state.vault_head(vault)
+                    {
+                        next.receipts.insert(vault, receipt.clone());
+                    }
+                    if local.vault_head(vault) == state.vault_head(vault) {
+                        acknowledged.insert(vault);
+                    }
+                }
+            }
+        }
+        next.registry_receipt = Some(receipt.clone());
+        let bytes = next.encode_checkpoint()?;
+        let clock = self.clock.get();
+        if let Err(error) = self.write_sync(
+            &base,
+            &local,
+            state,
+            scope,
+            &acknowledged,
+            (&bytes, receipt.time),
+        ) {
+            self.clock.set(clock);
+            return Err(error);
+        }
+        next.checkpoint = Some(sha256(&bytes));
+        next.received.clear();
+        next.epoch_blob = None;
+        *state = next;
+        self.remember_owed_anchor()?;
+        self.publish_anchor()
+    }
+}
+
+struct SyncInstall {
+    base: Option<u64>,
+    remote: VaultState,
+    changes: Vec<Change>,
+    merged: BTreeMap<ItemId, Presence>,
+}
+
+impl VaultStore {
+    fn write_sync(
+        &mut self,
+        base: &SyncState,
+        local: &SyncState,
+        next: &SyncState,
+        scope: SyncScope,
+        acknowledged: &BTreeSet<VaultId>,
+        checkpoint: (&[u8], u64),
+    ) -> Result<(), VaultError> {
+        let mut previous = None;
+        let written = self.write_sync_adopting(
+            base,
+            local,
+            next,
+            scope,
+            acknowledged,
+            checkpoint,
+            &mut previous,
+        );
+        if written.is_err()
+            && let Some((user_key, keyring)) = previous
+        {
+            self.user_key = user_key;
+            self.keyring = keyring;
+        }
+        written
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn write_sync_adopting(
+        &mut self,
+        base: &SyncState,
+        local: &SyncState,
+        next: &SyncState,
+        scope: SyncScope,
+        acknowledged: &BTreeSet<VaultId>,
+        checkpoint: (&[u8], u64),
+        previous: &mut Option<(SymmetricKey, Keyring)>,
+    ) -> Result<(), VaultError> {
+        let (bytes, authenticated) = checkpoint;
+        if self.account.slots.contains_key(PENDING_ROTATION_SLOT) {
+            return Err(VaultError::RotationRequired);
+        }
+        let tx = rusqlite::Transaction::new_unchecked(
+            &self.connection,
+            rusqlite::TransactionBehavior::Immediate,
+        )?;
+        if db::slot(&tx, ACCOUNT_SLOT)? != self.account_slot {
+            return Err(VaultError::Stale);
+        }
+        if next.registry.epoch() != self.registry.epoch() {
+            if !matches!(scope, SyncScope::Pull) {
+                return Err(VaultError::RotationRequired);
+            }
+            if let Some((user_key, keyring)) = self.adopt_received_epoch(&tx, next)? {
+                *previous = Some((
+                    std::mem::replace(&mut self.user_key, user_key),
+                    std::mem::replace(&mut self.keyring, keyring),
+                ));
+            }
+        }
+        let mut account = self.account.clone();
+        let mut installs = BTreeMap::new();
+        let mut removed = BTreeSet::new();
+        let mut changes = Vec::new();
+        let mut staged = Staged::default();
+        if matches!(scope, SyncScope::Pull | SyncScope::Pairing)
+            || (matches!(scope, SyncScope::Registration) && next.entries.len() > base.entries.len())
+        {
+            let registry_entries = &next.entries[local.entries.len()..];
+            let registry = self.received_registry(&tx, registry_entries)?;
+            if registry.head() != next.registry_head() {
+                return Err(VaultError::Tampered);
+            }
+            for (seq, entry) in (next_position(local.registry_head().0)?..).zip(registry_entries) {
+                db::put_registry(&tx, seq, entry)?;
+            }
+            account.registry = registry.head();
+            account.epoch = registry.epoch();
+            account.adopt_server(&registry);
+        }
+        if matches!(scope, SyncScope::Pull) {
+            for id in base.vault_ids().filter(|id| !next.vaults.contains_key(id)) {
+                if base.receipt(id).is_none()
+                    || (local.vault_head(id) != base.vault_head(id) && self.holds_unsent(id))
+                {
+                    return Err(VaultError::Stale);
+                }
+                let state = self.vaults.get(&id).ok_or(VaultError::NotFound)?;
+                db::delete_vault(&tx, id, state.entries.len() + state.folders.len())?;
+                db::clear_outbox(&tx, id)?;
+                account.vaults.remove(&id);
+                removed.insert(id);
+            }
+            for id in next.vault_ids() {
+                let base_head = base.vault_head(id);
+                let local_head = local.vault_head(id);
+                let next_head = next.vault_head(id).ok_or(VaultError::NotFound)?;
+                let commits = next.received.get(&id).map_or(&[][..], Vec::as_slice);
+                if base_head.is_some()
+                    && base.receipt(id).is_none()
+                    && local_head != Some(next_head)
+                {
+                    return Err(VaultError::Stale);
+                }
+                if base_head != Some(next_head) {
+                    let first = commits.first().ok_or(VaultError::Rollback)?;
+                    if let Some(previous) = base.vaults.get(&id) {
+                        first.check_follows(&previous.head)?;
+                    } else {
+                        first.check_genesis()?;
+                    }
+                }
+                if local_head == Some(next_head)
+                    || (base_head == Some(next_head)
+                        && local_head.is_some_and(|head| head.0 <= next_head.0.saturating_add(1)))
+                    || self.holds_chain(&tx, id, commits)?
+                {
+                    continue;
+                }
+                let vault = &next.vaults[&id];
+                let SyncInstall {
+                    base: pin,
+                    remote,
+                    changes: edits,
+                    merged,
+                } = self.prepare_sync_install(id, base, local, vault, commits, authenticated)?;
+                db::replace_sync_rows(&tx, id, pin)?;
+                for commit in commits {
+                    db::put_commit(&tx, id, commit.header().seq, &commit.to_cbor())?;
+                    self.observe_hlc(commit.header().hlc);
+                    for change in &commit.header().changes {
+                        self.observe_hlc(change.hlc);
+                    }
+                }
+                for record in vault.records.values() {
+                    record.persist(&tx, id)?;
+                }
+                db::clear_outbox(&tx, id)?;
+                let mut remote = remote;
+                if !edits.is_empty() {
+                    let old_vault = self.vaults.insert(id, remote);
+                    let old_outbox = self.outbox.remove(&id);
+                    let result = (|| {
+                        for edit in &edits {
+                            self.write(&tx, edit, &mut staged)?;
+                        }
+                        let commit = self.commit(&tx, &next.registry, &mut staged, id)?;
+                        if let Some(outbox) = staged.outbox.get_mut(&id) {
+                            for (item, local) in merged {
+                                if let Some(delta) = outbox.items.get_mut(&item) {
+                                    if let Presence::Live(live) = &local
+                                        && let Presence::Live(written) = &mut delta.local
+                                    {
+                                        written.clock = live.clock;
+                                    }
+                                    if let Some(before) =
+                                        old_outbox.as_ref().and_then(|old| old.items.get(&item))
+                                    {
+                                        delta.base = before.base.clone();
+                                    }
+                                }
+                            }
+                        }
+                        db::put_commit(&tx, id, commit.header().seq, &commit.to_cbor())?;
+                        staged.heads.insert(id, commit);
+                        Ok::<(), VaultError>(())
+                    })();
+                    remote = self.vaults.remove(&id).expect("installed remote vault");
+                    if let Some(old) = old_vault {
+                        self.vaults.insert(id, old);
+                    }
+                    if let Some(old) = old_outbox {
+                        self.outbox.insert(id, old);
+                    }
+                    result?;
+                }
+                let head = staged.heads.get(&id).unwrap_or(&remote.head);
+                account.vaults.insert(id, (head.header().seq, head.hash()));
+                installs.insert(id, remote);
+                changes.extend(edits);
+            }
+            self.persist_outbox(&tx, &staged)?;
+        }
+        for id in acknowledged {
+            db::clear_outbox(&tx, *id)?;
+        }
+        if matches!(scope, SyncScope::Pull)
+            && self
+                .pending_vault()?
+                .is_some_and(|pending| next.vaults.contains_key(&pending.vault))
+        {
+            db::delete_slot(&tx, PENDING_VAULT_SLOT)?;
+        }
+        db::put_slot(&tx, SYNC_SLOT, bytes)?;
+        db::put_authenticated_time(&tx, authenticated)?;
+        account.generation = next_position(account.generation)?;
+        account.slots = slot_digests(&tx)?;
+        let sealed = account.seal(&self.user_key, self.store)?;
+        db::put_slot(&tx, ACCOUNT_SLOT, &sealed)?;
+        tx.commit()?;
+        self.account = account;
+        self.account_slot = Some(sealed);
+        self.authenticated_ms = Some(authenticated);
+        self.registry = next.registry.clone();
+        self.enrolment_until = None;
+        self.revision = self.revision.wrapping_add(1);
+        for id in removed {
+            self.vaults.remove(&id);
+            self.outbox.remove(&id);
+        }
+        for id in acknowledged.iter().chain(installs.keys()) {
+            self.outbox.remove(id);
+        }
+        self.vaults.extend(installs);
+        self.absorb(changes, staged);
+        Ok(())
+    }
+
+    fn prepare_sync_install(
+        &self,
+        id: VaultId,
+        base: &SyncState,
+        local: &SyncState,
+        vault: &SyncVault,
+        commits: &[Commit],
+        authenticated: u64,
+    ) -> Result<SyncInstall, VaultError> {
+        let previous = self.vaults.get(&id);
+        let history = db::commits(&self.connection, id)?
+            .iter()
+            .map(|bytes| Commit::from_cbor(bytes))
+            .collect::<Result<Vec<_>, _>>()?;
+        let base_head = base.vaults.get(&id).map(|vault| &vault.head);
+        let prefix = match base_head {
+            Some(head) => {
+                let count = usize::try_from(next_position(head.header().seq)?)
+                    .map_err(|_| VaultError::Rollback)?;
+                let prefix = history.get(..count).ok_or(VaultError::Rollback)?;
+                let pin = (head.header().seq, head.hash());
+                verify_chain(&base.registry, prefix, pin, pin)?;
+                prefix
+            }
+            None => &[],
+        };
+        let keyed = prefix
+            .iter()
+            .chain(commits)
+            .rev()
+            .find(|commit| commit.header().vault_key.is_some())
+            .ok_or(VaultError::NotFound)?;
+        let key = super::open_vault_key(keyed, self.registry.account(), &self.user_key)?;
+        let mut remote = VaultState {
+            vault: vault.head.open_meta(&key)?,
+            key,
+            head: vault.head.clone(),
+            folders: BTreeMap::new(),
+            entries: BTreeMap::new(),
+            tombstones: BTreeMap::new(),
+        };
+        for record in vault.records.values() {
+            match &record.state {
+                SyncRecordState::Live {
+                    envelope,
+                    wrapped_key,
+                } => remote.open_record(&db::RecordRow {
+                    vault: id,
+                    item: record.item,
+                    version: record.version,
+                    envelope: ItemRecord::from_cbor(envelope)?,
+                    wrapped_key: WrappedItemKey::from_cbor(wrapped_key)?,
+                })?,
+                SyncRecordState::Deleted => {
+                    remote.tombstones.insert(record.item, record.version);
+                }
+            }
+        }
+        if let Some(pinned) = base.vaults.get(&id) {
+            self.verify_received_rekeys(pinned, vault, commits, &remote.key, previous)?;
+        }
+        let Some(pinned) = base.vaults.get(&id) else {
+            return Ok(SyncInstall {
+                base: None,
+                remote,
+                changes: Vec::new(),
+                merged: BTreeMap::new(),
+            });
+        };
+        let mut changes = Vec::new();
+        let mut merged = BTreeMap::new();
+        let pin = pinned.head.header().seq;
+        let local = &local.vaults[&id];
+        if local.head != pinned.head {
+            let previous = previous.ok_or(VaultError::NotFound)?;
+            if commits
+                .iter()
+                .any(|commit| commit.header().device == self.device)
+            {
+                return Err(VaultError::Stale);
+            }
+            (changes, merged) = self.rebase_sync_vault(
+                (pinned, local, vault),
+                (previous, &remote),
+                (prefix, commits),
+                authenticated,
+            )?;
+        }
+        Ok(SyncInstall {
+            base: Some(pin),
+            remote,
+            changes,
+            merged,
+        })
+    }
+}
+
+fn last_change(commits: &[Commit], item: ItemId) -> Option<Hlc> {
+    commits
+        .iter()
+        .flat_map(|commit| &commit.header().changes)
+        .filter(|change| change.item == item)
+        .map(|change| change.hlc)
+        .max()
+}
+
+impl VaultStore {
+    fn rebase_sync_vault(
+        &self,
+        snapshots: (&SyncVault, &SyncVault, &SyncVault),
+        opened: (&VaultState, &VaultState),
+        history: (&[Commit], &[Commit]),
+        authenticated: u64,
+    ) -> Result<(Vec<Change>, BTreeMap<ItemId, Presence>), VaultError> {
+        let (base, local, remote) = snapshots;
+        let (previous, target) = opened;
+        let id = target.head.header().vault;
+        let mut changes = Vec::new();
+        let mut folders: BTreeSet<_> = target.folders.keys().copied().collect();
+        let mut outbox = self.outbox.get(&id).cloned().unwrap_or_default();
+        outbox
+            .items
+            .retain(|item, _| base.records.get(item) != local.records.get(item));
+        for (item, record) in &local.records {
+            let before = base.records.get(item);
+            if before == Some(record) || remote.records.get(item) == Some(record) {
+                outbox.items.remove(item);
+                continue;
+            }
+            if !previous.folders.contains_key(item)
+                && !target.folders.contains_key(item)
+                && outbox.items.contains_key(item)
+            {
+                if before.is_none() {
+                    outbox.items.get_mut(item).ok_or(VaultError::NotFound)?.base = None;
+                }
+                continue;
+            }
+            if previous.entries.contains_key(item) || outbox.items.contains_key(item) {
+                return Err(VaultError::InvalidField);
+            }
+            let local_folder = previous.folders.get(item);
+            let remote_folder = target.folders.get(item);
+            if local_folder.map(|row| &row.value) == remote_folder.map(|row| &row.value) {
+                continue;
+            }
+            if remote.records.get(item) != before {
+                let local_commits = db::commits(&self.connection, id)?
+                    .iter()
+                    .skip(base.head.header().seq as usize + 1)
+                    .map(|bytes| Commit::from_cbor(bytes))
+                    .collect::<Result<Vec<_>, _>>()?;
+                if last_change(&local_commits, *item) <= last_change(history.1, *item) {
+                    continue;
+                }
+            }
+            if let Some(folder) = local_folder {
+                folders.insert(*item);
+                changes.push(Change::Folder(id, *item, folder.value.clone()));
+            } else {
+                folders.remove(item);
+                changes.push(Change::Delete(id, *item));
+            }
+        }
+        let mut clocks = BTreeMap::new();
+        for commit in history.0.iter().chain(history.1) {
+            for change in &commit.header().changes {
+                clocks.insert(change.item, FieldClock::at(change.hlc));
+            }
+        }
+        let mut snapshot = BTreeMap::new();
+        for (item, row) in &target.entries {
+            let clock = *clocks.get(item).ok_or(VaultError::Tampered)?;
+            snapshot.insert(
+                *item,
+                Presence::Live(Box::new(live_from_record(&row.value, row.version, clock)?)),
+            );
+        }
+        for item in target.tombstones.keys() {
+            if outbox.items.contains_key(item) {
+                snapshot.insert(*item, Presence::Deleted);
+            }
+        }
+        let meta = |state: &VaultState| VaultMeta {
+            name: state.vault.name().to_owned(),
+            order: state.vault.order(),
+            hlc: state.head.header().hlc,
+        };
+        let remote_meta = meta(target);
+        let local_meta = meta(previous);
+        let delta = outbox.meta.as_ref();
+        let rebased = rebase(
+            &outbox.items,
+            &snapshot,
+            &folders,
+            MetaSides {
+                base: delta.map_or(&local_meta, |delta| &delta.base),
+                local: &local_meta,
+                remote: &remote_meta,
+            },
+            Some(authenticated),
+        );
+        if (remote_meta.name, remote_meta.order) != (rebased.meta.name.clone(), rebased.meta.order)
+        {
+            changes.push(Change::Vault(
+                id,
+                Vault::new(target.vault.kind(), rebased.meta.name, rebased.meta.order)?,
+            ));
+        }
+        for (item, presence) in &rebased.entries {
+            match presence {
+                Presence::Live(entry)
+                    if !matches!(
+                        snapshot.get(item),
+                        Some(Presence::Live(remote)) if remote.fields == entry.fields
+                    ) =>
+                {
+                    changes.push(Change::Item(
+                        id,
+                        *item,
+                        Box::new(crate::Record::from_merged(entry.fields.clone())?),
+                    ))
+                }
+                Presence::Deleted if target.entries.contains_key(item) => {
+                    changes.push(Change::Delete(id, *item));
+                }
+                _ => {}
+            }
+        }
+        Ok((changes, rebased.entries))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn verified_remote_suffix_rebases_unacknowledged_local_changes_and_survives_reopen() {
+        let fixture = super::super::tests::fixture();
+        let password = b"correct horse battery";
+        let mut store = VaultStore::create(
+            &fixture.path,
+            Protection::Password(password, Argon2Profile::Constrained),
+        )
+        .unwrap();
+        let id = store.personal_vault();
+        let otp = obsidian_otp::OtpUri::parse("otpauth://totp/Synthetic?secret=JBSWY3DPEHPK3PXP")
+            .unwrap();
+        let item = store.add_item(id, crate::otp_item(&otp).unwrap()).unwrap();
+        let (peer, peer_key) = super::super::tests::paired_device(&mut store);
+        let key = SigningKey::generate().unwrap();
+        store
+            .pin_server("https://example.test", key.verifying_key())
+            .unwrap();
+        let mut state = store.sync_checkpoint().unwrap();
+        let now = unix_now_ms().unwrap();
+        let receipt = |state: &SyncState, time, include_vault: bool| {
+            let (seq, hash, counter) = state.vault_head(id).unwrap();
+            Receipt::sign(
+                &key,
+                "https://example.test",
+                state.account(),
+                state.device(),
+                [0; crate::JTI_LEN],
+                time,
+                state.registry_head(),
+                if include_vault {
+                    vec![crate::ReceiptVault {
+                        vault: id,
+                        seq,
+                        hash,
+                        counter,
+                    }]
+                } else {
+                    Vec::new()
+                },
+            )
+            .unwrap()
+            .to_cbor()
+        };
+        let registered = receipt(&state, now, false);
+        store
+            .persist_sync(&mut state, &registered, SyncScope::Registration)
+            .unwrap();
+        let uploaded = receipt(&state, now + 1, true);
+        store
+            .persist_sync(&mut state, &uploaded, SyncScope::Push(id))
+            .unwrap();
+
+        let peer_path = fixture.path.with_file_name("peer.sqlite");
+        std::fs::copy(&fixture.path, &peer_path).unwrap();
+        let mut remote = VaultStore::unlock(&peer_path, Unlock::Password(password)).unwrap();
+        remote.device = peer;
+        remote.signer = peer_key;
+        let remote_folder = remote.create_folder(id, "Remote", None).unwrap();
+        remote
+            .edit_item(
+                id,
+                item,
+                RecordEdit::Item(
+                    obsidian_model::Item::new(obsidian_model::ItemKind::Login, "Peer label")
+                        .unwrap(),
+                ),
+            )
+            .unwrap();
+        let remote_view = remote.sync_state().unwrap();
+        let (_, records) = remote_view.vault_snapshot(id).unwrap();
+        let commits = db::commits(&remote.connection, id)
+            .unwrap()
+            .into_iter()
+            .skip((state.vault_head(id).unwrap().0 + 1) as usize)
+            .collect::<Vec<_>>();
+
+        let local_folder = store.create_folder(id, "Local", None).unwrap();
+        store
+            .rename_folder(id, local_folder, "Offline rename")
+            .unwrap();
+        store
+            .edit_item(id, item, RecordEdit::Tags(vec!["offline".into()]))
+            .unwrap();
+        let local_head = store.sync_state().unwrap().vault_head(id).unwrap();
+        let mut corrupt = records.clone();
+        let record = corrupt
+            .iter_mut()
+            .find(|record| record.item == item)
+            .unwrap();
+        let SyncRecordState::Live { envelope, .. } = &mut record.state else {
+            panic!("expected live synthetic entry");
+        };
+        *envelope.last_mut().unwrap() ^= 1;
+        let leaf = record.leaf();
+        let mut header = Commit::from_cbor(commits.last().unwrap())
+            .unwrap()
+            .header()
+            .clone();
+        header
+            .changes
+            .iter_mut()
+            .find(|change| change.item == item)
+            .unwrap()
+            .put = leaf.live;
+        header.records.1 = record_set_digest(
+            id,
+            header.epoch,
+            &corrupt.iter().map(SyncRecord::leaf).collect::<Vec<_>>(),
+        );
+        let damaged = Commit::seal(
+            &remote.signer,
+            header,
+            &remote.vaults[&id].key,
+            &remote.vaults[&id].vault,
+        )
+        .unwrap();
+        let mut damaged_chain = commits.clone();
+        *damaged_chain.last_mut().unwrap() = damaged.to_cbor();
+        let mut rejected = state.clone();
+        rejected.receive_vault(id, &damaged_chain, corrupt).unwrap();
+        let invalid = receipt(&rejected, now + 2, true);
+        assert!(
+            store
+                .persist_sync(&mut rejected, &invalid, SyncScope::Pull)
+                .is_err()
+        );
+        assert_eq!(store.sync_state().unwrap().vault_head(id), Some(local_head));
+        assert_eq!(
+            store.sync_checkpoint().unwrap().vault_head(id),
+            state.vault_head(id)
+        );
+
+        let mut candidate = state.clone();
+        candidate.receive_vault(id, &commits, records).unwrap();
+        let pulled = receipt(&candidate, now + 2, true);
+        assert_eq!(
+            store.persist_sync(&mut candidate, &uploaded, SyncScope::Pull),
+            Err(VaultError::Rollback)
+        );
+        assert_eq!(store.sync_state().unwrap().vault_head(id), Some(local_head));
+        store
+            .persist_sync(&mut candidate, &pulled, SyncScope::Pull)
+            .unwrap();
+        let accepted = candidate.vault_head(id).unwrap();
+        let local_head = store.sync_state().unwrap().vault_head(id).unwrap();
+        assert_eq!(local_head.0, accepted.0 + 1);
+        assert_eq!(local_head.2, accepted.2 + 1);
+
+        drop(store);
+        let store = VaultStore::unlock(&fixture.path, Unlock::Password(password)).unwrap();
+        assert_eq!(
+            store.sync_checkpoint().unwrap().vault_head(id),
+            Some(accepted)
+        );
+        let entry = store.item(id, item).unwrap();
+        assert_eq!(entry.item().title(), "Peer label");
+        assert_eq!(entry.tags(), &["offline"]);
+        assert_eq!(store.authenticated_time(), Some(now + 2));
+        assert_eq!(
+            store
+                .folders(id)
+                .unwrap()
+                .into_iter()
+                .map(|(id, folder)| (id, folder.name()))
+                .collect::<BTreeMap<_, _>>(),
+            BTreeMap::from([(local_folder, "Offline rename"), (remote_folder, "Remote")])
+        );
+    }
+}

@@ -1,0 +1,212 @@
+<!doctype html>
+<html lang="en" data-density="spacious">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Mobile app · Obsidian prototype</title>
+<meta name="description" content="Phone-size prototype for Obsidian: vault list, item detail, bottom sheets, unlock and Secret Key scan.">
+<link rel="icon" href="../../assets/brand/favicon.svg">
+<link rel="stylesheet" href="../tokens/tokens.css">
+<link rel="stylesheet" href="shared/base.css">
+<link rel="stylesheet" href="shared/flows.css">
+<link rel="stylesheet" href="shared/mobile.css">
+<link rel="stylesheet" href="shared/security.css">
+<script src="shared/icons.js"></script>
+<script src="shared/kit.js"></script>
+<script src="shared/demo-data.js"></script>
+<script src="shared/items.js"></script>
+<script src="shared/security.js"></script>
+</head>
+<body data-platforms="ios android" data-states="list:Vault list,detail:Item detail,sheet:Item actions sheet,vaults:Vault switcher sheet,search:Search,empty:Empty vault,generator:Generator,security:Security Center,security-attention:Security needs attention,security-menu:Security finding actions,security-breached:Security breach check,security-first-run:Security breach check first-run notice,security-devices:Security devices,security-recovery:Security recovery,security-hold:Security recovery waiting,security-clear:Security all clear,unlock:Unlock,scan:Scan Secret Key">
+<div class="m-app" id="app"></div>
+<script>
+document.addEventListener('DOMContentLoaded', () => {
+  const { h, icon, mark, flash, announce } = Kit;
+  const I = Items;
+  const app = document.getElementById('app');
+  const S = { tab: 'items', scope: null, query: '', item: null, shown: null };
+  const TABS = [['items', 'Items', 'nav.all-items'], ['generator', 'Generator', 'nav.generator'], ['security', 'Security', 'nav.security'], ['settings', 'Settings', 'nav.settings']];
+
+  const iconButton = (glyph, label, attrs = {}) => h('button', { type: 'button', class: 'icon-btn', 'aria-label': label, ...attrs }, icon(glyph, 20));
+  const scopeVault = () => DEMO.vaults.find(vault => vault.id === S.scope);
+  const visible = () => DEMO.items.filter(item => (!S.scope || item.vault === S.scope) && I.matches(item, S.query));
+
+  function sheet(title, lead, rows) {
+    const el = h('dialog', { class: 'sheet', 'aria-label': title },
+      h('span', { class: 'sheet__grab', 'aria-hidden': 'true' }),
+      h('div', { class: 'sheet__head' }, lead, h('h2', { class: 'grow truncate', text: title }),
+        h('button', { type: 'button', class: 'icon-btn', 'aria-label': 'Close', onclick: () => el.close() }, icon('action.close', 20))),
+      h('div', { class: 'sheet__body' }, rows.filter(Boolean).map(row => row.sep ? h('div', { class: 'menu__sep', role: 'separator' }) : h('button', {
+        type: 'button', class: 'menu__item' + (row.danger ? ' menu__item--danger' : ''), 'aria-current': row.current ? 'true' : null,
+        onclick: () => { el.close(); row.onSelect?.(); }
+      }, row.tile || icon(row.icon, 20), h('span', { class: 'menu__text', text: row.label }),
+      row.count != null && h('span', { class: 'count', text: row.count }),
+      row.current && icon('action.confirm', 20)))));
+    el.addEventListener('close', () => el.remove());
+    el.addEventListener('click', event => { if (event.target === el) el.close(); });
+    document.body.append(el);
+    el.showModal();
+    el.querySelector('.menu__item').focus();
+  }
+
+  function itemSheet(item) {
+    const copied = label => () => announce(label + ' copied');
+    sheet(item.title, I.itemTile(item, 28), [
+      item.type === 'login' && { label: 'Copy username', icon: 'field.username', onSelect: copied('Username') },
+      I.field(item, 'secret') && { label: 'Copy password', icon: 'action.copy', onSelect: copied('Password') },
+      I.field(item, 'totp') && { label: 'Copy one-time code', icon: 'field.totp', onSelect: copied('One-time code') },
+      { sep: true },
+      { label: 'Edit', icon: 'action.edit' },
+      { label: item.fav ? 'Remove from favourites' : 'Add to favourites', icon: 'action.favourite' },
+      { label: 'Move to another vault', icon: 'action.move' },
+      { label: 'Share', icon: 'action.share' },
+      { sep: true },
+      { label: 'Move to trash', icon: 'action.delete', danger: true }
+    ]);
+  }
+
+  function vaultSheet() {
+    const pick = id => () => { S.scope = id; render(); };
+    sheet('Show items from', null, [
+      { label: 'All items', icon: 'nav.all-items', count: DEMO.items.length, current: !S.scope, onSelect: pick(null) },
+      ...DEMO.vaults.map(vault => ({ label: vault.name, tile: I.vaultTile(vault, 28), count: DEMO.items.filter(item => item.vault === vault.id).length, current: S.scope === vault.id, onSelect: pick(vault.id) })),
+      { sep: true },
+      { label: 'New vault', icon: 'action.new-vault' }
+    ]);
+  }
+
+  function tabs() {
+    return h('nav', { class: 'm-tabs', 'aria-label': 'Main' }, TABS.map(([id, label, glyph]) => h('button', {
+      type: 'button', class: 'm-tab', 'aria-current': S.tab === id ? 'page' : null, onclick: () => { S.tab = id; S.item = null; S.security.set({ cat: null }); render(); }
+    }, icon(glyph, 24), label)));
+  }
+
+  function listScreen() {
+    const vault = scopeVault();
+    const list = h('div', { class: 'm-scroll', id: 'results' });
+    const search = h('input', { type: 'text', role: 'searchbox', 'aria-label': 'Search items', placeholder: 'Search', value: S.query, autocomplete: 'off', spellcheck: 'false', oninput: event => { S.query = event.target.value; paint(); } });
+
+    function paint() {
+      const items = visible();
+      if (!items.length) {
+        return list.replaceChildren(h('div', { class: 'empty' }, S.query
+          ? [h('p', { class: 'empty__title', text: `No items match "${S.query}".` }), h('div', null, h('button', { type: 'button', class: 'btn', text: 'Clear search', onclick: () => { S.query = ''; search.value = ''; paint(); search.focus(); } }))]
+          : [h('p', { class: 'empty__title', text: `${vault.name} is empty` }), h('p', { class: 'empty__text', text: 'Items you add or move here are listed in this vault.' }), h('div', null, h('button', { type: 'button', class: 'btn btn--primary' }, icon('action.add', 20), 'New item'))]));
+      }
+      const groups = new Map();
+      for (const item of items) groups.set(I.recency(item.modified), [...(groups.get(I.recency(item.modified)) || []), item]);
+      list.replaceChildren(...[...groups].map(([title, members]) => h('section', { 'aria-label': title },
+        !S.query && h('h2', { class: 'group-head', text: title }),
+        h('ul', null, members.map(item => {
+          const row = I.row(item, { tag: 'button', role: null, tileSize: 40 });
+          row.type = 'button';
+          row.addEventListener('click', () => { S.item = item; render(true); });
+          row.addEventListener('contextmenu', event => { event.preventDefault(); itemSheet(item); });
+          return h('li', null, row);
+        })))));
+    }
+
+    paint();
+    return [h('main', { class: 'm-screen' },
+      h('header', { class: 'm-bar' },
+        h('h1', { class: 'm-bar__h' }, h('button', { type: 'button', class: 'm-bar__title', 'aria-haspopup': 'dialog', 'aria-label': `${vault ? vault.name : 'All items'}. Change vault`, onclick: vaultSheet },
+          vault && I.vaultTile(vault, 28), h('span', { text: vault ? vault.name : 'All items' }), icon('chevron.down', 20))),
+        iconButton('action.add', 'New item')),
+      h('div', { class: 'm-search' }, h('div', { class: 'input-box' }, icon('action.search', 20), search)),
+      list), tabs()];
+  }
+
+  function detailScreen(push) {
+    const item = S.item;
+    const vault = I.vaultOf(item);
+    return [h('main', { class: 'm-screen' + (push ? ' m-screen--push' : '') },
+      h('header', { class: 'm-bar' },
+        h('button', { type: 'button', class: 'm-bar__back', onclick: () => { S.item = null; render(); } }, icon('chevron.left', 24), 'Items'),
+        iconButton('action.edit', 'Edit'),
+        iconButton('action.more', 'More actions', { 'aria-haspopup': 'dialog', onclick: () => itemSheet(item) })),
+      h('div', { class: 'm-scroll m-scroll--padded' },
+        h('div', { class: 'm-head' }, I.itemTile(item, 56),
+          h('div', { class: 'm-head__text' }, h('h1', { tabindex: -1, text: item.title }),
+            h('span', { class: 'cluster c-secondary t-body-sm' }, I.vaultTile(vault, 20), `${vault.name} · ${I.typeOf(item).label}`))),
+        I.sections(item),
+        h('p', { class: 'm-meta', text: `Changed ${I.formatDate(item.modified)} · ${item.versions} versions in history` }))), tabs()];
+  }
+
+  function noteScreen(title) {
+    return [h('main', { class: 'm-screen' },
+      h('header', { class: 'm-bar' }, h('h1', { class: 'm-bar__title', tabindex: -1 }, h('span', { text: title }))),
+      h('div', { class: 'm-scroll m-scroll--padded' }, title === 'Generator'
+        ? Kit.generator({ useLabel: 'Copy password', onUse: () => announce('Password copied') })
+        : h('div', { class: 'proto-note' }, h('strong', { text: title }), h('span', { text: 'This tab is not part of this prototype. It is designed in a later task.' })))), tabs()];
+  }
+
+  function securityScreen(push) {
+    const view = S.security;
+    return [h('main', { class: 'm-screen' + (push ? ' m-screen--push' : '') },
+      h('header', { class: 'm-bar' }, view.category
+        ? h('button', { type: 'button', class: 'm-bar__back', onclick: () => { view.go(null, false); app.querySelector('.sc-cat')?.focus(); } }, icon('chevron.left', 24), 'Security')
+        : h('h1', { class: 'm-bar__title', tabindex: -1 }, h('span', { text: 'Security' }))),
+      h('div', { class: 'm-scroll' }, view.el)), tabs()];
+  }
+
+  function unlockScreen() {
+    const input = h('input', { id: 'pw', type: 'password', class: 't-secret', autocomplete: 'current-password', spellcheck: 'false' });
+    const platform = Kit.platform();
+    return [h('main', { class: 'm-screen' }, h('form', { class: 'm-lock', novalidate: true, onsubmit: event => { event.preventDefault(); S.shown = null; Kit.setState('list'); } },
+      mark(48),
+      h('div', { class: 'stack stack--4' }, h('h1', { class: 't-display', tabindex: -1, text: 'Unlock Obsidian' }), h('p', { class: 'c-secondary ident', text: DEMO.account.email })),
+      h('div', { class: 'field' }, h('label', { class: 'field__label', for: 'pw', text: 'Master password' }),
+        h('div', { class: 'input-box' }, input, h('button', { type: 'button', class: 'icon-btn', 'aria-label': 'Show master password', 'aria-pressed': 'false', 'aria-controls': 'pw', 'data-reveal': 'master password' }, icon('action.reveal', 20)))),
+      h('div', { class: 'stack stack--8' },
+        h('button', { type: 'submit', class: 'btn btn--primary btn--block', text: 'Unlock' }),
+        platform.biometric && h('button', { type: 'submit', class: 'btn btn--block' }, icon(platform.glyph, 20), 'Unlock with ' + platform.biometric)),
+      h('p', { class: 'c-secondary t-body-sm', text: 'This phone unlocks without a connection.' })))];
+  }
+
+  function scanScreen() {
+    const torch = iconButton('action.torch', 'Turn torch on', { class: 'icon-btn m-scan__torch', 'aria-pressed': 'false', onclick: event => {
+      const on = event.currentTarget.getAttribute('aria-pressed') !== 'true';
+      event.currentTarget.setAttribute('aria-pressed', String(on));
+      event.currentTarget.setAttribute('aria-label', on ? 'Turn torch off' : 'Turn torch on');
+    } });
+    return [h('main', { class: 'm-screen' },
+      h('header', { class: 'm-bar' }, h('a', { class: 'm-bar__back', href: 'new-device.html' }, icon('chevron.left', 24), 'Sign in')),
+      h('div', { class: 'm-scan' },
+        h('div', { class: 'stack stack--4' }, h('h1', { class: 't-heading', tabindex: -1, text: 'Scan your Secret Key' }),
+          h('p', { class: 'c-secondary t-body', text: 'This phone has not signed in to this account before. The code is on your recovery kit, and under Settings › Devices on a signed-in device.' })),
+        h('div', { class: 'm-scan__camera' }, h('div', { class: 'viewfinder', role: 'img', 'aria-label': 'Camera preview' }, h('span', { class: 'viewfinder__frame' })), torch),
+        h('button', { type: 'button', class: 'btn btn--quiet proto-action', text: 'Prototype only: simulate a scanned code', onclick: () => { announce('Secret Key read'); Kit.setState('unlock'); } }),
+        h('a', { class: 'btn btn--block', href: 'new-device.html?state=secret-key' }, icon('key.keyboard', 20), 'Type it instead')))];
+  }
+
+  function render(push) {
+    const key = S.shown;
+    const screen = key === 'unlock' ? unlockScreen() : key === 'scan' ? scanScreen() : S.tab === 'security' ? securityScreen(push) : S.tab !== 'items' ? noteScreen(TABS.find(tab => tab[0] === S.tab)[1]) : S.item ? detailScreen(push) : listScreen();
+    app.replaceChildren(...screen);
+    if (push) app.querySelector('h1')?.focus();
+  }
+
+  Kit.onState(state => {
+    document.querySelectorAll('dialog[open]').forEach(el => el.close());
+    Object.assign(S, { tab: 'items', scope: null, query: '', item: null, shown: null });
+    S.security = Security.create({ compact: true, onChange: () => render(Boolean(S.security.category)), menu: (anchor, title, rows) => sheet(title, null, rows) });
+    if (state.startsWith('security')) {
+      S.tab = 'security';
+      S.security.set({ hold: state === 'security-hold', clear: state === 'security-clear', notice: state === 'security-first-run' });
+      const category = { 'security-attention': 'attention', 'security-menu': 'attention', 'security-breached': 'breached', 'security-devices': 'devices', 'security-recovery': 'recovery' }[state];
+      if (category) S.security.go(category, false);
+    }
+    if (state === 'detail' || state === 'sheet') S.item = DEMO.items.find(item => item.id === 'mail');
+    if (state === 'search') S.query = 'exam';
+    if (state === 'empty') S.scope = 'travel';
+    if (state === 'generator') S.tab = 'generator';
+    if (state === 'unlock' || state === 'scan') S.shown = state;
+    render();
+    if (state === 'sheet') itemSheet(S.item);
+    if (state === 'vaults') vaultSheet();
+    if (state === 'security-menu') app.querySelector('.finding .icon-btn').click();
+  });
+});
+</script>
+</body>
+</html>

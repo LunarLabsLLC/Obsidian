@@ -1,0 +1,13 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>S7 WebAuthn capabilities</title>
+<script type="module">
+const result = { spike: "s7", probe: "webauthn-capabilities", isSecureContext };
+try {
+  result.capabilities = await PublicKeyCredential.getClientCapabilities();
+  result.platformAuthenticator = await PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable();
+} catch (error) {
+  result.error = String(error);
+}
+await fetch("/result", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(result) });
+</script>

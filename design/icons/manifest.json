@@ -1,0 +1,525 @@
+{
+  "version": 1,
+  "sets": {
+    "open": {
+      "name": "Lucide",
+      "package": "lucide-static",
+      "packageVersion": "1.52.0",
+      "license": "ISC",
+      "licenseFile": "open/LICENSE",
+      "path": "open"
+    }
+  },
+  "icons": {
+    "item.login": {
+      "open": "key-round"
+    },
+    "item.note": {
+      "open": "sticky-note"
+    },
+    "item.card": {
+      "open": "credit-card"
+    },
+    "item.identity": {
+      "open": "id-card"
+    },
+    "item.passkey": {
+      "open": "key-square"
+    },
+    "item.ssh-key": {
+      "open": "square-terminal"
+    },
+    "item.api-credential": {
+      "open": "braces"
+    },
+    "item.database": {
+      "open": "database"
+    },
+    "item.server": {
+      "open": "server"
+    },
+    "item.licence": {
+      "open": "scroll-text"
+    },
+    "item.wifi": {
+      "open": "wifi"
+    },
+    "item.recovery-codes": {
+      "open": "life-buoy"
+    },
+    "item.crypto-phrase": {
+      "open": "wallet"
+    },
+    "item.document": {
+      "open": "file-text"
+    },
+    "item.certificate": {
+      "open": "file-badge"
+    },
+    "item.env": {
+      "open": "file-code"
+    },
+    "item.custom": {
+      "open": "list-plus"
+    },
+    "action.copy": {
+      "open": "copy"
+    },
+    "action.reveal": {
+      "open": "eye"
+    },
+    "action.conceal": {
+      "open": "eye-off"
+    },
+    "action.open": {
+      "open": "external-link"
+    },
+    "action.edit": {
+      "open": "pencil"
+    },
+    "action.share": {
+      "open": "user-plus"
+    },
+    "action.more": {
+      "open": "ellipsis"
+    },
+    "action.add": {
+      "open": "plus"
+    },
+    "action.remove": {
+      "open": "minus"
+    },
+    "action.search": {
+      "open": "search"
+    },
+    "action.close": {
+      "open": "x"
+    },
+    "action.delete": {
+      "open": "trash-2"
+    },
+    "action.regenerate": {
+      "open": "refresh-cw"
+    },
+    "action.generate": {
+      "open": "dices"
+    },
+    "action.history": {
+      "open": "history"
+    },
+    "action.favourite": {
+      "open": "star"
+    },
+    "action.lock": {
+      "open": "lock"
+    },
+    "action.unlock": {
+      "open": "lock-open"
+    },
+    "action.settings": {
+      "open": "settings"
+    },
+    "action.filter": {
+      "open": "list-filter"
+    },
+    "action.sort": {
+      "open": "arrow-up-down"
+    },
+    "action.download": {
+      "open": "download"
+    },
+    "action.print": {
+      "open": "printer"
+    },
+    "action.scan": {
+      "open": "scan-qr-code"
+    },
+    "action.back": {
+      "open": "arrow-left"
+    },
+    "action.forward": {
+      "open": "arrow-right"
+    },
+    "action.confirm": {
+      "open": "check"
+    },
+    "action.fill": {
+      "open": "text-cursor-input"
+    },
+    "action.import": {
+      "open": "import"
+    },
+    "action.upload": {
+      "open": "upload"
+    },
+    "action.move": {
+      "open": "folder-input"
+    },
+    "action.duplicate": {
+      "open": "copy-plus"
+    },
+    "action.restore": {
+      "open": "archive-restore"
+    },
+    "action.sign-out": {
+      "open": "log-out"
+    },
+    "action.drag": {
+      "open": "grip-vertical"
+    },
+    "action.collapse-sidebar": {
+      "open": "panel-left-close"
+    },
+    "action.expand-sidebar": {
+      "open": "panel-left-open"
+    },
+    "action.help": {
+      "open": "circle-question-mark"
+    },
+    "action.new-vault": {
+      "open": "folder-plus"
+    },
+    "action.open-app": {
+      "open": "app-window"
+    },
+    "action.menu": {
+      "open": "menu"
+    },
+    "action.torch": {
+      "open": "flashlight"
+    },
+    "action.select": {
+      "open": "square-check"
+    },
+    "nav.all-items": {
+      "open": "layers"
+    },
+    "nav.favourites": {
+      "open": "star"
+    },
+    "nav.vault": {
+      "open": "vault"
+    },
+    "nav.tags": {
+      "open": "tag"
+    },
+    "nav.trash": {
+      "open": "trash-2"
+    },
+    "nav.security": {
+      "open": "shield-check"
+    },
+    "nav.generator": {
+      "open": "dices"
+    },
+    "nav.settings": {
+      "open": "settings"
+    },
+    "vault.home": {
+      "open": "house"
+    },
+    "vault.work": {
+      "open": "briefcase-business"
+    },
+    "vault.family": {
+      "open": "users"
+    },
+    "vault.travel": {
+      "open": "plane"
+    },
+    "vault.finance": {
+      "open": "landmark"
+    },
+    "vault.servers": {
+      "open": "server"
+    },
+    "vault.shopping": {
+      "open": "shopping-bag"
+    },
+    "vault.health": {
+      "open": "heart"
+    },
+    "vault.games": {
+      "open": "gamepad-2"
+    },
+    "vault.study": {
+      "open": "graduation-cap"
+    },
+    "status.success": {
+      "open": "circle-check"
+    },
+    "status.warning": {
+      "open": "triangle-alert"
+    },
+    "status.danger": {
+      "open": "octagon-x"
+    },
+    "status.info": {
+      "open": "obsidian/square-info"
+    },
+    "status.neutral": {
+      "open": "circle-minus"
+    },
+    "state.shared": {
+      "open": "users"
+    },
+    "state.attachment": {
+      "open": "paperclip"
+    },
+    "state.offline": {
+      "open": "cloud-off"
+    },
+    "state.synced": {
+      "open": "cloud-check"
+    },
+    "state.biometric": {
+      "open": "fingerprint"
+    },
+    "state.face": {
+      "open": "scan-face"
+    },
+    "state.busy": {
+      "open": "loader-circle"
+    },
+    "state.pinned": {
+      "open": "pin"
+    },
+    "field.username": {
+      "open": "user"
+    },
+    "field.password": {
+      "open": "square-asterisk"
+    },
+    "field.totp": {
+      "open": "timer"
+    },
+    "field.url": {
+      "open": "globe"
+    },
+    "field.email": {
+      "open": "at-sign"
+    },
+    "field.phone": {
+      "open": "phone"
+    },
+    "field.date": {
+      "open": "calendar"
+    },
+    "field.text": {
+      "open": "type"
+    },
+    "field.hidden": {
+      "open": "eye-off"
+    },
+    "field.file": {
+      "open": "file"
+    },
+    "field.reference": {
+      "open": "link"
+    },
+    "field.note": {
+      "open": "sticky-note"
+    },
+    "field.section": {
+      "open": "heading"
+    },
+    "device.desktop": {
+      "open": "monitor"
+    },
+    "device.laptop": {
+      "open": "laptop"
+    },
+    "device.phone": {
+      "open": "smartphone"
+    },
+    "device.tablet": {
+      "open": "tablet"
+    },
+    "device.extension": {
+      "open": "puzzle"
+    },
+    "device.cli": {
+      "open": "terminal"
+    },
+    "device.browser": {
+      "open": "globe"
+    },
+    "theme.system": {
+      "open": "monitor"
+    },
+    "theme.dark": {
+      "open": "moon"
+    },
+    "theme.light": {
+      "open": "sun"
+    },
+    "theme.contrast": {
+      "open": "contrast"
+    },
+    "density.compact": {
+      "open": "rows-4"
+    },
+    "density.comfortable": {
+      "open": "rows-3"
+    },
+    "density.spacious": {
+      "open": "rows-2"
+    },
+    "chevron.right": {
+      "open": "chevron-right"
+    },
+    "chevron.down": {
+      "open": "chevron-down"
+    },
+    "chevron.left": {
+      "open": "chevron-left"
+    },
+    "chevron.up": {
+      "open": "chevron-up"
+    },
+    "chevron.updown": {
+      "open": "chevrons-up-down"
+    },
+    "key.enter": {
+      "open": "corner-down-left"
+    },
+    "key.keyboard": {
+      "open": "keyboard"
+    },
+    "nav.attention": {
+      "open": "list-checks"
+    },
+    "nav.members": {
+      "open": "users"
+    },
+    "nav.groups": {
+      "open": "group"
+    },
+    "nav.roles": {
+      "open": "user-cog"
+    },
+    "nav.policies": {
+      "open": "clipboard-check"
+    },
+    "nav.audit": {
+      "open": "scroll-text"
+    },
+    "nav.reports": {
+      "open": "chart-column"
+    },
+    "nav.recovery": {
+      "open": "life-buoy"
+    },
+    "nav.organization": {
+      "open": "building-2"
+    },
+    "nav.health": {
+      "open": "activity"
+    },
+    "nav.mail": {
+      "open": "mail"
+    },
+    "nav.sign-in": {
+      "open": "log-in"
+    },
+    "nav.storage": {
+      "open": "hard-drive"
+    },
+    "nav.limits": {
+      "open": "gauge"
+    },
+    "nav.sessions": {
+      "open": "monitor-smartphone"
+    },
+    "nav.jobs": {
+      "open": "calendar-clock"
+    },
+    "nav.database": {
+      "open": "database"
+    },
+    "nav.backup": {
+      "open": "database-backup"
+    },
+    "nav.logs": {
+      "open": "logs"
+    },
+    "nav.version": {
+      "open": "package"
+    },
+    "nav.maintenance": {
+      "open": "wrench"
+    },
+    "nav.registration": {
+      "open": "ticket"
+    },
+    "action.invite": {
+      "open": "mail-plus"
+    },
+    "action.suspend": {
+      "open": "circle-pause"
+    },
+    "action.reactivate": {
+      "open": "circle-play"
+    },
+    "action.remove-member": {
+      "open": "user-minus"
+    },
+    "action.send": {
+      "open": "send"
+    },
+    "action.run": {
+      "open": "play"
+    },
+    "action.mute": {
+      "open": "bell-off"
+    },
+    "action.undo": {
+      "open": "undo-2"
+    },
+    "action.replace": {
+      "open": "refresh-cw"
+    },
+    "sort.ascending": {
+      "open": "arrow-up"
+    },
+    "sort.descending": {
+      "open": "arrow-down"
+    },
+    "enforce.server": {
+      "open": "server"
+    },
+    "enforce.client": {
+      "open": "monitor-smartphone"
+    },
+    "finding.weak": {
+      "open": "gauge"
+    },
+    "finding.reused": {
+      "open": "repeat-2"
+    },
+    "finding.breached": {
+      "open": "shield-alert"
+    },
+    "finding.two-step": {
+      "open": "timer"
+    },
+    "finding.expiring": {
+      "open": "calendar-clock"
+    },
+    "finding.devices": {
+      "open": "monitor-smartphone"
+    },
+    "finding.recovery": {
+      "open": "life-buoy"
+    },
+    "state.pending": {
+      "open": "clock"
+    },
+    "state.hold": {
+      "open": "hourglass"
+    },
+    "state.unreadable": {
+      "open": "lock"
+    }
+  }
+}
