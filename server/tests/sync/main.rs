@@ -511,6 +511,32 @@ fn two_devices_converge_on_postgres() {
     }
 }
 
+#[test]
+fn concurrent_folder_renames_merge() {
+    let h = Harness::sqlite();
+    let (mut session, mut a, mut b) = two_devices(&h);
+    sync(&mut session, &mut b).unwrap();
+    let shared = folder(&a);
+    a.store
+        .rename_folder(a.vault, shared, "Renamed on A")
+        .unwrap();
+    b.store
+        .rename_folder(b.vault, shared, "Renamed on B")
+        .unwrap();
+    sync(&mut session, &mut a).unwrap();
+    sync(&mut session, &mut b).unwrap();
+    sync(&mut session, &mut a).unwrap();
+    let (_, folders) = snapshot(&a);
+    assert_eq!(snapshot(&a), snapshot(&b));
+    assert_eq!(folders.len(), 1);
+    assert!(
+        ["Renamed on A", "Renamed on B"].contains(&folders[0].1.as_str()),
+        "{folders:?}"
+    );
+    assert_eq!(head(&a).0, head(&b).0);
+    assert_eq!(head(&a).1, head(&b).1);
+}
+
 fn proof_jti(request: &HttpRequest) -> [u8; 16] {
     let (_, header) = request
         .headers

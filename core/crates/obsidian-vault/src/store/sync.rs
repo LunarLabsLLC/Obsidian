@@ -1406,6 +1406,15 @@ impl VaultStore {
     }
 }
 
+fn last_change(commits: &[Commit], item: ItemId) -> Option<Hlc> {
+    commits
+        .iter()
+        .flat_map(|commit| &commit.header().changes)
+        .filter(|change| change.item == item)
+        .map(|change| change.hlc)
+        .max()
+}
+
 impl VaultStore {
     fn rebase_sync_vault(
         &self,
@@ -1447,7 +1456,14 @@ impl VaultStore {
                 continue;
             }
             if remote.records.get(item) != before {
-                return Err(VaultError::Stale);
+                let local_commits = db::commits(&self.connection, id)?
+                    .iter()
+                    .skip(base.head.header().seq as usize + 1)
+                    .map(|bytes| Commit::from_cbor(bytes))
+                    .collect::<Result<Vec<_>, _>>()?;
+                if last_change(&local_commits, *item) <= last_change(history.1, *item) {
+                    continue;
+                }
             }
             if let Some(folder) = local_folder {
                 folders.insert(*item);
