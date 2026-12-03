@@ -31,6 +31,12 @@ env:
   WASM_BINDGEN_SHA256: 9687f3bb551b9f66f37ed32a40d7913a00f7962db653054e56857bc306c3227f
   BINARYEN_VERSION: "133"
   BINARYEN_SHA256: 2dc9c7813f5375db93d96ead4b78222fcc3e2677bbb832297af4797782a37489
+  BUN_VERSION: 1.3.14
+  BUN_SHA256: 951ee2aee855f08595aeec6225226a298d3fea83a3dcd6465c09cbccdf7e848f
+  CHROME_FOR_TESTING_VERSION: 157.0.8103.78
+  CHROME_FOR_TESTING_SHA256: 9223832977a13db3646201b1341c1f9cf08afa3ceae92540116d7b0c062364fb
+  FIREFOX_VERSION: "160.0"
+  FIREFOX_SHA256: fde774e9757c8878534c05ec210db592bf6a1b244c57941ffb2e364c04f35fcd
 
 jobs:
   conventional-commits:
@@ -82,6 +88,7 @@ jobs:
     timeout-minutes: 5
     outputs:
       rust: ${{ steps.diff.outputs.rust }}
+      extension: ${{ steps.diff.outputs.extension }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -98,12 +105,16 @@ jobs:
           if [ "$EVENT" = pull_request ]; then base="$(git merge-base "$PR_BASE" HEAD || true)"; else base="$PUSH_BEFORE"; fi
           if [ -z "$base" ] || ! git cat-file -e "${base}^{commit}" 2>/dev/null; then
             echo "rust=true" >> "$GITHUB_OUTPUT"
+            echo "extension=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           files="$(git diff --name-only "$base" HEAD)"
           rust=false
           if printf '%s\n' "$files" | grep -Eq '^(core/|server/|cli/|spec/|spikes/s9-server-data-layer/|Cargo\.(toml|lock)$|rust-toolchain\.toml$|deny(-bindgen)?\.toml$|\.github/workflows/ci\.yml$)'; then rust=true; fi
           echo "rust=$rust" >> "$GITHUB_OUTPUT"
+          extension=false
+          if printf '%s\n' "$files" | grep -Eq '^(extension/|core/|design/|assets/brand/|Cargo\.lock$|rust-toolchain\.toml$|\.github/workflows/ci\.yml$)'; then extension=true; fi
+          echo "extension=$extension" >> "$GITHUB_OUTPUT"
 
   rust:
     needs: changes
@@ -265,6 +276,84 @@ jobs:
           core/crates/obsidian-wasm/build.sh setup
           core/crates/obsidian-wasm/build.sh strength
 
+  extension:
+    needs: changes
+    if: needs.changes.outputs.extension == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_INCREMENTAL: "0"
+      RUSTUP_AUTO_INSTALL: "0"
+      CC_wasm32_unknown_unknown: clang-18
+      AR_wasm32_unknown_unknown: llvm-ar-18
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Rust toolchain
+        run: |
+          set -eu
+          channel="$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)"
+          rustup toolchain install "$channel" --profile minimal --target wasm32-unknown-unknown
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            target
+          key: cargo-wasm-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
+          restore-keys: cargo-wasm-${{ runner.os }}-
+      - name: Install wasm-bindgen, wasm-opt, Bun and the test browsers
+        working-directory: ${{ runner.temp }}
+        run: |
+          set -eu
+          bindgen="wasm-bindgen-${WASM_BINDGEN_VERSION}-x86_64-unknown-linux-musl"
+          curl -fsSLO "https://github.com/wasm-bindgen/wasm-bindgen/releases/download/${WASM_BINDGEN_VERSION}/$bindgen.tar.gz"
+          echo "$WASM_BINDGEN_SHA256  $bindgen.tar.gz" | sha256sum -c -
+          tar -xzf "$bindgen.tar.gz" "$bindgen/wasm-bindgen"
+          install -D -m 0755 "$bindgen/wasm-bindgen" "$RUNNER_TEMP/bin/wasm-bindgen"
+          binaryen="binaryen-version_${BINARYEN_VERSION}"
+          curl -fsSLO "https://github.com/WebAssembly/binaryen/releases/download/version_${BINARYEN_VERSION}/$binaryen-x86_64-linux.tar.gz"
+          echo "$BINARYEN_SHA256  $binaryen-x86_64-linux.tar.gz" | sha256sum -c -
+          tar -xzf "$binaryen-x86_64-linux.tar.gz" "$binaryen/bin/wasm-opt"
+          install -D -m 0755 "$binaryen/bin/wasm-opt" "$RUNNER_TEMP/bin/wasm-opt"
+          curl -fsSLO "https://github.com/oven-sh/bun/releases/download/bun-v${BUN_VERSION}/bun-linux-x64.zip"
+          echo "$BUN_SHA256  bun-linux-x64.zip" | sha256sum -c -
+          unzip -q bun-linux-x64.zip
+          install -D -m 0755 bun-linux-x64/bun "$RUNNER_TEMP/bin/bun"
+          curl -fsSLO "https://storage.googleapis.com/chrome-for-testing-public/${CHROME_FOR_TESTING_VERSION}/linux64/chrome-linux64.zip"
+          echo "$CHROME_FOR_TESTING_SHA256  chrome-linux64.zip" | sha256sum -c -
+          unzip -q chrome-linux64.zip
+          curl -fsSLO "https://ftp.mozilla.org/pub/firefox/releases/${FIREFOX_VERSION}/linux-x86_64/en-US/firefox-${FIREFOX_VERSION}.tar.xz"
+          echo "$FIREFOX_SHA256  firefox-${FIREFOX_VERSION}.tar.xz" | sha256sum -c -
+          tar -xJf "firefox-${FIREFOX_VERSION}.tar.xz"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+          echo "CHROMIUM_PATH=$RUNNER_TEMP/chrome-linux64/chrome" >> "$GITHUB_ENV"
+          echo "FIREFOX_PATH=$RUNNER_TEMP/firefox/firefox" >> "$GITHUB_ENV"
+      - name: Build the vault and setup modules
+        run: |
+          core/crates/obsidian-wasm/build.sh vault
+          core/crates/obsidian-wasm/build.sh setup
+      - name: Install dependencies
+        working-directory: extension
+        run: bun install --frozen-lockfile --ignore-scripts
+      - name: Lint
+        working-directory: extension
+        run: bun run lint
+      - name: Typecheck
+        working-directory: extension
+        run: bun run typecheck
+      - name: Unit tests
+        working-directory: extension
+        run: bun run test
+      - name: Build
+        working-directory: extension
+        run: bun run build
+      - name: Headless tests in Chromium and Firefox
+        working-directory: extension
+        run: bun run test:browsers
+
   scan:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -377,7 +466,7 @@ jobs:
 
   ci-ok:
     if: always()
-    needs: [conventional-commits, secrets, changes, rust, wasm, scan]
+    needs: [conventional-commits, secrets, changes, rust, wasm, extension, scan]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
