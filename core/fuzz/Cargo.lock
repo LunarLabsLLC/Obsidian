@@ -1024,7 +1024,6 @@ dependencies = [
  "sha2 0.10.9",
  "sha2 0.11.3",
  "thiserror",
- "unicode-normalization",
  "zeroize",
 ]
 
@@ -1042,6 +1041,7 @@ dependencies = [
  "p256",
  "sha2 0.11.3",
  "thiserror",
+ "unicode-normalization",
  "zeroize",
 ]
 
@@ -1093,6 +1093,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "obsidian-model"
+version = "0.0.0"
+dependencies = [
+ "obsidian-otp",
+ "thiserror",
+ "zeroize",
+]
+
+[[package]]
 name = "obsidian-otp"
 version = "0.0.0"
 dependencies = [
@@ -1127,14 +1136,15 @@ name = "obsidian-vault"
 version = "0.0.0"
 dependencies = [
  "ciborium",
+ "obsidian-account",
  "obsidian-crypto",
+ "obsidian-model",
  "obsidian-otp",
  "rusqlite",
  "serde",
  "serde_bytes",
  "subtle",
  "thiserror",
- "unicode-normalization",
  "zeroize",
 ]
 
