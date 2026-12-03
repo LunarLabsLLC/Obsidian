@@ -5,9 +5,12 @@ use data_encoding::BASE64;
 use serde::Deserialize;
 use zeroize::Zeroizing;
 
+use obsidian_model::{FieldKind, ItemKind};
+
 use super::{bounded, json_error};
-use crate::candidate::{Collector, Names};
-use crate::{Format, Import, ImportError, SkipReason};
+use crate::builder::{Builder, Collector};
+use crate::otp::Names;
+use crate::{Format, Import, ImportError};
 
 const VERSION: u8 = 1;
 const STEAM: &str = "Steam";
@@ -89,18 +92,28 @@ fn collect(text: &str, format: Format) -> Result<Import, ImportError> {
     let mut collector = Collector::default();
     for entry in export.entries {
         let content = entry.content;
-        if content.entry_type == STEAM {
-            collector.skip(content.name, SkipReason::SteamUnsupported)?;
-            continue;
-        }
-        collector.add(
-            &content.uri,
+        let uri = if content.entry_type == STEAM && !content.uri.trim().starts_with("steam://") {
+            Zeroizing::new(format!("steam://{}", content.uri.trim()))
+        } else {
+            content.uri
+        };
+        let issuer = obsidian_otp::OtpUri::parse(&uri)
+            .ok()
+            .and_then(|otp| otp.issuer().map(str::to_owned));
+        let mut builder = Builder::new(
+            ItemKind::Login,
+            issuer.as_deref().or(content.name.as_deref()),
+        );
+        builder.text("username", FieldKind::Text, content.name.as_deref());
+        builder.otp(
+            "totp",
+            Some(&uri),
             Names {
-                issuer: None,
                 account: content.name.as_deref(),
-                placeholder_account: None,
+                ..Names::default()
             },
-        )?;
+        );
+        collector.add(builder)?;
     }
     Ok(collector.finish(format))
 }

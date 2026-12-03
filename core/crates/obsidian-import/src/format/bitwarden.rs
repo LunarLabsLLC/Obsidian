@@ -5,15 +5,28 @@ use argon2::{Algorithm, Argon2, Params, Version};
 use data_encoding::BASE64;
 use hkdf::Hkdf;
 use hmac::{Hmac, KeyInit, Mac};
+use std::collections::HashMap;
+
+use obsidian_model::{FieldKind, ItemKind};
 use serde::Deserialize;
+use serde::de::IgnoredAny;
 use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
 
 use super::{bounded, json_error};
-use crate::candidate::{Collector, Names};
-use crate::{Format, Import, ImportError};
+use crate::builder::{Builder, Collector};
+use crate::otp::Names;
+use crate::text::non_empty;
+use crate::{Format, Import, ImportError, Lost, SkipReason};
 
 const LOGIN: u8 = 1;
+const NOTE: u8 = 2;
+const CARD: u8 = 3;
+const IDENTITY: u8 = 4;
+const SSH_KEY: u8 = 5;
+const TEXT_FIELD: u8 = 0;
+const HIDDEN_FIELD: u8 = 1;
+const BOOLEAN_FIELD: u8 = 2;
 const PBKDF2_SHA256: u8 = 0;
 const ARGON2ID: u8 = 1;
 const PBKDF2_ITERATIONS: std::ops::RangeInclusive<u32> = 5_000..=2_000_000;
@@ -24,16 +37,26 @@ const KEY_LEN: usize = 32;
 const IV_LEN: usize = 16;
 const BLOCK_LEN: usize = 16;
 
+type Secret = Option<Zeroizing<String>>;
+
 #[derive(Deserialize)]
 struct Export {
     #[serde(default)]
     encrypted: bool,
     #[serde(rename = "passwordProtected", default)]
     password_protected: bool,
-    #[serde(default, deserialize_with = "bounded::list")]
+    #[serde(default, deserialize_with = "bounded::optional_list")]
     items: Vec<Item>,
-    folders: Option<serde::de::IgnoredAny>,
-    collections: Option<serde::de::IgnoredAny>,
+    #[serde(default, deserialize_with = "bounded::present_list")]
+    folders: Option<Vec<Group>>,
+    #[serde(default, deserialize_with = "bounded::present_list")]
+    collections: Option<Vec<Group>>,
+}
+
+#[derive(Deserialize)]
+struct Group {
+    id: String,
+    name: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -41,13 +64,104 @@ struct Item {
     #[serde(rename = "type")]
     kind: u8,
     name: Option<String>,
+    notes: Secret,
+    #[serde(default)]
+    favorite: bool,
+    #[serde(rename = "folderId")]
+    folder_id: Option<String>,
+    #[serde(
+        rename = "collectionIds",
+        default,
+        deserialize_with = "bounded::optional_list"
+    )]
+    collection_ids: Vec<String>,
+    #[serde(default, deserialize_with = "bounded::optional_list")]
+    fields: Vec<CustomField>,
+    #[serde(
+        rename = "passwordHistory",
+        default,
+        deserialize_with = "bounded::optional_list"
+    )]
+    password_history: Vec<IgnoredAny>,
+    #[serde(default, deserialize_with = "bounded::optional_list")]
+    attachments: Vec<IgnoredAny>,
     login: Option<Login>,
+    card: Option<Card>,
+    identity: Option<Identity>,
+    #[serde(rename = "sshKey")]
+    ssh_key: Option<SshKey>,
+}
+
+#[derive(Deserialize)]
+struct CustomField {
+    name: Option<String>,
+    value: Secret,
+    #[serde(rename = "type", default)]
+    kind: u8,
 }
 
 #[derive(Deserialize)]
 struct Login {
     username: Option<String>,
-    totp: Option<Zeroizing<String>>,
+    password: Secret,
+    totp: Secret,
+    #[serde(default, deserialize_with = "bounded::optional_list")]
+    uris: Vec<Uri>,
+    #[serde(
+        rename = "fido2Credentials",
+        default,
+        deserialize_with = "bounded::optional_list"
+    )]
+    passkeys: Vec<IgnoredAny>,
+}
+
+#[derive(Deserialize)]
+struct Uri {
+    uri: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct Card {
+    #[serde(rename = "cardholderName")]
+    cardholder: Option<String>,
+    brand: Option<String>,
+    number: Secret,
+    #[serde(rename = "expMonth")]
+    exp_month: Option<String>,
+    #[serde(rename = "expYear")]
+    exp_year: Option<String>,
+    code: Secret,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Identity {
+    title: Option<String>,
+    first_name: Option<String>,
+    middle_name: Option<String>,
+    last_name: Option<String>,
+    address1: Option<String>,
+    address2: Option<String>,
+    address3: Option<String>,
+    city: Option<String>,
+    state: Option<String>,
+    postal_code: Option<String>,
+    country: Option<String>,
+    company: Option<String>,
+    email: Option<String>,
+    phone: Option<String>,
+    ssn: Secret,
+    username: Option<String>,
+    passport_number: Secret,
+    license_number: Secret,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SshKey {
+    private_key: Secret,
+    public_key: Option<String>,
+    key_fingerprint: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -73,7 +187,7 @@ pub(super) fn parse_json(text: &str, password: Option<&[u8]>) -> Result<Import, 
         let plaintext = decrypt_export(text, password)?;
         let inner = std::str::from_utf8(&plaintext).map_err(|_| ImportError::Malformed)?;
         let export: Export = serde_json::from_str(inner).map_err(json_error)?;
-        if export.encrypted {
+        if export.encrypted || export.password_protected {
             return Err(ImportError::Malformed);
         }
         return collect(export, Format::BitwardenPasswordProtectedJson);
@@ -90,30 +204,162 @@ pub(super) fn parse_json(text: &str, password: Option<&[u8]>) -> Result<Import, 
 }
 
 fn collect(export: Export, format: Format) -> Result<Import, ImportError> {
+    let groups: HashMap<&str, &str> = export
+        .folders
+        .iter()
+        .chain(&export.collections)
+        .flatten()
+        .filter_map(|group| Some((group.id.as_str(), group.name.as_deref()?)))
+        .collect();
     let mut collector = Collector::default();
-    for item in export.items {
-        if item.kind != LOGIN {
-            collector.note_without_otp();
-            continue;
+    for item in &export.items {
+        let kind = match item.kind {
+            LOGIN => ItemKind::Login,
+            NOTE => ItemKind::Note,
+            CARD => ItemKind::Card,
+            IDENTITY => ItemKind::Identity,
+            SSH_KEY => ItemKind::SshKey,
+            other => {
+                collector.skip(
+                    item.name.as_deref(),
+                    SkipReason::UnsupportedType(other.to_string()),
+                )?;
+                continue;
+            }
+        };
+        let mut builder = Builder::new(kind, item.name.as_deref());
+        let group = item
+            .folder_id
+            .iter()
+            .chain(&item.collection_ids)
+            .find_map(|id| groups.get(id.as_str()).copied());
+        builder.place(None, group);
+        if let Some(login) = &item.login {
+            builder.text("username", FieldKind::Text, login.username.as_deref());
+            builder.text("password", FieldKind::Hidden, secret(&login.password));
+            for uri in &login.uris {
+                builder.text("url", FieldKind::Url, uri.uri.as_deref());
+            }
+            builder.otp(
+                "totp",
+                secret(&login.totp),
+                Names {
+                    account: login.username.as_deref(),
+                    ..Names::default()
+                },
+            );
+            if !login.passkeys.is_empty() {
+                builder.lost(Lost::Passkeys);
+            }
         }
-        let Some(login) = item.login else {
-            collector.note_without_otp();
-            continue;
-        };
-        let Some(totp) = login.totp.filter(|value| !value.trim().is_empty()) else {
-            collector.note_without_otp();
-            continue;
-        };
-        collector.add(
-            &totp,
-            Names {
-                issuer: item.name.as_deref(),
-                account: login.username.as_deref(),
-                placeholder_account: None,
-            },
-        )?;
+        if let Some(card) = &item.card {
+            builder.text("cardholder", FieldKind::Text, card.cardholder.as_deref());
+            builder.text("number", FieldKind::Hidden, secret(&card.number));
+            let expiry = match (
+                non_empty(card.exp_month.as_deref()),
+                non_empty(card.exp_year.as_deref()),
+            ) {
+                (Some(month), Some(year)) => Some(format!("{:0>2}/{}", month.trim(), year.trim())),
+                (Some(only), None) | (None, Some(only)) => Some(only.trim().to_owned()),
+                (None, None) => None,
+            };
+            builder.text("expiry", FieldKind::Text, expiry.as_deref());
+            builder.text("security-code", FieldKind::Hidden, secret(&card.code));
+            builder.text("brand", FieldKind::Text, card.brand.as_deref());
+        }
+        if let Some(identity) = &item.identity {
+            add_identity(&mut builder, identity);
+        }
+        if let Some(key) = &item.ssh_key {
+            builder.text("private-key", FieldKind::Hidden, secret(&key.private_key));
+            builder.text(
+                "public-key",
+                FieldKind::Multiline,
+                key.public_key.as_deref(),
+            );
+            builder.text(
+                "fingerprint",
+                FieldKind::Text,
+                key.key_fingerprint.as_deref(),
+            );
+        }
+        builder.text("note", FieldKind::Multiline, secret(&item.notes));
+        for field in &item.fields {
+            let name = field.name.as_deref().unwrap_or("field");
+            match field.kind {
+                TEXT_FIELD => builder.text(name, FieldKind::Text, secret(&field.value)),
+                HIDDEN_FIELD => builder.text(name, FieldKind::Hidden, secret(&field.value)),
+                BOOLEAN_FIELD => builder.flag(
+                    name,
+                    secret(&field.value).is_some_and(|value| value.trim() == "true"),
+                ),
+                _ => builder.lost(Lost::LinkedFields),
+            }
+        }
+        if !item.password_history.is_empty() {
+            builder.lost(Lost::PasswordHistory);
+        }
+        if !item.attachments.is_empty() {
+            builder.lost(Lost::Attachments);
+        }
+        if item.favorite {
+            builder.lost(Lost::Favourite);
+        }
+        collector.add(builder)?;
     }
     Ok(collector.finish(format))
+}
+
+fn add_identity(builder: &mut Builder, identity: &Identity) {
+    let join = |parts: &[&Option<String>], separator: &str| {
+        let joined = parts
+            .iter()
+            .filter_map(|part| non_empty(part.as_deref()))
+            .map(str::trim)
+            .collect::<Vec<_>>()
+            .join(separator);
+        (!joined.is_empty()).then_some(joined)
+    };
+    let name = join(
+        &[
+            &identity.title,
+            &identity.first_name,
+            &identity.middle_name,
+            &identity.last_name,
+        ],
+        " ",
+    );
+    builder.text("full-name", FieldKind::Text, name.as_deref());
+    builder.text("email", FieldKind::Email, identity.email.as_deref());
+    builder.text("phone", FieldKind::Phone, identity.phone.as_deref());
+    let locality = join(&[&identity.postal_code, &identity.city], " ");
+    let address = [
+        identity.address1.clone(),
+        identity.address2.clone(),
+        identity.address3.clone(),
+        locality,
+        identity.state.clone(),
+        identity.country.clone(),
+    ];
+    let address = join(&address.iter().collect::<Vec<_>>(), "\n");
+    builder.text("address", FieldKind::Multiline, address.as_deref());
+    builder.text("company", FieldKind::Text, identity.company.as_deref());
+    builder.text("username", FieldKind::Text, identity.username.as_deref());
+    builder.text("ssn", FieldKind::Hidden, secret(&identity.ssn));
+    builder.text(
+        "passport-number",
+        FieldKind::Hidden,
+        secret(&identity.passport_number),
+    );
+    builder.text(
+        "license-number",
+        FieldKind::Hidden,
+        secret(&identity.license_number),
+    );
+}
+
+fn secret(value: &Secret) -> Option<&str> {
+    value.as_deref().map(String::as_str)
 }
 
 fn decrypt_export(text: &str, password: &[u8]) -> Result<Zeroizing<Vec<u8>>, ImportError> {

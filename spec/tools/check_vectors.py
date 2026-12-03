@@ -1150,6 +1150,38 @@ def check_model_items():
                is_canonical(unhex(case["cbor_hex"])), case["name"] not in structural)
 
 
+def check_import_export():
+    vectors = json.loads((SPEC / "import" / "obsidian-export.json").read_text())
+    password_key = unhex(vectors["password_key_hex"])
+    expect("export: export key", subkey(password_key, vectors["label"]), unhex(vectors["export_key_hex"]))
+    salt = unhex(vectors["salt_hex"])
+    aad = {"v": 1, "salt": salt, "label": vectors["label"], "suite": 1,
+           "argon2": vectors["argon2"], "created": vectors["created"]}
+    expect("export: aad", encode(aad), unhex(vectors["aad_hex"]))
+    vaults = []
+    for vault in vectors["vaults"]:
+        items = []
+        for entry in vault["items"]:
+            item = unhex(entry["item_hex"])
+            canonical(f"export: item in {vault['name']}", item)
+            wire = {"item": item, "tags": entry["tags"]}
+            if "folder" in entry:
+                wire["folder"] = entry["folder"]
+            items.append(wire)
+        vaults.append({"name": vault["name"], "items": items})
+    payload = encode({"v": 1, "vaults": vaults})
+    expect("export: payload", payload, unhex(vectors["payload_hex"]))
+    ct = unhex(vectors["ct_hex"])
+    expect("export: ciphertext length", len(ct), len(payload) + 16)
+    envelope = {"v": 1, "ct": ct, "salt": salt, "nonce": unhex(vectors["nonce_hex"]), "suite": 1,
+                "argon2": vectors["argon2"], "created": vectors["created"]}
+    file = unhex(vectors["file_hex"])
+    expect("export: file", encode(envelope), file)
+    canonical("export: canonical file", file)
+    expect("export: nonce length", len(envelope["nonce"]), 24)
+    expect("export: salt length", len(salt), 16)
+
+
 def load_keys(name):
     return json.loads((SPEC / "keys" / name).read_text())
 
@@ -1304,11 +1336,12 @@ def main():
     check_keys_vault()
     check_keys_share()
     check_keys_rekey_job()
+    check_import_export()
     for failure in failures:
         print(f"mismatch: {failure}", file=sys.stderr)
     if failures:
         sys.exit(1)
-    print("vault, sync, account, model and keys vectors match the independent checks")
+    print("vault, sync, account, model, keys and import vectors match the independent checks")
 
 
 if __name__ == "__main__":

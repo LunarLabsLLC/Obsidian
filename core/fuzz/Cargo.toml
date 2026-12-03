@@ -11,7 +11,7 @@ cargo-fuzz = true
 obsidian-account = { version = "0.0.0", path = "../crates/obsidian-account" }
 obsidian-crypto = { version = "0.0.0", path = "../crates/obsidian-crypto" }
 obsidian-generator = { version = "0.0.0", path = "../crates/obsidian-generator" }
-obsidian-import = { version = "0.0.0", path = "../crates/obsidian-import" }
+obsidian-import = { version = "0.0.0", path = "../crates/obsidian-import", features = ["fuzzing"] }
 obsidian-keys = { version = "0.0.0", path = "../crates/obsidian-keys" }
 obsidian-model = { version = "0.0.0", path = "../crates/obsidian-model" }
 obsidian-otp = { version = "0.0.0", path = "../crates/obsidian-otp" }
@@ -190,6 +190,13 @@ bench = false
 [[bin]]
 name = "cli_agent_request"
 path = "fuzz_targets/cli_agent_request.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "export_decode"
+path = "fuzz_targets/export_decode.rs"
 test = false
 doc = false
 bench = false
