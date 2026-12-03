@@ -186,6 +186,14 @@ pub struct ItemFields {
         help = "Ask for an otpauth URI or Base32 secret, or read it from stdin"
     )]
     pub totp: bool,
+    #[arg(long)]
+    pub note: Option<String>,
+    #[arg(
+        long = "field",
+        value_name = "NAME[:TYPE]=VALUE",
+        help = "A custom field; TYPE is text (default), url, email, phone, date, number or multiline"
+    )]
+    pub custom: Vec<String>,
 }
 
 #[derive(Subcommand)]
