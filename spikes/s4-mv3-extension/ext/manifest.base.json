@@ -1,0 +1,12 @@
+{
+  "manifest_version": 3,
+  "name": "S4 passkey shim spike",
+  "version": "0.0.1",
+  "permissions": ["storage", "nativeMessaging"],
+  "host_permissions": ["http://localhost/*", "http://127.0.0.1/*"],
+  "content_scripts": [
+    { "matches": ["http://localhost/*", "http://127.0.0.1/*"], "js": ["page.js"], "run_at": "document_start", "all_frames": true, "world": "MAIN" },
+    { "matches": ["http://localhost/*", "http://127.0.0.1/*"], "js": ["content.js"], "run_at": "document_start", "all_frames": true }
+  ],
+  "content_security_policy": { "extension_pages": "script-src 'self' 'wasm-unsafe-eval'; object-src 'self'" }
+}

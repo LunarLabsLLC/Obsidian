@@ -1,0 +1,6 @@
+<!doctype html><meta charset="utf-8"><title>S4 forge parent</title>
+<iframe id="child"></iframe>
+<script>
+document.getElementById("child").src = location.origin.replace(/:(\d+)$/, (_, p) => ":" + (Number(p) + 1)) + "/forge-child.html";
+window.selfPost = () => { window.postMessage({ s4: "request", id: "control-from-self", kind: "get", publicKey: { challenge: new Uint8Array(32), rpId: "localhost" } }, "*"); return true; };
+</script>

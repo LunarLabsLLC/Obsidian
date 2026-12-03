@@ -1,0 +1,8 @@
+<!doctype html><meta charset="utf-8"><title>S4 forging child frame</title>
+<script>
+window.forgeParent = () => {
+  parent.postMessage({ s4: "request", id: "forged-by-child", kind: "get", publicKey: { challenge: new Uint8Array(32), rpId: "localhost" } }, "*");
+  parent.postMessage({ s4: "request", id: "forged-by-child-create", kind: "create", publicKey: { challenge: new Uint8Array(32), rp: { name: "x", id: "localhost" }, user: { id: new Uint8Array([9]), name: "child", displayName: "child" }, pubKeyCredParams: [{ type: "public-key", alg: -7 }] } }, "*");
+  return true;
+};
+</script>
