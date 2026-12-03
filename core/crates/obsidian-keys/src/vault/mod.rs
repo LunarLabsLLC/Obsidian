@@ -1,7 +1,9 @@
 mod item;
 
 use obsidian_account::AccountId;
-use obsidian_crypto::{Nonce, Purpose, Suite, SymmetricKey, WRAPPED_KEY_LEN, unwrap_key, wrap_key};
+use obsidian_crypto::{
+    Nonce, Purpose, SubKey, Suite, SymmetricKey, WRAPPED_KEY_LEN, unwrap_key, wrap_key,
+};
 use obsidian_model::{ID_LEN, VaultId};
 use serde::{Deserialize, Serialize};
 use serde_bytes::ByteArray;
@@ -11,7 +13,9 @@ use crate::{FORMAT_VERSION, KeyError};
 
 #[cfg(test)]
 pub(crate) use item::record_aad;
-pub use item::{ITEM_KEY_LABEL, ITEM_RECORD_LABEL, ItemKey, ItemRecord, WrappedItemKey};
+pub use item::{
+    ITEM_KEY_LABEL, ITEM_RECORD_LABEL, ItemKey, ItemRecord, MAX_SEALED_LEN, WrappedItemKey,
+};
 
 pub const VAULT_KEY_LABEL: &str = "obsidian/v1/vault-key";
 const MAX_WRAPPED_VAULT_KEY_LEN: usize = 192;
@@ -27,7 +31,7 @@ impl VaultKey {
         Ok(Self::from_key(vault, epoch, SymmetricKey::generate()?))
     }
 
-    pub(crate) fn from_key(vault: VaultId, epoch: u64, key: SymmetricKey) -> Self {
+    pub fn from_key(vault: VaultId, epoch: u64, key: SymmetricKey) -> Self {
         Self { vault, epoch, key }
     }
 
@@ -43,6 +47,10 @@ impl VaultKey {
         &self.key
     }
 
+    pub fn manifest_key(&self) -> SubKey {
+        self.key.derive(Purpose::VaultManifest)
+    }
+
     pub fn wrap_for_user(
         &self,
         account: AccountId,
@@ -50,6 +58,17 @@ impl VaultKey {
         user_key: &SymmetricKey,
     ) -> Result<WrappedVaultKey, KeyError> {
         self.wrap_for_user_with_nonce(account, user_epoch, user_key, Nonce::generate()?)
+    }
+
+    #[cfg(feature = "vectors")]
+    pub fn wrap_for_user_at(
+        &self,
+        account: AccountId,
+        user_epoch: u64,
+        user_key: &SymmetricKey,
+        nonce: Nonce,
+    ) -> Result<WrappedVaultKey, KeyError> {
+        self.wrap_for_user_with_nonce(account, user_epoch, user_key, nonce)
     }
 
     pub(crate) fn wrap_for_user_with_nonce(
