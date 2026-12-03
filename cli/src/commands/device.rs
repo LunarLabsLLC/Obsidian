@@ -152,8 +152,20 @@ pub fn approve(
         .decode(request.trim().as_bytes())
         .map_err(|_| CliError::Invalid("that is not a pairing request".to_owned()))?;
     let now = now_ms();
+    let pairing = PairingQr::from_cbor(&qr)?;
+    let added = HEXLOWER.encode(pairing.pairing_id());
+    let resuming = store
+        .devices()
+        .iter()
+        .any(|listed| listed.device == DeviceId(*pairing.pairing_id()) && listed.revoked.is_none());
+    let lapsed = |error| match error {
+        SyncError::Expired if resuming => CliError::Invalid(format!(
+            "the pairing request expired; if device {added} never finished signing in, remove it with `obsidian device revoke {added}`"
+        )),
+        error => expired(error),
+    };
     let scan = PairingScan::new(&client, &qr, now)
-        .map_err(expired)?
+        .map_err(lapsed)?
         .with_secret_key(secret_key.to_bytes());
     let code = scan.code()?;
     let digits = |text: &str| -> String { text.chars().filter(char::is_ascii_digit).collect() };
@@ -163,8 +175,8 @@ pub fn approve(
             code.formatted()
         )));
     }
-    let append = scan
-        .confirm(
+    let mailbox = if resuming {
+        scan.resume(
             &client,
             &store,
             Unlock::Account(credential),
@@ -172,12 +184,28 @@ pub fn approve(
             now,
             stamp()?,
         )
-        .map_err(expired)?;
-    let appended = expect_ok(session.send(HttpRequest::from_client(append.request()))?)?;
-    let mailbox = append.accept(&mut client, &mut store, &appended, now, stamp()?)?;
+        .map_err(lapsed)?
+    } else {
+        let append = scan
+            .confirm(
+                &client,
+                &store,
+                Unlock::Account(credential),
+                code,
+                now,
+                stamp()?,
+            )
+            .map_err(lapsed)?;
+        let appended = expect_ok(session.send(HttpRequest::from_client(append.request()))?)?;
+        let mailbox = append.accept(&mut client, &mut store, &appended, now, stamp()?)?;
+        #[cfg(debug_assertions)]
+        if std::env::var_os("OBSIDIAN_TEST_STOP_AFTER_APPEND").is_some() {
+            return Err(CliError::Invalid("stopped for the test".to_owned()));
+        }
+        mailbox
+    };
     let created = expect_ok(session.send(HttpRequest::from_client(mailbox.request(now)?))?)?;
     mailbox.accept(&created, now_ms())?;
-    let added = HEXLOWER.encode(PairingQr::from_cbor(&qr)?.pairing_id());
     Ok(Reply::new(
         format!("Approved device {added}. It finishes signing in on its own.\n"),
         json!({"approved": added}),

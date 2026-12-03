@@ -233,15 +233,7 @@ impl VaultStore {
         dek: SealingPublicKey,
         credential: Unlock<'_>,
     ) -> Result<SymmetricKey, VaultError> {
-        let local = self.sync_state()?;
-        if local.registry_head() != state.registry_head()
-            || local.account() != state.account()
-            || local.device() != state.device()
-            || state.registry_receipt().is_none()
-            || state.server_pin().is_none()
-        {
-            return Err(VaultError::Stale);
-        }
+        self.check_pairing_state(state)?;
         let opened = self.reauthenticated(credential)?;
         let mut registry = state.registry.clone();
         let entry = registry.append(
@@ -261,6 +253,38 @@ impl VaultStore {
         state.registry = registry;
         state.entries.push(entry);
         Ok(opened.user_key)
+    }
+
+    pub fn resume_pairing(
+        &self,
+        state: &SyncState,
+        device: DeviceId,
+        dsk: VerifyingKey,
+        dek: SealingPublicKey,
+        credential: Unlock<'_>,
+    ) -> Result<SymmetricKey, VaultError> {
+        self.check_pairing_state(state)?;
+        if state.registry.active(device) != Some(dsk)
+            || state.registry.encryption_key(device) != Some(dek)
+        {
+            return Err(VaultError::NotFound);
+        }
+        let opened = self.reauthenticated(credential)?;
+        self.check_current()?;
+        Ok(opened.user_key)
+    }
+
+    fn check_pairing_state(&self, state: &SyncState) -> Result<(), VaultError> {
+        let local = self.sync_state()?;
+        if local.registry_head() != state.registry_head()
+            || local.account() != state.account()
+            || local.device() != state.device()
+            || state.registry_receipt().is_none()
+            || state.server_pin().is_none()
+        {
+            return Err(VaultError::Stale);
+        }
+        Ok(())
     }
 
     pub fn pairing_recovery_blob(&self) -> Result<Option<Vec<u8>>, VaultError> {
