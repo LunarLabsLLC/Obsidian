@@ -254,7 +254,10 @@ async fn two_server_processes_keep_one_audit_chain() {
         for task in tasks {
             match task.await.unwrap() {
                 Ok(()) => appended += 1,
-                Err(error) => *failures.entry(code(&error)).or_default() += 1,
+                Err(error) => {
+                    assert!(busy(&error), "{}: {error}", db.dialect.name());
+                    *failures.entry(code(&error)).or_default() += 1;
+                }
             }
         }
         eprintln!(
@@ -262,6 +265,8 @@ async fn two_server_processes_keep_one_audit_chain() {
             db.dialect.name()
         );
         assert_eq!(verify_chain(&db.pool).await.unwrap(), appended);
-        assert!(appended >= 1);
+        if db.dialect == Dialect::Postgres {
+            assert_eq!(appended, 16, "{failures:?}");
+        }
     }
 }
