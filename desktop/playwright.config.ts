@@ -25,6 +25,8 @@ export default defineConfig({
     command: 'bunx vite --host 127.0.0.1 --port 1421 --strictPort',
     url: 'http://127.0.0.1:1421',
     reuseExistingServer: false,
-    timeout: 60_000
+    timeout: 60_000,
+    stdout: 'pipe',
+    stderr: 'pipe'
   }
 });
