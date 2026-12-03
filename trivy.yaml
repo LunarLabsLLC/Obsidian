@@ -6,3 +6,6 @@ ignorefile: .trivyignore.yaml
 scan:
   scanners:
     - vuln
+  skip-dirs:
+    - "**/target"
+    - "**/node_modules"
