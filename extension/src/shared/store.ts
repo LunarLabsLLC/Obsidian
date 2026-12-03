@@ -36,6 +36,10 @@ export async function writeStore(bytes: Uint8Array): Promise<void> {
   await run("readwrite", (table) => table.put(bytes, KEY));
 }
 
+export async function removeStore(): Promise<void> {
+  await run("readwrite", (table) => table.delete(KEY));
+}
+
 export function looksLikeStore(bytes: Uint8Array): boolean {
   return new TextDecoder().decode(bytes.subarray(0, SQLITE_HEADER.length)) === SQLITE_HEADER;
 }

@@ -1,7 +1,9 @@
 import init, { generatePassphrase, generatePassword, passphraseEntropy, passwordEntropy, Vault } from "obsidian-vault";
 import type { Candidate, Detail, DetailField, Generated, GeneratorOptions, VaultInfo } from "../shared/messages.ts";
 import { fillsOn, parseSiteUrl } from "../shared/site/site.ts";
-import { ByteStore, readStore } from "../shared/store.ts";
+import { ByteStore, readStore, removeStore } from "../shared/store.ts";
+
+const EXACT = "url-exact";
 
 interface Summary {
   id: string;
@@ -18,6 +20,7 @@ interface RawDetail extends Summary {
 let ready: Promise<unknown> | undefined;
 let open: { vault: Vault; storage: ByteStore; index: Candidate[]; vaults: VaultInfo[] } | null = null;
 const listeners = new Set<(unlocked: boolean) => void>();
+const used = new Map<string, number>();
 
 function loadModule(): Promise<unknown> {
   if (!ready) ready = init({ module_or_path: chrome.runtime.getURL("obsidian-vault_bg.wasm") });
@@ -50,6 +53,7 @@ function candidate(detail: RawDetail): Candidate {
     url,
     host: url ? (parseSiteUrl(url)?.host ?? null) : null,
     fills: false,
+    exact: field(detail, EXACT)?.value === "true",
     hasPassword: Boolean(field(detail, "password")),
     hasTotp: Boolean(field(detail, "totp")),
   };
@@ -95,11 +99,12 @@ export function lock(): void {
   if (!open) return;
   open.vault.lock();
   open = null;
+  used.clear();
   for (const listener of listeners) listener(false);
 }
 
 export function candidates(pageUrl: string | null): Candidate[] {
-  return current().index.map((entry) => ({ ...entry, fills: Boolean(entry.url && pageUrl && fillsOn(entry.url, false, pageUrl)) }));
+  return current().index.map((entry) => ({ ...entry, fills: Boolean(entry.url && pageUrl && fillsOn(entry.url, entry.exact, pageUrl)) }));
 }
 
 export function find(vaultId: string, id: string, pageUrl: string | null): Candidate | undefined {
@@ -122,7 +127,7 @@ export function detail(vaultId: string, id: string, pageUrl: string | null): Det
     ...entry,
     type: raw.type,
     vaultName: vaults.find((info) => info.id === vaultId)?.name ?? "",
-    fields: raw.fields,
+    fields: raw.fields.filter((entry) => entry.name !== EXACT),
   };
 }
 
@@ -139,7 +144,7 @@ export async function addLogin(vaultId: string, title: string, username: string,
   const fields = [
     username && { name: "username", type: "text", value: username },
     { name: "password", type: "hidden", value: password },
-    { name: "url", type: "url", value: url },
+    url && { name: "url", type: "url", value: url },
   ].filter(Boolean);
   const id = vault.addItem(vaultId, JSON.stringify({ type: "login", title, fields }));
   reindex();
@@ -159,6 +164,32 @@ export async function trash(vaultId: string, id: string): Promise<void> {
   vault.trashItem(vaultId, id);
   reindex();
   await storage.flush();
+}
+
+export async function setExact(vaultId: string, id: string, exact: boolean): Promise<void> {
+  const { vault, storage } = current();
+  vault.setFlag(vaultId, id, EXACT, exact);
+  reindex();
+  await storage.flush();
+}
+
+export function touch(vaultId: string, id: string): void {
+  if (open) used.set(`${vaultId}:${id}`, Date.now());
+}
+
+export function recent(): string[] {
+  return [...used].sort((a, b) => b[1] - a[1]).map(([key]) => key);
+}
+
+export async function flush(): Promise<void> {
+  await open?.storage.flush();
+}
+
+export async function removeVault(): Promise<void> {
+  const writing = open?.storage.flush().catch(() => undefined);
+  lock();
+  await writing;
+  await removeStore();
 }
 
 export async function generate(options: GeneratorOptions): Promise<Generated> {

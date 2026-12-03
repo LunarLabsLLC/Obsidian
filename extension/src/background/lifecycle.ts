@@ -1,8 +1,8 @@
-import { lock, onLockChange } from "./vault.ts";
+import { onSettings, settings } from "./settings.ts";
+import { hasVault, isUnlocked, lock, onLockChange } from "./vault.ts";
 
-const IDLE_LOCK_SECONDS = 15 * 60;
 const KEEPALIVE_MS = 20_000;
-const CLIPBOARD_CLEAR_MS = 30_000;
+const ICON_SIZES = [16, 19, 32, 38];
 
 let keepalive: ReturnType<typeof setInterval> | undefined;
 let clipboardTimer: ReturnType<typeof setTimeout> | undefined;
@@ -20,20 +20,31 @@ async function clearClipboard(): Promise<void> {
     await chrome.offscreen.createDocument({
       url,
       reasons: [chrome.offscreen.Reason.CLIPBOARD],
-      justification: "Clear a copied password from the clipboard after 30 seconds.",
+      justification: "Clear a copied password from the clipboard when the chosen time is up.",
     });
   }
   await chrome.runtime.sendMessage({ kind: "offscreen:clear" }).catch(() => undefined);
   await chrome.offscreen.closeDocument().catch(() => undefined);
 }
 
-export function scheduleClipboardClear(): void {
+export async function scheduleClipboardClear(): Promise<number | null> {
+  const seconds = (await settings()).clearSeconds;
   clearTimeout(clipboardTimer);
-  clipboardTimer = setTimeout(() => void clearClipboard(), CLIPBOARD_CLEAR_MS);
+  clipboardTimer = seconds === null ? undefined : setTimeout(() => void clearClipboard(), seconds * 1000);
+  return seconds;
+}
+
+export async function refreshIcon(): Promise<void> {
+  const unlocked = isUnlocked();
+  const state = unlocked ? "unlocked" : (await hasVault()) ? "locked" : "no vault";
+  const art = unlocked ? "unlocked" : "locked";
+  await chrome.action.setIcon({ path: Object.fromEntries(ICON_SIZES.map((size) => [size, `icons/${art}-${size}.png`])) });
+  await chrome.action.setTitle({ title: `Obsidian (${state})` });
 }
 
 export function startLifecycle(): void {
-  chrome.idle.setDetectionInterval(IDLE_LOCK_SECONDS);
+  void settings().then(({ lockMinutes }) => chrome.idle.setDetectionInterval(lockMinutes * 60));
+  onSettings(({ lockMinutes }) => chrome.idle.setDetectionInterval(lockMinutes * 60));
   chrome.idle.onStateChanged.addListener((state) => {
     if (state !== "active") lock();
   });
@@ -41,5 +52,10 @@ export function startLifecycle(): void {
     clearInterval(keepalive);
     keepalive = unlocked ? setInterval(() => void chrome.runtime.getPlatformInfo(), KEEPALIVE_MS) : undefined;
     if (!unlocked && clipboardTimer !== undefined) void clearClipboard();
+    void refreshIcon();
   });
+  chrome.storage.onChanged.addListener((changes, area) => {
+    if (area === "local" && "vaultAdded" in changes) void refreshIcon();
+  });
+  void refreshIcon();
 }
