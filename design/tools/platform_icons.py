@@ -5,9 +5,11 @@ BRAND = os.path.join(HERE, "..", "..", "assets", "brand")
 OUT = os.path.join(BRAND, "platform")
 APP_ID = "gg.scala.obsidian"
 SMALL, ROUNDED, FULL = "favicon.svg", "app-icon-rounded.svg", "app-icon.svg"
+UNLOCKED = ("toolbar-unlocked.svg", "toolbar-unlocked-rounded.svg")
 ICNS = [("icp4", 16), ("icp5", 32), ("ic07", 128), ("ic08", 256), ("ic09", 512), ("ic10", 1024), ("ic11", 32), ("ic12", 64), ("ic13", 256), ("ic14", 512)]
 ICO = [16, 20, 24, 32, 40, 48, 64, 128, 256]
 HICOLOR = [16, 22, 24, 32, 48, 64, 128, 256, 512]
+EXTENSION = [16, 19, 32, 38, 48, 128]
 DENSITIES = {"mdpi": 1, "hdpi": 1.5, "xhdpi": 2, "xxhdpi": 3, "xxxhdpi": 4}
 ADAPTIVE = """<?xml version="1.0" encoding="utf-8"?>
 <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
@@ -28,8 +30,8 @@ def render(source, size, target, opaque=False):
         subprocess.run(["magick", target, "-background", "#0A0B0D", "-alpha", "remove", "-alpha", "off", target], check=True)
     return target
 
-def tile(size):
-    return SMALL if size <= 48 else ROUNDED
+def tile(size, small=SMALL, rounded=ROUNDED):
+    return small if size <= 48 else rounded
 
 def write_json(path, data):
     with open(path, "w", encoding="utf-8") as f:
@@ -84,10 +86,17 @@ def web():
     render("app-icon-ios.svg", 180, out("web", "apple-touch-icon.png"), opaque=True)
     write_json(out("web", "manifest-icons.json"), {"icons": icons})
 
+def extension():
+    for size in EXTENSION:
+        render(tile(size), size, out("extension", f"locked-{size}.png"))
+        render(tile(size, *UNLOCKED), size, out("extension", f"unlocked-{size}.png"))
+
 if __name__ == "__main__":
     for tool in ("rsvg-convert", "magick"):
         if not shutil.which(tool):
             sys.exit(f"{tool} is required")
-    for build in (macos, windows, ios, android, linux, web):
+    for build in (macos, windows, ios, android, linux, web, extension):
+        if sys.argv[1:] and build.__name__ not in sys.argv[1:]:
+            continue
         build()
         print("built", build.__name__)

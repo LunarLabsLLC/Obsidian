@@ -1,0 +1,226 @@
+import { type FormEvent, useState } from 'react';
+import { api, errorText, type Status as VaultStatus } from '../api';
+import { FieldError, RevealInput } from '../kit/controls';
+import { announce, openDialog } from '../kit/overlay';
+import { ThemePicker } from '../kit/theme';
+import { Icon, Status } from '../kit/visual';
+
+export type SettingsTab = 'security' | 'appearance';
+
+const AUTO_LOCK = [1, 5, 15, 60];
+
+function ExportForm({ close }: { close: () => void }) {
+  const [password, setPassword] = useState('');
+  const [repeat, setRepeat] = useState('');
+  const [failure, setFailure] = useState('');
+  const submit = async (event: FormEvent) => {
+    event.preventDefault();
+    if (!password) return;
+    if (password !== repeat) return setFailure('The two passwords are different.');
+    setFailure('');
+    try {
+      const count = await api.exportVault(password);
+      if (count === null) return;
+      announce(`${count} ${count === 1 ? 'item' : 'items'} exported`);
+      close();
+    } catch (error) {
+      setFailure(errorText(error));
+    }
+  };
+  return (
+    <form className="stack stack--12" id="export" onSubmit={submit} noValidate>
+      <p className="c-secondary">
+        The export is an Obsidian encrypted file that can be imported back into Obsidian. It is protected by the
+        password you set here, not by your master password.
+      </p>
+      <div className="field">
+        <label className="field__label" htmlFor="export-password">
+          File password
+        </label>
+        <RevealInput
+          id="export-password"
+          noun="file password"
+          autoFocus
+          value={password}
+          onChange={event => setPassword(event.target.value)}
+        />
+        <p className="field__hint">Use a password rated Strong. Several unrelated words work well.</p>
+      </div>
+      <div className="field">
+        <label className="field__label" htmlFor="export-repeat">
+          Repeat file password
+        </label>
+        <input
+          id="export-repeat"
+          className="input t-secret"
+          type="password"
+          autoComplete="off"
+          value={repeat}
+          onChange={event => setRepeat(event.target.value)}
+        />
+      </div>
+      {failure && <FieldError>{failure}</FieldError>}
+    </form>
+  );
+}
+
+export function Settings({
+  tab,
+  status,
+  syncLabel,
+  onTab,
+  onAutoLock,
+  onSync,
+  onImport
+}: {
+  tab: SettingsTab;
+  status: VaultStatus;
+  syncLabel: string;
+  onTab: (tab: SettingsTab) => void;
+  onAutoLock: (minutes: number) => void;
+  onSync: () => void;
+  onImport: () => void;
+}) {
+  const current = tab === 'security' ? 'Security' : 'Appearance';
+  return (
+    <div className={tab === 'appearance' ? 'page page--wide' : 'page'}>
+      <header className="page__head">
+        <span className="page__crumb">Settings › {current}</span>
+        <h1 className="t-heading" tabIndex={-1}>
+          {current}
+        </h1>
+        <nav className="page__nav" aria-label="Settings sections">
+          {(
+            [
+              ['Security', 'security'],
+              ['Appearance', 'appearance']
+            ] as const
+          ).map(([name, id]) => (
+            <a
+              key={id}
+              href={`#${id}`}
+              aria-current={id === tab ? 'page' : undefined}
+              onClick={event => {
+                event.preventDefault();
+                onTab(id);
+              }}
+            >
+              {name}
+            </a>
+          ))}
+        </nav>
+      </header>
+      {tab === 'appearance' ? (
+        <>
+          <ThemePicker />
+          <p className="c-secondary t-body-sm">
+            Appearance is saved on this device and is not synced. The lock screen uses it too, so it is kept outside
+            your vault.
+          </p>
+        </>
+      ) : (
+        <div>
+          <h2 className="section-head">Lock</h2>
+          <div className="setting">
+            <Icon name="action.lock" size={20} />
+            <div className="setting__body">
+              <span className="setting__title" id="auto-lock-label">
+                Lock after inactivity
+              </span>
+              <span className="setting__desc">
+                Obsidian also locks when the screen locks or the computer goes to sleep.
+              </span>
+            </div>
+            <div className="segmented" role="radiogroup" aria-labelledby="auto-lock-label">
+              {AUTO_LOCK.map(minutes => (
+                <label key={minutes}>
+                  <input
+                    type="radio"
+                    name="auto-lock"
+                    value={minutes}
+                    checked={status.autoLockMinutes === minutes}
+                    onChange={() => onAutoLock(minutes)}
+                  />
+                  {minutes === 60 ? '1 hour' : `${minutes} min`}
+                </label>
+              ))}
+            </div>
+          </div>
+          <h2 className="section-head">This device</h2>
+          <div className="setting">
+            <Icon name="key.keyboard" size={20} />
+            <div className="setting__body">
+              <span className="setting__title">Secret Key</span>
+              <span className="setting__desc">
+                {status.protection === 'keystore'
+                  ? "Kept in this device's keystore."
+                  : 'No keystore answered, so the Secret Key is kept in a file only you can read. On this device your vault is protected by your master password only.'}
+              </span>
+            </div>
+            {status.protection === 'password-only' && <Status kind="neutral" label="Password only" badge />}
+          </div>
+          <h2 className="section-head">Account</h2>
+          <div className="setting">
+            <Icon name={status.server ? 'state.synced' : 'device.laptop'} size={20} />
+            <div className="setting__body">
+              <span className="setting__title">{status.email ?? 'This device only'}</span>
+              <span className="setting__desc">
+                {status.server
+                  ? `${status.server.replace(/^https?:\/\//, '')} · ${syncLabel}`
+                  : 'Items stay on this device and are not synced.'}
+              </span>
+            </div>
+            {status.server && (
+              <button type="button" className="btn" onClick={onSync}>
+                Sync now
+              </button>
+            )}
+          </div>
+          <h2 className="section-head">Import and export</h2>
+          <div className="setting">
+            <Icon name="action.import" size={20} />
+            <div className="setting__body">
+              <span className="setting__title">Import items</span>
+              <span className="setting__desc">
+                From Bitwarden, Proton Pass, a CSV file or an Obsidian export. The file is read on this device.
+              </span>
+            </div>
+            <button type="button" className="btn" onClick={onImport}>
+              Import
+            </button>
+          </div>
+          <div className="setting">
+            <Icon name="action.download" size={20} />
+            <div className="setting__body">
+              <span className="setting__title">Export your vault</span>
+              <span className="setting__desc">An encrypted file that can be imported back into Obsidian.</span>
+            </div>
+            <button
+              type="button"
+              className="btn"
+              onClick={() =>
+                openDialog({
+                  title: 'Export your vault',
+                  body: close => <ExportForm close={close} />,
+                  actions: close => (
+                    <>
+                      <button type="button" className="btn" onClick={close}>
+                        Cancel
+                      </button>
+                      <button type="submit" form="export" className="btn btn--primary">
+                        <Icon name="action.download" />
+                        Export encrypted file
+                      </button>
+                    </>
+                  )
+                })
+              }
+            >
+              Export
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

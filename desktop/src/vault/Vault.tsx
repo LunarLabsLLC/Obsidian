@@ -1,0 +1,1286 @@
+import {
+  type KeyboardEvent,
+  type MouseEvent,
+  type ReactNode,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState
+} from 'react';
+import {
+  api,
+  type Detail,
+  errorCode,
+  errorText,
+  type ItemSummary,
+  type Snapshot,
+  type Status as VaultStatus
+} from '../api';
+import { ImportFlow } from '../flows/Import';
+import {
+  type Anchor,
+  announce,
+  closeOverlays,
+  type MenuEntry,
+  openDialog,
+  openMenu,
+  openPopover
+} from '../kit/overlay';
+import { useSplitter } from '../kit/splitter';
+import { Icon, Tile } from '../kit/visual';
+import { DetailView } from './Detail';
+import { type FormMode, ItemForm } from './ItemForm';
+import { initials, matches, recency, TYPES, typeOf } from './model';
+import { Row } from './Row';
+import { Settings, type SettingsTab } from './Settings';
+import { TypePicker } from './TypePicker';
+import { VaultForm } from './VaultForm';
+import { VaultTile } from './VaultTile';
+
+type Scope =
+  | { kind: 'all' }
+  | { kind: 'favourites' }
+  | { kind: 'trash' }
+  | { kind: 'vault'; id: string }
+  | { kind: 'type'; id: string }
+  | { kind: 'tag'; id: string };
+
+type View = { kind: 'item' } | { kind: 'form'; mode: FormMode } | { kind: 'bulk' };
+type Page = null | { kind: 'settings'; tab: SettingsTab } | { kind: 'import' };
+type Sync = 'local' | 'syncing' | 'synced' | 'offline' | 'failed';
+type Sort = 'recent' | 'title' | 'created';
+
+const SORTS: [Sort, string][] = [
+  ['recent', 'Recently modified'],
+  ['title', 'Title'],
+  ['created', 'Date created']
+];
+const WIDTHS = { sidebar: [200, 320, 240], list: [320, 420, 360] };
+const SYNC_LABEL: Record<Sync, string> = {
+  local: 'This device only',
+  syncing: 'Syncing',
+  synced: 'Synced',
+  offline: 'Offline',
+  failed: 'Not synced'
+};
+const MOD = 'Ctrl+';
+
+const same = (a: Scope, b: Scope) => a.kind === b.kind && ('id' in a ? a.id : '') === ('id' in b ? b.id : '');
+const plural = (count: number, one: string) => `${count} ${count === 1 ? one : `${one}s`}`;
+
+function inScope(item: ItemSummary, scope: Scope) {
+  if (scope.kind === 'trash') return item.trashed;
+  if (item.trashed) return false;
+  return (
+    scope.kind === 'all' ||
+    (scope.kind === 'favourites' && item.favourite) ||
+    (scope.kind === 'vault' && item.vault === scope.id) ||
+    (scope.kind === 'type' && item.kind === scope.id) ||
+    (scope.kind === 'tag' && item.tags.includes(scope.id))
+  );
+}
+
+export function Vault({ status, onStatus, onLock }: { status: VaultStatus; onStatus: () => void; onLock: () => void }) {
+  const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
+  const [scope, setScope] = useState<Scope>({ kind: 'all' });
+  const [query, setQuery] = useState('');
+  const [typeFilter, setTypeFilter] = useState<string | null>(null);
+  const [sort, setSort] = useState<Sort>('recent');
+  const [active, setActive] = useState<number | null>(null);
+  const [cursor, setCursor] = useState<number | null>(null);
+  const [checked, setChecked] = useState<Set<number>>(new Set());
+  const [view, setView] = useState<View>({ kind: 'item' });
+  const [page, setPage] = useState<Page>(null);
+  const [detail, setDetail] = useState<Detail | null>(null);
+  const [collapsed, setCollapsed] = useState(false);
+  const [typesOpen, setTypesOpen] = useState(false);
+  const [layout, setLayout] = useState<'wide' | 'medium'>('wide');
+  const [sync, setSync] = useState<Sync>(status.server ? 'synced' : 'local');
+  const [flash, setFlash] = useState<{ handle: number; text: string } | null>(null);
+  const [failure, setFailure] = useState('');
+  const dirty = useRef(false);
+  const root = useRef<HTMLDivElement>(null);
+  const search = useRef<HTMLInputElement>(null);
+  const listEl = useRef<HTMLDivElement>(null);
+  const detailEl = useRef<HTMLElement>(null);
+  const newButton = useRef<HTMLButtonElement>(null);
+  const sidebarSplit = useRef<HTMLDivElement>(null);
+  const listSplit = useRef<HTMLDivElement>(null);
+  const syncTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
+
+  const items = snapshot?.items ?? [];
+  const vaults = snapshot?.vaults ?? [];
+  const linked = Boolean(snapshot?.linked);
+  const rail = collapsed || layout === 'medium';
+
+  const reload = useCallback(async () => {
+    try {
+      setSnapshot(await api.snapshot());
+    } catch (error) {
+      if (errorCode(error) === 'locked') onLock();
+      else setFailure(errorText(error));
+    }
+  }, [onLock]);
+
+  const runSync = useCallback(async () => {
+    setSync('syncing');
+    try {
+      const synced = await api.syncNow();
+      setSync(synced ? 'synced' : 'local');
+      if (synced) await reload();
+    } catch (error) {
+      const code = errorCode(error);
+      if (code === 'locked') return onLock();
+      setSync(code === 'unreachable' ? 'offline' : 'failed');
+    }
+  }, [reload, onLock]);
+
+  const changed = useCallback(async () => {
+    await reload();
+    if (!linked) return;
+    clearTimeout(syncTimer.current);
+    syncTimer.current = setTimeout(() => void runSync(), 800);
+  }, [reload, runSync, linked]);
+
+  useEffect(() => {
+    void reload();
+  }, [reload]);
+
+  useEffect(() => {
+    if (!linked) {
+      setSync('local');
+      return;
+    }
+    void runSync();
+    const timer = setInterval(() => void runSync(), 5 * 60 * 1000);
+    return () => {
+      clearInterval(timer);
+      clearTimeout(syncTimer.current);
+    };
+  }, [linked, runSync]);
+
+  useEffect(() => {
+    const el = root.current;
+    if (!el) return;
+    const observer = new ResizeObserver(([entry]) => setLayout(entry.contentRect.width < 1100 ? 'medium' : 'wide'));
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
+
+  useSplitter(sidebarSplit, {
+    min: WIDTHS.sidebar[0],
+    max: WIDTHS.sidebar[1],
+    reset: WIDTHS.sidebar[2],
+    get: () =>
+      rail
+        ? WIDTHS.sidebar[0]
+        : Number.parseFloat(getComputedStyle(root.current as HTMLElement).getPropertyValue('--sidebar-w')),
+    set: value => root.current?.style.setProperty('--sidebar-w', `${value}px`),
+    collapse: force => setCollapsed(current => (force === undefined ? !current : force))
+  });
+  useSplitter(listSplit, {
+    min: WIDTHS.list[0],
+    max: WIDTHS.list[1],
+    reset: WIDTHS.list[2],
+    get: () => Number.parseFloat(getComputedStyle(root.current as HTMLElement).getPropertyValue('--list-w')),
+    set: value => root.current?.style.setProperty('--list-w', `${value}px`)
+  });
+
+  const visible = useMemo(() => {
+    const list = items.filter(
+      item => inScope(item, scope) && (!typeFilter || item.kind === typeFilter) && matches(item, query)
+    );
+    if (sort === 'title') return list.sort((a, b) => a.title.localeCompare(b.title));
+    const key = sort === 'created' ? 'created' : 'updated';
+    return list.sort((a, b) => b[key] - a[key]);
+  }, [items, scope, typeFilter, query, sort]);
+
+  const byHandle = useCallback((handle: number | null) => items.find(item => item.handle === handle), [items]);
+  const count = (target: Scope) => items.filter(item => inScope(item, target)).length;
+
+  useEffect(() => {
+    if (!snapshot) return;
+    if (active !== null && byHandle(active) && visible.some(item => item.handle === active)) return;
+    const first = visible[0]?.handle ?? null;
+    setActive(first);
+    setCursor(first);
+  }, [snapshot, visible, active, byHandle]);
+
+  useEffect(() => {
+    let alive = true;
+    if (active === null || !snapshot) {
+      setDetail(null);
+      return;
+    }
+    api
+      .detail(active)
+      .then(next => alive && setDetail(next))
+      .catch(error => {
+        if (errorCode(error) === 'locked') onLock();
+      });
+    return () => {
+      alive = false;
+    };
+  }, [active, snapshot, onLock]);
+
+  const guard = (next: () => void) => {
+    if (!dirty.current) return next();
+    openDialog({
+      title: 'Discard this item?',
+      body: () => <p className="c-secondary">What you entered has not been saved.</p>,
+      actions: close => (
+        <>
+          <button type="button" className="btn" autoFocus onClick={close}>
+            Keep editing
+          </button>
+          <button
+            type="button"
+            className="btn btn--danger"
+            onClick={() => {
+              dirty.current = false;
+              close();
+              next();
+            }}
+          >
+            Discard
+          </button>
+        </>
+      )
+    });
+  };
+
+  const goScope = (next: Scope) =>
+    guard(() => {
+      setScope(next);
+      setPage(null);
+      setTypeFilter(null);
+      setChecked(new Set());
+      setView({ kind: 'item' });
+    });
+
+  const select = (handle: number) =>
+    guard(() => {
+      setChecked(new Set());
+      setActive(handle);
+      setCursor(handle);
+      setView({ kind: 'item' });
+    });
+
+  const showFlash = (handle: number, text: string) => {
+    setFlash({ handle, text });
+    announce(text);
+    setTimeout(() => setFlash(current => (current?.handle === handle && current.text === text ? null : current)), 1500);
+  };
+
+  const copyFrom = async (item: ItemSummary, field: string, what: string) => {
+    try {
+      await api.copy(item.handle, field);
+      showFlash(item.handle, `${what} copied`);
+    } catch (error) {
+      setFailure(errorText(error));
+    }
+  };
+
+  const userField = (item: ItemSummary) =>
+    item.copyable.includes('username') ? 'username' : item.copyable.includes('email') ? 'email' : null;
+
+  const lock = () => {
+    closeOverlays();
+    void api.lock();
+  };
+
+  const openForm = (mode: FormMode) =>
+    guard(() => {
+      dirty.current = false;
+      setChecked(new Set());
+      setPage(null);
+      setView({ kind: 'form', mode });
+    });
+
+  const editActive = async () => {
+    if (active === null) return;
+    try {
+      const fresh = await api.detail(active);
+      openForm({ kind: 'edit', detail: fresh });
+    } catch (error) {
+      setFailure(errorText(error));
+    }
+  };
+
+  const defaultVault = () =>
+    scope.kind === 'vault' ? scope.id : (vaults.find(vault => vault.personal)?.id ?? vaults[0]?.id ?? '');
+
+  const typePicker = (anchor: HTMLElement, vault = defaultVault()) => {
+    const ids = Object.keys(TYPES).filter(id => TYPES[id].creatable);
+    openPopover(
+      anchor,
+      close => (
+        <TypePicker
+          ids={ids}
+          onChoose={id => {
+            close();
+            openForm({ kind: 'new', type: id, vault });
+          }}
+        />
+      ),
+      {
+        className: 'picker',
+        label: 'New item',
+        align: anchor === newButton.current ? 'end' : 'start'
+      }
+    );
+  };
+
+  const trash = async (handles: number[]) => {
+    try {
+      await api.trash(handles);
+      setChecked(new Set());
+      setView({ kind: 'item' });
+      announce(`${handles.length === 1 ? 'Item' : plural(handles.length, 'item')} moved to trash`);
+      await changed();
+    } catch (error) {
+      setFailure(errorText(error));
+    }
+  };
+
+  const toggleFavourite = async (item: ItemSummary) => {
+    try {
+      await api.setFavourite(item.handle, !item.favourite);
+      await changed();
+    } catch (error) {
+      setFailure(errorText(error));
+    }
+  };
+
+  const restore = async (handle: number) => {
+    try {
+      await api.restore(handle);
+      announce('Item restored');
+      await changed();
+    } catch (error) {
+      setFailure(errorText(error));
+    }
+  };
+
+  const deleteForever = (item: ItemSummary) =>
+    openDialog({
+      title: 'Delete this item forever?',
+      body: () => (
+        <p className="c-secondary">
+          {item.title} is removed from this vault and from every device it syncs to. This cannot be undone.
+        </p>
+      ),
+      actions: close => (
+        <>
+          <button type="button" className="btn" autoFocus onClick={close}>
+            Cancel
+          </button>
+          <button
+            type="button"
+            className="btn btn--danger"
+            onClick={async () => {
+              close();
+              try {
+                await api.deleteForever(item.handle);
+                announce('Item deleted');
+                await changed();
+              } catch (error) {
+                setFailure(errorText(error));
+              }
+            }}
+          >
+            Delete forever
+          </button>
+        </>
+      )
+    });
+
+  const itemMenu = (anchor: Anchor, handle: number) => {
+    const ids = checked.has(handle) ? [...checked] : [handle];
+    if (ids.length > 1) {
+      return openMenu(
+        anchor,
+        [
+          {
+            label: `Move ${ids.length} items to trash`,
+            icon: 'action.delete',
+            danger: true,
+            onSelect: () => void trash(ids)
+          }
+        ],
+        { label: `${ids.length} items` }
+      );
+    }
+    const item = byHandle(handle);
+    if (!item) return;
+    if (item.trashed) {
+      return openMenu(
+        anchor,
+        [
+          { label: 'Restore', icon: 'action.restore', onSelect: () => void restore(handle) },
+          { sep: true },
+          { label: 'Delete forever', icon: 'action.delete', danger: true, onSelect: () => deleteForever(item) }
+        ],
+        { label: item.title }
+      );
+    }
+    const who = userField(item);
+    const entries: (MenuEntry | false)[] = [
+      Boolean(who) && {
+        label: 'Copy username',
+        icon: 'field.username',
+        kbd: `${MOD}B`,
+        onSelect: () => void copyFrom(item, who as string, 'Username')
+      },
+      item.copyable.includes('password') && {
+        label: 'Copy password',
+        icon: 'action.copy',
+        kbd: `${MOD}C`,
+        onSelect: () => void copyFrom(item, 'password', 'Password')
+      },
+      item.copyable.includes('totp') && {
+        label: 'Copy one-time code',
+        icon: 'field.totp',
+        kbd: `${MOD}T`,
+        onSelect: () => void copyFrom(item, 'totp', 'One-time code')
+      },
+      { sep: true },
+      {
+        label: 'Edit',
+        icon: 'action.edit',
+        kbd: `${MOD}E`,
+        onSelect: () => {
+          setActive(handle);
+          setCursor(handle);
+          void editActiveFor(handle);
+        }
+      },
+      {
+        label: item.favourite ? 'Remove from favourites' : 'Add to favourites',
+        icon: 'action.favourite',
+        onSelect: () => void toggleFavourite(item)
+      },
+      { sep: true },
+      { label: 'Move to trash', icon: 'action.delete', danger: true, onSelect: () => void trash([handle]) }
+    ];
+    return openMenu(anchor, entries, { label: item.title });
+  };
+
+  const editActiveFor = async (handle: number) => {
+    try {
+      openForm({ kind: 'edit', detail: await api.detail(handle) });
+    } catch (error) {
+      setFailure(errorText(error));
+    }
+  };
+
+  const scopeLabel = (target: Scope) => {
+    if (target.kind === 'vault') return vaults.find(vault => vault.id === target.id)?.name ?? 'Vault';
+    if (target.kind === 'type') return typeOf(target.id).label;
+    if (target.kind === 'tag') return target.id;
+    return { all: 'All items', favourites: 'Favourites', trash: 'Trash' }[target.kind];
+  };
+
+  const scopeGlyph = (target: Scope) => {
+    if (target.kind === 'vault') {
+      const vault = vaults.find(entry => entry.id === target.id);
+      return vault ? <VaultTile vault={vault} /> : null;
+    }
+    const name =
+      target.kind === 'type'
+        ? typeOf(target.id).icon
+        : target.kind === 'tag'
+          ? 'nav.tags'
+          : { all: 'nav.all-items', favourites: 'nav.favourites', trash: 'nav.trash' }[target.kind];
+    return <Icon name={name} />;
+  };
+
+  const scopeMenu = (anchor: HTMLElement) =>
+    openMenu(
+      anchor,
+      [
+        {
+          label: 'All items',
+          icon: 'nav.all-items',
+          count: count({ kind: 'all' }),
+          checked: scope.kind === 'all',
+          onSelect: () => goScope({ kind: 'all' })
+        },
+        {
+          label: 'Favourites',
+          icon: 'nav.favourites',
+          count: count({ kind: 'favourites' }),
+          checked: scope.kind === 'favourites',
+          onSelect: () => goScope({ kind: 'favourites' })
+        },
+        { heading: 'Vaults' },
+        ...vaults.map(vault => ({
+          label: vault.name,
+          tile: <VaultTile vault={vault} />,
+          count: count({ kind: 'vault', id: vault.id }),
+          checked: same(scope, { kind: 'vault', id: vault.id }),
+          onSelect: () => goScope({ kind: 'vault', id: vault.id })
+        })),
+        { sep: true },
+        { label: 'New vault', icon: 'action.new-vault', onSelect: () => vaultDialog() }
+      ],
+      { label: 'Show items from' }
+    );
+
+  const vaultDialog = () =>
+    openDialog({
+      title: 'New vault',
+      body: close => (
+        <VaultForm
+          close={close}
+          onCreated={async id => {
+            await changed();
+            goScope({ kind: 'vault', id });
+            announce('Vault created');
+          }}
+        />
+      ),
+      actions: close => (
+        <>
+          <button type="button" className="btn" onClick={close}>
+            Cancel
+          </button>
+          <button type="submit" form="vault-form" className="btn btn--primary">
+            Create vault
+          </button>
+        </>
+      )
+    });
+
+  const accountMenu = (anchor: HTMLElement) =>
+    openMenu(
+      anchor,
+      [
+        {
+          heading:
+            [status.email, status.server && new URL(status.server).host].filter(Boolean).join(' · ') ||
+            'This device only'
+        },
+        linked && { label: 'Sync now', icon: 'state.synced', onSelect: () => void runSync() },
+        { label: 'Settings', icon: 'action.settings', onSelect: () => showSettings('security') },
+        { label: 'Lock', icon: 'action.lock', kbd: `${MOD}Shift+L`, onSelect: lock }
+      ],
+      { label: 'Account', side: 'top' }
+    );
+
+  const showSettings = (tab: SettingsTab) =>
+    guard(() => {
+      setPage({ kind: 'settings', tab });
+      setView({ kind: 'item' });
+    });
+
+  const toggleCheck = (handle: number) => {
+    const next = new Set(checked);
+    if (!next.size && active !== null && active !== handle) next.add(active);
+    if (next.has(handle)) next.delete(handle);
+    else next.add(handle);
+    setChecked(next);
+    setCursor(handle);
+    setView({ kind: next.size ? 'bulk' : 'item' });
+  };
+
+  const checkRange = (from: number, to: number) => {
+    const ids = visible.map(item => item.handle);
+    const [a, b] = [ids.indexOf(from), ids.indexOf(to)].sort((x, y) => x - y);
+    setChecked(new Set([...checked, ...ids.slice(a, b + 1)]));
+    setCursor(to);
+    setView({ kind: 'bulk' });
+  };
+
+  const clearChecks = () => {
+    setChecked(new Set());
+    setView({ kind: 'item' });
+  };
+
+  const rowClick = (event: MouseEvent<HTMLDivElement>) => {
+    const row = (event.target as HTMLElement).closest<HTMLElement>('.row');
+    if (!row) return;
+    const handle = Number(row.dataset.id);
+    if ((event.target as HTMLElement).closest('.row__check') || event.ctrlKey || event.metaKey) toggleCheck(handle);
+    else if (event.shiftKey && cursor !== null) checkRange(cursor, handle);
+    else select(handle);
+  };
+
+  const rowMenu = (event: MouseEvent<HTMLDivElement>) => {
+    const row = (event.target as HTMLElement).closest<HTMLElement>('.row');
+    if (!row) return;
+    event.preventDefault();
+    const handle = Number(row.dataset.id);
+    if (!checked.has(handle) && !checked.size) select(handle);
+    itemMenu({ x: event.clientX, y: event.clientY, focusTarget: listEl.current ?? undefined }, handle);
+  };
+
+  const listKeys = (event: KeyboardEvent<HTMLDivElement>) => {
+    const ids = visible.map(item => item.handle);
+    if (!ids.length) return;
+    const at = Math.max(0, ids.indexOf(cursor ?? -1));
+    const mod = event.ctrlKey || event.metaKey;
+    const to = ({ ArrowDown: at + 1, ArrowUp: at - 1, Home: 0, End: ids.length - 1 } as Record<string, number>)[
+      event.key
+    ];
+    if (to !== undefined) {
+      event.preventDefault();
+      const handle = ids[Math.max(0, Math.min(ids.length - 1, to))];
+      if (event.shiftKey) {
+        const next = new Set(checked);
+        if (!next.size && active !== null) next.add(active);
+        next.add(handle);
+        setChecked(next);
+        setCursor(handle);
+        setView({ kind: 'bulk' });
+      } else if (checked.size) setCursor(handle);
+      else select(handle);
+      document.getElementById(`item-${handle}`)?.scrollIntoView({ block: 'nearest' });
+    } else if (event.key === ' ') {
+      event.preventDefault();
+      toggleCheck(ids[at]);
+    } else if (event.key === 'Enter' && !checked.size) {
+      event.preventDefault();
+      select(ids[at]);
+      detailEl.current?.focus();
+    } else if (event.key === 'Escape' && checked.size) {
+      clearChecks();
+    } else if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) {
+      event.preventDefault();
+      const rect = document.getElementById(`item-${ids[at]}`)?.getBoundingClientRect();
+      if (rect) itemMenu({ x: rect.left + 40, y: rect.bottom - 8, focusTarget: listEl.current ?? undefined }, ids[at]);
+    } else if (mod && event.key.toLowerCase() === 'a') {
+      event.preventDefault();
+      setChecked(new Set(ids));
+      setView({ kind: 'bulk' });
+    } else if (mod && ['c', 'b', 't'].includes(event.key.toLowerCase()) && !getSelection()?.toString()) {
+      const item = byHandle(ids[at]);
+      if (!item) return;
+      const key = event.key.toLowerCase();
+      const field = key === 'c' ? 'password' : key === 't' ? 'totp' : userField(item);
+      const what = key === 'c' ? 'Password' : key === 't' ? 'One-time code' : 'Username';
+      if (field && item.copyable.includes(field)) {
+        event.preventDefault();
+        void copyFrom(item, field, what);
+      }
+    }
+  };
+
+  const rootKeys = (event: KeyboardEvent<HTMLDivElement>) => {
+    const mod = event.ctrlKey || event.metaKey;
+    const typing = (event.target as HTMLElement).matches('input, textarea, select');
+    const key = event.key.toLowerCase();
+    if ((mod && key === 'f') || (event.key === '/' && !typing)) {
+      event.preventDefault();
+      if (page) setPage(null);
+      requestAnimationFrame(() => {
+        search.current?.focus();
+        search.current?.select();
+      });
+    } else if (mod && event.shiftKey && key === 'l') {
+      event.preventDefault();
+      lock();
+    } else if (mod && key === 'n' && newButton.current) {
+      event.preventDefault();
+      typePicker(newButton.current);
+    } else if (mod && event.key === '\\') {
+      event.preventDefault();
+      setCollapsed(!collapsed);
+      announce(collapsed ? 'Sidebar expanded' : 'Sidebar collapsed');
+    } else if (mod && key === 'e' && view.kind === 'item' && active !== null && !page) {
+      event.preventDefault();
+      void editActive();
+    } else if (event.key === 'F6') {
+      event.preventDefault();
+      const panes = [
+        root.current?.querySelector<HTMLElement>('.nav-row[aria-current="true"]') ??
+          root.current?.querySelector<HTMLElement>('.nav-row'),
+        visible.length ? listEl.current : search.current,
+        page ? root.current?.querySelector<HTMLElement>('.vault__page') : detailEl.current
+      ].filter((el): el is HTMLElement => Boolean(el) && (el as HTMLElement).offsetParent !== null);
+      const at = panes.findIndex(el =>
+        el.closest('.sidebar, .list-pane, .detail-pane, .vault__page')?.contains(document.activeElement)
+      );
+      panes[(at + (event.shiftKey ? -1 : 1) + panes.length) % panes.length]?.focus();
+    }
+  };
+
+  const navRow = (label: string, lead: ReactNode, target: Scope, total?: number) => (
+    <button
+      key={label + ('id' in target ? target.id : '')}
+      type="button"
+      className="nav-row"
+      data-tip="right"
+      data-label={label}
+      aria-label={total != null ? `${label}, ${plural(total, 'item')}` : label}
+      aria-current={!page && same(target, scope) ? 'true' : undefined}
+      onClick={() => goScope(target)}
+    >
+      {lead}
+      <span className="nav-row__label">{label}</span>
+      {total != null && <span className="count">{total}</span>}
+    </button>
+  );
+
+  const usedTypes = Object.keys(TYPES).filter(id => count({ kind: 'type', id }));
+  const tags = [...new Set(items.filter(item => !item.trashed).flatMap(item => item.tags))].sort();
+  const multi = checked.size > 0;
+  const groupOf = (item: ItemSummary) =>
+    sort === 'title'
+      ? item.title.slice(0, 1).toUpperCase()
+      : sort === 'created'
+        ? String(new Date(item.created * 1000).getFullYear())
+        : recency(item.updated);
+  const groups: [string, ItemSummary[]][] = [];
+  for (const item of visible) {
+    const name = groupOf(item);
+    const last = groups[groups.length - 1];
+    if (last && last[0] === name) last[1].push(item);
+    else groups.push([name, [item]]);
+  }
+  const vaultOf = (id: string) => vaults.find(vault => vault.id === id);
+  const label = scopeLabel(scope);
+  const syncLabel = SYNC_LABEL[sync];
+
+  const emptyState = () => {
+    if (!snapshot) return <div role="status" aria-label="Loading items" />;
+    if (query) {
+      return (
+        <div className="empty">
+          <p className="empty__title">No items match "{query}".</p>
+          <p>
+            {typeFilter || scope.kind !== 'all'
+              ? `Searched ${typeFilter ? `${typeOf(typeFilter).label.toLowerCase()} items in ` : ''}${label}.`
+              : 'Search looks at titles, usernames, websites, types and tags.'}
+          </p>
+          <div className="cluster cluster--wrap">
+            <button
+              type="button"
+              className="btn"
+              onClick={() => {
+                setQuery('');
+                search.current?.focus();
+              }}
+            >
+              Clear search
+            </button>
+            {(typeFilter || scope.kind !== 'all') && (
+              <button
+                type="button"
+                className="btn btn--ghost"
+                onClick={() => {
+                  setTypeFilter(null);
+                  setScope({ kind: 'all' });
+                  search.current?.focus();
+                }}
+              >
+                Search all items
+              </button>
+            )}
+          </div>
+        </div>
+      );
+    }
+    if (scope.kind === 'trash') {
+      return (
+        <div className="empty">
+          <p className="empty__title">Trash is empty.</p>
+          <p>Items you move to trash stay here until you delete them forever.</p>
+        </div>
+      );
+    }
+    if (scope.kind === 'favourites') {
+      return (
+        <div className="empty">
+          <p className="empty__title">No favourites yet.</p>
+          <p>Mark an item with the star to keep it here.</p>
+        </div>
+      );
+    }
+    const newHere = (
+      <button type="button" className="btn btn--primary" onClick={event => typePicker(event.currentTarget)}>
+        <Icon name="action.add" />
+        New item
+      </button>
+    );
+    if (!items.some(item => !item.trashed)) {
+      return (
+        <div className="empty">
+          <p className="empty__title">Your vault is empty.</p>
+          <p>Add your first item, or bring your items from another password manager.</p>
+          <div className="cluster cluster--wrap">
+            {newHere}
+            <button type="button" className="btn" onClick={() => setPage({ kind: 'import' })}>
+              <Icon name="action.import" />
+              Import items
+            </button>
+          </div>
+        </div>
+      );
+    }
+    return (
+      <div className="empty">
+        <p className="empty__title">
+          {label} has no {typeFilter ? `${typeOf(typeFilter).label.toLowerCase()} ` : ''}items.
+        </p>
+        <div className="cluster cluster--wrap">{newHere}</div>
+      </div>
+    );
+  };
+
+  const detailPane = () => {
+    if (view.kind === 'form') {
+      return (
+        <ItemForm
+          key={view.mode.kind === 'edit' ? `edit-${view.mode.detail.handle}` : `new-${view.mode.type}`}
+          mode={view.mode}
+          vaults={vaults}
+          onDirty={value => {
+            dirty.current = value;
+          }}
+          onCancel={() =>
+            guard(() => {
+              dirty.current = false;
+              setView({ kind: 'item' });
+              detailEl.current?.focus();
+            })
+          }
+          onSaved={async handle => {
+            dirty.current = false;
+            setView({ kind: 'item' });
+            if (view.mode.kind === 'new') {
+              setScope({ kind: 'all' });
+              setQuery('');
+              setTypeFilter(null);
+            }
+            setActive(handle);
+            setCursor(handle);
+            await changed();
+            detailEl.current?.focus();
+          }}
+        />
+      );
+    }
+    if (view.kind === 'bulk') {
+      const ids = [...checked];
+      return (
+        <div className="bulk">
+          <div className="cluster">
+            <h2 className="t-heading">{ids.length} items selected</h2>
+          </div>
+          <ul className="bulk__list">
+            {ids.slice(0, 6).map(handle => {
+              const item = byHandle(handle);
+              return (
+                item && (
+                  <li key={handle}>
+                    <Tile glyph={typeOf(item.kind).icon} color={typeOf(item.kind).color} />
+                    <span className="truncate">{item.title}</span>
+                  </li>
+                )
+              );
+            })}
+            {ids.length > 6 && <li className="c-secondary">and {ids.length - 6} more</li>}
+          </ul>
+          <div className="cluster cluster--wrap">
+            <button type="button" className="btn" onClick={() => void trash(ids)}>
+              <Icon name="action.delete" />
+              Move to trash
+            </button>
+            <button type="button" className="btn btn--ghost" onClick={clearChecks}>
+              Clear selection
+            </button>
+          </div>
+        </div>
+      );
+    }
+    if (!detail || detail.handle !== active) {
+      return <div className="detail__blank">{items.length && active === null ? 'No item selected' : ''}</div>;
+    }
+    const summary = byHandle(detail.handle);
+    return (
+      <DetailView
+        detail={detail}
+        vault={vaultOf(detail.vault)}
+        onEdit={() => void editActive()}
+        onFavourite={() => summary && void toggleFavourite(summary)}
+        onMore={anchor => itemMenu(anchor, detail.handle)}
+        onRestore={() => void restore(detail.handle)}
+        onDelete={() => summary && deleteForever(summary)}
+      />
+    );
+  };
+
+  return (
+    <div
+      ref={root}
+      className="vault"
+      data-platform="desktop"
+      data-layout={layout}
+      data-sidebar={rail ? 'rail' : 'expanded'}
+      data-stack={view.kind === 'item' ? 'list' : 'detail'}
+      onKeyDown={rootKeys}
+    >
+      <nav className="sidebar" aria-label="Vaults and filters">
+        <div className="sidebar__scroll">
+          <div className="nav-list">
+            {navRow('All items', <Icon name="nav.all-items" />, { kind: 'all' }, count({ kind: 'all' }))}
+            {navRow(
+              'Favourites',
+              <Icon name="nav.favourites" />,
+              { kind: 'favourites' },
+              count({ kind: 'favourites' })
+            )}
+          </div>
+          <div className="nav-head">
+            <span>Vaults</span>
+            <button
+              type="button"
+              className="icon-btn icon-btn--sm"
+              aria-label="New vault"
+              data-tip="end"
+              onClick={() => vaultDialog()}
+            >
+              <Icon name="action.add" size={14} />
+            </button>
+          </div>
+          <div className="nav-list">
+            {vaults.map(vault =>
+              navRow(
+                vault.name,
+                <VaultTile vault={vault} />,
+                { kind: 'vault', id: vault.id },
+                count({ kind: 'vault', id: vault.id })
+              )
+            )}
+          </div>
+          {usedTypes.length > 0 && (
+            <>
+              <div className="nav-head nav-section--optional">
+                <button
+                  type="button"
+                  className="nav-head__toggle"
+                  aria-expanded={typesOpen}
+                  onClick={() => setTypesOpen(!typesOpen)}
+                >
+                  Types
+                  <Icon name={typesOpen ? 'chevron.down' : 'chevron.right'} size={12} />
+                </button>
+              </div>
+              {typesOpen && (
+                <div className="nav-list nav-section--optional">
+                  {usedTypes.map(id =>
+                    navRow(
+                      typeOf(id).label,
+                      <Icon name={typeOf(id).icon} />,
+                      { kind: 'type', id },
+                      count({ kind: 'type', id })
+                    )
+                  )}
+                </div>
+              )}
+            </>
+          )}
+          {tags.length > 0 && (
+            <>
+              <div className="nav-head nav-section--optional">
+                <span>Tags</span>
+              </div>
+              <div className="nav-list nav-section--optional">
+                {tags.map(tag =>
+                  navRow(tag, <Icon name="nav.tags" />, { kind: 'tag', id: tag }, count({ kind: 'tag', id: tag }))
+                )}
+              </div>
+            </>
+          )}
+        </div>
+        <div className="sidebar__foot">
+          {navRow('Trash', <Icon name="nav.trash" />, { kind: 'trash' }, count({ kind: 'trash' }))}
+          <button
+            type="button"
+            className="nav-row"
+            data-tip="right"
+            data-label="Settings"
+            aria-label="Settings"
+            aria-current={page?.kind === 'settings' ? 'true' : undefined}
+            onClick={() => showSettings('security')}
+          >
+            <Icon name="nav.settings" />
+            <span className="nav-row__label">Settings</span>
+          </button>
+          <div className="account">
+            <button
+              type="button"
+              className="account__who"
+              aria-haspopup="menu"
+              aria-expanded="false"
+              aria-label={`Account: ${status.email ?? 'local vault'}, ${syncLabel.toLowerCase()}`}
+              onClick={event => accountMenu(event.currentTarget)}
+            >
+              <span className="avatar" aria-hidden="true">
+                {status.email ? initials(status.email) : <Icon name="device.laptop" size={14} />}
+              </span>
+              <span className="account__text">
+                <span className="account__name">{status.email ?? 'Local vault'}</span>
+                <span className="account__sync">
+                  {sync !== 'local' && (
+                    <Icon name={sync === 'offline' || sync === 'failed' ? 'state.offline' : 'state.synced'} size={12} />
+                  )}
+                  {syncLabel}
+                </span>
+              </span>
+            </button>
+            <button
+              type="button"
+              className="icon-btn"
+              aria-label="Lock"
+              data-tip={rail ? 'right' : 'top'}
+              onClick={lock}
+            >
+              <Icon name="action.lock" />
+            </button>
+            {layout === 'wide' && (
+              <button
+                type="button"
+                className="icon-btn"
+                aria-label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+                data-tip={rail ? 'right' : 'top-end'}
+                onClick={() => {
+                  setCollapsed(!collapsed);
+                  announce(collapsed ? 'Sidebar expanded' : 'Sidebar collapsed');
+                }}
+              >
+                <Icon name={collapsed ? 'action.expand-sidebar' : 'action.collapse-sidebar'} />
+              </button>
+            )}
+          </div>
+        </div>
+      </nav>
+      <main className="vault__main">
+        <div ref={sidebarSplit} className="splitter splitter--sidebar" aria-label="Resize sidebar" />
+        <section className="list-pane" aria-label="Item list" hidden={Boolean(page)}>
+          <div>
+            <div className="list-pane__head">
+              <h1 className="grow cluster">
+                <button
+                  type="button"
+                  className="switcher"
+                  aria-haspopup="menu"
+                  aria-expanded="false"
+                  onClick={event => scopeMenu(event.currentTarget)}
+                >
+                  {scopeGlyph(scope)}
+                  <span className="truncate">{label}</span>
+                  <Icon name="chevron.updown" size={14} />
+                </button>
+              </h1>
+              <button
+                ref={newButton}
+                type="button"
+                className="btn btn--primary"
+                aria-haspopup="dialog"
+                aria-expanded="false"
+                aria-keyshortcuts="Control+N"
+                onClick={event => typePicker(event.currentTarget)}
+              >
+                <Icon name="action.add" />
+                New item
+              </button>
+            </div>
+            <div className="list-pane__tools">
+              {sync === 'offline' && (
+                <div className="banner status--neutral" role="status">
+                  <Icon name="state.offline" />
+                  <span>Offline. Changes are saved on this device and sync when you reconnect.</span>
+                </div>
+              )}
+              {failure && (
+                <div className="banner status--danger" role="alert">
+                  <Icon name="status.danger" />
+                  <span className="grow">{failure}</span>
+                  <button
+                    type="button"
+                    className="icon-btn icon-btn--sm"
+                    aria-label="Dismiss"
+                    onClick={() => setFailure('')}
+                  >
+                    <Icon name="action.close" size={14} />
+                  </button>
+                </div>
+              )}
+              <div className="input-box">
+                <Icon name="action.search" />
+                <input
+                  ref={search}
+                  type="text"
+                  role="searchbox"
+                  aria-label={`Search ${label}`}
+                  placeholder={`Search ${scope.kind === 'all' ? 'all items' : label}`}
+                  autoComplete="off"
+                  spellCheck={false}
+                  value={query}
+                  onChange={event => setQuery(event.target.value)}
+                  onKeyDown={event => {
+                    if (event.key === 'ArrowDown') {
+                      event.preventDefault();
+                      listEl.current?.focus();
+                    } else if (event.key === 'Escape' && query) {
+                      event.preventDefault();
+                      setQuery('');
+                    }
+                  }}
+                />
+                <button
+                  type="button"
+                  className="icon-btn"
+                  aria-label="Clear search"
+                  hidden={!query}
+                  onClick={() => {
+                    setQuery('');
+                    search.current?.focus();
+                  }}
+                >
+                  <Icon name="action.close" size={14} />
+                </button>
+                <span className="kbd" aria-hidden="true" hidden={Boolean(query)}>
+                  {MOD}F
+                </span>
+              </div>
+              <div className="list-pane__filters">
+                <button
+                  type="button"
+                  className="btn btn--quiet"
+                  aria-haspopup="menu"
+                  aria-expanded="false"
+                  onClick={event => {
+                    const present = Object.keys(TYPES).filter(id =>
+                      items.some(item => inScope(item, scope) && item.kind === id)
+                    );
+                    openMenu(
+                      event.currentTarget,
+                      [
+                        { label: 'All types', checked: !typeFilter, onSelect: () => setTypeFilter(null) },
+                        { sep: true },
+                        ...present.map(id => ({
+                          label: typeOf(id).label,
+                          icon: typeOf(id).icon,
+                          checked: typeFilter === id,
+                          count: items.filter(item => inScope(item, scope) && item.kind === id).length,
+                          onSelect: () => setTypeFilter(id)
+                        }))
+                      ],
+                      { label: 'Filter by type' }
+                    );
+                  }}
+                >
+                  <Icon name="action.filter" size={14} />
+                  {typeFilter ? typeOf(typeFilter).label : 'All types'}
+                </button>
+                <button
+                  type="button"
+                  className="btn btn--quiet"
+                  aria-haspopup="menu"
+                  aria-expanded="false"
+                  onClick={event =>
+                    openMenu(
+                      event.currentTarget,
+                      SORTS.map(([id, text]) => ({ label: text, checked: sort === id, onSelect: () => setSort(id) })),
+                      { label: 'Sort by' }
+                    )
+                  }
+                >
+                  <Icon name="action.sort" size={14} />
+                  {SORTS.find(([id]) => id === sort)?.[1]}
+                </button>
+                <span className="grow" />
+                <span className="count">
+                  {!snapshot ? '' : multi ? `${checked.size} selected` : plural(visible.length, 'item')}
+                </span>
+              </div>
+            </div>
+          </div>
+          <div className="list-pane__scroll">
+            <div
+              ref={listEl}
+              className="listbox"
+              role="listbox"
+              tabIndex={0}
+              aria-label="Items"
+              aria-multiselectable={multi}
+              aria-activedescendant={
+                cursor !== null && visible.some(item => item.handle === cursor) ? `item-${cursor}` : undefined
+              }
+              data-multi={multi || undefined}
+              hidden={!visible.length}
+              onClick={rowClick}
+              onContextMenu={rowMenu}
+              onKeyDown={listKeys}
+              onFocus={() => {
+                if (!visible.some(item => item.handle === cursor)) setCursor(visible[0]?.handle ?? null);
+              }}
+            >
+              {groups.map(([name, rows]) => (
+                <div key={name} role="group" aria-label={name}>
+                  <div className="group-head" role="presentation">
+                    {name}
+                  </div>
+                  {rows.map(item => (
+                    <Row
+                      key={item.handle}
+                      item={item}
+                      selected={multi ? checked.has(item.handle) : item.handle === active}
+                      active={item.handle === cursor}
+                      flash={flash?.handle === item.handle ? flash.text : undefined}
+                    />
+                  ))}
+                </div>
+              ))}
+            </div>
+            {!visible.length && emptyState()}
+          </div>
+        </section>
+        <div ref={listSplit} className="splitter splitter--list" aria-label="Resize item list" hidden={Boolean(page)} />
+        <section ref={detailEl} className="detail-pane" tabIndex={-1} aria-label="Item details" hidden={Boolean(page)}>
+          {detailPane()}
+        </section>
+        <section
+          className="vault__page"
+          tabIndex={-1}
+          aria-label={page?.kind === 'import' ? 'Import' : 'Settings'}
+          hidden={!page}
+        >
+          {page?.kind === 'settings' && (
+            <Settings
+              tab={page.tab}
+              status={status}
+              syncLabel={syncLabel}
+              onTab={tab => setPage({ kind: 'settings', tab })}
+              onAutoLock={async minutes => {
+                try {
+                  await api.setAutoLock(minutes);
+                  onStatus();
+                } catch (error) {
+                  setFailure(errorText(error));
+                }
+              }}
+              onSync={() => void runSync()}
+              onImport={() => setPage({ kind: 'import' })}
+            />
+          )}
+          {page?.kind === 'import' && (
+            <div className="flow__main">
+              <ImportFlow
+                skip={{ label: 'Cancel' }}
+                onDone={async imported => {
+                  setPage(null);
+                  if (imported) await changed();
+                }}
+              />
+            </div>
+          )}
+        </section>
+      </main>
+    </div>
+  );
+}

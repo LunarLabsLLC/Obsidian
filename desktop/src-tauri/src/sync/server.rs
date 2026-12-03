@@ -1,0 +1,372 @@
+use obsidian_account::SecretKey;
+use obsidian_cli::error::CliError;
+use obsidian_cli::net::auth::{self, PROFILE, Registration};
+use obsidian_cli::net::http::{Http, refusal};
+use obsidian_sync::auth::normalize_email;
+use obsidian_sync::session::{HttpRequest, HttpResponse, Session as SyncSession, stamp};
+use obsidian_sync::{Client, RegistryResponse, RequestProof, ServerInfo, SignIn, SignInSetup};
+use obsidian_vault::{AccountCredential, Protection, Unlock, VaultStore};
+use serde::Serialize;
+
+use crate::error::{AppError, AppResult};
+use crate::vault::account::{Profile, parse_secret_key};
+use crate::vault::{Open, Session, hex};
+
+fn email(raw: &str) -> AppResult<String> {
+    normalize_email(raw).ok_or_else(|| AppError::Invalid(format!("{raw} is not an email address")))
+}
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_millis() as u64)
+}
+
+fn expect_ok(response: HttpResponse) -> AppResult<Vec<u8>> {
+    if (200..300).contains(&response.status) {
+        Ok(response.body)
+    } else {
+        Err(refusal(&response).into())
+    }
+}
+
+fn sync_error(error: impl std::fmt::Display) -> AppError {
+    AppError::Failed(error.to_string())
+}
+
+pub fn linked(store: &VaultStore) -> AppResult<(Client, Http)> {
+    let client = Client::open(store).map_err(|_| AppError::Invalid("not linked".to_owned()))?;
+    let (server, _) = client
+        .state()
+        .server_pin()
+        .ok_or_else(|| AppError::Invalid("not linked".to_owned()))?;
+    let http = Http::new(server)?;
+    Ok((client, http))
+}
+
+pub fn signup(
+    store: &mut VaultStore,
+    account_id: obsidian_account::AccountId,
+    url: &str,
+    email_address: &str,
+    credential: AccountCredential<'_>,
+) -> AppResult<(String, String)> {
+    let http = Http::new(url)?;
+    let email = email(email_address)?;
+    let (root_key, epoch) = store.account_root_key(credential)?;
+    let recovery = store.recovery_target().ok_or_else(|| {
+        AppError::Invalid("this vault has no recovery key; it cannot be linked".to_owned())
+    })?;
+    let registered = auth::register(
+        &http,
+        &Registration {
+            email: &email,
+            account: account_id,
+            epoch,
+            root_key: &root_key,
+            recovery,
+        },
+        credential.secret_key,
+        credential.password,
+    )?;
+    let login = auth::login(
+        &http,
+        account_id,
+        credential.secret_key,
+        credential.password,
+    )
+    .map_err(|error| match (registered, error) {
+        (false, CliError::WrongCredentials) => {
+            AppError::Invalid("that email or account is already registered there".to_owned())
+        }
+        (_, error) => error.into(),
+    })?;
+    let mut session = SyncSession::new(&http);
+    let info = ServerInfo::from_cbor(&expect_ok(http.get("/v1/info")?)?).map_err(sync_error)?;
+    let mut client =
+        Client::turn_on_sync(store, &http.server, info.receipt_key).map_err(sync_error)?;
+    let (owner_key, owner_device) = auth::enrol(&http, &login)?;
+    session
+        .register(&mut client, store, |request| {
+            let stamp = stamp()?;
+            Ok(RequestProof::sign(
+                &owner_key,
+                request.method,
+                &request.url,
+                stamp.now_secs,
+                stamp.jti,
+                &request.body,
+                obsidian_vault::AccountId(account_id.0),
+                obsidian_vault::DeviceId(owner_device),
+            )?
+            .to_header())
+        })
+        .map_err(sync_error)?;
+    session.push(&mut client, store).map_err(sync_error)?;
+    if login.finished.identity.is_none() {
+        let setup = SignInSetup::prepare(
+            &client,
+            store,
+            Unlock::Account(credential),
+            stamp().map_err(sync_error)?,
+        )
+        .map_err(sync_error)?;
+        let appended = expect_ok(
+            session
+                .send(HttpRequest::from_client(setup.request()))
+                .map_err(sync_error)?,
+        )?;
+        let upload = setup
+            .accept(&mut client, store, &appended, stamp().map_err(sync_error)?)
+            .map_err(sync_error)?;
+        expect_ok(
+            session
+                .send(HttpRequest::from_client(&upload))
+                .map_err(sync_error)?,
+        )?;
+    }
+    Ok((http.server.clone(), email))
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Synced {
+    pub server: String,
+    pub items: usize,
+}
+
+pub fn sync(store: &mut VaultStore) -> AppResult<Synced> {
+    let (mut client, http) = linked(store)?;
+    SyncSession::new(&http)
+        .sync(&mut client, store)
+        .map_err(|error| match error {
+            obsidian_sync::session::SessionError::Unreachable => {
+                AppError::Unreachable(http.server.clone())
+            }
+            other => sync_error(other),
+        })?;
+    let items = store
+        .vaults()
+        .into_iter()
+        .map(|(vault, _)| store.items(vault).map_or(0, |items| items.len()))
+        .sum();
+    Ok(Synced {
+        server: http.server,
+        items,
+    })
+}
+
+impl Session {
+    pub fn sign_in(
+        &self,
+        url: &str,
+        email_address: &str,
+        password: &str,
+        typed_key: &str,
+    ) -> AppResult<()> {
+        if self.store_path().exists() {
+            return Err(AppError::Invalid(
+                "a vault already exists on this device".to_owned(),
+            ));
+        }
+        let http = Http::new(url)?;
+        let email = email(email_address)?;
+        let account = auth::lookup(&http, &email).map_err(|error| match error {
+            CliError::Server(why) if why.starts_with("cannot reach") => AppError::Unreachable(why),
+            _ => AppError::Refused,
+        })?;
+        let secret_key: SecretKey = parse_secret_key(typed_key, account, true)?;
+        let login = auth::login(&http, account, &secret_key, password)?;
+        let root_key = login.root_key()?;
+        let identity = login.finished.identity.as_deref().ok_or_else(|| {
+            AppError::Invalid(
+                "this account has not finished setting up on its first device".to_owned(),
+            )
+        })?;
+        let sign_in = SignIn::new(
+            http.server.clone(),
+            obsidian_vault::AccountId(account.0),
+            root_key,
+            identity,
+            login
+                .finished
+                .recovery
+                .clone()
+                .map(serde_bytes::ByteBuf::into_vec),
+            now_ms(),
+        )
+        .map_err(sync_error)?;
+        let mut session = SyncSession::new(&http);
+        let registry = RegistryResponse::from_cbor(&expect_ok(
+            session
+                .send(HttpRequest::from_proof(
+                    &sign_in
+                        .registry_request(stamp().map_err(sync_error)?)
+                        .map_err(sync_error)?,
+                ))
+                .map_err(sync_error)?,
+        )?)
+        .map_err(sync_error)?;
+        let append = sign_in
+            .append(registry.entries, stamp().map_err(sync_error)?)
+            .map_err(sync_error)?;
+        let appended = expect_ok(session.send(append.request().clone()).map_err(sync_error)?)?;
+        let verified = session
+            .join(append.accept(&appended).map_err(sync_error)?, now_ms())
+            .map_err(sync_error)?;
+        crate::platform::files::private_dir(&self.dir)?;
+        let account_hex = hex(account.0);
+        let installed = verified
+            .install(
+                &self.store_path(),
+                Protection::Account(
+                    AccountCredential {
+                        secret_key: &secret_key,
+                        password,
+                    },
+                    PROFILE,
+                ),
+                None,
+            )
+            .map_err(sync_error)
+            .and_then(|store| {
+                self.keep_secret_key(&account_hex, &secret_key.encode(account))?;
+                self.save_profile(&Profile {
+                    email: Some(email.clone()),
+                    server: Some(http.server.clone()),
+                })?;
+                Ok(store)
+            });
+        match installed {
+            Ok(store) => {
+                self.set_open(Open::new(store));
+                Ok(())
+            }
+            Err(error) => {
+                self.forget_device(&account_hex);
+                Err(error)
+            }
+        }
+    }
+
+    pub fn sync_now(&self) -> AppResult<Option<Synced>> {
+        self.with(|open| {
+            if open.store.linked_server().is_none() {
+                return Ok(None);
+            }
+            sync(&mut open.store).map(Some)
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::process::{Child, Command, Stdio};
+
+    use crate::vault::items::tests::add_login;
+    use crate::vault::testing::{PASSWORD, Scratch};
+
+    struct Server {
+        child: Child,
+        url: String,
+        _scratch: Scratch,
+    }
+
+    impl Drop for Server {
+        fn drop(&mut self) {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+        }
+    }
+
+    fn server() -> Option<Server> {
+        let Some(binary) = std::env::var_os("OBSIDIAN_TEST_SERVER_BIN") else {
+            eprintln!("OBSIDIAN_TEST_SERVER_BIN is not set; the server round trip is not run");
+            return None;
+        };
+        let scratch = Scratch::new("server");
+        std::fs::create_dir_all(&scratch.session.dir).unwrap();
+        let port = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let url = format!("http://127.0.0.1:{port}");
+        let child = Command::new(binary)
+            .env_clear()
+            .env("OBSIDIAN_PUBLIC_URL", &url)
+            .env("OBSIDIAN_LISTEN", format!("127.0.0.1:{port}"))
+            .env("OBSIDIAN_DATA_DIR", &scratch.session.dir)
+            .env("OBSIDIAN_SIGNUP_MODE", "open")
+            .env("OBSIDIAN_LOG_LEVEL", "warn")
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap();
+        let started = std::time::Instant::now();
+        while std::net::TcpStream::connect(("127.0.0.1", port)).is_err() {
+            assert!(
+                started.elapsed().as_secs() < 30,
+                "obsidian-server did not start"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        Some(Server {
+            child,
+            url,
+            _scratch: scratch,
+        })
+    }
+
+    #[test]
+    fn a_second_device_signs_in_and_both_sync_items() {
+        let Some(server) = server() else {
+            return;
+        };
+        let email = format!(
+            "demo-{}@example.com",
+            crate::vault::hex(obsidian_crypto::random_bytes::<16>().unwrap())
+        );
+        let first = Scratch::new("first");
+        let kit = first
+            .session
+            .create_account(PASSWORD, Some(&server.url), Some(&email))
+            .unwrap();
+        assert_eq!(first.session.status().server, None);
+        first.session.confirm_kit().unwrap();
+        assert_eq!(
+            first.session.status().server.as_deref(),
+            Some(server.url.as_str())
+        );
+        add_login(&first.session, "Example Travel");
+        assert_eq!(first.session.sync_now().unwrap().unwrap().items, 1);
+
+        let second = Scratch::new("second");
+        assert_eq!(
+            second.session.sign_in(
+                &server.url,
+                &email,
+                "a wrong password entirely",
+                &kit.secret_key
+            ),
+            Err(crate::error::AppError::Refused)
+        );
+        second
+            .session
+            .sign_in(&server.url, &email, PASSWORD, &kit.secret_key)
+            .unwrap();
+        let titles: Vec<String> = second
+            .session
+            .snapshot()
+            .unwrap()
+            .items
+            .into_iter()
+            .map(|row| row.title)
+            .collect();
+        assert_eq!(titles, ["Example Travel"]);
+        add_login(&second.session, "Example Forge");
+        second.session.sync_now().unwrap();
+        assert_eq!(first.session.sync_now().unwrap().unwrap().items, 2);
+        second.session.lock();
+        second.session.unlock(PASSWORD, None).unwrap();
+    }
+}

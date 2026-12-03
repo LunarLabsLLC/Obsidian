@@ -1,0 +1,130 @@
+<!doctype html>
+<html lang="en" data-density="compact">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Extension settings · Obsidian prototype</title>
+<meta name="description" content="Browser extension settings page prototype for Obsidian: auto-lock, clipboard clearing, save prompts with the never-asked sites, and the vault kept in this browser.">
+<link rel="icon" href="../../assets/brand/favicon.svg">
+<link rel="stylesheet" href="../tokens/tokens.css">
+<link rel="stylesheet" href="shared/base.css">
+<link rel="stylesheet" href="shared/extension.css">
+<script src="shared/icons-open.js"></script>
+<script src="shared/kit.js"></script>
+</head>
+<body data-proto="Extension settings" data-states="unlocked:Unlocked,locked:Locked,no-sites:No never-asked sites,remove:Remove the vault,no-vault:No vault in this browser">
+<div class="proto-root">
+<main class="page ext-page" id="page"></main>
+</div>
+<script>
+document.addEventListener('DOMContentLoaded', () => {
+  const { h, icon, mark, announce } = Kit;
+  const root = document.getElementById('page');
+  const LOCK = [['1', '1 minute'], ['5', '5 minutes'], ['15', '15 minutes'], ['60', '1 hour'], ['240', '4 hours']];
+  const CLEAR = [['30', 'After 30 seconds'], ['60', 'After 1 minute'], ['120', 'After 2 minutes'], ['never', 'Never']];
+  const S = { locked: false, vault: true, lock: '15', clear: '30', offer: true, sites: [] };
+
+  const setting = (title, desc, control, id) => h('div', { class: 'setting' },
+    h('div', { class: 'setting__body' },
+      h(id ? 'label' : 'span', { class: 'setting__title', for: id, text: title }),
+      h('span', { class: 'setting__desc', id: id && id + '-desc' }, desc)),
+    control);
+
+  const group = (title, ...rows) => h('section', { 'aria-labelledby': 'g-' + title.replace(/\W+/g, '-').toLowerCase() },
+    h('h2', { class: 'section-head', id: 'g-' + title.replace(/\W+/g, '-').toLowerCase(), text: title }), rows);
+
+  const select = (id, options, key, say) => h('select', {
+    class: 'input', id, disabled: S.locked, 'aria-describedby': id + '-desc',
+    onchange: event => { S[key] = event.target.value; announce(say(event.target.selectedOptions[0].text)); }
+  }, options.map(([value, text]) => h('option', { value, selected: S[key] === value, text })));
+
+  function download(button) {
+    button.setAttribute('aria-busy', 'true');
+    button.replaceChildren(h('span', { class: 'spinner' }), 'Saving a copy');
+    setTimeout(() => {
+      button.removeAttribute('aria-busy');
+      button.replaceChildren(icon('action.download'), 'Save a copy');
+      announce('Saved obsidian-vault-2026-12-02.sqlite to your downloads');
+    }, Kit.frozen ? 0 : 900);
+  }
+
+  function removeDialog() {
+    const box = Kit.dialog({
+      title: 'Remove the vault from this browser?',
+      body: h('div', { class: 'stack stack--16' },
+        h('ul', { class: 'facts' },
+          h('li', null, icon('action.delete'), h('span', { text: "This browser's encrypted copy is deleted, with every login saved in the extension since the vault was added." })),
+          h('li', null, icon('field.file'), h('span', { text: 'The file you added it from is not changed. It does not hold the logins saved in this browser.' })),
+          h('li', null, icon('nav.settings'), h('span', { text: 'The list of never-asked sites is cleared. The other settings are kept.' }))),
+        h('div', { class: 'cluster cluster--12 cluster--wrap' },
+          h('span', { class: 'c-secondary t-body-sm grow', text: 'To keep those logins, save a copy first.' }),
+          h('button', { type: 'button', class: 'btn', onclick: event => download(event.currentTarget) }, icon('action.download'), 'Save a copy'))),
+      actions: [
+        h('button', { type: 'button', class: 'btn', autofocus: true, text: 'Keep the vault', onclick: () => box.close() }),
+        h('button', { type: 'button', class: 'btn btn--danger', text: 'Remove the vault', onclick: () => { box.close(); Object.assign(S, { vault: false, locked: false, sites: [] }); render(); announce('Vault removed from this browser'); root.querySelector('h1').focus(); } })]
+    });
+  }
+
+  function sites() {
+    if (S.locked) return h('p', { class: 'ext-sites__note', text: `${S.sites.length} ${S.sites.length === 1 ? 'site' : 'sites'}. Unlock Obsidian to see or change them.` });
+    if (!S.sites.length) return h('p', { class: 'ext-sites__note', text: 'No sites. To add one, open More options in a save prompt and choose Never ask.' });
+    return h('ul', { class: 'ext-sites', 'aria-labelledby': 'never-title' }, S.sites.map(site => h('li', null,
+      h('span', { class: 'ident grow truncate', text: site }),
+      h('button', {
+        type: 'button', class: 'btn btn--quiet', 'aria-label': 'Ask again on ' + site, text: 'Ask again',
+        onclick: () => {
+          const at = S.sites.indexOf(site);
+          S.sites.splice(at, 1);
+          render();
+          announce('Obsidian will offer to save on ' + site + ' again');
+          (root.querySelectorAll('.ext-sites button')[Math.min(at, S.sites.length - 1)] || document.getElementById('never-title')).focus();
+        }
+      }))));
+  }
+
+  function vaultRows() {
+    if (!S.vault) return [setting('No vault in this browser', 'Add your encrypted vault file to fill and save logins here.',
+      h('a', { class: 'btn btn--primary', href: 'extension-setup.html' }, icon('action.import'), 'Add a vault file'))];
+    return [
+      setting('Encrypted vault file', 'Added 2 Dec 2026 · 412 KB. Logins saved in the extension are in this copy only, until you save a copy.',
+        h('button', { type: 'button', class: 'btn', onclick: event => download(event.currentTarget) }, icon('action.download'), 'Save a copy')),
+      setting('Remove the vault from this browser', "Deletes this browser's copy. The file you added it from is not changed.",
+        h('button', { type: 'button', class: 'btn', 'aria-haspopup': 'dialog', id: 'remove', onclick: removeDialog }, 'Remove'))];
+  }
+
+  function render() {
+    root.replaceChildren(...[
+      h('header', { class: 'page__head' },
+        h('p', { class: 'page__crumb ext-page__brand' }, mark(16), 'Obsidian browser extension'),
+        h('h1', { class: 't-heading', tabindex: -1, text: 'Settings' })),
+      S.locked && h('div', { class: 'banner status--neutral', role: 'status' }, icon('action.lock'),
+        h('span', null, h('strong', { text: 'Obsidian is locked.' }), ' Unlock it from the toolbar popup to change these settings. This page never asks for your master password.')),
+      h('div', null,
+        group('Locking',
+          setting('Lock after no activity', 'Counts time without any keyboard or pointer use on this computer. Obsidian also locks when the computer locks and when the browser closes.',
+            select('lock', LOCK, 'lock', text => 'Locks after ' + text + ' without activity'), 'lock')),
+        group('Clipboard',
+          setting('Clear copied passwords and codes', 'Empties the clipboard when the time is up, even if you have copied something else since. Usernames are not cleared.',
+            select('clear', CLEAR, 'clear', text => text === 'Never' ? 'Copied passwords are not cleared' : 'Clears copied passwords ' + text.toLowerCase()), 'clear')),
+        h('section', { 'aria-labelledby': 'g-saving', id: 'saving' },
+          h('h2', { class: 'section-head', id: 'g-saving', text: 'Saving logins' }),
+          setting('Offer to save and update logins', 'A prompt appears on the page after you sign in with a login that is new or has a changed password.',
+            h('input', { id: 'offer', class: 'switch', type: 'checkbox', role: 'switch', checked: S.offer, disabled: S.locked, 'aria-describedby': 'offer-desc',
+              onchange: event => { S.offer = event.target.checked; announce(S.offer ? 'Save prompts on' : 'Save prompts off'); } }), 'offer'),
+          h('h3', { class: 'ext-sites__title', id: 'never-title', tabindex: -1, text: 'Sites that are never asked' }),
+          sites()),
+        group('Vault in this browser', ...vaultRows())),
+      h('p', { class: 'c-tertiary t-label', text: 'Obsidian browser extension 0.1.0' })
+    ].filter(Boolean));
+  }
+
+  Kit.onState(state => {
+    Object.assign(S, { locked: state === 'locked', vault: state !== 'no-vault', lock: '15', clear: '30', offer: true, sites: ['no-sites', 'no-vault'].includes(state) ? [] : ['example.net', 'intranet.example', 'streaming.example'] });
+    document.querySelector('dialog[open]')?.close();
+    render();
+    if (state === 'remove') removeDialog();
+  });
+});
+</script>
+</body>
+</html>
