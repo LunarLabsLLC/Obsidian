@@ -1,0 +1,279 @@
+<!doctype html>
+<html lang="en" data-density="comfortable">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Create account · Obsidian prototype</title>
+<meta name="description" content="Sign-up and onboarding prototype for the Obsidian apps and browser extension: account, Secret Key and recovery kit, theme and import.">
+<link rel="icon" href="../../assets/brand/favicon.svg">
+<link rel="stylesheet" href="../tokens/tokens.css">
+<link rel="stylesheet" href="shared/base.css">
+<link rel="stylesheet" href="shared/flows.css">
+<script src="shared/icons.js"></script>
+<script src="shared/kit.js"></script>
+<script src="shared/demo-data.js"></script>
+</head>
+<body data-proto="Sign-up in an app or the extension" data-states="account:1 Create account,policy:1 Password below policy,kit:2 Recovery kit,confirm:3 Confirm kit,theme:4 Theme,theme-system:4 Theme matching the system,import:5 Import,preview:5 Import preview">
+<div class="proto-root flow">
+  <header class="flow__bar">
+    <i data-mark="20"></i>
+    <span>New account</span>
+    <div class="steps" id="steps"></div>
+  </header>
+
+  <main class="flow__main">
+    <form class="flow__col" data-when="account policy" id="account" novalidate>
+      <div class="flow__head">
+        <h1 class="t-display">Create your account</h1>
+        <p>Your vault is encrypted on this device before anything is sent to the server.</p>
+      </div>
+      <div class="field">
+        <label class="field__label" for="server">Server address</label>
+        <input class="input ident" id="server" type="url" value="https://vault.example.org" autocomplete="off" spellcheck="false">
+        <p class="field__hint">The Obsidian server that stores your encrypted vault.</p>
+      </div>
+      <div class="field">
+        <label class="field__label" for="email">Email</label>
+        <input class="input" id="email" type="email" value="mara.demo@example.com" autocomplete="off" spellcheck="false">
+      </div>
+      <div class="field">
+        <label class="field__label" for="new-password">Master password</label>
+        <div class="input-box">
+          <input id="new-password" type="password" class="t-secret" autocomplete="new-password" spellcheck="false" aria-describedby="password-hint password-error">
+          <button type="button" class="icon-btn" aria-label="Show master password" aria-pressed="false" aria-controls="new-password" data-reveal="master password"><i data-icon="action.reveal"></i></button>
+        </div>
+        <span id="meter" hidden></span>
+        <p class="field__hint" id="password-hint">At least 12 characters, rated Good or Strong. Several unrelated words work well; digits and symbols are not required.</p>
+        <p class="field__error" id="password-error" hidden role="alert"><i data-icon="status.danger" data-size="14"></i><span id="password-error-text"></span></p>
+      </div>
+      <div class="field">
+        <label class="field__label" for="repeat-password">Repeat master password</label>
+        <input class="input t-secret" id="repeat-password" type="password" autocomplete="new-password" spellcheck="false">
+        <p class="field__error" id="repeat-error" hidden><i data-icon="status.danger" data-size="14"></i><span>The two passwords are different.</span></p>
+      </div>
+      <div class="banner status--info">
+        <i data-icon="status.info"></i>
+        <span>Your master password is never sent to the server. If you forget it, you need the recovery kit from the next step.</span>
+      </div>
+      <div class="flow__actions">
+        <button type="submit" class="btn btn--primary btn--block">Continue</button>
+        <a class="btn btn--ghost btn--block" href="new-device.html">I already have an account</a>
+      </div>
+    </form>
+
+    <div class="flow__col flow__col--split" data-when="kit">
+      <div class="stack stack--24">
+        <div class="flow__head">
+          <h1 class="t-display">Save your recovery kit</h1>
+          <p>The kit holds two keys made on this device. The server never receives either of them.</p>
+        </div>
+        <ul class="def-list">
+          <li><i data-icon="item.passkey"></i><div><strong>Secret Key</strong><span>Needed once, together with your master password, when you sign in on a new device.</span></div></li>
+          <li><i data-icon="item.recovery-codes"></i><div><strong>Recovery Key</strong><span>Recovers your account by itself if you forget your master password. Keep it where only you can reach it.</span></div></li>
+        </ul>
+        <div class="banner status--warning">
+          <i data-icon="status.warning"></i>
+          <span>If you forget your password and have neither this kit nor a signed-in device, nobody can restore your account: not Scala Studios, and not the person who runs your server. Obsidian staff will never ask for your Recovery Key.</span>
+        </div>
+        <div class="stack stack--8">
+          <div class="cluster">
+            <button type="button" class="btn btn--primary" id="download"><i data-icon="action.download"></i>Download PDF</button>
+            <button type="button" class="btn" id="print"><i data-icon="action.print"></i>Print</button>
+          </div>
+          <p id="kit-saved" role="status"></p>
+          <p class="field__error" id="kit-error" hidden role="alert"><i data-icon="status.danger" data-size="14"></i><span>Download or print the kit before you continue.</span></p>
+        </div>
+        <div class="cluster">
+          <button type="button" class="btn" data-go="account">Back</button>
+          <button type="button" class="btn btn--primary" id="kit-next">I saved it, continue</button>
+        </div>
+      </div>
+      <figure class="kit-sheet" aria-label="Recovery kit preview">
+        <div class="kit-sheet__head"><i data-mark="20"></i>Obsidian recovery kit</div>
+        <dl>
+          <div><dt>Account</dt><dd class="ident">mara.demo@example.com</dd></div>
+          <div><dt>Server</dt><dd class="ident">https://vault.example.org</dd></div>
+          <div><dt>Secret Key</dt><dd class="key key--secret" id="kit-secret"></dd></div>
+          <div><dt>Recovery Key</dt><dd class="key" id="kit-recovery"></dd></div>
+        </dl>
+        <div class="kit-sheet__qr"><span id="kit-qr"></span><span>Scan this code with the Obsidian app on a new device instead of typing the Secret Key.</span></div>
+      </figure>
+    </div>
+
+    <form class="flow__col" data-when="confirm" id="confirm" novalidate>
+      <div class="flow__head">
+        <h1 class="t-display">Check your kit</h1>
+        <p>Open the kit you saved and enter the last four characters of the Recovery Key. This confirms the copy is readable.</p>
+      </div>
+      <div class="field">
+        <label class="field__label" for="tail">Last four characters of the Recovery Key</label>
+        <input class="input key-input" id="tail" type="text" maxlength="4" autocomplete="off" spellcheck="false" autocapitalize="characters" aria-describedby="tail-error" style="max-width:120px">
+        <p class="field__error" id="tail-error" hidden role="alert"><i data-icon="status.danger" data-size="14"></i><span>That does not match your Recovery Key. Check the last group in your kit.</span></p>
+      </div>
+      <div class="cluster">
+        <button type="button" class="btn" data-go="kit">Show the kit again</button>
+        <button type="submit" class="btn btn--primary">Confirm</button>
+      </div>
+    </form>
+
+    <div class="flow__col flow__col--picker" data-when="theme theme-system">
+      <div class="flow__head">
+        <h1 class="t-display">Choose a theme</h1>
+        <p>Pick one for light and one for dark. You can change them later in Settings › Appearance.</p>
+      </div>
+      <div id="themes"></div>
+      <div class="cluster">
+        <button type="button" class="btn btn--primary" data-go="import">Continue</button>
+      </div>
+    </div>
+
+    <div class="flow__col flow__col--wide" data-when="import">
+      <div class="flow__head">
+        <h1 class="t-display">Bring your items</h1>
+        <p>Export a file from your current password manager and open it here. The file is read on this device and is not uploaded.</p>
+      </div>
+      <div class="source-list" id="sources"></div>
+      <div class="cluster">
+        <a class="btn btn--ghost" href="desktop-vault.html?state=empty">Skip for now</a>
+      </div>
+    </div>
+
+    <div class="flow__col flow__col--wide" data-when="preview">
+      <div class="flow__head">
+        <h1 class="t-display">Review the import</h1>
+        <p class="ident">bitwarden-export.json · read on this device</p>
+      </div>
+      <ul class="def-list" id="preview"></ul>
+      <div class="banner status--warning">
+        <i data-icon="status.warning"></i>
+        <span>3 entries have an address that cannot be used for autofill. They are imported without it.</span>
+      </div>
+      <div class="field">
+        <span class="field__label" id="into-label">Import into</span>
+        <button type="button" class="btn btn--start" id="into" aria-haspopup="menu" aria-expanded="false" aria-labelledby="into-label into"></button>
+      </div>
+      <div class="cluster">
+        <button type="button" class="btn" data-go="import">Choose another file</button>
+        <a class="btn btn--primary" href="desktop-vault.html">Import 214 items</a>
+      </div>
+    </div>
+  </main>
+</div>
+<script>
+document.addEventListener('DOMContentLoaded', () => {
+  const { h, icon, tile } = Kit;
+  const $ = id => document.getElementById(id);
+  const ORDER = ['account', 'kit', 'confirm', 'theme', 'import'];
+  const NAMES = { account: 'Account', policy: 'Account', kit: 'Recovery kit', confirm: 'Confirm kit', theme: 'Theme', 'theme-system': 'Theme', import: 'Import', preview: 'Import' };
+  let kitSaved = false;
+
+  const go = state => {
+    Kit.setState(state);
+    document.querySelector('main [data-when]:not([hidden]) h1').focus();
+  };
+
+  Kit.onState(state => {
+    const at = ORDER.indexOf(state === 'preview' ? 'import' : state === 'policy' ? 'account' : state === 'theme-system' ? 'theme' : state);
+    if (state === 'theme-system') Kit.setAppearance({ mode: 'system' }, false);
+    $('steps').replaceChildren(
+      h('span', { text: `Step ${at + 1} of ${ORDER.length} · ${NAMES[state]}` }),
+      h('span', { class: 'steps__bar', 'aria-hidden': 'true' }, ORDER.map((_, index) => h('i', { class: index < at ? 'is-done' : index === at ? 'is-current' : null }))));
+  });
+
+  for (const heading of document.querySelectorAll('main h1')) heading.tabIndex = -1;
+  for (const button of document.querySelectorAll('[data-go]')) button.addEventListener('click', () => go(button.dataset.go));
+
+  const groups = key => key.split('-').map(group => h('span', { text: group }));
+  const secret = DEMO.secretKey.split('-').map((group, index, all) => h('span', { text: index < all.length - 1 ? group + '-' : group }));
+  secret.splice(5, 0, h('span'));
+  $('kit-secret').append(...secret);
+  $('kit-recovery').append(...groups(DEMO.recoveryKey));
+  $('kit-qr').append(Kit.fakeQr());
+
+  const score = length => length < 10 ? 1 : length < 14 ? 2 : length < 20 ? 3 : 4;
+  const policyError = value => value.length < 12 ? 'Use at least 12 characters.' : score(value.length) < 3 ? 'This password is rated Fair. Make it longer or add another unrelated word until it is rated Good.' : '';
+
+  $('new-password').addEventListener('input', event => {
+    const length = event.target.value.length;
+    $('meter').replaceChildren(...(length ? [Kit.strength(score(length))] : []));
+    $('meter').hidden = !length;
+    if (!$('password-error').hidden && !policyError(event.target.value)) {
+      $('password-error').hidden = true;
+      $('new-password').removeAttribute('aria-invalid');
+    }
+  });
+
+  $('account').addEventListener('submit', event => {
+    event.preventDefault();
+    const weak = policyError($('new-password').value);
+    $('password-error').hidden = !weak;
+    $('password-error-text').textContent = weak;
+    if (weak) {
+      $('new-password').setAttribute('aria-invalid', 'true');
+      $('new-password').focus();
+      return;
+    }
+    $('new-password').removeAttribute('aria-invalid');
+    const differ = $('new-password').value !== $('repeat-password').value;
+    $('repeat-error').hidden = !differ;
+    if (differ) {
+      $('repeat-password').setAttribute('aria-invalid', 'true');
+      $('repeat-password').focus();
+    } else {
+      $('repeat-password').removeAttribute('aria-invalid');
+      go('kit');
+    }
+  });
+
+  const saved = text => {
+    kitSaved = true;
+    $('kit-error').hidden = true;
+    $('kit-saved').replaceChildren(Kit.status('success', text));
+  };
+  $('download').addEventListener('click', () => saved('Saved as obsidian-recovery-kit.pdf'));
+  $('print').addEventListener('click', () => saved('Sent to the printer'));
+  $('kit-next').addEventListener('click', () => {
+    if (kitSaved) return go('confirm');
+    $('kit-error').hidden = false;
+    $('download').focus();
+  });
+
+  $('confirm').addEventListener('submit', event => {
+    event.preventDefault();
+    const ok = $('tail').value.trim().toUpperCase().replace(/O/g, '0') === DEMO.recoveryKey.slice(-4);
+    $('tail-error').hidden = ok;
+    if (ok) {
+      $('tail').removeAttribute('aria-invalid');
+      go('theme');
+    } else {
+      $('tail').setAttribute('aria-invalid', 'true');
+      $('tail').select();
+    }
+  });
+
+  $('themes').replaceWith(Kit.themePicker());
+
+  $('sources').append(...[
+    ['Bitwarden', 'JSON, or password-protected encrypted JSON', 'blue'],
+    ['Proton Pass', 'Export file from Proton Pass', 'violet'],
+    ['CSV file', 'Any manager that exports comma-separated values', 'green']
+  ].map(([name, hint, color]) => h('button', { type: 'button', class: 'source', onclick: () => go('preview') },
+    tile({ glyph: 'action.import', color }), h('span', { class: 'source__text' }, h('span', { text: name }), h('span', { text: hint })), icon('chevron.right'))));
+
+  $('preview').append(...[['item.login', 'Logins', '187, of which 42 have a one-time code'], ['item.note', 'Secure notes', '19'], ['item.card', 'Cards', '5'], ['item.identity', 'Identities', '3']]
+    .map(([glyph, name, text]) => h('li', null, icon(glyph), h('div', { class: 'def-list__line' }, h('strong', { text: name }), h('span', { class: 'tnum', text })))));
+
+  let target = DEMO.vaults[0];
+  if (Kit.state === 'policy') {
+    $('new-password').value = $('repeat-password').value = 'tulip-lamp';
+    $('new-password').dispatchEvent(new Event('input'));
+    $('account').requestSubmit();
+  }
+
+  const paintTarget = () => $('into').replaceChildren(tile({ glyph: target.icon, color: target.color, size: 20 }), h('span', { class: 'grow', text: target.name }), icon('chevron.down', 14));
+  $('into').addEventListener('click', () => Kit.menu($('into'), DEMO.vaults.map(vault => ({ label: vault.name, tile: tile({ glyph: vault.icon, color: vault.color, size: 20 }), checked: vault === target, onSelect: () => { target = vault; paintTarget(); } })), { label: 'Import into' }));
+  paintTarget();
+});
+</script>
+</body>
+</html>

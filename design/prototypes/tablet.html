@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en" data-density="spacious">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tablet vault · Obsidian prototype</title>
+<meta name="description" content="Tablet prototype for Obsidian: three columns in landscape, list and detail with a drawer in portrait, touch-size targets.">
+<link rel="icon" href="../../assets/brand/favicon.svg">
+<link rel="stylesheet" href="../tokens/tokens.css">
+<link rel="stylesheet" href="shared/base.css">
+<link rel="stylesheet" href="shared/vault.css">
+<script src="shared/icons.js"></script>
+<script src="shared/kit.js"></script>
+<script src="shared/demo-data.js"></script>
+<script src="shared/items.js"></script>
+<script src="shared/vault.js"></script>
+</head>
+<body data-proto="Tablet vault" data-states="default:Vault,selection:Multiple selected,context-menu:Item context menu,type-picker:New item type picker,new-login:New login form,empty:Empty vault,no-results:Search with no results,offline:Offline">
+<div class="proto-root" id="app"></div>
+<script>
+document.addEventListener('DOMContentLoaded', () => {
+  const vault = Vault.mount(document.getElementById('app'), { platform: 'tablet', links: { 'Security Center': 'security-center.html' } });
+  Kit.onState(vault.apply);
+});
+</script>
+</body>
+</html>

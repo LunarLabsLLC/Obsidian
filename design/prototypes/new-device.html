@@ -1,0 +1,359 @@
+<!doctype html>
+<html lang="en" data-density="comfortable">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sign in on a new device · Obsidian prototype</title>
+<meta name="description" content="Sign-in prototype for Obsidian on a new device, in the web vault and in the admin console: master password, Secret Key entry or scan, device registration, the required second step for admins and the recovery hold.">
+<link rel="icon" href="../../assets/brand/favicon.svg">
+<link rel="stylesheet" href="../tokens/tokens.css">
+<link rel="stylesheet" href="shared/base.css">
+<link rel="stylesheet" href="shared/flows.css">
+<script src="shared/icons.js"></script>
+<script src="shared/kit.js"></script>
+<script src="shared/demo-data.js"></script>
+</head>
+<body data-proto="New-device sign-in" data-platforms="macos windows linux" data-states="signin:1 Sign in,secret-key:2 Secret Key,scan:2 Secret Key by camera,invalid:2 Secret Key typo,mfa:3 Two-step code,wrong:Sign-in refused,limited:Too many attempts,registered:4 Device registered,recover:Forgot password,recover-hold:Recovery hold started,web-signin:Web vault first sign-in in a browser,web-shared:Web vault on a shared computer,web-return:Web vault returning browser,web-registered:Web vault browser registered,web-registered-shared:Web vault shared computer signed in,web-recover:Web vault forgot password,web-off:Web vault turned off by an organization,admin-signin:Admin console sign-in,admin-mfa:Admin console second step,admin-refused:Admin console account without two-step">
+<div class="proto-root flow">
+  <header class="flow__bar">
+    <i data-mark="20"></i>
+    <span id="surface">Sign in</span>
+  </header>
+
+  <main class="flow__main">
+    <form class="flow__col" data-when="signin wrong limited web-signin web-shared web-return admin-signin" id="signin" novalidate>
+      <div class="flow__head">
+        <h1 class="t-display" id="signin-title">Sign in</h1>
+        <p data-surface="app">Use the account you created on another device.</p>
+        <p data-surface="web" data-when="web-signin web-shared">Use the account you created in an Obsidian app or the browser extension.</p>
+        <p data-surface="web" data-when="web-return">This browser keeps your Secret Key, so it asks for your email and master password only. It still signs in with the server every time.</p>
+        <p data-surface="admin">Instance admins sign in with their own Obsidian account. The console asks for a second step every time.</p>
+      </div>
+      <div class="banner status--danger" data-when="wrong" role="alert">
+        <i data-icon="status.danger"></i>
+        <span><strong>Sign-in was refused.</strong> The email, master password or Secret Key is incorrect. Obsidian does not say which one.</span>
+      </div>
+      <div class="banner status--warning" data-when="limited" role="alert">
+        <i data-icon="status.warning"></i>
+        <span><strong>Too many sign-in attempts.</strong> The server is refusing new attempts for this account for <span class="tnum" role="timer">4:32</span>.</span>
+      </div>
+      <div class="field" data-surface="app">
+        <label class="field__label" for="server">Server address</label>
+        <input class="input ident" id="server" type="url" value="https://vault.example.org" autocomplete="off" spellcheck="false">
+      </div>
+      <div class="field">
+        <label class="field__label" for="email">Email</label>
+        <input class="input" id="email" type="email" value="mara.demo@example.com" autocomplete="off" spellcheck="false">
+      </div>
+      <div class="field">
+        <label class="field__label" for="password">Master password</label>
+        <div class="input-box">
+          <input id="password" type="password" class="t-secret" autocomplete="current-password" spellcheck="false">
+          <button type="button" class="icon-btn" aria-label="Show master password" aria-pressed="false" aria-controls="password" data-reveal="master password"><i data-icon="action.reveal"></i></button>
+        </div>
+      </div>
+      <div class="stack stack--4" data-surface="web" data-when="web-signin web-shared">
+        <label class="option">
+          <input class="check" type="checkbox" id="shared" aria-describedby="shared-hint">
+          <span>This is a shared computer</span>
+        </label>
+        <p class="field__hint" id="shared-hint"></p>
+      </div>
+      <div class="flow__actions">
+        <button type="submit" class="btn btn--primary btn--block" id="signin-submit">Continue</button>
+        <a class="btn btn--ghost btn--block" href="onboarding.html" data-surface="app">Create an account</a>
+      </div>
+      <div class="flow__links" data-surface="app"><a href="?state=recover" data-go="recover">Forgot your password?</a></div>
+      <div class="flow__links" data-surface="web">
+        <a href="?state=web-recover" data-go="web-recover">Forgot your password?</a>
+        <button type="button" class="link-btn" id="forget" data-when="web-return">Forget this browser</button>
+      </div>
+      <p class="flow__note" data-surface="web" data-when="web-signin web-shared">New to Obsidian? Accounts are created in an Obsidian app or the browser extension, because that is where your recovery kit is made. <a href="#download">Get an app</a></p>
+      <p class="flow__note" data-surface="web" data-when="web-return">Remembering the Secret Key does not let this browser open your vault offline. Anyone using this browser profile still needs your master password.</p>
+      <p class="flow__note" data-surface="admin">An admin account without two-step sign-in cannot open the console. The console manages the server; it cannot open a vault.</p>
+    </form>
+
+    <form class="flow__col flow__col--wide" data-when="secret-key scan invalid" id="key-form" novalidate>
+      <div class="flow__head">
+        <h1 class="t-display">Enter your Secret Key</h1>
+        <p><span id="key-why">This device has not signed in to this account before.</span> The Secret Key is in your recovery kit, and under Settings › Devices on any device where you are signed in.</p>
+      </div>
+      <div class="segmented" role="radiogroup" aria-label="How to enter the Secret Key">
+        <label><input type="radio" name="method" value="secret-key"><i data-icon="key.keyboard" data-size="14"></i>Type it</label>
+        <label><input type="radio" name="method" value="scan"><i data-icon="action.scan" data-size="14"></i>Scan with camera</label>
+      </div>
+      <div class="field" data-when="secret-key invalid">
+        <label class="field__label" for="secret-key">Secret Key</label>
+        <div class="input-box key-box">
+          <span class="key-box__prefix" aria-hidden="true">S1-</span>
+          <input class="key-input" id="secret-key" type="text" autocomplete="off" spellcheck="false" autocapitalize="characters" placeholder="XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX" aria-describedby="key-hint key-error">
+        </div>
+        <div class="cluster cluster--between">
+          <p class="field__hint" id="key-hint">Starts with S1, then 32 characters in 8 groups. Hyphens are added for you, and O is read as zero.</p>
+          <span class="count" id="key-count">0 / 32</span>
+        </div>
+        <p class="field__error" id="key-error" data-when="invalid" role="alert"><i data-icon="status.danger" data-size="14"></i><span>This key does not pass its check for this account. A character is mistyped, or the key belongs to a different account. Compare each group with your kit.</span></p>
+      </div>
+      <div class="stack stack--8" data-when="scan">
+        <div class="viewfinder" role="img" aria-label="Camera preview">
+          <span class="viewfinder__frame"></span>
+          <p>Hold the code from your kit, or from Settings › Devices on a signed-in device, inside the frame.</p>
+        </div>
+        <button type="button" class="btn btn--quiet proto-action" id="fake-scan">Prototype only: simulate a scanned code</button>
+      </div>
+      <div class="cluster">
+        <button type="button" class="btn" id="key-back">Back</button>
+        <button type="submit" class="btn btn--primary" data-when="secret-key invalid">Continue</button>
+      </div>
+    </form>
+
+    <form class="flow__col" data-when="mfa admin-mfa" id="mfa" novalidate>
+      <div class="flow__head">
+        <h1 class="t-display">Two-step code</h1>
+        <p data-when="mfa">This account asks for a code from your authenticator app when a new device signs in.</p>
+        <p data-when="admin-mfa">The admin console asks for your second step on every sign-in, even on a browser it has seen before.</p>
+      </div>
+      <div class="field">
+        <label class="field__label" for="code">6-digit code</label>
+        <input class="input key-input" id="code" type="text" inputmode="numeric" maxlength="6" autocomplete="one-time-code" style="max-width:120px">
+      </div>
+      <div class="cluster">
+        <button type="button" class="btn" id="mfa-back">Back</button>
+        <button type="submit" class="btn btn--primary" id="mfa-submit">Register this device</button>
+      </div>
+      <div class="flow__links"><button type="button" class="link-btn" data-note="Recovery codes and security keys">Use a recovery code or security key</button></div>
+    </form>
+
+    <div class="flow__col" data-when="registered">
+      <div class="flow__head">
+        <span id="done-status"></span>
+        <h1 class="t-display">This device is registered</h1>
+        <p>It now keeps your Secret Key and can unlock your vault without a connection. You will not be asked for the key here again.</p>
+      </div>
+      <div class="stack stack--4" id="bio-row">
+        <div class="option option--between">
+          <label for="bio" id="bio-label"></label>
+          <input class="switch" type="checkbox" role="switch" id="bio" aria-describedby="bio-hint">
+        </div>
+        <p class="field__hint" id="bio-hint"></p>
+      </div>
+      <hr class="divider">
+      <div class="cluster cluster--12">
+        <i data-icon="device.laptop" data-size="20"></i>
+        <div class="stack stack--4"><span class="t-title-sm" id="device-name"></span><span class="c-secondary t-body-sm">Registered 2 Dec 2026 · listed under Settings › Devices on every device</span></div>
+      </div>
+      <a class="btn btn--primary btn--block" href="desktop-vault.html?state=loading">Open vault</a>
+    </div>
+
+    <div class="flow__col flow__col--wide" data-when="web-registered web-registered-shared">
+      <div class="flow__head">
+        <span id="web-status"></span>
+        <h1 class="t-display" data-when="web-registered">This browser is registered</h1>
+        <h1 class="t-display" data-when="web-registered-shared">Signed in for this visit</h1>
+        <p data-when="web-registered">It is listed as a browser device under Settings › Devices on every device.</p>
+        <p data-when="web-registered-shared">You said this is a shared computer, so Obsidian keeps nothing in this browser.</p>
+      </div>
+      <ul class="facts" data-when="web-registered">
+        <li><i data-icon="key.keyboard"></i><span>This browser now keeps your Secret Key. Next time it asks for your email and master password only.</span></li>
+        <li><i data-icon="state.offline"></i><span>It cannot open your vault offline. Every visit signs in with vault.example.org first.</span></li>
+        <li><i data-icon="action.remove"></i><span>To remove the key, choose Forget this browser on the sign-in screen or in Settings › Devices. Clearing this site's data removes it too.</span></li>
+      </ul>
+      <ul class="facts" data-when="web-registered-shared">
+        <li><i data-icon="key.keyboard"></i><span>Your Secret Key is not stored here. The next sign-in on this computer asks for it again.</span></li>
+        <li><i data-icon="action.sign-out"></i><span>Sign out when you are done. Closing the tab also ends the visit.</span></li>
+        <li><i data-icon="finding.devices"></i><span>This sign-in is listed under Recent sign-ins in Security Center on your devices.</span></li>
+      </ul>
+      <div class="banner status--neutral" role="note">
+        <i data-icon="device.browser"></i>
+        <span><strong>Using the web vault means trusting the server that delivers it on every visit.</strong> Recovery, device approval, emergency access and unencrypted export are done in an installed app.</span>
+      </div>
+      <a class="btn btn--primary btn--block" href="web-vault.html?state=vault">Open vault</a>
+    </div>
+
+    <div class="flow__col flow__col--wide" data-when="web-off">
+      <div class="flow__head">
+        <span id="web-off-status"></span>
+        <h1 class="t-display">The web vault is turned off for your account</h1>
+        <p>You are a member of Example Works, and it does not allow the web vault. vault.example.org refuses browsers for its members, so signing in here stops at this point.</p>
+      </div>
+      <ul class="facts">
+        <li><i data-icon="device.laptop"></i><span>Use an Obsidian app or the browser extension instead. The rule covers this web vault only, and your vaults are the same there.</span></li>
+        <li><i data-icon="nav.vault"></i><span>The rule covers your whole account while you are a member, your personal vaults included.</span></li>
+        <li><i data-icon="nav.organization"></i><span>Nothing was kept in this browser. An admin of Example Works can change the rule.</span></li>
+      </ul>
+      <div class="cluster">
+        <button type="button" class="btn" data-go="web-signin">Back</button>
+        <a class="btn btn--primary" href="#download"><i data-icon="action.download"></i>Get an Obsidian app</a>
+      </div>
+    </div>
+
+    <div class="flow__col flow__col--wide" data-when="admin-refused">
+      <div class="flow__head">
+        <span id="admin-status"></span>
+        <h1 class="t-display">Set up two-step sign-in first</h1>
+        <p>ops@example.org is an instance admin, but the account has no second step. The admin console does not open without one.</p>
+      </div>
+      <ul class="facts">
+        <li><i data-icon="finding.two-step"></i><span>In an Obsidian app, open Settings › Security › Two-step sign-in and add a security key, a passkey or an authenticator app.</span></li>
+        <li><i data-icon="nav.sign-in"></i><span>Then sign in here again. Your vault and your other devices are not affected.</span></li>
+      </ul>
+      <div class="cluster">
+        <button type="button" class="btn" data-go="admin-signin">Back</button>
+        <a class="btn btn--primary" href="#download"><i data-icon="action.download"></i>Get an Obsidian app</a>
+      </div>
+    </div>
+
+    <form class="flow__col flow__col--wide" data-when="recover" novalidate id="recover">
+      <div class="flow__head">
+        <h1 class="t-display">Recover your account</h1>
+        <p>Enter the Recovery Key from your recovery kit. It is only ever typed into an Obsidian app, never into a web page or an email reply.</p>
+      </div>
+      <div class="field">
+        <label class="field__label" for="recovery-key">Recovery Key</label>
+        <textarea class="input key-input" id="recovery-key" rows="3" autocomplete="off" spellcheck="false" placeholder="14 groups of 4 characters"></textarea>
+      </div>
+      <div class="cluster">
+        <button type="button" class="btn" data-go="signin">Back</button>
+        <button type="button" class="btn btn--primary" data-go="recover-hold">Continue</button>
+      </div>
+      <p class="flow__note">Recovery does not finish at once. It starts a 7-day hold that any device signed in to your account can cancel.</p>
+    </form>
+
+    <div class="flow__col flow__col--wide" data-when="recover-hold">
+      <div class="flow__head">
+        <span id="hold-status"></span>
+        <h1 class="t-display">Recovery completes on 9 Dec 2026</h1>
+        <p>Your Recovery Key was accepted. Recovery waits 7 days so that you can stop it if this request was not yours.</p>
+      </div>
+      <ul class="facts">
+        <li><i data-icon="state.hold"></i><span>The hold ends on 9 Dec 2026 at 16:10. After that, this device asks you to choose a new master password.</span></li>
+        <li><i data-icon="finding.devices"></i><span>Every device signed in to this account has been told about this request, and any of them can cancel it in Security Center.</span></li>
+        <li><i data-icon="nav.mail"></i><span>An email goes to mara.demo@example.com if this server has email set up.</span></li>
+      </ul>
+      <p class="flow__note">Keep this device and your recovery kit until the hold ends.</p>
+      <div class="cluster">
+        <button type="button" class="btn" data-go="signin">Back to sign in</button>
+      </div>
+    </div>
+
+    <div class="flow__col flow__col--wide" data-when="web-recover">
+      <div class="flow__head">
+        <span id="web-recover-status"></span>
+        <h1 class="t-display">Recover your account in an Obsidian app</h1>
+        <p>The Recovery Key is typed only into an Obsidian app or the browser extension, never into a web page. That includes this one.</p>
+      </div>
+      <ul class="facts">
+        <li><i data-icon="device.laptop"></i><span>Install Obsidian on a device you control and choose Forgot your password on its sign-in screen.</span></li>
+        <li><i data-icon="state.hold"></i><span>Recovery starts a 7-day hold. Any device signed in to your account can cancel it.</span></li>
+        <li><i data-icon="finding.devices"></i><span>Still signed in on another device? Set a new master password there instead, under Settings › Security.</span></li>
+      </ul>
+      <div class="cluster">
+        <button type="button" class="btn" data-go="web-signin">Back</button>
+        <a class="btn btn--primary" href="#download"><i data-icon="action.download"></i>Get an Obsidian app</a>
+      </div>
+    </div>
+
+    <div class="proto-note" id="note" hidden role="status"></div>
+  </main>
+</div>
+<script>
+document.addEventListener('DOMContentLoaded', () => {
+  const { h } = Kit;
+  const $ = id => document.getElementById(id);
+  const key = $('secret-key');
+  const go = state => {
+    Kit.setState(state);
+    document.querySelector('main [data-when]:not([hidden]) h1')?.focus();
+  };
+
+  for (const heading of document.querySelectorAll('main h1')) heading.tabIndex = -1;
+  for (const el of document.querySelectorAll('[data-go]')) el.addEventListener('click', event => { event.preventDefault(); go(el.dataset.go); });
+  for (const el of document.querySelectorAll('[data-note]')) el.addEventListener('click', () => {
+    $('note').hidden = false;
+    $('note').replaceChildren(h('strong', { text: el.dataset.note }), h('span', { text: 'This step is not part of this prototype. It is designed in a later task.' }));
+  });
+
+  const WEB = ['web-signin', 'web-shared', 'web-return', 'web-registered', 'web-registered-shared', 'web-recover', 'web-off'];
+  const ADMIN = ['admin-signin', 'admin-mfa', 'admin-refused'];
+  const SHARED_HINT = {
+    off: 'Leave this off on your own computer. This browser then keeps your Secret Key, and later visits ask for your email and master password only.',
+    on: 'Nothing is kept in this browser. You enter your Secret Key on every visit here.'
+  };
+  let surface = WEB.includes(Kit.state) ? 'web' : ADMIN.includes(Kit.state) ? 'admin' : 'app';
+  let shared = false;
+  const format = value => {
+    let clean = value.toUpperCase().replace(/^\s*S1-/, '').replace(/O/g, '0').replace(/[IL]/g, '1').replace(/[^0-9A-HJKMNP-TV-Z]/g, '');
+    if (clean.length > 32 && clean.startsWith('S1')) clean = clean.slice(2);
+    return clean.slice(0, 32).replace(/(.{4})(?=.)/g, '$1-');
+  };
+  const count = () => { $('key-count').textContent = `${key.value.replace(/-/g, '').length} / 32`; };
+
+  Kit.onState(state => {
+    const platform = Kit.platform();
+    if (WEB.includes(state)) surface = 'web';
+    if (ADMIN.includes(state)) surface = 'admin';
+    if (state === 'signin' || state === 'registered' || state === 'recover') surface = 'app';
+    if (state === 'web-shared' || state === 'web-registered-shared') shared = true;
+    if (state === 'web-signin' || state === 'web-return' || state === 'web-registered') shared = false;
+    const web = surface === 'web';
+    const admin = surface === 'admin';
+    $('surface').textContent = admin ? 'Admin console · vault.example.org' : web ? 'Web vault · vault.example.org' : 'Sign in';
+    for (const el of document.querySelectorAll('[data-surface]')) el.hidden = el.dataset.surface !== surface || Boolean(el.dataset.when && !el.dataset.when.split(' ').includes(state));
+    $('signin-title').textContent = admin ? 'Sign in to the admin console' : 'Sign in';
+    $('email').value = admin && state === 'admin-refused' ? 'ops@example.org' : 'mara.demo@example.com';
+    $('shared').checked = shared;
+    $('shared-hint').textContent = SHARED_HINT[shared ? 'on' : 'off'];
+    $('key-why').textContent = web ? (shared ? 'You chose shared computer, so this browser does not keep the key.' : 'This browser has not signed in to this account before.') : admin ? 'This browser has not signed in to this account before.' : 'This device has not signed in to this account before.';
+    $('mfa-submit').textContent = admin ? 'Open console' : web && shared ? 'Sign in' : web ? 'Register this browser' : 'Register this device';
+    $('admin-status').replaceChildren(Kit.status('warning', 'Second step required'));
+    $('web-off-status').replaceChildren(Kit.status('neutral', 'Turned off by Example Works'));
+    $('bio-row').hidden = !platform.biometric;
+    $('bio-label').textContent = 'Unlock with ' + platform.biometric;
+    $('bio-hint').textContent = `The key that ${platform.biometric} releases stays in ${platform.keyStore}.`;
+    $('device-name').textContent = platform.device;
+    $('web-status').replaceChildren(shared ? Kit.status('neutral', 'Nothing kept in this browser') : Kit.status('success', 'Signed in'));
+    $('hold-status').replaceChildren(Kit.status('info', 'Recovery requested', true));
+    $('web-recover-status').replaceChildren(Kit.status('neutral', 'Needs an app', true));
+    $('note').hidden = true;
+    for (const radio of document.querySelectorAll('[name="method"]')) radio.checked = radio.value === (state === 'scan' ? 'scan' : 'secret-key');
+    if (state === 'invalid') {
+      key.value = format(DEMO.secretKey.replace('EYEX', 'EYFX'));
+      key.setAttribute('aria-invalid', 'true');
+    } else {
+      key.removeAttribute('aria-invalid');
+    }
+    $('signin-submit').disabled = state === 'limited';
+    $('password').toggleAttribute('disabled', state === 'limited');
+    $('done-status').replaceChildren(Kit.status('success', 'Signed in'));
+    count();
+  });
+
+  for (const radio of document.querySelectorAll('[name="method"]')) radio.addEventListener('change', () => Kit.setState(radio.value));
+  key.addEventListener('input', () => { key.value = format(key.value); count(); if (Kit.state === 'invalid') Kit.setState('secret-key'); });
+  $('signin').addEventListener('submit', event => {
+    event.preventDefault();
+    if (surface === 'admin') return go($('email').value.trim() === 'ops@example.org' ? 'admin-refused' : 'admin-mfa');
+    if (Kit.state === 'web-return') { location.href = 'web-vault.html?state=vault'; return; }
+    go('secret-key');
+  });
+  $('shared').addEventListener('change', () => Kit.setState($('shared').checked ? 'web-shared' : 'web-signin'));
+  $('forget').addEventListener('click', () => { go('web-signin'); Kit.announce('This browser no longer keeps your Secret Key'); });
+  $('mfa-back').addEventListener('click', () => go(surface === 'admin' ? 'admin-signin' : 'secret-key'));
+  $('key-form').addEventListener('submit', event => {
+    event.preventDefault();
+    const typed = key.value;
+    if ('S1-' + typed === DEMO.secretKey) return go('mfa');
+    Kit.setState(typed.replace(/-/g, '').length === 32 ? 'wrong' : 'invalid');
+    if (Kit.state === 'invalid') { key.value = typed; count(); key.setAttribute('aria-invalid', 'true'); key.focus(); }
+  });
+  $('fake-scan').addEventListener('click', () => go('mfa'));
+  $('key-back').addEventListener('click', () => go(surface === 'web' ? (shared ? 'web-shared' : 'web-signin') : 'signin'));
+  $('mfa').addEventListener('submit', event => {
+    event.preventDefault();
+    if (surface === 'admin') { location.href = 'instance-admin.html?state=sessions'; return; }
+    go(surface === 'web' ? (shared ? 'web-registered-shared' : 'web-registered') : 'registered');
+  });
+});
+</script>
+</body>
+</html>

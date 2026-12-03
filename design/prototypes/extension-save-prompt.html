@@ -1,0 +1,138 @@
+<!doctype html>
+<html lang="en" data-density="compact">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Save and update prompt · Obsidian prototype</title>
+<meta name="description" content="In-page save and update credential prompt prototype for Obsidian, rendered as an extension-origin frame.">
+<link rel="icon" href="../../assets/brand/favicon.svg">
+<link rel="stylesheet" href="../tokens/tokens.css">
+<link rel="stylesheet" href="shared/base.css">
+<link rel="stylesheet" href="shared/extension.css">
+<script src="shared/icons.js"></script>
+<script src="shared/kit.js"></script>
+<script src="shared/demo-data.js"></script>
+<script src="shared/items.js"></script>
+</head>
+<body data-autoheight data-states="save:Save new login,update:Update password,saved:Saved,locked:Locked,expired:Unlock window ended">
+<main class="inpage" aria-labelledby="title">
+  <header class="inpage__head">
+    <i data-mark="16"></i>
+    <h1 id="title" tabindex="-1"></h1>
+    <button type="button" class="icon-btn icon-btn--sm" id="more" aria-label="More options" aria-haspopup="menu" aria-expanded="false" data-when="save update" data-tip="start"><i data-icon="action.more" data-size="14"></i></button>
+    <button type="button" class="icon-btn icon-btn--sm" id="close" aria-label="Dismiss" data-tip="start"><i data-icon="action.close" data-size="14"></i></button>
+  </header>
+
+  <form class="inpage__body" data-when="save" id="save" novalidate>
+    <div class="field">
+      <label class="field__label" for="name">Name</label>
+      <input class="input" id="name" type="text" value="Example Mail" autocomplete="off">
+    </div>
+    <dl class="fields">
+      <div class="field-row">
+        <dt class="field-row__label">Username</dt>
+        <dd class="field-row__value ident">mara.second@example.com</dd>
+      </div>
+      <div class="field-row">
+        <dt class="field-row__label">Password</dt>
+        <dd class="field-row__value"><span id="new-secret" data-secret="demo-Only-n0t-real-00"></span></dd>
+        <dd class="field-row__actions"><button type="button" class="icon-btn" aria-label="Show password" aria-pressed="false" aria-controls="new-secret" data-reveal="password" data-tip="top-end"><i data-icon="action.reveal"></i></button></dd>
+      </div>
+      <div class="field-row">
+        <dt class="field-row__label">Website</dt>
+        <dd class="field-row__value ident">mail.example.com</dd>
+      </div>
+    </dl>
+    <button type="button" class="btn btn--start" id="vault" aria-haspopup="menu" aria-expanded="false"></button>
+    <div class="inpage__actions">
+      <button type="button" class="btn" data-dismiss>Not now</button>
+      <button type="submit" class="btn btn--primary">Save</button>
+    </div>
+  </form>
+
+  <form class="inpage__body" data-when="update" id="update" novalidate>
+    <p>The password you just used on <strong class="ident">mail.example.com</strong> is different from the saved one.</p>
+    <div id="update-item"></div>
+    <dl class="fields">
+      <div class="field-row">
+        <dt class="field-row__label">New password</dt>
+        <dd class="field-row__value"><span id="changed-secret" data-secret="demo-Changed-n0t-real-01"></span></dd>
+        <dd class="field-row__actions"><button type="button" class="icon-btn" aria-label="Show password" aria-pressed="false" aria-controls="changed-secret" data-reveal="password" data-tip="top-end"><i data-icon="action.reveal"></i></button></dd>
+      </div>
+    </dl>
+    <p class="c-secondary t-label">The current password moves to this item's history.</p>
+    <div class="inpage__actions">
+      <button type="button" class="btn" data-dismiss>Not now</button>
+      <button type="submit" class="btn btn--primary">Update</button>
+    </div>
+  </form>
+
+  <div class="inpage__body" data-when="saved" role="status">
+    <p id="saved-text"></p>
+    <div class="inpage__actions">
+      <button type="button" class="btn" id="undo">Undo</button>
+      <button type="button" class="btn" data-open="detail">Open item</button>
+    </div>
+  </div>
+
+  <div class="inpage__body" data-when="locked">
+    <p>Obsidian is locked. Unlock it to save the login you just used on <strong class="ident">mail.example.com</strong>.</p>
+    <div class="inpage__actions">
+      <button type="button" class="btn" data-dismiss>Not now</button>
+      <button type="button" class="btn btn--primary" data-open="locked-save"><i data-icon="action.unlock"></i>Unlock to save</button>
+    </div>
+    <p class="c-secondary t-label">Until you unlock, the login is held in memory only, for <span class="tnum" role="timer">4:48</span> more. It is dropped if you close the popup. Unlocking happens in the toolbar popup, never inside a page you are visiting.</p>
+  </div>
+
+  <div class="inpage__body" data-when="expired" role="status">
+    <p>The login you used on <strong class="ident">mail.example.com</strong> was not saved. Obsidian held it in memory for 5 minutes while locked and has dropped it.</p>
+    <p class="c-secondary t-label">Sign in to the site again while Obsidian is unlocked to get this prompt back.</p>
+    <div class="inpage__actions">
+      <button type="button" class="btn" data-dismiss>Close</button>
+    </div>
+  </div>
+</main>
+<script>
+document.addEventListener('DOMContentLoaded', () => {
+  const { h, menu } = Kit;
+  const $ = id => document.getElementById(id);
+  const tell = message => parent.postMessage({ obsidianInline: message }, '*');
+  const titles = { save: 'Save this login?', update: 'Update saved password?', saved: 'Saved', locked: 'Unlock to save this login', expired: 'Login not saved' };
+  const mail = DEMO.items.find(item => item.id === 'mail');
+  let vault = DEMO.vaults[0];
+  let before = 'save';
+
+  const paintVault = () => $('vault').replaceChildren(Items.vaultTile(vault, 20), h('span', { class: 'grow', text: 'Save to ' + vault.name }), Kit.icon('chevron.updown', 14));
+  paintVault();
+  $('vault').addEventListener('click', event => menu(event.currentTarget, DEMO.vaults.map(entry => ({
+    label: entry.name, tile: Items.vaultTile(entry, 20), checked: entry === vault, onSelect: () => { vault = entry; paintVault(); }
+  })), { label: 'Save to vault' }));
+
+  const row = Items.row(mail, { role: null });
+  row.classList.add('row--two');
+  $('update-item').append(row);
+
+  $('more').addEventListener('click', event => menu(event.currentTarget, [
+    { label: 'Never ask on mail.example.com', icon: 'action.remove', onSelect: () => tell({ close: true }) },
+    { label: 'Save and update settings', icon: 'nav.settings', onSelect: () => tell({ open: 'suggestions' }) }
+  ], { label: 'Prompt options', align: 'end' }));
+
+  const done = event => { event.preventDefault(); before = Kit.state; Kit.setState('saved'); $('title').focus(); };
+  $('save').addEventListener('submit', done);
+  $('update').addEventListener('submit', done);
+  $('undo').addEventListener('click', () => { Kit.setState(before === 'saved' ? 'save' : before); $('title').focus(); });
+  $('close').addEventListener('click', () => tell({ close: true }));
+  for (const el of document.querySelectorAll('[data-dismiss]')) el.addEventListener('click', () => tell({ close: true }));
+  for (const el of document.querySelectorAll('[data-open]')) el.addEventListener('click', () => tell({ open: el.dataset.open }));
+  addEventListener('keydown', event => { if (event.key === 'Escape' && !document.querySelector(':popover-open')) tell({ close: true }); });
+
+  Kit.onState(state => {
+    $('title').textContent = titles[state];
+    $('saved-text').replaceChildren(...(before === 'update'
+      ? ['Password updated in ', h('strong', { text: mail.title }), '.']
+      : [h('strong', { text: $('name').value }), ' saved to ' + vault.name + '.']));
+  });
+});
+</script>
+</body>
+</html>

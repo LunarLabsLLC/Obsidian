@@ -1,0 +1,700 @@
+<!doctype html>
+<html lang="en" data-density="compact">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Instance admin · Obsidian prototype</title>
+<meta name="description" content="Instance admin prototype for a self-hosted Obsidian server: health, accounts, registration, mail, sign-in providers, storage, limits, jobs, backups, logs and maintenance, with no access to vault contents.">
+<link rel="icon" href="../../assets/brand/favicon.svg">
+<link rel="stylesheet" href="../tokens/tokens.css">
+<link rel="stylesheet" href="shared/base.css">
+<link rel="stylesheet" href="shared/vault.css">
+<link rel="stylesheet" href="shared/admin.css">
+<script src="shared/icons.js"></script>
+<script src="shared/kit.js"></script>
+<script src="shared/demo-data.js"></script>
+<script src="shared/org-data.js"></script>
+<script src="shared/instance-data.js"></script>
+<script src="shared/admin.js"></script>
+</head>
+<body data-proto="Instance admin" data-states="overview:Overview,users:Users,user:User details,user-suspend:Suspend a user,orgs:Organizations,registration:Registration,invite-link:Invitation link,providers:Sign-in providers,sessions:Sessions,limits:Rate limits,mail:Mail,mail-test-ok:Mail test delivered,mail-test-failed:Mail test failed,secret-replace:Replace a stored secret,storage:Storage,jobs:Background jobs,data:Database sync and backups,backup-failed:Last backup failed,logs:Service logs,config:Configuration,breach-mirror:Breach check on a mirror,breach-off:Breach check off for everyone,breach-pinned:Settings pinned by the environment,version:Version,update-available:Update available,maintenance:Maintenance,maintenance-confirm:Turn on maintenance mode,maintenance-on:Maintenance mode on,minimum:Two-step minimum,minimum-confirm:Require two-step for every account,minimum-pinned:Two-step minimum pinned by the environment">
+<div class="proto-root" id="app"></div>
+<script>
+document.addEventListener('DOMContentLoaded', () => {
+  const { h, icon, status, menu, dialog, announce, tile } = Kit;
+  const A = Admin;
+  const I = INSTANCE;
+  const S = {};
+  const DEVICE_ICON = { iOS: 'device.phone', Android: 'device.phone', iPadOS: 'device.tablet', CLI: 'device.cli' };
+  let app;
+  let fieldId = 0;
+
+  const plural = (n, one, many = one + 's') => `${n} ${n === 1 ? one : many}`;
+  const size = mb => mb >= 1024 ? (mb / 1024).toFixed(mb % 1024 ? 1 : 0) + ' GB' : mb + ' MB';
+  const btn = (text, onclick, cls = '') => h('button', { type: 'button', class: 'btn ' + cls, onclick, text });
+  const dash = text => h('span', { class: 'c-secondary' }, h('span', { 'aria-hidden': 'true', text: '—' }), h('span', { class: 'sr-only', text }));
+  const env = name => h('span', { class: 'kv__source' }, 'Environment · ', h('code', { class: 'mono', text: name }));
+  const PIN = { breach: 'OBSIDIAN_BREACH_SOURCE', minimum: 'OBSIDIAN_TWO_STEP_MINIMUM' };
+  const pinnedNote = () => A.sealed('Pinned by the environment', 'This value is set where the server is started, so this console shows it and cannot change it. Remove the variable and restart to change it here.');
+  const pinBoth = () => { Object.assign(I.breach, { mode: 'mirror', pinned: true }); Object.assign(I.minimum, { twoStep: 'on', pinned: true }); };
+  const code = text => h('code', { class: 'mono', text });
+  const avatar = account => h('span', { class: 'avatar', 'aria-hidden': 'true', text: account.email.replace(/[^a-z]/gi, '').slice(0, 2).toUpperCase() });
+  const deviceIcon = platform => DEVICE_ICON[platform] || (platform.includes('extension') ? 'device.extension' : 'device.laptop');
+  const noMfa = () => I.accounts.filter(account => !account.mfa.length);
+  const stored = () => I.accounts.reduce((sum, account) => sum + account.used, 0);
+  const sub = (title, ...body) => h('div', { class: 'stack stack--4' }, h('h3', { text: title }), body);
+  const line = (lead, title, detail, action) => h('li', null, lead, h('span', { class: 'lines__text' }, h('span', { text: title }), detail && h('span', { text: detail })), action);
+
+  function reset() {
+    Object.assign(I, { maintenance: false, updateCheck: false, signup: 'invite' });
+    Object.assign(I.breach, { mode: 'default', pinned: false });
+    Object.assign(I.minimum, { twoStep: 'off', methods: 'any', pinned: false });
+    S.backupFailed = false;
+    S.users = { q: '', status: 'all', mfa: 'all', role: 'all' };
+    S.level = 'all';
+    S.test = null;
+  }
+
+  function show(page, patch) {
+    reset();
+    patch?.();
+    app.go(page);
+  }
+
+  function health(name, kind, label, detail, action) {
+    return h('li', { class: 'health' }, h('span', { class: 'health__name', text: name }), status(kind, label),
+      h('span', { class: 'health__detail', text: detail }), h('span', { class: 'health__actions' }, action));
+  }
+
+  function editDialog({ title, label, value, hint, suffix, onSave }) {
+    const input = h('input', { class: 'input', type: 'text', value, autofocus: true, id: 'edit-' + (++fieldId) });
+    const el = dialog({
+      title,
+      body: h('form', { class: 'stack stack--12', id: 'edit-form', onsubmit: event => { event.preventDefault(); el.close(); onSave(input.value.trim()); app.refresh(); announce(title + ' saved'); } },
+        h('div', { class: 'field' }, h('label', { class: 'field__label', for: input.id, text: suffix ? `${label} (${suffix})` : label }), input, hint && h('p', { class: 'field__hint', text: hint }))),
+      actions: [btn('Cancel', () => el.close()), h('button', { type: 'submit', form: 'edit-form', class: 'btn btn--primary', text: 'Save' })]
+    });
+  }
+
+  function overviewPage() {
+    const admins = I.accounts.filter(account => account.admin && !account.mfa.length);
+    const old = I.accounts.flatMap(account => account.devices).filter(device => device[1] < '1.4').length;
+    return A.page({
+      title: 'Overview',
+      lead: `${I.host} · version ${I.version} · ${plural(I.accounts.length, 'account')} in ${plural(I.orgs.length, 'organization')} and on their own`,
+      actions: btn('Check again', () => announce('Health checked at 16:00'))
+    }, h('div', { class: 'apage__cols' },
+      h('div', { class: 'stack stack--24' },
+        A.section('Infrastructure', { count: '2 need attention', note: 'Checked at 15:59 by the server\'s own readiness check.' }, h('ul', null,
+          health('Server', 'success', 'Running', 'Up 12 days · 1 replica'),
+          health('Database', 'success', 'Reachable', `PostgreSQL · all ${I.schema} migrations applied · 4 of 20 connections in use`),
+          health('Attachment storage', 'success', 'Writable', `S3-compatible bucket · ${size(stored())} stored`),
+          health('Audit ledger', 'success', 'Chain intact', 'Last batch signed 15:55 · checkpoint 15:00'),
+          health('Mail', 'warning', 'Failing', `${I.smtp.waiting} messages waiting, the oldest for ${I.smtp.oldest}. ${I.smtp.error}.`, btn('Open mail', () => show('mail'))),
+          health('Backups', 'neutral', 'Last run ' + I.backup.age, 'obsidian-server backup last ran on 1 Dec at 14:02 and succeeded. Backups made any other way are not visible to the server.', btn('Open backups', () => show('data'))),
+          health('Background jobs', 'warning', '1 failing', 'Mail delivery. The other scheduled jobs ran on time.', btn('Open jobs', () => show('jobs'))),
+          health('Push relay', 'neutral', 'Off', 'Not configured. Apps sync when they are open.'))),
+        A.section('Accounts and access', { count: '1 needs attention' }, h('ul', null,
+          health('Instance admins', 'warning', `${admins.length} cannot sign in here`, `${admins.map(account => account.email).join(', ')} has no two-step sign-in, and this console refuses an admin account without one.`, btn('Open account', () => show('users', () => { S.users.role = 'admin'; }))),
+          health('Sign-up', 'neutral', 'Invite only', `${plural(I.invites.length, 'invitation')} waiting`, btn('Registration', () => show('registration'))),
+          health('Two-step sign-in', 'info', `${noMfa().length} of ${I.accounts.length} without`, 'The minimum for this server is: not required. Organizations can require it for their members.', btn('Review', () => show('users', () => { S.users.mfa = 'none'; }))),
+          health('Sign-in refusals', 'info', '17 in 24 hours', `${plural(I.blocked.length, 'source is', 'sources are')} refused right now.`, btn('Rate limits', () => show('limits'))),
+          health('Single sign-on', 'success', 'Working', `${I.oidc.name} · last sign-in ${I.oidc.last.toLowerCase()}`),
+          health('Old apps', 'neutral', plural(old, 'device'), 'Run an app older than 1.4. They still sync.'),
+          health('Dormant accounts', 'neutral', '1 account', 'old.account@example.net last signed in 148 days ago.')))),
+      h('div', { class: 'stack stack--24' },
+        A.section('Instance', {}, A.kv([
+          ['Address', h('span', { class: 'ident', text: 'https://' + I.host })],
+          ['Version', I.version, `built ${I.built}`],
+          ['Accounts', String(I.accounts.length), `${I.accounts.filter(account => account.status === 'suspended').length} suspended`],
+          ['Organizations', String(I.orgs.length)],
+          ['Stored attachments', size(stored()), 'padded sizes']
+        ])),
+        A.sealed('This console cannot open a vault', 'The server keeps encrypted data and never has the keys. You cannot read a vault, an item, an attachment name or a password here, and you cannot reset a master password or recover a vault for someone.'),
+        h('p', { class: 'asection__note', text: 'You do control the web vault this server sends to browsers. People who use it rely on you for that.' }))));
+  }
+
+  function mfaCell(account) {
+    return account.mfa.length ? status('success', account.mfa.join(', ')) : status('warning', 'None');
+  }
+
+  function accountStatus(account) {
+    return account.status === 'suspended' ? status('neutral', 'Suspended') : status('success', 'Active');
+  }
+
+  function setSuspended(accounts, suspended) {
+    accounts.forEach(account => { account.status = suspended ? 'suspended' : 'active'; });
+    app.refresh();
+    announce(`${accounts.length === 1 ? accounts[0].email : plural(accounts.length, 'account')} ${suspended ? 'suspended' : 'reactivated'}`);
+  }
+
+  function suspendDialog(accounts) {
+    const who = accounts.filter(account => account.id !== 'mara' && account.status === 'active');
+    A.confirm({
+      title: who.length === 1 ? `Suspend ${who[0].email}?` : `Suspend ${plural(who.length, 'account')}?`,
+      body: h('div', { class: 'stack stack--8' },
+        h('p', { text: 'The server refuses sign-in and sync for this account until you reactivate it.' }),
+        h('p', { class: 'c-secondary', text: 'Nothing is erased. Devices that are already unlocked keep the data they have synced, and the vault stays encrypted on the server.' })),
+      action: 'Suspend', danger: true, onConfirm: () => setSuspended(who, true)
+    });
+  }
+
+  function quotaDialog(account) {
+    editDialog({ title: 'Storage quota for ' + account.email, label: 'Quota', suffix: 'MB', value: String(account.quota), hint: `Using ${size(account.used)} now. The instance default is 1 GB.`, onSave: value => { account.quota = Number(value) || account.quota; } });
+  }
+
+  function revokeDialog(platform) {
+    A.confirm({ title: `Revoke this ${platform} device?`, body: h('p', { class: 'c-secondary', text: 'It can no longer sign in or sync. Revoking cannot erase data that is already on the device.' }), action: 'Revoke', danger: true, onConfirm: () => announce('Device revoked') });
+  }
+
+  function accountMenu(account) {
+    return [
+      { label: 'Set storage quota', icon: 'nav.storage', onSelect: () => quotaDialog(account) },
+      { sep: true },
+      account.status === 'suspended'
+        ? { label: 'Reactivate', icon: 'action.reactivate', onSelect: () => setSuspended([account], false) }
+        : { label: 'Suspend', icon: 'action.suspend', disabled: account.id === 'mara', hint: account.id === 'mara' ? 'You cannot suspend yourself' : null, onSelect: () => suspendDialog([account]) }
+    ];
+  }
+
+  function accountDrawer(account) {
+    A.drawer({
+      title: account.email, sub: account.admin ? 'Instance admin' : account.noEmail ? 'Username only, no email address' : 'Account', lead: avatar(account),
+      body: [
+        A.kv([
+          ['Status', accountStatus(account)],
+          ['Created', account.created],
+          ['Last sign-in', account.seenText],
+          ['Organizations', account.orgs.join(', ') || dash('None')],
+          ['Two-step sign-in', mfaCell(account)]
+        ]),
+        sub('Storage', A.meter(account.used, account.quota, { text: `${size(account.used)} of ${size(account.quota)}`, label: 'attachments, padded' }),
+          h('div', null, btn('Change quota', () => quotaDialog(account)))),
+        sub('Devices', h('ul', { class: 'lines', 'aria-label': 'Devices' }, account.devices.map(([platform, version, seen]) =>
+          line(icon(deviceIcon(platform)), platform, `App ${version} · active ${seen}`, btn('Revoke', () => revokeDialog(platform))))),
+          h('p', { class: 'asection__note', text: 'Device names are encrypted. Revoking stops future sync; it cannot erase data already on the device.' })),
+        A.sealed('Vaults are not shown', 'This console has no vault names, item counts or contents for any account. It cannot reset this person\'s master password. If they lose it, they need their own recovery kit.')
+      ],
+      actions: [account.status === 'suspended' ? btn('Reactivate', () => setSuspended([account], false))
+        : h('button', { type: 'button', class: 'btn', disabled: account.id === 'mara', onclick: () => suspendDialog([account]), text: 'Suspend' })]
+    });
+  }
+
+  function usersPage() {
+    const f = S.users;
+    const match = account => account.email.includes(f.q.toLowerCase())
+      && (f.status === 'all' || account.status === f.status)
+      && (f.mfa === 'all' || (f.mfa === 'none') === !account.mfa.length)
+      && (f.role === 'all' || (f.role === 'admin') === account.admin);
+    const rows = () => I.accounts.filter(match);
+    const bulk = h('div', { class: 'bulkbar', hidden: true, role: 'region', 'aria-label': 'Actions for selected accounts' });
+    const table = A.dataTable({
+      caption: 'Accounts', noun: 'accounts', selectable: true, sort: 'email', rows: rows(), id: account => account.id, name: account => account.email,
+      onOpen: (account, trigger) => { trigger?.focus(); accountDrawer(account); },
+      rowMenu: accountMenu,
+      onSelection: set => {
+        const picked = I.accounts.filter(account => set.has(account.id));
+        bulk.hidden = !picked.length;
+        bulk.replaceChildren(h('span', { class: 'bulkbar__count', text: picked.length + ' selected' }),
+          btn('Suspend', () => suspendDialog(picked)),
+          btn('Set quota', () => editDialog({ title: `Storage quota for ${plural(picked.length, 'account')}`, label: 'Quota', suffix: 'MB', value: '1024', onSave: value => picked.forEach(account => { account.quota = Number(value) || account.quota; }) })),
+          h('span', { class: 'grow' }), btn('Clear selection', () => table.clear(), 'btn--quiet'));
+      },
+      columns: [
+        { key: 'email', label: 'Account', primary: true, sortable: true, lead: avatar, sub: account => account.admin ? 'Instance admin' : account.noEmail ? 'Username only' : null,
+          render: account => [account.email, account.id === 'mara' && h('span', { class: 'table__you', text: ' (you)' })] },
+        { key: 'orgs', label: 'Organizations', priority: 2, render: account => account.orgs.join(', ') || dash('None') },
+        { key: 'mfa', label: 'Two-step sign-in', sortable: true, sortValue: account => account.mfa.length, render: mfaCell },
+        { key: 'devices', label: 'Devices', cls: 'col-num', priority: 3, sortable: true, sortValue: account => account.devices.length, render: account => account.devices.length },
+        { key: 'used', label: 'Storage', sortable: true, priority: 2, render: account => A.meter(account.used, account.quota, { inline: true, text: size(account.used) }) },
+        { key: 'seen', label: 'Last sign-in', cls: 'col-time', priority: 3, sortable: true, sortValue: account => account.seen, render: account => account.seenText },
+        { key: 'status', label: 'Status', sortable: true, render: accountStatus }
+      ],
+      empty: () => A.noResults('No accounts match these filters', () => bar.clear())
+    });
+    const bar = A.filterBar({
+      search: { label: 'Search email or username', get: () => f.q, set: value => { f.q = value; } },
+      filters: [
+        { key: 'status', label: 'Status', options: [['all', 'All'], ['active', 'Active'], ['suspended', 'Suspended']], get: () => f.status, set: value => { f.status = value; } },
+        { key: 'mfa', label: 'Two-step', options: [['all', 'Any'], ['none', 'None'], ['some', 'Has one']], get: () => f.mfa, set: value => { f.mfa = value; } },
+        { key: 'role', label: 'Role', options: [['all', 'Any'], ['admin', 'Instance admin'], ['user', 'User']], get: () => f.role, set: value => { f.role = value; } }
+      ],
+      count: () => `${rows().length} of ${I.accounts.length}`,
+      onChange: () => table.setRows(rows())
+    });
+    return A.page({
+      title: 'Users',
+      lead: 'Every account on this server. You see what the server needs to run an account: its address, sign-in methods, devices and storage. Display names and vaults are encrypted.',
+      actions: h('button', { type: 'button', class: 'btn btn--primary', onclick: () => inviteDialog() }, icon('action.invite'), 'Invite')
+    }, bar.el, table.el, bulk);
+  }
+
+  function orgsPage() {
+    const table = A.dataTable({
+      caption: 'Organizations', noun: 'organizations', sort: 'name', rows: I.orgs, id: org => org.id, name: org => org.name,
+      rowMenu: org => [{ label: 'Show members', icon: 'nav.members', onSelect: () => show('users', () => { S.users.q = org.id === 'works' ? 'example.com' : org.id === 'clinic' ? 'harborclinic' : 'okoye'; }) }],
+      columns: [
+        { key: 'name', label: 'Organization', sortable: true, render: org => h('strong', { class: 't-body-sm', text: org.name }) },
+        { key: 'members', label: 'Members', cls: 'col-num', sortable: true },
+        { key: 'owners', label: 'Owners', cls: 'col-num', sortable: true },
+        { key: 'sso', label: 'Single sign-on', priority: 2, render: org => org.sso || dash('Not used') },
+        { key: 'used', label: 'Storage', sortable: true, render: org => size(org.used) },
+        { key: 'created', label: 'Created', cls: 'col-time', priority: 2 }
+      ]
+    });
+    return A.page({
+      title: 'Organizations',
+      lead: 'Organizations are run by their own admins. You see each one\'s name, how many people belong and how much storage they use. Names are stored as plain text because invitations and email need them.'
+    }, table.el,
+    A.sealed('Organization vaults and logs are not readable here', 'Unlike organization names, vault names are encrypted, and so are items and the client part of each organization\'s policy. Membership changes are signed by the organization\'s admins, so the server cannot add someone on its own.'));
+  }
+
+  function inviteDialog(done) {
+    const email = h('input', { class: 'input', type: 'email', id: 'invite-email', autofocus: true, placeholder: 'name@example.com' });
+    const el = dialog({
+      title: done ? 'Invitation link' : 'Invite someone to this server',
+      body: done
+        ? h('div', { class: 'stack stack--12' },
+          h('p', { text: 'Mail delivery is failing, so send this link yourself. It works once and expires on 9 Dec 2026.' }),
+          h('div', { class: 'input-box' }, h('input', { type: 'text', readonly: true, 'aria-label': 'Invitation link', class: 'mono', value: `https://${I.host}/join#7K2M9QXD-R4TN0HPW` }),
+            h('button', { type: 'button', class: 'btn', onclick: () => announce('Link copied') }, icon('action.copy'), 'Copy')),
+          h('p', { class: 'c-secondary t-body-sm', text: 'The link opens an Obsidian app or the browser extension, where the account and its recovery kit are created. The web vault cannot create accounts.' }))
+        : h('form', { class: 'stack stack--12', id: 'invite-form', onsubmit: event => { event.preventDefault(); el.close(); inviteDialog(true); } },
+          h('div', { class: 'field' }, h('label', { class: 'field__label', for: 'invite-email', text: 'Email address (optional)' }), email,
+            h('p', { class: 'field__hint', text: 'Leave it empty to get a link you can send yourself.' })),
+          h('p', { class: 'c-secondary t-body-sm', text: 'An invitation lets one person create one account. It expires after 7 days.' })),
+      actions: done ? [h('button', { type: 'button', class: 'btn btn--primary', autofocus: true, onclick: () => el.close(), text: 'Done' })]
+        : [btn('Cancel', () => el.close()), h('button', { type: 'submit', form: 'invite-form', class: 'btn btn--primary', text: 'Create invitation' })]
+    });
+  }
+
+  function registrationPage() {
+    const modes = [
+      ['invite', 'Invite only', 'Someone needs an invitation from an instance admin or from an organization.'],
+      ['open', 'Open', `Anyone who can reach ${I.host} can create an account.`],
+      ['closed', 'Closed', 'Nobody can create an account. Existing accounts keep working.']
+    ];
+    const choose = (mode, input) => {
+      const apply = () => { I.signup = mode; app.refresh(); announce('Sign-up is now ' + modes.find(entry => entry[0] === mode)[1].toLowerCase()); };
+      if (mode !== 'open') return apply();
+      input.form.elements.signup.value = I.signup;
+      A.confirm({ title: 'Open sign-up to everyone?', body: h('p', { class: 'c-secondary', text: `Anyone who can reach ${I.host} will be able to create an account and use up to 1 GB of storage. Rate limits still apply.` }), action: 'Open sign-up', onConfirm: apply });
+    };
+    const table = A.dataTable({
+      caption: 'Invitations waiting', noun: 'invitations', rows: I.invites, id: invite => invite.id, name: invite => invite.email,
+      rowMenu: invite => [
+        { label: 'Copy link', icon: 'action.copy', onSelect: () => announce('Link copied') },
+        invite.mailed && { label: 'Send again', icon: 'action.send', onSelect: () => announce('Invitation queued again') },
+        { sep: true },
+        { label: 'Withdraw', icon: 'action.remove', danger: true, onSelect: () => { I.invites.splice(I.invites.indexOf(invite), 1); app.refresh(); announce('Invitation withdrawn'); } }
+      ],
+      columns: [
+        { key: 'email', label: 'Sent to', render: invite => invite.mailed ? invite.email : h('span', { class: 'c-secondary', text: invite.email }) },
+        { key: 'by', label: 'Created by', priority: 2 },
+        { key: 'sent', label: 'Created', cls: 'col-time', priority: 2 },
+        { key: 'expires', label: 'Expires', cls: 'col-time' },
+        { key: 'mail', label: 'Email', render: invite => invite.mailed ? status('warning', 'Waiting in outbox') : dash('Not emailed') }
+      ],
+      empty: () => A.noResults('No invitations are waiting')
+    });
+    return A.page({ title: 'Registration', text: true, lead: 'Who can create an account on this server. Accounts are always created in an Obsidian app, the browser extension or the CLI, because that is where the recovery kit is made.' },
+      A.section('Sign-up', {}, h('form', null, h('fieldset', { class: 'radio-list' }, h('legend', { class: 'sr-only', text: 'Sign-up mode' }),
+        modes.map(([id, label, desc]) => h('label', { class: 'option' },
+          h('input', { type: 'radio', class: 'radio', name: 'signup', value: id, checked: I.signup === id, onchange: event => choose(id, event.target) }),
+          h('span', { class: 'stack stack--2' }, h('span', { text: label }), h('span', { class: 'c-secondary t-body-sm', text: desc }))))))),
+      A.section('Invitations', { count: I.invites.length, action: h('button', { type: 'button', class: 'link-btn', onclick: () => inviteDialog(), text: 'New invitation' }) }, table.el));
+  }
+
+  function minimumDialog(input) {
+    const without = noMfa();
+    const admins = without.filter(account => account.admin);
+    input.form.elements.twostep.value = I.minimum.twoStep;
+    A.confirm({
+      title: 'Require two-step sign-in for every account?',
+      body: h('ul', { class: 'facts' },
+        h('li', null, icon('finding.two-step'), h('span', { text: `${without.length} of ${I.accounts.length} accounts have no second step. The server refuses their sign-in until they add one in an Obsidian app.` })),
+        admins.length > 0 && h('li', null, icon('nav.sign-in'), h('span', { text: `That includes ${admins.map(account => account.email).join(', ')}, an instance admin.` })),
+        h('li', null, icon('nav.vault'), h('span', { text: 'Devices that are already unlocked keep working offline. Nothing is erased.' })),
+        h('li', null, icon('nav.organization'), h('span', { text: 'Organizations can still be stricter for their members. None can go below this.' }))),
+      action: 'Require two-step', onConfirm: () => { I.minimum.twoStep = 'on'; app.refresh(); announce('Two-step sign-in is now required for every account'); }
+    });
+  }
+
+  function providersPage() {
+    const o = I.oidc;
+    const choice = (name, value, current, label, desc, onchange) => h('label', { class: 'option' },
+      h('input', { type: 'radio', class: 'radio', name, value, checked: current === value, onchange }),
+      h('span', { class: 'stack stack--2' }, h('span', { text: label }), h('span', { class: 'c-secondary t-body-sm', text: desc })));
+    const setMethods = value => { I.minimum.methods = value; app.refresh(); announce('Accepted second steps saved'); };
+    return A.page({ title: 'Sign-in providers', text: true, lead: 'How people prove who they are to this server. Signing in is never enough to open a vault: that also takes a registered device or the recovery kit.' },
+      A.section('Built in', {}, h('ul', null,
+        health('Master password', 'success', 'Always on', 'With the Secret Key on a new device. The server never receives the password.'),
+        health('Passkey', 'success', 'On', 'Signs in to the account. Organizations can turn it off for their members.'),
+        health('Two-step sign-in', 'success', 'On', 'Security key, passkey or authenticator app. Always required for this admin console.'))),
+      A.section('Minimum for every account', { note: 'Organizations can make these stricter for their own members. They cannot go below what is set here.' },
+        h('form', { class: 'stack stack--16' },
+          I.minimum.pinned ? h('div', { class: 'stack stack--8' },
+            A.kv([['Two-step sign-in', [`Required for every account · ${noMfa().length} of ${I.accounts.length} accounts have no second step`, env(PIN.minimum)]]]), pinnedNote())
+          : h('fieldset', { class: 'radio-list' }, h('legend', { class: 'field__label', text: 'Two-step sign-in' }),
+            choice('twostep', 'off', I.minimum.twoStep, 'Not required', 'Each account decides, unless its organization requires it.', () => { I.minimum.twoStep = 'off'; app.refresh(); announce('Two-step sign-in is no longer required by this server'); }),
+            choice('twostep', 'on', I.minimum.twoStep, 'Required for every account', `The server refuses sign-in for an account without a second step. ${noMfa().length} of ${I.accounts.length} accounts have none.`, event => minimumDialog(event.target))),
+          h('fieldset', { class: 'radio-list' }, h('legend', { class: 'field__label', text: 'Accepted second steps' }),
+            choice('methods', 'any', I.minimum.methods, 'Security key, passkey or authenticator app', 'Any of the three counts as a second step.', () => setMethods('any')),
+            choice('methods', 'strong', I.minimum.methods, 'Security key or passkey only', 'Codes from an authenticator app are not accepted.', () => setMethods('strong'))))),
+      A.section('Single sign-on', { action: h('button', { type: 'button', class: 'link-btn', onclick: () => announce('Adding a provider is not part of this prototype'), text: 'Add OIDC provider' }) },
+        h('ul', null,
+          health('Halo', 'neutral', 'Not connected', 'Scala Studios\' identity service. Optional; Obsidian works without it.', btn('Connect', () => announce('Connecting Halo is not part of this prototype'))),
+          health(o.name, 'success', 'Connected', `OpenID Connect · linked by ${plural(o.orgs.length, 'organization')} · last sign-in ${o.last.toLowerCase()}`, btn('Test', () => announce(o.name + ' answered. Discovery document and keys are valid.')))),
+        A.kv([
+          ['Linked by', o.orgs.join(', '), 'each organization links one provider and maps its own groups'],
+          ['Issuer', h('span', { class: 'ident', text: o.issuer })],
+          ['Client ID', h('code', { class: 'mono', text: o.client })],
+          ['Client secret', A.secretValue({ name: 'client secret', set: o.secretSet, changed: o.secretChanged, onReplace: () => { o.secretChanged = 'replaced today'; app.refresh(); announce('Client secret replaced'); } })],
+          ['Redirect address', [h('span', { class: 'ident', text: o.redirect }), btn('Copy', () => announce('Redirect address copied'))]]
+        ])),
+      A.sealed('A provider can sign someone in, not unlock their vault', 'If the identity provider is compromised, an attacker could reach an account\'s settings but would still have no key to its vaults.'));
+  }
+
+  function sessionsPage() {
+    const devices = I.accounts.flatMap(account => account.devices);
+    const table = A.dataTable({
+      caption: 'Admin console sessions', noun: 'sessions', rows: I.sessions, id: session => session.id, name: session => session.who,
+      columns: [
+        { key: 'who', label: 'Admin', render: session => [session.who, session.you && h('span', { class: 'table__you', text: ' (this session)' })] },
+        { key: 'device', label: 'Device', priority: 2 },
+        { key: 'step', label: 'Second step', priority: 3 },
+        { key: 'network', label: 'Approximate network', render: session => h('code', { class: 'mono', text: session.network }) },
+        { key: 'started', label: 'Signed in', cls: 'col-time' },
+        { key: 'end', label: 'End session', render: session => session.you ? dash('This is your session') : btn('End', () => { I.sessions.splice(I.sessions.indexOf(session), 1); app.refresh(); announce('Session ended'); }) }
+      ]
+    });
+    return A.page({ title: 'Sessions', text: true, lead: 'Apps do not hold a session token that could be stolen and replayed. Each request is signed by a key that stays on the device, so for apps a session is a registered device.' },
+      A.section('Admin console', { count: I.sessions.length, note: 'An instance admin is an ordinary account with the admin flag. It signs in to this console with its master password and a second step, every time, and the browser then signs each request like any other device. The network is the range the server saw, not a location.' }, table.el, A.kv([
+        ['Sign out when idle', ['30 minutes', btn('Change', () => editDialog({ title: 'Admin console idle sign-out', label: 'Idle time', suffix: 'minutes', value: '30', onSave: () => {} }))]]
+      ])),
+      A.section('Registered devices', {}, A.kv([
+        ['Devices', String(devices.length), `across ${plural(I.accounts.length, 'account')}`],
+        ['Active in the last 24 hours', String(devices.filter(device => /now|min ago|h ago|today/i.test(device[2])).length)],
+        ['On an app older than 1.4', String(devices.filter(device => device[1] < '1.4').length)]
+      ]), h('p', { class: 'asection__note' }, 'To revoke a device, open its account under ', h('button', { type: 'button', class: 'link-btn', onclick: () => show('users'), text: 'Users' }), '.')));
+  }
+
+  function limitsPage() {
+    const table = A.dataTable({
+      caption: 'Rate limits', noun: 'limits', rows: I.limits, id: rule => rule.id, name: rule => rule.name,
+      rowMenu: rule => [{ label: 'Change limit', icon: 'action.edit', onSelect: () => editDialog({ title: rule.name, label: 'Allowed', suffix: 'per ' + rule.window, value: String(rule.limit), onSave: value => { rule.limit = Number(value) || rule.limit; } }) }],
+      columns: [
+        { key: 'name', label: 'Rule' },
+        { key: 'limit', label: 'Allowed', cls: 'col-num' },
+        { key: 'window', label: 'Per', cls: 'col-nowrap' },
+        { key: 'refused', label: 'Refused, 24 h', cls: 'col-num', render: rule => rule.refused || dash('None') }
+      ]
+    });
+    return A.page({ title: 'Rate limits', text: true, lead: 'Limits the server applies before it does any work. They slow down guessing against the server; they do not protect a vault that someone has already copied.' },
+      A.section('Refused right now', { count: I.blocked.length }, I.blocked.length ? h('ul', { class: 'lines' }, I.blocked.map(entry =>
+        line(icon('state.hold'), entry.what, `${entry.rule} · until ${entry.until}`, btn('Clear', () => { I.blocked.splice(I.blocked.indexOf(entry), 1); app.refresh(); announce('Limit cleared for ' + entry.what); }))))
+        : h('p', { class: 'c-secondary t-body-sm', text: 'Nothing is being refused.' })),
+      A.section('Limits', {}, table.el),
+      A.section('Client addresses', {}, A.kv([
+        ['Trusted proxies', [h('code', { class: 'mono', text: '10.0.0.2/32' }), env('OBSIDIAN_TRUSTED_PROXIES')]]
+      ]), h('p', { class: 'asection__note', text: 'Limits count the address your reverse proxy reports. If this is left unset behind a proxy, every request looks like it comes from the proxy and one person can lock everyone out.' })));
+  }
+
+  function mailPage() {
+    const m = I.smtp;
+    const result = S.test === 'ok'
+      ? h('p', { class: 'inline-result', role: 'status' }, status('success', 'Delivered'), h('span', { class: 'c-secondary', text: `${m.host} accepted a test message to mara.demo@example.com at 16:00, over TLS.` }))
+      : S.test === 'failed'
+        ? h('p', { class: 'inline-result', role: 'status' }, status('danger', 'Not delivered'), h('span', { class: 'c-secondary' }, `${m.error} after 10 seconds. Check the host and port, and that this server may connect out on port ${m.port}.`))
+        : null;
+    return A.page({ title: 'Mail', text: true, lead: 'Mail is optional. Obsidian uses it for invitations, new-device notices, emergency-access notices and address checks. It never carries secrets, share-link keys or recovery material.' },
+      A.section('Delivery', {}, h('ul', null,
+        health('Outbox', 'warning', `${m.waiting} waiting`, `Oldest for ${m.oldest}. Last error at ${m.errorAt}: ${m.error}.`, btn('Try now', () => announce('Delivery attempted. Still failing.'))),
+        health('Queued messages', 'success', 'Encrypted', 'Message bodies are encrypted while they wait.'))),
+      A.section('SMTP server', {}, A.kv([
+        ['Host', [h('span', { class: 'ident', text: m.host }), btn('Change', () => editDialog({ title: 'SMTP host', label: 'Host', value: m.host, onSave: value => { m.host = value || m.host; } }))]],
+        ['Port', [m.port, btn('Change', () => editDialog({ title: 'SMTP port', label: 'Port', value: m.port, onSave: value => { m.port = value || m.port; } }))]],
+        ['Username', [h('span', { class: 'ident', text: m.username }), btn('Change', () => editDialog({ title: 'SMTP username', label: 'Username', value: m.username, onSave: value => { m.username = value; } }))]],
+        ['Password', A.secretValue({ name: 'SMTP password', set: m.passwordSet, changed: m.passwordChanged, onReplace: () => { m.passwordChanged = 'replaced today'; app.refresh(); announce('SMTP password replaced'); } })],
+        ['From', [m.from, btn('Change', () => editDialog({ title: 'From address', label: 'From', value: m.from, onSave: value => { m.from = value || m.from; } }))]],
+        ['Require TLS', [status('success', 'On'), h('span', { class: 'kv__source', text: 'the server refuses to send without it' })]]
+      ]),
+      h('div', { class: 'cluster cluster--wrap' }, btn('Send test email', () => { S.test = 'failed'; app.refresh(); }, 'btn--primary'), result)));
+  }
+
+  function storagePage() {
+    const top = I.accounts.slice().sort((a, b) => b.used - a.used).slice(0, 6);
+    const table = A.dataTable({
+      caption: 'Accounts using the most storage', noun: 'accounts', rows: top, id: account => account.id, name: account => account.email,
+      rowMenu: account => [{ label: 'Set storage quota', icon: 'nav.storage', onSelect: () => quotaDialog(account) }],
+      columns: [
+        { key: 'email', label: 'Account', render: account => h('span', { class: 'ident', text: account.email }) },
+        { key: 'used', label: 'Used', render: account => A.meter(account.used, account.quota, { inline: true, text: `${size(account.used)} of ${size(account.quota)}` }) },
+        { key: 'state', label: 'Quota', render: account => account.used > account.quota * 0.9 ? status('warning', 'Almost full') : dash('Within quota') }
+      ]
+    });
+    return A.page({ title: 'Storage', text: true, lead: 'Where encrypted attachments are kept, and how much each account may store. Sizes are padded, so they read slightly larger than the files.' },
+      A.section('Backend', {}, h('ul', null, health('Bucket', 'success', 'Writable', `Checked at 15:59 · ${size(stored())} in ${plural(1284, 'object')}`)),
+        A.kv([
+          ['Type', ['S3-compatible', env('OBSIDIAN_BLOB_BACKEND')]],
+          ['Endpoint', [h('span', { class: 'ident', text: 'https://s3.example.net' }), env('OBSIDIAN_S3_ENDPOINT')]],
+          ['Bucket', [h('code', { class: 'mono', text: 'obsidian-attachments' }), env('OBSIDIAN_S3_BUCKET')]],
+          ['Access key ID', [h('code', { class: 'mono', text: 'OBSDEMO…4KQ' }), env('OBSIDIAN_S3_ACCESS_KEY_ID')]],
+          ['Secret access key', [status('success', 'Set'), env('OBSIDIAN_S3_SECRET_ACCESS_KEY')]]
+        ]),
+        h('p', { class: 'asection__note', text: 'These come from the server\'s environment. Change them there and restart; the secret key is never shown here.' })),
+      A.section('Limits', {}, A.kv([
+        ['Largest attachment', ['100 MB', btn('Change', () => editDialog({ title: 'Largest attachment', label: 'Size', suffix: 'MB', value: '100', onSave: () => {} }))]],
+        ['Default quota per account', ['1 GB', btn('Change', () => editDialog({ title: 'Default quota per account', label: 'Quota', suffix: 'MB', value: '1024', onSave: () => {} }))]],
+        ['Deleted records kept for', '90 days', 'so devices that were offline can still catch up']
+      ])),
+      A.section('Largest accounts', {}, table.el));
+  }
+
+  function jobsPage() {
+    const kinds = { ok: ['success', 'Ran'], failed: ['danger', 'Failed'], off: ['neutral', 'Off'] };
+    const table = A.dataTable({
+      caption: 'Background jobs', noun: 'jobs', rows: I.jobs, id: job => job.id, name: job => job.name,
+      rowMenu: job => job.result === 'off' ? [{ label: 'Turn on in Version', icon: 'nav.version', onSelect: () => show('version') }]
+        : [{ label: 'Run now', icon: 'action.run', onSelect: () => announce(job.name + (job.result === 'failed' ? ' ran and failed again' : ' ran')) }],
+      columns: [
+        { key: 'name', label: 'Job', render: job => h('div', { class: 'table__lines' }, h('strong', { class: 't-body-sm', text: job.name }), h('span', { class: 'table__sub', text: job.detail })) },
+        { key: 'every', label: 'Schedule', cls: 'col-nowrap', priority: 2 },
+        { key: 'last', label: 'Last run', cls: 'col-time' },
+        { key: 'result', label: 'Result', render: job => status(...kinds[job.result]) },
+        { key: 'next', label: 'Next run', cls: 'col-time', priority: 2 }
+      ]
+    });
+    return A.page({ title: 'Background jobs', lead: 'Work the server does on a schedule. All of it runs inside the one server process; there is no separate queue to operate.' }, table.el);
+  }
+
+  function dataPage() {
+    return A.page({ title: 'Database, sync and backups', text: true, lead: 'What the server stores is ciphertext and the metadata it needs to sync. A copy of the database does not give anyone vault contents.' },
+      A.section('Database', {}, h('ul', null,
+        health('Connection', 'success', 'Reachable', 'PostgreSQL · 4 of 20 connections in use'),
+        health('Schema', 'success', 'Up to date', `All ${I.schema} migrations applied. Migrations only go forward.`),
+        health('Roles', 'success', 'Separated', 'The running server can add and read audit rows but not delete them.'))),
+      A.section('Sync', {}, A.kv([
+        ['Devices connected now', '23'],
+        ['Changes accepted, 24 h', '1,284'],
+        ['Changes sent back, 24 h', '3', 'the device was behind and pulled first'],
+        ['Messages waiting for devices', '12', 'pairing, key replacement and invitations']
+      ])),
+      A.section('Audit ledger', {}, h('ul', null,
+        health('Chain', 'success', 'Intact', 'Every row links to the one before. Last batch signed at 15:55.'),
+        health('Ledger files', 'success', 'Outside the database', 'Written to their own directory, so a database restore cannot quietly drop entries.')),
+        A.kv([
+          ['Keep audit entries for', [I.retention, btn('Change', () => editDialog({ title: 'Audit retention', label: 'Keep entries for', value: I.retention, hint: 'Older entries are exported first, then pruned.', onSave: value => { I.retention = value || I.retention; } }))], 'older entries are exported, then pruned; no organization role can delete them']
+        ])),
+      A.section('Backups', {}, h('ul', null,
+        S.backupFailed
+          ? health('obsidian-server backup', 'danger', 'Failed', `Last run today at 14:02 failed: ${I.backup.failed}. The last run that succeeded was on ${I.backup.last}.`)
+          : health('obsidian-server backup', 'success', 'Succeeded', `Last run on ${I.backup.last}, ${I.backup.age}.`),
+        health('Other backups', 'neutral', 'Not visible', 'Database dumps, volume snapshots and bucket replication happen outside the server. It cannot see them, so nothing here says whether they exist or work.')),
+        A.kv([
+          ['What a backup holds', 'Database, attachments and the keys directory'],
+          ['Run one', h('code', { class: 'mono', text: 'obsidian-server backup /backups/' })]
+        ]),
+        h('p', { class: 'asection__note', text: 'This page knows one thing about backups: when obsidian-server backup last ran and whether it succeeded. The server does not schedule it; run it from cron or a systemd timer.' }),
+        h('div', { class: 'banner status--neutral', role: 'note' }, icon('status.info'),
+          h('span', null, h('strong', { text: 'Treat a backup like a secret.' }), ' It cannot be read as vault contents, but it holds the server\'s own keys and everyone\'s account metadata.'))));
+  }
+
+  function logsPage() {
+    const kinds = { info: 'neutral', warn: 'warning', error: 'danger' };
+    const rows = I.logs.filter(entry => S.level === 'all' || entry[1] === S.level);
+    const redact = text => text.split(/(\[redacted\])/).map(part => part === '[redacted]' ? h('span', { class: 'log__redacted', text: part }) : part);
+    return A.page({
+      title: 'Service logs',
+      lead: 'Each line has a route, a status and a time. Request bodies, tokens and email addresses are never written; where a value was removed the line says [redacted].',
+      actions: h('button', { type: 'button', class: 'btn', onclick: () => announce('Last hour of logs downloaded') }, icon('action.download'), 'Download last hour')
+    },
+    h('div', { class: 'filters' },
+      A.filterButton({ label: 'Level', value: S.level, options: [['all', 'All'], ['warn', 'Warnings'], ['error', 'Errors']], onChange: value => { S.level = value; app.refresh(); document.querySelector('.filters .btn')?.focus(); } }),
+      h('span', { class: 'count filters__count', role: 'status', text: plural(rows.length, 'line') })),
+    h('div', { class: 'log', tabindex: 0, role: 'region', 'aria-label': 'Log lines' }, h('table', null,
+      h('caption', { class: 'sr-only', text: 'Service log, newest first' }),
+      h('thead', { class: 'sr-only' }, h('tr', null, ['Time', 'Level', 'Method', 'Route', 'Status', 'Milliseconds', 'Message'].map(text => h('th', { scope: 'col', text })))),
+      h('tbody', null, rows.map(([time, level, method, route, code, ms, message]) => h('tr', null,
+        h('td', { class: 'log__time', text: time }), h('td', null, status(kinds[level], level)), h('td', { text: method }), h('td', { text: route }),
+        h('td', { text: code }), h('td', { class: 'log__time', text: ms + ' ms' }), h('td', null, redact(message))))))));
+  }
+
+  function versionPage() {
+    return A.page({ title: 'Version', text: true, lead: 'What this server is running, and whether a newer release exists.' },
+      A.section('Running', {}, A.kv([
+        ['Server', I.version, `build ${I.build}, ${I.built}`],
+        ['Database schema', String(I.schema)],
+        ['Web vault', I.version, 'served from inside the server binary']
+      ])),
+      A.section('Updates', {},
+        h('label', { class: 'option option--between' },
+          h('span', { class: 'stack stack--2' }, h('span', { text: 'Check for new releases' }),
+            h('span', { class: 'c-secondary t-body-sm', text: 'Off by default. When on, the server asks Scala Studios once a day which version is current. It sends its own version number and nothing about accounts.' })),
+          h('input', { type: 'checkbox', class: 'switch', role: 'switch', checked: I.updateCheck, onchange: event => { I.updateCheck = event.target.checked; app.refresh(); document.querySelector('.switch').focus(); announce('Update check ' + (I.updateCheck ? 'on' : 'off')); } })),
+        I.updateCheck
+          ? h('ul', null, health('Version ' + I.latest, 'info', 'Available', 'Released 30 Nov 2026 · checked today at 15:00', h('a', { class: 'btn', href: '#release-notes' }, 'Release notes')))
+          : h('p', { class: 'asection__note', text: 'This server has not contacted Scala Studios. Compare your version with the published releases yourself.' })),
+      I.updateCheck && A.section('Before you upgrade', {}, h('ul', { class: 'facts' },
+        h('li', null, icon('nav.backup'), h('span', { text: `Take a backup first. obsidian-server backup last ran ${I.backup.age}.` })),
+        h('li', null, icon('nav.database'), h('span', { text: 'Migrations only go forward. An older server refuses to start on a newer database, so going back means restoring the backup.' })),
+        h('li', null, icon('nav.maintenance'), h('span', { text: 'Apps keep working offline during the restart and sync again afterwards.' })))));
+  }
+
+  function maintenanceDialog() {
+    A.confirm({
+      title: 'Turn on maintenance mode?',
+      body: h('ul', { class: 'facts' },
+        h('li', null, icon('state.synced'), h('span', { text: 'Sync becomes read-only. Apps still receive what is already on the server.' })),
+        h('li', null, icon('state.hold'), h('span', { text: 'The server refuses every write: new and changed items, shares, invitations and new devices. Changes people make stay on their devices and are sent when you turn this off.' })),
+        h('li', null, icon('nav.maintenance'), h('span', { text: 'Apps and the web vault show your message in a banner. Nobody is signed out.' })),
+        h('li', null, icon('nav.health'), h('span', { text: 'This console keeps working.' }))),
+      action: 'Turn on', onConfirm: () => { I.maintenance = true; app.refresh(); announce('Maintenance mode on'); }
+    });
+  }
+
+  function maintenancePage() {
+    const quote = h('span', { class: 'c-secondary' });
+    const paint = () => { quote.textContent = `From the server's admin: “${message.value.trim()}”`; };
+    const message = h('textarea', { class: 'input', rows: 2, id: 'maintenance-message', value: 'We are upgrading the server and expect to be done by 17:00.', oninput: () => paint() });
+    const toggle = () => {
+      if (!I.maintenance) return maintenanceDialog();
+      I.maintenance = false;
+      app.refresh();
+      announce('Maintenance mode off. The server accepts writes again.');
+    };
+    paint();
+    return A.page({ title: 'Maintenance', text: true, lead: 'Make the server read-only while you upgrade or restore. Use it for planned work; it is not needed for a normal restart.' },
+      A.section('Maintenance mode', {}, h('ul', null,
+        health('Status', I.maintenance ? 'warning' : 'success', I.maintenance ? 'On since 16:00' : 'Off', I.maintenance ? 'Sync is read-only. The server has refused 41 writes from 9 devices since then.' : 'Sync and writes are working normally.',
+          btn(I.maintenance ? 'Turn off' : 'Turn on', toggle, I.maintenance ? 'btn--primary' : ''))),
+        h('div', { class: 'setting-form' },
+          h('div', { class: 'field' }, h('label', { class: 'field__label', for: 'maintenance-message', text: 'Message shown in the banner' }), message,
+            h('p', { class: 'field__hint', text: 'Plain text. Say what is happening and when you expect to be done.' })))),
+      h('figure', { class: 'preview' },
+        h('figcaption', { class: 'preview__label', text: 'What people see in an app while it is on' }),
+        h('div', { class: 'banner status--warning' }, icon('nav.maintenance'),
+          h('span', { class: 'stack stack--4' },
+            h('span', null, h('strong', { text: `${I.host} is in maintenance.` }), ' You can read and sync down. Changes you make stay on this device and are sent when it ends.'), quote))),
+      A.sealed('Maintenance mode does not touch vault data', 'It only refuses writes. Nothing is decrypted, moved or deleted, and nobody\'s devices are revoked.'));
+  }
+
+  function configPage() {
+    const open = (label, page) => btn(label, () => show(page));
+    const mode = (value, label, desc, extra) => h('label', { class: 'option' },
+      h('input', { type: 'radio', class: 'radio', name: 'breach', value, checked: I.breach.mode === value, onchange: () => { I.breach.mode = value; app.refresh(); announce('Breach check: ' + label); document.querySelector(`[name="breach"][value="${value}"]`)?.focus(); } }),
+      h('span', { class: 'stack stack--2' }, h('span', { text: label }), h('span', { class: 'c-secondary t-body-sm', text: desc }), extra));
+    const source = { default: 'Have I Been Pwned', mirror: 'Your own mirror', off: 'Off for everyone' }[I.breach.mode];
+    const minimum = I.minimum.twoStep === 'on' ? 'Required for every account' : 'Not required';
+    const breachPin = label => [label, [source, I.breach.mode === 'mirror' && code(I.breach.mirror), env(PIN.breach)]];
+    const pins = [I.breach.pinned && breachPin('Breach check'), I.minimum.pinned && ['Two-step minimum', [minimum, env(PIN.minimum)]]].filter(Boolean);
+    const mirror = h('input', { class: 'input ident', type: 'url', id: 'breach-mirror', value: I.breach.mirror, 'aria-label': 'Mirror address', spellcheck: 'false', autocomplete: 'off' });
+    return A.page({ title: 'Configuration', text: true, lead: 'Where each setting lives. Some are read from the environment when the server starts and are shown here read-only; the rest are stored by the server and changed in this console.' },
+      A.section('Set in the environment', { note: 'Read once, when the server starts. To change one, edit it where the server is started and restart. This console cannot change them, and it never shows a password or secret key.' }, A.kv([
+        ['Database', [code('postgres://obsidian@db.internal:5432/obsidian'), h('span', { class: 'kv__source', text: 'password not shown' }), env('OBSIDIAN_DATABASE_URL')]],
+        ['Data directory', [code('/data'), env('OBSIDIAN_DATA_DIR')]],
+        ['Bind address', [code('0.0.0.0:8080'), env('OBSIDIAN_LISTEN')]],
+        ['Trusted proxies', [code('10.0.0.2/32'), env('OBSIDIAN_TRUSTED_PROXIES')]],
+        ['Key files', [code('/data/keys'), env('OBSIDIAN_KEYS_DIR')]],
+        ['OPAQUE setup key', [code('/data/keys/opaque-server-setup'), env('OBSIDIAN_OPAQUE_SETUP_FILE')]],
+        ['Storage backend', ['S3-compatible', env('OBSIDIAN_BLOB_BACKEND')]],
+        ['Storage keys', [status('success', 'Set'), env('OBSIDIAN_S3_ACCESS_KEY_ID'), env('OBSIDIAN_S3_SECRET_ACCESS_KEY')]],
+        ['TLS', ['Ended at your reverse proxy', h('span', { class: 'kv__source', text: 'the public address has to be https' }), env('OBSIDIAN_PUBLIC_URL')]]
+      ])),
+      pins.length > 0 && A.section('Pinned by the environment', { note: 'Console settings that an environment variable overrides. They are read-only while the variable is set. Remove it and restart to change the setting in this console again.' }, A.kv(pins)),
+      A.section('Changed in this console', { note: 'Stored by the server. Each one is changed on the page named in its row.' }, A.kv([
+        ['Mail', [`${I.smtp.host}:${I.smtp.port}`, h('span', { class: 'kv__source', text: 'password can be replaced, never read back' }), open('Mail', 'mail')]],
+        ['Sign-up mode', [{ invite: 'Invite only', open: 'Open', closed: 'Closed' }[I.signup], open('Registration', 'registration')]],
+        ['Invitations', [`${I.invites.length} waiting`, h('span', { class: 'kv__source', text: 'expire after 7 days' }), open('Registration', 'registration')]],
+        ['Rate limits', [plural(I.limits.length, 'rule'), open('Rate limits', 'limits')]],
+        ['Storage quotas', ['1 GB per account', h('span', { class: 'kv__source', text: '100 MB per attachment' }), open('Storage', 'storage')]],
+        ['Audit retention', [I.retention, h('span', { class: 'kv__source', text: 'exported before pruning' }), open('Database and backups', 'data')]],
+        ['Maintenance mode', [I.maintenance ? 'On' : 'Off', open('Maintenance', 'maintenance')]],
+        !I.minimum.pinned && ['Two-step minimum', [minimum, open('Sign-in providers', 'providers')]]
+      ])),
+      A.section('Breach check', { note: 'With the default, each app asks Have I Been Pwned directly. This server is not in the path and never sees the request. Whoever runs the range service sees the 5 characters and the app\'s network address, not the password, the site or the account.' },
+        I.breach.pinned ? h('div', { class: 'stack stack--8' }, A.kv([breachPin('Source')]), pinnedNote())
+        : h('form', null, h('fieldset', { class: 'radio-list' }, h('legend', { class: 'sr-only', text: 'Where apps on this server check passwords against breach lists' }),
+          mode('default', 'Have I Been Pwned', 'The default. Apps send the first 5 characters of a password\'s SHA-1 hash to its range service and ask for a padded answer. People see a notice the first time, and can turn the check off for themselves.'),
+          mode('mirror', 'Your own mirror', 'Apps send the same 5 characters to an address you run instead.', I.breach.mode === 'mirror' && h('span', { class: 'cluster' }, mirror, btn('Save', () => { I.breach.mirror = mirror.value.trim() || I.breach.mirror; announce('Mirror address saved'); }))),
+          mode('off', 'Off for everyone', 'Apps signed in to this server do not run the breach check, and Security Center says that you turned it off.')))),
+      h('div', { class: 'proto-note' }, h('strong', { text: 'Prototype note' }),
+        h('span', { text: 'ADR 0010 (F4): the breach source and the two-step minimum are console settings, stored by the server. An environment variable may pin either one, and the console then shows it read-only with the variable name. The two variable names used for that here are placeholders until engineering fixes them.' })));
+  }
+
+  app = A.mount(document.getElementById('app'), {
+    kind: 'Instance admin', name: I.host, role: 'Instance admin',
+    tile: () => tile({ glyph: 'enforce.server', color: 'blue' }),
+    back: { href: 'desktop-vault.html', label: 'Back to my vault' },
+    notice: () => I.maintenance && h('div', { class: 'banner status--warning admin__notice', role: 'status' }, icon('status.warning'),
+      h('span', { class: 'grow' }, h('strong', { text: 'Maintenance mode is on.' }), ' Sync has been read-only and writes refused since 16:00.'),
+      btn('Turn off', () => { I.maintenance = false; app.refresh(); announce('Maintenance mode off'); })),
+    nav: [
+      { id: 'overview', label: 'Overview', icon: 'nav.health', count: () => 3 },
+      { heading: 'Accounts' },
+      { id: 'users', label: 'Users', icon: 'nav.members' },
+      { id: 'orgs', label: 'Organizations', icon: 'nav.organization' },
+      { heading: 'Access' },
+      { id: 'registration', label: 'Registration', icon: 'nav.registration' },
+      { id: 'providers', label: 'Sign-in providers', icon: 'nav.sign-in' },
+      { id: 'sessions', label: 'Sessions', icon: 'nav.sessions' },
+      { id: 'limits', label: 'Rate limits', icon: 'nav.limits' },
+      { heading: 'Services' },
+      { id: 'mail', label: 'Mail', icon: 'nav.mail' },
+      { id: 'storage', label: 'Storage', icon: 'nav.storage' },
+      { id: 'jobs', label: 'Background jobs', icon: 'nav.jobs' },
+      { id: 'data', label: 'Database and backups', icon: 'nav.database' },
+      { heading: 'System' },
+      { id: 'logs', label: 'Logs', icon: 'nav.logs' },
+      { id: 'config', label: 'Configuration', icon: 'nav.settings' },
+      { id: 'version', label: 'Version', icon: 'nav.version' },
+      { id: 'maintenance', label: 'Maintenance', icon: 'nav.maintenance' }
+    ],
+    pages: { overview: overviewPage, users: usersPage, orgs: orgsPage, registration: registrationPage, providers: providersPage, sessions: sessionsPage, limits: limitsPage, mail: mailPage, storage: storagePage, jobs: jobsPage, data: dataPage, logs: logsPage, config: configPage, version: versionPage, maintenance: maintenancePage }
+  });
+
+  const STATES = {
+    overview: ['overview'],
+    users: ['users'],
+    user: ['users', null, () => document.querySelector('tr[data-id="nightowl"] .table__open').click()],
+    'user-suspend': ['users', null, () => suspendDialog([I.accounts.find(account => account.id === 'solo-2')])],
+    orgs: ['orgs'],
+    registration: ['registration'],
+    'invite-link': ['registration', null, () => inviteDialog(true)],
+    providers: ['providers'],
+    sessions: ['sessions'],
+    limits: ['limits'],
+    mail: ['mail'],
+    'mail-test-ok': ['mail', () => { S.test = 'ok'; }],
+    'mail-test-failed': ['mail', () => { S.test = 'failed'; }],
+    'secret-replace': ['mail', null, () => document.querySelector('[aria-label="Replace SMTP password"]').click()],
+    storage: ['storage'],
+    jobs: ['jobs'],
+    data: ['data'],
+    'backup-failed': ['data', () => { S.backupFailed = true; }, () => document.querySelector('.status--danger').scrollIntoView({ block: 'center' })],
+    logs: ['logs'],
+    config: ['config'],
+    'breach-mirror': ['config', () => { I.breach.mode = 'mirror'; }, () => document.querySelector('.proto-note').scrollIntoView({ block: 'nearest' })],
+    'breach-off': ['config', () => { I.breach.mode = 'off'; }, () => document.querySelector('.proto-note').scrollIntoView({ block: 'nearest' })],
+    'breach-pinned': ['config', pinBoth, () => document.querySelector('.proto-note').scrollIntoView({ block: 'nearest' })],
+    minimum: ['providers', null, () => document.querySelector('[name="twostep"]').scrollIntoView({ block: 'center' })],
+    'minimum-pinned': ['providers', pinBoth, () => document.querySelector('[name="methods"]').scrollIntoView({ block: 'center' })],
+    'minimum-confirm': ['providers', null, () => minimumDialog(document.querySelector('[name="twostep"][value="on"]'))],
+    version: ['version'],
+    'update-available': ['version', () => { I.updateCheck = true; }],
+    maintenance: ['maintenance'],
+    'maintenance-confirm': ['maintenance', null, maintenanceDialog],
+    'maintenance-on': ['maintenance', () => { I.maintenance = true; }]
+  };
+
+  Kit.onState(state => {
+    const [page, patch, after] = STATES[state] || STATES.overview;
+    reset();
+    patch?.();
+    app.go(page, { focus: false });
+    after?.();
+  });
+});
+</script>
+</body>
+</html>

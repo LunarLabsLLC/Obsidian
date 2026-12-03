@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="en" data-density="compact">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Inline autofill menu · Obsidian prototype</title>
+<meta name="description" content="Inline autofill menu prototype for Obsidian, rendered as an extension-origin frame: matching logins, locked, no match and new password.">
+<link rel="icon" href="../../assets/brand/favicon.svg">
+<link rel="stylesheet" href="../tokens/tokens.css">
+<link rel="stylesheet" href="shared/base.css">
+<link rel="stylesheet" href="shared/extension.css">
+<script src="shared/icons.js"></script>
+<script src="shared/kit.js"></script>
+<script src="shared/demo-data.js"></script>
+<script src="shared/items.js"></script>
+</head>
+<body data-autoheight data-states="matches:Matching logins,locked:Locked,none:No saved login,new-password:New password field">
+<main class="inpage">
+  <h1 class="sr-only">Obsidian for <span data-site></span></h1>
+
+  <ul class="inpage__list" id="matches" data-when="matches" aria-label="Saved logins for mail.example.com"></ul>
+
+  <div class="inpage__body" data-when="locked">
+    <p><strong>Obsidian is locked.</strong> Unlock it to fill this form.</p>
+    <button type="button" class="btn btn--primary btn--block" data-open="locked"><i data-icon="action.unlock"></i>Unlock in the toolbar</button>
+    <p class="c-secondary t-label">This opens the Obsidian popup in your browser toolbar. The extension never asks for your master password inside a page you are visiting.</p>
+  </div>
+
+  <div class="inpage__body" data-when="none">
+    <p>No saved login for <strong class="ident" data-site></strong>.</p>
+    <div class="inpage__actions">
+      <button type="button" class="btn" data-open="no-match"><i data-icon="action.add"></i>New login</button>
+      <button type="button" class="btn" data-open="search"><i data-icon="action.search"></i>Search vault</button>
+    </div>
+  </div>
+
+  <div class="inpage__body" data-when="new-password">
+    <div class="well">
+      <output class="secret" id="generated" aria-label="Generated password"></output>
+      <button type="button" class="icon-btn icon-btn--sm" id="regenerate" aria-label="Generate another" data-tip="top-end"><i data-icon="action.regenerate" data-size="14"></i></button>
+    </div>
+    <button type="button" class="btn btn--primary btn--block" id="use"><i data-icon="action.fill"></i><span class="btn__label">Use this password</span></button>
+    <p class="c-secondary t-label">20 random characters. Obsidian offers to save it when you submit this form.</p>
+  </div>
+
+  <footer class="inpage__foot">
+    <i data-mark="16"></i>
+    <span class="grow truncate">Obsidian · <span class="ident" data-site></span></span>
+    <button type="button" class="icon-btn icon-btn--sm" data-open="suggestions" aria-label="Open Obsidian" data-tip="top-end"><i data-icon="action.open-app" data-size="14"></i></button>
+  </footer>
+</main>
+<script>
+document.addEventListener('DOMContentLoaded', () => {
+  const list = document.getElementById('matches');
+  const generated = document.getElementById('generated');
+  const tell = message => parent.postMessage({ obsidianInline: message }, '*');
+
+  for (const item of DEMO.items.filter(entry => entry.host === 'mail.example.com')) {
+    const row = Items.row(item, { tag: 'button', role: null });
+    row.type = 'button';
+    row.classList.add('row--two');
+    row.setAttribute('aria-label', `Fill ${item.title}, ${item.sub}`);
+    row.addEventListener('click', () => tell({ fill: item.sub }));
+    list.append(Kit.h('li', null, row));
+  }
+  Kit.roving(list, '.row');
+
+  const roll = () => {
+    generated.dataset.secret = Kit.generate({ kind: 'password', length: 20, upper: true, digits: true, symbols: true }).value;
+    Kit.setSecret(generated, true);
+  };
+  roll();
+  document.getElementById('regenerate').addEventListener('click', roll);
+  document.getElementById('use').addEventListener('click', () => tell({ fill: null, password: true }));
+  for (const el of document.querySelectorAll('[data-open]')) el.addEventListener('click', () => tell({ open: el.dataset.open }));
+  addEventListener('keydown', event => { if (event.key === 'Escape') tell({ close: true }); });
+  addEventListener('message', event => { if (event.data?.obsidianInlineFocus) document.querySelector('main :is(button, input):not([hidden] *)')?.focus(); });
+  Kit.onState(state => { for (const el of document.querySelectorAll('[data-site]')) el.textContent = state === 'none' ? 'docs.example.org' : 'mail.example.com'; });
+});
+</script>
+</body>
+</html>

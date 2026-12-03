@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en" data-density="comfortable">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mobile · Obsidian prototype</title>
+<meta name="description" content="Phone-size Obsidian prototype shown in device frames: vault list, item detail, bottom sheets, unlock and Secret Key scan.">
+<link rel="icon" href="../../assets/brand/favicon.svg">
+<link rel="stylesheet" href="../tokens/tokens.css">
+<link rel="stylesheet" href="shared/base.css">
+<link rel="stylesheet" href="shared/mobile.css">
+<script src="shared/icons.js"></script>
+<script src="shared/kit.js"></script>
+</head>
+<body data-proto="Mobile" data-states="vault:List · detail · actions sheet,entry:Unlock · scan Secret Key · vault switcher,more:Search · empty vault · generator">
+<main class="proto-root">
+  <h1 class="sr-only">Mobile prototype screens</h1>
+  <div class="devices" id="devices"></div>
+</main>
+<script>
+document.addEventListener('DOMContentLoaded', () => {
+  const { h } = Kit;
+  const SETS = {
+    vault: [['list', 'Vault list'], ['detail', 'Item detail'], ['sheet', 'Item actions sheet']],
+    entry: [['unlock', 'Unlock'], ['scan', 'New device: scan the Secret Key'], ['vaults', 'Vault switcher sheet']],
+    more: [['search', 'Search'], ['empty', 'Empty vault'], ['generator', 'Generator']]
+  };
+  Kit.onState(state => {
+    const frames = SETS[state].map(([screen, label]) => h('figure', { class: 'device' },
+      h('div', { class: 'device__frame' }, h('iframe', { title: label, src: `mobile-app.html?state=${screen}${Kit.frozen ? '&freeze' : ''}` })),
+      h('figcaption', null, label + ' · ', h('a', { href: 'mobile-app.html?state=' + screen, text: 'open alone' }))));
+    document.getElementById('devices').replaceChildren(...frames);
+    for (const frame of document.querySelectorAll('iframe')) frame.addEventListener('load', () => frame.contentWindow.postMessage({ obsidianProto: { theme: Kit.currentTheme() } }, '*'));
+  });
+});
+</script>
+</body>
+</html>
