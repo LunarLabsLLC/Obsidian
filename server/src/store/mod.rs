@@ -1,4 +1,5 @@
 pub mod accounts;
+pub mod blobs;
 pub mod devices;
 pub mod sync;
 
