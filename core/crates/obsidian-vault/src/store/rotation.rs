@@ -541,6 +541,7 @@ impl VaultStore {
     ) -> Result<(), VaultError> {
         let mut changes = Vec::new();
         if let Some(device) = revoke {
+            changes.push(self.reseal_change(device)?);
             changes.push(Change::Slot(
                 PENDING_REVOKE_SLOT,
                 RevokeIntent {
@@ -2203,5 +2204,123 @@ mod tests {
                 .open(crate::BackupUnlock::RecoveryKey(&recovery_key))
                 .is_err()
         );
+    }
+
+    #[test]
+    fn a_revocation_lists_every_attachment_until_each_is_resealed() {
+        use crate::{Attachment, AttachmentId};
+        let key = FixedKey::fixed();
+        let fixture = fixture();
+        let (mut store, recovery_key) = seeded(&fixture.path, Kind::Device, &key);
+        let attach = |store: &mut VaultStore, vault, item, byte: u8| {
+            let attachment =
+                Attachment::new(AttachmentId([byte; ID_LEN]), "scan.pdf", 4, [byte; 32], 9)
+                    .unwrap();
+            store
+                .edit_item(vault, item, RecordEdit::Attach(attachment))
+                .unwrap();
+        };
+        let personal = store.personal_vault();
+        let github = store.items(personal).unwrap()[0].0;
+        let work = store
+            .vaults()
+            .into_iter()
+            .map(|(vault, _)| vault)
+            .find(|vault| *vault != personal)
+            .unwrap();
+        let bank = store.items(work).unwrap()[0].0;
+        attach(&mut store, personal, github, 1);
+        attach(&mut store, personal, github, 2);
+        attach(&mut store, work, bank, 3);
+        store.trash_item(work, bank).unwrap();
+        store
+            .rotate_keys(rotation(Kind::Device, &key, &recovery_key))
+            .unwrap();
+        assert!(store.reseal_plan().unwrap().is_none());
+        let paired = add_devices(&mut store, 1)[0];
+        store
+            .revoke_device(
+                paired,
+                Unlock::Device(&key),
+                rotation(Kind::Device, &key, &recovery_key),
+            )
+            .unwrap();
+        attach(&mut store, personal, github, 4);
+        let plan = store.reseal_plan().unwrap().unwrap();
+        let listed = [1, 2, 3].map(|byte| AttachmentId([byte; ID_LEN]));
+        assert_eq!(plan.retired, listed.into());
+        assert_eq!(
+            plan.due
+                .iter()
+                .map(|(_, _, attachment)| attachment.id())
+                .collect::<BTreeSet<_>>(),
+            listed.into()
+        );
+        let (_, _, old) = plan
+            .due
+            .iter()
+            .find(|(_, _, attachment)| attachment.id() == listed[0])
+            .unwrap();
+        let new = old.rekeyed(AttachmentId([5; ID_LEN])).unwrap();
+        assert_eq!(
+            (new.name(), new.size(), new.sha256(), new.added()),
+            (old.name(), old.size(), old.sha256(), old.added())
+        );
+        let sealed = new.seal_chunk(0, b"scan").unwrap();
+        assert_eq!(new.open_chunk(0, &sealed).unwrap().as_bytes(), b"scan");
+        assert!(old.open_chunk(0, &sealed).is_err());
+        assert!(
+            new.open_chunk(0, &old.seal_chunk(0, b"scan").unwrap())
+                .is_err()
+        );
+        store
+            .replace_attachment(personal, github, old.id(), new)
+            .unwrap();
+        assert_eq!(store.finish_reseal().err(), Some(VaultError::Stale));
+        drop(store);
+        let mut store = VaultStore::unlock(&fixture.path, Unlock::Device(&key)).unwrap();
+        let plan = store.reseal_plan().unwrap().unwrap();
+        assert_eq!(plan.due.len(), 2);
+        for (vault, item, old) in plan.due {
+            let new = old
+                .rekeyed(AttachmentId([old.id().0[0] + 0x10; ID_LEN]))
+                .unwrap();
+            store
+                .replace_attachment(vault, item, old.id(), new)
+                .unwrap();
+        }
+        assert!(store.item(work, bank).unwrap().trashed().is_some());
+        assert!(
+            store
+                .item(work, bank)
+                .unwrap()
+                .attachment(AttachmentId([0x13; ID_LEN]))
+                .is_some()
+        );
+        store.finish_reseal().unwrap();
+        assert!(store.reseal_plan().unwrap().is_none());
+        drop(store);
+        assert!(VaultStore::unlock(&fixture.path, Unlock::Device(&key)).is_ok());
+    }
+
+    #[test]
+    fn deleting_the_reseal_list_on_disk_is_detected() {
+        let key = FixedKey::fixed();
+        let fixture = fixture();
+        let (mut store, recovery_key) = seeded(&fixture.path, Kind::Device, &key);
+        let paired = add_devices(&mut store, 1)[0];
+        store
+            .revoke_device(
+                paired,
+                Unlock::Device(&key),
+                rotation(Kind::Device, &key, &recovery_key),
+            )
+            .unwrap();
+        assert!(store.reseal_plan().unwrap().is_some());
+        drop(store);
+        let connection = rusqlite::Connection::open(&fixture.path).unwrap();
+        db::delete_slot(&connection, crate::store::RESEAL_SLOT).unwrap();
+        drop(connection);
+        assert!(VaultStore::unlock(&fixture.path, Unlock::Device(&key)).is_err());
     }
 }

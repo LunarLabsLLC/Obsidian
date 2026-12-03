@@ -2131,6 +2131,18 @@ fn attachment_names(home: &Home) -> Vec<String> {
     .collect()
 }
 
+fn attachment_ids(home: &Home) -> Vec<String> {
+    home.json(
+        &["--password-stdin", "item", "attachments", TITLE],
+        &format!("{PASSWORD}\n"),
+    )
+    .as_array()
+    .unwrap()
+    .iter()
+    .map(|attachment| attachment["id"].as_str().unwrap().to_owned())
+    .collect()
+}
+
 fn assert_parts(server: &Server, expected: usize) {
     let directory = server.dir.join("attachments");
     if directory.exists() {
@@ -2256,16 +2268,48 @@ fn linked_attachments(server: &Server) {
         .as_str()
         .unwrap()
         .to_owned();
-    a.json(
-        &["--password-stdin", "device", "revoke", &device_b],
+    let scan_id = || attachment_ids(&a)[0].clone();
+    let before = scan_id();
+    let interrupted = a.run_in(
+        &std::env::current_dir().unwrap(),
+        &["--json", "--password-stdin", "device", "revoke", &device_b],
         &format!("{PASSWORD}\n{recovery_key}\n"),
+        &[("OBSIDIAN_TEST_STOP_AFTER_PARTS", "1")],
     );
+    let interrupted = stdout_json(&interrupted);
+    assert_eq!(interrupted["copies_erased"], false);
+    assert_eq!(interrupted["attachments_resealed"], 0);
+    assert_eq!(interrupted["attachments_pending"], true);
+    assert_eq!(scan_id(), before);
+    assert_parts(server, 2);
+    let during = outside.root.join("during.png");
+    assert!(download(&a, "scan.png", &during).status.success());
+    assert_eq!(
+        std::fs::read(&during).unwrap(),
+        std::fs::read(&scan).unwrap()
+    );
+    let resumed = a.json(&["--password-stdin", "sync"], &format!("{PASSWORD}\n"));
+    assert_eq!(resumed["attachments_resealed"], 1);
+    let resealed = scan_id();
+    assert_ne!(resealed, before);
+    assert_parts(server, 2);
+    let again = a.json(&["--password-stdin", "sync"], &format!("{PASSWORD}\n"));
+    assert_eq!(again["attachments_resealed"], 0);
+    assert_eq!(scan_id(), resealed);
     let after = outside.root.join("after-revoke.png");
     assert!(!download(&b, "scan.png", &after).status.success());
     assert!(!after.exists());
     let kept = outside.root.join("kept.png");
     assert!(download(&a, "scan.png", &kept).status.success());
     assert_eq!(std::fs::read(&kept).unwrap(), std::fs::read(&scan).unwrap());
+    let c = signed_in(server, PASSWORD, &secret_key);
+    assert_eq!(attachment_ids(&c), [resealed]);
+    let shared = outside.root.join("shared.png");
+    assert!(download(&c, "scan.png", &shared).status.success());
+    assert_eq!(
+        std::fs::read(&shared).unwrap(),
+        std::fs::read(&scan).unwrap()
+    );
 
     a.with_password(&["item", "rm", TITLE], "");
     a.with_password(&["item", "rm", TITLE, "--forever"], "");

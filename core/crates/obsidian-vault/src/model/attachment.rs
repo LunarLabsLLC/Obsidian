@@ -67,6 +67,15 @@ impl Attachment {
         Ok(attachment)
     }
 
+    pub fn rekeyed(&self, id: AttachmentId) -> Result<Self, VaultError> {
+        Ok(Self {
+            id,
+            key: Zeroizing::new(random_bytes()?),
+            nonce: random_bytes()?,
+            ..self.clone()
+        })
+    }
+
     #[cfg(test)]
     pub(crate) fn from_parts(
         id: AttachmentId,

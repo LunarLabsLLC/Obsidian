@@ -40,6 +40,7 @@ pub enum RecordEdit {
     Folder(Option<ItemId>),
     Attach(Attachment),
     Detach(AttachmentId),
+    Replace(AttachmentId, Attachment),
 }
 
 impl std::fmt::Debug for Revision {
@@ -217,25 +218,39 @@ impl Record {
                 if self.attachments.len() >= MAX_ATTACHMENTS {
                     return Err(VaultError::TooLarge);
                 }
-                match self
-                    .attachments
-                    .binary_search_by_key(&attachment.id().0, |kept| kept.id().0)
-                {
-                    Ok(_) => return Err(VaultError::InvalidField),
-                    Err(index) => self.attachments.insert(index, attachment),
-                }
+                self.insert_attachment(attachment)?;
             }
-            RecordEdit::Detach(id) => {
-                let index = self
-                    .attachments
-                    .iter()
-                    .position(|kept| kept.id() == id)
-                    .ok_or(VaultError::NotFound)?;
-                self.attachments.remove(index);
+            RecordEdit::Detach(id) => self.remove_attachment(id)?,
+            RecordEdit::Replace(old, attachment) => {
+                self.remove_attachment(old)?;
+                self.insert_attachment(attachment)?;
             }
         }
         self.touch(now);
         self.validate()
+    }
+
+    fn insert_attachment(&mut self, attachment: Attachment) -> Result<(), VaultError> {
+        match self
+            .attachments
+            .binary_search_by_key(&attachment.id().0, |kept| kept.id().0)
+        {
+            Ok(_) => Err(VaultError::InvalidField),
+            Err(index) => {
+                self.attachments.insert(index, attachment);
+                Ok(())
+            }
+        }
+    }
+
+    fn remove_attachment(&mut self, id: AttachmentId) -> Result<(), VaultError> {
+        let index = self
+            .attachments
+            .iter()
+            .position(|kept| kept.id() == id)
+            .ok_or(VaultError::NotFound)?;
+        self.attachments.remove(index);
+        Ok(())
     }
 
     pub(crate) fn restore_revision(&mut self, index: usize, now: u64) -> Result<(), VaultError> {

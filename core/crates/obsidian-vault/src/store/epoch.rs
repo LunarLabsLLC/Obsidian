@@ -449,7 +449,11 @@ impl VaultStore {
             &artifacts,
             Nonce::generate()?,
         )?;
-        self.apply(vec![Change::Slot(PENDING_ROTATION_SLOT, sealed)])
+        let mut changes = vec![Change::Slot(PENDING_ROTATION_SLOT, sealed)];
+        if let Some(device) = revoke {
+            changes.push(self.reseal_change(device)?);
+        }
+        self.apply(changes)
     }
 
     fn stage_epoch(

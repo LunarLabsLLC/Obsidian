@@ -115,6 +115,8 @@ Then `docker compose up -d`. With TLS as well, use `COMPOSE_PROFILES=postgres,tl
 
 Devices encrypt attachments before upload; the server stores only sealed parts, under `/data/attachments` by default. Each account has a storage quota shared by vault data and attachments: 1024 MiB unless `OBSIDIAN_DEFAULT_QUOTA_MB` in `.env` says otherwise, and a single file may be at most `OBSIDIAN_MAX_ATTACHMENT_MB` (100 MiB by default). The published image stores attachments on the data volume; S3-compatible storage needs a server built with `--features s3` (see [`README.md`](README.md)).
 
+When a device is revoked, the device that revoked it uploads each existing attachment again under a new key and then deletes the old parts, so for a while each file counts twice against the quota. Copies of the old parts in earlier backups or in S3 object versions stay readable with the keys the revoked device kept; delete those if that matters to you.
+
 Mail is off until you set `OBSIDIAN_SMTP_HOST` and `OBSIDIAN_SMTP_FROM` (plus `OBSIDIAN_SMTP_USERNAME` and `OBSIDIAN_SMTP_PASSWORD` if the relay needs a login). The server then mails an account's address when someone starts recovering that account. The mail holds no secrets or vault data.
 
 ## Back up and restore
