@@ -8,6 +8,7 @@ mod import;
 mod linked;
 mod platform;
 mod recovery;
+mod reseal;
 mod rotation;
 mod sign_in;
 mod sync;
@@ -58,6 +59,7 @@ use crate::registry::{
 use crate::store::account::{AccountState, Keyring, RecoveryPublic};
 use crate::store::identity::{Identity, StoredIdentity, store_from_cbor, store_to_cbor};
 use crate::store::recovery::{RecoveryBlob, RecoverySlot};
+pub use crate::store::reseal::{MAX_RESEAL_ATTEMPTS, ResealPlan, ResealSwap};
 pub use crate::store::rotation::{Rotation, RotationPassword, RotationRecovery};
 use crate::{
     AccountId, DeviceId, Folder, ItemId, PasswordSlot, PasswordTarget, Record, RecordContext,
@@ -86,7 +88,8 @@ const PENDING_IDENTITY_SLOT: &str = "pending-identity";
 const PENDING_VAULT_SLOT: &str = "pending-vault";
 const PENDING_ROTATION_SLOT: &str = "pending-rotation";
 const CARRIED_EPOCH_SLOT: &str = "epoch-blob";
-const BOUND_SLOTS: [&str; 18] = [
+const RESEAL_SLOT: &str = "attachment-reseal";
+const BOUND_SLOTS: [&str; 19] = [
     DEVICE_SLOT,
     PASSWORD_SLOT,
     ROOT_KEY_SLOT,
@@ -105,6 +108,7 @@ const BOUND_SLOTS: [&str; 18] = [
     PENDING_VAULT_SLOT,
     PENDING_ROTATION_SLOT,
     CARRIED_EPOCH_SLOT,
+    RESEAL_SLOT,
 ];
 const PERSONAL_NAME: &str = "Personal";
 const ENROLMENT_WINDOW: std::time::Duration = std::time::Duration::from_secs(300);

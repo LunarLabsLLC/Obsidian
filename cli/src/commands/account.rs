@@ -208,12 +208,14 @@ pub fn rotate_keys(
     }
     let epoch = store.epoch();
     if let Some(device) = revoke {
+        let resealed = super::attachment::reseal_linked(&mut store);
+        let note = resealed.note(false);
         return Ok(Reply::new(
             format!(
-                "Revoked device {} and replaced the account keys. The server refuses it from now on and your other devices stop trusting it on their next sync.\nRevocation cannot erase what that device already holds: items it synced before stay readable on it. Change any password you think it exposed.\n",
+                "Revoked device {} and replaced the account keys. The server refuses it from now on and your other devices stop trusting it on their next sync.\n{note}Revocation cannot erase what that device already holds: items it synced and attachments it downloaded before stay readable on it. Change any password you think it exposed.\n",
                 super::hex(device.0)
             ),
-            json!({"revoked": super::hex(device.0), "epoch": epoch, "copies_erased": false}),
+            json!({"revoked": super::hex(device.0), "epoch": epoch, "copies_erased": false, "attachments": resealed.json()}),
         ));
     }
     Ok(Reply::new(

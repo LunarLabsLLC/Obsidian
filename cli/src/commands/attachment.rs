@@ -3,6 +3,7 @@ use std::fs::File;
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::Path;
 
+use obsidian_crypto::Plaintext;
 use obsidian_sync::Client;
 use obsidian_sync::attachment::{
     AttachmentList, AttachmentStatus, PART_CHUNKS, create_request, delete_request,
@@ -10,8 +11,8 @@ use obsidian_sync::attachment::{
 };
 use obsidian_sync::session::{HttpRequest, Session, stamp};
 use obsidian_vault::{
-    Attachment, AttachmentId, CHUNK_LEN, ItemId, MAX_ATTACHMENT_LEN, MAX_ATTACHMENTS, RecordEdit,
-    VaultId, VaultStore,
+    Attachment, AttachmentId, CHUNK_LEN, ItemId, MAX_ATTACHMENT_LEN, MAX_ATTACHMENTS,
+    MAX_RESEAL_ATTEMPTS, RecordEdit, VaultId, VaultStore,
 };
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -55,6 +56,28 @@ fn status(
     )?)?)
 }
 
+fn reserve(
+    client: &Client,
+    store: &VaultStore,
+    http: &Http,
+    sealed: u64,
+) -> Result<AttachmentId, CliError> {
+    let reserved = AttachmentStatus::from_cbor(&send(
+        http,
+        &create_request(client, store, sealed, stamp()?)?,
+    )?)?;
+    if store.attachments_in_use().contains(&reserved.id) {
+        return Err(CliError::Server(
+            "the server reserved an attachment id this vault already uses".to_owned(),
+        ));
+    }
+    Ok(reserved.id)
+}
+
+fn damaged() -> CliError {
+    CliError::Damaged("the server sent a damaged attachment".to_owned())
+}
+
 fn pick<'a>(
     store: &'a VaultStore,
     vault: VaultId,
@@ -85,11 +108,15 @@ fn pick<'a>(
 }
 
 fn stop_after(uploaded: u64) -> Result<(), CliError> {
+    stop_at("OBSIDIAN_TEST_STOP_AFTER_PARTS", uploaded)
+}
+
+fn stop_at(variable: &str, reached: u64) -> Result<(), CliError> {
     #[cfg(debug_assertions)]
-    if std::env::var("OBSIDIAN_TEST_STOP_AFTER_PARTS").ok() == Some(uploaded.to_string()) {
+    if std::env::var(variable).ok() == Some(reached.to_string()) {
         return Err(CliError::Invalid("stopped for the test".to_owned()));
     }
-    let _ = uploaded;
+    let _ = (variable, reached);
     Ok(())
 }
 
@@ -162,12 +189,8 @@ pub fn attach(
     let attachment = match resumed.clone() {
         Some(attachment) => attachment,
         None => {
-            let sealed = obsidian_vault::sealed_len(size);
-            let reserved = AttachmentStatus::from_cbor(&send(
-                &http,
-                &create_request(&client, store, sealed, stamp()?)?,
-            )?)?;
-            let attachment = Attachment::new(reserved.id, &name, size, sha256, unix_now())?;
+            let reserved = reserve(&client, store, &http, obsidian_vault::sealed_len(size))?;
+            let attachment = Attachment::new(reserved, &name, size, sha256, unix_now())?;
             store.edit_item(vault, id, RecordEdit::Attach(attachment.clone()))?;
             attachment
         }
@@ -227,19 +250,22 @@ pub fn summaries(attachments: &[Attachment]) -> Vec<Value> {
         .collect()
 }
 
-fn write_out(
+fn read_parts(
     client: &Client,
     store: &VaultStore,
     http: &Http,
     attachment: &Attachment,
-    out: &mut File,
+    mut each: impl FnMut(u64, &[Plaintext]) -> Result<(), CliError>,
 ) -> Result<(), CliError> {
     let mut hasher = Sha256::new();
     let status = status(client, store, http, attachment.id())?;
-    if !status.complete() || status.size != attachment.sealed_len() {
+    if !status.complete() {
         return Err(CliError::Server(
             "the attachment has not finished uploading; run `obsidian item attach` again on the device that added it".to_owned(),
         ));
+    }
+    if status.size != attachment.sealed_len() {
+        return Err(damaged());
     }
     let sealed_chunk = obsidian_vault::SEALED_CHUNK_LEN;
     for part in 0..status.parts() {
@@ -248,21 +274,37 @@ fn write_out(
         let first = part * PART_CHUNKS;
         let expected = (attachment.chunks() - first).min(PART_CHUNKS) as usize * sealed_chunk;
         if sealed.len() != expected {
-            return Err(CliError::Server(
-                "the server sent a damaged attachment".to_owned(),
-            ));
+            return Err(damaged());
         }
-        for (index, chunk) in (first..).zip(sealed.chunks(sealed_chunk)) {
-            let plaintext = attachment.open_chunk(index, chunk)?;
+        let opened = (first..)
+            .zip(sealed.chunks(sealed_chunk))
+            .map(|(index, chunk)| attachment.open_chunk(index, chunk))
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|_| damaged())?;
+        for plaintext in &opened {
             hasher.update(plaintext.as_bytes());
-            out.write_all(plaintext.as_bytes())?;
         }
+        each(part, &opened)?;
     }
     if <[u8; 32]>::from(hasher.finalize()) != *attachment.sha256() {
-        return Err(CliError::Server(
-            "the server sent a damaged attachment".to_owned(),
-        ));
+        return Err(damaged());
     }
+    Ok(())
+}
+
+fn write_out(
+    client: &Client,
+    store: &VaultStore,
+    http: &Http,
+    attachment: &Attachment,
+    out: &mut File,
+) -> Result<(), CliError> {
+    read_parts(client, store, http, attachment, |_, opened| {
+        for plaintext in opened {
+            out.write_all(plaintext.as_bytes())?;
+        }
+        Ok(())
+    })?;
     out.sync_all()?;
     Ok(())
 }
@@ -349,4 +391,262 @@ pub fn sweep_unreferenced(
         0 => String::new(),
         removed => format!("Deleted {} no item uses.\n", count(removed, "attachment")),
     })
+}
+
+fn copy_resealed(
+    client: &Client,
+    store: &VaultStore,
+    http: &Http,
+    old: &Attachment,
+    new: &Attachment,
+    uploaded: &mut u64,
+) -> Result<(), CliError> {
+    read_parts(client, store, http, old, |part, opened| {
+        let mut sealed = Vec::new();
+        for (index, plaintext) in (part * PART_CHUNKS..).zip(opened) {
+            sealed.extend(new.seal_chunk(index, plaintext.as_bytes())?);
+        }
+        send(
+            http,
+            &upload_part_request(client, store, new.id(), part, &sealed, stamp()?)?,
+        )?;
+        *uploaded += 1;
+        stop_after(*uploaded)
+    })?;
+    read_parts(client, store, http, new, |_, _| Ok(()))
+}
+
+fn discard(client: &Client, store: &VaultStore, http: &Http, id: AttachmentId) {
+    let request = stamp()
+        .map_err(CliError::from)
+        .and_then(|stamp| Ok(delete_request(client, store, id, stamp)?));
+    if let Ok(request) = request {
+        let _ = send(http, &request);
+    }
+}
+
+fn complete_blobs(
+    client: &Client,
+    store: &VaultStore,
+    http: &Http,
+) -> Result<BTreeSet<AttachmentId>, CliError> {
+    let listed = AttachmentList::from_cbor(&send(http, &list_request(client, store, stamp()?)?)?)?;
+    Ok(listed
+        .attachments
+        .iter()
+        .filter(|summary| summary.complete)
+        .map(|summary| summary.id)
+        .collect())
+}
+
+fn retire(
+    client: &Client,
+    store: &mut VaultStore,
+    http: &Http,
+    old: AttachmentId,
+) -> Result<(), CliError> {
+    sweep(client, store, http, |id, _| id == old)?;
+    store.retire_reseal(old)?;
+    Ok(())
+}
+
+fn sync_swap(
+    client: &mut Client,
+    store: &mut VaultStore,
+    http: &Http,
+    swaps: u64,
+) -> Result<(), CliError> {
+    stop_at("OBSIDIAN_TEST_FAIL_SYNC_AFTER_SWAPS", swaps)?;
+    Session::new(http).sync(client, store)?;
+    Ok(())
+}
+
+#[derive(Debug, Default)]
+pub struct Resealed {
+    pub done: usize,
+    pub waiting: usize,
+    pub retrying: usize,
+    pub failed: usize,
+    pub lost: Vec<String>,
+    pub error: Option<String>,
+}
+
+impl Resealed {
+    fn stopped(error: &CliError) -> Self {
+        Self {
+            error: Some(error.to_string()),
+            ..Self::default()
+        }
+    }
+
+    pub fn json(&self) -> Value {
+        json!({"resealed": self.done, "pending": self.waiting, "retrying": self.retrying, "failed": self.failed, "lost": self.lost, "error": self.error})
+    }
+
+    pub fn note(&self, quiet: bool) -> String {
+        if quiet
+            && self.done == 0
+            && self.retrying == 0
+            && self.failed == 0
+            && self.lost.is_empty()
+            && self.error.is_none()
+        {
+            return String::new();
+        }
+        let mut note = String::new();
+        if self.done > 0 {
+            note.push_str(&format!(
+                "Re-encrypted {} under new keys.\n",
+                count(self.done, "attachment")
+            ));
+        }
+        if self.waiting > 0 {
+            note.push_str(&format!(
+                "{} not complete on the server yet; `obsidian sync` re-encrypts {} once complete.\n",
+                count(self.waiting, "attachment"),
+                if self.waiting == 1 { "it" } else { "them" }
+            ));
+        }
+        if self.retrying > 0 {
+            note.push_str(&format!(
+                "{} could not be re-encrypted this time; `obsidian sync` tries again, up to {MAX_RESEAL_ATTEMPTS} times.\n",
+                count(self.retrying, "attachment"),
+            ));
+        }
+        if self.failed > 0 {
+            note.push_str(&format!(
+                "{} could not be re-encrypted after {MAX_RESEAL_ATTEMPTS} tries and still open with the old key; detach those files and attach them again to replace it.\n",
+                count(self.failed, "attachment"),
+            ));
+        }
+        for name in &self.lost {
+            note.push_str(&format!(
+                "The re-encrypted copy of {name} is missing on the server and the old copy is no longer on the item; attach the file again.\n"
+            ));
+        }
+        if let Some(error) = &self.error {
+            note.push_str(&format!(
+                "Re-encrypting attachments stopped ({error}); run `obsidian sync` to try again.\n"
+            ));
+        }
+        note
+    }
+}
+
+fn settle(
+    client: &mut Client,
+    store: &mut VaultStore,
+    http: &Http,
+    (vault, item, old, new): (VaultId, ItemId, AttachmentId, AttachmentId),
+) -> Result<bool, CliError> {
+    if !complete_blobs(client, store, http)?.contains(&new) {
+        return Ok(false);
+    }
+    store.switch_reseal(vault, item, old)?;
+    Session::new(http).sync(client, store)?;
+    retire(client, store, http, old)?;
+    Ok(true)
+}
+
+fn copy_one(
+    client: &Client,
+    store: &mut VaultStore,
+    http: &Http,
+    (vault, item, old): (VaultId, ItemId, &Attachment),
+    uploaded: &mut u64,
+) -> Result<AttachmentId, CliError> {
+    let new = old.rekeyed(reserve(client, store, http, old.sealed_len())?)?;
+    let copied = copy_resealed(client, store, http, old, &new, uploaded)
+        .and_then(|()| Ok(store.reseal_attachment(vault, item, old.id(), new.clone())?));
+    if copied.is_err() {
+        discard(client, store, http, new.id());
+    }
+    copied.map(|()| new.id())
+}
+
+fn reseal(
+    client: &mut Client,
+    store: &mut VaultStore,
+    http: &Http,
+    outcome: &mut Resealed,
+) -> Result<(), CliError> {
+    let Some(plan) = store.reseal_plan()? else {
+        return Ok(());
+    };
+    for old in &plan.stale {
+        store.retire_reseal(*old)?;
+    }
+    let complete = complete_blobs(client, store, http)?;
+    let mut kept = Vec::new();
+    for swap in &plan.swapped {
+        if complete.contains(&swap.new) {
+            kept.push((swap.vault, swap.item, swap.old, swap.new));
+        } else if swap.holds_old {
+            store.abandon_reseal(swap.vault, swap.item, swap.old)?;
+        } else {
+            let name = store
+                .item(swap.vault, swap.item)?
+                .attachment(swap.new)
+                .map_or_else(|| super::hex(swap.new.0), |copy| copy.name().to_owned());
+            retire(client, store, http, swap.old)?;
+            outcome.lost.push(name);
+        }
+    }
+    if !plan.swapped.is_empty() {
+        Session::new(http).sync(client, store)?;
+    }
+    for swap in kept {
+        if settle(client, store, http, swap)? {
+            outcome.done += 1;
+        }
+    }
+    let mut uploaded = 0;
+    let mut swaps = 0;
+    for (vault, item, old) in &plan.due {
+        if !complete.contains(&old.id()) {
+            outcome.waiting += 1;
+            continue;
+        }
+        let new = match copy_one(client, store, http, (*vault, *item, old), &mut uploaded) {
+            Ok(new) => new,
+            Err(CliError::Damaged(_)) => {
+                if !store.reseal_failed(old.id())? {
+                    outcome.retrying += 1;
+                }
+                continue;
+            }
+            Err(error) => return Err(error),
+        };
+        swaps += 1;
+        sync_swap(client, store, http, swaps)?;
+        if settle(client, store, http, (*vault, *item, old.id(), new))? {
+            outcome.done += 1;
+        } else {
+            outcome.retrying += 1;
+        }
+    }
+    match store.finish_reseal() {
+        Ok(()) | Err(obsidian_vault::VaultError::Stale) => Ok(()),
+        Err(error) => Err(error.into()),
+    }
+}
+
+pub fn reseal_with(client: &mut Client, store: &mut VaultStore, http: &Http) -> Resealed {
+    let mut outcome = Resealed::default();
+    if let Err(error) = reseal(client, store, http, &mut outcome) {
+        outcome.error = Some(error.to_string());
+    }
+    outcome.failed = store
+        .reseal_plan()
+        .ok()
+        .flatten()
+        .map_or(0, |plan| plan.failed);
+    outcome
+}
+
+pub fn reseal_linked(store: &mut VaultStore) -> Resealed {
+    match linked(store) {
+        Ok((mut client, http)) => reseal_with(&mut client, store, &http),
+        Err(error) => Resealed::stopped(&error),
+    }
 }
