@@ -57,7 +57,7 @@ impl ExportKey {
     }
 }
 
-pub struct SessionKey(Zeroizing<[u8; SESSION_KEY_LEN]>);
+pub struct SessionKey(pub(crate) Zeroizing<[u8; SESSION_KEY_LEN]>);
 
 impl SessionKey {
     pub fn as_bytes(&self) -> &[u8; SESSION_KEY_LEN] {

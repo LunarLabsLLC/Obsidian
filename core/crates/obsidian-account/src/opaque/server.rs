@@ -1,9 +1,13 @@
+use hmac::{Hmac, KeyInit, Mac};
 use opaque_ke::{
     CredentialFinalization, CredentialRequest, RegistrationRequest, RegistrationUpload,
     ServerLogin, ServerLoginParameters, ServerRegistration, ServerSetup,
 };
 use rand_core::OsRng;
+use sha2::Sha256;
 use zeroize::Zeroizing;
+
+pub const DECOY_LABEL: &str = "obsidian/v1/login-decoy";
 
 use super::{AccountSuite, OPAQUE_CONTEXT, SessionKey, identifiers, protocol_error, take};
 use crate::{AccountError, AccountId};
@@ -24,6 +28,18 @@ impl OpaqueServer {
 
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, AccountError> {
         Ok(Self(deserialize_exact!(ServerSetup<AccountSuite>, bytes)))
+    }
+
+    pub fn decoy(&self, purpose: &str, input: &[u8]) -> [u8; 32] {
+        let setup = self.to_bytes();
+        let mut mac = <Hmac<Sha256> as KeyInit>::new_from_slice(&setup)
+            .expect("HMAC-SHA-256 accepts a key of any length");
+        mac.update(DECOY_LABEL.as_bytes());
+        mac.update(&[0]);
+        mac.update(purpose.as_bytes());
+        mac.update(&[0]);
+        mac.update(input);
+        mac.finalize().into_bytes().into()
     }
 
     pub fn registration_response(
