@@ -46,6 +46,8 @@ pub enum VaultError {
     PasswordChangeRequired,
     #[error("this store has to rotate keys before it can be uploaded")]
     RotationRequired,
+    #[error("this store syncs with a server; rotate its keys over sync")]
+    LinkedRotation,
     #[error("a vault store already exists at this path")]
     AlreadyExists,
     #[error("the vault storage failed")]

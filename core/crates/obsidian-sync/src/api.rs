@@ -601,6 +601,180 @@ impl CommitWriteRequest {
     }
 }
 
+pub const MAX_EPOCH_REQUEST_LEN: usize = 16 * 1024 * 1024;
+pub const MAX_EPOCH_BLOB_LEN: usize = 4096;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EpochVault {
+    pub vault: VaultId,
+    pub commit: Vec<u8>,
+    pub records: Vec<WireRecord>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EpochWriteRequest {
+    pub entries: Vec<Vec<u8>>,
+    pub blobs: Vec<(DeviceId, Vec<u8>)>,
+    pub recovery: Option<Vec<u8>>,
+    pub sign_in: Option<Vec<u8>>,
+    pub vaults: Vec<EpochVault>,
+}
+
+impl EpochWriteRequest {
+    pub fn to_cbor(&self) -> Result<Vec<u8>, SyncError> {
+        self.validate()?;
+        let bytes = encode(&WireEpochWriteRequest {
+            v: WIRE_VERSION,
+            entries: self.entries.iter().cloned().map(ByteBuf::from).collect(),
+            blobs: self
+                .blobs
+                .iter()
+                .map(|(device, blob)| WireEpochBlob {
+                    blob: ByteBuf::from(blob.clone()),
+                    device: ByteArray::new(device.0),
+                })
+                .collect(),
+            vaults: self
+                .vaults
+                .iter()
+                .map(|vault| WireEpochVault {
+                    vault: ByteArray::new(vault.vault.0),
+                    commit: ByteBuf::from(vault.commit.clone()),
+                    records: vault.records.iter().map(record_to_wire).collect(),
+                })
+                .collect(),
+            sign_in: self.sign_in.clone().map(ByteBuf::from),
+            recovery: self.recovery.clone().map(ByteBuf::from),
+        });
+        if bytes.len() > MAX_EPOCH_REQUEST_LEN {
+            return Err(SyncError::TooLarge);
+        }
+        Ok(bytes)
+    }
+
+    pub fn from_cbor(bytes: &[u8]) -> Result<Self, SyncError> {
+        let wire: WireEpochWriteRequest = decode_canonical(bytes, MAX_EPOCH_REQUEST_LEN)?;
+        if wire.v != WIRE_VERSION {
+            return Err(SyncError::UnsupportedVersion);
+        }
+        let vaults = wire
+            .vaults
+            .into_iter()
+            .map(|vault| {
+                Ok(EpochVault {
+                    vault: VaultId(vault.vault.into_array()),
+                    commit: vault.commit.into_vec(),
+                    records: vault
+                        .records
+                        .into_iter()
+                        .map(record_from_wire)
+                        .collect::<Result<Vec<_>, SyncError>>()?,
+                })
+            })
+            .collect::<Result<Vec<_>, SyncError>>()?;
+        let request = Self {
+            entries: wire.entries.into_iter().map(ByteBuf::into_vec).collect(),
+            blobs: wire
+                .blobs
+                .into_iter()
+                .map(|blob| (DeviceId(blob.device.into_array()), blob.blob.into_vec()))
+                .collect(),
+            recovery: wire.recovery.map(ByteBuf::into_vec),
+            sign_in: wire.sign_in.map(ByteBuf::into_vec),
+            vaults,
+        };
+        request.validate()?;
+        Ok(request)
+    }
+
+    fn validate(&self) -> Result<(), SyncError> {
+        validate_registry_entries(&self.entries, false)?;
+        if self.blobs.len() > MAX_DEVICES_PER_ACCOUNT || self.vaults.len() > MAX_VAULTS_PER_ACCOUNT
+        {
+            return Err(SyncError::TooLarge);
+        }
+        if !self.blobs.windows(2).all(|pair| pair[0].0 < pair[1].0)
+            || !self
+                .vaults
+                .windows(2)
+                .all(|pair| pair[0].vault < pair[1].vault)
+        {
+            return Err(SyncError::NonCanonical);
+        }
+        for blob in self
+            .blobs
+            .iter()
+            .map(|(_, blob)| blob)
+            .chain(&self.recovery)
+            .chain(&self.sign_in)
+        {
+            if blob.is_empty() {
+                return Err(SyncError::InvalidField);
+            }
+            if blob.len() > MAX_EPOCH_BLOB_LEN {
+                return Err(SyncError::TooLarge);
+            }
+        }
+        for vault in &self.vaults {
+            if vault.commit.is_empty() {
+                return Err(SyncError::InvalidField);
+            }
+            if vault.commit.len() > MAX_COMMIT_REQUEST_LEN {
+                return Err(SyncError::TooLarge);
+            }
+            validate_records(&vault.records)?;
+        }
+        Ok(())
+    }
+}
+
+pub type EpochWriteResponse = CommitWriteResponse;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EpochBlobResponse {
+    pub epoch: u64,
+    pub blob: Vec<u8>,
+    pub recovery: Option<Vec<u8>>,
+}
+
+impl EpochBlobResponse {
+    pub fn to_cbor(&self) -> Result<Vec<u8>, SyncError> {
+        self.validate()?;
+        Ok(encode(&WireEpochBlobResponse {
+            v: WIRE_VERSION,
+            blob: ByteBuf::from(self.blob.clone()),
+            epoch: self.epoch,
+            recovery: self.recovery.clone().map(ByteBuf::from),
+        }))
+    }
+
+    pub fn from_cbor(bytes: &[u8]) -> Result<Self, SyncError> {
+        let wire: WireEpochBlobResponse = decode_canonical(bytes, 4 * MAX_EPOCH_BLOB_LEN)?;
+        if wire.v != WIRE_VERSION {
+            return Err(SyncError::UnsupportedVersion);
+        }
+        let response = Self {
+            epoch: wire.epoch,
+            blob: wire.blob.into_vec(),
+            recovery: wire.recovery.map(ByteBuf::into_vec),
+        };
+        response.validate()?;
+        Ok(response)
+    }
+
+    fn validate(&self) -> Result<(), SyncError> {
+        for blob in std::iter::once(&self.blob).chain(&self.recovery) {
+            if blob.is_empty() {
+                return Err(SyncError::InvalidField);
+            }
+            if blob.len() > MAX_EPOCH_BLOB_LEN {
+                return Err(SyncError::TooLarge);
+            }
+        }
+        Ok(())
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UploadChunkRequest {
     pub history: Vec<Vec<u8>>,
@@ -1201,6 +1375,44 @@ struct WireHeadsResponse {
     vaults: Vec<WireVaultHead>,
     receipt: ByteBuf,
     registry: WireHeadRef,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WireEpochBlob {
+    blob: ByteBuf,
+    device: ByteArray<ID_LEN>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WireEpochVault {
+    vault: ByteArray<ID_LEN>,
+    commit: ByteBuf,
+    records: Vec<WireRecordItem>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WireEpochWriteRequest {
+    v: u64,
+    blobs: Vec<WireEpochBlob>,
+    vaults: Vec<WireEpochVault>,
+    entries: Vec<ByteBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    sign_in: Option<ByteBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    recovery: Option<ByteBuf>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WireEpochBlobResponse {
+    v: u64,
+    blob: ByteBuf,
+    epoch: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    recovery: Option<ByteBuf>,
 }
 
 #[derive(Serialize, Deserialize)]

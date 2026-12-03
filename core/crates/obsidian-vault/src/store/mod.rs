@@ -2,6 +2,7 @@ mod account;
 mod anchor;
 mod db;
 mod device;
+mod epoch;
 mod identity;
 mod linked;
 mod recovery;
@@ -9,6 +10,7 @@ mod rotation;
 mod sign_in;
 mod sync;
 
+pub use epoch::{PendingEpoch, StagedVault};
 pub use linked::{PendingIdentity, PreparedVault};
 pub use sign_in::{SignInIdentity, sign_in_identity_device};
 pub use sync::{SyncRecord, SyncRecordState, SyncScope, SyncSigner, SyncState};
@@ -76,7 +78,9 @@ const SYNC_SLOT: &str = "sync-checkpoint";
 const ROOT_KEY_SLOT: &str = "account-root";
 const PENDING_IDENTITY_SLOT: &str = "pending-identity";
 const PENDING_VAULT_SLOT: &str = "pending-vault";
-const BOUND_SLOTS: [&str; 16] = [
+const PENDING_ROTATION_SLOT: &str = "pending-rotation";
+const CARRIED_EPOCH_SLOT: &str = "epoch-blob";
+const BOUND_SLOTS: [&str; 18] = [
     DEVICE_SLOT,
     PASSWORD_SLOT,
     ROOT_KEY_SLOT,
@@ -93,6 +97,8 @@ const BOUND_SLOTS: [&str; 16] = [
     SYNC_SLOT,
     PENDING_IDENTITY_SLOT,
     PENDING_VAULT_SLOT,
+    PENDING_ROTATION_SLOT,
+    CARRIED_EPOCH_SLOT,
 ];
 const PERSONAL_NAME: &str = "Personal";
 const ENROLMENT_WINDOW: std::time::Duration = std::time::Duration::from_secs(300);
@@ -201,6 +207,7 @@ struct Opened {
     session: Option<Identity>,
     password_identity: Option<SubKey>,
     combined_slot: bool,
+    carried: Option<&'static str>,
 }
 
 #[derive(Default)]
@@ -452,7 +459,8 @@ impl VaultStore {
             ),
             Unlock::Password(_) | Unlock::Account(_) => (None, Some(Fallback::Password)),
         };
-        let opened = open_user_key(&connection, store, unlock)?;
+        let opened = open_user_key(&connection, store, &unlock)?;
+        let carried = opened.carried;
         let mut vault_store = Self::open_unlocked(
             connection,
             store,
@@ -488,6 +496,11 @@ impl VaultStore {
                 vault_store.read_only = Some(VaultError::NotEnrolled);
             }
             vault_store.finish_on_unlock(device_key, password, account)?;
+            if let Some(name) = carried
+                && vault_store.read_only.is_none()
+            {
+                vault_store.reseal_carried(name, &unlock)?;
+            }
         }
         if vault_store.needs_device_enrolment() {
             vault_store.enrolment_until = Some((
@@ -806,7 +819,7 @@ impl VaultStore {
             }
             _ => None,
         };
-        let opened = open_user_key(&self.connection, self.store, unlock)?;
+        let opened = open_user_key(&self.connection, self.store, &unlock)?;
         if opened.user_key.user_key_id() != self.user_key.user_key_id() {
             return Err(VaultError::Crypto(CryptoError::Decrypt));
         }
@@ -1963,7 +1976,8 @@ impl VaultStore {
         if let Some(error) = self.read_only {
             return Err(error);
         }
-        if self.account.slots.contains_key(PENDING_IDENTITY_SLOT)
+        if (self.account.slots.contains_key(PENDING_IDENTITY_SLOT)
+            || self.account.slots.contains_key(PENDING_ROTATION_SLOT))
             && changes.iter().any(|change| {
                 !matches!(
                     change,
@@ -3092,7 +3106,27 @@ pub(crate) fn open_vault_key(
 fn open_user_key(
     connection: &Connection,
     store: StoreId,
-    unlock: Unlock<'_>,
+    unlock: &Unlock<'_>,
+) -> Result<Opened, VaultError> {
+    let mut opened = open_credential_slot(connection, store, unlock)?;
+    if let Some(user_key) =
+        VaultStore::carried_user_key(connection, &opened.user_key, opened.session.as_ref())?
+    {
+        opened.user_key = user_key;
+        opened.carried = match unlock {
+            Unlock::Device(_) => Some(DEVICE_SLOT),
+            Unlock::Password(_) => Some(PASSWORD_SLOT),
+            Unlock::Account(_) => Some(ROOT_KEY_SLOT),
+            Unlock::RecoveryKey(_) => None,
+        };
+    }
+    Ok(opened)
+}
+
+fn open_credential_slot(
+    connection: &Connection,
+    store: StoreId,
+    unlock: &Unlock<'_>,
 ) -> Result<Opened, VaultError> {
     let required = |name| db::slot(connection, name)?.ok_or(VaultError::NotFound);
     let identity = || -> Result<DeviceId, VaultError> {
@@ -3101,7 +3135,7 @@ fn open_user_key(
     Ok(match unlock {
         Unlock::Device(device_key) => {
             let device = identity()?;
-            let keys = device::open_keys(device_key, device, store, &required(DEVICE_SLOT)?)?;
+            let keys = device::open_keys(*device_key, device, store, &required(DEVICE_SLOT)?)?;
             let combined_slot = keys.encryption.is_none();
             Opened {
                 user_key: keys.user_key,
@@ -3115,6 +3149,7 @@ fn open_user_key(
                 }),
                 password_identity: None,
                 combined_slot,
+                carried: None,
             }
         }
         Unlock::RecoveryKey(recovery_key) => Opened {
@@ -3122,6 +3157,7 @@ fn open_user_key(
             session: None,
             password_identity: None,
             combined_slot: false,
+            carried: None,
         },
         Unlock::Password(_) | Unlock::Account(_) => {
             let (user_key, identity_key) = match unlock {
@@ -3155,6 +3191,7 @@ fn open_user_key(
                 session,
                 password_identity: Some(identity_key),
                 combined_slot: false,
+                carried: None,
             }
         }
     })

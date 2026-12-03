@@ -7,12 +7,12 @@ use obsidian_crypto::{
 };
 use obsidian_sync::{
     AccountCreateRequest, AccountCreateResponse, CommitWriteRequest, CommitWriteResponse,
-    CommitsReadResponse, HeadRef, HeadsResponse, HttpMethod, JTI_LEN, MAX_INVITE_LEN,
-    MailboxCreateRequest, MailboxCreateResponse, MailboxKind, MailboxReadResponse,
-    PAIRING_BLOB_INFO, PAIRING_OFFLINE_SERVER, PAIRING_TRANSCRIPT_LABEL, PROOF_CLOCK_WINDOW_SECS,
-    PairingPayload, PairingQr, RECOVERY_PROOF_LABEL, REQUEST_PROOF_LABEL, ReceiptVault,
-    RecoveryProof, RegistryAppendRequest, RegistryAppendResponse, RegistryResponse, RequestProof,
-    SealedPairingPayload, ServerInfo, ServerLimits, ServerReceipt, SignupMode,
+    CommitsReadResponse, EpochBlobResponse, EpochVault, EpochWriteRequest, HeadRef, HeadsResponse,
+    HttpMethod, JTI_LEN, MAX_INVITE_LEN, MailboxCreateRequest, MailboxCreateResponse, MailboxKind,
+    MailboxReadResponse, PAIRING_BLOB_INFO, PAIRING_OFFLINE_SERVER, PAIRING_TRANSCRIPT_LABEL,
+    PROOF_CLOCK_WINDOW_SECS, PairingPayload, PairingQr, RECOVERY_PROOF_LABEL, REQUEST_PROOF_LABEL,
+    ReceiptVault, RecoveryProof, RegistryAppendRequest, RegistryAppendResponse, RegistryResponse,
+    RequestProof, SealedPairingPayload, ServerInfo, ServerLimits, ServerReceipt, SignupMode,
     SnapshotPageResponse, SyncError, SyncErrorBody, SyncErrorCode, UploadChunkRequest,
     UploadCreateResponse, VaultHead, VaultPin, WIRE_VERSION, WireRecord, WireRecordState, cbor,
     pairing_aad, pairing_transcript_hash, pairing_verification_code,
@@ -1518,6 +1518,22 @@ fn render_api() -> Value {
     let mb_read_resp = MailboxReadResponse {
         blob: vec![0xfe; 48],
     };
+    let epoch_write = EpochWriteRequest {
+        entries: vec![entry_bytes.clone()],
+        blobs: vec![(DEVICE, vec![0xb1; 24]), (OTHER_DEVICE, vec![0xb2; 24])],
+        recovery: Some(vec![0xb3; 24]),
+        sign_in: Some(vec![0xb4; 24]),
+        vaults: vec![EpochVault {
+            vault: VAULT_A,
+            commit: commit_bytes.clone(),
+            records: sample_wire_records(),
+        }],
+    };
+    let epoch_blob_resp = EpochBlobResponse {
+        epoch: 5,
+        blob: vec![0xb1; 24],
+        recovery: Some(vec![0xb3; 24]),
+    };
     let err_gone = SyncErrorBody {
         error: SyncErrorCode::AccountGone,
         head: None,
@@ -1692,6 +1708,37 @@ fn render_api() -> Value {
                 "registry_hex": [&entry_hex],
             },
             "cbor_hex": hex::encode(commit_write_vault.to_cbor().unwrap()),
+        }),
+        json!({
+            "name": "epoch write request",
+            "type": "epoch_write_request",
+            "fields": {
+                "v": 1,
+                "entries_hex": [&entry_hex],
+                "blobs": [
+                    {"device_hex": hex::encode(DEVICE.0), "blob_hex": hex::encode([0xb1u8; 24])},
+                    {"device_hex": hex::encode(OTHER_DEVICE.0), "blob_hex": hex::encode([0xb2u8; 24])},
+                ],
+                "recovery_hex": hex::encode([0xb3u8; 24]),
+                "sign_in_hex": hex::encode([0xb4u8; 24]),
+                "vaults": [{
+                    "vault_hex": hex::encode(VAULT_A.0),
+                    "commit_hex": &commit_hex,
+                    "records": wire_records_json(),
+                }],
+            },
+            "cbor_hex": hex::encode(epoch_write.to_cbor().unwrap()),
+        }),
+        json!({
+            "name": "epoch blob response",
+            "type": "epoch_blob_response",
+            "fields": {
+                "v": 1,
+                "epoch": 5,
+                "blob_hex": hex::encode([0xb1u8; 24]),
+                "recovery_hex": hex::encode([0xb3u8; 24]),
+            },
+            "cbor_hex": hex::encode(epoch_blob_resp.to_cbor().unwrap()),
         }),
         json!({
             "name": "commit write response",
@@ -2248,6 +2295,8 @@ fn decode_api_message(kind: &str, bytes: &[u8]) -> Result<Vec<u8>, SyncError> {
         "commits_read_response" => CommitsReadResponse::from_cbor(bytes)?.to_cbor(),
         "commit_write_request" => CommitWriteRequest::from_cbor(bytes)?.to_cbor(),
         "commit_write_response" => CommitWriteResponse::from_cbor(bytes)?.to_cbor(),
+        "epoch_write_request" => EpochWriteRequest::from_cbor(bytes)?.to_cbor(),
+        "epoch_blob_response" => EpochBlobResponse::from_cbor(bytes)?.to_cbor(),
         "snapshot_page_response" => SnapshotPageResponse::from_cbor(bytes)?.to_cbor(),
         "mailbox_create_request" => MailboxCreateRequest::from_cbor(bytes)?.to_cbor(),
         "mailbox_create_response" => Ok(MailboxCreateResponse::from_cbor(bytes)?.to_cbor()),

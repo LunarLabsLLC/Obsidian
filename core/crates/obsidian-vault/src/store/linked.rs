@@ -124,7 +124,7 @@ pub(crate) fn open_pending_identity(
 }
 
 impl VaultStore {
-    fn linked_state(&self, state: &SyncState) -> Result<(), VaultError> {
+    pub(super) fn linked_state(&self, state: &SyncState) -> Result<(), VaultError> {
         let local = self.sync_state()?;
         if self.linked_server().is_none()
             || local.registry_head() != state.registry_head()

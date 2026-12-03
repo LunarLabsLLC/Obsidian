@@ -1,12 +1,14 @@
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use obsidian_crypto::{DeviceWrappingKey, random_bytes};
-use obsidian_vault::{AccountCredential, SyncState, Unlock, VaultId, VaultStore};
+use obsidian_vault::{
+    AccountCredential, DeviceId, Rotation, SyncState, Unlock, VaultId, VaultStore,
+};
 
 use crate::{
-    Client, ClientRequest, CommitsReadResponse, HttpMethod, IdentityRotation, PendingPairing,
-    PushOutcome, RegistryResponse, RequestProof, RequestStamp, ServerReceipt, SnapshotPageResponse,
-    SyncError, SyncErrorBody, SyncErrorCode, VaultCreate, VerifiedPairing,
+    Client, ClientRequest, CommitsReadResponse, EpochRotation, HttpMethod, IdentityRotation,
+    PendingPairing, PushOutcome, RegistryResponse, RequestProof, RequestStamp, ServerReceipt,
+    SnapshotPageResponse, SyncError, SyncErrorBody, SyncErrorCode, VaultCreate, VerifiedPairing,
 };
 
 pub const PROOF_HEADER: &str = "obsidian-proof";
@@ -230,6 +232,10 @@ impl<T: Transport> Session<T> {
             let body = self.expect_ok(HttpRequest::from_client(&request))?;
             pull.accept_registry(&request, &body)?;
         }
+        if let Some(request) = pull.epoch(&signer, stamp()?)? {
+            let body = self.expect_ok(HttpRequest::from_client(&request))?;
+            pull.accept_epoch(&request, &body)?;
+        }
         let vaults: Vec<VaultId> = pull.vault_ids().collect();
         for vault in vaults {
             while let Some(request) = pull.vault(&signer, vault, stamp()?)? {
@@ -379,6 +385,67 @@ impl<T: Transport> Session<T> {
         device_key: Option<&dyn DeviceWrappingKey>,
     ) -> Result<(), SessionError> {
         store.complete_identity_rotation(Unlock::Account(credential), device_key)?;
+        *client = Client::open(store)?;
+        self.pull(client, store)
+    }
+}
+
+impl<T: Transport> Session<T> {
+    pub fn resume_key_rotation(
+        &mut self,
+        client: &mut Client,
+        store: &mut VaultStore,
+        rotation: Rotation<'_>,
+    ) -> Result<bool, SessionError> {
+        let Some(pending) = store.pending_linked_epoch()? else {
+            return Ok(false);
+        };
+        let response = self.send(EpochRotation::probe(client, &pending, stamp()?)?)?;
+        if EpochRotation::landed(&pending, response.status, &response.body)? {
+            self.complete_key_rotation(client, store, rotation)?;
+            return Ok(true);
+        }
+        store.discard_linked_epoch()?;
+        Ok(false)
+    }
+
+    pub fn rotate_keys(
+        &mut self,
+        client: &mut Client,
+        store: &mut VaultStore,
+        rotation: Rotation<'_>,
+        sign_in: Option<DeviceId>,
+    ) -> Result<(), SessionError> {
+        if self.resume_key_rotation(client, store, rotation)? {
+            return Ok(());
+        }
+        for _ in 0..MAX_SYNC_ATTEMPTS {
+            self.sync(client, store)?;
+            let prepared = EpochRotation::prepare(client, store, rotation, sign_in, stamp()?)?;
+            let response = self.send(HttpRequest::from_client(prepared.request()))?;
+            match response.status {
+                200 | 201 => {
+                    prepared.accept(client, &response.body)?;
+                    return self.complete_key_rotation(client, store, rotation);
+                }
+                409 => store.discard_linked_epoch()?,
+                status if status >= 500 => return Err(refused(&response)),
+                _ => {
+                    store.discard_linked_epoch()?;
+                    return Err(refused(&response));
+                }
+            }
+        }
+        Err(SessionError::Contended)
+    }
+
+    fn complete_key_rotation(
+        &mut self,
+        client: &mut Client,
+        store: &mut VaultStore,
+        rotation: Rotation<'_>,
+    ) -> Result<(), SessionError> {
+        store.complete_linked_epoch(rotation)?;
         *client = Client::open(store)?;
         self.pull(client, store)
     }

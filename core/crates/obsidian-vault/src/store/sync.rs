@@ -65,7 +65,11 @@ impl SyncRecord {
         }
     }
 
-    fn persist(&self, connection: &Connection, vault: VaultId) -> Result<(), VaultError> {
+    pub(super) fn persist(
+        &self,
+        connection: &Connection,
+        vault: VaultId,
+    ) -> Result<(), VaultError> {
         match &self.state {
             SyncRecordState::Live {
                 wrapped_key,
@@ -89,8 +93,8 @@ impl SyncRecord {
 
 #[derive(Clone)]
 pub(super) struct SyncVault {
-    head: Commit,
-    records: BTreeMap<ItemId, SyncRecord>,
+    pub(super) head: Commit,
+    pub(super) records: BTreeMap<ItemId, SyncRecord>,
 }
 
 #[derive(Clone)]
@@ -104,6 +108,7 @@ pub struct SyncState {
     pub(super) registry_receipt: Option<Receipt>,
     pub(super) receipts: BTreeMap<VaultId, Receipt>,
     pub(super) received: BTreeMap<VaultId, Vec<Commit>>,
+    pub(super) epoch_blob: Option<(Vec<u8>, Option<Vec<u8>>)>,
 }
 
 impl VaultStore {
@@ -192,6 +197,7 @@ impl VaultStore {
             registry_receipt: None,
             receipts: BTreeMap::new(),
             received: BTreeMap::new(),
+            epoch_blob: None,
         })
     }
 
@@ -438,6 +444,7 @@ impl SyncState {
             registry_receipt: None,
             receipts: BTreeMap::new(),
             received: BTreeMap::new(),
+            epoch_blob: None,
         })
     }
 
@@ -490,8 +497,10 @@ impl SyncState {
                 EntryKind::VaultAdd { .. }
                     | EntryKind::VaultDelete { .. }
                     | EntryKind::ReplaceDevice { .. }
+                    | EntryKind::RevokeDevice { .. }
+                    | EntryKind::Epoch { .. }
                     | EntryKind::AddDevice {
-                        via: Via::Pairing | Via::PasswordCredential,
+                        via: Via::Pairing | Via::PasswordCredential | Via::DeviceCredential,
                         ..
                     }
             )
@@ -808,12 +817,10 @@ impl SyncState {
             .map(|record| (record.item, record.leaf()))
             .collect();
         let mut changed = BTreeSet::new();
+        let mut unknown = BTreeSet::new();
         for commit in &commits {
             let header = commit.header();
-            if header.vault != vault
-                || header.kind != *kind
-                || header.epoch != self.registry.epoch()
-                || header.rekey
+            if header.vault != vault || header.kind != *kind || header.epoch > self.registry.epoch()
             {
                 return Err(VaultError::InvalidField);
             }
@@ -831,7 +838,16 @@ impl SyncState {
                     return Err(VaultError::Tampered);
                 }
             }
+            if header.rekey {
+                unknown = leaves
+                    .values()
+                    .filter(|leaf| leaf.live.is_some())
+                    .map(|leaf| leaf.item)
+                    .collect();
+                changed.retain(|item| !unknown.contains(item));
+            }
             for change in &header.changes {
+                unknown.remove(&change.item);
                 let before = leaves.get(&change.item);
                 let version = before.map_or(0, |leaf| leaf.version);
                 if change.base != version
@@ -850,20 +866,35 @@ impl SyncState {
                 );
                 changed.insert(change.item);
             }
-            verify_records(vault, commit, leaves.values().copied())?;
+            if unknown.is_empty() {
+                verify_records(vault, commit, leaves.values().copied())?;
+            }
             head = Some(commit);
         }
         let head = head.ok_or(VaultError::Rollback)?;
+        if head.header().epoch != self.registry.epoch() {
+            return Err(VaultError::RotationRequired);
+        }
         let mut received = BTreeMap::new();
         for record in records {
-            if !changed.remove(&record.item) || leaves.get(&record.item) != Some(&record.leaf()) {
+            if unknown.remove(&record.item) {
+                if leaves.get(&record.item).map(|leaf| leaf.version) != Some(record.version)
+                    || record.leaf().live.is_none()
+                {
+                    return Err(VaultError::Tampered);
+                }
+                leaves.insert(record.item, record.leaf());
+            } else if !changed.remove(&record.item)
+                || leaves.get(&record.item) != Some(&record.leaf())
+            {
                 return Err(VaultError::Tampered);
             }
             received.insert(record.item, record);
         }
-        if !changed.is_empty() {
+        if !changed.is_empty() || !unknown.is_empty() {
             return Err(VaultError::Tampered);
         }
+        verify_records(vault, head, leaves.values().copied())?;
         let mut records = previous
             .map(|state| state.records.clone())
             .unwrap_or_default();
@@ -1193,6 +1224,7 @@ impl VaultStore {
         }
         next.checkpoint = Some(sha256(&bytes));
         next.received.clear();
+        next.epoch_blob = None;
         *state = next;
         self.remember_owed_anchor()?;
         self.publish_anchor()
@@ -1216,13 +1248,57 @@ impl VaultStore {
         acknowledged: &BTreeSet<VaultId>,
         checkpoint: (&[u8], u64),
     ) -> Result<(), VaultError> {
+        let mut previous = None;
+        let written = self.write_sync_adopting(
+            base,
+            local,
+            next,
+            scope,
+            acknowledged,
+            checkpoint,
+            &mut previous,
+        );
+        if written.is_err()
+            && let Some((user_key, keyring)) = previous
+        {
+            self.user_key = user_key;
+            self.keyring = keyring;
+        }
+        written
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn write_sync_adopting(
+        &mut self,
+        base: &SyncState,
+        local: &SyncState,
+        next: &SyncState,
+        scope: SyncScope,
+        acknowledged: &BTreeSet<VaultId>,
+        checkpoint: (&[u8], u64),
+        previous: &mut Option<(SymmetricKey, Keyring)>,
+    ) -> Result<(), VaultError> {
         let (bytes, authenticated) = checkpoint;
+        if self.account.slots.contains_key(PENDING_ROTATION_SLOT) {
+            return Err(VaultError::RotationRequired);
+        }
         let tx = rusqlite::Transaction::new_unchecked(
             &self.connection,
             rusqlite::TransactionBehavior::Immediate,
         )?;
         if db::slot(&tx, ACCOUNT_SLOT)? != self.account_slot {
             return Err(VaultError::Stale);
+        }
+        if next.registry.epoch() != self.registry.epoch() {
+            if !matches!(scope, SyncScope::Pull) {
+                return Err(VaultError::RotationRequired);
+            }
+            if let Some((user_key, keyring)) = self.adopt_received_epoch(&tx, next)? {
+                *previous = Some((
+                    std::mem::replace(&mut self.user_key, user_key),
+                    std::mem::replace(&mut self.keyring, keyring),
+                ));
+            }
         }
         let mut account = self.account.clone();
         let mut installs = BTreeMap::new();
@@ -1241,6 +1317,7 @@ impl VaultStore {
                 db::put_registry(&tx, seq, entry)?;
             }
             account.registry = registry.head();
+            account.epoch = registry.epoch();
             account.adopt_server(&registry);
         }
         if matches!(scope, SyncScope::Pull) {
@@ -1276,6 +1353,7 @@ impl VaultStore {
                 if local_head == Some(next_head)
                     || (base_head == Some(next_head)
                         && local_head.is_some_and(|head| head.0 <= next_head.0.saturating_add(1)))
+                    || self.holds_chain(&tx, id, commits)?
                 {
                     continue;
                 }
@@ -1428,6 +1506,9 @@ impl VaultStore {
                     remote.tombstones.insert(record.item, record.version);
                 }
             }
+        }
+        if let Some(pinned) = base.vaults.get(&id) {
+            self.verify_received_rekeys(pinned, vault, commits, &remote.key, previous)?;
         }
         let Some(pinned) = base.vaults.get(&id) else {
             return Ok(SyncInstall {

@@ -469,6 +469,20 @@ pub(crate) fn commits(connection: &Connection, vault: VaultId) -> Result<Vec<Vec
     )
 }
 
+pub(crate) fn commit_at(
+    connection: &Connection,
+    vault: VaultId,
+    seq: u64,
+) -> Result<Option<Vec<u8>>, VaultError> {
+    Ok(connection
+        .query_row(
+            "SELECT data FROM commits WHERE vault_id = ?1 AND seq = ?2",
+            params![vault.0, to_sql(seq)?],
+            |row| row.get(0),
+        )
+        .optional()?)
+}
+
 pub(crate) fn put_commit(
     connection: &Connection,
     vault: VaultId,
