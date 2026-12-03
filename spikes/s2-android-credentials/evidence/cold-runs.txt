@@ -1,0 +1,90 @@
+== GET PASSKEY 1
+beginGet-mem   Native Heap     1905     1816        0        0     6220    12752     5546     2129
+beginGet-mem            TOTAL PSS:    11809            TOTAL RSS:   116212      TOTAL SWAP (KB):        0
+after-mem            TOTAL PSS:    13434            TOTAL RSS:   127976      TOTAL SWAP (KB):        0
+provider onCreate sinceProcessStart ms=15
+core unlock ms=27 sinceProcessStart ms=45
+provider beginGet answered sinceProcessStart ms=49
+client passkey in ms=4471
+signature valid=true challenge ok=true rpIdHash ok=true
+flags=0x19
+== GET PASSKEY 2
+beginGet-mem   Native Heap     1965     1872        0        0     6256    12752     5547     2178
+beginGet-mem            TOTAL PSS:    11725            TOTAL RSS:   115516      TOTAL SWAP (KB):        0
+after-mem            TOTAL PSS:    12296            TOTAL RSS:   126680      TOTAL SWAP (KB):        0
+provider onCreate sinceProcessStart ms=10
+core unlock ms=14 sinceProcessStart ms=26
+provider beginGet answered sinceProcessStart ms=28
+client passkey in ms=4395
+signature valid=true challenge ok=true rpIdHash ok=true
+flags=0x19
+== GET PASSKEY 3
+beginGet-mem   Native Heap     1897     1808        0        0     6216    12752     5547     2129
+beginGet-mem            TOTAL PSS:    11691            TOTAL RSS:   115508      TOTAL SWAP (KB):        0
+after-mem            TOTAL PSS:    12332            TOTAL RSS:   126728      TOTAL SWAP (KB):        0
+provider onCreate sinceProcessStart ms=8
+core unlock ms=16 sinceProcessStart ms=25
+provider beginGet answered sinceProcessStart ms=27
+client passkey in ms=4315
+signature valid=true challenge ok=true rpIdHash ok=true
+flags=0x19
+== GET PASSKEY 4
+beginGet-mem   Native Heap     1963     1868        0        0     6256    12752     5547     2178
+beginGet-mem            TOTAL PSS:    11717            TOTAL RSS:   115504      TOTAL SWAP (KB):        0
+after-mem            TOTAL PSS:    12283            TOTAL RSS:   126668      TOTAL SWAP (KB):        0
+provider onCreate sinceProcessStart ms=7
+core unlock ms=17 sinceProcessStart ms=26
+provider beginGet answered sinceProcessStart ms=28
+client passkey in ms=4391
+signature valid=true challenge ok=true rpIdHash ok=true
+flags=0x19
+== GET PASSKEY 5
+beginGet-mem   Native Heap     1904     1816        0        0     6216    12752     5547     2129
+beginGet-mem            TOTAL PSS:    11655            TOTAL RSS:   115528      TOTAL SWAP (KB):        0
+after-mem            TOTAL PSS:    12270            TOTAL RSS:   126720      TOTAL SWAP (KB):        0
+provider onCreate sinceProcessStart ms=8
+core unlock ms=21 sinceProcessStart ms=34
+provider beginGet answered sinceProcessStart ms=37
+client passkey in ms=4387
+signature valid=true challenge ok=true rpIdHash ok=true
+flags=0x19
+== GET PASSWORD 1
+beginGet-mem   Native Heap     1904     1816        0        0     6216    12752     5547     2129
+beginGet-mem            TOTAL PSS:    11619            TOTAL RSS:   115464      TOTAL SWAP (KB):        0
+after-mem            TOTAL PSS:    12235            TOTAL RSS:   125176      TOTAL SWAP (KB):        0
+provider onCreate sinceProcessStart ms=8
+core unlock ms=17 sinceProcessStart ms=26
+provider beginGet answered sinceProcessStart ms=27
+client password in ms=4383 id=s2.tester@example.test passwordLength=20
+== GET PASSWORD 2
+beginGet-mem   Native Heap     1904     1816        0        0     6216    12752     5547     2129
+beginGet-mem            TOTAL PSS:    11679            TOTAL RSS:   115528      TOTAL SWAP (KB):        0
+after-mem            TOTAL PSS:    12295            TOTAL RSS:   125232      TOTAL SWAP (KB):        0
+provider onCreate sinceProcessStart ms=7
+core unlock ms=15 sinceProcessStart ms=26
+provider beginGet answered sinceProcessStart ms=27
+client password in ms=4356 id=s2.tester@example.test passwordLength=20
+== GET PASSWORD 3
+beginGet-mem   Native Heap     1963     1868        0        0     6256    12752     5547     2178
+beginGet-mem            TOTAL PSS:    11698            TOTAL RSS:   115532      TOTAL SWAP (KB):        0
+after-mem            TOTAL PSS:    12280            TOTAL RSS:   125228      TOTAL SWAP (KB):        0
+provider onCreate sinceProcessStart ms=10
+core unlock ms=21 sinceProcessStart ms=33
+provider beginGet answered sinceProcessStart ms=36
+client password in ms=4331 id=s2.tester@example.test passwordLength=20
+== GET PASSWORD 4
+beginGet-mem   Native Heap     1908     1820        0        0     6216    12752     5547     2129
+beginGet-mem            TOTAL PSS:    11755            TOTAL RSS:   115596      TOTAL SWAP (KB):        0
+after-mem            TOTAL PSS:    12375            TOTAL RSS:   125304      TOTAL SWAP (KB):        0
+provider onCreate sinceProcessStart ms=7
+core unlock ms=15 sinceProcessStart ms=28
+provider beginGet answered sinceProcessStart ms=31
+client password in ms=4349 id=s2.tester@example.test passwordLength=20
+== GET PASSWORD 5
+beginGet-mem   Native Heap     2015     1872        0        0     6264    12752     5556     2169
+beginGet-mem            TOTAL PSS:    12592            TOTAL RSS:   115636      TOTAL SWAP (KB):        0
+after-mem            TOTAL PSS:    13256            TOTAL RSS:   125328      TOTAL SWAP (KB):        0
+provider onCreate sinceProcessStart ms=48
+core unlock ms=66 sinceProcessStart ms=126
+provider beginGet answered sinceProcessStart ms=137
+client password in ms=4301 id=s2.tester@example.test passwordLength=20
