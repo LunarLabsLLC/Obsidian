@@ -66,3 +66,37 @@ def oklab_of(h, cvd=None):
 def delta_e(a, b, cvd=None):
     x, y = oklab_of(a, cvd), oklab_of(b, cvd)
     return math.sqrt(sum((p - q)**2 for p, q in zip(x, y)))
+
+def oklch_of(h):
+    L, a, b = oklab_of(h)
+    return L, math.hypot(a, b), math.degrees(math.atan2(b, a)) % 360
+
+def accent_fit(pick, theme, rules):
+    L0, C, hue = oklch_of(pick)
+    low, high = rules["search"]["range"]
+    hover, pressed = rules["derives"]["accent.hover"], rules["derives"]["accent.pressed"]
+    def at(L):
+        trio = [oklch_hex(max(0.0, min(1.0, L + d["lightness"])), C*d["chroma"], hue) for d in ({"lightness": 0, "chroma": 1}, hover, pressed)]
+        label = max((theme["text.on-accent"], theme["text.primary"]), key=lambda c: contrast(c, trio[0]))
+        failed = []
+        for g in rules["guards"]:
+            if "minDeltaE" in g:
+                near = min(theme["solids"], key=lambda s: delta_e(trio[0], theme["solids"][s]))
+                if delta_e(trio[0], theme["solids"][near]) < g["minDeltaE"]: failed.append((g["id"], near))
+            else:
+                fgs = trio[:1] if g["fg"] != "text.on-accent" else [label]
+                bgs = trio if g["fg"] == "text.on-accent" else [theme[k] for k in g["bg"]]
+                if min(contrast(f, b) for f in fgs for b in bgs) < g["min"]: failed.append((g["id"], None))
+        return trio, label, failed
+    first = at(L0)
+    if not first[2]:
+        return {"outcome": "used", "accent": first[0], "label": first[1], "shift": 0.0}
+    toward = 1 if theme["polarity"] == "dark" else -1
+    for k in range(1, round(rules["search"]["maxShift"]/rules["search"]["step"]) + 1):
+        for sign in (toward, -toward):
+            L = L0 + sign*k*rules["search"]["step"]
+            if low <= L <= high:
+                trio, label, failed = at(L)
+                if not failed:
+                    return {"outcome": "adjusted", "accent": trio, "label": label, "shift": round(L - L0, 2)}
+    return {"outcome": "refused", "failed": first[2]}
