@@ -4,6 +4,7 @@ pub mod error;
 mod mailbox;
 pub mod proof;
 pub(crate) mod receipt;
+mod recovery;
 mod registry;
 mod vault;
 
@@ -28,6 +29,8 @@ pub fn routes(state: &AppState) -> Router<AppState> {
         .route("/v1/epochs/{epoch}", get(epoch::read))
         .route("/v1/mailboxes", post(mailbox::create))
         .route("/v1/mailboxes/{id}", delete(mailbox::delete))
+        .route("/v1/recovery/claims", get(recovery::list))
+        .route("/v1/recovery/claims/{id}", delete(recovery::cancel))
         .route(
             "/v1/sign-in",
             post(crate::auth::opaque::store_sign_in_identity),
@@ -48,6 +51,8 @@ pub fn routes(state: &AppState) -> Router<AppState> {
     Router::new()
         .route("/v1/info", get(account::info))
         .route("/v1/mailboxes/{id}", get(mailbox::read))
+        .route("/v1/recovery/claims", post(recovery::start))
+        .route("/v1/recovery/claims/{id}/release", post(recovery::release))
         .merge(signed)
         .merge(rotation)
         .merge(enrolled)

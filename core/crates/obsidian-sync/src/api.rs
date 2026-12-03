@@ -628,6 +628,7 @@ pub struct EpochWriteRequest {
     pub entries: Vec<Vec<u8>>,
     pub blobs: Vec<(DeviceId, Vec<u8>)>,
     pub recovery: Option<Vec<u8>>,
+    pub account_recovery: Option<Vec<u8>>,
     pub sign_in: Option<Vec<u8>>,
     pub vaults: Vec<EpochVault>,
 }
@@ -657,6 +658,7 @@ impl EpochWriteRequest {
                 .collect(),
             sign_in: self.sign_in.clone().map(ByteBuf::from),
             recovery: self.recovery.clone().map(ByteBuf::from),
+            account_recovery: self.account_recovery.clone().map(ByteBuf::from),
         });
         if bytes.len() > MAX_EPOCH_REQUEST_LEN {
             return Err(SyncError::TooLarge);
@@ -692,6 +694,7 @@ impl EpochWriteRequest {
                 .map(|blob| (DeviceId(blob.device.into_array()), blob.blob.into_vec()))
                 .collect(),
             recovery: wire.recovery.map(ByteBuf::into_vec),
+            account_recovery: wire.account_recovery.map(ByteBuf::into_vec),
             sign_in: wire.sign_in.map(ByteBuf::into_vec),
             vaults,
         };
@@ -718,6 +721,7 @@ impl EpochWriteRequest {
             .iter()
             .map(|(_, blob)| blob)
             .chain(&self.recovery)
+            .chain(&self.account_recovery)
             .chain(&self.sign_in)
         {
             if blob.is_empty() {
@@ -1417,6 +1421,8 @@ struct WireEpochWriteRequest {
     sign_in: Option<ByteBuf>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     recovery: Option<ByteBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    account_recovery: Option<ByteBuf>,
 }
 
 #[derive(Serialize, Deserialize)]

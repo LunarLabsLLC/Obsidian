@@ -2,7 +2,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use obsidian_crypto::{DeviceWrappingKey, random_bytes};
 use obsidian_vault::{
-    AccountCredential, DeviceId, Rotation, SyncState, Unlock, VaultId, VaultStore,
+    AccountCredential, DeviceId, Rotation, SyncState, Unlock, VaultId, VaultStore, Via,
 };
 
 use crate::{
@@ -38,6 +38,18 @@ impl HttpRequest {
             url: request.url().to_owned(),
             headers,
             body: request.body().to_vec(),
+        }
+    }
+
+    pub fn from_recovery(proof: &crate::RecoveryProof, body: Vec<u8>) -> Self {
+        Self {
+            method: proof.htm(),
+            url: proof.htu().to_owned(),
+            headers: vec![
+                ("content-type", CBOR_MEDIA_TYPE.to_owned()),
+                (PROOF_HEADER, proof.to_header()),
+            ],
+            body,
         }
     }
 
@@ -374,7 +386,7 @@ impl<T: Transport> Session<T> {
         credential: AccountCredential<'_>,
         device_key: Option<&dyn DeviceWrappingKey>,
     ) -> Result<(), SessionError> {
-        self.rotate_identity_then(client, store, |store| {
+        self.rotate_identity_then(client, store, Via::PasswordCredential, |store| {
             store.complete_identity_rotation(Unlock::Account(credential), device_key)
         })
     }
@@ -383,10 +395,11 @@ impl<T: Transport> Session<T> {
         &mut self,
         client: &mut Client,
         store: &mut VaultStore,
+        via: Via,
         finish: impl FnOnce(&mut VaultStore) -> Result<V, obsidian_vault::VaultError>,
     ) -> Result<V, SessionError> {
         if !self.identity_landed(client, store)? {
-            self.land_identity(client, store)?;
+            self.land_identity(client, store, via)?;
         }
         let value = finish(store)?;
         *client = Client::open(store)?;
@@ -414,10 +427,11 @@ impl<T: Transport> Session<T> {
         &mut self,
         client: &mut Client,
         store: &mut VaultStore,
+        via: Via,
     ) -> Result<(), SessionError> {
         for _ in 0..MAX_SYNC_ATTEMPTS {
             self.sync(client, store)?;
-            let rotation = IdentityRotation::prepare(client, store, stamp()?)?;
+            let rotation = IdentityRotation::prepare(client, store, via, stamp()?)?;
             let response = self.send(HttpRequest::from_client(rotation.request()))?;
             match response.status {
                 200 | 201 => return Ok(rotation.accept(client, &response.body)?),
@@ -454,13 +468,15 @@ impl<T: Transport> Session<T> {
         store: &mut VaultStore,
         rotation: Rotation<'_>,
         sign_in: Option<DeviceId>,
+        revoke: Option<DeviceId>,
     ) -> Result<(), SessionError> {
         if self.resume_key_rotation(client, store, rotation)? {
             return Ok(());
         }
         for _ in 0..MAX_SYNC_ATTEMPTS {
             self.sync(client, store)?;
-            let prepared = EpochRotation::prepare(client, store, rotation, sign_in, stamp()?)?;
+            let prepared =
+                EpochRotation::prepare(client, store, rotation, sign_in, revoke, stamp()?)?;
             let response = self.send(HttpRequest::from_client(prepared.request()))?;
             match response.status {
                 200 | 201 => {

@@ -2,6 +2,7 @@ pub mod accounts;
 pub mod blobs;
 pub mod devices;
 pub mod epochs;
+pub mod recovery;
 pub mod sync;
 
 use std::str::FromStr;

@@ -174,35 +174,53 @@ pub fn change_credential(
     secret_key: &SecretKey,
     password: &str,
 ) -> Result<(), CliError> {
+    reset_credential(
+        http,
+        (login.account, login.login, &login.session_key),
+        epoch,
+        root_key,
+        secret_key,
+        password,
+    )
+}
+
+pub fn reset_credential(
+    http: &Http,
+    (account, login, session_key): (AccountId, [u8; 16], &SessionKey),
+    epoch: u64,
+    root_key: &SymmetricKey,
+    secret_key: &SecretKey,
+    password: &str,
+) -> Result<(), CliError> {
     let (client, request) =
         RegistrationClient::start(secret_key, password).map_err(account_error)?;
     let started: CredentialChangeStartResponse = http.post(
         "/v1/auth/opaque/change/start",
         &CredentialChangeStartRequest {
-            login: ByteArray::new(login.login),
+            login: ByteArray::new(login),
             request: ByteBuf::from(request),
         },
     )?;
     let outcome = client
-        .finish(login.account, PROFILE, &started.response)
+        .finish(account, PROFILE, &started.response)
         .map_err(account_error)?;
     let server_slot =
-        RootKeySlot::seal_server_password(login.account, epoch, root_key, &outcome.export_key)
+        RootKeySlot::seal_server_password(account, epoch, root_key, &outcome.export_key)
             .map_err(account_error)?
             .to_cbor();
     let mac = CredentialChange {
-        account: login.account,
-        login: login.login,
+        account,
+        login,
         profile: PROFILE,
         upload: &outcome.upload,
         server_slot: &server_slot,
     }
-    .authenticate(&login.session_key);
+    .authenticate(session_key);
     http.post_empty(
         "/v1/auth/opaque/change/finish",
         &CredentialChangeFinishRequest {
             mac: ByteArray::new(mac),
-            login: ByteArray::new(login.login),
+            login: ByteArray::new(login),
             upload: ByteBuf::from(outcome.upload),
             profile: PROFILE.name().to_owned(),
             server_slot: ByteBuf::from(server_slot),

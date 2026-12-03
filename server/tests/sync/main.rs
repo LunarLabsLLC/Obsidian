@@ -1,5 +1,6 @@
 #[path = "../common/mod.rs"]
 mod common;
+mod devices;
 mod epochs;
 mod linked;
 mod registry_changes;
@@ -27,7 +28,7 @@ use obsidian_sync::{
 };
 use obsidian_vault::{
     AccountCredential, ItemId, Protection, RecordEdit, Unlock, VaultError, VaultId, VaultStore,
-    otp_item,
+    Via, otp_item,
 };
 use tokio::runtime::Runtime;
 use tower::ServiceExt;
