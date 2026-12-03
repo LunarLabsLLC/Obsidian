@@ -12,7 +12,7 @@ mod strength;
 mod vault;
 
 #[cfg(feature = "vault")]
-pub use generate::{generate_passphrase, generate_password};
+pub use generate::{generate_passphrase, generate_password, passphrase_entropy, password_entropy};
 #[cfg(feature = "vault")]
 pub use platform::Storage;
 #[cfg(feature = "setup")]

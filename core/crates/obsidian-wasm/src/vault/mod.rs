@@ -1,5 +1,6 @@
 mod item;
 
+use obsidian_model::Item;
 use obsidian_otp::OtpKind;
 use obsidian_vault::{ItemId, RecordEdit, Unlock, VaultError, VaultId, VaultStore};
 use serde_json::{Value, json};
@@ -28,6 +29,16 @@ impl Vault {
     #[wasm_bindgen(js_name = personalVault)]
     pub fn personal_vault(&self) -> String {
         item::hex(&self.store.personal_vault().0)
+    }
+
+    pub fn vaults(&self) -> String {
+        let rows: Vec<Value> = self
+            .store
+            .vaults()
+            .into_iter()
+            .map(|(id, vault)| json!({ "id": item::hex(&id.0), "name": vault.name() }))
+            .collect();
+        Value::Array(rows).to_string()
     }
 
     pub fn items(&self, vault: &str) -> Result<String, JsError> {
@@ -106,6 +117,26 @@ impl Vault {
     pub fn update_item(&mut self, vault: &str, id: &str, json: &str) -> Result<(), JsError> {
         let (vault, id) = ids(vault, id)?;
         let edited = item::parse(json)?;
+        self.write(|store| store.edit_item(vault, id, RecordEdit::Item(edited)))
+    }
+
+    #[wasm_bindgen(js_name = setField)]
+    pub fn set_field(
+        &mut self,
+        vault: &str,
+        id: &str,
+        name: &str,
+        value: &str,
+    ) -> Result<(), JsError> {
+        let (vault, id) = ids(vault, id)?;
+        let current = self.store.item(vault, id).map_err(js_error)?.item();
+        let mut edited =
+            Item::from_cbor(&current.to_cbor().map_err(js_error)?).map_err(js_error)?;
+        edited
+            .field_mut(name)
+            .ok_or_else(|| js_error(VaultError::NotFound))?
+            .set_text(value)
+            .map_err(js_error)?;
         self.write(|store| store.edit_item(vault, id, RecordEdit::Item(edited)))
     }
 
