@@ -1,0 +1,125 @@
+[
+ {
+  "version": "firefox/160.0"
+ },
+ {
+  "url": "http://localhost:47801/frames.html",
+  "frame": "http://localhost:47801/frames.html",
+  "origin": "http://localhost:47801",
+  "top": true,
+  "featurePolicy": "undefined",
+  "permissionsPolicy": "undefined",
+  "getRpid": "SecurityError",
+  "getAbort": "AbortError",
+  "createRpid": "SecurityError",
+  "createAbort": "AbortError"
+ },
+ {
+  "url": "http://localhost:47801/frames.html",
+  "frame": "http://localhost:47802/probe.html?f=none",
+  "origin": "http://localhost:47802",
+  "top": false,
+  "featurePolicy": "undefined",
+  "permissionsPolicy": "undefined",
+  "getRpid": "NotAllowedError",
+  "getAbort": "AbortError",
+  "createRpid": "NotAllowedError",
+  "createAbort": "AbortError"
+ },
+ {
+  "url": "http://localhost:47801/frames.html",
+  "frame": "http://localhost:47802/probe.html?f=get",
+  "origin": "http://localhost:47802",
+  "top": false,
+  "featurePolicy": "undefined",
+  "permissionsPolicy": "undefined",
+  "getRpid": "SecurityError",
+  "getAbort": "AbortError",
+  "createRpid": "NotAllowedError",
+  "createAbort": "AbortError"
+ },
+ {
+  "url": "http://localhost:47801/frames.html",
+  "frame": "http://localhost:47802/probe.html?f=both",
+  "origin": "http://localhost:47802",
+  "top": false,
+  "featurePolicy": "undefined",
+  "permissionsPolicy": "undefined",
+  "getRpid": "SecurityError",
+  "getAbort": "AbortError",
+  "createRpid": "SecurityError",
+  "createAbort": "AbortError"
+ },
+ {
+  "url": "http://localhost:47801/frames.html",
+  "frame": "http://localhost:47801/probe.html?f=same",
+  "origin": "http://localhost:47801",
+  "top": false,
+  "featurePolicy": "undefined",
+  "permissionsPolicy": "undefined",
+  "getRpid": "SecurityError",
+  "getAbort": "AbortError",
+  "createRpid": "SecurityError",
+  "createAbort": "AbortError"
+ },
+ {
+  "url": "http://localhost:47801/frames.html?pp=publickey-credentials-get%3D()",
+  "frame": "http://localhost:47801/frames.html?pp=publickey-credentials-get%3D()",
+  "origin": "http://localhost:47801",
+  "top": true,
+  "featurePolicy": "undefined",
+  "permissionsPolicy": "undefined",
+  "getRpid": "SecurityError",
+  "getAbort": "AbortError",
+  "createRpid": "SecurityError",
+  "createAbort": "AbortError"
+ },
+ {
+  "url": "http://localhost:47801/frames.html?pp=publickey-credentials-get%3D()",
+  "frame": "http://localhost:47802/probe.html?f=none",
+  "origin": "http://localhost:47802",
+  "top": false,
+  "featurePolicy": "undefined",
+  "permissionsPolicy": "undefined",
+  "getRpid": "NotAllowedError",
+  "getAbort": "AbortError",
+  "createRpid": "NotAllowedError",
+  "createAbort": "AbortError"
+ },
+ {
+  "url": "http://localhost:47801/frames.html?pp=publickey-credentials-get%3D()",
+  "frame": "http://localhost:47802/probe.html?f=get",
+  "origin": "http://localhost:47802",
+  "top": false,
+  "featurePolicy": "undefined",
+  "permissionsPolicy": "undefined",
+  "getRpid": "SecurityError",
+  "getAbort": "AbortError",
+  "createRpid": "NotAllowedError",
+  "createAbort": "AbortError"
+ },
+ {
+  "url": "http://localhost:47801/frames.html?pp=publickey-credentials-get%3D()",
+  "frame": "http://localhost:47802/probe.html?f=both",
+  "origin": "http://localhost:47802",
+  "top": false,
+  "featurePolicy": "undefined",
+  "permissionsPolicy": "undefined",
+  "getRpid": "SecurityError",
+  "getAbort": "AbortError",
+  "createRpid": "SecurityError",
+  "createAbort": "AbortError"
+ },
+ {
+  "url": "http://localhost:47801/frames.html?pp=publickey-credentials-get%3D()",
+  "frame": "http://localhost:47801/probe.html?f=same",
+  "origin": "http://localhost:47801",
+  "top": false,
+  "featurePolicy": "undefined",
+  "permissionsPolicy": "undefined",
+  "getRpid": "SecurityError",
+  "getAbort": "AbortError",
+  "createRpid": "SecurityError",
+  "createAbort": "AbortError"
+ }
+]

@@ -1,0 +1,131 @@
+{
+ "idleTimeoutMs": 30000,
+ "browser": "chromium",
+ "variant": "default",
+ "version": "157.0.8103.78",
+ "s0": {
+  "instanceId": "61735d77",
+  "boots": 1,
+  "memoryUnlocked": false,
+  "sessionUnlocked": false,
+  "pending": 0,
+  "nativeHeld": false
+ },
+ "s1_unlocked": {
+  "instanceId": "61735d77",
+  "boots": 1,
+  "memoryUnlocked": true,
+  "sessionUnlocked": true,
+  "pending": 0,
+  "nativeHeld": false
+ },
+ "s2_afterForcedStop": {
+  "instanceId": "902411de",
+  "boots": 2,
+  "memoryUnlocked": false,
+  "sessionUnlocked": true,
+  "pending": 0,
+  "nativeHeld": false
+ },
+ "s3_afterIdleWokenByContentScript": {
+  "approvalShown": true,
+  "register": true,
+  "status": {
+   "instanceId": "902411de",
+   "boots": 2,
+   "memoryUnlocked": false,
+   "sessionUnlocked": true,
+   "pending": 0,
+   "nativeHeld": false
+  }
+ },
+ "s4_pendingAcrossIdle": {
+  "waitedMs": 93000,
+  "before": {
+   "instanceId": "902411de",
+   "boots": 2,
+   "memoryUnlocked": false,
+   "sessionUnlocked": true,
+   "pending": 1,
+   "nativeHeld": false
+  },
+  "during": {
+   "instanceId": "902411de",
+   "boots": 2,
+   "memoryUnlocked": false,
+   "sessionUnlocked": true,
+   "pending": 1,
+   "nativeHeld": false
+  },
+  "page": {
+   "result": {
+    "verified": true,
+    "fmt": "none",
+    "aaguid": "0b51d1a4-5f2e-4c3a-9e11-54346d763301",
+    "deviceType": "multiDevice",
+    "backedUp": true,
+    "userVerified": true,
+    "origin": "http://localhost:47801",
+    "rpID": "localhost",
+    "alg": -7,
+    "credentialId": "LqXWsjpftEUQsz6caeivOA"
+   }
+  },
+  "after": {
+   "instanceId": "902411de",
+   "boots": 2,
+   "memoryUnlocked": false,
+   "sessionUnlocked": true,
+   "pending": 0,
+   "nativeHeld": false
+  }
+ },
+ "s5_pendingAcrossForcedStop": {
+  "page": {
+   "error": "NotAllowedError",
+   "message": "background disconnected",
+   "cause": "NotAllowedError"
+  },
+  "after": {
+   "instanceId": "5dec1792",
+   "boots": 3,
+   "memoryUnlocked": false,
+   "sessionUnlocked": true,
+   "pending": 0,
+   "nativeHeld": false
+  }
+ },
+ "s6_nativePortHeldAcrossIdle": {
+  "ping": true,
+  "hostPid": 1868101,
+  "before": {
+   "instanceId": "5dec1792",
+   "boots": 3,
+   "memoryUnlocked": false,
+   "sessionUnlocked": true,
+   "pending": 0,
+   "nativeHeld": true
+  },
+  "after": {
+   "instanceId": "5dec1792",
+   "boots": 3,
+   "memoryUnlocked": false,
+   "sessionUnlocked": true,
+   "pending": 0,
+   "nativeHeld": true
+  },
+  "hostEvents": [
+   "start:1868101",
+   "exit:1868101"
+  ]
+ },
+ "s7_afterBrowserRestart": {
+  "instanceId": "943bff98",
+  "boots": 4,
+  "memoryUnlocked": false,
+  "sessionUnlocked": false,
+  "pending": 0,
+  "nativeHeld": false
+ },
+ "debugMessageRetries": []
+}
