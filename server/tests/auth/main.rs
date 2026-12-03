@@ -20,7 +20,9 @@ use obsidian_server::api::wire::{
     RegisterStartRequest,
 };
 use obsidian_server::audit::verify_chain;
-use obsidian_server::state::LOGIN_ATTEMPTS_PER_MINUTE;
+use obsidian_server::state::{
+    LOGIN_ATTEMPTS_PER_MINUTE, LOGIN_STARTS_PER_SOURCE_PER_MINUTE, REPLAYS_PER_DEVICE,
+};
 use obsidian_sync::HttpMethod;
 use serde_bytes::{ByteArray, ByteBuf};
 
@@ -555,4 +557,118 @@ async fn a_credential_change_needs_the_login_session_and_replaces_the_password()
         )
         .await;
     assert_eq!(replayed.status, StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn one_source_cannot_crowd_out_other_logins() {
+    let server = sqlite_server().await;
+    let account = sign_up(&server, CLIENT_IP).await;
+    for n in 0..LOGIN_STARTS_PER_SOURCE_PER_MINUTE {
+        let reply = login_start(
+            &server,
+            AccountId(random_bytes().unwrap()),
+            &format!("2001:db8::{n:x}"),
+        )
+        .await;
+        assert_eq!(reply.status, StatusCode::OK);
+    }
+    let unknown = login_start(
+        &server,
+        AccountId(random_bytes().unwrap()),
+        "2001:db8::ffff",
+    )
+    .await;
+    let known = login_start(&server, account.id, "2001:db8::fffe").await;
+    assert_eq!(unknown.status, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(unknown.error(), "rate-limited");
+    assert_eq!((known.status, known.body), (unknown.status, unknown.body));
+
+    log_in(&server, &account, "2001:db8:0:1::1").await;
+    log_in(&server, &account, "198.51.100.9").await;
+}
+
+async fn enrolled_device(server: &TestServer) -> (Account, SigningKey, [u8; 16]) {
+    let account = sign_up(server, CLIENT_IP).await;
+    let session = log_in(server, &account, CLIENT_IP).await;
+    let device_key = SigningKey::generate().unwrap();
+    let device = enrol(server, &account, &session, &device_key).await;
+    (account, device_key, device)
+}
+
+fn devices_proof(account: &Account, key: &SigningKey, device: [u8; 16]) -> String {
+    proof(
+        key,
+        account.id,
+        device,
+        HttpMethod::Get,
+        "/v1/devices",
+        b"",
+        now_secs(),
+    )
+}
+
+#[tokio::test]
+async fn one_device_cannot_fill_the_replay_cache_for_others() {
+    let server = sqlite_server().await;
+    let (noisy, noisy_key, noisy_device) = enrolled_device(&server).await;
+    let (quiet, quiet_key, quiet_device) = enrolled_device(&server).await;
+    let first = devices_proof(&noisy, &noisy_key, noisy_device);
+    assert_eq!(list_devices(&server, &first).await.status, StatusCode::OK);
+    for _ in 1..REPLAYS_PER_DEVICE {
+        let header = devices_proof(&noisy, &noisy_key, noisy_device);
+        assert_eq!(list_devices(&server, &header).await.status, StatusCode::OK);
+    }
+    let over = list_devices(&server, &devices_proof(&noisy, &noisy_key, noisy_device)).await;
+    assert_eq!(over.status, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(over.error(), "rate-limited");
+    assert_eq!(
+        list_devices(&server, &first).await.status,
+        StatusCode::UNAUTHORIZED
+    );
+
+    let header = devices_proof(&quiet, &quiet_key, quiet_device);
+    assert_eq!(list_devices(&server, &header).await.status, StatusCode::OK);
+    assert_eq!(
+        list_devices(&server, &header).await.status,
+        StatusCode::UNAUTHORIZED
+    );
+}
+
+#[tokio::test]
+async fn the_signature_is_checked_before_the_body_is_read() {
+    let server = sqlite_server().await;
+    let (account, _, device) = enrolled_device(&server).await;
+    let oversized = vec![0u8; obsidian_server::api::cbor::MAX_BODY_LEN + 1];
+    let send = async |header: String| {
+        server
+            .send(
+                Method::GET,
+                "/v1/devices",
+                CLIENT_IP,
+                &[("obsidian-proof", header)],
+                oversized.clone(),
+            )
+            .await
+    };
+    let stranger = SigningKey::generate().unwrap();
+    let unknown_device = proof(
+        &stranger,
+        account.id,
+        random_bytes().unwrap(),
+        HttpMethod::Get,
+        "/v1/devices",
+        &oversized,
+        now_secs(),
+    );
+    assert_eq!(send(unknown_device).await.status, StatusCode::UNAUTHORIZED);
+    let forged = proof(
+        &stranger,
+        account.id,
+        device,
+        HttpMethod::Get,
+        "/v1/devices",
+        &oversized,
+        now_secs(),
+    );
+    assert_eq!(send(forged).await.status, StatusCode::UNAUTHORIZED);
 }

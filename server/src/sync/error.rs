@@ -152,6 +152,7 @@ impl From<ProofRejected> for SyncFailure {
         match rejected {
             ProofRejected::Unauthorized => Self::proof(),
             ProofRejected::TooLarge => Self::too_large(),
+            ProofRejected::RateLimited => Self::rate_limited(),
             ProofRejected::Busy => Self::busy(),
             ProofRejected::Database(error) => error.into(),
         }

@@ -19,6 +19,12 @@ const PENDING_CAPACITY: usize = 10_000;
 const REPLAY_CAPACITY: usize = 100_000;
 const LIMITER_CAPACITY: usize = 100_000;
 pub const LOGIN_ATTEMPTS_PER_MINUTE: u32 = 10;
+pub const LOGIN_STARTS_PER_SOURCE_PER_MINUTE: u32 = 60;
+pub const PENDING_LOGINS_PER_ADDRESS: usize = 64;
+pub const PENDING_LOGINS_PER_NETWORK: usize = 512;
+pub const REPLAYS_PER_DEVICE: usize = 1_024;
+pub const REPLAYS_PER_ADDRESS: usize = 4_096;
+pub const REPLAYS_PER_NETWORK: usize = 8_192;
 pub const SIGNUPS_PER_MINUTE: u32 = 5;
 pub const COMMITS_PER_MINUTE: u32 = 60;
 pub const PAIRINGS_PER_TEN_MINUTES: u32 = 5;
@@ -49,6 +55,7 @@ pub struct Inner {
     pub credential_changes: Expiring<[u8; LOGIN_ID_LEN], PendingEnrolment>,
     pub replays: Expiring<ReplayKey, ()>,
     pub login_limiter: RateLimiter,
+    pub login_source_limiter: RateLimiter,
     pub signup_limiter: RateLimiter,
     pub commit_limiter: RateLimiter,
     pub pairing_limiter: RateLimiter,
@@ -93,7 +100,7 @@ impl AppState {
             signup: config.signup,
             proxies: config.trusted_proxies.clone(),
             registrations: Expiring::new(Duration::from_secs(300), PENDING_CAPACITY),
-            logins: Expiring::new(minute, PENDING_CAPACITY),
+            logins: Expiring::reporting_expired(minute, PENDING_CAPACITY),
             enrolments: Expiring::new(Duration::from_secs(120), PENDING_CAPACITY),
             credential_changes: Expiring::new(Duration::from_secs(120), PENDING_CAPACITY),
             replays: Expiring::new(
@@ -101,6 +108,11 @@ impl AppState {
                 REPLAY_CAPACITY,
             ),
             login_limiter: RateLimiter::new(LOGIN_ATTEMPTS_PER_MINUTE, minute, LIMITER_CAPACITY),
+            login_source_limiter: RateLimiter::new(
+                LOGIN_STARTS_PER_SOURCE_PER_MINUTE,
+                minute,
+                LIMITER_CAPACITY,
+            ),
             signup_limiter: RateLimiter::new(SIGNUPS_PER_MINUTE, minute, LIMITER_CAPACITY),
             commit_limiter: RateLimiter::new(COMMITS_PER_MINUTE, minute, LIMITER_CAPACITY),
             pairing_limiter: RateLimiter::new(
