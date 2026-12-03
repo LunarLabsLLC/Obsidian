@@ -96,11 +96,10 @@ They are scoped and started in Phase 0 and finish in Phase 1. Their results gate
 
 ## Owner decisions
 
-Decided on 2026-12-02: design direction (Mirror), ADR 0001 stack (Tauri on Windows and Linux, SwiftUI on Apple, Compose on Android, React web), ADR 0002 account mode (password + Secret Key with OPAQUE), org recovery and emergency access (#61), ADR 0003 new Rust server, ADR 0007 monorepo.
+Decided on 2026-12-02: design direction (Mirror), ADR 0001 stack (Tauri on Windows and Linux, SwiftUI on Apple, Compose on Android, React web), ADR 0002 account mode (password + Secret Key with OPAQUE), org recovery and emergency access (#61), ADR 0003 new Rust server, ADR 0004 icons (Iconsax Free everywhere, vendored as code with a notice; Iconsax Pro only in native Apple and Android builds after written confirmation, #59), ADR 0007 monorepo.
 
 Still open:
 
 1. ADR 0003: whether Scala Studios hosts an instance (#60).
-2. ADR 0004: whether Iconsax Pro ships in native builds (#59).
-3. Name clearance for "Obsidian" (#63).
-4. License: deferred by owner (#62).
+2. Name clearance for "Obsidian" (#63).
+3. License: deferred by owner (#62).
