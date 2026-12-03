@@ -25,6 +25,17 @@ pub async fn log_request(request: Request, next: Next) -> Response {
     response
 }
 
+#[cfg(debug_assertions)]
+pub async fn debug_panic(request: Request, next: Next) -> Response {
+    let response = next.run(request).await;
+    if std::env::var_os("OBSIDIAN_DEBUG_PANIC_FILE")
+        .is_some_and(|path| std::path::Path::new(&path).exists())
+    {
+        panic!("debug panic trigger after a {} response", response.status());
+    }
+    response
+}
+
 pub async fn healthz() -> &'static str {
     "ok"
 }

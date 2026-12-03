@@ -1,0 +1,158 @@
+# Self-hosting the Obsidian server
+
+This guide runs your own Obsidian sync server with Docker Compose: one container with an SQLite database on a volume, and optionally PostgreSQL and a Caddy reverse proxy for TLS. It needs no Redis, no Kubernetes and no Scala Studios service.
+
+Obsidian is in early development. There are no published images or release binaries yet, so this guide builds the server image and the `obsidian` command-line client from source.
+
+Measured on 2026-12-03 by following this guide with the server build and container limited to 1 CPU and 1 GB of memory, and the client build to 1 CPU and 1 GB: 4 minutes 43 seconds from `git clone` to a healthy server (4 minutes 21 seconds of it building the image), and 7 minutes 53 seconds to a client signed up and synced (3 minutes 9 seconds of it building the client). Base images and crates were downloaded during the run over a fast connection.
+
+## What you need
+
+- A Linux host with Docker Engine and Docker Compose 2.20 or newer (`docker compose version`). 1 CPU and 1 GB of memory are enough.
+- `git`.
+- For the client: a Rust toolchain from [rustup](https://rustup.rs). The repository pins the version in `rust-toolchain.toml` and rustup installs it on first use.
+- For access from other devices: a domain name pointing at the host, with ports 80 and 443 open. Clients refuse plain `http://` except on the loopback address, so anything beyond a local trial needs TLS.
+
+## 1. Get the code
+
+```sh
+git clone https://github.com/ScalaStudios/Obsidian.git
+cd Obsidian/deploy/docker
+cp .env.example .env
+```
+
+## 2. Configure
+
+Edit `.env`. For a first trial on the host itself:
+
+```sh
+OBSIDIAN_PUBLIC_URL=http://127.0.0.1:8080
+OBSIDIAN_SIGNUP_MODE=open
+OBSIDIAN_PORT=8080
+```
+
+`OBSIDIAN_PUBLIC_URL` must be exactly the address clients use, because devices bind their signed requests to it. If port 8080 is taken, change `OBSIDIAN_PORT` and the port in `OBSIDIAN_PUBLIC_URL` together. Every server variable is listed in [`README.md`](README.md).
+
+## 3. Build and start
+
+```sh
+docker compose up -d --build
+docker compose ps
+```
+
+The first build compiles the server and takes several minutes on one CPU. When `docker compose ps` shows the `obsidian` service as `healthy`, the server is ready:
+
+```sh
+curl http://127.0.0.1:8080/healthz
+```
+
+On first start the server creates its database and two key files in the `obsidian-data` volume. Those key files are part of every backup: without them no account can sign in.
+
+## 4. Connect a device
+
+From the repository root, build the client:
+
+```sh
+cd ../..
+cargo build --release --locked -p obsidian-cli
+```
+
+Create your vault, then link it to the server and sync:
+
+```sh
+target/release/obsidian init
+target/release/obsidian server signup http://127.0.0.1:8080 --email you@example.com
+target/release/obsidian sync
+```
+
+`init` shows your recovery kit once, including the Secret Key. Store it somewhere safe; a new device needs the master password and the Secret Key to sign in:
+
+```sh
+target/release/obsidian server signin https://vault.example.com --email you@example.com
+```
+
+When every account you want exists, close sign-ups: set `OBSIDIAN_SIGNUP_MODE=closed` in `.env`, then run `docker compose up -d`.
+
+## Put it on the internet with TLS
+
+The `tls` profile adds Caddy, which gets and renews a certificate for your domain and forwards to the server over the internal network.
+
+1. Point an `A` or `AAAA` record for your domain at the host and open ports 80 and 443.
+2. In `.env`:
+
+   ```sh
+   COMPOSE_PROFILES=tls
+   OBSIDIAN_DOMAIN=vault.example.com
+   OBSIDIAN_PUBLIC_URL=https://vault.example.com
+   OBSIDIAN_TRUSTED_PROXIES=172.30.90.10
+   ```
+
+3. `docker compose up -d`
+
+`OBSIDIAN_TRUSTED_PROXIES` names the address Caddy has on the Compose network (fixed in `compose.yaml`), so the server takes the client address from Caddy's `X-Forwarded-For` header for rate limits. Leave it at `none` when no proxy sits in front. Settle on the final `OBSIDIAN_PUBLIC_URL` before you link the devices you keep.
+
+To use a reverse proxy you already run instead, leave `COMPOSE_PROFILES` empty, forward your HTTPS site to `127.0.0.1:${OBSIDIAN_PORT}` and set `OBSIDIAN_TRUSTED_PROXIES` to the address the proxy connects from.
+
+## Use PostgreSQL instead of SQLite
+
+SQLite is the default and suits a personal server. To use the bundled PostgreSQL 18 instead, before the first start:
+
+```sh
+openssl rand -hex 32
+```
+
+Put the output in `.env` twice:
+
+```sh
+COMPOSE_PROFILES=postgres
+POSTGRES_PASSWORD=<the output>
+OBSIDIAN_DATABASE_URL=postgres://obsidian:<the output>@postgres:5432/obsidian
+```
+
+Then `docker compose up -d`. With TLS as well, use `COMPOSE_PROFILES=postgres,tls`. Run one server process per database; see [`README.md`](README.md#database).
+
+## Back up and restore
+
+Stop the server, then archive the data volume. The archive holds the database and the server key files.
+
+```sh
+docker compose stop obsidian
+docker run --rm -v obsidian_obsidian-data:/data:ro -v "$PWD":/backup busybox tar czf /backup/obsidian-backup.tar.gz -C /data .
+docker compose start obsidian
+```
+
+To restore, stop the server, empty the volume and unpack the archive into it:
+
+```sh
+docker compose stop obsidian
+docker run --rm -v obsidian_obsidian-data:/data -v "$PWD":/backup busybox sh -c 'rm -rf /data/* && tar xzf /backup/obsidian-backup.tar.gz -C /data'
+docker compose start obsidian
+```
+
+With PostgreSQL, also dump the database: `docker compose exec -T postgres pg_dump -U obsidian -Fc obsidian > obsidian.pgdump`.
+
+Database migrations only move forward. Take a backup before every update; going back to an older version means restoring the backup taken before the update.
+
+## Update
+
+```sh
+git pull
+docker compose up -d --build
+```
+
+## How the container is hardened
+
+- The image is a two-stage build. The runtime stage is `gcr.io/distroless/base-nossl-debian13:nonroot`, pinned by digest, plus the server binary and the `libgcc_s` runtime it links: no shell, no package manager and no OpenSSL. The server does not terminate TLS itself; the proxy does.
+- The server runs as user and group 65532, not root.
+- Compose runs it with a read-only root file system, all Linux capabilities dropped and `no-new-privileges`. It writes only to the `/data` volume and a `/tmp` tmpfs.
+- The port is published on `127.0.0.1` only. Other machines reach the server through the TLS proxy.
+- The container health check runs `obsidian-server healthcheck`, which requests `/healthz` from inside the container, so no shell or `curl` is needed. `/readyz` also checks the database.
+
+The server stores only encrypted vault data. `cli/tests/e2e.rs` (`plaintext_stays_on_the_devices_*`) checks this on every test run: it syncs canary values between devices on SQLite and PostgreSQL, then searches the database, the server log at trace level and a forced crash for them, in raw form and in common encodings.
+
+## Troubleshooting
+
+- `obsidian-server: OBSIDIAN_PUBLIC_URL is required` in `docker compose logs obsidian`: `.env` is missing or not in `deploy/docker`.
+- The client says the server address is not allowed: use `https://`, or `http://` only with `127.0.0.1`, `[::1]` or `localhost`.
+- Sign-up is refused: `OBSIDIAN_SIGNUP_MODE` is `closed`.
+- `503 busy` responses on SQLite: a write waited more than five seconds for the database. The client can retry.

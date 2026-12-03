@@ -1,0 +1,91 @@
+name: obsidian
+
+services:
+  obsidian:
+    build:
+      context: ../..
+      dockerfile: deploy/docker/Dockerfile
+    image: obsidian-server:local
+    restart: unless-stopped
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    tmpfs:
+      - /tmp
+    ports:
+      - "127.0.0.1:${OBSIDIAN_PORT:-8080}:8080"
+    environment:
+      OBSIDIAN_PUBLIC_URL: ${OBSIDIAN_PUBLIC_URL:?set OBSIDIAN_PUBLIC_URL in .env}
+      OBSIDIAN_SIGNUP_MODE: ${OBSIDIAN_SIGNUP_MODE:-closed}
+      OBSIDIAN_DATABASE_URL: ${OBSIDIAN_DATABASE_URL:-}
+      OBSIDIAN_TRUSTED_PROXIES: ${OBSIDIAN_TRUSTED_PROXIES:-none}
+      OBSIDIAN_LOG_LEVEL: ${OBSIDIAN_LOG_LEVEL:-info}
+    volumes:
+      - obsidian-data:/data
+    networks:
+      - obsidian
+    depends_on:
+      postgres:
+        condition: service_healthy
+        required: false
+
+  postgres:
+    profiles:
+      - postgres
+    image: postgres:18.7@sha256:64c8b0d31e4ab6ea665e8426ea406a94bf52de3c05b3a4a8bf713704eefa9328
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      POSTGRES_DB: obsidian
+      POSTGRES_USER: obsidian
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-}
+    volumes:
+      - postgres-data:/var/lib/postgresql
+    networks:
+      - obsidian
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "obsidian", "-d", "obsidian"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  caddy:
+    profiles:
+      - tls
+    image: caddy:2.11.9@sha256:4851e54a46b206517c574821bb5cc67f170d2156041e9fbc4c9193b45e84a75b
+    restart: unless-stopped
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    environment:
+      OBSIDIAN_DOMAIN: ${OBSIDIAN_DOMAIN:-}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    networks:
+      obsidian:
+        ipv4_address: 172.30.90.10
+    depends_on:
+      - obsidian
+
+networks:
+  obsidian:
+    ipam:
+      config:
+        - subnet: 172.30.90.0/24
+
+volumes:
+  obsidian-data:
+  postgres-data:
+  caddy-data:
+  caddy-config:
