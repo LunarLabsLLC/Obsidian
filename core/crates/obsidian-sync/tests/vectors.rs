@@ -928,7 +928,8 @@ fn render_pairing(existing_sealed_hex: Option<&str>) -> Value {
         ],
         vec![receipt_bytes.clone()],
     )
-    .unwrap();
+    .unwrap()
+    .with_secret_key(Some(Zeroizing::new([0x5c; 16])));
     let payload_cbor = payload.to_cbor().unwrap();
 
     let sealed = match existing_sealed_hex {
@@ -1085,6 +1086,7 @@ fn render_pairing(existing_sealed_hex: Option<&str>) -> Value {
         "payload": {
             "v": 1,
             "user_key_hex": hex::encode([0x55u8; 32]),
+            "secret_key_hex": hex::encode([0x5cu8; 16]),
             "epoch": 2,
             "account_hex": hex::encode(ACCOUNT.0),
             "registry": {

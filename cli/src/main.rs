@@ -14,7 +14,7 @@ use obsidian_vault::{AccountCredential, Unlock, VaultStore};
 use serde_json::json;
 use zeroize::Zeroizing;
 
-use args::{AccountCommand, Cli, Command, ServerCommand};
+use args::{AccountCommand, Cli, Command, DeviceCommand, ServerCommand};
 use commands::{Reply, Secrets};
 use error::CliError;
 use paths::Paths;
@@ -107,6 +107,23 @@ fn run(cli: &Cli) -> Result<Reply, CliError> {
             let password = master_password(cli)?;
             commands::server::signup(&paths, url, email, &password)
         }
+        Command::Device(DeviceCommand::Add { url }) => {
+            let password = master_password(cli)?;
+            commands::device::add(&paths, url, &password)
+        }
+        Command::Device(DeviceCommand::Approve { request, code }) => {
+            initialised(&paths)?;
+            lock_agent(&paths)?;
+            let password = master_password(cli)?;
+            commands::device::approve(&paths, &password, request, code)
+        }
+        Command::Device(DeviceCommand::Revoke { device }) => {
+            initialised(&paths)?;
+            lock_agent(&paths)?;
+            let password = master_password(cli)?;
+            let recovery = prompt::secret("Recovery Key: ", cli.password_stdin)?;
+            commands::account::rotate_keys(&paths, &password, &recovery, Some(device))
+        }
         Command::Account(command) => {
             initialised(&paths)?;
             lock_agent(&paths)?;
@@ -121,7 +138,7 @@ fn run(cli: &Cli) -> Result<Reply, CliError> {
                 }
                 AccountCommand::RotateKeys => {
                     let recovery = prompt::secret("Recovery Key: ", cli.password_stdin)?;
-                    commands::account::rotate_keys(&paths, &password, &recovery)
+                    commands::account::rotate_keys(&paths, &password, &recovery, None)
                 }
             }
         }

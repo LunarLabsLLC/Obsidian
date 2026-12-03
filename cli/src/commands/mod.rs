@@ -1,4 +1,5 @@
 pub mod account;
+pub mod device;
 pub mod export;
 pub mod generate;
 pub mod import;
@@ -13,7 +14,7 @@ use obsidian_vault::{ItemId, VaultId, VaultStore};
 use serde_json::{Value, json};
 use zeroize::Zeroizing;
 
-use crate::args::{Command, ServerCommand, VaultCommand};
+use crate::args::{Command, DeviceCommand, ServerCommand, VaultCommand};
 use crate::error::CliError;
 use crate::secret::SecretJson;
 
@@ -91,6 +92,7 @@ pub fn execute(
         Command::Totp { item, copy } => item::totp(store, item, *copy),
         Command::Server(ServerCommand::Status) => server::status(store),
         Command::Sync => server::sync(store),
+        Command::Device(DeviceCommand::List) => device::list(store),
         _ => Err(CliError::Invalid(
             "this command does not use the store".to_owned(),
         )),

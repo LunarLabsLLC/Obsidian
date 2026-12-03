@@ -40,6 +40,8 @@ pub enum Command {
     Account(AccountCommand),
     #[command(subcommand, about = "Link this vault to a server or sign in from one")]
     Server(ServerCommand),
+    #[command(subcommand, about = "List, add, approve and revoke devices")]
+    Device(DeviceCommand),
     #[command(about = "Pull and push changes with the linked server")]
     Sync,
     #[command(subcommand, about = "Create, list and delete vaults")]
@@ -166,6 +168,22 @@ pub enum AccountCommand {
     },
     #[command(about = "Replace the account keys on every device; needs the Recovery Key")]
     RotateKeys,
+}
+
+#[derive(Subcommand)]
+pub enum DeviceCommand {
+    #[command(about = "List the devices enrolled on this account")]
+    List,
+    #[command(about = "Set up this computer by approving it from an enrolled device")]
+    Add { url: String },
+    #[command(about = "Approve a new device with its pairing request and verification code")]
+    Approve {
+        request: String,
+        #[arg(long, help = "The verification code the new device shows")]
+        code: String,
+    },
+    #[command(about = "Revoke a device and replace the account keys; needs the Recovery Key")]
+    Revoke { device: String },
 }
 
 #[derive(Subcommand)]

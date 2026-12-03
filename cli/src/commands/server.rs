@@ -16,13 +16,13 @@ fn email(raw: &str) -> Result<String, CliError> {
     normalize_email(raw).ok_or_else(|| CliError::Invalid(format!("{raw} is not an email address")))
 }
 
-fn now_ms() -> u64 {
+pub fn now_ms() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |elapsed| elapsed.as_millis() as u64)
 }
 
-fn expect_ok(response: obsidian_sync::session::HttpResponse) -> Result<Vec<u8>, CliError> {
+pub fn expect_ok(response: obsidian_sync::session::HttpResponse) -> Result<Vec<u8>, CliError> {
     if (200..300).contains(&response.status) {
         Ok(response.body)
     } else {
@@ -171,13 +171,35 @@ pub fn signin(
     let append = sign_in.append(registry.entries, stamp()?)?;
     let appended = expect_ok(session.send(append.request().clone())?)?;
     let verified = session.join(append.accept(&appended)?, now_ms())?;
+    let store = install(paths, verified, &secret_key, account, password)?;
+    let items: usize = store
+        .vaults()
+        .into_iter()
+        .map(|(vault, _)| store.items(vault).map_or(0, |items| items.len()))
+        .sum();
+    Ok(Reply::new(
+        format!(
+            "Signed in to {} as {email}. This device has {items} items.\n",
+            http.server
+        ),
+        json!({"account": hex(account.0), "server": http.server, "items": items}),
+    ))
+}
+
+pub fn install(
+    paths: &Paths,
+    verified: obsidian_sync::VerifiedPairing,
+    secret_key: &SecretKey,
+    account: obsidian_account::AccountId,
+    password: &str,
+) -> Result<VaultStore, CliError> {
     private_dir(&paths.data)?;
     let installed = verified
         .install(
             &paths.store(),
             Protection::Account(
                 AccountCredential {
-                    secret_key: &secret_key,
+                    secret_key,
                     password,
                 },
                 PROFILE,
@@ -191,26 +213,10 @@ pub fn signin(
             write_private(&paths.secret_key(), &file)?;
             Ok(store)
         });
-    let store = match installed {
-        Ok(store) => store,
-        Err(error) => {
-            let _ = std::fs::remove_file(paths.store());
-            let _ = std::fs::remove_file(paths.secret_key());
-            return Err(error);
-        }
-    };
-    let items: usize = store
-        .vaults()
-        .into_iter()
-        .map(|(vault, _)| store.items(vault).map_or(0, |items| items.len()))
-        .sum();
-    Ok(Reply::new(
-        format!(
-            "Signed in to {} as {email}. This device has {items} items.\n",
-            http.server
-        ),
-        json!({"account": hex(account.0), "server": http.server, "items": items}),
-    ))
+    installed.inspect_err(|_| {
+        let _ = std::fs::remove_file(paths.store());
+        let _ = std::fs::remove_file(paths.secret_key());
+    })
 }
 
 pub fn status(store: &VaultStore) -> Result<Reply, CliError> {

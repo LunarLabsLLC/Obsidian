@@ -1242,3 +1242,144 @@ fn linked_import_rollback(server: &Server) {
 fn a_failed_linked_import_removes_its_new_vaults_on_sqlite() {
     linked_import_rollback(&Server::start(None));
 }
+
+fn start_pairing(server: &Server) -> (Home, std::process::Child, String, String) {
+    use std::io::BufRead;
+    let home = Home::new();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_obsidian"))
+        .args(["--json", "--password-stdin", "device", "add", &server.url])
+        .env_clear()
+        .env("HOME", &home.root)
+        .env("XDG_RUNTIME_DIR", &home.runtime)
+        .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(format!("{PASSWORD}\n").as_bytes())
+        .unwrap();
+    let mut lines = std::io::BufReader::new(child.stderr.take().unwrap()).lines();
+    let line = lines
+        .find_map(|line| {
+            line.unwrap()
+                .trim()
+                .strip_prefix("obsidian device approve ")
+                .map(str::to_owned)
+        })
+        .unwrap();
+    std::thread::spawn(move || lines.for_each(drop));
+    let (request, code) = line.split_once(" --code ").unwrap();
+    (
+        home,
+        child,
+        request.to_owned(),
+        code.trim_matches('"').to_owned(),
+    )
+}
+
+fn devices(home: &Home) -> Vec<serde_json::Value> {
+    home.json(
+        &["--password-stdin", "device", "list"],
+        &format!("{PASSWORD}\n"),
+    )
+    .as_array()
+    .unwrap()
+    .clone()
+}
+
+fn linked_device_lifecycle(server: &Server) {
+    let a = Home::new();
+    let kit = a.init();
+    let secret_key = kit["secret_key"].as_str().unwrap().to_owned();
+    let recovery_key = kit["recovery_key"].as_str().unwrap().to_owned();
+    add_demo(&a);
+    a.with_password(
+        &["server", "signup", &server.url, "--email", &server.email],
+        "",
+    );
+
+    let (b, child, request, code) = start_pairing(server);
+    let wrong = a.run(
+        &[
+            "--password-stdin",
+            "device",
+            "approve",
+            &request,
+            "--code",
+            "000 000",
+        ],
+        &format!("{PASSWORD}\n"),
+    );
+    assert!(!wrong.status.success());
+    assert!(String::from_utf8_lossy(&wrong.stderr).contains("do not approve"));
+    let approved = a.json(
+        &[
+            "--password-stdin",
+            "device",
+            "approve",
+            &request,
+            "--code",
+            &code,
+        ],
+        &format!("{PASSWORD}\n"),
+    );
+    let added = child.wait_with_output().unwrap();
+    assert!(added.status.success());
+    let joined: serde_json::Value = serde_json::from_slice(&added.stdout).unwrap();
+    let paired = joined["device"].as_str().unwrap().to_owned();
+    assert_eq!(approved["approved"], paired.as_str());
+    assert_eq!(titles(&b), titles(&a));
+    assert_eq!(
+        std::fs::read_to_string(b.data().join("secret-key")).unwrap(),
+        std::fs::read_to_string(a.data().join("secret-key")).unwrap()
+    );
+
+    let c = signed_in(server, PASSWORD, &secret_key);
+    let listed = devices(&c);
+    let entry = listed
+        .iter()
+        .find(|device| device["device"] == paired.as_str())
+        .unwrap();
+    assert_eq!(entry["joined"], "pairing");
+    assert!(entry["revoked"].is_null());
+
+    let revoked = a.json(
+        &["--password-stdin", "device", "revoke", &paired[..8]],
+        &format!("{PASSWORD}\n{recovery_key}\n"),
+    );
+    assert_eq!(revoked["revoked"], paired.as_str());
+    assert_eq!(revoked["copies_erased"], false);
+    let refused = b.run(&["--password-stdin", "sync"], &format!("{PASSWORD}\n"));
+    assert!(!refused.status.success());
+
+    a.with_password(&["item", "add", "--title", "canary-after-revoke-5d7e"], "");
+    a.with_password(&["sync"], "");
+    c.with_password(&["sync"], "");
+    assert!(titles(&c).contains(&"canary-after-revoke-5d7e".to_owned()));
+    assert!(!titles(&b).contains(&"canary-after-revoke-5d7e".to_owned()));
+    let entry = devices(&c)
+        .into_iter()
+        .find(|device| device["device"] == paired.as_str())
+        .unwrap();
+    assert!(entry["revoked"].is_u64());
+    let again = a.run(
+        &["--password-stdin", "device", "revoke", &paired],
+        &format!("{PASSWORD}\n{recovery_key}\n"),
+    );
+    assert!(!again.status.success());
+}
+
+#[test]
+fn a_paired_device_is_revoked_on_the_server_and_every_peer_on_sqlite() {
+    linked_device_lifecycle(&Server::start(None));
+}
+
+#[test]
+fn a_paired_device_is_revoked_on_the_server_and_every_peer_on_postgres() {
+    on_postgres(linked_device_lifecycle);
+}

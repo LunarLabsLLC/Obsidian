@@ -843,6 +843,7 @@ def check_sync_pairing():
         "receipts": [unhex(item) for item in payload["receipts_hex"]],
         "registry": {"seq": payload["registry"]["seq"], "hash": unhex(payload["registry"]["hash_hex"])},
         "user_key": unhex(payload["user_key_hex"]),
+        "secret_key": unhex(payload["secret_key_hex"]),
     })
     expect("sync pairing: payload cbor", payload_cbor, unhex(payload["cbor_hex"]))
     canonical("sync pairing: payload canonical", payload_cbor)
