@@ -9,14 +9,12 @@ case "$1" in
   *) echo "unknown area: $1" >&2; exit 2 ;;
 esac
 
-case "${SHIPYARD_GIT_REF:?}" in
-  refs/heads/* | refs/tags/*) echo run; exit 0 ;;
-esac
-
-if ! base=$(git merge-base origin/main HEAD 2>/dev/null); then
+if [ "${SHIPYARD_EVENT:?}" != pull_request ]; then
   echo run
   exit 0
 fi
+
+base=$(git merge-base "${SHIPYARD_PR_BASE_SHA:?}" HEAD)
 if git diff --name-only "$base" HEAD | grep -Eq "$pattern|^\.shipyard/"; then
   echo run
 else
