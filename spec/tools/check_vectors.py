@@ -843,6 +843,7 @@ def check_sync_pairing():
         "receipts": [unhex(item) for item in payload["receipts_hex"]],
         "registry": {"seq": payload["registry"]["seq"], "hash": unhex(payload["registry"]["hash_hex"])},
         "user_key": unhex(payload["user_key_hex"]),
+        "secret_key": unhex(payload["secret_key_hex"]),
     })
     expect("sync pairing: payload cbor", payload_cbor, unhex(payload["cbor_hex"]))
     canonical("sync pairing: payload canonical", payload_cbor)
@@ -965,6 +966,29 @@ def rebuild_api_message(kind, fields):
             obj["sign_in"] = unhex(fields["sign_in_hex"])
         if "recovery_hex" in fields:
             obj["recovery"] = unhex(fields["recovery_hex"])
+        if "account_recovery_hex" in fields:
+            obj["account_recovery"] = unhex(fields["account_recovery_hex"])
+        return encode(obj)
+    if kind == "recovery_start_request":
+        return encode({"v": fields["v"], "account": unhex(fields["account_hex"])})
+    if kind == "recovery_claims":
+        return encode({
+            "v": fields["v"],
+            "claims": [
+                {"claim": unhex(claim["claim_hex"]), "ready_at": claim["ready_at"], "started_at": claim["started_at"]}
+                for claim in fields["claims"]
+            ],
+        })
+    if kind == "recovery_release":
+        obj = {
+            "v": fields["v"],
+            "login": unhex(fields["login_hex"]),
+            "session": unhex(fields["session_hex"]),
+            "identity": unhex(fields["identity_hex"]),
+            "recovery_slot": unhex(fields["recovery_slot_hex"]),
+        }
+        if "recovery_blob_hex" in fields:
+            obj["recovery_blob"] = unhex(fields["recovery_blob_hex"])
         return encode(obj)
     if kind == "epoch_blob_response":
         obj = {"v": fields["v"], "blob": unhex(fields["blob_hex"]), "epoch": fields["epoch"]}

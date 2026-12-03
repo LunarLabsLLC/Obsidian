@@ -12,7 +12,13 @@ fn rotation() -> Rotation<'static> {
 
 fn rotate_keys(session: &mut Session<Wire<'_>>, device: &mut Device) {
     session
-        .rotate_keys(&mut device.client, &mut device.store, rotation(), None)
+        .rotate_keys(
+            &mut device.client,
+            &mut device.store,
+            rotation(),
+            None,
+            None,
+        )
         .unwrap();
 }
 
@@ -127,7 +133,7 @@ fn a_rotation_prepared_but_never_sent_blocks_edits_and_is_redone() {
     let (mut session, mut a, mut b) = two_devices(&h);
     sync(&mut session, &mut a).unwrap();
     let epoch = a.store.epoch();
-    drop(EpochRotation::prepare(&a.client, &mut a.store, rotation(), None, stamp()).unwrap());
+    drop(EpochRotation::prepare(&a.client, &mut a.store, rotation(), None, None, stamp()).unwrap());
     reopen(&mut a);
     assert_eq!(
         a.store
@@ -159,7 +165,7 @@ fn a_rotation_the_server_accepted_is_completed_after_a_crash() {
     sync(&mut session, &mut a).unwrap();
     let epoch = a.store.epoch();
     let prepared =
-        EpochRotation::prepare(&a.client, &mut a.store, rotation(), None, stamp()).unwrap();
+        EpochRotation::prepare(&a.client, &mut a.store, rotation(), None, None, stamp()).unwrap();
     let sent = session
         .send(HttpRequest::from_client(prepared.request()))
         .unwrap();
@@ -186,7 +192,7 @@ fn a_rotation_completed_before_a_crash_needs_only_a_sync() {
     sync(&mut session, &mut a).unwrap();
     let epoch = a.store.epoch();
     let prepared =
-        EpochRotation::prepare(&a.client, &mut a.store, rotation(), None, stamp()).unwrap();
+        EpochRotation::prepare(&a.client, &mut a.store, rotation(), None, None, stamp()).unwrap();
     let sent = session
         .send(HttpRequest::from_client(prepared.request()))
         .unwrap();
@@ -213,7 +219,7 @@ fn an_edit_pushed_before_the_rotation_lands_is_carried_into_the_new_epoch() {
     sync(&mut session, &mut a).unwrap();
     sync(&mut session, &mut b).unwrap();
     let prepared =
-        EpochRotation::prepare(&a.client, &mut a.store, rotation(), None, stamp()).unwrap();
+        EpochRotation::prepare(&a.client, &mut a.store, rotation(), None, None, stamp()).unwrap();
     rename(&mut b, id, "pushed first");
     sync(&mut session, &mut b).unwrap();
     let sent = session

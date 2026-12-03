@@ -1,5 +1,6 @@
 use std::fmt;
 
+use obsidian_account::SECRET_KEY_LEN;
 use obsidian_crypto::{
     ENCAPPED_KEY_LEN, KEY_LEN, PUBLIC_KEY_LEN, SEALING_PUBLIC_KEY_LEN, SealedBytes, SealingKey,
     SealingPublicKey, Suite, SymmetricKey, TAG_LEN, VerifyingKey, seal_bytes, sha256,
@@ -174,6 +175,7 @@ pub struct PairingPayload {
     registry: HeadRef,
     vaults: Vec<VaultPin>,
     receipts: Vec<Vec<u8>>,
+    secret_key: Option<Zeroizing<[u8; SECRET_KEY_LEN]>>,
     recovery_blob: Option<Vec<u8>>,
 }
 
@@ -193,6 +195,7 @@ impl PairingPayload {
             registry,
             vaults,
             receipts,
+            secret_key: None,
             recovery_blob: None,
         };
         payload.validate()?;
@@ -214,6 +217,7 @@ impl PairingPayload {
                 .into_iter()
                 .map(WireVaultPin::into_pin)
                 .collect(),
+            secret_key: wire.secret_key.map(|key| key.0),
             recovery_blob: wire.recovery_blob.map(ByteBuf::into_vec),
             receipts: wire.receipts.into_iter().map(ByteBuf::into_vec).collect(),
         };
@@ -241,6 +245,7 @@ impl PairingPayload {
                     .collect(),
                 registry: WireHeadRef::from_ref(self.registry),
                 recovery_blob: self.recovery_blob.as_deref().map(Bytes::new),
+                secret_key: self.secret_key.as_deref().map(|key| SecretSlice(key)),
                 user_key: SecretSlice(self.user_key.as_slice()),
             },
             512,
@@ -271,6 +276,15 @@ impl PairingPayload {
 
     pub fn vaults(&self) -> &[VaultPin] {
         &self.vaults
+    }
+
+    pub fn with_secret_key(mut self, secret_key: Option<Zeroizing<[u8; SECRET_KEY_LEN]>>) -> Self {
+        self.secret_key = secret_key;
+        self
+    }
+
+    pub fn secret_key(&self) -> Option<Zeroizing<[u8; SECRET_KEY_LEN]>> {
+        self.secret_key.clone()
     }
 
     pub(crate) fn with_recovery_blob(mut self, blob: Option<Vec<u8>>) -> Self {
@@ -430,6 +444,8 @@ struct WirePairingPayloadRef<'a> {
     registry: WireHeadRef,
     user_key: SecretSlice<'a>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    secret_key: Option<SecretSlice<'a>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     recovery_blob: Option<&'a Bytes>,
 }
 
@@ -443,6 +459,8 @@ struct WirePairingPayload {
     receipts: Vec<ByteBuf>,
     registry: WireHeadRef,
     user_key: SecretArray<KEY_LEN>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    secret_key: Option<SecretArray<SECRET_KEY_LEN>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     recovery_blob: Option<ByteBuf>,
 }

@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 
+use obsidian_account::SECRET_KEY_LEN;
 use obsidian_crypto::{SealingKey, SigningKey, SymmetricKey, random_bytes};
 use obsidian_vault::{
     DeviceId, FreshnessAnchor, Protection, SyncRecord, SyncScope, SyncState, Unlock, VaultError,
@@ -100,14 +101,19 @@ pub struct PairingRead<'a> {
     pub secret: &'a [u8; READ_SECRET_LEN],
 }
 
-pub struct PairingScan(PairingQr);
+pub struct PairingScan(PairingQr, Option<Zeroizing<[u8; SECRET_KEY_LEN]>>);
 
 impl PairingScan {
     pub fn new(client: &Client, bytes: &[u8], now_ms: u64) -> Result<Self, SyncError> {
         let qr = PairingQr::from_cbor(bytes)?;
         check_server(client, &qr)?;
         check_expiry(&qr, now_ms)?;
-        Ok(Self(qr))
+        Ok(Self(qr, None))
+    }
+
+    pub fn with_secret_key(mut self, secret_key: Zeroizing<[u8; SECRET_KEY_LEN]>) -> Self {
+        self.1 = Some(secret_key);
+        self
     }
 
     pub fn code(&self) -> Result<VerificationCode, SyncError> {
@@ -185,7 +191,8 @@ impl PairingScan {
                 vaults,
                 receipts,
             )?
-            .with_recovery_blob(store.pairing_recovery_blob()?);
+            .with_recovery_blob(store.pairing_recovery_blob()?)
+            .with_secret_key(self.1.clone());
             let mailbox = MailboxCreateRequest {
                 kind: MailboxKind::Pairing {
                     id: *qr.pairing_id(),
@@ -333,6 +340,14 @@ pub struct PendingPairing {
 }
 
 impl PendingPairing {
+    pub fn account(&self) -> obsidian_vault::AccountId {
+        self.payload.account()
+    }
+
+    pub fn secret_key(&self) -> Option<Zeroizing<[u8; SECRET_KEY_LEN]>> {
+        self.payload.secret_key()
+    }
+
     pub fn registry(&self) -> HeadRef {
         self.payload.registry()
     }

@@ -1,5 +1,5 @@
 use obsidian_vault::{
-    DeviceId, PendingEpoch, PendingIdentity, Rotation, SyncState, VaultId, VaultStore,
+    DeviceId, PendingEpoch, PendingIdentity, Rotation, SyncState, VaultId, VaultStore, Via,
 };
 
 use crate::client::{Operation, exact_head, vault_path};
@@ -135,12 +135,13 @@ impl IdentityRotation {
     pub fn prepare(
         client: &Client,
         store: &mut VaultStore,
+        via: Via,
         stamp: RequestStamp,
     ) -> Result<Self, SyncError> {
         if client.needs_pull {
             return Err(SyncError::StaleResponse);
         }
-        store.prepare_identity_rotation(client.state())?;
+        store.prepare_identity_rotation(client.state(), via)?;
         let pending = store
             .pending_identity_rotation()?
             .ok_or(SyncError::InvalidField)?;
@@ -226,12 +227,13 @@ impl EpochRotation {
         store: &mut VaultStore,
         rotation: Rotation<'_>,
         sign_in: Option<DeviceId>,
+        revoke: Option<DeviceId>,
         stamp: RequestStamp,
     ) -> Result<Self, SyncError> {
         if client.needs_pull {
             return Err(SyncError::StaleResponse);
         }
-        store.prepare_linked_epoch(client.state(), rotation, sign_in)?;
+        store.prepare_linked_epoch(client.state(), rotation, sign_in, revoke)?;
         let pending = store
             .pending_linked_epoch()?
             .ok_or(SyncError::InvalidField)?;
@@ -272,6 +274,7 @@ impl EpochRotation {
             entries: pending.entries().to_vec(),
             blobs,
             recovery: pending.recovery().map(<[u8]>::to_vec),
+            account_recovery: pending.account_recovery().map(<[u8]>::to_vec),
             sign_in: pending.sign_in().map(<[u8]>::to_vec),
             vaults,
         }

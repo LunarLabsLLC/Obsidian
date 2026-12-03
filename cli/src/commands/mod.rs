@@ -1,9 +1,11 @@
 pub mod account;
+pub mod device;
 pub mod export;
 pub mod generate;
 pub mod import;
 pub mod init;
 pub mod item;
+pub mod recovery;
 pub mod server;
 
 use std::collections::VecDeque;
@@ -13,7 +15,7 @@ use obsidian_vault::{ItemId, VaultId, VaultStore};
 use serde_json::{Value, json};
 use zeroize::Zeroizing;
 
-use crate::args::{Command, ServerCommand, VaultCommand};
+use crate::args::{Command, DeviceCommand, ServerCommand, VaultCommand};
 use crate::error::CliError;
 use crate::secret::SecretJson;
 
@@ -30,6 +32,13 @@ impl Reply {
             json: SecretJson(json),
             copy: None,
         }
+    }
+}
+
+impl Reply {
+    pub fn with_hint(mut self, hint: &str) -> Self {
+        self.text.push_str(hint);
+        self
     }
 }
 
@@ -91,6 +100,8 @@ pub fn execute(
         Command::Totp { item, copy } => item::totp(store, item, *copy),
         Command::Server(ServerCommand::Status) => server::status(store),
         Command::Sync => server::sync(store),
+        Command::Server(ServerCommand::Recovery { cancel }) => recovery::claims(store, *cancel),
+        Command::Device(DeviceCommand::List) => device::list(store),
         _ => Err(CliError::Invalid(
             "this command does not use the store".to_owned(),
         )),
