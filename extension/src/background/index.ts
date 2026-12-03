@@ -221,6 +221,14 @@ function menuView(session: MenuSession): MenuView {
   return { state: items.length ? "matches" : "none", host, items };
 }
 
+async function resizeFrame(tabId: number, frameId: number, request: Extract<FrameRequest, { kind: "frame:height" }>): Promise<boolean> {
+  const height = Number(request.height);
+  if (!Number.isFinite(height)) return false;
+  const message: TabMessage = { kind: "frame:height", token: request.token, height };
+  await chrome.tabs.sendMessage(tabId, message, { frameId }).catch(() => undefined);
+  return true;
+}
+
 async function onFrame(request: FrameRequest, sender: chrome.runtime.MessageSender): Promise<unknown> {
   const tabId = sender.tab?.id;
   if (tabId === undefined) return null;
@@ -240,6 +248,8 @@ async function onFrame(request: FrameRequest, sender: chrome.runtime.MessageSend
     switch (request.kind) {
       case "menu:init":
         return menuView(session);
+      case "frame:height":
+        return resizeFrame(tabId, session.frameId, request);
       case "menu:close":
         menus.delete(request.token);
         await chrome.tabs.sendMessage(tabId, { kind: "menu:close", refocus: request.refocus } satisfies TabMessage, {
@@ -277,6 +287,8 @@ async function onFrame(request: FrameRequest, sender: chrome.runtime.MessageSend
     switch (request.kind) {
       case "prompt:init":
         return prompts.view(request.token, tabId);
+      case "frame:height":
+        return prompts.view(request.token, tabId) ? resizeFrame(tabId, 0, request) : null;
       case "prompt:save":
         return prompts.save(request.token, tabId, String(request.title).slice(0, 256), String(request.vault));
       case "prompt:update":

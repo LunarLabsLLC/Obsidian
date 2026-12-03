@@ -50,18 +50,47 @@ function frame(page: string, token: string, title: string): HTMLIFrameElement {
   el.title = title;
   el.setAttribute("allow", "");
   el.setAttribute("tabindex", "0");
-  addEventListener("message", (event) => {
-    if (event.source !== el.contentWindow || typeof event.data?.obsidianFrameHeight !== "number") return;
-    el.style.height = `${Math.min(Math.max(0, event.data.obsidianFrameHeight), 600)}px`;
-  });
   return el;
+}
+
+const TOP_LAYER = ":popover-open, dialog:modal";
+
+function shadowOf(element: Element): ShadowRoot | null {
+  if (!(element instanceof HTMLElement)) return null;
+  const firefox = (element as HTMLElement & { openOrClosedShadowRoot?: ShadowRoot | null }).openOrClosedShadowRoot;
+  if (firefox !== undefined) return firefox;
+  return chrome.dom?.openOrClosedShadowRoot?.(element) ?? element.shadowRoot;
+}
+
+function topLayerIn(root: Document | ShadowRoot): boolean {
+  if (root.querySelector(TOP_LAYER)) return true;
+  for (const element of root.querySelectorAll("*")) {
+    const inner = shadowOf(element);
+    if (inner && topLayerIn(inner)) return true;
+  }
+  return false;
+}
+
+function hiddenByPage(host: HTMLElement): boolean {
+  if (document.fullscreenElement || host.parentNode !== document.documentElement) return true;
+  for (let next = host.nextElementSibling; next; next = next.nextElementSibling) if (next !== prompt?.element) return true;
+  const style = getComputedStyle(document.documentElement);
+  const effects = [style.filter, style.clipPath, style.maskImage || "none"].some((value) => value !== "none");
+  return Number(style.opacity) < 1 || effects || style.mixBlendMode !== "normal" || topLayerIn(document);
 }
 
 let menusAllowed = false;
 let field: HTMLInputElement | null = null;
 let marker: { element: HTMLElement; button: HTMLButtonElement; field: HTMLInputElement } | null = null;
-let menu: { element: HTMLElement; iframe: HTMLIFrameElement; field: HTMLInputElement } | null = null;
-let prompt: { element: HTMLElement; token: string } | null = null;
+let menu: {
+  element: HTMLElement;
+  iframe: HTMLIFrameElement;
+  field: HTMLInputElement;
+  token: string;
+  watch: ReturnType<typeof setInterval>;
+} | null = null;
+let prompt: { element: HTMLElement; iframe: HTMLIFrameElement; token: string } | null = null;
+const typed = new WeakMap<HTMLInputElement, string>();
 
 function placeMarker(): void {
   if (!marker) return;
@@ -80,6 +109,7 @@ function placeMenu(): void {
 function closeMenu(refocus: boolean): void {
   if (!menu) return;
   const target = menu.field;
+  clearInterval(menu.watch);
   menu.element.remove();
   menu = null;
   marker?.button.setAttribute("aria-expanded", "false");
@@ -94,7 +124,14 @@ async function openMenu(target: HTMLInputElement): Promise<void> {
   const iframe = frame("inline-menu.html", token, "Obsidian autofill menu");
   root.append(iframe);
   document.documentElement.append(element);
-  menu = { element, iframe, field: target };
+  if (hiddenByPage(element)) {
+    element.remove();
+    return;
+  }
+  const watch = setInterval(() => {
+    if (menu?.element === element && hiddenByPage(element)) closeMenu(false);
+  }, 100);
+  menu = { element, iframe, field: target, token, watch };
   marker?.button.setAttribute("aria-expanded", "true");
   placeMenu();
 }
@@ -124,7 +161,7 @@ function showMarker(target: HTMLInputElement): void {
   placeMarker();
 }
 
-function onFocus(event: FocusEvent): void {
+function onFocus(event: Event): void {
   if (!menusAllowed || !event.isTrusted) return;
   const target = event.target;
   if (!(target instanceof HTMLInputElement) || !isLoginField(target)) return;
@@ -145,18 +182,23 @@ function onKeydown(event: KeyboardEvent): void {
 
 function fill(message: Extract<TabMessage, { kind: "fill" }>): boolean {
   if (location.origin !== message.origin) return false;
-  const fields: LoginFields | null =
-    message.fromMenu && menu ? fieldsAround(menu.field) : message.fromMenu && field ? fieldsAround(field) : bestLoginFields();
+  if (message.fromMenu && (!menu || hiddenByPage(menu.element))) {
+    closeMenu(false);
+    return false;
+  }
+  const fields: LoginFields | null = message.fromMenu && menu ? fieldsAround(menu.field) : bestLoginFields();
   if (!fields) return false;
   let filled = false;
   if (message.username !== null && fields.username && visible(fields.username)) {
     setValue(fields.username, message.username);
+    typed.set(fields.username, message.username);
     filled = true;
   }
   if (message.password !== null) {
     const targets = message.username === null ? fields.passwords : fields.passwords.slice(0, 1);
     for (const input of targets.filter(visible)) {
       setValue(input, message.password);
+      typed.set(input, message.password);
       filled = true;
     }
   }
@@ -168,7 +210,9 @@ let lastSubmitted = "";
 
 function capture(form: ParentNode | null): void {
   const scope = form ?? document;
-  const password = [...scope.querySelectorAll("input")].find((input) => input.type === "password" && input.value);
+  const password = [...scope.querySelectorAll("input")].find(
+    (input) => input.type === "password" && input.value && typed.get(input) === input.value,
+  );
   if (!password) return;
   const fields = fieldsAround(password);
   const username = fields.username?.value ?? "";
@@ -187,7 +231,12 @@ function showPrompt(token: string): void {
   iframe.style.right = "12px";
   root.append(iframe);
   document.documentElement.append(element);
-  prompt = { element, token };
+  prompt = { element, iframe, token };
+}
+
+function resize(token: string, height: number): void {
+  const target = menu?.token === token ? menu.iframe : prompt?.token === token ? prompt.iframe : null;
+  if (target) target.style.height = `${Math.min(Math.max(0, height), 600)}px`;
 }
 
 function closePrompt(): void {
@@ -204,13 +253,22 @@ function start(): void {
     else if (message.kind === "menu:close") closeMenu(message.refocus);
     else if (message.kind === "prompt:show") showPrompt(message.token);
     else if (message.kind === "prompt:close") closePrompt();
+    else if (message.kind === "frame:height") resize(message.token, message.height);
   });
   document.addEventListener("focusin", onFocus, true);
+  document.addEventListener("pointerdown", onFocus, true);
   document.addEventListener("keydown", onKeydown, true);
+  document.addEventListener(
+    "input",
+    (event) => {
+      if (event.isTrusted && event.target instanceof HTMLInputElement) typed.set(event.target, event.target.value);
+    },
+    true,
+  );
   document.addEventListener(
     "submit",
     (event) => {
-      if (event.target instanceof HTMLFormElement) capture(event.target);
+      if (event.isTrusted && event.target instanceof HTMLFormElement) capture(event.target);
     },
     true,
   );
@@ -240,10 +298,7 @@ function start(): void {
     menusAllowed = Boolean(hello?.menus);
     if (hello?.prompt) showPrompt(hello.prompt);
     const active = document.activeElement;
-    if (menusAllowed && active instanceof HTMLInputElement && isLoginField(active)) {
-      field = active;
-      showMarker(active);
-    }
+    if (menusAllowed && active instanceof HTMLInputElement && isLoginField(active)) field = active;
   });
 }
 

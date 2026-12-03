@@ -90,6 +90,7 @@ async function openInlineMenu(tab: Tab, selector: string): Promise<Frame> {
   await tab.mouseClick(field.right - 20, field.top + field.height / 2);
   const menu = await tab.frame("inline-menu.html");
   await menu.waitForSelector("main > *");
+  await sleep(700);
   return menu;
 }
 

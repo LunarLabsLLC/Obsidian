@@ -138,6 +138,7 @@ export type FrameRequest =
   | { kind: "menu:use"; token: string; password: string }
   | { kind: "menu:close"; token: string; refocus: boolean }
   | { kind: "frame:open-popup" }
+  | { kind: "frame:height"; token: string; height: number }
   | { kind: "prompt:init"; token: string }
   | { kind: "prompt:save"; token: string; title: string; vault: string }
   | { kind: "prompt:update"; token: string }
@@ -160,7 +161,8 @@ export type TabMessage =
   | { kind: "fill"; origin: string; username: string | null; password: string | null; fromMenu: boolean }
   | { kind: "menu:close"; refocus: boolean }
   | { kind: "prompt:show"; token: string }
-  | { kind: "prompt:close" };
+  | { kind: "prompt:close" }
+  | { kind: "frame:height"; token: string; height: number };
 
 export const DEFAULT_GENERATOR: GeneratorOptions = {
   kind: "password",

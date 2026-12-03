@@ -4,6 +4,8 @@ import { addNever, isNever, removeNever, settings } from "./settings.ts";
 import * as vault from "./vault.ts";
 
 const HOLD_MS = 5 * 60 * 1000;
+const CAPTURE_WINDOW_MS = 60 * 1000;
+const CAPTURES_PER_WINDOW = 5;
 
 interface Pending {
   token: string;
@@ -25,6 +27,16 @@ interface Pending {
 
 const pending = new Map<string, Pending>();
 const ports = new Map<string, Set<chrome.runtime.Port>>();
+const captures = new Map<number, number[]>();
+
+function withinLimit(tabId: number): boolean {
+  const now = Date.now();
+  const recent = (captures.get(tabId) ?? []).filter((at) => now - at < CAPTURE_WINDOW_MS);
+  const allowed = recent.length < CAPTURES_PER_WINDOW;
+  if (allowed) recent.push(now);
+  captures.set(tabId, recent);
+  return allowed;
+}
 
 export function token(): string {
   return [...crypto.getRandomValues(new Uint8Array(16))].map((byte) => byte.toString(16).padStart(2, "0")).join("");
@@ -78,6 +90,7 @@ export async function capture(tabId: number, url: string, username: string, pass
   const site = parseSiteUrl(url);
   if (!site || !password) return null;
   if (!(await settings()).offer || (await isNever(siteKey(site.host)))) return null;
+  if (!withinLimit(tabId)) return null;
   for (const [key, entry] of pending) if (entry.tabId === tabId) drop(key);
   const entry: Pending = {
     token: token(),
@@ -241,6 +254,7 @@ export async function afterUnlock(tabId: number | undefined): Promise<{ notice: 
 }
 
 export function dropTab(tabId: number): void {
+  captures.delete(tabId);
   for (const [key, entry] of pending) if (entry.tabId === tabId) drop(key);
 }
 

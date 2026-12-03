@@ -297,5 +297,5 @@ port.onMessage.addListener((message: { kind: string }) => {
 window.addEventListener("keydown", (event) => {
   if (event.key === "Escape" && !document.querySelector(":popover-open")) void dismiss();
 });
-reportHeight();
+reportHeight(token);
 void render();

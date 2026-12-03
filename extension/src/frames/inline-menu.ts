@@ -9,6 +9,18 @@ function ask<T>(request: FrameRequest): Promise<T> {
   return chrome.runtime.sendMessage(request);
 }
 
+const SETTLE_MS = 500;
+let shownAt = 0;
+
+new IntersectionObserver(
+  ([entry]) => {
+    const seen = entry.intersectionRatio > 0 && (entry as IntersectionObserverEntry & { isVisible?: boolean }).isVisible !== false;
+    shownAt = seen ? shownAt || performance.now() : 0;
+  },
+  { threshold: [0, 0.01], trackVisibility: true, delay: 100 } as IntersectionObserverInit,
+).observe(document.body);
+
+const settled = () => shownAt > 0 && performance.now() - shownAt >= SETTLE_MS;
 const close = (refocus: boolean) => ask({ kind: "menu:close", token, refocus });
 const openPopup = () => ask({ kind: "frame:open-popup" });
 
@@ -49,7 +61,11 @@ async function newPassword(): Promise<HTMLElement> {
     ),
     h(
       "button",
-      { type: "button", class: "btn btn--primary btn--block", onclick: () => ask({ kind: "menu:use", token, password: value }) },
+      {
+        type: "button",
+        class: "btn btn--primary btn--block",
+        onclick: () => settled() && ask({ kind: "menu:use", token, password: value }),
+      },
       icon("action.fill"),
       h("span", { class: "btn__label", text: "Use this password" }),
     ),
@@ -75,7 +91,7 @@ async function render(): Promise<void> {
               type: "button",
               class: "row row--two",
               "aria-label": `Fill ${item.title}, ${item.username ?? ""}`,
-              onclick: () => ask({ kind: "menu:pick", token, id: item.id }),
+              onclick: () => settled() && ask({ kind: "menu:pick", token, id: item.id }),
             },
             tile(item.title),
             h(
@@ -126,5 +142,5 @@ async function render(): Promise<void> {
 window.addEventListener("keydown", (event) => {
   if (event.key === "Escape") void close(true);
 });
-reportHeight();
+reportHeight(token);
 void render();
