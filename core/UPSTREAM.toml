@@ -57,14 +57,7 @@ path = "core/fuzz"
 from = "core/fuzz"
 copied-at = "ae4611fb38087d52a2f387c21d7e27c0751621b8"
 copied = "2026-12-02"
-note = "cargo-fuzz harness: Cargo.toml, fuzz_targets and seeds; see [[diverged]]
-date = "2026-12-02"
-crates = ["obsidian-vault", "obsidian-sync", "obsidian-ffi"]
-change = "key rotation over sync: a linked store refuses local rotate_keys with the new LinkedRotation error and rotates through prepare_linked_epoch, pending_linked_epoch, discard_linked_epoch and complete_linked_epoch with a bound pending-rotation slot (WrapContext::PendingRotation) that holds the rekey commits, every live record re-wrapped, the rotation blobs and, when the account has a sign-in identity, a fresh one sealed under the next user key; receivers adopt a newer epoch during a pull from the rotation blob sealed to their device encryption key and keep a carried-epoch slot so credential slots sealed under the old user key still unlock once and are resealed; receive_vault accepts rekey commits up to the registry epoch, rekeyed records fill in the item set, received rekeys are checked to keep every plaintext, and a pull treats commits this store already holds as acknowledged; Unlock is passed by reference inside the store; RelayRegistry gained rotate, epoch and is_active and CommitWrite gained check_rekey; obsidian-sync gained EpochWriteRequest, EpochVault, EpochBlobResponse, EpochRotation, Pull::epoch and accept_epoch, Session::rotate_keys and resume_key_rotation, and treats a 409 epoch-required push like head-moved; obsidian-ffi maps LinkedRotation to RotationRequired"
-vectors = ["vault/pending-rotation.json: new, checked by spec/tools/check_vectors.py", "sync/api.json: epoch write request and epoch blob response, checked by spec/tools/check_vectors.py"]
-reason = "issue #78; ADR 0003 implementation notes (CLI sign-in and sync)"
-
-[fuzz]"
+note = "cargo-fuzz harness: Cargo.toml, fuzz_targets and seeds; see [fuzz]"
 
 [[files]]
 path = "Cargo.lock"
@@ -230,6 +223,13 @@ crates = ["obsidian-vault", "obsidian-sync", "obsidian-fuzz"]
 change = "registry changes after linking travel over sync: DeviceRecord gained successor, set by replace-device, and SyncState gained predecessors so a checkpoint receipt naming a replaced device stays valid; receive_registry and RelayRegistry::append accept replace-device, append takes the server's vault heads as counter pins, and the new RelayRegistry::add_vault accepts exactly one vault-add; a Pull may carry a local registry that is ahead of the checkpoint when the server's entries extend it; VaultStore gained check_account_credential, prepare_linked_vault, pending_vault, prepare_identity_rotation, pending_identity_rotation, discard_identity_rotation and complete_identity_rotation with the bound pending-identity slot (sealed under WrapContext::PendingIdentity) and pending-vault slot, refuses content writes while a rotation is pending, and change_account_credential on a linked store no longer rotates the identity locally but requires the rotation to have landed; CommitWriteRequest gained an optional registry field carrying one vault-add; obsidian-sync gained VaultCreate, IdentityRotation, Session::create_vault, rotate_identity and resume_identity_rotation, and begin_pull accepts this device's counter on an unknown vault only when it equals the pending-vault slot; the relay_request fuzz target passes no pins"
 vectors = ["vault/pending-identity.json: new, checked by spec/tools/check_vectors.py", "sync/api.json: commit write request (vault create) and two refusals, checked by spec/tools/check_vectors.py"]
 reason = "issue #86; ADR 0003 implementation notes (CLI sign-in and sync)"
+
+[[diverged]]
+date = "2026-12-02"
+crates = ["obsidian-vault", "obsidian-sync", "obsidian-ffi"]
+change = "key rotation over sync: a linked store refuses local rotate_keys with the new LinkedRotation error and rotates through prepare_linked_epoch, pending_linked_epoch, discard_linked_epoch and complete_linked_epoch with a bound pending-rotation slot (WrapContext::PendingRotation) that holds the rekey commits, every live record re-wrapped, the rotation blobs and, when the account has a sign-in identity, a fresh one sealed under the next user key; receivers adopt a newer epoch during a pull from the rotation blob sealed to their device encryption key and keep a carried-epoch slot so credential slots sealed under the old user key still unlock once and are resealed; receive_vault accepts rekey commits up to the registry epoch, rekeyed records fill in the item set, received rekeys are checked to keep every plaintext, and a pull treats commits this store already holds as acknowledged; Unlock is passed by reference inside the store; RelayRegistry gained rotate, epoch and is_active and CommitWrite gained check_rekey; obsidian-sync gained EpochWriteRequest, EpochVault, EpochBlobResponse, EpochRotation, Pull::epoch and accept_epoch, Session::rotate_keys and resume_key_rotation, and treats a 409 epoch-required push like head-moved; obsidian-ffi maps LinkedRotation to RotationRequired"
+vectors = ["vault/pending-rotation.json: new, checked by spec/tools/check_vectors.py", "sync/api.json: epoch write request and epoch blob response, checked by spec/tools/check_vectors.py"]
+reason = "issue #78; ADR 0003 implementation notes (CLI sign-in and sync)"
 
 [fuzz]
 ported = [
