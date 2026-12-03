@@ -1,0 +1,159 @@
+use axum::http::StatusCode;
+use axum::http::header::CONTENT_TYPE;
+use axum::response::{IntoResponse, Response};
+use obsidian_sync::{HeadRef, SyncError, SyncErrorBody, SyncErrorCode};
+use obsidian_vault::VaultError;
+use obsidian_vault::relay::RelayError;
+
+use crate::api::cbor::CBOR_MEDIA_TYPE;
+use crate::api::error::ApiError;
+use crate::auth::proof::ProofRejected;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SyncFailure {
+    pub status: StatusCode,
+    pub code: SyncErrorCode,
+    pub head: Option<HeadRef>,
+}
+
+impl SyncFailure {
+    const fn new(status: StatusCode, code: SyncErrorCode) -> Self {
+        Self {
+            status,
+            code,
+            head: None,
+        }
+    }
+
+    pub const fn invalid() -> Self {
+        Self::new(StatusCode::BAD_REQUEST, SyncErrorCode::InvalidRequest)
+    }
+
+    pub const fn proof() -> Self {
+        Self::new(StatusCode::UNAUTHORIZED, SyncErrorCode::Proof)
+    }
+
+    pub const fn not_found() -> Self {
+        Self::new(StatusCode::NOT_FOUND, SyncErrorCode::NotFound)
+    }
+
+    pub const fn conflict() -> Self {
+        Self::new(StatusCode::CONFLICT, SyncErrorCode::Conflict)
+    }
+
+    pub const fn unsupported() -> Self {
+        Self::new(StatusCode::FORBIDDEN, SyncErrorCode::Unsupported)
+    }
+
+    pub const fn too_large() -> Self {
+        Self::new(StatusCode::PAYLOAD_TOO_LARGE, SyncErrorCode::TooLarge)
+    }
+
+    pub const fn quota_exceeded() -> Self {
+        Self::new(StatusCode::PAYLOAD_TOO_LARGE, SyncErrorCode::QuotaExceeded)
+    }
+
+    pub const fn rate_limited() -> Self {
+        Self::new(StatusCode::TOO_MANY_REQUESTS, SyncErrorCode::RateLimited)
+    }
+
+    pub const fn head_moved(seq: u64, hash: [u8; 32]) -> Self {
+        Self {
+            status: StatusCode::CONFLICT,
+            code: SyncErrorCode::HeadMoved,
+            head: Some(HeadRef { seq, hash }),
+        }
+    }
+
+    pub fn internal() -> Self {
+        Self::new(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            SyncErrorCode::Other("internal".to_owned()),
+        )
+    }
+
+    pub fn busy() -> Self {
+        Self::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            SyncErrorCode::Other("busy".to_owned()),
+        )
+    }
+
+    pub fn unsupported_media_type() -> Self {
+        Self::new(
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            SyncErrorCode::Other("unsupported-media-type".to_owned()),
+        )
+    }
+}
+
+impl IntoResponse for SyncFailure {
+    fn into_response(self) -> Response {
+        let body = SyncErrorBody {
+            error: self.code,
+            head: self.head,
+            retry_after: None,
+        }
+        .to_cbor()
+        .unwrap_or_default();
+        (self.status, [(CONTENT_TYPE, CBOR_MEDIA_TYPE)], body).into_response()
+    }
+}
+
+impl From<sqlx::Error> for SyncFailure {
+    fn from(error: sqlx::Error) -> Self {
+        let _ = ApiError::from(error);
+        Self::internal()
+    }
+}
+
+impl From<obsidian_crypto::CryptoError> for SyncFailure {
+    fn from(error: obsidian_crypto::CryptoError) -> Self {
+        let _ = ApiError::from(error);
+        Self::internal()
+    }
+}
+
+impl From<SyncError> for SyncFailure {
+    fn from(error: SyncError) -> Self {
+        match error {
+            SyncError::TooLarge | SyncError::Vault(VaultError::TooLarge) => Self::too_large(),
+            _ => Self::invalid(),
+        }
+    }
+}
+
+impl From<VaultError> for SyncFailure {
+    fn from(error: VaultError) -> Self {
+        match error {
+            VaultError::TooLarge => Self::too_large(),
+            VaultError::NotFound => Self::not_found(),
+            VaultError::OrganisationVault => Self::unsupported(),
+            _ => Self::invalid(),
+        }
+    }
+}
+
+impl From<RelayError> for SyncFailure {
+    fn from(error: RelayError) -> Self {
+        match error {
+            RelayError::HeadMoved => Self::conflict(),
+            RelayError::EpochRequired => {
+                Self::new(StatusCode::CONFLICT, SyncErrorCode::EpochRequired)
+            }
+            RelayError::Unsupported => Self::unsupported(),
+            RelayError::Invalid(error) => error.into(),
+        }
+    }
+}
+
+impl From<ProofRejected> for SyncFailure {
+    fn from(rejected: ProofRejected) -> Self {
+        match rejected {
+            ProofRejected::Unauthorized => Self::proof(),
+            ProofRejected::TooLarge => Self::too_large(),
+            ProofRejected::Busy => Self::busy(),
+            ProofRejected::Database(error) => error.into(),
+        }
+    }
+}

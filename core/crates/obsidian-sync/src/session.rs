@@ -1,0 +1,256 @@
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use obsidian_crypto::random_bytes;
+use obsidian_vault::{SyncState, VaultId, VaultStore};
+
+use crate::{
+    Client, ClientRequest, HttpMethod, PushOutcome, RequestProof, RequestStamp, SyncError,
+    SyncErrorBody, SyncErrorCode,
+};
+
+pub const PROOF_HEADER: &str = "obsidian-proof";
+pub const MAX_SYNC_ATTEMPTS: usize = 5;
+const CBOR_MEDIA_TYPE: &str = "application/cbor";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HttpRequest {
+    pub method: HttpMethod,
+    pub url: String,
+    pub headers: Vec<(&'static str, String)>,
+    pub body: Vec<u8>,
+}
+
+impl HttpRequest {
+    pub fn from_client(request: &ClientRequest) -> Self {
+        let mut headers = Vec::new();
+        if !request.body().is_empty() {
+            headers.push(("content-type", CBOR_MEDIA_TYPE.to_owned()));
+        }
+        if let Some(proof) = request.proof() {
+            headers.push((PROOF_HEADER, proof.to_owned()));
+        }
+        Self {
+            method: request.method(),
+            url: request.url().to_owned(),
+            headers,
+            body: request.body().to_vec(),
+        }
+    }
+
+    pub fn from_proof(proof: &RequestProof) -> Self {
+        Self {
+            method: HttpMethod::Get,
+            url: proof.htu().to_owned(),
+            headers: vec![(PROOF_HEADER, proof.to_header())],
+            body: Vec::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HttpResponse {
+    pub status: u16,
+    pub body: Vec<u8>,
+}
+
+pub trait Transport {
+    fn send(&mut self, request: HttpRequest) -> Result<HttpResponse, SessionError>;
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum SessionError {
+    #[error(transparent)]
+    Sync(#[from] SyncError),
+    #[error("the server refused the request with status {status}")]
+    Refused {
+        status: u16,
+        code: Option<SyncErrorCode>,
+    },
+    #[error("the request did not reach the server")]
+    Unreachable,
+    #[error("the vault head kept moving after {MAX_SYNC_ATTEMPTS} attempts")]
+    Contended,
+}
+
+impl From<obsidian_vault::VaultError> for SessionError {
+    fn from(error: obsidian_vault::VaultError) -> Self {
+        Self::Sync(error.into())
+    }
+}
+
+impl From<obsidian_crypto::CryptoError> for SessionError {
+    fn from(error: obsidian_crypto::CryptoError) -> Self {
+        Self::Sync(error.into())
+    }
+}
+
+pub fn stamp() -> Result<RequestStamp, SessionError> {
+    Ok(RequestStamp {
+        now_secs: SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_err(|_| SessionError::Sync(SyncError::Expired))?
+            .as_secs(),
+        jti: random_bytes()?,
+    })
+}
+
+pub struct Session<T> {
+    pub transport: T,
+}
+
+impl<T: Transport> Session<T> {
+    pub fn new(transport: T) -> Self {
+        Self { transport }
+    }
+
+    pub fn send(&mut self, request: HttpRequest) -> Result<HttpResponse, SessionError> {
+        self.transport.send(request)
+    }
+
+    fn expect_ok(&mut self, request: HttpRequest) -> Result<Vec<u8>, SessionError> {
+        let response = self.send(request)?;
+        if matches!(response.status, 200 | 201) {
+            Ok(response.body)
+        } else {
+            Err(refused(&response))
+        }
+    }
+
+    pub fn register(
+        &mut self,
+        client: &mut Client,
+        store: &mut VaultStore,
+        owner_proof: impl FnOnce(&HttpRequest) -> Result<String, SessionError>,
+    ) -> Result<(), SessionError> {
+        let request = client.register(None, stamp()?)?;
+        let mut http = HttpRequest::from_client(&request);
+        let proof = owner_proof(&http)?;
+        http.headers.push((PROOF_HEADER, proof));
+        let body = self.expect_ok(http)?;
+        client.accept_registration(store, &request, &body)?;
+        Ok(())
+    }
+
+    pub fn sync(
+        &mut self,
+        client: &mut Client,
+        store: &mut VaultStore,
+    ) -> Result<(), SessionError> {
+        self.pull(client, store)?;
+        self.push(client, store)
+    }
+
+    pub fn pull(
+        &mut self,
+        client: &mut Client,
+        store: &mut VaultStore,
+    ) -> Result<(), SessionError> {
+        for _ in 0..MAX_SYNC_ATTEMPTS {
+            match self.pull_once(client, store) {
+                Err(SessionError::Sync(SyncError::HeadAdvanced)) => {}
+                outcome => return outcome,
+            }
+        }
+        Err(SessionError::Contended)
+    }
+
+    fn pull_once(
+        &mut self,
+        client: &mut Client,
+        store: &mut VaultStore,
+    ) -> Result<(), SessionError> {
+        let signer = store.sync_signer()?;
+        let heads = client.heads(&signer, stamp()?)?;
+        let body = self.expect_ok(HttpRequest::from_client(&heads))?;
+        let mut pull = client.begin_pull(store, &heads, &body)?;
+        while let Some(request) = pull.registry(&signer, stamp()?)? {
+            let body = self.expect_ok(HttpRequest::from_client(&request))?;
+            pull.accept_registry(&request, &body)?;
+        }
+        let vaults: Vec<VaultId> = pull.vault_ids().collect();
+        for vault in vaults {
+            while let Some(request) = pull.vault(&signer, vault, stamp()?)? {
+                let response = self.send(HttpRequest::from_client(&request))?;
+                if response.status == 413 && pull.page_vault(&request)? {
+                    continue;
+                }
+                if !matches!(response.status, 200 | 201) {
+                    return Err(refused(&response));
+                }
+                pull.accept_vault(&request, &response.body)?;
+            }
+        }
+        pull.finish(store)?;
+        Ok(())
+    }
+
+    pub fn push(
+        &mut self,
+        client: &mut Client,
+        store: &mut VaultStore,
+    ) -> Result<(), SessionError> {
+        let local = store.sync_state()?;
+        let pending: Vec<VaultId> = local
+            .vault_ids()
+            .filter(|vault| local.vault_head(*vault).is_some() && !synced(client, &local, *vault))
+            .collect();
+        for vault in pending {
+            self.push_vault(client, store, vault)?;
+        }
+        Ok(())
+    }
+
+    fn push_vault(
+        &mut self,
+        client: &mut Client,
+        store: &mut VaultStore,
+        vault: VaultId,
+    ) -> Result<(), SessionError> {
+        for _ in 0..MAX_SYNC_ATTEMPTS {
+            let local = store.sync_state()?;
+            if synced(client, &local, vault) {
+                return Ok(());
+            }
+            let signer = store.sync_signer()?;
+            let mut push = match client.push_vault(&signer, &local, vault, stamp()?) {
+                Err(SyncError::StaleResponse) => {
+                    self.pull(client, store)?;
+                    continue;
+                }
+                push => push?,
+            };
+            while let Some(request) = client.next_upload(&signer, &mut push, stamp()?)? {
+                let body = self.expect_ok(HttpRequest::from_client(&request))?;
+                client.accept_upload(&mut push, &request, &body)?;
+            }
+            let request = push.request().ok_or(SyncError::InvalidField)?;
+            let response = self.send(HttpRequest::from_client(request))?;
+            if !matches!(response.status, 200 | 201 | 409) {
+                return Err(refused(&response));
+            }
+            match client.accept_push(store, push, response.status, &response.body) {
+                Ok(PushOutcome::Accepted) => return Ok(()),
+                Ok(PushOutcome::HeadMoved) => self.pull(client, store)?,
+                Err(SyncError::InvalidField) if response.status == 409 => {
+                    return Err(refused(&response));
+                }
+                Err(error) => return Err(error.into()),
+            }
+        }
+        Err(SessionError::Contended)
+    }
+}
+
+fn synced(client: &Client, local: &SyncState, vault: VaultId) -> bool {
+    client.latest_receipt(vault).is_some()
+        && local.vault_head(vault) == client.state().vault_head(vault)
+}
+
+fn refused(response: &HttpResponse) -> SessionError {
+    SessionError::Refused {
+        status: response.status,
+        code: SyncErrorBody::from_cbor(&response.body)
+            .ok()
+            .map(|body| body.error),
+    }
+}

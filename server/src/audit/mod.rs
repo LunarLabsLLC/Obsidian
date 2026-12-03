@@ -19,6 +19,9 @@ pub enum Event {
     LoginSucceeded,
     LoginFailed,
     DeviceRegistered,
+    SyncAccountCreated,
+    SyncRegistryAppended,
+    SyncCommitAccepted,
 }
 
 impl Event {
@@ -28,6 +31,9 @@ impl Event {
             Self::LoginSucceeded => "login.succeeded",
             Self::LoginFailed => "login.failed",
             Self::DeviceRegistered => "device.registered",
+            Self::SyncAccountCreated => "sync.account.created",
+            Self::SyncRegistryAppended => "sync.registry.appended",
+            Self::SyncCommitAccepted => "sync.commit.accepted",
         }
     }
 }

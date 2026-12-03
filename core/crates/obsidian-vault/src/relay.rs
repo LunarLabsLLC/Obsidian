@@ -1,0 +1,338 @@
+use std::collections::{BTreeMap, BTreeSet};
+
+use obsidian_crypto::{VerifyingKey, sha256};
+
+use crate::commit::{Commit, Leaf, record_set_digest, verify_signer};
+use crate::registry::{Entry, EntryKind, Hash, Registry, Signer};
+use crate::{
+    AccountId, DeviceId, Envelope, ItemId, SyncRecord, SyncRecordState, VaultError, VaultId,
+    VaultKind, WrappedKey,
+};
+
+pub const MAX_HLC_LEAD_MS: u64 = 300_000;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum RelayError {
+    #[error("the commit does not follow the current vault head")]
+    HeadMoved,
+    #[error("the commit was made at an older key epoch")]
+    EpochRequired,
+    #[error("this registry or commit change is not accepted by the server yet")]
+    Unsupported,
+    #[error(transparent)]
+    Invalid(#[from] VaultError),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RelayDevice {
+    pub id: DeviceId,
+    pub key: VerifyingKey,
+    pub active: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct RelayRegistry {
+    registry: Registry,
+}
+
+impl RelayRegistry {
+    pub fn register(entries: &[Vec<u8>]) -> Result<(Self, DeviceId), RelayError> {
+        let (first, rest) = entries.split_first().ok_or(VaultError::InvalidField)?;
+        let mut registry = Registry::from_entries(std::iter::once(first.as_slice()))?;
+        let decoded = rest
+            .iter()
+            .map(|entry| Entry::from_cbor(entry))
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut start = 0;
+        for (index, entry) in decoded.iter().enumerate() {
+            if index + 1 == decoded.len() || matches!(entry.kind, EntryKind::Epoch { .. }) {
+                registry.receive(&decoded[start..=index], &BTreeMap::new())?;
+                start = index + 1;
+            }
+        }
+        let last = decoded.last().ok_or(VaultError::InvalidField)?;
+        let (EntryKind::Server { .. }, Signer::Device(signer)) = (&last.kind, last.signer) else {
+            return Err(VaultError::InvalidField.into());
+        };
+        let checked = Self { registry };
+        checked.refuse_organisation_vaults()?;
+        Ok((checked, signer))
+    }
+
+    pub fn from_stored(entries: &[Vec<u8>]) -> Result<Self, RelayError> {
+        Ok(Self {
+            registry: Registry::from_entries(entries.iter().map(Vec::as_slice))?,
+        })
+    }
+
+    pub fn append(&mut self, entries: &[Vec<u8>]) -> Result<(), RelayError> {
+        let decoded = entries
+            .iter()
+            .map(|entry| Entry::from_cbor(entry))
+            .collect::<Result<Vec<_>, _>>()?;
+        if decoded.is_empty() {
+            return Err(VaultError::InvalidField.into());
+        }
+        if !decoded.iter().all(|entry| {
+            matches!(
+                entry.kind,
+                EntryKind::AddDevice { .. }
+                    | EntryKind::VaultAdd { .. }
+                    | EntryKind::VaultDelete { .. }
+            )
+        }) {
+            return Err(RelayError::Unsupported);
+        }
+        let (seq, prev) = self.registry.head();
+        let first = &decoded[0];
+        if first.seq != seq.saturating_add(1) || first.prev != prev {
+            return Err(RelayError::HeadMoved);
+        }
+        let mut next = self.registry.clone();
+        next.receive(&decoded, &BTreeMap::new())?;
+        let checked = Self { registry: next };
+        checked.refuse_organisation_vaults()?;
+        *self = checked;
+        Ok(())
+    }
+
+    fn refuse_organisation_vaults(&self) -> Result<(), RelayError> {
+        if self
+            .registry
+            .vaults()
+            .values()
+            .any(|kind| *kind == VaultKind::Organisation)
+        {
+            return Err(RelayError::Unsupported);
+        }
+        Ok(())
+    }
+
+    pub fn account(&self) -> AccountId {
+        self.registry.account()
+    }
+
+    pub fn head(&self) -> (u64, Hash) {
+        self.registry.head()
+    }
+
+    pub fn server(&self) -> &str {
+        self.registry.server()
+    }
+
+    pub fn receipt_key(&self) -> Option<VerifyingKey> {
+        self.registry.receipt_key()
+    }
+
+    pub fn vaults(&self) -> impl Iterator<Item = VaultId> + '_ {
+        self.registry.vaults().keys().copied()
+    }
+
+    pub fn devices(&self) -> impl Iterator<Item = RelayDevice> + '_ {
+        self.registry
+            .device_keys()
+            .map(|(id, key, active)| RelayDevice { id, key, active })
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RelayLeaf {
+    pub item: ItemId,
+    pub version: u64,
+    pub live: Option<(Hash, Hash)>,
+}
+
+impl From<RelayLeaf> for Leaf {
+    fn from(leaf: RelayLeaf) -> Self {
+        Self {
+            item: leaf.item,
+            version: leaf.version,
+            live: leaf.live,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RelayCommit {
+    pub seq: u64,
+    pub hash: Hash,
+    pub bytes: Vec<u8>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AcceptedWrite {
+    pub commits: Vec<RelayCommit>,
+    pub records: Vec<RelayLeaf>,
+}
+
+pub struct CommitWrite<'a> {
+    pub vault: VaultId,
+    pub head: Option<&'a [u8]>,
+    pub stored: &'a BTreeMap<ItemId, RelayLeaf>,
+    pub history: &'a [Vec<u8>],
+    pub commit: &'a [u8],
+    pub records: &'a [SyncRecord],
+    pub now_ms: u64,
+}
+
+impl CommitWrite<'_> {
+    pub fn check(&self, registry: &RelayRegistry) -> Result<AcceptedWrite, RelayError> {
+        let registry = &registry.registry;
+        let kind = *registry
+            .vaults()
+            .get(&self.vault)
+            .ok_or(VaultError::NotFound)?;
+        let head = self.head.map(Commit::from_cbor).transpose()?;
+        let incoming = Commit::from_cbor(self.commit)?;
+        if let Some(head) = &head {
+            let header = incoming.header();
+            if Some(header.seq) != head.header().seq.checked_add(1) || header.prev != head.hash() {
+                return Err(RelayError::HeadMoved);
+            }
+            if !self.history.is_empty() {
+                return Err(VaultError::InvalidField.into());
+            }
+        }
+        let mut chain = self
+            .history
+            .iter()
+            .map(|bytes| Commit::from_cbor(bytes))
+            .collect::<Result<Vec<_>, _>>()?;
+        chain.push(incoming);
+        let mut leaves: BTreeMap<ItemId, Leaf> = self
+            .stored
+            .iter()
+            .map(|(item, leaf)| (*item, (*leaf).into()))
+            .collect();
+        let mut previous = head.as_ref();
+        let mut changed = BTreeSet::new();
+        let deadline = self.now_ms.saturating_add(MAX_HLC_LEAD_MS);
+        for commit in &chain {
+            let header = commit.header();
+            if header.vault != self.vault || header.kind != kind {
+                return Err(VaultError::InvalidField.into());
+            }
+            if header.rekey {
+                return Err(RelayError::Unsupported);
+            }
+            match previous {
+                Some(previous) => commit.check_follows(previous)?,
+                None => commit.check_genesis()?,
+            }
+            verify_signer(registry, commit)?;
+            if header.hlc.ms() > deadline || header.changes.iter().any(|c| c.hlc.ms() > deadline) {
+                return Err(VaultError::InvalidField.into());
+            }
+            for change in &header.changes {
+                let before = leaves.get(&change.item);
+                let version = before.map_or(0, |leaf| leaf.version);
+                if change.base != version
+                    || change.version <= version
+                    || (before.is_none() && change.put.is_none())
+                {
+                    return Err(VaultError::Rollback.into());
+                }
+                leaves.insert(
+                    change.item,
+                    Leaf {
+                        item: change.item,
+                        version: change.version,
+                        live: change.put,
+                    },
+                );
+                changed.insert(change.item);
+            }
+            let set: Vec<_> = leaves.values().copied().collect();
+            if header.records
+                != (
+                    set.len() as u64,
+                    record_set_digest(self.vault, header.epoch, &set),
+                )
+            {
+                return Err(VaultError::Tampered.into());
+            }
+            previous = Some(commit);
+        }
+        let last = chain.last().ok_or(VaultError::InvalidField)?.header();
+        if last.epoch != registry.epoch() {
+            return Err(RelayError::EpochRequired);
+        }
+        let mut provided = BTreeSet::new();
+        let mut records = Vec::with_capacity(self.records.len());
+        for record in self.records {
+            let leaf = record_leaf(record, last.min_suite)?;
+            if !changed.contains(&record.item)
+                || !provided.insert(record.item)
+                || leaves.get(&record.item) != Some(&leaf)
+            {
+                return Err(VaultError::Tampered.into());
+            }
+            records.push(RelayLeaf {
+                item: leaf.item,
+                version: leaf.version,
+                live: leaf.live,
+            });
+        }
+        if provided != changed {
+            return Err(VaultError::Tampered.into());
+        }
+        let start = match &head {
+            Some(head) => head.header().seq + 1,
+            None => 0,
+        };
+        let commits = chain
+            .iter()
+            .zip(start..)
+            .zip(self.history.iter().map(Vec::as_slice).chain([self.commit]))
+            .map(|((commit, seq), bytes)| {
+                if commit.header().seq != seq {
+                    return Err(VaultError::InvalidField);
+                }
+                Ok(RelayCommit {
+                    seq,
+                    hash: commit.hash(),
+                    bytes: bytes.to_vec(),
+                })
+            })
+            .collect::<Result<_, _>>()?;
+        Ok(AcceptedWrite { commits, records })
+    }
+}
+
+fn record_leaf(record: &SyncRecord, min_suite: u64) -> Result<Leaf, VaultError> {
+    let live = match &record.state {
+        SyncRecordState::Live {
+            envelope,
+            wrapped_key,
+        } => {
+            if Envelope::from_cbor(envelope)
+                .map_err(|_| VaultError::Malformed)?
+                .suite()
+                .id()
+                < min_suite
+            {
+                return Err(VaultError::Downgrade);
+            }
+            WrappedKey::from_cbor(wrapped_key)?;
+            Some((sha256(envelope), sha256(wrapped_key)))
+        }
+        SyncRecordState::Deleted => None,
+    };
+    if record.version == 0 {
+        return Err(VaultError::InvalidField);
+    }
+    Ok(Leaf {
+        item: record.item,
+        version: record.version,
+        live,
+    })
+}
+
+pub fn commit_counter(bytes: &[u8], device: DeviceId) -> Result<u64, VaultError> {
+    Ok(Commit::from_cbor(bytes)?
+        .header()
+        .counters
+        .get(&device)
+        .copied()
+        .unwrap_or(0))
+}

@@ -17,6 +17,7 @@ pub struct Config {
     pub listen: SocketAddr,
     pub database_url: String,
     pub opaque_setup_file: PathBuf,
+    pub receipt_key_file: PathBuf,
     pub trusted_proxies: TrustedProxies,
     pub signup: SignupMode,
     pub log_level: String,
@@ -58,6 +59,10 @@ impl Config {
             || data_dir.join("keys").join("opaque-server-setup"),
             PathBuf::from,
         );
+        let receipt_key_file = var("OBSIDIAN_RECEIPT_KEY_FILE").map_or_else(
+            || data_dir.join("keys").join("receipt-signing-key"),
+            PathBuf::from,
+        );
         let trusted_proxies = TrustedProxies::parse(
             &var("OBSIDIAN_TRUSTED_PROXIES").unwrap_or_else(|| "none".to_owned()),
         )
@@ -80,6 +85,7 @@ impl Config {
             listen,
             database_url,
             opaque_setup_file,
+            receipt_key_file,
             trusted_proxies,
             signup,
             log_level,

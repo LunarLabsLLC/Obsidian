@@ -5,6 +5,7 @@ mod error;
 pub mod pairing;
 mod pairing_session;
 pub mod proof;
+pub mod session;
 pub mod url;
 
 pub use api::{

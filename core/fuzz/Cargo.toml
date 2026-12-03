@@ -152,3 +152,10 @@ path = "fuzz_targets/strength_score.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "relay_request"
+path = "fuzz_targets/relay_request.rs"
+test = false
+doc = false
+bench = false

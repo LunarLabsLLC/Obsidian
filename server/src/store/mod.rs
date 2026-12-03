@@ -1,5 +1,6 @@
 pub mod accounts;
 pub mod devices;
+pub mod sync;
 
 use std::str::FromStr;
 

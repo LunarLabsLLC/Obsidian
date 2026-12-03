@@ -1,0 +1,44 @@
+use axum::body::Body;
+use axum::extract::{Request, State};
+use axum::middleware::Next;
+use axum::response::Response;
+use obsidian_account::AccountId;
+use obsidian_sync::{JTI_LEN, MAX_COMMIT_REQUEST_LEN};
+
+use super::error::SyncFailure;
+use crate::AppState;
+use crate::auth::proof::verify;
+use crate::store::sync::{self, SyncAccountId};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SyncPrincipal {
+    pub account: SyncAccountId,
+    pub device: [u8; 16],
+    pub jti: [u8; JTI_LEN],
+    pub owner: AccountId,
+}
+
+pub async fn require_sync_proof(
+    State(state): State<AppState>,
+    request: Request,
+    next: Next,
+) -> Result<Response, SyncFailure> {
+    let db = state.db.clone();
+    let verified = verify(
+        &state,
+        request,
+        MAX_COMMIT_REQUEST_LEN,
+        |account, device| async move { sync::device_key(&db, account, device).await },
+    )
+    .await?;
+    let mut parts = verified.parts;
+    parts.extensions.insert(SyncPrincipal {
+        account: verified.account,
+        device: verified.device,
+        jti: verified.jti,
+        owner: verified.found,
+    });
+    Ok(next
+        .run(Request::from_parts(parts, Body::from(verified.body)))
+        .await)
+}

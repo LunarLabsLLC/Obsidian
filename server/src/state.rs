@@ -3,6 +3,7 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use obsidian_account::{AccountId, LOGIN_ID_LEN, LoginServer, OpaqueServer, SessionKey};
+use obsidian_crypto::SigningKey;
 use obsidian_sync::{JTI_LEN, PROOF_CLOCK_WINDOW_SECS};
 use sqlx::AnyPool;
 use tokio::sync::Mutex;
@@ -19,6 +20,9 @@ const REPLAY_CAPACITY: usize = 100_000;
 const LIMITER_CAPACITY: usize = 100_000;
 pub const LOGIN_ATTEMPTS_PER_MINUTE: u32 = 10;
 pub const SIGNUPS_PER_MINUTE: u32 = 5;
+pub const COMMITS_PER_MINUTE: u32 = 60;
+pub const PAIRINGS_PER_TEN_MINUTES: u32 = 5;
+pub const MAILBOX_READS_PER_MINUTE: u32 = 60;
 
 pub struct PendingLogin {
     pub server: LoginServer,
@@ -45,6 +49,10 @@ pub struct Inner {
     pub replays: Expiring<ReplayKey, ()>,
     pub login_limiter: RateLimiter,
     pub signup_limiter: RateLimiter,
+    pub commit_limiter: RateLimiter,
+    pub pairing_limiter: RateLimiter,
+    pub mailbox_limiter: RateLimiter,
+    pub receipt_key: SigningKey,
     pub ledger: Mutex<()>,
 }
 
@@ -67,14 +75,15 @@ pub enum StartError {
     Migrate(#[from] sqlx::migrate::MigrateError),
     #[error("OBSIDIAN_DATABASE_URL must start with sqlite:// or postgres://")]
     UnsupportedDatabase,
-    #[error("OPAQUE server setup file {0}: {1}")]
-    SetupKey(String, String),
+    #[error("key file {0}: {1}")]
+    KeyFile(String, String),
 }
 
 impl AppState {
     pub async fn open(config: &Config) -> Result<Self, StartError> {
         let db = store::connect(&config.database_url).await?;
         let opaque = setup_key::load_or_create(&config.opaque_setup_file)?;
+        let receipt_key = setup_key::load_or_create_receipt_key(&config.receipt_key_file)?;
         let minute = Duration::from_secs(60);
         Ok(Self(Arc::new(Inner {
             db,
@@ -91,6 +100,14 @@ impl AppState {
             ),
             login_limiter: RateLimiter::new(LOGIN_ATTEMPTS_PER_MINUTE, minute, LIMITER_CAPACITY),
             signup_limiter: RateLimiter::new(SIGNUPS_PER_MINUTE, minute, LIMITER_CAPACITY),
+            commit_limiter: RateLimiter::new(COMMITS_PER_MINUTE, minute, LIMITER_CAPACITY),
+            pairing_limiter: RateLimiter::new(
+                PAIRINGS_PER_TEN_MINUTES,
+                Duration::from_secs(600),
+                LIMITER_CAPACITY,
+            ),
+            mailbox_limiter: RateLimiter::new(MAILBOX_READS_PER_MINUTE, minute, LIMITER_CAPACITY),
+            receipt_key,
             ledger: Mutex::new(()),
         })))
     }
@@ -100,6 +117,14 @@ pub fn now_secs() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |elapsed| elapsed.as_secs())
+}
+
+pub fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |elapsed| {
+            u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX)
+        })
 }
 
 pub fn timestamp() -> i64 {

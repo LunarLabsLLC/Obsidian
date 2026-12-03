@@ -1,0 +1,112 @@
+use axum::Extension;
+use axum::body::Bytes;
+use axum::extract::State;
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::Response;
+use obsidian_crypto::random_bytes;
+use obsidian_sync::{
+    AccountCreateRequest, AccountCreateResponse, DEFAULT_STORAGE_QUOTA_BYTES, ServerInfo,
+    ServerLimits, SignupMode, WIRE_VERSION,
+};
+use obsidian_vault::relay::RelayRegistry;
+
+use super::error::SyncFailure;
+use super::receipt::{cbor, require_cbor, sign};
+use crate::AppState;
+use crate::audit::Event;
+use crate::auth::proof::Principal;
+use crate::config;
+use crate::state::timestamp;
+use crate::store::sync::{self as db, NewSyncAccount};
+
+pub async fn info(State(state): State<AppState>) -> Result<Response, SyncFailure> {
+    let body = ServerInfo {
+        versions: vec![WIRE_VERSION],
+        signup_mode: match state.signup {
+            config::SignupMode::Open => SignupMode::Open,
+            config::SignupMode::Closed => SignupMode::Closed,
+        },
+        receipt_key: state.receipt_key.verifying_key(),
+        limits: ServerLimits::default(),
+    }
+    .to_cbor()?;
+    Ok(cbor(StatusCode::OK, body))
+}
+
+pub async fn create(
+    State(state): State<AppState>,
+    Extension(principal): Extension<Principal>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Response, SyncFailure> {
+    require_cbor(&headers)?;
+    let request = AccountCreateRequest::from_cbor(&body)?;
+    if request.invite.is_some() {
+        return Err(SyncFailure::unsupported());
+    }
+    let (registry, signer) = RelayRegistry::register(&request.entries)?;
+    if registry.server() != state.public_url
+        || registry.receipt_key() != Some(state.receipt_key.verifying_key())
+        || !registry
+            .devices()
+            .any(|device| device.id == signer && device.active)
+    {
+        return Err(SyncFailure::invalid());
+    }
+    let account = registry.account().0;
+    let head = registry.head();
+    let mut ledger = state.ledger().await?;
+    let created = match db::account_of_owner(&mut *ledger.tx, principal.account).await? {
+        Some(existing) if existing == account => {
+            let stored =
+                db::registry_entries(&mut *ledger.tx, account, None, request.entries.len() + 1)
+                    .await?;
+            if stored != request.entries {
+                return Err(SyncFailure::conflict());
+            }
+            false
+        }
+        Some(_) => return Err(SyncFailure::conflict()),
+        None => {
+            if db::account_exists(&mut *ledger.tx, account).await? {
+                return Err(SyncFailure::conflict());
+            }
+            db::insert_account(
+                &mut *ledger.tx,
+                &NewSyncAccount {
+                    id: account,
+                    owner: principal.account,
+                    head,
+                    quota: DEFAULT_STORAGE_QUOTA_BYTES,
+                    created_at: timestamp(),
+                },
+            )
+            .await?;
+            for (seq, entry) in (0..).zip(&request.entries) {
+                db::insert_entry(&mut *ledger.tx, account, seq, entry).await?;
+            }
+            for device in registry.devices() {
+                db::upsert_device(&mut *ledger.tx, account, &device).await?;
+            }
+            ledger
+                .append(
+                    Event::SyncAccountCreated,
+                    Some(principal.account),
+                    Some(signer.0),
+                )
+                .await?;
+            true
+        }
+    };
+    ledger.commit().await?;
+    let receipt = sign(&state, account, signer.0, random_bytes()?, head, Vec::new())?;
+    let body = AccountCreateResponse { receipt }.to_cbor()?;
+    Ok(cbor(
+        if created {
+            StatusCode::CREATED
+        } else {
+            StatusCode::OK
+        },
+        body,
+    ))
+}

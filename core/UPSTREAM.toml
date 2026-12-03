@@ -191,6 +191,18 @@ change = "the store holds obsidian-model Items in a Record (tags, folder, favour
 vectors = ["vault/backup.json: contents, ciphertexts and mac resealed for the item record by the ignored backup refresh_vectors test", "vault/entry-payload.json: removed, no reader left"]
 reason = "issues #19 and #20; ADR 0002 implementation notes (local vault and CLI)"
 
+[[diverged]]
+date = "2026-12-02"
+crates = ["obsidian-vault"]
+change = "new public module relay with RelayRegistry, CommitWrite and commit_counter, a server-side facade over the registry and commit verification; Registry gained the crate-private device_keys"
+reason = "ADR 0003 implementation notes, sync: the server verifies registry appends and commit writes with the same code clients use"
+
+[[diverged]]
+date = "2026-12-02"
+crates = ["obsidian-sync"]
+change = "new public module session with a blocking Session driver over a Transport trait; RequestProof::sign_with became public"
+reason = "ADR 0003 implementation notes, sync: one push and pull loop for clients and the in-process server tests"
+
 [fuzz]
 ported = [
   "backup_decode",
@@ -214,9 +226,10 @@ added = [
   "secret_key_parse",
   "strength_score",
   "sync_message_decode",
+  "relay_request",
 ]
 relabel = "package astra-fuzz to obsidian-fuzz, dependencies and Rust paths astra_<name> to obsidian_<name>; the targets hold no domain labels; the proprietary license field was dropped because Obsidian has no license yet"
-seeds = "the 135 Astra seed files are copied unchanged; none contains the string astra. Seeds for the added targets come from spec/vectors and from a real OPAQUE registration and login"
+seeds = "the 135 Astra seed files are copied unchanged; none contains the string astra. Seeds for the added targets come from spec/vectors and from a real OPAQUE registration and login; relay_request seeds are request bodies captured from the in-process sync tests"
 lockfile = "core/fuzz/Cargo.lock was regenerated for the obsidian crate names and the added dependencies"
 deny = "deny.toml regains Astra's NCSA license exception for libfuzzer-sys, which bundles LLVM libFuzzer, pinned to 0.4.13 so a version bump needs a new review; only core/fuzz depends on it"
 ci = "fuzz job in .github/workflows/ci.yml, scheduled and manual only, not a need of ci-ok"
