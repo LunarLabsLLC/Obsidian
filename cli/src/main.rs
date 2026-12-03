@@ -1,7 +1,5 @@
 mod args;
 mod commands;
-mod error;
-mod net;
 mod paths;
 mod secret;
 mod session;
@@ -10,6 +8,7 @@ use std::io::IsTerminal;
 use std::process::ExitCode;
 
 use clap::Parser;
+use obsidian_cli::{error, net};
 use obsidian_vault::{AccountCredential, Unlock, VaultStore};
 use serde_json::json;
 use zeroize::Zeroizing;
