@@ -1,6 +1,6 @@
 # Obsidian roadmap
 
-Status on 2026-12-02: **Phase 0, discovery.** No product code exists. Nothing is implemented, tested, audited or released. Feature readiness lives in `docs/status.md` (local).
+Status on 2026-12-02: **Phase 1, core.** The core crates, an `obsidian-server` and the `obsidian` CLI exist with tests; an internal review of the core is done and its findings are fixed. Nothing is externally audited, released or production ready. Spikes S4, S5, S6, S7 and S9 have results; S1, S2, S3 and S8 need Apple, Android and Windows hardware. Feature readiness lives in `docs/status.md` (local).
 
 Phases match the PRD. A phase ends only when every exit criterion is met and recorded; dates are not promised.
 
@@ -94,11 +94,13 @@ They are scoped and started in Phase 0 and finish in Phase 1. Their results gate
 
 **Exit:** published audit report; reproducible build verified by a second builder; SBOMs and cosign bundles on every artifact; every row in `docs/status.md` claimed for 1.0 is at least Security reviewed.
 
-## Owner decisions blocking progress
+## Owner decisions
 
-1. Design direction (design authority's Phase 0 work).
-2. ADR 0001: Rust server; native mobile; SwiftUI or Tauri on macOS; minimum platform versions.
-3. ADR 0002: org recovery and emergency access semantics; external review. (Password + Secret Key with OPAQUE accepted 2026-12-02.)
-4. ADR 0003: whether Scala Studios hosts an instance. (New Rust server accepted 2026-12-02.)
-5. ADR 0004: whether Iconsax Pro ships in native builds.
-6. License: deferred by owner.
+Decided on 2026-12-02: design direction (Mirror), ADR 0001 stack (Tauri on Windows and Linux, SwiftUI on Apple, Compose on Android, React web), ADR 0002 account mode (password + Secret Key with OPAQUE), org recovery and emergency access (#61), ADR 0003 new Rust server, ADR 0007 monorepo.
+
+Still open:
+
+1. ADR 0003: whether Scala Studios hosts an instance (#60).
+2. ADR 0004: whether Iconsax Pro ships in native builds (#59).
+3. Name clearance for "Obsidian" (#63).
+4. License: deferred by owner (#62).
