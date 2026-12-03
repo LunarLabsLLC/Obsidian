@@ -2537,6 +2537,7 @@ dependencies = [
  "obsidian-otp",
  "obsidian-sync",
  "obsidian-vault",
+ "rustix",
  "serde",
  "serde_bytes",
  "sqlx",
