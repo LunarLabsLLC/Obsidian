@@ -7,6 +7,7 @@ mod linked;
 pub mod pairing;
 mod pairing_session;
 pub mod proof;
+pub mod recovery;
 pub mod session;
 mod sign_in;
 pub mod url;

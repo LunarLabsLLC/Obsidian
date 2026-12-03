@@ -75,7 +75,10 @@ fn a_rotation_prepared_but_never_sent_is_discarded_and_redone() {
     let (mut session, mut a, mut b) = two_devices(&h);
     let before = a.store.device_id();
     sync(&mut session, &mut a).unwrap();
-    drop(IdentityRotation::prepare(&a.client, &mut a.store, stamp()).unwrap());
+    drop(
+        IdentityRotation::prepare(&a.client, &mut a.store, Via::PasswordCredential, stamp())
+            .unwrap(),
+    );
     reopen(&mut a);
     assert_eq!(
         a.store
@@ -100,7 +103,9 @@ fn a_rotation_the_server_accepted_is_completed_after_a_crash() {
     let (mut session, mut a, mut b) = two_devices(&h);
     let before = a.store.device_id();
     sync(&mut session, &mut a).unwrap();
-    let rotation = IdentityRotation::prepare(&a.client, &mut a.store, stamp()).unwrap();
+    let rotation =
+        IdentityRotation::prepare(&a.client, &mut a.store, Via::PasswordCredential, stamp())
+            .unwrap();
     let fresh = a
         .store
         .pending_identity_rotation()
@@ -126,7 +131,9 @@ fn a_rotation_whose_head_moved_is_rebuilt_on_the_new_head() {
     let h = Harness::sqlite();
     let (mut session, mut a, mut b) = two_devices(&h);
     sync(&mut session, &mut a).unwrap();
-    let rotation = IdentityRotation::prepare(&a.client, &mut a.store, stamp()).unwrap();
+    let rotation =
+        IdentityRotation::prepare(&a.client, &mut a.store, Via::PasswordCredential, stamp())
+            .unwrap();
     session
         .create_vault(&mut b.client, &mut b.store, "Moved head")
         .unwrap();

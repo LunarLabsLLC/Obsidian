@@ -20,7 +20,7 @@ pub(crate) const LOCAL_SERVER: &str = "local";
 pub type Hash = [u8; KEY_LEN];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Via {
+pub enum Via {
     Pairing,
     Recovery,
     PasswordCredential,
@@ -28,7 +28,7 @@ pub(crate) enum Via {
 }
 
 impl Via {
-    const fn name(self) -> &'static str {
+    pub const fn name(self) -> &'static str {
         match self {
             Self::Pairing => "pairing",
             Self::Recovery => "recovery",
@@ -47,6 +47,15 @@ impl Via {
         .into_iter()
         .find(|via| via.name() == name)
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ListedDevice {
+    pub device: DeviceId,
+    pub joined: Option<Via>,
+    pub via: Option<Via>,
+    pub added: u64,
+    pub revoked: Option<u64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -411,6 +420,7 @@ impl Entry {
 struct DeviceRecord {
     key: VerifyingKey,
     encryption: Option<SealingPublicKey>,
+    via: Option<Via>,
     added: u64,
     removed: Option<u64>,
     last: BTreeMap<VaultId, u64>,
@@ -509,6 +519,7 @@ impl Registry {
                 DeviceRecord {
                     key: *key,
                     encryption: *encryption,
+                    via: None,
                     added: 0,
                     removed: None,
                     last: BTreeMap::new(),
@@ -700,8 +711,8 @@ impl Registry {
                 via,
             } => {
                 if self.devices.contains_key(device)
-                    || (*via == Via::Recovery && !self.is_local())
                     || (*via == Via::Pairing && self.receipt_key.is_some() && encryption.is_none())
+                    || (*via == Via::Recovery && !self.is_local())
                 {
                     return Err(VaultError::InvalidField);
                 }
@@ -714,6 +725,7 @@ impl Registry {
                     DeviceRecord {
                         key: *key,
                         encryption: *encryption,
+                        via: Some(*via),
                         added: entry.seq,
                         removed: None,
                         last: BTreeMap::new(),
@@ -903,6 +915,29 @@ impl Registry {
                 return lineage;
             }
         }
+    }
+
+    pub(crate) fn listed_devices(&self) -> Vec<ListedDevice> {
+        self.devices
+            .iter()
+            .filter(|(_, record)| record.successor.is_none())
+            .map(|(device, record)| {
+                let first = self
+                    .predecessors(*device)
+                    .into_iter()
+                    .filter_map(|id| self.devices.get(&id))
+                    .chain(std::iter::once(record))
+                    .min_by_key(|record| record.added)
+                    .unwrap_or(record);
+                ListedDevice {
+                    device: *device,
+                    joined: first.via,
+                    via: record.via,
+                    added: first.added,
+                    revoked: record.removed,
+                }
+            })
+            .collect()
     }
 
     pub(crate) fn device_keys(&self) -> impl Iterator<Item = (DeviceId, VerifyingKey, bool)> + '_ {
@@ -2799,7 +2834,7 @@ mod tests {
                 &[&keys.first],
             )
             .unwrap();
-        let enrol = |registry: &Registry, via| {
+        let enrol = |registry: &Registry, via, by_recovery: bool| {
             registry.clone().append(
                 EntryKind::AddDevice {
                     device: SECOND,
@@ -2807,12 +2842,12 @@ mod tests {
                     encryption: Some(dek(0x42)),
                     via,
                 },
-                if via == Via::Recovery {
+                if by_recovery {
                     Signer::Recovery(keys.recovery_id)
                 } else {
                     Signer::Device(FIRST)
                 },
-                if via == Via::Recovery {
+                if by_recovery {
                     vec![&keys.recovery]
                 } else {
                     vec![&keys.first]
@@ -2821,16 +2856,46 @@ mod tests {
             )
         };
         assert_eq!(
-            enrol(&registry, Via::Recovery).err(),
+            enrol(&registry, Via::Recovery, true).err(),
             Some(VaultError::InvalidField)
         );
-        assert!(enrol(&registry, Via::Pairing).is_ok());
-        assert!(enrol(&registry, Via::PasswordCredential).is_ok());
-        let named = genesis_with_recovery(&keys, "https://sync.example.com");
-        assert!(enrol(&named, Via::Pairing).is_ok());
         assert_eq!(
-            enrol(&named, Via::Recovery).err(),
+            enrol(&registry, Via::Recovery, false).err(),
             Some(VaultError::InvalidField)
+        );
+        assert_eq!(
+            enrol(&registry, Via::Pairing, true).err(),
+            Some(VaultError::UnknownSigner)
+        );
+        assert!(enrol(&registry, Via::Pairing, false).is_ok());
+        assert!(enrol(&registry, Via::PasswordCredential, false).is_ok());
+        let named = genesis_with_recovery(&keys, "https://sync.example.com");
+        assert!(enrol(&named, Via::Pairing, false).is_ok());
+        assert_eq!(
+            enrol(&named, Via::Recovery, true).err(),
+            Some(VaultError::InvalidField)
+        );
+        let mut recovered = genesis_with_recovery(&keys, LOCAL_SERVER);
+        recovered
+            .append(
+                EntryKind::AddDevice {
+                    device: SECOND,
+                    key: keys.second.verifying_key(),
+                    encryption: Some(dek(0x42)),
+                    via: Via::Recovery,
+                },
+                Signer::Recovery(keys.recovery_id),
+                &[&keys.recovery],
+            )
+            .unwrap();
+        let listed: Vec<_> = recovered
+            .listed_devices()
+            .into_iter()
+            .map(|listed| (listed.device, listed.joined, listed.revoked))
+            .collect();
+        assert_eq!(
+            listed,
+            vec![(FIRST, None, None), (SECOND, Some(Via::Recovery), None)]
         );
     }
 }

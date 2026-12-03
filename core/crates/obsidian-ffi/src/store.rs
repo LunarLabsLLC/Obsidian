@@ -15,7 +15,7 @@ use data_encoding::HEXLOWER;
 use obsidian_crypto::{Argon2Profile, DeviceWrappingKey, RecoveryKey};
 use obsidian_vault::{
     BackupFile, BackupUnlock, ID_LEN, ItemId, Protection, RestoreReport, Rotation,
-    RotationPassword, RotationRecovery, Unlock, VaultError, VaultId, VaultStore,
+    RotationPassword, RotationRecovery, Unlock, VaultError, VaultId, VaultStore, Via,
 };
 
 use crate::anchor::{AnchorWarning, FreshnessAnchor, PlatformAnchor};
@@ -200,8 +200,9 @@ impl ObsidianStore {
                 transport.as_deref(),
             ) {
                 (true, Some(transport)) => {
+                    let via = Unlock::enrolment_via(unlock.as_ref());
                     self.over_sync(store, transport, |sync, client, store| {
-                        sync.rotate_identity_then(client, store, |store| {
+                        sync.rotate_identity_then(client, store, via, |store| {
                             store.with_landed_identity(|store| {
                                 store.set_device_key(&platform, unlock)
                             })
@@ -405,9 +406,12 @@ impl ObsidianStore {
                         ) {
                             (true, Some(transport)) => {
                                 self.over_sync(store, transport, |sync, client, store| {
-                                    sync.rotate_identity_then(client, store, |store| {
-                                        store.with_landed_identity(set)
-                                    })
+                                    sync.rotate_identity_then(
+                                        client,
+                                        store,
+                                        Via::PasswordCredential,
+                                        |store| store.with_landed_identity(set),
+                                    )
                                 })
                             }
                             _ => set(store).map_err(downgrade),

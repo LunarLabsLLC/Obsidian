@@ -27,6 +27,9 @@ pub enum Event {
     SyncAccountCreated,
     SyncRegistryAppended,
     SyncCommitAccepted,
+    RecoveryStarted,
+    RecoveryCancelled,
+    RecoveryReleased,
 }
 
 impl Event {
@@ -42,6 +45,9 @@ impl Event {
             Self::SyncAccountCreated => "sync.account.created",
             Self::SyncRegistryAppended => "sync.registry.appended",
             Self::SyncCommitAccepted => "sync.commit.accepted",
+            Self::RecoveryStarted => "recovery.started",
+            Self::RecoveryCancelled => "recovery.cancelled",
+            Self::RecoveryReleased => "recovery.released",
         }
     }
 }
