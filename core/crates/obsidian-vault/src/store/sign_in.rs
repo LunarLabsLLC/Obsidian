@@ -137,7 +137,7 @@ impl VaultStore {
 
     pub fn recovery_target(&self) -> Option<(SealingPublicKey, RecoveryId)> {
         Some((
-            self.recovery_public?,
+            self.recovery_public.clone()?,
             RecoveryId::from_bytes(self.registry.recovery()?.id),
         ))
     }

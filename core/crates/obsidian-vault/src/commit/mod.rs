@@ -1056,7 +1056,7 @@ mod tests {
             EntryKind::Genesis {
                 device: FIRST,
                 key: signer(1).verifying_key(),
-                encryption,
+                encryption: encryption.clone(),
                 personal: VAULT,
                 server: crate::registry::LOCAL_SERVER.to_owned(),
                 recovery: None,
@@ -1141,7 +1141,7 @@ mod tests {
             EntryKind::Genesis {
                 device: FIRST,
                 key: signer(1).verifying_key(),
-                encryption,
+                encryption: encryption.clone(),
                 personal: VAULT,
                 server: crate::registry::LOCAL_SERVER.to_owned(),
                 recovery: None,

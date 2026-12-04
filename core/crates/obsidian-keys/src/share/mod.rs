@@ -93,7 +93,7 @@ impl ShareGrant {
             signature: Signature::from_bytes([0; SIGNATURE_LEN]),
         };
         grant.sealed = seal_key(
-            &recipient.keys().uek(),
+            recipient.keys().uek(),
             SHARE_LABEL.as_bytes(),
             &grant.aad(),
             key.key(),

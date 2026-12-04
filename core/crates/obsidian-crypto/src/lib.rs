@@ -1,9 +1,4 @@
-#[cfg(feature = "hpke-libsodium")]
-compile_error!(
-    "the libsodium sealing backend is not implemented; ADR 0002 keeps it as a gated fallback"
-);
-
-#[cfg(not(any(feature = "hpke-rustcrypto", feature = "hpke-libsodium")))]
+#[cfg(not(feature = "hpke-rustcrypto"))]
 compile_error!("select a sealing backend: enable the hpke-rustcrypto feature");
 
 mod aead;

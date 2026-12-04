@@ -16,7 +16,7 @@ use obsidian_keys::{ItemRecord, WrappedItemKey};
 const PENDING_ROTATION_VERSION: u64 = 1;
 const CARRIED_EPOCH_VERSION: u64 = 1;
 const MAX_PENDING_ROTATION_LEN: usize = 24 * 1024 * 1024;
-const MAX_CARRIED_EPOCH_LEN: usize = 4 * 1024;
+const MAX_CARRIED_EPOCH_LEN: usize = 8 * 1024;
 const SEALED_LEN: usize = 2 * KEY_LEN + TAG_LEN;
 const CREDENTIAL_SLOTS: [&str; 3] = [ROOT_KEY_SLOT, PASSWORD_SLOT, DEVICE_SLOT];
 
@@ -731,12 +731,15 @@ impl VaultStore {
         }
         self.reseal_outboxes(&next)?;
         let heads = self.write_rekeys(connection, &registry, &next, &pending.vaults)?;
-        let public = keyring.recovery.map(|recovery| recovery.seal);
+        let public = keyring
+            .recovery
+            .as_ref()
+            .map(|recovery| recovery.seal.clone());
         let displayed = self.recovery_displayed || public != self.recovery_public;
         let recovery = EpochRecovery {
             blob: pending.recovery,
             displayed,
-            public,
+            public: public.clone(),
             backup_auth: keyring.backup_auth(),
         };
         self.write_epoch_slots(seals, &fresh, (&next, epoch), recovery)?;
@@ -895,7 +898,10 @@ impl VaultStore {
             db::put_outbox(connection, vault, nonce.as_bytes(), &sealed)?;
         }
         let wrapping = user_key.derive(Purpose::KeyWrap);
-        let public = keyring.recovery.map(|recovery| recovery.seal);
+        let public = keyring
+            .recovery
+            .as_ref()
+            .map(|recovery| recovery.seal.clone());
         let replaced = public != self.recovery_public;
         match (recovery, public, keyring.backup_auth()) {
             (Some(blob), Some(public), Some(auth)) => {

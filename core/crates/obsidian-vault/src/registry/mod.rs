@@ -158,7 +158,9 @@ impl EntryKind {
             } => {
                 wire.device = Some(ByteArray::new(device.0));
                 wire.dsk_pub = Some(ByteArray::new(key.to_bytes()));
-                wire.dek_pub = encryption.map(|key| ByteArray::new(key.to_bytes()));
+                wire.dek_pub = encryption
+                    .as_ref()
+                    .map(|key| ByteArray::new(key.to_bytes()));
                 wire.personal = Some(ByteArray::new(personal.0));
                 wire.server = Some(server.clone());
                 wire.recovery = recovery.as_deref().map(WireRecovery::from_info);
@@ -171,7 +173,9 @@ impl EntryKind {
             } => {
                 wire.device = Some(ByteArray::new(device.0));
                 wire.dsk_pub = Some(ByteArray::new(key.to_bytes()));
-                wire.dek_pub = encryption.map(|key| ByteArray::new(key.to_bytes()));
+                wire.dek_pub = encryption
+                    .as_ref()
+                    .map(|key| ByteArray::new(key.to_bytes()));
                 wire.via = Some(via.name().to_owned());
             }
             Self::RevokeDevice { device, last } => {
@@ -518,7 +522,7 @@ impl Registry {
                 *device,
                 DeviceRecord {
                     key: *key,
-                    encryption: *encryption,
+                    encryption: encryption.clone(),
                     via: None,
                     added: 0,
                     removed: None,
@@ -724,7 +728,7 @@ impl Registry {
                     *device,
                     DeviceRecord {
                         key: *key,
-                        encryption: *encryption,
+                        encryption: encryption.clone(),
                         via: Some(*via),
                         added: entry.seq,
                         removed: None,
@@ -775,7 +779,7 @@ impl Registry {
                 }
                 self.keyring = Some(keyring.clone());
                 self.user_key = Some(*user_key);
-                self.uek = Some(*uek);
+                self.uek = Some(uek.clone());
                 self.ask = Some(*ask);
                 self.epoch = entry.epoch;
             }
@@ -855,7 +859,7 @@ impl Registry {
         self.devices
             .get(&device)
             .filter(|record| record.removed.is_none())
-            .and_then(|record| record.encryption)
+            .and_then(|record| record.encryption.clone())
     }
 
     pub(crate) fn epoch(&self) -> u64 {
@@ -879,7 +883,7 @@ impl Registry {
     }
 
     pub(crate) fn account_keys(&self) -> Option<(SealingPublicKey, VerifyingKey)> {
-        self.uek.zip(self.ask)
+        self.uek.clone().zip(self.ask)
     }
 
     pub(crate) fn vaults(&self) -> &BTreeMap<VaultId, VaultKind> {

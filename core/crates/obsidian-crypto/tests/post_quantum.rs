@@ -4,8 +4,8 @@ use hpke::kem::XWingRejectNonContrib;
 use hpke::{Deserializable, Kem, OpModeR, Serializable};
 use ml_kem::{Decapsulate, DecapsulationKey, EncapsulationKey, KeyExport, MlKem768};
 use obsidian_crypto::{
-    ENCAPPED_KEY_LEN, SEALING_PUBLIC_KEY_LEN, SealedBytes, SealingKey, SealingPublicKey,
-    SymmetricKey,
+    CryptoError, ENCAPPED_KEY_LEN, KEY_LEN, SEALING_PUBLIC_KEY_LEN, SealedBytes, SealingKey,
+    SealingPublicKey, SymmetricKey, seal_bytes, seal_key,
 };
 use serde_json::Value;
 use x_wing::Decapsulator;
@@ -266,6 +266,92 @@ fn obsidian_sealing_keys_and_seals_match_the_recorded_vectors() {
         assert!(
             recipient.open_bytes(info, &aad, &tampered).is_err(),
             "{half} half"
+        );
+    }
+}
+
+fn low_order_x25519_points() -> Vec<[u8; 32]> {
+    curve25519_dalek::constants::X25519_LOW_ORDER_POINTS
+        .iter()
+        .flat_map(|point| {
+            let mut high = point.to_bytes();
+            high[31] |= 0x80;
+            [point.to_bytes(), high]
+        })
+        .collect()
+}
+
+#[test]
+fn a_non_contributory_x25519_half_is_refused_by_the_kem() {
+    let seed = [6u8; KEY_LEN];
+    let recipient = SealingKey::from_seed(&SymmetricKey::from_bytes(seed)).unwrap();
+    let key = SymmetricKey::from_bytes([7; KEY_LEN]);
+    let sealed = seal_key(&recipient.public_key(), b"info", b"aad", &key).unwrap();
+    let private = <XWingRejectNonContrib as Kem>::PrivateKey::from_bytes(&seed).unwrap();
+    for point in low_order_x25519_points() {
+        let mut tampered = sealed.clone();
+        tampered.encapped[ENCAPPED_KEY_LEN - 32..].copy_from_slice(&point);
+        let encapped =
+            <XWingRejectNonContrib as Kem>::EncappedKey::from_bytes(&tampered.encapped).unwrap();
+        assert!(XWingRejectNonContrib::decap(&private, None, &encapped).is_err());
+        assert_eq!(
+            recipient.open_key(b"info", b"aad", &tampered).err(),
+            Some(CryptoError::Decrypt)
+        );
+    }
+}
+
+#[test]
+fn a_low_order_x25519_recipient_half_is_refused() {
+    let public = SealingKey::from_seed(&SymmetricKey::from_bytes([5; KEY_LEN]))
+        .unwrap()
+        .public_key()
+        .to_bytes();
+    assert!(SealingPublicKey::from_bytes(public).is_ok());
+    for point in low_order_x25519_points() {
+        let mut bytes = public;
+        bytes[SEALING_PUBLIC_KEY_LEN - 32..].copy_from_slice(&point);
+        assert_eq!(
+            SealingPublicKey::from_bytes(bytes).err(),
+            Some(CryptoError::InvalidPublicKey)
+        );
+    }
+}
+
+#[test]
+fn encapped_keys_of_the_wrong_length_are_refused() {
+    let recipient = SealingKey::from_seed(&SymmetricKey::from_bytes([8; KEY_LEN])).unwrap();
+    let sealed = seal_bytes(&recipient.public_key(), b"info", b"aad", b"payload").unwrap();
+    for len in [32, ENCAPPED_KEY_LEN - 1, ENCAPPED_KEY_LEN + 1] {
+        assert!(<XWingRejectNonContrib as Kem>::EncappedKey::from_bytes(&vec![1; len]).is_err());
+    }
+    assert!(<XWingRejectNonContrib as Kem>::EncappedKey::from_bytes(&sealed.encapped).is_ok());
+}
+
+#[test]
+fn a_seal_opens_only_under_its_own_info_and_aad() {
+    let recipient = SealingKey::from_seed(&SymmetricKey::from_bytes([9; KEY_LEN])).unwrap();
+    let key = SymmetricKey::from_bytes([7; KEY_LEN]);
+    let sealed = seal_key(
+        &recipient.public_key(),
+        b"obsidian/v1/rotation-blob",
+        b"aad",
+        &key,
+    )
+    .unwrap();
+    assert!(
+        recipient
+            .open_key(b"obsidian/v1/rotation-blob", b"aad", &sealed)
+            .is_ok()
+    );
+    for (info, aad) in [
+        (&b"obsidian/v1/recovery-blob"[..], &b"aad"[..]),
+        (b"obsidian/v1/account-slot", b"aad"),
+        (b"obsidian/v1/rotation-blob", b"other aad"),
+    ] {
+        assert_eq!(
+            recipient.open_key(info, aad, &sealed).err(),
+            Some(CryptoError::Decrypt)
         );
     }
 }

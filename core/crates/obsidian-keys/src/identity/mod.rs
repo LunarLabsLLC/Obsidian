@@ -50,7 +50,7 @@ impl IdentityKeys {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct IdentityPublic {
     uek: SealingPublicKey,
     ask: VerifyingKey,
@@ -67,8 +67,8 @@ impl IdentityPublic {
         })
     }
 
-    pub fn uek(&self) -> SealingPublicKey {
-        self.uek
+    pub fn uek(&self) -> &SealingPublicKey {
+        &self.uek
     }
 
     pub fn ask(&self) -> VerifyingKey {
