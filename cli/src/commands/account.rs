@@ -165,9 +165,15 @@ pub fn rotate_secret_key(
     } else {
         "Replaced the Secret Key".to_owned()
     };
-    kit(&done, account, &encoded, None, kit_file).map(|reply| {
-        reply.with_secret_key_storage(paths.secret_keys().location(), &paths.secret_key())
-    })
+    kit(
+        &done,
+        account,
+        &encoded,
+        None,
+        kit_file,
+        Some("obsidian account rotate-secret-key"),
+    )
+    .map(|reply| reply.with_secret_key_storage(paths.secret_keys().location(), &paths.secret_key()))
 }
 
 pub fn rotate_keys(
@@ -298,6 +304,7 @@ pub fn recovery_kit(
             &secret_key.encode(account),
             Some(&pending.encode()),
             kit_file,
+            None,
         )
         .map(|reply| reply.with_hint(super::init::CONFIRM_HINT));
     };
@@ -353,5 +360,6 @@ pub fn replace_recovery_key(
         &secret_key.encode(account),
         Some(&recovery_key.encode()),
         kit_file,
+        Some("obsidian account replace-recovery-key"),
     )
 }

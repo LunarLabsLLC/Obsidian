@@ -529,6 +529,9 @@ impl VaultStore {
                 vault.set_order(next_vault_order);
                 next_vault_order = next_position(next_vault_order)?;
                 changes.push(Change::Vault(target, vault));
+                if target != backup.id {
+                    changes.push(Change::RestoredVault(backup.id, target));
+                }
                 report.vaults_created += 1;
             }
             let mut taken: BTreeSet<ItemId> = existing

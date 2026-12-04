@@ -547,6 +547,7 @@ function start(): void {
   };
   addEventListener("scroll", place, { capture: true, passive: true });
   addEventListener("resize", place, { passive: true });
+  addEventListener("pagehide", closePrompt);
   greet(false);
   addEventListener("pageshow", (event: PageTransitionEvent) => {
     if (event.persisted) greet(true);

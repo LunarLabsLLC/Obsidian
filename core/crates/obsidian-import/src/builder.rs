@@ -2,7 +2,7 @@ use obsidian_model::{Field, FieldKind, Item, ItemKind, MAX_FIELDS};
 use obsidian_otp::OtpKind;
 
 use crate::otp::{Names, OtpProblem, normalize};
-use crate::text::{display, non_empty};
+use crate::text::{display, non_empty, printable};
 use crate::{
     Format, Import, ImportError, ImportedItem, Lost, MAX_ITEMS, SkipReason, Skipped, Warning,
 };
@@ -48,7 +48,7 @@ impl Builder {
             _ => value.trim(),
         };
         let Some(name) = display(name) else {
-            return self.warnings.push(Warning::FieldDropped(name.to_owned()));
+            return self.warnings.push(Warning::FieldDropped(printable(name)));
         };
         let fallback = if kind.is_concealed() {
             FieldKind::Hidden

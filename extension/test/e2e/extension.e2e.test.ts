@@ -173,7 +173,12 @@ for (const name of browsers) {
       await popup.typeInto("#pw", PASSWORD);
       await popup.press("Enter");
       await popup.waitForSelector(".popup-row", 20000);
-      expect(await tooltip(popup)).toBe("Obsidian (unlocked)");
+      expect(
+        await until(
+          () => tooltip(popup),
+          (text) => text === "Obsidian (unlocked)",
+        ),
+      ).toBe("Obsidian (unlocked)");
       const titles = await popup.evaluate<string[]>("[...document.querySelectorAll('.row__title')].map((el) => el.textContent)");
       expect(titles).toEqual(expect.arrayContaining([BANK.title, MAIL.title, "Private note"]));
       await popup.typeInto("input[role=searchbox]", "mail");
