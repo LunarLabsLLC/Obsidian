@@ -214,7 +214,9 @@ fn merge_meta(metas: MetaSides<'_>, authenticated_ms: Option<u64>) -> VaultMeta 
     let unchanged = |meta: &VaultMeta| (&meta.name, meta.order) == (&base.name, base.order);
     if !unchanged(local) && unchanged(remote) {
         local.clone()
-    } else if remote_hlc_accepted(remote.hlc, authenticated_ms) && remote.hlc > local.hlc {
+    } else if remote_hlc_accepted(remote.hlc, authenticated_ms)
+        && (remote.hlc > local.hlc || (unchanged(local) && !unchanged(remote)))
+    {
         remote.clone()
     } else if local.hlc >= base.hlc || !unchanged(local) {
         local.clone()
@@ -1491,6 +1493,14 @@ mod tests {
         let local = meta("X", 0, hlc(100_000_000, 1));
         let remote = meta("Z", 0, hlc(300_000_000, 2));
         assert_eq!(merged_meta(local, remote.clone(), None), remote);
+    }
+
+    #[test]
+    fn a_remote_vault_rename_wins_over_a_newer_local_head_that_kept_the_name() {
+        let local = meta("X", 0, hlc(400_000_000, 1));
+        let remote = meta("Z", 0, hlc(300_000_000, 2));
+        assert_eq!(merged_meta(local.clone(), remote.clone(), None), remote);
+        assert_eq!(merged_meta(local.clone(), remote, Some(1_000)), local);
     }
 
     #[test]
