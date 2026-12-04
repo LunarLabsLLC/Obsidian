@@ -59,7 +59,7 @@ impl RecoveryBlob {
             ct: ByteArray::new(self.sealed.ciphertext),
             enc: ByteArray::new(self.sealed.encapped),
             epoch: self.epoch,
-            suite: Suite::One.id(),
+            suite: Suite::Two.id(),
             account: ByteArray::new(self.account.0),
         })
     }
@@ -117,6 +117,7 @@ impl RecoverySlot {
 pub(crate) fn aad(account: AccountId, recovery_id: &Hash, epoch: u64) -> Vec<u8> {
     encode(&WireAad {
         epoch,
+        suite: Suite::Two.id(),
         account: ByteArray::new(account.0),
         recovery_id: ByteArray::new(*recovery_id),
     })
@@ -135,6 +136,7 @@ struct WireBlob {
 #[derive(Serialize)]
 struct WireAad {
     epoch: u64,
+    suite: u64,
     account: ByteArray<ID_LEN>,
     recovery_id: ByteArray<KEY_LEN>,
 }
@@ -184,7 +186,7 @@ mod tests {
         println!(
             "{}",
             serde_json::to_string_pretty(&serde_json::json!({
-                "description": "Recovery copy of the User Key: HPKE base mode (X-Wing KEM 0x647a, HKDF-SHA256, ChaCha20-Poly1305) to the Recovery Sealing Key HKDF(RK, \"obsidian/v1/recovery-seal\"), info \"obsidian/v1/recovery-blob\", aad canonical CBOR {epoch, account, recovery_id}; the slot is canonical CBOR {v, ct, enc, epoch, suite, account}. HPKE sealing is randomised, so blob_hex is one fixed seal that must open to user_key_hex",
+                "description": "Recovery copy of the User Key: HPKE base mode (X-Wing KEM 0x647a, HKDF-SHA256, ChaCha20-Poly1305) to the Recovery Sealing Key HKDF(RK, \"obsidian/v1/recovery-seal\"), info \"obsidian/v1/recovery-blob\", aad canonical CBOR {epoch, suite, account, recovery_id}; the slot is canonical CBOR {v, ct, enc, epoch, suite, account}. HPKE sealing is randomised, so blob_hex is one fixed seal that must open to user_key_hex",
                 "confirmed_by": "AAD, slot layout and recovery_id rebuilt by the standard-library CBOR encoder and HKDF in spec/tools/check_vectors.py; the seal opened to user_key_hex by the RFC 9180 base-mode open in spec/tools/check_signatures.py, built on the Python cryptography package",
                 "recovery_key_hex": hex::encode([0x5e; KEY_LEN]),
                 "user_key_hex": hex::encode([0x55; KEY_LEN]),

@@ -163,7 +163,7 @@ def check_backup_recovery_slot():
     vectors = json.loads((VECTORS / "backup.json").read_text())
     recovery_key = check_vectors.decode_recovery_key(vectors["recovery_key"])
     seal = XWing(subkey(recovery_key, b"obsidian/v1/recovery-seal"))
-    aad = check_vectors.encode(["obsidian/v1/backup", 1, 1, vectors["created"]])
+    aad = check_vectors.encode(["obsidian/v1/backup", 1, 2, vectors["created"]])
     for name in ("backup_hex", "recovery_only_backup_hex"):
         slot = decode(bytes.fromhex(vectors[name]))["recovery"]
         opened = hpke_open_sealed(seal, slot["enc"], slot["ct"], b"obsidian/v1/backup-recovery-seal", aad)

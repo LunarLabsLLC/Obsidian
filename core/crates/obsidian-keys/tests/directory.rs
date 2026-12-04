@@ -116,6 +116,26 @@ fn a_tampered_directory_entry_does_not_verify() {
 }
 
 #[test]
+fn a_directory_entry_must_name_suite_two() {
+    let bob = Person::new(2);
+    let bytes = bob.entry.to_cbor();
+    let suite = bytes
+        .windows(7)
+        .position(|window| window == [0x65, b's', b'u', b'i', b't', b'e', 2])
+        .unwrap();
+    let mut classical = bytes.clone();
+    classical[suite + 6] = 1;
+    assert_eq!(
+        DirectoryEntry::from_cbor(&classical).err(),
+        Some(KeyError::UnsupportedSuite)
+    );
+    let mut untagged = bytes.clone();
+    untagged.drain(suite..suite + 7);
+    untagged[0] -= 1;
+    assert!(DirectoryEntry::from_cbor(&untagged).is_err());
+}
+
+#[test]
 fn out_of_band_verification_needs_the_compared_fingerprint() {
     let bob = Person::new(2);
     let fingerprint = bob.keys.public().fingerprint();

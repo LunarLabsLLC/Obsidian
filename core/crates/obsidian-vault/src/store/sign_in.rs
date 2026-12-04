@@ -71,7 +71,7 @@ pub(super) fn seal_identity(
         ),
         epoch,
         nonce: ByteArray::new(*nonce.as_bytes()),
-        suite: Suite::One.id(),
+        suite: Suite::Two.id(),
         device: ByteArray::new(identity.device.0),
         account: ByteArray::new(account.0),
     }))

@@ -79,7 +79,7 @@ impl CommitHeader {
                 [0; KEY_LEN],
                 BTreeMap::new(),
                 (0, [0; KEY_LEN]),
-                Suite::One.id(),
+                Suite::Two.id(),
                 Argon2Profile::Constrained,
             ),
         };

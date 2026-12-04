@@ -232,8 +232,8 @@ fn malformed_encodings_are_rejected_before_any_decryption() {
             AccountError::UnsupportedVersion,
         ),
         (
-            "suite 2",
-            edit(&server, set("suite", Value::Integer(2.into()))),
+            "suite 1",
+            edit(&server, set("suite", Value::Integer(1.into()))),
             AccountError::UnsupportedSuite,
         ),
         (

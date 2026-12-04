@@ -138,7 +138,7 @@ pub(crate) fn seal_rotation_blob(
         ct: ByteArray::new(sealed.ciphertext),
         enc: ByteArray::new(sealed.encapped),
         epoch,
-        suite: Suite::One.id(),
+        suite: Suite::Two.id(),
         device: ByteArray::new(device.0),
         account: ByteArray::new(account.0),
     }))
@@ -165,7 +165,7 @@ pub(crate) fn open_rotation_blob(
     if wire.v != FORMAT_VERSION {
         return Err(VaultError::UnsupportedVersion);
     }
-    if wire.suite != Suite::One.id() {
+    if wire.suite != Suite::Two.id() {
         return Err(VaultError::UnsupportedSuite);
     }
     let device = DeviceId(wire.device.into_array());
@@ -224,6 +224,7 @@ struct WireRevoke {
 fn rotation_blob_aad(account: AccountId, epoch: u64, device: DeviceId) -> Vec<u8> {
     encode(&WireRotationAad {
         epoch,
+        suite: Suite::Two.id(),
         device: ByteArray::new(device.0),
         account: ByteArray::new(account.0),
     })
@@ -243,6 +244,7 @@ struct WireRotationBlob {
 #[derive(Serialize)]
 struct WireRotationAad {
     epoch: u64,
+    suite: u64,
     device: ByteArray<ID_LEN>,
     account: ByteArray<ID_LEN>,
 }
@@ -977,7 +979,7 @@ impl VaultStore {
             header.registry = registry.head();
             header.epoch = epoch;
             header.rekey = true;
-            header.min_suite = header.min_suite.max(Suite::One.id());
+            header.min_suite = header.min_suite.max(Suite::Two.id());
             header.argon2 = argon2;
             header.vault_key =
                 Some(vault_key.wrap_for_user(account_of(registry.account()), epoch, next)?);
@@ -1350,7 +1352,7 @@ mod blob_vectors {
         println!(
             "{}",
             serde_json::to_string_pretty(&serde_json::json!({
-                "description": "Rotation blob: the new User Key HPKE-sealed in base mode (X-Wing KEM 0x647a, HKDF-SHA256, ChaCha20-Poly1305) to a device's DEK, info \"obsidian/v1/rotation-blob\", aad canonical CBOR {epoch, device, account}; the blob is canonical CBOR {v, ct, enc, epoch, suite, device, account} and its SHA-256 is the device's blob_hash in the epoch entry's sealed list. HPKE sealing is randomised, so blob_hex is one fixed seal that must open to user_key_hex",
+                "description": "Rotation blob: the new User Key HPKE-sealed in base mode (X-Wing KEM 0x647a, HKDF-SHA256, ChaCha20-Poly1305) to a device's DEK, info \"obsidian/v1/rotation-blob\", aad canonical CBOR {epoch, suite, device, account}; the blob is canonical CBOR {v, ct, enc, epoch, suite, device, account} and its SHA-256 is the device's blob_hash in the epoch entry's sealed list. HPKE sealing is randomised, so blob_hex is one fixed seal that must open to user_key_hex",
                 "confirmed_by": "AAD and blob layout rebuilt by the standard-library CBOR encoder in spec/tools/check_vectors.py; the seal opened to user_key_hex by the RFC 9180 base-mode open in spec/tools/check_signatures.py, built on the Python cryptography package",
                 "dek_seed_hex": hex::encode([0x42; KEY_LEN]),
                 "user_key_hex": hex::encode([0x55; KEY_LEN]),
@@ -1419,13 +1421,34 @@ mod blob_vectors {
             Some(VaultError::UnsupportedVersion)
         );
         wire.v = FORMAT_VERSION;
-        wire.suite = Suite::One.id() + 1;
-        let changed = encode(&wire);
-        wrong.blob_hash = sha256(&changed);
-        assert_eq!(
-            open_rotation_blob(&recipient, &changed, &wrong).err(),
-            Some(VaultError::UnsupportedSuite)
-        );
+        for suite in [1, Suite::Two.id() + 1] {
+            wire.suite = suite;
+            let changed = encode(&wire);
+            wrong.blob_hash = sha256(&changed);
+            assert_eq!(
+                open_rotation_blob(&recipient, &changed, &wrong).err(),
+                Some(VaultError::UnsupportedSuite)
+            );
+        }
+        let classical_aad = encode(&WireRotationAad {
+            epoch,
+            suite: 1,
+            device: ByteArray::new(device.0),
+            account: ByteArray::new(account.0),
+        });
+        let sealed = seal_key(
+            &recipient.public_key(),
+            ROTATION_BLOB_INFO,
+            &classical_aad,
+            &user_key,
+        )
+        .unwrap();
+        wire.suite = Suite::Two.id();
+        wire.ct = ByteArray::new(sealed.ciphertext);
+        wire.enc = ByteArray::new(sealed.encapped);
+        let relabelled = encode(&wire);
+        wrong.blob_hash = sha256(&relabelled);
+        assert!(open_rotation_blob(&recipient, &relabelled, &wrong).is_err());
     }
 }
 

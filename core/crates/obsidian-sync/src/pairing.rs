@@ -160,6 +160,7 @@ pub fn pairing_aad(qr: &PairingQr) -> Result<Vec<u8>, SyncError> {
     let transcript = pairing_transcript_hash(qr)?;
     Ok(encode(&WirePairingAad {
         v: PAIRING_VERSION,
+        suite: Suite::Two.id(),
         server: qr.server.clone(),
         dek_pub: ByteArray::new(qr.dek_pub.to_bytes()),
         dsk_pub: ByteArray::new(qr.dsk_pub.to_bytes()),
@@ -339,7 +340,7 @@ impl SealedPairingPayload {
         let sealed = seal_bytes(&qr.dek_pub, PAIRING_BLOB_INFO, &aad, plaintext.as_slice())?;
         let envelope = Self {
             pairing_id: qr.pairing_id,
-            suite: Suite::One,
+            suite: Suite::Two,
             encapped: sealed.encapped,
             ciphertext: sealed.ciphertext,
         };
@@ -427,6 +428,7 @@ struct WirePairingQr {
 #[serde(deny_unknown_fields)]
 struct WirePairingAad {
     v: u64,
+    suite: u64,
     server: String,
     dek_pub: ByteArray<SEALING_PUBLIC_KEY_LEN>,
     dsk_pub: ByteArray<PUBLIC_KEY_LEN>,

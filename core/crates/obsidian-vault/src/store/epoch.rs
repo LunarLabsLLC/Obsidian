@@ -186,7 +186,7 @@ pub(crate) fn seal_pending_rotation(
             })
             .collect(),
         nonce: ByteArray::new(*nonce.as_bytes()),
-        suite: Suite::One.id(),
+        suite: Suite::Two.id(),
         vaults: artifacts
             .vaults
             .iter()
