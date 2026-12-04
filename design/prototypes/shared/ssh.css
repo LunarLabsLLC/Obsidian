@@ -1,0 +1,24 @@
+.key-block { display: flex; flex-direction: column; align-items: flex-start; gap: var(--space-8); width: 100%; min-width: 0; }
+.key-block__box { width: 100%; padding: var(--space-8) var(--space-12); border: 1px solid var(--color-border-default); border-radius: var(--radius-md); background: var(--color-bg-inset); }
+.key-block__text { display: block; font: var(--type-code); overflow-wrap: anywhere; }
+.key-block__text[data-clamped] { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; line-clamp: 3; overflow: hidden; }
+.key-block__type { color: var(--color-text-secondary); }
+.key-type { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-4) var(--space-12); }
+.key-type code { color: var(--color-text-secondary); font: var(--type-code); }
+.key-private { display: flex; align-items: center; justify-content: space-between; gap: var(--space-16); min-height: 52px; padding: var(--space-8) 0; border-bottom: 1px solid var(--color-border-default); }
+.key-private > div { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.key-private span:last-child { color: var(--color-text-secondary); font: var(--type-body-sm); }
+.key-check { padding-top: var(--space-16); color: var(--color-text-secondary); font: var(--type-body-sm); }
+.key-check code { color: var(--color-text-primary); font: var(--type-code); white-space: nowrap; }
+.key-why { display: flex; flex-direction: column; align-items: flex-start; gap: var(--space-12); font: var(--type-body-sm); }
+
+.keytypes { display: flex; flex-direction: column; gap: var(--space-4); min-width: 0; }
+.keytypes legend { padding-bottom: var(--space-4); color: var(--color-text-secondary); font: var(--type-label); }
+.keytypes__older { padding-top: var(--space-12); color: var(--color-text-tertiary); font: var(--type-label); }
+.keytypes .segmented { align-self: flex-start; }
+.keytypes .chip { margin-left: var(--space-8); }
+
+.key-source { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-8); }
+.key-file { display: flex; align-items: center; gap: var(--space-8); min-height: var(--density-control-height); padding: 0 var(--space-4) 0 var(--space-12); border: 1px solid var(--color-border-default); border-radius: var(--radius-md); font: var(--type-body-sm); }
+.key-file > span:first-of-type { flex: 1; min-width: 0; }
+.key-read { margin: 0; border-top: 1px solid var(--color-border-default); }
