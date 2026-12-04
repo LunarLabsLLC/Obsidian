@@ -317,6 +317,7 @@ pub(crate) struct Entry {
     pub(crate) seq: u64,
     pub(crate) prev: Hash,
     pub(crate) epoch: u64,
+    pub(crate) suite: u64,
     pub(crate) kind: EntryKind,
     pub(crate) signer: Signer,
     body: Vec<u8>,
@@ -356,6 +357,7 @@ impl Entry {
             seq,
             prev,
             epoch,
+            suite: Suite::Two.id(),
             kind,
             signer,
             body,
@@ -379,6 +381,7 @@ impl Entry {
             seq: wire.seq,
             prev: wire.prev.into_array(),
             epoch: wire.epoch,
+            suite: wire.suite,
             kind: EntryKind::from_wire(&wire.kind, &wire.body)?,
             signer: wire.signer.to_signer()?,
             body: signed.body.into_vec(),
@@ -432,6 +435,7 @@ struct DeviceRecord {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Registry {
     over_cap: bool,
+    suite_floor: u64,
     account: AccountId,
     server: String,
     receipt_key: Option<VerifyingKey>,
@@ -510,6 +514,7 @@ impl Registry {
         entry.verify(&keys)?;
         Ok(Self {
             over_cap: false,
+            suite_floor: entry.suite,
             account: entry.account,
             server: server.clone(),
             receipt_key: None,
@@ -647,6 +652,9 @@ impl Registry {
         if entry.seq != seq + 1 || entry.prev != prev {
             return Err(VaultError::Tampered);
         }
+        if entry.suite < self.suite_floor {
+            return Err(VaultError::UnsupportedSuite);
+        }
         if entry.epoch != self.epoch_after(&entry.kind)? {
             return Err(VaultError::UnsupportedVersion);
         }
@@ -693,6 +701,7 @@ impl Registry {
         entry.verify(&keys)?;
         self.apply(entry)?;
         self.hashes.push(entry.hash());
+        self.suite_floor = entry.suite;
         Ok(())
     }
 
@@ -2185,6 +2194,24 @@ mod tests {
     #[test]
     fn entries_match_the_shared_vectors() {
         assert_eq!(render(&keys()), vectors());
+    }
+
+    #[test]
+    fn an_entry_below_the_highest_seen_suite_is_refused() {
+        let vectors = vectors();
+        let entries = stored(&vectors, "entries");
+        let registry = Registry::from_entries(entries[..3].iter().map(Vec::as_slice)).unwrap();
+        assert_eq!(registry.suite_floor, Suite::Two.id());
+        let next = Entry::from_cbor(&entries[3]).unwrap();
+        let mut ahead = registry.clone();
+        ahead.suite_floor = Suite::Two.id() + 1;
+        assert_eq!(
+            ahead.accept(&next).err(),
+            Some(VaultError::UnsupportedSuite)
+        );
+        let mut current = registry;
+        current.accept(&next).unwrap();
+        assert_eq!(current.suite_floor, Suite::Two.id());
     }
 
     #[test]

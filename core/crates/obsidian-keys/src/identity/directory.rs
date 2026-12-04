@@ -15,6 +15,7 @@ const MAX_PIN_LEN: usize = 160;
 pub struct DirectoryEntry {
     account: AccountId,
     seq: u64,
+    suite: u64,
     keys: IdentityPublic,
     previous: Option<Fingerprint>,
     continuity: Option<Signature>,
@@ -48,6 +49,7 @@ impl DirectoryEntry {
         let mut entry = Self {
             account,
             seq,
+            suite: Suite::Two.id(),
             keys: keys.public(),
             previous: previous.map(|(fingerprint, _)| fingerprint),
             continuity: None,
@@ -119,7 +121,7 @@ impl DirectoryEntry {
             seq: self.seq,
             sig: signed.then(|| ByteArray::new(self.signature.to_bytes())),
             uek: ByteArray::new(self.keys.uek().to_bytes()),
-            suite: Suite::Two.id(),
+            suite: self.suite,
             cont: self
                 .continuity
                 .filter(|_| signed)
@@ -139,6 +141,7 @@ impl DirectoryEntry {
         let entry = Self {
             account: AccountId(wire.account.into_array()),
             seq: wire.seq,
+            suite: wire.suite,
             keys: IdentityPublic::from_bytes(wire.uek.into_array(), &wire.ask.into_array())?,
             previous: wire
                 .previous
@@ -198,6 +201,7 @@ impl VerifiedIdentity {
 pub struct Pin {
     account: AccountId,
     seq: u64,
+    suite: u64,
     fingerprint: Fingerprint,
     ask: VerifyingKey,
     out_of_band: bool,
@@ -208,6 +212,7 @@ impl Pin {
         Self {
             account: entry.account,
             seq: entry.seq,
+            suite: entry.suite,
             fingerprint: entry.fingerprint(),
             ask: entry.keys.ask(),
             out_of_band,
@@ -248,6 +253,9 @@ impl Pin {
         for entry in chain {
             if entry.account != self.account {
                 return Err(KeyError::AccountMismatch);
+            }
+            if entry.suite < self.suite {
+                return Err(KeyError::UnsupportedSuite);
             }
             entry.check()?;
         }
@@ -299,6 +307,7 @@ impl Pin {
             v: FORMAT_VERSION,
             ask: ByteArray::new(self.ask.to_bytes()),
             seq: self.seq,
+            suite: self.suite,
             account: ByteArray::new(self.account.0),
             fingerprint: ByteArray::new(self.fingerprint.0),
             out_of_band: self.out_of_band,
@@ -307,12 +316,11 @@ impl Pin {
 
     pub fn from_cbor(bytes: &[u8]) -> Result<Self, KeyError> {
         let wire: WirePin = decode_canonical(bytes, MAX_PIN_LEN)?;
-        if wire.v != FORMAT_VERSION {
-            return Err(KeyError::UnsupportedVersion);
-        }
+        check_header(wire.v, wire.suite)?;
         Ok(Self {
             account: AccountId(wire.account.into_array()),
             seq: wire.seq,
+            suite: wire.suite,
             fingerprint: Fingerprint(wire.fingerprint.into_array()),
             ask: VerifyingKey::from_bytes(&wire.ask.into_array())?,
             out_of_band: wire.out_of_band,
@@ -341,7 +349,41 @@ struct WirePin {
     v: u64,
     ask: ByteArray<PUBLIC_KEY_LEN>,
     seq: u64,
+    suite: u64,
     account: ByteArray<ACCOUNT_ID_LEN>,
     fingerprint: ByteArray<FINGERPRINT_LEN>,
     out_of_band: bool,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_pin_refuses_a_directory_chain_below_its_suite() {
+        let keys = IdentityKeys::generate().unwrap();
+        let entry = DirectoryEntry::first(AccountId([2; ACCOUNT_ID_LEN]), &keys);
+        let (pin, _, _) = Pin::trust_on_first_use(&entry).unwrap();
+        assert_eq!(pin.suite, Suite::Two.id());
+        assert_eq!(Pin::from_cbor(&pin.to_cbor()).unwrap(), pin);
+        assert!(pin.check(std::slice::from_ref(&entry)).is_ok());
+        let ahead = Pin {
+            suite: Suite::Two.id() + 1,
+            ..pin
+        };
+        assert_eq!(
+            ahead.check(std::slice::from_ref(&entry)).err(),
+            Some(KeyError::UnsupportedSuite)
+        );
+        let mut classical = pin.to_cbor();
+        let suite = classical
+            .windows(7)
+            .position(|window| window == [0x65, b's', b'u', b'i', b't', b'e', 2])
+            .unwrap();
+        classical[suite + 6] = 1;
+        assert_eq!(
+            Pin::from_cbor(&classical).err(),
+            Some(KeyError::UnsupportedSuite)
+        );
+    }
 }
