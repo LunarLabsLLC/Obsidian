@@ -2525,15 +2525,6 @@ fn linked_recovery_hold(server: &Server) {
         "shorter than 12",
     );
     assert!(!r.data().join("vault.sqlite").exists());
-    let leftover = r.data().join("secret-key");
-    std::fs::write(&leftover, "leftover\n").unwrap();
-    refused_with(
-        &recover(&r, server, &recovery_key, NEW_PASSWORD),
-        leftover.to_str().unwrap(),
-    );
-    assert!(r.data().join("recovery-claim").exists());
-    signed_in(server, PASSWORD, &secret_key);
-    std::fs::remove_file(&leftover).unwrap();
     let recovered = stdout_json(&recover(&r, server, &recovery_key, NEW_PASSWORD));
     let new_secret_key = recovered["secret_key"].as_str().unwrap().to_owned();
     assert_ne!(new_secret_key, secret_key);
@@ -2569,6 +2560,36 @@ fn a_recovery_waits_out_its_hold_can_be_cancelled_and_then_completes_on_sqlite()
 #[test]
 fn a_recovery_waits_out_its_hold_can_be_cancelled_and_then_completes_on_postgres() {
     on_postgres(linked_recovery_hold);
+}
+
+#[test]
+fn a_recovery_with_a_leftover_secret_key_file_is_refused_and_keeps_its_claim() {
+    let server = Server::start(None);
+    let (a, b, _) = linked_pair(&server);
+    let recovery_key = {
+        let replaced = replace_recovery_key(&a);
+        b.with_password(&["sync"], "");
+        replaced
+    };
+    let r = Home::new();
+    let started = stdout_json(&recover(&r, &server, &recovery_key, NEW_PASSWORD));
+    assert_eq!(started["held"], true);
+    std::fs::write(
+        server.dir.join("clock"),
+        (7 * 24 * 3600 * 1000 + 60_000).to_string(),
+    )
+    .unwrap();
+    let leftover = r.data().join("secret-key");
+    std::fs::write(&leftover, "leftover\n").unwrap();
+    refused_with(
+        &recover(&r, &server, &recovery_key, NEW_PASSWORD),
+        leftover.to_str().unwrap(),
+    );
+    assert!(r.data().join("recovery-claim").exists());
+    std::fs::remove_file(&leftover).unwrap();
+    let recovered = stdout_json(&recover(&r, &server, &recovery_key, NEW_PASSWORD));
+    assert!(recovered["secret_key"].as_str().is_some());
+    assert!(!r.data().join("recovery-claim").exists());
 }
 
 const WEAK_PASSWORD: &str = "password1";
