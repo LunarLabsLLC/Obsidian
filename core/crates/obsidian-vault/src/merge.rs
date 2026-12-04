@@ -1137,6 +1137,24 @@ mod tests {
     }
 
     #[test]
+    fn a_local_move_to_an_existing_folder_survives_a_remote_move_into_a_deleted_folder() {
+        let base = entry("GitHub", hlc(10, 1));
+        let mut local = base.clone();
+        local.fields.folder = Some(FOLDER);
+        local.clock.folder = hlc(12, 1);
+        let mut remote = base.clone();
+        remote.fields.folder = Some(MISSING_FOLDER);
+        remote.clock.folder = hlc(40, 2);
+        let rebased = merge_one(
+            Some(&base),
+            &Presence::Live(Box::new(local)),
+            Some(&Presence::Live(Box::new(remote))),
+            None,
+        );
+        assert_eq!(merged(&rebased).fields.folder, Some(FOLDER));
+    }
+
+    #[test]
     fn vault_delete_against_later_adds_moves_items_to_trash() {
         let mut added = entry("GitHub", hlc(10, 1));
         added.fields.folder = Some(FOLDER);
