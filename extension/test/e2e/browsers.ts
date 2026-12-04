@@ -8,6 +8,7 @@ export const HOSTS = [
   "login.bank.example",
   "mail.example",
   "new.example",
+  "sso.example",
   "evil.test",
   "bank.example.evil.test",
   "bank-example.test",

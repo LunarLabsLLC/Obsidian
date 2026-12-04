@@ -5,6 +5,7 @@ import { createVault, initSync, Vault } from "obsidian-setup";
 export const PASSWORD = "e2e only master password, not a real one";
 export const BANK = { title: "Example Bank", username: "alice@bank.example", password: "e2e-Bank-pw-1!not-real", totp: "JBSWY3DPEHPK3PXP" };
 export const MAIL = { title: "Example Mail", username: "mara@mail.example", password: "e2e-Mail-pw-2!not-real" };
+export const SSO = { title: "Example SSO", username: "sso@sso.example" };
 export const CANARY = "e2e-canary-note-never-in-a-page";
 
 class Memory {
@@ -41,6 +42,17 @@ export function vaultBytes(): Uint8Array {
     { name: "totp", type: "totp", value: `otpauth://totp/Bank:alice?secret=${BANK.totp}&issuer=Bank` },
   ]);
   login(MAIL.title, MAIL.username, MAIL.password, "http://mail.example/");
+  vault.addItem(
+    personal,
+    JSON.stringify({
+      type: "login",
+      title: SSO.title,
+      fields: [
+        { name: "username", type: "text", value: SSO.username },
+        { name: "url", type: "url", value: "http://sso.example/login" },
+      ],
+    }),
+  );
   vault.addItem(
     personal,
     JSON.stringify({ type: "note", title: "Private note", fields: [{ name: "note", type: "multiline", value: CANARY }] }),

@@ -125,7 +125,7 @@ async function onPopup(request: PopupRequest): Promise<unknown> {
       return popupState();
     case "popup:unlock": {
       const ok = await vault.unlock(request.password);
-      if (ok) notice = await prompts.afterUnlock((await activeTab())?.id);
+      if (ok) notice = await prompts.afterUnlock((await activeTab())?.id).catch(() => null);
       return ok;
     }
     case "popup:lock":

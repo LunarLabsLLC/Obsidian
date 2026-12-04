@@ -64,7 +64,7 @@ function classify(entry: Pending): void {
     entry.state = "locked";
     return;
   }
-  const same = vault.candidates(entry.url).filter((item) => item.fills && (item.username ?? "") === entry.username);
+  const same = vault.candidates(entry.url).filter((item) => item.fills && item.hasPassword && (item.username ?? "") === entry.username);
   const target = same[0];
   entry.target = target ? { vault: target.vault, id: target.id, title: target.title, username: target.username } : null;
   if (!target) {
