@@ -32,3 +32,9 @@ description = "Recovery Key encodings in published test vectors, derived from fi
 paths = ['''^spec/vectors/(crypto|vault)/[a-z0-9-]+\.json$''']
 regexes = ['''^([0-9A-HJKMNP-TV-Z]{4}-){13}[0-9A-HJKMNP-TV-Z]{4}$''']
 condition = "AND"
+
+[[allowlists]]
+description = "Made-up test TOTP seed KRSXG5CTMVRXEZLU (base32 of 'TestSecret') in the import duplicate-detection unit tests, not a credential; owner engineering, refs #169, review by 2027-06-04"
+paths = ['''^core/crates/obsidian-import/src/duplicate\.rs$''']
+regexes = ['''KRSXG5CTMVRXEZLU''']
+condition = "AND"

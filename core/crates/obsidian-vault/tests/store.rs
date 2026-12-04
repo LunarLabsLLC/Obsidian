@@ -1555,3 +1555,38 @@ fn a_store_is_never_created_where_other_users_can_write() {
     std::fs::set_permissions(&shared, std::fs::Permissions::from_mode(0o700)).unwrap();
     assert!(VaultStore::create(&path, Protection::Device(&MemoryDeviceKey::new())).is_ok());
 }
+
+#[test]
+fn a_never_synced_vault_at_the_item_limit_can_still_reorder_and_edit() {
+    let directory = TempDir::new();
+    let path = directory.path("vault.sqlite");
+    let device_key = MemoryDeviceKey::new();
+    let mut store = VaultStore::create(&path, Protection::Device(&device_key)).unwrap();
+    let personal = store.personal_vault();
+    let mut ids = Vec::new();
+    for chunk_start in (0..obsidian_vault::MAX_VAULT_ITEMS).step_by(2000) {
+        let chunk_end = (chunk_start + 2000).min(obsidian_vault::MAX_VAULT_ITEMS);
+        let records = (chunk_start..chunk_end)
+            .map(|index| {
+                let mut secret = [0u8; 20];
+                secret[..8].copy_from_slice(&(index as u64).to_be_bytes());
+                obsidian_vault::Record::new(otp("Issuer", &format!("user{index}"), &secret), 1)
+            })
+            .collect();
+        ids.extend(
+            store
+                .import_items(personal, records, None, &mut |_, _| {})
+                .unwrap(),
+        );
+    }
+    assert_eq!(ids.len(), obsidian_vault::MAX_VAULT_ITEMS);
+    let last = store.items(personal).unwrap().last().unwrap().0;
+    store.reorder_item(personal, last, 0).unwrap();
+    store
+        .edit_item(
+            personal,
+            ids[0],
+            RecordEdit::Tags(vec!["renamed".to_owned()]),
+        )
+        .unwrap();
+}

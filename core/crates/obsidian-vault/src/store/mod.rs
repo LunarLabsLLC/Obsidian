@@ -110,6 +110,7 @@ const BOUND_SLOTS: [&str; 19] = [
     CARRIED_EPOCH_SLOT,
     RESEAL_SLOT,
 ];
+const OUTBOX_DIGEST: &str = "outbox";
 const PERSONAL_NAME: &str = "Personal";
 const ENROLMENT_WINDOW: std::time::Duration = std::time::Duration::from_secs(300);
 
@@ -204,6 +205,7 @@ pub(crate) enum Change {
     Item(VaultId, ItemId, Box<Record>),
     Folder(VaultId, ItemId, Folder),
     Delete(VaultId, ItemId),
+    RestoredVault(VaultId, VaultId),
 }
 
 pub(crate) enum Fallback {
@@ -416,6 +418,7 @@ impl VaultStore {
                 slots: BTreeMap::new(),
                 stale: BTreeSet::new(),
                 password_reentry: false,
+                restored: BTreeMap::new(),
                 server,
                 receipt_key,
             },
@@ -730,6 +733,10 @@ impl VaultStore {
         self.fresh_identity(registry, via)
     }
 
+    pub(crate) fn is_synced(&self) -> bool {
+        !self.registry.is_local() && self.account.slots.contains_key(SYNC_SLOT)
+    }
+
     pub fn syncs_registry(&self) -> Result<bool, VaultError> {
         Ok(self.linked_server().is_some() && db::slot(&self.connection, SYNC_SLOT)?.is_some())
     }
@@ -829,7 +836,7 @@ impl VaultStore {
         {
             return Err(VaultError::Tampered);
         }
-        if slot_digests(&connection)? != account.slots {
+        if !bound_state_matches(&connection, &account)? {
             return Err(VaultError::Tampered);
         }
         let keyring = Keyring::open(
@@ -1543,6 +1550,11 @@ impl VaultStore {
     }
 
     pub(crate) fn restored_vault_id(&self, backup: VaultId) -> Result<VaultId, VaultError> {
+        if let Some(target) = self.account.restored.get(&backup)
+            && self.vaults.contains_key(target)
+        {
+            return Ok(*target);
+        }
         derive_restored_vault_id(&self.user_key, backup, |id| self.registry.retired(id))
     }
 
@@ -2316,6 +2328,12 @@ impl VaultStore {
         account.adopt_server(&registry);
         for vault in &deleted {
             account.vaults.remove(vault);
+            account.restored.retain(|_, target| target != vault);
+        }
+        for change in &changes {
+            if let Change::RestoredVault(backup, target) = change {
+                account.restored.insert(*backup, *target);
+            }
         }
         for (vault, head) in &staged.heads {
             account
@@ -2328,10 +2346,10 @@ impl VaultStore {
         {
             account.password_reentry = false;
         }
+        self.persist_outbox(&tx, &staged)?;
         account.slots = slot_digests(&tx)?;
         let sealed = account.seal(&self.user_key, self.store)?;
         db::put_slot(&tx, ACCOUNT_SLOT, &sealed)?;
-        self.persist_outbox(&tx, &staged)?;
         tx.commit()?;
         self.revision = self.revision.wrapping_add(1);
         self.registry = registry;
@@ -2549,7 +2567,7 @@ impl VaultStore {
         match change {
             Change::Slot(name, data) => db::put_slot(connection, name, data)?,
             Change::DeleteSlot(name) => db::delete_slot(connection, name)?,
-            Change::Registry(_) => {}
+            Change::Registry(_) | Change::RestoredVault(..) => {}
             Change::Vault(id, vault) => {
                 if !self.vaults.contains_key(id) && !staged.vault_keys.contains_key(id) {
                     let epoch = self.registry.epoch();
@@ -2741,6 +2759,9 @@ impl VaultStore {
         hlc: Hlc,
         entry: &Record,
     ) -> Result<(), VaultError> {
+        if !self.is_synced() {
+            return Ok(());
+        }
         let previous = self.staged_outbox(staged, vault).items.get(&item).cloned();
         let (base, local) = match previous {
             Some(slot) => {
@@ -2775,6 +2796,9 @@ impl VaultStore {
         vault: VaultId,
         item: ItemId,
     ) -> Result<(), VaultError> {
+        if !self.is_synced() {
+            return Ok(());
+        }
         let existing = self.staged_outbox(staged, vault).items.get(&item).cloned();
         let base = match existing {
             Some(slot) => match slot.base {
@@ -2874,7 +2898,10 @@ impl VaultStore {
     fn absorb(&mut self, changes: Vec<Change>, mut staged: Staged) {
         for change in changes {
             match change {
-                Change::Slot(..) | Change::DeleteSlot(_) | Change::Registry(_) => {}
+                Change::Slot(..)
+                | Change::DeleteSlot(_)
+                | Change::Registry(_)
+                | Change::RestoredVault(..) => {}
                 Change::Vault(id, vault) => {
                     if let Some((key, _)) = staged.vault_keys.remove(&id)
                         && let Some(head) = staged.heads.get(&id)
@@ -3202,7 +3229,34 @@ fn slot_digests(connection: &Connection) -> Result<BTreeMap<String, Hash>, Vault
             digests.insert(name.to_owned(), sha256(&data));
         }
     }
+    digests.insert(OUTBOX_DIGEST.to_owned(), outbox_digest(connection)?);
     Ok(digests)
+}
+
+fn outbox_digest(connection: &Connection) -> Result<Hash, VaultError> {
+    let rows: Vec<(ByteArray<16>, serde_bytes::ByteBuf, serde_bytes::ByteBuf)> =
+        db::outbox_rows(connection)?
+            .into_iter()
+            .map(|db::OutboxRow { vault, nonce, data }| {
+                (
+                    ByteArray::new(vault.0),
+                    serde_bytes::ByteBuf::from(nonce),
+                    serde_bytes::ByteBuf::from(data),
+                )
+            })
+            .collect();
+    Ok(sha256(&encode(&("obsidian/v1/outbox-digest", rows))))
+}
+
+fn bound_state_matches(
+    connection: &Connection,
+    account: &AccountState,
+) -> Result<bool, VaultError> {
+    let mut current = slot_digests(connection)?;
+    if !account.slots.contains_key(OUTBOX_DIGEST) {
+        current.remove(OUTBOX_DIGEST);
+    }
+    Ok(current == account.slots)
 }
 
 fn renumber<T: Copy + PartialEq>(ids: &[T], moved: T, index: usize) -> Vec<(T, u64)> {
@@ -3507,7 +3561,13 @@ fn password_identity_slot(
 }
 
 #[cfg(test)]
+mod outbox_binding_tests;
+
+#[cfg(test)]
 mod receiver_tests;
+
+#[cfg(test)]
+mod rebase_folder_tests;
 
 #[cfg(test)]
 mod strength_tests;
@@ -3727,11 +3787,51 @@ mod tests {
         assert!(newest_device_hlc(&store, vault) > rename_hlc);
     }
 
+    fn synced(store: &mut VaultStore) {
+        let key = SigningKey::generate().unwrap();
+        store
+            .pin_server("https://example.test", key.verifying_key())
+            .unwrap();
+        let mut state = store.sync_checkpoint().unwrap();
+        let receipt = crate::Receipt::sign(
+            &key,
+            "https://example.test",
+            state.account(),
+            state.device(),
+            [0; crate::JTI_LEN],
+            unix_now_ms().unwrap(),
+            state.registry_head(),
+            Vec::new(),
+        )
+        .unwrap()
+        .to_cbor();
+        store
+            .persist_sync(&mut state, &receipt, SyncScope::Registration)
+            .unwrap();
+    }
+
+    #[test]
+    fn a_never_synced_store_stages_no_outbox_and_keeps_accepting_edits() {
+        let fixture = fixture();
+        let mut store = VaultStore::create(&fixture.path, password()).unwrap();
+        let vault = store.personal_vault();
+        let item = added(&mut store, vault);
+        store
+            .edit_item(vault, item, RecordEdit::Tags(vec!["Local".to_owned()]))
+            .unwrap();
+        store.rename_vault(vault, "Renamed").unwrap();
+        store.trash_item(vault, item).unwrap();
+        store.delete_forever(vault, item).unwrap();
+        assert!(!store.is_synced());
+        assert!(store.outbox.values().all(|outbox| outbox.items.is_empty()));
+    }
+
     #[test]
     fn the_outbox_survives_unlock_and_a_future_remote_clock_does_not_win() {
         let fixture = fixture();
         let mut store = VaultStore::create(&fixture.path, password()).unwrap();
         let vault = store.personal_vault();
+        synced(&mut store);
         let item = store
             .add_item(
                 vault,
@@ -3739,7 +3839,7 @@ mod tests {
             )
             .unwrap();
         store.rename_vault(vault, "Renamed").unwrap();
-        let authenticated = 1_700_000_000_000;
+        let authenticated = store.authenticated_time().unwrap_or(1_700_000_000_000) + 1_000;
         store.note_authenticated_time(authenticated).unwrap();
         store.note_authenticated_time(authenticated - 1).unwrap();
         assert_eq!(store.authenticated_time(), Some(authenticated));
@@ -3781,6 +3881,7 @@ mod tests {
         let fixture = fixture();
         let mut store = VaultStore::create(&fixture.path, password()).unwrap();
         let vault = store.personal_vault();
+        synced(&mut store);
         let item = added(&mut store, vault);
         let before = live_of(&store, vault, item);
         assert!(store.outbox[&vault].items[&item].base.is_none());
@@ -3816,6 +3917,7 @@ mod tests {
         let fixture = fixture();
         let mut store = VaultStore::create(&fixture.path, password()).unwrap();
         let vault = store.personal_vault();
+        synced(&mut store);
         let item = added(&mut store, vault);
         let before = live_of(&store, vault, item);
         store.trash_item(vault, item).unwrap();
@@ -3848,6 +3950,7 @@ mod tests {
         let fixture = fixture();
         let mut store = VaultStore::create(&fixture.path, password()).unwrap();
         let vault = store.personal_vault();
+        synced(&mut store);
         let item = added(&mut store, vault);
         let written = put_hlc(&store, vault, item);
         assert!(written.ms() > 1_700_000_000_000);
@@ -4062,6 +4165,7 @@ mod tests {
         let fixture = fixture();
         let mut store = VaultStore::create(&fixture.path, password()).unwrap();
         let vault = store.personal_vault();
+        synced(&mut store);
         let secret = "JBSWY3DPEHPK3PXP".repeat(12);
         let batch = |start, end| {
             (start..end)

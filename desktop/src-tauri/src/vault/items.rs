@@ -91,6 +91,8 @@ pub struct FieldInput {
     pub name: String,
     pub kind: String,
     pub value: Option<String>,
+    #[serde(default)]
+    pub previous_name: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -216,15 +218,15 @@ pub fn vault_id(text: &str) -> AppResult<VaultId> {
     Ok(VaultId(bytes))
 }
 
-fn copy_field(field: &Field) -> AppResult<Field> {
+fn copy_field(field: &Field, name: &str) -> AppResult<Field> {
     let copied = if let Some(text) = field.as_text() {
-        Field::text(field.name(), field.kind().clone(), text)?
+        Field::text(name, field.kind().clone(), text)?
     } else if let Some(value) = field.as_bool() {
-        Field::boolean(field.name(), value)?
+        Field::boolean(name, value)?
     } else if let Some(id) = field.reference_id() {
-        Field::reference(field.name(), id)?
+        Field::reference(name, id)?
     } else if let Some(id) = field.attachment_id() {
-        Field::attachment(field.name(), id)?
+        Field::attachment(name, id)?
     } else {
         return Err(AppError::Invalid(format!(
             "field {} cannot be edited here",
@@ -487,25 +489,34 @@ impl Session {
                         } else {
                             Zeroizing::new(value.clone())
                         };
-                        fields.push(Field::text(&wanted.name, kind, &stored)?);
+                        let mut rebuilt = Field::text(&wanted.name, kind, &stored)?;
+                        let source = wanted.previous_name.as_deref().unwrap_or(&wanted.name);
+                        if let Some(section) = previous
+                            .as_ref()
+                            .and_then(|item| item.field(source))
+                            .and_then(|field| field.section())
+                        {
+                            rebuilt = rebuilt.with_section(section)?;
+                        }
+                        fields.push(rebuilt);
                     }
                     None => {
-                        if let Some(field) =
-                            previous.as_ref().and_then(|item| item.field(&wanted.name))
-                        {
-                            fields.push(copy_field(field)?);
+                        let source = wanted.previous_name.as_deref().unwrap_or(&wanted.name);
+                        if let Some(field) = previous.as_ref().and_then(|item| item.field(source)) {
+                            fields.push(copy_field(field, &wanted.name)?);
                         }
                     }
                 }
             }
             if let Some(previous) = &previous {
                 for field in previous.fields() {
-                    let named = input
-                        .fields
-                        .iter()
-                        .any(|wanted| wanted.name == field.name());
+                    let named = input.fields.iter().any(|wanted| {
+                        wanted.name == field.name()
+                            || (wanted.value.is_none()
+                                && wanted.previous_name.as_deref() == Some(field.name()))
+                    });
                     if !named && field.as_text().is_none() {
-                        fields.push(copy_field(field)?);
+                        fields.push(copy_field(field, field.name())?);
                     }
                 }
             }
@@ -590,6 +601,7 @@ pub mod tests {
             name: name.to_owned(),
             kind: kind.to_owned(),
             value: value.map(str::to_owned),
+            previous_name: None,
         }
     }
 
@@ -683,6 +695,96 @@ pub mod tests {
             "meadow-quartz-otter-ember-41"
         );
         assert!(session.totp(handle).is_ok());
+    }
+
+    #[test]
+    fn renaming_an_unrevealed_hidden_custom_field_keeps_its_value() {
+        let scratch = unlocked("rename-hidden");
+        let session = &scratch.session;
+        let vault = session.snapshot().unwrap().vaults[0].id.clone();
+        let handle = session
+            .save_item(&ItemInput {
+                handle: None,
+                vault: vault.clone(),
+                kind: "login".to_owned(),
+                title: "Example Bank".to_owned(),
+                fields: vec![
+                    field("username", "text", Some("mara.demo@example.com")),
+                    field(
+                        "backup-code",
+                        "hidden",
+                        Some("ember-quartz-otter-meadow-41"),
+                    ),
+                ],
+            })
+            .unwrap();
+        let mut renamed = field("recovery-code", "hidden", None);
+        renamed.previous_name = Some("backup-code".to_owned());
+        session
+            .save_item(&ItemInput {
+                handle: Some(handle),
+                vault,
+                kind: "login".to_owned(),
+                title: "Example Bank".to_owned(),
+                fields: vec![
+                    field("username", "text", Some("mara.demo@example.com")),
+                    renamed,
+                ],
+            })
+            .unwrap();
+        assert_eq!(
+            session.reveal(handle, "recovery-code").unwrap().as_str(),
+            "ember-quartz-otter-meadow-41"
+        );
+        assert!(session.reveal(handle, "backup-code").is_err());
+    }
+
+    #[test]
+    fn editing_keeps_the_sections_of_visible_fields() {
+        let scratch = unlocked("sections");
+        let session = &scratch.session;
+        let vault = session.snapshot().unwrap().vaults[0].id.clone();
+        let handle = add_login(session, "Example Travel");
+        let item = session.with(|open| {
+            let (vault_id, id) = open.resolve(handle)?;
+            let current = open.store.item(vault_id, id)?.item();
+            let mut item = obsidian_model::Item::new(current.kind().clone(), current.title())?;
+            let mut fields = Vec::new();
+            for field in current.fields() {
+                fields.push(if field.name() == "url" {
+                    super::copy_field(field, "url")?.with_section("Branch details")?
+                } else {
+                    super::copy_field(field, field.name())?
+                });
+            }
+            item.set_fields(fields)?;
+            open.store
+                .edit_item(vault_id, id, obsidian_vault::RecordEdit::Item(item))?;
+            Ok(())
+        });
+        item.unwrap();
+        session
+            .save_item(&ItemInput {
+                handle: Some(handle),
+                vault,
+                kind: "login".to_owned(),
+                title: "Example Travel Club".to_owned(),
+                fields: vec![
+                    field("username", "text", Some("mara.demo@example.com")),
+                    field("url", "url", Some("https://travel.example.com/sign-in")),
+                ],
+            })
+            .unwrap();
+        let sections = session
+            .with(|open| {
+                let (vault_id, id) = open.resolve(handle)?;
+                let item = open.store.item(vault_id, id)?.item();
+                Ok(item
+                    .field("url")
+                    .and_then(|field| field.section().map(str::to_owned)))
+            })
+            .unwrap();
+        assert_eq!(sections.as_deref(), Some("Branch details"));
     }
 
     #[test]

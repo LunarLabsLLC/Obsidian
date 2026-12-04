@@ -8,7 +8,8 @@ use obsidian_sync::{
     Client, ClientRequest, CommitsReadResponse, HttpMethod, MAX_COMMIT_REQUEST_LEN, MAX_INVITE_LEN,
     MAX_RECORDS_PER_VAULT, PairingBootstrap, PendingPairing, PushOutcome, RegistryResponse,
     RequestProof, RequestStamp, ServerInfo, SignupMode, SnapshotPageResponse, SyncErrorBody,
-    SyncErrorCode, VerifiedPairing, WIRE_VERSION, validate_server_url,
+    SyncErrorCode, VerifiedPairing, WIRE_VERSION, buffer_history, ensure_history_span,
+    ensure_snapshot_capacity, validate_server_url,
 };
 
 #[derive(uniffi::Enum)]
@@ -299,20 +300,11 @@ fn pairing_registry(
     pending: &PendingPairing,
     transport: &dyn SyncTransport,
 ) -> Result<Vec<Vec<u8>>, ObsidianError> {
-    pairing_registry_range(None, pending.registry().seq, transport, |after| {
-        Ok(pending.registry_request(after, now_ms()?, stamp()?)?)
-    })
-}
-
-fn pairing_registry_range(
-    mut after: Option<u64>,
-    last_seq: u64,
-    transport: &dyn SyncTransport,
-    request: impl Fn(Option<u64>) -> Result<RequestProof, ObsidianError>,
-) -> Result<Vec<Vec<u8>>, ObsidianError> {
+    let last_seq = pending.registry().seq;
+    let mut after = None;
     let mut entries = Vec::new();
     loop {
-        let proof = request(after)?;
+        let proof = pending.registry_request(after, now_ms()?, stamp()?)?;
         let response = send(transport, (&proof).into())?;
         let batch = RegistryResponse::from_cbor(response.body_for(&[200])?)?;
         if batch.entries.is_empty() {
@@ -347,25 +339,26 @@ fn pairing_snapshots(
             }
             let batch = SnapshotPageResponse::from_cbor(response.body_for(&[200])?)?;
             let receipt = batch.parsed_receipt()?;
-            if let Some(after) = bootstrap.snapshot_registry(&proof, &receipt)? {
-                let entries =
-                    pairing_registry_range(Some(after), receipt.registry.0, transport, |after| {
-                        Ok(bootstrap.registry_request(
-                            after.ok_or(ObsidianError::Internal)?,
-                            now_ms()?,
-                            stamp()?,
-                        )?)
-                    })?;
-                bootstrap.advance_registry(&entries, receipt.registry)?;
+            if let Some(mut after) = bootstrap.snapshot_registry(&proof, &receipt)? {
+                loop {
+                    let proof = bootstrap.registry_request(after, now_ms()?, stamp()?)?;
+                    let response = send(transport, (&proof).into())?;
+                    let page = RegistryResponse::from_cbor(response.body_for(&[200])?)?;
+                    if page.entries.is_empty() {
+                        return Err(ObsidianError::SyncRollback);
+                    }
+                    match bootstrap.receive_registry_page(&page.entries, receipt.registry)? {
+                        Some(next_after) => after = next_after,
+                        None => break,
+                    }
+                }
             }
             bootstrap.verify_snapshot_receipt(&proof, &receipt)?;
             if snapshot.get_or_insert_with(|| batch.commit.clone()) != &batch.commit {
                 return Err(ObsidianError::SyncHeadMoved);
             }
+            ensure_snapshot_capacity(records.len(), batch.records.len())?;
             records.extend(batch.records);
-            if records.len() > MAX_RECORDS_PER_VAULT {
-                return Err(ObsidianError::InvalidData);
-            }
             let Some(next) = batch.next_page else {
                 let seq = receipt
                     .vaults
@@ -373,6 +366,7 @@ fn pairing_snapshots(
                     .find(|head| head.vault == pin.vault)
                     .ok_or(ObsidianError::InvalidData)?
                     .seq;
+                ensure_history_span(seq.saturating_add(1))?;
                 let mut history = Vec::new();
                 while (history.len() as u64) <= seq {
                     let after = (history.len() as u64).checked_sub(1);
@@ -382,12 +376,7 @@ fn pairing_snapshots(
                     if batch.commits.is_empty() || !batch.records.is_empty() {
                         return Err(ObsidianError::SyncRollback);
                     }
-                    let remaining = seq - history.len() as u64;
-                    history.extend(
-                        batch.commits.into_iter().take(
-                            usize::try_from(remaining.saturating_add(1)).unwrap_or(usize::MAX),
-                        ),
-                    );
+                    buffer_history(&mut history, batch.commits, seq.saturating_add(1))?;
                 }
                 if history.last() != Some(&batch.commit) {
                     return Err(ObsidianError::SyncFork);
@@ -485,6 +474,7 @@ impl ObsidianStore {
     ) -> Result<(), ObsidianError> {
         check_code(&confirmed_code, &scan.code)?;
         self.with_released_write(|session| {
+            let credential_check = require_hardware(session, &credential).err();
             let store = &mut session.store;
             let mut client = Client::open(store)?;
             let state = scan
@@ -506,6 +496,11 @@ impl ObsidianStore {
                     mailbox
                 }
                 SenderPairing::Scanned(scanned) => {
+                    if let Some(error) = credential_check {
+                        *scan.state.lock().map_err(|_| ObsidianError::Internal)? =
+                            Some(SenderPairing::Scanned(scanned));
+                        return Err(error);
+                    }
                     let code = match scanned.code() {
                         Ok(code) => code,
                         Err(error) => {
@@ -900,4 +895,309 @@ fn pairing_retries_registry_without_consuming_the_mailbox_again() {
     let proofs = proofs.lock().unwrap();
     assert_eq!(proofs.len(), 3);
     assert_ne!(proofs[1], proofs[2]);
+}
+
+#[cfg(test)]
+fn pair_snapshot_against(
+    seq: u64,
+    pages: Vec<Vec<obsidian_sync::WireRecord>>,
+    history: impl Fn(usize) -> Option<Vec<Vec<u8>>> + Send + Sync,
+) -> (ObsidianError, usize) {
+    let (error, history_reads, _) = pair_snapshot_with_registry(seq, pages, history, 0, |_| None);
+    (error, history_reads)
+}
+
+#[cfg(test)]
+fn pair_snapshot_with_registry(
+    seq: u64,
+    pages: Vec<Vec<obsidian_sync::WireRecord>>,
+    history: impl Fn(usize) -> Option<Vec<Vec<u8>>> + Send + Sync,
+    registry_ahead: u64,
+    registry_page: impl Fn(usize) -> Option<Vec<Vec<u8>>> + Send + Sync,
+) -> (ObsidianError, usize, usize) {
+    use obsidian_crypto::{SigningKey, SymmetricKey};
+    use obsidian_sync::{
+        AccountCreateResponse, CommitWriteResponse, MailboxCreateRequest, MailboxReadResponse,
+        PairingScan, ReceiptVault, RegistryAppendRequest, RegistryAppendResponse, ServerReceipt,
+    };
+
+    struct PagedServer<F>(F);
+
+    impl<F> SyncTransport for PagedServer<F>
+    where
+        F: Fn(SyncRequest) -> Result<SyncResponse, SyncTransportError> + Send + Sync,
+    {
+        fn send(&self, request: SyncRequest) -> Result<SyncResponse, SyncTransportError> {
+            (self.0)(request)
+        }
+    }
+
+    const SERVER: &str = "https://sync.example/obsidian";
+    let dir = std::env::temp_dir().join(format!(
+        "obsidian-ffi-paged-{}",
+        hex(&obsidian_crypto::random_bytes::<16>().unwrap())
+    ));
+    let mut store = VaultStore::create(
+        &dir.join("vault.sqlite"),
+        Protection::Password(b"correct horse battery", Argon2Profile::Constrained),
+    )
+    .unwrap();
+    let vault = store.personal_vault();
+    let key = SigningKey::from_seed(SymmetricKey::from_bytes([0x72; 32]));
+    let now = now_ms().unwrap();
+    let jti = std::sync::atomic::AtomicU8::new(0);
+    let stamp = || {
+        let next = jti.fetch_add(1, Ordering::Relaxed) + 1;
+        RequestStamp {
+            now_secs: now / 1000,
+            jti: [next; 16],
+        }
+    };
+    let sign = |client: &Client, jti, registry, vaults| {
+        ServerReceipt::sign(
+            &key,
+            SERVER,
+            client.state().account(),
+            client.state().device(),
+            jti,
+            now,
+            registry,
+            vaults,
+        )
+        .unwrap()
+        .to_cbor()
+    };
+    let mut client = Client::turn_on_sync(&mut store, SERVER, key.verifying_key()).unwrap();
+    let registry = client.state().registry_head();
+    let request = client.register(None, stamp()).unwrap();
+    let response = AccountCreateResponse {
+        receipt: sign(&client, [1; 16], registry, vec![]),
+    };
+    client
+        .accept_registration(&mut store, &request, &response.to_cbor().unwrap())
+        .unwrap();
+    let push = client
+        .push_vault(
+            &store.sync_signer().unwrap(),
+            &store.sync_state().unwrap(),
+            vault,
+            stamp(),
+        )
+        .unwrap();
+    let (head_seq, head_hash, counter) = client.state().vault_head(vault).unwrap();
+    let response = CommitWriteResponse {
+        receipt: sign(
+            &client,
+            [2; 16],
+            registry,
+            vec![ReceiptVault {
+                vault,
+                seq: head_seq,
+                hash: head_hash,
+                counter,
+            }],
+        ),
+    };
+    client
+        .accept_push(&mut store, push, 201, &response.to_cbor().unwrap())
+        .unwrap();
+
+    let offer = obsidian_sync::PairingOffer::new(SERVER.to_owned(), now).unwrap();
+    let code = offer.code().unwrap();
+    let pairing = PairingScan::new(&client, &offer.qr().to_cbor().unwrap(), now)
+        .unwrap()
+        .confirm(
+            &client,
+            &store,
+            Unlock::Password(b"correct horse battery"),
+            code,
+            now,
+            stamp(),
+        )
+        .unwrap();
+    let appended = RegistryAppendRequest::from_cbor(pairing.request().body())
+        .unwrap()
+        .entries;
+    let mut extended = client.state().clone();
+    extended.receive_registry(&appended).unwrap();
+    let pin = extended.registry_head();
+    let entries = extended.registry_entries().to_vec();
+    let response = RegistryAppendResponse {
+        receipt: sign(&client, [3; 16], pin, vec![]),
+    };
+    let mailbox = pairing
+        .accept(
+            &mut client,
+            &mut store,
+            &response.to_cbor().unwrap(),
+            now,
+            stamp(),
+        )
+        .unwrap();
+    let blob = MailboxCreateRequest::from_cbor(mailbox.request(now).unwrap().body())
+        .unwrap()
+        .blob;
+    let mut bootstrap = offer
+        .accept(code, &MailboxReadResponse { blob }.to_cbor().unwrap(), now)
+        .unwrap()
+        .verify_registry(entries, now)
+        .unwrap();
+    drop(store);
+    let _ = std::fs::remove_dir_all(&dir);
+
+    let claimed = (
+        pin.0 + registry_ahead,
+        if registry_ahead == 0 {
+            pin.1
+        } else {
+            [0x77; 32]
+        },
+    );
+    let served = Mutex::new(0);
+    let reads = Mutex::new(0);
+    let registry_reads = Mutex::new(0);
+    let transport = PagedServer(|request: SyncRequest| {
+        let proof = RequestProof::from_header(request.proof.as_deref().unwrap()).unwrap();
+        if request.url.contains("/registry") {
+            let mut registry_reads = registry_reads.lock().unwrap();
+            *registry_reads += 1;
+            return Ok(match registry_page(*registry_reads) {
+                Some(entries) => SyncResponse {
+                    status: 200,
+                    body: RegistryResponse {
+                        entries,
+                        receipt: None,
+                    }
+                    .to_cbor()
+                    .unwrap(),
+                },
+                None => SyncResponse {
+                    status: 503,
+                    body: Vec::new(),
+                },
+            });
+        }
+        if request.url.contains("/snapshot") {
+            let mut served = served.lock().unwrap();
+            *served += 1;
+            let body = SnapshotPageResponse {
+                commit: vec![0x55],
+                records: pages[*served - 1].clone(),
+                next_page: (*served < pages.len()).then(|| format!("page{served}")),
+                receipt: ServerReceipt::sign(
+                    &key,
+                    SERVER,
+                    proof.account(),
+                    proof.device(),
+                    *proof.jti(),
+                    now,
+                    claimed,
+                    vec![ReceiptVault {
+                        vault,
+                        seq,
+                        hash: [0x99; 32],
+                        counter: 0,
+                    }],
+                )
+                .unwrap()
+                .to_cbor(),
+            };
+            return Ok(SyncResponse {
+                status: 200,
+                body: body.to_cbor().unwrap(),
+            });
+        }
+        assert!(request.url.contains("/commits?history"));
+        let mut reads = reads.lock().unwrap();
+        *reads += 1;
+        Ok(match history(*reads) {
+            Some(commits) => SyncResponse {
+                status: 200,
+                body: CommitsReadResponse {
+                    commits,
+                    records: Vec::new(),
+                    receipt: None,
+                }
+                .to_cbor()
+                .unwrap(),
+            },
+            None => SyncResponse {
+                status: 503,
+                body: Vec::new(),
+            },
+        })
+    });
+    let error = pairing_snapshots(&mut bootstrap, &transport).err().unwrap();
+    let reads = *reads.lock().unwrap();
+    let registry_reads = *registry_reads.lock().unwrap();
+    (error, reads, registry_reads)
+}
+
+#[cfg(test)]
+fn deleted_records(range: std::ops::Range<u32>) -> Vec<obsidian_sync::WireRecord> {
+    range
+        .map(|index| {
+            let mut item = [0; 16];
+            item[12..].copy_from_slice(&index.to_be_bytes());
+            obsidian_sync::WireRecord {
+                item: obsidian_vault::ItemId(item),
+                version: 1,
+                state: obsidian_sync::WireRecordState::Deleted,
+            }
+        })
+        .collect()
+}
+
+#[test]
+fn pairing_accepts_snapshot_records_up_to_the_vault_limit() {
+    let limit = MAX_RECORDS_PER_VAULT as u32;
+    let (error, reads) = pair_snapshot_against(1000, vec![deleted_records(0..limit)], |_| None);
+    assert_eq!(error, ObsidianError::SyncHttp { status: 503 });
+    assert_eq!(reads, 1);
+    let (error, reads) = pair_snapshot_against(
+        1000,
+        vec![deleted_records(0..limit), deleted_records(limit..limit + 1)],
+        |_| None,
+    );
+    assert_eq!(error, obsidian_sync::SyncError::TooLarge.into());
+    assert_eq!(reads, 0);
+}
+
+#[test]
+fn pairing_accepts_history_up_to_the_commit_limit() {
+    const MAX_PAGED_HISTORY_COMMITS: u64 = 100_000;
+
+    let page = |reads| (reads == 1).then(|| vec![vec![0x42]]);
+    let (error, reads) = pair_snapshot_against(MAX_PAGED_HISTORY_COMMITS - 1, vec![vec![]], page);
+    assert_eq!(error, ObsidianError::SyncHttp { status: 503 });
+    assert_eq!(reads, 2);
+    let (error, reads) = pair_snapshot_against(MAX_PAGED_HISTORY_COMMITS, vec![vec![]], page);
+    assert_eq!(error, obsidian_sync::SyncError::TooLarge.into());
+    assert_eq!(reads, 0);
+}
+
+#[test]
+fn pairing_refuses_history_beyond_the_byte_limit() {
+    let mebibyte = 1024 * 1024;
+    let full = 64;
+    let (error, reads) = pair_snapshot_against(1000, vec![vec![]], |reads| {
+        Some(if reads <= full {
+            vec![vec![0x42; mebibyte]]
+        } else {
+            vec![vec![0x42]]
+        })
+    });
+    assert_eq!(error, obsidian_sync::SyncError::TooLarge.into());
+    assert_eq!(reads, full + 1);
+}
+
+#[test]
+fn pairing_verifies_a_registry_advance_before_reading_further_pages() {
+    const MAX_REGISTRY_READS: usize = 50;
+
+    let invalid_page = |reads| (reads <= MAX_REGISTRY_READS).then(|| vec![vec![0x42; 64]; 256]);
+    let (error, _, registry_reads) =
+        pair_snapshot_with_registry(1000, vec![vec![]], |_| None, 1_000_000, invalid_page);
+    assert_eq!(error, ObsidianError::InvalidData);
+    assert_eq!(registry_reads, 1);
 }
