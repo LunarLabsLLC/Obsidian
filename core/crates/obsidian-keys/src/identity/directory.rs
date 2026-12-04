@@ -26,17 +26,26 @@ pub struct DirectoryEntry {
 
 impl DirectoryEntry {
     pub fn first(account: AccountId, keys: &IdentityKeys) -> Self {
-        Self::signed(account, 1, keys, None)
+        Self::signed(account, (1, Suite::Two.id()), keys, None)
     }
 
     pub fn rotate(&self, current: &IdentityKeys, next: &IdentityKeys) -> Result<Self, KeyError> {
+        self.rotate_at(current, next, self.suite)
+    }
+
+    fn rotate_at(
+        &self,
+        current: &IdentityKeys,
+        next: &IdentityKeys,
+        suite: u64,
+    ) -> Result<Self, KeyError> {
         if current.public() != self.keys {
             return Err(KeyError::WrongKey);
         }
         let seq = self.seq.checked_add(1).ok_or(KeyError::Malformed)?;
         Ok(Self::signed(
             self.account,
-            seq,
+            (seq, suite),
             next,
             Some((self.fingerprint(), current)),
         ))
@@ -44,14 +53,14 @@ impl DirectoryEntry {
 
     fn signed(
         account: AccountId,
-        seq: u64,
+        (seq, suite): (u64, u64),
         keys: &IdentityKeys,
         previous: Option<(Fingerprint, &IdentityKeys)>,
     ) -> Self {
         let mut entry = Self {
             account,
             seq,
-            suite: Suite::Two.id(),
+            suite,
             keys: keys.public(),
             previous: previous.map(|(fingerprint, _)| fingerprint),
             continuity: None,
@@ -258,13 +267,13 @@ impl Pin {
             if entry.account != self.account {
                 return Err(KeyError::AccountMismatch);
             }
-            if entry.suite < self.suite {
-                return Err(KeyError::UnsupportedSuite);
-            }
             entry.check()?;
         }
         if latest.seq < self.seq {
             return Err(KeyError::StaleDirectory);
+        }
+        if latest.suite < self.suite {
+            return Err(KeyError::Downgrade);
         }
         if latest.seq == self.seq {
             return if latest.fingerprint() == self.fingerprint {
@@ -274,11 +283,20 @@ impl Pin {
             };
         }
         let (mut seq, mut fingerprint, mut ask) = (self.seq, self.fingerprint, self.ask);
+        let mut suite = self.suite;
         for entry in chain.iter().filter(|entry| entry.seq > self.seq) {
+            if entry.suite < suite {
+                return Err(KeyError::Downgrade);
+            }
             if !entry.continues(seq, fingerprint, ask) {
                 return Err(KeyError::KeyChanged);
             }
-            (seq, fingerprint, ask) = (entry.seq, entry.fingerprint(), entry.keys.ask());
+            (seq, fingerprint, ask, suite) = (
+                entry.seq,
+                entry.fingerprint(),
+                entry.keys.ask(),
+                entry.suite,
+            );
         }
         if seq != latest.seq || fingerprint != latest.fingerprint() {
             return Err(KeyError::KeyChanged);
@@ -296,6 +314,10 @@ impl Pin {
 
     pub fn seq(&self) -> u64 {
         self.seq
+    }
+
+    pub fn suite(&self) -> u64 {
+        self.suite
     }
 
     pub fn fingerprint(&self) -> Fingerprint {
@@ -363,23 +385,38 @@ struct WirePin {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(target_arch = "wasm32")]
+    use wasm_bindgen_test::wasm_bindgen_test as test;
 
     #[test]
-    fn a_pin_refuses_a_directory_chain_below_its_suite() {
-        let keys = IdentityKeys::generate().unwrap();
-        let entry = DirectoryEntry::first(AccountId([2; ACCOUNT_ID_LEN]), &keys);
-        let (pin, _, _) = Pin::trust_on_first_use(&entry).unwrap();
-        assert_eq!(pin.suite, Suite::Two.id());
+    fn a_pin_only_accepts_directory_suites_that_never_fall() {
+        use crate::cbor::TEST_SUITE;
+        let two = Suite::Two.id();
+        let account = AccountId([2; ACCOUNT_ID_LEN]);
+        let keys: Vec<IdentityKeys> = (0..3).map(|_| IdentityKeys::generate().unwrap()).collect();
+        let reload = |entry: &DirectoryEntry| DirectoryEntry::from_cbor(&entry.to_cbor()).unwrap();
+        let first = reload(&DirectoryEntry::first(account, &keys[0]));
+        let (pin, _, _) = Pin::trust_on_first_use(&first).unwrap();
+        assert_eq!(pin.suite(), two);
         assert_eq!(Pin::from_cbor(&pin.to_cbor()).unwrap(), pin);
-        assert!(pin.check(std::slice::from_ref(&entry)).is_ok());
-        let ahead = Pin {
-            suite: Suite::Two.id() + 1,
-            ..pin
-        };
+        let raised = reload(&first.rotate_at(&keys[0], &keys[1], TEST_SUITE).unwrap());
+        let (raised_pin, _, trust) = pin.check(&[first.clone(), raised.clone()]).unwrap();
+        assert_eq!((trust, raised_pin.suite()), (Trust::Rotated, TEST_SUITE));
+        assert_eq!(Pin::from_cbor(&raised_pin.to_cbor()).unwrap(), raised_pin);
+        assert!(raised_pin.check(&[first.clone(), raised.clone()]).is_ok());
+        let lowered = reload(&raised.rotate_at(&keys[1], &keys[2], two).unwrap());
         assert_eq!(
-            ahead.check(std::slice::from_ref(&entry)).err(),
-            Some(KeyError::UnsupportedSuite)
+            pin.check(&[first.clone(), raised.clone(), lowered.clone()])
+                .err(),
+            Some(KeyError::Downgrade)
         );
+        assert_eq!(
+            raised_pin.check(&[raised.clone(), lowered]).err(),
+            Some(KeyError::Downgrade)
+        );
+        let kept = reload(&raised.rotate(&keys[1], &keys[2]).unwrap());
+        let (kept_pin, _, _) = pin.check(&[first, raised, kept]).unwrap();
+        assert_eq!(kept_pin.suite(), TEST_SUITE);
         let mut classical = pin.to_cbor();
         let suite = classical
             .windows(7)
