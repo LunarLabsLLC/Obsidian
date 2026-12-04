@@ -544,3 +544,52 @@ fn damaged_or_foreign_zips_fail_closed() {
         Some(ImportError::UnknownFormat)
     );
 }
+
+fn has_control_characters(text: &str) -> bool {
+    text.chars().any(char::is_control)
+}
+
+fn reason_text(import: &Import) -> Vec<String> {
+    import
+        .skipped
+        .iter()
+        .map(|skipped| skipped.reason.to_string())
+        .collect()
+}
+
+#[test]
+fn csv_column_names_and_types_from_the_file_carry_no_control_characters() {
+    let generic = parse(
+        b"title,password,x\x1b]0;PWNED\x07\x1b[2K\rImported 1 item.\nA,secret,1\n",
+        None,
+    )
+    .unwrap();
+    assert_eq!(generic.ignored_columns.len(), 1);
+    assert!(
+        generic
+            .ignored_columns
+            .iter()
+            .all(|name| !has_control_characters(name))
+    );
+
+    let mut bitwarden = fixture("bitwarden.csv");
+    bitwarden.extend_from_slice(b",,card\x1b[2J,Visa,,,0,,,,,\n");
+    let import = parse(&bitwarden, None).unwrap();
+    let texts = reason_text(&import);
+    assert!(texts.iter().any(|text| text.contains("card")));
+    assert!(texts.iter().all(|text| !has_control_characters(text)));
+}
+
+#[test]
+fn proton_pass_item_types_from_the_file_carry_no_control_characters() {
+    let file = String::from_utf8(fixture("proton-pass-items.json"))
+        .unwrap()
+        .replacen("\"type\":\"wifi\"", "\"type\":\"wifi\\u001b[2J\"", 1);
+    let import = parse(file.as_bytes(), None).unwrap();
+    assert!(!reason_text(&import).is_empty());
+    assert!(
+        reason_text(&import)
+            .iter()
+            .all(|text| !has_control_characters(text))
+    );
+}
