@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>SSH keys · Obsidian prototype</title>
-<meta name="description" content="Desktop prototype for SSH keys in Obsidian: the key item with its public key and fingerprint, generating a post-quantum key, importing an existing key, and exporting.">
+<meta name="description" content="Desktop prototype for SSH keys in Obsidian: the key item with its public key and fingerprint, generating an Ed25519 key, importing an existing key, and exporting.">
 <link rel="icon" href="../../assets/brand/favicon.svg">
 <link rel="stylesheet" href="../tokens/tokens.css">
 <link rel="stylesheet" href="shared/base.css">
@@ -17,26 +17,28 @@
 <script src="shared/items.js"></script>
 <script src="shared/vault.js"></script>
 </head>
-<body data-proto="SSH keys" data-densities="compact comfortable" data-states="key:Post-quantum and Ed25519 keys,key-full:Whole public key shown,key-pq:Post-quantum key alone,key-ed25519:Ed25519 key,key-why-ed25519:Why Ed25519 is marked,key-rsa:RSA key,key-why:Why RSA is marked,generate:Generate,generate-ed25519:Generate Ed25519,generate-rsa:Generate RSA,generate-ecdsa:Generate ECDSA,generate-untitled:Title missing,generating:Generating,generated:Generated,generate-failed:Could not generate,import:Import,import-read:Key read,import-passphrase:Passphrase needed,import-passphrase-wrong:Wrong passphrase,import-rsa:RSA key read,import-public:Public key chosen,import-unsupported:Key type not supported,import-not-key:Not a key file,import-duplicate:Already in the vault,export:Export,export-private:Export the private key,export-no-passphrase:Export without a passphrase,edit:Edit">
+<body data-proto="SSH keys" data-densities="compact comfortable" data-states="key:Ed25519 key,key-rsa:RSA key,key-full:Whole public key shown,key-why:Why RSA is marked,generate:Generate,generate-rsa:Generate RSA,generate-untitled:Title missing,generating:Generating,generated:Generated,generate-failed:Could not generate,import:Import,import-read:Key read,import-passphrase:Passphrase needed,import-passphrase-wrong:Wrong passphrase,import-rsa:RSA key read,import-ecdsa:ECDSA key read,import-public:Public key chosen,import-unsupported:Key type not supported,import-not-yet:Post-quantum key not supported yet,import-not-key:Not a key file,import-duplicate:Already in the vault,export:Export,export-private:Export the private key,export-no-passphrase:Export without a passphrase,edit:Edit,later-generate:Later (post-quantum key offered),later-generate-pq:Later (post-quantum key chosen),later-generate-rsa:Later (RSA warning),later-key-pq:Later (post-quantum key item)">
 <div id="app" class="proto-root"></div>
 <script>
 document.addEventListener('DOMContentLoaded', () => {
   const { h, icon, tile, status, dialog, popover, announce } = Kit;
   const D = window.DEMO;
   const I = window.Items;
-  const GUIDANCE = 'https://www.cisa.gov/quantum';
+  const FACTSHEET = 'https://www.cisa.gov/sites/default/files/2023-08/Quantum%20Readiness_Final_CLEAR_508c%20%283%29.pdf';
   const ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
   const TYPES = {
-    pq: { name: 'Post-quantum', long: 'ML-DSA-44 + Ed25519', algo: 'ssh-mldsa44-ed25519', accepts: 'Servers running OpenSSH 10.6 or newer', head: 'AAAAE3NzaC1tbGRzYTQ0LWVkMjU1MTk', size: 1797, file: 'mldsa44-ed25519' },
-    ed25519: { name: 'Ed25519', long: 'Ed25519', algo: 'ssh-ed25519', accepts: 'Servers running OpenSSH 6.5 or newer', head: 'AAAAC3NzaC1lZDI1NTE5AAAAI', size: 43, mark: 'neutral', file: 'ed25519' },
-    rsa: { name: 'RSA', long: 'RSA, 4096 bits', algo: 'ssh-rsa', accepts: 'Almost every SSH server, including very old ones', head: 'AAAAB3NzaC1yc2EAAAADAQABAAAC', size: 688, mark: 'warning', file: 'rsa' },
-    ecdsa: { name: 'ECDSA', long: 'ECDSA, P-256', algo: 'ecdsa-sha2-nistp256', accepts: 'Servers running OpenSSH 5.7 or newer', head: 'AAAAE2VjZHNhLXNoYTItbmlzdHAyNTY', size: 108, mark: 'warning', file: 'ecdsa' }
+    ed25519: { name: 'Ed25519', long: 'Ed25519', algo: 'ssh-ed25519', head: 'AAAAC3NzaC1lZDI1NTE5AAAAI', size: 43, file: 'ed25519' },
+    rsa: { name: 'RSA', long: 'RSA, 4096 bits', algo: 'ssh-rsa', head: 'AAAAB3NzaC1yc2EAAAADAQABAAAC', size: 688, weak: true, file: 'rsa' },
+    ecdsa: { name: 'ECDSA', long: 'ECDSA, P-256', algo: 'ecdsa-sha2-nistp256', head: 'AAAAE2VjZHNhLXNoYTItbmlzdHAyNTY', size: 108, weak: true, file: 'ecdsa' },
+    pq: { name: 'Post-quantum', long: 'ML-DSA-44 + Ed25519', algo: 'ssh-mldsa44-ed25519', needs: 'Servers running OpenSSH 10.6 or newer', head: 'AAAAE3NzaC1tbGRzYTQ0LWVkMjU1MTk', size: 1797, file: 'mldsa44-ed25519' }
   };
   const KEYS = [
-    { id: 'laptop', type: 'ssh-key', title: 'Laptop key', sub: 'Post-quantum and Ed25519 · mara@laptop', vault: 'personal', modified: '2026-12-02T10:20', created: '2026-12-02T10:20', versions: 1, tags: ['servers'], comment: 'mara@laptop', keys: ['pq', 'ed25519'], sections: [] },
-    { id: 'ci', type: 'ssh-key', title: 'CI signing key', sub: 'Post-quantum · ci@example.org', vault: 'work', modified: '2026-12-01T12:00', created: '2026-12-01T12:00', versions: 1, comment: 'ci@example.org', keys: ['pq'], sections: [] },
-    { id: 'nas', type: 'ssh-key', title: 'Old NAS key', sub: 'RSA 4096 · mara@nas', vault: 'homelab', modified: '2026-11-30T09:00', created: '2019-04-02T19:30', versions: 1, comment: 'mara@nas', keys: ['rsa'], sections: [] }
+    { id: 'laptop', type: 'ssh-key', title: 'Laptop key', sub: 'Ed25519 · mara@laptop', vault: 'personal', modified: '2026-12-02T10:20', created: '2026-12-02T10:20', versions: 1, tags: ['servers'], comment: 'mara@laptop', key: 'ed25519', sections: [] },
+    { id: 'nas', type: 'ssh-key', title: 'Old NAS key', sub: 'RSA 4096 · mara@nas', vault: 'homelab', modified: '2026-11-30T09:00', created: '2019-04-02T19:30', versions: 1, comment: 'mara@nas', key: 'rsa', sections: [] },
+    { id: 'deploy', type: 'ssh-key', title: 'Deploy key (build runner)', sub: 'Ed25519 · runner@example.org', vault: 'work', modified: '2026-11-27T10:10', created: '2025-09-09T08:00', versions: 1, tags: ['servers'], comment: 'runner@example.org', key: 'ed25519', sections: [] }
   ];
+  const LATER_KEY = { id: 'build', type: 'ssh-key', title: 'Build host key', sub: 'Post-quantum · ci@example.org', vault: 'work', modified: '2026-12-01T12:00', created: '2026-12-01T12:00', versions: 1, comment: 'ci@example.org', key: 'pq', sections: [] };
+  const STOCK = D.items.filter(item => item.id !== 'deploy');
   let vault;
   let fresh = null;
   let seq = 0;
@@ -52,39 +54,41 @@ document.addEventListener('DOMContentLoaded', () => {
   }
 
   const seedOf = (item, kind) => [...(item.id + kind)].reduce((sum, ch) => sum * 31 + ch.charCodeAt(0) >>> 0, 7);
-  const keysOf = item => item.keys || ['ed25519'];
+  const kindOf = item => item.key || 'ed25519';
   const commentOf = item => item.comment ?? 'runner@example.org';
   const publicKey = (item, kind) => `${TYPES[kind].head}${sample(TYPES[kind].size, seedOf(item, kind))}`;
   const fingerprint = (item, kind) => 'SHA256:' + sample(43, seedOf(item, kind) + 1);
   const copyButton = (label, noun) => h('button', { type: 'button', class: 'btn', 'data-copy': noun }, icon('action.copy'), h('span', { class: 'btn__label', text: label }));
-  const guidance = () => h('a', { href: GUIDANCE, target: '_blank', rel: 'noreferrer', text: 'Read the guidance on cisa.gov' });
+  const later = () => Kit.state.startsWith('later-');
+  const factsheet = () => h('a', { href: FACTSHEET, target: '_blank', rel: 'noreferrer', text: 'Read the CISA, NSA and NIST factsheet (PDF)' });
+  const advice = name => [
+    h('strong', { text: later() ? 'RSA and ECDSA keys are not quantum-resistant.' : `${name} keys are not quantum-resistant.` }),
+    ` CISA, NSA and NIST advise preparing to move to post-quantum cryptography. ${later() ? 'Prefer Ed25519, or the post-quantum key on OpenSSH 10.6 or newer.' : 'Prefer Ed25519.'} Ed25519 is not quantum-resistant either; it is the most widely supported modern key. `
+  ];
 
-  function warning(name, role = 'status') {
-    return h('div', { class: 'banner status--warning', role }, icon('status.warning'),
-      h('span', null, h('strong', { text: `${name} keys are not safe against future quantum computers.` }),
-        ` US agencies (NSA, CISA) advise moving to post-quantum cryptography now. Use the post-quantum key unless a server only accepts ${name}. `, guidance()));
+  function warning(name) {
+    return h('div', { class: 'banner status--warning', role: 'status' }, icon('status.warning'), h('span', null, advice(name), factsheet()));
   }
 
   function why(anchor, kind) {
     const name = TYPES[kind].name;
     const handle = popover(anchor, h('div', { class: 'key-why' },
-      kind === 'ed25519'
-        ? h('p', null, h('strong', { text: 'Ed25519 keys are not safe against future quantum computers.' }), ' They are still the right key for a server that does not accept the post-quantum key yet, which means OpenSSH older than 10.6. Move each server to a post-quantum key once it is updated.')
-        : h('p', null, h('strong', { text: `${name} keys are not safe against future quantum computers.` }), ` US agencies (NSA, CISA) advise moving to post-quantum cryptography now. Use the post-quantum key unless a server only accepts ${name}.`),
-      guidance(),
-      h('button', { type: 'button', class: 'btn', onclick: () => { handle.close(); vault.openForm({ kind: 'new', type: 'ssh-key', vault: 'personal' }); } }, icon('action.generate'), 'Generate a post-quantum key')),
+      h('p', null, advice(name)),
+      factsheet(),
+      h('button', { type: 'button', class: 'btn', onclick: () => { handle.close(); vault.openForm({ kind: 'new', type: 'ssh-key', vault: 'personal' }); } }, icon('action.generate'), 'Generate an Ed25519 key')),
     { label: `Why ${name} is marked` });
     return handle;
   }
 
   function typeValue(kind, bits, explained) {
     const type = TYPES[kind];
-    const mark = type.mark && status(type.mark, 'Not post-quantum', true);
-    const more = type.mark && !explained && h('button', { type: 'button', class: 'link-btn', 'aria-label': `Why ${type.name} is marked not post-quantum`, 'aria-haspopup': 'dialog', 'aria-expanded': 'false', dataset: { why: kind }, onclick: event => why(event.currentTarget, kind), text: 'Why' });
-    return h('div', { class: 'key-type' }, h('span', { text: bits || type.long }), h('code', { text: type.algo }), mark, more);
+    return h('div', { class: 'key-type' }, h('span', { text: bits || type.long }), h('code', { text: type.algo }),
+      type.weak && status('warning', 'Not quantum-resistant', true),
+      type.weak && !explained && h('button', { type: 'button', class: 'link-btn', 'aria-label': `Why ${type.name} is marked not quantum-resistant`, 'aria-haspopup': 'dialog', 'aria-expanded': 'false', dataset: { why: kind }, onclick: event => why(event.currentTarget, kind), text: 'Why' }));
   }
 
-  function keyFields(item, kind, alone) {
+  function keyFields(item) {
+    const kind = kindOf(item);
     const type = TYPES[kind];
     const id = `key-${item.id}-${kind}`;
     const line = `${type.algo} ${publicKey(item, kind)} ${commentOf(item)}`;
@@ -98,43 +102,36 @@ document.addEventListener('DOMContentLoaded', () => {
     }, text: text.hasAttribute('data-clamped') ? 'Show the whole key' : 'Show less' });
     const row = (label, value, actions) => h('div', { class: 'field-row' }, h('dt', { class: 'field-row__label', text: label }), h('dd', { class: 'field-row__value' }, value), h('dd', { class: 'field-row__actions' }, actions));
     return h('section', null,
-      !alone && h('h2', { class: 'section-head', text: kind === 'pq' ? 'Post-quantum key' : `${type.name} key, for older servers` }),
       h('dl', { class: 'fields' },
         row('Type', typeValue(kind)),
         row('Public key', h('div', { class: 'key-block' }, h('div', { class: 'key-block__box' }, text),
           h('div', { class: 'cluster cluster--wrap' }, copyButton('Copy public key', 'Public key'), toggle))),
         row('Fingerprint', h('span', { class: 't-code', text: fingerprint(item, kind) }), h('button', { type: 'button', class: 'icon-btn', 'aria-label': 'Copy fingerprint', 'data-tip': 'top', 'data-copy': 'Fingerprint' }, icon('action.copy'))),
-        row('Accepted by', h('span', { text: type.accepts }))));
+        type.needs && row('Accepted by', h('span', { text: type.needs }))));
   }
 
   function body(item) {
     if (item.type !== 'ssh-key') return null;
-    const kinds = keysOf(item);
-    const pair = kinds.length > 1;
-    const made = fresh === item.id;
     return [
-      made && h('div', { class: 'banner status--success', role: 'status', style: 'margin-bottom:var(--space-8)' }, icon('status.success'),
-        h('span', null, h('strong', { text: `Key saved to ${I.vaultOf(item).name}.` }), pair
-          ? ' Add the post-quantum public key to servers running OpenSSH 10.6 or newer, and the Ed25519 public key to older ones.'
-          : ' Add the public key to each server or service you sign in to.')),
-      kinds.map(kind => keyFields(item, kind, !pair)),
+      fresh === item.id && h('div', { class: 'banner status--success', role: 'status', style: 'margin-bottom:var(--space-8)' }, icon('status.success'),
+        h('span', null, h('strong', { text: `Key saved to ${I.vaultOf(item).name}.` }), ' Add the public key to each server or service you sign in to.')),
+      keyFields(item),
       h('section', null,
-        h('h2', { class: 'section-head', text: pair ? 'Private keys' : 'Private key' }),
+        h('h2', { class: 'section-head', text: 'Private key' }),
         h('div', { class: 'key-private' },
-          h('div', null, h('span', { text: pair ? 'Both are kept in this item' : 'Kept in this item' }), h('span', { text: 'Encrypted with the rest of your vault. Obsidian does not show a private key on screen.' })),
+          h('div', null, h('span', { text: 'Kept in this item' }), h('span', { text: 'Encrypted with the rest of your vault. Obsidian does not show a private key on screen.' })),
           h('button', { type: 'button', class: 'btn', id: 'export-button', 'aria-haspopup': 'dialog', onclick: () => exportDialog(item) }, icon('action.download'), 'Export')),
         h('dl', { class: 'fields' }, h('div', { class: 'field-row' }, h('dt', { class: 'field-row__label', text: 'Comment' }), h('dd', { class: 'field-row__value ident', text: commentOf(item) || 'None' }), h('dd', { class: 'field-row__actions' })))),
-      h('p', { class: 'key-check' }, 'To see which OpenSSH a server runs, connect with ', h('code', { text: 'ssh -v user@host' }), ' and read the line that says “remote software version”.')
+      TYPES[kindOf(item)].needs && h('p', { class: 'key-check' }, 'To see which OpenSSH a server runs, connect with ', h('code', { text: 'ssh -v user@host' }), ' and read the line that says “remote software version”.')
     ];
   }
 
   function exportDialog(item, preset = {}) {
-    const kinds = keysOf(item);
-    const F = { kind: kinds[0], what: 'public', open: false, passphrase: '', ...preset };
+    const F = { what: 'public', open: false, passphrase: '', ...preset };
     const el = dialog({ title: 'Export key', body: [], actions: [] });
     const bodyEl = el.querySelector('.dialog__body');
     const foot = el.querySelector('.dialog__foot');
-    const slug = () => `${item.title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '')}-${TYPES[F.kind].file}${F.what === 'public' ? '.pub' : ''}`;
+    const slug = () => `${item.title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '')}-${TYPES[kindOf(item)].file}${F.what === 'public' ? '.pub' : ''}`;
     const radio = (id, title, hint) => h('label', { class: 'option' },
       h('input', { type: 'radio', class: 'radio', name: 'export-what', value: id, checked: F.what === id, onchange: () => { F.what = id; paint('what'); } }),
       h('span', { class: 'stack stack--2' }, h('span', { text: title }), h('span', { class: 'field__hint', text: hint })));
@@ -148,8 +145,6 @@ document.addEventListener('DOMContentLoaded', () => {
         announce(`Saved ${slug()}`);
         document.getElementById('export-button')?.focus();
       } },
-      kinds.length > 1 && h('div', { class: 'field' }, h('span', { class: 'field__label', id: 'export-key', text: 'Key' }),
-        h('div', { class: 'segmented', role: 'radiogroup', 'aria-labelledby': 'export-key', style: 'align-self:flex-start' }, kinds.map(kind => h('label', null, h('input', { type: 'radio', name: 'export-kind', value: kind, checked: F.kind === kind, onchange: () => { F.kind = kind; paint('kind'); } }), TYPES[kind].name)))),
       h('fieldset', { class: 'keytypes', role: 'radiogroup', 'aria-labelledby': 'export-what' },
         h('legend', { id: 'export-what', text: 'What to export' }),
         radio('public', 'Public key', 'Safe to give to servers and to other people.'),
@@ -167,7 +162,7 @@ document.addEventListener('DOMContentLoaded', () => {
       foot.replaceChildren(
         h('button', { type: 'button', class: 'btn', onclick: () => el.close(), text: 'Cancel' }),
         h('button', { type: 'submit', form: 'export-form', class: 'btn btn--primary', text: 'Export' }));
-      const target = { what: 'input[name="export-what"]:checked', kind: 'input[name="export-kind"]:checked', open: '#export-open', passphrase: '#export-passphrase' }[focus];
+      const target = { what: 'input[name="export-what"]:checked', open: '#export-open', passphrase: '#export-passphrase' }[focus];
       (target ? el.querySelector(target) : el.querySelector('input:checked'))?.focus();
     }
     paint();
@@ -178,7 +173,7 @@ document.addEventListener('DOMContentLoaded', () => {
     if (view.type !== 'ssh-key') return false;
     const { detail, back, vaultPicker, addItem, cancel, touch } = tools;
     const editing = view.kind === 'edit';
-    const F = view.draft || (view.draft = { mode: 'generate', kind: 'pq', both: true, bits: 4096, curve: 'P-256', title: editing ? view.item.title : '', comment: editing ? commentOf(view.item) : '', vault: view.vault, phase: 'form', source: null, read: null, error: null, ...view.preset });
+    const F = view.draft || (view.draft = { mode: 'generate', kind: 'ed25519', bits: 4096, title: editing ? view.item.title : '', comment: editing ? commentOf(view.item) : '', vault: view.vault, phase: 'form', source: null, read: null, error: null, ...view.preset });
     const type = D.types['ssh-key'];
     const importing = F.mode === 'import';
     const busy = F.phase === 'busy';
@@ -194,7 +189,7 @@ document.addEventListener('DOMContentLoaded', () => {
     const option = (kind, title, hint, extra) => [
       h('label', { class: 'option' },
         h('input', { type: 'radio', class: 'radio', name: 'key-kind', value: kind, checked: F.kind === kind, onchange: () => { F.kind = kind; touch(); repaint('input[name="key-kind"]:checked'); } }),
-        h('span', { class: 'stack stack--2' }, h('span', null, title, kind === 'pq' && h('span', { class: 'chip', text: 'Recommended' })), h('span', { class: 'field__hint', text: hint }))),
+        h('span', { class: 'stack stack--2' }, h('span', { text: title }), h('span', { class: 'field__hint', text: hint }))),
       F.kind === kind && extra && h('div', { class: 'option__sub' }, extra)
     ];
     const sizes = (label, name, options, key) => [
@@ -206,25 +201,22 @@ document.addEventListener('DOMContentLoaded', () => {
       return [
         h('fieldset', { class: 'keytypes', role: 'radiogroup', 'aria-labelledby': 'key-kinds', disabled: busy },
           h('legend', { id: 'key-kinds', text: 'Key type' }),
-          option('pq', 'Post-quantum', 'ML-DSA-44 combined with Ed25519 in one key. Servers need OpenSSH 10.6 or newer.',
-            h('label', { class: 'option' }, h('input', { type: 'checkbox', class: 'check', checked: F.both, onchange: event => { F.both = event.target.checked; touch(); } }),
-              h('span', { class: 'stack stack--2' }, h('span', { text: 'Also create an Ed25519 key for older servers' }), h('span', { class: 'field__hint', text: 'OpenSSH 10.6 came out in October 2026, so many servers do not accept the post-quantum key yet. Use the Ed25519 key on those and the post-quantum key everywhere else.' })))),
-          option('ed25519', 'Ed25519', 'For servers that do not accept the post-quantum key yet. Not post-quantum. Servers need OpenSSH 6.5 or newer.'),
-          h('span', { class: 'keytypes__older', text: 'Older types, for servers that accept nothing newer' }),
-          option('rsa', 'RSA', 'Accepted by almost every SSH server, including very old ones.', [sizes('Key size in bits', 'bits', [3072, 4096], 'bits'), warning('RSA')]),
-          option('ecdsa', 'ECDSA', 'Servers need OpenSSH 5.7 or newer.', [sizes('Curve', 'curve', ['P-256', 'P-384', 'P-521'], 'curve'), warning('ECDSA')])),
+          option('ed25519', 'Ed25519', 'The most widely supported modern key. Servers need OpenSSH 6.5 or newer.'),
+          later() && option('pq', 'Early post-quantum, OpenSSH 10.6 or newer', 'ML-DSA-44 combined with Ed25519 in one key. Servers running an older OpenSSH do not accept it.'),
+          h('span', { class: 'keytypes__older', text: 'Compatibility options' }),
+          option('rsa', 'RSA', 'For servers that do not accept Ed25519. Accepted by almost every SSH server, including very old ones.', [sizes('Key size in bits', 'bits', [3072, 4096], 'bits'), warning('RSA')])),
         commentField,
         h('p', { class: 'c-secondary t-body-sm', text: 'The key is generated on this device and saved encrypted in the vault you choose.' })
       ];
     }
 
     function read(kind, details) {
-      const mark = TYPES[kind].mark;
+      const weak = TYPES[kind].weak;
       return h('div', { class: 'stack stack--12' },
         h('dl', { class: 'fields key-read' },
-          [['Type', typeValue(kind, details.type, mark === 'warning')], ['Fingerprint', h('span', { class: 't-code', text: 'SHA256:' + sample(43, 97) })], ['Comment', h('span', { class: 'ident', text: details.comment })]]
+          [['Type', typeValue(kind, details.type, weak)], ['Fingerprint', h('span', { class: 't-code', text: 'SHA256:' + sample(43, 97) })], ['Comment', h('span', { class: 'ident', text: details.comment })]]
             .map(([label, value]) => h('div', { class: 'field-row' }, h('dt', { class: 'field-row__label', text: label }), h('dd', { class: 'field-row__value' }, value), h('dd', { class: 'field-row__actions' })))),
-        mark === 'warning' && warning(TYPES[kind].name));
+        weak && warning(TYPES[kind].name));
     }
 
     function importBody() {
@@ -232,6 +224,7 @@ document.addEventListener('DOMContentLoaded', () => {
       const errors = {
         public: 'That is a public key. Choose the private key file, usually the same name without .pub.',
         unsupported: 'Obsidian cannot import this kind of key (ssh-dss). OpenSSH removed DSA keys in release 10.0.',
+        'not-yet': 'Obsidian cannot import this kind of key yet (ssh-mldsa44-ed25519). Nothing was imported.',
         'not-key': 'That file is not an SSH private key. Nothing was imported.'
       };
       const pick = (label, glyph, name) => h('button', { type: 'button', class: 'btn', disabled: busy, onclick: () => { F.source = { name, size: '411 B', state: 'read', kind: 'ed25519', type: 'Ed25519', comment: 'mara@old-laptop' }; if (!F.title) F.title = 'mara@old-laptop'; F.error = null; touch(); repaint('#key-title'); } }, icon(glyph), label);
@@ -273,10 +266,10 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     function save() {
-      const kinds = importing ? [F.source.kind] : F.kind === 'pq' && F.both ? ['pq', 'ed25519'] : [F.kind];
-      const label = kinds.length > 1 ? 'Post-quantum and Ed25519' : kinds[0] === 'rsa' ? `RSA ${F.bits}` : kinds[0] === 'ecdsa' ? `ECDSA ${F.curve}` : TYPES[kinds[0]].name;
+      const kind = importing ? F.source.kind : F.kind;
+      const label = !importing && kind === 'rsa' ? `RSA ${F.bits}` : TYPES[kind].name;
       const comment = importing ? F.source.comment : F.comment.trim();
-      const created = { id: 'key-' + (++seq), type: 'ssh-key', title: F.title.trim(), sub: [label, comment].filter(Boolean).join(' · '), vault: F.vault, modified: D.now, created: D.now, versions: 1, comment, keys: kinds, sections: [] };
+      const created = { id: 'key-' + (++seq), type: 'ssh-key', title: F.title.trim(), sub: [label, comment].filter(Boolean).join(' · '), vault: F.vault, modified: D.now, created: D.now, versions: 1, comment, key: kind, sections: [] };
       fresh = created.id;
       addItem(created);
       announce(importing ? `Key imported and saved to ${I.vaultOf(created).name}` : `Key generated and saved to ${I.vaultOf(created).name}`);
@@ -316,9 +309,7 @@ document.addEventListener('DOMContentLoaded', () => {
     return true;
   }
 
-  D.items = D.items.filter(item => item.id !== 'deploy');
-  const deploy = { id: 'deploy', type: 'ssh-key', title: 'Deploy key (build runner)', sub: 'Ed25519 · runner@example.org', vault: 'work', modified: '2026-11-27T10:10', created: '2025-09-09T08:00', versions: 1, tags: ['servers'], comment: 'runner@example.org', keys: ['ed25519'], sections: [] };
-  D.items.unshift(...KEYS, deploy);
+  D.items = [...KEYS, ...STOCK];
 
   vault = Vault.mount(document.getElementById('app'), {
     platform: 'desktop',
@@ -329,15 +320,17 @@ document.addEventListener('DOMContentLoaded', () => {
 
   Kit.onState(state => {
     fresh = null;
+    D.items = [KEYS[0], ...(later() ? [LATER_KEY] : []), ...KEYS.slice(1), ...STOCK];
     vault.apply('default');
     vault.setScope({ kind: 'type', id: 'ssh-key' });
     const open = (preset = {}) => { vault.openForm({ kind: 'new', type: 'ssh-key', vault: 'personal', preset }); (document.querySelector('#key-title[aria-invalid], #key-passphrase') || document.querySelector('input[name="key-mode"]:checked')).focus(); };
     const source = extra => ({ name: 'id_ed25519', size: '411 B', state: 'read', kind: 'ed25519', type: 'Ed25519', comment: 'mara@old-laptop', ...extra });
     const forms = {
       'generate': { title: 'Laptop key', comment: 'mara@laptop' },
-      'generate-ed25519': { title: 'Old router key', kind: 'ed25519' },
       'generate-rsa': { title: 'Old NAS key', kind: 'rsa' },
-      'generate-ecdsa': { title: 'Switch key', kind: 'ecdsa' },
+      'later-generate': { title: 'Laptop key', comment: 'mara@laptop' },
+      'later-generate-pq': { title: 'Build host key', comment: 'ci@example.org', kind: 'pq' },
+      'later-generate-rsa': { title: 'Old NAS key', kind: 'rsa' },
       'generate-untitled': { error: 'title' },
       'generating': { title: 'Laptop key', comment: 'mara@laptop', phase: 'busy' },
       'generate-failed': { title: 'Laptop key', comment: 'mara@laptop', phase: 'failed' },
@@ -346,18 +339,20 @@ document.addEventListener('DOMContentLoaded', () => {
       'import-passphrase': { mode: 'import', source: source({ state: 'locked' }) },
       'import-passphrase-wrong': { mode: 'import', source: source({ state: 'locked', wrong: true }) },
       'import-rsa': { mode: 'import', title: 'mara@nas', source: source({ name: 'id_rsa', size: '1.8 KB', kind: 'rsa', type: 'RSA, 2048 bits', comment: 'mara@nas' }) },
+      'import-ecdsa': { mode: 'import', title: 'mara@switch', source: source({ name: 'id_ecdsa', size: '505 B', kind: 'ecdsa', type: 'ECDSA, P-256', comment: 'mara@switch' }) },
       'import-public': { mode: 'import', source: source({ name: 'id_ed25519.pub', size: '97 B', state: 'public' }) },
       'import-unsupported': { mode: 'import', source: source({ name: 'id_dsa', size: '668 B', state: 'unsupported' }) },
+      'import-not-yet': { mode: 'import', source: source({ name: 'build-host-key', size: '7 KB', state: 'not-yet' }) },
       'import-not-key': { mode: 'import', source: source({ name: 'notes.txt', size: '2 KB', state: 'not-key' }) },
       'import-duplicate': { mode: 'import', title: 'runner@example.org', source: source({ state: 'duplicate', comment: 'runner@example.org' }) }
     };
-    const item = { 'key-pq': 'ci', 'key-ed25519': 'deploy', 'key-why-ed25519': 'deploy', 'key-rsa': 'nas', 'key-why': 'nas' }[state] || 'laptop';
+    const item = { 'key-rsa': 'nas', 'key-full': 'nas', 'key-why': 'nas', 'later-key-pq': 'build' }[state] || 'laptop';
     if (forms[state]) open(forms[state]);
     else if (state === 'edit') vault.openForm({ kind: 'edit', type: 'ssh-key', item: D.items.find(entry => entry.id === 'laptop'), vault: 'personal' });
     else vault.select(item);
     if (state === 'generated') { fresh = 'laptop'; vault.refresh(); }
     requestAnimationFrame(() => {
-      if (state === 'key-why' || state === 'key-why-ed25519') document.querySelector('[data-why]').click();
+      if (state === 'key-why') document.querySelector('[data-why]').click();
       const laptop = D.items.find(entry => entry.id === 'laptop');
       if (state === 'export') exportDialog(laptop);
       if (state === 'export-private') exportDialog(laptop, { what: 'private', passphrase: 'meadow-quartz-otter-ember-41' });

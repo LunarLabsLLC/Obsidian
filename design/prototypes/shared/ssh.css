@@ -16,7 +16,6 @@
 .keytypes legend { padding-bottom: var(--space-4); color: var(--color-text-secondary); font: var(--type-label); }
 .keytypes__older { padding-top: var(--space-12); color: var(--color-text-tertiary); font: var(--type-label); }
 .keytypes .segmented { align-self: flex-start; }
-.keytypes .chip { margin-left: var(--space-8); }
 
 .key-source { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-8); }
 .key-file { display: flex; align-items: center; gap: var(--space-8); min-height: var(--density-control-height); padding: 0 var(--space-4) 0 var(--space-12); border: 1px solid var(--color-border-default); border-radius: var(--radius-md); font: var(--type-body-sm); }
