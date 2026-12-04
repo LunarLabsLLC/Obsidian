@@ -145,7 +145,7 @@ for (const name of browsers) {
       await setup.upload("#file", join(dir, "vault.obsidian"));
       await setup.waitForSelector(".status--success");
       await setup.close();
-    }, 60000);
+    }, 240000);
 
     afterAll(async () => {
       await driver?.close();

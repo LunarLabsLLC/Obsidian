@@ -108,7 +108,7 @@ for (const name of browsers) {
       writeFileSync(join(dir, "not-a-vault.txt"), "hello");
       driver = name === "chromium" ? await chromiumDriver(dir, join(dist, "chromium")) : await firefoxDriver(dir, join(dist, "firefox"));
       current = driver;
-    }, 60000);
+    }, 240000);
 
     afterAll(async () => {
       await driver?.close();

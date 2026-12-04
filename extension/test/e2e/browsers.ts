@@ -212,10 +212,11 @@ async function hrefOf(page: PpPage): Promise<string> {
   return (await page.evaluate("location.href").catch(() => "")) as string;
 }
 
-export async function firefoxDriver(dir: string, extension: string): Promise<Driver> {
+function launchFirefox(dir: string): Promise<PpBrowser> {
   mkdirSync(`${dir}/profile`, { recursive: true });
-  const browser: PpBrowser = await puppeteer.launch({
+  return puppeteer.launch({
     browser: "firefox",
+    timeout: 90000,
     executablePath: process.env.FIREFOX_PATH ?? "/usr/bin/firefox",
     headless: true,
     userDataDir: `${dir}/profile`,
@@ -228,6 +229,13 @@ export async function firefoxDriver(dir: string, extension: string): Promise<Dri
       "dom.security.https_first": false,
       "dom.security.https_first_pbm": false,
     },
+  });
+}
+
+export async function firefoxDriver(dir: string, extension: string): Promise<Driver> {
+  const browser = await launchFirefox(dir).catch(() => {
+    rmSync(`${dir}/profile`, { recursive: true, force: true });
+    return launchFirefox(dir);
   });
   await browser.installExtension(extension);
   const base = `moz-extension://${FIREFOX_UUID}`;
