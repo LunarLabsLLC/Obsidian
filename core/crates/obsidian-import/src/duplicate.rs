@@ -2,12 +2,23 @@ use obsidian_model::{Field, FieldKind, Item, ItemKind};
 use obsidian_otp::{OtpKind, OtpUri};
 use sha2::{Digest, Sha256};
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Clone, PartialEq, Eq, Hash)]
 pub struct DuplicateKey {
     kind: String,
     place: String,
     username: String,
     content: [u8; 32],
+}
+
+impl std::fmt::Debug for DuplicateKey {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("DuplicateKey")
+            .field("kind", &self.kind)
+            .field("place", &self.place)
+            .field("username", &self.username)
+            .finish_non_exhaustive()
+    }
 }
 
 pub fn duplicate_key(item: &Item) -> DuplicateKey {
@@ -174,6 +185,16 @@ mod tests {
             duplicate_key(&with_password("same-pw")),
             duplicate_key(&with_password("same-pw"))
         );
+    }
+
+    #[test]
+    fn the_debug_form_leaves_out_the_content_digest() {
+        let mut item = login("Shop", Some("https://example.com"), Some("admin"));
+        item.push(Field::text("password", FieldKind::Hidden, "first-pw").unwrap())
+            .unwrap();
+        let shown = format!("{:?}", duplicate_key(&item));
+        assert!(shown.contains("host:example.com"), "{shown}");
+        assert!(!shown.contains("content"), "{shown}");
     }
 
     #[test]
