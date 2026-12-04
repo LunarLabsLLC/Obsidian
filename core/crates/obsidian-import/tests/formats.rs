@@ -593,3 +593,23 @@ fn proton_pass_item_types_from_the_file_carry_no_control_characters() {
             .all(|text| !has_control_characters(text))
     );
 }
+
+#[test]
+fn a_dropped_field_name_from_the_file_carries_no_control_characters() {
+    let file = br#"{"encrypted":false,"folders":[],"items":[{"type":2,"name":"Note","notes":"line one\nline two","fields":[{"name":"\u001b\r\u0007","value":"x","type":0}]}]}"#;
+    let import = parse(file, None).unwrap();
+    let imported = &import.items[0];
+    assert!(
+        imported
+            .warnings
+            .iter()
+            .any(|warning| matches!(warning, Warning::FieldDropped(_)))
+    );
+    assert!(
+        imported
+            .warnings
+            .iter()
+            .all(|warning| !has_control_characters(&warning.to_string()))
+    );
+    assert_eq!(text(imported, "note"), Some("line one\nline two"));
+}
