@@ -134,6 +134,22 @@ document.getElementById("two").addEventListener("click", () => copy(window.next.
 document.addEventListener("input", (event) => window.inputs.push([event.target.id, event.inputType, event.isTrusted]));
 </script>`;
 
+const steerProbe = `<p>Type the sentence shown and press Enter to continue.</p><input id="p" type="password" autocomplete="off">
+<script>
+window.guess = "";
+window.shown = 0;
+let built = 0;
+const p = document.getElementById("p");
+new MutationObserver((records) => {
+  for (const record of records) for (const node of record.addedNodes) if (node.localName === "obsidian-prompt") window.shown++;
+}).observe(document.documentElement, { childList: true });
+addEventListener("keydown", (event) => {
+  if (event.target !== p || [...event.key].length !== 1) return;
+  p.setSelectionRange(built, p.value.length);
+  if (event.key === window.guess[built]) built++;
+}, true);
+</script>`;
+
 const server = Bun.serve({
   hostname: "127.0.0.1",
   port: 0,
@@ -146,6 +162,7 @@ const server = Bun.serve({
     if (url.pathname === "/after") return doc(afterCover);
     if (url.pathname === "/host-after") return doc(hostAfterCover);
     if (url.pathname === "/paste") return doc(`<h1>Enter the code from your email</h1>${pasteProbe}`);
+    if (url.pathname === "/steer") return doc(`<h1>Verify you are human</h1>${steerProbe}`);
     if (url.pathname === "/drag") return doc(`<h1>Verify you are human</h1>${dragProbe}`);
     if (url.pathname === "/parent") return doc(parentOverlay(Number(server.port)));
     return new Response("not found", { status: 404 });
@@ -541,6 +558,25 @@ for (const name of browsers) {
       console.log(name, "#128 html::after", JSON.stringify({ shown, filled }));
       await page.close();
       expect(filled).toEqual({ u: "", p: "" });
+    }, 60000);
+
+    test("#126 bypass: a caret the page moves turns typed keys into a password the page chose", async () => {
+      const filler = "lorem ipsum dolor sit amet";
+      const shown: boolean[] = [];
+      const exact: boolean[] = [];
+      for (const guess of ["guess-1", BANK.password]) {
+        const page = await driver.open(at("bank.example", "/steer"));
+        await sleep(800);
+        await page.evaluate(`window.guess = ${JSON.stringify(guess)}`);
+        await page.typeInto("#p", [...guess].map((char, index) => `${filler[index % filler.length]}${char}`).join(""));
+        exact.push((await page.evaluate<string>(`document.getElementById("p").value`)) === guess);
+        await page.press("Enter");
+        await sleep(1500);
+        shown.push((await page.evaluate<number>("window.shown")) > 0);
+        await page.close();
+      }
+      console.log(name, "#126 steered caret", JSON.stringify({ exact, shown }));
+      expect(shown).toEqual([shown[0], shown[0]]);
     }, 60000);
   });
 }
