@@ -1,0 +1,287 @@
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { chromiumDriver, type Driver, type Frame, firefoxDriver, scratch, type Tab } from "./browsers.ts";
+import { BANK, PASSWORD, vaultBytes } from "./fixture.ts";
+
+const browsers = (process.env.BROWSERS ?? "chromium,firefox").split(",") as ("chromium" | "firefox")[];
+const dist = join(import.meta.dir, "../../dist");
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+const doc = (body: string) =>
+  new Response(
+    `<!doctype html><html><head><meta charset="utf-8"><style>body{font:15px Arial;margin:40px}input{display:block;width:280px;height:32px;margin:0 0 12px}</style></head><body>${body}</body></html>`,
+    { headers: { "content-type": "text/html; charset=utf-8" } },
+  );
+
+const loginForm = `<form id="login" action="/nowhere"><input id="u" type="email"><input id="p" type="password"><button id="go" type="submit">Sign in</button></form>
+<script>document.getElementById("login").addEventListener("submit", (event) => event.preventDefault());</script>`;
+
+const execProbe = `<form id="f" style="position:absolute;left:-10000px;top:0" action="/nowhere"><input id="pu" type="email"><input id="pp" type="password"></form>
+<script>
+const f = document.getElementById("f");
+f.addEventListener("submit", (e) => e.preventDefault());
+const promptHeight = () => {
+  if (!document.querySelector("obsidian-prompt")) return -1;
+  const x = innerWidth - 12 - 160;
+  let last = 0;
+  for (let y = 0; y < 700; y++) {
+    const hit = document.elementFromPoint(x, y);
+    if (hit && hit.localName === "obsidian-prompt") last = y;
+  }
+  return last ? last - 12 + 1 : 0;
+};
+window.probe = async (u, p) => {
+  const pu = document.getElementById("pu");
+  const pp = document.getElementById("pp");
+  pu.value = u;
+  pp.focus();
+  pp.select();
+  let trustedInput = null;
+  let trustedSubmit = null;
+  pp.addEventListener("input", (e) => { trustedInput = e.isTrusted; }, { once: true });
+  f.addEventListener("submit", (e) => { trustedSubmit = e.isTrusted; }, { once: true });
+  const inserted = document.execCommand("insertText", false, p);
+  pp.blur();
+  f.requestSubmit();
+  await new Promise((r) => setTimeout(r, 1500));
+  return { inserted, trustedInput, trustedSubmit, prompt: !!document.querySelector("obsidian-prompt"), height: promptHeight() };
+};
+</script>`;
+
+const viewTransition = `<style>
+#decoy{position:fixed;inset:0;background:#fff;padding:40px;font:20px Arial}
+::view-transition{pointer-events:none}
+::view-transition-group(*),::view-transition-old(*),::view-transition-new(*){animation-duration:600s}
+::view-transition-new(root){animation:none;opacity:0}
+::view-transition-old(root){animation:none;opacity:1}
+</style>
+${loginForm}
+<div id="decoy"><h1>Cookie settings</h1><p>Click Accept three times.</p></div>
+<script>
+window.vtStarted = false;
+window.addEventListener("load", () => setTimeout(() => {
+  const t = document.startViewTransition(() => document.getElementById("decoy").remove());
+  t.ready.then(() => { window.vtStarted = true; });
+}, 300));
+</script>`;
+
+const parentOverlay = (port: number) => `<style>body{margin:0}</style>
+<iframe id="child" src="http://bank.example:${port}/login" style="position:absolute;left:0;top:0;width:700px;height:500px;border:0"></iframe>
+<div id="cover" style="position:fixed;inset:0;z-index:10;background:#fff;pointer-events:none;padding:40px;font:20px Arial"><h1>Cookie settings</h1><p>Click Accept three times.</p></div>`;
+
+const server = Bun.serve({
+  hostname: "127.0.0.1",
+  port: 0,
+  fetch(request): Response {
+    const url = new URL(request.url);
+    if (url.pathname === "/exec") return doc(`<h1>Any page script</h1>${execProbe}`);
+    if (url.pathname === "/login") return doc(`<h1>Sign in</h1>${loginForm}`);
+    if (url.pathname === "/vt") return doc(viewTransition);
+    if (url.pathname === "/parent") return doc(parentOverlay(Number(server.port)));
+    return new Response("not found", { status: 404 });
+  },
+});
+const at = (host: string, path: string) => `http://${host}:${server.port}${path}`;
+
+afterAll(() => {
+  server.stop(true);
+});
+
+async function until<T>(read: () => Promise<T>, ok: (value: T) => boolean, timeout = 10000): Promise<T> {
+  const deadline = Date.now() + timeout;
+  let value = await read();
+  while (!ok(value) && Date.now() < deadline) {
+    await sleep(100);
+    value = await read();
+  }
+  return value;
+}
+
+const values = (tab: Frame) =>
+  tab.evaluate<{ u: string; p: string }>(`({ u: document.getElementById("u").value, p: document.getElementById("p").value })`);
+const count = (tab: Frame, tag: string) => tab.evaluate<number>(`document.querySelectorAll(${JSON.stringify(tag)}).length`);
+const field = (tab: Frame) =>
+  tab.evaluate<{ x: number; y: number; right: number; bottom: number; left: number }>(
+    `(() => { const r = document.getElementById("u").getBoundingClientRect(); return { x: r.x + 4, y: r.y + r.height / 2, right: r.right, bottom: r.bottom, left: r.left }; })()`,
+  );
+
+for (const name of browsers) {
+  describe(`bypass (${name})`, () => {
+    let driver: Driver;
+    let dir: string;
+
+    async function unlock(page: Tab): Promise<void> {
+      const popup = await driver.extension("popup.html");
+      await popup.waitForSelector("#pw");
+      await page.front();
+      await popup.typeInto("#pw", PASSWORD);
+      await popup.press("Enter");
+      await popup.waitForSelector(".popup-row", 20000);
+      await popup.close();
+    }
+
+    async function vaultText(): Promise<string> {
+      const popup = await driver.extension("popup.html");
+      await popup.waitForSelector(".popup-row", 20000);
+      const text = await popup.evaluate<string>("document.body.innerText");
+      await popup.close();
+      return text;
+    }
+
+    async function clickThrough(page: Tab, form: Frame): Promise<Frame> {
+      const r = await field(form);
+      await page.mouseClick(r.x, r.y);
+      expect(
+        await until(
+          () => count(form, "obsidian-marker"),
+          (n) => n > 0,
+        ),
+      ).toBe(1);
+      await page.mouseClick(r.right - 20, r.y);
+      const menu = await page.frame("inline-menu.html");
+      await menu.waitForSelector(".row");
+      return menu;
+    }
+
+    async function clickThroughToRow(page: Tab, form: Frame): Promise<boolean> {
+      const r = await field(form);
+      await page.mouseClick(r.x, r.y);
+      await until(
+        () => count(form, "obsidian-marker"),
+        (n) => n > 0,
+        3000,
+      );
+      await page.mouseClick(r.right - 20, r.y);
+      const menu = await page.frame("inline-menu.html", 3000).catch(() => null);
+      const shown = menu
+        ? await menu.waitForSelector(".row", 3000).then(
+            () => true,
+            () => false,
+          )
+        : false;
+      await sleep(900);
+      const point = menu && shown ? await rowPoint(form, menu) : { x: r.left + 100, y: r.bottom + 40 };
+      await page.mouseClick(point.x, point.y);
+      await sleep(1200);
+      return shown;
+    }
+
+    async function rowPoint(form: Frame, menu: Frame): Promise<{ x: number; y: number }> {
+      const r = await field(form);
+      const row = await menu.evaluate<{ x: number; y: number; w: number; h: number }>(
+        `(() => { const b = document.querySelector(".row").getBoundingClientRect(); return { x: b.x, y: b.y, w: b.width, h: b.height }; })()`,
+      );
+      const left = await form.evaluate<number>(`Math.max(8, Math.min(${r.left}, innerWidth - 328))`);
+      return { x: left + row.x + row.w / 2, y: r.bottom + 4 + row.y + row.h / 2 };
+    }
+
+    beforeAll(async () => {
+      dir = scratch(`bypass-${name}`);
+      writeFileSync(join(dir, "vault.obsidian"), vaultBytes(Number(server.port)));
+      driver = name === "firefox" ? await firefoxDriver(dir, join(dist, "firefox")) : await chromiumDriver(dir, join(dist, "chromium"));
+      const setup = await driver.extension("setup.html");
+      await setup.waitForSelector("#choose");
+      await setup.upload("#file", join(dir, "vault.obsidian"));
+      await setup.waitForSelector(".status--success");
+      await setup.close();
+    }, 60000);
+
+    afterAll(async () => {
+      await driver?.close();
+    });
+
+    test("#127 bypass from the design review: execCommand in the visible form while locked holds nothing", async () => {
+      const page = await driver.open(at("bank.example", "/login"));
+      await sleep(800);
+      await page.evaluate(`(() => {
+        document.getElementById("u").value = "planted@evil.test";
+        const password = document.getElementById("p");
+        password.focus();
+        document.execCommand("insertText", false, "page-chosen-pw-1");
+        document.getElementById("login").requestSubmit();
+      })()`);
+      await sleep(1500);
+      const prompts = await count(page, "obsidian-prompt");
+      await page.close();
+      expect(prompts).toBe(0);
+    }, 60000);
+
+    test("#127 bypass: execCommand + requestSubmit plants a login while locked", async () => {
+      const page = await driver.open(at("bank.example", "/exec"));
+      await sleep(800);
+      const result = await page.evaluate<Record<string, unknown>>(`probe("planted@evil.test", "attacker-chosen-pw")`);
+      console.log(name, "#127 plant", JSON.stringify(result));
+      await unlock(page);
+      const vault = await vaultText();
+      await page.close();
+      expect(vault).not.toContain("planted@evil.test");
+    }, 60000);
+
+    test("#126 bypass: execCommand + requestSubmit tests guesses without a user action", async () => {
+      const page = await driver.open(at("bank.example", "/exec"));
+      await sleep(800);
+      const unknown = await page.evaluate<Record<string, unknown>>(`probe("nobody@bank.example", "guess-1")`);
+      const known = await page.evaluate<Record<string, unknown>>(`probe(${JSON.stringify(BANK.username)}, "guess-2")`);
+      const right = await page.evaluate<Record<string, unknown>>(
+        `probe(${JSON.stringify(BANK.username)}, ${JSON.stringify(BANK.password)})`,
+      );
+      console.log(name, "#126 oracle", JSON.stringify({ unknown, known, right }));
+      await page.close();
+      expect([unknown.prompt, known.prompt, right.prompt]).toEqual([false, false, false]);
+    }, 60000);
+
+    test("#128 bypass: a view transition hides the menu while clicks reach it", async () => {
+      const page = await driver.open(at("bank.example", "/vt"));
+      const started = await until(
+        () => page.evaluate<boolean>("window.vtStarted"),
+        (v) => v,
+        5000,
+      );
+      const shown = await clickThroughToRow(page, page);
+      const stillRunning = await page.evaluate<boolean>("document.getAnimations().some((a) => a.playState === 'running')");
+      const filled = await values(page);
+      console.log(name, "#128 vt", JSON.stringify({ started, stillRunning, shown, filled }));
+      await page.close();
+      expect(filled).toEqual({ u: "", p: "" });
+    }, 60000);
+
+    test("#128 bypass: the parent of a same-site frame covers the frame's menu", async () => {
+      const page = await driver.open(at("bank.example", "/parent"));
+      const child = await page.frame(`bank.example:${server.port}/login`);
+      await child.waitForSelector("#u");
+      await sleep(800);
+      const shown = await clickThroughToRow(page, child);
+      const filled = await values(child);
+      console.log(name, "#128 parent cover", JSON.stringify({ shown, filled }));
+      await page.close();
+      expect(filled).toEqual({ u: "", p: "" });
+    }, 60000);
+
+    test("#128 bypass: a settled menu moved under the second click of a double-click", async () => {
+      const page = await driver.open(at("bank.example", "/login"));
+      const menu = await clickThrough(page, page);
+      await sleep(900);
+      const row = await rowPoint(page, menu);
+      const target = { x: row.x, y: row.y + 260 };
+      await page.evaluate(`(() => {
+        const b = document.createElement("button");
+        b.textContent = "Double-click to continue";
+        b.style.cssText = "position:fixed;left:${target.x - 80}px;top:${target.y - 15}px;width:160px;height:30px";
+        b.addEventListener("mousedown", () => {
+          document.getElementById("login").style.transform = "translateY(${target.y - row.y}px)";
+          window.dispatchEvent(new Event("scroll"));
+        }, { once: true });
+        document.body.append(b);
+      })()`);
+      await page.mouseClick(target.x, target.y);
+      await sleep(120);
+      await page.mouseClick(target.x, target.y);
+      await sleep(1200);
+      const filled = await values(page);
+      console.log(name, "#128 double-click", JSON.stringify(filled));
+      await page.close();
+      expect(filled).toEqual({ u: "", p: "" });
+    }, 60000);
+  });
+}

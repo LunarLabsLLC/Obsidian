@@ -67,6 +67,8 @@ html:has(body[data-autoheight]), body[data-autoheight] { height: auto; max-width
 .inpage .row { width: 100%; --hover-bg: var(--color-bg-selected); }
 .inpage .row:hover,
 .inpage .row:focus-visible { background: var(--color-bg-selected); }
+.inpage[data-settling] :is(.row, .btn--primary) { pointer-events: none; }
+.inpage[tabindex="-1"]:focus-visible { outline: 0; }
 .inpage .row__title { font: var(--type-body-sm); font-weight: var(--font-weight-medium); }
 .inpage__foot { display: flex; align-items: center; gap: var(--space-8); min-height: 32px; padding: var(--space-4) var(--space-8) var(--space-4) var(--space-12); border-top: 1px solid var(--color-border-default); color: var(--color-text-secondary); font: var(--type-label); font-weight: var(--font-weight-regular); }
 .inpage__foot .mark, .inpage__head .mark { flex: none; color: var(--color-text-primary); }

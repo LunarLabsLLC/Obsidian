@@ -4,10 +4,13 @@ import { bestLoginFields, fieldsAround, isLoginField, type LoginFields, setValue
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 const MENU_WIDTH = 320;
+const REFUSED =
+  "Obsidian is not showing its menu because this page could hide or alter it. To fill, use the Obsidian button in your browser toolbar.";
 const STYLE = `
 :host { all: initial !important; display: contents !important; }
 button { position: fixed; z-index: 2147483647; display: grid; place-items: center; box-sizing: border-box; width: 28px; height: 28px; margin: 0; padding: 0; border: 1px solid #c9c4b8; border-radius: 6px; background: #0d0e10; color: #edece8; cursor: pointer; }
 button:focus-visible { outline: 2px solid #1d4ed8; outline-offset: 2px; }
+p { position: fixed; z-index: 2147483647; box-sizing: border-box; max-width: 320px; margin: 0; padding: 8px 12px; border: 1px solid #c9c4b8; border-radius: 6px; background: #0d0e10; color: #edece8; font: 500 12px/16px system-ui, sans-serif; text-align: start; pointer-events: none; }
 iframe { position: fixed; z-index: 2147483647; display: block; width: ${MENU_WIDTH}px; height: 0; margin: 0; padding: 0; border: 0; border-radius: 8px; box-shadow: 0 8px 24px rgb(0 0 0 / 0.5); color-scheme: normal; background: transparent; }
 `;
 
@@ -54,6 +57,16 @@ function frame(page: string, token: string, title: string): HTMLIFrameElement {
 }
 
 const TOP_LAYER = ":popover-open, dialog:modal";
+const SETTLE_MS = 500;
+const ACTIVE_VIEW_TRANSITION = ":active-view-transition";
+
+function viewTransitionActive(): boolean {
+  if (CSS.supports(`selector(${ACTIVE_VIEW_TRANSITION})`) && document.documentElement.matches(ACTIVE_VIEW_TRANSITION)) return true;
+  return document.getAnimations().some((animation) => {
+    const effect = animation.effect as KeyframeEffect | null;
+    return effect?.pseudoElement?.startsWith("::view-transition") ?? false;
+  });
+}
 
 function shadowOf(element: Element): ShadowRoot | null {
   if (!(element instanceof HTMLElement)) return null;
@@ -76,21 +89,24 @@ function hiddenByPage(host: HTMLElement): boolean {
   for (let next = host.nextElementSibling; next; next = next.nextElementSibling) if (next !== prompt?.element) return true;
   const style = getComputedStyle(document.documentElement);
   const effects = [style.filter, style.clipPath, style.maskImage || "none"].some((value) => value !== "none");
-  return Number(style.opacity) < 1 || effects || style.mixBlendMode !== "normal" || topLayerIn(document);
+  return Number(style.opacity) < 1 || effects || style.mixBlendMode !== "normal" || viewTransitionActive() || topLayerIn(document);
 }
 
 let menusAllowed = false;
 let field: HTMLInputElement | null = null;
-let marker: { element: HTMLElement; button: HTMLButtonElement; field: HTMLInputElement } | null = null;
+let marker: { element: HTMLElement; root: ShadowRoot; button: HTMLButtonElement; field: HTMLInputElement } | null = null;
+let note: HTMLParagraphElement | null = null;
 let menu: {
   element: HTMLElement;
   iframe: HTMLIFrameElement;
   field: HTMLInputElement;
   token: string;
   watch: ReturnType<typeof setInterval>;
+  movedAt: number;
 } | null = null;
 let prompt: { element: HTMLElement; iframe: HTMLIFrameElement; token: string } | null = null;
 const typed = new WeakMap<HTMLInputElement, string>();
+let expected: { input: HTMLInputElement; before: string; inputTypes: string[]; oneCharacter: boolean } | null = null;
 
 function placeMarker(): void {
   if (!marker) return;
@@ -99,11 +115,41 @@ function placeMarker(): void {
   marker.button.style.left = `${rect.right - 34}px`;
 }
 
+function menuLeft(rect: DOMRect): string {
+  return `${Math.max(8, Math.min(rect.left, innerWidth - MENU_WIDTH - 8))}px`;
+}
+
+function hideNote(): void {
+  note?.remove();
+  note = null;
+  marker?.button.removeAttribute("aria-describedby");
+}
+
+function showNote(target: HTMLInputElement): void {
+  hideNote();
+  showMarker(target);
+  if (!marker) return;
+  const rect = target.getBoundingClientRect();
+  note = document.createElement("p");
+  note.id = "obsidian-note";
+  note.setAttribute("role", "status");
+  note.textContent = REFUSED;
+  note.style.top = `${rect.bottom + 4}px`;
+  note.style.left = menuLeft(rect);
+  marker.root.append(note);
+  marker.button.setAttribute("aria-describedby", note.id);
+  target.focus();
+}
+
 function placeMenu(): void {
   if (!menu) return;
   const rect = menu.field.getBoundingClientRect();
-  menu.iframe.style.top = `${rect.bottom + 4}px`;
-  menu.iframe.style.left = `${Math.max(8, Math.min(rect.left, innerWidth - MENU_WIDTH - 8))}px`;
+  const top = `${rect.bottom + 4}px`;
+  const left = menuLeft(rect);
+  if (menu.iframe.style.top === top && menu.iframe.style.left === left) return;
+  menu.iframe.style.top = top;
+  menu.iframe.style.left = left;
+  menu.movedAt = performance.now();
 }
 
 function closeMenu(refocus: boolean): void {
@@ -126,17 +172,22 @@ async function openMenu(target: HTMLInputElement): Promise<void> {
   document.documentElement.append(element);
   if (hiddenByPage(element)) {
     element.remove();
+    showNote(target);
     return;
   }
+  hideNote();
   const watch = setInterval(() => {
-    if (menu?.element === element && hiddenByPage(element)) closeMenu(false);
+    if (menu?.element !== element || !hiddenByPage(element)) return;
+    closeMenu(false);
+    showNote(target);
   }, 100);
-  menu = { element, iframe, field: target, token, watch };
+  menu = { element, iframe, field: target, token, watch, movedAt: performance.now() };
   marker?.button.setAttribute("aria-expanded", "true");
   placeMenu();
 }
 
 function hideMarker(): void {
+  hideNote();
   marker?.element.remove();
   marker = null;
 }
@@ -152,12 +203,13 @@ function showMarker(target: HTMLInputElement): void {
   button.append(micromark());
   button.addEventListener("click", (event) => {
     if (!event.isTrusted) return;
-    if (menu) closeMenu(true);
+    if (note) hideNote();
+    else if (menu) closeMenu(true);
     else void openMenu(target);
   });
   root.append(button);
   target.after(element);
-  marker = { element, button, field: target };
+  marker = { element, root, button, field: target };
   placeMarker();
 }
 
@@ -175,14 +227,15 @@ function onKeydown(event: KeyboardEvent): void {
     event.preventDefault();
     if (menu) menu.iframe.focus();
     else void openMenu(field);
-  } else if (event.key === "Escape" && menu) {
-    closeMenu(false);
+  } else if (event.key === "Escape") {
+    hideNote();
+    if (menu) closeMenu(false);
   }
 }
 
 function fill(message: Extract<TabMessage, { kind: "fill" }>): boolean {
   if (location.origin !== message.origin) return false;
-  if (message.fromMenu && (!menu || hiddenByPage(menu.element))) {
+  if (message.fromMenu && (!menu || performance.now() - menu.movedAt < SETTLE_MS || hiddenByPage(menu.element))) {
     closeMenu(false);
     return false;
   }
@@ -236,7 +289,38 @@ function showPrompt(token: string): void {
 
 function resize(token: string, height: number): void {
   const target = menu?.token === token ? menu.iframe : prompt?.token === token ? prompt.iframe : null;
-  if (target) target.style.height = `${Math.min(Math.max(0, height), 600)}px`;
+  const value = `${Math.min(Math.max(0, height), 600)}px`;
+  if (!target || target.style.height === value) return;
+  target.style.height = value;
+  if (menu?.iframe === target) menu.movedAt = performance.now();
+}
+
+function expectInput(event: Event, inputTypes: string[], oneCharacter = false): void {
+  const input = event.target;
+  expected = event.isTrusted && input instanceof HTMLInputElement ? { input, before: input.value, inputTypes, oneCharacter } : null;
+}
+
+function onTypingKey(event: KeyboardEvent): void {
+  if (event.isComposing || event.key === "Process" || event.key === "Unidentified") expectInput(event, ["insert"]);
+  else if (event.key === "Backspace" || event.key === "Delete") expectInput(event, ["delete"]);
+  else if ([...event.key].length === 1 && !event.metaKey && !(event.ctrlKey && !event.altKey)) expectInput(event, ["insertText"], true);
+  else expected = null;
+}
+
+function onInput(event: Event): void {
+  const input = event.target;
+  if (!(input instanceof HTMLInputElement)) return;
+  if (event.isTrusted && input === marker?.field) hideNote();
+  const hint = expected?.input === input ? expected : null;
+  if (hint) expected = null;
+  const { inputType, data } = event as InputEvent;
+  const explained =
+    event.isTrusted &&
+    hint?.inputTypes.some((kind) => inputType?.startsWith(kind)) &&
+    (!hint.oneCharacter || [...(data ?? "")].length === 1) &&
+    (hint.before === "" || typed.get(input) === hint.before);
+  if (explained) typed.set(input, input.value);
+  else typed.delete(input);
 }
 
 function closePrompt(): void {
@@ -256,22 +340,21 @@ function start(): void {
     else if (message.kind === "frame:height") resize(message.token, message.height);
   });
   document.addEventListener("focusin", onFocus, true);
+  document.addEventListener(
+    "focusout",
+    (event) => {
+      const next = event.relatedTarget;
+      if (note && next !== marker?.field && next !== marker?.element) hideNote();
+    },
+    true,
+  );
   document.addEventListener("pointerdown", onFocus, true);
   document.addEventListener("keydown", onKeydown, true);
-  document.addEventListener(
-    "input",
-    (event) => {
-      if (event.isTrusted && event.target instanceof HTMLInputElement) typed.set(event.target, event.target.value);
-    },
-    true,
-  );
-  document.addEventListener(
-    "submit",
-    (event) => {
-      if (event.isTrusted && event.target instanceof HTMLFormElement) capture(event.target);
-    },
-    true,
-  );
+  document.addEventListener("keydown", onTypingKey, true);
+  document.addEventListener("paste", (event) => expectInput(event, ["insertFromPaste"]), true);
+  document.addEventListener("cut", (event) => expectInput(event, ["deleteByCut"]), true);
+  document.addEventListener("drop", (event) => expectInput(event, ["insertFromDrop"]), true);
+  document.addEventListener("input", onInput, true);
   document.addEventListener(
     "click",
     (event) => {
@@ -288,14 +371,15 @@ function start(): void {
     },
     true,
   );
-  const place = () => {
+  const place = (event: Event) => {
+    if (!event.isTrusted) return;
     placeMarker();
     placeMenu();
   };
   addEventListener("scroll", place, { capture: true, passive: true });
   addEventListener("resize", place, { passive: true });
   void send<{ menus: boolean; prompt: string | null }>({ kind: "page:hello" }).then((hello) => {
-    menusAllowed = Boolean(hello?.menus);
+    menusAllowed = Boolean(hello?.menus) && (window === top || "isVisible" in IntersectionObserverEntry.prototype);
     if (hello?.prompt) showPrompt(hello.prompt);
     const active = document.activeElement;
     if (menusAllowed && active instanceof HTMLInputElement && isLoginField(active)) field = active;

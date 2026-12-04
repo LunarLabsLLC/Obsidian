@@ -12,15 +12,28 @@ function ask<T>(request: FrameRequest): Promise<T> {
 const SETTLE_MS = 500;
 let shownAt = 0;
 
+let firstPick: string | null = null;
+
+const settled = () => shownAt > 0 && performance.now() - shownAt >= SETTLE_MS;
+
+function sync(): void {
+  if (!firstPick) return;
+  const ready = settled();
+  root.toggleAttribute("data-settling", !ready);
+  if (ready && (document.activeElement === root || document.activeElement === document.body))
+    root.querySelector<HTMLElement>(firstPick)?.focus({ preventScroll: true });
+}
+
 new IntersectionObserver(
   ([entry]) => {
     const seen = entry.intersectionRatio > 0 && (entry as IntersectionObserverEntry & { isVisible?: boolean }).isVisible !== false;
+    const was = shownAt;
     shownAt = seen ? shownAt || performance.now() : 0;
+    if (shownAt && !was) setTimeout(sync, SETTLE_MS);
+    sync();
   },
   { threshold: [0, 0.01], trackVisibility: true, delay: 100 } as IntersectionObserverInit,
 ).observe(document.body);
-
-const settled = () => shownAt > 0 && performance.now() - shownAt >= SETTLE_MS;
 const close = (refocus: boolean) => ask({ kind: "menu:close", token, refocus });
 const openPopup = () => ask({ kind: "frame:open-popup" });
 
@@ -135,8 +148,16 @@ async function render(): Promise<void> {
   } else {
     body = await newPassword();
   }
-  root.replaceChildren(h("h1", { class: "sr-only", text: `Obsidian for ${view.host}` }), body, footer(view.host));
-  root.querySelector<HTMLElement>(view.state === "new-password" ? ".btn--primary" : ":is(button, input)")?.focus({ preventScroll: true });
+  root.replaceChildren(h("h1", { id: "menu-title", class: "sr-only", text: `Obsidian for ${view.host}` }), body, footer(view.host));
+  if (view.state === "matches" || view.state === "new-password") {
+    firstPick = view.state === "matches" ? ".row" : ".btn--primary";
+    root.tabIndex = -1;
+    root.setAttribute("aria-labelledby", "menu-title");
+    root.focus({ preventScroll: true });
+    sync();
+  } else {
+    root.querySelector<HTMLElement>(":is(button, input)")?.focus({ preventScroll: true });
+  }
 }
 
 window.addEventListener("keydown", (event) => {

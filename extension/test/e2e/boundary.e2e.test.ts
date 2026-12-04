@@ -193,6 +193,25 @@ for (const name of browsers) {
       await page.close();
     }, 90000);
 
+    for (const [kind, rewrite] of [
+      [
+        "execCommand",
+        `(() => { const p = document.getElementById("p"); p.focus(); p.select(); document.execCommand("insertText", false, "page-guess-1"); })()`,
+      ],
+      ["the value setter", `document.getElementById("p").value = "page-guess-2"`],
+    ]) {
+      test(`#126: a password the page rewrites with ${kind} after the user typed is not captured`, async () => {
+        const page = await driver.open(at("bank.example", "/login"));
+        await page.typeInto("#u", BANK.username);
+        await page.typeInto("#p", "e2e-Typed-pw-13!");
+        await page.evaluate(rewrite);
+        await page.click("#go");
+        await sleep(1500);
+        expect(await count(page, "obsidian-prompt")).toBe(0);
+        await page.close();
+      }, 60000);
+    }
+
     test("frames size themselves without posting to the page, and the page cannot reach them", async () => {
       const page = await driver.open(at("bank.example", "/login"));
       const menu = await openMenu(page);
@@ -216,6 +235,7 @@ for (const name of browsers) {
       await markerClick(page);
       await sleep(1500);
       expect(await count(page, "obsidian-menu")).toBe(0);
+      expect(await page.evaluate<string>("document.activeElement.id")).toBe("u");
       const r = await field(page);
       await page.mouseClick(r.left + 100, r.bottom + 40);
       await sleep(1000);
@@ -252,9 +272,19 @@ for (const name of browsers) {
     test("#128: a pick right after the menu shows is ignored, a later one fills", async () => {
       const page = await driver.open(at("bank.example", "/login"));
       const menu = await openMenu(page);
-      await menu.click(".row");
+      expect(await menu.evaluate<boolean>(`document.getElementById("menu").hasAttribute("data-settling")`)).toBe(true);
+      expect(await menu.evaluate<string>("document.activeElement.id")).toBe("menu");
+      const point = await rowPoint(page, menu);
+      await page.mouseClick(point.x, point.y);
       await sleep(800);
       expect(await values(page)).toEqual({ u: "", p: "" });
+      expect(
+        await until(
+          () =>
+            menu.evaluate<string>(`document.getElementById("menu").hasAttribute("data-settling") ? "" : document.activeElement.className`),
+          (value) => value !== "",
+        ),
+      ).toContain("row");
       await menu.click(".row");
       expect(
         await until(
