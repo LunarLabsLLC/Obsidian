@@ -37,7 +37,7 @@ Ask a maintainer before: major branding changes, finalizing the initial design d
 - Branches: `feat/`, `fix/`, `security/`, `refactor/`, `docs/`, `chore/`, `release/`.
 - Tooling follows the Scala Studios standard in `~/Projects/devdocs/guides/`: commitlint + lefthook, git-cliff, semantic-release (the only tagger), Renovate, Trivy + Gitleaks, Syft SBOMs, Cosign. Never tag, bump versions or edit the changelog by hand once releases exist.
 - Hooks: lefthook (`lefthook.yml`). Run its `pre-commit` and `pre-push` commands before claiming work is done. Never use `--no-verify`. Report only checks that actually ran, with their result.
-- CI: one `.github/workflows/ci.yml`; `ci-ok` is the only required check (ADR 0007).
+- CI: Shipyard runs `.shipyard/pipeline.yml`; its `shipyard` status is the check a pull request must pass (ADR 0007, #125).
 
 ## Security
 

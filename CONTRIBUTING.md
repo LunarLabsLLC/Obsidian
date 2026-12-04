@@ -37,9 +37,9 @@ Installed from the Scala Studios toolkit on 2026-12-02. Run `lefthook install` o
 | semantic-release, git-cliff | `.releaserc.json`, `cliff.toml` | Versioning and changelog. Never tag, bump versions or edit the changelog by hand |
 | Renovate | `renovate.json` | Dependency updates |
 
-CI is one workflow, `.github/workflows/ci.yml`. A `changes` job decides which area jobs run, and `ci-ok` is the only required check.
+CI runs on Shipyard from `.shipyard/pipeline.yml`, which posts one `shipyard` status to each commit and pull request. On a pull request each area job skips itself when its files did not change, and `ci-ok` gates the run.
 
-Fuzz targets live in `core/fuzz` and need cargo-fuzz and a nightly toolchain: `cargo +nightly fuzz run --fuzz-dir core/fuzz otpauth_parse core/fuzz/corpus/otpauth_parse core/fuzz/seeds/otpauth_parse`. The `fuzz` job in `ci.yml` runs every target on a schedule or by hand and is not part of `ci-ok`.
+Fuzz targets live in `core/fuzz` and need cargo-fuzz and a nightly toolchain: `cargo +nightly fuzz run --fuzz-dir core/fuzz otpauth_parse core/fuzz/corpus/otpauth_parse core/fuzz/seeds/otpauth_parse`. The `fuzz` job in `.shipyard/pipeline.yml` runs every target daily or by hand and is not part of `ci-ok`.
 
 Never use `--no-verify`. Never disable or weaken a scanner or check to make a pipeline pass. Pin third-party CI actions to full commit SHAs.
 
