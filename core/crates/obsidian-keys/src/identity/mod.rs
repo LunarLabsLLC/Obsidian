@@ -38,6 +38,8 @@ impl IdentityKeys {
         IdentityPublic {
             uek: self.uek.public_key(),
             ask: self.ask.verifying_key(),
+            suite: Suite::Two.id(),
+            sig_alg: SignatureAlgorithm::Ed25519.id(),
         }
     }
 
@@ -54,16 +56,21 @@ impl IdentityKeys {
 pub struct IdentityPublic {
     uek: SealingPublicKey,
     ask: VerifyingKey,
+    suite: u64,
+    sig_alg: u64,
 }
 
 impl IdentityPublic {
     pub fn from_bytes(
         uek: [u8; SEALING_PUBLIC_KEY_LEN],
         ask: &[u8; PUBLIC_KEY_LEN],
+        (suite, sig_alg): (u64, u64),
     ) -> Result<Self, KeyError> {
         Ok(Self {
             uek: SealingPublicKey::from_bytes(uek)?,
             ask: VerifyingKey::from_bytes(ask)?,
+            suite,
+            sig_alg,
         })
     }
 
@@ -80,8 +87,8 @@ impl IdentityPublic {
             v: FORMAT_VERSION,
             ask: ByteArray::new(self.ask.to_bytes()),
             uek: ByteArray::new(self.uek.to_bytes()),
-            suite: Suite::Two.id(),
-            sig_alg: SignatureAlgorithm::Ed25519.id(),
+            suite: self.suite,
+            sig_alg: self.sig_alg,
         })))
     }
 }
@@ -117,3 +124,27 @@ struct FingerprintInput {
 }
 
 const _: () = assert!(SAFETY_NUMBER_GROUPS * 5 <= FINGERPRINT_LEN && KEY_LEN == FINGERPRINT_LEN);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_fingerprint_covers_the_suite_and_signature_algorithm() {
+        let public = IdentityKeys::from_seeds(
+            &SymmetricKey::from_bytes([1; KEY_LEN]),
+            SymmetricKey::from_bytes([2; KEY_LEN]),
+        )
+        .unwrap()
+        .public();
+        let tagged = |tags| {
+            IdentityPublic::from_bytes(public.uek.to_bytes(), &public.ask.to_bytes(), tags)
+                .unwrap()
+                .fingerprint()
+        };
+        let two = (Suite::Two.id(), SignatureAlgorithm::Ed25519.id());
+        assert_eq!(tagged(two), public.fingerprint());
+        assert_ne!(tagged((3, two.1)), public.fingerprint());
+        assert_ne!(tagged((two.0, 2)), public.fingerprint());
+    }
+}

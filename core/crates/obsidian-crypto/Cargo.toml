@@ -9,7 +9,7 @@ publish.workspace = true
 default = ["argon2-rustcrypto", "hpke-rustcrypto"]
 argon2-rustcrypto = ["dep:argon2"]
 argon2-libsodium = []
-hpke-rustcrypto = ["dep:hpke"]
+hpke-rustcrypto = ["dep:hpke", "dep:x25519-dalek"]
 
 [dependencies]
 argon2 = { version = "0.6.0", default-features = false, features = ["alloc", "zeroize"], optional = true }
@@ -22,7 +22,7 @@ p256 = { version = "0.14.0", default-features = false, features = ["ecdh", "getr
 hpke = { version = "=0.15.2", default-features = false, features = ["alloc", "chacha", "getrandom", "mlkem", "x25519"], optional = true }
 sha2 = { version = "0.11.2", features = ["zeroize"] }
 thiserror = "2.0.21"
-x25519-dalek = { version = "=3.0.0", default-features = false, features = ["static_secrets"] }
+x25519-dalek = { version = "=3.0.0", default-features = false, features = ["static_secrets"], optional = true }
 unicode-normalization = { version = "0.1.26", default-features = false }
 zeroize = "1.9.2"
 aead-stream = { version = "0.6.0", features = ["alloc"] }

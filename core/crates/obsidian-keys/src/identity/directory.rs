@@ -155,7 +155,11 @@ impl DirectoryEntry {
             account: AccountId(wire.account.into_array()),
             seq: wire.seq,
             suite: wire.suite,
-            keys: IdentityPublic::from_bytes(wire.uek.into_array(), &wire.ask.into_array())?,
+            keys: IdentityPublic::from_bytes(
+                wire.uek.into_array(),
+                &wire.ask.into_array(),
+                (wire.suite, wire.sig_alg),
+            )?,
             previous: wire
                 .previous
                 .map(|previous| Fingerprint(previous.into_array())),
