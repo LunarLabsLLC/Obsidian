@@ -135,6 +135,82 @@ fn a_deleted_vault_leaves_every_device_and_its_items_move_to_personal() {
     assert!(a.client.state().vault_ids().all(|vault| vault != work));
 }
 
+fn stored_rows(h: &Harness, query: &'static str, vault: VaultId) -> i64 {
+    h.rt.block_on(
+        sqlx::query_scalar(query)
+            .bind(vault.0.to_vec())
+            .fetch_one(&h.server.state.db),
+    )
+    .unwrap()
+}
+
+#[test]
+fn a_deleted_vault_releases_its_quota() {
+    deleted_vault_releases_its_quota(&Harness::sqlite());
+}
+
+#[test]
+fn a_deleted_vault_releases_its_quota_on_postgres() {
+    if let Some(h) = Harness::postgres() {
+        deleted_vault_releases_its_quota(&h);
+    }
+}
+
+fn deleted_vault_releases_its_quota(h: &Harness) {
+    let (mut session, mut a, mut b) = two_devices(h);
+    let work = work_vault(&mut session, &mut a, &mut b);
+    add(&mut a, work, "work-canary");
+    sync(&mut session, &mut a).unwrap();
+
+    delete(&mut session, &mut a, work);
+    sync(&mut session, &mut b).unwrap();
+
+    let used: i64 =
+        h.rt.block_on(
+            sqlx::query_scalar("SELECT used_bytes FROM sync_accounts")
+                .fetch_one(&h.server.state.db),
+        )
+        .unwrap();
+    let live: i64 =
+        h.rt.block_on(
+            sqlx::query_scalar(
+                "SELECT CAST((SELECT COALESCE(SUM(length(c.body)), 0) FROM sync_commits c \
+             JOIN sync_vaults v ON v.account_id = c.account_id AND v.vault_id = c.vault_id \
+             WHERE v.deleted_at IS NULL) + \
+             (SELECT COALESCE(SUM(r.size), 0) FROM sync_records r \
+             JOIN sync_vaults v ON v.account_id = r.account_id AND v.vault_id = r.vault_id \
+             WHERE v.deleted_at IS NULL) AS BIGINT)",
+            )
+            .fetch_one(&h.server.state.db),
+        )
+        .unwrap();
+    assert_eq!(used, live);
+    assert_eq!(
+        stored_rows(
+            h,
+            "SELECT CAST(COUNT(*) AS BIGINT) FROM sync_commits WHERE vault_id = $1",
+            work
+        ),
+        0
+    );
+    assert_eq!(
+        stored_rows(
+            h,
+            "SELECT CAST(COUNT(*) AS BIGINT) FROM sync_records WHERE vault_id = $1",
+            work
+        ),
+        0
+    );
+    assert_eq!(
+        stored_rows(
+            h,
+            "SELECT CAST(COUNT(*) AS BIGINT) FROM sync_vaults WHERE vault_id = $1 AND deleted_at IS NOT NULL",
+            work
+        ),
+        1
+    );
+}
+
 #[test]
 fn a_delete_racing_an_edit_is_refused_and_the_edit_survives() {
     let h = Harness::sqlite();
