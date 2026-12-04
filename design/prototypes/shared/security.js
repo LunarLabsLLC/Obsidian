@@ -40,7 +40,7 @@
 
   function create(opts = {}) {
     const compact = Boolean(opts.compact);
-    const S = { cat: compact ? null : 'attention', hidden: new Map(), breach: true, source: 'default', notice: false, hold: false, clear: false, last: null };
+    const S = { cat: compact ? null : 'attention', hidden: new Map(), breach: true, source: 'default', notice: false, hold: false, clear: false, last: null, alerts: [], devices: {}, kit: null, strip: null };
     const el = h('div', { class: 'sc' + (compact ? ' sc--compact' : '') });
     const tileSize = compact ? 40 : 28;
     const openMenu = opts.menu || ((anchor, title, items) => menu(anchor, items, { label: title, align: 'end' }));
@@ -52,9 +52,9 @@
     const inCat = cat => active().filter(finding => finding.cat === cat);
     const urgent = () => active().filter(finding => finding.kind === 'warning').sort((a, b) => a.rank - b.rank);
     const pendingDevice = () => !S.clear;
-    const count = cat => cat === 'attention' ? new Set(urgent().map(finding => finding.item)).size + (pendingDevice() ? 1 : 0) + (S.hold ? 1 : 0)
-      : cat === 'devices' ? (pendingDevice() ? 1 : 0)
-      : cat === 'recovery' ? (S.hold ? 1 : 0)
+    const count = cat => cat === 'attention' ? new Set(urgent().map(finding => finding.item)).size + (pendingDevice() ? 1 : 0) + (S.hold ? 1 : 0) + S.alerts.length
+      : cat === 'devices' ? (pendingDevice() ? 1 : 0) + Object.values(S.devices).filter(now => now?.kind === 'danger').length
+      : cat === 'recovery' ? (S.hold ? 1 : 0) + (S.kit?.kind === 'warning' ? 1 : 0)
       : cat === 'hidden' ? S.hidden.size
       : inCat(cat).length;
 
@@ -129,6 +129,13 @@
             btn('It was me', () => { S.hold = false; render(); announce('Recovery left running'); }, 'btn--quiet'))));
     }
 
+    function alertBanner(alert) {
+      return h('div', { class: `banner status--${alert.kind} sc__hold`, role: 'status' }, icon(alert.icon),
+        h('div', { class: 'stack stack--8' },
+          h('span', null, h('strong', { text: alert.title }), ' ' + alert.text),
+          h('span', { class: 'cluster cluster--wrap' }, btn(alert.action, alert.onAction))));
+    }
+
     function explain() {
       const step = (n, text) => h('li', null, h('span', { class: 'count', 'aria-hidden': 'true', text: n }), h('span', { text }));
       const service = S.source === 'mirror' ? MIRROR : 'Have I Been Pwned';
@@ -186,6 +193,7 @@
       const byItem = Map.groupBy(urgent(), finding => finding.item);
       return [
         S.hold && holdBanner(),
+        S.alerts.map(alertBanner),
         S.notice && noticeBanner(),
         list([...[...byItem.values()].map(([first, ...rest]) => findingRow(first, rest)), pendingDevice() && deviceRequest()].filter(Boolean), 'Obsidian keeps checking as your items change.'),
         more.length > 0 && h('p', { class: 'sc__more' }, 'Not urgent: ', more.map(([cat, n, one, many], index) => [index > 0 && ' and ',
@@ -194,13 +202,18 @@
     }
 
     function devicesPane() {
-      const device = entry => row({
-        lead: h('span', { class: 'tile' + (compact ? ' tile--40' : ''), 'aria-hidden': 'true' }, icon(entry.icon, compact ? 20 : 16)),
-        title: entry.name, kind: 'success', label: 'Registered', detail: entry.seen + '.',
-        actions: entry.seen === 'This device' ? null : btn('Revoke', () => announce('Opens the revoke confirmation'))
-      });
+      const device = entry => {
+        const now = S.devices[entry.name] || { kind: 'success', label: 'Registered', detail: entry.seen + '.', action: 'Revoke' };
+        return row({
+          lead: h('span', { class: 'tile' + (compact ? ' tile--40' : ''), 'aria-hidden': 'true' }, icon(entry.icon, compact ? 20 : 16)),
+          title: entry.name, kind: now.kind, label: now.label, detail: now.detail,
+          actions: entry.seen === 'This device' ? null : h('button', { type: 'button', class: 'btn', 'aria-label': now.name || `${now.action} ${entry.name}`, text: now.action,
+            onclick: event => (opts.onRevoke ? opts.onRevoke(entry, event.currentTarget) : announce('Opens the revoke confirmation')) })
+        });
+      };
       return [
-        list([pendingDevice() && deviceRequest(), ...DEMO.devices.map(device)].filter(Boolean)),
+        S.strip && h('div', { class: 'sc__undo', role: 'status' }, status('success', S.strip)),
+        list([pendingDevice() && deviceRequest(), ...DEMO.devices.filter(entry => S.devices[entry.name] !== null).map(device)].filter(Boolean)),
         h(compact ? 'h2' : 'h3', { class: 'sc__sub', text: 'Recent sign-ins' }),
         h('p', { class: 'sc__why', text: `Each time a device signed in to your account on ${server}. The network is the range the server saw, not a place. Unlocking a device that is already signed in happens on that device and is not listed.` }),
         h('ul', { class: 'sc__list' }, SIGNINS.map(entry => row({
@@ -221,14 +234,15 @@
     }
 
     function recoveryPane() {
-      const ready = (glyph, title, kind, label, detail, action) => row({
+      const ready = (glyph, title, kind, label, detail, action, onAction = () => announce('Opens Settings › Security')) => row({
         lead: h('span', { class: 'tile' + (compact ? ' tile--40' : ''), 'aria-hidden': 'true' }, icon(glyph, compact ? 20 : 16)), title, kind, label, detail,
-        actions: action && btn(action, () => announce('Opens Settings › Security'))
+        actions: action && btn(action, onAction)
       });
+      const kit = S.kit || { kind: 'success', label: 'Saved', detail: 'Made on 2 Dec 2026. You confirmed you kept a copy.', action: 'Replace' };
       return [
         S.hold && holdBanner(),
         h('ul', { class: 'sc__list' },
-          ready('field.file', 'Recovery kit', 'success', 'Saved', 'Made on 2 Dec 2026. You confirmed you kept a copy.', 'Replace'),
+          ready('field.file', 'Recovery kit', kit.kind, kit.label, kit.detail, kit.action, kit.onAction),
           ready('finding.two-step', 'Two-step on your Obsidian account', 'success', 'On', 'Security key and authenticator app.'),
           ready('state.shared', 'Emergency access', 'neutral', 'Not set up', 'Optional. Someone you choose could ask for access after a waiting time you set.', 'Set up'),
           ready('nav.organization', 'Example Works recovery', 'neutral', 'Not enrolled', 'Your organization asked on 12 Nov. If you enrol, a recovery officer could restore your personal vaults once a second officer approves and a 24-hour hold has passed. It stays your choice.', 'Review'))
@@ -289,7 +303,7 @@
     }
 
     function render() {
-      el.replaceChildren(...(compact ? (S.cat ? [pane()] : [head(), S.hold && holdBanner(), S.notice && noticeBanner(), nav()]) : [head(), nav(), pane()]).filter(Boolean));
+      el.replaceChildren(...(compact ? (S.cat ? [pane()] : [head(), S.hold && holdBanner(), S.alerts.map(alertBanner), S.notice && noticeBanner(), nav()]) : [head(), nav(), pane()]).flat().filter(Boolean));
     }
 
     render();

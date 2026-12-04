@@ -1,0 +1,238 @@
+<!doctype html>
+<html lang="en" data-density="comfortable">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Recovery Key screen · Obsidian prototype</title>
+<meta name="description" content="Prototype of the Obsidian Recovery Key screen while a key waits to be saved: the new kit after a device is revoked, the check that it was saved, what to do with the old kit, and the same screen after unlock for an interrupted revocation or a sign-up kit that was never confirmed.">
+<link rel="icon" href="../../assets/brand/favicon.svg">
+<link rel="stylesheet" href="../tokens/tokens.css">
+<link rel="stylesheet" href="shared/base.css">
+<link rel="stylesheet" href="shared/flows.css">
+<script src="shared/icons.js"></script>
+<script src="shared/kit.js"></script>
+<script src="shared/demo-data.js"></script>
+<script src="shared/recovery.js"></script>
+</head>
+<body data-proto="Recovery Key waiting to be saved" data-states="key:New kit after a revocation,key-saved:New kit saved,key-unsaved:Continue before saving,check:Check the new kit,check-wrong:Characters from the old kit,check-failed:Confirmation not recorded,done:Saved and the old kit,resume-finishing:After unlock: finishing a revocation,resume-failed:After unlock: revocation not finished,resume-key:After unlock: new kit not saved yet,resume-signup:After unlock: sign-up kit never saved,unreadable:Stored key cannot be read,unreadable-wrong:Stored key cannot be read and wrong password">
+<div class="proto-root flow">
+  <header class="flow__bar">
+    <i data-mark="20"></i>
+    <span id="bar-label"></span>
+    <div class="steps" id="steps"></div>
+    <button type="button" class="icon-btn" id="lock" aria-label="Lock Obsidian" data-tip="end"><i data-icon="action.lock"></i></button>
+  </header>
+
+  <main class="flow__main">
+    <div class="flow__col flow__col--split" data-when="key key-saved key-unsaved resume-key resume-signup" id="kit"></div>
+    <form class="flow__col" data-when="check check-wrong check-failed" id="confirm" novalidate></form>
+    <div class="flow__col flow__col--wide" data-when="done" id="done"></div>
+    <div class="flow__col flow__col--wide" data-when="resume-finishing" id="finishing"></div>
+    <div class="flow__col flow__col--wide" data-when="resume-failed" id="unfinished"></div>
+    <form class="flow__col flow__col--wide" data-when="unreadable unreadable-wrong" id="unreadable" novalidate></form>
+  </main>
+</div>
+<script>
+document.addEventListener('DOMContentLoaded', () => {
+  const { h, icon } = Kit;
+  const $ = id => document.getElementById(id);
+  const DEVICE = 'Phone (Android)';
+  const SERVER = DEMO.account.server;
+  const NEW_KEY = 'DEM0-NEWK-EY00-AFTE-RREV-0CAT-10N0-N0TR-EA1E-XAMP-1E00-0000-0000-0042';
+  const ENTRY = { key: 'revoked', 'resume-key': 'resumed', 'resume-signup': 'signup' };
+  const KIT = ['key', 'key-saved', 'key-unsaved', 'resume-key', 'resume-signup'];
+  const CHECK = ['check', 'check-wrong', 'check-failed'];
+  const CONTEXT = {
+    revoked: ['success', 'status.success', `${DEVICE} is revoked.`, 'It stopped syncing today at 16:02.'],
+    finished: ['success', 'status.success', `${DEVICE} is revoked.`, 'The revocation you started at 16:02 finished today at 16:21.'],
+    resumed: ['neutral', 'state.pending', `You revoked ${DEVICE} on 2 Dec 2026.`, 'Its new recovery kit has not been saved yet.'],
+    remade: ['neutral', 'state.pending', 'A new Recovery Key was made today at 16:30.', 'It replaces the one that could not be read.'],
+    signup: ['neutral', 'state.pending', 'Obsidian locked before this kit was saved.', 'These are the same keys that were made when you created the account on 2 Dec 2026.']
+  };
+  const entryOf = () => Object.keys(ENTRY).find(state => ENTRY[state] === mode) || 'key';
+  let mode = 'revoked';
+  let built = { kit: null, check: null };
+  let kit, check, timer, keep, savedAs;
+
+  const to = (file, state) => {
+    const query = new URLSearchParams(location.search);
+    query.set('state', state);
+    return `${file}?${query}`;
+  };
+
+  const go = (state, as) => {
+    keep = as;
+    Kit.setState(state);
+    document.querySelector('main [data-when]:not([hidden]) h1').focus();
+  };
+
+  const failed = h('div', { class: 'banner status--danger', role: 'alert', hidden: true }, icon('status.danger'),
+    h('span', null, h('strong', { text: 'Obsidian could not record that you saved the kit.' }), ' The new key is still kept on this device. Try again.'));
+
+  function context() {
+    const [kind, glyph, title, text] = CONTEXT[mode];
+    return h('div', { class: `banner status--${kind}`, id: 'kit-context', role: 'note' }, icon(glyph), h('span', null, h('strong', { text: title }), ' ' + text));
+  }
+
+  function buildKit() {
+    if (built.kit === mode) return;
+    built.kit = mode;
+    const account = { account: DEMO.account.email, server: 'https://' + SERVER, secretKey: DEMO.secretKey };
+    const shared = { context: context(), onSaved: text => kit.setSaved(savedAs = text), onNext: () => go('check') };
+    kit = Recovery.kitStep($('kit'), mode === 'signup' ? {
+      ...Recovery.SIGNUP.kit, ...shared,
+      kit: { ...account, recoveryKey: DEMO.recoveryKey },
+      note: 'These keys stay on this device until you confirm you saved them. This screen comes back each time you unlock.'
+    } : {
+      ...shared,
+      title: 'Save your new recovery kit',
+      lead: 'Revoking a device replaces your Recovery Key, so the revoked device cannot use what it knew about the old one.',
+      keys: [
+        ['item.recovery-codes', 'Recovery Key', 'New. It recovers your account by itself if you forget your master password.'],
+        ['item.passkey', 'Secret Key', 'Not changed. It is in this kit again, so this kit replaces the old one completely.']
+      ],
+      warning: 'The kit you saved before no longer recovers this account. Until you save this one, you have no working recovery kit.',
+      kit: { ...account, recoveryKey: NEW_KEY, made: '2 Dec 2026 · replaces earlier kits' },
+      fileName: 'obsidian-recovery-kit-2026-12-02.txt',
+      later: 'Open my vault first',
+      note: 'The new key stays on this device until you confirm you saved it. This screen comes back each time you unlock.',
+      onLater: () => { location.href = to('revoke-device.html', 'vault-key-waiting'); }
+    });
+  }
+
+  function buildCheck() {
+    if (built.check === mode) return;
+    built.check = mode;
+    const signup = mode === 'signup';
+    check = Recovery.checkStep($('confirm'), {
+      ...(signup ? Recovery.SIGNUP.check : {
+        title: 'Check your new kit',
+        lead: 'Open the kit you just saved and enter the last four characters of its Recovery Key. This confirms the copy is readable and that it is the new kit.',
+        mismatch: 'That does not match the new Recovery Key. Check the last group in the kit you saved today. The kit from before has a different key.'
+      }),
+      expected: () => (signup ? DEMO.recoveryKey : NEW_KEY).slice(-4),
+      notice: failed,
+      actions: [h('button', { type: 'button', class: 'btn', onclick: () => go(entryOf(), mode), text: 'Show the kit again' })],
+      onConfirmed: () => (signup ? location.assign(to('onboarding.html', 'theme')) : go('done'))
+    });
+  }
+
+  function paintSteps(state) {
+    const signup = mode === 'signup';
+    const at = CHECK.includes(state) ? 1 : KIT.includes(state) ? 0 : -1;
+    const total = signup ? 5 : 2;
+    const offset = signup ? 1 : 0;
+    const name = signup ? ['Recovery kit', 'Confirm kit'][at] : ['Save the kit', 'Check the kit'][at];
+    $('bar-label').textContent = signup ? 'New account' : state.startsWith('resume-f') ? 'Revoke a device' : 'New Recovery Key';
+    $('steps').replaceChildren(...(at < 0 ? [] : [
+      h('span', { text: `Step ${at + offset + 1} of ${total} · ${name}` }),
+      h('span', { class: 'steps__bar', 'aria-hidden': 'true' }, Array.from({ length: total }, (_, index) => h('i', { class: index < at + offset ? 'is-done' : index === at + offset ? 'is-current' : null })))
+    ]));
+  }
+
+  const fact = (glyph, text) => h('li', null, icon(glyph), h('span', { text }));
+  const group = (id, title, facts) => h('section', { class: 'stack stack--8', 'aria-labelledby': id }, h('h2', { class: 't-title-sm', id, text: title }), h('ul', { class: 'facts' }, facts));
+
+  $('done').replaceChildren(
+    h('div', { class: 'flow__head' },
+      Kit.status('success', 'Saved and checked'),
+      h('h1', { class: 't-display', tabindex: -1, text: 'Your new recovery kit is saved' }),
+      h('p', { text: 'Obsidian has deleted its copy of the new Recovery Key. From now on the key exists only in the kit you saved.' })),
+    group('old-kit', 'The kit you saved before', [
+      fact('finding.recovery', 'Its Recovery Key no longer recovers your account.'),
+      fact('field.file', 'Backup files made before today that open with the Recovery Key still need the old key. The new key does not open them.'),
+      fact('action.edit', 'If you keep such backups, write “Replaced 2 Dec 2026” on the old kit and keep it with them. If you have none, destroy the old kit.')
+    ]),
+    group('lost', 'If the device was lost or stolen', [
+      fact('device.phone', 'It keeps the items it already had. Change the passwords that matter most, starting with email and banking.'),
+      fact('field.password', 'If someone could know your master password, change it in Settings › Security.')
+    ]),
+    h('div', { class: 'cluster' },
+      h('a', { class: 'btn btn--primary', href: to('desktop-vault.html', 'default'), text: 'Open vault' }),
+      h('a', { class: 'btn', href: to('revoke-device.html', 'devices-revoked'), text: 'Back to devices' })));
+
+  $('finishing').replaceChildren(
+    h('div', { class: 'flow__head' },
+      h('h1', { class: 't-display', tabindex: -1, text: 'Finishing the revocation' }),
+      h('p', { text: `You revoked ${DEVICE} today at 16:02, and Obsidian closed before the revocation finished.` })),
+    h('p', { class: 'cluster', role: 'status' }, h('span', { class: 'spinner' }), h('span', { text: `Reaching ${SERVER}. This takes a moment.` })));
+
+  $('unfinished').replaceChildren(
+    h('div', { class: 'flow__head' },
+      h('h1', { class: 't-display', tabindex: -1, text: 'The revocation is not finished' }),
+      h('p', { text: `You started it today at 16:02, and Obsidian closed before it went through.` })),
+    h('div', { class: 'banner status--danger', role: 'alert' }, icon('status.danger'),
+      h('span', null, h('strong', { text: `${DEVICE} can still sync.` }), ` ${SERVER} could not be reached, so the revocation has not reached the server.`)),
+    h('ul', { class: 'facts' },
+      fact('state.pending', 'Obsidian tries again each time you unlock and each time it syncs.'),
+      fact('item.recovery-codes', 'Keep the recovery kit you have until Obsidian shows you a new one.')),
+    h('div', { class: 'cluster cluster--wrap' },
+      h('button', { type: 'button', class: 'btn btn--primary', onclick: () => go('resume-finishing'), text: 'Try again' }),
+      h('a', { class: 'btn', href: to('revoke-device.html', 'vault-unfinished'), text: 'Open my vault' })));
+
+  const password = h('input', { id: 'remake-password', type: 'password', class: 't-secret', autocomplete: 'current-password', spellcheck: 'false', 'aria-describedby': 'remake-hint' });
+  const passwordHint = h('p', { class: 'field__hint', id: 'remake-hint', text: 'Asked again because this replaces your Recovery Key.' });
+  const passwordError = h('p', { class: 'field__error', id: 'remake-error', hidden: true, role: 'alert' }, icon('status.danger', 14),
+    h('span', { text: 'That password did not match, so no new key was made. Check Caps Lock and your keyboard layout.' }));
+  $('unreadable').replaceChildren(
+    h('div', { class: 'flow__head' },
+      h('h1', { class: 't-display', tabindex: -1, text: 'Obsidian cannot show the new Recovery Key' }),
+      h('p', { text: 'Make a new Recovery Key. It replaces the one that cannot be read, and Obsidian shows you its kit next.' })),
+    h('div', { class: 'banner status--danger', role: 'alert' }, icon('status.danger'),
+      h('span', null, h('strong', { text: 'The copy kept on this device is damaged.' }), ` The key made when you revoked ${DEVICE} cannot be read, so it cannot be saved.`)),
+    h('div', { class: 'field' },
+      h('label', { class: 'field__label', for: 'remake-password', text: 'Master password' }),
+      h('div', { class: 'input-box' }, password,
+        h('button', { type: 'button', class: 'icon-btn', 'aria-label': 'Show master password', 'aria-pressed': 'false', 'aria-controls': 'remake-password', 'data-reveal': 'master password' }, icon('action.reveal'))),
+      passwordHint,
+      passwordError),
+    h('div', { class: 'cluster cluster--wrap' },
+      h('button', { type: 'submit', class: 'btn btn--primary', text: 'Make a new Recovery Key' }),
+      h('a', { class: 'btn btn--ghost', href: to('revoke-device.html', 'vault-key-waiting'), text: 'Open my vault first' })));
+
+  $('unreadable').addEventListener('submit', event => {
+    event.preventDefault();
+    if (password.value !== 'correct') return Kit.setState('unreadable-wrong');
+    savedAs = null;
+    go('key', 'remade');
+  });
+  password.addEventListener('input', () => { if (Kit.state === 'unreadable-wrong') Kit.setState('unreadable'); });
+  $('lock').addEventListener('click', () => { location.href = to('unlock.html', 'locked'); });
+
+  Kit.onState(state => {
+    clearTimeout(timer);
+    if (keep) mode = keep;
+    else if (ENTRY[state]) {
+      mode = ENTRY[state];
+      savedAs = null;
+    }
+    keep = null;
+    if (KIT.includes(state)) {
+      buildKit();
+      kit.setSaved(state === 'key-saved' ? 'Saved as obsidian-recovery-kit-2026-12-02.txt' : savedAs);
+      kit.setMissing(state === 'key-unsaved');
+    }
+    if (CHECK.includes(state)) {
+      buildCheck();
+      if (state === 'check-wrong') check.input.value = DEMO.recoveryKey.slice(-4);
+      check.setWrong(state === 'check-wrong');
+      failed.hidden = state !== 'check-failed';
+      if (state === 'check-failed') check.input.value = NEW_KEY.slice(-4);
+      check.submit.textContent = state === 'check-failed' ? 'Try again' : 'Confirm';
+    }
+    const wrong = state === 'unreadable-wrong';
+    passwordError.hidden = !wrong;
+    passwordHint.hidden = wrong;
+    password.setAttribute('aria-describedby', wrong ? 'remake-error' : 'remake-hint');
+    if (wrong) {
+      password.setAttribute('aria-invalid', 'true');
+      password.select();
+    } else password.removeAttribute('aria-invalid');
+    paintSteps(state);
+    if (state === 'resume-finishing' && !Kit.frozen) timer = setTimeout(() => go('key', 'finished'), 1600);
+  });
+  document.querySelector('main [data-when]:not([hidden]) h1')?.focus();
+});
+</script>
+</body>
+</html>

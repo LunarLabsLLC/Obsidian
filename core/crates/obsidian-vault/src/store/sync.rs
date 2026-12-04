@@ -688,6 +688,7 @@ impl SyncState {
             slots: slot_digests(&tx)?,
             stale: BTreeSet::new(),
             password_reentry: false,
+            restored: BTreeMap::new(),
             server: String::new(),
             receipt_key: None,
         };
