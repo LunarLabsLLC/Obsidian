@@ -1,3 +1,4 @@
+import type { FrameRequest } from "../messages.ts";
 import { icons, marks } from "./icons.ts";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
@@ -239,7 +240,11 @@ export function menu(anchor: HTMLElement, entries: MenuEntry[], label: string, a
 
 export function reportHeight(): void {
   if (parent === window) return;
-  new ResizeObserver(() => parent.postMessage({ obsidianFrameHeight: document.body.offsetHeight }, "*")).observe(document.body);
+  const token = location.hash.slice(1);
+  new ResizeObserver(() => {
+    const request: FrameRequest = { kind: "frame:height", token, height: document.body.offsetHeight };
+    void chrome.runtime.sendMessage(request).catch(() => undefined);
+  }).observe(document.body);
 }
 
 export function dialog(title: string, body: Node, actions: Node[]): HTMLDialogElement {

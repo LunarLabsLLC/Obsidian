@@ -404,6 +404,7 @@ for (const name of browsers) {
         expect({ secret, leaked: text.includes(secret) }).toEqual({ secret, leaked: false });
       }
       expect(text).not.toContain("inline-menu.html#");
+      expect(text).not.toContain("obsidianFrameHeight");
       expect(await values(page)).toEqual({ u: "", p: "typed-by-the-person" });
       await page.close();
     });

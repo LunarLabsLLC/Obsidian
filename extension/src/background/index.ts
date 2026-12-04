@@ -230,6 +230,13 @@ async function onFrame(request: FrameRequest, sender: chrome.runtime.MessageSend
     await chrome.runtime.openOptionsPage();
     return true;
   }
+  if (request.kind === "frame:height") {
+    if (!isExtensionPage(sender, "inline-menu.html") && !isExtensionPage(sender, "save-prompt.html")) return null;
+    await chrome.tabs
+      .sendMessage(tabId, { kind: "frame:height", token: String(request.token), height: Number(request.height) } satisfies TabMessage)
+      .catch(() => undefined);
+    return true;
+  }
   if (request.kind === "frame:open-popup") {
     await chrome.action.openPopup().catch(() => undefined);
     return true;

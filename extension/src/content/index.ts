@@ -44,16 +44,21 @@ function micromark(): SVGElement {
   return el;
 }
 
+const frames = new Map<string, HTMLIFrameElement>();
+
+function resizeFrame(token: string, height: number): void {
+  const el = frames.get(token);
+  if (el?.isConnected) el.style.height = `${Math.min(Math.max(0, height), 600)}px`;
+  else frames.delete(token);
+}
+
 function frame(page: string, token: string, title: string): HTMLIFrameElement {
   const el = document.createElement("iframe");
   el.src = `${chrome.runtime.getURL(page)}#${token}`;
   el.title = title;
   el.setAttribute("allow", "");
   el.setAttribute("tabindex", "0");
-  addEventListener("message", (event) => {
-    if (event.source !== el.contentWindow || typeof event.data?.obsidianFrameHeight !== "number") return;
-    el.style.height = `${Math.min(Math.max(0, event.data.obsidianFrameHeight), 600)}px`;
-  });
+  frames.set(token, el);
   return el;
 }
 
@@ -204,6 +209,7 @@ function start(): void {
     else if (message.kind === "menu:close") closeMenu(message.refocus);
     else if (message.kind === "prompt:show") showPrompt(message.token);
     else if (message.kind === "prompt:close") closePrompt();
+    else if (message.kind === "frame:height" && typeof message.height === "number") resizeFrame(message.token, message.height);
   });
   document.addEventListener("focusin", onFocus, true);
   document.addEventListener("keydown", onKeydown, true);
