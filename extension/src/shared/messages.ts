@@ -134,7 +134,8 @@ export type PopupRequest =
 export type PageRequest =
   | { kind: "page:hello" }
   | { kind: "page:menu"; newPassword: boolean }
-  | { kind: "page:submitted"; username: string; password: string };
+  | { kind: "page:submitted"; username: string; password: string }
+  | { kind: "menu:moved"; token: string };
 
 export type FrameRequest =
   | { kind: "menu:init"; token: string }

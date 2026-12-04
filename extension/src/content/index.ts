@@ -84,12 +84,35 @@ function topLayerIn(root: Document | ShadowRoot): boolean {
   return false;
 }
 
+function pseudoContent(pseudo: string): boolean {
+  return !["none", "normal"].includes(getComputedStyle(document.documentElement, pseudo).content);
+}
+
 function hiddenByPage(host: HTMLElement): boolean {
   if (document.fullscreenElement || host.parentNode !== document.documentElement) return true;
   for (let next = host.nextElementSibling; next; next = next.nextElementSibling) if (next !== prompt?.element) return true;
   const style = getComputedStyle(document.documentElement);
-  const effects = [style.filter, style.clipPath, style.maskImage || "none"].some((value) => value !== "none");
-  return Number(style.opacity) < 1 || effects || style.mixBlendMode !== "normal" || viewTransitionActive() || topLayerIn(document);
+  const effects = [
+    style.filter,
+    style.clipPath,
+    style.maskImage || "none",
+    style.transform,
+    style.translate,
+    style.scale,
+    style.rotate,
+    style.perspective,
+  ].some((value) => value !== "none");
+  const zoomed = !["", "1", "normal"].includes(style.zoom);
+  return (
+    Number(style.opacity) < 1 ||
+    effects ||
+    zoomed ||
+    style.mixBlendMode !== "normal" ||
+    pseudoContent("::before") ||
+    pseudoContent("::after") ||
+    viewTransitionActive() ||
+    topLayerIn(document)
+  );
 }
 
 let menusAllowed = false;
@@ -103,10 +126,18 @@ let menu: {
   token: string;
   watch: ReturnType<typeof setInterval>;
   movedAt: number;
+  rect: string;
 } | null = null;
 let prompt: { element: HTMLElement; iframe: HTMLIFrameElement; token: string } | null = null;
-const typed = new WeakMap<HTMLInputElement, string>();
-let expected: { input: HTMLInputElement; before: string; inputTypes: string[]; oneCharacter: boolean } | null = null;
+const typed = new WeakMap<HTMLInputElement, { value: string; secret: boolean }>();
+let expected: {
+  input: HTMLInputElement;
+  before: string;
+  start: number | null;
+  end: number | null;
+  inputTypes: string[];
+  text: string | null;
+} | null = null;
 
 function placeMarker(): void {
   if (!marker) return;
@@ -141,15 +172,22 @@ function showNote(target: HTMLInputElement): void {
   target.focus();
 }
 
+function trackMenu(): void {
+  if (!menu) return;
+  const { x, y, width, height } = menu.iframe.getBoundingClientRect();
+  const rect = `${x},${y},${width},${height}`;
+  if (rect === menu.rect) return;
+  menu.rect = rect;
+  menu.movedAt = performance.now();
+  void send({ kind: "menu:moved", token: menu.token });
+}
+
 function placeMenu(): void {
   if (!menu) return;
   const rect = menu.field.getBoundingClientRect();
-  const top = `${rect.bottom + 4}px`;
-  const left = menuLeft(rect);
-  if (menu.iframe.style.top === top && menu.iframe.style.left === left) return;
-  menu.iframe.style.top = top;
-  menu.iframe.style.left = left;
-  menu.movedAt = performance.now();
+  menu.iframe.style.top = `${rect.bottom + 4}px`;
+  menu.iframe.style.left = menuLeft(rect);
+  trackMenu();
 }
 
 function closeMenu(refocus: boolean): void {
@@ -177,11 +215,13 @@ async function openMenu(target: HTMLInputElement): Promise<void> {
   }
   hideNote();
   const watch = setInterval(() => {
-    if (menu?.element !== element || !hiddenByPage(element)) return;
+    if (menu?.element !== element) return;
+    trackMenu();
+    if (!hiddenByPage(element)) return;
     closeMenu(false);
     showNote(target);
   }, 100);
-  menu = { element, iframe, field: target, token, watch, movedAt: performance.now() };
+  menu = { element, iframe, field: target, token, watch, movedAt: performance.now(), rect: "" };
   marker?.button.setAttribute("aria-expanded", "true");
   placeMenu();
 }
@@ -235,6 +275,7 @@ function onKeydown(event: KeyboardEvent): void {
 
 function fill(message: Extract<TabMessage, { kind: "fill" }>): boolean {
   if (location.origin !== message.origin) return false;
+  trackMenu();
   if (message.fromMenu && (!menu || performance.now() - menu.movedAt < SETTLE_MS || hiddenByPage(menu.element))) {
     closeMenu(false);
     return false;
@@ -244,14 +285,14 @@ function fill(message: Extract<TabMessage, { kind: "fill" }>): boolean {
   let filled = false;
   if (message.username !== null && fields.username && visible(fields.username)) {
     setValue(fields.username, message.username);
-    typed.set(fields.username, message.username);
+    typed.set(fields.username, { value: message.username, secret: false });
     filled = true;
   }
   if (message.password !== null) {
     const targets = message.username === null ? fields.passwords : fields.passwords.slice(0, 1);
     for (const input of targets.filter(visible)) {
       setValue(input, message.password);
-      typed.set(input, message.password);
+      typed.set(input, { value: message.password, secret: input.type === "password" });
       filled = true;
     }
   }
@@ -261,14 +302,19 @@ function fill(message: Extract<TabMessage, { kind: "fill" }>): boolean {
 
 let lastSubmitted = "";
 
-function capture(form: ParentNode | null): void {
-  const scope = form ?? document;
-  const password = [...scope.querySelectorAll("input")].find(
-    (input) => input.type === "password" && input.value && typed.get(input) === input.value,
-  );
+function typedValue(input: HTMLInputElement | null | undefined): string | null {
+  const entry = input ? typed.get(input) : undefined;
+  return input && entry?.value === input.value ? input.value : null;
+}
+
+function typedPassword(input: HTMLInputElement): boolean {
+  return input.type === "password" && input.value !== "" && typedValue(input) !== null && typed.get(input)?.secret === true;
+}
+
+function capture(inputs: Iterable<HTMLInputElement>): void {
+  const password = [...inputs].find(typedPassword);
   if (!password) return;
-  const fields = fieldsAround(password);
-  const username = fields.username?.value ?? "";
+  const username = typedValue(fieldsAround(password).username) ?? "";
   const key = `${username}\n${password.value}`;
   if (key === lastSubmitted) return;
   lastSubmitted = key;
@@ -292,19 +338,64 @@ function resize(token: string, height: number): void {
   const value = `${Math.min(Math.max(0, height), 600)}px`;
   if (!target || target.style.height === value) return;
   target.style.height = value;
-  if (menu?.iframe === target) menu.movedAt = performance.now();
+  if (menu?.iframe === target) trackMenu();
 }
 
-function expectInput(event: Event, inputTypes: string[], oneCharacter = false): void {
+function selection(input: HTMLInputElement): { start: number | null; end: number | null } {
+  try {
+    return { start: input.selectionStart, end: input.selectionEnd };
+  } catch {
+    return { start: null, end: null };
+  }
+}
+
+function expectInput(event: Event, inputTypes: string[], text: string | null): void {
   const input = event.target;
-  expected = event.isTrusted && input instanceof HTMLInputElement ? { input, before: input.value, inputTypes, oneCharacter } : null;
+  if (!event.isTrusted || !(input instanceof HTMLInputElement)) {
+    expected = null;
+    return;
+  }
+  const hint = { input, before: input.value, ...selection(input), inputTypes, text };
+  expected = hint;
+  setTimeout(() => {
+    if (expected === hint) expected = null;
+  });
+}
+
+function singleLine(text: string | undefined): string {
+  return (text ?? "").replace(/[\r\n]/g, "");
 }
 
 function onTypingKey(event: KeyboardEvent): void {
-  if (event.isComposing || event.key === "Process" || event.key === "Unidentified") expectInput(event, ["insert"]);
-  else if (event.key === "Backspace" || event.key === "Delete") expectInput(event, ["delete"]);
-  else if ([...event.key].length === 1 && !event.metaKey && !(event.ctrlKey && !event.altKey)) expectInput(event, ["insertText"], true);
+  if (event.isComposing || event.key === "Process") expectInput(event, ["insertCompositionText"], null);
+  else if (event.key === "Backspace" || event.key === "Delete") expectInput(event, ["delete"], "");
+  else if ([...event.key].length === 1 && !event.metaKey && !(event.ctrlKey && !event.altKey))
+    expectInput(event, ["insertText"], event.key);
   else expected = null;
+}
+
+function replaced(before: string, after: string, text: string, start: number | null, end: number | null): boolean {
+  if (start !== null && end !== null) return after === before.slice(0, start) + text + before.slice(end);
+  const kept = after.length - text.length;
+  if (kept < 0 || kept > before.length) return false;
+  for (let at = 0; at <= kept; at++) {
+    const tail = kept - at;
+    if (
+      after.slice(0, at) === before.slice(0, at) &&
+      after.slice(at, at + text.length) === text &&
+      after.slice(at + text.length) === before.slice(before.length - tail) &&
+      at <= before.length - tail
+    )
+      return true;
+  }
+  return false;
+}
+
+function deleted(before: string, after: string): boolean {
+  if (after.length >= before.length) return false;
+  let at = 0;
+  while (at < after.length && after[at] === before[at]) at++;
+  return after.slice(at) === before.slice(at + before.length - after.length);
 }
 
 function onInput(event: Event): void {
@@ -314,13 +405,25 @@ function onInput(event: Event): void {
   const hint = expected?.input === input ? expected : null;
   if (hint) expected = null;
   const { inputType, data } = event as InputEvent;
-  const explained =
-    event.isTrusted &&
-    hint?.inputTypes.some((kind) => inputType?.startsWith(kind)) &&
-    (!hint.oneCharacter || [...(data ?? "")].length === 1) &&
-    (hint.before === "" || typed.get(input) === hint.before);
-  if (explained) typed.set(input, input.value);
-  else typed.delete(input);
+  const previous = typed.get(input);
+  const text = hint?.text === null ? (data ?? "") : hint?.text;
+  const matches =
+    hint !== null &&
+    text !== undefined &&
+    hint.inputTypes.some((kind) => inputType?.startsWith(kind)) &&
+    (hint.text === null || hint.inputTypes[0] !== "insertText" || data === hint.text) &&
+    (text === "" && hint.start === hint.end
+      ? deleted(hint.before, input.value)
+      : hint.text === null
+        ? replaced(hint.before, input.value, text, null, null)
+        : replaced(hint.before, input.value, text, hint.start, hint.end));
+  const explained = event.isTrusted && matches && (hint.before === "" || previous?.value === hint.before);
+  if (!explained) {
+    typed.delete(input);
+    return;
+  }
+  const secret = input.type === "password" && (hint.before === "" || previous?.secret === true);
+  typed.set(input, { value: input.value, secret });
 }
 
 function closePrompt(): void {
@@ -351,23 +454,35 @@ function start(): void {
   document.addEventListener("pointerdown", onFocus, true);
   document.addEventListener("keydown", onKeydown, true);
   document.addEventListener("keydown", onTypingKey, true);
-  document.addEventListener("paste", (event) => expectInput(event, ["insertFromPaste"]), true);
-  document.addEventListener("cut", (event) => expectInput(event, ["deleteByCut"]), true);
-  document.addEventListener("drop", (event) => expectInput(event, ["insertFromDrop"]), true);
+  document.addEventListener(
+    "paste",
+    (event) => expectInput(event, ["insertFromPaste"], singleLine(event.clipboardData?.getData("text/plain"))),
+    true,
+  );
+  document.addEventListener("cut", (event) => expectInput(event, ["deleteByCut"], ""), true);
+  document.addEventListener(
+    "drop",
+    (event) => expectInput(event, ["insertFromDrop"], singleLine(event.dataTransfer?.getData("text/plain"))),
+    true,
+  );
   document.addEventListener("input", onInput, true);
   document.addEventListener(
     "click",
     (event) => {
       if (!event.isTrusted) return;
-      const button = (event.target as Element | null)?.closest?.("button, input[type=submit], [role=button]");
-      if (button) capture((button as HTMLButtonElement).form ?? null);
+      const control = (event.target as Element | null)?.closest?.("button, input");
+      if (!(control instanceof HTMLButtonElement || control instanceof HTMLInputElement) || !control.form) return;
+      if (control.type === "submit" || (control instanceof HTMLInputElement && control.type === "image"))
+        capture(control.form.querySelectorAll("input"));
     },
     true,
   );
   document.addEventListener(
     "keydown",
     (event) => {
-      if (event.isTrusted && event.key === "Enter" && event.target instanceof HTMLInputElement) capture(event.target.form);
+      const input = event.target;
+      if (!event.isTrusted || event.isComposing || event.key !== "Enter" || !(input instanceof HTMLInputElement)) return;
+      capture(input.form ? input.form.querySelectorAll("input") : [input]);
     },
     true,
   );
@@ -379,7 +494,7 @@ function start(): void {
   addEventListener("scroll", place, { capture: true, passive: true });
   addEventListener("resize", place, { passive: true });
   void send<{ menus: boolean; prompt: string | null }>({ kind: "page:hello" }).then((hello) => {
-    menusAllowed = Boolean(hello?.menus) && (window === top || "isVisible" in IntersectionObserverEntry.prototype);
+    menusAllowed = Boolean(hello?.menus) && window === top;
     if (hello?.prompt) showPrompt(hello.prompt);
     const active = document.activeElement;
     if (menusAllowed && active instanceof HTMLInputElement && isLoginField(active)) field = active;

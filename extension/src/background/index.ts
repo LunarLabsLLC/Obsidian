@@ -27,6 +27,7 @@ interface MenuSession {
 type Reply = (response?: unknown) => void;
 
 const menus = new Map<string, MenuSession>();
+const menuPorts = new Map<string, chrome.runtime.Port>();
 let notice: { notice: Notice; undo: (() => Promise<boolean>) | null } | null = null;
 let openTarget: { vault: string; id: string } | null = null;
 let popupForPrompt = false;
@@ -209,6 +210,11 @@ async function onPage(request: PageRequest, frame: NonNullable<ReturnType<typeof
           .catch(() => undefined);
       return Boolean(key);
     }
+    case "menu:moved": {
+      const session = menus.get(request.token);
+      if (session?.tabId === frame.tabId && session.frameId === frame.frameId) menuPorts.get(request.token)?.postMessage({ kind: "moved" });
+      return null;
+    }
   }
 }
 
@@ -390,6 +396,16 @@ chrome.runtime.onConnect.addListener((port) => {
       if (!vault.isUnlocked()) prompts.dropLocked();
     });
     return;
+  }
+  if (port.name.startsWith("menu:") && isExtensionPage(sender, "inline-menu.html") && sender.tab?.id !== undefined) {
+    const key = port.name.slice("menu:".length);
+    if (menus.get(key)?.tabId === sender.tab.id) {
+      menuPorts.set(key, port);
+      port.onDisconnect.addListener(() => {
+        if (menuPorts.get(key) === port) menuPorts.delete(key);
+      });
+      return;
+    }
   }
   if (port.name.startsWith("prompt:") && isExtensionPage(sender, "save-prompt.html") && sender.tab?.id !== undefined) {
     const key = port.name.slice("prompt:".length);

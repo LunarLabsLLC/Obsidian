@@ -34,6 +34,12 @@ new IntersectionObserver(
   },
   { threshold: [0, 0.01], trackVisibility: true, delay: 100 } as IntersectionObserverInit,
 ).observe(document.body);
+chrome.runtime.connect({ name: `menu:${token}` }).onMessage.addListener((message: { kind?: unknown }) => {
+  if (message?.kind !== "moved" || !shownAt) return;
+  shownAt = performance.now();
+  setTimeout(sync, SETTLE_MS);
+  sync();
+});
 const close = (refocus: boolean) => ask({ kind: "menu:close", token, refocus });
 const openPopup = () => ask({ kind: "frame:open-popup" });
 
