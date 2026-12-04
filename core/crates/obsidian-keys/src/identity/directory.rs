@@ -1,7 +1,5 @@
 use obsidian_account::{ACCOUNT_ID_LEN, AccountId};
-use obsidian_crypto::{
-    PUBLIC_KEY_LEN, SIGNATURE_LEN, Signature, SignatureAlgorithm, Suite, VerifyingKey,
-};
+use obsidian_crypto::{PUBLIC_KEY_LEN, SIGNATURE_LEN, Signature, Suite, VerifyingKey};
 use serde::{Deserialize, Serialize};
 use serde_bytes::ByteArray;
 
@@ -17,7 +15,6 @@ const MAX_PIN_LEN: usize = 160;
 pub struct DirectoryEntry {
     account: AccountId,
     seq: u64,
-    suite: u64,
     keys: IdentityPublic,
     previous: Option<Fingerprint>,
     continuity: Option<Signature>,
@@ -30,7 +27,7 @@ impl DirectoryEntry {
     }
 
     pub fn rotate(&self, current: &IdentityKeys, next: &IdentityKeys) -> Result<Self, KeyError> {
-        self.rotate_at(current, next, self.suite)
+        self.rotate_at(current, next, self.suite())
     }
 
     fn rotate_at(
@@ -39,7 +36,7 @@ impl DirectoryEntry {
         next: &IdentityKeys,
         suite: u64,
     ) -> Result<Self, KeyError> {
-        if current.public() != self.keys {
+        if current.public_at(self.suite()) != self.keys {
             return Err(KeyError::WrongKey);
         }
         let seq = self.seq.checked_add(1).ok_or(KeyError::Malformed)?;
@@ -60,8 +57,7 @@ impl DirectoryEntry {
         let mut entry = Self {
             account,
             seq,
-            suite,
-            keys: keys.public(),
+            keys: keys.public_at(suite),
             previous: previous.map(|(fingerprint, _)| fingerprint),
             continuity: None,
             signature: Signature::from_bytes([0; SIGNATURE_LEN]),
@@ -89,6 +85,10 @@ impl DirectoryEntry {
 
     pub fn previous(&self) -> Option<Fingerprint> {
         self.previous
+    }
+
+    pub fn suite(&self) -> u64 {
+        self.keys.suite()
     }
 
     pub fn fingerprint(&self) -> Fingerprint {
@@ -132,13 +132,13 @@ impl DirectoryEntry {
             seq: self.seq,
             sig: signed.then(|| ByteArray::new(self.signature.to_bytes())),
             uek: ByteArray::new(self.keys.uek().to_bytes()),
-            suite: self.suite,
+            suite: self.suite(),
             cont: self
                 .continuity
                 .filter(|_| signed)
                 .map(|continuity| ByteArray::new(continuity.to_bytes())),
             account: ByteArray::new(self.account.0),
-            sig_alg: SignatureAlgorithm::Ed25519.id(),
+            sig_alg: self.keys.sig_alg(),
             previous: self.previous.map(|previous| ByteArray::new(previous.0)),
         }
     }
@@ -154,7 +154,6 @@ impl DirectoryEntry {
         let entry = Self {
             account: AccountId(wire.account.into_array()),
             seq: wire.seq,
-            suite: wire.suite,
             keys: IdentityPublic::from_bytes(
                 wire.uek.into_array(),
                 &wire.ask.into_array(),
@@ -229,7 +228,7 @@ impl Pin {
         Self {
             account: entry.account,
             seq: entry.seq,
-            suite: entry.suite,
+            suite: entry.suite(),
             fingerprint: entry.fingerprint(),
             ask: entry.keys.ask(),
             out_of_band,
@@ -276,11 +275,11 @@ impl Pin {
         if latest.seq < self.seq {
             return Err(KeyError::StaleDirectory);
         }
-        if latest.suite < self.suite {
+        if latest.suite() < self.suite {
             return Err(KeyError::Downgrade);
         }
         if latest.seq == self.seq {
-            return if latest.fingerprint() == self.fingerprint {
+            return if latest.fingerprint() == self.fingerprint && latest.suite() == self.suite {
                 Ok((*self, VerifiedIdentity::of(latest), Trust::Pinned))
             } else {
                 Err(KeyError::KeyChanged)
@@ -289,7 +288,7 @@ impl Pin {
         let (mut seq, mut fingerprint, mut ask) = (self.seq, self.fingerprint, self.ask);
         let mut suite = self.suite;
         for entry in chain.iter().filter(|entry| entry.seq > self.seq) {
-            if entry.suite < suite {
+            if entry.suite() < suite {
                 return Err(KeyError::Downgrade);
             }
             if !entry.continues(seq, fingerprint, ask) {
@@ -299,7 +298,7 @@ impl Pin {
                 entry.seq,
                 entry.fingerprint(),
                 entry.keys.ask(),
-                entry.suite,
+                entry.suite(),
             );
         }
         if seq != latest.seq || fingerprint != latest.fingerprint() {
@@ -421,15 +420,51 @@ mod tests {
         let kept = reload(&raised.rotate(&keys[1], &keys[2]).unwrap());
         let (kept_pin, _, _) = pin.check(&[first, raised, kept]).unwrap();
         assert_eq!(kept_pin.suite(), TEST_SUITE);
-        let mut classical = pin.to_cbor();
-        let suite = classical
+        let suite = pin
+            .to_cbor()
             .windows(7)
             .position(|window| window == [0x65, b's', b'u', b'i', b't', b'e', 2])
             .unwrap();
-        classical[suite + 6] = 1;
+        for unknown in [1, 3] {
+            let mut encoded = pin.to_cbor();
+            encoded[suite + 6] = unknown;
+            assert_eq!(
+                Pin::from_cbor(&encoded).err(),
+                Some(KeyError::UnsupportedSuite)
+            );
+        }
+    }
+
+    #[test]
+    fn a_pin_at_the_same_seq_needs_the_same_suite() {
+        use crate::cbor::TEST_SUITE;
+        let account = AccountId([3; ACCOUNT_ID_LEN]);
+        let keys = IdentityKeys::generate().unwrap();
+        let first = DirectoryEntry::first(account, &keys);
+        let (pin, _, _) = Pin::trust_on_first_use(&first).unwrap();
+        let resigned = DirectoryEntry::signed(account, (1, TEST_SUITE), &keys, None);
+        let resigned = DirectoryEntry::from_cbor(&resigned.to_cbor()).unwrap();
+        assert_ne!(resigned.fingerprint(), first.fingerprint());
         assert_eq!(
-            Pin::from_cbor(&classical).err(),
-            Some(KeyError::UnsupportedSuite)
+            pin.check(std::slice::from_ref(&resigned)).err(),
+            Some(KeyError::KeyChanged)
+        );
+        let (raised_pin, _, _) = Pin::trust_on_first_use(&resigned).unwrap();
+        let tag = [0x65, b's', b'u', b'i', b't', b'e', 0x19, 0x7e, 0x57];
+        let mut encoded = raised_pin.to_cbor();
+        let at = encoded
+            .windows(tag.len())
+            .position(|window| window == tag)
+            .unwrap();
+        encoded.splice(at + 6..at + 9, [2]);
+        let relabelled = Pin::from_cbor(&encoded).unwrap();
+        assert_eq!(
+            (relabelled.suite(), relabelled.fingerprint()),
+            (Suite::Two.id(), raised_pin.fingerprint())
+        );
+        assert_eq!(
+            relabelled.check(&[resigned]).err(),
+            Some(KeyError::KeyChanged)
         );
     }
 }
