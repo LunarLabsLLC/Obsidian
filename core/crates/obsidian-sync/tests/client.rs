@@ -2,8 +2,8 @@ use obsidian_crypto::{Argon2Profile, SigningKey, SymmetricKey, random_bytes};
 use obsidian_sync::{
     AccountCreateRequest, AccountCreateResponse, Client, CommitWriteRequest, CommitWriteResponse,
     CommitsReadResponse, CounterDrift, HeadRef, HeadsResponse, HttpMethod, PushOutcome,
-    ReceiptVault, RegistryResponse, RequestProof, RequestStamp, ServerReceipt, SyncError,
-    SyncErrorBody, VaultHead, WireRecordState,
+    ReceiptVault, RegistryResponse, RequestProof, RequestStamp, ServerReceipt,
+    SnapshotPageResponse, SyncError, SyncErrorBody, VaultHead, WireRecordState,
 };
 use obsidian_vault::{Protection, Unlock, VaultError, VaultId, VaultStore};
 use std::collections::BTreeMap;
@@ -1061,4 +1061,72 @@ fn a_refreshed_pull_checks_vault_pins_inside_the_returned_chain() {
         );
     }
     assert_eq!(head(&client, vault), previous);
+}
+
+#[test]
+fn a_paged_pull_percent_encodes_the_snapshot_page_token() {
+    let (_dir, mut store, mut client, mut server, vault) = fixture();
+    let previous = head(&client, vault);
+    let registry = client.state().registry_head();
+    store.create_folder(vault, "Next", None).unwrap();
+    let local = store.sync_state().unwrap();
+    let (commit, records) = local.vault_snapshot(vault).unwrap();
+    let (seq, hash, counter) = local.vault_head(vault).unwrap();
+    let target = ReceiptVault {
+        vault,
+        seq,
+        hash,
+        counter,
+    };
+    assert_eq!(seq, previous.seq + 1);
+    let cases = [
+        ("a&b=+/%", "a%26b%3D%2B%2F%25"),
+        ("a#b", "a%23b"),
+        ("caf\u{e9}", "caf%C3%A9"),
+    ];
+    for (token, encoded) in cases {
+        let signer = store.sync_signer().unwrap();
+        let request = client.heads(&signer, server.stamp()).unwrap();
+        let heads = server.heads(&client, registry, vec![target.clone()]);
+        let mut pull = client.begin_pull(&store, &request, &heads).unwrap();
+        let read = pull.vault(&signer, vault, server.stamp()).unwrap().unwrap();
+        assert!(pull.page_vault(&read).unwrap());
+        let history = pull.vault(&signer, vault, server.stamp()).unwrap().unwrap();
+        let response = CommitsReadResponse {
+            commits: vec![commit.clone()],
+            records: Vec::new(),
+            receipt: None,
+        }
+        .to_cbor()
+        .unwrap();
+        pull.accept_vault(&history, &response).unwrap();
+        let stamp = server.stamp();
+        let snapshot = pull.vault(&signer, vault, stamp).unwrap().unwrap();
+        let response = SnapshotPageResponse {
+            commit: commit.clone(),
+            records: records[..1].to_vec(),
+            next_page: Some(token.to_owned()),
+            receipt: ServerReceipt::sign(
+                &server.key,
+                SERVER,
+                local.account(),
+                local.device(),
+                stamp.jti,
+                200_000,
+                registry,
+                vec![target.clone()],
+            )
+            .unwrap()
+            .to_cbor(),
+        }
+        .to_cbor()
+        .unwrap();
+        pull.accept_vault(&snapshot, &response).unwrap();
+        let next = pull.vault(&signer, vault, server.stamp()).unwrap().unwrap();
+        assert!(
+            next.url().ends_with(&format!("/snapshot?page={encoded}")),
+            "{}",
+            next.url()
+        );
+    }
 }
