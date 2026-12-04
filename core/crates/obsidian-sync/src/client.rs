@@ -635,7 +635,7 @@ impl Pull<'_> {
             .entries
             .len()
             .min(usize::try_from(remaining).unwrap_or(usize::MAX));
-        candidate.receive_registry(&response.entries[..count])?;
+        candidate.receive_registry_page(&response.entries[..count], count as u64 == remaining)?;
         let head = candidate.registry_head();
         check_pin(head, self.receipt.registry)?;
         for previous in self.client.moving_heads.iter().flatten() {

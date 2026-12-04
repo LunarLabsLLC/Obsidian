@@ -112,6 +112,12 @@ fn head(client: &Client, vault: VaultId) -> ReceiptVault {
 }
 
 fn fixture() -> (Fixture, VaultStore, Client, Server, VaultId) {
+    fixture_with(|_| {})
+}
+
+fn fixture_with(
+    prepare: impl FnOnce(&mut VaultStore),
+) -> (Fixture, VaultStore, Client, Server, VaultId) {
     let fixture = Fixture(std::env::temp_dir().join(format!(
         "obsidian-client-{}",
         hex::encode(random_bytes::<16>().unwrap()),
@@ -123,6 +129,7 @@ fn fixture() -> (Fixture, VaultStore, Client, Server, VaultId) {
     .unwrap();
     let vault = store.personal_vault();
     store.create_folder(vault, "Local", None).unwrap();
+    prepare(&mut store);
     let mut server = Server {
         key: SigningKey::from_seed(SymmetricKey::from_bytes([0x72; 32])),
         next: 0,
@@ -1134,4 +1141,80 @@ fn a_paged_pull_percent_encodes_the_snapshot_page_token() {
         let proof = RequestProof::from_header(next.proof().unwrap()).unwrap();
         assert_eq!(proof.htu(), next.url());
     }
+}
+
+#[test]
+fn a_pull_verifies_a_recovery_replacement_and_its_epoch_on_separate_registry_pages() {
+    use obsidian_crypto::RecoveryKey;
+    use obsidian_sync::EpochRotation;
+    use obsidian_vault::{Rotation, RotationPassword, RotationRecovery};
+
+    #[derive(serde::Deserialize)]
+    struct SignedEntry {
+        #[serde(with = "serde_bytes")]
+        body: Vec<u8>,
+    }
+
+    let hash = |entry: &[u8]| {
+        let signed: SignedEntry = ciborium::from_reader(entry).unwrap();
+        obsidian_crypto::sha256(&signed.body)
+    };
+    let page = |entries: &[Vec<u8>]| {
+        RegistryResponse {
+            entries: entries.to_vec(),
+            receipt: None,
+        }
+        .to_cbor()
+        .unwrap()
+    };
+    let (_dir, mut store, mut client, mut server, vault) = fixture_with(|store| {
+        store.create_recovery_key().unwrap();
+        store.mark_recovery_key_displayed().unwrap();
+    });
+    let previous = client.state().registry_head();
+    let replacement = RecoveryKey::generate().unwrap();
+    EpochRotation::prepare(
+        &client,
+        &mut store,
+        Rotation {
+            recovery: RotationRecovery::Replace(&replacement),
+            device_key: None,
+            password: Some(RotationPassword::Current(b"correct horse battery")),
+        },
+        None,
+        None,
+        server.stamp(),
+    )
+    .unwrap();
+    let entries = store
+        .pending_linked_epoch()
+        .unwrap()
+        .unwrap()
+        .entries()
+        .to_vec();
+    let (first, second) = entries.split_at(entries.len() - 1);
+    let signer = store.sync_signer().unwrap();
+    let cut = (
+        previous.0 + first.len() as u64,
+        hash(&first[first.len() - 1]),
+    );
+    let request = client.heads(&signer, server.stamp()).unwrap();
+    let heads = server.heads(&client, cut, vec![head(&client, vault)]);
+    let mut pull = client.begin_pull(&store, &request, &heads).unwrap();
+    let read = pull.registry(&signer, server.stamp()).unwrap().unwrap();
+    assert_eq!(
+        pull.accept_registry(&read, &page(first)),
+        Err(SyncError::Vault(VaultError::InvalidField))
+    );
+    assert_eq!(client.state().registry_head(), previous);
+    let target = (previous.0 + entries.len() as u64, hash(&second[0]));
+    let request = client.heads(&signer, server.stamp()).unwrap();
+    let heads = server.heads(&client, target, vec![head(&client, vault)]);
+    let mut pull = client.begin_pull(&store, &request, &heads).unwrap();
+    let read = pull.registry(&signer, server.stamp()).unwrap().unwrap();
+    pull.accept_registry(&read, &page(first)).unwrap();
+    let read = pull.registry(&signer, server.stamp()).unwrap().unwrap();
+    pull.accept_registry(&read, &page(second)).unwrap();
+    assert!(pull.registry(&signer, server.stamp()).unwrap().is_none());
+    assert!(pull.epoch(&signer, server.stamp()).unwrap().is_some());
 }
