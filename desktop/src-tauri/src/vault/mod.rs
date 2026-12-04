@@ -130,7 +130,11 @@ impl Session {
 
     pub fn idle_expired(&self) -> bool {
         let limit = u64::from(self.auto_lock_minutes.load(Ordering::Relaxed)) * 60;
-        self.is_unlocked() && self.idle_for() >= Duration::from_secs(limit)
+        self.is_unlocked() && !self.kit_pending() && self.idle_for() >= Duration::from_secs(limit)
+    }
+
+    fn kit_pending(&self) -> bool {
+        self.kit.lock().map_or(true, |kit| kit.is_some())
     }
 
     pub fn set_auto_lock(&self, minutes: u32) -> AppResult<()> {

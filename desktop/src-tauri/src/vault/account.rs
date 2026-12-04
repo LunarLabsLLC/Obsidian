@@ -336,6 +336,22 @@ mod tests {
     }
 
     #[test]
+    fn idle_auto_lock_waits_while_the_recovery_kit_is_unconfirmed() {
+        let scratch = Scratch::new("idle-kit");
+        let session = &scratch.session;
+        session.create_account(PASSWORD, None, None).unwrap();
+        let long_ago = std::time::Instant::now()
+            .checked_sub(std::time::Duration::from_secs(2 * 60 * 60))
+            .unwrap();
+        *session.activity.lock().unwrap() = long_ago;
+        assert!(!session.idle_expired());
+        assert!(session.kit_text().is_ok());
+        session.confirm_kit(false).unwrap();
+        *session.activity.lock().unwrap() = long_ago;
+        assert!(session.idle_expired());
+    }
+
+    #[test]
     fn a_missing_secret_key_is_asked_for_and_kept_once_typed() {
         let scratch = Scratch::new("secret-key");
         let session = &scratch.session;
