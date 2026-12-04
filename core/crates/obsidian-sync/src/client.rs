@@ -12,6 +12,8 @@ use crate::{
 
 const UPLOAD_CHUNK_BUDGET: usize = MAX_COMMIT_REQUEST_LEN - 4096;
 const UPLOAD_ITEM_OVERHEAD: usize = 128;
+const MAX_PAGED_HISTORY_COMMITS: u64 = 100_000;
+const MAX_PAGED_HISTORY_BYTES: usize = 64 * 1024 * 1024;
 
 pub struct Client {
     pub(crate) state: SyncState,
@@ -756,6 +758,14 @@ impl Pull<'_> {
         if base != self.candidate_head(vault) {
             return Err(SyncError::StaleResponse);
         }
+        let target = self.target(vault)?;
+        let wanted = match base {
+            Some(base) => target.seq.saturating_sub(base.seq),
+            None => target.seq.saturating_add(1),
+        };
+        if wanted > MAX_PAGED_HISTORY_COMMITS {
+            return Err(SyncError::TooLarge);
+        }
         self.paged = Some(PagedRead {
             vault,
             base,
@@ -816,6 +826,11 @@ impl Pull<'_> {
             return Err(SyncError::InvalidField);
         }
         let paged = self.paged.as_mut().ok_or(SyncError::StaleResponse)?;
+        let buffered = paged.commits.iter().map(Vec::len).sum::<usize>()
+            + response.commits.iter().map(Vec::len).sum::<usize>();
+        if buffered > MAX_PAGED_HISTORY_BYTES {
+            return Err(SyncError::TooLarge);
+        }
         paged.commits.extend(response.commits);
         paged
             .commits

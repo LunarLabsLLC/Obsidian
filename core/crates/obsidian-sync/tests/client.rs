@@ -1062,3 +1062,24 @@ fn a_refreshed_pull_checks_vault_pins_inside_the_returned_chain() {
     }
     assert_eq!(head(&client, vault), previous);
 }
+
+#[test]
+fn a_paged_pull_refuses_a_signed_head_far_beyond_the_pinned_one() {
+    let (_dir, store, mut client, mut server, vault) = fixture();
+    let previous = head(&client, vault);
+    let registry = client.state().registry_head();
+    let signer = store.sync_signer().unwrap();
+    let request = client.heads(&signer, server.stamp()).unwrap();
+    let heads = server.heads(
+        &client,
+        registry,
+        vec![ReceiptVault {
+            seq: previous.seq + (1 << 40),
+            hash: [0x99; 32],
+            ..previous.clone()
+        }],
+    );
+    let mut pull = client.begin_pull(&store, &request, &heads).unwrap();
+    let read = pull.vault(&signer, vault, server.stamp()).unwrap().unwrap();
+    assert_eq!(pull.page_vault(&read), Err(SyncError::TooLarge));
+}
