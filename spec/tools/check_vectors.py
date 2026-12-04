@@ -227,6 +227,7 @@ def check_registry():
             "signer": signer,
             "account": account,
             "sig_alg": 1,
+            "min_suite": 2,
         })
         sigs = [unhex(signature) for signature in entry["signatures_hex"]]
         expect(f"registry: {name}: signature count", len(sigs), 2 if name in cosigned else 1)

@@ -413,6 +413,7 @@ impl VaultStore {
                 generation: 0,
                 epoch: registry.epoch(),
                 registry: (0, [0; obsidian_crypto::KEY_LEN]),
+                suite_floor: registry.suite_floor(),
                 vaults: BTreeMap::new(),
                 slots: BTreeMap::new(),
                 stale: BTreeSet::new(),
@@ -2322,7 +2323,7 @@ impl VaultStore {
             .stale
             .retain(|device| registry.active(*device).is_some());
         account.generation = next_position(account.generation)?;
-        account.registry = registry.head();
+        account.pin_registry(&registry);
         account.epoch = registry.epoch();
         account.adopt_server(&registry);
         for vault in &deleted {
@@ -2489,7 +2490,7 @@ impl VaultStore {
         let mut header = CommitHeader::after(previous, vault, kind, self.device)?;
         header.registry = registry.head();
         header.epoch = registry.epoch();
-        header.min_suite = header.min_suite.max(Suite::Two.id());
+        header.min_suite = header.min_suite.max(registry.suite_floor());
         header.argon2 = self.argon2;
         if previous.is_none() {
             header.vault_key = Some(
@@ -3137,6 +3138,9 @@ fn final_counters(
 }
 
 fn check_account(registry: &Registry, account: &AccountState) -> Result<(), VaultError> {
+    if registry.suite_floor() < account.suite_floor {
+        return Err(VaultError::Downgrade);
+    }
     if registry.account() != account.account
         || registry.epoch() != account.epoch
         || registry.server() != account.server

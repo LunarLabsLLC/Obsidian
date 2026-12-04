@@ -2,14 +2,14 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use obsidian_crypto::{
     KEY_LEN, NONCE_LEN, Nonce, PUBLIC_KEY_LEN, Purpose, SEALING_PUBLIC_KEY_LEN, SealingKey,
-    SealingPublicKey, SigningKey, SymmetricKey, VerifyingKey,
+    SealingPublicKey, SigningKey, Suite, SymmetricKey, VerifyingKey,
 };
 use serde::{Deserialize, Serialize};
 use serde_bytes::{ByteArray, ByteBuf};
 use zeroize::Zeroizing;
 
 use crate::cbor::{SecretBytes, decode_canonical, encode, encode_secret};
-use crate::registry::{Hash, LOCAL_SERVER, Registry, SealedKeyring, server_url};
+use crate::registry::{Hash, LOCAL_SERVER, Registry, SealedKeyring, known_suite, server_url};
 use crate::{AccountId, DeviceId, ID_LEN, StoreId, VaultError, VaultId, WrapContext};
 
 const MAX_STATE_LEN: usize = 64 * 1024;
@@ -22,6 +22,7 @@ pub(crate) struct AccountState {
     pub(crate) generation: u64,
     pub(crate) epoch: u64,
     pub(crate) registry: (u64, Hash),
+    pub(crate) suite_floor: u64,
     pub(crate) vaults: BTreeMap<VaultId, (u64, Hash)>,
     pub(crate) slots: BTreeMap<String, Hash>,
     pub(crate) stale: BTreeSet<DeviceId>,
@@ -31,6 +32,11 @@ pub(crate) struct AccountState {
 }
 
 impl AccountState {
+    pub(crate) fn pin_registry(&mut self, registry: &Registry) {
+        self.registry = registry.head();
+        self.suite_floor = self.suite_floor.max(registry.suite_floor());
+    }
+
     pub(crate) fn adopt_server(&mut self, registry: &Registry) {
         self.server = registry.server().to_owned();
         self.receipt_key = registry.receipt_key();
@@ -76,6 +82,7 @@ impl AccountState {
             generation: wire.generation,
             epoch: 0,
             registry: (0, [0; KEY_LEN]),
+            suite_floor: Suite::Two.id(),
             vaults: BTreeMap::new(),
             slots: BTreeMap::new(),
             stale: BTreeSet::new(),
@@ -98,6 +105,10 @@ impl AccountState {
         state.server_consistent()?;
         state.epoch = contents.epoch;
         state.registry = (contents.registry.seq, contents.registry.hash.into_array());
+        if !known_suite(contents.suite_floor) {
+            return Err(VaultError::UnsupportedSuite);
+        }
+        state.suite_floor = contents.suite_floor;
         state.vaults = contents
             .vaults
             .iter()
@@ -147,6 +158,7 @@ impl AccountState {
                 .collect(),
             server: self.server.clone(),
             receipt_key: self.receipt_key.map(|key| ByteArray::new(key.to_bytes())),
+            suite_floor: self.suite_floor,
             vaults: self
                 .vaults
                 .iter()
@@ -330,6 +342,7 @@ struct WireContents {
     registry: WireRegistryPin,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     receipt_key: Option<ByteArray<PUBLIC_KEY_LEN>>,
+    suite_floor: u64,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     password_reentry: bool,
 }
@@ -369,6 +382,75 @@ struct WireKeyring {
 mod tests {
     use super::*;
     use obsidian_crypto::{Purpose, RecoveryKey};
+
+    #[test]
+    fn a_registry_below_the_persisted_suite_floor_is_refused() {
+        use crate::registry::{EntryKind, Signer, TEST_SUITE};
+        use crate::{VaultKind, store::check_account};
+        let vectors: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../../../spec/vectors/vault/registry.json"
+        ))
+        .unwrap();
+        let chain: Vec<Vec<u8>> = vectors["entries"].as_array().unwrap()[..3]
+            .iter()
+            .map(|entry| hex::decode(entry["entry_hex"].as_str().unwrap()).unwrap())
+            .collect();
+        let rebuilt = |chain: &[Vec<u8>]| Registry::from_entries(chain.iter().map(Vec::as_slice));
+        let first = SigningKey::from_seed(SymmetricKey::from_bytes([1; KEY_LEN]));
+        let vault_add = |registry: &Registry, suites| {
+            registry.signed_at(
+                suites,
+                EntryKind::VaultAdd {
+                    vault: VaultId([0xc1; ID_LEN]),
+                    kind: VaultKind::Personal,
+                },
+                Signer::Device(DeviceId([0x11; ID_LEN])),
+                &[&first],
+            )
+        };
+        let two = Suite::Two.id();
+        let base = rebuilt(&chain).unwrap();
+        let raised = rebuilt(
+            &[
+                chain.clone(),
+                vec![vault_add(&base, (TEST_SUITE, TEST_SUITE))],
+            ]
+            .concat(),
+        )
+        .unwrap();
+        let rewritten = rebuilt(&[chain, vec![vault_add(&base, (two, two))]].concat()).unwrap();
+        let mut state = AccountState {
+            account: raised.account(),
+            generation: 1,
+            epoch: raised.epoch(),
+            registry: (0, [0; KEY_LEN]),
+            suite_floor: two,
+            vaults: BTreeMap::new(),
+            slots: BTreeMap::new(),
+            stale: BTreeSet::new(),
+            password_reentry: false,
+            server: raised.server().to_owned(),
+            receipt_key: raised.receipt_key(),
+        };
+        state.pin_registry(&raised);
+        assert_eq!(state.suite_floor, TEST_SUITE);
+        assert!(check_account(&raised, &state).is_ok());
+        assert_eq!(
+            check_account(&base, &state).err(),
+            Some(VaultError::Downgrade)
+        );
+        assert_eq!(
+            check_account(&rewritten, &state).err(),
+            Some(VaultError::Downgrade)
+        );
+        state.pin_registry(&base);
+        assert_eq!(state.suite_floor, TEST_SUITE);
+        let user_key = SymmetricKey::from_bytes([0x55; KEY_LEN]);
+        let store = StoreId([0x5a; ID_LEN]);
+        let reopened =
+            AccountState::open(&user_key, store, &state.seal(&user_key, store).unwrap()).unwrap();
+        assert_eq!(reopened.suite_floor, TEST_SUITE);
+    }
 
     #[test]
     fn the_keyring_opens_only_for_its_account_and_epoch() {
@@ -497,6 +579,7 @@ mod tests {
             generation: 3,
             epoch: 0,
             registry: (4, [1; KEY_LEN]),
+            suite_floor: crate::registry::TEST_SUITE,
             vaults: BTreeMap::from([(VaultId([2; ID_LEN]), (5, [3; KEY_LEN]))]),
             slots: BTreeMap::from([("password".to_owned(), [4; KEY_LEN])]),
             stale: BTreeSet::new(),

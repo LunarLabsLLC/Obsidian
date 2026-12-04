@@ -9,7 +9,7 @@ use serde_bytes::{ByteArray, ByteBuf};
 
 use crate::cbor::{decode_canonical, encode};
 use crate::hlc::{Hlc, WireHlc};
-use crate::registry::{Hash, Registry};
+use crate::registry::{Hash, Registry, known_suite};
 use crate::{DeviceId, FORMAT_VERSION, ID_LEN, ItemId, Vault, VaultError, VaultId, VaultKind};
 use obsidian_keys::{ItemRecord, VaultKey, WrappedItemKey, WrappedVaultKey};
 
@@ -404,7 +404,14 @@ pub(crate) fn verify_signer(registry: &Registry, commit: &Commit) -> Result<(), 
     let header = commit.header();
     let key =
         registry.commit_signer(header.device, header.registry, header.vault, header.counter)?;
-    commit.verify(&key)
+    commit.verify(&key)?;
+    if registry
+        .suite_floor_at(header.registry.0)
+        .is_none_or(|floor| header.min_suite < floor)
+    {
+        return Err(VaultError::Downgrade);
+    }
+    Ok(())
 }
 
 pub(crate) fn record_set_digest(vault: VaultId, epoch: u64, leaves: &[Leaf]) -> Hash {
@@ -542,7 +549,9 @@ impl WireBody {
         if self.rekey && self.vault_key.is_none() {
             return Err(VaultError::InvalidField);
         }
-        Suite::from_id(self.min_suite).ok_or(VaultError::UnsupportedSuite)?;
+        if !known_suite(self.min_suite) {
+            return Err(VaultError::UnsupportedSuite);
+        }
         SignatureAlgorithm::from_id(self.sig_alg).ok_or(VaultError::UnsupportedSuite)?;
         if self.meta.ct.len() < TAG_LEN {
             return Err(VaultError::Malformed);
@@ -1041,6 +1050,73 @@ mod tests {
 
     fn commit(text: &Value) -> Result<Commit, VaultError> {
         Commit::from_cbor(&hex::decode(text.as_str().unwrap()).unwrap())
+    }
+
+    #[test]
+    fn a_commit_below_the_registry_floor_at_its_head_is_refused() {
+        use crate::AccountId;
+        use crate::registry::{Entry, EntryKind, Signer, TEST_SUITE};
+        use crate::relay::{CommitWrite, RelayError, RelayRegistry};
+        let encryption = Some(
+            obsidian_crypto::SealingKey::from_seed(&obsidian_crypto::SymmetricKey::from_bytes(
+                [4; 32],
+            ))
+            .unwrap()
+            .public_key(),
+        );
+        let (mut registry, genesis_entry) = Registry::genesis(
+            AccountId([0x0a; ID_LEN]),
+            EntryKind::Genesis {
+                device: FIRST,
+                key: signer(1).verifying_key(),
+                encryption,
+                personal: VAULT,
+                server: crate::registry::LOCAL_SERVER.to_owned(),
+                recovery: None,
+            },
+            &[&signer(1)],
+        )
+        .unwrap();
+        let before = registry.head();
+        let raise = registry.signed_at(
+            (TEST_SUITE, TEST_SUITE),
+            EntryKind::VaultAdd {
+                vault: VaultId([0xa5; ID_LEN]),
+                kind: VaultKind::Personal,
+            },
+            Signer::Device(FIRST),
+            &[&signer(1)],
+        );
+        registry
+            .receive(&[Entry::from_cbor(&raise).unwrap()], &BTreeMap::new())
+            .unwrap();
+        let build = |at, min_suite| {
+            let mut header = CommitHeader::after(None, VAULT, VaultKind::Personal, FIRST).unwrap();
+            header.registry = at;
+            header.min_suite = min_suite;
+            header.vault_key = genesis().header().vault_key.clone();
+            seal(header, &signer(1), 0x30).to_cbor()
+        };
+        let verify = |bytes: &[u8]| verify_signer(&registry, &Commit::from_cbor(bytes).unwrap());
+        let two = Suite::Two.id();
+        assert!(verify(&build(before, two)).is_ok());
+        assert!(verify(&build(registry.head(), TEST_SUITE)).is_ok());
+        let below = build(registry.head(), two);
+        assert_eq!(verify(&below).err(), Some(VaultError::Downgrade));
+        let relay = RelayRegistry::from_stored(&[genesis_entry, raise]).unwrap();
+        let write = CommitWrite {
+            vault: VAULT,
+            head: None,
+            stored: &BTreeMap::new(),
+            history: &[],
+            commit: &below,
+            records: &[],
+            now_ms: CHANGE_MS,
+        };
+        assert_eq!(
+            write.check(&relay).err(),
+            Some(RelayError::Invalid(VaultError::Downgrade))
+        );
     }
 
     #[test]

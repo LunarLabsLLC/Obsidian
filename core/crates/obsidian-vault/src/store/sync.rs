@@ -685,6 +685,7 @@ impl SyncState {
             generation: 1,
             epoch: self.epoch(),
             registry: self.registry_head(),
+            suite_floor: self.registry.suite_floor(),
             vaults,
             slots: slot_digests(&tx)?,
             stale: BTreeSet::new(),
@@ -1345,7 +1346,7 @@ impl VaultStore {
             for (seq, entry) in (next_position(local.registry_head().0)?..).zip(registry_entries) {
                 db::put_registry(&tx, seq, entry)?;
             }
-            account.registry = registry.head();
+            account.pin_registry(&registry);
             account.epoch = registry.epoch();
             account.adopt_server(&registry);
         }
