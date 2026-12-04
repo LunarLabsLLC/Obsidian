@@ -14,6 +14,8 @@ use zeroize::Zeroizing;
 use crate::error::{AppError, AppResult};
 use crate::transfer::import::PendingImport;
 
+const KIT_PENDING_IDLE_GRACE: Duration = Duration::from_secs(10 * 60);
+
 pub struct Open {
     pub store: VaultStore,
     pub handles: Handles,
@@ -129,12 +131,18 @@ impl Session {
     }
 
     pub fn idle_expired(&self) -> bool {
-        let limit = u64::from(self.auto_lock_minutes.load(Ordering::Relaxed)) * 60;
-        self.is_unlocked() && !self.kit_pending() && self.idle_for() >= Duration::from_secs(limit)
+        let configured =
+            Duration::from_secs(u64::from(self.auto_lock_minutes.load(Ordering::Relaxed)) * 60);
+        let limit = if self.kit_pending() {
+            configured.max(KIT_PENDING_IDLE_GRACE)
+        } else {
+            configured
+        };
+        self.is_unlocked() && self.idle_for() >= limit
     }
 
     fn kit_pending(&self) -> bool {
-        self.kit.lock().map_or(true, |kit| kit.is_some())
+        self.kit.lock().is_ok_and(|kit| kit.is_some())
     }
 
     pub fn set_auto_lock(&self, minutes: u32) -> AppResult<()> {

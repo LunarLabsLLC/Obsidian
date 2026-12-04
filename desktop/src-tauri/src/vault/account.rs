@@ -313,7 +313,10 @@ const KIT_WARNING: &str = "This is the only time the Secret Key and the Recovery
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::Ordering;
+
     use crate::error::AppError;
+    use crate::vault::Session;
     use crate::vault::testing::{PASSWORD, Scratch};
 
     #[test]
@@ -335,19 +338,54 @@ mod tests {
         assert!(session.is_unlocked());
     }
 
+    fn idle_for_minutes(session: &Session, minutes: u64) {
+        let past = std::time::Instant::now()
+            .checked_sub(std::time::Duration::from_secs(minutes * 60))
+            .unwrap();
+        *session.activity.lock().unwrap() = past;
+    }
+
     #[test]
-    fn idle_auto_lock_waits_while_the_recovery_kit_is_unconfirmed() {
+    fn idle_auto_lock_waits_a_bounded_time_while_the_recovery_kit_is_unconfirmed() {
         let scratch = Scratch::new("idle-kit");
         let session = &scratch.session;
         session.create_account(PASSWORD, None, None).unwrap();
-        let long_ago = std::time::Instant::now()
-            .checked_sub(std::time::Duration::from_secs(2 * 60 * 60))
-            .unwrap();
-        *session.activity.lock().unwrap() = long_ago;
+        session.auto_lock_minutes.store(1, Ordering::Relaxed);
+        idle_for_minutes(session, 5);
         assert!(!session.idle_expired());
         assert!(session.kit_text().is_ok());
+        idle_for_minutes(session, 11);
+        assert!(session.idle_expired());
         session.confirm_kit(false).unwrap();
-        *session.activity.lock().unwrap() = long_ago;
+        idle_for_minutes(session, 5);
+        assert!(session.idle_expired());
+    }
+
+    #[test]
+    fn a_configured_auto_lock_longer_than_the_kit_grace_still_applies() {
+        let scratch = Scratch::new("idle-kit-long");
+        let session = &scratch.session;
+        session.create_account(PASSWORD, None, None).unwrap();
+        session.auto_lock_minutes.store(60, Ordering::Relaxed);
+        idle_for_minutes(session, 30);
+        assert!(!session.idle_expired());
+        idle_for_minutes(session, 61);
+        assert!(session.idle_expired());
+    }
+
+    #[test]
+    fn a_poisoned_kit_mutex_does_not_pause_idle_auto_lock() {
+        let scratch = Scratch::new("idle-kit-poisoned");
+        let session = &scratch.session;
+        session.create_account(PASSWORD, None, None).unwrap();
+        session.auto_lock_minutes.store(1, Ordering::Relaxed);
+        let poisoner = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _held = session.kit.lock().unwrap();
+            panic!("poison the kit mutex");
+        }));
+        assert!(poisoner.is_err());
+        assert!(session.kit.is_poisoned());
+        idle_for_minutes(session, 2);
         assert!(session.idle_expired());
     }
 
