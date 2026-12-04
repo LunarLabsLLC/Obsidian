@@ -123,10 +123,13 @@ impl AppState {
             public_url: config.public_url.clone(),
             signup: config.signup,
             proxies: config.trusted_proxies.clone(),
-            registrations: Expiring::new(Duration::from_secs(300), PENDING_CAPACITY),
+            registrations: Expiring::evicting_heaviest(Duration::from_secs(300), PENDING_CAPACITY),
             logins: Expiring::reporting_expired(minute, PENDING_CAPACITY),
-            enrolments: Expiring::new(Duration::from_secs(120), PENDING_CAPACITY),
-            credential_changes: Expiring::new(Duration::from_secs(120), PENDING_CAPACITY),
+            enrolments: Expiring::evicting_heaviest(Duration::from_secs(120), PENDING_CAPACITY),
+            credential_changes: Expiring::evicting_heaviest(
+                Duration::from_secs(120),
+                PENDING_CAPACITY,
+            ),
             replays: Expiring::new(
                 Duration::from_secs(2 * PROOF_CLOCK_WINDOW_SECS + 1),
                 REPLAY_CAPACITY,

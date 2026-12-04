@@ -15,6 +15,7 @@ use obsidian_account::{
 };
 use obsidian_crypto::{SigningKey, random_bytes};
 use obsidian_server::SignupMode;
+use obsidian_server::api::client_ip::source_quotas;
 use obsidian_server::api::wire::{
     CredentialChangeFinishRequest, CredentialChangeStartRequest, CredentialChangeStartResponse,
     DeviceList, LoginFinishRequest, LoginFinishResponse, LoginStartRequest, LoginStartResponse,
@@ -23,7 +24,8 @@ use obsidian_server::api::wire::{
 use obsidian_server::audit::verify_chain;
 use obsidian_server::state::{
     LOGIN_ATTEMPTS_PER_MINUTE, LOGIN_STARTS_PER_SOURCE_PER_MINUTE, PENDING_ENROLMENTS_PER_ACCOUNT,
-    PENDING_LOGINS_PER_ADDRESS, PENDING_SIGNUPS_PER_NETWORK, REPLAYS_PER_DEVICE,
+    PENDING_LOGINS_PER_ADDRESS, PENDING_SIGNUPS_PER_ADDRESS, PENDING_SIGNUPS_PER_NETWORK,
+    REPLAYS_PER_DEVICE, SIGNUPS_PER_MINUTE,
 };
 use obsidian_sync::HttpMethod;
 use serde_bytes::{ByteArray, ByteBuf};
@@ -619,6 +621,41 @@ async fn one_source_cannot_crowd_out_other_sign_ups() {
     let other_v6 = register_start_from(&server, "2a00:1450::9").await;
     assert_eq!(other_v4.status, StatusCode::OK);
     assert_eq!(other_v6.status, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn a_full_sign_up_table_still_admits_light_sources_by_evicting_the_heaviest() {
+    let server = sqlite_server().await;
+    let capacity = 10_000;
+    let networks = capacity / PENDING_SIGNUPS_PER_NETWORK;
+    let sources = (0..networks)
+        .flat_map(|network| {
+            (0..PENDING_SIGNUPS_PER_NETWORK)
+                .map(move |host| format!("2001:db8:{network:x}:{host:x}::1"))
+        })
+        .chain(
+            (0..capacity - networks * PENDING_SIGNUPS_PER_NETWORK)
+                .map(|n| format!("2a00:1450:{n:x}::1")),
+        );
+    for source in sources {
+        let quotas = source_quotas(
+            b"signup",
+            source.parse().unwrap(),
+            PENDING_SIGNUPS_PER_ADDRESS,
+            PENDING_SIGNUPS_PER_NETWORK,
+        );
+        let account = AccountId(random_bytes().unwrap());
+        server
+            .state
+            .registrations
+            .insert(account, None, &quotas)
+            .unwrap();
+    }
+
+    for last in 1..=SIGNUPS_PER_MINUTE {
+        let reply = register_start_from(&server, &format!("203.0.113.{last}")).await;
+        assert_eq!(reply.status, StatusCode::OK, "light source {last}");
+    }
 }
 
 async fn log_in_without_enrolling(

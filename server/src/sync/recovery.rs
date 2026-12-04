@@ -291,7 +291,7 @@ pub async fn release(
             &session_quotas(b"enrolment", owner, PENDING_ENROLMENTS_PER_ACCOUNT, ip),
         )
         .map_err(|rejected| match rejected {
-            Rejected::OverQuota => SyncFailure::rate_limited(),
+            Rejected::OverQuota | Rejected::Crowded => SyncFailure::rate_limited(),
             Rejected::Duplicate | Rejected::Full => SyncFailure::busy(),
         })?;
     let body = RecoveryRelease {

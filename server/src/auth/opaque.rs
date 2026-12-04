@@ -101,7 +101,7 @@ pub fn session_quotas(
 
 fn pending_rejection(rejected: Rejected) -> ApiError {
     match rejected {
-        Rejected::OverQuota => ApiError::RateLimited,
+        Rejected::OverQuota | Rejected::Crowded => ApiError::RateLimited,
         Rejected::Duplicate | Rejected::Full => ApiError::Busy,
     }
 }

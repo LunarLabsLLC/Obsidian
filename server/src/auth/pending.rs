@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 pub enum Rejected {
     Duplicate,
     OverQuota,
+    Crowded,
     Full,
 }
 
@@ -14,18 +15,24 @@ pub enum Rejected {
 pub struct Quota {
     pub owner: Vec<u8>,
     pub limit: usize,
+    pub source: bool,
 }
 
 pub fn account_quota(scope: &[u8], account: [u8; 16], limit: usize) -> Quota {
     let mut owner = scope.to_vec();
     owner.extend_from_slice(&account);
-    Quota { owner, limit }
+    Quota {
+        owner,
+        limit,
+        source: false,
+    }
 }
 
 struct Entry<V> {
     serial: u64,
     expires: Instant,
     owners: Vec<Vec<u8>>,
+    source: Option<Vec<u8>>,
     value: V,
 }
 
@@ -33,6 +40,7 @@ struct Table<K, V> {
     entries: HashMap<K, Entry<V>>,
     order: VecDeque<(u64, K)>,
     held: HashMap<Vec<u8>, usize>,
+    sources: HashMap<Vec<u8>, usize>,
     expired: Vec<V>,
     serial: u64,
 }
@@ -43,16 +51,62 @@ impl<K: Eq + Hash + Clone, V> Table<K, V> {
             match self.entries.get(key) {
                 Some(entry) if entry.serial == *serial && entry.expires > now => break,
                 Some(entry) if entry.serial == *serial => {
-                    if let Some(entry) = self.entries.remove(key) {
-                        release(&mut self.held, &entry.owners);
-                        if report {
-                            self.expired.push(entry.value);
-                        }
+                    let key = key.clone();
+                    if let Some(entry) = self.remove(&key)
+                        && report
+                    {
+                        self.expired.push(entry.value);
                     }
                 }
                 _ => {}
             }
             self.order.pop_front();
+        }
+    }
+
+    fn remove(&mut self, key: &K) -> Option<Entry<V>> {
+        let entry = self.entries.remove(key)?;
+        release(&mut self.held, &entry.owners);
+        if let Some(source) = &entry.source {
+            release(&mut self.sources, std::slice::from_ref(source));
+        }
+        Some(entry)
+    }
+
+    fn evict_for(&mut self, requester: Option<&[u8]>, report: bool) -> bool {
+        let requester_held = requester
+            .and_then(|source| self.sources.get(source))
+            .copied()
+            .unwrap_or(0);
+        let Some((heaviest, held)) = self
+            .sources
+            .iter()
+            .max_by(|left, right| left.1.cmp(right.1).then_with(|| right.0.cmp(left.0)))
+            .map(|(source, held)| (source.clone(), *held))
+        else {
+            return false;
+        };
+        if held <= requester_held {
+            return false;
+        }
+        let oldest = self.order.iter().find_map(|(serial, key)| {
+            self.entries
+                .get(key)
+                .filter(|entry| entry.serial == *serial)
+                .filter(|entry| entry.source.as_deref() == Some(heaviest.as_slice()))
+                .map(|_| key.clone())
+        });
+        let Some(key) = oldest else {
+            return false;
+        };
+        match self.remove(&key) {
+            Some(entry) => {
+                if report {
+                    self.expired.push(entry.value);
+                }
+                true
+            }
+            None => false,
         }
     }
 }
@@ -62,6 +116,7 @@ pub struct Expiring<K, V> {
     ttl: Duration,
     capacity: usize,
     report: bool,
+    evicting: bool,
 }
 
 impl<K: Eq + Hash + Clone, V> Expiring<K, V> {
@@ -71,18 +126,28 @@ impl<K: Eq + Hash + Clone, V> Expiring<K, V> {
                 entries: HashMap::new(),
                 order: VecDeque::new(),
                 held: HashMap::new(),
+                sources: HashMap::new(),
                 expired: Vec::new(),
                 serial: 0,
             }),
             ttl,
             capacity,
             report: false,
+            evicting: false,
+        }
+    }
+
+    pub fn evicting_heaviest(ttl: Duration, capacity: usize) -> Self {
+        Self {
+            evicting: true,
+            ..Self::new(ttl, capacity)
         }
     }
 
     pub fn reporting_expired(ttl: Duration, capacity: usize) -> Self {
         Self {
             report: true,
+            evicting: true,
             ..Self::new(ttl, capacity)
         }
     }
@@ -100,12 +165,25 @@ impl<K: Eq + Hash + Clone, V> Expiring<K, V> {
         {
             return Err(Rejected::OverQuota);
         }
+        let source = quotas
+            .iter()
+            .rev()
+            .find(|quota| quota.source)
+            .map(|quota| quota.owner.clone());
         if table.entries.len() >= self.capacity {
-            return Err(Rejected::Full);
+            if !self.evicting {
+                return Err(Rejected::Full);
+            }
+            if !table.evict_for(source.as_deref(), self.report) {
+                return Err(Rejected::Crowded);
+            }
         }
         let owners: Vec<Vec<u8>> = quotas.iter().map(|quota| quota.owner.clone()).collect();
         for owner in &owners {
             *table.held.entry(owner.clone()).or_insert(0) += 1;
+        }
+        if let Some(source) = &source {
+            *table.sources.entry(source.clone()).or_insert(0) += 1;
         }
         table.serial += 1;
         let serial = table.serial;
@@ -116,6 +194,7 @@ impl<K: Eq + Hash + Clone, V> Expiring<K, V> {
                 serial,
                 expires: now + self.ttl,
                 owners,
+                source,
                 value,
             },
         );
@@ -132,9 +211,7 @@ impl<K: Eq + Hash + Clone, V> Expiring<K, V> {
         let now = Instant::now();
         let mut table = lock(&self.table);
         table.purge(now, self.report);
-        let entry = table.entries.remove(key)?;
-        release(&mut table.held, &entry.owners);
-        Some(entry.value)
+        table.remove(key).map(|entry| entry.value)
     }
 }
 
@@ -220,6 +297,7 @@ mod tests {
         vec![Quota {
             owner: owner.to_vec(),
             limit,
+            source: false,
         }]
     }
 
@@ -260,5 +338,119 @@ mod tests {
         assert!(limiter.allow(b"c".to_vec()));
         assert!(!limiter.allow(b"c".to_vec()));
         assert!(!limiter.allow(b"b".to_vec()));
+    }
+
+    fn source(owner: &[u8], limit: usize) -> Vec<Quota> {
+        vec![Quota {
+            owner: owner.to_vec(),
+            limit,
+            source: true,
+        }]
+    }
+
+    fn fill(table: &Expiring<u32, u32>, sources: &[(&[u8], u32)]) -> u32 {
+        let mut next = 0;
+        for (owner, count) in sources {
+            for _ in 0..*count {
+                assert_eq!(table.insert(next, next, &source(owner, 100)), Ok(()));
+                next += 1;
+            }
+        }
+        next
+    }
+
+    #[test]
+    fn many_sources_filling_a_table_do_not_block_a_light_source() {
+        let table = Expiring::evicting_heaviest(Duration::from_secs(60), 10);
+        let owners: Vec<Vec<u8>> = (0..5u8).map(|n| vec![n]).collect();
+        let mut next = 0;
+        for owner in &owners {
+            for _ in 0..2 {
+                assert_eq!(table.insert(next, next, &source(owner, 100)), Ok(()));
+                next += 1;
+            }
+        }
+        assert_eq!(table.insert(next, next, &source(b"light", 100)), Ok(()));
+        assert_eq!(
+            table.insert(next + 1, next + 1, &source(b"light", 100)),
+            Ok(())
+        );
+    }
+
+    #[test]
+    fn eviction_never_frees_an_entry_of_a_source_that_is_not_heavier() {
+        let table = Expiring::evicting_heaviest(Duration::from_secs(60), 6);
+        let next = fill(&table, &[(b"a", 3), (b"b", 3)]);
+        assert_eq!(
+            table.insert(next, next, &source(b"a", 100)),
+            Err(Rejected::Crowded)
+        );
+        assert_eq!(
+            table.insert(next, next, &source(b"b", 100)),
+            Err(Rejected::Crowded)
+        );
+        assert_eq!(table.insert(next, next, &source(b"c", 100)), Ok(()));
+        assert_eq!(table.insert(next + 1, next + 1, &source(b"c", 100)), Ok(()));
+        assert_eq!(
+            table.insert(next + 2, next + 2, &source(b"c", 100)),
+            Err(Rejected::Crowded)
+        );
+        assert_eq!(table.take(&0), None);
+        assert_eq!(table.take(&3), None);
+        for key in [1, 2, 4, 5, next, next + 1] {
+            assert_eq!(table.take(&key), Some(key), "key {key}");
+        }
+    }
+
+    #[test]
+    fn the_heaviest_sources_oldest_entry_is_the_one_evicted() {
+        let table = Expiring::evicting_heaviest(Duration::from_secs(60), 6);
+        assert_eq!(table.insert(0u32, 0u32, &source(b"light", 100)), Ok(()));
+        for key in 1..=3u32 {
+            assert_eq!(table.insert(key, key, &source(b"heavy", 100)), Ok(()));
+        }
+        assert_eq!(table.insert(4, 4, &source(b"middle", 100)), Ok(()));
+        assert_eq!(table.insert(5, 5, &source(b"middle", 100)), Ok(()));
+        assert_eq!(table.insert(6, 6, &source(b"new", 100)), Ok(()));
+        assert_eq!(table.take(&1), None);
+        for key in [0, 2, 3, 4, 5, 6] {
+            assert_eq!(table.take(&key), Some(key), "key {key}");
+        }
+    }
+
+    #[test]
+    fn an_evicted_source_keeps_consistent_counters_and_can_refill_to_its_quota() {
+        let table = Expiring::evicting_heaviest(Duration::from_secs(60), 4);
+        for key in 0..3u32 {
+            assert_eq!(table.insert(key, key, &source(b"heavy", 3)), Ok(()));
+        }
+        assert_eq!(table.insert(3, 3, &source(b"other", 3)), Ok(()));
+        assert_eq!(table.insert(4, 4, &source(b"light", 3)), Ok(()));
+        assert_eq!(table.take(&0), None);
+        assert_eq!(table.take(&3), Some(3));
+        assert_eq!(table.insert(5, 5, &source(b"heavy", 3)), Ok(()));
+        assert_eq!(
+            table.insert(6, 6, &source(b"heavy", 3)),
+            Err(Rejected::OverQuota)
+        );
+    }
+
+    #[test]
+    fn an_evicted_entry_is_reported_like_an_expired_one() {
+        let table = Expiring::reporting_expired(Duration::from_secs(60), 2);
+        assert_eq!(table.insert(0u32, "first", &source(b"heavy", 5)), Ok(()));
+        assert_eq!(table.insert(1u32, "second", &source(b"heavy", 5)), Ok(()));
+        assert_eq!(table.insert(2u32, "third", &source(b"light", 5)), Ok(()));
+        assert_eq!(table.take_expired(Instant::now()), ["first"]);
+    }
+
+    #[test]
+    fn a_table_without_eviction_still_reports_full() {
+        let table = Expiring::new(Duration::from_secs(60), 1);
+        assert_eq!(table.insert(0u32, (), &source(b"heavy", 5)), Ok(()));
+        assert_eq!(
+            table.insert(1u32, (), &source(b"light", 5)),
+            Err(Rejected::Full)
+        );
     }
 }
