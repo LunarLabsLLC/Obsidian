@@ -17,7 +17,7 @@
 <script src="shared/items.js"></script>
 <script src="shared/vault.js"></script>
 </head>
-<body data-proto="Share by link" data-densities="compact comfortable" data-states="item:Item with shared links,ended:Ended links shown,loading:Links loading,menu:Item menu,unavailable:Type that cannot be shared,share:Share by link,share-passcode:With a passcode,share-people:Only people I name,share-people-invalid:Address not complete,share-no-mail:Server cannot send email,share-policy:Organization limits,share-files:Item with a file,share-too-large:File too large,creating:Creating,created:Link created,created-passcode:Created with a passcode,created-people:Created for named people,create-failed:Could not create,offline:Offline,local:Vault on this device only,revoke:Revoke a link,revoked:Revoked,revoke-failed:Could not revoke,all:All shared links,all-empty:No shared links,new-text:Share a text,new-text-empty:Text missing,new-item:Choose an item">
+<body data-proto="Share by link" data-densities="compact comfortable" data-states="item:Item with shared links,ended:Ended links shown,loading:Links loading,menu:Item menu,unavailable:Type that cannot be shared,share:Share by link,share-passcode:With a passcode,share-people:Only people I name,share-people-invalid:Address not complete,share-no-mail:Server cannot send email,share-policy:Organization limits,share-files:Item with a file,share-too-large:File too large,share-wifi:Share a Wi-Fi network,share-card:Share a card,share-api:Share an API credential,creating:Creating,created:Link created,created-passcode:Created with a passcode,created-people:Created for named people,create-failed:Could not create,offline:Offline,local:Vault on this device only,revoke:Revoke a link,revoke-card:Revoke a card link,revoked:Revoked,revoke-failed:Could not revoke,all:All shared links,all-empty:No shared links,new-text:Share a text,new-text-empty:Text missing,new-item:Choose an item">
 <div id="app" class="proto-root"></div>
 <script>
 document.addEventListener('DOMContentLoaded', () => {
@@ -25,7 +25,14 @@ document.addEventListener('DOMContentLoaded', () => {
   const D = window.DEMO;
   const I = window.Items;
   const NOW = new Date(D.now);
-  const SHAREABLE = ['login', 'note', 'document'];
+  const SHAREABLE = ['login', 'note', 'document', 'wifi', 'card', 'api-credential'];
+  const SHAREABLE_TEXT = 'logins, notes, documents, Wi‑Fi networks, cards and API credentials';
+  const IF_SEEN = {
+    'login': item => `If the password could have reached the wrong person, change it on ${item.title}.`,
+    'wifi': () => 'If the password could have reached the wrong person, change it on the router.',
+    'card': () => 'If the card details could have reached the wrong person, ask the bank that issued the card to block it.',
+    'api-credential': () => 'If the secret could have reached the wrong person, replace it where it was issued.'
+  };
   const EXPIRIES = [[1, '1 hour'], [24, '1 day'], [168, '7 days'], [336, '14 days'], [720, '30 days']];
   const VIEWS = [[1, '1'], [5, '5'], [10, '10'], [0, 'No limit']];
   const ACCESS = { anyone: 'Anyone with the link', passcode: 'Anyone with the link and the passcode' };
@@ -147,7 +154,7 @@ document.addEventListener('DOMContentLoaded', () => {
       body: h('div', { class: 'stack stack--8' },
         h('p', { text: 'The link stops opening as soon as the server has the request.' }),
         h('p', { class: 'c-secondary', text: link.used
-          ? `It has been opened ${link.used === 1 ? 'once' : plural(link.used, 'time')}. Whoever opened it may have kept what it showed.${item?.type === 'login' ? ` If the password could have reached the wrong person, change it on ${item.title}.` : ''}`
+          ? `It has been opened ${link.used === 1 ? 'once' : plural(link.used, 'time')}. Whoever opened it may have kept what it showed.${IF_SEEN[item?.type] ? ' ' + IF_SEEN[item.type](item) : ''}`
           : 'It has not been opened.' })),
       actions: [
         h('button', { type: 'button', class: 'btn', autofocus: true, onclick: () => el.close(), text: 'Cancel' }),
@@ -160,6 +167,7 @@ document.addEventListener('DOMContentLoaded', () => {
   function shareDialog(preset = {}) {
     const F = { source: preset.item ? 'item' : 'text', item: preset.item || null, pick: !preset.item, hours: 168, views: 5, access: 'anyone', passcode: Kit.generate({ kind: 'passphrase', words: 4 }).value, emails: '', title: '', text: '', phase: 'form', error: null, ...preset };
     const el = dialog({ title: 'Share by link', body: [], actions: [] });
+    el.addEventListener('close', () => { if (document.activeElement === document.body) (document.getElementById('share-button') || document.querySelector('.vault__page .page__head .btn'))?.focus(); });
     const heading = el.querySelector('h2');
     const body = el.querySelector('.dialog__body');
     const foot = el.querySelector('.dialog__foot');
@@ -196,7 +204,7 @@ document.addEventListener('DOMContentLoaded', () => {
         }, icon('action.search'), 'Choose an item');
         return h('div', { class: 'field' }, h('span', { class: 'field__label', text: 'Item to share' }), choose,
           F.error === 'item' ? h('p', { class: 'field__error', id: 'share-item-error', role: 'alert' }, icon('status.danger', 14), h('span', { text: 'Choose an item to share.' }))
-            : h('p', { class: 'field__hint', text: 'Logins, notes and documents can be shared by link.' }));
+            : h('p', { class: 'field__hint', text: `${SHAREABLE_TEXT[0].toUpperCase()}${SHAREABLE_TEXT.slice(1)} can be shared by link.` }));
       }
       const file = I.field(F.item, 'file');
       return h('div', { class: 'stack stack--8' },
@@ -204,6 +212,7 @@ document.addEventListener('DOMContentLoaded', () => {
           h('div', null, h('strong', { class: 'truncate', text: F.item.title }), h('span', { text: `${I.typeOf(F.item).label} · ${I.vaultOf(F.item).name}${file ? ` · includes ${file.value}, ${F.tooLarge ? '61 MB' : file.meta}` : ''}` })),
           F.pick && h('button', { type: 'button', class: 'btn btn--quiet', onclick: () => { F.item = null; paint('item'); }, text: 'Change' })),
         h('p', { class: 'field__hint', text: 'The link shows a copy of this item as it is now. Changes you make later are not shared.' }),
+        F.item.type === 'card' && h('p', { class: 'share__keep share__keep--warning', role: 'note' }, icon('status.warning', 14), h('span', { text: 'This link carries the card number, the expiry and the security code. That is enough to pay with the card.' })),
         keepNote());
     }
 
@@ -341,7 +350,7 @@ document.addEventListener('DOMContentLoaded', () => {
             icon(showEnded ? 'chevron.up' : 'chevron.down', 14), showEnded ? 'Hide ended links' : `Show ${plural(ended.length, 'ended link')}`))
         : h('div', { class: 'empty' },
           h('span', { class: 'empty__title', text: 'No shared links' }),
-          h('span', { text: 'A link lets someone without an Obsidian account open one login, note, document or text in their browser. To share an item, open it and choose Share by link.' }),
+          h('span', { text: 'A link lets someone without an Obsidian account open a copy of one item, or a text, in their browser. To share an item, open it and choose Share by link.' }),
           h('button', { type: 'button', class: 'btn', 'aria-haspopup': 'dialog', onclick: () => shareDialog(), text: 'Share a text' })));
   }
 
@@ -357,7 +366,7 @@ document.addEventListener('DOMContentLoaded', () => {
     headActions: item => SHAREABLE.includes(item.type) && h('button', { type: 'button', class: 'icon-btn', id: 'share-button', 'aria-label': 'Share by link', 'aria-haspopup': 'dialog', 'data-tip': '', onclick: () => shareDialog({ item }) }, icon('action.share-link')),
     itemMenu: item => [SHAREABLE.includes(item.type)
       ? { label: 'Share by link', icon: 'action.share-link', onSelect: () => shareDialog({ item }) }
-      : { label: 'Share by link', icon: 'action.share-link', disabled: true, hint: 'Links can share logins, notes and documents.' }],
+      : { label: 'Share by link', icon: 'action.share-link', disabled: true, hint: `Links can share ${SHAREABLE_TEXT}.` }],
     detailMeta: item => {
       const open = links.filter(link => link.item === item.id && !link.ended).length;
       return open > 0 && !loading && h('button', { type: 'button', class: 'link-btn', onclick: () => { const head = document.getElementById('links-head'); head.scrollIntoView({ block: 'start' }); head.focus(); } }, icon('action.share-link', 14), `${plural(open, 'open link')}`);
@@ -371,17 +380,18 @@ document.addEventListener('DOMContentLoaded', () => {
     loading = state === 'loading';
     failedRevoke = null;
     if (state === 'all-empty') links = [];
+    if (state === 'revoke-card') links.push({ id: 'l9', item: 'card', access: 'passcode', limit: 5, used: 1, created: '2026-12-02T15:10', expires: '2026-12-03T15:10' });
     vault.local = state === 'local';
     vault.apply(state === 'offline' ? 'offline' : 'default');
     const item = id => D.items.find(entry => entry.id === id);
-    if (state === 'unavailable') vault.select('wifi');
-    if (state === 'share-files' || state === 'share-too-large') vault.select('passport');
-    if (state === 'share-policy') vault.select('forge');
+    const opened = { 'unavailable': 'passkey', 'share-files': 'passport', 'share-too-large': 'passport', 'share-policy': 'forge', 'share-wifi': 'wifi', 'share-card': 'card', 'share-api': 'api', 'revoke-card': 'card' }[state];
+    if (opened) vault.select(opened);
     if (state === 'all' || state === 'all-empty' || state.startsWith('new-')) vault.showPage('Shared links', linksPage());
     requestAnimationFrame(() => {
       const more = document.querySelector('.detail-pane [aria-label="More actions"]');
       if (state === 'menu' || state === 'unavailable') more.click();
       if (state === 'revoke') revokeDialog(links[0]);
+      if (state === 'revoke-card') revokeDialog(links[links.length - 1]);
       if (state === 'revoked') { links[0].ended = ['revoked', D.now]; vault.refresh(); }
       if (state === 'revoke-failed') revoke(links[0]);
       if (['ended', 'loading', 'revoked', 'revoke-failed', 'offline'].includes(state)) document.querySelector('.detail-pane section:last-of-type')?.scrollIntoView({ block: 'start' });
@@ -394,6 +404,9 @@ document.addEventListener('DOMContentLoaded', () => {
         'share-policy': { item: item('forge'), access: 'passcode' },
         'share-files': { item: item('passport') },
         'share-too-large': { item: item('passport'), tooLarge: true },
+        'share-wifi': { item: item('wifi') },
+        'share-card': { item: item('card') },
+        'share-api': { item: item('api') },
         'creating': { item: item('mail'), phase: 'creating' },
         'created': { item: item('mail') },
         'created-passcode': { item: item('mail'), access: 'passcode', views: 1, hours: 24 },

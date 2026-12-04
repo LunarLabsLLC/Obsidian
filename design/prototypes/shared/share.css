@@ -12,6 +12,7 @@
 .share__when { color: var(--color-text-secondary); font: var(--type-body-sm); }
 .share__keep { display: flex; align-items: flex-start; gap: var(--space-8); color: var(--color-text-primary); font: var(--type-body-sm); }
 .share__keep .icon { flex: none; margin-top: 3px; color: var(--color-status-info-fg); }
+.share__keep--warning .icon { color: var(--color-status-warning-fg); }
 .share textarea.input { min-height: 72px; }
 .share textarea.share__text { min-height: 96px; font: var(--type-code); }
 
