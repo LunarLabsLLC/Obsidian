@@ -551,35 +551,42 @@ impl VaultStore {
                 })
                 .unwrap_or_default();
             let mut restored = Vec::new();
+            let mut restored_ids = BTreeSet::new();
             for (id, folder) in &backup.folders {
                 if taken.insert(*id) {
                     parents.insert(*id, folder.parent());
+                    restored_ids.insert(*id);
                     restored.push((*id, folder));
                 }
             }
             restored.sort_by_key(|(id, folder)| (folder.order(), *id));
             let mut next_sibling: BTreeMap<Option<ItemId>, u64> = BTreeMap::new();
             for (id, folder) in restored {
-                if let Some(parent) = folder.parent() {
-                    match parents.get(&parent) {
-                        _ if parent == id => return Err(VaultError::FolderDepth),
+                let mut parent = folder.parent();
+                if let Some(wanted) = parent {
+                    match parents.get(&wanted) {
+                        _ if wanted == id => return Err(VaultError::FolderDepth),
                         None => return Err(VaultError::NotFound),
-                        Some(Some(_)) => return Err(VaultError::FolderDepth),
+                        Some(Some(_)) if restored_ids.contains(&wanted) => {
+                            return Err(VaultError::FolderDepth);
+                        }
+                        Some(Some(_)) => parent = None,
                         Some(None) => {}
                     }
                 }
-                let position = match next_sibling.get(&folder.parent()) {
+                let position = match next_sibling.get(&parent) {
                     Some(position) => *position,
                     None => after_last(
                         existing
                             .into_iter()
                             .flat_map(|state| state.folders.values())
-                            .filter(|sealed| sealed.value.parent() == folder.parent())
+                            .filter(|sealed| sealed.value.parent() == parent)
                             .map(|sealed| sealed.value.order()),
                     )?,
                 };
-                next_sibling.insert(folder.parent(), next_position(position)?);
+                next_sibling.insert(parent, next_position(position)?);
                 let mut folder = folder.clone();
+                folder.set_parent(parent);
                 folder.set_order(position);
                 changes.push(Change::Folder(target, id, folder));
                 report.folders_created += 1;

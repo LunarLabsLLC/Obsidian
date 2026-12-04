@@ -205,10 +205,10 @@ pub async fn vault_head<'e>(
     account: SyncAccountId,
     vault: VaultId,
 ) -> Result<VaultState, sqlx::Error> {
-    type Row = (i64, Vec<u8>, Option<i64>, Vec<u8>);
+    type Row = (i64, Vec<u8>, Option<i64>, Option<Vec<u8>>);
     let row: Option<Row> = sqlx::query_as(
         "SELECT v.head_seq, v.head_hash, v.deleted_at, c.body FROM sync_vaults v \
-         JOIN sync_commits c ON c.account_id = v.account_id AND c.vault_id = v.vault_id AND c.seq = v.head_seq \
+         LEFT JOIN sync_commits c ON c.account_id = v.account_id AND c.vault_id = v.vault_id AND c.seq = v.head_seq \
          WHERE v.account_id = $1 AND v.vault_id = $2",
     )
     .bind(account.to_vec())
@@ -218,7 +218,8 @@ pub async fn vault_head<'e>(
     Ok(match row {
         None => VaultState::Missing,
         Some((_, _, Some(_), _)) => VaultState::Deleted,
-        Some((seq, hash, None, commit)) => VaultState::Live(StoredHead {
+        Some((_, _, None, None)) => return Err(sqlx::Error::RowNotFound),
+        Some((seq, hash, None, Some(commit))) => VaultState::Live(StoredHead {
             vault,
             seq: uint(seq),
             hash: array(&hash)?,
@@ -242,6 +243,40 @@ pub async fn mark_deleted<'e>(
     .execute(db)
     .await
     .map(drop)
+}
+
+pub async fn release_vault_data(
+    db: &mut sqlx::AnyConnection,
+    account: SyncAccountId,
+    vault: VaultId,
+) -> Result<u64, sqlx::Error> {
+    let commit_bytes: i64 = sqlx::query_scalar(
+        "SELECT CAST(COALESCE(SUM(length(body)), 0) AS BIGINT) FROM sync_commits \
+         WHERE account_id = $1 AND vault_id = $2",
+    )
+    .bind(account.to_vec())
+    .bind(vault.0.to_vec())
+    .fetch_one(&mut *db)
+    .await?;
+    let record_bytes: i64 = sqlx::query_scalar(
+        "SELECT CAST(COALESCE(SUM(size), 0) AS BIGINT) FROM sync_records \
+         WHERE account_id = $1 AND vault_id = $2",
+    )
+    .bind(account.to_vec())
+    .bind(vault.0.to_vec())
+    .fetch_one(&mut *db)
+    .await?;
+    sqlx::query("DELETE FROM sync_records WHERE account_id = $1 AND vault_id = $2")
+        .bind(account.to_vec())
+        .bind(vault.0.to_vec())
+        .execute(&mut *db)
+        .await?;
+    sqlx::query("DELETE FROM sync_commits WHERE account_id = $1 AND vault_id = $2")
+        .bind(account.to_vec())
+        .bind(vault.0.to_vec())
+        .execute(&mut *db)
+        .await?;
+    Ok(uint(commit_bytes) + uint(record_bytes))
 }
 
 pub async fn vault_ids<'e>(
@@ -535,6 +570,70 @@ pub async fn record_page<'e>(
             ))
         })
         .collect()
+}
+
+pub struct RecordPage {
+    pub records: Vec<(WireRecord, u64)>,
+    pub has_more: bool,
+}
+
+pub async fn record_page_within_budget(
+    connection: &mut sqlx::AnyConnection,
+    account: SyncAccountId,
+    vault: VaultId,
+    after: Option<ItemId>,
+    limit: usize,
+    budget: u64,
+    record_overhead: u64,
+) -> Result<RecordPage, sqlx::Error> {
+    let sizes: Vec<(Vec<u8>, i64)> = sqlx::query_as(
+        "SELECT item_id, size FROM sync_records \
+         WHERE account_id = $1 AND vault_id = $2 AND item_id > $3 ORDER BY item_id LIMIT $4",
+    )
+    .bind(account.to_vec())
+    .bind(vault.0.to_vec())
+    .bind(after.map_or_else(Vec::new, |item| item.0.to_vec()))
+    .bind(i64::try_from(limit).unwrap_or(i64::MAX))
+    .fetch_all(&mut *connection)
+    .await?;
+    let mut used = 0u64;
+    let mut fitting = 0usize;
+    for (_, size) in &sizes {
+        used = used.saturating_add(uint(*size).saturating_add(record_overhead));
+        if used > budget {
+            break;
+        }
+        fitting += 1;
+    }
+    let records = match fitting.checked_sub(1).map(|last| &sizes[last].0) {
+        None => Vec::new(),
+        Some(last_item) => {
+            type Row = (Vec<u8>, i64, Option<Vec<u8>>, Option<Vec<u8>>, i64);
+            let rows: Vec<Row> = sqlx::query_as(
+                "SELECT item_id, version, envelope, wrapped_key, size FROM sync_records \
+                     WHERE account_id = $1 AND vault_id = $2 AND item_id > $3 AND item_id <= $4 \
+                     ORDER BY item_id",
+            )
+            .bind(account.to_vec())
+            .bind(vault.0.to_vec())
+            .bind(after.map_or_else(Vec::new, |item| item.0.to_vec()))
+            .bind(last_item.clone())
+            .fetch_all(&mut *connection)
+            .await?;
+            rows.into_iter()
+                .map(|(item, version, envelope, wrapped_key, size)| {
+                    Ok((
+                        wire_record((item, version, envelope, wrapped_key))?,
+                        uint(size),
+                    ))
+                })
+                .collect::<Result<Vec<_>, sqlx::Error>>()?
+        }
+    };
+    Ok(RecordPage {
+        has_more: fitting < sizes.len(),
+        records,
+    })
 }
 
 pub struct NewMailbox {

@@ -17,13 +17,17 @@ use crate::mail::{MailError, Mailer};
 use crate::store;
 use crate::store::blobs::{BlobError, Blobs, FsBlobs};
 
-const PENDING_CAPACITY: usize = 10_000;
+pub const PENDING_CAPACITY: usize = 10_000;
 const REPLAY_CAPACITY: usize = 100_000;
 const LIMITER_CAPACITY: usize = 100_000;
 pub const LOGIN_ATTEMPTS_PER_MINUTE: u32 = 10;
 pub const LOGIN_STARTS_PER_SOURCE_PER_MINUTE: u32 = 60;
 pub const PENDING_LOGINS_PER_ADDRESS: usize = 64;
 pub const PENDING_LOGINS_PER_NETWORK: usize = 512;
+pub const PENDING_SIGNUPS_PER_ADDRESS: usize = 8;
+pub const PENDING_SIGNUPS_PER_NETWORK: usize = 64;
+pub const PENDING_ENROLMENTS_PER_ACCOUNT: usize = 4;
+pub const PENDING_CREDENTIAL_CHANGES_PER_ACCOUNT: usize = 2;
 pub const REPLAYS_PER_DEVICE: usize = 1_024;
 pub const REPLAYS_PER_ADDRESS: usize = 4_096;
 pub const REPLAYS_PER_NETWORK: usize = 8_192;
@@ -119,10 +123,13 @@ impl AppState {
             public_url: config.public_url.clone(),
             signup: config.signup,
             proxies: config.trusted_proxies.clone(),
-            registrations: Expiring::new(Duration::from_secs(300), PENDING_CAPACITY),
+            registrations: Expiring::evicting_heaviest(Duration::from_secs(300), PENDING_CAPACITY),
             logins: Expiring::reporting_expired(minute, PENDING_CAPACITY),
-            enrolments: Expiring::new(Duration::from_secs(120), PENDING_CAPACITY),
-            credential_changes: Expiring::new(Duration::from_secs(120), PENDING_CAPACITY),
+            enrolments: Expiring::evicting_heaviest(Duration::from_secs(120), PENDING_CAPACITY),
+            credential_changes: Expiring::evicting_heaviest(
+                Duration::from_secs(120),
+                PENDING_CAPACITY,
+            ),
             replays: Expiring::new(
                 Duration::from_secs(2 * PROOF_CLOCK_WINDOW_SECS + 1),
                 REPLAY_CAPACITY,

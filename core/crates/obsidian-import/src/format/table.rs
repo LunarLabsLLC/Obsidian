@@ -4,6 +4,7 @@ use obsidian_model::{FieldKind, ItemKind};
 use super::proton_pass::PLACEHOLDER_ACCOUNT;
 use crate::builder::{Builder, Collector};
 use crate::otp::Names;
+use crate::text::printable;
 use crate::{Format, Import, ImportError, Lost, MAX_ITEMS, SkipReason};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -131,9 +132,9 @@ impl Columns {
                 Some((_, role)) if !roles.iter().any(|(_, taken)| taken == role) => {
                     roles.push((index, *role));
                 }
-                Some(_) => ignored.push((*name).to_owned()),
+                Some(_) => ignored.push(printable(name)),
                 None if known.contains(name) || name.is_empty() => {}
-                None => ignored.push((*name).to_owned()),
+                None => ignored.push(printable(name)),
             }
         }
         Self {
@@ -188,7 +189,7 @@ fn add_row(
         Some("login" | "1") => ItemKind::Login,
         Some("note" | "2") => ItemKind::Note,
         Some(other) if columns.format != Format::GenericCsv => {
-            return collector.skip(title, SkipReason::UnsupportedType(other.to_owned()));
+            return collector.skip(title, SkipReason::UnsupportedType(printable(other)));
         }
         _ if get(Role::Password)
             .or(get(Role::Url))

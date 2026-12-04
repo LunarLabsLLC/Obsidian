@@ -9,6 +9,8 @@ use serde::de::DeserializeOwned;
 
 use crate::error::CliError;
 
+const MAX_PRINTED_CODE_LEN: usize = 32;
+
 const MAX_RESPONSE_LEN: u64 = 8 * 1024 * 1024;
 const MAX_AUTH_RESPONSE_LEN: usize = 64 * 1024;
 const CBOR: &str = "application/cbor";
@@ -146,11 +148,48 @@ pub fn refusal(response: &HttpResponse) -> CliError {
         _ => "",
     };
     if why.is_empty() {
-        CliError::Server(format!(
-            "the server refused the request ({} {code})",
-            response.status
-        ))
+        let printable = !code.is_empty()
+            && code.len() <= MAX_PRINTED_CODE_LEN
+            && code
+                .bytes()
+                .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-');
+        if printable {
+            CliError::Server(format!(
+                "the server refused the request ({} {code})",
+                response.status
+            ))
+        } else {
+            CliError::Server(format!(
+                "the server refused the request ({})",
+                response.status
+            ))
+        }
     } else {
         CliError::Server(format!("the server refused: {why}"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn refused_with(error: &str) -> String {
+        let body = encode(&ErrorBody {
+            error: error.to_owned(),
+        });
+        refusal(&HttpResponse { status: 400, body }).to_string()
+    }
+
+    #[test]
+    fn a_server_error_text_with_control_characters_is_not_printed() {
+        let message = refused_with("x\u{1b}]0;PWNED\u{7}\u{1b}[2K\robsidian: signed in");
+        assert!(message.chars().all(|character| !character.is_control()));
+        assert!(!message.contains("PWNED"));
+        assert!(message.contains("400"));
+    }
+
+    #[test]
+    fn a_short_server_error_code_is_still_printed() {
+        assert!(refused_with("bad-request-7").contains("400 bad-request-7"));
     }
 }

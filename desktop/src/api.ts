@@ -98,6 +98,7 @@ export interface FieldInput {
   name: string;
   kind: string;
   value: string | null;
+  previousName?: string | null;
 }
 
 export interface ItemInput {

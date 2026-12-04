@@ -432,6 +432,75 @@ fn the_agent_serves_commands_until_locked_and_writes_nothing_readable() {
     assert!(home.ok(&["lock"], "").contains("Not unlocked"));
 }
 
+fn revealed_password(home: &Home, id: &str) -> serde_json::Value {
+    let fields = home.json(&["item", "get", id, "--reveal"], "");
+    fields["fields"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|field| field["name"] == "password")
+        .unwrap()["value"]
+        .clone()
+}
+
+#[test]
+fn password_stdin_reads_the_same_lines_with_and_without_the_agent() {
+    let home = Home::new();
+    home.init();
+    home.ok(
+        &["--password-stdin", "unlock", "--timeout", "60"],
+        &format!("{PASSWORD}\n"),
+    );
+    let added = home.json(
+        &[
+            "--password-stdin",
+            "item",
+            "add",
+            "--title",
+            TITLE,
+            "--password",
+        ],
+        &format!("{PASSWORD}\n{ITEM_PASSWORD}\n"),
+    );
+    assert_eq!(
+        revealed_password(&home, added["id"].as_str().unwrap()),
+        ITEM_PASSWORD
+    );
+    let export = home.run_in(
+        &home.root,
+        &["--password-stdin", "export", "--out", "vault.obsidian"],
+        &format!("{PASSWORD}\n{EXPORT_PASSWORD}\n"),
+        &[],
+    );
+    assert!(
+        export.status.success(),
+        "{}",
+        String::from_utf8_lossy(&export.stderr)
+    );
+    let other = Home::new();
+    other.init();
+    let file = home.root.join("vault.obsidian");
+    let wrong = other.run(
+        &["--password-stdin", "import", file.to_str().unwrap()],
+        &format!("{PASSWORD}\n{PASSWORD}\n"),
+    );
+    assert!(String::from_utf8_lossy(&wrong.stderr).contains("password does not open"));
+    other.ok(
+        &["--password-stdin", "unlock", "--timeout", "60"],
+        &format!("{PASSWORD}\n"),
+    );
+    let imported = other.run(
+        &["--password-stdin", "import", file.to_str().unwrap()],
+        &format!("{PASSWORD}\n{EXPORT_PASSWORD}\n"),
+    );
+    assert!(
+        imported.status.success(),
+        "{}",
+        String::from_utf8_lossy(&imported.stderr)
+    );
+    assert_eq!(titles(&other), vec![TITLE.to_owned()]);
+}
+
 #[test]
 fn an_idle_agent_locks_itself() {
     let home = Home::new();
@@ -1528,6 +1597,32 @@ fn fixture(name: &str) -> String {
 }
 
 #[test]
+fn the_agent_returns_replies_larger_than_one_mebibyte() {
+    let home = Home::new();
+    home.init();
+    let items = (0..6000)
+        .map(|index| {
+            format!(
+                r#"{{"type":2,"name":"bulk item {index} {}","notes":"synthetic"}}"#,
+                "x".repeat(120)
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(",");
+    let source = home.root.join("bulk.json");
+    std::fs::write(
+        &source,
+        format!(r#"{{"encrypted":false,"folders":[],"items":[{items}]}}"#),
+    )
+    .unwrap();
+    home.with_password(&["import", source.to_str().unwrap()], "");
+    let direct = home.with_password(&["--json", "item", "list"], "");
+    assert!(direct.len() > 1024 * 1024);
+    home.with_password(&["unlock", "--timeout", "60"], "");
+    assert_eq!(home.ok(&["--json", "item", "list"], ""), direct);
+}
+
+#[test]
 fn an_import_previews_skips_duplicates_and_lands_every_item() {
     let home = Home::new();
     home.init();
@@ -2017,6 +2112,69 @@ fn refused_rotation(home: &Home, recovery_key: &str) {
         &format!("{PASSWORD}\n{recovery_key}\n"),
     );
     assert!(!refused.status.success());
+}
+
+fn kit_file_refusal(home: &Home, command: &str, kit_file: &Path) {
+    let output = home.run(
+        &[
+            "--password-stdin",
+            "account",
+            command,
+            "--kit-file",
+            kit_file.to_str().unwrap(),
+        ],
+        &format!("{PASSWORD}\n"),
+    );
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains(&format!("run `obsidian account {command}`")),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("S1-"));
+    assert!(!String::from_utf8_lossy(&output.stdout).contains("S1-"));
+    assert!(!kit_file.exists());
+}
+
+#[test]
+fn an_unwritable_kit_file_never_prints_the_kit_off_a_terminal_and_names_the_fix() {
+    let fresh = Home::new();
+    let missing = fresh.root.join("missing-directory/kit.txt");
+    let refused = fresh.run(
+        &[
+            "init",
+            "--password-stdin",
+            "--kit-file",
+            missing.to_str().unwrap(),
+        ],
+        &format!("{PASSWORD}\n"),
+    );
+    assert!(!refused.status.success());
+    assert!(!fresh.data().join("vault.sqlite").exists());
+
+    let home = Home::new();
+    home.init();
+    kit_file_refusal(&home, "replace-recovery-key", &missing);
+    let kit_file = home.root.join("kit.txt");
+    home.ok(
+        &[
+            "--password-stdin",
+            "account",
+            "replace-recovery-key",
+            "--kit-file",
+            kit_file.to_str().unwrap(),
+        ],
+        &format!("{PASSWORD}\n"),
+    );
+    let kit = std::fs::read_to_string(&kit_file).unwrap();
+    let recovery_key = kit
+        .lines()
+        .find_map(|line| line.strip_prefix("Recovery Key"))
+        .unwrap()
+        .trim();
+    assert_eq!(rotate_keys(&home, recovery_key)["synced"], false);
+
+    kit_file_refusal(&home, "rotate-secret-key", &missing);
 }
 
 fn linked_recovery_key_replacement(server: &Server) {
@@ -2560,6 +2718,36 @@ fn a_recovery_waits_out_its_hold_can_be_cancelled_and_then_completes_on_sqlite()
 #[test]
 fn a_recovery_waits_out_its_hold_can_be_cancelled_and_then_completes_on_postgres() {
     on_postgres(linked_recovery_hold);
+}
+
+#[test]
+fn a_recovery_with_a_leftover_secret_key_file_is_refused_and_keeps_its_claim() {
+    let server = Server::start(None);
+    let (a, b, _) = linked_pair(&server);
+    let recovery_key = {
+        let replaced = replace_recovery_key(&a);
+        b.with_password(&["sync"], "");
+        replaced
+    };
+    let r = Home::new();
+    let started = stdout_json(&recover(&r, &server, &recovery_key, NEW_PASSWORD));
+    assert_eq!(started["held"], true);
+    std::fs::write(
+        server.dir.join("clock"),
+        (7 * 24 * 3600 * 1000 + 60_000).to_string(),
+    )
+    .unwrap();
+    let leftover = r.data().join("secret-key");
+    std::fs::write(&leftover, "leftover\n").unwrap();
+    refused_with(
+        &recover(&r, &server, &recovery_key, NEW_PASSWORD),
+        leftover.to_str().unwrap(),
+    );
+    assert!(r.data().join("recovery-claim").exists());
+    std::fs::remove_file(&leftover).unwrap();
+    let recovered = stdout_json(&recover(&r, &server, &recovery_key, NEW_PASSWORD));
+    assert!(recovered["secret_key"].as_str().is_some());
+    assert!(!r.data().join("recovery-claim").exists());
 }
 
 const WEAK_PASSWORD: &str = "password1";
