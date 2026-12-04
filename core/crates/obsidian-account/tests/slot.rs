@@ -237,6 +237,11 @@ fn malformed_encodings_are_rejected_before_any_decryption() {
             AccountError::UnsupportedSuite,
         ),
         (
+            "suite 3",
+            edit(&server, set("suite", Value::Integer(3.into()))),
+            AccountError::UnsupportedSuite,
+        ),
+        (
             "unknown kind",
             edit(&server, set("kind", Value::Text("device".into()))),
             AccountError::Malformed,

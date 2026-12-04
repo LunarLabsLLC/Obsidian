@@ -123,16 +123,21 @@ fn a_directory_entry_must_name_suite_two() {
         .windows(7)
         .position(|window| window == [0x65, b's', b'u', b'i', b't', b'e', 2])
         .unwrap();
-    let mut classical = bytes.clone();
-    classical[suite + 6] = 1;
-    assert_eq!(
-        DirectoryEntry::from_cbor(&classical).err(),
-        Some(KeyError::UnsupportedSuite)
-    );
+    for other in [1, 3] {
+        let mut relabelled = bytes.clone();
+        relabelled[suite + 6] = other;
+        assert_eq!(
+            DirectoryEntry::from_cbor(&relabelled).err(),
+            Some(KeyError::UnsupportedSuite)
+        );
+    }
     let mut untagged = bytes.clone();
     untagged.drain(suite..suite + 7);
     untagged[0] -= 1;
-    assert!(DirectoryEntry::from_cbor(&untagged).is_err());
+    assert_eq!(
+        DirectoryEntry::from_cbor(&untagged).err(),
+        Some(KeyError::Malformed)
+    );
 }
 
 #[test]
