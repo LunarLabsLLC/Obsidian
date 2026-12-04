@@ -896,3 +896,256 @@ fn pairing_retries_registry_without_consuming_the_mailbox_again() {
     assert_eq!(proofs.len(), 3);
     assert_ne!(proofs[1], proofs[2]);
 }
+
+#[cfg(test)]
+fn pair_snapshot_against(
+    seq: u64,
+    pages: Vec<Vec<obsidian_sync::WireRecord>>,
+    history: impl Fn(usize) -> Option<Vec<Vec<u8>>> + Send + Sync,
+) -> (ObsidianError, usize) {
+    use obsidian_crypto::{SigningKey, SymmetricKey};
+    use obsidian_sync::{
+        AccountCreateResponse, CommitWriteResponse, MailboxCreateRequest, MailboxReadResponse,
+        PairingScan, ReceiptVault, RegistryAppendRequest, RegistryAppendResponse, ServerReceipt,
+    };
+
+    struct PagedServer<F>(F);
+
+    impl<F> SyncTransport for PagedServer<F>
+    where
+        F: Fn(SyncRequest) -> Result<SyncResponse, SyncTransportError> + Send + Sync,
+    {
+        fn send(&self, request: SyncRequest) -> Result<SyncResponse, SyncTransportError> {
+            (self.0)(request)
+        }
+    }
+
+    const SERVER: &str = "https://sync.example/obsidian";
+    let dir = std::env::temp_dir().join(format!(
+        "obsidian-ffi-paged-{}",
+        hex(&obsidian_crypto::random_bytes::<16>().unwrap())
+    ));
+    let mut store = VaultStore::create(
+        &dir.join("vault.sqlite"),
+        Protection::Password(b"correct horse battery", Argon2Profile::Constrained),
+    )
+    .unwrap();
+    let vault = store.personal_vault();
+    let key = SigningKey::from_seed(SymmetricKey::from_bytes([0x72; 32]));
+    let now = now_ms().unwrap();
+    let jti = std::sync::atomic::AtomicU8::new(0);
+    let stamp = || {
+        let next = jti.fetch_add(1, Ordering::Relaxed) + 1;
+        RequestStamp {
+            now_secs: now / 1000,
+            jti: [next; 16],
+        }
+    };
+    let sign = |client: &Client, jti, registry, vaults| {
+        ServerReceipt::sign(
+            &key,
+            SERVER,
+            client.state().account(),
+            client.state().device(),
+            jti,
+            now,
+            registry,
+            vaults,
+        )
+        .unwrap()
+        .to_cbor()
+    };
+    let mut client = Client::turn_on_sync(&mut store, SERVER, key.verifying_key()).unwrap();
+    let registry = client.state().registry_head();
+    let request = client.register(None, stamp()).unwrap();
+    let response = AccountCreateResponse {
+        receipt: sign(&client, [1; 16], registry, vec![]),
+    };
+    client
+        .accept_registration(&mut store, &request, &response.to_cbor().unwrap())
+        .unwrap();
+    let push = client
+        .push_vault(
+            &store.sync_signer().unwrap(),
+            &store.sync_state().unwrap(),
+            vault,
+            stamp(),
+        )
+        .unwrap();
+    let (head_seq, head_hash, counter) = client.state().vault_head(vault).unwrap();
+    let response = CommitWriteResponse {
+        receipt: sign(
+            &client,
+            [2; 16],
+            registry,
+            vec![ReceiptVault {
+                vault,
+                seq: head_seq,
+                hash: head_hash,
+                counter,
+            }],
+        ),
+    };
+    client
+        .accept_push(&mut store, push, 201, &response.to_cbor().unwrap())
+        .unwrap();
+
+    let offer = obsidian_sync::PairingOffer::new(SERVER.to_owned(), now).unwrap();
+    let code = offer.code().unwrap();
+    let pairing = PairingScan::new(&client, &offer.qr().to_cbor().unwrap(), now)
+        .unwrap()
+        .confirm(
+            &client,
+            &store,
+            Unlock::Password(b"correct horse battery"),
+            code,
+            now,
+            stamp(),
+        )
+        .unwrap();
+    let appended = RegistryAppendRequest::from_cbor(pairing.request().body())
+        .unwrap()
+        .entries;
+    let mut extended = client.state().clone();
+    extended.receive_registry(&appended).unwrap();
+    let pin = extended.registry_head();
+    let entries = extended.registry_entries().to_vec();
+    let response = RegistryAppendResponse {
+        receipt: sign(&client, [3; 16], pin, vec![]),
+    };
+    let mailbox = pairing
+        .accept(
+            &mut client,
+            &mut store,
+            &response.to_cbor().unwrap(),
+            now,
+            stamp(),
+        )
+        .unwrap();
+    let blob = MailboxCreateRequest::from_cbor(mailbox.request(now).unwrap().body())
+        .unwrap()
+        .blob;
+    let mut bootstrap = offer
+        .accept(code, &MailboxReadResponse { blob }.to_cbor().unwrap(), now)
+        .unwrap()
+        .verify_registry(entries, now)
+        .unwrap();
+    drop(store);
+    let _ = std::fs::remove_dir_all(&dir);
+
+    let served = Mutex::new(0);
+    let reads = Mutex::new(0);
+    let transport = PagedServer(|request: SyncRequest| {
+        let proof = RequestProof::from_header(request.proof.as_deref().unwrap()).unwrap();
+        if request.url.contains("/snapshot") {
+            let mut served = served.lock().unwrap();
+            *served += 1;
+            let body = SnapshotPageResponse {
+                commit: vec![0x55],
+                records: pages[*served - 1].clone(),
+                next_page: (*served < pages.len()).then(|| format!("page{served}")),
+                receipt: ServerReceipt::sign(
+                    &key,
+                    SERVER,
+                    proof.account(),
+                    proof.device(),
+                    *proof.jti(),
+                    now,
+                    pin,
+                    vec![ReceiptVault {
+                        vault,
+                        seq,
+                        hash: [0x99; 32],
+                        counter: 0,
+                    }],
+                )
+                .unwrap()
+                .to_cbor(),
+            };
+            return Ok(SyncResponse {
+                status: 200,
+                body: body.to_cbor().unwrap(),
+            });
+        }
+        assert!(request.url.contains("/commits?history"));
+        let mut reads = reads.lock().unwrap();
+        *reads += 1;
+        Ok(match history(*reads) {
+            Some(commits) => SyncResponse {
+                status: 200,
+                body: CommitsReadResponse {
+                    commits,
+                    records: Vec::new(),
+                    receipt: None,
+                }
+                .to_cbor()
+                .unwrap(),
+            },
+            None => SyncResponse {
+                status: 503,
+                body: Vec::new(),
+            },
+        })
+    });
+    let error = pairing_snapshots(&mut bootstrap, &transport).err().unwrap();
+    let reads = *reads.lock().unwrap();
+    (error, reads)
+}
+
+#[cfg(test)]
+fn deleted_records(range: std::ops::Range<u32>) -> Vec<obsidian_sync::WireRecord> {
+    range
+        .map(|index| {
+            let mut item = [0; 16];
+            item[12..].copy_from_slice(&index.to_be_bytes());
+            obsidian_sync::WireRecord {
+                item: obsidian_vault::ItemId(item),
+                version: 1,
+                state: obsidian_sync::WireRecordState::Deleted,
+            }
+        })
+        .collect()
+}
+
+#[test]
+fn pairing_accepts_snapshot_records_up_to_the_vault_limit() {
+    let limit = MAX_RECORDS_PER_VAULT as u32;
+    let (error, reads) = pair_snapshot_against(1000, vec![deleted_records(0..limit)], |_| None);
+    assert_eq!(error, ObsidianError::SyncHttp { status: 503 });
+    assert_eq!(reads, 1);
+    let (error, reads) = pair_snapshot_against(
+        1000,
+        vec![deleted_records(0..limit), deleted_records(limit..limit + 1)],
+        |_| None,
+    );
+    assert_eq!(error, obsidian_sync::SyncError::TooLarge.into());
+    assert_eq!(reads, 0);
+}
+
+#[test]
+fn pairing_accepts_history_up_to_the_commit_limit() {
+    const MAX_PAGED_HISTORY_COMMITS: u64 = 100_000;
+
+    let page = |reads| (reads == 1).then(|| vec![vec![0x42]]);
+    let (error, reads) = pair_snapshot_against(MAX_PAGED_HISTORY_COMMITS - 1, vec![vec![]], page);
+    assert_eq!(error, ObsidianError::SyncHttp { status: 503 });
+    assert_eq!(reads, 2);
+    let (error, reads) = pair_snapshot_against(MAX_PAGED_HISTORY_COMMITS, vec![vec![]], page);
+    assert_eq!(error, obsidian_sync::SyncError::TooLarge.into());
+    assert_eq!(reads, 0);
+}
+
+#[test]
+fn pairing_refuses_history_beyond_the_byte_limit() {
+    let mebibyte = 1024 * 1024;
+    let full = 64;
+    let (error, reads) = pair_snapshot_against(1000, vec![vec![]], |reads| {
+        Some(if reads <= full {
+            vec![vec![0x42; mebibyte]]
+        } else {
+            vec![vec![0x42]]
+        })
+    });
+    assert_eq!(error, obsidian_sync::SyncError::TooLarge.into());
+    assert_eq!(reads, full + 1);
+}

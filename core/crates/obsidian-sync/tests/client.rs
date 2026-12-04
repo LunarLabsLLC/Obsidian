@@ -1,10 +1,10 @@
 use obsidian_crypto::{Argon2Profile, SigningKey, SymmetricKey, random_bytes};
 use obsidian_sync::{
     AccountCreateRequest, AccountCreateResponse, Client, CommitWriteRequest, CommitWriteResponse,
-    CommitsReadResponse, CounterDrift, HeadRef, HeadsResponse, HttpMethod, MAX_COMMIT_REQUEST_LEN,
-    MAX_RECORDS_PER_VAULT, PushOutcome, ReceiptVault, RegistryResponse, RequestProof, RequestStamp,
-    ServerReceipt, SnapshotPageResponse, SyncError, SyncErrorBody, VaultHead, WireRecordState,
-    buffer_history, ensure_history_span, ensure_snapshot_capacity,
+    CommitsReadResponse, CounterDrift, HeadRef, HeadsResponse, HttpMethod, MAX_RECORDS_PER_VAULT,
+    PushOutcome, ReceiptVault, RegistryResponse, RequestProof, RequestStamp, ServerReceipt,
+    SnapshotPageResponse, SyncError, SyncErrorBody, VaultHead, WireRecordState, buffer_history,
+    ensure_history_span, ensure_snapshot_capacity,
 };
 use obsidian_vault::{Protection, Unlock, VaultError, VaultId, VaultStore};
 use std::collections::BTreeMap;
@@ -1119,7 +1119,7 @@ fn a_paged_pull_refuses_history_beyond_the_byte_limit() {
         &client,
         registry,
         vec![ReceiptVault {
-            seq: previous.seq + 64,
+            seq: previous.seq + 100,
             hash: [0x99; 32],
             ..previous.clone()
         }],
@@ -1127,23 +1127,25 @@ fn a_paged_pull_refuses_history_beyond_the_byte_limit() {
     let mut pull = client.begin_pull(&store, &request, &heads).unwrap();
     let read = pull.vault(&signer, vault, server.stamp()).unwrap().unwrap();
     assert!(pull.page_vault(&read).unwrap());
-    let response = CommitsReadResponse {
-        commits: vec![vec![0x42; MAX_COMMIT_REQUEST_LEN - 64]],
-        records: Vec::new(),
-        receipt: None,
-    }
-    .to_cbor()
-    .unwrap();
-    let mut accepted = 0;
-    let refused = loop {
-        let history = pull.vault(&signer, vault, server.stamp()).unwrap().unwrap();
-        match pull.accept_vault(&history, &response) {
-            Ok(()) => accepted += 1,
-            Err(error) => break error,
+    let page = |len| {
+        CommitsReadResponse {
+            commits: vec![vec![0x42; len]],
+            records: Vec::new(),
+            receipt: None,
         }
+        .to_cbor()
+        .unwrap()
     };
-    assert_eq!(refused, SyncError::TooLarge);
-    assert_eq!(accepted, 32);
+    let mebibyte = 1024 * 1024;
+    for _ in 0..64 {
+        let history = pull.vault(&signer, vault, server.stamp()).unwrap().unwrap();
+        pull.accept_vault(&history, &page(mebibyte)).unwrap();
+    }
+    let history = pull.vault(&signer, vault, server.stamp()).unwrap().unwrap();
+    assert_eq!(
+        pull.accept_vault(&history, &page(1)),
+        Err(SyncError::TooLarge)
+    );
 }
 
 #[test]
@@ -1248,4 +1250,210 @@ fn bounded_snapshot_accepts_the_record_limit_and_refuses_one_more() {
         ensure_snapshot_capacity(usize::MAX, 1),
         Err(SyncError::TooLarge)
     );
+}
+
+struct JoinServer<F>(F);
+
+impl<F> obsidian_sync::session::Transport for JoinServer<F>
+where
+    F: FnMut(obsidian_sync::session::HttpRequest) -> obsidian_sync::session::HttpResponse,
+{
+    fn send(
+        &mut self,
+        request: obsidian_sync::session::HttpRequest,
+    ) -> Result<obsidian_sync::session::HttpResponse, obsidian_sync::session::SessionError> {
+        Ok((self.0)(request))
+    }
+}
+
+fn join_against(
+    seq: u64,
+    pages: Vec<Vec<obsidian_sync::WireRecord>>,
+    mut history: impl FnMut(usize) -> Option<Vec<Vec<u8>>>,
+) -> (obsidian_sync::session::SessionError, usize) {
+    use obsidian_sync::session::{HttpResponse, PROOF_HEADER, Session};
+    use obsidian_sync::{
+        MailboxCreateRequest, MailboxReadResponse, PairingOffer, PairingScan,
+        RegistryAppendRequest, RegistryAppendResponse,
+    };
+    use serde::Deserialize;
+
+    #[derive(Deserialize)]
+    struct SignedEntry {
+        body: serde_bytes::ByteBuf,
+    }
+
+    let (_dir, mut store, mut client, mut server, vault) = fixture();
+    let now = 101_000;
+    let offer = PairingOffer::new(SERVER.to_owned(), now).unwrap();
+    let code = offer.code().unwrap();
+    let pairing = PairingScan::new(&client, &offer.qr().to_cbor().unwrap(), now)
+        .unwrap()
+        .confirm(
+            &client,
+            &store,
+            Unlock::Password(b"correct horse battery"),
+            code,
+            now,
+            server.stamp(),
+        )
+        .unwrap();
+    let appended = RegistryAppendRequest::from_cbor(pairing.request().body())
+        .unwrap()
+        .entries;
+    let body: SignedEntry = ciborium::from_reader(appended[0].as_slice()).unwrap();
+    let pin = (
+        client.state().registry_head().0 + 1,
+        obsidian_crypto::sha256(&body.body),
+    );
+    let mut entries = client.state().registry_entries().to_vec();
+    entries.extend(appended);
+    let receipt = RegistryAppendResponse {
+        receipt: server.receipt(&client, pin, vec![]).to_cbor(),
+    };
+    let mailbox = pairing
+        .accept(
+            &mut client,
+            &mut store,
+            &receipt.to_cbor().unwrap(),
+            now,
+            server.stamp(),
+        )
+        .unwrap();
+    let blob = MailboxCreateRequest::from_cbor(mailbox.request(now).unwrap().body())
+        .unwrap()
+        .blob;
+    let pending = offer
+        .accept(code, &MailboxReadResponse { blob }.to_cbor().unwrap(), now)
+        .unwrap();
+
+    let key = server.key;
+    let mut served = 0;
+    let mut reads = 0;
+    let transport = JoinServer(|request: obsidian_sync::session::HttpRequest| {
+        let ok = |body| HttpResponse { status: 200, body };
+        if request.url.ends_with("/v1/registry") {
+            return ok(RegistryResponse {
+                entries: entries.clone(),
+                receipt: None,
+            }
+            .to_cbor()
+            .unwrap());
+        }
+        let header = &request
+            .headers
+            .iter()
+            .find(|(name, _)| *name == PROOF_HEADER)
+            .unwrap()
+            .1;
+        let proof = RequestProof::from_header(header).unwrap();
+        if request.url.contains("/snapshot") {
+            served += 1;
+            return ok(SnapshotPageResponse {
+                commit: vec![0x55],
+                records: pages[served - 1].clone(),
+                next_page: (served < pages.len()).then(|| format!("page{served}")),
+                receipt: ServerReceipt::sign(
+                    &key,
+                    SERVER,
+                    proof.account(),
+                    proof.device(),
+                    *proof.jti(),
+                    now,
+                    pin,
+                    vec![ReceiptVault {
+                        vault,
+                        seq,
+                        hash: [0x99; 32],
+                        counter: 0,
+                    }],
+                )
+                .unwrap()
+                .to_cbor(),
+            }
+            .to_cbor()
+            .unwrap());
+        }
+        assert!(request.url.contains("/commits?history"));
+        reads += 1;
+        match history(reads) {
+            Some(commits) => ok(CommitsReadResponse {
+                commits,
+                records: Vec::new(),
+                receipt: None,
+            }
+            .to_cbor()
+            .unwrap()),
+            None => HttpResponse {
+                status: 503,
+                body: Vec::new(),
+            },
+        }
+    });
+    let error = Session::new(transport).join(pending, now).err().unwrap();
+    (error, reads)
+}
+
+fn deleted_records(range: std::ops::Range<u32>) -> Vec<obsidian_sync::WireRecord> {
+    range
+        .map(|index| {
+            let mut item = [0; 16];
+            item[12..].copy_from_slice(&index.to_be_bytes());
+            obsidian_sync::WireRecord {
+                item: obsidian_vault::ItemId(item),
+                version: 1,
+                state: WireRecordState::Deleted,
+            }
+        })
+        .collect()
+}
+
+fn refused(error: &obsidian_sync::session::SessionError) -> bool {
+    matches!(
+        error,
+        obsidian_sync::session::SessionError::Refused { status: 503, .. }
+    )
+}
+
+#[test]
+fn joining_accepts_snapshot_records_up_to_the_vault_limit() {
+    let limit = MAX_RECORDS_PER_VAULT as u32;
+    let (error, reads) = join_against(1000, vec![deleted_records(0..limit)], |_| None);
+    assert!(refused(&error), "{error:?}");
+    assert_eq!(reads, 1);
+    let (error, reads) = join_against(
+        1000,
+        vec![deleted_records(0..limit), deleted_records(limit..limit + 1)],
+        |_| None,
+    );
+    assert_eq!(error, SyncError::TooLarge.into());
+    assert_eq!(reads, 0);
+}
+
+#[test]
+fn joining_accepts_history_up_to_the_commit_limit() {
+    const MAX_PAGED_HISTORY_COMMITS: u64 = 100_000;
+
+    let page = |reads| (reads == 1).then(|| vec![vec![0x42]]);
+    let (error, reads) = join_against(MAX_PAGED_HISTORY_COMMITS - 1, vec![vec![]], page);
+    assert!(refused(&error), "{error:?}");
+    assert_eq!(reads, 2);
+    let (error, reads) = join_against(MAX_PAGED_HISTORY_COMMITS, vec![vec![]], page);
+    assert_eq!(error, SyncError::TooLarge.into());
+    assert_eq!(reads, 0);
+}
+
+#[test]
+fn joining_refuses_history_beyond_the_byte_limit() {
+    let mebibyte = 1024 * 1024;
+    let full = 64;
+    let (error, reads) = join_against(1000, vec![vec![]], |reads| {
+        Some(if reads <= full {
+            vec![vec![0x42; mebibyte]]
+        } else {
+            vec![vec![0x42]]
+        })
+    });
+    assert_eq!(error, SyncError::TooLarge.into());
+    assert_eq!(reads, full + 1);
 }
