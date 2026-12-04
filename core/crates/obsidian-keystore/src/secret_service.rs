@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use zeroize::Zeroizing;
@@ -17,7 +17,7 @@ pub struct SecretService {
 impl SecretService {
     pub fn new(dir: &Path) -> Self {
         Self {
-            store: dir.to_string_lossy().into_owned(),
+            store: scope(dir),
             location: if oo7::ashpd::is_sandboxed() {
                 Location::SecretPortal
             } else {
@@ -43,6 +43,19 @@ impl SecretService {
         keyring.unlock().await.ok()?;
         Some(keyring)
     }
+}
+
+fn scope(dir: &Path) -> String {
+    let absolute = if dir.is_absolute() {
+        dir.to_path_buf()
+    } else {
+        std::env::current_dir().unwrap_or_default().join(dir)
+    };
+    absolute
+        .components()
+        .collect::<PathBuf>()
+        .to_string_lossy()
+        .into_owned()
 }
 
 fn within<T: Send>(limit: Duration, work: impl Future<Output = Option<T>> + Send) -> Option<T> {
@@ -100,5 +113,37 @@ impl Keystore for SecretService {
         within(LOAD_TIMEOUT, async {
             self.keyring().await?.delete(&self.attributes()).await.ok()
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn spellings_of_one_directory_share_one_scope() {
+        let plain = scope(Path::new("/home/u/.local/share/obsidian"));
+        assert_eq!(scope(Path::new("/home/u//.local/share/obsidian")), plain);
+        assert_eq!(scope(Path::new("/home/u/.local/share/obsidian/")), plain);
+        assert_eq!(scope(Path::new("/home/u/./.local/share/obsidian")), plain);
+    }
+
+    #[test]
+    fn a_relative_directory_is_scoped_by_where_it_points() {
+        let relative = scope(Path::new("data/obsidian"));
+        let working = std::env::current_dir().unwrap();
+        assert_eq!(
+            relative,
+            working.join("data/obsidian").to_string_lossy().into_owned()
+        );
+        assert_ne!(relative, "data/obsidian");
+    }
+
+    #[test]
+    fn different_directories_get_different_scopes() {
+        assert_ne!(
+            scope(Path::new("/home/a/obsidian")),
+            scope(Path::new("/home/b/obsidian"))
+        );
     }
 }
