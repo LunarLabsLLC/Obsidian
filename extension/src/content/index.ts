@@ -84,13 +84,15 @@ function topLayerIn(root: Document | ShadowRoot): boolean {
   return false;
 }
 
-function pseudoContent(pseudo: string): boolean {
-  return !["none", "normal"].includes(getComputedStyle(document.documentElement, pseudo).content);
+function pseudoContent(pseudo: string, element: Element = document.documentElement): boolean {
+  return !["none", "normal"].includes(getComputedStyle(element, pseudo).content);
 }
 
 function hiddenByPage(host: HTMLElement): boolean {
   if (document.fullscreenElement || host.parentNode !== document.documentElement) return true;
   for (let next = host.nextElementSibling; next; next = next.nextElementSibling) if (next !== prompt?.element) return true;
+  for (const element of [host, prompt?.element])
+    if (element && (pseudoContent("::before", element) || pseudoContent("::after", element))) return true;
   const style = getComputedStyle(document.documentElement);
   const effects = [
     style.filter,
