@@ -84,9 +84,11 @@ impl SecretKeyStore {
     }
 
     pub fn forget(&self) -> std::io::Result<()> {
+        let kept_in_file = self.file.exists();
         let removed = remove(&self.file);
         if let Some(keystore) = &self.keystore
             && (!keystore.delete() || keystore.get().is_some())
+            && !kept_in_file
         {
             return Err(std::io::Error::other(
                 "the Secret Key could not be removed from the system keyring",
@@ -390,6 +392,18 @@ mod tests {
         assert_eq!(fake.stored.borrow().as_deref(), Some(KEY));
         store.forget().unwrap();
         assert!(fake.stored.borrow().is_none());
+        assert!(store.load().is_none());
+    }
+
+    #[test]
+    fn forgetting_a_file_kept_key_succeeds_without_a_keystore() {
+        let scratch = Scratch::new("forget-file-unreachable");
+        let fake = Rc::new(Fake::default());
+        fake.unreachable.set(true);
+        let store = scratch.store(&fake);
+        store.save(KEY).unwrap();
+        store.forget().unwrap();
+        assert!(scratch.names().is_empty());
         assert!(store.load().is_none());
     }
 
