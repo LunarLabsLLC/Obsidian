@@ -1540,20 +1540,6 @@ fn a_paged_pull_percent_encodes_the_snapshot_page_token() {
 
 #[test]
 fn a_pull_verifies_a_recovery_replacement_and_its_epoch_on_separate_registry_pages() {
-    use obsidian_crypto::RecoveryKey;
-    use obsidian_sync::EpochRotation;
-    use obsidian_vault::{Rotation, RotationPassword, RotationRecovery};
-
-    #[derive(serde::Deserialize)]
-    struct SignedEntry {
-        #[serde(with = "serde_bytes")]
-        body: Vec<u8>,
-    }
-
-    let hash = |entry: &[u8]| {
-        let signed: SignedEntry = ciborium::from_reader(entry).unwrap();
-        obsidian_crypto::sha256(&signed.body)
-    };
     let page = |entries: &[Vec<u8>]| {
         RegistryResponse {
             entries: entries.to_vec(),
@@ -1562,36 +1548,14 @@ fn a_pull_verifies_a_recovery_replacement_and_its_epoch_on_separate_registry_pag
         .to_cbor()
         .unwrap()
     };
-    let (_dir, mut store, mut client, mut server, vault) = fixture_with(|store| {
-        store.create_recovery_key().unwrap();
-        store.mark_recovery_key_displayed().unwrap();
-    });
+    let (_dir, mut store, mut client, mut server, vault) = fixture_with(with_recovery_key);
     let previous = client.state().registry_head();
-    let replacement = RecoveryKey::generate().unwrap();
-    EpochRotation::prepare(
-        &client,
-        &mut store,
-        Rotation {
-            recovery: RotationRecovery::Replace(&replacement),
-            device_key: None,
-            password: Some(RotationPassword::Current(b"correct horse battery")),
-        },
-        None,
-        None,
-        server.stamp(),
-    )
-    .unwrap();
-    let entries = store
-        .pending_linked_epoch()
-        .unwrap()
-        .unwrap()
-        .entries()
-        .to_vec();
+    let entries = recovery_replacement(&client, &mut store, &mut server);
     let (first, second) = entries.split_at(entries.len() - 1);
     let signer = store.sync_signer().unwrap();
     let cut = (
         previous.0 + first.len() as u64,
-        hash(&first[first.len() - 1]),
+        entry_hash(&first[first.len() - 1]),
     );
     let request = client.heads(&signer, server.stamp()).unwrap();
     let heads = server.heads(&client, cut, vec![head(&client, vault)]);
@@ -1602,7 +1566,7 @@ fn a_pull_verifies_a_recovery_replacement_and_its_epoch_on_separate_registry_pag
         Err(SyncError::Vault(VaultError::InvalidField))
     );
     assert_eq!(client.state().registry_head(), previous);
-    let target = (previous.0 + entries.len() as u64, hash(&second[0]));
+    let target = (previous.0 + entries.len() as u64, entry_hash(&second[0]));
     let request = client.heads(&signer, server.stamp()).unwrap();
     let heads = server.heads(&client, target, vec![head(&client, vault)]);
     let mut pull = client.begin_pull(&store, &request, &heads).unwrap();
@@ -1612,4 +1576,132 @@ fn a_pull_verifies_a_recovery_replacement_and_its_epoch_on_separate_registry_pag
     pull.accept_registry(&read, &page(second)).unwrap();
     assert!(pull.registry(&signer, server.stamp()).unwrap().is_none());
     assert!(pull.epoch(&signer, server.stamp()).unwrap().is_some());
+}
+
+fn with_recovery_key(store: &mut VaultStore) {
+    store.create_recovery_key().unwrap();
+    store.mark_recovery_key_displayed().unwrap();
+}
+
+fn entry_hash(entry: &[u8]) -> obsidian_sync::Hash {
+    #[derive(serde::Deserialize)]
+    struct SignedEntry {
+        #[serde(with = "serde_bytes")]
+        body: Vec<u8>,
+    }
+
+    let signed: SignedEntry = ciborium::from_reader(entry).unwrap();
+    obsidian_crypto::sha256(&signed.body)
+}
+
+fn recovery_replacement(
+    client: &Client,
+    store: &mut VaultStore,
+    server: &mut Server,
+) -> Vec<Vec<u8>> {
+    use obsidian_crypto::RecoveryKey;
+    use obsidian_sync::EpochRotation;
+    use obsidian_vault::{Rotation, RotationPassword, RotationRecovery};
+
+    let replacement = RecoveryKey::generate().unwrap();
+    EpochRotation::prepare(
+        client,
+        store,
+        Rotation {
+            recovery: RotationRecovery::Replace(&replacement),
+            device_key: None,
+            password: Some(RotationPassword::Current(b"correct horse battery")),
+        },
+        None,
+        None,
+        server.stamp(),
+    )
+    .unwrap();
+    store
+        .pending_linked_epoch()
+        .unwrap()
+        .unwrap()
+        .entries()
+        .to_vec()
+}
+
+#[test]
+fn pairing_verifies_a_recovery_replacement_and_its_epoch_on_separate_registry_pages() {
+    use obsidian_sync::{
+        MailboxCreateRequest, MailboxCreateResponse, MailboxReadResponse, PAIRING_TTL_MS,
+        PairingOffer, PairingScan, RegistryAppendRequest, RegistryAppendResponse,
+    };
+
+    let (_dir, mut store, mut client, mut server, _) = fixture_with(with_recovery_key);
+    let now = 101_000;
+    let offer = PairingOffer::new(SERVER.to_owned(), now).unwrap();
+    let code = offer.code().unwrap();
+    let pairing = PairingScan::new(&client, &offer.qr().to_cbor().unwrap(), now)
+        .unwrap()
+        .confirm(
+            &client,
+            &store,
+            Unlock::Password(b"correct horse battery"),
+            code,
+            now,
+            server.stamp(),
+        )
+        .unwrap();
+    let mut entries = client.state().registry_entries().to_vec();
+    let appended = RegistryAppendRequest::from_cbor(pairing.request().body())
+        .unwrap()
+        .entries;
+    let pin = (
+        client.state().registry_head().0 + 1,
+        entry_hash(&appended[0]),
+    );
+    entries.extend(appended);
+    let receipt = RegistryAppendResponse {
+        receipt: server.receipt(&client, pin, vec![]).to_cbor(),
+    };
+    let mailbox = pairing
+        .accept(
+            &mut client,
+            &mut store,
+            &receipt.to_cbor().unwrap(),
+            now,
+            server.stamp(),
+        )
+        .unwrap();
+    let create = MailboxCreateRequest::from_cbor(mailbox.request(now).unwrap().body()).unwrap();
+    mailbox
+        .accept(
+            &MailboxCreateResponse {
+                id: *offer.qr().pairing_id(),
+                expires_at: Some(now + PAIRING_TTL_MS),
+            }
+            .to_cbor(),
+            now,
+        )
+        .unwrap();
+    let response = MailboxReadResponse { blob: create.blob }.to_cbor().unwrap();
+    let mut bootstrap = offer
+        .accept(code, &response, now)
+        .unwrap()
+        .verify_registry(entries, now)
+        .unwrap();
+    let advance = recovery_replacement(&client, &mut store, &mut server);
+    let (first, second) = advance.split_at(advance.len() - 1);
+    let cut = (
+        pin.0 + first.len() as u64,
+        entry_hash(&first[first.len() - 1]),
+    );
+    let target = (pin.0 + advance.len() as u64, entry_hash(&second[0]));
+    assert_eq!(
+        bootstrap.receive_registry_page(first, cut),
+        Err(SyncError::Vault(VaultError::InvalidField))
+    );
+    assert_eq!(
+        bootstrap.receive_registry_page(first, target),
+        Ok(Some(cut.0))
+    );
+    assert_eq!(
+        bootstrap.receive_registry_page(second, target),
+        Err(SyncError::HeadAdvanced)
+    );
 }
