@@ -38,10 +38,13 @@ fn advisories_follow_the_key_type() {
         Advisory::Ed25519NotQuantumResistant
     );
     assert!(!KeyType::Ed25519.advisory().is_warning());
-    assert!(
-        Advisory::NotQuantumResistant
-            .message()
-            .starts_with("RSA and ECDSA keys are not quantum-resistant.")
+    assert_eq!(
+        Advisory::NotQuantumResistant.message(),
+        "RSA and ECDSA keys are not quantum-resistant. CISA, NSA and NIST advise preparing to move to post-quantum cryptography. Prefer Ed25519."
+    );
+    assert_eq!(
+        Advisory::Ed25519NotQuantumResistant.message(),
+        "Ed25519 is not quantum-resistant either; it is the most widely supported modern key."
     );
 }
 

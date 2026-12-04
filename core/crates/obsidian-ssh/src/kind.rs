@@ -63,7 +63,7 @@ impl Advisory {
     pub fn message(self) -> &'static str {
         match self {
             Self::NotQuantumResistant => {
-                "RSA and ECDSA keys are not quantum-resistant. CISA, NSA and NIST advise preparing to move to post-quantum cryptography. Prefer Ed25519, or the post-quantum key on OpenSSH 10.6 or newer."
+                "RSA and ECDSA keys are not quantum-resistant. CISA, NSA and NIST advise preparing to move to post-quantum cryptography. Prefer Ed25519."
             }
             Self::Ed25519NotQuantumResistant => {
                 "Ed25519 is not quantum-resistant either; it is the most widely supported modern key."
