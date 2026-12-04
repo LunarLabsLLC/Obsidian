@@ -1190,7 +1190,8 @@ fn pairing_verifies_a_registry_advance_before_reading_further_pages() {
     const MAX_REGISTRY_READS: usize = 50;
 
     let invalid_page = |reads| (reads <= MAX_REGISTRY_READS).then(|| vec![vec![0x42; 64]; 256]);
-    let (_, _, registry_reads) =
+    let (error, _, registry_reads) =
         pair_snapshot_with_registry(1000, vec![vec![]], |_| None, 1_000_000, invalid_page);
+    assert_eq!(error, ObsidianError::InvalidData);
     assert_eq!(registry_reads, 1);
 }
