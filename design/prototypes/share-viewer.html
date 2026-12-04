@@ -1,0 +1,194 @@
+<!doctype html>
+<html lang="en" data-density="comfortable">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Shared secret · Obsidian</title>
+<meta name="description" content="Someone shared a secret with you through Obsidian. Open the link to see it. A link can expire or stop opening after a set number of views.">
+<meta property="og:title" content="Shared secret · Obsidian">
+<meta property="og:description" content="Someone shared a secret with you through Obsidian. Open the link to see it. A link can expire or stop opening after a set number of views.">
+<meta property="og:type" content="website">
+<meta name="twitter:card" content="summary">
+<meta name="twitter:title" content="Shared secret · Obsidian">
+<meta name="robots" content="noindex, nofollow">
+<meta name="referrer" content="no-referrer">
+<link rel="icon" href="../../assets/brand/favicon.svg">
+<link rel="stylesheet" href="../tokens/tokens.css">
+<link rel="stylesheet" href="shared/base.css">
+<link rel="stylesheet" href="shared/flows.css">
+<link rel="stylesheet" href="shared/share.css">
+<script src="shared/icons.js"></script>
+<script src="shared/kit.js"></script>
+<script src="shared/demo-data.js"></script>
+<script src="shared/items.js"></script>
+</head>
+<body class="viewer-page" data-proto="Share link viewer" data-states="ready:Ready to show,ready-last:One view left,checking:Checking the link,passcode:Passcode needed,passcode-wrong:Wrong passcode,passcode-limited:Pause after wrong passcodes,email:Email address needed,email-code:Code from the email,email-code-wrong:Wrong code,opening:Decrypting,shown:Login shown,shown-last:Last view used,shown-text:Text shown,shown-file:File shown,shown-wifi:Wi-Fi network shown,shown-card:Card shown,shown-card-number:Card number revealed,shown-api:API credential shown,saving:Opening Obsidian,saved:Saved to Obsidian,save-unconfirmed:Save not confirmed,expired:Expired,revoked:Revoked,used-up:Used up,incomplete:Link cut short,wrong:Nothing at this link,network:Server not reached,unsupported:Browser cannot decrypt">
+<div class="proto-root flow">
+  <header class="flow__bar"><i data-mark="20"></i><strong class="t-title-sm">Obsidian</strong></header>
+  <main class="flow__main">
+    <noscript>
+      <div class="flow__col flow__col--wide viewer">
+        <div class="viewer__head">
+          <h1 class="t-display">This page needs JavaScript</h1>
+          <p>The secret is decrypted on your device, and that takes JavaScript. Turn it on for this page, or open the link in another browser.</p>
+        </div>
+      </div>
+    </noscript>
+    <div class="flow__col flow__col--wide viewer" id="view"></div>
+  </main>
+  <footer class="flow__foot viewer__foot">
+    <span>This page decrypts the secret in your browser. The key is the part of the link after #, and your browser does not send that part to the server.</span>
+    <a href="https://obsidian.scala.gg" rel="noreferrer">What is Obsidian?</a>
+  </footer>
+</div>
+<script>
+document.addEventListener('DOMContentLoaded', () => {
+  const { h, icon, tile, announce } = Kit;
+  const D = window.DEMO;
+  const I = window.Items;
+  const view = document.getElementById('view');
+  const UNTIL = '9 Dec 2026, 14:10';
+  const TITLES = { saved: 'Saved', expired: 'Link no longer opens', revoked: 'Link no longer opens', 'used-up': 'Link no longer opens', incomplete: 'Link problem', wrong: 'Link problem', network: 'Link problem', unsupported: 'Link problem' };
+  const SOURCES = { 'shown-file': 'passport', 'shown-wifi': 'wifi', 'shown-card': 'card', 'shown-card-number': 'card', 'shown-api': 'api' };
+  const NOUNS = { wifi: 'Wi-Fi network' };
+  const SHOWN = ['shown', 'shown-last', 'shown-text', ...Object.keys(SOURCES), 'saving', 'save-unconfirmed'];
+  const item = id => D.items.find(entry => entry.id === id);
+  let timer;
+
+  const head = (title, ...text) => h('div', { class: 'viewer__head' },
+    h('h1', { class: 't-display', tabindex: -1, text: title }),
+    text.map((line, index) => h('p', { id: index ? null : 'intro', text: line })));
+
+  const facts = last => h('ul', { class: 'facts' },
+    h('li', null, icon('state.pending'), h('span', { text: `Available until ${UNTIL}` })),
+    h('li', null, icon('action.reveal'), h('span', { text: last ? 'Can be shown once more.' : 'Can be shown 4 more times. Showing it now uses one.' })));
+
+  const error = (id, text) => h('p', { class: 'field__error', id, role: 'alert' }, icon('status.danger', 14), h('span', { text }));
+
+  const submit = (label, busyLabel, busy, disabled) => h('button', { type: 'submit', class: 'btn btn--primary btn--block', 'aria-busy': String(Boolean(busy)), disabled },
+    busy && h('span', { class: 'spinner' }), busy ? busyLabel : label);
+
+  const go = next => event => { event.preventDefault(); Kit.setState(next); };
+
+  function ended(title, ...text) {
+    return [head(title, ...text)];
+  }
+
+  function gate(state) {
+    const last = state === 'ready-last';
+    return h('form', { class: 'stack stack--24', onsubmit: go(last ? 'shown-last' : 'opening') },
+      head('A secret was shared with you', 'Someone sent you this link to give you a password, a card, a note, a file or another secret through Obsidian, a password manager. You do not need an account.'),
+      facts(last),
+      last && h('div', { class: 'banner status--neutral', role: 'note' }, icon('status.info'), h('span', null, h('strong', { text: 'This is the last time this link opens.' }), ' Be ready to copy or save what it shows.')),
+      submit('Show the secret', 'Decrypting', state === 'opening'),
+      state === 'opening' && h('p', { class: 'c-secondary t-body-sm', role: 'status', text: 'Decrypting on this device.' }));
+  }
+
+  function passcode(state) {
+    const wrong = state === 'passcode-wrong';
+    const limited = state === 'passcode-limited';
+    const minutes = left => left > 60 ? `in ${Math.ceil(left / 60)} minutes` : 'in less than a minute';
+    const wait = h('span', { role: 'timer', text: minutes(900) });
+    if (limited && !Kit.frozen) {
+      let left = 900;
+      timer = setInterval(() => {
+        left -= 1;
+        if (wait.textContent !== minutes(left)) wait.textContent = minutes(left);
+        if (left <= 0) Kit.setState('passcode');
+      }, 1000);
+    }
+    return h('form', { class: 'stack stack--24', novalidate: true, onsubmit: event => { event.preventDefault(); Kit.setState(event.target.querySelector('input').value === 'correct' ? 'shown' : 'passcode-wrong'); } },
+      head('Enter the passcode', 'The person who sent this link set a passcode. They should have given it to you separately from the link.'),
+      limited && h('div', { class: 'banner status--neutral', role: 'alert' }, icon('state.pending'), h('span', null, h('strong', { text: 'Too many passcodes did not match.' }), ' You can try again ', wait, '. The link has not been used.')),
+      h('div', { class: 'field' },
+        h('label', { class: 'field__label', for: 'passcode', text: 'Passcode' }),
+        h('div', { class: 'input-box' },
+          h('input', { id: 'passcode', type: 'password', class: 't-secret', autocomplete: 'off', autocapitalize: 'none', spellcheck: 'false', autofocus: true, disabled: limited, value: wrong ? 'maple-otter-quartz' : '', 'aria-invalid': wrong ? 'true' : null, 'aria-describedby': 'intro passcode-error' }),
+          h('button', { type: 'button', class: 'icon-btn', 'aria-label': 'Show passcode', 'aria-pressed': 'false', 'aria-controls': 'passcode', 'data-reveal': 'passcode' }, icon('action.reveal'))),
+        wrong && error('passcode-error', 'That passcode did not open this link. Check it with the person who sent it. Capital letters and hyphens count.')),
+      submit('Show the secret', 'Checking', false, limited),
+      facts());
+  }
+
+  function email(state) {
+    const code = state !== 'email';
+    const wrong = state === 'email-code-wrong';
+    if (!code) {
+      return h('form', { class: 'stack stack--24', novalidate: true, onsubmit: go('email-code') },
+        head('Confirm your email address', 'This link opens only for people its sender named. Enter your address and the server emails you a code.'),
+        h('div', { class: 'field' },
+          h('label', { class: 'field__label', for: 'email', text: 'Email address' }),
+          h('input', { class: 'input', id: 'email', type: 'email', autocomplete: 'email', spellcheck: 'false', autofocus: true, 'aria-describedby': 'intro' })),
+        submit('Email me a code'),
+        facts());
+    }
+    return h('form', { class: 'stack stack--24', novalidate: true, onsubmit: go('shown') },
+      head('Enter the code', 'If ada.sample@example.com is an address the sender named, a 6-digit code is on its way to it. The code works for 10 minutes.'),
+      h('div', { class: 'field' },
+        h('label', { class: 'field__label', for: 'code', text: 'Code from the email' }),
+        h('input', { class: 'input viewer__code', id: 'code', type: 'text', inputmode: 'numeric', autocomplete: 'one-time-code', maxlength: 6, spellcheck: 'false', autofocus: true, value: wrong ? '000000' : '', 'aria-invalid': wrong ? 'true' : null, 'aria-describedby': 'intro code-error' }),
+        wrong && error('code-error', 'That code is not right or is too old. Use the newest email, or send the code again.')),
+      submit('Show the secret'),
+      h('div', { class: 'flow__links' },
+        h('button', { type: 'button', class: 'link-btn', onclick: () => Kit.setState('email'), text: 'Use another address' }),
+        h('button', { type: 'button', class: 'link-btn', onclick: () => announce('Code sent again'), text: 'Send the code again' })));
+  }
+
+  function shown(state) {
+    const last = state === 'shown-last';
+    const source = item(SOURCES[state] || 'mail');
+    const text = state === 'shown-text';
+    const copy = { ...source, sections: source.sections.map(section => ({ ...section, fields: section.fields.map(field => ({ ...field, strength: null, type: field.type === 'url' ? 'text' : field.type })) })) };
+    const saving = state === 'saving';
+    return [
+      h('div', { class: 'stack stack--4' },
+        h('div', { class: 'viewer__title' },
+          text ? tile({ glyph: 'field.text', color: 'amber', size: 40 }) : I.itemTile(source, 40),
+          h('h1', { class: 't-heading', tabindex: -1, text: text ? 'Door code for the plumber' : source.title })),
+        h('p', { text: `${text ? 'Text' : NOUNS[source.type] || I.typeOf(source).label} shared with you by link` })),
+      last
+        ? h('div', { class: 'banner status--warning', role: 'status' }, icon('status.warning'), h('span', null, h('strong', { text: 'This was the last view.' }), ' The link will not open again. Copy or save what you need before you close or reload this page.'))
+        : h('div', { class: 'banner status--neutral', role: 'status' }, icon('status.info'), h('span', null, h('strong', { text: 'This used one view.' }), ` The link opens 3 more times, until ${UNTIL}.`)),
+      state === 'save-unconfirmed' && h('div', { class: 'banner status--neutral', role: 'status' }, icon('action.open-app'), h('span', null, h('strong', { text: 'Obsidian was asked to save this.' }), ' Look in the app to see that it arrived. If nothing opened, Obsidian may not be installed on this device.')),
+      text
+        ? h('div', { class: 'stack stack--8' },
+          h('pre', { class: 'viewer__text', tabindex: 0, 'aria-label': 'Shared text', text: 'Side gate: 0000#\nAlarm panel: 0000, then OFF' }),
+          h('button', { type: 'button', class: 'btn btn--block', 'data-copy': 'Text' }, icon('action.copy'), h('span', { class: 'btn__label', text: 'Copy text' })))
+        : h('div', null, I.sections(copy)),
+      h('div', { class: 'viewer__keep' },
+        h('button', { type: 'button', class: 'btn btn--block', 'aria-busy': String(saving), onclick: () => Kit.setState('saving') }, saving ? h('span', { class: 'spinner' }) : icon('action.open-app'), saving ? 'Opening Obsidian' : 'Save to Obsidian'),
+        h('p', { text: 'Saving puts a copy in your own vault. If you do not use Obsidian, copy what you need before you close this page.' }))
+    ];
+  }
+
+  const VIEWS = {
+    checking: () => [h('div', { class: 'viewer__head', role: 'status', 'aria-busy': 'true' },
+      h('h1', { class: 't-display', tabindex: -1, text: 'Checking the link' }),
+      h('div', { class: 'skeleton', style: 'width:100%;height:16px' }), h('div', { class: 'skeleton', style: 'width:72%;height:16px' }))],
+    saved: () => [head('Saved to Obsidian', 'Example Mail is now in your vault. This page no longer shows it, and you can close it.')],
+    expired: () => ended('This link has expired', `It stopped opening on ${UNTIL}. Ask the person who sent it for a new link.`),
+    revoked: () => ended('This link was revoked', 'The person who made it turned it off. Ask them for a new link if you still need what it held.'),
+    'used-up': () => ended('This link has been used up', 'It has been opened as many times as its sender allowed.', 'If you did not open it yourself, tell the sender. Someone else may have seen what it held.'),
+    incomplete: () => ended('This link is incomplete', 'The part after the # sign is missing or cut short, and that part is the key.', 'Copy the whole link from the message again, including everything after the #. Nothing was used: an incomplete link does not count as a view.'),
+    wrong: () => ended('This link does not open anything', 'No secret matches it. It may have been mistyped, or removed after it ended.', 'Ask the person who sent it to check the link.'),
+    network: () => [head('The server did not answer', 'The secret was not shown and no view was used. Check your connection and try again.'),
+      h('button', { type: 'button', class: 'btn btn--block', onclick: () => Kit.setState('ready'), text: 'Try again' })],
+    unsupported: () => ended('This browser cannot open the link', 'The secret is decrypted on your device, and this browser is missing what that needs.', 'Update the browser, or open the link in another one.')
+  };
+
+  Kit.onState(state => {
+    clearInterval(timer);
+    const nodes = VIEWS[state]?.() || (SHOWN.includes(state) ? shown(state) : state.startsWith('passcode') ? [passcode(state)] : state.startsWith('email') ? [email(state)] : [gate(state)]);
+    document.title = `${TITLES[state] || 'Shared secret'} · Obsidian`;
+    view.replaceChildren(...nodes.flat().filter(Boolean));
+    if (state === 'shown-card-number') view.querySelector('[data-reveal="card number"]').click();
+    (view.querySelector('[autofocus]:not([disabled])') || view.querySelector('h1')).focus();
+    if (Kit.frozen) return;
+    if (state === 'checking') timer = setTimeout(() => Kit.setState('ready'), 900);
+    if (state === 'opening') timer = setTimeout(() => Kit.setState('shown'), 900);
+    if (state === 'saving') timer = setTimeout(() => Kit.setState('saved'), 1200);
+  });
+});
+</script>
+</body>
+</html>

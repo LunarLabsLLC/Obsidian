@@ -6,6 +6,12 @@ A review of the running build from PR #114 (Chromium, light and dark, real toolb
 
 A review of the running build from PR #130 (Chromium 157, headless, light and dark), which fixes the boundary findings #126, #127 and #128, replaced the two "Unlock and save" rows with "Unlock with a login waiting", added the two inline menu rows at the end of Surfaces, and added "Changes after the boundary review". The prototypes are not redrawn for these either.
 
+A second review of the PR #130 build, at 22c785b with those changes in it (Chromium 157, headless in light and dark, and one headed run on a private display for the toolbar popup over the page prompt), answered the six questions that PR left for design. It added the "New login, saved" row, changed the "New login, website" row, and added "After the review of the boundary build". Where that section and an older one differ, that section is right.
+
+A third review of the PR #130 build, at a10ac78 (Chromium 157, headless, light and dark, beside a build of main for comparison), looked at what the capture rules of #126 and the frame rule of #128 show the person: a password typed while it is shown, a sign-in button outside a form, a username the person did not type, and a login inside a frame. It added the last five rows of Surfaces and "After the review of the capture rules". The prototypes are not redrawn for these.
+
+A fourth review of the PR #130 build, at 9349217 (Chromium 157, headless, light and dark), looked at the save prompt after the second security re-review fixed its frame at 320 by 400 pixels: every state of the prompt, the new "Already saved" state, the list for several saved logins, and a second account on a site with one saved login. It changed the "Save prompt, username" and "Save prompt, login already saved" rows, added the four "Save prompt" and "Update prompt" rows after them, and added "After the review of the prompt states". Where that section and an older one differ, that section is right. The prototypes are not redrawn for these.
+
 Prototypes: `extension-popup.html`, `extension-save-prompt.html`, `extension-inline-menu.html`, `extension-setup.html`, `extension-settings.html`, and `extension.html` for all of them over a sample page.
 
 ## Defaults
@@ -28,7 +34,8 @@ Prototypes: `extension-popup.html`, `extension-save-prompt.html`, `extension-inl
 | Settings while locked | Everything is readable, nothing changes. "Save a copy" and "Remove" still work. The page never asks for the master password. A locked setting is shown as a value in secondary text, not as a dimmed control: a select loses its arrow, and the switch has "On" or "Off" written beside it. | Lock and clipboard times are security settings; the copy is ciphertext, and removing needs no secret that the browser profile does not already give. Security review. The disabled text colour is 2.0:1 on the light canvas and 3.2:1 on the dark one, and Chromium draws a disabled select at 70% opacity on top of that, which is not readable. |
 | Settings with no vault | The banner reads "**No vault in this browser.** Add a vault file and unlock it to change these settings." The settings are shown as when locked, and the never-asked note reads "No sites." | "Obsidian is locked. Unlock it from the toolbar popup" sends the person to a popup that has nothing to unlock. |
 | New item | "New login" opens a form inside the popup: name, username, password with Generate, website, vault. Logins only. The vault choice is hidden when there is one vault. | No app ships to hand off to, and saving a login is something the extension can already do. |
-| New login, website | The field starts with the tab's own scheme and host, so `http://` on an http page. The line under the field follows what is typed: "Fills on any address at example.com." for an address that can be filled on, "Without a website, this login is never suggested for filling." when the field is empty, and no line while the error shows. The error reads "Enter a website address, such as example.com, or leave this empty." | A login saved with an https address does not fill on an http page, so prefilling https on an http page makes a login that cannot fill where it was made. A hint that keeps naming the tab's site under a different or invalid address states something false. |
+| New login, website | The field starts with the tab's own scheme and host, so `http://` on an http page, and with the tab's port when the port is not the default for the scheme. The line under the field follows what is typed: "Fills on any address at example.com." for an address that can be filled on, "Without a website, this login is never suggested for filling." when the field is empty, and no line while the error shows. The error reads "Enter a website address, such as example.com, or leave this empty." | A login saved with an https address does not fill on an http page, so prefilling https on an http page makes a login that cannot fill where it was made. A hint that keeps naming the tab's site under a different or invalid address states something false. Since PR #130 the port decides the match for an IP address and for an exact address login, so leaving the port out has the same result: a login made on `127.0.0.1` with a port did not fill on the tab it was made on. |
+| New login, saved | After Save the list shows "Saved the login for **new.example** to Personal." with Undo, as `banner status--success`. Without a website it reads "Saved **Name** to Personal." Undo removes the login and is announced as "Removed the saved login". The notice goes when the popup closes. | It answers a Save the person pressed in the popup and names the vault, which the form hides when there is one vault. It is not the notice that followed "Unlock and save", which is gone. |
 | Unsaved new login | Back and Cancel ask before discarding. Closing the popup discards the form; it is never written to storage. | Keeping a typed password outside the vault to survive a closed popup is not worth the exposure. |
 | Open full vault, Edit | Removed from the popup and the item detail. They return when a desktop app or web vault exists. | No destination ships, and a dead link is worse than no link. |
 | Desktop app unlock | The `locked-paired` state stays as a design for later and is not part of this build. | It needs a desktop app. |
@@ -43,6 +50,16 @@ Prototypes: `extension-popup.html`, `extension-save-prompt.html`, `extension-inl
 | Setup, "Vault added" | The small toolbar icon in step 1 has a 1 pixel outline in the default border colour. | The charcoal tile disappears on the dark canvas, and the step asks the person to find that icon. |
 | Inline menu, not shown | The menu stays closed while the page has something open in the top layer (a popover, a modal dialog, full screen) or an effect on the whole page. That is a security rule from #128 and it stays as built. The marker is still shown. Pressing it, or Arrow Down in the field, shows a note where the menu would be: "Obsidian is not showing its menu because this page could hide or alter it. To fill, use the Obsidian button in your browser toolbar." Focus returns to the field. The same note is shown when this rule closes a menu that was open. The note is text only, is announced once, and goes away on Escape, on typing in the field, when the field and the marker lose focus, and when a menu opens. Security review. | In the build the marker did nothing in these cases and gave no reason, on a page with a small cookie popover, on a page with a filter on `<html>`, and for a sign-in form inside a modal dialog. A menu closed by a popover the page opened left focus on the page body. A control that is shown has to answer, and the toolbar popup is the place that still fills. |
 | Inline menu, first moment | For as long as picks are ignored after the menu appears, the rows and "Use this password" do not react: no hover fill, no pressed state, the default pointer. Their text stays at full contrast. Focus is on the menu itself. When picks start to count, the first row or "Use this password" takes focus and shows the focus ring, and hover works. There is no message, countdown, spinner or dimming. | The wait is a security rule from #128 and it stays. As built, the first row had the focus ring and the hover fill from the first frame, and a press or Enter during the wait did nothing with no sign of it; Arrow Down then Enter always lost the Enter. The wait is when the person should read the row, so the row is not dimmed. |
+| Save prompt, username | "Save this login?" always has a "Username or email" field the person can type in, under Name. It starts with the username Obsidian read from the page, or empty. When it starts empty, the line under it reads "Obsidian only reads a username you type or paste on the page. Add it here to save it." and stays while the person types. An empty field is allowed and saves a login without a username. The prompt does not take focus from the page. The username never decides which prompt shows; see "Save prompt, which one shows". | Since #126 a username counts only if the person entered it key by key or Obsidian filled it. One the site put in the field, the browser filled, or the person picked from the browser's suggestions is read as empty. In the build the prompt then had no Username row at all, the login was saved without one, and the extension has no way to add it afterwards. The review of 22c785b offered this way out: show the person exactly which username will be stored. |
+| Save prompt, login already saved | When a login saved for the site, one that fills on the page, has the password that was typed, the login counts as saved whatever the username, and no prompt is shown. After an unlock it is dropped with "**Example Bank** is already saved. Nothing was changed." When a captured value was pasted, the frame is shown all the same; see "Save prompt, already saved". Engineering's ruling on PR #130. | In the build a person whose site had put their saved username in the field, and who typed the saved password, was asked "Save this login?" with no username, where main asked nothing. A changed password was offered as a new login instead of "Update saved password?". The password-only step of a two-step sign-in has asked "Save this login?" for a saved login since before PR #130. |
+| Save prompt, which one shows | Only the site and the typed password decide, never a username. No saved login that fills on the page: "Save this login?". One of them has the typed password: no prompt. Exactly one, with another password: "Update saved password?" naming it. Several, none with the typed password: "Update saved password?" with a list. A username or password dragged into its field is never offered. Engineering's rulings on PR #130; design does not change them. | A prompt chosen by a username the page can set would tell the page which usernames are saved, which is #126. A page can choose what a person drags into a field. |
+| Save prompt, frame | The frame is 320 by 400 pixels in every state. Inside, every state is a title bar, a body and an action bar, the anatomy of the toolbar popup's forms. The two bars never move. The body takes the 312 pixels left and scrolls by itself when its content is taller. Action bars: Save has Not now and Save; Update has Not now and Update; Saved has Undo and Close, with "Open item" as a link in the body; Already saved and Login not saved have Close; Not asking has Undo and Close; Locked has Not now and Unlock to save. | The size is a security rule from the second re-review of PR #130: the frame's size must tell the page nothing about the vault. In the build the content sat at the top of the card with up to 273 pixels of it empty underneath, and the whole card scrolled, buttons included. With the bar fixed, the button under the pointer after a press on Save is the right-hand one of Saved, so that one is Close: a double-click saves and closes. |
+| Save prompt, already saved | Shown only when a captured value was pasted and the login is saved with that password. Title "Already saved", the sentence "**Example Bank** is already saved with this password. Nothing was changed.", and Close. It does not go away by itself. | The page has to see the same frame whether a pasted login is new, changed or saved, because a page can put a guess on the clipboard. The state asks for nothing, so it says what happened and offers the way out. |
+| Update prompt, several logins | The sentence reads "The password you just used on **team.example** is different from each saved login." Under it a `fieldset` with the legend "Choose the login to update" holds one radio button per login, name first and username under it, none chosen. Update is unavailable until one is chosen. Tab reaches the list as one stop, the arrow keys move and choose, Space chooses the focused login. | With several logins and no username to go by, the person has to say which password is replaced, and nothing is chosen for them because the wrong choice overwrites a password. The instruction is the legend, so it is announced as the name of the group. |
+| Update prompt, another account | "Update saved password?" has the link "Save as a new login instead" under the login row or the list. A press turns the prompt into "Save this login?" with the username the person typed on the page, or an empty field with its line. Nothing is written until Save. Focus goes to the title. Security review. | With only the password deciding, a second account on a site with one saved login is offered Update for the other account's login, where main offered "Save this login?". Without the link the only button that does anything replaces the wrong password. |
+| Settings, saving logins | The line under "Offer to save and update logins" reads "After you type a password and sign in, a prompt on the page offers to save a new login or a changed password. Some sign-ins get no prompt, for example when the browser filled the password or it was typed while shown. Save those with New login in the toolbar popup." | "A prompt appears on the page after you sign in with a login that is new or has a changed password." is no longer true for the sign-ins in the next row. |
+| Sign-in with no save offer | A password typed while a "show password" control has the field as text, a password the browser or another tool filled, and a sign-in sent with a button that is not the submit control of the field's form get no save or update prompt. These are security rules from #126 and stay as built. Nothing is drawn in the page and the toolbar icon does not change. The way to save such a login is "New login for this site" in the toolbar popup, where the person types it again. The popup says why when it knows a sign-in was missed, #188. Whether a button outside a form can ever count is a joint decision for an ADR, #189. | A missing prompt saves nothing wrong, so it does not hold PR #130. A note in the page would show on every sign-in the browser filled, saved or not, and Obsidian cannot tell which without comparing a value it did not accept. |
+| Login inside a frame | A login field inside a frame gets no marker, no menu and no note, in every browser. That is a security rule from #128 and stays as built. The toolbar popup does not fill inside a frame either: a pick answers "Could not fill on this page". Until #190 the person copies the username and the password from the popup. | The parent page can move or cover a frame and the frame cannot see it. The note ends with "To fill, use the Obsidian button in your browser toolbar.", which is false inside a frame, so the marker that shows it is left out there. |
 
 ## Toolbar icon
 
@@ -121,7 +138,7 @@ Not reviewed in a running build: Firefox, the toolbar icon in a real toolbar, mo
 Found in the running build from PR #130 at commit 39415d8, Chromium 157, headless, light and dark. Paths are under `extension/` unless they start with `shared/`. Items 2 and 3 keep the security rules of #128 exactly as built and change only what the person is shown. Each item stands once engineering accepts it.
 
 1. Unlocking never writes.
-   - `src/background/prompts.ts` (`afterUnlock`): remove the `store` call. Classify every waiting login again and refresh its prompt, on the active tab as on the others; drop one that is already saved. Report the active tab's outcome to the popup: save waiting with the host, update waiting with the item title, or already saved with the item title. The "saved" notice, its Undo and `popup:undo` go.
+   - `src/background/prompts.ts` (`afterUnlock`): remove the `store` call. Classify every waiting login again and refresh its prompt, on the active tab as on the others; drop one that is already saved. Report the active tab's outcome to the popup: save waiting with the host, update waiting with the item title, or already saved with the item title. The "saved" notice that followed an unlock goes. The notice after the popup's own New login keeps its Undo and `popup:undo` (see "New login, saved").
    - `src/popup/popup.ts`: the unlock button always reads "Unlock". The banner while a login waits reads "A login for **new.example** is waiting. Nothing is saved until you confirm it on the page. It is held in memory for 4:59 more and dropped if you close this popup."
    - `src/popup/popup.ts`, notices after unlock, all `banner status--info`: new login, "The login for **new.example** is not saved yet. The page now asks whether to save it."; changed password, as built; already saved, "**Example Bank** is already saved. Nothing was changed."
    - `src/popup/popup.ts`, `src/background/index.ts`: when the popup was opened by the prompt's "Unlock to save" button and the login needs an answer, the popup closes itself after a successful unlock. Opened from the toolbar, or with nothing to answer, it stays open and shows the notice. The toolbar popup opens over the top right corner of the page, which is where the prompt sits; this overlap was not captured, because the headless build shows the popup as a surface of its own.
@@ -153,9 +170,150 @@ Left open:
 
 - A menu for a sign-in form inside a modal dialog. It is wanted: the layout is ordinary, and PR #130 reports that before it the menu opened behind the dialog, so it has not worked there yet. Showing it means drawing the menu inside the page's dialog or in the top layer, which is a security design of its own, tracked in #131. Until then the note covers it.
 - A person who uses a tool that puts a filter on every page, which PR #130 says some dark mode extensions do, gets no inline menu on any site and fills from the toolbar popup. Design accepts that cost for the rule.
-- Showing a non-default port in the match label, listed as optional in PR #130, is not decided.
+- Showing a non-default port in the match label, listed as optional in PR #130, is decided in "After the review of the boundary build": it is required.
 
-Not reviewed in a running build for these changes: Firefox, the real toolbar popup over the page prompt, a screen reader.
+Not reviewed in a running build for these changes: Firefox, a screen reader. The real toolbar popup over the page prompt was looked at in the second review.
+
+## After the review of the boundary build
+
+Found in the running build from PR #130 at 22c785b: Chromium 157, headless in light and dark, a scratch profile and a test vault. The toolbar popup was driven as its own target, and once in a headed window on a private display. Paths are under `extension/` unless they start with `shared/`. Nothing here changes a security rule from #126, #127 or #128.
+
+The three decisions are in the build as written above: the locked prompt and its sentence, "Save this login?" and "Update saved password?" after unlock with nothing written, the three popup notices, the note under the field with a popover open, with a filter on `<html>` and inside a modal dialog, and rows that do not react for the first moment.
+
+Answers to the six questions PR #130 left for design:
+
+| Question | Answer | Reason |
+| --- | --- | --- |
+| The popup's New login still shows a "saved" notice with Undo | Stays. See "New login, saved". | It confirms a save the person asked for. |
+| The settling look does not know about a move of the menu | To change, #141. Not a reason to hold PR #130. | A press on a row 150 ms after a 40 pixel scroll filled nothing, closed the menu and left focus on the page body, while the row had its focus ring. The refusal is the rule; the look has to say it. |
+| The popup closing itself after unlock is not tested | The behaviour is accepted as built. A test and the focus that follows are in #143. | From the prompt's "Unlock to save" the popup closed 0.2 seconds after Enter and the page read "Save this login?". Opened from the toolbar it stayed open with its notice. Headed, the open popup covers about two thirds of the page prompt, so it has to close. |
+| The wait is 500 ms from the visibility observer's first report | Accepted. | Measured from the menu becoming visible to picks counting: 0.57 to 0.59 seconds in ten runs. The 500 ms are security's minimum and the rest is the observer's own delay. The look needs no change for it. |
+| A prompt frame of one fixed height | Not wanted. The frame keeps the height of its state. | At 320 pixels wide the states are 243 (locked), 332 (Save, one vault), 298 (Update) and 127 (Saved) pixels tall. One height for all leaves 205 pixels of empty card under "Saved", or an unseen area that takes presses meant for the page. If engineering needs the state hidden from the page's geometry, that is a security decision, and design then draws the states to one height. |
+| Showing a port in the match label | Required, not optional. The rule is below; the wording is #142. | With the port in the match, the build says "Set to fill on **bank.example** only. This tab is **bank.example**, so fill is off here" on another port, and "Fills on any address at 127.0.0.1." for a login that fills on one port. |
+
+The port rule: wherever the popup names the address a login fills on, and the port takes part in the match (exact address on, or the host is an IP address), a port that is not the default for the scheme is written with the host, as in `bank.example:8443`. A default port is never written. The tab's address is written the same way when it stands in the same sentence. A login for an IP address has no exact address switch, because it cannot be turned off; its detail says "Fills on **192.168.1.10:8080** only. A login for an IP address never fills on another address or port."
+
+Where the build and this file differ:
+
+1. `src/popup/popup.ts`, New login: the Website field starts with scheme and host only. On a tab at an IP address with a port the saved login does not fill on that tab, and its detail then reads "Set to fill on **127.0.0.1** only. This tab is **127.0.0.1**, so fill is off here". The field starts with the port too when it is not the default. This is the one change asked for in PR #130 itself: the list response carries the tab's port and the field's first value includes it.
+2. `src/content/index.ts`, the note: it keeps its place in the window when the page scrolls, while the field and the marker move. It is placed again in the scroll and resize handler that places the marker and the menu. #141.
+3. `src/content/index.ts`, the note: Escape removes it while focus is in the field, not while focus is on the marker. It has to go in both cases. #141.
+4. `src/content/index.ts` (`fill`): a refused pick closes the menu with no note and no focus. See the second row of the table. #141.
+5. `src/frames/save-prompt.ts`: when the popup has closed after unlock, focus inside the prompt is on its body, not on the title. A repeated Enter still cannot confirm. #143.
+
+Also seen, and not caused by PR #130: in a headed Chromium with a new profile the browser's own "Save password?" bubble opens over the top right of the page and covers all but about 130 pixels of the Obsidian prompt. What to do about it is a maintainer's decision, #144.
+
+Not reviewed in a running build: Firefox, a screen reader, more than one vault, a note for a field at the bottom edge of the window.
+
+## After the review of the capture rules
+
+Found in the running build from PR #130 at a10ac78, beside a build of main's extension at fec7507: Chromium 157, headless, light and dark, a scratch profile and the test vault. The popup was opened as a tab of its own at its 360 pixel width. Paths are under `extension/` unless they start with `shared/`. Nothing here loosens a rule from #126 or #128. Items marked "Security review" stand once engineering accepts them.
+
+What each build did with the same page and the same typing, vault unlocked:
+
+| Sign-in | main | PR #130 |
+| --- | --- | --- |
+| Password typed while hidden, submit clicked | Save prompt | Save prompt |
+| Typed hidden, shown and hidden again without typing | Save prompt | Save prompt |
+| Typed while shown, hidden again before submit | Save prompt | nothing |
+| All but the last character typed hidden, the last one typed while shown | Save prompt | nothing |
+| Typed while shown and still shown at submit | nothing | nothing |
+| Click on a `<button type="button">` outside a form | Save prompt | nothing |
+| Click on a `[role=button]` | Save prompt | nothing |
+| Click on a `<button type="button">` inside a form | Save prompt | nothing |
+| Enter in the password field, no form | Save prompt | Save prompt |
+| Enter in the username field, no form | Save prompt | nothing |
+| New site, username put there by the site, password typed | Save prompt with the username | Save prompt with no Username row |
+| Saved login, username put there by the site, saved password typed | nothing | "Save this login?" with no Username row |
+| Saved login, username put there by the site, changed password typed | "Update saved password?" | "Save this login?" with no Username row |
+| Saved login, password-only step, saved password typed | "Save this login?" | "Save this login?" |
+| Same-site frame: click in the field | marker, and the menu on a press | no marker, no menu, no note |
+| Same-site frame: pick the suggested login in the popup | "Could not fill on this page", fields empty | the same |
+| Same-site frame: login typed and submitted in the frame | Save prompt on the page | Save prompt on the page |
+
+A login saved from the prompt with no Username row has no username anywhere: the list shows the site under its name, the detail has Password and Website only, and the inline menu row has one line. A pick fills the password and leaves the username field alone. The extension cannot edit a saved login, so the username cannot be added later.
+
+From the code, not run: a username picked from the browser's own suggestion list, or filled by the browser, is read as empty in the same way, and a password the browser or another extension filled gets no prompt.
+
+Asked for in PR #130 itself:
+
+1. `src/frames/save-prompt.ts` (`saveBody`): the Username row leaves the `dl`. A field goes under Name: `div.field` with `label.field__label` "Username or email", `input.input.ident#username` (`type="text"`, `autocomplete="off"`, `autocapitalize="off"`, `spellcheck="false"`, value from the view) and, only when that value is empty, `p.field__hint.t-label#username-hint` with the sentence from "Save prompt, username", named by the input's `aria-describedby`. No `autofocus`. The label is the one the popup's New login uses. Rendered in the build in both themes through a patch that is not part of any PR: the hint takes two lines, and the prompt is 337 pixels tall with a username and 381 without.
+2. `src/shared/messages.ts`, `src/background/index.ts`, `src/background/prompts.ts` (`save`): `prompt:save` carries the field's value, trimmed and cut at 256 characters like the title. `save` puts it on the waiting login and runs `classify` again before writing. "save" stores it. "update" writes nothing and refreshes the prompt, which then reads "Update saved password?" with focus on its title. "saved" writes nothing and closes the prompt. Security review: the value is typed in the extension's own frame, like Name. Update still needs its own press.
+3. `src/background/prompts.ts` (`classify`): when the username is empty, a login from `candidates` that fills here and whose password equals the captured one is the match, and the state is "saved". A login with no password is skipped (#163). With no such login the state is "save". Security review: no prompt then tells the page that the password the person just typed there is saved for the site. With a typed username the page can see the same today.
+4. `src/settings/settings.ts`, the description of "Offer to save and update logins": the three sentences from "Settings, saving logins".
+5. The description of PR #130 says the toolbar popup still fills inside a same-site frame. In the build it does not. The description says what the build does.
+
+If engineering rules item 3 out, that goes into an ADR and items 1 and 2 carry the case alone: the person is then asked to save a login they already have, and types its username to reach "Update saved password?".
+
+Left for later:
+
+- The popup says why a sign-in got no offer: #188.
+- Whether a click on a button outside a form can count: #189, a joint decision.
+- Filling a login inside a frame from the popup, a refusal that stays on screen, and a failure that is not drawn in the success colour: #190. In the build "Could not fill on this page" replaces the username for 1.5 seconds in `--color-status-success-fg`.
+
+Not reviewed in a running build: Firefox, a screen reader, the real toolbar popup over the page, the browser's own autofill and suggestion list, more than one vault, a cross-site frame.
+
+## After the review of the prompt states
+
+Found in the running build from PR #130 at 9349217: Chromium 157, headless, light and dark, a scratch profile and the test vault. The popup was opened as a tab of its own at its 360 pixel width. Paths are under `extension/` unless they start with `shared/`. The fixed size of the frame, what picks the prompt and the drop rule are engineering's and are not changed here. Items marked "Security review" stand once engineering accepts them.
+
+This section replaces the answer "A prompt frame of one fixed height: not wanted" in "After the review of the boundary build". Engineering needs the state hidden from the page's geometry, and that row said design would then draw the states to one height.
+
+Inside the 400 pixel frame the card is 398 pixels tall and the title bar 41. The build draws the content from the top:
+
+| State | Content ends at | Empty card under it |
+| --- | --- | --- |
+| Saved | 126 | 273 |
+| Already saved | 146 | 253 |
+| Not asking | 226 | 173 |
+| Locked | 242 | 157 |
+| Update, one login | 297 | 102 |
+| Save, username read | 336 | 63 |
+| Save, username empty | 380 | 19 |
+| Update, two logins | 385 | 14 |
+
+`#prompt` scrolls as a whole, title bar and buttons included. Nothing in the test vault is tall enough to show it. From the measured heights, not run: a third login adds 50 pixels and puts Not now and Update almost wholly below the fold, and Save with an empty username and a vault picker is 21 pixels taller than the card.
+
+The several-logins list, run from the keyboard: Tab goes More options, Dismiss, the first login (focused, not chosen), Show password, Not now, and skips Update while it is unavailable. Arrow Down moved to the second login and chose it. After a choice Update is the last stop. A whole row takes a press, 294 by 46 pixels. The accessibility tree, read from the build with no screen reader run, has the group "Login to update", two radio buttons named by name and username, and the button "Update" as disabled with no description.
+
+A second account: with one login saved for `bank.example`, a sign-in there with another username typed by hand shows "Update saved password?" for **Example Bank**, `alice@bank.example`, with Not now and Update.
+
+Asked for in PR #130 itself:
+
+1. `src/frames/save-prompt.ts`: each state returns one element with the class `inpage__state`, the `form` for Save and Update and a `div` for the rest, with exactly two children: `div.inpage__body` and `div.inpage__actions`. The lines that sat under the buttons in Locked and Not asking move into the body. `role="status"` moves from the wrapper to the body, and in Saved to the sentence, so the buttons are not read as part of the status. Saved has Undo and Close in the bar, Close calling `dismiss`, and `button.link-btn` "Open item" in a `p` under the sentence when the popup can be opened.
+2. `src/pages/app.css`: `#prompt` is `display: flex; flex-direction: column; height: 100vh;` and no longer scrolls.
+3. `shared/extension.css`, after `.inpage__actions .btn`:
+
+   ```css
+   .inpage__state { display: flex; flex: 1; flex-direction: column; min-height: 0; }
+   .inpage__state > .inpage__body { flex: 1; min-height: 0; overflow-y: auto; scrollbar-width: thin; }
+   .inpage__state > .inpage__actions { flex: none; padding: var(--space-8) var(--space-12); border-top: 1px solid var(--color-border-default); }
+   ```
+
+4. `src/frames/save-prompt.ts` (`updateBody`): after the login row or the list and before the password, `p.t-label` holding `button.link-btn` "Save as a new login instead". For several logins the sentence loses "Choose the one to update." and the legend becomes "Choose the login to update", so that two logins and the link fit the body without scrolling.
+5. `src/shared/messages.ts`, `src/background/index.ts`, `src/background/prompts.ts`: the link sends `prompt:as-new` with the token. For an entry of that tab in the state "update", with the vault unlocked, the state becomes "save", the target and the choices are cleared and the prompt is refreshed. Nothing is written. Security review: the switch is a press inside the extension's frame, the frame keeps its size and place, and no value from the page takes part.
+
+Rendered in the build in both themes through a patch that is not part of any PR:
+
+- Every state has a title bar of 41 pixels, a body of 312 and an action bar of 45, in a frame of 320 by 400.
+- Save with an empty username and Update with two logins and the link fit with nothing scrolling. The second is exactly 312 pixels, so a site name long enough to wrap the sentence onto a third line scrolls the body.
+- With three logins the body scrolls, 397 pixels of content in 312, and the title bar, Not now and Update stay in place.
+- The Tab order of Update is More options, Dismiss, the list, Save as a new login instead, Show password, Not now, Update. Saved: Dismiss, Open item, Undo, Close.
+- From a second account the link gave "Save this login?" with `second@bank.example` in the field and focus on the title.
+- A double-click on Save left the login in the vault and the prompt closed.
+- "Login not saved", after its five minutes, has both of its lines in the body and Close in the bar.
+
+Not run: more than one vault. From the heights, Save with an empty username and the vault picker is 26 pixels taller than the body and scrolls, with Not now and Save in view.
+
+Accepted as built: "Already saved" with its sentence and Close; the list with none chosen and Update unavailable until a choice; nothing drawn for a dropped value.
+
+Left for later:
+
+- The popup notice after an unlock with several logins waiting reads "**team.example** is already saved with a different password. Nothing was changed. The page now asks whether to update it." It becomes "The password you just used on **team.example** is different from each saved login. Nothing was changed. The page now asks which one to update.": #192.
+- "Update" takes the legend as its description while nothing is chosen, and stays reachable so that a press on it leads to the list: #193.
+- How long "Saved" stays at 320 by 400, which is engineering's ruling because the page sees when the frame goes, and the login row in "Saved" and "Already saved": #194.
+
+Not reviewed in a running build: Firefox, a screen reader, more than one vault, the real toolbar popup over the page.
 
 ## Wording that must stay true
 
@@ -169,7 +327,12 @@ Engineering confirms each of these before it ships, or the wording changes:
 - "This version does not sync. Changes made with the command-line tool do not reach the browser's copy."
 - "Nothing is saved until you confirm it on the page." and "Nothing is saved until you confirm here."
 - "Obsidian is not showing its menu because this page could hide or alter it." Every cause of a refused menu has to fit these words.
-- "To fill, use the Obsidian button in your browser toolbar." PR #130 reports that the popup still fills on these pages; design did not run it.
+- "To fill, use the Obsidian button in your browser toolbar." Run at a10ac78 on a plain page: the pick in the popup filled both fields. Not run with a popover open or an effect on the page. Inside a frame the popup does not fill, so the sentence is never shown there.
+- "Obsidian only reads a username you type or paste on the page." A username Obsidian filled is not read from the page. Since 9349217 text dragged into the field does not count, and the line never said it did.
+- "Some sign-ins get no prompt, for example when the browser filled the password or it was typed while shown." and "Save those with New login in the toolbar popup."
+- "**Example Bank** is already saved with this password. Nothing was changed." The login named is the one whose password matched.
+- "Save as a new login instead" The Save it leads to adds a login and leaves every saved login as it was.
+- "Fills on **bank.example:8443** only." and "A login for an IP address never fills on another address or port." Design read both off `fillsOn` in PR #130.
 
 ## Known limit
 
