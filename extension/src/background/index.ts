@@ -40,6 +40,7 @@ function pageFrame(sender: chrome.runtime.MessageSender): { tabId: number; frame
   const tab = sender.tab;
   if (sender.id !== chrome.runtime.id || !url || !tab?.id || tab.id < 0 || sender.frameId === undefined || !tab.url) return null;
   if (url.startsWith(extensionPage(""))) return null;
+  if (!sender.origin || sender.origin === "null" || sender.origin !== new URL(url).origin) return null;
   return { tabId: tab.id, frameId: sender.frameId, url, topUrl: tab.url };
 }
 

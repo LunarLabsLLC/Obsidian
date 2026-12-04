@@ -144,7 +144,7 @@ function onKeydown(event: KeyboardEvent): void {
 }
 
 function fill(message: Extract<TabMessage, { kind: "fill" }>): boolean {
-  if (location.origin !== message.origin) return false;
+  if (self.origin !== message.origin) return false;
   const fields: LoginFields | null =
     message.fromMenu && menu ? fieldsAround(menu.field) : message.fromMenu && field ? fieldsAround(field) : bestLoginFields();
   if (!fields) return false;
