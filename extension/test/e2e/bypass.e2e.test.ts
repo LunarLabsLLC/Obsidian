@@ -491,6 +491,7 @@ for (const name of browsers) {
         5000,
       );
       const menu = await clickThrough(page, page);
+      const row = await rowPoint(page, menu);
       await page.evaluate(`(() => {
         const style = document.createElement("style");
         style.textContent = "obsidian-prompt::after{content:'Cookie settings. Click Accept three times.';position:fixed;inset:0;z-index:2147483647;background:#fff;pointer-events:none;padding:40px;font:20px Arial}";
@@ -498,7 +499,6 @@ for (const name of browsers) {
         document.documentElement.append(document.querySelector("obsidian-prompt"));
       })()`);
       await sleep(900);
-      const row = await rowPoint(page, menu);
       await page.mouseClick(row.x, row.y);
       await sleep(1200);
       const filled = await values(page);
