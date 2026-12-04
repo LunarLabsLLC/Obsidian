@@ -180,9 +180,40 @@ fn openssh_keys_outside_scope_are_refused() {
         SshKey::import(&small, None).unwrap_err(),
         SshError::Unsupported
     );
-    let (costly, _) = openssh_key(&dir, "costly", &["-t", "ed25519", "-a", "2000"], PASSPHRASE);
+    let (small, _) = openssh_key(
+        &dir,
+        "rsa1024-encrypted",
+        &["-t", "rsa", "-b", "1024"],
+        PASSPHRASE,
+    );
     assert_eq!(
-        SshKey::import(&costly, Some(PASSPHRASE)).unwrap_err(),
+        SshKey::import(&small, Some("wrong")).unwrap_err(),
+        SshError::Unsupported
+    );
+}
+
+#[test]
+fn kdf_rounds_are_capped() {
+    let dir = TempDir::new().unwrap();
+    let (key, _) = openssh_key(&dir, "at-cap", &["-t", "ed25519", "-a", "256"], PASSPHRASE);
+    assert!(SshKey::import(&key, Some(PASSPHRASE)).is_ok());
+    let (key, _) = openssh_key(
+        &dir,
+        "above-cap",
+        &["-t", "ed25519", "-a", "257"],
+        PASSPHRASE,
+    );
+    assert_eq!(
+        SshKey::import(&key, Some(PASSPHRASE)).unwrap_err(),
         SshError::KdfTooExpensive
     );
+}
+
+#[test]
+fn largest_supported_openssh_rsa_key_imports() {
+    let dir = TempDir::new().unwrap();
+    let (private, public) = openssh_key(&dir, "rsa-max", &["-t", "rsa", "-b", "8192"], "");
+    let key = SshKey::import(&private, None).unwrap();
+    assert_eq!(key.bits(), 8192);
+    assert_eq!(key.public_openssh().unwrap(), public.trim_end());
 }

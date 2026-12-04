@@ -3,14 +3,15 @@ use std::fmt;
 use ed25519_dalek::SigningKey;
 use ssh_key::private::{Ed25519Keypair, Ed25519PrivateKey, KeypairData};
 use ssh_key::public::{Ed25519PublicKey, KeyData};
-use ssh_key::rand_core::OsRng;
-use ssh_key::{HashAlg, Kdf, LineEnding, PrivateKey};
+use ssh_key::{Cipher, HashAlg, Kdf, LineEnding, PrivateKey};
 use zeroize::Zeroizing;
 
 use crate::{KeyType, NewKey, SshError, rsa_key};
 
 pub const MAX_OPENSSH_LEN: usize = 16 * 1024;
-pub const MAX_KDF_ROUNDS: u32 = 1024;
+pub const MAX_KDF_ROUNDS: u32 = 256;
+const EXPORT_KDF_ROUNDS: u32 = 16;
+const EXPORT_SALT_LEN: usize = 16;
 
 pub struct SshKey {
     key: PrivateKey,
@@ -40,11 +41,12 @@ impl SshKey {
             }
             _ => SshError::Malformed,
         })?;
-        if !matches!(
-            key.public_key().key_data(),
-            KeyData::Ed25519(_) | KeyData::Rsa(_)
-        ) {
-            return Err(SshError::Unsupported);
+        match key.public_key().key_data() {
+            KeyData::Ed25519(_) => {}
+            KeyData::Rsa(public) => {
+                rsa_key::checked_modulus(public)?;
+            }
+            _ => return Err(SshError::Unsupported),
         }
         if !key.is_encrypted() {
             return Self::from_key(key);
@@ -57,9 +59,12 @@ impl SshKey {
         }
         let key = key.decrypt(passphrase).map_err(|error| match error {
             ssh_key::Error::Crypto => SshError::WrongPassphrase,
-            _ => SshError::Malformed,
+            _ => SshError::Damaged,
         })?;
-        Self::from_key(key)
+        Self::from_key(key).map_err(|error| match error {
+            SshError::Malformed => SshError::Damaged,
+            other => other,
+        })
     }
 
     pub fn key_type(&self) -> KeyType {
@@ -89,8 +94,13 @@ impl SshKey {
         if passphrase.is_empty() {
             return Err(SshError::EmptyPassphrase);
         }
+        let kdf = Kdf::Bcrypt {
+            salt: obsidian_crypto::random_bytes::<EXPORT_SALT_LEN>()?.to_vec(),
+            rounds: EXPORT_KDF_ROUNDS,
+        };
+        let checkint = u32::from_le_bytes(obsidian_crypto::random_bytes()?);
         self.key
-            .encrypt(&mut OsRng, passphrase)
+            .encrypt_with(Cipher::Aes256Ctr, kdf, checkint, passphrase)
             .and_then(|encrypted| encrypted.to_openssh(LineEnding::LF))
             .map_err(|_| SshError::Encoding)
     }

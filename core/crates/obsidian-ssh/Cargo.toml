@@ -10,7 +10,7 @@ obsidian-crypto = { version = "0.0.0", path = "../obsidian-crypto" }
 ed25519-dalek = { version = "3.0.0", default-features = false, features = ["zeroize", "fast"] }
 getrandom = { version = "0.4.3", features = ["sys_rng"] }
 rsa = { version = "0.10.0", default-features = false }
-ssh-key = { version = "0.6.7", default-features = false, features = ["std", "encryption", "getrandom"] }
+ssh-key = { version = "0.6.7", default-features = false, features = ["std", "encryption"] }
 thiserror = "2.0.21"
 zeroize = "1.9.2"
 

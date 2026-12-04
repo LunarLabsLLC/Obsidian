@@ -30,25 +30,39 @@ pub(crate) fn generate(bits: usize) -> Result<KeypairData, SshError> {
     }))
 }
 
-pub(crate) fn validate(pair: &RsaKeypair) -> Result<u32, SshError> {
-    let n = BoxedUint::from_be_slice_vartime(positive(&pair.public.n)?);
-    let bits = n.bit_width();
-    if !(MIN_RSA_BITS..=MAX_RSA_BITS).contains(&bits) {
+pub(crate) fn checked_modulus(public: &RsaPublicKey) -> Result<BoxedUint, SshError> {
+    let n = BoxedUint::from_be_slice_vartime(positive(&public.n)?);
+    if !(MIN_RSA_BITS..=MAX_RSA_BITS).contains(&n.bit_width()) {
         return Err(SshError::Unsupported);
     }
-    let precision = n.bits_precision();
-    let secret = |value: &Mpint| {
-        BoxedUint::from_be_slice(positive(value)?, precision).map_err(|_| SshError::Malformed)
-    };
+    Ok(n)
+}
+
+pub(crate) fn validate(pair: &RsaKeypair) -> Result<u32, SshError> {
+    let n = checked_modulus(&pair.public)?;
+    let bits = n.bit_width();
+    let half = bits.div_ceil(2);
     let e = BoxedUint::from_be_slice_vartime(positive(&pair.public.e)?);
-    let primes = vec![secret(&pair.private.p)?, secret(&pair.private.q)?];
-    let key = PrivateKey::from_components(n, e, secret(&pair.private.d)?, primes)
+    let mut p = secret(&pair.private.p, half)?;
+    let mut q = secret(&pair.private.q, half)?;
+    let mut d = secret(&pair.private.d, bits)?;
+    let iqmp = secret(&pair.private.iqmp, half)?;
+    let key = PrivateKey::from_components(n, e, take(&mut d), vec![take(&mut p), take(&mut q)])
         .map_err(|_| SshError::Malformed)?;
-    let iqmp = Zeroizing::new(secret(&pair.private.iqmp)?);
     match key.crt_coefficient().map(Zeroizing::new) {
         Some(expected) if *expected == *iqmp => Ok(bits),
         _ => Err(SshError::Malformed),
     }
+}
+
+fn secret(value: &Mpint, precision: u32) -> Result<Zeroizing<BoxedUint>, SshError> {
+    BoxedUint::from_be_slice(positive(value)?, precision)
+        .map(Zeroizing::new)
+        .map_err(|_| SshError::Malformed)
+}
+
+fn take(value: &mut Zeroizing<BoxedUint>) -> BoxedUint {
+    std::mem::replace(value, BoxedUint::zero())
 }
 
 fn to_mpint(value: &BoxedUint) -> Result<Mpint, SshError> {

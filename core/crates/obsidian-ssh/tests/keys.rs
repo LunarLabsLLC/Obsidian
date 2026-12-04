@@ -1,8 +1,9 @@
 use std::sync::OnceLock;
 
 use obsidian_ssh::{Advisory, KeyType, MAX_OPENSSH_LEN, NewKey, SshError, SshKey};
-use ssh_key::private::{Ed25519Keypair, KeypairData, RsaKeypair};
-use ssh_key::{LineEnding, PrivateKey};
+use ssh_key::private::{Ed25519Keypair, KeypairData, RsaKeypair, RsaPrivateKey};
+use ssh_key::public::RsaPublicKey;
+use ssh_key::{Cipher, Kdf, LineEnding, Mpint, PrivateKey};
 
 const KIND: &str = "PRIVATE KEY";
 
@@ -138,7 +139,6 @@ fn malformed_input_is_rejected() {
         &body[1][..20],
         body[body.len() - 1]
     );
-    let oversized = "A".repeat(MAX_OPENSSH_LEN + 1);
     let armored = |label: &str, body: &str| {
         format!("-----BEGIN {label} {KIND}-----\n{body}-----END {label} {KIND}-----\n")
     };
@@ -149,7 +149,6 @@ fn malformed_input_is_rejected() {
         &armored("OPENSSH", "!!!!\n"),
         &armored("RSA", "AAAA\n"),
         &truncated,
-        &oversized,
         &valid.replace("BEGIN OPENSSH", "BEGIN OPENSSL"),
     ] {
         assert_eq!(
@@ -183,11 +182,22 @@ fn flipped_bytes_never_import_as_a_different_key() {
 }
 
 fn reencode(data: KeypairData) -> String {
-    PrivateKey::new(data, "")
-        .unwrap()
-        .to_openssh(LineEnding::LF)
-        .unwrap()
-        .to_string()
+    openssh(&PrivateKey::new(data, "").unwrap())
+}
+
+fn openssh(key: &PrivateKey) -> String {
+    key.to_openssh(LineEnding::LF).unwrap().to_string()
+}
+
+fn encrypted(key: &PrivateKey) -> String {
+    let kdf = Kdf::Bcrypt {
+        salt: vec![7; 16],
+        rounds: 16,
+    };
+    openssh(
+        &key.encrypt_with(Cipher::Aes256Ctr, kdf, 1, "passphrase")
+            .unwrap(),
+    )
 }
 
 fn parsed(key: &SshKey) -> PrivateKey {
@@ -228,4 +238,88 @@ fn ed25519_key_with_a_foreign_public_half_is_rejected() {
         SshKey::import(&reencode(KeypairData::Ed25519(mixed)), None).unwrap_err(),
         SshError::Malformed
     );
+}
+
+#[test]
+fn oversized_input_is_rejected_even_when_valid() {
+    let key = SshKey::generate(NewKey::Ed25519, &"a".repeat(MAX_OPENSSH_LEN)).unwrap();
+    let exported = key.private_openssh_unencrypted().unwrap();
+    assert!(exported.len() > MAX_OPENSSH_LEN);
+    assert_eq!(
+        SshKey::import(&exported, None).unwrap_err(),
+        SshError::Malformed
+    );
+}
+
+#[test]
+fn imported_comments_with_control_characters_are_rejected() {
+    let data = parsed(&SshKey::generate(NewKey::Ed25519, "").unwrap())
+        .key_data()
+        .clone();
+    let plain = PrivateKey::new(data.clone(), "line\nbreak").unwrap();
+    assert_eq!(
+        SshKey::import(&openssh(&plain), None).unwrap_err(),
+        SshError::InvalidComment
+    );
+    let escape = PrivateKey::new(data, "\u{1b}[2Jcleared").unwrap();
+    assert_eq!(
+        SshKey::import(&encrypted(&escape), Some("passphrase")).unwrap_err(),
+        SshError::InvalidComment
+    );
+}
+
+#[test]
+fn damaged_key_inside_a_decrypted_file_is_reported_as_damaged() {
+    let first = parsed(&SshKey::generate(NewKey::Ed25519, "").unwrap());
+    let second = parsed(&SshKey::generate(NewKey::Ed25519, "").unwrap());
+    let mixed = Ed25519Keypair {
+        public: second.key_data().ed25519().unwrap().public,
+        private: first.key_data().ed25519().unwrap().private.clone(),
+    };
+    let file = encrypted(&PrivateKey::new(KeypairData::Ed25519(mixed), "").unwrap());
+    assert_eq!(
+        SshKey::import(&file, Some("passphrase")).unwrap_err(),
+        SshError::Damaged
+    );
+    assert_eq!(
+        SshKey::import(&file, Some("wrong")).unwrap_err(),
+        SshError::WrongPassphrase
+    );
+}
+
+fn rsa_with_modulus_bytes(len: usize) -> PrivateKey {
+    let small = Mpint::from_positive_bytes(&[3]).unwrap();
+    let pair = RsaKeypair {
+        public: RsaPublicKey {
+            e: Mpint::from_positive_bytes(&[1, 0, 1]).unwrap(),
+            n: Mpint::from_positive_bytes(&vec![0xff; len]).unwrap(),
+        },
+        private: RsaPrivateKey {
+            d: small.clone(),
+            iqmp: small.clone(),
+            p: small.clone(),
+            q: small,
+        },
+    };
+    PrivateKey::new(KeypairData::Rsa(pair), "").unwrap()
+}
+
+#[test]
+fn rsa_size_limits_apply_before_any_passphrase_work() {
+    let at_limit = rsa_with_modulus_bytes(1024);
+    assert_eq!(
+        SshKey::import(&openssh(&at_limit), None).unwrap_err(),
+        SshError::Malformed
+    );
+    let above_limit = rsa_with_modulus_bytes(1025);
+    assert_eq!(
+        SshKey::import(&openssh(&above_limit), None).unwrap_err(),
+        SshError::Unsupported
+    );
+    for passphrase in [None, Some("wrong"), Some("passphrase")] {
+        assert_eq!(
+            SshKey::import(&encrypted(&above_limit), passphrase).unwrap_err(),
+            SshError::Unsupported
+        );
+    }
 }

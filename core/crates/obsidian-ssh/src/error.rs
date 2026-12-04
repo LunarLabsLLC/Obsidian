@@ -14,6 +14,8 @@ pub enum SshError {
     PassphraseRequired,
     #[error("the passphrase is wrong")]
     WrongPassphrase,
+    #[error("the key decrypted but its contents are damaged")]
+    Damaged,
     #[error("the passphrase is empty")]
     EmptyPassphrase,
     #[error("the key's passphrase work factor is above the supported limit")]
