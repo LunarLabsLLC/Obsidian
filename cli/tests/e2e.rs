@@ -1904,13 +1904,27 @@ fn linked_device_lifecycle(server: &Server) {
     assert_eq!(entry["joined"], "pairing");
     assert!(entry["revoked"].is_null());
 
-    let revoked = a.json(
-        &["--password-stdin", "device", "revoke", &paired[..8]],
-        &format!("{PASSWORD}\n{recovery_key}\n"),
+    let (revoked, replacement) = revoked_off_a_terminal(
+        &a,
+        &a.run(
+            &[
+                "--json",
+                "--password-stdin",
+                "device",
+                "revoke",
+                &paired[..8],
+            ],
+            &format!("{PASSWORD}\n"),
+        ),
     );
     assert_eq!(revoked["revoked"], paired.as_str());
     assert_eq!(revoked["copies_erased"], false);
-    let replacement = revoked["recovery_key"].as_str().unwrap();
+    assert!(
+        revoked["error"]
+            .as_str()
+            .unwrap()
+            .contains("old Recovery Key")
+    );
     assert_ne!(replacement, recovery_key);
     let refused = b.run(&["--password-stdin", "sync"], &format!("{PASSWORD}\n"));
     assert!(!refused.status.success());
@@ -2089,6 +2103,28 @@ fn recover(home: &Home, server: &Server, recovery_key: &str, password: &str) -> 
         ],
         &format!("{recovery_key}\n{password}\n"),
     )
+}
+
+fn revoked_off_a_terminal(home: &Home, output: &Output) -> (serde_json::Value, String) {
+    assert!(!output.status.success());
+    let reply: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert!(
+        reply["error"]
+            .as_str()
+            .unwrap()
+            .contains("run `obsidian account recovery-kit`"),
+        "{reply}"
+    );
+    assert!(reply["recovery_key"].is_null());
+    let kit = home.json(
+        &["--password-stdin", "account", "recovery-kit"],
+        &format!("{PASSWORD}\n"),
+    );
+    let replacement = kit["recovery_key"].as_str().unwrap().to_owned();
+    assert!(!String::from_utf8_lossy(&output.stdout).contains(&replacement));
+    assert!(!String::from_utf8_lossy(&output.stderr).contains(&replacement));
+    assert!(home.confirm_kit(&replacement).status.success());
+    (reply, replacement)
 }
 
 fn stdout_json(output: &Output) -> serde_json::Value {
@@ -2294,7 +2330,7 @@ fn linked_attachments(server: &Server) {
         &format!("{PASSWORD}\n{recovery_key}\n"),
         &[("OBSIDIAN_TEST_STOP_AFTER_PARTS", "1")],
     );
-    let interrupted = stdout_json(&interrupted);
+    let (interrupted, _) = revoked_off_a_terminal(&a, &interrupted);
     assert_eq!(interrupted["copies_erased"], false);
     assert_eq!(interrupted["attachments"]["resealed"], 0);
     assert!(interrupted["attachments"]["error"].is_string());
@@ -3026,12 +3062,15 @@ fn a_reseal_survives_a_second_device_sweep_between_swap_and_sync() {
         .to_owned();
     c.with_password(&["sync"], "");
 
-    let revoked = stdout_json(&a.run_in(
-        &std::env::current_dir().unwrap(),
-        &["--json", "--password-stdin", "device", "revoke", &device_b],
-        &format!("{PASSWORD}\n{recovery_key}\n"),
-        &[("OBSIDIAN_TEST_FAIL_SYNC_AFTER_SWAPS", "1")],
-    ));
+    let (revoked, _) = revoked_off_a_terminal(
+        &a,
+        &a.run_in(
+            &std::env::current_dir().unwrap(),
+            &["--json", "--password-stdin", "device", "revoke", &device_b],
+            &format!("{PASSWORD}\n{recovery_key}\n"),
+            &[("OBSIDIAN_TEST_FAIL_SYNC_AFTER_SWAPS", "1")],
+        ),
+    );
     assert_eq!(revoked["attachments"]["resealed"], 0);
     assert!(revoked["attachments"]["error"].is_string());
     assert_parts(&server, 6);
@@ -3123,10 +3162,14 @@ fn revoking_setup(server: &Server) -> (Home, Home, String, String) {
 }
 
 fn revoke(a: &Home, device: &str, recovery_key: &str) -> serde_json::Value {
-    a.json(
-        &["--password-stdin", "device", "revoke", device],
-        &format!("{PASSWORD}\n{recovery_key}\n"),
-    )["attachments"]
+    revoked_off_a_terminal(
+        a,
+        &a.run(
+            &["--json", "--password-stdin", "device", "revoke", device],
+            &format!("{PASSWORD}\n{recovery_key}\n"),
+        ),
+    )
+    .0["attachments"]
         .clone()
 }
 

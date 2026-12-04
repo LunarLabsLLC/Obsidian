@@ -49,7 +49,12 @@ fn main() -> ExitCode {
         }
         Err(error) => {
             if cli.json {
-                println!("{}", json!({"error": error.to_string()}));
+                let mut body = match &error {
+                    CliError::Undelivered(_, details) => details.clone(),
+                    _ => json!({}),
+                };
+                body["error"] = json!(error.to_string());
+                println!("{body}");
             } else {
                 eprintln!("obsidian: {error}");
             }

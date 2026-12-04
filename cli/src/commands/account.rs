@@ -1,3 +1,5 @@
+use std::io::IsTerminal;
+
 use obsidian_account::{AccountId, SecretKey};
 use obsidian_crypto::RecoveryKey;
 use obsidian_sync::session::Session;
@@ -170,6 +172,10 @@ pub fn rotate_secret_key(
     })
 }
 
+const OLD_BACKUPS: &str = "Backups made before this revocation still open only with the old Recovery Key; the revoked device could have written such a file too, so restore one only if you know where it came from.";
+
+const REVOKED_KEY_HINT: &str = "Save the new Recovery Key, then confirm it with `obsidian account recovery-kit --confirm`; until then `obsidian account recovery-kit` shows it again.\n";
+
 pub fn rotate_keys(
     paths: &Paths,
     password: &str,
@@ -184,19 +190,16 @@ pub fn rotate_keys(
                 .map_err(|_| CliError::Invalid("that is not a Recovery Key".to_owned()))
         })
         .transpose()?;
-    let replacement = revoke.map(|_| RecoveryKey::generate()).transpose()?;
     let credential = AccountCredential {
         secret_key: &secret_key,
         password,
     };
     let mut store = unlock(paths, credential)?;
-    let recovery = match (&replacement, &entered) {
-        (Some(replacement), _) => RotationRecovery::Replace(replacement),
-        (None, Some(entered)) => RotationRecovery::Entered(entered),
-        (None, None) => RotationRecovery::None,
-    };
     let rotation = Rotation {
-        recovery,
+        recovery: match &entered {
+            Some(entered) => RotationRecovery::Entered(entered),
+            None => RotationRecovery::None,
+        },
         device_key: None,
         password: Some(RotationPassword::Account(credential)),
     };
@@ -220,15 +223,32 @@ pub fn rotate_keys(
     if let Some(device) = revoke {
         let resealed = super::attachment::reseal_linked(&mut store);
         let note = resealed.note(false);
-        let new_recovery_key = replacement.as_ref().map(|key| key.encode().to_string());
+        let mut details = json!({"revoked": super::hex(device.0), "epoch": epoch, "copies_erased": false, "attachments": resealed.json()});
+        if !std::io::stdout().is_terminal() {
+            return Err(CliError::Undelivered(
+                format!(
+                    "revoked device {} and replaced the Recovery Key, but the new key is shown only on a terminal; run `obsidian account recovery-kit` to see it. {OLD_BACKUPS}\n{note}",
+                    super::hex(device.0)
+                )
+                .trim_end()
+                .to_owned(),
+                details,
+            ));
+        }
+        let recovery_key = store
+            .pending_recovery_key()?
+            .ok_or(VaultError::NotFound)?
+            .encode();
+        details["recovery_key"] = json!(recovery_key.as_str());
         return Ok(Reply::new(
             format!(
-                "Revoked device {} and replaced the account keys. The server refuses it from now on and your other devices stop trusting it on their next sync.\n{note}Revocation cannot erase what that device already holds: items it synced and attachments it downloaded before stay readable on it. Change any password you think it exposed.\nThe Recovery Key was replaced too; the old one no longer opens this account. Save the new one now, it is not shown again: {}\n",
+                "Revoked device {} and replaced the account keys. The server refuses it from now on and your other devices stop trusting it on their next sync.\n{note}Revocation cannot erase what that device already holds: items it synced and attachments it downloaded before stay readable on it. Change any password you think it exposed.\n\nThe Recovery Key was replaced too; the old one no longer opens this account.\nNew Recovery Key  {}\n\n{OLD_BACKUPS}\n",
                 super::hex(device.0),
-                new_recovery_key.as_deref().unwrap_or_default()
+                recovery_key.as_str()
             ),
-            json!({"revoked": super::hex(device.0), "epoch": epoch, "copies_erased": false, "recovery_key": new_recovery_key, "attachments": resealed.json()}),
-        ));
+            details,
+        )
+        .with_hint(REVOKED_KEY_HINT));
     }
     Ok(Reply::new(
         if linked {
