@@ -303,9 +303,15 @@ async function onFrame(request: FrameRequest, sender: chrome.runtime.MessageSend
       case "frame:height":
         return prompts.view(request.token, tabId) ? resizeFrame(tabId, 0, request) : null;
       case "prompt:save":
-        return prompts.save(request.token, tabId, String(request.title).slice(0, 256), String(request.vault));
+        return prompts.save(
+          request.token,
+          tabId,
+          String(request.title).slice(0, 256),
+          String(request.username).trim().slice(0, 256),
+          String(request.vault),
+        );
       case "prompt:update":
-        return prompts.update(request.token, tabId);
+        return prompts.update(request.token, tabId, Number.isInteger(request.choice) ? request.choice : null);
       case "prompt:undo":
         return prompts.undo(request.token, tabId);
       case "prompt:dismiss":

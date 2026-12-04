@@ -182,7 +182,7 @@ for (const name of browsers) {
       await page.click("#go");
       const prompt = await page.frame("save-prompt.html");
       await prompt.waitForSelector("#title");
-      expect(await prompt.evaluate<string>("document.getElementById('title').textContent")).toBe("Save this login?");
+      expect(await prompt.evaluate<string>("document.getElementById('title').textContent")).toBe("Update saved password?");
       expect(
         await until(
           () => prompt.evaluate<number>("innerHeight"),

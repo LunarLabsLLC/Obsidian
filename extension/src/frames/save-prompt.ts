@@ -64,6 +64,16 @@ const actions = (primary: HTMLElement | null, secondary = "Not now") =>
 function saveBody(view: PromptView): HTMLElement {
   let vault = view.vaults[0];
   const name = h("input", { class: "input", id: "name", type: "text", value: view.title, autocomplete: "off" });
+  const username = h("input", {
+    class: "input ident",
+    id: "username",
+    type: "text",
+    value: view.username,
+    autocomplete: "off",
+    autocapitalize: "off",
+    spellcheck: "false",
+    "aria-describedby": view.username ? null : "username-hint",
+  });
   const picker = h("button", { type: "button", class: "btn btn--start", id: "vault", "aria-haspopup": "menu", "aria-expanded": "false" });
   const paint = () =>
     picker.replaceChildren(h("span", { class: "grow", text: `Save to ${vault?.name ?? ""}` }), icon("chevron.updown", 14));
@@ -90,23 +100,59 @@ function saveBody(view: PromptView): HTMLElement {
       onsubmit: async (event: SubmitEvent) => {
         event.preventDefault();
         savedTitle = name.value.trim() || view.host;
-        await ask({ kind: "prompt:save", token, title: savedTitle, vault: vault?.id ?? "" });
+        await ask({ kind: "prompt:save", token, title: savedTitle, username: username.value, vault: vault?.id ?? "" });
       },
     },
     h("div", { class: "field" }, h("label", { class: "field__label", for: "name", text: "Name" }), name),
     h(
-      "dl",
-      { class: "fields" },
-      view.username && plainRow("Username", view.username),
-      secretRow("Password", view.password),
-      plainRow("Website", view.host),
+      "div",
+      { class: "field" },
+      h("label", { class: "field__label", for: "username", text: "Username or email" }),
+      username,
+      !view.username &&
+        h("p", {
+          class: "field__hint t-label",
+          id: "username-hint",
+          text: "Obsidian only reads a username you type or paste on the page. Add it here to save it.",
+        }),
     ),
+    h("dl", { class: "fields" }, secretRow("Password", view.password), plainRow("Website", view.host)),
     view.vaults.length > 1 && picker,
     actions(h("button", { type: "submit", class: "btn btn--primary", text: "Save" })),
   );
 }
 
 function updateBody(view: PromptView): HTMLElement {
+  let choice: number | null = null;
+  const submit = h("button", { type: "submit", class: "btn btn--primary", text: "Update", disabled: view.choices.length > 0 });
+  const picker =
+    view.choices.length > 0 &&
+    h(
+      "fieldset",
+      { class: "stack stack--4" },
+      h("legend", { class: "field__label", text: "Login to update" }),
+      view.choices.map((login, index) =>
+        h(
+          "label",
+          { class: "option" },
+          h("input", {
+            class: "radio",
+            type: "radio",
+            name: "choice",
+            onchange: () => {
+              choice = index;
+              submit.disabled = false;
+            },
+          }),
+          h(
+            "span",
+            { class: "stack stack--2" },
+            h("span", { text: login.title }),
+            h("span", { class: "t-label c-secondary ident", text: login.username ?? "" }),
+          ),
+        ),
+      ),
+    );
   return h(
     "form",
     {
@@ -114,10 +160,17 @@ function updateBody(view: PromptView): HTMLElement {
       novalidate: true,
       onsubmit: async (event: SubmitEvent) => {
         event.preventDefault();
-        await ask({ kind: "prompt:update", token });
+        await ask({ kind: "prompt:update", token, choice });
       },
     },
-    h("p", null, "The password you just used on ", h("strong", { class: "ident", text: view.host }), " is different from the saved one."),
+    h(
+      "p",
+      null,
+      "The password you just used on ",
+      h("strong", { class: "ident", text: view.host }),
+      view.choices.length ? " is different from each saved login. Choose the one to update." : " is different from the saved one.",
+    ),
+    picker,
     view.item &&
       h(
         "div",
@@ -132,7 +185,7 @@ function updateBody(view: PromptView): HTMLElement {
       ),
     h("dl", { class: "fields" }, secretRow("New password", view.password)),
     h("p", { class: "c-secondary t-label", text: "The current password moves to this item's history." }),
-    actions(h("button", { type: "submit", class: "btn btn--primary", text: "Update" })),
+    actions(submit),
   );
 }
 

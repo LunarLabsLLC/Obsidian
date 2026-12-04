@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { chromiumDriver, type Driver, type Frame, firefoxDriver, scratch, type Tab } from "./browsers.ts";
-import { BANK, CANARY, MAIL, PASSWORD, vaultBytes } from "./fixture.ts";
+import { BANK, CANARY, MAIL, PASSWORD, TEAM, vaultBytes } from "./fixture.ts";
 import { serve } from "./server.ts";
 
 const browsers = (process.env.BROWSERS ?? "chromium,firefox").split(",") as ("chromium" | "firefox")[];
@@ -465,6 +465,8 @@ for (const name of browsers) {
       await prompt.waitForSelector("#name");
       expect(await prompt.evaluate<string>("document.getElementById('title').textContent")).toBe("Save this login?");
       expect(await prompt.evaluate<string>("document.body.innerText")).not.toContain("e2e-New-pw-3!not-real");
+      expect(await prompt.evaluate<string>("document.getElementById('username').value")).toBe("nina@new.example");
+      expect(await prompt.evaluate<boolean>("document.getElementById('username-hint') === null")).toBe(true);
       await prompt.click("button[type=submit]");
       await until(
         () => prompt.evaluate<string>("document.getElementById('title')?.textContent ?? ''"),
@@ -503,6 +505,124 @@ for (const name of browsers) {
           (value) => value.p !== "",
         ),
       ).toEqual({ u: MAIL.username, p: "e2e-Mail-changed-4!" });
+      await again.close();
+    });
+
+    test("a typed password that is already saved gets no prompt, whatever username the page set", async () => {
+      for (const planted of [MAIL.username, "page@evil.test", ""]) {
+        const page = await driver.open(url("mail.example", "/login"));
+        await setValue(page, "#u", planted);
+        await page.typeInto("#p", "e2e-Mail-changed-4!");
+        await page.click("#go");
+        await page.waitForSelector("#welcome");
+        await sleep(1500);
+        expect(
+          await page.frame("save-prompt.html", 500).then(
+            () => true,
+            () => false,
+          ),
+        ).toBe(false);
+        await page.close();
+      }
+    });
+
+    test("one saved login and a different typed password ask to update it, whatever username the page set", async () => {
+      for (const planted of [MAIL.username, "page@evil.test", ""]) {
+        const page = await driver.open(url("mail.example", "/login"));
+        await setValue(page, "#u", planted);
+        await page.typeInto("#p", "e2e-Mail-other-15!");
+        await page.click("#go");
+        await page.waitForSelector("#welcome");
+        const prompt = await page.frame("save-prompt.html");
+        await prompt.waitForSelector("button[type=submit]");
+        expect(await title(prompt)).toBe("Update saved password?");
+        expect(await prompt.evaluate<string>("document.querySelector('.row__sub').textContent")).toBe(MAIL.username);
+        expect(await prompt.evaluate<number>("document.querySelectorAll('input[type=radio]').length")).toBe(0);
+        await page.close();
+      }
+    });
+
+    test("several saved logins ask which one to update, with none chosen", async () => {
+      const page = await driver.open(url("team.example", "/login"));
+      await setValue(page, "#u", TEAM[1].username);
+      await page.typeInto("#p", "e2e-Team-new-16!");
+      await page.click("#go");
+      await page.waitForSelector("#welcome");
+      const prompt = await page.frame("save-prompt.html");
+      await prompt.waitForSelector("input[type=radio]");
+      expect(await title(prompt)).toBe("Update saved password?");
+      expect(
+        (await prompt.evaluate<string[]>("[...document.querySelectorAll('label.option .ident')].map((el) => el.textContent)")).sort(),
+      ).toEqual(TEAM.map((member) => member.username).sort());
+      expect(await prompt.evaluate<number>("document.querySelectorAll('input[type=radio]:checked').length")).toBe(0);
+      expect(await prompt.evaluate<boolean>("document.querySelector('button[type=submit]').disabled")).toBe(true);
+      await clickText(prompt, "label.option", TEAM[0].username);
+      expect(await prompt.evaluate<boolean>("document.querySelector('button[type=submit]').disabled")).toBe(false);
+      await prompt.click("button[type=submit]");
+      expect(
+        await until(
+          () => title(prompt),
+          (text) => text === "Saved",
+        ),
+      ).toBe("Saved");
+      await page.close();
+
+      for (const [member, password] of [
+        [TEAM[0], "e2e-Team-new-16!"],
+        [TEAM[1], TEAM[1].password],
+      ] as const) {
+        const again = await driver.open(url("team.example", "/login"));
+        const menu = await openInlineMenu(again, "#u");
+        await menu.evaluate(
+          `[...document.querySelectorAll(".row")].find((row) => row.textContent.includes(${JSON.stringify(member.username)})).id = "pick"`,
+        );
+        await menu.click("#pick");
+        expect(
+          await until(
+            () => values(again),
+            (value) => value.p !== "",
+          ),
+        ).toEqual({ u: member.username, p: password });
+        await again.close();
+      }
+    });
+
+    test("a new login keeps only the username typed in the prompt, never one the page set", async () => {
+      const page = await driver.open(url("save.example", "/login"));
+      await setValue(page, "#u", "planted@evil.test");
+      await page.typeInto("#p", "e2e-Save-pw-17!");
+      await page.click("#go");
+      await page.waitForSelector("#welcome");
+      const prompt = await page.frame("save-prompt.html");
+      await prompt.waitForSelector("#username");
+      expect(await title(prompt)).toBe("Save this login?");
+      expect(await prompt.evaluate<string>("document.getElementById('username').value")).toBe("");
+      const hint = () =>
+        prompt.evaluate<string>(
+          "document.getElementById(document.getElementById('username').getAttribute('aria-describedby'))?.textContent ?? ''",
+        );
+      expect(await hint()).toBe("Obsidian only reads a username you type or paste on the page. Add it here to save it.");
+      await setValue(prompt, "#username", "  sam@save.example ");
+      expect(await hint()).toBe("Obsidian only reads a username you type or paste on the page. Add it here to save it.");
+      await prompt.click("button[type=submit]");
+      expect(
+        await until(
+          () => title(prompt),
+          (text) => text === "Saved",
+        ),
+      ).toBe("Saved");
+      await page.close();
+
+      const again = await driver.open(url("save.example", "/login"));
+      const menu = await openInlineMenu(again, "#u");
+      expect(await menu.evaluate<string>("document.body.innerText")).not.toContain("planted@evil.test");
+      await menu.click(".row");
+      expect(
+        await until(
+          () => values(again),
+          (value) => value.p !== "",
+        ),
+      ).toEqual({ u: "sam@save.example", p: "e2e-Save-pw-17!" });
       await again.close();
     });
 
@@ -614,7 +734,7 @@ for (const name of browsers) {
       await gone.page.close();
       const other = await submitLogin("evil.test", "olive@evil.test", "e2e-Other-pw-11!");
       expect(await title(other.prompt)).toBe("Unlock to save this login");
-      const fresh = await submitLogin("bank.example", "carol@bank.example", "e2e-Waiting-pw-8!");
+      const fresh = await submitLogin("bank-example.test", "carol@bank-example.test", "e2e-Waiting-pw-8!");
       expect(await title(fresh.prompt)).toBe("Unlock to save this login");
       await unlock(fresh.page);
       expect(
@@ -625,7 +745,7 @@ for (const name of browsers) {
       ).toBe("Save this login?");
       const popup = await driver.extension("popup.html");
       await popup.waitForSelector(".popup-row", 20000);
-      expect(await popup.evaluate<string>("document.body.innerText")).not.toContain("carol@bank.example");
+      expect(await popup.evaluate<string>("document.body.innerText")).not.toContain("carol@bank-example.test");
       await popup.close();
       await fresh.prompt.click("button[type=submit]");
       expect(
@@ -635,7 +755,7 @@ for (const name of browsers) {
         ),
       ).toBe("Saved");
       expect(await fresh.prompt.evaluate<string>("document.querySelector('.inpage__body p').textContent")).toBe(
-        "bank.example saved to Personal.",
+        "bank-example.test saved to Personal.",
       );
       expect(
         await until(

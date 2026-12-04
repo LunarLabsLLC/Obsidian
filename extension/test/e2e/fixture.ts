@@ -4,6 +4,10 @@ import { createVault, initSync, Vault } from "obsidian-setup";
 
 export const PASSWORD = "e2e only master password, not a real one";
 export const BANK = { title: "Example Bank", username: "alice@bank.example", password: "e2e-Bank-pw-1!not-real", totp: "JBSWY3DPEHPK3PXP" };
+export const TEAM = [
+  { title: "Team Ivy", username: "ivy@team.example", password: "e2e-Team-ivy-13!not-real" },
+  { title: "Team Jo", username: "jo@team.example", password: "e2e-Team-jo-14!not-real" },
+];
 export const MAIL = { title: "Example Mail", username: "mara@mail.example", password: "e2e-Mail-pw-2!not-real" };
 export const CANARY = "e2e-canary-note-never-in-a-page";
 
@@ -41,6 +45,7 @@ export function vaultBytes(port: number): Uint8Array {
     { name: "totp", type: "totp", value: `otpauth://totp/Bank:alice?secret=${BANK.totp}&issuer=Bank` },
   ]);
   login(MAIL.title, MAIL.username, MAIL.password, `http://mail.example:${port}/`);
+  for (const member of TEAM) login(member.title, member.username, member.password, `http://team.example:${port}/`);
   vault.addItem(
     personal,
     JSON.stringify({ type: "note", title: "Private note", fields: [{ name: "note", type: "multiline", value: CANARY }] }),

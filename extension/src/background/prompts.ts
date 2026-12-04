@@ -7,6 +7,13 @@ const HOLD_MS = 5 * 60 * 1000;
 const CAPTURE_WINDOW_MS = 60 * 1000;
 const CAPTURES_PER_WINDOW = 5;
 
+interface Target {
+  vault: string;
+  id: string;
+  title: string;
+  username: string | null;
+}
+
 interface Pending {
   token: string;
   tabId: number;
@@ -20,7 +27,8 @@ interface Pending {
   state: PromptState;
   before: PromptState;
   saved: { vault: string; id: string } | null;
-  target: { vault: string; id: string; title: string; username: string | null } | null;
+  target: Target | null;
+  choices: Target[];
   undo: (() => Promise<void>) | null;
   timer: ReturnType<typeof setTimeout>;
 }
@@ -76,14 +84,14 @@ function classify(entry: Pending): void {
     entry.state = "locked";
     return;
   }
-  const same = vault.candidates(entry.url).filter((item) => item.fills && (item.username ?? "") === entry.username);
-  const target = same[0];
-  entry.target = target ? { vault: target.vault, id: target.id, title: target.title, username: target.username } : null;
-  if (!target) {
-    entry.state = "save";
-    return;
-  }
-  entry.state = vault.reveal(target.vault, target.id, "password") === entry.password ? "saved" : "update";
+  const logins: Target[] = vault
+    .candidates(entry.url)
+    .filter((item) => item.fills && item.hasPassword)
+    .map((item) => ({ vault: item.vault, id: item.id, title: item.title, username: item.username }));
+  const same = logins.find((login) => vault.reveal(login.vault, login.id, "password") === entry.password);
+  entry.target = same ?? (logins.length === 1 ? logins[0] : null);
+  entry.choices = same || logins.length < 2 ? [] : logins;
+  entry.state = same ? "saved" : logins.length ? "update" : "save";
 }
 
 export async function capture(tabId: number, url: string, username: string, password: string): Promise<string | null> {
@@ -106,6 +114,7 @@ export async function capture(tabId: number, url: string, username: string, pass
     before: "save",
     saved: null,
     target: null,
+    choices: [],
     undo: null,
     timer: setTimeout(() => expire(entry), HOLD_MS),
   };
@@ -151,6 +160,7 @@ export function view(key: string, tabId: number): PromptView | null {
     vaults: unlocked ? vault.vaults() : [],
     savedTo: (unlocked && entry.state === "saved" && vault.vaults().find((info) => info.id === entry.saved?.vault)?.name) || "",
     item: entry.target ? { title: entry.target.title, username: entry.target.username } : null,
+    choices: entry.state === "update" ? entry.choices.map(({ title, username }) => ({ title, username })) : [],
     secondsLeft: Math.max(0, Math.round((entry.createdAt + HOLD_MS - Date.now()) / 1000)),
   };
 }
@@ -179,16 +189,19 @@ async function store(entry: Pending, title: string, vaultId: string): Promise<vo
   refresh(entry);
 }
 
-export async function save(key: string, tabId: number, title: string, vaultId: string): Promise<boolean> {
+export async function save(key: string, tabId: number, title: string, username: string, vaultId: string): Promise<boolean> {
   const entry = owned(key, tabId);
   if (entry?.state !== "save" || !vault.isUnlocked()) return false;
+  entry.username = username;
   await store(entry, title, vaultId);
   return true;
 }
 
-export async function update(key: string, tabId: number): Promise<boolean> {
+export async function update(key: string, tabId: number, choice: number | null): Promise<boolean> {
   const entry = owned(key, tabId);
   if (entry?.state !== "update" || !vault.isUnlocked()) return false;
+  if (entry.choices.length) entry.target = (choice !== null && entry.choices[choice]) || null;
+  if (!entry.target) return false;
   await store(entry, "", "");
   return true;
 }
@@ -238,7 +251,7 @@ export function afterUnlock(tabId: number | undefined): Notice | null {
     }
     refresh(entry);
     if (!active) continue;
-    if (state === "update" && entry.target) result = { kind: "update", title: entry.target.title };
+    if (state === "update") result = { kind: "update", title: entry.target?.title ?? entry.host };
     else if (state === "save") result = { kind: "save-waiting", host: entry.host };
   }
   return result;

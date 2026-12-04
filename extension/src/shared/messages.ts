@@ -111,6 +111,7 @@ export interface PromptView {
   vaults: VaultInfo[];
   savedTo: string;
   item: { title: string; username: string | null } | null;
+  choices: { title: string; username: string | null }[];
   site: string;
   canOpen: boolean;
   secondsLeft: number;
@@ -146,8 +147,8 @@ export type FrameRequest =
   | { kind: "frame:open-popup" }
   | { kind: "frame:height"; token: string; height: number }
   | { kind: "prompt:init"; token: string }
-  | { kind: "prompt:save"; token: string; title: string; vault: string }
-  | { kind: "prompt:update"; token: string }
+  | { kind: "prompt:save"; token: string; title: string; username: string; vault: string }
+  | { kind: "prompt:update"; token: string; choice: number | null }
   | { kind: "prompt:undo"; token: string }
   | { kind: "prompt:dismiss"; token: string }
   | { kind: "prompt:never"; token: string }
