@@ -106,6 +106,12 @@ pub fn recover(
         .and_then(|bytes| <[u8; 16]>::try_from(bytes).ok())
         .map(AccountId)
         .ok_or_else(damaged)?;
+    if paths.secret_key().exists() {
+        return Err(CliError::Invalid(format!(
+            "{} is left from an earlier vault; move it away and run this command again",
+            paths.secret_key().display()
+        )));
+    }
     let response = send(
         &http,
         &recovery_key,

@@ -2525,6 +2525,15 @@ fn linked_recovery_hold(server: &Server) {
         "shorter than 12",
     );
     assert!(!r.data().join("vault.sqlite").exists());
+    let leftover = r.data().join("secret-key");
+    std::fs::write(&leftover, "leftover\n").unwrap();
+    refused_with(
+        &recover(&r, server, &recovery_key, NEW_PASSWORD),
+        leftover.to_str().unwrap(),
+    );
+    assert!(r.data().join("recovery-claim").exists());
+    signed_in(server, PASSWORD, &secret_key);
+    std::fs::remove_file(&leftover).unwrap();
     let recovered = stdout_json(&recover(&r, server, &recovery_key, NEW_PASSWORD));
     let new_secret_key = recovered["secret_key"].as_str().unwrap().to_owned();
     assert_ne!(new_secret_key, secret_key);
