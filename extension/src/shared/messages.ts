@@ -99,7 +99,7 @@ export interface MenuView {
   items: { id: string; title: string; username: string | null }[];
 }
 
-export type PromptState = "save" | "update" | "saved" | "updated" | "never" | "locked" | "expired";
+export type PromptState = "save" | "update" | "known" | "saved" | "updated" | "never" | "locked" | "expired";
 
 export interface PromptView {
   state: PromptState;
@@ -136,7 +136,7 @@ export type PopupRequest =
 export type PageRequest =
   | { kind: "page:hello" }
   | { kind: "page:menu"; newPassword: boolean }
-  | { kind: "page:submitted"; username: string; password: string }
+  | { kind: "page:submitted"; username: string; password: string; pasted: boolean }
   | { kind: "menu:moved"; token: string };
 
 export type FrameRequest =

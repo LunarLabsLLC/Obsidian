@@ -16,3 +16,7 @@ body:has(.popup) {
   min-height: 100%;
   background: var(--color-bg-canvas);
 }
+#prompt {
+  height: 100vh;
+  overflow-y: auto;
+}

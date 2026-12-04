@@ -204,7 +204,13 @@ async function onPage(request: PageRequest, frame: NonNullable<ReturnType<typeof
     }
     case "page:submitted": {
       if (!trusted || typeof request.username !== "string" || typeof request.password !== "string") return null;
-      const key = await prompts.capture(frame.tabId, frame.url, request.username.slice(0, 4096), request.password.slice(0, 4096));
+      const key = await prompts.capture(
+        frame.tabId,
+        frame.url,
+        request.username.slice(0, 4096),
+        request.password.slice(0, 4096),
+        request.pasted === true,
+      );
       if (key)
         void chrome.tabs
           .sendMessage(frame.tabId, { kind: "prompt:show", token: key } satisfies TabMessage, { frameId: 0 })

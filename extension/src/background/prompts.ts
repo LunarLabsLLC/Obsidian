@@ -23,6 +23,7 @@ interface Pending {
   site: string;
   username: string;
   password: string;
+  pasted: boolean;
   createdAt: number;
   state: PromptState;
   before: PromptState;
@@ -66,6 +67,7 @@ function expire(entry: Pending): void {
     return;
   }
   forget(entry);
+  if (entry.state === "known") return;
   entry.state = "expired";
   refresh(entry);
 }
@@ -91,10 +93,10 @@ function classify(entry: Pending): void {
   const same = logins.find((login) => vault.reveal(login.vault, login.id, "password") === entry.password);
   entry.target = same ?? (logins.length === 1 ? logins[0] : null);
   entry.choices = same || logins.length < 2 ? [] : logins;
-  entry.state = same ? "saved" : logins.length ? "update" : "save";
+  entry.state = same ? "known" : logins.length ? "update" : "save";
 }
 
-export async function capture(tabId: number, url: string, username: string, password: string): Promise<string | null> {
+export async function capture(tabId: number, url: string, username: string, password: string, pasted: boolean): Promise<string | null> {
   const site = parseSiteUrl(url);
   if (!site || !password) return null;
   if (!(await settings()).offer || (await isNever(siteKey(site.host)))) return null;
@@ -109,6 +111,7 @@ export async function capture(tabId: number, url: string, username: string, pass
     site: siteKey(site.host),
     username,
     password,
+    pasted,
     createdAt: Date.now(),
     state: "save",
     before: "save",
@@ -119,9 +122,9 @@ export async function capture(tabId: number, url: string, username: string, pass
     timer: setTimeout(() => expire(entry), HOLD_MS),
   };
   classify(entry);
-  if (entry.state === "saved") {
+  if (entry.state === "known") {
     forget(entry);
-    return null;
+    if (!pasted) return null;
   }
   pending.set(entry.token, entry);
   return entry.token;
@@ -244,10 +247,13 @@ export function afterUnlock(tabId: number | undefined): Notice | null {
     classify(entry);
     const state = entry.state as PromptState;
     const active = entry.tabId === tabId;
-    if (state === "saved") {
+    if (state === "known") {
       if (active && entry.target) result = { kind: "already-saved", title: entry.target.title };
-      drop(entry.token);
-      continue;
+      forget(entry);
+      if (!entry.pasted) {
+        drop(entry.token);
+        continue;
+      }
     }
     refresh(entry);
     if (!active) continue;

@@ -4,6 +4,7 @@ import { bestLoginFields, fieldsAround, isLoginField, type LoginFields, setValue
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 const MENU_WIDTH = 320;
+const PROMPT_HEIGHT = 400;
 const REFUSED =
   "Obsidian is not showing its menu because this page could hide or alter it. To fill, use the Obsidian button in your browser toolbar.";
 const STYLE = `
@@ -131,7 +132,7 @@ let menu: {
   rect: string;
 } | null = null;
 let prompt: { element: HTMLElement; iframe: HTMLIFrameElement; token: string } | null = null;
-const typed = new WeakMap<HTMLInputElement, { value: string; secret: boolean }>();
+const typed = new WeakMap<HTMLInputElement, { value: string; secret: boolean; pasted: boolean }>();
 let expected: {
   input: HTMLInputElement;
   before: string;
@@ -287,14 +288,14 @@ function fill(message: Extract<TabMessage, { kind: "fill" }>): boolean {
   let filled = false;
   if (message.username !== null && fields.username && visible(fields.username)) {
     setValue(fields.username, message.username);
-    typed.set(fields.username, { value: message.username, secret: false });
+    typed.set(fields.username, { value: message.username, secret: false, pasted: false });
     filled = true;
   }
   if (message.password !== null) {
     const targets = message.username === null ? fields.passwords : fields.passwords.slice(0, 1);
     for (const input of targets.filter(visible)) {
       setValue(input, message.password);
-      typed.set(input, { value: message.password, secret: input.type === "password" });
+      typed.set(input, { value: message.password, secret: input.type === "password", pasted: false });
       filled = true;
     }
   }
@@ -316,11 +317,13 @@ function typedPassword(input: HTMLInputElement): boolean {
 function capture(inputs: Iterable<HTMLInputElement>): void {
   const password = [...inputs].find(typedPassword);
   if (!password) return;
-  const username = typedValue(fieldsAround(password).username) ?? "";
+  const usernameField = fieldsAround(password).username;
+  const username = typedValue(usernameField) ?? "";
+  const pasted = typed.get(password)?.pasted === true || (username !== "" && usernameField && typed.get(usernameField)?.pasted === true);
   const key = `${username}\n${password.value}`;
   if (key === lastSubmitted) return;
   lastSubmitted = key;
-  void send({ kind: "page:submitted", username, password: password.value });
+  void send({ kind: "page:submitted", username, password: password.value, pasted: Boolean(pasted) });
 }
 
 function showPrompt(token: string): void {
@@ -330,13 +333,14 @@ function showPrompt(token: string): void {
   const iframe = frame("save-prompt.html", token, "Obsidian save prompt");
   iframe.style.top = "12px";
   iframe.style.right = "12px";
+  iframe.style.height = `${PROMPT_HEIGHT}px`;
   root.append(iframe);
   document.documentElement.append(element);
   prompt = { element, iframe, token };
 }
 
 function resize(token: string, height: number): void {
-  const target = menu?.token === token ? menu.iframe : prompt?.token === token ? prompt.iframe : null;
+  const target = menu?.token === token ? menu.iframe : null;
   const value = `${Math.min(Math.max(0, height), 600)}px`;
   if (!target || target.style.height === value) return;
   target.style.height = value;
@@ -425,7 +429,8 @@ function onInput(event: Event): void {
     return;
   }
   const secret = input.type === "password" && (hint.before === "" || previous?.secret === true);
-  typed.set(input, { value: input.value, secret });
+  const pasted = inputType.startsWith("insertFromPaste") || (hint.before !== "" && previous?.pasted === true);
+  typed.set(input, { value: input.value, secret, pasted });
 }
 
 function closePrompt(): void {
@@ -462,11 +467,6 @@ function start(): void {
     true,
   );
   document.addEventListener("cut", (event) => expectInput(event, ["deleteByCut"], ""), true);
-  document.addEventListener(
-    "drop",
-    (event) => expectInput(event, ["insertFromDrop"], singleLine(event.dataTransfer?.getData("text/plain"))),
-    true,
-  );
   document.addEventListener("input", onInput, true);
   document.addEventListener(
     "click",

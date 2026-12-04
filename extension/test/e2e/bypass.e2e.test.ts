@@ -17,11 +17,7 @@ const doc = (body: string) =>
 const loginForm = `<form id="login" action="/nowhere"><input id="u" type="email"><input id="p" type="password"><button id="go" type="submit">Sign in</button></form>
 <script>document.getElementById("login").addEventListener("submit", (event) => event.preventDefault());</script>`;
 
-const execProbe = `<form id="f" style="position:absolute;left:-10000px;top:0" action="/nowhere"><input id="pu" type="email"><input id="pp" type="password"></form>
-<script>
-const f = document.getElementById("f");
-f.addEventListener("submit", (e) => e.preventDefault());
-const promptHeight = () => {
+const promptHeightSource = `() => {
   if (!document.querySelector("obsidian-prompt")) return -1;
   const x = innerWidth - 12 - 160;
   let last = 0;
@@ -30,7 +26,13 @@ const promptHeight = () => {
     if (hit && hit.localName === "obsidian-prompt") last = y;
   }
   return last ? last - 12 + 1 : 0;
-};
+}`;
+
+const execProbe = `<form id="f" style="position:absolute;left:-10000px;top:0" action="/nowhere"><input id="pu" type="email"><input id="pp" type="password"></form>
+<script>
+const f = document.getElementById("f");
+f.addEventListener("submit", (e) => e.preventDefault());
+const promptHeight = ${promptHeightSource};
 window.probe = async (u, p) => {
   const pu = document.getElementById("pu");
   const pp = document.getElementById("pp");
@@ -433,40 +435,64 @@ for (const name of browsers) {
       60000,
     );
 
+    const pasteLogin = async (host: string, probe: { user: string; pass: string }) => {
+      const page = await driver.open(at(host, "/paste"));
+      await sleep(800);
+      const click = async (id: string) => {
+        const r = await page.evaluate<{ x: number; y: number }>(
+          `(() => { const r = document.getElementById(${JSON.stringify(id)}).getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; })()`,
+        );
+        await page.mouseClick(r.x, r.y);
+        await sleep(200);
+      };
+      await page.evaluate(`window.next = ${JSON.stringify(probe)}`);
+      await click("one");
+      await click("u");
+      await page.paste();
+      await click("two");
+      await click("p");
+      await page.paste();
+      await sleep(200);
+      const pasted = await values(page);
+      await click("go");
+      await sleep(1500);
+      const seen = await page.evaluate<{ shown: boolean; height: number }>(
+        `({ shown: window.shown > 0, height: (${promptHeightSource})() })`,
+      );
+      const prompt = await page.frame("save-prompt.html", 5000);
+      await prompt.waitForSelector("#title");
+      const frame = await prompt.evaluate<{ title: string; size: number[] }>(
+        "({ title: document.getElementById('title').textContent, size: [innerWidth, innerHeight] })",
+      );
+      console.log(name, "#126 paste probe", JSON.stringify({ host, pasted, seen, frame }));
+      await page.close();
+      return { ...seen, ...frame };
+    };
+
     test("#126 bypass: text the page put on the clipboard gives a login the page chose", async () => {
-      const probes = [
+      const results = [];
+      for (const probe of [
         { user: "nobody@bank.example", pass: "guess-1" },
         { user: BANK.username, pass: "guess-2" },
         { user: BANK.username, pass: BANK.password },
+      ])
+        results.push(await pasteLogin("bank.example", probe));
+      const seen = results.map(({ shown, height }) => ({ shown, height }));
+      expect(seen).toEqual([seen[0], seen[0], seen[0]]);
+      expect(seen[0].shown).toBe(true);
+      expect(results.map((result) => result.title)).toEqual(["Update saved password?", "Update saved password?", "Already saved"]);
+    }, 60000);
+
+    test("#126: the prompt frame has one outer size for save, update and already saved", async () => {
+      const results = [
+        await pasteLogin("new.example", { user: "nobody@new.example", pass: "guess-3" }),
+        await pasteLogin("bank.example", { user: BANK.username, pass: "guess-4" }),
+        await pasteLogin("bank.example", { user: BANK.username, pass: BANK.password }),
       ];
-      const shown: boolean[] = [];
-      for (const probe of probes) {
-        const page = await driver.open(at("bank.example", "/paste"));
-        await sleep(800);
-        const click = async (id: string) => {
-          const r = await page.evaluate<{ x: number; y: number }>(
-            `(() => { const r = document.getElementById(${JSON.stringify(id)}).getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; })()`,
-          );
-          await page.mouseClick(r.x, r.y);
-          await sleep(200);
-        };
-        await page.evaluate(`window.next = ${JSON.stringify(probe)}`);
-        await click("one");
-        await click("u");
-        await page.paste();
-        await click("two");
-        await click("p");
-        await page.paste();
-        await sleep(200);
-        const pasted = await values(page);
-        await click("go");
-        await sleep(1500);
-        shown.push((await page.evaluate<number>("window.shown")) > 0);
-        console.log(name, "#126 paste probe", JSON.stringify({ pasted, inputs: await page.evaluate("window.inputs") }));
-        await page.close();
-      }
-      console.log(name, "#126 paste", JSON.stringify(shown));
-      expect(shown).toEqual([false, false, false]);
+      expect(results.map((result) => result.title)).toEqual(["Save this login?", "Update saved password?", "Already saved"]);
+      expect(results.map((result) => result.size)).toEqual([results[0].size, results[0].size, results[0].size]);
+      expect(results.map((result) => result.height)).toEqual([results[0].height, results[0].height, results[0].height]);
+      expect(results[0].height).toBeGreaterThan(0);
     }, 60000);
 
     test("#128 bypass: a ::after on the menu's own host covers the menu", async () => {

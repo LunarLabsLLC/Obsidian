@@ -1,11 +1,12 @@
 import type { FrameRequest, PromptView } from "../shared/messages.ts";
-import { h, icon, mark, menu, reportHeight, setSecret, tile } from "../shared/ui/ui.ts";
+import { h, icon, mark, menu, setSecret, tile } from "../shared/ui/ui.ts";
 
 const token = location.hash.slice(1);
 const root = document.getElementById("prompt") as HTMLElement;
 const TITLES = {
   save: "Save this login?",
   update: "Update saved password?",
+  known: "Already saved",
   saved: "Saved",
   updated: "Saved",
   never: "Not asking on this site",
@@ -207,6 +208,15 @@ function savedBody(view: PromptView): HTMLElement {
   );
 }
 
+function knownBody(view: PromptView): HTMLElement {
+  return h(
+    "div",
+    { class: "inpage__body", role: "status" },
+    h("p", null, h("strong", { text: view.item?.title ?? view.host }), " is already saved with this password. Nothing was changed."),
+    actions(null, "Close"),
+  );
+}
+
 function neverBody(view: PromptView): HTMLElement {
   return h(
     "div",
@@ -317,6 +327,7 @@ async function render(): Promise<void> {
   const body = {
     save: saveBody,
     update: updateBody,
+    known: knownBody,
     saved: savedBody,
     updated: savedBody,
     never: neverBody,
@@ -350,5 +361,4 @@ port.onMessage.addListener((message: { kind: string }) => {
 window.addEventListener("keydown", (event) => {
   if (event.key === "Escape" && !document.querySelector(":popover-open")) void dismiss();
 });
-reportHeight(token);
 void render();
