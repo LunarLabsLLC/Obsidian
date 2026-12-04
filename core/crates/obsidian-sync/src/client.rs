@@ -126,6 +126,35 @@ pub struct Pull<'a> {
     paged: Option<PagedRead>,
 }
 
+pub fn ensure_history_span(wanted: u64) -> Result<(), SyncError> {
+    if wanted > MAX_PAGED_HISTORY_COMMITS {
+        return Err(SyncError::TooLarge);
+    }
+    Ok(())
+}
+
+pub fn buffer_history(
+    buffered: &mut Vec<Vec<u8>>,
+    incoming: Vec<Vec<u8>>,
+    wanted: u64,
+) -> Result<(), SyncError> {
+    let total =
+        buffered.iter().map(Vec::len).sum::<usize>() + incoming.iter().map(Vec::len).sum::<usize>();
+    if total > MAX_PAGED_HISTORY_BYTES {
+        return Err(SyncError::TooLarge);
+    }
+    buffered.extend(incoming);
+    buffered.truncate(usize::try_from(wanted).map_err(|_| SyncError::TooLarge)?);
+    Ok(())
+}
+
+pub fn ensure_snapshot_capacity(buffered: usize, incoming: usize) -> Result<(), SyncError> {
+    if buffered.saturating_add(incoming) > MAX_RECORDS_PER_VAULT {
+        return Err(SyncError::TooLarge);
+    }
+    Ok(())
+}
+
 struct PagedRead {
     vault: VaultId,
     base: Option<HeadRef>,
@@ -763,9 +792,7 @@ impl Pull<'_> {
             Some(base) => target.seq.saturating_sub(base.seq),
             None => target.seq.saturating_add(1),
         };
-        if wanted > MAX_PAGED_HISTORY_COMMITS {
-            return Err(SyncError::TooLarge);
-        }
+        ensure_history_span(wanted)?;
         self.paged = Some(PagedRead {
             vault,
             base,
@@ -826,16 +853,7 @@ impl Pull<'_> {
             return Err(SyncError::InvalidField);
         }
         let paged = self.paged.as_mut().ok_or(SyncError::StaleResponse)?;
-        let buffered = paged.commits.iter().map(Vec::len).sum::<usize>()
-            + response.commits.iter().map(Vec::len).sum::<usize>();
-        if buffered > MAX_PAGED_HISTORY_BYTES {
-            return Err(SyncError::TooLarge);
-        }
-        paged.commits.extend(response.commits);
-        paged
-            .commits
-            .truncate(usize::try_from(wanted).map_err(|_| SyncError::TooLarge)?);
-        Ok(())
+        buffer_history(&mut paged.commits, response.commits, wanted)
     }
 
     fn accept_snapshot(
@@ -862,9 +880,7 @@ impl Pull<'_> {
         if first && paged.commits.last() != Some(&response.commit) {
             return Err(SyncError::HeadAdvanced);
         }
-        if paged.records.len() + response.records.len() > MAX_RECORDS_PER_VAULT {
-            return Err(SyncError::TooLarge);
-        }
+        ensure_snapshot_capacity(paged.records.len(), response.records.len())?;
         if paged.commits.last() != Some(&response.commit)
             || paged
                 .snapshot

@@ -8,7 +8,8 @@ use obsidian_sync::{
     Client, ClientRequest, CommitsReadResponse, HttpMethod, MAX_COMMIT_REQUEST_LEN, MAX_INVITE_LEN,
     MAX_RECORDS_PER_VAULT, PairingBootstrap, PendingPairing, PushOutcome, RegistryResponse,
     RequestProof, RequestStamp, ServerInfo, SignupMode, SnapshotPageResponse, SyncErrorBody,
-    SyncErrorCode, VerifiedPairing, WIRE_VERSION, validate_server_url,
+    SyncErrorCode, VerifiedPairing, WIRE_VERSION, buffer_history, ensure_history_span,
+    ensure_snapshot_capacity, validate_server_url,
 };
 
 #[derive(uniffi::Enum)]
@@ -362,10 +363,8 @@ fn pairing_snapshots(
             if snapshot.get_or_insert_with(|| batch.commit.clone()) != &batch.commit {
                 return Err(ObsidianError::SyncHeadMoved);
             }
+            ensure_snapshot_capacity(records.len(), batch.records.len())?;
             records.extend(batch.records);
-            if records.len() > MAX_RECORDS_PER_VAULT {
-                return Err(ObsidianError::InvalidData);
-            }
             let Some(next) = batch.next_page else {
                 let seq = receipt
                     .vaults
@@ -373,6 +372,7 @@ fn pairing_snapshots(
                     .find(|head| head.vault == pin.vault)
                     .ok_or(ObsidianError::InvalidData)?
                     .seq;
+                ensure_history_span(seq.saturating_add(1))?;
                 let mut history = Vec::new();
                 while (history.len() as u64) <= seq {
                     let after = (history.len() as u64).checked_sub(1);
@@ -382,12 +382,7 @@ fn pairing_snapshots(
                     if batch.commits.is_empty() || !batch.records.is_empty() {
                         return Err(ObsidianError::SyncRollback);
                     }
-                    let remaining = seq - history.len() as u64;
-                    history.extend(
-                        batch.commits.into_iter().take(
-                            usize::try_from(remaining.saturating_add(1)).unwrap_or(usize::MAX),
-                        ),
-                    );
+                    buffer_history(&mut history, batch.commits, seq.saturating_add(1))?;
                 }
                 if history.last() != Some(&batch.commit) {
                     return Err(ObsidianError::SyncFork);

@@ -2,8 +2,9 @@ use obsidian_crypto::{Argon2Profile, SigningKey, SymmetricKey, random_bytes};
 use obsidian_sync::{
     AccountCreateRequest, AccountCreateResponse, Client, CommitWriteRequest, CommitWriteResponse,
     CommitsReadResponse, CounterDrift, HeadRef, HeadsResponse, HttpMethod, MAX_COMMIT_REQUEST_LEN,
-    PushOutcome, ReceiptVault, RegistryResponse, RequestProof, RequestStamp, ServerReceipt,
-    SnapshotPageResponse, SyncError, SyncErrorBody, VaultHead, WireRecordState,
+    MAX_RECORDS_PER_VAULT, PushOutcome, ReceiptVault, RegistryResponse, RequestProof, RequestStamp,
+    ServerReceipt, SnapshotPageResponse, SyncError, SyncErrorBody, VaultHead, WireRecordState,
+    buffer_history, ensure_history_span, ensure_snapshot_capacity,
 };
 use obsidian_vault::{Protection, Unlock, VaultError, VaultId, VaultStore};
 use std::collections::BTreeMap;
@@ -1202,5 +1203,49 @@ fn a_paged_pull_of_a_real_commit_completes_within_the_limits() {
         pull.vault(&signer, vault, server.stamp())
             .unwrap()
             .is_none()
+    );
+}
+
+#[test]
+fn bounded_history_accepts_the_commit_limit_and_refuses_one_more() {
+    assert_eq!(ensure_history_span(100_000), Ok(()));
+    assert_eq!(ensure_history_span(100_001), Err(SyncError::TooLarge));
+    assert_eq!(ensure_history_span(u64::MAX), Err(SyncError::TooLarge));
+}
+
+#[test]
+fn bounded_history_accepts_the_byte_limit_and_refuses_one_more() {
+    let limit = 64 * 1024 * 1024;
+    let mut history = Vec::new();
+    buffer_history(&mut history, vec![vec![0x42; limit - 1]], 10).unwrap();
+    buffer_history(&mut history, vec![vec![0x42; 1]], 10).unwrap();
+    assert_eq!(history.len(), 2);
+    assert_eq!(
+        buffer_history(&mut history, vec![vec![0x42; 1]], 10),
+        Err(SyncError::TooLarge)
+    );
+    assert_eq!(history.len(), 2);
+}
+
+#[test]
+fn bounded_history_keeps_only_the_wanted_commits() {
+    let mut history = Vec::new();
+    buffer_history(&mut history, vec![vec![1], vec![2], vec![3]], 2).unwrap();
+    assert_eq!(history, vec![vec![1], vec![2]]);
+}
+
+#[test]
+fn bounded_snapshot_accepts_the_record_limit_and_refuses_one_more() {
+    assert_eq!(
+        ensure_snapshot_capacity(MAX_RECORDS_PER_VAULT - 1, 1),
+        Ok(())
+    );
+    assert_eq!(
+        ensure_snapshot_capacity(MAX_RECORDS_PER_VAULT, 1),
+        Err(SyncError::TooLarge)
+    );
+    assert_eq!(
+        ensure_snapshot_capacity(usize::MAX, 1),
+        Err(SyncError::TooLarge)
     );
 }
