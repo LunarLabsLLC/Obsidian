@@ -328,6 +328,31 @@ for (const name of browsers) {
       await page.close();
     });
 
+    test("a new login made in the popup on a non-default port fills on its own tab", async () => {
+      const page = await driver.open(url("127.0.0.1", "/login"));
+      const popup = await driver.extension("popup.html");
+      await popup.waitForSelector(".popup-row");
+      await page.front();
+      await clickText(popup, ".popup__foot .btn", "New login");
+      await popup.waitForSelector("#new-url");
+      expect(await popup.evaluate<string>("document.getElementById('new-url').value")).toBe(`http://127.0.0.1:${server.port}`);
+      await popup.typeInto("#new-username", "port@example.test");
+      await popup.typeInto("#new-password", "e2e-Port-pw-9!");
+      await popup.click("button[type=submit]");
+      await popup.waitForSelector(".popup__notice");
+      await popup.close();
+      const menu = await openInlineMenu(page, "#u");
+      expect(await menu.evaluate<string>("document.body.innerText")).toContain("port@example.test");
+      await menu.click(".row");
+      expect(
+        await until(
+          () => values(page),
+          (value) => value.p !== "",
+        ),
+      ).toEqual({ u: "port@example.test", p: "e2e-Port-pw-9!" });
+      await page.close();
+    });
+
     test("the popup takes the height it is given and keeps its bar and footer in view", async () => {
       const host = await driver.extension("setup.html");
       await host.waitForSelector("h1");
