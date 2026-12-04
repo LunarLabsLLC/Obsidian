@@ -43,7 +43,11 @@ export interface PopupState {
   open: { vault: string; id: string } | null;
 }
 
-export type Notice = { kind: "saved"; host: string; vault: string } | { kind: "update"; title: string };
+export type Notice =
+  | { kind: "saved"; host: string; vault: string }
+  | { kind: "update"; title: string }
+  | { kind: "save-waiting"; host: string }
+  | { kind: "already-saved"; title: string };
 
 export interface ListResponse {
   host: string | null;

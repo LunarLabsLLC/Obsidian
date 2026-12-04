@@ -90,7 +90,10 @@ async function openInlineMenu(tab: Tab, selector: string): Promise<Frame> {
   await tab.mouseClick(field.right - 20, field.top + field.height / 2);
   const menu = await tab.frame("inline-menu.html");
   await menu.waitForSelector("main > *");
-  await sleep(700);
+  await until(
+    () => menu.evaluate<boolean>(`!document.getElementById("menu").hasAttribute("data-settling")`),
+    (ready) => ready,
+  );
   return menu;
 }
 
@@ -580,7 +583,7 @@ for (const name of browsers) {
       await page.close();
     });
 
-    test("unlock saves only the waiting login the popup named, and leaves a changed password to the update prompt", async () => {
+    test("unlock writes nothing: each waiting login becomes its page's save or update prompt", async () => {
       const gone = await submitLogin("new.example", "gone@new.example", "e2e-Gone-pw-10!");
       expect(await title(gone.prompt)).toBe("Unlock to save this login");
       await gone.page.close();
@@ -589,6 +592,17 @@ for (const name of browsers) {
       const fresh = await submitLogin("bank.example", "carol@bank.example", "e2e-Waiting-pw-8!");
       expect(await title(fresh.prompt)).toBe("Unlock to save this login");
       await unlock(fresh.page);
+      expect(
+        await until(
+          () => title(fresh.prompt),
+          (text) => text === "Save this login?",
+        ),
+      ).toBe("Save this login?");
+      const popup = await driver.extension("popup.html");
+      await popup.waitForSelector(".popup-row", 20000);
+      expect(await popup.evaluate<string>("document.body.innerText")).not.toContain("carol@bank.example");
+      await popup.close();
+      await fresh.prompt.click("button[type=submit]");
       expect(
         await until(
           () => title(fresh.prompt),

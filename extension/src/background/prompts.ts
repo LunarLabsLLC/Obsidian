@@ -224,31 +224,22 @@ export function savedItem(key: string, tabId: number): { vault: string; id: stri
   return owned(key, tabId)?.saved ?? null;
 }
 
-export async function afterUnlock(tabId: number | undefined): Promise<{ notice: Notice; undo: (() => Promise<boolean>) | null } | null> {
-  let result: { notice: Notice; undo: (() => Promise<boolean>) | null } | null = null;
+export function afterUnlock(tabId: number | undefined): Notice | null {
+  let result: Notice | null = null;
   for (const entry of [...pending.values()]) {
     if (entry.state !== "locked") continue;
     classify(entry);
     const state = entry.state as PromptState;
+    const active = entry.tabId === tabId;
     if (state === "saved") {
+      if (active && entry.target) result = { kind: "already-saved", title: entry.target.title };
       drop(entry.token);
       continue;
     }
-    if (entry.tabId !== tabId) {
-      refresh(entry);
-      continue;
-    }
-    if (state === "update") {
-      refresh(entry);
-      if (entry.target) result = { notice: { kind: "update", title: entry.target.title }, undo: null };
-      continue;
-    }
-    const personal = vault.personalVault();
-    await store(entry, entry.host, personal);
-    result = {
-      notice: { kind: "saved", host: entry.host, vault: vault.vaults().find((info) => info.id === personal)?.name ?? "" },
-      undo: () => undo(entry.token, entry.tabId),
-    };
+    refresh(entry);
+    if (!active) continue;
+    if (state === "update" && entry.target) result = { kind: "update", title: entry.target.title };
+    else if (state === "save") result = { kind: "save-waiting", host: entry.host };
   }
   return result;
 }

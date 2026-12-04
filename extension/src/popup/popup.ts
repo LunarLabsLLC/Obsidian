@@ -181,6 +181,26 @@ function notice(response: ListResponse): HTMLElement | null {
         linkButton("Undo", () => void ask<boolean>({ kind: "popup:undo" }).then(() => close("Removed the saved login"))),
       ),
     );
+  if (shown?.kind === "save-waiting")
+    return h(
+      "div",
+      { class: "banner status--info popup__notice", role: "status" },
+      icon("status.info"),
+      h(
+        "span",
+        null,
+        "The login for ",
+        h("strong", { class: "ident", text: shown.host }),
+        " is not saved yet. The page now asks whether to save it.",
+      ),
+    );
+  if (shown?.kind === "already-saved")
+    return h(
+      "div",
+      { class: "banner status--info popup__notice", role: "status" },
+      icon("status.info"),
+      h("span", null, h("strong", { text: shown.title }), " is already saved. Nothing was changed."),
+    );
   if (shown?.kind === "update")
     return h(
       "div",
@@ -427,7 +447,7 @@ function renderLocked(state: PopupState): void {
     },
     icon("action.reveal"),
   );
-  const submit = h("button", { type: "submit", class: "btn btn--primary btn--block", text: state.pending ? "Unlock and save" : "Unlock" });
+  const submit = h("button", { type: "submit", class: "btn btn--primary btn--block", text: "Unlock" });
   const timer = h("span", { class: "tnum", role: "timer" });
   if (state.pending) {
     let left = state.pending.secondsLeft;
@@ -448,11 +468,12 @@ function renderLocked(state: PopupState): void {
           event.preventDefault();
           submit.disabled = true;
           submit.setAttribute("aria-busy", "true");
-          const ok = input.value ? await ask<boolean>({ kind: "popup:unlock", password: input.value }) : false;
+          const result = input.value ? await ask<{ ok: boolean; close: boolean }>({ kind: "popup:unlock", password: input.value }) : null;
           submit.disabled = false;
           submit.removeAttribute("aria-busy");
-          if (ok) {
+          if (result?.ok) {
             input.value = "";
+            if (result.close) return window.close();
             return show("list");
           }
           error.hidden = false;
@@ -472,7 +493,7 @@ function renderLocked(state: PopupState): void {
             null,
             "A login for ",
             h("strong", { class: "ident", text: state.pending.host }),
-            " is waiting to be saved. It is held in memory for ",
+            " is waiting. Nothing is saved until you confirm it on the page. It is held in memory for ",
             timer,
             " more and dropped if you close this popup.",
           ),

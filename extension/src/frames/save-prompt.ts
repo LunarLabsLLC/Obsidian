@@ -226,9 +226,9 @@ function lockedBody(view: PromptView): HTMLElement {
     h(
       "p",
       null,
-      "Obsidian is locked. Unlock it to save the login you just used on ",
+      "Obsidian is locked. Unlock it to check the login you just used on ",
       h("strong", { class: "ident", text: view.host }),
-      ".",
+      ". Nothing is saved until you confirm here.",
     ),
     actions(h("button", { type: "button", class: "btn btn--primary", onclick: openPopup }, icon("action.unlock"), "Unlock to save")),
     h(
@@ -286,7 +286,7 @@ async function render(): Promise<void> {
     body,
   );
   root.setAttribute("aria-labelledby", "title");
-  if (shown && shown !== view.state) root.querySelector<HTMLElement>("#title")?.focus();
+  if (shown && shown !== view.state && (shown !== "locked" || document.hasFocus())) root.querySelector<HTMLElement>("#title")?.focus();
   shown = view.state;
 }
 

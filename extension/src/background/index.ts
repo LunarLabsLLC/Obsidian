@@ -29,6 +29,7 @@ type Reply = (response?: unknown) => void;
 const menus = new Map<string, MenuSession>();
 let notice: { notice: Notice; undo: (() => Promise<boolean>) | null } | null = null;
 let openTarget: { vault: string; id: string } | null = null;
+let popupForPrompt = false;
 const extensionPage = (page: string) => chrome.runtime.getURL(page);
 
 function isExtensionPage(sender: chrome.runtime.MessageSender, page: string): boolean {
@@ -124,9 +125,11 @@ async function onPopup(request: PopupRequest): Promise<unknown> {
     case "popup:state":
       return popupState();
     case "popup:unlock": {
-      const ok = await vault.unlock(request.password);
-      if (ok) notice = await prompts.afterUnlock((await activeTab())?.id);
-      return ok;
+      if (!(await vault.unlock(request.password))) return { ok: false, close: false };
+      const waiting = prompts.afterUnlock((await activeTab())?.id);
+      notice = waiting ? { notice: waiting, undo: null } : null;
+      const close = popupForPrompt && (waiting?.kind === "save-waiting" || waiting?.kind === "update");
+      return { ok: true, close };
     }
     case "popup:lock":
       vault.lock();
@@ -239,7 +242,10 @@ async function onFrame(request: FrameRequest, sender: chrome.runtime.MessageSend
     return true;
   }
   if (request.kind === "frame:open-popup") {
-    await chrome.action.openPopup().catch(() => undefined);
+    popupForPrompt = isExtensionPage(sender, "save-prompt.html");
+    await chrome.action.openPopup().catch(() => {
+      popupForPrompt = false;
+    });
     return true;
   }
   if (isExtensionPage(sender, "inline-menu.html")) {
@@ -380,6 +386,7 @@ chrome.runtime.onConnect.addListener((port) => {
   if (port.name === "popup" && isExtensionPage(sender, "popup.html")) {
     port.onDisconnect.addListener(() => {
       notice = null;
+      popupForPrompt = false;
       if (!vault.isUnlocked()) prompts.dropLocked();
     });
     return;
