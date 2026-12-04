@@ -17,7 +17,7 @@ use crate::mail::{MailError, Mailer};
 use crate::store;
 use crate::store::blobs::{BlobError, Blobs, FsBlobs};
 
-const PENDING_CAPACITY: usize = 10_000;
+pub const PENDING_CAPACITY: usize = 10_000;
 const REPLAY_CAPACITY: usize = 100_000;
 const LIMITER_CAPACITY: usize = 100_000;
 pub const LOGIN_ATTEMPTS_PER_MINUTE: u32 = 10;

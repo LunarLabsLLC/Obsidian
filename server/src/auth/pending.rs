@@ -454,4 +454,76 @@ mod tests {
             Err(Rejected::Full)
         );
     }
+
+    fn counts(table: &Expiring<u32, ()>) -> HashMap<Vec<u8>, usize> {
+        let table = lock(&table.table);
+        assert_eq!(
+            table.sources.values().map(BTreeMap::len).sum::<usize>(),
+            table.entries.len()
+        );
+        table
+            .sources
+            .iter()
+            .map(|(owner, keys)| {
+                assert_eq!(table.held.get(owner), Some(&keys.len()));
+                (owner.clone(), keys.len())
+            })
+            .collect()
+    }
+
+    #[test]
+    fn concurrent_inserts_stay_within_capacity_and_evict_only_the_heaviest() {
+        let threads = 8u32;
+        let table = Expiring::evicting_heaviest(Duration::from_secs(60), 64);
+        for key in 0..64u32 {
+            assert_eq!(table.insert(key, (), &source(b"heavy", 100)), Ok(()));
+        }
+        let barrier = std::sync::Barrier::new(threads as usize);
+        std::thread::scope(|scope| {
+            for thread in 0..threads {
+                let (table, barrier) = (&table, &barrier);
+                scope.spawn(move || {
+                    barrier.wait();
+                    for n in 0..4 {
+                        let owner = thread.to_be_bytes();
+                        let key = 1_000 + thread * 4 + n;
+                        assert_eq!(table.insert(key, (), &source(&owner, 100)), Ok(()));
+                    }
+                });
+            }
+        });
+        let after = counts(&table);
+        assert_eq!(after.get(b"heavy".as_slice()), Some(&32));
+        for thread in 0..threads {
+            assert_eq!(after.get(thread.to_be_bytes().as_slice()), Some(&4));
+        }
+        assert_eq!((0..32).filter_map(|key| table.take(&key)).count(), 0);
+        assert_eq!((32..64).filter_map(|key| table.take(&key)).count(), 32);
+    }
+
+    #[test]
+    fn concurrent_inserts_from_equally_heavy_sources_are_all_refused() {
+        let threads = 8u32;
+        let table = Expiring::evicting_heaviest(Duration::from_secs(60), threads as usize);
+        for thread in 0..threads {
+            let owner = thread.to_be_bytes();
+            assert_eq!(table.insert(thread, (), &source(&owner, 100)), Ok(()));
+        }
+        let before = counts(&table);
+        let barrier = std::sync::Barrier::new(threads as usize);
+        std::thread::scope(|scope| {
+            for thread in 0..threads {
+                let (table, barrier) = (&table, &barrier);
+                scope.spawn(move || {
+                    barrier.wait();
+                    let owner = thread.to_be_bytes();
+                    assert_eq!(
+                        table.insert(100 + thread, (), &source(&owner, 100)),
+                        Err(Rejected::Crowded)
+                    );
+                });
+            }
+        });
+        assert_eq!(counts(&table), before);
+    }
 }

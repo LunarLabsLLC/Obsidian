@@ -2,6 +2,7 @@
 mod common;
 
 use std::os::unix::fs::PermissionsExt;
+use std::sync::Arc;
 use std::time::Duration;
 
 use axum::http::{Method, StatusCode};
@@ -23,9 +24,9 @@ use obsidian_server::api::wire::{
 };
 use obsidian_server::audit::verify_chain;
 use obsidian_server::state::{
-    LOGIN_ATTEMPTS_PER_MINUTE, LOGIN_STARTS_PER_SOURCE_PER_MINUTE, PENDING_ENROLMENTS_PER_ACCOUNT,
-    PENDING_LOGINS_PER_ADDRESS, PENDING_SIGNUPS_PER_ADDRESS, PENDING_SIGNUPS_PER_NETWORK,
-    REPLAYS_PER_DEVICE, SIGNUPS_PER_MINUTE,
+    LOGIN_ATTEMPTS_PER_MINUTE, LOGIN_STARTS_PER_SOURCE_PER_MINUTE, PENDING_CAPACITY,
+    PENDING_ENROLMENTS_PER_ACCOUNT, PENDING_LOGINS_PER_ADDRESS, PENDING_SIGNUPS_PER_ADDRESS,
+    PENDING_SIGNUPS_PER_NETWORK, REPLAYS_PER_DEVICE, SIGNUPS_PER_MINUTE,
 };
 use obsidian_sync::HttpMethod;
 use serde_bytes::{ByteArray, ByteBuf};
@@ -623,20 +624,7 @@ async fn one_source_cannot_crowd_out_other_sign_ups() {
     assert_eq!(other_v6.status, StatusCode::OK);
 }
 
-#[tokio::test]
-async fn a_full_sign_up_table_still_admits_light_sources_by_evicting_the_heaviest() {
-    let server = sqlite_server().await;
-    let capacity = 10_000;
-    let networks = capacity / PENDING_SIGNUPS_PER_NETWORK;
-    let sources = (0..networks)
-        .flat_map(|network| {
-            (0..PENDING_SIGNUPS_PER_NETWORK)
-                .map(move |host| format!("2001:db8:{network:x}:{host:x}::1"))
-        })
-        .chain(
-            (0..capacity - networks * PENDING_SIGNUPS_PER_NETWORK)
-                .map(|n| format!("2a00:1450:{n:x}::1")),
-        );
+fn fill_sign_ups(server: &TestServer, sources: impl IntoIterator<Item = String>) {
     for source in sources {
         let quotas = source_quotas(
             b"signup",
@@ -651,11 +639,83 @@ async fn a_full_sign_up_table_still_admits_light_sources_by_evicting_the_heavies
             .insert(account, None, &quotas)
             .unwrap();
     }
+}
+
+async fn postgres_server() -> Option<TestServer> {
+    let url = common::postgres_url().await?;
+    Some(start(config(&common::temp_dir(), url, SignupMode::Open)).await)
+}
+
+async fn a_full_sign_up_table_admits_light_sources(server: TestServer) {
+    let capacity = PENDING_CAPACITY;
+    let networks = capacity / PENDING_SIGNUPS_PER_NETWORK;
+    let sources = (0..networks)
+        .flat_map(|network| {
+            (0..PENDING_SIGNUPS_PER_NETWORK)
+                .map(move |host| format!("2001:db8:{network:x}:{host:x}::1"))
+        })
+        .chain(
+            (0..capacity - networks * PENDING_SIGNUPS_PER_NETWORK)
+                .map(|n| format!("2a00:1450:{n:x}::1")),
+        );
+    fill_sign_ups(&server, sources);
 
     for last in 1..=SIGNUPS_PER_MINUTE {
         let reply = register_start_from(&server, &format!("203.0.113.{last}")).await;
         assert_eq!(reply.status, StatusCode::OK, "light source {last}");
     }
+}
+
+#[tokio::test]
+async fn a_full_sign_up_table_still_admits_light_sources_by_evicting_the_heaviest() {
+    a_full_sign_up_table_admits_light_sources(sqlite_server().await).await;
+}
+
+#[tokio::test]
+async fn a_full_sign_up_table_still_admits_light_sources_on_postgres() {
+    let Some(server) = postgres_server().await else {
+        eprintln!("skipped: OBSIDIAN_TEST_POSTGRES_URL is not set");
+        return;
+    };
+    a_full_sign_up_table_admits_light_sources(server).await;
+}
+
+async fn a_full_table_refuses_sources_as_heavy_as_the_heaviest(server: TestServer) {
+    fill_sign_ups(
+        &server,
+        (0..PENDING_CAPACITY).map(|n| format!("10.{}.{}.{}", n >> 16, (n >> 8) & 255, n & 255)),
+    );
+    let refused = register_start_from(&server, "10.0.0.7").await;
+    assert_eq!(refused.status, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(refused.error(), "rate-limited");
+
+    let server = Arc::new(server);
+    for expected in [StatusCode::OK, StatusCode::TOO_MANY_REQUESTS] {
+        let mut requests = tokio::task::JoinSet::new();
+        for n in 0..32 {
+            let server = server.clone();
+            requests.spawn(async move {
+                register_start_from(&server, &format!("192.0.2.{n}"))
+                    .await
+                    .status
+            });
+        }
+        assert_eq!(requests.join_all().await, vec![expected; 32]);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_full_table_refuses_sources_as_heavy_as_the_heaviest_on_sqlite() {
+    a_full_table_refuses_sources_as_heavy_as_the_heaviest(sqlite_server().await).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_full_table_refuses_sources_as_heavy_as_the_heaviest_on_postgres() {
+    let Some(server) = postgres_server().await else {
+        eprintln!("skipped: OBSIDIAN_TEST_POSTGRES_URL is not set");
+        return;
+    };
+    a_full_table_refuses_sources_as_heavy_as_the_heaviest(server).await;
 }
 
 async fn log_in_without_enrolling(
