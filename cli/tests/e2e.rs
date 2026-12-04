@@ -1537,11 +1537,15 @@ fn an_import_previews_skips_duplicates_and_lands_every_item() {
         &source,
         format!(
             r#"{{"encrypted":false,"folders":[{{"id":"f1","name":"Work"}}],"items":[
-{{"type":1,"name":"Same site","login":{{"username":"{}","uris":[{{"uri":"https://www.canary-site-4d1e.example/login"}}]}}}},
+{{"type":1,"name":"Same site","login":{{"username":"{}","password":"{}","totp":"{}","uris":[{{"uri":"https://www.canary-site-4d1e.example/login"}}]}}}},
+{{"type":1,"name":"Other password","login":{{"username":"{}","password":"another-pass-77","uris":[{{"uri":"https://www.canary-site-4d1e.example/admin"}}]}}}},
 {{"type":1,"name":"Fresh","folderId":"f1","login":{{"username":"zoe","uris":[{{"uri":"https://fresh.example"}}]}}}},
 {{"type":1,"name":"Fresh copy","login":{{"username":"ZOE","uris":[{{"uri":"https://fresh.example/other"}}]}}}},
 {{"type":2,"name":"Plain note","notes":"synthetic"}}]}}"#,
-            USERNAME.to_uppercase()
+            USERNAME.to_uppercase(),
+            ITEM_PASSWORD,
+            TOTP_SECRET,
+            USERNAME
         ),
     )
     .unwrap();
@@ -1550,12 +1554,12 @@ fn an_import_previews_skips_duplicates_and_lands_every_item() {
         &["--password-stdin", "import", source, "--dry-run"],
         &format!("{PASSWORD}\n"),
     );
-    assert_eq!(preview["read"], 4);
-    assert_eq!(preview["to_import"], 2);
+    assert_eq!(preview["read"], 5);
+    assert_eq!(preview["to_import"], 3);
     assert_eq!(preview["imported"], 0);
     assert_eq!(
         preview["by_type"],
-        serde_json::json!({"login": 1, "note": 1})
+        serde_json::json!({"login": 2, "note": 1})
     );
     assert_eq!(preview["duplicates"][0]["title"], "Same site");
     assert_eq!(preview["duplicates"][0]["matches"], "existing item");
@@ -1570,14 +1574,17 @@ fn an_import_previews_skips_duplicates_and_lands_every_item() {
     assert_eq!(titles(&home), [TITLE]);
 
     let text = home.with_password(&["import", source], "");
-    assert!(text.contains("Imported 2 items."), "{text}");
+    assert!(text.contains("Imported 3 items."), "{text}");
     assert!(text.contains("1 new folder: Work"), "{text}");
     assert!(
         text.contains("2 duplicates skipped; pass --allow-duplicates to import them"),
         "{text}"
     );
     assert!(text.contains("delete it"), "{text}");
-    assert_eq!(titles(&home), ["Fresh", "Plain note", TITLE]);
+    assert_eq!(
+        titles(&home),
+        ["Fresh", "Other password", "Plain note", TITLE]
+    );
     let again = home.json(
         &["--password-stdin", "import", source],
         &format!("{PASSWORD}\n"),
@@ -1587,7 +1594,7 @@ fn an_import_previews_skips_duplicates_and_lands_every_item() {
         &["--password-stdin", "import", source, "--allow-duplicates"],
         &format!("{PASSWORD}\n"),
     );
-    assert_eq!(forced["imported"], 4);
+    assert_eq!(forced["imported"], 5);
 
     let proton = fixture("proton-pass-items.json");
     let wrong = home.run(

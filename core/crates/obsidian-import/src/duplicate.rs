@@ -1,10 +1,12 @@
 use obsidian_model::{Field, FieldKind, Item, ItemKind};
+use sha2::{Digest, Sha256};
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct DuplicateKey {
     kind: String,
     place: String,
     username: String,
+    content: [u8; 32],
 }
 
 pub fn duplicate_key(item: &Item) -> DuplicateKey {
@@ -27,7 +29,25 @@ pub fn duplicate_key(item: &Item) -> DuplicateKey {
         kind: item.kind().name().to_owned(),
         place,
         username,
+        content: content_digest(item),
     }
+}
+
+fn content_digest(item: &Item) -> [u8; 32] {
+    let mut digest = Sha256::new();
+    for field in item
+        .fields()
+        .iter()
+        .filter(|field| field.kind().is_concealed() || field.kind() == &FieldKind::Multiline)
+    {
+        digest.update(field.name().as_bytes());
+        digest.update([0]);
+        digest.update(format!("{:?}", field.kind()).as_bytes());
+        digest.update([0]);
+        digest.update(field.as_text().unwrap_or_default().as_bytes());
+        digest.update([1]);
+    }
+    digest.finalize().into()
 }
 
 fn visible_text<'a>(item: &'a Item, name: &str) -> Option<&'a str> {
@@ -91,6 +111,43 @@ mod tests {
         assert_eq!(
             host("https://[2001:db8::1]:443/"),
             Some("host:2001:db8::1".to_owned())
+        );
+    }
+
+    fn note(title: &str, text: &str) -> Item {
+        let mut item = Item::new(ItemKind::Note, title).unwrap();
+        item.push(Field::text("note", FieldKind::Multiline, text).unwrap())
+            .unwrap();
+        item
+    }
+
+    #[test]
+    fn notes_with_one_title_and_different_text_get_different_keys() {
+        assert_ne!(
+            duplicate_key(&note("Untitled", "first secret text")),
+            duplicate_key(&note("Untitled", "second different text"))
+        );
+        assert_eq!(
+            duplicate_key(&note("Untitled", "same")),
+            duplicate_key(&note("untitled", "same"))
+        );
+    }
+
+    #[test]
+    fn logins_on_one_host_with_different_passwords_get_different_keys() {
+        let with_password = |password: &str| {
+            let mut item = login("Shop", Some("https://example.com/shop"), Some("admin"));
+            item.push(Field::text("password", FieldKind::Hidden, password).unwrap())
+                .unwrap();
+            item
+        };
+        assert_ne!(
+            duplicate_key(&with_password("first-pw")),
+            duplicate_key(&with_password("second-pw"))
+        );
+        assert_eq!(
+            duplicate_key(&with_password("same-pw")),
+            duplicate_key(&with_password("same-pw"))
         );
     }
 
