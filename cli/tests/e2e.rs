@@ -2019,6 +2019,41 @@ fn refused_rotation(home: &Home, recovery_key: &str) {
     assert!(!refused.status.success());
 }
 
+#[test]
+fn an_unwritable_kit_file_prints_the_new_recovery_key_instead_of_losing_it() {
+    let home = Home::new();
+    home.init();
+    let missing = home.root.join("missing-directory/kit.txt");
+    let replaced = home.json(
+        &[
+            "--password-stdin",
+            "account",
+            "replace-recovery-key",
+            "--kit-file",
+            missing.to_str().unwrap(),
+        ],
+        &format!("{PASSWORD}\n"),
+    );
+    assert!(replaced["kit_file_error"].is_string());
+    assert!(!missing.exists());
+    let printed = replaced["recovery_key"].as_str().unwrap();
+    assert_eq!(rotate_keys(&home, printed)["synced"], false);
+
+    let rotated = home.json(
+        &[
+            "--password-stdin",
+            "account",
+            "rotate-secret-key",
+            "--kit-file",
+            missing.to_str().unwrap(),
+        ],
+        &format!("{PASSWORD}\n"),
+    );
+    assert!(rotated["kit_file_error"].is_string());
+    assert!(rotated["secret_key"].as_str().unwrap().starts_with("S1-"));
+    assert!(!missing.exists());
+}
+
 fn linked_recovery_key_replacement(server: &Server) {
     let a = Home::new();
     let kit = a.init_unconfirmed();

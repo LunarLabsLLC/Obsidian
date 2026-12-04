@@ -91,26 +91,37 @@ pub fn kit(
         hex(account.0),
         recovery_key.unwrap_or(RECOVERY_KEY_UNCHANGED),
     ));
-    match kit_file {
-        Some(kit_file) => {
-            write_private(kit_file, text.as_bytes())?;
-            Ok(Reply::new(
-                format!(
-                    "{done}. The recovery kit is in {} (mode 0600).\n{KIT_WARNING}\n",
-                    kit_file.display()
-                ),
-                json!({"account": hex(account.0), "kit_file": kit_file}),
-            ))
-        }
-        None => Ok(Reply::new(
-            text.to_string(),
+    let printed = |text: String, failure: Option<String>| {
+        Reply::new(
+            text,
             json!({
                 "account": hex(account.0),
                 "secret_key": secret_key,
                 "recovery_key": recovery_key,
                 "warning": KIT_WARNING,
+                "kit_file_error": failure,
             }),
-        )),
+        )
+    };
+    match kit_file {
+        Some(kit_file) => match write_private(kit_file, text.as_bytes()) {
+            Ok(()) => Ok(Reply::new(
+                format!(
+                    "{done}. The recovery kit is in {} (mode 0600).\n{KIT_WARNING}\n",
+                    kit_file.display()
+                ),
+                json!({"account": hex(account.0), "kit_file": kit_file}),
+            )),
+            Err(error) => Ok(printed(
+                format!(
+                    "{done}. The recovery kit could not be written to {} ({error}); it is printed here instead; keep it.\n\n{}",
+                    kit_file.display(),
+                    text.as_str()
+                ),
+                Some(error.to_string()),
+            )),
+        },
+        None => Ok(printed(text.to_string(), None)),
     }
 }
 
