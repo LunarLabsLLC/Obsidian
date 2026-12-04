@@ -44,6 +44,20 @@ export interface Driver {
 }
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+const STEP_MS = 20000;
+
+function bounded<T>(work: Promise<T>, what: string, ms = STEP_MS): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const limit = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`${what} did not finish within ${ms} ms`)), ms);
+  });
+  return Promise.race([work, limit]).finally(() => clearTimeout(timer));
+}
+
+async function laidOut(frame: AnyFrame): Promise<void> {
+  const deadline = Date.now() + 5000;
+  while (Date.now() < deadline && !(await bounded(frame.evaluate("innerHeight > 0"), "frame layout"))) await sleep(50);
+}
 
 export function scratch(name: string): string {
   const dir = join(import.meta.dir, "../../target/e2e", `${name}-${process.pid}`);
@@ -60,6 +74,7 @@ function isolatedEnv(dir: string): Record<string, string> {
     XDG_CACHE_HOME: `${dir}/home/.cache`,
     XDG_DATA_HOME: `${dir}/home/.local/share`,
     XDG_RUNTIME_DIR: `${dir}/home/run`,
+    TMPDIR: process.env.TMPDIR ?? "/tmp",
     DBUS_SESSION_BUS_ADDRESS: "unix:path=/dev/null",
     LANG: "C.UTF-8",
     TZ: "Asia/Tokyo",
@@ -76,17 +91,21 @@ type AnyFrame = {
 function wrapFrame(frame: AnyFrame): Frame {
   return {
     url: () => frame.url(),
-    evaluate: <T>(expression: string) => frame.evaluate(expression) as Promise<T>,
-    click: (selector) => frame.click(selector),
+    evaluate: <T>(expression: string) => bounded(frame.evaluate(expression) as Promise<T>, `evaluate ${expression.slice(0, 60)}`),
+    click: (selector) =>
+      bounded(
+        laidOut(frame).then(() => frame.click(selector)),
+        `click ${selector}`,
+      ),
     async waitForSelector(selector, timeout = 10000) {
-      await frame.waitForSelector(selector, { timeout });
+      await bounded(frame.waitForSelector(selector, { timeout }), `wait for ${selector}`, timeout + 5000);
     },
   };
 }
 
 async function hrefIn(frame: AnyFrame): Promise<string> {
   const url = frame.url();
-  return url === "about:blank" ? String(await frame.evaluate("location.href").catch(() => url)) : url;
+  return url === "about:blank" ? String(await bounded(frame.evaluate("location.href"), "frame href", 5000).catch(() => url)) : url;
 }
 
 async function findFrame(frames: () => AnyFrame[], part: string, timeout: number): Promise<Frame> {
@@ -105,19 +124,21 @@ function pwTab(page: PwPage): Tab {
   return {
     ...wrapFrame(page.mainFrame() as unknown as AnyFrame),
     async goto(url) {
-      await page.goto(url);
+      await bounded(page.goto(url), `goto ${url}`);
     },
     frames: () => page.frames().map((frame) => wrapFrame(frame as unknown as AnyFrame)),
     frame: (part, timeout = 10000) => findFrame(() => page.frames() as unknown as AnyFrame[], part, timeout),
-    mouseClick: (x, y) => page.mouse.click(x, y),
+    mouseClick: (x, y) => bounded(page.mouse.click(x, y), "mouse click"),
     async typeInto(selector, text) {
-      await page.focus(selector);
-      await page.keyboard.type(text);
+      await bounded(
+        page.focus(selector).then(() => page.keyboard.type(text)),
+        `type into ${selector}`,
+      );
     },
-    press: (key) => page.keyboard.press(key),
-    upload: (selector, path) => page.setInputFiles(selector, path),
-    front: () => page.bringToFront(),
-    close: () => page.close(),
+    press: (key) => bounded(page.keyboard.press(key), `press ${key}`),
+    upload: (selector, path) => bounded(page.setInputFiles(selector, path), "upload"),
+    front: () => bounded(page.bringToFront(), "bring to front"),
+    close: () => bounded(page.close(), "close page"),
   };
 }
 
@@ -125,24 +146,26 @@ function ppTab(page: PpPage): Tab {
   return {
     ...wrapFrame(page.mainFrame() as unknown as AnyFrame),
     async goto(url) {
-      await page.goto(url);
+      await bounded(page.goto(url), `goto ${url}`);
     },
     frames: () => page.frames().map((frame: PpFrame) => wrapFrame(frame as unknown as AnyFrame)),
     frame: (part, timeout = 10000) => findFrame(() => page.frames() as unknown as AnyFrame[], part, timeout),
-    mouseClick: (x, y) => page.mouse.click(x, y),
+    mouseClick: (x, y) => bounded(page.mouse.click(x, y), "mouse click"),
     async typeInto(selector, text) {
-      await page.focus(selector);
-      await page.keyboard.type(text);
+      await bounded(
+        page.focus(selector).then(() => page.keyboard.type(text)),
+        `type into ${selector}`,
+      );
     },
-    press: (key) => page.keyboard.press(key as never),
+    press: (key) => bounded(page.keyboard.press(key as never), `press ${key}`),
     async upload(selector, path) {
       const data = readFileSync(path).toString("base64");
       await page.evaluate(
         `(() => { const bytes = Uint8Array.from(atob(${JSON.stringify(data)}), (c) => c.charCodeAt(0)); const input = document.querySelector(${JSON.stringify(selector)}); const files = new DataTransfer(); files.items.add(new File([bytes], ${JSON.stringify(basename(path))})); input.files = files.files; input.dispatchEvent(new Event("change", { bubbles: true })); })()`,
       );
     },
-    front: () => page.bringToFront(),
-    close: () => page.close(),
+    front: () => bounded(page.bringToFront(), "bring to front"),
+    close: () => bounded(page.close(), "close page"),
   };
 }
 
@@ -153,6 +176,7 @@ export async function chromiumDriver(dir: string, extension: string): Promise<Dr
     args: [
       "--headless=new",
       "--no-first-run",
+      "--disable-dev-shm-usage",
       "--password-store=basic",
       "--use-mock-keychain",
       "--disable-features=DisableLoadExtensionCommandLineSwitch,HttpsUpgrades,HttpsFirstBalancedModeAutoEnable",
@@ -171,16 +195,16 @@ export async function chromiumDriver(dir: string, extension: string): Promise<Dr
     version: context.browser()?.version() ?? "unknown",
     base,
     async open(url) {
-      const page = await context.newPage();
-      await page.goto(url);
+      const page = await bounded(context.newPage(), "new page");
+      await bounded(page.goto(url), `goto ${url}`);
       return pwTab(page);
     },
     async extension(page) {
-      const tab = await context.newPage();
-      await tab.goto(`${base}/${page}`);
+      const tab = await bounded(context.newPage(), "new page");
+      await bounded(tab.goto(`${base}/${page}`), `goto ${page}`);
       return pwTab(tab);
     },
-    close: () => context.close(),
+    close: () => bounded(context.close(), "close browser").catch(() => undefined),
   };
 }
 
@@ -219,8 +243,8 @@ export async function firefoxDriver(dir: string, extension: string): Promise<Dri
     version: await browser.version(),
     base,
     async open(url) {
-      const page = await browser.newPage();
-      await page.goto(url);
+      const page = await bounded(browser.newPage(), "new page");
+      await bounded(page.goto(url), `goto ${url}`);
       return ppTab(page);
     },
     async extension(page) {
