@@ -1079,10 +1079,13 @@ fn a_paged_pull_percent_encodes_the_snapshot_page_token() {
         counter,
     };
     assert_eq!(seq, previous.seq + 1);
+    let issued = format!("{}.{}", "a".repeat(64), "b".repeat(32));
     let cases = [
         ("a&b=+/%", "a%26b%3D%2B%2F%25"),
         ("a#b", "a%23b"),
         ("caf\u{e9}", "caf%C3%A9"),
+        ("-._~", "-._~"),
+        (issued.as_str(), issued.as_str()),
     ];
     for (token, encoded) in cases {
         let signer = store.sync_signer().unwrap();
@@ -1128,5 +1131,7 @@ fn a_paged_pull_percent_encodes_the_snapshot_page_token() {
             "{}",
             next.url()
         );
+        let proof = RequestProof::from_header(next.proof().unwrap()).unwrap();
+        assert_eq!(proof.htu(), next.url());
     }
 }
