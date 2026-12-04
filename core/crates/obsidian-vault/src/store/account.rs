@@ -454,6 +454,7 @@ mod tests {
             registry: (0, [0; KEY_LEN]),
             suite_floor: two,
             vaults: BTreeMap::new(),
+            restored: BTreeMap::new(),
             slots: BTreeMap::new(),
             stale: BTreeSet::new(),
             password_reentry: false,
