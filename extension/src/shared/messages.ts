@@ -52,6 +52,7 @@ export type Notice =
 export interface ListResponse {
   host: string | null;
   scheme: string | null;
+  port: string | null;
   items: Candidate[];
   vaults: VaultInfo[];
   recent: string[];

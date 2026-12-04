@@ -926,7 +926,7 @@ async function renderNew(): Promise<void> {
           class: "input ident",
           id: "new-url",
           type: "url",
-          value: host ? `${response.scheme}//${host}` : "",
+          value: host ? `${response.scheme}//${host}${response.port ? `:${response.port}` : ""}` : "",
           autocomplete: "off",
           spellcheck: "false",
           "aria-describedby": "new-url-hint new-url-error",

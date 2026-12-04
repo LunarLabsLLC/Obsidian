@@ -294,7 +294,7 @@ for (const name of browsers) {
       await popup.waitForSelector("#new-url");
       const hint = () =>
         popup.evaluate<string>("(() => { const el = document.getElementById('new-url-hint'); return el.hidden ? '' : el.textContent; })()");
-      expect(await popup.evaluate<string>("document.getElementById('new-url').value")).toBe("http://new.example");
+      expect(await popup.evaluate<string>("document.getElementById('new-url').value")).toBe(`http://new.example:${server.port}`);
       expect(await hint()).toBe("Fills on any address at new.example.");
       await setValue(popup, "#new-url", "https://login.bank.example");
       expect(await hint()).toBe("Fills on login.bank.example and any other address at bank.example.");

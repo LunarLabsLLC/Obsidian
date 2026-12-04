@@ -152,6 +152,7 @@ async function onPopup(request: PopupRequest): Promise<unknown> {
       return {
         host: site?.host ?? null,
         scheme: site?.scheme ?? null,
+        port: site?.port || null,
         items,
         vaults: vault.vaults(),
         recent: vault.recent(),
