@@ -646,7 +646,8 @@ impl SyncState {
                 (RECOVERY_PUBLIC_SLOT, WrapContext::RecoveryPublicKey),
                 (RECOVERY_DISPLAYED_SLOT, WrapContext::RecoveryKeyDisplayed),
             ] {
-                let sealed = WrappedKey::seal_bytes(&wrapping, &context, &public.to_bytes())?;
+                let sealed =
+                    WrappedKey::seal_bytes(&wrapping, &context, &sha256(&public.to_bytes()))?;
                 slots.push(Change::Slot(name, sealed.to_cbor()));
             }
         }

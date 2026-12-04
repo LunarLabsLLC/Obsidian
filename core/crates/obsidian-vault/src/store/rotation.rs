@@ -35,6 +35,7 @@ use crate::{
 use obsidian_keys::{ItemKey, VaultKey};
 
 const MAX_PLAN_LEN: usize = 128;
+const MAX_ROTATION_BLOB_LEN: usize = 1536;
 pub(crate) const ROTATION_BLOB_INFO: &[u8] = b"obsidian/v1/rotation-blob";
 
 #[derive(Clone, Copy)]
@@ -160,7 +161,7 @@ pub(crate) fn open_rotation_blob(
     if sha256(bytes) != expected.blob_hash {
         return Err(VaultError::Tampered);
     }
-    let wire: WireRotationBlob = decode_canonical(bytes, 256)?;
+    let wire: WireRotationBlob = decode_canonical(bytes, MAX_ROTATION_BLOB_LEN)?;
     if wire.v != FORMAT_VERSION {
         return Err(VaultError::UnsupportedVersion);
     }
@@ -1054,7 +1055,7 @@ impl VaultStore {
                     WrappedKey::seal_bytes(
                         &wrapping,
                         &WrapContext::RecoveryPublicKey,
-                        &public.to_bytes(),
+                        &sha256(&public.to_bytes()),
                     )?
                     .to_cbor(),
                 ));
@@ -1068,7 +1069,7 @@ impl VaultStore {
                         WrappedKey::seal_bytes(
                             &wrapping,
                             &WrapContext::RecoveryKeyDisplayed,
-                            &public.to_bytes(),
+                            &sha256(&public.to_bytes()),
                         )?
                         .to_cbor(),
                     )
@@ -1140,7 +1141,7 @@ impl VaultStore {
         )?;
         check_account_keys(&registry, &keyring)?;
         let recovery_public = db::slot(connection, RECOVERY_PUBLIC_SLOT)?
-            .map(|slot| open_recovery_public(&self.user_key, &slot))
+            .map(|slot| open_recovery_public(&self.user_key, &keyring, &slot))
             .transpose()?;
         check_recovery(
             &registry,
@@ -1349,7 +1350,7 @@ mod blob_vectors {
         println!(
             "{}",
             serde_json::to_string_pretty(&serde_json::json!({
-                "description": "Rotation blob: the new User Key HPKE-sealed in base mode (DHKEM(X25519, HKDF-SHA256), HKDF-SHA256, ChaCha20-Poly1305) to a device's DEK, info \"obsidian/v1/rotation-blob\", aad canonical CBOR {epoch, device, account}; the blob is canonical CBOR {v, ct, enc, epoch, suite, device, account} and its SHA-256 is the device's blob_hash in the epoch entry's sealed list. HPKE sealing is randomised, so blob_hex is one fixed seal that must open to user_key_hex",
+                "description": "Rotation blob: the new User Key HPKE-sealed in base mode (X-Wing KEM 0x647a, HKDF-SHA256, ChaCha20-Poly1305) to a device's DEK, info \"obsidian/v1/rotation-blob\", aad canonical CBOR {epoch, device, account}; the blob is canonical CBOR {v, ct, enc, epoch, suite, device, account} and its SHA-256 is the device's blob_hash in the epoch entry's sealed list. HPKE sealing is randomised, so blob_hex is one fixed seal that must open to user_key_hex",
                 "confirmed_by": "AAD and blob layout rebuilt by the standard-library CBOR encoder in spec/tools/check_vectors.py; the seal opened to user_key_hex by the RFC 9180 base-mode open in spec/tools/check_signatures.py, built on the Python cryptography package",
                 "dek_seed_hex": hex::encode([0x42; KEY_LEN]),
                 "user_key_hex": hex::encode([0x55; KEY_LEN]),
@@ -1409,7 +1410,7 @@ mod blob_vectors {
             open_rotation_blob(&recipient, &blob, &wrong).err(),
             Some(VaultError::Tampered)
         );
-        let mut wire: WireRotationBlob = decode_canonical(&blob, 256).unwrap();
+        let mut wire: WireRotationBlob = decode_canonical(&blob, MAX_ROTATION_BLOB_LEN).unwrap();
         wire.v = FORMAT_VERSION + 1;
         let changed = encode(&wire);
         wrong.blob_hash = sha256(&changed);

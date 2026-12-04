@@ -13,6 +13,7 @@ use crate::registry::{Hash, LOCAL_SERVER, Registry, SealedKeyring, server_url};
 use crate::{AccountId, DeviceId, ID_LEN, StoreId, VaultError, VaultId, WrapContext};
 
 const MAX_STATE_LEN: usize = 64 * 1024;
+const MAX_KEYRING_LEN: usize = 2048;
 const STATE_VERSION: u64 = 3;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -253,7 +254,7 @@ impl Keyring {
                     .as_ref()
                     .map(|auth| SecretBytes(Zeroizing::new(auth.to_vec()))),
             },
-            256,
+            MAX_KEYRING_LEN,
         );
         let nonce = Nonce::generate()?;
         let ciphertext = obsidian_crypto::encrypt(
@@ -277,7 +278,7 @@ impl Keyring {
             &WrapContext::AccountKeyring { account, epoch }.aad(),
             &sealed.ciphertext,
         )?;
-        let wire: WireKeyring = decode_canonical(plaintext.as_bytes(), 256)?;
+        let wire: WireKeyring = decode_canonical(plaintext.as_bytes(), MAX_KEYRING_LEN)?;
         let seed = |bytes: &SecretBytes| -> Result<Zeroizing<[u8; KEY_LEN]>, VaultError> {
             let mut seed = Zeroizing::new([0; KEY_LEN]);
             if bytes.0.len() != KEY_LEN {

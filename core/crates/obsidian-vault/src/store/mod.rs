@@ -211,7 +211,7 @@ pub(crate) enum Fallback {
     Recovery(
         Box<SigningKey>,
         Hash,
-        SealingPublicKey,
+        Box<SealingPublicKey>,
         Zeroizing<[u8; obsidian_crypto::KEY_LEN]>,
     ),
     Password,
@@ -565,7 +565,7 @@ impl VaultStore {
                 Some(Fallback::Recovery(
                     Box::new(recovery_key.signing_key()),
                     *recovery_key.recovery_id().as_bytes(),
-                    recovery_key.sealing_key()?.public_key(),
+                    Box::new(recovery_key.sealing_key()?.public_key()),
                     crate::backup::derive_backup_auth(recovery_key),
                 )),
             ),
@@ -845,7 +845,7 @@ impl VaultStore {
         )?;
         check_account_keys(&registry, &keyring)?;
         let recovery_public = db::slot(&connection, RECOVERY_PUBLIC_SLOT)?
-            .map(|slot| open_recovery_public(&user_key, &slot))
+            .map(|slot| open_recovery_public(&user_key, &keyring, &slot))
             .transpose()?;
         check_recovery(
             &registry,
@@ -887,7 +887,7 @@ impl VaultStore {
                         &WrapContext::RecoveryKeyDisplayed,
                     )
                 })
-                .is_ok_and(|shown| *shown == public.to_bytes()),
+                .is_ok_and(|shown| *shown == sha256(&public.to_bytes())),
             _ => false,
         };
         let argon2 = match &password_slot {
@@ -1447,7 +1447,7 @@ impl VaultStore {
         let sealed_public = WrappedKey::seal_bytes(
             &wrapping,
             &WrapContext::RecoveryPublicKey,
-            &public.to_bytes(),
+            &sha256(&public.to_bytes()),
         )?;
         let sealed_auth =
             WrappedKey::seal_bytes(&wrapping, &WrapContext::BackupAuth, &backup_auth)?;
@@ -1526,7 +1526,7 @@ impl VaultStore {
         let sealed = WrappedKey::seal_bytes(
             &self.user_key.derive(Purpose::KeyWrap),
             &WrapContext::RecoveryKeyDisplayed,
-            &public.to_bytes(),
+            &sha256(&public.to_bytes()),
         )?;
         Ok(Change::Slot(RECOVERY_DISPLAYED_SLOT, sealed.to_cbor()))
     }
@@ -3153,8 +3153,8 @@ fn check_recovery(
     fallback: Option<&Fallback>,
 ) -> Result<(), VaultError> {
     if let Some(Fallback::Recovery(signer, id, seal, _)) = fallback
-        && (recovery_public.is_some_and(|public| public != *seal)
-            || keyring.recovery.is_some_and(|public| public.seal != *seal)
+        && (recovery_public.is_some_and(|public| public != **seal)
+            || keyring.recovery.is_some_and(|public| public.seal != **seal)
             || registry
                 .recovery()
                 .is_some_and(|info| info.id != *id || info.sign != signer.verifying_key()))
@@ -3366,13 +3366,18 @@ fn damage(error: VaultError) -> VaultError {
 
 fn open_recovery_public(
     user_key: &SymmetricKey,
+    keyring: &Keyring,
     bytes: &[u8],
 ) -> Result<SealingPublicKey, VaultError> {
-    let public = WrappedKey::from_cbor(bytes)?.open_bytes(
+    let digest = WrappedKey::from_cbor(bytes)?.open_bytes(
         &user_key.derive(Purpose::KeyWrap),
         &WrapContext::RecoveryPublicKey,
     )?;
-    Ok(SealingPublicKey::from_bytes(*public)?)
+    keyring
+        .recovery
+        .map(|recovery| recovery.seal)
+        .filter(|seal| sha256(&seal.to_bytes()) == *digest)
+        .ok_or(VaultError::Tampered)
 }
 
 pub(crate) fn account_of(account: AccountId) -> obsidian_account::AccountId {
@@ -4860,7 +4865,7 @@ mod tests {
             let fallback = Fallback::Recovery(
                 Box::new(recovery_key.signing_key()),
                 *recovery_key.recovery_id().as_bytes(),
-                recovery_key.sealing_key().unwrap().public_key(),
+                Box::new(recovery_key.sealing_key().unwrap().public_key()),
                 crate::backup::derive_backup_auth(&recovery_key),
             );
             assert_eq!(
@@ -4894,7 +4899,7 @@ mod tests {
         let sealed = WrappedKey::seal_bytes(
             &store.user_key.derive(Purpose::KeyWrap),
             &WrapContext::RecoveryPublicKey,
-            &planted.to_bytes(),
+            &sha256(&planted.to_bytes()),
         )
         .unwrap();
         let mut changes = vec![Change::Slot(RECOVERY_PUBLIC_SLOT, sealed.to_cbor())];

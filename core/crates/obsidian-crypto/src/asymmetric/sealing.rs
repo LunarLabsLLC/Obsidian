@@ -1,16 +1,16 @@
 use hpke::aead::{AeadTag, ChaCha20Poly1305};
 use hpke::inout::InOutBuf;
 use hpke::kdf::HkdfSha256;
-use hpke::kem::X25519HkdfSha256;
+use hpke::kem::XWingRejectNonContrib;
 use hpke::{Deserializable, Kem, OpModeR, OpModeS, Serializable};
 use zeroize::Zeroizing;
 
 use crate::{CryptoError, KEY_LEN, Plaintext, SubKey, SymmetricKey, TAG_LEN, WRAPPED_KEY_LEN};
 
-pub const SEALING_PUBLIC_KEY_LEN: usize = 32;
-pub const ENCAPPED_KEY_LEN: usize = 32;
+pub const SEALING_PUBLIC_KEY_LEN: usize = 1216;
+pub const ENCAPPED_KEY_LEN: usize = 1120;
 
-type SealKem = X25519HkdfSha256;
+type SealKem = XWingRejectNonContrib;
 
 pub struct SealingKey(<SealKem as Kem>::PrivateKey);
 
@@ -174,6 +174,9 @@ pub fn seal_bytes(
 }
 
 const _: () = assert!(WRAPPED_KEY_LEN == KEY_LEN + TAG_LEN);
+const _: () = assert!(<SealKem as Kem>::KEM_ID == 0x647a);
+const _: () = assert!(<HkdfSha256 as hpke::kdf::Kdf>::KDF_ID == 0x0001);
+const _: () = assert!(<ChaCha20Poly1305 as hpke::aead::Aead>::AEAD_ID == 0x0003);
 
 #[cfg(test)]
 mod tests {
@@ -203,9 +206,16 @@ mod tests {
         assert!(recipient.open_key(b"other", b"aad", &sealed).is_err());
         assert!(recipient.open_key(b"info", b"other", &sealed).is_err());
         assert!(sealing_key(2).open_key(b"info", b"aad", &sealed).is_err());
-        let mut tampered = sealed;
-        tampered.ciphertext[0] ^= 1;
-        assert!(recipient.open_key(b"info", b"aad", &tampered).is_err());
+        for index in [0, ENCAPPED_KEY_LEN - 1] {
+            let mut tampered = sealed;
+            tampered.encapped[index] ^= 1;
+            assert!(recipient.open_key(b"info", b"aad", &tampered).is_err());
+        }
+        for index in [0, WRAPPED_KEY_LEN - 1] {
+            let mut tampered = sealed;
+            tampered.ciphertext[index] ^= 1;
+            assert!(recipient.open_key(b"info", b"aad", &tampered).is_err());
+        }
         let again = seal_key(&recipient.public_key(), b"info", b"aad", &key).unwrap();
         assert_ne!(again.encapped, sealed.encapped);
     }
@@ -236,6 +246,79 @@ mod tests {
         assert_eq!(
             recipient.open_bytes(b"info", b"aad", &short).err(),
             Some(CryptoError::Decrypt)
+        );
+    }
+
+    #[test]
+    fn a_non_contributory_x25519_half_is_refused_by_the_kem() {
+        let recipient = sealing_key(6);
+        let key = SymmetricKey::from_bytes([7; KEY_LEN]);
+        let mut sealed = seal_key(&recipient.public_key(), b"info", b"aad", &key).unwrap();
+        sealed.encapped[ENCAPPED_KEY_LEN - 32..].fill(0);
+        let encapped = <SealKem as Kem>::EncappedKey::from_bytes(&sealed.encapped).unwrap();
+        assert!(SealKem::decap(&recipient.0, None, &encapped).is_err());
+        assert_eq!(
+            recipient.open_key(b"info", b"aad", &sealed).err(),
+            Some(CryptoError::Decrypt)
+        );
+    }
+
+    #[test]
+    fn encapped_keys_of_the_wrong_length_are_refused() {
+        let recipient = sealing_key(8);
+        let sealed = seal_bytes(&recipient.public_key(), b"info", b"aad", b"payload").unwrap();
+        for len in [32, ENCAPPED_KEY_LEN - 1, ENCAPPED_KEY_LEN + 1] {
+            assert!(<SealKem as Kem>::EncappedKey::from_bytes(&vec![1; len]).is_err());
+        }
+        assert!(<SealKem as Kem>::EncappedKey::from_bytes(&sealed.encapped).is_ok());
+    }
+
+    #[test]
+    #[ignore]
+    fn print_vectors() {
+        let seeds = [
+            [0u8; KEY_LEN],
+            [0x42; KEY_LEN],
+            core::array::from_fn(|index| index as u8),
+        ];
+        let keys: Vec<_> = seeds
+            .iter()
+            .map(|seed| {
+                let public = SealingKey::from_seed(&SymmetricKey::from_bytes(*seed))
+                    .unwrap()
+                    .public_key();
+                serde_json::json!({
+                    "seed_hex": hex::encode(seed),
+                    "public_hex": hex::encode(public.to_bytes()),
+                })
+            })
+            .collect();
+        let recipient = SealingKey::from_seed(&SymmetricKey::from_bytes([0x42; KEY_LEN])).unwrap();
+        let plaintext = b"obsidian sealing vector plaintext";
+        let aad = b"obsidian sealing vector aad";
+        let sealed = seal_bytes(
+            &recipient.public_key(),
+            b"obsidian/v1/vector-seal",
+            aad,
+            plaintext,
+        )
+        .unwrap();
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&serde_json::json!({
+                "description": "Obsidian sealing keys and one seal: a 32-byte seed is the X-Wing private key (draft-connolly-cfrg-xwing-kem, SHAKE256 expansion to ML-KEM-768 d, z and an X25519 scalar) and gives a 1216-byte public key; seals are HPKE base mode with KEM X-Wing 0x647a (non-contributory X25519 refused), KDF HKDF-SHA256 0x0001, AEAD ChaCha20-Poly1305 0x0003, with a 1120-byte encapsulated key. HPKE sealing is randomised, so the seal is one fixed output that must open to plaintext_hex",
+                "confirmed_by": "public keys rebuilt and the seal opened by spec/tools/check_signatures.py with the ML-KEM-768 and X25519 of the Python cryptography package, its own X-Wing combiner and its own RFC 9180 key schedule",
+                "keys": keys,
+                "seal": {
+                    "seed_hex": hex::encode([0x42; KEY_LEN]),
+                    "info": "obsidian/v1/vector-seal",
+                    "aad_hex": hex::encode(aad),
+                    "plaintext_hex": hex::encode(plaintext),
+                    "enc_hex": hex::encode(sealed.encapped),
+                    "ct_hex": hex::encode(&sealed.ciphertext),
+                },
+            }))
+            .unwrap()
         );
     }
 

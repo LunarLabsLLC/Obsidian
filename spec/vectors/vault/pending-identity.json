@@ -2,7 +2,7 @@
   "aad_hex": "a7617601646b696e647070656e64696e672d6964656e74697479656c6162656c781c6f6273696469616e2f76312f70656e64696e672d6964656e746974796573746f7265505e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e657375697465016664657669636550d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5676163636f756e7450a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
   "account_id_hex": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
   "confirmed_by": "aad and structure rebuilt by the standard library in spec/tools/check_vectors.py; ciphertext produced by the Rust core only",
-  "description": "Pending identity rotation slot: deterministic CBOR {v, ct, nonce, suite, device, entries}; ct is XChaCha20-Poly1305 of the fresh device signing seed || device encryption (X25519) seed under HKDF-SHA-256(user key, \"obsidian/v1/key-wrap\"); entries are the signed add-device and replace-device registry entries in order; aad is the deterministic CBOR map {v, kind: \"pending-identity\", label: \"obsidian/v1/pending-identity\", store, suite, device, account}. Local only, never sent to a server",
+  "description": "Pending identity rotation slot: deterministic CBOR {v, ct, nonce, suite, device, entries}; ct is XChaCha20-Poly1305 of the fresh device signing seed || device encryption (X-Wing) seed under HKDF-SHA-256(user key, \"obsidian/v1/key-wrap\"); entries are the signed add-device and replace-device registry entries in order; aad is the deterministic CBOR map {v, kind: \"pending-identity\", label: \"obsidian/v1/pending-identity\", store, suite, device, account}. Local only, never sent to a server",
   "device_id_hex": "d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5",
   "entries_hex": [
     "a1616101",

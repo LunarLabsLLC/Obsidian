@@ -17,7 +17,7 @@ use crate::{
 pub use rotation::{RekeyJob, RekeyedItem, Rotation};
 
 pub const SHARE_LABEL: &str = "obsidian/v1/vault-share";
-const MAX_GRANT_LEN: usize = 512;
+const MAX_GRANT_LEN: usize = 1536;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Role {

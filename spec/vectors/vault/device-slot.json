@@ -1,5 +1,5 @@
 {
-  "description": "Device slots: deterministic CBOR {v, blob, kind}; kind is \"wrapping\" or \"agreement\"; the aad handed to the platform key (and, for agreement, into HKDF info) is the deterministic CBOR map {v, kind, context}, where context is the key-wrap aad of the device slot. Version 3 (identity) wraps the 96-byte User Key || device signing seed || device encryption (X25519) seed in one platform operation; version 2 (combined) wrapped the 64-byte User Key || device signing seed and is read only to migrate",
+  "description": "Device slots: deterministic CBOR {v, blob, kind}; kind is \"wrapping\" or \"agreement\"; the aad handed to the platform key (and, for agreement, into HKDF info) is the deterministic CBOR map {v, kind, context}, where context is the key-wrap aad of the device slot. Version 3 (identity) wraps the 96-byte User Key || device signing seed || device encryption (X-Wing) seed in one platform operation; version 2 (combined) wrapped the 64-byte User Key || device signing seed and is read only to migrate",
   "confirmed_by": "version 2: cbor2 canonical encoding; both versions rebuilt by the standard-library CBOR encoder in spec/tools/check_vectors.py",
   "blob_hex": "e0e1e2e3e4e5e6e7e8e9eaebecedeeef",
   "identity": {

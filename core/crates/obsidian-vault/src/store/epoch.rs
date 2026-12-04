@@ -906,7 +906,7 @@ impl VaultStore {
                     &WrappedKey::seal_bytes(
                         &wrapping,
                         &WrapContext::RecoveryPublicKey,
-                        &public.to_bytes(),
+                        &sha256(&public.to_bytes()),
                     )?
                     .to_cbor(),
                 )?;
@@ -922,7 +922,7 @@ impl VaultStore {
                         &WrappedKey::seal_bytes(
                             &wrapping,
                             &WrapContext::RecoveryKeyDisplayed,
-                            &public.to_bytes(),
+                            &sha256(&public.to_bytes()),
                         )?
                         .to_cbor(),
                     )?;
@@ -1234,7 +1234,7 @@ mod tests {
     fn render() -> Value {
         let artifacts = artifacts();
         json!({
-            "description": "Pending key rotation slot: deterministic CBOR {v, ct, own, blobs, epoch, nonce, suite, device, vaults, entries, sign_in?, recovery?}; ct is XChaCha20-Poly1305 of the rotating device's fresh signing seed || encryption (X25519) seed under HKDF-SHA-256(next user key, \"obsidian/v1/key-wrap\"); own is the next user key sealed to the device's current encryption key; blobs are {blob, device} rotation blobs for every other active device; vaults are {commit, records} rekey commits with every live record re-wrapped; aad is the deterministic CBOR map {v, kind: \"pending-rotation\", epoch, label: \"obsidian/v1/pending-rotation\", store, suite, device, account}. Local only; its parts are sent once in POST /v1/epochs",
+            "description": "Pending key rotation slot: deterministic CBOR {v, ct, own, blobs, epoch, nonce, suite, device, vaults, entries, sign_in?, recovery?}; ct is XChaCha20-Poly1305 of the rotating device's fresh signing seed || encryption (X-Wing) seed under HKDF-SHA-256(next user key, \"obsidian/v1/key-wrap\"); own is the next user key sealed to the device's current encryption key; blobs are {blob, device} rotation blobs for every other active device; vaults are {commit, records} rekey commits with every live record re-wrapped; aad is the deterministic CBOR map {v, kind: \"pending-rotation\", epoch, label: \"obsidian/v1/pending-rotation\", store, suite, device, account}. Local only; its parts are sent once in POST /v1/epochs",
             "confirmed_by": "aad and structure rebuilt by the standard library in spec/tools/check_vectors.py; ciphertext produced by the Rust core only",
             "user_key_hex": hex::encode([0x90u8; KEY_LEN]),
             "signing_public_hex": hex::encode(identity().signer.verifying_key().to_bytes()),

@@ -10,7 +10,7 @@ use crate::registry::Hash;
 use crate::{AccountId, FORMAT_VERSION, ID_LEN, VaultError, WrapContext, WrappedKey};
 
 pub(crate) const RECOVERY_BLOB_INFO: &[u8] = b"obsidian/v1/recovery-blob";
-const MAX_BLOB_LEN: usize = 256;
+const MAX_BLOB_LEN: usize = 1536;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct RecoveryBlob {
@@ -82,14 +82,14 @@ impl RecoveryBlob {
 }
 
 pub(crate) enum RecoverySlot {
-    Sealed(RecoveryBlob),
+    Sealed(Box<RecoveryBlob>),
     Wrapped(WrappedKey),
 }
 
 impl RecoverySlot {
     pub(crate) fn from_cbor(bytes: &[u8]) -> Result<Self, VaultError> {
         match RecoveryBlob::from_cbor(bytes) {
-            Ok(blob) => Ok(Self::Sealed(blob)),
+            Ok(blob) => Ok(Self::Sealed(Box::new(blob))),
             Err(error) => WrappedKey::from_cbor(bytes)
                 .map(Self::Wrapped)
                 .map_err(|_| error),
@@ -184,7 +184,7 @@ mod tests {
         println!(
             "{}",
             serde_json::to_string_pretty(&serde_json::json!({
-                "description": "Recovery copy of the User Key: HPKE base mode (DHKEM(X25519, HKDF-SHA256), HKDF-SHA256, ChaCha20-Poly1305) to the Recovery Sealing Key HKDF(RK, \"obsidian/v1/recovery-seal\"), info \"obsidian/v1/recovery-blob\", aad canonical CBOR {epoch, account, recovery_id}; the slot is canonical CBOR {v, ct, enc, epoch, suite, account}. HPKE sealing is randomised, so blob_hex is one fixed seal that must open to user_key_hex",
+                "description": "Recovery copy of the User Key: HPKE base mode (X-Wing KEM 0x647a, HKDF-SHA256, ChaCha20-Poly1305) to the Recovery Sealing Key HKDF(RK, \"obsidian/v1/recovery-seal\"), info \"obsidian/v1/recovery-blob\", aad canonical CBOR {epoch, account, recovery_id}; the slot is canonical CBOR {v, ct, enc, epoch, suite, account}. HPKE sealing is randomised, so blob_hex is one fixed seal that must open to user_key_hex",
                 "confirmed_by": "AAD, slot layout and recovery_id rebuilt by the standard-library CBOR encoder and HKDF in spec/tools/check_vectors.py; the seal opened to user_key_hex by the RFC 9180 base-mode open in spec/tools/check_signatures.py, built on the Python cryptography package",
                 "recovery_key_hex": hex::encode([0x5e; KEY_LEN]),
                 "user_key_hex": hex::encode([0x55; KEY_LEN]),
