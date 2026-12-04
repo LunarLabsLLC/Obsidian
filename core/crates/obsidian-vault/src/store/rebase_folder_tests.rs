@@ -390,3 +390,42 @@ fn an_offline_folder_move_and_favourite_survive_a_later_peer_tag_edit() {
     assert_eq!(record.folder(), Some(ctx.work));
     assert!(record.favourite().is_some());
 }
+
+fn titled(label: &str) -> RecordEdit {
+    RecordEdit::Item(Item::new(ItemKind::Login, label).unwrap())
+}
+
+#[test]
+fn a_peer_revert_after_a_rebase_without_a_push_is_not_undone_by_the_next_pull() {
+    let fixture = fixture();
+    let (mut synced, ctx) = synced(&fixture.path);
+    let id = ctx.id;
+    synced.store.set_favourite(id, ctx.entry, true).unwrap();
+    pause();
+    synced
+        .remote
+        .edit_item(id, ctx.entry, titled("Typo"))
+        .unwrap();
+    synced
+        .remote
+        .edit_item(id, ctx.entry, RecordEdit::Tags(vec!["x".into()]))
+        .unwrap();
+    assert_eq!(pull(&mut synced, id, 0), Ok(()));
+    let record = synced.store.item(id, ctx.entry).unwrap();
+    assert_eq!(record.item().title(), "Typo");
+    assert!(record.favourite().is_some());
+    pause();
+    synced
+        .remote
+        .edit_item(id, ctx.entry, titled("One"))
+        .unwrap();
+    synced
+        .remote
+        .edit_item(id, ctx.entry, RecordEdit::Tags(Vec::new()))
+        .unwrap();
+    assert_eq!(pull(&mut synced, id, 1), Ok(()));
+    let record = synced.store.item(id, ctx.entry).unwrap();
+    assert_eq!(record.item().title(), "One");
+    assert!(record.tags().is_empty());
+    assert!(record.favourite().is_some());
+}

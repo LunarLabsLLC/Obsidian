@@ -1259,11 +1259,18 @@ impl VaultStore {
     }
 }
 
+type RebasedVault = (
+    Vec<Change>,
+    BTreeMap<ItemId, Presence>,
+    BTreeMap<ItemId, LiveRecord>,
+);
+
 struct SyncInstall {
     base: Option<u64>,
     remote: VaultState,
     changes: Vec<Change>,
     merged: BTreeMap<ItemId, Presence>,
+    remote_records: BTreeMap<ItemId, LiveRecord>,
 }
 
 impl VaultStore {
@@ -1393,6 +1400,7 @@ impl VaultStore {
                     remote,
                     changes: edits,
                     merged,
+                    remote_records,
                 } = self.prepare_sync_install(id, base, local, vault, commits, authenticated)?;
                 db::replace_sync_rows(&tx, id, pin)?;
                 for commit in commits {
@@ -1423,11 +1431,7 @@ impl VaultStore {
                                     {
                                         written.clock = live.clock;
                                     }
-                                    if let Some(before) =
-                                        old_outbox.as_ref().and_then(|old| old.items.get(&item))
-                                    {
-                                        delta.base = before.base.clone();
-                                    }
+                                    delta.base = remote_records.get(&item).cloned();
                                 }
                             }
                         }
@@ -1553,10 +1557,12 @@ impl VaultStore {
                 remote,
                 changes: Vec::new(),
                 merged: BTreeMap::new(),
+                remote_records: BTreeMap::new(),
             });
         };
         let mut changes = Vec::new();
         let mut merged = BTreeMap::new();
+        let mut remote_records = BTreeMap::new();
         let pin = pinned.head.header().seq;
         let local = &local.vaults[&id];
         if local.head != pinned.head {
@@ -1567,7 +1573,7 @@ impl VaultStore {
             {
                 return Err(VaultError::Stale);
             }
-            (changes, merged) = self.rebase_sync_vault(
+            (changes, merged, remote_records) = self.rebase_sync_vault(
                 (pinned, local, vault),
                 (previous, &remote),
                 (prefix, commits),
@@ -1579,6 +1585,7 @@ impl VaultStore {
             remote,
             changes,
             merged,
+            remote_records,
         })
     }
 }
@@ -1599,7 +1606,7 @@ impl VaultStore {
         opened: (&VaultState, &VaultState),
         history: (&[Commit], &[Commit]),
         authenticated: u64,
-    ) -> Result<(Vec<Change>, BTreeMap<ItemId, Presence>), VaultError> {
+    ) -> Result<RebasedVault, VaultError> {
         let (base, local, remote) = snapshots;
         let (previous, target) = opened;
         let id = target.head.header().vault;
@@ -1762,7 +1769,14 @@ impl VaultStore {
                 _ => {}
             }
         }
-        Ok((changes, rebased.entries))
+        let remote_records = snapshot
+            .into_iter()
+            .filter_map(|(item, presence)| match presence {
+                Presence::Live(record) => Some((item, *record)),
+                Presence::Deleted => None,
+            })
+            .collect();
+        Ok((changes, rebased.entries, remote_records))
     }
 }
 
