@@ -120,16 +120,16 @@ jobs:
           fi
           files="$(git diff --name-only "$base" HEAD)"
           rust=false
-          if printf '%s\n' "$files" | grep -Eq '^(core/|server/|cli/|spec/|spikes/s9-server-data-layer/|Cargo\.(toml|lock)$|rust-toolchain\.toml$|deny(-bindgen)?\.toml$|\.github/workflows/ci\.yml$)'; then rust=true; fi
+          if printf '%s\n' "$files" | grep -Eq '^(\.cargo/config\.toml$|core/|server/|cli/|spec/|spikes/s9-server-data-layer/|Cargo\.(toml|lock)$|rust-toolchain\.toml$|deny(-bindgen)?\.toml$|\.github/workflows/ci\.yml$)'; then rust=true; fi
           echo "rust=$rust" >> "$GITHUB_OUTPUT"
           extension=false
-          if printf '%s\n' "$files" | grep -Eq '^(extension/|core/|design/|assets/brand/|Cargo\.lock$|rust-toolchain\.toml$|\.github/workflows/ci\.yml$)'; then extension=true; fi
+          if printf '%s\n' "$files" | grep -Eq '^(\.cargo/config\.toml$|extension/|core/|design/|assets/brand/|Cargo\.lock$|rust-toolchain\.toml$|\.github/workflows/ci\.yml$)'; then extension=true; fi
           echo "extension=$extension" >> "$GITHUB_OUTPUT"
           image=false
-          if printf '%s\n' "$files" | grep -Eq '^(core/crates/|server/|deploy/docker/|cli/Cargo\.toml$|Cargo\.(toml|lock)$|trivy\.yaml$|\.trivyignore\.yaml$|\.github/workflows/ci\.yml$)'; then image=true; fi
+          if printf '%s\n' "$files" | grep -Eq '^(\.cargo/config\.toml$|core/crates/|server/|deploy/docker/|cli/Cargo\.toml$|Cargo\.(toml|lock)$|trivy\.yaml$|\.trivyignore\.yaml$|\.github/workflows/ci\.yml$)'; then image=true; fi
           echo "image=$image" >> "$GITHUB_OUTPUT"
           desktop=false
-          if printf '%s\n' "$files" | grep -Eq '^(desktop/|core/crates/|cli/|design/(tokens|icons|prototypes/shared)/|rust-toolchain\.toml$|deny\.toml$|\.github/workflows/ci\.yml$)'; then desktop=true; fi
+          if printf '%s\n' "$files" | grep -Eq '^(\.cargo/config\.toml$|desktop/|core/crates/|cli/|design/(tokens|icons|prototypes/shared)/|rust-toolchain\.toml$|deny\.toml$|\.github/workflows/ci\.yml$)'; then desktop=true; fi
           echo "desktop=$desktop" >> "$GITHUB_OUTPUT"
 
   rust:

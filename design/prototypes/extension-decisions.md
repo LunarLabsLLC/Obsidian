@@ -4,6 +4,8 @@ These decisions close the design gaps reported against the first extension build
 
 A review of the running build from PR #114 (Chromium, light and dark, real toolbar popup) changed some rows below and added "Changes after the build review". The prototypes are not redrawn for those changes; where a prototype and this file differ, this file is right.
 
+A review of the running build from PR #130 (Chromium 157, headless, light and dark), which fixes the boundary findings #126, #127 and #128, replaced the two "Unlock and save" rows with "Unlock with a login waiting", added the two inline menu rows at the end of Surfaces, and added "Changes after the boundary review". The prototypes are not redrawn for these either.
+
 Prototypes: `extension-popup.html`, `extension-save-prompt.html`, `extension-inline-menu.html`, `extension-setup.html`, `extension-settings.html`, and `extension.html` for all of them over a sample page.
 
 ## Defaults
@@ -13,8 +15,7 @@ Prototypes: `extension-popup.html`, `extension-save-prompt.html`, `extension-inl
 | Auto-lock | 15 minutes without keyboard or pointer use. Choices: 1, 5, 15 minutes, 1 hour, 4 hours. No "never". | Long enough to finish a sign-in, short enough that an unattended browser locks; a password manager that never locks is not offered. |
 | Clipboard | Copied passwords and one-time codes are cleared after 30 seconds, whatever the clipboard holds by then. Choices: 30 seconds, 1 minute, 2 minutes, never. Usernames are not cleared. | The extension cannot check what the clipboard holds without a wider permission, so clearing every time is the safe side. |
 | Copy feedback | The row says "Password copied for 30 s" or "Code copied for 30 s", with the chosen time: "for 30 s", "for 1 min", "for 2 min". With "never" it says "Password copied" and no time. | The clear also removes anything copied in between, so the time has to be said where the copy happens. |
-| Unlock and save, new login | Saved straight after unlock. The popup then shows "Saved the login for … to Personal" with Undo. Only the login the popup named is saved. A login waiting on another tab is checked again once unlocked and shown as that tab's own prompt, and a waiting login is dropped when its tab closes. | The button says what it does, and Undo covers a mistake. A login the popup never named would be saved with no notice and no Undo. |
-| Unlock and save, changed password | Nothing is written after unlock. The popup says so and the page shows the Update prompt. | Replacing a stored password without showing it can lock a person out of the account. |
+| Unlock with a login waiting | Unlocking never writes to the vault, and the popup button always reads "Unlock". After unlock every waiting login is checked against the vault: a new login becomes "Save this login?" on its page, a changed password becomes "Update saved password?", and a login that is already saved is dropped. This is the same on the active tab and on every other tab. A waiting login is dropped when its tab closes. Security review. | While locked the extension cannot tell a new login from a changed or an already saved one, so "Unlock and save" named an outcome it could not know: in the build the same button ended in "Nothing was changed" for a changed password. Neither the locked prompt nor the popup shows the username, so the earlier rule wrote a login the person had not been shown, and always to Personal. The Save prompt shows the name, username, password, website and vault before anything is written. The review in #127 asked for this. It costs one more press than saving straight after unlock. |
 | Open item | Opens the popup on that item's detail. If the browser cannot open the popup, the button is left out. | A button named "Open item" that shows the list does not do what it says. |
 
 ## Surfaces
@@ -38,9 +39,10 @@ Prototypes: `extension-popup.html`, `extension-save-prompt.html`, `extension-inl
 | Vault filter | Hidden when there is one vault. | Accepted as built. |
 | Popup height | 360 wide and 600 tall when the browser allows it. When the browser gives the popup less height, the popup takes that height: the top bar and the footer stay in view, the list or form between them scrolls, and the popup as a whole never scrolls. | On a 640 pixel tall screen Chromium gave the popup 560 pixels. The fixed 600 pixel page then scrolled inside it and Generator, New login and Settings were cut off. |
 | Tooltips | A tooltip is hidden while the menu its button opened is showing. In a frame placed on a page, a tooltip opens towards the inside of the frame. | The "More options" tooltip showed behind its own menu, and the "Generate another" tooltip opened upwards out of the inline menu's frame and was cut off. |
-| Inline menu, new password | The view opens with focus on "Use this password". | Focus fell on "Generate another", so Enter replaced the password instead of using it. |
-| Saved prompt after unlock | The page prompt reads "shop.example saved to Personal." after Unlock and save, as it does after Save. | The vault name was left out on one of two routes to the same result. |
+| Inline menu, new password | First focus goes to "Use this password", at the moment set by "Inline menu, first moment". | Focus fell on "Generate another", so Enter replaced the password instead of using it. |
 | Setup, "Vault added" | The small toolbar icon in step 1 has a 1 pixel outline in the default border colour. | The charcoal tile disappears on the dark canvas, and the step asks the person to find that icon. |
+| Inline menu, not shown | The menu stays closed while the page has something open in the top layer (a popover, a modal dialog, full screen) or an effect on the whole page. That is a security rule from #128 and it stays as built. The marker is still shown. Pressing it, or Arrow Down in the field, shows a note where the menu would be: "Obsidian is not showing its menu because this page could hide or alter it. To fill, use the Obsidian button in your browser toolbar." Focus returns to the field. The same note is shown when this rule closes a menu that was open. The note is text only, is announced once, and goes away on Escape, on typing in the field, when the field and the marker lose focus, and when a menu opens. Security review. | In the build the marker did nothing in these cases and gave no reason, on a page with a small cookie popover, on a page with a filter on `<html>`, and for a sign-in form inside a modal dialog. A menu closed by a popover the page opened left focus on the page body. A control that is shown has to answer, and the toolbar popup is the place that still fills. |
+| Inline menu, first moment | For as long as picks are ignored after the menu appears, the rows and "Use this password" do not react: no hover fill, no pressed state, the default pointer. Their text stays at full contrast. Focus is on the menu itself. When picks start to count, the first row or "Use this password" takes focus and shows the focus ring, and hover works. There is no message, countdown, spinner or dimming. | The wait is a security rule from #128 and it stays. As built, the first row had the focus ring and the hover fill from the first frame, and a press or Enter during the wait did nothing with no sign of it; Arrow Down then Enter always lost the Enter. The wait is when the person should read the row, so the row is not dimmed. |
 
 ## Toolbar icon
 
@@ -72,7 +74,7 @@ Output: `assets/brand/platform/extension/locked-{16,19,32,38,48,128}.png` and `u
 
 1. `scripts/build.ts`: copy the twelve PNGs to `icons/`; `action.default_icon` is locked 16, 19, 32, 38; add the settings page and register it as `options_ui` with `open_in_tab`.
 2. `src/background/lifecycle.ts`: set the toolbar icon and tooltip on every lock change and when a vault is added or removed; read the lock and clipboard times from settings; "never" schedules no clear.
-3. `src/background/prompts.ts`: `afterUnlock` stores new logins only and leaves a changed password as an Update prompt; check the never-asked sites before offering; report "saved" or "update waiting" to the popup.
+3. `src/background/prompts.ts`: `afterUnlock` stores nothing and turns every waiting login into its page's Save or Update prompt (see "Changes after the boundary review"); check the never-asked sites before offering; report "save waiting", "update waiting" or "already saved" to the popup.
 4. `src/frames/save-prompt.ts`: the More options menu, the "Not asking on this site" state with Undo, and "Open item" carrying the item so the popup opens on its detail.
 5. `src/popup/popup.ts`: the no-vault view; Settings in the footer of the list, locked and no-vault views; the New login form over a message that reuses `vault.addLogin`; the three notices; the Recently used group; the exact-address switch; copy feedback with the time; no "Open full vault" or Edit.
 6. `src/setup/setup.ts`, `src/pages/setup.html`: a visible button that opens the file chooser, since the hidden input shows no focus; the states and wording of the prototype; the link to Settings when a vault exists.
@@ -84,12 +86,12 @@ Output: `assets/brand/platform/extension/locked-{16,19,32,38,48,128}.png` and `u
 
 Found in the running build from PR #114, most important first. Paths are under `extension/` unless they start with `shared/`.
 
-1. `src/background/prompts.ts` (`afterUnlock`), `src/background/index.ts` (`tabs.onRemoved`): after Unlock and save, store only the login the popup named. Every other waiting login goes through `classify` again and is shown as its own tab's prompt, or dropped if it is saved by then. A waiting login is dropped when its tab closes. As built, a second waiting login was written to the vault with no notice, no Undo and no prompt once its tab had closed.
+1. `src/background/prompts.ts` (`afterUnlock`), `src/background/index.ts` (`tabs.onRemoved`): replaced by item 1 of "Changes after the boundary review", which stores nothing after unlock. What stays from this item: every waiting login goes through `classify` again and is shown as its own tab's prompt, or dropped if it is saved by then, and a waiting login is dropped when its tab closes.
 2. `src/popup/popup.ts`, New login website: start the field with the tab's scheme and host; make the hint follow the typed address, with the empty and invalid cases above; replace the error text.
 3. `src/pages/app.css`: the popup takes the height the browser gives it instead of a fixed 600. Check it on a screen 640 pixels tall: no page scrollbar, footer in view.
 4. `src/settings/settings.ts`: the no-vault banner; "No sites." at zero; the word "On" or "Off" before the locked switch, in `c-secondary t-body-sm`, hidden from assistive technology because the switch already states it; the local date in the file name; "Download started: …".
 5. `src/frames/inline-menu.ts`: first focus on "Use this password" in the new-password view; the "Generate another" tooltip is `end`, not `top-end`.
-6. `src/frames/save-prompt.ts` (`savedBody`): the vault name after Unlock and save.
+6. `src/frames/save-prompt.ts` (`savedBody`): no longer applies. Nothing is saved by unlocking, so every saved prompt comes from Save and already names the vault.
 7. Style rules, to be added as written. Rendered in Chromium in both themes before being written here.
 
 In `shared/base.css`, after the `[data-tip]` position rules:
@@ -114,6 +116,47 @@ The locked select then reads 7.5:1 on the light canvas and 9.1:1 on the dark one
 
 Not reviewed in a running build: Firefox, the toolbar icon in a real toolbar, more than one vault, the prompt after its five minute hold, and the setup page's "could not store" state.
 
+## Changes after the boundary review
+
+Found in the running build from PR #130 at commit 39415d8, Chromium 157, headless, light and dark. Paths are under `extension/` unless they start with `shared/`. Items 2 and 3 keep the security rules of #128 exactly as built and change only what the person is shown. Each item stands once engineering accepts it.
+
+1. Unlocking never writes.
+   - `src/background/prompts.ts` (`afterUnlock`): remove the `store` call. Classify every waiting login again and refresh its prompt, on the active tab as on the others; drop one that is already saved. Report the active tab's outcome to the popup: save waiting with the host, update waiting with the item title, or already saved with the item title. The "saved" notice, its Undo and `popup:undo` go.
+   - `src/popup/popup.ts`: the unlock button always reads "Unlock". The banner while a login waits reads "A login for **new.example** is waiting. Nothing is saved until you confirm it on the page. It is held in memory for 4:59 more and dropped if you close this popup."
+   - `src/popup/popup.ts`, notices after unlock, all `banner status--info`: new login, "The login for **new.example** is not saved yet. The page now asks whether to save it."; changed password, as built; already saved, "**Example Bank** is already saved. Nothing was changed."
+   - `src/popup/popup.ts`, `src/background/index.ts`: when the popup was opened by the prompt's "Unlock to save" button and the login needs an answer, the popup closes itself after a successful unlock. Opened from the toolbar, or with nothing to answer, it stays open and shows the notice. The toolbar popup opens over the top right corner of the page, which is where the prompt sits; this overlap was not captured, because the headless build shows the popup as a surface of its own.
+   - `src/frames/save-prompt.ts` (`lockedBody`): the sentence becomes "Obsidian is locked. Unlock it to check the login you just used on **new.example**. Nothing is saved until you confirm here." The title "Unlock to save this login" and the button "Unlock to save" stay.
+   - `src/frames/save-prompt.ts`: if focus is inside the prompt when it changes from locked to Save or Update, focus goes to the prompt's title, not to Save or Update, so a held or repeated Enter from the master password field cannot also confirm.
+2. A menu that is not shown says so.
+   - `src/content/index.ts` (`openMenu`, the 100 ms watch): when `hiddenByPage` refuses or closes the menu, add the note to the marker's shadow root at the menu's position, 4 pixels under the field and at the menu's `left`, and focus the field. The marker keeps `aria-expanded="false"` and has `aria-describedby` pointing at the note while it shows. The note is a `<p role="status">` with the sentence from "Inline menu, not shown". Remove it on Escape, on a trusted `input` in the field, when focus leaves both the field and the marker, on the next press of the marker, and when a menu opens. No timer.
+   - `src/content/index.ts` (`STYLE`), in literal values because the page's shadow root has no tokens; the colours are the marker's:
+
+     ```css
+     p { position: fixed; z-index: 2147483647; box-sizing: border-box; max-width: 320px; margin: 0; padding: 8px 12px; border: 1px solid #c9c4b8; border-radius: 6px; background: #0d0e10; color: #edece8; font: 500 12px/16px system-ui, sans-serif; text-align: start; pointer-events: none; }
+     ```
+
+     The text is 16.3:1 on its tile, and 16.4:1 when both are inverted. Rendered with these values on a light page with a popover open, under `html { filter: invert(1) hue-rotate(180deg) }`, and inside a modal dialog; readable in all three, and typing in the field went on after the note showed.
+   - Security review: the note is drawn in the page, so a page can cover it. It holds no secret and no control.
+3. Rows that do not react until picks count.
+   - `src/frames/inline-menu.ts`, matches and new-password views: `#menu` gets `tabindex="-1"`, `aria-labelledby` pointing at the existing heading, and `data-settling` whenever `settled()` is false. On render focus goes to `#menu`. When `settled()` turns true, remove `data-settling` and, if focus is still on `#menu` or on the frame's body, focus the first row or "Use this password". When it turns false again, put `data-settling` back. The look reads the same value as the guard, never a timer of its own, so the two cannot disagree. Escape closes the menu at any time.
+   - `shared/extension.css`, after the `.inpage .row:focus-visible` rule:
+
+     ```css
+     .inpage[data-settling] :is(.row, .btn--primary) { pointer-events: none; }
+     .inpage[tabindex="-1"]:focus-visible { outline: 0; }
+     ```
+
+     Rendered in Chromium 157 in both themes. With these rules in the build: a press during the wait did nothing and showed nothing; Arrow Down then Enter did nothing and did not submit the page's form; the focus ring arrived when picks began to count; Escape during the wait closed the menu and returned focus to the field.
+   - Measured in the build as it is: a pick counts from about 0.6 seconds after the rows appear (ignored at 0.57, accepted at 0.62). In the code the 500 ms start when the visibility observer first reports, and that observer has a 100 ms delay. The length is engineering's to set. A shorter wait is better for the person as long as the rule holds.
+
+Left open:
+
+- A menu for a sign-in form inside a modal dialog. It is wanted: the layout is ordinary, and PR #130 reports that before it the menu opened behind the dialog, so it has not worked there yet. Showing it means drawing the menu inside the page's dialog or in the top layer, which is a security design of its own, tracked in #131. Until then the note covers it.
+- A person who uses a tool that puts a filter on every page, which PR #130 says some dark mode extensions do, gets no inline menu on any site and fills from the toolbar popup. Design accepts that cost for the rule.
+- Showing a non-default port in the match label, listed as optional in PR #130, is not decided.
+
+Not reviewed in a running build for these changes: Firefox, the real toolbar popup over the page prompt, a screen reader.
+
 ## Wording that must stay true
 
 Engineering confirms each of these before it ships, or the wording changes:
@@ -124,6 +167,9 @@ Engineering confirms each of these before it ships, or the wording changes:
 - "A vault file is at most 256 MB."
 - "Unless you moved it, the command-line tool keeps it at `~/.local/share/obsidian/vault.sqlite`", which is the Linux path; other systems need their own.
 - "This version does not sync. Changes made with the command-line tool do not reach the browser's copy."
+- "Nothing is saved until you confirm it on the page." and "Nothing is saved until you confirm here."
+- "Obsidian is not showing its menu because this page could hide or alter it." Every cause of a refused menu has to fit these words.
+- "To fill, use the Obsidian button in your browser toolbar." PR #130 reports that the popup still fills on these pages; design did not run it.
 
 ## Known limit
 
