@@ -295,4 +295,4 @@ relabel = "package astra-fuzz to obsidian-fuzz, dependencies and Rust paths astr
 seeds = "the 135 Astra seed files are copied unchanged; none contains the string astra. Seeds for the added targets come from spec/vectors and from a real OPAQUE registration and login; relay_request seeds are request bodies captured from the in-process sync tests"
 lockfile = "core/fuzz/Cargo.lock was regenerated for the obsidian crate names and the added dependencies"
 deny = "deny.toml regains Astra's NCSA license exception for libfuzzer-sys, which bundles LLVM libFuzzer, pinned to 0.4.13 so a version bump needs a new review; only core/fuzz depends on it"
-ci = "fuzz job in .github/workflows/ci.yml, scheduled and manual only, not a need of ci-ok"
+ci = "fuzz job in .shipyard/pipeline.yml, scheduled and manual only, not a need of ci-ok"
