@@ -20,7 +20,7 @@ use crate::{
 
 pub const PAIRING_TTL_MS: u64 = 600_000;
 
-const QUERY_VALUE: &AsciiSet = &NON_ALPHANUMERIC
+pub(crate) const QUERY_VALUE: &AsciiSet = &NON_ALPHANUMERIC
     .remove(b'-')
     .remove(b'.')
     .remove(b'_')
