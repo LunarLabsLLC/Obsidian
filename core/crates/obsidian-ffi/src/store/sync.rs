@@ -474,6 +474,7 @@ impl ObsidianStore {
     ) -> Result<(), ObsidianError> {
         check_code(&confirmed_code, &scan.code)?;
         self.with_released_write(|session| {
+            let credential_check = require_hardware(session, &credential).err();
             let store = &mut session.store;
             let mut client = Client::open(store)?;
             let state = scan
@@ -495,6 +496,11 @@ impl ObsidianStore {
                     mailbox
                 }
                 SenderPairing::Scanned(scanned) => {
+                    if let Some(error) = credential_check {
+                        *scan.state.lock().map_err(|_| ObsidianError::Internal)? =
+                            Some(SenderPairing::Scanned(scanned));
+                        return Err(error);
+                    }
                     let code = match scanned.code() {
                         Ok(code) => code,
                         Err(error) => {

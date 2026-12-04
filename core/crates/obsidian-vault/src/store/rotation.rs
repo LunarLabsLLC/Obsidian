@@ -17,9 +17,9 @@ use super::{
     ACCOUNT_SLOT, BACKUP_AUTH_SLOT, Change, DEVICE_SLOT, IDENTITY_SLOT, PASSWORD_IDENTITY_SLOT,
     PASSWORD_SLOT, PENDING_EPOCH_SLOT, PENDING_REVOKE_SLOT, RECOVERY_DISPLAYED_SLOT,
     RECOVERY_PENDING_SLOT, RECOVERY_PUBLIC_SLOT, RECOVERY_SLOT, ROTATION_BLOBS_SLOT, Unlock,
-    VaultState, VaultStore, check_account, check_account_keys, check_backup_auth, check_recovery,
-    db, device, device_slot, final_counters, next_position, open_recovery_public,
-    password_identity_slot, slot_digests,
+    VaultState, VaultStore, bound_state_matches, check_account, check_account_keys,
+    check_backup_auth, check_recovery, db, device, device_slot, final_counters, next_position,
+    open_recovery_public, password_identity_slot, slot_digests,
 };
 use super::{AccountCredential, account_of, account_root_slot, open_vault_key};
 use crate::cbor::{decode_canonical, encode};
@@ -1129,7 +1129,7 @@ impl VaultStore {
         let account_slot = db::slot(connection, ACCOUNT_SLOT)?.ok_or(VaultError::NotFound)?;
         let account = AccountState::open(&self.user_key, self.store, &account_slot)?;
         check_account(&registry, &account)?;
-        if account != self.account || slot_digests(connection)? != account.slots {
+        if account != self.account || !bound_state_matches(connection, &account)? {
             return Err(VaultError::Tampered);
         }
         let keyring = Keyring::open(
