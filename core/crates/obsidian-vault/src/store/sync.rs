@@ -1615,6 +1615,9 @@ impl VaultStore {
                 outbox.items.remove(item);
                 continue;
             }
+            if previous.folders.contains_key(item) || target.folders.contains_key(item) {
+                outbox.items.remove(item);
+            }
             if !previous.folders.contains_key(item)
                 && !target.folders.contains_key(item)
                 && outbox.items.contains_key(item)
@@ -1648,6 +1651,45 @@ impl VaultStore {
             } else {
                 folders.remove(item);
                 changes.push(Change::Delete(id, *item));
+            }
+        }
+        let mut merged_folders: BTreeMap<ItemId, Folder> = target
+            .folders
+            .iter()
+            .map(|(item, row)| (*item, row.value.clone()))
+            .collect();
+        for change in &changes {
+            match change {
+                Change::Folder(_, item, folder) => {
+                    merged_folders.insert(*item, folder.clone());
+                }
+                Change::Delete(_, item) => {
+                    merged_folders.remove(item);
+                }
+                _ => {}
+            }
+        }
+        let misplaced: Vec<ItemId> = merged_folders
+            .iter()
+            .filter(|(_, folder)| {
+                folder.parent().is_some_and(|parent| {
+                    merged_folders
+                        .get(&parent)
+                        .is_none_or(|parent| parent.parent().is_some())
+                })
+            })
+            .map(|(item, _)| *item)
+            .collect();
+        for item in misplaced {
+            let mut lifted = merged_folders[&item].clone();
+            lifted.set_parent(None);
+            let change = Change::Folder(id, item, lifted);
+            let existing = changes.iter_mut().find(
+                |existing| matches!(existing, Change::Folder(_, changed, _) if *changed == item),
+            );
+            match existing {
+                Some(existing) => *existing = change,
+                None => changes.push(change),
             }
         }
         let mut clocks = BTreeMap::new();

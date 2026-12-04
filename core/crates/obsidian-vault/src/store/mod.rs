@@ -3551,6 +3551,9 @@ mod outbox_binding_tests;
 mod receiver_tests;
 
 #[cfg(test)]
+mod rebase_folder_tests;
+
+#[cfg(test)]
 mod strength_tests;
 
 #[cfg(test)]
