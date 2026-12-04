@@ -6,6 +6,8 @@ A review of the running build from PR #114 (Chromium, light and dark, real toolb
 
 A review of the running build from PR #130 (Chromium 157, headless, light and dark), which fixes the boundary findings #126, #127 and #128, replaced the two "Unlock and save" rows with "Unlock with a login waiting", added the two inline menu rows at the end of Surfaces, and added "Changes after the boundary review". The prototypes are not redrawn for these either.
 
+A second review of the PR #130 build, at 22c785b with those changes in it (Chromium 157, headless in light and dark, and one headed run on a private display for the toolbar popup over the page prompt), answered the six questions that PR left for design. It added the "New login, saved" row, changed the "New login, website" row, and added "After the review of the boundary build". Where that section and an older one differ, that section is right.
+
 Prototypes: `extension-popup.html`, `extension-save-prompt.html`, `extension-inline-menu.html`, `extension-setup.html`, `extension-settings.html`, and `extension.html` for all of them over a sample page.
 
 ## Defaults
@@ -28,7 +30,8 @@ Prototypes: `extension-popup.html`, `extension-save-prompt.html`, `extension-inl
 | Settings while locked | Everything is readable, nothing changes. "Save a copy" and "Remove" still work. The page never asks for the master password. A locked setting is shown as a value in secondary text, not as a dimmed control: a select loses its arrow, and the switch has "On" or "Off" written beside it. | Lock and clipboard times are security settings; the copy is ciphertext, and removing needs no secret that the browser profile does not already give. Security review. The disabled text colour is 2.0:1 on the light canvas and 3.2:1 on the dark one, and Chromium draws a disabled select at 70% opacity on top of that, which is not readable. |
 | Settings with no vault | The banner reads "**No vault in this browser.** Add a vault file and unlock it to change these settings." The settings are shown as when locked, and the never-asked note reads "No sites." | "Obsidian is locked. Unlock it from the toolbar popup" sends the person to a popup that has nothing to unlock. |
 | New item | "New login" opens a form inside the popup: name, username, password with Generate, website, vault. Logins only. The vault choice is hidden when there is one vault. | No app ships to hand off to, and saving a login is something the extension can already do. |
-| New login, website | The field starts with the tab's own scheme and host, so `http://` on an http page. The line under the field follows what is typed: "Fills on any address at example.com." for an address that can be filled on, "Without a website, this login is never suggested for filling." when the field is empty, and no line while the error shows. The error reads "Enter a website address, such as example.com, or leave this empty." | A login saved with an https address does not fill on an http page, so prefilling https on an http page makes a login that cannot fill where it was made. A hint that keeps naming the tab's site under a different or invalid address states something false. |
+| New login, website | The field starts with the tab's own scheme and host, so `http://` on an http page, and with the tab's port when the port is not the default for the scheme. The line under the field follows what is typed: "Fills on any address at example.com." for an address that can be filled on, "Without a website, this login is never suggested for filling." when the field is empty, and no line while the error shows. The error reads "Enter a website address, such as example.com, or leave this empty." | A login saved with an https address does not fill on an http page, so prefilling https on an http page makes a login that cannot fill where it was made. A hint that keeps naming the tab's site under a different or invalid address states something false. Since PR #130 the port decides the match for an IP address and for an exact address login, so leaving the port out has the same result: a login made on `127.0.0.1` with a port did not fill on the tab it was made on. |
+| New login, saved | After Save the list shows "Saved the login for **new.example** to Personal." with Undo, as `banner status--success`. Without a website it reads "Saved **Name** to Personal." Undo removes the login and is announced as "Removed the saved login". The notice goes when the popup closes. | It answers a Save the person pressed in the popup and names the vault, which the form hides when there is one vault. It is not the notice that followed "Unlock and save", which is gone. |
 | Unsaved new login | Back and Cancel ask before discarding. Closing the popup discards the form; it is never written to storage. | Keeping a typed password outside the vault to survive a closed popup is not worth the exposure. |
 | Open full vault, Edit | Removed from the popup and the item detail. They return when a desktop app or web vault exists. | No destination ships, and a dead link is worse than no link. |
 | Desktop app unlock | The `locked-paired` state stays as a design for later and is not part of this build. | It needs a desktop app. |
@@ -121,7 +124,7 @@ Not reviewed in a running build: Firefox, the toolbar icon in a real toolbar, mo
 Found in the running build from PR #130 at commit 39415d8, Chromium 157, headless, light and dark. Paths are under `extension/` unless they start with `shared/`. Items 2 and 3 keep the security rules of #128 exactly as built and change only what the person is shown. Each item stands once engineering accepts it.
 
 1. Unlocking never writes.
-   - `src/background/prompts.ts` (`afterUnlock`): remove the `store` call. Classify every waiting login again and refresh its prompt, on the active tab as on the others; drop one that is already saved. Report the active tab's outcome to the popup: save waiting with the host, update waiting with the item title, or already saved with the item title. The "saved" notice, its Undo and `popup:undo` go.
+   - `src/background/prompts.ts` (`afterUnlock`): remove the `store` call. Classify every waiting login again and refresh its prompt, on the active tab as on the others; drop one that is already saved. Report the active tab's outcome to the popup: save waiting with the host, update waiting with the item title, or already saved with the item title. The "saved" notice that followed an unlock goes. The notice after the popup's own New login keeps its Undo and `popup:undo` (see "New login, saved").
    - `src/popup/popup.ts`: the unlock button always reads "Unlock". The banner while a login waits reads "A login for **new.example** is waiting. Nothing is saved until you confirm it on the page. It is held in memory for 4:59 more and dropped if you close this popup."
    - `src/popup/popup.ts`, notices after unlock, all `banner status--info`: new login, "The login for **new.example** is not saved yet. The page now asks whether to save it."; changed password, as built; already saved, "**Example Bank** is already saved. Nothing was changed."
    - `src/popup/popup.ts`, `src/background/index.ts`: when the popup was opened by the prompt's "Unlock to save" button and the login needs an answer, the popup closes itself after a successful unlock. Opened from the toolbar, or with nothing to answer, it stays open and shows the notice. The toolbar popup opens over the top right corner of the page, which is where the prompt sits; this overlap was not captured, because the headless build shows the popup as a surface of its own.
@@ -153,9 +156,40 @@ Left open:
 
 - A menu for a sign-in form inside a modal dialog. It is wanted: the layout is ordinary, and PR #130 reports that before it the menu opened behind the dialog, so it has not worked there yet. Showing it means drawing the menu inside the page's dialog or in the top layer, which is a security design of its own, tracked in #131. Until then the note covers it.
 - A person who uses a tool that puts a filter on every page, which PR #130 says some dark mode extensions do, gets no inline menu on any site and fills from the toolbar popup. Design accepts that cost for the rule.
-- Showing a non-default port in the match label, listed as optional in PR #130, is not decided.
+- Showing a non-default port in the match label, listed as optional in PR #130, is decided in "After the review of the boundary build": it is required.
 
-Not reviewed in a running build for these changes: Firefox, the real toolbar popup over the page prompt, a screen reader.
+Not reviewed in a running build for these changes: Firefox, a screen reader. The real toolbar popup over the page prompt was looked at in the second review.
+
+## After the review of the boundary build
+
+Found in the running build from PR #130 at 22c785b: Chromium 157, headless in light and dark, a scratch profile and a test vault. The toolbar popup was driven as its own target, and once in a headed window on a private display. Paths are under `extension/` unless they start with `shared/`. Nothing here changes a security rule from #126, #127 or #128.
+
+The three decisions are in the build as written above: the locked prompt and its sentence, "Save this login?" and "Update saved password?" after unlock with nothing written, the three popup notices, the note under the field with a popover open, with a filter on `<html>` and inside a modal dialog, and rows that do not react for the first moment.
+
+Answers to the six questions PR #130 left for design:
+
+| Question | Answer | Reason |
+| --- | --- | --- |
+| The popup's New login still shows a "saved" notice with Undo | Stays. See "New login, saved". | It confirms a save the person asked for. |
+| The settling look does not know about a move of the menu | To change, #141. Not a reason to hold PR #130. | A press on a row 150 ms after a 40 pixel scroll filled nothing, closed the menu and left focus on the page body, while the row had its focus ring. The refusal is the rule; the look has to say it. |
+| The popup closing itself after unlock is not tested | The behaviour is accepted as built. A test and the focus that follows are in #143. | From the prompt's "Unlock to save" the popup closed 0.2 seconds after Enter and the page read "Save this login?". Opened from the toolbar it stayed open with its notice. Headed, the open popup covers about two thirds of the page prompt, so it has to close. |
+| The wait is 500 ms from the visibility observer's first report | Accepted. | Measured from the menu becoming visible to picks counting: 0.57 to 0.59 seconds in ten runs. The 500 ms are security's minimum and the rest is the observer's own delay. The look needs no change for it. |
+| A prompt frame of one fixed height | Not wanted. The frame keeps the height of its state. | At 320 pixels wide the states are 243 (locked), 332 (Save, one vault), 298 (Update) and 127 (Saved) pixels tall. One height for all leaves 205 pixels of empty card under "Saved", or an unseen area that takes presses meant for the page. If engineering needs the state hidden from the page's geometry, that is a security decision, and design then draws the states to one height. |
+| Showing a port in the match label | Required, not optional. The rule is below; the wording is #142. | With the port in the match, the build says "Set to fill on **bank.example** only. This tab is **bank.example**, so fill is off here" on another port, and "Fills on any address at 127.0.0.1." for a login that fills on one port. |
+
+The port rule: wherever the popup names the address a login fills on, and the port takes part in the match (exact address on, or the host is an IP address), a port that is not the default for the scheme is written with the host, as in `bank.example:8443`. A default port is never written. The tab's address is written the same way when it stands in the same sentence. A login for an IP address has no exact address switch, because it cannot be turned off; its detail says "Fills on **192.168.1.10:8080** only. A login for an IP address never fills on another address or port."
+
+Where the build and this file differ:
+
+1. `src/popup/popup.ts`, New login: the Website field starts with scheme and host only. On a tab at an IP address with a port the saved login does not fill on that tab, and its detail then reads "Set to fill on **127.0.0.1** only. This tab is **127.0.0.1**, so fill is off here". The field starts with the port too when it is not the default. This is the one change asked for in PR #130 itself: the list response carries the tab's port and the field's first value includes it.
+2. `src/content/index.ts`, the note: it keeps its place in the window when the page scrolls, while the field and the marker move. It is placed again in the scroll and resize handler that places the marker and the menu. #141.
+3. `src/content/index.ts`, the note: Escape removes it while focus is in the field, not while focus is on the marker. It has to go in both cases. #141.
+4. `src/content/index.ts` (`fill`): a refused pick closes the menu with no note and no focus. See the second row of the table. #141.
+5. `src/frames/save-prompt.ts`: when the popup has closed after unlock, focus inside the prompt is on its body, not on the title. A repeated Enter still cannot confirm. #143.
+
+Also seen, and not caused by PR #130: in a headed Chromium with a new profile the browser's own "Save password?" bubble opens over the top right of the page and covers all but about 130 pixels of the Obsidian prompt. What to do about it is a maintainer's decision, #144.
+
+Not reviewed in a running build: Firefox, a screen reader, more than one vault, a note for a field at the bottom edge of the window.
 
 ## Wording that must stay true
 
@@ -170,6 +204,7 @@ Engineering confirms each of these before it ships, or the wording changes:
 - "Nothing is saved until you confirm it on the page." and "Nothing is saved until you confirm here."
 - "Obsidian is not showing its menu because this page could hide or alter it." Every cause of a refused menu has to fit these words.
 - "To fill, use the Obsidian button in your browser toolbar." PR #130 reports that the popup still fills on these pages; design did not run it.
+- "Fills on **bank.example:8443** only." and "A login for an IP address never fills on another address or port." Design read both off `fillsOn` in PR #130.
 
 ## Known limit
 
