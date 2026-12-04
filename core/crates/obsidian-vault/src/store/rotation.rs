@@ -613,6 +613,9 @@ impl VaultStore {
         if let Some(error) = self.read_only {
             return Err(error);
         }
+        if replacement.is_some() && db::slot(&self.connection, PENDING_REVOKE_SLOT)?.is_some() {
+            return Err(VaultError::InvalidField);
+        }
         let generated = match replacement {
             None if db::slot(&self.connection, PENDING_REVOKE_SLOT)?.is_some() => {
                 Some(RecoveryKey::generate()?)
@@ -1835,6 +1838,54 @@ mod tests {
             VaultStore::unlock(&fixture.path, Unlock::RecoveryKey(&second)).unwrap();
         assert_eq!(recovered.epoch(), 3);
         recovered.create_vault("After recovery").unwrap();
+    }
+
+    #[test]
+    fn resuming_a_revocation_refuses_a_caller_made_recovery_key() {
+        let key = FixedKey::fixed();
+        let fixture = fixture();
+        let (mut store, recovery_key) = seeded(&fixture.path, Kind::Both, &key);
+        let paired = add_devices(&mut store, 1)[0];
+        assert_eq!(
+            store
+                .rotate_with(
+                    &rotation(Kind::Both, &key, &recovery_key),
+                    Some(paired),
+                    None,
+                    |stage| match stage {
+                        Stage::Prepared => Err(VaultError::Storage),
+                        Stage::Written => Ok(()),
+                    },
+                )
+                .err(),
+            Some(VaultError::Storage)
+        );
+        let made_by_the_app = RecoveryKey::generate().unwrap();
+        assert_eq!(
+            store
+                .resume_with_keys(
+                    Some(&key),
+                    Some(RotationPassword::Current(PASSWORD)),
+                    None,
+                    Some(&made_by_the_app),
+                )
+                .err(),
+            Some(VaultError::InvalidField)
+        );
+        assert!(store.revocation_unfinished().unwrap());
+        assert!(store.active_devices().contains(&paired));
+        store
+            .resume_with_keys(
+                Some(&key),
+                Some(RotationPassword::Current(PASSWORD)),
+                None,
+                None,
+            )
+            .unwrap();
+        assert!(!store.active_devices().contains(&paired));
+        let replacement = store.pending_recovery_key().unwrap().unwrap();
+        assert!(replacement.encode() != made_by_the_app.encode());
+        assert!(VaultStore::unlock(&fixture.path, Unlock::RecoveryKey(&made_by_the_app)).is_err());
     }
 
     fn readable_recovery(
