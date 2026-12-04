@@ -96,9 +96,10 @@ impl Keystore for SecretService {
         })
     }
 
-    fn delete(&self) {
-        within(LOAD_TIMEOUT, async {
+    fn delete(&self) -> bool {
+        within(STORE_TIMEOUT, async {
             self.keyring().await?.delete(&self.attributes()).await.ok()
-        });
+        })
+        .is_some()
     }
 }

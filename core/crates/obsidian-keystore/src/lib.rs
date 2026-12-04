@@ -27,7 +27,7 @@ pub trait Keystore {
     fn location(&self) -> Location;
     fn put(&self, secret: &str) -> bool;
     fn get(&self) -> Option<Zeroizing<String>>;
-    fn delete(&self);
+    fn delete(&self) -> bool;
 }
 
 pub fn wanted() -> bool {
@@ -83,11 +83,16 @@ impl SecretKeyStore {
         write_private(&self.file, text)
     }
 
-    pub fn forget(&self) {
-        let _ = remove(&self.file);
-        if let Some(keystore) = &self.keystore {
-            keystore.delete();
+    pub fn forget(&self) -> std::io::Result<()> {
+        let removed = remove(&self.file);
+        if let Some(keystore) = &self.keystore
+            && (!keystore.delete() || keystore.get().is_some())
+        {
+            return Err(std::io::Error::other(
+                "the Secret Key could not be removed from the system keyring",
+            ));
         }
+        removed
     }
 
     fn copy_to_keystore(&self, text: &str) -> Option<Location> {
@@ -187,8 +192,12 @@ mod tests {
             self.0.stored.borrow().clone().map(Zeroizing::new)
         }
 
-        fn delete(&self) {
+        fn delete(&self) -> bool {
+            if self.0.unreachable.get() {
+                return false;
+            }
             self.0.stored.borrow_mut().take();
+            true
         }
     }
 
@@ -363,8 +372,23 @@ mod tests {
         *fake.stored.borrow_mut() = Some(NEXT.to_owned());
         scratch.file_only().save(KEY).unwrap();
         let store = scratch.store(&fake);
-        store.forget();
+        store.forget().unwrap();
         assert!(scratch.names().is_empty());
+        assert!(fake.stored.borrow().is_none());
+        assert!(store.load().is_none());
+    }
+
+    #[test]
+    fn forgetting_fails_while_the_keystore_cannot_delete_and_succeeds_once_it_can() {
+        let scratch = Scratch::new("forget-unreachable");
+        let fake = Rc::new(Fake::default());
+        *fake.stored.borrow_mut() = Some(KEY.to_owned());
+        let store = scratch.store(&fake);
+        fake.unreachable.set(true);
+        assert!(store.forget().is_err());
+        fake.unreachable.set(false);
+        assert_eq!(fake.stored.borrow().as_deref(), Some(KEY));
+        store.forget().unwrap();
         assert!(fake.stored.borrow().is_none());
         assert!(store.load().is_none());
     }

@@ -39,7 +39,7 @@ pub fn init(
     let created = create(paths, password, kit_file);
     if created.is_err() {
         let _ = std::fs::remove_file(paths.store());
-        paths.secret_keys().forget();
+        let _ = paths.secret_keys().forget();
     }
     created
 }
