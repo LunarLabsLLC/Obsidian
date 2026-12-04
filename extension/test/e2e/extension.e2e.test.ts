@@ -91,6 +91,7 @@ async function openInlineMenu(tab: Tab, selector: string): Promise<Frame> {
   await tab.mouseClick(field.right - 20, field.top + field.height / 2);
   const menu = await tab.frame("inline-menu.html");
   await menu.waitForSelector("main > *");
+  await menu.waitForSelector("main[data-armed=true]");
   return menu;
 }
 
@@ -526,6 +527,43 @@ for (const name of browsers) {
         ),
       ).toEqual({ u: BANK.username, p: BANK.password });
       await again.close();
+    });
+
+    test("the inline menu fills nothing while page content covers it", async () => {
+      const page = await driver.open(url("login.bank.example", "/login"));
+      await page.evaluate(
+        `(() => { const cover = document.createElement("div"); cover.popover = "manual"; cover.style.cssText = "position:fixed;inset:0;width:100vw;height:100vh;margin:0;border:0;background:#fff;pointer-events:none"; document.body.append(cover); cover.showPopover(); document.getElementById("p").focus(); })()`,
+      );
+      await page.press("ArrowDown");
+      const menu = await page.frame("inline-menu.html");
+      await menu.waitForSelector(".row");
+      await sleep(1000);
+      await page.press("Enter");
+      await sleep(500);
+      await page.press("ArrowDown");
+      await sleep(300);
+      await page.press("Enter");
+      await sleep(1000);
+      expect(await values(page)).toEqual({ u: "", p: "" });
+      await page.close();
+    });
+
+    test("the inline menu fills from the keyboard once it is in view", async () => {
+      const page = await driver.open(url("login.bank.example", "/login"));
+      await page.click("#p");
+      await page.press("ArrowDown");
+      const menu = await page.frame("inline-menu.html");
+      await menu.waitForSelector("main[data-armed=true] .row");
+      await page.press("ArrowDown");
+      await sleep(300);
+      await page.press("Enter");
+      expect(
+        await until(
+          () => values(page),
+          (value) => value.p !== "",
+        ),
+      ).toEqual({ u: BANK.username, p: BANK.password });
+      await page.close();
     });
 
     test("never asking on a site stops its prompts, with Undo in the prompt and Ask again in Settings", async () => {

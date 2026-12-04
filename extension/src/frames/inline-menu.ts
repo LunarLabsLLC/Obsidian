@@ -1,6 +1,6 @@
 import type { FrameRequest, Generated, MenuView } from "../shared/messages.ts";
 import { DEFAULT_GENERATOR } from "../shared/messages.ts";
-import { h, icon, mark, reportHeight, roving, setSecret, tile } from "../shared/ui/ui.ts";
+import { h, icon, mark, reportHeight, roving, setSecret, tile, visibilityGate } from "../shared/ui/ui.ts";
 
 const token = location.hash.slice(1);
 const root = document.getElementById("menu") as HTMLElement;
@@ -8,6 +8,11 @@ const root = document.getElementById("menu") as HTMLElement;
 function ask<T>(request: FrameRequest): Promise<T> {
   return chrome.runtime.sendMessage(request);
 }
+
+const gate = visibilityGate((armed) => {
+  root.dataset.armed = String(armed);
+});
+const armed = gate.armed;
 
 const close = (refocus: boolean) => ask({ kind: "menu:close", token, refocus });
 const openPopup = () => ask({ kind: "frame:open-popup" });
@@ -49,7 +54,7 @@ async function newPassword(): Promise<HTMLElement> {
     ),
     h(
       "button",
-      { type: "button", class: "btn btn--primary btn--block", onclick: () => ask({ kind: "menu:use", token, password: value }) },
+      { type: "button", class: "btn btn--primary btn--block", onclick: () => armed() && ask({ kind: "menu:use", token, password: value }) },
       icon("action.fill"),
       h("span", { class: "btn__label", text: "Use this password" }),
     ),
@@ -75,7 +80,7 @@ async function render(): Promise<void> {
               type: "button",
               class: "row row--two",
               "aria-label": `Fill ${item.title}, ${item.username ?? ""}`,
-              onclick: () => ask({ kind: "menu:pick", token, id: item.id }),
+              onclick: () => armed() && ask({ kind: "menu:pick", token, id: item.id }),
             },
             tile(item.title),
             h(
@@ -120,8 +125,15 @@ async function render(): Promise<void> {
     body = await newPassword();
   }
   root.replaceChildren(h("h1", { class: "sr-only", text: `Obsidian for ${view.host}` }), body, footer(view.host));
-  root.querySelector<HTMLElement>(view.state === "new-password" ? ".btn--primary" : ":is(button, input)")?.focus({ preventScroll: true });
+  if (view.state !== "matches") {
+    root.querySelector<HTMLElement>(view.state === "new-password" ? ".btn--primary" : ":is(button, input)")?.focus({ preventScroll: true });
+  }
+  gate.watch([...root.querySelectorAll(".row, .btn")].slice(0, 1));
 }
+
+window.addEventListener("focus", () => {
+  if (!root.contains(document.activeElement)) root.querySelector<HTMLElement>(".row")?.focus({ preventScroll: true });
+});
 
 window.addEventListener("keydown", (event) => {
   if (event.key === "Escape") void close(true);
