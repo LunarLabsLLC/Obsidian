@@ -37,12 +37,18 @@ function isExtensionPage(sender: chrome.runtime.MessageSender, page: string): bo
   return sender.id === chrome.runtime.id && typeof sender.url === "string" && sender.url.split(/[?#]/)[0] === extensionPage(page);
 }
 
-function pageFrame(sender: chrome.runtime.MessageSender): { tabId: number; frameId: number; url: string; topUrl: string } | null {
+function frameOf(sender: chrome.runtime.MessageSender): string {
+  return `${sender.documentId ?? ""}/${sender.frameId ?? ""}`;
+}
+
+function pageFrame(
+  sender: chrome.runtime.MessageSender,
+): { tabId: number; frameId: number; document: string; url: string; topUrl: string } | null {
   const url = sender.url;
   const tab = sender.tab;
   if (sender.id !== chrome.runtime.id || !url || !tab?.id || tab.id < 0 || sender.frameId === undefined || !tab.url) return null;
   if (url.startsWith(extensionPage(""))) return null;
-  return { tabId: tab.id, frameId: sender.frameId, url, topUrl: tab.url };
+  return { tabId: tab.id, frameId: sender.frameId, document: sender.documentId ?? "", url, topUrl: tab.url };
 }
 
 function sameSite(a: string, b: string): boolean {
@@ -193,7 +199,10 @@ async function onPage(request: PageRequest, frame: NonNullable<ReturnType<typeof
   const trusted = frame.frameId === 0 || sameSite(frame.url, frame.topUrl);
   switch (request.kind) {
     case "page:hello":
-      return { menus: trusted, prompt: frame.frameId === 0 ? prompts.forTab(frame.tabId, frame.url) : null };
+      if (frame.frameId === 0) prompts.arrived(frame.tabId, frame.document);
+      return { menus: trusted, prompt: frame.frameId === 0 ? prompts.forTab(frame.tabId, frame.url, frame.document) : null };
+    case "page:prompt":
+      return frame.frameId === 0 ? prompts.forTab(frame.tabId, frame.url, frame.document) : null;
     case "page:menu": {
       if (!trusted) return null;
       const key = prompts.token();
@@ -211,9 +220,7 @@ async function onPage(request: PageRequest, frame: NonNullable<ReturnType<typeof
         request.pasted === true,
       );
       if (key)
-        void chrome.tabs
-          .sendMessage(frame.tabId, { kind: "prompt:show", token: key } satisfies TabMessage, { frameId: 0 })
-          .catch(() => undefined);
+        void chrome.tabs.sendMessage(frame.tabId, { kind: "prompt:show" } satisfies TabMessage, { frameId: 0 }).catch(() => undefined);
       return Boolean(key);
     }
     case "menu:moved": {
@@ -301,33 +308,35 @@ async function onFrame(request: FrameRequest, sender: chrome.runtime.MessageSend
     }
     return null;
   }
-  if (isExtensionPage(sender, "save-prompt.html")) {
+  const key =
+    isExtensionPage(sender, "save-prompt.html") && "token" in request ? prompts.claim(request.token, tabId, frameOf(sender)) : null;
+  if (key) {
     switch (request.kind) {
       case "prompt:init":
-        return prompts.view(request.token, tabId);
-      case "frame:height":
-        return prompts.view(request.token, tabId) ? resizeFrame(tabId, 0, request) : null;
+        return prompts.view(key, tabId);
       case "prompt:save":
         return prompts.save(
-          request.token,
+          key,
           tabId,
           String(request.title).slice(0, 256),
           String(request.username).trim().slice(0, 256),
           String(request.vault),
         );
       case "prompt:update":
-        return prompts.update(request.token, tabId, Number.isInteger(request.choice) ? request.choice : null);
+        return prompts.update(key, tabId, Number.isInteger(request.choice) ? request.choice : null);
+      case "prompt:as-new":
+        return prompts.asNew(key, tabId);
       case "prompt:undo":
-        return prompts.undo(request.token, tabId);
+        return prompts.undo(key, tabId);
       case "prompt:dismiss":
-        if (prompts.view(request.token, tabId)) prompts.drop(request.token);
+        if (prompts.view(key, tabId)) prompts.drop(key);
         return true;
       case "prompt:never":
-        return prompts.never(request.token, tabId);
+        return prompts.never(key, tabId);
       case "prompt:ask-again":
-        return prompts.askAgain(request.token, tabId);
+        return prompts.askAgain(key, tabId);
       case "prompt:open": {
-        const target = prompts.savedItem(request.token, tabId);
+        const target = prompts.savedItem(key, tabId);
         if (!target || !vault.isUnlocked()) return false;
         openTarget = target;
         await chrome.action.openPopup().catch(() => undefined);
@@ -421,7 +430,8 @@ chrome.runtime.onConnect.addListener((port) => {
   }
   if (port.name.startsWith("prompt:") && isExtensionPage(sender, "save-prompt.html") && sender.tab?.id !== undefined) {
     const key = port.name.slice("prompt:".length);
-    if (prompts.view(key, sender.tab.id)) return prompts.attach(port, key);
+    const claimed = prompts.claim(key, sender.tab.id, frameOf(sender));
+    if (claimed) return prompts.attach(port, claimed);
   }
   port.disconnect();
 });

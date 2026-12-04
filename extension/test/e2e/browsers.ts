@@ -27,6 +27,7 @@ export interface Frame {
 
 export interface Tab extends Frame {
   goto(url: string): Promise<void>;
+  back(): Promise<void>;
   frames(): Frame[];
   frame(part: string, timeout?: number): Promise<Frame>;
   mouseClick(x: number, y: number): Promise<void>;
@@ -114,13 +115,24 @@ async function hrefIn(frame: AnyFrame): Promise<string> {
   return url === "about:blank" ? String(await bounded(frame.evaluate("location.href"), "frame href", 5000).catch(() => url)) : url;
 }
 
+const hidden = (frame: AnyFrame) =>
+  bounded(frame.evaluate("document.hidden"), "frame hidden", 5000)
+    .then(Boolean)
+    .catch(() => true);
+
 async function findFrame(frames: () => AnyFrame[], part: string, timeout: number): Promise<Frame> {
   const deadline = Date.now() + timeout;
+  let firstSeen = 0;
   while (Date.now() < deadline) {
+    const hits: { frame: AnyFrame; href: string }[] = [];
     for (const frame of frames()) {
       const href = await hrefIn(frame);
-      if (href.includes(part)) return { ...wrapFrame(frame), url: () => href };
+      if (href.includes(part)) hits.push({ frame, href });
     }
+    for (const hit of hits) if (!(await hidden(hit.frame))) return { ...wrapFrame(hit.frame), url: () => hit.href };
+    const last = hits.at(-1);
+    if (last && !firstSeen) firstSeen = Date.now();
+    if (last && Date.now() - firstSeen > 2000) return { ...wrapFrame(last.frame), url: () => last.href };
     await sleep(100);
   }
   throw new Error(`no frame matching ${part}: ${frames().map((frame) => frame.url())}`);
@@ -131,6 +143,9 @@ function pwTab(page: PwPage): Tab {
     ...wrapFrame(page.mainFrame() as unknown as AnyFrame),
     async goto(url) {
       await bounded(page.goto(url), `goto ${url}`);
+    },
+    async back() {
+      await bounded(page.evaluate("setTimeout(() => history.back(), 0)"), "back");
     },
     frames: () => page.frames().map((frame) => wrapFrame(frame as unknown as AnyFrame)),
     frame: (part, timeout = 10000) => findFrame(() => page.frames() as unknown as AnyFrame[], part, timeout),
@@ -167,6 +182,9 @@ function ppTab(page: PpPage): Tab {
     ...wrapFrame(page.mainFrame() as unknown as AnyFrame),
     async goto(url) {
       await bounded(page.goto(url), `goto ${url}`);
+    },
+    async back() {
+      await bounded(page.evaluate("setTimeout(() => history.back(), 0)"), "back");
     },
     frames: () => page.frames().map((frame: PpFrame) => wrapFrame(frame as unknown as AnyFrame)),
     frame: (part, timeout = 10000) => findFrame(() => page.frames() as unknown as AnyFrame[], part, timeout),

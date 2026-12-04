@@ -554,6 +554,7 @@ for (const name of browsers) {
       expect(
         (await prompt.evaluate<string[]>("[...document.querySelectorAll('label.option .ident')].map((el) => el.textContent)")).sort(),
       ).toEqual(TEAM.map((member) => member.username).sort());
+      expect(await prompt.evaluate<string>("document.querySelector('legend').textContent")).toBe("Choose the login to update");
       expect(await prompt.evaluate<number>("document.querySelectorAll('input[type=radio]:checked').length")).toBe(0);
       expect(await prompt.evaluate<boolean>("document.querySelector('button[type=submit]').disabled")).toBe(true);
       await clickText(prompt, "label.option", TEAM[0].username);
@@ -617,6 +618,113 @@ for (const name of browsers) {
       const menu = await openInlineMenu(again, "#u");
       expect(await menu.evaluate<string>("document.body.innerText")).not.toContain("planted@evil.test");
       await menu.click(".row");
+      expect(
+        await until(
+          () => values(again),
+          (value) => value.p !== "",
+        ),
+      ).toEqual({ u: "sam@save.example", p: "e2e-Save-pw-17!" });
+      await again.close();
+    });
+
+    test("only the prompt frame can turn Update into Save, once, by the capture's ID and with the captured values", async () => {
+      const page = await driver.open(url("save.example", "/login"));
+      await page.typeInto("#u", "x@save.example");
+      await page.typeInto("#p", "e2e-Cond-pw-18!");
+      await page.click("#go");
+      await page.waitForSelector("#welcome");
+      const prompt = await page.frame("save-prompt.html");
+      await prompt.waitForSelector(".link-btn");
+      expect(await title(prompt)).toBe("Update saved password?");
+      const token = new URL(prompt.url()).hash.slice(1);
+      const asNew = (frame: Frame, key: string, extra: object = {}) =>
+        frame.evaluate<unknown>(`chrome.runtime.sendMessage(${JSON.stringify({ kind: "prompt:as-new", token: key, ...extra })})`);
+
+      expect(await page.evaluate<string>("typeof globalThis.chrome?.runtime?.sendMessage")).toBe("undefined");
+
+      const other = await driver.extension("settings.html");
+      expect(await asNew(other, token)).not.toBe(true);
+      await other.close();
+      await sleep(300);
+      expect(await title(prompt)).toBe("Update saved password?");
+
+      await page.evaluate(
+        `(() => { const f = document.createElement("iframe"); f.src = ${JSON.stringify(`${prompt.url().split("#")[0]}?forged#${token}`)}; document.body.append(f); })()`,
+      );
+      const forged = await page.frame("save-prompt.html?forged");
+      await sleep(500);
+      expect(await forged.evaluate<number>("document.getElementById('prompt').childElementCount")).toBe(0);
+      expect(await asNew(forged, token)).not.toBe(true);
+      await sleep(300);
+      expect(await title(prompt)).toBe("Update saved password?");
+
+      await prompt.evaluate("document.querySelector('.link-btn').click()");
+      await sleep(500);
+      expect(await title(prompt)).toBe("Update saved password?");
+
+      expect(await asNew(prompt, token, { username: "planted@evil.test", password: "planted-pw" })).toBe(true);
+      expect(
+        await until(
+          () => title(prompt),
+          (text) => text === "Save this login?",
+        ),
+      ).toBe("Save this login?");
+      expect(await prompt.evaluate<string>("document.getElementById('username').value")).toBe("x@save.example");
+      await prompt.click("[aria-label='Show password']");
+      expect(await prompt.evaluate<string>("document.getElementById('secret-password').textContent")).toBe("e2e-Cond-pw-18!");
+      expect(await asNew(prompt, token)).not.toBe(true);
+      expect(await title(prompt)).toBe("Save this login?");
+      await clickText(prompt, ".inpage__actions .btn", "Not now");
+      await page.close();
+
+      const next = await driver.open(url("save.example", "/login"));
+      await next.typeInto("#u", "y@save.example");
+      await next.typeInto("#p", "e2e-Cond-pw-20!");
+      await next.click("#go");
+      await next.waitForSelector("#welcome");
+      const fresh = await next.frame("save-prompt.html");
+      await fresh.waitForSelector(".link-btn");
+      expect(await asNew(fresh, token)).not.toBe(true);
+      await sleep(300);
+      expect(await title(fresh)).toBe("Update saved password?");
+      await next.close();
+    });
+
+    test("a second account gets Save through the link, and the saved login keeps its password", async () => {
+      const page = await driver.open(url("save.example", "/login"));
+      await page.typeInto("#u", "second@save.example");
+      await page.typeInto("#p", "e2e-Second-pw-19!");
+      await page.click("#go");
+      await page.waitForSelector("#welcome");
+      const prompt = await page.frame("save-prompt.html");
+      await prompt.waitForSelector(".link-btn");
+      expect(await title(prompt)).toBe("Update saved password?");
+      expect(await prompt.evaluate<string>("document.querySelector('.link-btn').textContent")).toBe("Save as a new login instead");
+      await prompt.click(".link-btn");
+      expect(
+        await until(
+          () => title(prompt),
+          (text) => text === "Save this login?",
+        ),
+      ).toBe("Save this login?");
+      expect(await prompt.evaluate<string>("document.getElementById('username').value")).toBe("second@save.example");
+      expect(await prompt.evaluate<string>("document.activeElement?.id ?? ''")).toBe("title");
+      await prompt.click("button[type=submit]");
+      expect(
+        await until(
+          () => title(prompt),
+          (text) => text === "Saved",
+        ),
+      ).toBe("Saved");
+      await page.close();
+
+      const again = await driver.open(url("save.example", "/login"));
+      const menu = await openInlineMenu(again, "#u");
+      const text = await menu.evaluate<string>("document.body.innerText");
+      expect(text).toContain("sam@save.example");
+      expect(text).toContain("second@save.example");
+      await menu.evaluate(`[...document.querySelectorAll(".row")].find((row) => row.textContent.includes("sam@save.example")).id = "pick"`);
+      await menu.click("#pick");
       expect(
         await until(
           () => values(again),
@@ -796,6 +904,20 @@ for (const name of browsers) {
         ),
       ).toEqual({ u: MAIL.username, p: "e2e-Mail-changed-4!" });
       await again.close();
+    });
+
+    test("going back to the login page shows the waiting prompt again, never an empty frame", async () => {
+      const { page, prompt } = await submitLogin("sso.example", "back@sso.example", "e2e-Back-pw-20!");
+      expect(await title(prompt)).toBe("Save this login?");
+      await page.back();
+      await page.waitForSelector("#go");
+      expect(
+        await until(
+          async () => title(await page.frame("save-prompt.html")).catch(() => ""),
+          (text) => text === "Save this login?",
+        ),
+      ).toBe("Save this login?");
+      await page.close();
     });
 
     test("a saved login without a password still gets a save prompt, and unlock works with it waiting", async () => {

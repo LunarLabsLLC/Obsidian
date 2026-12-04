@@ -28,6 +28,9 @@ interface Pending {
   state: PromptState;
   before: PromptState;
   saved: { vault: string; id: string } | null;
+  holder: string | null;
+  nonce: string;
+  frame: string | null;
   target: Target | null;
   choices: Target[];
   undo: (() => Promise<void>) | null;
@@ -35,6 +38,7 @@ interface Pending {
 }
 
 const pending = new Map<string, Pending>();
+const tops = new Map<number, string>();
 const ports = new Map<string, Set<chrome.runtime.Port>>();
 const captures = new Map<number, number[]>();
 
@@ -116,6 +120,9 @@ export async function capture(tabId: number, url: string, username: string, pass
     state: "save",
     before: "save",
     saved: null,
+    holder: null,
+    nonce: "",
+    frame: null,
     target: null,
     choices: [],
     undo: null,
@@ -130,10 +137,15 @@ export async function capture(tabId: number, url: string, username: string, pass
   return entry.token;
 }
 
-export function forTab(tabId: number, url: string): string | null {
+export function arrived(tabId: number, document: string): void {
+  tops.set(tabId, document);
+}
+
+export function forTab(tabId: number, url: string, document: string): string | null {
   const page = parseSiteUrl(url);
+  if (tops.get(tabId) !== document) return null;
   for (const entry of pending.values()) {
-    if (entry.tabId === tabId && page && siteKey(page.host) === siteKey(entry.host)) return entry.token;
+    if (entry.tabId === tabId && page && siteKey(page.host) === siteKey(entry.host)) return handOut(entry, document);
   }
   return null;
 }
@@ -173,6 +185,23 @@ function owned(key: string, tabId: number): Pending | null {
   return entry && entry.tabId === tabId ? entry : null;
 }
 
+function handOut(entry: Pending, document: string): string {
+  if (entry.holder !== document) {
+    entry.holder = document;
+    entry.nonce = token();
+    entry.frame = null;
+  }
+  return `${entry.token}.${entry.nonce}`;
+}
+
+export function claim(credential: string, tabId: number, frame: string): string | null {
+  const [key = "", nonce] = String(credential).split(".");
+  const entry = owned(key, tabId);
+  if (!entry || !nonce || nonce !== entry.nonce) return null;
+  entry.frame ??= frame;
+  return entry.frame === frame ? key : null;
+}
+
 async function store(entry: Pending, title: string, vaultId: string): Promise<void> {
   if (entry.state === "save") {
     const id = await vault.addLogin(vaultId, title || entry.host, entry.username, entry.password, entry.origin);
@@ -206,6 +235,16 @@ export async function update(key: string, tabId: number, choice: number | null):
   if (entry.choices.length) entry.target = (choice !== null && entry.choices[choice]) || null;
   if (!entry.target) return false;
   await store(entry, "", "");
+  return true;
+}
+
+export function asNew(key: string, tabId: number): boolean {
+  const entry = owned(key, tabId);
+  if (entry?.state !== "update" || !vault.isUnlocked()) return false;
+  entry.state = "save";
+  entry.target = null;
+  entry.choices = [];
+  refresh(entry);
   return true;
 }
 
@@ -265,6 +304,7 @@ export function afterUnlock(tabId: number | undefined): Notice | null {
 
 export function dropTab(tabId: number): void {
   captures.delete(tabId);
+  tops.delete(tabId);
   for (const [key, entry] of pending) if (entry.tabId === tabId) drop(key);
 }
 

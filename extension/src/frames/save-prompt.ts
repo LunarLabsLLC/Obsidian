@@ -96,7 +96,7 @@ function saveBody(view: PromptView): HTMLElement {
   return h(
     "form",
     {
-      class: "inpage__body",
+      class: "inpage__state",
       novalidate: true,
       onsubmit: async (event: SubmitEvent) => {
         event.preventDefault();
@@ -104,21 +104,25 @@ function saveBody(view: PromptView): HTMLElement {
         await ask({ kind: "prompt:save", token, title: savedTitle, username: username.value, vault: vault?.id ?? "" });
       },
     },
-    h("div", { class: "field" }, h("label", { class: "field__label", for: "name", text: "Name" }), name),
     h(
       "div",
-      { class: "field" },
-      h("label", { class: "field__label", for: "username", text: "Username or email" }),
-      username,
-      !view.username &&
-        h("p", {
-          class: "field__hint t-label",
-          id: "username-hint",
-          text: "Obsidian only reads a username you type or paste on the page. Add it here to save it.",
-        }),
+      { class: "inpage__body" },
+      h("div", { class: "field" }, h("label", { class: "field__label", for: "name", text: "Name" }), name),
+      h(
+        "div",
+        { class: "field" },
+        h("label", { class: "field__label", for: "username", text: "Username or email" }),
+        username,
+        !view.username &&
+          h("p", {
+            class: "field__hint t-label",
+            id: "username-hint",
+            text: "Obsidian only reads a username you type or paste on the page. Add it here to save it.",
+          }),
+      ),
+      h("dl", { class: "fields" }, secretRow("Password", view.password), plainRow("Website", view.host)),
+      view.vaults.length > 1 && picker,
     ),
-    h("dl", { class: "fields" }, secretRow("Password", view.password), plainRow("Website", view.host)),
-    view.vaults.length > 1 && picker,
     actions(h("button", { type: "submit", class: "btn btn--primary", text: "Save" })),
   );
 }
@@ -131,7 +135,7 @@ function updateBody(view: PromptView): HTMLElement {
     h(
       "fieldset",
       { class: "stack stack--4" },
-      h("legend", { class: "field__label", text: "Login to update" }),
+      h("legend", { class: "field__label", text: "Choose the login to update" }),
       view.choices.map((login, index) =>
         h(
           "label",
@@ -157,7 +161,7 @@ function updateBody(view: PromptView): HTMLElement {
   return h(
     "form",
     {
-      class: "inpage__body",
+      class: "inpage__state",
       novalidate: true,
       onsubmit: async (event: SubmitEvent) => {
         event.preventDefault();
@@ -165,27 +169,43 @@ function updateBody(view: PromptView): HTMLElement {
       },
     },
     h(
-      "p",
-      null,
-      "The password you just used on ",
-      h("strong", { class: "ident", text: view.host }),
-      view.choices.length ? " is different from each saved login. Choose the one to update." : " is different from the saved one.",
-    ),
-    picker,
-    view.item &&
+      "div",
+      { class: "inpage__body" },
       h(
-        "div",
-        { class: "row row--two" },
-        tile(view.item.title),
-        h(
-          "span",
-          { class: "row__body" },
-          h("span", { class: "row__title", text: view.item.title }),
-          h("span", { class: "row__sub ident", text: view.item.username ?? "" }),
-        ),
+        "p",
+        null,
+        "The password you just used on ",
+        h("strong", { class: "ident", text: view.host }),
+        view.choices.length ? " is different from each saved login." : " is different from the saved one.",
       ),
-    h("dl", { class: "fields" }, secretRow("New password", view.password)),
-    h("p", { class: "c-secondary t-label", text: "The current password moves to this item's history." }),
+      picker,
+      view.item &&
+        h(
+          "div",
+          { class: "row row--two" },
+          tile(view.item.title),
+          h(
+            "span",
+            { class: "row__body" },
+            h("span", { class: "row__title", text: view.item.title }),
+            h("span", { class: "row__sub ident", text: view.item.username ?? "" }),
+          ),
+        ),
+      h(
+        "p",
+        { class: "t-label" },
+        h("button", {
+          type: "button",
+          class: "link-btn",
+          text: "Save as a new login instead",
+          onclick: (event: MouseEvent) => {
+            if (event.isTrusted) void ask({ kind: "prompt:as-new", token });
+          },
+        }),
+      ),
+      h("dl", { class: "fields" }, secretRow("New password", view.password)),
+      h("p", { class: "c-secondary t-label", text: "The current password moves to this item's history." }),
+    ),
     actions(submit),
   );
 }
@@ -197,13 +217,23 @@ function savedBody(view: PromptView): HTMLElement {
       : [h("strong", { text: savedTitle || view.host }), view.savedTo ? ` saved to ${view.savedTo}.` : " saved."];
   return h(
     "div",
-    { class: "inpage__body", role: "status" },
-    h("p", null, text),
+    { class: "inpage__state" },
+    h(
+      "div",
+      { class: "inpage__body" },
+      h("p", { role: "status" }, text),
+      view.canOpen &&
+        h(
+          "p",
+          null,
+          h("button", { type: "button", class: "link-btn", text: "Open item", onclick: () => ask({ kind: "prompt:open", token }) }),
+        ),
+    ),
     h(
       "div",
       { class: "inpage__actions" },
       h("button", { type: "button", class: "btn", text: "Undo", onclick: () => ask({ kind: "prompt:undo", token }) }),
-      view.canOpen && h("button", { type: "button", class: "btn", text: "Open item", onclick: () => ask({ kind: "prompt:open", token }) }),
+      h("button", { type: "button", class: "btn", text: "Close", onclick: dismiss }),
     ),
   );
 }
@@ -211,8 +241,12 @@ function savedBody(view: PromptView): HTMLElement {
 function knownBody(view: PromptView): HTMLElement {
   return h(
     "div",
-    { class: "inpage__body", role: "status" },
-    h("p", null, h("strong", { text: view.item?.title ?? view.host }), " is already saved with this password. Nothing was changed."),
+    { class: "inpage__state" },
+    h(
+      "div",
+      { class: "inpage__body", role: "status" },
+      h("p", null, h("strong", { text: view.item?.title ?? view.host }), " is already saved with this password. Nothing was changed."),
+    ),
     actions(null, "Close"),
   );
 }
@@ -220,13 +254,21 @@ function knownBody(view: PromptView): HTMLElement {
 function neverBody(view: PromptView): HTMLElement {
   return h(
     "div",
-    { class: "inpage__body", role: "status" },
+    { class: "inpage__state" },
     h(
-      "p",
-      null,
-      "Obsidian will not offer to save or update logins on ",
-      h("strong", { class: "ident", text: view.site }),
-      ". Filling saved logins there still works.",
+      "div",
+      { class: "inpage__body", role: "status" },
+      h(
+        "p",
+        null,
+        "Obsidian will not offer to save or update logins on ",
+        h("strong", { class: "ident", text: view.site }),
+        ". Filling saved logins there still works.",
+      ),
+      h("p", {
+        class: "c-secondary t-label",
+        text: "The login you just used was not saved. To be asked again later, open Settings and look under Saving logins.",
+      }),
     ),
     h(
       "div",
@@ -234,10 +276,6 @@ function neverBody(view: PromptView): HTMLElement {
       h("button", { type: "button", class: "btn", text: "Undo", onclick: () => ask({ kind: "prompt:ask-again", token }) }),
       h("button", { type: "button", class: "btn", text: "Close", onclick: dismiss }),
     ),
-    h("p", {
-      class: "c-secondary t-label",
-      text: "The login you just used was not saved. To be asked again later, open Settings and look under Saving logins.",
-    }),
   );
 }
 
@@ -285,37 +323,45 @@ function lockedBody(view: PromptView): HTMLElement {
   countdown = setInterval(tick, 1000);
   return h(
     "div",
-    { class: "inpage__body" },
+    { class: "inpage__state" },
     h(
-      "p",
-      null,
-      "Obsidian is locked. Unlock it to check the login you just used on ",
-      h("strong", { class: "ident", text: view.host }),
-      ". Nothing is saved until you confirm here.",
+      "div",
+      { class: "inpage__body" },
+      h(
+        "p",
+        null,
+        "Obsidian is locked. Unlock it to check the login you just used on ",
+        h("strong", { class: "ident", text: view.host }),
+        ". Nothing is saved until you confirm here.",
+      ),
+      h(
+        "p",
+        { class: "c-secondary t-label" },
+        "Until you unlock, the login is held in memory only, for ",
+        timer,
+        " more. It is dropped if you close the popup. Unlocking happens in the toolbar popup, never inside a page you are visiting.",
+      ),
     ),
     actions(h("button", { type: "button", class: "btn btn--primary", onclick: openPopup }, icon("action.unlock"), "Unlock to save")),
-    h(
-      "p",
-      { class: "c-secondary t-label" },
-      "Until you unlock, the login is held in memory only, for ",
-      timer,
-      " more. It is dropped if you close the popup. Unlocking happens in the toolbar popup, never inside a page you are visiting.",
-    ),
   );
 }
 
 function expiredBody(view: PromptView): HTMLElement {
   return h(
     "div",
-    { class: "inpage__body", role: "status" },
+    { class: "inpage__state" },
     h(
-      "p",
-      null,
-      "The login you used on ",
-      h("strong", { class: "ident", text: view.host }),
-      " was not saved. Obsidian held it in memory for 5 minutes while locked and has dropped it.",
+      "div",
+      { class: "inpage__body", role: "status" },
+      h(
+        "p",
+        null,
+        "The login you used on ",
+        h("strong", { class: "ident", text: view.host }),
+        " was not saved. Obsidian held it in memory for 5 minutes while locked and has dropped it.",
+      ),
+      h("p", { class: "c-secondary t-label", text: "Sign in to the site again while Obsidian is unlocked to get this prompt back." }),
     ),
-    h("p", { class: "c-secondary t-label", text: "Sign in to the site again while Obsidian is unlocked to get this prompt back." }),
     actions(null, "Close"),
   );
 }

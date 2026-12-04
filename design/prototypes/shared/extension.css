@@ -78,6 +78,9 @@ html:has(body[data-autoheight]), body[data-autoheight] { height: auto; max-width
 .inpage__head h1 { flex: 1; min-width: 0; font: var(--type-title-sm); }
 .inpage__actions { display: flex; gap: var(--space-8); }
 .inpage__actions .btn { flex: 1; }
+.inpage__state { display: flex; flex: 1; flex-direction: column; min-height: 0; }
+.inpage__state > .inpage__body { flex: 1; min-height: 0; overflow-y: auto; scrollbar-width: thin; }
+.inpage__state > .inpage__actions { flex: none; padding: var(--space-8) var(--space-12); border-top: 1px solid var(--color-border-default); }
 .inpage .fields { margin: 0; }
 .inpage .well { display: flex; align-items: center; gap: var(--space-8); padding: var(--space-8) var(--space-8) var(--space-8) var(--space-12); }
 .inpage .well .secret { flex: 1; min-width: 0; overflow-wrap: anywhere; }

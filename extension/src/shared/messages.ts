@@ -135,6 +135,7 @@ export type PopupRequest =
 
 export type PageRequest =
   | { kind: "page:hello" }
+  | { kind: "page:prompt" }
   | { kind: "page:menu"; newPassword: boolean }
   | { kind: "page:submitted"; username: string; password: string; pasted: boolean }
   | { kind: "menu:moved"; token: string };
@@ -149,6 +150,7 @@ export type FrameRequest =
   | { kind: "prompt:init"; token: string }
   | { kind: "prompt:save"; token: string; title: string; username: string; vault: string }
   | { kind: "prompt:update"; token: string; choice: number | null }
+  | { kind: "prompt:as-new"; token: string }
   | { kind: "prompt:undo"; token: string }
   | { kind: "prompt:dismiss"; token: string }
   | { kind: "prompt:never"; token: string }
@@ -167,7 +169,7 @@ export type SettingsRequest =
 export type TabMessage =
   | { kind: "fill"; origin: string; username: string | null; password: string | null; fromMenu: boolean }
   | { kind: "menu:close"; refocus: boolean }
-  | { kind: "prompt:show"; token: string }
+  | { kind: "prompt:show" }
   | { kind: "prompt:close" }
   | { kind: "frame:height"; token: string; height: number };
 

@@ -466,7 +466,10 @@ function start(): void {
     if (sender.id !== chrome.runtime.id || sender.tab) return;
     if (message.kind === "fill") reply(fill(message));
     else if (message.kind === "menu:close") closeMenu(message.refocus);
-    else if (message.kind === "prompt:show") showPrompt(message.token);
+    else if (message.kind === "prompt:show")
+      void send<string | null>({ kind: "page:prompt" }).then((token) => {
+        if (token) showPrompt(token);
+      });
     else if (message.kind === "prompt:close") closePrompt();
     else if (message.kind === "frame:height") resize(message.token, message.height);
   });
@@ -517,9 +520,17 @@ function start(): void {
   };
   addEventListener("scroll", place, { capture: true, passive: true });
   addEventListener("resize", place, { passive: true });
+  greet(false);
+  addEventListener("pageshow", (event: PageTransitionEvent) => {
+    if (event.persisted) greet(true);
+  });
+}
+
+function greet(restored: boolean): void {
   void send<{ menus: boolean; prompt: string | null }>({ kind: "page:hello" }).then((hello) => {
     menusAllowed = Boolean(hello?.menus) && window === top;
     if (hello?.prompt) showPrompt(hello.prompt);
+    else if (restored) closePrompt();
     const active = document.activeElement;
     if (menusAllowed && active instanceof HTMLInputElement && isLoginField(active)) field = active;
   });
