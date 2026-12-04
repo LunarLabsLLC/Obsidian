@@ -110,6 +110,7 @@ const BOUND_SLOTS: [&str; 19] = [
     CARRIED_EPOCH_SLOT,
     RESEAL_SLOT,
 ];
+const OUTBOX_DIGEST: &str = "outbox";
 const PERSONAL_NAME: &str = "Personal";
 const ENROLMENT_WINDOW: std::time::Duration = std::time::Duration::from_secs(300);
 
@@ -829,7 +830,7 @@ impl VaultStore {
         {
             return Err(VaultError::Tampered);
         }
-        if slot_digests(&connection)? != account.slots {
+        if !bound_state_matches(&connection, &account)? {
             return Err(VaultError::Tampered);
         }
         let keyring = Keyring::open(
@@ -2328,10 +2329,10 @@ impl VaultStore {
         {
             account.password_reentry = false;
         }
+        self.persist_outbox(&tx, &staged)?;
         account.slots = slot_digests(&tx)?;
         let sealed = account.seal(&self.user_key, self.store)?;
         db::put_slot(&tx, ACCOUNT_SLOT, &sealed)?;
-        self.persist_outbox(&tx, &staged)?;
         tx.commit()?;
         self.revision = self.revision.wrapping_add(1);
         self.registry = registry;
@@ -3202,7 +3203,34 @@ fn slot_digests(connection: &Connection) -> Result<BTreeMap<String, Hash>, Vault
             digests.insert(name.to_owned(), sha256(&data));
         }
     }
+    digests.insert(OUTBOX_DIGEST.to_owned(), outbox_digest(connection)?);
     Ok(digests)
+}
+
+fn outbox_digest(connection: &Connection) -> Result<Hash, VaultError> {
+    let rows: Vec<(ByteArray<16>, serde_bytes::ByteBuf, serde_bytes::ByteBuf)> =
+        db::outbox_rows(connection)?
+            .into_iter()
+            .map(|db::OutboxRow { vault, nonce, data }| {
+                (
+                    ByteArray::new(vault.0),
+                    serde_bytes::ByteBuf::from(nonce),
+                    serde_bytes::ByteBuf::from(data),
+                )
+            })
+            .collect();
+    Ok(sha256(&encode(&("obsidian/v1/outbox-digest", rows))))
+}
+
+fn bound_state_matches(
+    connection: &Connection,
+    account: &AccountState,
+) -> Result<bool, VaultError> {
+    let mut current = slot_digests(connection)?;
+    if !account.slots.contains_key(OUTBOX_DIGEST) {
+        current.remove(OUTBOX_DIGEST);
+    }
+    Ok(current == account.slots)
 }
 
 fn renumber<T: Copy + PartialEq>(ids: &[T], moved: T, index: usize) -> Vec<(T, u64)> {
@@ -3505,6 +3533,9 @@ fn password_identity_slot(
         )?,
     ))
 }
+
+#[cfg(test)]
+mod outbox_binding_tests;
 
 #[cfg(test)]
 mod receiver_tests;
