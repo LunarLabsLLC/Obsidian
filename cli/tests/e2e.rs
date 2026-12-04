@@ -2019,39 +2019,67 @@ fn refused_rotation(home: &Home, recovery_key: &str) {
     assert!(!refused.status.success());
 }
 
+fn kit_file_refusal(home: &Home, command: &str, kit_file: &Path) {
+    let output = home.run(
+        &[
+            "--password-stdin",
+            "account",
+            command,
+            "--kit-file",
+            kit_file.to_str().unwrap(),
+        ],
+        &format!("{PASSWORD}\n"),
+    );
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains(&format!("run `obsidian account {command}`")),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("S1-"));
+    assert!(!String::from_utf8_lossy(&output.stdout).contains("S1-"));
+    assert!(!kit_file.exists());
+}
+
 #[test]
-fn an_unwritable_kit_file_prints_the_new_recovery_key_instead_of_losing_it() {
+fn an_unwritable_kit_file_never_prints_the_kit_off_a_terminal_and_names_the_fix() {
+    let fresh = Home::new();
+    let missing = fresh.root.join("missing-directory/kit.txt");
+    let refused = fresh.run(
+        &[
+            "init",
+            "--password-stdin",
+            "--kit-file",
+            missing.to_str().unwrap(),
+        ],
+        &format!("{PASSWORD}\n"),
+    );
+    assert!(!refused.status.success());
+    assert!(!fresh.data().join("vault.sqlite").exists());
+
     let home = Home::new();
     home.init();
-    let missing = home.root.join("missing-directory/kit.txt");
-    let replaced = home.json(
+    kit_file_refusal(&home, "replace-recovery-key", &missing);
+    let kit_file = home.root.join("kit.txt");
+    home.ok(
         &[
             "--password-stdin",
             "account",
             "replace-recovery-key",
             "--kit-file",
-            missing.to_str().unwrap(),
+            kit_file.to_str().unwrap(),
         ],
         &format!("{PASSWORD}\n"),
     );
-    assert!(replaced["kit_file_error"].is_string());
-    assert!(!missing.exists());
-    let printed = replaced["recovery_key"].as_str().unwrap();
-    assert_eq!(rotate_keys(&home, printed)["synced"], false);
+    let kit = std::fs::read_to_string(&kit_file).unwrap();
+    let recovery_key = kit
+        .lines()
+        .find_map(|line| line.strip_prefix("Recovery Key"))
+        .unwrap()
+        .trim();
+    assert_eq!(rotate_keys(&home, recovery_key)["synced"], false);
 
-    let rotated = home.json(
-        &[
-            "--password-stdin",
-            "account",
-            "rotate-secret-key",
-            "--kit-file",
-            missing.to_str().unwrap(),
-        ],
-        &format!("{PASSWORD}\n"),
-    );
-    assert!(rotated["kit_file_error"].is_string());
-    assert!(rotated["secret_key"].as_str().unwrap().starts_with("S1-"));
-    assert!(!missing.exists());
+    kit_file_refusal(&home, "rotate-secret-key", &missing);
 }
 
 fn linked_recovery_key_replacement(server: &Server) {

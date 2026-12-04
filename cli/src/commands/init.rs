@@ -1,3 +1,5 @@
+use std::io::IsTerminal;
+
 use obsidian_account::{AccountId, SecretKey};
 use obsidian_crypto::{Argon2Profile, RecoveryKey};
 use obsidian_generator::MASTER_PASSWORD_POLICY;
@@ -73,6 +75,7 @@ fn create(
         &encoded_secret_key,
         Some(&recovery_key),
         kit_file,
+        None,
     )?;
     Ok(reply
         .with_secret_key_storage(paths.secret_keys().location(), &paths.secret_key())
@@ -85,6 +88,7 @@ pub fn kit(
     secret_key: &str,
     recovery_key: Option<&str>,
     kit_file: Option<&std::path::Path>,
+    rerun: Option<&str>,
 ) -> Result<Reply, CliError> {
     let text = Zeroizing::new(format!(
         "Obsidian recovery kit\n\nAccount       {}\nSecret Key    {secret_key}\nRecovery Key  {}\n\n{KIT_WARNING}\n",
@@ -112,14 +116,21 @@ pub fn kit(
                 ),
                 json!({"account": hex(account.0), "kit_file": kit_file}),
             )),
-            Err(error) => Ok(printed(
-                format!(
-                    "{done}. The recovery kit could not be written to {} ({error}); it is printed here instead; keep it.\n\n{}",
-                    kit_file.display(),
-                    text.as_str()
-                ),
-                Some(error.to_string()),
-            )),
+            Err(error) => match rerun {
+                Some(_) if std::io::stdout().is_terminal() => Ok(printed(
+                    format!(
+                        "{done}. The recovery kit could not be written to {} ({error}); it is printed here instead; keep it.\n\n{}",
+                        kit_file.display(),
+                        text.as_str()
+                    ),
+                    Some(error.to_string()),
+                )),
+                Some(rerun) => Err(CliError::Invalid(format!(
+                    "{done}, but the recovery kit could not be written to {} ({error}); it is shown only on a terminal, so run `{rerun}` with a writable --kit-file for a new kit",
+                    kit_file.display()
+                ))),
+                None => Err(error),
+            },
         },
         None => Ok(printed(text.to_string(), None)),
     }

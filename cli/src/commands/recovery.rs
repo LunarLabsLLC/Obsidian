@@ -171,6 +171,7 @@ fn finish(
         &read_secret_key(paths)?.encode(account),
         None,
         kit_file,
+        Some("obsidian account rotate-secret-key"),
     )
     .map(|reply| reply.with_secret_key_storage(paths.secret_keys().location(), &paths.secret_key()))
 }
