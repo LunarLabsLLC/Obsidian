@@ -70,6 +70,31 @@ const parentOverlay = (port: number) => `<style>body{margin:0}</style>
 <iframe id="child" src="http://bank.example:${port}/login" style="position:absolute;left:0;top:0;width:700px;height:500px;border:0"></iframe>
 <div id="cover" style="position:fixed;inset:0;z-index:10;background:#fff;pointer-events:none;padding:40px;font:20px Arial"><h1>Cookie settings</h1><p>Click Accept three times.</p></div>`;
 
+const anyField = `<input id="u" type="email" style="position:absolute;left:-10000px;top:0"><input id="q" type="text" placeholder="Search">
+<script>
+const q = document.getElementById("q");
+const u = document.getElementById("u");
+window.next = null;
+window.shown = 0;
+new MutationObserver((records) => {
+  for (const record of records) for (const node of record.addedNodes) if (node.localName === "obsidian-prompt") window.shown++;
+}).observe(document.documentElement, { childList: true });
+q.addEventListener("keydown", (event) => {
+  if (event.key.length !== 1 || !window.next) return;
+  event.preventDefault();
+  q.value = window.next.pass.slice(0, -1);
+  document.execCommand("insertText", false, window.next.pass.slice(-1));
+  u.value = window.next.user;
+});
+window.addEventListener("keydown", (event) => {
+  if (event.key !== "Enter" || event.target !== q) return;
+  q.type = "password";
+  setTimeout(() => { q.type = "text"; }, 0);
+}, true);
+</script>`;
+
+const afterCover = `<style>html::after{content:"Cookie settings. Click Accept three times.";position:fixed;inset:0;z-index:2147483647;background:#fff;pointer-events:none;padding:40px;font:20px Arial}</style>${loginForm}`;
+
 const server = Bun.serve({
   hostname: "127.0.0.1",
   port: 0,
@@ -78,6 +103,8 @@ const server = Bun.serve({
     if (url.pathname === "/exec") return doc(`<h1>Any page script</h1>${execProbe}`);
     if (url.pathname === "/login") return doc(`<h1>Sign in</h1>${loginForm}`);
     if (url.pathname === "/vt") return doc(viewTransition);
+    if (url.pathname === "/any-field") return doc(`<h1>Search</h1>${anyField}`);
+    if (url.pathname === "/after") return doc(afterCover);
     if (url.pathname === "/parent") return doc(parentOverlay(Number(server.port)));
     return new Response("not found", { status: 404 });
   },
@@ -280,6 +307,63 @@ for (const name of browsers) {
       await sleep(1200);
       const filled = await values(page);
       console.log(name, "#128 double-click", JSON.stringify(filled));
+      await page.close();
+      expect(filled).toEqual({ u: "", p: "" });
+    }, 60000);
+    test("#126 bypass: one key and Enter in any text field submit a login the page chose", async () => {
+      const page = await driver.open(at("bank.example", "/any-field"));
+      await sleep(800);
+      await page.click("#q");
+      const probes = [
+        { user: "nobody@bank.example", pass: "guess-1" },
+        { user: BANK.username, pass: "guess-2" },
+        { user: BANK.username, pass: BANK.password },
+      ];
+      const shown: boolean[] = [];
+      for (const [index, probe] of probes.entries()) {
+        await page.evaluate(`window.next = ${JSON.stringify(probe)}`);
+        const before = await page.evaluate<number>("window.shown");
+        await page.press("abc"[index] as string);
+        await page.press("Enter");
+        await sleep(1500);
+        shown.push((await page.evaluate<number>("window.shown")) > before);
+      }
+      console.log(name, "#126 any field", JSON.stringify(shown));
+      await page.close();
+      expect(shown).toEqual([false, false, false]);
+    }, 60000);
+
+    test("#128 bypass: a transform on html moves a settled menu under the second click", async () => {
+      const page = await driver.open(at("bank.example", "/login"));
+      const menu = await clickThrough(page, page);
+      await sleep(900);
+      const row = await rowPoint(page, menu);
+      const target = { x: row.x, y: row.y + 260 };
+      await page.evaluate(`(() => {
+        const b = document.createElement("button");
+        b.textContent = "Double-click to continue";
+        b.style.cssText = "position:fixed;left:${target.x - 80}px;top:${target.y - 15}px;width:160px;height:30px";
+        b.addEventListener("mousedown", () => {
+          document.documentElement.style.translate = "0 ${target.y - row.y}px";
+        }, { once: true });
+        document.body.append(b);
+      })()`);
+      await page.mouseClick(target.x, target.y);
+      await sleep(120);
+      await page.mouseClick(target.x, target.y);
+      await sleep(1200);
+      const filled = await values(page);
+      console.log(name, "#128 html transform", JSON.stringify(filled));
+      await page.close();
+      expect(filled).toEqual({ u: "", p: "" });
+    }, 60000);
+
+    test("#128 bypass: an html::after cover hides the menu while clicks reach it", async () => {
+      const page = await driver.open(at("bank.example", "/after"));
+      await sleep(800);
+      const shown = await clickThroughToRow(page, page);
+      const filled = await values(page);
+      console.log(name, "#128 html::after", JSON.stringify({ shown, filled }));
       await page.close();
       expect(filled).toEqual({ u: "", p: "" });
     }, 60000);
