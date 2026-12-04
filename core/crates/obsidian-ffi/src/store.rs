@@ -301,7 +301,8 @@ impl ObsidianStore {
             let extra = platform
                 .as_ref()
                 .map(|platform| platform as &dyn DeviceWrappingKey);
-            with_credential(credential, |unlock| {
+            let replacement = session.pending_recovery_key.as_ref();
+            let revoked = with_credential(credential, |unlock| {
                 let (device_key, typed) = match &unlock {
                     Unlock::Device(key) => (Some(*key), None),
                     Unlock::RecoveryKey(recovery_key) => (extra, Some(*recovery_key)),
@@ -311,9 +312,10 @@ impl ObsidianStore {
                     device,
                     unlock,
                     Rotation {
-                        recovery: match typed.or(entered.as_ref()) {
-                            Some(recovery_key) => RotationRecovery::Entered(recovery_key),
-                            None => RotationRecovery::None,
+                        recovery: match (replacement, typed.or(entered.as_ref())) {
+                            (Some(recovery_key), _) => RotationRecovery::Replace(recovery_key),
+                            (None, Some(recovery_key)) => RotationRecovery::Entered(recovery_key),
+                            (None, None) => RotationRecovery::None,
                         },
                         device_key,
                         password: password
@@ -328,7 +330,12 @@ impl ObsidianStore {
                     Some(reason) => ObsidianError::DeviceKey { reason },
                     None => error,
                 },
-            )
+            );
+            if revoked.is_ok() {
+                session.pending_recovery_key = None;
+                session.new_recovery_key = None;
+            }
+            revoked
         })
     }
 

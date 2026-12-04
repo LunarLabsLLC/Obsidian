@@ -11,7 +11,7 @@ use axum::Router;
 use axum::body::Body;
 use axum::http::Request;
 use common::{
-    Account, CLIENT_IP, PUBLIC_URL, TestServer, config, enrol, log_in, postgres_url, sign_up,
+    Account, CLIENT_IP, PUBLIC_URL, TestServer, config, enrol, log_in, postgres_url, sign_up_as,
     sqlite_url, start, temp_dir,
 };
 use http_body_util::BodyExt;
@@ -128,7 +128,13 @@ impl Harness {
     }
 
     fn owner(&self) -> Owner {
-        let account = self.rt.block_on(sign_up(&self.server, CLIENT_IP));
+        self.owner_as(None)
+    }
+
+    fn owner_as(&self, wanted: Option<obsidian_account::AccountId>) -> Owner {
+        let account = self
+            .rt
+            .block_on(sign_up_as(&self.server, CLIENT_IP, wanted));
         let login = self.rt.block_on(log_in(&self.server, &account, CLIENT_IP));
         let key = SigningKey::from_seed(SymmetricKey::generate().unwrap());
         let device = self
@@ -185,6 +191,17 @@ fn registered_device(
     let vault = store.personal_vault();
     store.create_folder(vault, "Shared folder", None).unwrap();
     prepare(&mut store);
+    register_store(h, session, owner, store, vault, dir)
+}
+
+fn register_store(
+    h: &Harness,
+    session: &mut Session<Wire<'_>>,
+    owner: &Owner,
+    mut store: VaultStore,
+    vault: VaultId,
+    dir: Dir,
+) -> Device {
     let info = session
         .send(HttpRequest {
             method: HttpMethod::Get,

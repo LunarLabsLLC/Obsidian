@@ -381,6 +381,9 @@ impl VaultStore {
         revoke: Option<DeviceId>,
     ) -> Result<(), VaultError> {
         self.require_synced(state)?;
+        if revoke.is_some() && !matches!(rotation.recovery, RotationRecovery::Replace(_)) {
+            return Err(VaultError::CredentialRequired);
+        }
         let replacement = match rotation.recovery {
             RotationRecovery::Replace(recovery_key) => Some(recovery_key),
             RotationRecovery::Entered(recovery_key) => {

@@ -173,20 +173,30 @@ pub fn rotate_secret_key(
 pub fn rotate_keys(
     paths: &Paths,
     password: &str,
-    recovery: &str,
+    recovery: Option<&str>,
     revoke: Option<&str>,
 ) -> Result<Reply, CliError> {
     let secret_key = read_secret_key(paths)?;
     let account = VaultStore::account_id(&paths.store())?.ok_or(CliError::NotInitialised)?;
-    let recovery_key = RecoveryKey::parse(recovery.trim())
-        .map_err(|_| CliError::Invalid("that is not a Recovery Key".to_owned()))?;
+    let entered = recovery
+        .map(|typed| {
+            RecoveryKey::parse(typed.trim())
+                .map_err(|_| CliError::Invalid("that is not a Recovery Key".to_owned()))
+        })
+        .transpose()?;
+    let replacement = revoke.map(|_| RecoveryKey::generate()).transpose()?;
     let credential = AccountCredential {
         secret_key: &secret_key,
         password,
     };
     let mut store = unlock(paths, credential)?;
+    let recovery = match (&replacement, &entered) {
+        (Some(replacement), _) => RotationRecovery::Replace(replacement),
+        (None, Some(entered)) => RotationRecovery::Entered(entered),
+        (None, None) => RotationRecovery::None,
+    };
     let rotation = Rotation {
-        recovery: RotationRecovery::Entered(&recovery_key),
+        recovery,
         device_key: None,
         password: Some(RotationPassword::Account(credential)),
     };
@@ -210,12 +220,14 @@ pub fn rotate_keys(
     if let Some(device) = revoke {
         let resealed = super::attachment::reseal_linked(&mut store);
         let note = resealed.note(false);
+        let new_recovery_key = replacement.as_ref().map(|key| key.encode().to_string());
         return Ok(Reply::new(
             format!(
-                "Revoked device {} and replaced the account keys. The server refuses it from now on and your other devices stop trusting it on their next sync.\n{note}Revocation cannot erase what that device already holds: items it synced and attachments it downloaded before stay readable on it. Change any password you think it exposed.\n",
-                super::hex(device.0)
+                "Revoked device {} and replaced the account keys. The server refuses it from now on and your other devices stop trusting it on their next sync.\n{note}Revocation cannot erase what that device already holds: items it synced and attachments it downloaded before stay readable on it. Change any password you think it exposed.\nThe Recovery Key was replaced too; the old one no longer opens this account. Save the new one now, it is not shown again: {}\n",
+                super::hex(device.0),
+                new_recovery_key.as_deref().unwrap_or_default()
             ),
-            json!({"revoked": super::hex(device.0), "epoch": epoch, "copies_erased": false, "attachments": resealed.json()}),
+            json!({"revoked": super::hex(device.0), "epoch": epoch, "copies_erased": false, "recovery_key": new_recovery_key, "attachments": resealed.json()}),
         ));
     }
     Ok(Reply::new(

@@ -5180,7 +5180,7 @@ mod tests {
         let anchor = MemoryAnchor::new();
         let mut store =
             VaultStore::create_anchored(&fixture.path, password(), anchor.clone()).unwrap();
-        let recovery_key = store.create_recovery_key().unwrap();
+        let _ = store.create_recovery_key().unwrap();
         store.mark_recovery_key_displayed().unwrap();
         let revoked = add_devices(&mut store, 1)[0];
         drop(store);
@@ -5190,7 +5190,11 @@ mod tests {
             VaultStore::unlock_anchored(&fixture.path, password_unlock(), anchor.clone()).unwrap();
         assert!(store.anchor_warning().is_none());
         store
-            .revoke_device(revoked, password_unlock(), revocation(&recovery_key))
+            .revoke_device(
+                revoked,
+                password_unlock(),
+                revocation(&RecoveryKey::generate().unwrap()),
+            )
             .unwrap();
         assert!(!store.active_devices().contains(&revoked));
         let anchored = anchor.only();
@@ -5299,7 +5303,7 @@ mod tests {
         let anchor = MemoryAnchor::new();
         let mut store =
             VaultStore::create_anchored(&fixture.path, password(), anchor.clone()).unwrap();
-        let recovery_key = store.create_recovery_key().unwrap();
+        let _ = store.create_recovery_key().unwrap();
         store.mark_recovery_key_displayed().unwrap();
         let revoked = add_devices(&mut store, 1)[0];
         let signing = SigningKey::generate().unwrap();
@@ -5312,7 +5316,11 @@ mod tests {
         let mut store =
             VaultStore::unlock_anchored(&fixture.path, password_unlock(), anchor.clone()).unwrap();
         store
-            .revoke_device(revoked, password_unlock(), revocation(&recovery_key))
+            .revoke_device(
+                revoked,
+                password_unlock(),
+                revocation(&RecoveryKey::generate().unwrap()),
+            )
             .unwrap();
         assert!(!store.active_devices().contains(&revoked));
         let honest = store.account.generation;
@@ -5394,7 +5402,6 @@ mod tests {
             VaultStore::create_anchored(&fixture.path, password(), anchor.clone()).unwrap();
         let recovery_key = store.create_recovery_key().unwrap();
         store.mark_recovery_key_displayed().unwrap();
-        let revoked = add_devices(&mut store, 1)[0];
         let signing = SigningKey::generate().unwrap();
         store
             .pin_server("https://sync.example.com", signing.verifying_key())
@@ -5402,18 +5409,26 @@ mod tests {
         let prepared = fixture.directory.join("prepared.sqlite");
         assert_eq!(
             store
-                .rotate_with(&revocation(&recovery_key), Some(revoked), None, |stage| {
-                    if stage == super::rotation::Stage::Prepared {
-                        std::fs::copy(&fixture.path, &prepared).unwrap();
-                        Err(VaultError::Storage)
-                    } else {
-                        Ok(())
-                    }
-                },)
+                .rotate_with(
+                    &Rotation {
+                        recovery: RotationRecovery::Entered(&recovery_key),
+                        device_key: None,
+                        password: Some(RotationPassword::Current(b"correct horse battery")),
+                    },
+                    None,
+                    None,
+                    |stage| {
+                        if stage == super::rotation::Stage::Prepared {
+                            std::fs::copy(&fixture.path, &prepared).unwrap();
+                            Err(VaultError::Storage)
+                        } else {
+                            Ok(())
+                        }
+                    },
+                )
                 .err(),
             Some(VaultError::Storage)
         );
-        assert!(store.active_devices().contains(&revoked));
         assert!(store.rotation_pending().unwrap());
         let prepared_stamp = anchor.only();
         drop(store);
@@ -5429,7 +5444,6 @@ mod tests {
             anchor.clone(),
         )
         .unwrap();
-        assert!(recovered.active_devices().contains(&revoked));
         assert!(recovered.is_read_only());
         assert!(recovered.anchor_warning().is_none());
         assert_eq!(anchor.only(), prepared_stamp);
@@ -5437,7 +5451,6 @@ mod tests {
         anchor.fail_writes(false);
         let finished =
             VaultStore::unlock_anchored(&fixture.path, password_unlock(), anchor.clone()).unwrap();
-        assert!(!finished.active_devices().contains(&revoked));
         assert!(!finished.rotation_pending().unwrap());
         assert!(anchor.only().generation > prepared_stamp.generation);
         drop(finished);
@@ -5457,9 +5470,9 @@ mod tests {
         Unlock::Password(b"correct horse battery")
     }
 
-    fn revocation(recovery_key: &RecoveryKey) -> Rotation<'_> {
+    fn revocation(replacement: &RecoveryKey) -> Rotation<'_> {
         Rotation {
-            recovery: RotationRecovery::Entered(recovery_key),
+            recovery: RotationRecovery::Replace(replacement),
             device_key: None,
             password: Some(RotationPassword::Current(b"correct horse battery")),
         }

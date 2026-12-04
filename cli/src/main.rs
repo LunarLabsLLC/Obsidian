@@ -141,8 +141,7 @@ fn run(cli: &Cli) -> Result<Reply, CliError> {
             initialised(&paths)?;
             lock_agent(&paths)?;
             let password = master_password(cli)?;
-            let recovery = prompt::secret("Recovery Key: ", cli.password_stdin)?;
-            commands::account::rotate_keys(&paths, &password, &recovery, Some(device))
+            commands::account::rotate_keys(&paths, &password, None, Some(device))
         }
         Command::Account(command) => {
             initialised(&paths)?;
@@ -173,7 +172,7 @@ fn run(cli: &Cli) -> Result<Reply, CliError> {
                 }
                 AccountCommand::RotateKeys => {
                     let recovery = prompt::secret("Recovery Key: ", cli.password_stdin)?;
-                    commands::account::rotate_keys(&paths, &password, &recovery, None)
+                    commands::account::rotate_keys(&paths, &password, Some(&recovery), None)
                 }
             }
         }

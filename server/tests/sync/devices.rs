@@ -1,4 +1,7 @@
 use super::*;
+use std::sync::LazyLock;
+
+use obsidian_crypto::RecoveryKey;
 use obsidian_sync::EpochRotation;
 use obsidian_vault::{DeviceId, Rotation, RotationPassword, RotationRecovery};
 
@@ -10,12 +13,22 @@ fn rotation() -> Rotation<'static> {
     }
 }
 
+static REPLACEMENT: LazyLock<RecoveryKey> = LazyLock::new(|| RecoveryKey::generate().unwrap());
+
+fn revocation() -> Rotation<'static> {
+    Rotation {
+        recovery: RotationRecovery::Replace(&REPLACEMENT),
+        device_key: None,
+        password: Some(RotationPassword::Account(credential())),
+    }
+}
+
 fn revoke(session: &mut Session<Wire<'_>>, device: &mut Device, target: DeviceId) {
     session
         .rotate_keys(
             &mut device.client,
             &mut device.store,
-            rotation(),
+            revocation(),
             None,
             Some(target),
         )
@@ -54,7 +67,24 @@ fn set_active(h: &Harness, device: DeviceId) {
 }
 
 fn three_devices(h: &Harness) -> (Session<Wire<'_>>, Device, Device, Device) {
-    let (mut session, mut a, mut b) = two_devices(h);
+    let mut session = h.session();
+    let dir = Dir(temp_dir());
+    let mut store = VaultStore::create(
+        &dir.0.join("vault.sqlite"),
+        Protection::Account(credential(), Argon2Profile::Constrained),
+    )
+    .unwrap();
+    store.create_recovery_key().unwrap();
+    store.mark_recovery_key_displayed().unwrap();
+    let vault = store.personal_vault();
+    store.create_folder(vault, "Shared folder", None).unwrap();
+    let account = VaultStore::account_id(&dir.0.join("vault.sqlite"))
+        .unwrap()
+        .unwrap();
+    let owner = h.owner_as(Some(account));
+    let mut a = register_store(h, &mut session, &owner, store, vault, dir);
+    session.push(&mut a.client, &mut a.store).unwrap();
+    let mut b = pair(&mut session, &mut a);
     let mut c = pair(&mut session, &mut a);
     add_entry(&mut a, "before-revocation@example.com", "JBSWY3DPEHPK3PXP");
     for device in [&mut a, &mut b, &mut c] {
@@ -128,7 +158,13 @@ fn revoking_this_device_or_an_unknown_one_is_refused_before_anything_is_sent() {
     for target in [own, DeviceId([0x99; 16])] {
         assert_eq!(
             session
-                .rotate_keys(&mut a.client, &mut a.store, rotation(), None, Some(target))
+                .rotate_keys(
+                    &mut a.client,
+                    &mut a.store,
+                    revocation(),
+                    None,
+                    Some(target)
+                )
                 .err(),
             Some(SessionError::Sync(obsidian_sync::SyncError::Vault(
                 VaultError::NotFound
@@ -140,6 +176,33 @@ fn revoking_this_device_or_an_unknown_one_is_refused_before_anything_is_sent() {
 }
 
 #[test]
+fn revoking_a_device_without_replacing_the_recovery_key_is_refused_before_anything_is_sent() {
+    let h = Harness::sqlite();
+    let (mut session, mut a, _b, c) = three_devices(&h);
+    let epoch = a.store.epoch();
+    assert_eq!(
+        session
+            .rotate_keys(
+                &mut a.client,
+                &mut a.store,
+                Rotation {
+                    recovery: RotationRecovery::Entered(&REPLACEMENT),
+                    ..rotation()
+                },
+                None,
+                Some(c.store.device_id()),
+            )
+            .err(),
+        Some(SessionError::Sync(obsidian_sync::SyncError::Vault(
+            VaultError::CredentialRequired
+        )))
+    );
+    assert_eq!(a.store.epoch(), epoch);
+    assert!(a.store.pending_linked_epoch().unwrap().is_none());
+    assert!(a.store.active_devices().contains(&c.store.device_id()));
+}
+
+#[test]
 fn a_revocation_the_server_accepted_is_finished_after_a_crash() {
     let h = Harness::sqlite();
     let (mut session, mut a, mut b, mut c) = three_devices(&h);
@@ -148,7 +211,7 @@ fn a_revocation_the_server_accepted_is_finished_after_a_crash() {
     let prepared = EpochRotation::prepare(
         &a.client,
         &mut a.store,
-        rotation(),
+        revocation(),
         None,
         Some(revoked),
         stamp(),
@@ -180,7 +243,7 @@ fn a_revocation_prepared_but_never_sent_is_redone_and_the_device_stays_usable_un
         EpochRotation::prepare(
             &a.client,
             &mut a.store,
-            rotation(),
+            revocation(),
             None,
             Some(revoked),
             stamp(),

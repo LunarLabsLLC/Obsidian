@@ -1910,6 +1910,8 @@ fn linked_device_lifecycle(server: &Server) {
     );
     assert_eq!(revoked["revoked"], paired.as_str());
     assert_eq!(revoked["copies_erased"], false);
+    let replacement = revoked["recovery_key"].as_str().unwrap();
+    assert_ne!(replacement, recovery_key);
     let refused = b.run(&["--password-stdin", "sync"], &format!("{PASSWORD}\n"));
     assert!(!refused.status.success());
     assert!(String::from_utf8_lossy(&refused.stderr).contains("was revoked"));
