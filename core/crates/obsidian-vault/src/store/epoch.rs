@@ -474,7 +474,7 @@ impl VaultStore {
         self.apply(changes)
     }
 
-    fn stage_epoch(
+    pub(super) fn stage_epoch(
         &self,
         seals: &super::rotation::RotationSeals<'_>,
         epoch: u64,
