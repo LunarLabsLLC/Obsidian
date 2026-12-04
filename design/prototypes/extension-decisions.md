@@ -8,6 +8,8 @@ A review of the running build from PR #130 (Chromium 157, headless, light and da
 
 A second review of the PR #130 build, at 22c785b with those changes in it (Chromium 157, headless in light and dark, and one headed run on a private display for the toolbar popup over the page prompt), answered the six questions that PR left for design. It added the "New login, saved" row, changed the "New login, website" row, and added "After the review of the boundary build". Where that section and an older one differ, that section is right.
 
+A third review of the PR #130 build, at a10ac78 (Chromium 157, headless, light and dark, beside a build of main for comparison), looked at what the capture rules of #126 and the frame rule of #128 show the person: a password typed while it is shown, a sign-in button outside a form, a username the person did not type, and a login inside a frame. It added the last five rows of Surfaces and "After the review of the capture rules". The prototypes are not redrawn for these.
+
 Prototypes: `extension-popup.html`, `extension-save-prompt.html`, `extension-inline-menu.html`, `extension-setup.html`, `extension-settings.html`, and `extension.html` for all of them over a sample page.
 
 ## Defaults
@@ -46,6 +48,11 @@ Prototypes: `extension-popup.html`, `extension-save-prompt.html`, `extension-inl
 | Setup, "Vault added" | The small toolbar icon in step 1 has a 1 pixel outline in the default border colour. | The charcoal tile disappears on the dark canvas, and the step asks the person to find that icon. |
 | Inline menu, not shown | The menu stays closed while the page has something open in the top layer (a popover, a modal dialog, full screen) or an effect on the whole page. That is a security rule from #128 and it stays as built. The marker is still shown. Pressing it, or Arrow Down in the field, shows a note where the menu would be: "Obsidian is not showing its menu because this page could hide or alter it. To fill, use the Obsidian button in your browser toolbar." Focus returns to the field. The same note is shown when this rule closes a menu that was open. The note is text only, is announced once, and goes away on Escape, on typing in the field, when the field and the marker lose focus, and when a menu opens. Security review. | In the build the marker did nothing in these cases and gave no reason, on a page with a small cookie popover, on a page with a filter on `<html>`, and for a sign-in form inside a modal dialog. A menu closed by a popover the page opened left focus on the page body. A control that is shown has to answer, and the toolbar popup is the place that still fills. |
 | Inline menu, first moment | For as long as picks are ignored after the menu appears, the rows and "Use this password" do not react: no hover fill, no pressed state, the default pointer. Their text stays at full contrast. Focus is on the menu itself. When picks start to count, the first row or "Use this password" takes focus and shows the focus ring, and hover works. There is no message, countdown, spinner or dimming. | The wait is a security rule from #128 and it stays. As built, the first row had the focus ring and the hover fill from the first frame, and a press or Enter during the wait did nothing with no sign of it; Arrow Down then Enter always lost the Enter. The wait is when the person should read the row, so the row is not dimmed. |
+| Save prompt, username | "Save this login?" always has a "Username or email" field the person can type in, under Name. It starts with the username Obsidian read from the page, or empty. When it starts empty, the line under it reads "Obsidian only reads a username you type or paste on the page. Add it here to save it." and stays while the person types. An empty field is allowed and saves a login without a username. The prompt does not take focus from the page. When the username in the field belongs to a login already saved for the site, Save writes nothing and the prompt becomes "Update saved password?" for that login. Security review. | Since #126 a username counts only if the person entered it key by key or Obsidian filled it. One the site put in the field, the browser filled, or the person picked from the browser's suggestions is read as empty. In the build the prompt then had no Username row at all, the login was saved without one, and the extension has no way to add it afterwards. The review of 22c785b offered this way out: show the person exactly which username will be stored. |
+| Save prompt, login already saved | When no username was read and a login saved for the site, one that fills on the page, has the same password, the login counts as saved and no prompt is shown. After an unlock it is dropped with "**Example Bank** is already saved. Nothing was changed." Security review: this changes when a prompt appears. | In the build a person whose site had put their saved username in the field, and who typed the saved password, was asked "Save this login?" with no username, where main asked nothing. A changed password was offered as a new login instead of "Update saved password?". The password-only step of a two-step sign-in has asked "Save this login?" for a saved login since before PR #130. |
+| Settings, saving logins | The line under "Offer to save and update logins" reads "After you type a password and sign in, a prompt on the page offers to save a new login or a changed password. Some sign-ins get no prompt, for example when the browser filled the password or it was typed while shown. Save those with New login in the toolbar popup." | "A prompt appears on the page after you sign in with a login that is new or has a changed password." is no longer true for the sign-ins in the next row. |
+| Sign-in with no save offer | A password typed while a "show password" control has the field as text, a password the browser or another tool filled, and a sign-in sent with a button that is not the submit control of the field's form get no save or update prompt. These are security rules from #126 and stay as built. Nothing is drawn in the page and the toolbar icon does not change. The way to save such a login is "New login for this site" in the toolbar popup, where the person types it again. The popup says why when it knows a sign-in was missed, #188. Whether a button outside a form can ever count is a joint decision for an ADR, #189. | A missing prompt saves nothing wrong, so it does not hold PR #130. A note in the page would show on every sign-in the browser filled, saved or not, and Obsidian cannot tell which without comparing a value it did not accept. |
+| Login inside a frame | A login field inside a frame gets no marker, no menu and no note, in every browser. That is a security rule from #128 and stays as built. The toolbar popup does not fill inside a frame either: a pick answers "Could not fill on this page". Until #190 the person copies the username and the password from the popup. | The parent page can move or cover a frame and the frame cannot see it. The note ends with "To fill, use the Obsidian button in your browser toolbar.", which is false inside a frame, so the marker that shows it is left out there. |
 
 ## Toolbar icon
 
@@ -191,6 +198,54 @@ Also seen, and not caused by PR #130: in a headed Chromium with a new profile th
 
 Not reviewed in a running build: Firefox, a screen reader, more than one vault, a note for a field at the bottom edge of the window.
 
+## After the review of the capture rules
+
+Found in the running build from PR #130 at a10ac78, beside a build of main's extension at fec7507: Chromium 157, headless, light and dark, a scratch profile and the test vault. The popup was opened as a tab of its own at its 360 pixel width. Paths are under `extension/` unless they start with `shared/`. Nothing here loosens a rule from #126 or #128. Items marked "Security review" stand once engineering accepts them.
+
+What each build did with the same page and the same typing, vault unlocked:
+
+| Sign-in | main | PR #130 |
+| --- | --- | --- |
+| Password typed while hidden, submit clicked | Save prompt | Save prompt |
+| Typed hidden, shown and hidden again without typing | Save prompt | Save prompt |
+| Typed while shown, hidden again before submit | Save prompt | nothing |
+| All but the last character typed hidden, the last one typed while shown | Save prompt | nothing |
+| Typed while shown and still shown at submit | nothing | nothing |
+| Click on a `<button type="button">` outside a form | Save prompt | nothing |
+| Click on a `[role=button]` | Save prompt | nothing |
+| Click on a `<button type="button">` inside a form | Save prompt | nothing |
+| Enter in the password field, no form | Save prompt | Save prompt |
+| Enter in the username field, no form | Save prompt | nothing |
+| New site, username put there by the site, password typed | Save prompt with the username | Save prompt with no Username row |
+| Saved login, username put there by the site, saved password typed | nothing | "Save this login?" with no Username row |
+| Saved login, username put there by the site, changed password typed | "Update saved password?" | "Save this login?" with no Username row |
+| Saved login, password-only step, saved password typed | "Save this login?" | "Save this login?" |
+| Same-site frame: click in the field | marker, and the menu on a press | no marker, no menu, no note |
+| Same-site frame: pick the suggested login in the popup | "Could not fill on this page", fields empty | the same |
+| Same-site frame: login typed and submitted in the frame | Save prompt on the page | Save prompt on the page |
+
+A login saved from the prompt with no Username row has no username anywhere: the list shows the site under its name, the detail has Password and Website only, and the inline menu row has one line. A pick fills the password and leaves the username field alone. The extension cannot edit a saved login, so the username cannot be added later.
+
+From the code, not run: a username picked from the browser's own suggestion list, or filled by the browser, is read as empty in the same way, and a password the browser or another extension filled gets no prompt.
+
+Asked for in PR #130 itself:
+
+1. `src/frames/save-prompt.ts` (`saveBody`): the Username row leaves the `dl`. A field goes under Name: `div.field` with `label.field__label` "Username or email", `input.input.ident#username` (`type="text"`, `autocomplete="off"`, `autocapitalize="off"`, `spellcheck="false"`, value from the view) and, only when that value is empty, `p.field__hint.t-label#username-hint` with the sentence from "Save prompt, username", named by the input's `aria-describedby`. No `autofocus`. The label is the one the popup's New login uses. Rendered in the build in both themes through a patch that is not part of any PR: the hint takes two lines, and the prompt is 337 pixels tall with a username and 381 without.
+2. `src/shared/messages.ts`, `src/background/index.ts`, `src/background/prompts.ts` (`save`): `prompt:save` carries the field's value, trimmed and cut at 256 characters like the title. `save` puts it on the waiting login and runs `classify` again before writing. "save" stores it. "update" writes nothing and refreshes the prompt, which then reads "Update saved password?" with focus on its title. "saved" writes nothing and closes the prompt. Security review: the value is typed in the extension's own frame, like Name. Update still needs its own press.
+3. `src/background/prompts.ts` (`classify`): when the username is empty, a login from `candidates` that fills here and whose password equals the captured one is the match, and the state is "saved". A login with no password is skipped (#163). With no such login the state is "save". Security review: no prompt then tells the page that the password the person just typed there is saved for the site. With a typed username the page can see the same today.
+4. `src/settings/settings.ts`, the description of "Offer to save and update logins": the three sentences from "Settings, saving logins".
+5. The description of PR #130 says the toolbar popup still fills inside a same-site frame. In the build it does not. The description says what the build does.
+
+If engineering rules item 3 out, that goes into an ADR and items 1 and 2 carry the case alone: the person is then asked to save a login they already have, and types its username to reach "Update saved password?".
+
+Left for later:
+
+- The popup says why a sign-in got no offer: #188.
+- Whether a click on a button outside a form can count: #189, a joint decision.
+- Filling a login inside a frame from the popup, a refusal that stays on screen, and a failure that is not drawn in the success colour: #190. In the build "Could not fill on this page" replaces the username for 1.5 seconds in `--color-status-success-fg`.
+
+Not reviewed in a running build: Firefox, a screen reader, the real toolbar popup over the page, the browser's own autofill and suggestion list, more than one vault, a cross-site frame.
+
 ## Wording that must stay true
 
 Engineering confirms each of these before it ships, or the wording changes:
@@ -203,7 +258,9 @@ Engineering confirms each of these before it ships, or the wording changes:
 - "This version does not sync. Changes made with the command-line tool do not reach the browser's copy."
 - "Nothing is saved until you confirm it on the page." and "Nothing is saved until you confirm here."
 - "Obsidian is not showing its menu because this page could hide or alter it." Every cause of a refused menu has to fit these words.
-- "To fill, use the Obsidian button in your browser toolbar." PR #130 reports that the popup still fills on these pages; design did not run it.
+- "To fill, use the Obsidian button in your browser toolbar." Run at a10ac78 on a plain page: the pick in the popup filled both fields. Not run with a popover open or an effect on the page. Inside a frame the popup does not fill, so the sentence is never shown there.
+- "Obsidian only reads a username you type or paste on the page." A username Obsidian filled is not read from the page. Text dragged into the field also counts; the line is shown only when nothing was read, so it is never shown for that case.
+- "Some sign-ins get no prompt, for example when the browser filled the password or it was typed while shown." and "Save those with New login in the toolbar popup."
 - "Fills on **bank.example:8443** only." and "A login for an IP address never fills on another address or port." Design read both off `fillsOn` in PR #130.
 
 ## Known limit
