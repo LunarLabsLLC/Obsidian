@@ -13,6 +13,7 @@ const SETTLE_MS = 500;
 let shownAt = 0;
 
 let firstPick: string | null = null;
+let recheck: ReturnType<typeof setTimeout> | undefined;
 
 const settled = () => shownAt > 0 && performance.now() - shownAt >= SETTLE_MS;
 
@@ -20,6 +21,8 @@ function sync(): void {
   if (!firstPick) return;
   const ready = settled();
   root.toggleAttribute("data-settling", !ready);
+  clearTimeout(recheck);
+  if (!ready && shownAt) recheck = setTimeout(sync, SETTLE_MS - (performance.now() - shownAt) + 1);
   if (ready && (document.activeElement === root || document.activeElement === document.body))
     root.querySelector<HTMLElement>(firstPick)?.focus({ preventScroll: true });
 }
@@ -27,9 +30,7 @@ function sync(): void {
 new IntersectionObserver(
   ([entry]) => {
     const seen = entry.intersectionRatio > 0 && (entry as IntersectionObserverEntry & { isVisible?: boolean }).isVisible !== false;
-    const was = shownAt;
     shownAt = seen ? shownAt || performance.now() : 0;
-    if (shownAt && !was) setTimeout(sync, SETTLE_MS);
     sync();
   },
   { threshold: [0, 0.01], trackVisibility: true, delay: 100 } as IntersectionObserverInit,
@@ -37,7 +38,6 @@ new IntersectionObserver(
 chrome.runtime.connect({ name: `menu:${token}` }).onMessage.addListener((message: { kind?: unknown }) => {
   if (message?.kind !== "moved" || !shownAt) return;
   shownAt = performance.now();
-  setTimeout(sync, SETTLE_MS);
   sync();
 });
 const close = (refocus: boolean) => ask({ kind: "menu:close", token, refocus });
