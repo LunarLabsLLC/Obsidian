@@ -1,4 +1,4 @@
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::hash::Hash;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
@@ -40,7 +40,7 @@ struct Table<K, V> {
     entries: HashMap<K, Entry<V>>,
     order: VecDeque<(u64, K)>,
     held: HashMap<Vec<u8>, usize>,
-    sources: HashMap<Vec<u8>, usize>,
+    sources: HashMap<Vec<u8>, BTreeMap<u64, K>>,
     expired: Vec<V>,
     serial: u64,
 }
@@ -67,8 +67,13 @@ impl<K: Eq + Hash + Clone, V> Table<K, V> {
     fn remove(&mut self, key: &K) -> Option<Entry<V>> {
         let entry = self.entries.remove(key)?;
         release(&mut self.held, &entry.owners);
-        if let Some(source) = &entry.source {
-            release(&mut self.sources, std::slice::from_ref(source));
+        if let Some(source) = &entry.source
+            && let Some(keys) = self.sources.get_mut(source)
+        {
+            keys.remove(&entry.serial);
+            if keys.is_empty() {
+                self.sources.remove(source);
+            }
         }
         Some(entry)
     }
@@ -76,27 +81,19 @@ impl<K: Eq + Hash + Clone, V> Table<K, V> {
     fn evict_for(&mut self, requester: Option<&[u8]>, report: bool) -> bool {
         let requester_held = requester
             .and_then(|source| self.sources.get(source))
-            .copied()
-            .unwrap_or(0);
-        let Some((heaviest, held)) = self
-            .sources
-            .iter()
-            .max_by(|left, right| left.1.cmp(right.1).then_with(|| right.0.cmp(left.0)))
-            .map(|(source, held)| (source.clone(), *held))
-        else {
+            .map_or(0, BTreeMap::len);
+        let Some(keys) = self.sources.iter().max_by(|left, right| {
+            left.1
+                .len()
+                .cmp(&right.1.len())
+                .then_with(|| right.0.cmp(left.0))
+        }) else {
             return false;
         };
-        if held <= requester_held {
+        if keys.1.len() <= requester_held {
             return false;
         }
-        let oldest = self.order.iter().find_map(|(serial, key)| {
-            self.entries
-                .get(key)
-                .filter(|entry| entry.serial == *serial)
-                .filter(|entry| entry.source.as_deref() == Some(heaviest.as_slice()))
-                .map(|_| key.clone())
-        });
-        let Some(key) = oldest else {
+        let Some(key) = keys.1.values().next().cloned() else {
             return false;
         };
         match self.remove(&key) {
@@ -182,12 +179,16 @@ impl<K: Eq + Hash + Clone, V> Expiring<K, V> {
         for owner in &owners {
             *table.held.entry(owner.clone()).or_insert(0) += 1;
         }
-        if let Some(source) = &source {
-            *table.sources.entry(source.clone()).or_insert(0) += 1;
-        }
         table.serial += 1;
         let serial = table.serial;
         table.order.push_back((serial, key.clone()));
+        if let Some(source) = &source {
+            table
+                .sources
+                .entry(source.clone())
+                .or_default()
+                .insert(serial, key.clone());
+        }
         table.entries.insert(
             key,
             Entry {
