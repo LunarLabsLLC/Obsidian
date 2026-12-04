@@ -1,9 +1,11 @@
 use obsidian_account::{ACCOUNT_ID_LEN, AccountId};
-use obsidian_crypto::{PUBLIC_KEY_LEN, SIGNATURE_LEN, Signature, Suite, VerifyingKey};
+use obsidian_crypto::{
+    PUBLIC_KEY_LEN, SIGNATURE_LEN, Signature, SignatureAlgorithm, Suite, VerifyingKey,
+};
 use serde::{Deserialize, Serialize};
 use serde_bytes::ByteArray;
 
-use crate::cbor::{check_header, decode_canonical, encode, labelled};
+use crate::cbor::{check_header, check_signature_algorithm, decode_canonical, encode, labelled};
 use crate::{FINGERPRINT_LEN, FORMAT_VERSION, Fingerprint, IdentityKeys, IdentityPublic, KeyError};
 
 pub const DIRECTORY_LABEL: &str = "obsidian/v1/key-directory";
@@ -125,6 +127,7 @@ impl DirectoryEntry {
                 .filter(|_| signed)
                 .map(|continuity| ByteArray::new(continuity.to_bytes())),
             account: ByteArray::new(self.account.0),
+            sig_alg: SignatureAlgorithm::Ed25519.id(),
             previous: self.previous.map(|previous| ByteArray::new(previous.0)),
         }
     }
@@ -136,6 +139,7 @@ impl DirectoryEntry {
     pub fn from_cbor(bytes: &[u8]) -> Result<Self, KeyError> {
         let wire: WireEntry = decode_canonical(bytes, MAX_ENTRY_LEN)?;
         check_header(wire.v, wire.suite)?;
+        check_signature_algorithm(wire.sig_alg)?;
         let entry = Self {
             account: AccountId(wire.account.into_array()),
             seq: wire.seq,
@@ -332,6 +336,7 @@ struct WireEntry {
     cont: Option<ByteArray<SIGNATURE_LEN>>,
     suite: u64,
     account: ByteArray<ACCOUNT_ID_LEN>,
+    sig_alg: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     previous: Option<ByteArray<FINGERPRINT_LEN>>,
 }

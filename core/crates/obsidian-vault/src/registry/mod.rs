@@ -2,7 +2,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use obsidian_crypto::{
     KEY_LEN, NONCE_LEN, Nonce, PUBLIC_KEY_LEN, SEALING_PUBLIC_KEY_LEN, SIGNATURE_LEN,
-    SealingPublicKey, Signature, SigningKey, Suite, TAG_LEN, VerifyingKey, sha256,
+    SealingPublicKey, Signature, SignatureAlgorithm, SigningKey, Suite, TAG_LEN, VerifyingKey,
+    sha256,
 };
 use serde::{Deserialize, Serialize};
 use serde_bytes::{ByteArray, ByteBuf};
@@ -349,6 +350,7 @@ impl Entry {
             suite: Suite::Two.id(),
             signer: WireSigner::from_signer(signer),
             account: ByteArray::new(account.0),
+            sig_alg: SignatureAlgorithm::Ed25519.id(),
         });
         let signatures = keys
             .iter()
@@ -374,6 +376,7 @@ impl Entry {
             return Err(VaultError::UnsupportedVersion);
         }
         Suite::from_id(wire.suite).ok_or(VaultError::UnsupportedSuite)?;
+        SignatureAlgorithm::from_id(wire.sig_alg).ok_or(VaultError::UnsupportedSuite)?;
         if signed.sigs.is_empty() || signed.sigs.len() > 2 {
             return Err(VaultError::Malformed);
         }
@@ -1110,6 +1113,7 @@ struct WireBody {
     suite: u64,
     signer: WireSigner,
     account: ByteArray<ID_LEN>,
+    sig_alg: u64,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -1542,7 +1546,7 @@ mod tests {
     #[allow(clippy::too_many_arguments)]
     fn raw_entry(
         version: u64,
-        suite: u64,
+        (suite, sig_alg): (u64, u64),
         seq: u64,
         prev: Hash,
         kind: &str,
@@ -1560,6 +1564,7 @@ mod tests {
             suite,
             signer: WireSigner::from_signer(signer),
             account: ByteArray::new(ACCOUNT.0),
+            sig_alg,
         });
         encode(&WireEntry {
             sigs: vec![ByteArray::new(key.sign(&signed_message(&body)).to_bytes())],
@@ -1928,7 +1933,7 @@ mod tests {
         let epoch_raw = |fields| {
             raw_entry(
                 REGISTRY_VERSION,
-                Suite::Two.id(),
+                (Suite::Two.id(), SignatureAlgorithm::Ed25519.id()),
                 5,
                 entries[4].1.hash(),
                 "epoch",
@@ -1943,7 +1948,37 @@ mod tests {
                 5,
                 raw_entry(
                     REGISTRY_VERSION,
-                    1,
+                    (1, SignatureAlgorithm::Ed25519.id()),
+                    5,
+                    entries[4].1.hash(),
+                    "epoch",
+                    epoch_fields(),
+                    Signer::Device(SECOND),
+                    &keys.second,
+                ),
+                "unsupported_suite",
+            ),
+            (
+                "a future suite 3 entry",
+                5,
+                raw_entry(
+                    REGISTRY_VERSION,
+                    (3, SignatureAlgorithm::Ed25519.id()),
+                    5,
+                    entries[4].1.hash(),
+                    "epoch",
+                    epoch_fields(),
+                    Signer::Device(SECOND),
+                    &keys.second,
+                ),
+                "unsupported_suite",
+            ),
+            (
+                "an entry with an unknown signature algorithm",
+                5,
+                raw_entry(
+                    REGISTRY_VERSION,
+                    (Suite::Two.id(), 2),
                     5,
                     entries[4].1.hash(),
                     "epoch",
@@ -2003,7 +2038,7 @@ mod tests {
             5,
             raw_entry(
                 REGISTRY_VERSION,
-                Suite::Two.id(),
+                (Suite::Two.id(), SignatureAlgorithm::Ed25519.id()),
                 5,
                 entries[4].1.hash(),
                 "replace-device",
@@ -2022,7 +2057,7 @@ mod tests {
             5,
             raw_entry(
                 REGISTRY_VERSION,
-                Suite::Two.id(),
+                (Suite::Two.id(), SignatureAlgorithm::Ed25519.id()),
                 5,
                 entries[4].1.hash(),
                 "add-device",
@@ -2042,7 +2077,7 @@ mod tests {
             5,
             raw_entry(
                 REGISTRY_VERSION + 1,
-                Suite::Two.id(),
+                (Suite::Two.id(), SignatureAlgorithm::Ed25519.id()),
                 5,
                 entries[4].1.hash(),
                 "vault-delete",

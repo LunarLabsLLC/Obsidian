@@ -226,6 +226,7 @@ def check_registry():
             "suite": 2,
             "signer": signer,
             "account": account,
+            "sig_alg": 1,
         })
         sigs = [unhex(signature) for signature in entry["signatures_hex"]]
         expect(f"registry: {name}: signature count", len(sigs), 2 if name in cosigned else 1)
@@ -419,6 +420,7 @@ def check_commits():
             "counters": [{"device": id, "counter": count} for id, count in counters],
             "registry": {"seq": registry[0], "hash": bytes([registry[1]] * 32)},
             "min_suite": 2,
+            "sig_alg": 1,
         }
         built.update(extra)
         return encode(built)
@@ -510,7 +512,7 @@ def check_recovery_blob():
     recovery_id = subkey(recovery_key, "obsidian/v1/recovery-id")
     expect("recovery blob: recovery id", recovery_id, unhex(vectors["recovery_id_hex"]))
     account = unhex(vectors["account_id_hex"])
-    aad = {"epoch": vectors["epoch"], "suite": 2, "account": account, "recovery_id": recovery_id}
+    aad = {"v": 1, "epoch": vectors["epoch"], "suite": 2, "account": account, "recovery_id": recovery_id}
     expect("recovery blob: aad", encode(aad), unhex(vectors["aad_hex"]))
     expect("recovery blob: info", vectors["info"], "obsidian/v1/recovery-blob")
     blob = unhex(vectors["blob_hex"])
@@ -528,7 +530,7 @@ def check_rotation_blob():
     vectors = load("rotation-blob.json")
     account = unhex(vectors["account_id_hex"])
     device = unhex(vectors["device_id_hex"])
-    aad = {"epoch": vectors["epoch"], "suite": 2, "device": device, "account": account}
+    aad = {"v": 1, "epoch": vectors["epoch"], "suite": 2, "device": device, "account": account}
     expect("rotation blob: aad", encode(aad), unhex(vectors["aad_hex"]))
     expect("rotation blob: info", vectors["info"], "obsidian/v1/rotation-blob")
     blob = unhex(vectors["blob_hex"])
@@ -1218,7 +1220,8 @@ def safety_number(fingerprint):
 
 
 def identity_fingerprint(keys):
-    return sha256(encode({"ask": unhex(keys["ask_pub_hex"]), "uek": unhex(keys["uek_pub_hex"])}))
+    return sha256(encode({"v": 1, "ask": unhex(keys["ask_pub_hex"]), "uek": unhex(keys["uek_pub_hex"]),
+                          "suite": 2, "sig_alg": 1}))
 
 
 def check_keys_identity():
@@ -1239,7 +1242,7 @@ def check_keys_directory():
         case = vectors[name]
         keys = case["keys"]
         body = {"v": 1, "ask": unhex(keys["ask_pub_hex"]), "seq": seq, "uek": unhex(keys["uek_pub_hex"]),
-                "suite": 2, "account": unhex(keys["account_id_hex"])}
+                "suite": 2, "account": unhex(keys["account_id_hex"]), "sig_alg": 1}
         if previous is not None:
             body["previous"] = previous
         expect(f"keys directory: {name}: body", encode(body), unhex(case["body_hex"]))
@@ -1310,7 +1313,7 @@ def check_keys_share():
     fields = decode(grant)
     expect("keys share: enc length", len(fields.get("enc", b"")), XWING_ENC_LEN)
     expect("keys share: ct length", len(fields.get("ct", b"")), 32 + 16)
-    body = {**common, "ct": fields.get("ct"), "enc": fields.get("enc")}
+    body = {**common, "ct": fields.get("ct"), "enc": fields.get("enc"), "sig_alg": 1}
     expect("keys share: body", encode(body), unhex(vectors["body_hex"]))
     expect("keys share: layout", encode({**body, "sig": fields.get("sig")}), grant)
 
