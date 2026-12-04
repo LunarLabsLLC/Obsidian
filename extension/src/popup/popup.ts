@@ -11,6 +11,7 @@ import type {
 import { DEFAULT_GENERATOR } from "../shared/messages.ts";
 import { parseSiteUrl, registrableDomain } from "../shared/site/site.ts";
 import { announce, confirmButton, dialog, flash, h, icon, mark, menu, roving, setSecret, strength, tile } from "../shared/ui/ui.ts";
+import { type UnlockResult, unlockErrorText, WRONG_PASSWORD_TEXT } from "../shared/unlock.ts";
 
 const root = document.getElementById("popup") as HTMLElement;
 const S: {
@@ -395,12 +396,8 @@ async function renderList(): Promise<void> {
 }
 
 function renderLocked(state: PopupState): void {
-  const error = h(
-    "p",
-    { class: "field__error", hidden: true, role: "alert" },
-    icon("status.danger", 14),
-    h("span", { text: "That password did not unlock this vault." }),
-  );
+  const errorMessage = h("span", { text: WRONG_PASSWORD_TEXT });
+  const error = h("p", { class: "field__error", hidden: true, role: "alert" }, icon("status.danger", 14), errorMessage);
   const input = h("input", {
     id: "pw",
     type: "password",
@@ -448,13 +445,14 @@ function renderLocked(state: PopupState): void {
           event.preventDefault();
           submit.disabled = true;
           submit.setAttribute("aria-busy", "true");
-          const ok = input.value ? await ask<boolean>({ kind: "popup:unlock", password: input.value }) : false;
+          const result = input.value ? await ask<UnlockResult>({ kind: "popup:unlock", password: input.value }) : "wrong-password";
           submit.disabled = false;
           submit.removeAttribute("aria-busy");
-          if (ok) {
+          if (result === "unlocked") {
             input.value = "";
             return show("list");
           }
+          errorMessage.textContent = unlockErrorText(result);
           error.hidden = false;
           input.setAttribute("aria-invalid", "true");
           input.focus();
