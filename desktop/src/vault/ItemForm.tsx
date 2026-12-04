@@ -15,6 +15,7 @@ interface Value {
 interface Custom extends Value {
   key: number;
   name: string;
+  previousName: string | null;
 }
 
 export type FormMode = { kind: 'new'; type: string; vault: string } | { kind: 'edit'; detail: Detail };
@@ -137,6 +138,7 @@ export function ItemForm({
       .map(field => ({
         key: ++customSeq,
         name: field.name,
+        previousName: field.name,
         kind: field.kind,
         value: field.concealed ? null : (field.value ?? ''),
         concealed: field.concealed
@@ -191,7 +193,7 @@ export function ItemForm({
   const revealCustom = (row: Custom) => async () => {
     if (!detail) return true;
     try {
-      const value = await api.reveal(detail.handle, row.name);
+      const value = await api.reveal(detail.handle, row.previousName ?? row.name);
       setCustom(current => current.map(entry => (entry.key === row.key ? { ...entry, value } : entry)));
       return true;
     } catch {
@@ -212,7 +214,15 @@ export function ItemForm({
       value: entry.value
     }));
     for (const row of custom) {
-      if (row.name.trim()) fields.push({ name: row.name.trim(), kind: row.kind, value: row.value });
+      if (row.name.trim()) {
+        const name = row.name.trim();
+        fields.push({
+          name,
+          kind: row.kind,
+          value: row.value,
+          previousName: row.value === null && row.previousName !== name ? row.previousName : null
+        });
+      }
     }
     const listed = new Set(fields.map(field => field.name));
     for (const field of detail?.fields ?? []) {
@@ -496,7 +506,14 @@ export function ItemForm({
                         onSelect: () => {
                           setCustom(current => [
                             ...current,
-                            { key: ++customSeq, name: '', kind: id, value: '', concealed: id === 'hidden' }
+                            {
+                              key: ++customSeq,
+                              name: '',
+                              previousName: null,
+                              kind: id,
+                              value: '',
+                              concealed: id === 'hidden'
+                            }
                           ]);
                           onDirty(true);
                         }
