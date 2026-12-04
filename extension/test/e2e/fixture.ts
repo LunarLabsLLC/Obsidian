@@ -9,6 +9,7 @@ export const TEAM = [
   { title: "Team Jo", username: "jo@team.example", password: "e2e-Team-jo-14!not-real" },
 ];
 export const MAIL = { title: "Example Mail", username: "mara@mail.example", password: "e2e-Mail-pw-2!not-real" };
+export const SSO = { title: "Example SSO", username: "sso@sso.example" };
 export const CANARY = "e2e-canary-note-never-in-a-page";
 
 class Memory {
@@ -46,6 +47,17 @@ export function vaultBytes(port: number): Uint8Array {
   ]);
   login(MAIL.title, MAIL.username, MAIL.password, `http://mail.example:${port}/`);
   for (const member of TEAM) login(member.title, member.username, member.password, `http://team.example:${port}/`);
+  vault.addItem(
+    personal,
+    JSON.stringify({
+      type: "login",
+      title: SSO.title,
+      fields: [
+        { name: "username", type: "text", value: SSO.username },
+        { name: "url", type: "url", value: `http://sso.example:${port}/login` },
+      ],
+    }),
+  );
   vault.addItem(
     personal,
     JSON.stringify({ type: "note", title: "Private note", fields: [{ name: "note", type: "multiline", value: CANARY }] }),

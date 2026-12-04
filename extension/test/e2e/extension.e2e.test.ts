@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { chromiumDriver, type Driver, type Frame, firefoxDriver, scratch, type Tab } from "./browsers.ts";
-import { BANK, CANARY, MAIL, PASSWORD, TEAM, vaultBytes } from "./fixture.ts";
+import { BANK, CANARY, MAIL, PASSWORD, SSO, TEAM, vaultBytes } from "./fixture.ts";
 import { serve } from "./server.ts";
 
 const browsers = (process.env.BROWSERS ?? "chromium,firefox").split(",") as ("chromium" | "firefox")[];
@@ -796,6 +796,24 @@ for (const name of browsers) {
         ),
       ).toEqual({ u: MAIL.username, p: "e2e-Mail-changed-4!" });
       await again.close();
+    });
+
+    test("a saved login without a password still gets a save prompt, and unlock works with it waiting", async () => {
+      const unlocked = await submitLogin("sso.example", SSO.username, "e2e-Sso-pw-14!");
+      expect(await title(unlocked.prompt)).toBe("Save this login?");
+      await unlocked.page.close();
+
+      await lockNow();
+      const waiting = await submitLogin("sso.example", SSO.username, "e2e-Sso-pw-15!");
+      expect(await title(waiting.prompt)).toBe("Unlock to save this login");
+      await unlock(waiting.page);
+      expect(
+        await until(
+          () => title(waiting.prompt),
+          (text) => text === "Save this login?",
+        ),
+      ).toBe("Save this login?");
+      await waiting.page.close();
     });
 
     test("settings are read-only while locked, and removing the vault clears it", async () => {
