@@ -489,7 +489,16 @@ impl Session {
                         } else {
                             Zeroizing::new(value.clone())
                         };
-                        fields.push(Field::text(&wanted.name, kind, &stored)?);
+                        let mut rebuilt = Field::text(&wanted.name, kind, &stored)?;
+                        let source = wanted.previous_name.as_deref().unwrap_or(&wanted.name);
+                        if let Some(section) = previous
+                            .as_ref()
+                            .and_then(|item| item.field(source))
+                            .and_then(|field| field.section())
+                        {
+                            rebuilt = rebuilt.with_section(section)?;
+                        }
+                        fields.push(rebuilt);
                     }
                     None => {
                         let source = wanted.previous_name.as_deref().unwrap_or(&wanted.name);
@@ -728,6 +737,54 @@ pub mod tests {
             "ember-quartz-otter-meadow-41"
         );
         assert!(session.reveal(handle, "backup-code").is_err());
+    }
+
+    #[test]
+    fn editing_keeps_the_sections_of_visible_fields() {
+        let scratch = unlocked("sections");
+        let session = &scratch.session;
+        let vault = session.snapshot().unwrap().vaults[0].id.clone();
+        let handle = add_login(session, "Example Travel");
+        let item = session.with(|open| {
+            let (vault_id, id) = open.resolve(handle)?;
+            let current = open.store.item(vault_id, id)?.item();
+            let mut item = obsidian_model::Item::new(current.kind().clone(), current.title())?;
+            let mut fields = Vec::new();
+            for field in current.fields() {
+                fields.push(if field.name() == "url" {
+                    super::copy_field(field, "url")?.with_section("Branch details")?
+                } else {
+                    super::copy_field(field, field.name())?
+                });
+            }
+            item.set_fields(fields)?;
+            open.store
+                .edit_item(vault_id, id, obsidian_vault::RecordEdit::Item(item))?;
+            Ok(())
+        });
+        item.unwrap();
+        session
+            .save_item(&ItemInput {
+                handle: Some(handle),
+                vault,
+                kind: "login".to_owned(),
+                title: "Example Travel Club".to_owned(),
+                fields: vec![
+                    field("username", "text", Some("mara.demo@example.com")),
+                    field("url", "url", Some("https://travel.example.com/sign-in")),
+                ],
+            })
+            .unwrap();
+        let sections = session
+            .with(|open| {
+                let (vault_id, id) = open.resolve(handle)?;
+                let item = open.store.item(vault_id, id)?.item();
+                Ok(item
+                    .field("url")
+                    .and_then(|field| field.section().map(str::to_owned)))
+            })
+            .unwrap();
+        assert_eq!(sections.as_deref(), Some("Branch details"));
     }
 
     #[test]

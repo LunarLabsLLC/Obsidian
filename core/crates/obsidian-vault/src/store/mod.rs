@@ -205,6 +205,7 @@ pub(crate) enum Change {
     Item(VaultId, ItemId, Box<Record>),
     Folder(VaultId, ItemId, Folder),
     Delete(VaultId, ItemId),
+    RestoredVault(VaultId, VaultId),
 }
 
 pub(crate) enum Fallback {
@@ -417,6 +418,7 @@ impl VaultStore {
                 slots: BTreeMap::new(),
                 stale: BTreeSet::new(),
                 password_reentry: false,
+                restored: BTreeMap::new(),
                 server,
                 receipt_key,
             },
@@ -1548,6 +1550,11 @@ impl VaultStore {
     }
 
     pub(crate) fn restored_vault_id(&self, backup: VaultId) -> Result<VaultId, VaultError> {
+        if let Some(target) = self.account.restored.get(&backup)
+            && self.vaults.contains_key(target)
+        {
+            return Ok(*target);
+        }
         derive_restored_vault_id(&self.user_key, backup, |id| self.registry.retired(id))
     }
 
@@ -2321,6 +2328,12 @@ impl VaultStore {
         account.adopt_server(&registry);
         for vault in &deleted {
             account.vaults.remove(vault);
+            account.restored.retain(|_, target| target != vault);
+        }
+        for change in &changes {
+            if let Change::RestoredVault(backup, target) = change {
+                account.restored.insert(*backup, *target);
+            }
         }
         for (vault, head) in &staged.heads {
             account
@@ -2554,7 +2567,7 @@ impl VaultStore {
         match change {
             Change::Slot(name, data) => db::put_slot(connection, name, data)?,
             Change::DeleteSlot(name) => db::delete_slot(connection, name)?,
-            Change::Registry(_) => {}
+            Change::Registry(_) | Change::RestoredVault(..) => {}
             Change::Vault(id, vault) => {
                 if !self.vaults.contains_key(id) && !staged.vault_keys.contains_key(id) {
                     let epoch = self.registry.epoch();
@@ -2885,7 +2898,10 @@ impl VaultStore {
     fn absorb(&mut self, changes: Vec<Change>, mut staged: Staged) {
         for change in changes {
             match change {
-                Change::Slot(..) | Change::DeleteSlot(_) | Change::Registry(_) => {}
+                Change::Slot(..)
+                | Change::DeleteSlot(_)
+                | Change::Registry(_)
+                | Change::RestoredVault(..) => {}
                 Change::Vault(id, vault) => {
                     if let Some((key, _)) = staged.vault_keys.remove(&id)
                         && let Some(head) = staged.heads.get(&id)
@@ -3549,6 +3565,9 @@ mod outbox_binding_tests;
 
 #[cfg(test)]
 mod receiver_tests;
+
+#[cfg(test)]
+mod rebase_folder_tests;
 
 #[cfg(test)]
 mod strength_tests;

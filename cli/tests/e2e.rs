@@ -1632,11 +1632,15 @@ fn an_import_previews_skips_duplicates_and_lands_every_item() {
         &source,
         format!(
             r#"{{"encrypted":false,"folders":[{{"id":"f1","name":"Work"}}],"items":[
-{{"type":1,"name":"Same site","login":{{"username":"{}","uris":[{{"uri":"https://www.canary-site-4d1e.example/login"}}]}}}},
+{{"type":1,"name":"Same site","login":{{"username":"{}","password":"{}","totp":"{}","uris":[{{"uri":"https://www.canary-site-4d1e.example/login"}}]}}}},
+{{"type":1,"name":"Other password","login":{{"username":"{}","password":"another-pass-77","uris":[{{"uri":"https://www.canary-site-4d1e.example/admin"}}]}}}},
 {{"type":1,"name":"Fresh","folderId":"f1","login":{{"username":"zoe","uris":[{{"uri":"https://fresh.example"}}]}}}},
 {{"type":1,"name":"Fresh copy","login":{{"username":"ZOE","uris":[{{"uri":"https://fresh.example/other"}}]}}}},
 {{"type":2,"name":"Plain note","notes":"synthetic"}}]}}"#,
-            USERNAME.to_uppercase()
+            USERNAME.to_uppercase(),
+            ITEM_PASSWORD,
+            TOTP_SECRET,
+            USERNAME
         ),
     )
     .unwrap();
@@ -1645,12 +1649,12 @@ fn an_import_previews_skips_duplicates_and_lands_every_item() {
         &["--password-stdin", "import", source, "--dry-run"],
         &format!("{PASSWORD}\n"),
     );
-    assert_eq!(preview["read"], 4);
-    assert_eq!(preview["to_import"], 2);
+    assert_eq!(preview["read"], 5);
+    assert_eq!(preview["to_import"], 3);
     assert_eq!(preview["imported"], 0);
     assert_eq!(
         preview["by_type"],
-        serde_json::json!({"login": 1, "note": 1})
+        serde_json::json!({"login": 2, "note": 1})
     );
     assert_eq!(preview["duplicates"][0]["title"], "Same site");
     assert_eq!(preview["duplicates"][0]["matches"], "existing item");
@@ -1665,14 +1669,17 @@ fn an_import_previews_skips_duplicates_and_lands_every_item() {
     assert_eq!(titles(&home), [TITLE]);
 
     let text = home.with_password(&["import", source], "");
-    assert!(text.contains("Imported 2 items."), "{text}");
+    assert!(text.contains("Imported 3 items."), "{text}");
     assert!(text.contains("1 new folder: Work"), "{text}");
     assert!(
         text.contains("2 duplicates skipped; pass --allow-duplicates to import them"),
         "{text}"
     );
     assert!(text.contains("delete it"), "{text}");
-    assert_eq!(titles(&home), ["Fresh", "Plain note", TITLE]);
+    assert_eq!(
+        titles(&home),
+        ["Fresh", "Other password", "Plain note", TITLE]
+    );
     let again = home.json(
         &["--password-stdin", "import", source],
         &format!("{PASSWORD}\n"),
@@ -1682,7 +1689,7 @@ fn an_import_previews_skips_duplicates_and_lands_every_item() {
         &["--password-stdin", "import", source, "--allow-duplicates"],
         &format!("{PASSWORD}\n"),
     );
-    assert_eq!(forced["imported"], 4);
+    assert_eq!(forced["imported"], 5);
 
     let proton = fixture("proton-pass-items.json");
     let wrong = home.run(
@@ -2112,6 +2119,69 @@ fn refused_rotation(home: &Home, recovery_key: &str) {
         &format!("{PASSWORD}\n{recovery_key}\n"),
     );
     assert!(!refused.status.success());
+}
+
+fn kit_file_refusal(home: &Home, command: &str, kit_file: &Path) {
+    let output = home.run(
+        &[
+            "--password-stdin",
+            "account",
+            command,
+            "--kit-file",
+            kit_file.to_str().unwrap(),
+        ],
+        &format!("{PASSWORD}\n"),
+    );
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains(&format!("run `obsidian account {command}`")),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("S1-"));
+    assert!(!String::from_utf8_lossy(&output.stdout).contains("S1-"));
+    assert!(!kit_file.exists());
+}
+
+#[test]
+fn an_unwritable_kit_file_never_prints_the_kit_off_a_terminal_and_names_the_fix() {
+    let fresh = Home::new();
+    let missing = fresh.root.join("missing-directory/kit.txt");
+    let refused = fresh.run(
+        &[
+            "init",
+            "--password-stdin",
+            "--kit-file",
+            missing.to_str().unwrap(),
+        ],
+        &format!("{PASSWORD}\n"),
+    );
+    assert!(!refused.status.success());
+    assert!(!fresh.data().join("vault.sqlite").exists());
+
+    let home = Home::new();
+    home.init();
+    kit_file_refusal(&home, "replace-recovery-key", &missing);
+    let kit_file = home.root.join("kit.txt");
+    home.ok(
+        &[
+            "--password-stdin",
+            "account",
+            "replace-recovery-key",
+            "--kit-file",
+            kit_file.to_str().unwrap(),
+        ],
+        &format!("{PASSWORD}\n"),
+    );
+    let kit = std::fs::read_to_string(&kit_file).unwrap();
+    let recovery_key = kit
+        .lines()
+        .find_map(|line| line.strip_prefix("Recovery Key"))
+        .unwrap()
+        .trim();
+    assert_eq!(rotate_keys(&home, recovery_key)["synced"], false);
+
+    kit_file_refusal(&home, "rotate-secret-key", &missing);
 }
 
 fn linked_recovery_key_replacement(server: &Server) {

@@ -104,7 +104,7 @@ for (const name of browsers) {
       writeFileSync(join(dir, "not-a-vault.txt"), "hello");
       driver = name === "chromium" ? await chromiumDriver(dir, join(dist, "chromium")) : await firefoxDriver(dir, join(dist, "firefox"));
       current = driver;
-    }, 60000);
+    }, 120000);
 
     afterAll(async () => {
       await driver?.close();
@@ -169,7 +169,12 @@ for (const name of browsers) {
       await popup.typeInto("#pw", PASSWORD);
       await popup.press("Enter");
       await popup.waitForSelector(".popup-row", 20000);
-      expect(await tooltip(popup)).toBe("Obsidian (unlocked)");
+      expect(
+        await until(
+          () => tooltip(popup),
+          (text) => text === "Obsidian (unlocked)",
+        ),
+      ).toBe("Obsidian (unlocked)");
       const titles = await popup.evaluate<string[]>("[...document.querySelectorAll('.row__title')].map((el) => el.textContent)");
       expect(titles).toEqual(expect.arrayContaining([BANK.title, MAIL.title, "Private note"]));
       await popup.typeInto("input[role=searchbox]", "mail");

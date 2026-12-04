@@ -1,3 +1,5 @@
+use std::net::IpAddr;
+
 use axum::Extension;
 use axum::body::Bytes;
 use axum::extract::{Path, RawQuery, State};
@@ -16,9 +18,15 @@ use super::error::SyncFailure;
 use super::proof::SyncPrincipal;
 use super::receipt::{cbor, require_cbor, require_empty, route_id};
 use crate::AppState;
+use crate::api::client_ip::{ClientIp, source_quotas};
 use crate::audit::Event;
+use crate::auth::opaque::session_quotas;
+use crate::auth::pending::{Quota, Rejected};
 use crate::auth::proof::PROOF_HEADER;
-use crate::state::{PendingEnrolment, now_ms, now_secs};
+use crate::state::{
+    PENDING_ENROLMENTS_PER_ACCOUNT, PendingEnrolment, REPLAYS_PER_ADDRESS, REPLAYS_PER_DEVICE,
+    REPLAYS_PER_NETWORK, now_ms, now_secs,
+};
 use crate::store::accounts;
 use crate::store::recovery::{self as db, StoredClaim};
 use crate::store::sync::{self as sync_db, SyncAccountId};
@@ -60,8 +68,19 @@ async fn current_recovery(
         .ok_or_else(SyncFailure::not_found)
 }
 
+fn replay_quotas(account: SyncAccountId, ip: IpAddr) -> Vec<Quota> {
+    let mut quotas = source_quotas(b"replay", ip, REPLAYS_PER_ADDRESS, REPLAYS_PER_NETWORK);
+    quotas.push(Quota {
+        owner: [account.as_slice(), RECOVERY_REPLAY_DEVICE.as_slice()].concat(),
+        limit: REPLAYS_PER_DEVICE,
+        source: false,
+    });
+    quotas
+}
+
 async fn proven(
     state: &AppState,
+    ip: IpAddr,
     method: &Method,
     path: &str,
     headers: &HeaderMap,
@@ -87,14 +106,20 @@ async fn proven(
         )
         .map_err(|_| SyncFailure::proof())?;
     let replay = (request.account, RECOVERY_REPLAY_DEVICE, *proof.jti());
-    if state.replays.insert(replay, (), &[]).is_err() {
-        return Err(SyncFailure::proof());
-    }
+    state
+        .replays
+        .insert(replay, (), &replay_quotas(request.account, ip))
+        .map_err(|rejected| match rejected {
+            Rejected::Duplicate => SyncFailure::proof(),
+            Rejected::OverQuota | Rejected::Crowded => SyncFailure::rate_limited(),
+            Rejected::Full => SyncFailure::busy(),
+        })?;
     Ok((request.account, recovery_id))
 }
 
 pub async fn start(
     State(state): State<AppState>,
+    ClientIp(ip): ClientIp,
     method: Method,
     RawQuery(query): RawQuery,
     headers: HeaderMap,
@@ -104,7 +129,7 @@ pub async fn start(
         return Err(SyncFailure::invalid());
     }
     let (account, recovery_id) =
-        proven(&state, &method, "/v1/recovery/claims", &headers, &body).await?;
+        proven(&state, ip, &method, "/v1/recovery/claims", &headers, &body).await?;
     if !state
         .pairing_limiter
         .allow([b"recovery".as_slice(), &account].concat())
@@ -226,6 +251,7 @@ pub async fn cancel(
 
 pub async fn release(
     State(state): State<AppState>,
+    ClientIp(ip): ClientIp,
     method: Method,
     Path(id): Path<String>,
     RawQuery(query): RawQuery,
@@ -240,7 +266,7 @@ pub async fn release(
         "/v1/recovery/claims/{}/release",
         data_encoding::HEXLOWER.encode(&id)
     );
-    let (account, recovery_id) = proven(&state, &method, &path, &headers, &body).await?;
+    let (account, recovery_id) = proven(&state, ip, &method, &path, &headers, &body).await?;
     let owner = AccountId(
         db::owner_of(&state.db, account)
             .await?
@@ -284,9 +310,12 @@ pub async fn release(
                 session: SessionKey::from_bytes(*session),
                 account: owner,
             },
-            &[],
+            &session_quotas(b"enrolment", owner, PENDING_ENROLMENTS_PER_ACCOUNT, ip),
         )
-        .map_err(|_| SyncFailure::busy())?;
+        .map_err(|rejected| match rejected {
+            Rejected::OverQuota | Rejected::Crowded => SyncFailure::rate_limited(),
+            Rejected::Duplicate | Rejected::Full => SyncFailure::busy(),
+        })?;
     let body = RecoveryRelease {
         login,
         session,
@@ -296,4 +325,60 @@ pub async fn release(
     }
     .to_cbor()?;
     Ok(cbor(StatusCode::OK, body.to_vec()))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use super::*;
+    use crate::auth::pending::Expiring;
+    use crate::state::ReplayKey;
+
+    fn insert(
+        replays: &Expiring<ReplayKey, ()>,
+        account: [u8; 16],
+        ip: &str,
+        jti: u32,
+    ) -> Result<(), Rejected> {
+        let mut id = [0u8; 16];
+        id[..4].copy_from_slice(&jti.to_be_bytes());
+        replays.insert(
+            (account, RECOVERY_REPLAY_DEVICE, id),
+            (),
+            &replay_quotas(account, ip.parse().unwrap()),
+        )
+    }
+
+    #[test]
+    fn one_account_cannot_fill_the_replay_cache_with_recovery_proofs() {
+        let replays = Expiring::new(Duration::from_secs(60), 100_000);
+        let account = [1u8; 16];
+        for jti in 0..REPLAYS_PER_DEVICE as u32 {
+            let ip = format!("198.51.100.{}", jti % 250);
+            assert_eq!(insert(&replays, account, &ip, jti), Ok(()));
+        }
+        assert_eq!(
+            insert(&replays, account, "203.0.113.9", u32::MAX),
+            Err(Rejected::OverQuota)
+        );
+        assert_eq!(insert(&replays, [2u8; 16], "203.0.113.9", 0), Ok(()));
+    }
+
+    #[test]
+    fn one_source_cannot_fill_the_replay_cache_with_recovery_proofs() {
+        let replays = Expiring::new(Duration::from_secs(60), 100_000);
+        for jti in 0..REPLAYS_PER_ADDRESS as u32 {
+            let account = [(jti % 200) as u8; 16];
+            assert_eq!(insert(&replays, account, "198.51.100.1", jti), Ok(()));
+        }
+        assert_eq!(
+            insert(&replays, [250u8; 16], "198.51.100.1", u32::MAX),
+            Err(Rejected::OverQuota)
+        );
+        assert_eq!(
+            insert(&replays, [250u8; 16], "198.51.100.2", u32::MAX),
+            Ok(())
+        );
+    }
 }

@@ -215,7 +215,7 @@ pub fn install(
         });
     installed.inspect_err(|_| {
         let _ = std::fs::remove_file(paths.store());
-        paths.secret_keys().forget();
+        let _ = paths.secret_keys().forget();
     })
 }
 
