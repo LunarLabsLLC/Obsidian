@@ -52,7 +52,7 @@ fn attributes(store: &str) -> HashMap<&str, &str> {
 trait ScopedSecrets {
     async fn read(&self, store: &str) -> Option<Zeroizing<Vec<u8>>>;
     async fn write(&self, store: &str, secret: &[u8]) -> bool;
-    async fn remove(&self, store: &str);
+    async fn remove(&self, store: &str) -> bool;
 }
 
 impl ScopedSecrets for oo7::Keyring {
@@ -67,8 +67,8 @@ impl ScopedSecrets for oo7::Keyring {
             .is_ok()
     }
 
-    async fn remove(&self, store: &str) {
-        let _ = self.delete(&attributes(store)).await;
+    async fn remove(&self, store: &str) -> bool {
+        self.delete(&attributes(store)).await.is_ok()
     }
 }
 
@@ -147,15 +147,17 @@ impl Keystore for SecretService {
         })
     }
 
-    fn delete(&self) {
-        within(LOAD_TIMEOUT, async {
+    fn delete(&self) -> bool {
+        within(STORE_TIMEOUT, async {
             let keyring = self.keyring().await?;
-            keyring.remove(&self.store).await;
-            if let Some(legacy_store) = &self.legacy_store {
-                keyring.remove(legacy_store).await;
-            }
-            Some(())
-        });
+            let removed = keyring.remove(&self.store).await;
+            let legacy_removed = match &self.legacy_store {
+                Some(legacy_store) => keyring.remove(legacy_store).await,
+                None => true,
+            };
+            (removed && legacy_removed).then_some(())
+        })
+        .is_some()
     }
 }
 
@@ -189,8 +191,9 @@ mod tests {
             true
         }
 
-        async fn remove(&self, store: &str) {
+        async fn remove(&self, store: &str) -> bool {
             self.entries.borrow_mut().remove(store);
+            true
         }
     }
 

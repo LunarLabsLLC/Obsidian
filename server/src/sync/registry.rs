@@ -107,6 +107,10 @@ pub async fn append(
     for vault in db::vault_ids(&mut *ledger.tx, principal.account).await? {
         if !kept.contains(&vault) {
             db::mark_deleted(&mut *ledger.tx, principal.account, vault, timestamp()).await?;
+            let released = db::release_vault_data(&mut ledger.tx, principal.account, vault).await?;
+            if !db::charge(&mut *ledger.tx, principal.account, -db::int(released)).await? {
+                return Err(SyncFailure::internal());
+            }
         }
     }
     let heads = db::vault_heads(&mut *ledger.tx, principal.account).await?;

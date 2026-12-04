@@ -236,6 +236,7 @@ function start(): void {
   };
   addEventListener("scroll", place, { capture: true, passive: true });
   addEventListener("resize", place, { passive: true });
+  addEventListener("pagehide", closePrompt);
   void send<{ menus: boolean; prompt: string | null }>({ kind: "page:hello" }).then((hello) => {
     menusAllowed = Boolean(hello?.menus);
     if (hello?.prompt) showPrompt(hello.prompt);
