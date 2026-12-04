@@ -180,11 +180,11 @@ fn run(cli: &Cli) -> Result<Reply, CliError> {
         command => {
             initialised(&paths)?;
             if let Some(stream) = client::connect(&paths) {
-                let mut secrets = item_secrets(command)?;
+                let mut secrets = item_secrets(command, cli.password_stdin)?;
                 return agent_reply(client::call(stream, &request(&mut secrets))?);
             }
             let password = master_password(cli)?;
-            let mut secrets = item_secrets(command)?;
+            let mut secrets = item_secrets(command, false)?;
             let secret_key = commands::init::read_secret_key(&paths)?;
             let mut store = VaultStore::unlock(
                 &paths.store(),
@@ -248,13 +248,16 @@ fn new_password(cli: &Cli) -> Result<Zeroizing<String>, CliError> {
     }
 }
 
-fn item_secrets(command: &Command) -> Result<Secrets, CliError> {
+fn item_secrets(command: &Command, skip_account_line: bool) -> Result<Secrets, CliError> {
     let from_stdin = !std::io::stdin().is_terminal();
     let mut prompts = command.secret_prompts(!from_stdin);
     if let Command::Import(args) = command
         && commands::import::needs_password(&args.file)
     {
         prompts.push("Password of the file to import: ");
+    }
+    if skip_account_line && !prompts.is_empty() {
+        prompt::stdin_line()?;
     }
     prompts
         .into_iter()
