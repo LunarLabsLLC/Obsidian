@@ -450,6 +450,11 @@ mod tests {
         let reopened =
             AccountState::open(&user_key, store, &state.seal(&user_key, store).unwrap()).unwrap();
         assert_eq!(reopened.suite_floor, TEST_SUITE);
+        state.suite_floor = 3;
+        assert_eq!(
+            AccountState::open(&user_key, store, &state.seal(&user_key, store).unwrap()).err(),
+            Some(VaultError::UnsupportedSuite)
+        );
     }
 
     #[test]

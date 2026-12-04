@@ -1055,21 +1055,19 @@ mod tests {
     #[test]
     fn a_commit_below_the_registry_floor_at_its_head_is_refused() {
         use crate::AccountId;
-        use crate::registry::{Entry, EntryKind, Signer, TEST_SUITE};
+        use crate::registry::{Entry, EntryKind, SealedKeyring, Signer, TEST_SUITE};
         use crate::relay::{CommitWrite, RelayError, RelayRegistry};
-        let encryption = Some(
-            obsidian_crypto::SealingKey::from_seed(&obsidian_crypto::SymmetricKey::from_bytes(
-                [4; 32],
-            ))
-            .unwrap()
-            .public_key(),
-        );
+        let encryption = obsidian_crypto::SealingKey::from_seed(
+            &obsidian_crypto::SymmetricKey::from_bytes([4; 32]),
+        )
+        .unwrap()
+        .public_key();
         let (mut registry, genesis_entry) = Registry::genesis(
             AccountId([0x0a; ID_LEN]),
             EntryKind::Genesis {
                 device: FIRST,
                 key: signer(1).verifying_key(),
-                encryption,
+                encryption: Some(encryption.clone()),
                 personal: VAULT,
                 server: crate::registry::LOCAL_SERVER.to_owned(),
                 recovery: None,
@@ -1095,6 +1093,7 @@ mod tests {
             header.registry = at;
             header.min_suite = min_suite;
             header.vault_key = genesis().header().vault_key.clone();
+            header.records = (0, record_set_digest(VAULT, 0, &[]));
             seal(header, &signer(1), 0x30).to_cbor()
         };
         let verify = |bytes: &[u8]| verify_signer(&registry, &Commit::from_cbor(bytes).unwrap());
@@ -1103,7 +1102,7 @@ mod tests {
         assert!(verify(&build(registry.head(), TEST_SUITE)).is_ok());
         let below = build(registry.head(), two);
         assert_eq!(verify(&below).err(), Some(VaultError::Downgrade));
-        let relay = RelayRegistry::from_stored(&[genesis_entry, raise]).unwrap();
+        let relay = RelayRegistry::from_stored(&[genesis_entry.clone(), raise.clone()]).unwrap();
         let write = CommitWrite {
             vault: VAULT,
             head: None,
@@ -1115,6 +1114,58 @@ mod tests {
         };
         assert_eq!(
             write.check(&relay).err(),
+            Some(RelayError::Invalid(VaultError::Downgrade))
+        );
+        let stale = build(before, two);
+        assert!(verify(&stale).is_ok());
+        let stale_write = CommitWrite {
+            commit: &stale,
+            ..write
+        };
+        assert_eq!(
+            stale_write.check(&relay).err(),
+            Some(RelayError::Invalid(VaultError::Downgrade))
+        );
+        let epoch = registry.signed_at(
+            (TEST_SUITE, TEST_SUITE),
+            EntryKind::Epoch {
+                user_key: [0x66; KEY_LEN],
+                uek: encryption,
+                ask: signer(2).verifying_key(),
+                keyring: SealedKeyring {
+                    nonce: Nonce::from_bytes([0x25; NONCE_LEN]),
+                    ciphertext: vec![0xcd; 48],
+                },
+                sealed: BTreeMap::new(),
+                recovery_blob: None,
+            },
+            Signer::Device(FIRST),
+            &[&signer(1)],
+        );
+        let epoch_relay = RelayRegistry::from_stored(&[genesis_entry, raise, epoch]).unwrap();
+        let head = Commit::from_cbor(&stale).unwrap();
+        let mut header =
+            CommitHeader::after(Some(&head), VAULT, VaultKind::Personal, FIRST).unwrap();
+        header.rekey = true;
+        header.epoch = 1;
+        header.vault_key = Some(wrapped(&rekeyed(), 0x56, 0x27));
+        header.records = (0, record_set_digest(VAULT, 1, &[]));
+        let rekey = Commit::seal_with_nonce(
+            &signer(1),
+            header,
+            &rekeyed(),
+            &meta(),
+            Nonce::from_bytes([0x31; NONCE_LEN]),
+        )
+        .unwrap()
+        .to_cbor();
+        let rekey_write = CommitWrite {
+            head: Some(&stale),
+            commit: &rekey,
+            ..write
+        };
+        assert_eq!(
+            rekey_write.check_rekey(&epoch_relay).err(),
             Some(RelayError::Invalid(VaultError::Downgrade))
         );
     }
