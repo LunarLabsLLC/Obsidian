@@ -2,6 +2,7 @@
 mod common;
 
 use std::os::unix::fs::PermissionsExt;
+use std::sync::Arc;
 use std::time::Duration;
 
 use axum::http::{Method, StatusCode};
@@ -10,10 +11,12 @@ use common::{
     sign_up, sqlite_server, sqlite_url, start,
 };
 use obsidian_account::{
-    AccountId, CredentialChange, DeviceKind, LoginClient, RegistrationClient, RootKeySlot,
+    AccountId, CredentialChange, CredentialSetup, DeviceKind, LoginClient, RegistrationClient,
+    RootKeySlot,
 };
 use obsidian_crypto::{SigningKey, random_bytes};
 use obsidian_server::SignupMode;
+use obsidian_server::api::client_ip::source_quotas;
 use obsidian_server::api::wire::{
     CredentialChangeFinishRequest, CredentialChangeStartRequest, CredentialChangeStartResponse,
     DeviceList, LoginFinishRequest, LoginFinishResponse, LoginStartRequest, LoginStartResponse,
@@ -21,7 +24,9 @@ use obsidian_server::api::wire::{
 };
 use obsidian_server::audit::verify_chain;
 use obsidian_server::state::{
-    LOGIN_ATTEMPTS_PER_MINUTE, LOGIN_STARTS_PER_SOURCE_PER_MINUTE, REPLAYS_PER_DEVICE,
+    LOGIN_ATTEMPTS_PER_MINUTE, LOGIN_STARTS_PER_SOURCE_PER_MINUTE, PENDING_CAPACITY,
+    PENDING_ENROLMENTS_PER_ACCOUNT, PENDING_LOGINS_PER_ADDRESS, PENDING_SIGNUPS_PER_ADDRESS,
+    PENDING_SIGNUPS_PER_NETWORK, REPLAYS_PER_DEVICE, SIGNUPS_PER_MINUTE,
 };
 use obsidian_sync::HttpMethod;
 use serde_bytes::{ByteArray, ByteBuf};
@@ -585,6 +590,206 @@ async fn one_source_cannot_crowd_out_other_logins() {
 
     log_in(&server, &account, "2001:db8:0:1::1").await;
     log_in(&server, &account, "198.51.100.9").await;
+}
+
+async fn register_start_from(server: &TestServer, client_ip: &str) -> common::Reply {
+    let (_, request) = CredentialSetup::with_new_secret_key(common::PASSWORD).unwrap();
+    server
+        .post(
+            "/v1/auth/opaque/register/start",
+            client_ip,
+            &RegisterStartRequest {
+                email: None,
+                account: None,
+                request: ByteBuf::from(request),
+            },
+        )
+        .await
+}
+
+#[tokio::test]
+async fn one_source_cannot_crowd_out_other_sign_ups() {
+    let server = sqlite_server().await;
+    for n in 0..PENDING_SIGNUPS_PER_NETWORK {
+        let reply = register_start_from(&server, &format!("2001:db8:1:{n:x}::1")).await;
+        assert_eq!(reply.status, StatusCode::OK);
+    }
+    let over = register_start_from(&server, "2001:db8:1:ffff::1").await;
+    assert_eq!(over.status, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(over.error(), "rate-limited");
+
+    let other_v4 = register_start_from(&server, "203.0.113.50").await;
+    let other_v6 = register_start_from(&server, "2a00:1450::9").await;
+    assert_eq!(other_v4.status, StatusCode::OK);
+    assert_eq!(other_v6.status, StatusCode::OK);
+}
+
+fn fill_sign_ups(server: &TestServer, sources: impl IntoIterator<Item = String>) {
+    for source in sources {
+        let quotas = source_quotas(
+            b"signup",
+            source.parse().unwrap(),
+            PENDING_SIGNUPS_PER_ADDRESS,
+            PENDING_SIGNUPS_PER_NETWORK,
+        );
+        let account = AccountId(random_bytes().unwrap());
+        server
+            .state
+            .registrations
+            .insert(account, None, &quotas)
+            .unwrap();
+    }
+}
+
+async fn postgres_server() -> Option<TestServer> {
+    let url = common::postgres_url().await?;
+    Some(start(config(&common::temp_dir(), url, SignupMode::Open)).await)
+}
+
+async fn a_full_sign_up_table_admits_light_sources(server: TestServer) {
+    let capacity = PENDING_CAPACITY;
+    let networks = capacity / PENDING_SIGNUPS_PER_NETWORK;
+    let sources = (0..networks)
+        .flat_map(|network| {
+            (0..PENDING_SIGNUPS_PER_NETWORK)
+                .map(move |host| format!("2001:db8:{network:x}:{host:x}::1"))
+        })
+        .chain(
+            (0..capacity - networks * PENDING_SIGNUPS_PER_NETWORK)
+                .map(|n| format!("2a00:1450:{n:x}::1")),
+        );
+    fill_sign_ups(&server, sources);
+
+    for last in 1..=SIGNUPS_PER_MINUTE {
+        let reply = register_start_from(&server, &format!("203.0.113.{last}")).await;
+        assert_eq!(reply.status, StatusCode::OK, "light source {last}");
+    }
+}
+
+#[tokio::test]
+async fn a_full_sign_up_table_still_admits_light_sources_by_evicting_the_heaviest() {
+    a_full_sign_up_table_admits_light_sources(sqlite_server().await).await;
+}
+
+#[tokio::test]
+async fn a_full_sign_up_table_still_admits_light_sources_on_postgres() {
+    let Some(server) = postgres_server().await else {
+        eprintln!("skipped: OBSIDIAN_TEST_POSTGRES_URL is not set");
+        return;
+    };
+    a_full_sign_up_table_admits_light_sources(server).await;
+}
+
+async fn a_full_table_refuses_sources_as_heavy_as_the_heaviest(server: TestServer) {
+    fill_sign_ups(
+        &server,
+        (0..PENDING_CAPACITY).map(|n| format!("10.{}.{}.{}", n >> 16, (n >> 8) & 255, n & 255)),
+    );
+    let refused = register_start_from(&server, "10.0.0.7").await;
+    assert_eq!(refused.status, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(refused.error(), "rate-limited");
+
+    let server = Arc::new(server);
+    for expected in [StatusCode::OK, StatusCode::TOO_MANY_REQUESTS] {
+        let mut requests = tokio::task::JoinSet::new();
+        for n in 0..32 {
+            let server = server.clone();
+            requests.spawn(async move {
+                register_start_from(&server, &format!("192.0.2.{n}"))
+                    .await
+                    .status
+            });
+        }
+        assert_eq!(requests.join_all().await, vec![expected; 32]);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_full_table_refuses_sources_as_heavy_as_the_heaviest_on_sqlite() {
+    a_full_table_refuses_sources_as_heavy_as_the_heaviest(sqlite_server().await).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_full_table_refuses_sources_as_heavy_as_the_heaviest_on_postgres() {
+    let Some(server) = postgres_server().await else {
+        eprintln!("skipped: OBSIDIAN_TEST_POSTGRES_URL is not set");
+        return;
+    };
+    a_full_table_refuses_sources_as_heavy_as_the_heaviest(server).await;
+}
+
+async fn log_in_without_enrolling(
+    server: &TestServer,
+    account: &Account,
+    start_ip: &str,
+    finish_ip: &str,
+) -> common::Reply {
+    let (client, request) = LoginClient::start(&account.secret_key, common::PASSWORD).unwrap();
+    let started = server
+        .post(
+            "/v1/auth/opaque/login/start",
+            start_ip,
+            &LoginStartRequest {
+                account: ByteArray::new(account.id.0),
+                request: ByteBuf::from(request),
+            },
+        )
+        .await;
+    assert_eq!(started.status, StatusCode::OK);
+    let started: LoginStartResponse = started.decode();
+    let profile = obsidian_crypto::Argon2Profile::from_name(&started.profile).unwrap();
+    let outcome = client
+        .finish(account.id, profile, &started.response)
+        .unwrap();
+    server
+        .post(
+            "/v1/auth/opaque/login/finish",
+            finish_ip,
+            &LoginFinishRequest {
+                login: started.login,
+                finalization: ByteBuf::from(outcome.finalization),
+            },
+        )
+        .await
+}
+
+#[tokio::test]
+async fn one_account_cannot_fill_enrolments() {
+    let server = sqlite_server().await;
+    let noisy = sign_up(&server, CLIENT_IP).await;
+    let quiet = sign_up(&server, "198.51.100.8").await;
+    for n in 0..PENDING_ENROLMENTS_PER_ACCOUNT {
+        let ip = format!("203.0.113.{}", n + 1);
+        let reply = log_in_without_enrolling(&server, &noisy, &ip, &ip).await;
+        assert_eq!(reply.status, StatusCode::OK);
+    }
+    let over = log_in_without_enrolling(&server, &noisy, "203.0.113.200", "203.0.113.200").await;
+    assert_eq!(over.status, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(over.error(), "rate-limited");
+
+    log_in(&server, &quiet, "198.51.100.9").await;
+}
+
+#[tokio::test]
+async fn one_source_cannot_fill_enrolments_with_many_accounts() {
+    let server = sqlite_server().await;
+    let accounts = PENDING_LOGINS_PER_ADDRESS.div_ceil(PENDING_ENROLMENTS_PER_ACCOUNT);
+    let mut started = 0;
+    for n in 0..accounts {
+        let account = sign_up(&server, &format!("198.18.{n}.1")).await;
+        for _ in 0..PENDING_ENROLMENTS_PER_ACCOUNT {
+            let start_ip = format!("2001:db8:{started:x}::1");
+            let reply = log_in_without_enrolling(&server, &account, &start_ip, CLIENT_IP).await;
+            assert_eq!(reply.status, StatusCode::OK);
+            started += 1;
+        }
+    }
+    let fresh = sign_up(&server, "198.18.255.1").await;
+    let over = log_in_without_enrolling(&server, &fresh, "2001:db8:ffff::1", CLIENT_IP).await;
+    assert_eq!(over.status, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(over.error(), "rate-limited");
+
+    log_in(&server, &fresh, "198.51.100.9").await;
 }
 
 async fn enrolled_device(server: &TestServer) -> (Account, SigningKey, [u8; 16]) {
