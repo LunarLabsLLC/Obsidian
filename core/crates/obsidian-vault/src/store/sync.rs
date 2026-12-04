@@ -1695,16 +1695,21 @@ impl VaultStore {
         let mut clocks = BTreeMap::new();
         for commit in history.0.iter().chain(history.1) {
             for change in &commit.header().changes {
-                clocks.insert(change.item, FieldClock::at(change.hlc));
+                clocks.insert(change.item, change.hlc);
             }
         }
         let mut snapshot = BTreeMap::new();
         for (item, row) in &target.entries {
-            let clock = *clocks.get(item).ok_or(VaultError::Tampered)?;
-            snapshot.insert(
-                *item,
-                Presence::Live(Box::new(live_from_record(&row.value, row.version, clock)?)),
-            );
+            let hlc = *clocks.get(item).ok_or(VaultError::Tampered)?;
+            let mut remote_record = live_from_record(&row.value, row.version, FieldClock::at(hlc))?;
+            if let Some(base) = outbox
+                .items
+                .get(item)
+                .and_then(|pending| pending.base.as_ref())
+            {
+                remote_record.clock = FieldClock::changed_since(base, &remote_record.fields, hlc);
+            }
+            snapshot.insert(*item, Presence::Live(Box::new(remote_record)));
         }
         for item in target.tombstones.keys() {
             if outbox.items.contains_key(item) {

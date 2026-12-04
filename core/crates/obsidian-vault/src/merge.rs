@@ -44,6 +44,19 @@ pub(crate) struct FieldClock {
 }
 
 impl FieldClock {
+    pub(crate) fn changed_since(base: &LiveRecord, remote: &Fields, hlc: Hlc) -> Self {
+        let pick = |same: bool, kept: Hlc| if same { kept } else { hlc };
+        let (old, clock) = (&base.fields, &base.clock);
+        Self {
+            item: pick(old.item == remote.item, clock.item),
+            tags: pick(old.tags == remote.tags, clock.tags),
+            folder: pick(old.folder == remote.folder, clock.folder),
+            favourite: pick(old.favourite == remote.favourite, clock.favourite),
+            order: pick(old.order == remote.order, clock.order),
+            trashed: pick(old.trashed == remote.trashed, clock.trashed),
+        }
+    }
+
     pub(crate) fn at(hlc: Hlc) -> Self {
         Self {
             item: hlc,
