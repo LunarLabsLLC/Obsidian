@@ -316,6 +316,19 @@ mod tests {
     }
 
     #[test]
+    fn the_seal_kem_refuses_a_low_order_x25519_half_at_decap() {
+        let recipient = sealing_key(6);
+        let key = SymmetricKey::from_bytes([7; KEY_LEN]);
+        let sealed = seal_key(&recipient.public_key(), b"info", b"aad", &key).unwrap();
+        for point in curve25519_dalek::constants::X25519_LOW_ORDER_POINTS {
+            let mut encapped = sealed.encapped;
+            encapped[ENCAPPED_KEY_LEN - 32..].copy_from_slice(&point.to_bytes());
+            let encapped = <SealKem as Kem>::EncappedKey::from_bytes(&encapped).unwrap();
+            assert!(SealKem::decap(&recipient.0, None, &encapped).is_err());
+        }
+    }
+
+    #[test]
     fn public_keys_round_trip_through_bytes() {
         let public = sealing_key(3).public_key();
         assert_eq!(
