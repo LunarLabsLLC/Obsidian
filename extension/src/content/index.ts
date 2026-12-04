@@ -89,12 +89,8 @@ function pseudoContent(pseudo: string, element: Element = document.documentEleme
   return !["none", "normal"].includes(getComputedStyle(element, pseudo).content);
 }
 
-function hiddenByPage(host: HTMLElement): boolean {
-  if (document.fullscreenElement || host.parentNode !== document.documentElement) return true;
-  for (let next = host.nextElementSibling; next; next = next.nextElementSibling) if (next !== prompt?.element) return true;
-  for (const element of [host, prompt?.element])
-    if (element && (pseudoContent("::before", element) || pseudoContent("::after", element))) return true;
-  const style = getComputedStyle(document.documentElement);
+function concealed(element: Element): boolean {
+  const style = getComputedStyle(element);
   const effects = [
     style.filter,
     style.clipPath,
@@ -105,12 +101,26 @@ function hiddenByPage(host: HTMLElement): boolean {
     style.rotate,
     style.perspective,
   ].some((value) => value !== "none");
-  const zoomed = !["", "1", "normal"].includes(style.zoom);
   return (
     Number(style.opacity) < 1 ||
     effects ||
-    zoomed ||
+    !["", "1", "normal"].includes(style.zoom) ||
     style.mixBlendMode !== "normal" ||
+    style.visibility !== "visible" ||
+    style.contentVisibility === "hidden" ||
+    style.display === "none"
+  );
+}
+
+function hiddenByPage(host: HTMLElement, iframe: HTMLIFrameElement): boolean {
+  if (document.fullscreenElement || host.parentNode !== document.documentElement) return true;
+  const own = [host, prompt?.element, menu?.element];
+  for (let next = host.nextElementSibling; next; next = next.nextElementSibling) if (!own.includes(next as HTMLElement)) return true;
+  for (const element of own) if (element && (pseudoContent("::before", element) || pseudoContent("::after", element))) return true;
+  return (
+    concealed(document.documentElement) ||
+    concealed(host) ||
+    concealed(iframe) ||
     pseudoContent("::before") ||
     pseudoContent("::after") ||
     viewTransitionActive() ||
@@ -131,7 +141,13 @@ let menu: {
   movedAt: number;
   rect: string;
 } | null = null;
-let prompt: { element: HTMLElement; iframe: HTMLIFrameElement; token: string } | null = null;
+let prompt: {
+  element: HTMLElement;
+  iframe: HTMLIFrameElement;
+  token: string;
+  watch: ReturnType<typeof setInterval>;
+  hiddenAt: number;
+} | null = null;
 interface Caret {
   start: number | null;
   end: number | null;
@@ -216,7 +232,7 @@ async function openMenu(target: HTMLInputElement): Promise<void> {
   const iframe = frame("inline-menu.html", token, "Obsidian autofill menu");
   root.append(iframe);
   document.documentElement.append(element);
-  if (hiddenByPage(element)) {
+  if (hiddenByPage(element, iframe)) {
     element.remove();
     showNote(target);
     return;
@@ -225,7 +241,7 @@ async function openMenu(target: HTMLInputElement): Promise<void> {
   const watch = setInterval(() => {
     if (menu?.element !== element) return;
     trackMenu();
-    if (!hiddenByPage(element)) return;
+    if (!hiddenByPage(element, iframe)) return;
     closeMenu(false);
     showNote(target);
   }, 100);
@@ -284,7 +300,7 @@ function onKeydown(event: KeyboardEvent): void {
 function fill(message: Extract<TabMessage, { kind: "fill" }>): boolean {
   if (location.origin !== message.origin) return false;
   trackMenu();
-  if (message.fromMenu && (!menu || performance.now() - menu.movedAt < SETTLE_MS || hiddenByPage(menu.element))) {
+  if (message.fromMenu && (!menu || performance.now() - menu.movedAt < SETTLE_MS || hiddenByPage(menu.element, menu.iframe))) {
     closeMenu(false);
     return false;
   }
@@ -333,7 +349,7 @@ function capture(inputs: Iterable<HTMLInputElement>): void {
 
 function showPrompt(token: string): void {
   if (window !== top || prompt?.token === token) return;
-  prompt?.element.remove();
+  closePrompt();
   const { element, root } = host("obsidian-prompt");
   const iframe = frame("save-prompt.html", token, "Obsidian save prompt");
   iframe.style.top = "12px";
@@ -341,7 +357,16 @@ function showPrompt(token: string): void {
   iframe.style.height = `${PROMPT_HEIGHT}px`;
   root.append(iframe);
   document.documentElement.append(element);
-  prompt = { element, iframe, token };
+  const watch = setInterval(() => {
+    if (prompt?.element === element && hiddenByPage(element, iframe)) prompt.hiddenAt = performance.now();
+  }, 100);
+  prompt = { element, iframe, token, watch, hiddenAt: hiddenByPage(element, iframe) ? performance.now() : -SETTLE_MS };
+}
+
+function promptShown(key: string): boolean {
+  if (!prompt || prompt.token.split(".")[0] !== key) return false;
+  if (hiddenByPage(prompt.element, prompt.iframe)) prompt.hiddenAt = performance.now();
+  return performance.now() - prompt.hiddenAt >= SETTLE_MS;
 }
 
 function resize(token: string, height: number): void {
@@ -455,6 +480,7 @@ function onInput(event: Event): void {
 }
 
 function closePrompt(): void {
+  if (prompt) clearInterval(prompt.watch);
   prompt?.element.remove();
   prompt = null;
 }
@@ -471,6 +497,7 @@ function start(): void {
         if (token) showPrompt(token);
       });
     else if (message.kind === "prompt:close") closePrompt();
+    else if (message.kind === "prompt:shown") reply(promptShown(message.token));
     else if (message.kind === "frame:height") resize(message.token, message.height);
   });
   document.addEventListener("focusin", onFocus, true);

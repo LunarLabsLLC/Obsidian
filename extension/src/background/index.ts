@@ -37,6 +37,13 @@ function isExtensionPage(sender: chrome.runtime.MessageSender, page: string): bo
   return sender.id === chrome.runtime.id && typeof sender.url === "string" && sender.url.split(/[?#]/)[0] === extensionPage(page);
 }
 
+function promptShown(tabId: number, key: string): Promise<boolean> {
+  return chrome.tabs.sendMessage(tabId, { kind: "prompt:shown", token: key } satisfies TabMessage, { frameId: 0 }).then(
+    (shown) => shown === true,
+    () => false,
+  );
+}
+
 function frameOf(sender: chrome.runtime.MessageSender): string {
   return `${sender.documentId ?? ""}/${sender.frameId ?? ""}`;
 }
@@ -311,6 +318,7 @@ async function onFrame(request: FrameRequest, sender: chrome.runtime.MessageSend
   const key =
     isExtensionPage(sender, "save-prompt.html") && "token" in request ? prompts.claim(request.token, tabId, frameOf(sender)) : null;
   if (key) {
+    if (!["prompt:init", "prompt:dismiss"].includes(request.kind) && !(await promptShown(tabId, key))) return false;
     switch (request.kind) {
       case "prompt:init":
         return prompts.view(key, tabId);

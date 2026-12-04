@@ -171,6 +171,7 @@ export type TabMessage =
   | { kind: "menu:close"; refocus: boolean }
   | { kind: "prompt:show" }
   | { kind: "prompt:close" }
+  | { kind: "prompt:shown"; token: string }
   | { kind: "frame:height"; token: string; height: number };
 
 export const DEFAULT_GENERATOR: GeneratorOptions = {
