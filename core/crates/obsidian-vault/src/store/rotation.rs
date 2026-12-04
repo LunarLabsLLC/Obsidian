@@ -540,8 +540,8 @@ impl VaultStore {
         recovery_signed: bool,
         new_password: bool,
     ) -> Result<(), VaultError> {
-        if revoke.is_some() {
-            self.require_confirmed_recovery_key()?;
+        if revoke.is_some() && matches!(recovery, RotationRecovery::Replace(_)) {
+            return Err(VaultError::InvalidField);
         }
         let mut changes = Vec::new();
         if let Some(device) = revoke {
@@ -1713,29 +1713,37 @@ mod tests {
     fn revoking_a_device_replaces_the_recovery_key_and_holds_it_until_confirmed() {
         let key = FixedKey::fixed();
         let fixture = fixture();
-        let (mut store, recovery_key) = seeded(&fixture.path, Kind::Device, &key);
+        let (mut store, recovery_key) = seeded(&fixture.path, Kind::Both, &key);
         let paired = add_devices(&mut store, 2);
-        assert_eq!(
-            store
-                .revoke_device(
-                    store.device_id(),
-                    Unlock::Device(&key),
-                    rotation(Kind::Device, &key, &recovery_key)
-                )
-                .err(),
-            Some(VaultError::NotFound)
-        );
+        let made_by_the_app = RecoveryKey::generate().unwrap();
         let wrong = RecoveryKey::generate().unwrap();
-        assert!(
-            store
-                .revoke_device(
-                    paired[0],
-                    Unlock::RecoveryKey(&wrong),
-                    rotation(Kind::Device, &key, &recovery_key)
-                )
-                .is_err()
-        );
+        for (device, credential, rotation) in [
+            (
+                store.device_id(),
+                Unlock::Device(&key),
+                rotation(Kind::Both, &key, &recovery_key),
+            ),
+            (
+                paired[0],
+                Unlock::RecoveryKey(&wrong),
+                rotation(Kind::Both, &key, &recovery_key),
+            ),
+            (
+                paired[0],
+                Unlock::Device(&key),
+                Rotation {
+                    recovery: RotationRecovery::Replace(&made_by_the_app),
+                    ..rotation(Kind::Both, &key, &recovery_key)
+                },
+            ),
+        ] {
+            assert!(store.revoke_device(device, credential, rotation).is_err());
+            assert!(!store.revocation_unfinished().unwrap());
+            assert!(!store.rotation_pending().unwrap());
+            assert!(store.pending_recovery_key().unwrap().is_none());
+        }
         assert_eq!(store.epoch(), 0);
+        assert_eq!(store.active_devices().len(), 3);
         let before = store
             .create_backup(crate::BackupProtection::RecoveryKey, None)
             .unwrap();
@@ -1743,33 +1751,52 @@ mod tests {
             .revoke_device(
                 paired[0],
                 Unlock::Device(&key),
-                rotation(Kind::Device, &key, &recovery_key),
+                rotation(Kind::Both, &key, &recovery_key),
             )
             .unwrap();
         assert!(first.encode() != recovery_key.encode());
+        assert!(first.encode() != made_by_the_app.encode());
         assert!(store.pending_recovery_key().unwrap().unwrap().encode() == first.encode());
         assert!(!store.recovery_key_displayed());
+        assert!(!store.revocation_unfinished().unwrap());
+        assert_eq!(store.require_confirmed_recovery_key(), Ok(()));
         assert_eq!(
-            store
-                .revoke_device(
-                    paired[1],
-                    Unlock::Device(&key),
-                    rotation(Kind::Device, &key, &first),
-                )
-                .err(),
-            Some(VaultError::RecoveryKeyUnconfirmed)
+            store.discard_pending_recovery_key(),
+            Err(VaultError::RecoveryKeyUnconfirmed)
         );
-        store.confirm_recovery_key().unwrap();
-        assert!(store.recovery_key_displayed());
-        assert!(store.pending_recovery_key().unwrap().is_none());
+        assert_eq!(
+            store.confirm_recovery_key(),
+            Err(VaultError::CredentialRequired)
+        );
+        assert_eq!(
+            store.confirm_recovery_key_with(Unlock::Device(&key)),
+            Err(VaultError::CredentialRequired)
+        );
+        assert_eq!(
+            store.confirm_recovery_key_with(Unlock::RecoveryKey(&first)),
+            Err(VaultError::CredentialRequired)
+        );
+        assert!(
+            store
+                .confirm_recovery_key_with(Unlock::Password(b"not the master password"))
+                .is_err()
+        );
+        assert!(store.pending_recovery_key().unwrap().unwrap().encode() == first.encode());
         let second = store
             .revoke_device(
                 paired[1],
                 Unlock::Device(&key),
-                rotation(Kind::Device, &key, &first),
+                rotation(Kind::Both, &key, &first),
             )
             .unwrap();
-        store.confirm_recovery_key().unwrap();
+        assert!(second.encode() != first.encode());
+        assert!(store.pending_recovery_key().unwrap().unwrap().encode() == second.encode());
+        assert!(store.reauthenticate(Unlock::RecoveryKey(&first)).is_err());
+        store
+            .confirm_recovery_key_with(Unlock::Password(PASSWORD))
+            .unwrap();
+        assert!(store.recovery_key_displayed());
+        assert!(store.pending_recovery_key().unwrap().is_none());
         assert_eq!(store.epoch(), 2);
         assert_eq!(store.active_devices(), [store.device_id()]);
         let after = store

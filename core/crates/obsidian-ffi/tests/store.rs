@@ -144,6 +144,30 @@ fn a_pending_recovery_key_survives_until_it_is_saved_or_skipped() {
 }
 
 #[test]
+fn a_new_recovery_key_is_confirmed_with_the_typed_master_password() {
+    let directory = TempDir::new();
+    let store = directory.store("vault.sqlite");
+    store
+        .create_with_pending_recovery_key(NewProtection::Password {
+            password: b"correct horse battery".to_vec().into(),
+            profile: PasswordProfile::Constrained,
+        })
+        .unwrap();
+    assert!(!store.revocation_unfinished().unwrap());
+    assert!(
+        store
+            .confirm_new_recovery_key(b"wrong horse battery".to_vec().into())
+            .is_err()
+    );
+    assert!(store.pending_new_recovery_key().unwrap().is_some());
+    store
+        .confirm_new_recovery_key(b"correct horse battery".to_vec().into())
+        .unwrap();
+    assert!(store.pending_new_recovery_key().unwrap().is_none());
+    assert!(store.recovery_key_displayed().unwrap());
+}
+
+#[test]
 fn a_password_unlock_re_enrols_a_device_store_and_is_otherwise_not_enrolled() {
     let directory = TempDir::new();
     let store = directory.store("vault.sqlite");

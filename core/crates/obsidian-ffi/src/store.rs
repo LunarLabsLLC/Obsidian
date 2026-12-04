@@ -144,6 +144,16 @@ impl ObsidianStore {
         })
     }
 
+    pub fn confirm_new_recovery_key(&self, password: SecretBytes) -> Result<(), ObsidianError> {
+        self.with(|session| {
+            session
+                .store
+                .confirm_recovery_key_with(Unlock::Password(password.bytes()))?;
+            session.new_recovery_key = None;
+            Ok(())
+        })
+    }
+
     pub fn take_new_recovery_key(&self) -> Result<Option<Arc<RecoveryKeyDisplay>>, ObsidianError> {
         self.with(|session| {
             let Some(recovery_key) = session.new_recovery_key.take() else {
@@ -275,6 +285,10 @@ impl ObsidianStore {
 
     pub fn rotation_pending(&self) -> Result<bool, ObsidianError> {
         self.with(|session| Ok(session.store.rotation_pending()?))
+    }
+
+    pub fn revocation_unfinished(&self) -> Result<bool, ObsidianError> {
+        self.with(|session| Ok(session.store.revocation_unfinished()?))
     }
 
     pub fn master_password_needs_reentry(&self) -> Result<bool, ObsidianError> {

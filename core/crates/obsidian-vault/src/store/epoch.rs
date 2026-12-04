@@ -387,8 +387,8 @@ impl VaultStore {
         revoke: Option<DeviceId>,
     ) -> Result<(), VaultError> {
         self.require_synced(state)?;
-        if revoke.is_some() {
-            self.require_confirmed_recovery_key()?;
+        if revoke.is_some() && matches!(rotation.recovery, RotationRecovery::Replace(_)) {
+            return Err(VaultError::InvalidField);
         }
         let replacement = match rotation.recovery {
             RotationRecovery::Replace(recovery_key) => Some(recovery_key),
@@ -693,6 +693,15 @@ impl VaultStore {
                 == counter)
     }
 
+    pub fn revocation_unfinished(&self) -> Result<bool, VaultError> {
+        if db::slot(&self.connection, PENDING_REVOKE_SLOT)?.is_some() {
+            return Ok(true);
+        }
+        Ok(self
+            .pending_linked_epoch()?
+            .is_some_and(|pending| pending.pending_recovery.is_some()))
+    }
+
     pub fn pending_linked_epoch(&self) -> Result<Option<PendingEpoch>, VaultError> {
         Ok(self.open_linked_epoch()?.map(|opened| opened.pending))
     }
@@ -870,7 +879,6 @@ impl VaultStore {
         if next.registry.epoch() == self.registry.epoch() {
             return Ok(None);
         }
-        self.require_confirmed_recovery_key()?;
         let (blob, recovery) = next
             .epoch_blob
             .as_ref()
@@ -955,6 +963,14 @@ impl VaultStore {
             }
             (None, None, None) => {}
             _ => return Err(VaultError::Tampered),
+        }
+        match self.pending_recovery_key()? {
+            Some(pending) if !replaced => db::put_slot(
+                connection,
+                RECOVERY_PENDING_SLOT,
+                &sealed_pending_recovery(&user_key, &pending)?,
+            )?,
+            _ => db::delete_slot(connection, RECOVERY_PENDING_SLOT)?,
         }
         db::delete_slot(connection, ROTATION_BLOBS_SLOT)?;
         let mut old = match db::slot(connection, CARRIED_EPOCH_SLOT)? {

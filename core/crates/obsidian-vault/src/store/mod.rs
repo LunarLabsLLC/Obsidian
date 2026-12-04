@@ -1355,6 +1355,9 @@ impl VaultStore {
         &mut self,
         recovery_key: &RecoveryKey,
     ) -> Result<(), VaultError> {
+        if self.registry.epoch() > 0 {
+            return Err(VaultError::InvalidField);
+        }
         self.install_recovery(recovery_key, false, true)
     }
 
@@ -1392,6 +1395,26 @@ impl VaultStore {
     }
 
     pub fn confirm_recovery_key(&mut self) -> Result<(), VaultError> {
+        if self.revocation_key_waits()? {
+            return Err(VaultError::CredentialRequired);
+        }
+        self.confirm_pending_recovery_key()
+    }
+
+    pub fn confirm_recovery_key_with(&mut self, password: Unlock<'_>) -> Result<(), VaultError> {
+        if !matches!(password, Unlock::Password(_) | Unlock::Account(_)) {
+            return Err(VaultError::CredentialRequired);
+        }
+        self.reauthenticate(password)?;
+        self.confirm_pending_recovery_key()
+    }
+
+    fn revocation_key_waits(&self) -> Result<bool, VaultError> {
+        Ok(self.registry.epoch() > 0
+            && db::slot(&self.connection, RECOVERY_PENDING_SLOT)?.is_some())
+    }
+
+    fn confirm_pending_recovery_key(&mut self) -> Result<(), VaultError> {
         let public = self.recovery_public.ok_or(VaultError::NoRecoveryKey)?;
         if db::slot(&self.connection, RECOVERY_PENDING_SLOT)?.is_none() {
             return Err(VaultError::NotFound);
@@ -1403,6 +1426,9 @@ impl VaultStore {
     }
 
     pub fn discard_pending_recovery_key(&mut self) -> Result<(), VaultError> {
+        if self.revocation_key_waits()? {
+            return Err(VaultError::RecoveryKeyUnconfirmed);
+        }
         self.apply(vec![Change::DeleteSlot(RECOVERY_PENDING_SLOT)])
     }
 
@@ -1506,6 +1532,9 @@ impl VaultStore {
     }
 
     pub fn require_confirmed_recovery_key(&self) -> Result<(), VaultError> {
+        if self.revocation_key_waits()? {
+            return Ok(());
+        }
         let unconfirmed = self.recovery_public.is_some()
             && (!self.recovery_displayed
                 || db::slot(&self.connection, RECOVERY_PENDING_SLOT)?.is_some());
@@ -5425,6 +5454,8 @@ mod tests {
         );
         assert!(store.active_devices().contains(&revoked));
         assert!(store.rotation_pending().unwrap());
+        assert!(store.revocation_unfinished().unwrap());
+        assert!(store.pending_recovery_key().unwrap().is_none());
         let prepared_stamp = anchor.only();
         drop(store);
         anchor.fail_writes(true);
@@ -5453,8 +5484,11 @@ mod tests {
         let replacement = finished.pending_recovery_key().unwrap().unwrap();
         assert!(replacement.encode() != recovery_key.encode());
         assert!(!finished.recovery_key_displayed());
-        finished.confirm_recovery_key().unwrap();
+        assert!(!finished.revocation_unfinished().unwrap());
         assert!(finished.sync_state().is_ok());
+        finished
+            .confirm_recovery_key_with(Unlock::Password(b"correct horse battery"))
+            .unwrap();
         drop(finished);
         assert!(
             VaultStore::unlock_anchored(
