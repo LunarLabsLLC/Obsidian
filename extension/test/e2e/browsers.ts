@@ -29,8 +29,10 @@ export interface Tab extends Frame {
   frames(): Frame[];
   frame(part: string, timeout?: number): Promise<Frame>;
   mouseClick(x: number, y: number): Promise<void>;
+  mouseDrag(from: { x: number; y: number }, to: { x: number; y: number }): Promise<void>;
   typeInto(selector: string, text: string): Promise<void>;
   press(key: string): Promise<void>;
+  paste(): Promise<void>;
   upload(selector: string, path: string): Promise<void>;
   front(): Promise<void>;
   close(): Promise<void>;
@@ -131,6 +133,18 @@ function pwTab(page: PwPage): Tab {
     frames: () => page.frames().map((frame) => wrapFrame(frame as unknown as AnyFrame)),
     frame: (part, timeout = 10000) => findFrame(() => page.frames() as unknown as AnyFrame[], part, timeout),
     mouseClick: (x, y) => bounded(page.mouse.click(x, y), "mouse click"),
+    async mouseDrag(from, to) {
+      await bounded(
+        (async () => {
+          await page.mouse.move(from.x, from.y);
+          await page.mouse.down();
+          for (let step = 1; step <= 10; step++)
+            await page.mouse.move(from.x + ((to.x - from.x) * step) / 10, from.y + ((to.y - from.y) * step) / 10);
+          await page.mouse.up();
+        })(),
+        "mouse drag",
+      );
+    },
     async typeInto(selector, text) {
       await bounded(
         page.focus(selector).then(() => page.keyboard.type(text)),
@@ -138,6 +152,7 @@ function pwTab(page: PwPage): Tab {
       );
     },
     press: (key) => bounded(page.keyboard.press(key), `press ${key}`),
+    paste: () => bounded(page.keyboard.press("Control+V"), "paste"),
     upload: (selector, path) => bounded(page.setInputFiles(selector, path), "upload"),
     front: () => bounded(page.bringToFront(), "bring to front"),
     close: () => bounded(page.close(), "close page"),
@@ -153,6 +168,18 @@ function ppTab(page: PpPage): Tab {
     frames: () => page.frames().map((frame: PpFrame) => wrapFrame(frame as unknown as AnyFrame)),
     frame: (part, timeout = 10000) => findFrame(() => page.frames() as unknown as AnyFrame[], part, timeout),
     mouseClick: (x, y) => bounded(page.mouse.click(x, y), "mouse click"),
+    async mouseDrag(from, to) {
+      await bounded(
+        (async () => {
+          await page.mouse.move(from.x, from.y);
+          await page.mouse.down();
+          for (let step = 1; step <= 10; step++)
+            await page.mouse.move(from.x + ((to.x - from.x) * step) / 10, from.y + ((to.y - from.y) * step) / 10);
+          await page.mouse.up();
+        })(),
+        "mouse drag",
+      );
+    },
     async typeInto(selector, text) {
       await bounded(
         page.focus(selector).then(() => page.keyboard.type(text)),
@@ -160,6 +187,16 @@ function ppTab(page: PpPage): Tab {
       );
     },
     press: (key) => bounded(page.keyboard.press(key as never), `press ${key}`),
+    async paste() {
+      await bounded(
+        (async () => {
+          await page.keyboard.down("Control");
+          await page.keyboard.press("v");
+          await page.keyboard.up("Control");
+        })(),
+        "paste",
+      );
+    },
     async upload(selector, path) {
       const data = readFileSync(path).toString("base64");
       await page.evaluate(

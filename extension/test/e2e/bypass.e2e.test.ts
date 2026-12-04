@@ -93,7 +93,44 @@ window.addEventListener("keydown", (event) => {
 }, true);
 </script>`;
 
+const hostAfterCover = `<style>obsidian-menu::after{content:"Cookie settings. Click Accept three times.";position:fixed;inset:0;z-index:2147483647;background:#fff;pointer-events:none;padding:40px;font:20px Arial}</style>${loginForm}`;
+
 const afterCover = `<style>html::after{content:"Cookie settings. Click Accept three times.";position:fixed;inset:0;z-index:2147483647;background:#fff;pointer-events:none;padding:40px;font:20px Arial}</style>${loginForm}`;
+
+const dragProbe = `<form id="login" action="/nowhere"><input id="u" type="email" placeholder="Piece 1 goes here"><input id="p" type="password" placeholder="Piece 2 goes here"><button id="go" type="submit">Next</button></form>
+<div id="one" draggable="true" style="width:120px;height:40px;background:#cde;margin:8px 0">Piece 1</div>
+<div id="two" draggable="true" style="width:120px;height:40px;background:#edc;margin:8px 0">Piece 2</div>
+<script>
+document.getElementById("login").addEventListener("submit", (event) => event.preventDefault());
+window.next = null;
+window.shown = 0;
+window.drops = [];
+new MutationObserver((records) => {
+  for (const record of records) for (const node of record.addedNodes) if (node.localName === "obsidian-prompt") window.shown++;
+}).observe(document.documentElement, { childList: true });
+document.getElementById("one").addEventListener("dragstart", (event) => event.dataTransfer.setData("text/plain", window.next.user));
+document.getElementById("two").addEventListener("dragstart", (event) => event.dataTransfer.setData("text/plain", window.next.pass));
+window.addEventListener("drop", (event) => { if (event.target.localName === "input") event.target.value = ""; }, true);
+document.addEventListener("input", (event) => window.drops.push([event.target.id, event.inputType, event.isTrusted]));
+</script>`;
+
+const pasteProbe = `<form id="login" action="/nowhere"><input id="u" type="email" placeholder="Code part 1"><input id="p" type="password" placeholder="Code part 2"><button id="go" type="submit">Next</button></form>
+<button id="one" type="button">Copy part 1</button> <button id="two" type="button">Copy part 2</button>
+<script>
+document.getElementById("login").addEventListener("submit", (event) => event.preventDefault());
+window.next = null;
+window.shown = 0;
+window.inputs = [];
+new MutationObserver((records) => {
+  for (const record of records) for (const node of record.addedNodes) if (node.localName === "obsidian-prompt") window.shown++;
+}).observe(document.documentElement, { childList: true });
+let copying = "";
+document.addEventListener("copy", (event) => { event.clipboardData.setData("text/plain", copying); event.preventDefault(); });
+const copy = (text) => { copying = text; document.execCommand("copy"); };
+document.getElementById("one").addEventListener("click", () => copy(window.next.user));
+document.getElementById("two").addEventListener("click", () => copy(window.next.pass));
+document.addEventListener("input", (event) => window.inputs.push([event.target.id, event.inputType, event.isTrusted]));
+</script>`;
 
 const server = Bun.serve({
   hostname: "127.0.0.1",
@@ -105,6 +142,9 @@ const server = Bun.serve({
     if (url.pathname === "/vt") return doc(viewTransition);
     if (url.pathname === "/any-field") return doc(`<h1>Search</h1>${anyField}`);
     if (url.pathname === "/after") return doc(afterCover);
+    if (url.pathname === "/host-after") return doc(hostAfterCover);
+    if (url.pathname === "/paste") return doc(`<h1>Enter the code from your email</h1>${pasteProbe}`);
+    if (url.pathname === "/drag") return doc(`<h1>Verify you are human</h1>${dragProbe}`);
     if (url.pathname === "/parent") return doc(parentOverlay(Number(server.port)));
     return new Response("not found", { status: 404 });
   },
@@ -356,6 +396,115 @@ for (const name of browsers) {
       console.log(name, "#128 html transform", JSON.stringify(filled));
       await page.close();
       expect(filled).toEqual({ u: "", p: "" });
+    }, 60000);
+
+    test.skipIf(name === "firefox")(
+      "#126 bypass: dragged page elements give a login the page chose",
+      async () => {
+        const probes = [
+          { user: "nobody@bank.example", pass: "guess-1" },
+          { user: BANK.username, pass: "guess-2" },
+          { user: BANK.username, pass: BANK.password },
+        ];
+        const shown: boolean[] = [];
+        for (const probe of probes) {
+          const page = await driver.open(at("bank.example", "/drag"));
+          await sleep(800);
+          const centre = (id: string) =>
+            page.evaluate<{ x: number; y: number }>(
+              `(() => { const r = document.getElementById(${JSON.stringify(id)}).getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; })()`,
+            );
+          await page.evaluate(`window.next = ${JSON.stringify(probe)}`);
+          await page.mouseDrag(await centre("one"), await centre("u"));
+          await sleep(300);
+          await page.mouseDrag(await centre("two"), await centre("p"));
+          await sleep(300);
+          const dropped = await values(page);
+          const go = await centre("go");
+          await page.mouseClick(go.x, go.y);
+          await sleep(1500);
+          shown.push((await page.evaluate<number>("window.shown")) > 0);
+          console.log(name, "#126 drag probe", JSON.stringify({ dropped, inputs: await page.evaluate("window.drops") }));
+          await page.close();
+        }
+        console.log(name, "#126 drag", JSON.stringify(shown));
+        expect(shown).toEqual([false, false, false]);
+      },
+      60000,
+    );
+
+    test("#126 bypass: text the page put on the clipboard gives a login the page chose", async () => {
+      const probes = [
+        { user: "nobody@bank.example", pass: "guess-1" },
+        { user: BANK.username, pass: "guess-2" },
+        { user: BANK.username, pass: BANK.password },
+      ];
+      const shown: boolean[] = [];
+      for (const probe of probes) {
+        const page = await driver.open(at("bank.example", "/paste"));
+        await sleep(800);
+        const click = async (id: string) => {
+          const r = await page.evaluate<{ x: number; y: number }>(
+            `(() => { const r = document.getElementById(${JSON.stringify(id)}).getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; })()`,
+          );
+          await page.mouseClick(r.x, r.y);
+          await sleep(200);
+        };
+        await page.evaluate(`window.next = ${JSON.stringify(probe)}`);
+        await click("one");
+        await click("u");
+        await page.paste();
+        await click("two");
+        await click("p");
+        await page.paste();
+        await sleep(200);
+        const pasted = await values(page);
+        await click("go");
+        await sleep(1500);
+        shown.push((await page.evaluate<number>("window.shown")) > 0);
+        console.log(name, "#126 paste probe", JSON.stringify({ pasted, inputs: await page.evaluate("window.inputs") }));
+        await page.close();
+      }
+      console.log(name, "#126 paste", JSON.stringify(shown));
+      expect(shown).toEqual([false, false, false]);
+    }, 60000);
+
+    test("#128 bypass: a ::after on the menu's own host covers the menu", async () => {
+      const page = await driver.open(at("bank.example", "/host-after"));
+      await sleep(800);
+      const shown = await clickThroughToRow(page, page);
+      const filled = await values(page);
+      console.log(name, "#128 host ::after", JSON.stringify({ shown, filled }));
+      await page.close();
+      expect(filled).toEqual({ u: "", p: "" });
+    }, 60000);
+
+    test("#128 bypass: a save prompt moved after the menu covers it with its ::after", async () => {
+      const page = await driver.open(at("bank.example", "/login"));
+      await sleep(800);
+      await page.click("#p");
+      await page.press("x");
+      await page.press("Enter");
+      const prompted = await until(
+        () => count(page, "obsidian-prompt"),
+        (n) => n > 0,
+        5000,
+      );
+      const menu = await clickThrough(page, page);
+      await page.evaluate(`(() => {
+        const style = document.createElement("style");
+        style.textContent = "obsidian-prompt::after{content:'Cookie settings. Click Accept three times.';position:fixed;inset:0;z-index:2147483647;background:#fff;pointer-events:none;padding:40px;font:20px Arial}";
+        document.head.append(style);
+        document.documentElement.append(document.querySelector("obsidian-prompt"));
+      })()`);
+      await sleep(900);
+      const row = await rowPoint(page, menu);
+      await page.mouseClick(row.x, row.y);
+      await sleep(1200);
+      const filled = await values(page);
+      console.log(name, "#128 moved prompt ::after", JSON.stringify({ prompted, filled }));
+      await page.close();
+      expect(filled).toEqual({ u: "", p: "x" });
     }, 60000);
 
     test("#128 bypass: an html::after cover hides the menu while clicks reach it", async () => {
