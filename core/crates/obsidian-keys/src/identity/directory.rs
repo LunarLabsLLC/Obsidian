@@ -70,8 +70,8 @@ impl DirectoryEntry {
         self.seq
     }
 
-    pub fn keys(&self) -> IdentityPublic {
-        self.keys
+    pub fn keys(&self) -> &IdentityPublic {
+        &self.keys
     }
 
     pub fn previous(&self) -> Option<Fingerprint> {
@@ -161,7 +161,7 @@ pub enum Trust {
     Rotated,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VerifiedIdentity {
     account: AccountId,
     seq: u64,
@@ -173,7 +173,7 @@ impl VerifiedIdentity {
         Self {
             account: entry.account,
             seq: entry.seq,
-            keys: entry.keys,
+            keys: entry.keys.clone(),
         }
     }
 
@@ -185,8 +185,8 @@ impl VerifiedIdentity {
         self.seq
     }
 
-    pub fn keys(&self) -> IdentityPublic {
-        self.keys
+    pub fn keys(&self) -> &IdentityPublic {
+        &self.keys
     }
 
     pub fn fingerprint(&self) -> Fingerprint {

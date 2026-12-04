@@ -32,12 +32,12 @@ fn a_rotated_key_with_a_continuity_signature_is_accepted_with_a_warning() {
     let (next, identity, trust) = pin.check(&[reloaded(&second)]).unwrap();
     assert_eq!(trust, Trust::Rotated);
     assert_eq!(next.seq(), 2);
-    assert_eq!(identity.keys(), second_keys.public());
+    assert_eq!(identity.keys(), &second_keys.public());
     let (latest, identity, trust) = pin
         .check(&[reloaded(&bob.entry), reloaded(&second), reloaded(&third)])
         .unwrap();
     assert_eq!((trust, latest.seq()), (Trust::Rotated, 3));
-    assert_eq!(identity.keys(), third_keys.public());
+    assert_eq!(identity.keys(), &third_keys.public());
     assert_eq!(
         pin.check(&[reloaded(&third)]).err(),
         Some(KeyError::KeyChanged)

@@ -8,7 +8,7 @@ from pathlib import Path
 
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
-from cryptography.hazmat.primitives.asymmetric.mlkem import MLKEM768PrivateKey
+from cryptography.hazmat.primitives.asymmetric.mlkem import MLKEM768PrivateKey, MLKEM768PublicKey
 from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey, X25519PublicKey
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms
 from cryptography.hazmat.primitives.ciphers.aead import ChaCha20Poly1305
@@ -280,6 +280,20 @@ def check_post_quantum():
     for index, case in enumerate(mlkem["keygen"]):
         key = MLKEM768PrivateKey.from_seed_bytes(bytes.fromhex(case["d"] + case["z"]))
         expect(f"ml-kem-768: keygen {index}", key.public_key().public_bytes_raw() == bytes.fromhex(case["ek"]))
+    expect("ml-kem-768: encapsulation key check cases", len(mlkem["encapsulationKeyCheck"]) == 10)
+    for case in mlkem["encapsulationKeyCheck"]:
+        expect(f"ml-kem-768: encapsulation key check {case['tcId']}",
+               mlkem_public_key_accepted(case["ek"]) == case["testPassed"])
+    for case in mlkem["encapsulation"]:
+        expect(f"ml-kem-768: encapsulation key {case['tcId']} accepted", mlkem_public_key_accepted(case["ek"]))
+
+
+def mlkem_public_key_accepted(ek_hex):
+    try:
+        MLKEM768PublicKey.from_public_bytes(bytes.fromhex(ek_hex))
+    except ValueError:
+        return False
+    return True
 
 
 def hpke_open(seal, vectors):

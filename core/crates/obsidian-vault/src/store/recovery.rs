@@ -228,11 +228,11 @@ mod tests {
         for moved in [
             RecoveryBlob {
                 epoch: vectors.epoch + 1,
-                ..blob
+                ..blob.clone()
             },
             RecoveryBlob {
                 account: AccountId([0x0b; ID_LEN]),
-                ..blob
+                ..blob.clone()
             },
         ] {
             assert!(moved.open(&recovery_key).is_err());

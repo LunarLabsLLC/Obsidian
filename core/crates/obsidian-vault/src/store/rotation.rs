@@ -592,8 +592,13 @@ impl VaultStore {
             .is_some_and(|auth| bool::from(auth.as_slice().ct_eq(expected_auth.as_slice())));
         let named = info.id == *recovery_key.recovery_id().as_bytes()
             && info.sign == recovery_key.signing_key().verifying_key()
-            && self.keyring.recovery.map(|recovery| recovery.seal) == Some(public)
-            && self.recovery_public == Some(public)
+            && self
+                .keyring
+                .recovery
+                .as_ref()
+                .map(|recovery| &recovery.seal)
+                == Some(&public)
+            && self.recovery_public.as_ref() == Some(&public)
             && auth_matches;
         if opens && named {
             Ok(())
@@ -737,7 +742,7 @@ impl VaultStore {
                 &[&self.signer],
             )?);
         }
-        let mut recovery_public = self.recovery_public;
+        let mut recovery_public = self.recovery_public.clone();
         let mut recovery_displayed = self.recovery_displayed;
         if let Some(recovery_key) = replacement {
             let public = recovery_key.sealing_key()?.public_key();
@@ -762,7 +767,7 @@ impl VaultStore {
             )?);
             let ring = self.keyring.with_recovery(
                 Some(RecoveryPublic {
-                    seal: public,
+                    seal: public.clone(),
                     sign: signing.verifying_key(),
                 }),
                 Some(crate::backup::derive_backup_auth(recovery_key)),
@@ -794,7 +799,7 @@ impl VaultStore {
                 },
                 crate::backup::derive_backup_auth(recovery_key),
             )),
-            None => match (self.keyring.recovery, self.keyring.backup_auth()) {
+            None => match (self.keyring.recovery.clone(), self.keyring.backup_auth()) {
                 (Some(recovery), Some(auth)) => Some((recovery, auth)),
                 (None, None) => None,
                 _ => return Err(VaultError::Tampered),
@@ -815,10 +820,10 @@ impl VaultStore {
             );
         }
         let (uek, ask) = keyring.public_keys()?;
-        let blob = match (registry.recovery(), recovery_public) {
-            (Some(info), Some(public)) => Some(RecoveryBlob::seal(
-                &public, account, &info.id, epoch, &next,
-            )?),
+        let blob = match (registry.recovery(), &recovery_public) {
+            (Some(info), Some(public)) => {
+                Some(RecoveryBlob::seal(public, account, &info.id, epoch, &next)?)
+            }
             (None, _) => None,
             (Some(_), None) => return Err(VaultError::Tampered),
         };
@@ -861,7 +866,7 @@ impl VaultStore {
             (&next, epoch),
             EpochRecovery {
                 blob,
-                public: recovery_public,
+                public: recovery_public.clone(),
                 displayed: recovery_displayed,
                 backup_auth: keyring.backup_auth(),
             },
@@ -1148,7 +1153,7 @@ impl VaultStore {
         check_recovery(
             &registry,
             &keyring,
-            recovery_public,
+            recovery_public.as_ref(),
             db::slot(connection, RECOVERY_SLOT)?.as_deref(),
             None,
         )?;

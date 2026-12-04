@@ -87,7 +87,7 @@ impl PairingQr {
                 pairing_id: ByteArray::new(self.pairing_id),
                 read_secret: SecretSlice(self.read_secret.as_slice()),
             },
-            256,
+            MAX_PAIRING_QR_LEN,
         );
         if bytes.len() > MAX_PAIRING_QR_LEN {
             return Err(SyncError::TooLarge);
@@ -123,8 +123,8 @@ impl PairingQr {
         sha256(self.read_secret.as_slice())
     }
 
-    pub const fn dek_pub(&self) -> SealingPublicKey {
-        self.dek_pub
+    pub const fn dek_pub(&self) -> &SealingPublicKey {
+        &self.dek_pub
     }
 
     pub const fn dsk_pub(&self) -> VerifyingKey {
