@@ -1,7 +1,4 @@
 use super::*;
-use std::sync::LazyLock;
-
-use obsidian_crypto::RecoveryKey;
 use obsidian_sync::EpochRotation;
 use obsidian_vault::{DeviceId, Rotation, RotationPassword, RotationRecovery};
 
@@ -13,22 +10,12 @@ fn rotation() -> Rotation<'static> {
     }
 }
 
-static REPLACEMENT: LazyLock<RecoveryKey> = LazyLock::new(|| RecoveryKey::generate().unwrap());
-
-fn revocation() -> Rotation<'static> {
-    Rotation {
-        recovery: RotationRecovery::Replace(&REPLACEMENT),
-        device_key: None,
-        password: Some(RotationPassword::Account(credential())),
-    }
-}
-
 fn revoke(session: &mut Session<Wire<'_>>, device: &mut Device, target: DeviceId) {
     session
         .rotate_keys(
             &mut device.client,
             &mut device.store,
-            revocation(),
+            rotation(),
             None,
             Some(target),
         )
@@ -158,13 +145,7 @@ fn revoking_this_device_or_an_unknown_one_is_refused_before_anything_is_sent() {
     for target in [own, DeviceId([0x99; 16])] {
         assert_eq!(
             session
-                .rotate_keys(
-                    &mut a.client,
-                    &mut a.store,
-                    revocation(),
-                    None,
-                    Some(target)
-                )
+                .rotate_keys(&mut a.client, &mut a.store, rotation(), None, Some(target))
                 .err(),
             Some(SessionError::Sync(obsidian_sync::SyncError::Vault(
                 VaultError::NotFound
@@ -176,30 +157,27 @@ fn revoking_this_device_or_an_unknown_one_is_refused_before_anything_is_sent() {
 }
 
 #[test]
-fn revoking_a_device_without_replacing_the_recovery_key_is_refused_before_anything_is_sent() {
+fn a_revocation_holds_the_new_recovery_key_until_it_is_confirmed() {
     let h = Harness::sqlite();
-    let (mut session, mut a, _b, c) = three_devices(&h);
-    let epoch = a.store.epoch();
+    let (mut session, mut a, mut b, c) = three_devices(&h);
+    revoke(&mut session, &mut a, c.store.device_id());
+    let replacement = a.store.pending_recovery_key().unwrap().unwrap();
+    assert!(!a.store.recovery_key_displayed());
     assert_eq!(
-        session
-            .rotate_keys(
-                &mut a.client,
-                &mut a.store,
-                Rotation {
-                    recovery: RotationRecovery::Entered(&REPLACEMENT),
-                    ..rotation()
-                },
-                None,
-                Some(c.store.device_id()),
-            )
-            .err(),
-        Some(SessionError::Sync(obsidian_sync::SyncError::Vault(
-            VaultError::CredentialRequired
-        )))
+        a.store.require_confirmed_recovery_key(),
+        Err(VaultError::RecoveryKeyUnconfirmed)
     );
-    assert_eq!(a.store.epoch(), epoch);
-    assert!(a.store.pending_linked_epoch().unwrap().is_none());
-    assert!(a.store.active_devices().contains(&c.store.device_id()));
+    add_entry(&mut a, "after-revocation@example.com", "JBSWY3DPEHPK3PXP");
+    sync(&mut session, &mut a).unwrap();
+    sync(&mut session, &mut b).unwrap();
+    assert_eq!(snapshot(&a), snapshot(&b));
+    assert!(b.store.pending_recovery_key().unwrap().is_none());
+    a.store.confirm_recovery_key().unwrap();
+    assert!(a.store.recovery_key_displayed());
+    assert_eq!(
+        a.store.reauthenticate(Unlock::RecoveryKey(&replacement)),
+        Ok(())
+    );
 }
 
 #[test]
@@ -211,7 +189,7 @@ fn a_revocation_the_server_accepted_is_finished_after_a_crash() {
     let prepared = EpochRotation::prepare(
         &a.client,
         &mut a.store,
-        revocation(),
+        rotation(),
         None,
         Some(revoked),
         stamp(),
@@ -229,6 +207,8 @@ fn a_revocation_the_server_accepted_is_finished_after_a_crash() {
     revoke(&mut session, &mut a, revoked);
     assert_eq!(a.store.epoch(), epoch + 1);
     assert!(!a.store.active_devices().contains(&revoked));
+    assert!(a.store.pending_recovery_key().unwrap().is_some());
+    assert!(!a.store.recovery_key_displayed());
     sync(&mut session, &mut b).unwrap();
     assert!(!b.store.active_devices().contains(&revoked));
     assert_eq!(snapshot(&a), snapshot(&b));
@@ -243,7 +223,7 @@ fn a_revocation_prepared_but_never_sent_is_redone_and_the_device_stays_usable_un
         EpochRotation::prepare(
             &a.client,
             &mut a.store,
-            revocation(),
+            rotation(),
             None,
             Some(revoked),
             stamp(),

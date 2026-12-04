@@ -114,7 +114,9 @@ pub struct SyncState {
 impl VaultStore {
     pub fn sync_state(&self) -> Result<SyncState, VaultError> {
         self.sync_ready()?;
-        self.require_confirmed_recovery_key()?;
+        if !self.syncs_registry()? {
+            self.require_confirmed_recovery_key()?;
+        }
         if let Some(error) = self.read_only {
             return Err(error);
         }

@@ -292,7 +292,7 @@ impl ObsidianStore {
         key: Option<DeviceKey>,
         password: Option<SecretBytes>,
         recovery_key: Option<SecretBytes>,
-    ) -> Result<(), ObsidianError> {
+    ) -> Result<Arc<RecoveryKeyDisplay>, ObsidianError> {
         let device = id(&device_id).map(obsidian_vault::DeviceId)?;
         self.with_released_write(|session| {
             require_hardware(session, &credential)?;
@@ -301,7 +301,6 @@ impl ObsidianStore {
             let extra = platform
                 .as_ref()
                 .map(|platform| platform as &dyn DeviceWrappingKey);
-            let replacement = session.pending_recovery_key.as_ref();
             let revoked = with_credential(credential, |unlock| {
                 let (device_key, typed) = match &unlock {
                     Unlock::Device(key) => (Some(*key), None),
@@ -312,10 +311,9 @@ impl ObsidianStore {
                     device,
                     unlock,
                     Rotation {
-                        recovery: match (replacement, typed.or(entered.as_ref())) {
-                            (Some(recovery_key), _) => RotationRecovery::Replace(recovery_key),
-                            (None, Some(recovery_key)) => RotationRecovery::Entered(recovery_key),
-                            (None, None) => RotationRecovery::None,
+                        recovery: match typed.or(entered.as_ref()) {
+                            Some(recovery_key) => RotationRecovery::Entered(recovery_key),
+                            None => RotationRecovery::None,
                         },
                         device_key,
                         password: password
@@ -324,7 +322,7 @@ impl ObsidianStore {
                     },
                 )
             })
-            .map(|_| ())
+            .map(|(replacement, _)| RecoveryKeyDisplay::of(&replacement))
             .map_err(
                 |error| match platform.as_ref().and_then(PlatformKey::failure) {
                     Some(reason) => ObsidianError::DeviceKey { reason },

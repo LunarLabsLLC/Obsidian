@@ -1483,12 +1483,10 @@ impl VaultStore {
             changes.push(self.displayed_slot(&public)?);
         }
         changes.push(if pending {
-            let sealed = WrappedKey::wrap(
-                &self.user_key.derive(Purpose::KeyWrap),
-                &WrapContext::RecoveryKeyPending,
-                recovery_key.key(),
-            )?;
-            Change::Slot(RECOVERY_PENDING_SLOT, sealed.to_cbor())
+            Change::Slot(
+                RECOVERY_PENDING_SLOT,
+                sealed_pending_recovery(&self.user_key, recovery_key)?,
+            )
         } else {
             Change::DeleteSlot(RECOVERY_PENDING_SLOT)
         });
@@ -3094,6 +3092,18 @@ fn fallback_enrolment(
         return Err(VaultError::TooLarge);
     }
     Ok(vec![entry])
+}
+
+fn sealed_pending_recovery(
+    user_key: &SymmetricKey,
+    recovery_key: &RecoveryKey,
+) -> Result<Vec<u8>, VaultError> {
+    Ok(WrappedKey::wrap(
+        &user_key.derive(Purpose::KeyWrap),
+        &WrapContext::RecoveryKeyPending,
+        recovery_key.key(),
+    )?
+    .to_cbor())
 }
 
 fn public_of(encryption: &SymmetricKey) -> Option<SealingPublicKey> {
@@ -5180,7 +5190,7 @@ mod tests {
         let anchor = MemoryAnchor::new();
         let mut store =
             VaultStore::create_anchored(&fixture.path, password(), anchor.clone()).unwrap();
-        let _ = store.create_recovery_key().unwrap();
+        let recovery_key = store.create_recovery_key().unwrap();
         store.mark_recovery_key_displayed().unwrap();
         let revoked = add_devices(&mut store, 1)[0];
         drop(store);
@@ -5190,11 +5200,7 @@ mod tests {
             VaultStore::unlock_anchored(&fixture.path, password_unlock(), anchor.clone()).unwrap();
         assert!(store.anchor_warning().is_none());
         store
-            .revoke_device(
-                revoked,
-                password_unlock(),
-                revocation(&RecoveryKey::generate().unwrap()),
-            )
+            .revoke_device(revoked, password_unlock(), revocation(&recovery_key))
             .unwrap();
         assert!(!store.active_devices().contains(&revoked));
         let anchored = anchor.only();
@@ -5303,7 +5309,7 @@ mod tests {
         let anchor = MemoryAnchor::new();
         let mut store =
             VaultStore::create_anchored(&fixture.path, password(), anchor.clone()).unwrap();
-        let _ = store.create_recovery_key().unwrap();
+        let recovery_key = store.create_recovery_key().unwrap();
         store.mark_recovery_key_displayed().unwrap();
         let revoked = add_devices(&mut store, 1)[0];
         let signing = SigningKey::generate().unwrap();
@@ -5316,11 +5322,7 @@ mod tests {
         let mut store =
             VaultStore::unlock_anchored(&fixture.path, password_unlock(), anchor.clone()).unwrap();
         store
-            .revoke_device(
-                revoked,
-                password_unlock(),
-                revocation(&RecoveryKey::generate().unwrap()),
-            )
+            .revoke_device(revoked, password_unlock(), revocation(&recovery_key))
             .unwrap();
         assert!(!store.active_devices().contains(&revoked));
         let honest = store.account.generation;
@@ -5402,6 +5404,7 @@ mod tests {
             VaultStore::create_anchored(&fixture.path, password(), anchor.clone()).unwrap();
         let recovery_key = store.create_recovery_key().unwrap();
         store.mark_recovery_key_displayed().unwrap();
+        let revoked = add_devices(&mut store, 1)[0];
         let signing = SigningKey::generate().unwrap();
         store
             .pin_server("https://sync.example.com", signing.verifying_key())
@@ -5409,26 +5412,18 @@ mod tests {
         let prepared = fixture.directory.join("prepared.sqlite");
         assert_eq!(
             store
-                .rotate_with(
-                    &Rotation {
-                        recovery: RotationRecovery::Entered(&recovery_key),
-                        device_key: None,
-                        password: Some(RotationPassword::Current(b"correct horse battery")),
-                    },
-                    None,
-                    None,
-                    |stage| {
-                        if stage == super::rotation::Stage::Prepared {
-                            std::fs::copy(&fixture.path, &prepared).unwrap();
-                            Err(VaultError::Storage)
-                        } else {
-                            Ok(())
-                        }
-                    },
-                )
+                .rotate_with(&revocation(&recovery_key), Some(revoked), None, |stage| {
+                    if stage == super::rotation::Stage::Prepared {
+                        std::fs::copy(&fixture.path, &prepared).unwrap();
+                        Err(VaultError::Storage)
+                    } else {
+                        Ok(())
+                    }
+                },)
                 .err(),
             Some(VaultError::Storage)
         );
+        assert!(store.active_devices().contains(&revoked));
         assert!(store.rotation_pending().unwrap());
         let prepared_stamp = anchor.only();
         drop(store);
@@ -5444,16 +5439,31 @@ mod tests {
             anchor.clone(),
         )
         .unwrap();
+        assert!(recovered.active_devices().contains(&revoked));
         assert!(recovered.is_read_only());
         assert!(recovered.anchor_warning().is_none());
         assert_eq!(anchor.only(), prepared_stamp);
         drop(recovered);
         anchor.fail_writes(false);
-        let finished =
+        let mut finished =
             VaultStore::unlock_anchored(&fixture.path, password_unlock(), anchor.clone()).unwrap();
+        assert!(!finished.active_devices().contains(&revoked));
         assert!(!finished.rotation_pending().unwrap());
         assert!(anchor.only().generation > prepared_stamp.generation);
+        let replacement = finished.pending_recovery_key().unwrap().unwrap();
+        assert!(replacement.encode() != recovery_key.encode());
+        assert!(!finished.recovery_key_displayed());
+        finished.confirm_recovery_key().unwrap();
+        assert!(finished.sync_state().is_ok());
         drop(finished);
+        assert!(
+            VaultStore::unlock_anchored(
+                &fixture.path,
+                Unlock::RecoveryKey(&replacement),
+                anchor.clone(),
+            )
+            .is_ok()
+        );
         assert_eq!(
             VaultStore::unlock_anchored(
                 &prepared,
@@ -5470,9 +5480,9 @@ mod tests {
         Unlock::Password(b"correct horse battery")
     }
 
-    fn revocation(replacement: &RecoveryKey) -> Rotation<'_> {
+    fn revocation(recovery_key: &RecoveryKey) -> Rotation<'_> {
         Rotation {
-            recovery: RotationRecovery::Replace(replacement),
+            recovery: RotationRecovery::Entered(recovery_key),
             device_key: None,
             password: Some(RotationPassword::Current(b"correct horse battery")),
         }
