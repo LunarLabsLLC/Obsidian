@@ -6,7 +6,8 @@ use zeroize::Zeroizing;
 use crate::error::CliError;
 use crate::secret::SecretJson;
 
-const MAX_MESSAGE_LEN: u64 = 1024 * 1024;
+const MAX_REQUEST_LEN: u64 = 1024 * 1024;
+const MAX_REPLY_LEN: u64 = 512 * 1024 * 1024;
 
 #[derive(Serialize, Deserialize)]
 pub struct Request {
@@ -35,8 +36,19 @@ pub fn send<T: Serialize>(mut writer: impl Write, message: &T) -> Result<(), Cli
 }
 
 pub fn receive<T: for<'de> Deserialize<'de>>(reader: impl Read) -> Result<T, CliError> {
+    receive_up_to(reader, MAX_REQUEST_LEN)
+}
+
+pub fn receive_reply<T: for<'de> Deserialize<'de>>(reader: impl Read) -> Result<T, CliError> {
+    receive_up_to(reader, MAX_REPLY_LEN)
+}
+
+fn receive_up_to<T: for<'de> Deserialize<'de>>(
+    reader: impl Read,
+    limit: u64,
+) -> Result<T, CliError> {
     let mut line = Zeroizing::new(Vec::new());
-    std::io::BufReader::new(reader.take(MAX_MESSAGE_LEN)).read_until(b'\n', &mut line)?;
+    std::io::BufReader::new(reader.take(limit)).read_until(b'\n', &mut line)?;
     if line.last() != Some(&b'\n') {
         return Err(CliError::Agent("the message ended early".to_owned()));
     }
