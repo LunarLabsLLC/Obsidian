@@ -1636,6 +1636,16 @@ fn sync_retries_after_http_413_and_pairing_preserves_scan_after_wrong_credential
         store.pairing_confirm(
             scan.clone(),
             code.clone(),
+            device(&TestKey::new(Ok(ProtectionLevel::Software))),
+            transport.clone(),
+        ),
+        Err(ObsidianError::CredentialTooWeak)
+    );
+    assert_eq!(*seen_registry_append.lock().unwrap(), 0);
+    assert_eq!(
+        store.pairing_confirm(
+            scan.clone(),
+            code.clone(),
             Credential::Password {
                 password: SecretBytes::from(b"wrong password guess!!".to_vec()),
             },

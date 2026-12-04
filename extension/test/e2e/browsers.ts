@@ -44,6 +44,7 @@ export interface Driver {
 }
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+const LAUNCH_MS = 90000;
 
 export function scratch(name: string): string {
   const dir = join(import.meta.dir, "../../target/e2e", `${name}-${process.pid}`);
@@ -162,6 +163,7 @@ export async function chromiumDriver(dir: string, extension: string): Promise<Dr
     ],
     ignoreDefaultArgs: ["--disable-extensions", "--headless"],
     env: isolatedEnv(dir),
+    timeout: LAUNCH_MS,
   });
   const worker = context.serviceWorkers()[0] ?? (await context.waitForEvent("serviceworker"));
   const base = `chrome-extension://${new URL(worker.url()).host}`;
@@ -194,6 +196,7 @@ export async function firefoxDriver(dir: string, extension: string): Promise<Dri
     browser: "firefox",
     executablePath: process.env.FIREFOX_PATH ?? "/usr/bin/firefox",
     headless: true,
+    timeout: LAUNCH_MS,
     userDataDir: `${dir}/profile`,
     env: { ...isolatedEnv(dir), MOZ_REMOTE_ALLOW_SYSTEM_ACCESS: "1" },
     extraPrefsFirefox: {

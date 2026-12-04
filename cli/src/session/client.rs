@@ -3,7 +3,7 @@ use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
 use std::process::{Command, Stdio};
 
-use super::protocol::{Request, Response, receive, send};
+use super::protocol::{Request, Response, receive_reply, send};
 use crate::error::CliError;
 use crate::paths::{Paths, private_dir};
 
@@ -16,7 +16,7 @@ pub fn connect(paths: &Paths) -> Option<UnixStream> {
 
 pub fn call(mut stream: UnixStream, request: &Request) -> Result<Response, CliError> {
     send(&mut stream, request)?;
-    receive(&stream)
+    receive_reply(&stream)
 }
 
 pub fn spawn(paths: &Paths, password: &str, timeout: u64) -> Result<(), CliError> {

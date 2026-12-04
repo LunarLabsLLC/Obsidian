@@ -117,12 +117,13 @@ where
     quotas.push(Quota {
         owner: [account.as_slice(), device.as_slice()].concat(),
         limit: REPLAYS_PER_DEVICE,
+        source: false,
     });
     let jti = *proof.jti();
     match state.replays.insert((account, device, jti), (), &quotas) {
         Ok(()) => {}
         Err(Rejected::Duplicate) => return Err(ProofRejected::Unauthorized),
-        Err(Rejected::OverQuota) => return Err(ProofRejected::RateLimited),
+        Err(Rejected::OverQuota | Rejected::Crowded) => return Err(ProofRejected::RateLimited),
         Err(Rejected::Full) => return Err(ProofRejected::Busy),
     }
     Ok(Verified {
