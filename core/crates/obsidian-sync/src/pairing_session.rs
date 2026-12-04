@@ -156,7 +156,7 @@ impl PairingScan {
                     &mut candidate,
                     DeviceId(*qr.pairing_id()),
                     qr.dsk_pub(),
-                    qr.dek_pub(),
+                    qr.dek_pub().clone(),
                     credential,
                 )
                 .map_err(pairing_credential_error)?;
@@ -213,7 +213,7 @@ impl PairingScan {
                 state,
                 DeviceId(*qr.pairing_id()),
                 qr.dsk_pub(),
-                qr.dek_pub(),
+                qr.dek_pub().clone(),
                 credential,
             )
             .map_err(pairing_credential_error)?;
@@ -464,7 +464,11 @@ impl PendingPairing {
             entries,
             (pin.seq, pin.hash),
             self.payload.account(),
-            (DeviceId(*qr.pairing_id()), qr.dsk_pub(), qr.dek_pub()),
+            (
+                DeviceId(*qr.pairing_id()),
+                qr.dsk_pub(),
+                qr.dek_pub().clone(),
+            ),
             self.payload.epoch(),
             &self.payload.user_key(),
         )

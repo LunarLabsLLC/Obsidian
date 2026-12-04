@@ -178,7 +178,7 @@ impl AccountState {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct RecoveryPublic {
     pub(crate) seal: SealingPublicKey,
     pub(crate) sign: VerifyingKey,
@@ -245,9 +245,11 @@ impl Keyring {
                 uek: SecretBytes(Zeroizing::new(self.uek.to_vec())),
                 seal_pub: self
                     .recovery
+                    .as_ref()
                     .map(|recovery| ByteArray::new(recovery.seal.to_bytes())),
                 sign_pub: self
                     .recovery
+                    .as_ref()
                     .map(|recovery| ByteArray::new(recovery.sign.to_bytes())),
                 backup_auth: self
                     .backup_auth
@@ -384,7 +386,7 @@ mod tests {
             .unwrap();
         let keyring = Keyring::generate(None)
             .unwrap()
-            .with_recovery(Some(recovery), Some(backup_auth.clone()))
+            .with_recovery(Some(recovery.clone()), Some(backup_auth.clone()))
             .unwrap();
         let sealed = keyring.seal(&user_key, account, 0).unwrap();
         let opened = Keyring::open(&user_key, account, 0, &sealed).unwrap();
@@ -432,7 +434,7 @@ mod tests {
             .unwrap();
         let base = Keyring::generate(None).unwrap();
         assert_eq!(
-            base.with_recovery(Some(recovery), None).err(),
+            base.with_recovery(Some(recovery.clone()), None).err(),
             Some(VaultError::InvalidField)
         );
         assert_eq!(

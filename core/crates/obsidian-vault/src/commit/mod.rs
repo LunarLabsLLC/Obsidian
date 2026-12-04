@@ -1,8 +1,8 @@
 use std::collections::BTreeMap;
 
 use obsidian_crypto::{
-    Argon2Profile, KEY_LEN, NONCE_LEN, Nonce, SIGNATURE_LEN, Signature, SigningKey, Suite, TAG_LEN,
-    VerifyingKey, sha256,
+    Argon2Profile, KEY_LEN, NONCE_LEN, Nonce, SIGNATURE_LEN, Signature, SignatureAlgorithm,
+    SigningKey, Suite, TAG_LEN, VerifyingKey, sha256,
 };
 use serde::{Deserialize, Serialize};
 use serde_bytes::{ByteArray, ByteBuf};
@@ -466,6 +466,7 @@ struct WireBody {
     changes: Vec<WireChange>,
     counter: u64,
     records: WireRecords,
+    sig_alg: u64,
     counters: Vec<WireCounter>,
     registry: WireRegistry,
     min_suite: u64,
@@ -513,6 +514,7 @@ impl WireBody {
                 count: header.records.0,
                 digest: ByteArray::new(header.records.1),
             },
+            sig_alg: SignatureAlgorithm::Ed25519.id(),
             counters: header
                 .counters
                 .iter()
@@ -541,6 +543,7 @@ impl WireBody {
             return Err(VaultError::InvalidField);
         }
         Suite::from_id(self.min_suite).ok_or(VaultError::UnsupportedSuite)?;
+        SignatureAlgorithm::from_id(self.sig_alg).ok_or(VaultError::UnsupportedSuite)?;
         if self.meta.ct.len() < TAG_LEN {
             return Err(VaultError::Malformed);
         }
@@ -1056,7 +1059,7 @@ mod tests {
             EntryKind::Genesis {
                 device: FIRST,
                 key: signer(1).verifying_key(),
-                encryption,
+                encryption: encryption.clone(),
                 personal: VAULT,
                 server: crate::registry::LOCAL_SERVER.to_owned(),
                 recovery: None,
@@ -1141,7 +1144,7 @@ mod tests {
             EntryKind::Genesis {
                 device: FIRST,
                 key: signer(1).verifying_key(),
-                encryption,
+                encryption: encryption.clone(),
                 personal: VAULT,
                 server: crate::registry::LOCAL_SERVER.to_owned(),
                 recovery: None,

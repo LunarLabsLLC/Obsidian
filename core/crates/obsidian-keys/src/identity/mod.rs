@@ -1,14 +1,14 @@
 mod directory;
 
 use obsidian_crypto::{
-    KEY_LEN, PUBLIC_KEY_LEN, SEALING_PUBLIC_KEY_LEN, SealingKey, SealingPublicKey, SigningKey,
-    SymmetricKey, VerifyingKey, sha256,
+    KEY_LEN, PUBLIC_KEY_LEN, SEALING_PUBLIC_KEY_LEN, SealingKey, SealingPublicKey,
+    SignatureAlgorithm, SigningKey, Suite, SymmetricKey, VerifyingKey, sha256,
 };
 use serde::Serialize;
 use serde_bytes::ByteArray;
 
-use crate::KeyError;
 use crate::cbor::encode;
+use crate::{FORMAT_VERSION, KeyError};
 
 pub use directory::{
     DIRECTORY_CONTINUITY_LABEL, DIRECTORY_LABEL, DirectoryEntry, Pin, Trust, VerifiedIdentity,
@@ -50,7 +50,7 @@ impl IdentityKeys {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct IdentityPublic {
     uek: SealingPublicKey,
     ask: VerifyingKey,
@@ -67,8 +67,8 @@ impl IdentityPublic {
         })
     }
 
-    pub fn uek(&self) -> SealingPublicKey {
-        self.uek
+    pub fn uek(&self) -> &SealingPublicKey {
+        &self.uek
     }
 
     pub fn ask(&self) -> VerifyingKey {
@@ -77,8 +77,11 @@ impl IdentityPublic {
 
     pub fn fingerprint(&self) -> Fingerprint {
         Fingerprint(sha256(&encode(&FingerprintInput {
+            v: FORMAT_VERSION,
             ask: ByteArray::new(self.ask.to_bytes()),
             uek: ByteArray::new(self.uek.to_bytes()),
+            suite: Suite::Two.id(),
+            sig_alg: SignatureAlgorithm::Ed25519.id(),
         })))
     }
 }
@@ -106,8 +109,11 @@ impl Fingerprint {
 
 #[derive(Serialize)]
 struct FingerprintInput {
+    v: u64,
     ask: ByteArray<PUBLIC_KEY_LEN>,
     uek: ByteArray<SEALING_PUBLIC_KEY_LEN>,
+    suite: u64,
+    sig_alg: u64,
 }
 
 const _: () = assert!(SAFETY_NUMBER_GROUPS * 5 <= FINGERPRINT_LEN && KEY_LEN == FINGERPRINT_LEN);

@@ -659,7 +659,7 @@ fn exercise_pairing(forked: bool) {
     let swapped = obsidian_sync::PairingQr::new(
         id,
         zeroize::Zeroizing::new(random_bytes().unwrap()),
-        alternative.qr().dek_pub(),
+        alternative.qr().dek_pub().clone(),
         offer.qr().dsk_pub(),
         SERVER.to_owned(),
         now + PAIRING_TTL_MS - 1,

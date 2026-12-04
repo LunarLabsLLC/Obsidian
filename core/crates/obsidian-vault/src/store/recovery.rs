@@ -116,6 +116,7 @@ impl RecoverySlot {
 
 pub(crate) fn aad(account: AccountId, recovery_id: &Hash, epoch: u64) -> Vec<u8> {
     encode(&WireAad {
+        v: FORMAT_VERSION,
         epoch,
         suite: Suite::Two.id(),
         account: ByteArray::new(account.0),
@@ -135,6 +136,7 @@ struct WireBlob {
 
 #[derive(Serialize)]
 struct WireAad {
+    v: u64,
     epoch: u64,
     suite: u64,
     account: ByteArray<ID_LEN>,
@@ -186,7 +188,7 @@ mod tests {
         println!(
             "{}",
             serde_json::to_string_pretty(&serde_json::json!({
-                "description": "Recovery copy of the User Key: HPKE base mode (X-Wing KEM 0x647a, HKDF-SHA256, ChaCha20-Poly1305) to the Recovery Sealing Key HKDF(RK, \"obsidian/v1/recovery-seal\"), info \"obsidian/v1/recovery-blob\", aad canonical CBOR {epoch, suite, account, recovery_id}; the slot is canonical CBOR {v, ct, enc, epoch, suite, account}. HPKE sealing is randomised, so blob_hex is one fixed seal that must open to user_key_hex",
+                "description": "Recovery copy of the User Key: HPKE base mode (X-Wing KEM 0x647a, HKDF-SHA256, ChaCha20-Poly1305) to the Recovery Sealing Key HKDF(RK, \"obsidian/v1/recovery-seal\"), info \"obsidian/v1/recovery-blob\", aad canonical CBOR {v, epoch, suite, account, recovery_id}; the slot is canonical CBOR {v, ct, enc, epoch, suite, account}. HPKE sealing is randomised, so blob_hex is one fixed seal that must open to user_key_hex",
                 "confirmed_by": "AAD, slot layout and recovery_id rebuilt by the standard-library CBOR encoder and HKDF in spec/tools/check_vectors.py; the seal opened to user_key_hex by the RFC 9180 base-mode open in spec/tools/check_signatures.py, built on the Python cryptography package",
                 "recovery_key_hex": hex::encode([0x5e; KEY_LEN]),
                 "user_key_hex": hex::encode([0x55; KEY_LEN]),
@@ -199,6 +201,37 @@ mod tests {
             }))
             .unwrap()
         );
+    }
+
+    #[test]
+    fn a_recovery_blob_names_suite_two_and_binds_it_in_the_aad() {
+        let recovery_key = RecoveryKey::from_key(SymmetricKey::from_bytes([0x5e; KEY_LEN]));
+        let account = AccountId([0x0a; ID_LEN]);
+        let id = *recovery_key.recovery_id().as_bytes();
+        let user_key = SymmetricKey::from_bytes([0x55; KEY_LEN]);
+        let public = recovery_key.sealing_key().unwrap().public_key();
+        let blob = RecoveryBlob::seal(&public, account, &id, 3, &user_key).unwrap();
+        let mut wire: WireBlob = decode_canonical(&blob, MAX_BLOB_LEN).unwrap();
+        for suite in [1, Suite::Two.id() + 1] {
+            wire.suite = suite;
+            assert_eq!(
+                RecoveryBlob::from_cbor(&encode(&wire)).err(),
+                Some(VaultError::UnsupportedSuite)
+            );
+        }
+        let classical_aad = encode(&WireAad {
+            v: FORMAT_VERSION,
+            epoch: 3,
+            suite: 1,
+            account: ByteArray::new(account.0),
+            recovery_id: ByteArray::new(id),
+        });
+        let sealed = seal_key(&public, RECOVERY_BLOB_INFO, &classical_aad, &user_key).unwrap();
+        wire.suite = Suite::Two.id();
+        wire.ct = ByteArray::new(sealed.ciphertext);
+        wire.enc = ByteArray::new(sealed.encapped);
+        let relabelled = RecoveryBlob::from_cbor(&encode(&wire)).unwrap();
+        assert!(relabelled.open(&recovery_key).is_err());
     }
 
     #[test]
@@ -228,11 +261,11 @@ mod tests {
         for moved in [
             RecoveryBlob {
                 epoch: vectors.epoch + 1,
-                ..blob
+                ..blob.clone()
             },
             RecoveryBlob {
                 account: AccountId([0x0b; ID_LEN]),
-                ..blob
+                ..blob.clone()
             },
         ] {
             assert!(moved.open(&recovery_key).is_err());

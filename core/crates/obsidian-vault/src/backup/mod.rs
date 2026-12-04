@@ -175,7 +175,7 @@ impl BackupFile {
             suite: Suite::Two.id(),
             created: self.created,
             password: self.password.map(|slot| ByteBuf::from(slot.to_cbor())),
-            recovery: self.recovery.map(|sealed| WireRecoverySlot {
+            recovery: self.recovery.as_ref().map(|sealed| WireRecoverySlot {
                 ct: ByteArray::new(sealed.ciphertext),
                 enc: ByteArray::new(sealed.encapped),
             }),

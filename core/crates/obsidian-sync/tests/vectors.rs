@@ -1034,6 +1034,13 @@ fn render_pairing(existing_sealed_hex: Option<&str>) -> Value {
         suite: 99,
         pairing_id: ByteArray::new(sealed.pairing_id),
     });
+    let classical_sealed = cbor::encode(&RawSealedPairing {
+        v: 1,
+        ct: ByteBuf::from(sealed.ciphertext.clone()),
+        enc: ByteArray::new(sealed.encapped),
+        suite: 1,
+        pairing_id: ByteArray::new(sealed.pairing_id),
+    });
     let bad_ver_sealed = cbor::encode(&RawSealedPairing {
         v: 2,
         ct: ByteBuf::from(sealed.ciphertext.clone()),
@@ -1145,6 +1152,12 @@ fn render_pairing(existing_sealed_hex: Option<&str>) -> Value {
                 "name": "sealed with unsupported suite",
                 "stage": "sealed_parse",
                 "cbor_hex": hex::encode(&bad_suite_sealed),
+                "error": "unsupported_suite",
+            },
+            {
+                "name": "sealed with classical suite 1",
+                "stage": "sealed_parse",
+                "cbor_hex": hex::encode(&classical_sealed),
                 "error": "unsupported_suite",
             },
             {

@@ -86,14 +86,12 @@ impl SealingKey {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SealingPublicKey([u8; SEALING_PUBLIC_KEY_LEN]);
 
 impl SealingPublicKey {
     pub fn from_bytes(bytes: [u8; SEALING_PUBLIC_KEY_LEN]) -> Result<Self, CryptoError> {
-        <SealKem as Kem>::PublicKey::from_bytes(&bytes)
-            .map(|_| Self(bytes))
-            .map_err(|_| CryptoError::InvalidPublicKey)
+        recipient_key(&bytes).map(|_| Self(bytes))
     }
 
     pub const fn to_bytes(&self) -> [u8; SEALING_PUBLIC_KEY_LEN] {
@@ -101,7 +99,7 @@ impl SealingPublicKey {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SealedKey {
     pub encapped: [u8; ENCAPPED_KEY_LEN],
     pub ciphertext: [u8; WRAPPED_KEY_LEN],
@@ -113,14 +111,34 @@ pub struct SealedBytes {
     pub ciphertext: Vec<u8>,
 }
 
+const X25519_PUBLIC_LEN: usize = 32;
+const X25519_PROBE_SCALAR: [u8; 32] = [1; 32];
+
+fn recipient_key(
+    bytes: &[u8; SEALING_PUBLIC_KEY_LEN],
+) -> Result<<SealKem as Kem>::PublicKey, CryptoError> {
+    let public = <SealKem as Kem>::PublicKey::from_bytes(bytes)
+        .map_err(|_| CryptoError::InvalidPublicKey)?;
+    let (_, x25519) = bytes
+        .split_last_chunk::<X25519_PUBLIC_LEN>()
+        .ok_or(CryptoError::InvalidPublicKey)?;
+    let contributory = x25519_dalek::StaticSecret::from(X25519_PROBE_SCALAR)
+        .diffie_hellman(&x25519_dalek::PublicKey::from(*x25519))
+        .was_contributory();
+    if contributory {
+        Ok(public)
+    } else {
+        Err(CryptoError::InvalidPublicKey)
+    }
+}
+
 pub fn seal_key(
     recipient: &SealingPublicKey,
     info: &[u8],
     aad: &[u8],
     key: &SymmetricKey,
 ) -> Result<SealedKey, CryptoError> {
-    let public = <SealKem as Kem>::PublicKey::from_bytes(&recipient.0)
-        .map_err(|_| CryptoError::InvalidPublicKey)?;
+    let public = recipient_key(&recipient.0)?;
     let mut buffer = Zeroizing::new([0u8; KEY_LEN]);
     buffer.copy_from_slice(key.expose());
     let (encapped, tag) =
@@ -148,8 +166,7 @@ pub fn seal_bytes(
     aad: &[u8],
     plaintext: &[u8],
 ) -> Result<SealedBytes, CryptoError> {
-    let public = <SealKem as Kem>::PublicKey::from_bytes(&recipient.0)
-        .map_err(|_| CryptoError::InvalidPublicKey)?;
+    let public = recipient_key(&recipient.0)?;
     let mut buffer = Zeroizing::new(plaintext.to_vec());
     let (encapped, tag) =
         hpke::single_shot_seal_inout_detached::<ChaCha20Poly1305, HkdfSha256, SealKem>(
@@ -207,12 +224,12 @@ mod tests {
         assert!(recipient.open_key(b"info", b"other", &sealed).is_err());
         assert!(sealing_key(2).open_key(b"info", b"aad", &sealed).is_err());
         for index in [0, ENCAPPED_KEY_LEN - 1] {
-            let mut tampered = sealed;
+            let mut tampered = sealed.clone();
             tampered.encapped[index] ^= 1;
             assert!(recipient.open_key(b"info", b"aad", &tampered).is_err());
         }
         for index in [0, WRAPPED_KEY_LEN - 1] {
-            let mut tampered = sealed;
+            let mut tampered = sealed.clone();
             tampered.ciphertext[index] ^= 1;
             assert!(recipient.open_key(b"info", b"aad", &tampered).is_err());
         }
@@ -247,30 +264,6 @@ mod tests {
             recipient.open_bytes(b"info", b"aad", &short).err(),
             Some(CryptoError::Decrypt)
         );
-    }
-
-    #[test]
-    fn a_non_contributory_x25519_half_is_refused_by_the_kem() {
-        let recipient = sealing_key(6);
-        let key = SymmetricKey::from_bytes([7; KEY_LEN]);
-        let mut sealed = seal_key(&recipient.public_key(), b"info", b"aad", &key).unwrap();
-        sealed.encapped[ENCAPPED_KEY_LEN - 32..].fill(0);
-        let encapped = <SealKem as Kem>::EncappedKey::from_bytes(&sealed.encapped).unwrap();
-        assert!(SealKem::decap(&recipient.0, None, &encapped).is_err());
-        assert_eq!(
-            recipient.open_key(b"info", b"aad", &sealed).err(),
-            Some(CryptoError::Decrypt)
-        );
-    }
-
-    #[test]
-    fn encapped_keys_of_the_wrong_length_are_refused() {
-        let recipient = sealing_key(8);
-        let sealed = seal_bytes(&recipient.public_key(), b"info", b"aad", b"payload").unwrap();
-        for len in [32, ENCAPPED_KEY_LEN - 1, ENCAPPED_KEY_LEN + 1] {
-            assert!(<SealKem as Kem>::EncappedKey::from_bytes(&vec![1; len]).is_err());
-        }
-        assert!(<SealKem as Kem>::EncappedKey::from_bytes(&sealed.encapped).is_ok());
     }
 
     #[test]

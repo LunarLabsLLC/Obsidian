@@ -2,13 +2,14 @@ mod rotation;
 
 use obsidian_account::{ACCOUNT_ID_LEN, AccountId};
 use obsidian_crypto::{
-    ENCAPPED_KEY_LEN, SIGNATURE_LEN, SealedKey, Signature, Suite, WRAPPED_KEY_LEN, seal_key,
+    ENCAPPED_KEY_LEN, SIGNATURE_LEN, SealedKey, Signature, SignatureAlgorithm, Suite,
+    WRAPPED_KEY_LEN, seal_key,
 };
 use obsidian_model::{ID_LEN, VaultId};
 use serde::{Deserialize, Serialize};
 use serde_bytes::ByteArray;
 
-use crate::cbor::{check_header, decode_canonical, encode, labelled};
+use crate::cbor::{check_header, check_signature_algorithm, decode_canonical, encode, labelled};
 use crate::{
     FINGERPRINT_LEN, FORMAT_VERSION, Fingerprint, IdentityKeys, KeyError, VaultKey,
     VerifiedIdentity,
@@ -93,7 +94,7 @@ impl ShareGrant {
             signature: Signature::from_bytes([0; SIGNATURE_LEN]),
         };
         grant.sealed = seal_key(
-            &recipient.keys().uek(),
+            recipient.keys().uek(),
             SHARE_LABEL.as_bytes(),
             &grant.aad(),
             key.key(),
@@ -180,6 +181,7 @@ impl ShareGrant {
             suite: Suite::Two.id(),
             vault: ByteArray::new(self.vault.0),
             sender: ByteArray::new(self.sender.0),
+            sig_alg: SignatureAlgorithm::Ed25519.id(),
             recipient: ByteArray::new(self.recipient.0),
             sender_fp: ByteArray::new(self.sender_fp.0),
             recipient_fp: ByteArray::new(self.recipient_fp.0),
@@ -193,6 +195,7 @@ impl ShareGrant {
     pub fn from_cbor(bytes: &[u8]) -> Result<Self, KeyError> {
         let wire: WireGrant = decode_canonical(bytes, MAX_GRANT_LEN)?;
         check_header(wire.v, wire.suite)?;
+        check_signature_algorithm(wire.sig_alg)?;
         Ok(Self {
             vault: VaultId(wire.vault.into_array()),
             epoch: wire.epoch,
@@ -236,6 +239,7 @@ pub(crate) struct WireGrant {
     suite: u64,
     vault: ByteArray<ID_LEN>,
     sender: ByteArray<ACCOUNT_ID_LEN>,
+    sig_alg: u64,
     recipient: ByteArray<ACCOUNT_ID_LEN>,
     sender_fp: ByteArray<FINGERPRINT_LEN>,
     recipient_fp: ByteArray<FINGERPRINT_LEN>,

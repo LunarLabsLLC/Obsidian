@@ -223,6 +223,7 @@ struct WireRevoke {
 
 fn rotation_blob_aad(account: AccountId, epoch: u64, device: DeviceId) -> Vec<u8> {
     encode(&WireRotationAad {
+        v: FORMAT_VERSION,
         epoch,
         suite: Suite::Two.id(),
         device: ByteArray::new(device.0),
@@ -243,6 +244,7 @@ struct WireRotationBlob {
 
 #[derive(Serialize)]
 struct WireRotationAad {
+    v: u64,
     epoch: u64,
     suite: u64,
     device: ByteArray<ID_LEN>,
@@ -592,8 +594,13 @@ impl VaultStore {
             .is_some_and(|auth| bool::from(auth.as_slice().ct_eq(expected_auth.as_slice())));
         let named = info.id == *recovery_key.recovery_id().as_bytes()
             && info.sign == recovery_key.signing_key().verifying_key()
-            && self.keyring.recovery.map(|recovery| recovery.seal) == Some(public)
-            && self.recovery_public == Some(public)
+            && self
+                .keyring
+                .recovery
+                .as_ref()
+                .map(|recovery| &recovery.seal)
+                == Some(&public)
+            && self.recovery_public.as_ref() == Some(&public)
             && auth_matches;
         if opens && named {
             Ok(())
@@ -737,7 +744,7 @@ impl VaultStore {
                 &[&self.signer],
             )?);
         }
-        let mut recovery_public = self.recovery_public;
+        let mut recovery_public = self.recovery_public.clone();
         let mut recovery_displayed = self.recovery_displayed;
         if let Some(recovery_key) = replacement {
             let public = recovery_key.sealing_key()?.public_key();
@@ -762,7 +769,7 @@ impl VaultStore {
             )?);
             let ring = self.keyring.with_recovery(
                 Some(RecoveryPublic {
-                    seal: public,
+                    seal: public.clone(),
                     sign: signing.verifying_key(),
                 }),
                 Some(crate::backup::derive_backup_auth(recovery_key)),
@@ -794,7 +801,7 @@ impl VaultStore {
                 },
                 crate::backup::derive_backup_auth(recovery_key),
             )),
-            None => match (self.keyring.recovery, self.keyring.backup_auth()) {
+            None => match (self.keyring.recovery.clone(), self.keyring.backup_auth()) {
                 (Some(recovery), Some(auth)) => Some((recovery, auth)),
                 (None, None) => None,
                 _ => return Err(VaultError::Tampered),
@@ -815,10 +822,10 @@ impl VaultStore {
             );
         }
         let (uek, ask) = keyring.public_keys()?;
-        let blob = match (registry.recovery(), recovery_public) {
-            (Some(info), Some(public)) => Some(RecoveryBlob::seal(
-                &public, account, &info.id, epoch, &next,
-            )?),
+        let blob = match (registry.recovery(), &recovery_public) {
+            (Some(info), Some(public)) => {
+                Some(RecoveryBlob::seal(public, account, &info.id, epoch, &next)?)
+            }
             (None, _) => None,
             (Some(_), None) => return Err(VaultError::Tampered),
         };
@@ -861,7 +868,7 @@ impl VaultStore {
             (&next, epoch),
             EpochRecovery {
                 blob,
-                public: recovery_public,
+                public: recovery_public.clone(),
                 displayed: recovery_displayed,
                 backup_auth: keyring.backup_auth(),
             },
@@ -1148,7 +1155,7 @@ impl VaultStore {
         check_recovery(
             &registry,
             &keyring,
-            recovery_public,
+            recovery_public.as_ref(),
             db::slot(connection, RECOVERY_SLOT)?.as_deref(),
             None,
         )?;
@@ -1352,7 +1359,7 @@ mod blob_vectors {
         println!(
             "{}",
             serde_json::to_string_pretty(&serde_json::json!({
-                "description": "Rotation blob: the new User Key HPKE-sealed in base mode (X-Wing KEM 0x647a, HKDF-SHA256, ChaCha20-Poly1305) to a device's DEK, info \"obsidian/v1/rotation-blob\", aad canonical CBOR {epoch, suite, device, account}; the blob is canonical CBOR {v, ct, enc, epoch, suite, device, account} and its SHA-256 is the device's blob_hash in the epoch entry's sealed list. HPKE sealing is randomised, so blob_hex is one fixed seal that must open to user_key_hex",
+                "description": "Rotation blob: the new User Key HPKE-sealed in base mode (X-Wing KEM 0x647a, HKDF-SHA256, ChaCha20-Poly1305) to a device's DEK, info \"obsidian/v1/rotation-blob\", aad canonical CBOR {v, epoch, suite, device, account}; the blob is canonical CBOR {v, ct, enc, epoch, suite, device, account} and its SHA-256 is the device's blob_hash in the epoch entry's sealed list. HPKE sealing is randomised, so blob_hex is one fixed seal that must open to user_key_hex",
                 "confirmed_by": "AAD and blob layout rebuilt by the standard-library CBOR encoder in spec/tools/check_vectors.py; the seal opened to user_key_hex by the RFC 9180 base-mode open in spec/tools/check_signatures.py, built on the Python cryptography package",
                 "dek_seed_hex": hex::encode([0x42; KEY_LEN]),
                 "user_key_hex": hex::encode([0x55; KEY_LEN]),
@@ -1431,6 +1438,7 @@ mod blob_vectors {
             );
         }
         let classical_aad = encode(&WireRotationAad {
+            v: FORMAT_VERSION,
             epoch,
             suite: 1,
             device: ByteArray::new(device.0),

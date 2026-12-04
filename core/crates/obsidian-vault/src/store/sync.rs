@@ -628,14 +628,14 @@ impl SyncState {
             self.epoch(),
             self.registry.keyring().ok_or(VaultError::Tampered)?,
         )?;
-        let recovery_public = keyring.recovery.map(|public| public.seal);
+        let recovery_public = keyring.recovery.as_ref().map(|public| public.seal.clone());
         if recovery_public.is_some() != recovery_blob.is_some() {
             return Err(VaultError::Tampered);
         }
         check_recovery(
             &self.registry,
             &keyring,
-            recovery_public,
+            recovery_public.as_ref(),
             recovery_blob,
             None,
         )?;
