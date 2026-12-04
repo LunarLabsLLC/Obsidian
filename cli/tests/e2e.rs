@@ -50,7 +50,37 @@ impl Home {
     }
 
     fn run_in(&self, directory: &Path, args: &[&str], stdin: &str, env: &[(&str, &str)]) -> Output {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_obsidian"))
+        self.launch(env!("CARGO_BIN_EXE_obsidian"), directory, args, stdin, env)
+    }
+
+    fn on_a_terminal(&self, args: &[&str], stdin: &str) -> Output {
+        let input = self.root.join("terminal-input");
+        std::fs::write(&input, stdin).unwrap();
+        let quote = |word: &str| format!("'{}'", word.replace('\'', r"'\''"));
+        let line = std::iter::once(env!("CARGO_BIN_EXE_obsidian"))
+            .chain(args.iter().copied())
+            .map(quote)
+            .collect::<Vec<_>>()
+            .join(" ");
+        let line = format!("{line} < {}", quote(input.to_str().unwrap()));
+        self.launch(
+            "script",
+            &std::env::current_dir().unwrap(),
+            &["-qec", &line, "/dev/null"],
+            "",
+            &[],
+        )
+    }
+
+    fn launch(
+        &self,
+        program: &str,
+        directory: &Path,
+        args: &[&str],
+        stdin: &str,
+        env: &[(&str, &str)],
+    ) -> Output {
+        let mut child = Command::new(program)
             .args(args)
             .current_dir(directory)
             .env_clear()
@@ -96,7 +126,41 @@ impl Home {
     }
 
     fn init_unconfirmed(&self) -> serde_json::Value {
-        self.json(&["init", "--password-stdin"], &format!("{PASSWORD}\n"))
+        self.init_unconfirmed_with(PASSWORD)
+    }
+
+    fn init_unconfirmed_with(&self, password: &str) -> serde_json::Value {
+        let file = self.root.join("init-kit.txt");
+        let mut reply = self.json(
+            &[
+                "init",
+                "--password-stdin",
+                "--kit-file",
+                file.to_str().unwrap(),
+            ],
+            &format!("{password}\n"),
+        );
+        assert!(reply["secret_key"].is_null() && reply["recovery_key"].is_null());
+        let kit = read_kit(&file);
+        reply["secret_key"] = kit["secret_key"].clone();
+        reply["recovery_key"] = kit["recovery_key"].clone();
+        reply
+    }
+
+    fn shown_kit(&self) -> serde_json::Value {
+        let file = self.root.join("shown-kit.txt");
+        let reply = self.json(
+            &[
+                "--password-stdin",
+                "account",
+                "recovery-kit",
+                "--kit-file",
+                file.to_str().unwrap(),
+            ],
+            &format!("{PASSWORD}\n"),
+        );
+        assert!(reply["secret_key"].is_null() && reply["recovery_key"].is_null());
+        read_kit(&file)
     }
 
     fn init(&self) -> serde_json::Value {
@@ -149,6 +213,35 @@ fn add_demo(home: &Home) -> String {
     added["id"].as_str().unwrap().to_owned()
 }
 
+fn read_kit(path: &Path) -> serde_json::Value {
+    let text = std::fs::read_to_string(path).unwrap();
+    std::fs::remove_file(path).unwrap();
+    let field = |label: &str| {
+        text.lines()
+            .find_map(|line| line.strip_prefix(label))
+            .unwrap()
+            .trim()
+            .to_owned()
+    };
+    serde_json::json!({
+        "account": field("Account"),
+        "secret_key": field("Secret Key"),
+        "recovery_key": field("Recovery Key"),
+    })
+}
+
+fn refused_off_a_terminal(output: &Output) -> String {
+    assert!(!output.status.success());
+    let shown = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(shown.contains("--kit-file"), "{shown}");
+    assert!(!shown.contains("S1-"), "{shown}");
+    shown
+}
+
 fn mode(path: &Path) -> u32 {
     std::fs::metadata(path).unwrap().permissions().mode() & 0o777
 }
@@ -172,25 +265,61 @@ fn init_shows_the_kit_until_it_is_confirmed_and_keeps_the_secret_key_private() {
     let again = home.run(&["init", "--password-stdin"], &format!("{PASSWORD}\n"));
     assert!(!again.status.success());
     let recovery_key = kit["recovery_key"].as_str().unwrap();
-    let shown = home.json(
-        &["--password-stdin", "account", "recovery-kit"],
-        &format!("{PASSWORD}\n"),
-    );
+    let shown = home.shown_kit();
     assert_eq!(shown["recovery_key"], recovery_key);
     assert_eq!(shown["secret_key"], secret_key);
+    let json_kit = ["--json", "--password-stdin", "account", "recovery-kit"];
+    for refused in [
+        home.run(&json_kit, &format!("{PASSWORD}\n")),
+        home.run(&json_kit[1..], &format!("{PASSWORD}\n")),
+        home.on_a_terminal(&json_kit, &format!("{PASSWORD}\n")),
+    ] {
+        let refused = refused_off_a_terminal(&refused);
+        assert!(!refused.contains(recovery_key), "{refused}");
+    }
+    let printed = home.on_a_terminal(&json_kit[1..], &format!("{PASSWORD}\n"));
+    assert!(printed.status.success());
+    assert!(String::from_utf8_lossy(&printed.stdout).contains(recovery_key));
+    let json_init = ["--json", "init", "--password-stdin"];
+    for (args, terminal) in [
+        (&json_init[..], false),
+        (&json_init[1..], false),
+        (&json_init[..], true),
+    ] {
+        let fresh = Home::new();
+        let refused = match terminal {
+            true => fresh.on_a_terminal(args, &format!("{PASSWORD}\n")),
+            false => fresh.run(args, &format!("{PASSWORD}\n")),
+        };
+        refused_off_a_terminal(&refused);
+        assert!(!fresh.data().join("vault.sqlite").exists());
+        assert!(!fresh.data().join("secret-key").exists());
+    }
     let other_key = Home::new().init_unconfirmed()["recovery_key"]
         .as_str()
         .unwrap()
         .to_owned();
     assert!(!home.confirm_kit(&other_key).status.success());
     let unconfirmed = home.ok(
-        &["--password-stdin", "account", "recovery-kit"],
+        &[
+            "--password-stdin",
+            "account",
+            "recovery-kit",
+            "--kit-file",
+            home.root.join("unconfirmed-kit.txt").to_str().unwrap(),
+        ],
         &format!("{PASSWORD}\n"),
     );
     assert!(unconfirmed.contains("recovery-kit --confirm"));
     assert!(home.confirm_kit(recovery_key).status.success());
     let hidden = home.run(
-        &["--password-stdin", "account", "recovery-kit"],
+        &[
+            "--password-stdin",
+            "account",
+            "recovery-kit",
+            "--kit-file",
+            home.root.join("confirmed-kit.txt").to_str().unwrap(),
+        ],
         &format!("{PASSWORD}\n"),
     );
     assert!(!hidden.status.success());
@@ -1221,7 +1350,7 @@ fn plaintext_stays_on_the_devices(server: &Server) {
     let totp = data_encoding::BASE32_NOPAD.encode(&obsidian_crypto::random_bytes::<20>().unwrap());
 
     let a = Home::new();
-    let kit = a.json(&["init", "--password-stdin"], &format!("{master}\n"));
+    let kit = a.init_unconfirmed_with(&master);
     let secret_key = kit["secret_key"].as_str().unwrap().to_owned();
     let recovery_key = kit["recovery_key"].as_str().unwrap().to_owned();
     a.ok(
@@ -1906,7 +2035,7 @@ fn linked_device_lifecycle(server: &Server) {
 
     let (revoked, replacement) = revoked_off_a_terminal(
         &a,
-        &a.run(
+        &a.on_a_terminal(
             &[
                 "--json",
                 "--password-stdin",
@@ -2116,11 +2245,10 @@ fn revoked_off_a_terminal(home: &Home, output: &Output) -> (serde_json::Value, S
         "{reply}"
     );
     assert!(reply["recovery_key"].is_null());
-    let kit = home.json(
-        &["--password-stdin", "account", "recovery-kit"],
-        &format!("{PASSWORD}\n"),
-    );
-    let replacement = kit["recovery_key"].as_str().unwrap().to_owned();
+    let replacement = home.shown_kit()["recovery_key"]
+        .as_str()
+        .unwrap()
+        .to_owned();
     assert!(!String::from_utf8_lossy(&output.stdout).contains(&replacement));
     assert!(!String::from_utf8_lossy(&output.stderr).contains(&replacement));
     assert!(home.confirm_kit(&replacement).status.success());

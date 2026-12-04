@@ -1,5 +1,3 @@
-use std::io::IsTerminal;
-
 use obsidian_account::{AccountId, SecretKey};
 use obsidian_crypto::RecoveryKey;
 use obsidian_sync::session::Session;
@@ -181,6 +179,7 @@ pub fn rotate_keys(
     password: &str,
     recovery: Option<&str>,
     revoke: Option<&str>,
+    json: bool,
 ) -> Result<Reply, CliError> {
     let secret_key = read_secret_key(paths)?;
     let account = VaultStore::account_id(&paths.store())?.ok_or(CliError::NotInitialised)?;
@@ -223,11 +222,11 @@ pub fn rotate_keys(
     if let Some(device) = revoke {
         let resealed = super::attachment::reseal_linked(&mut store);
         let note = resealed.note(false);
-        let mut details = json!({"revoked": super::hex(device.0), "epoch": epoch, "copies_erased": false, "attachments": resealed.json()});
-        if !std::io::stdout().is_terminal() {
+        let details = json!({"revoked": super::hex(device.0), "epoch": epoch, "copies_erased": false, "attachments": resealed.json()});
+        if !super::init::on_terminal(json) {
             return Err(CliError::Undelivered(
                 format!(
-                    "revoked device {} and replaced the Recovery Key, but the new key is shown only on a terminal; run `obsidian account recovery-kit` to see it. {OLD_BACKUPS}\n{note}",
+                    "revoked device {} and replaced the Recovery Key, but the new key is printed only to a terminal, never as JSON; run `obsidian account recovery-kit` on a terminal, or with `--kit-file <path>`, to see it. {OLD_BACKUPS}\n{note}",
                     super::hex(device.0)
                 )
                 .trim_end()
@@ -239,7 +238,6 @@ pub fn rotate_keys(
             .pending_recovery_key()?
             .ok_or(VaultError::NotFound)?
             .encode();
-        details["recovery_key"] = json!(recovery_key.as_str());
         return Ok(Reply::new(
             format!(
                 "Revoked device {} and replaced the account keys. The server refuses it from now on and your other devices stop trusting it on their next sync.\n{note}Revocation cannot erase what that device already holds: items it synced and attachments it downloaded before stay readable on it. Change any password you think it exposed.\n\nThe Recovery Key was replaced too; the old one no longer opens this account.\nNew Recovery Key  {}\n\n{OLD_BACKUPS}\n",
@@ -307,7 +305,13 @@ pub fn recovery_kit(
     password: &str,
     kit_file: Option<&std::path::Path>,
     typed: Option<&str>,
+    json: bool,
 ) -> Result<Reply, CliError> {
+    if typed.is_none() && kit_file.is_none() && !super::init::on_terminal(json) {
+        return Err(CliError::Invalid(
+            super::init::KIT_ON_A_TERMINAL_ONLY.to_owned(),
+        ));
+    }
     let secret_key = read_secret_key(paths)?;
     let account = VaultStore::account_id(&paths.store())?.ok_or(CliError::NotInitialised)?;
     let mut store = unlock(
@@ -341,7 +345,10 @@ pub fn recovery_kit(
                 .to_owned(),
         ));
     }
-    store.confirm_recovery_key()?;
+    store.confirm_recovery_key_with(Unlock::Account(AccountCredential {
+        secret_key: &secret_key,
+        password,
+    }))?;
     Ok(Reply::new(
         "Confirmed the recovery kit. It is not shown again.\n".to_owned(),
         json!({"confirmed": true}),

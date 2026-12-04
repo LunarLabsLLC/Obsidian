@@ -1,3 +1,5 @@
+use std::io::IsTerminal;
+
 use obsidian_account::{AccountId, SecretKey};
 use obsidian_crypto::{Argon2Profile, RecoveryKey};
 use obsidian_generator::MASTER_PASSWORD_POLICY;
@@ -16,10 +18,17 @@ pub const KIT_WARNING: &str = "Keep the Secret Key and the Recovery Key offline 
 
 pub const CONFIRM_HINT: &str = "Confirm the kit with `obsidian account recovery-kit --confirm` before you link this vault; after that it is never shown again.\n";
 
+pub const KIT_ON_A_TERMINAL_ONLY: &str = "the recovery kit is printed only to a terminal, never as JSON; pass `--kit-file <path>` to save it to a file instead";
+
+pub fn on_terminal(json: bool) -> bool {
+    !json && std::io::stdout().is_terminal()
+}
+
 pub fn init(
     paths: &Paths,
     password: &str,
     kit_file: Option<&std::path::Path>,
+    json: bool,
 ) -> Result<Reply, CliError> {
     private_dir(&paths.data)?;
     if paths.store().exists() || paths.secret_key().exists() {
@@ -36,6 +45,9 @@ pub fn init(
     MASTER_PASSWORD_POLICY
         .check(password, &[])
         .map_err(|violation| CliError::Invalid(violation.to_string()))?;
+    if kit_file.is_none() && !on_terminal(json) {
+        return Err(CliError::Invalid(KIT_ON_A_TERMINAL_ONLY.to_owned()));
+    }
     let created = create(paths, password, kit_file);
     if created.is_err() {
         let _ = std::fs::remove_file(paths.store());

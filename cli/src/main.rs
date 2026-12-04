@@ -68,7 +68,7 @@ fn run(cli: &Cli) -> Result<Reply, CliError> {
     match &cli.command {
         Command::Init { kit_file } => {
             let password = new_password(cli)?;
-            commands::init::init(&paths, &password, kit_file.as_deref())
+            commands::init::init(&paths, &password, kit_file.as_deref(), cli.json)
         }
         Command::Unlock { timeout } => {
             initialised(&paths)?;
@@ -146,7 +146,7 @@ fn run(cli: &Cli) -> Result<Reply, CliError> {
             initialised(&paths)?;
             lock_agent(&paths)?;
             let password = master_password(cli)?;
-            commands::account::rotate_keys(&paths, &password, None, Some(device))
+            commands::account::rotate_keys(&paths, &password, None, Some(device), cli.json)
         }
         Command::Account(command) => {
             initialised(&paths)?;
@@ -170,6 +170,7 @@ fn run(cli: &Cli) -> Result<Reply, CliError> {
                         &password,
                         kit_file.as_deref(),
                         typed.as_deref().map(String::as_str),
+                        cli.json,
                     )
                 }
                 AccountCommand::ReplaceRecoveryKey { kit_file } => {
@@ -177,7 +178,13 @@ fn run(cli: &Cli) -> Result<Reply, CliError> {
                 }
                 AccountCommand::RotateKeys => {
                     let recovery = prompt::secret("Recovery Key: ", cli.password_stdin)?;
-                    commands::account::rotate_keys(&paths, &password, Some(&recovery), None)
+                    commands::account::rotate_keys(
+                        &paths,
+                        &password,
+                        Some(&recovery),
+                        None,
+                        cli.json,
+                    )
                 }
             }
         }

@@ -162,7 +162,7 @@ fn finish(
     recovery: &str,
     kit_file: Option<&std::path::Path>,
 ) -> Result<Reply, CliError> {
-    super::account::rotate_keys(paths, password, Some(recovery), None)?;
+    super::account::rotate_keys(paths, password, Some(recovery), None, false)?;
     let _ = std::fs::remove_file(claim_file(paths));
     let account = VaultStore::account_id(&paths.store())?.ok_or(CliError::NotInitialised)?;
     kit(
