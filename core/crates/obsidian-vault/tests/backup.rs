@@ -627,3 +627,45 @@ fn restoring_the_same_backup_after_a_key_rotation_recognises_its_vaults() {
     );
     assert_eq!(reopened.vaults().len(), restored_vaults);
 }
+
+#[test]
+fn a_backup_restores_when_its_surviving_parent_folder_was_nested_since() {
+    let directory = TempDir::new();
+    let mut store = VaultStore::create(
+        &directory.path("vault.sqlite"),
+        Protection::Password(b"master password", Argon2Profile::Constrained),
+    )
+    .unwrap();
+    let personal = store.personal_vault();
+    let work = store.create_folder(personal, "Work", None).unwrap();
+    let clients = store
+        .create_folder(personal, "Clients", Some(work))
+        .unwrap();
+    let item = added(
+        store
+            .add_item(personal, otp("Bank", "luna", SECRET))
+            .unwrap(),
+    );
+    store
+        .edit_item(personal, item, RecordEdit::Folder(Some(clients)))
+        .unwrap();
+    let bytes = store
+        .create_backup(BackupProtection::Password(b"master password"), None)
+        .unwrap();
+    let contents = open_with_password(&bytes, b"master password");
+    store.delete_folder(personal, clients).unwrap();
+    store.trash_item(personal, item).unwrap();
+    store.delete_forever(personal, item).unwrap();
+    let archive = store.create_folder(personal, "Archive", None).unwrap();
+    store.move_folder(personal, work, Some(archive)).unwrap();
+    let report = store.restore_backup(&contents).unwrap();
+    assert_eq!((report.folders_created, report.added), (1, 1));
+    let (_, restored) = store
+        .folders(personal)
+        .unwrap()
+        .into_iter()
+        .find(|(id, _)| *id == clients)
+        .unwrap();
+    assert_eq!(restored.parent(), None);
+    assert_eq!(store.restore_backup(&contents).unwrap().added, 0);
+}

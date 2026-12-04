@@ -39,6 +39,18 @@
       ],
       "matchCurrentVersion": "!/^v?0\\./",
       "automerge": true
+    },
+    {
+      "matchManagers": [
+        "custom.regex"
+      ],
+      "automerge": false
+    },
+    {
+      "matchFileNames": [
+        ".github/node/package.json"
+      ],
+      "automerge": false
     }
   ],
   "customManagers": [

@@ -139,12 +139,12 @@ pub async fn touch(app: AppHandle) -> AppResult<()> {
 
 #[tauri::command]
 pub async fn snapshot(app: AppHandle) -> AppResult<Snapshot> {
-    run(app, |_, session| session.snapshot()).await
+    observe(app, |_, session| session.snapshot()).await
 }
 
 #[tauri::command]
 pub async fn item_detail(app: AppHandle, handle: u32) -> AppResult<Detail> {
-    run(app, move |_, session| session.detail(handle)).await
+    observe(app, move |_, session| session.detail(handle)).await
 }
 
 #[tauri::command]
@@ -325,7 +325,7 @@ pub async fn sign_in(
 
 #[tauri::command]
 pub async fn sync_now(app: AppHandle) -> AppResult<Option<Synced>> {
-    run(app, |_, session| session.sync_now()).await
+    observe(app, |_, session| session.sync_now()).await
 }
 
 #[tauri::command]
