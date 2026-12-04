@@ -577,6 +577,59 @@ for (const name of browsers) {
       }
       console.log(name, "#126 steered caret", JSON.stringify({ exact, shown }));
       expect(shown).toEqual([shown[0], shown[0]]);
+      expect(shown[0]).toBe(false);
+    }, 60000);
+
+    const keys = async (page: Tab, text: string) => {
+      for (const key of text) await page.press(key);
+    };
+
+    const captured = async (page: Tab) => {
+      await page.press("Enter");
+      const prompt = await page.frame("save-prompt.html", 5000);
+      await prompt.waitForSelector("[aria-label='Show password']");
+      await prompt.click("[aria-label='Show password']");
+      const result = await prompt.evaluate<{ username: string; password: string }>(
+        "({ username: document.getElementById('username').value, password: document.getElementById('secret-password').textContent })",
+      );
+      await page.close();
+      return result;
+    };
+
+    test("#126: arrow keys, a click in the field and select-all still capture what the person typed", async () => {
+      const arrows = await driver.open(at("new.example", "/login"));
+      await sleep(800);
+      await arrows.typeInto("#u", "fx@new.example");
+      await arrows.press("Home");
+      await arrows.press("ArrowRight");
+      await keys(arrows, "i");
+      await arrows.typeInto("#p", "e2e-Fxd-pw");
+      for (let step = 0; step < 5; step++) await arrows.press("ArrowLeft");
+      await keys(arrows, "i");
+      await arrows.press("End");
+      await keys(arrows, "9");
+      expect(await values(arrows)).toEqual({ u: "fix@new.example", p: "e2e-Fixd-pw9" });
+      expect(await captured(arrows)).toEqual({ username: "fix@new.example", password: "e2e-Fixd-pw9" });
+
+      const click = await driver.open(at("new.example", "/login"));
+      await sleep(800);
+      await click.typeInto("#p", "e2e-Clck-pw");
+      const field = await click.evaluate<{ x: number; y: number }>(
+        `(() => { const r = document.getElementById("p").getBoundingClientRect(); return { x: r.x + 24, y: r.y + r.height / 2 }; })()`,
+      );
+      await click.mouseClick(field.x, field.y);
+      await keys(click, "Q");
+      const clicked = (await values(click)).p;
+      expect(clicked.length).toBe(12);
+      expect(clicked.endsWith("Q")).toBe(false);
+      expect(await captured(click)).toEqual({ username: "", password: clicked });
+
+      const again = await driver.open(at("new.example", "/login"));
+      await sleep(800);
+      await again.typeInto("#p", "wrong-pw");
+      await again.selectAll();
+      await keys(again, "e2e-Again-pw-2");
+      expect(await captured(again)).toEqual({ username: "", password: "e2e-Again-pw-2" });
     }, 60000);
   });
 }

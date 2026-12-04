@@ -132,7 +132,12 @@ let menu: {
   rect: string;
 } | null = null;
 let prompt: { element: HTMLElement; iframe: HTMLIFrameElement; token: string } | null = null;
-const typed = new WeakMap<HTMLInputElement, { value: string; secret: boolean; pasted: boolean }>();
+interface Caret {
+  start: number | null;
+  end: number | null;
+}
+const typed = new WeakMap<HTMLInputElement, { value: string; secret: boolean; pasted: boolean; caret: Caret; free: boolean }>();
+const NAVIGATION = new Set(["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End", "PageUp", "PageDown"]);
 let expected: {
   input: HTMLInputElement;
   before: string;
@@ -288,14 +293,14 @@ function fill(message: Extract<TabMessage, { kind: "fill" }>): boolean {
   let filled = false;
   if (message.username !== null && fields.username && visible(fields.username)) {
     setValue(fields.username, message.username);
-    typed.set(fields.username, { value: message.username, secret: false, pasted: false });
+    typed.set(fields.username, { value: message.username, secret: false, pasted: false, caret: selection(fields.username), free: false });
     filled = true;
   }
   if (message.password !== null) {
     const targets = message.username === null ? fields.passwords : fields.passwords.slice(0, 1);
     for (const input of targets.filter(visible)) {
       setValue(input, message.password);
-      typed.set(input, { value: message.password, secret: input.type === "password", pasted: false });
+      typed.set(input, { value: message.password, secret: input.type === "password", pasted: false, caret: selection(input), free: false });
       filled = true;
     }
   }
@@ -347,7 +352,7 @@ function resize(token: string, height: number): void {
   if (menu?.iframe === target) trackMenu();
 }
 
-function selection(input: HTMLInputElement): { start: number | null; end: number | null } {
+function selection(input: HTMLInputElement): Caret {
   try {
     return { start: input.selectionStart, end: input.selectionEnd };
   } catch {
@@ -372,10 +377,18 @@ function singleLine(text: string | undefined): string {
   return (text ?? "").replace(/[\r\n]/g, "");
 }
 
+function allowCaretMove(event: Event): void {
+  const entry = event.isTrusted && event.target instanceof HTMLInputElement ? typed.get(event.target) : undefined;
+  if (entry) entry.free = true;
+}
+
 function onTypingKey(event: KeyboardEvent): void {
   if (event.isComposing || event.key === "Process") expectInput(event, ["insertCompositionText"], null);
   else if (event.key === "Backspace" || event.key === "Delete") expectInput(event, ["delete"], "");
-  else if ([...event.key].length === 1 && !event.metaKey && !(event.ctrlKey && !event.altKey))
+  else if (NAVIGATION.has(event.key) || ((event.ctrlKey || event.metaKey) && !event.altKey && event.key.toLowerCase() === "a")) {
+    expected = null;
+    allowCaretMove(event);
+  } else if ([...event.key].length === 1 && !event.metaKey && !(event.ctrlKey && !event.altKey))
     expectInput(event, ["insertText"], event.key);
   else expected = null;
 }
@@ -413,24 +426,32 @@ function onInput(event: Event): void {
   const { inputType, data } = event as InputEvent;
   const previous = typed.get(input);
   const text = hint?.text === null ? (data ?? "") : hint?.text;
+  const fresh = hint !== null && (hint.before === "" || (hint.start === 0 && hint.end === hint.before.length));
+  const free = fresh || previous?.free === true;
+  const atEnd = hint !== null && hint.start === null && !free;
   const matches =
     hint !== null &&
     text !== undefined &&
     hint.inputTypes.some((kind) => inputType?.startsWith(kind)) &&
     (hint.text === null || hint.inputTypes[0] !== "insertText" || data === hint.text) &&
     (text === "" && hint.start === hint.end
-      ? deleted(hint.before, input.value)
+      ? atEnd
+        ? input.value.length < hint.before.length && hint.before.startsWith(input.value)
+        : deleted(hint.before, input.value)
       : hint.text === null
         ? replaced(hint.before, input.value, text, null, null)
-        : replaced(hint.before, input.value, text, hint.start, hint.end));
-  const explained = event.isTrusted && matches && (hint.before === "" || previous?.value === hint.before);
+        : atEnd
+          ? replaced(hint.before, input.value, text, hint.before.length, hint.before.length)
+          : replaced(hint.before, input.value, text, hint.start, hint.end));
+  const steady = previous?.value === hint?.before && (free || (previous?.caret.start === hint?.start && previous?.caret.end === hint?.end));
+  const explained = event.isTrusted && matches && (fresh || steady);
   if (!explained) {
     typed.delete(input);
     return;
   }
-  const secret = input.type === "password" && (hint.before === "" || previous?.secret === true);
-  const pasted = inputType.startsWith("insertFromPaste") || (hint.before !== "" && previous?.pasted === true);
-  typed.set(input, { value: input.value, secret, pasted });
+  const secret = input.type === "password" && (fresh || previous?.secret === true);
+  const pasted = inputType.startsWith("insertFromPaste") || (!fresh && previous?.pasted === true);
+  typed.set(input, { value: input.value, secret, pasted, caret: selection(input), free: false });
 }
 
 function closePrompt(): void {
@@ -459,6 +480,7 @@ function start(): void {
     true,
   );
   document.addEventListener("pointerdown", onFocus, true);
+  document.addEventListener("pointerdown", allowCaretMove, true);
   document.addEventListener("keydown", onKeydown, true);
   document.addEventListener("keydown", onTypingKey, true);
   document.addEventListener(

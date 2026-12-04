@@ -33,6 +33,7 @@ export interface Tab extends Frame {
   typeInto(selector: string, text: string): Promise<void>;
   press(key: string): Promise<void>;
   paste(): Promise<void>;
+  selectAll(): Promise<void>;
   upload(selector: string, path: string): Promise<void>;
   front(): Promise<void>;
   close(): Promise<void>;
@@ -153,6 +154,7 @@ function pwTab(page: PwPage): Tab {
     },
     press: (key) => bounded(page.keyboard.press(key), `press ${key}`),
     paste: () => bounded(page.keyboard.press("Control+V"), "paste"),
+    selectAll: () => bounded(page.keyboard.press("Control+A"), "select all"),
     upload: (selector, path) => bounded(page.setInputFiles(selector, path), "upload"),
     front: () => bounded(page.bringToFront(), "bring to front"),
     close: () => bounded(page.close(), "close page"),
@@ -195,6 +197,16 @@ function ppTab(page: PpPage): Tab {
           await page.keyboard.up("Control");
         })(),
         "paste",
+      );
+    },
+    async selectAll() {
+      await bounded(
+        (async () => {
+          await page.keyboard.down("Control");
+          await page.keyboard.press("a");
+          await page.keyboard.up("Control");
+        })(),
+        "select all",
       );
     },
     async upload(selector, path) {
