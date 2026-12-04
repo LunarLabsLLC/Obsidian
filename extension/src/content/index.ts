@@ -132,11 +132,22 @@ function onFocus(event: FocusEvent): void {
   showMarker(target);
 }
 
+const FOCUS_RETRY_MS = 150;
+
+function focusMenu(iframe: HTMLIFrameElement, from: HTMLInputElement): void {
+  iframe.focus();
+  setTimeout(() => {
+    if (document.activeElement !== from || !iframe.isConnected) return;
+    from.blur();
+    iframe.focus();
+  }, FOCUS_RETRY_MS);
+}
+
 function onKeydown(event: KeyboardEvent): void {
   if (!event.isTrusted || event.target !== field || !field) return;
   if (event.key === "ArrowDown" && !event.altKey && !event.ctrlKey && !event.metaKey) {
     event.preventDefault();
-    if (menu) menu.iframe.focus();
+    if (menu) focusMenu(menu.iframe, field);
     else void openMenu(field);
   } else if (event.key === "Escape" && menu) {
     closeMenu(false);
