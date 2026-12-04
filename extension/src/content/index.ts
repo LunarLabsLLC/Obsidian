@@ -210,7 +210,7 @@ function start(): void {
   document.addEventListener(
     "submit",
     (event) => {
-      if (event.target instanceof HTMLFormElement) capture(event.target);
+      if (event.isTrusted && event.target instanceof HTMLFormElement) capture(event.target);
     },
     true,
   );

@@ -1,5 +1,5 @@
 import type { FrameRequest, PromptView } from "../shared/messages.ts";
-import { h, icon, mark, menu, reportHeight, setSecret, tile } from "../shared/ui/ui.ts";
+import { h, icon, mark, menu, reportHeight, setSecret, tile, visibilityGate } from "../shared/ui/ui.ts";
 
 const token = location.hash.slice(1);
 const root = document.getElementById("prompt") as HTMLElement;
@@ -22,6 +22,12 @@ const openPopup = () => ask({ kind: "frame:open-popup" });
 let savedTitle = "";
 let countdown: ReturnType<typeof setInterval> | undefined;
 let shown: PromptView["state"] | undefined;
+
+const submitButtons = () => [...root.querySelectorAll<HTMLButtonElement>("form button[type=submit]")];
+const gate = visibilityGate((isArmed) => {
+  for (const button of submitButtons()) button.disabled = !isArmed;
+});
+const armed = gate.armed;
 
 function secretRow(text: string, value: string): HTMLElement {
   const id = `secret-${text.replace(/\W+/g, "-").toLowerCase()}`;
@@ -89,6 +95,7 @@ function saveBody(view: PromptView): HTMLElement {
       novalidate: true,
       onsubmit: async (event: SubmitEvent) => {
         event.preventDefault();
+        if (!armed()) return;
         savedTitle = name.value.trim() || view.host;
         await ask({ kind: "prompt:save", token, title: savedTitle, vault: vault?.id ?? "" });
       },
@@ -114,6 +121,7 @@ function updateBody(view: PromptView): HTMLElement {
       novalidate: true,
       onsubmit: async (event: SubmitEvent) => {
         event.preventDefault();
+        if (!armed()) return;
         await ask({ kind: "prompt:update", token });
       },
     },
@@ -191,7 +199,8 @@ function moreButton(view: PromptView): HTMLElement {
     },
     icon("action.more", 14),
   );
-  button.addEventListener("click", () =>
+  button.addEventListener("click", () => {
+    if (!armed()) return;
     menu(
       button,
       [
@@ -205,8 +214,8 @@ function moreButton(view: PromptView): HTMLElement {
       ],
       "Prompt options",
       "end",
-    ),
-  );
+    );
+  });
   return button;
 }
 
@@ -285,6 +294,8 @@ async function render(): Promise<void> {
     ),
     body,
   );
+  for (const button of submitButtons()) button.disabled = !armed();
+  gate.watch([...submitButtons(), ...root.querySelectorAll("[aria-label='More options']")]);
   root.setAttribute("aria-labelledby", "title");
   if (shown && shown !== view.state) root.querySelector<HTMLElement>("#title")?.focus();
   shown = view.state;

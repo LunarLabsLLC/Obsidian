@@ -36,6 +36,7 @@ async function rect(tab: Frame, selector: string) {
   );
 }
 
+const ARMED = "form button[type=submit]:not([disabled])";
 const title = (tab: Frame) => tab.evaluate<string>("document.getElementById('title')?.textContent ?? ''");
 const tooltip = (tab: Frame) => tab.evaluate<string>("chrome.action.getTitle({})");
 const clickText = (tab: Frame, selector: string, text: string) =>
@@ -434,6 +435,7 @@ for (const name of browsers) {
       await page.waitForSelector("#welcome");
       const prompt = await page.frame("save-prompt.html");
       await prompt.waitForSelector("#name");
+      await prompt.waitForSelector(ARMED);
       expect(await prompt.evaluate<string>("document.getElementById('title').textContent")).toBe("Save this login?");
       expect(await prompt.evaluate<string>("document.body.innerText")).not.toContain("e2e-New-pw-3!not-real");
       await prompt.click("button[type=submit]");
@@ -456,7 +458,7 @@ for (const name of browsers) {
       await page.click("#go");
       await page.waitForSelector("#welcome");
       const prompt = await page.frame("save-prompt.html");
-      await prompt.waitForSelector("button[type=submit]");
+      await prompt.waitForSelector(ARMED);
       expect(await prompt.evaluate<string>("document.getElementById('title').textContent")).toBe("Update saved password?");
       await prompt.click("button[type=submit]");
       await until(
@@ -477,9 +479,59 @@ for (const name of browsers) {
       await again.close();
     });
 
+    test("a script-dispatched submit event raises no save or update prompt", async () => {
+      const page = await driver.open(url("login.bank.example", "/login"));
+      await page.evaluate(
+        `(() => { document.getElementById("u").value = ${JSON.stringify(BANK.username)}; document.getElementById("p").value = "e2e-Synthetic-pw-12!"; document.querySelector("form").dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })); })()`,
+      );
+      await sleep(1500);
+      expect(
+        await page.frame("save-prompt.html", 500).then(
+          () => true,
+          () => false,
+        ),
+      ).toBe(false);
+      await page.close();
+    });
+
+    test("a save prompt hidden under page content cannot be activated", async () => {
+      const page = await driver.open(url("login.bank.example", "/login"));
+      await page.typeInto("#u", BANK.username);
+      await page.typeInto("#p", "e2e-Overlay-pw-13!");
+      await page.click("#go");
+      await page.waitForSelector("#welcome");
+      const prompt = await page.frame("save-prompt.html");
+      await prompt.waitForSelector("form button[type=submit]");
+      expect(await title(prompt)).toBe("Update saved password?");
+      await page.evaluate(
+        `(() => { const cover = document.createElement("div"); cover.popover = "manual"; cover.style.cssText = "position:fixed;inset:0;width:100vw;height:100vh;margin:0;border:0;background:#fff;pointer-events:none"; document.body.append(cover); cover.showPopover(); })()`,
+      );
+      await sleep(1200);
+      const button = await prompt.evaluate<{ x: number; y: number }>(
+        `(() => { const r = document.querySelector("form button[type=submit]").getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; })()`,
+      );
+      const width = await page.evaluate<number>("innerWidth");
+      await page.mouseClick(width - 12 - 320 + button.x, 12 + button.y);
+      await sleep(1500);
+      expect(await title(prompt)).toBe("Update saved password?");
+      await page.close();
+
+      const again = await driver.open(url("bank.example", "/login"));
+      const menu = await openInlineMenu(again, "#u");
+      await menu.click(".row");
+      expect(
+        await until(
+          () => values(again),
+          (value) => value.p !== "",
+        ),
+      ).toEqual({ u: BANK.username, p: BANK.password });
+      await again.close();
+    });
+
     test("never asking on a site stops its prompts, with Undo in the prompt and Ask again in Settings", async () => {
       const first = await submitLogin("bank-example.test", "quinn@bank-example.test", "e2e-Never-pw-7!");
       expect(await title(first.prompt)).toBe("Save this login?");
+      await first.prompt.waitForSelector(ARMED);
       await first.prompt.evaluate("document.querySelector('[aria-label=\"More options\"]').click()");
       await first.prompt.waitForSelector(".menu__item");
       expect(
@@ -498,6 +550,7 @@ for (const name of browsers) {
         () => title(first.prompt),
         (text) => text === "Save this login?",
       );
+      await first.prompt.waitForSelector(ARMED);
       await first.prompt.evaluate("document.querySelector('[aria-label=\"More options\"]').click()");
       await first.prompt.waitForSelector(".menu__item");
       await first.prompt.evaluate("document.querySelector('.menu__item').click()");

@@ -242,6 +242,53 @@ export function reportHeight(): void {
   new ResizeObserver(() => parent.postMessage({ obsidianFrameHeight: document.body.offsetHeight }, "*")).observe(document.body);
 }
 
+const ARM_DELAY_MS = 400;
+
+type VisibilityEntry = IntersectionObserverEntry & { isVisible?: boolean };
+
+export interface VisibilityGate {
+  watch(targets: Element[]): void;
+  armed(): boolean;
+}
+
+export function visibilityGate(onChange: (armed: boolean) => void): VisibilityGate {
+  const seen = new Map<Element, boolean>();
+  let visibleSince = 0;
+  let armed = false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const update = () => {
+    clearTimeout(timer);
+    const allSeen = seen.size > 0 && [...seen.values()].every(Boolean);
+    if (!allSeen) visibleSince = 0;
+    else if (visibleSince === 0) visibleSince = performance.now();
+    const waiting = visibleSince === 0 ? ARM_DELAY_MS : visibleSince + ARM_DELAY_MS - performance.now();
+    const next = allSeen && waiting <= 0;
+    if (allSeen && !next) timer = setTimeout(update, waiting + 1);
+    if (next === armed) return;
+    armed = next;
+    onChange(armed);
+  };
+  const observer = new IntersectionObserver(
+    (entries) => {
+      for (const entry of entries) seen.set(entry.target, entry.isIntersecting && (entry as VisibilityEntry).isVisible !== false);
+      update();
+    },
+    { threshold: [1], trackVisibility: true, delay: 100 } as IntersectionObserverInit,
+  );
+  return {
+    watch(targets) {
+      observer.disconnect();
+      seen.clear();
+      for (const target of targets) {
+        seen.set(target, false);
+        observer.observe(target);
+      }
+      update();
+    },
+    armed: () => armed,
+  };
+}
+
 export function dialog(title: string, body: Node, actions: Node[]): HTMLDialogElement {
   const id = `dialog-${Math.random().toString(36).slice(2)}`;
   const el = h(
