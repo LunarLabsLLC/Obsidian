@@ -538,7 +538,7 @@ for (const name of browsers) {
       await again.close();
     });
 
-    test("the inline menu fills nothing while page content covers it", async () => {
+    test("a covered inline menu fills nothing where the browser can detect the cover, and arms by delay where it cannot", async () => {
       const page = await driver.open(url("login.bank.example", "/login"));
       await page.evaluate(
         `(() => { const cover = document.createElement("div"); cover.popover = "manual"; cover.style.cssText = "position:fixed;inset:0;width:100vw;height:100vh;margin:0;border:0;background:#fff;pointer-events:none"; document.body.append(cover); cover.showPopover(); document.getElementById("p").focus(); })()`,
@@ -547,6 +547,13 @@ for (const name of browsers) {
       const menu = await page.frame("inline-menu.html");
       await menu.waitForSelector(".row");
       await sleep(1000);
+      const occlusionDetection = await menu.evaluate<boolean>(`"isVisible" in IntersectionObserverEntry.prototype`);
+      if (!occlusionDetection) {
+        expect(await menu.evaluate<string>("document.getElementById('menu').dataset.armed")).toBe("true");
+        await page.close();
+        return;
+      }
+      expect(await menu.evaluate<string>("document.getElementById('menu').dataset.armed")).toBe("false");
       await page.press("Enter");
       await sleep(500);
       await page.press("ArrowDown");

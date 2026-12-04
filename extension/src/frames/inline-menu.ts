@@ -13,6 +13,7 @@ const gate = visibilityGate((armed) => {
   root.dataset.armed = String(armed);
 });
 const armed = gate.armed;
+root.dataset.armed = "false";
 
 const close = (refocus: boolean) => ask({ kind: "menu:close", token, refocus });
 const openPopup = () => ask({ kind: "frame:open-popup" });
