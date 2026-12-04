@@ -730,6 +730,10 @@ impl VaultStore {
         self.fresh_identity(registry, via)
     }
 
+    pub(crate) fn is_synced(&self) -> bool {
+        !self.registry.is_local() && self.account.slots.contains_key(SYNC_SLOT)
+    }
+
     pub fn syncs_registry(&self) -> Result<bool, VaultError> {
         Ok(self.linked_server().is_some() && db::slot(&self.connection, SYNC_SLOT)?.is_some())
     }
@@ -2741,6 +2745,9 @@ impl VaultStore {
         hlc: Hlc,
         entry: &Record,
     ) -> Result<(), VaultError> {
+        if !self.is_synced() {
+            return Ok(());
+        }
         let previous = self.staged_outbox(staged, vault).items.get(&item).cloned();
         let (base, local) = match previous {
             Some(slot) => {
@@ -2775,6 +2782,9 @@ impl VaultStore {
         vault: VaultId,
         item: ItemId,
     ) -> Result<(), VaultError> {
+        if !self.is_synced() {
+            return Ok(());
+        }
         let existing = self.staged_outbox(staged, vault).items.get(&item).cloned();
         let base = match existing {
             Some(slot) => match slot.base {
@@ -3727,11 +3737,51 @@ mod tests {
         assert!(newest_device_hlc(&store, vault) > rename_hlc);
     }
 
+    fn synced(store: &mut VaultStore) {
+        let key = SigningKey::generate().unwrap();
+        store
+            .pin_server("https://example.test", key.verifying_key())
+            .unwrap();
+        let mut state = store.sync_checkpoint().unwrap();
+        let receipt = crate::Receipt::sign(
+            &key,
+            "https://example.test",
+            state.account(),
+            state.device(),
+            [0; crate::JTI_LEN],
+            unix_now_ms().unwrap(),
+            state.registry_head(),
+            Vec::new(),
+        )
+        .unwrap()
+        .to_cbor();
+        store
+            .persist_sync(&mut state, &receipt, SyncScope::Registration)
+            .unwrap();
+    }
+
+    #[test]
+    fn a_never_synced_store_stages_no_outbox_and_keeps_accepting_edits() {
+        let fixture = fixture();
+        let mut store = VaultStore::create(&fixture.path, password()).unwrap();
+        let vault = store.personal_vault();
+        let item = added(&mut store, vault);
+        store
+            .edit_item(vault, item, RecordEdit::Tags(vec!["Local".to_owned()]))
+            .unwrap();
+        store.rename_vault(vault, "Renamed").unwrap();
+        store.trash_item(vault, item).unwrap();
+        store.delete_forever(vault, item).unwrap();
+        assert!(!store.is_synced());
+        assert!(store.outbox.values().all(|outbox| outbox.items.is_empty()));
+    }
+
     #[test]
     fn the_outbox_survives_unlock_and_a_future_remote_clock_does_not_win() {
         let fixture = fixture();
         let mut store = VaultStore::create(&fixture.path, password()).unwrap();
         let vault = store.personal_vault();
+        synced(&mut store);
         let item = store
             .add_item(
                 vault,
@@ -3739,7 +3789,7 @@ mod tests {
             )
             .unwrap();
         store.rename_vault(vault, "Renamed").unwrap();
-        let authenticated = 1_700_000_000_000;
+        let authenticated = store.authenticated_time().unwrap_or(1_700_000_000_000) + 1_000;
         store.note_authenticated_time(authenticated).unwrap();
         store.note_authenticated_time(authenticated - 1).unwrap();
         assert_eq!(store.authenticated_time(), Some(authenticated));
@@ -3781,6 +3831,7 @@ mod tests {
         let fixture = fixture();
         let mut store = VaultStore::create(&fixture.path, password()).unwrap();
         let vault = store.personal_vault();
+        synced(&mut store);
         let item = added(&mut store, vault);
         let before = live_of(&store, vault, item);
         assert!(store.outbox[&vault].items[&item].base.is_none());
@@ -3816,6 +3867,7 @@ mod tests {
         let fixture = fixture();
         let mut store = VaultStore::create(&fixture.path, password()).unwrap();
         let vault = store.personal_vault();
+        synced(&mut store);
         let item = added(&mut store, vault);
         let before = live_of(&store, vault, item);
         store.trash_item(vault, item).unwrap();
@@ -3848,6 +3900,7 @@ mod tests {
         let fixture = fixture();
         let mut store = VaultStore::create(&fixture.path, password()).unwrap();
         let vault = store.personal_vault();
+        synced(&mut store);
         let item = added(&mut store, vault);
         let written = put_hlc(&store, vault, item);
         assert!(written.ms() > 1_700_000_000_000);
@@ -4062,6 +4115,7 @@ mod tests {
         let fixture = fixture();
         let mut store = VaultStore::create(&fixture.path, password()).unwrap();
         let vault = store.personal_vault();
+        synced(&mut store);
         let secret = "JBSWY3DPEHPK3PXP".repeat(12);
         let batch = |start, end| {
             (start..end)
