@@ -16,6 +16,12 @@ pub struct Quota {
     pub limit: usize,
 }
 
+pub fn account_quota(scope: &[u8], account: [u8; 16], limit: usize) -> Quota {
+    let mut owner = scope.to_vec();
+    owner.extend_from_slice(&account);
+    Quota { owner, limit }
+}
+
 struct Entry<V> {
     serial: u64,
     expires: Instant,

@@ -17,8 +17,9 @@ use super::proof::SyncPrincipal;
 use super::receipt::{cbor, require_cbor, require_empty, route_id};
 use crate::AppState;
 use crate::audit::Event;
+use crate::auth::pending::{Rejected, account_quota};
 use crate::auth::proof::PROOF_HEADER;
-use crate::state::{PendingEnrolment, now_ms, now_secs};
+use crate::state::{PENDING_ENROLMENTS_PER_ACCOUNT, PendingEnrolment, now_ms, now_secs};
 use crate::store::accounts;
 use crate::store::recovery::{self as db, StoredClaim};
 use crate::store::sync::{self as sync_db, SyncAccountId};
@@ -284,9 +285,16 @@ pub async fn release(
                 session: SessionKey::from_bytes(*session),
                 account: owner,
             },
-            &[],
+            &[account_quota(
+                b"enrolment",
+                owner.0,
+                PENDING_ENROLMENTS_PER_ACCOUNT,
+            )],
         )
-        .map_err(|_| SyncFailure::busy())?;
+        .map_err(|rejected| match rejected {
+            Rejected::OverQuota => SyncFailure::rate_limited(),
+            Rejected::Duplicate | Rejected::Full => SyncFailure::busy(),
+        })?;
     let body = RecoveryRelease {
         login,
         session,

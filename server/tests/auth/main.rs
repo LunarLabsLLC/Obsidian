@@ -10,7 +10,8 @@ use common::{
     sign_up, sqlite_server, sqlite_url, start,
 };
 use obsidian_account::{
-    AccountId, CredentialChange, DeviceKind, LoginClient, RegistrationClient, RootKeySlot,
+    AccountId, CredentialChange, CredentialSetup, DeviceKind, LoginClient, RegistrationClient,
+    RootKeySlot,
 };
 use obsidian_crypto::{SigningKey, random_bytes};
 use obsidian_server::SignupMode;
@@ -21,7 +22,8 @@ use obsidian_server::api::wire::{
 };
 use obsidian_server::audit::verify_chain;
 use obsidian_server::state::{
-    LOGIN_ATTEMPTS_PER_MINUTE, LOGIN_STARTS_PER_SOURCE_PER_MINUTE, REPLAYS_PER_DEVICE,
+    LOGIN_ATTEMPTS_PER_MINUTE, LOGIN_STARTS_PER_SOURCE_PER_MINUTE, PENDING_ENROLMENTS_PER_ACCOUNT,
+    PENDING_SIGNUPS_PER_NETWORK, REPLAYS_PER_DEVICE,
 };
 use obsidian_sync::HttpMethod;
 use serde_bytes::{ByteArray, ByteBuf};
@@ -585,6 +587,89 @@ async fn one_source_cannot_crowd_out_other_logins() {
 
     log_in(&server, &account, "2001:db8:0:1::1").await;
     log_in(&server, &account, "198.51.100.9").await;
+}
+
+async fn register_start_from(server: &TestServer, client_ip: &str) -> common::Reply {
+    let (_, request) = CredentialSetup::with_new_secret_key(common::PASSWORD).unwrap();
+    server
+        .post(
+            "/v1/auth/opaque/register/start",
+            client_ip,
+            &RegisterStartRequest {
+                email: None,
+                account: None,
+                request: ByteBuf::from(request),
+            },
+        )
+        .await
+}
+
+#[tokio::test]
+async fn one_source_cannot_crowd_out_other_sign_ups() {
+    let server = sqlite_server().await;
+    for n in 0..PENDING_SIGNUPS_PER_NETWORK {
+        let reply = register_start_from(&server, &format!("2001:db8:1:{n:x}::1")).await;
+        assert_eq!(reply.status, StatusCode::OK);
+    }
+    let over = register_start_from(&server, "2001:db8:1:ffff::1").await;
+    assert_eq!(over.status, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(over.error(), "rate-limited");
+
+    let other_v4 = register_start_from(&server, "203.0.113.50").await;
+    let other_v6 = register_start_from(&server, "2a00:1450::9").await;
+    assert_eq!(other_v4.status, StatusCode::OK);
+    assert_eq!(other_v6.status, StatusCode::OK);
+}
+
+async fn log_in_without_enrolling(
+    server: &TestServer,
+    account: &Account,
+    client_ip: &str,
+) -> common::Reply {
+    let (client, request) = LoginClient::start(&account.secret_key, common::PASSWORD).unwrap();
+    let started = server
+        .post(
+            "/v1/auth/opaque/login/start",
+            client_ip,
+            &LoginStartRequest {
+                account: ByteArray::new(account.id.0),
+                request: ByteBuf::from(request),
+            },
+        )
+        .await;
+    assert_eq!(started.status, StatusCode::OK);
+    let started: LoginStartResponse = started.decode();
+    let profile = obsidian_crypto::Argon2Profile::from_name(&started.profile).unwrap();
+    let outcome = client
+        .finish(account.id, profile, &started.response)
+        .unwrap();
+    server
+        .post(
+            "/v1/auth/opaque/login/finish",
+            client_ip,
+            &LoginFinishRequest {
+                login: started.login,
+                finalization: ByteBuf::from(outcome.finalization),
+            },
+        )
+        .await
+}
+
+#[tokio::test]
+async fn one_account_cannot_fill_enrolments() {
+    let server = sqlite_server().await;
+    let noisy = sign_up(&server, CLIENT_IP).await;
+    let quiet = sign_up(&server, "198.51.100.8").await;
+    for n in 0..PENDING_ENROLMENTS_PER_ACCOUNT {
+        let reply =
+            log_in_without_enrolling(&server, &noisy, &format!("203.0.113.{}", n + 1)).await;
+        assert_eq!(reply.status, StatusCode::OK);
+    }
+    let over = log_in_without_enrolling(&server, &noisy, "203.0.113.200").await;
+    assert_eq!(over.status, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(over.error(), "rate-limited");
+
+    log_in(&server, &quiet, "198.51.100.9").await;
 }
 
 async fn enrolled_device(server: &TestServer) -> (Account, SigningKey, [u8; 16]) {
