@@ -146,8 +146,18 @@ fn stored_rows(h: &Harness, query: &'static str, vault: VaultId) -> i64 {
 
 #[test]
 fn a_deleted_vault_releases_its_quota() {
-    let h = Harness::sqlite();
-    let (mut session, mut a, mut b) = two_devices(&h);
+    deleted_vault_releases_its_quota(&Harness::sqlite());
+}
+
+#[test]
+fn a_deleted_vault_releases_its_quota_on_postgres() {
+    if let Some(h) = Harness::postgres() {
+        deleted_vault_releases_its_quota(&h);
+    }
+}
+
+fn deleted_vault_releases_its_quota(h: &Harness) {
+    let (mut session, mut a, mut b) = two_devices(h);
     let work = work_vault(&mut session, &mut a, &mut b);
     add(&mut a, work, "work-canary");
     sync(&mut session, &mut a).unwrap();
@@ -177,7 +187,7 @@ fn a_deleted_vault_releases_its_quota() {
     assert_eq!(used, live);
     assert_eq!(
         stored_rows(
-            &h,
+            h,
             "SELECT CAST(COUNT(*) AS BIGINT) FROM sync_commits WHERE vault_id = $1",
             work
         ),
@@ -185,7 +195,7 @@ fn a_deleted_vault_releases_its_quota() {
     );
     assert_eq!(
         stored_rows(
-            &h,
+            h,
             "SELECT CAST(COUNT(*) AS BIGINT) FROM sync_records WHERE vault_id = $1",
             work
         ),
@@ -193,7 +203,7 @@ fn a_deleted_vault_releases_its_quota() {
     );
     assert_eq!(
         stored_rows(
-            &h,
+            h,
             "SELECT CAST(COUNT(*) AS BIGINT) FROM sync_vaults WHERE vault_id = $1 AND deleted_at IS NOT NULL",
             work
         ),
