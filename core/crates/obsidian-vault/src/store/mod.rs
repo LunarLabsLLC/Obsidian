@@ -3510,6 +3510,9 @@ fn password_identity_slot(
 mod receiver_tests;
 
 #[cfg(test)]
+mod rebase_folder_tests;
+
+#[cfg(test)]
 mod strength_tests;
 
 #[cfg(test)]
