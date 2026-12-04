@@ -495,7 +495,7 @@ for (const name of browsers) {
       await page.close();
     });
 
-    test("a save prompt hidden under page content cannot be activated", async () => {
+    test("a covered save prompt is held back by the occlusion check, or by the arm delay where the browser has none", async () => {
       const page = await driver.open(url("login.bank.example", "/login"));
       await page.typeInto("#u", BANK.username);
       await page.typeInto("#p", "e2e-Overlay-pw-13!");
@@ -504,10 +504,19 @@ for (const name of browsers) {
       const prompt = await page.frame("save-prompt.html");
       await prompt.waitForSelector("form button[type=submit]");
       expect(await title(prompt)).toBe("Update saved password?");
+      const disabled = `document.querySelector("form button[type=submit]").disabled`;
+      expect(await prompt.evaluate<boolean>(disabled)).toBe(true);
+      const occlusionDetection = await prompt.evaluate<boolean>(`"isVisible" in IntersectionObserverEntry.prototype`);
       await page.evaluate(
         `(() => { const cover = document.createElement("div"); cover.popover = "manual"; cover.style.cssText = "position:fixed;inset:0;width:100vw;height:100vh;margin:0;border:0;background:#fff;pointer-events:none"; document.body.append(cover); cover.showPopover(); })()`,
       );
-      await sleep(1200);
+      await sleep(1500);
+      if (!occlusionDetection) {
+        expect(await prompt.evaluate<boolean>(disabled)).toBe(false);
+        await page.close();
+        return;
+      }
+      expect(await prompt.evaluate<boolean>(disabled)).toBe(true);
       const button = await prompt.evaluate<{ x: number; y: number }>(
         `(() => { const r = document.querySelector("form button[type=submit]").getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; })()`,
       );

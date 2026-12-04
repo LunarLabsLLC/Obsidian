@@ -246,12 +246,18 @@ const ARM_DELAY_MS = 400;
 
 type VisibilityEntry = IntersectionObserverEntry & { isVisible?: boolean };
 
+export const hasOcclusionDetection = (): boolean => "isVisible" in IntersectionObserverEntry.prototype;
+
+const seenInViewport = (entry: IntersectionObserverEntry, occlusionDetection: boolean): boolean =>
+  entry.isIntersecting && (!occlusionDetection || (entry as VisibilityEntry).isVisible === true);
+
 export interface VisibilityGate {
   watch(targets: Element[]): void;
   armed(): boolean;
 }
 
 export function visibilityGate(onChange: (armed: boolean) => void): VisibilityGate {
+  const occlusionDetection = hasOcclusionDetection();
   const seen = new Map<Element, boolean>();
   let visibleSince = 0;
   let armed = false;
@@ -270,10 +276,10 @@ export function visibilityGate(onChange: (armed: boolean) => void): VisibilityGa
   };
   const observer = new IntersectionObserver(
     (entries) => {
-      for (const entry of entries) seen.set(entry.target, entry.isIntersecting && (entry as VisibilityEntry).isVisible !== false);
+      for (const entry of entries) seen.set(entry.target, seenInViewport(entry, occlusionDetection));
       update();
     },
-    { threshold: [1], trackVisibility: true, delay: 100 } as IntersectionObserverInit,
+    { threshold: [1], trackVisibility: occlusionDetection, delay: 100 } as IntersectionObserverInit,
   );
   return {
     watch(targets) {
