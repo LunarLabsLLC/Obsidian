@@ -1528,6 +1528,32 @@ fn fixture(name: &str) -> String {
 }
 
 #[test]
+fn the_agent_returns_replies_larger_than_one_mebibyte() {
+    let home = Home::new();
+    home.init();
+    let items = (0..6000)
+        .map(|index| {
+            format!(
+                r#"{{"type":2,"name":"bulk item {index} {}","notes":"synthetic"}}"#,
+                "x".repeat(120)
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(",");
+    let source = home.root.join("bulk.json");
+    std::fs::write(
+        &source,
+        format!(r#"{{"encrypted":false,"folders":[],"items":[{items}]}}"#),
+    )
+    .unwrap();
+    home.with_password(&["import", source.to_str().unwrap()], "");
+    let direct = home.with_password(&["--json", "item", "list"], "");
+    assert!(direct.len() > 1024 * 1024);
+    home.with_password(&["unlock", "--timeout", "60"], "");
+    assert_eq!(home.ok(&["--json", "item", "list"], ""), direct);
+}
+
+#[test]
 fn an_import_previews_skips_duplicates_and_lands_every_item() {
     let home = Home::new();
     home.init();
