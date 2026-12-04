@@ -1,13 +1,15 @@
 use std::collections::BTreeMap;
 
 use obsidian_vault::{ID_LEN, SyncScope, SyncSigner, SyncState, VaultId, VaultStore};
+use percent_encoding::utf8_percent_encode;
 
 use crate::{
     AccountCreateRequest, AccountCreateResponse, CommitWriteRequest, CommitWriteResponse,
     CommitsReadResponse, EpochBlobResponse, HeadRef, HeadsResponse, HttpMethod, JTI_LEN,
     MAX_COMMIT_REQUEST_LEN, MAX_RECORDS_PER_VAULT, RegistryResponse, RequestProof, ServerReceipt,
     SnapshotPageResponse, SyncError, SyncErrorBody, SyncErrorCode, UploadChunkRequest,
-    UploadCreateResponse, WireRecord, WireRecordState, counter_drift, validate_server_url,
+    UploadCreateResponse, WireRecord, WireRecordState, counter_drift, pairing_session::QUERY_VALUE,
+    validate_server_url,
 };
 
 const UPLOAD_CHUNK_BUDGET: usize = MAX_COMMIT_REQUEST_LEN - 4096;
@@ -757,7 +759,8 @@ impl Pull<'_> {
             Some(paged) => {
                 let mut path = format!("/vaults/{}/snapshot", vault_path(vault));
                 if let Some(page) = &paged.next_page {
-                    path.push_str(&format!("?page={page}"));
+                    path.push_str("?page=");
+                    path.push_str(&utf8_percent_encode(page, QUERY_VALUE).to_string());
                 }
                 (
                     Operation::ReadSnapshot(vault, paged.snapshot.is_none()),
