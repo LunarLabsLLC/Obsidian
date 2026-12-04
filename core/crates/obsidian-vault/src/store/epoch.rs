@@ -763,6 +763,10 @@ impl VaultStore {
         let public = keyring.recovery.map(|recovery| recovery.seal);
         let displayed = pending.pending_recovery.is_none()
             && (self.recovery_displayed || public != self.recovery_public);
+        let kept = match public == self.recovery_public {
+            true => self.pending_recovery_key()?,
+            false => None,
+        };
         let recovery = EpochRecovery {
             blob: pending.recovery,
             displayed,
@@ -770,8 +774,14 @@ impl VaultStore {
             backup_auth: keyring.backup_auth(),
         };
         self.write_epoch_slots(seals, &fresh, (&next, epoch), recovery)?;
-        if let Some(sealed) = &pending.pending_recovery {
-            db::put_slot(connection, RECOVERY_PENDING_SLOT, sealed)?;
+        match (&pending.pending_recovery, kept) {
+            (Some(sealed), _) => db::put_slot(connection, RECOVERY_PENDING_SLOT, sealed)?,
+            (None, Some(kept)) => db::put_slot(
+                connection,
+                RECOVERY_PENDING_SLOT,
+                &sealed_pending_recovery(&next, &kept)?,
+            )?,
+            (None, None) => {}
         }
         db::delete_slot(connection, ROTATION_BLOBS_SLOT)?;
         db::delete_slot(connection, PENDING_ROTATION_SLOT)?;

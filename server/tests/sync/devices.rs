@@ -355,3 +355,47 @@ fn a_second_revocation_while_a_key_waits_replaces_it() {
         .unwrap();
     assert!(a.store.pending_recovery_key().unwrap().is_none());
 }
+
+#[test]
+fn a_key_rotation_keeps_a_waiting_revocation_key() {
+    let h = Harness::sqlite();
+    let (mut session, mut a, mut b, c) = three_devices(&h);
+    revoke(&mut session, &mut a, c.store.device_id());
+    let waiting = a.store.pending_recovery_key().unwrap().unwrap();
+    let epoch = a.store.epoch();
+    session
+        .rotate_keys(
+            &mut a.client,
+            &mut a.store,
+            Rotation {
+                recovery: RotationRecovery::Entered(&waiting),
+                device_key: None,
+                password: Some(RotationPassword::Account(credential())),
+            },
+            None,
+            None,
+        )
+        .unwrap();
+    assert_eq!(a.store.epoch(), epoch + 1);
+    assert!(
+        a.store
+            .pending_recovery_key()
+            .unwrap()
+            .is_some_and(|kept| kept.recovery_id() == waiting.recovery_id())
+    );
+    assert!(!a.store.recovery_key_displayed());
+    assert_eq!(a.store.require_confirmed_recovery_key(), Ok(()));
+    add_entry(&mut a, "after-rotation@example.com", "JBSWY3DPEHPK3PXP");
+    sync(&mut session, &mut a).unwrap();
+    sync(&mut session, &mut b).unwrap();
+    assert_eq!(snapshot(&a), snapshot(&b));
+    reopen(&mut a);
+    a.store
+        .confirm_recovery_key_with(Unlock::Account(credential()))
+        .unwrap();
+    assert!(a.store.recovery_key_displayed());
+    assert_eq!(
+        a.store.reauthenticate(Unlock::RecoveryKey(&waiting)),
+        Ok(())
+    );
+}

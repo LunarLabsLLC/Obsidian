@@ -852,6 +852,10 @@ impl VaultStore {
             db::put_registry(connection, seq, entry)?;
         }
         let heads = self.rekey_vaults(&registry, &fresh, &next, epoch, seals.argon2)?;
+        let kept = match replacement {
+            None => self.pending_recovery_key()?,
+            Some(_) => None,
+        };
         self.write_epoch_slots(
             seals,
             &fresh,
@@ -863,7 +867,11 @@ impl VaultStore {
                 backup_auth: keyring.backup_auth(),
             },
         )?;
-        if let (Some(_), Some(recovery_key)) = (intent, replacement) {
+        let held = match (intent, replacement) {
+            (Some(_), Some(recovery_key)) => Some(recovery_key),
+            _ => kept.as_ref(),
+        };
+        if let Some(recovery_key) = held {
             db::put_slot(
                 connection,
                 RECOVERY_PENDING_SLOT,
@@ -1793,11 +1801,18 @@ mod tests {
         assert!(store.pending_recovery_key().unwrap().unwrap().encode() == second.encode());
         assert!(store.reauthenticate(Unlock::RecoveryKey(&first)).is_err());
         store
+            .rotate_keys(rotation(Kind::Both, &key, &second))
+            .unwrap();
+        assert_eq!(store.epoch(), 3);
+        assert!(store.pending_recovery_key().unwrap().unwrap().encode() == second.encode());
+        assert!(!store.recovery_key_displayed());
+        assert_eq!(store.require_confirmed_recovery_key(), Ok(()));
+        assert!(store.sync_state().is_ok());
+        store
             .confirm_recovery_key_with(Unlock::Password(PASSWORD))
             .unwrap();
         assert!(store.recovery_key_displayed());
         assert!(store.pending_recovery_key().unwrap().is_none());
-        assert_eq!(store.epoch(), 2);
         assert_eq!(store.active_devices(), [store.device_id()]);
         let after = store
             .create_backup(crate::BackupProtection::RecoveryKey, None)
@@ -1818,7 +1833,7 @@ mod tests {
         }
         let mut recovered =
             VaultStore::unlock(&fixture.path, Unlock::RecoveryKey(&second)).unwrap();
-        assert_eq!(recovered.epoch(), 2);
+        assert_eq!(recovered.epoch(), 3);
         recovered.create_vault("After recovery").unwrap();
     }
 
