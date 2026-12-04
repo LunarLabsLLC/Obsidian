@@ -432,6 +432,75 @@ fn the_agent_serves_commands_until_locked_and_writes_nothing_readable() {
     assert!(home.ok(&["lock"], "").contains("Not unlocked"));
 }
 
+fn revealed_password(home: &Home, id: &str) -> serde_json::Value {
+    let fields = home.json(&["item", "get", id, "--reveal"], "");
+    fields["fields"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|field| field["name"] == "password")
+        .unwrap()["value"]
+        .clone()
+}
+
+#[test]
+fn password_stdin_reads_the_same_lines_with_and_without_the_agent() {
+    let home = Home::new();
+    home.init();
+    home.ok(
+        &["--password-stdin", "unlock", "--timeout", "60"],
+        &format!("{PASSWORD}\n"),
+    );
+    let added = home.json(
+        &[
+            "--password-stdin",
+            "item",
+            "add",
+            "--title",
+            TITLE,
+            "--password",
+        ],
+        &format!("{PASSWORD}\n{ITEM_PASSWORD}\n"),
+    );
+    assert_eq!(
+        revealed_password(&home, added["id"].as_str().unwrap()),
+        ITEM_PASSWORD
+    );
+    let export = home.run_in(
+        &home.root,
+        &["--password-stdin", "export", "--out", "vault.obsidian"],
+        &format!("{PASSWORD}\n{EXPORT_PASSWORD}\n"),
+        &[],
+    );
+    assert!(
+        export.status.success(),
+        "{}",
+        String::from_utf8_lossy(&export.stderr)
+    );
+    let other = Home::new();
+    other.init();
+    let file = home.root.join("vault.obsidian");
+    let wrong = other.run(
+        &["--password-stdin", "import", file.to_str().unwrap()],
+        &format!("{PASSWORD}\n{PASSWORD}\n"),
+    );
+    assert!(String::from_utf8_lossy(&wrong.stderr).contains("password does not open"));
+    other.ok(
+        &["--password-stdin", "unlock", "--timeout", "60"],
+        &format!("{PASSWORD}\n"),
+    );
+    let imported = other.run(
+        &["--password-stdin", "import", file.to_str().unwrap()],
+        &format!("{PASSWORD}\n{EXPORT_PASSWORD}\n"),
+    );
+    assert!(
+        imported.status.success(),
+        "{}",
+        String::from_utf8_lossy(&imported.stderr)
+    );
+    assert_eq!(titles(&other), vec![TITLE.to_owned()]);
+}
+
 #[test]
 fn an_idle_agent_locks_itself() {
     let home = Home::new();
