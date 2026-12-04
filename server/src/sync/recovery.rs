@@ -16,8 +16,10 @@ use super::error::SyncFailure;
 use super::proof::SyncPrincipal;
 use super::receipt::{cbor, require_cbor, require_empty, route_id};
 use crate::AppState;
+use crate::api::client_ip::ClientIp;
 use crate::audit::Event;
-use crate::auth::pending::{Rejected, account_quota};
+use crate::auth::opaque::session_quotas;
+use crate::auth::pending::Rejected;
 use crate::auth::proof::PROOF_HEADER;
 use crate::state::{PENDING_ENROLMENTS_PER_ACCOUNT, PendingEnrolment, now_ms, now_secs};
 use crate::store::accounts;
@@ -227,6 +229,7 @@ pub async fn cancel(
 
 pub async fn release(
     State(state): State<AppState>,
+    ClientIp(ip): ClientIp,
     method: Method,
     Path(id): Path<String>,
     RawQuery(query): RawQuery,
@@ -285,11 +288,7 @@ pub async fn release(
                 session: SessionKey::from_bytes(*session),
                 account: owner,
             },
-            &[account_quota(
-                b"enrolment",
-                owner.0,
-                PENDING_ENROLMENTS_PER_ACCOUNT,
-            )],
+            &session_quotas(b"enrolment", owner, PENDING_ENROLMENTS_PER_ACCOUNT, ip),
         )
         .map_err(|rejected| match rejected {
             Rejected::OverQuota => SyncFailure::rate_limited(),

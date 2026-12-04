@@ -23,7 +23,7 @@ use obsidian_server::api::wire::{
 use obsidian_server::audit::verify_chain;
 use obsidian_server::state::{
     LOGIN_ATTEMPTS_PER_MINUTE, LOGIN_STARTS_PER_SOURCE_PER_MINUTE, PENDING_ENROLMENTS_PER_ACCOUNT,
-    PENDING_SIGNUPS_PER_NETWORK, REPLAYS_PER_DEVICE,
+    PENDING_LOGINS_PER_ADDRESS, PENDING_SIGNUPS_PER_NETWORK, REPLAYS_PER_DEVICE,
 };
 use obsidian_sync::HttpMethod;
 use serde_bytes::{ByteArray, ByteBuf};
@@ -624,13 +624,14 @@ async fn one_source_cannot_crowd_out_other_sign_ups() {
 async fn log_in_without_enrolling(
     server: &TestServer,
     account: &Account,
-    client_ip: &str,
+    start_ip: &str,
+    finish_ip: &str,
 ) -> common::Reply {
     let (client, request) = LoginClient::start(&account.secret_key, common::PASSWORD).unwrap();
     let started = server
         .post(
             "/v1/auth/opaque/login/start",
-            client_ip,
+            start_ip,
             &LoginStartRequest {
                 account: ByteArray::new(account.id.0),
                 request: ByteBuf::from(request),
@@ -646,7 +647,7 @@ async fn log_in_without_enrolling(
     server
         .post(
             "/v1/auth/opaque/login/finish",
-            client_ip,
+            finish_ip,
             &LoginFinishRequest {
                 login: started.login,
                 finalization: ByteBuf::from(outcome.finalization),
@@ -661,15 +662,37 @@ async fn one_account_cannot_fill_enrolments() {
     let noisy = sign_up(&server, CLIENT_IP).await;
     let quiet = sign_up(&server, "198.51.100.8").await;
     for n in 0..PENDING_ENROLMENTS_PER_ACCOUNT {
-        let reply =
-            log_in_without_enrolling(&server, &noisy, &format!("203.0.113.{}", n + 1)).await;
+        let ip = format!("203.0.113.{}", n + 1);
+        let reply = log_in_without_enrolling(&server, &noisy, &ip, &ip).await;
         assert_eq!(reply.status, StatusCode::OK);
     }
-    let over = log_in_without_enrolling(&server, &noisy, "203.0.113.200").await;
+    let over = log_in_without_enrolling(&server, &noisy, "203.0.113.200", "203.0.113.200").await;
     assert_eq!(over.status, StatusCode::TOO_MANY_REQUESTS);
     assert_eq!(over.error(), "rate-limited");
 
     log_in(&server, &quiet, "198.51.100.9").await;
+}
+
+#[tokio::test]
+async fn one_source_cannot_fill_enrolments_with_many_accounts() {
+    let server = sqlite_server().await;
+    let accounts = PENDING_LOGINS_PER_ADDRESS.div_ceil(PENDING_ENROLMENTS_PER_ACCOUNT);
+    let mut started = 0;
+    for n in 0..accounts {
+        let account = sign_up(&server, &format!("198.18.{n}.1")).await;
+        for _ in 0..PENDING_ENROLMENTS_PER_ACCOUNT {
+            let start_ip = format!("2001:db8:{started:x}::1");
+            let reply = log_in_without_enrolling(&server, &account, &start_ip, CLIENT_IP).await;
+            assert_eq!(reply.status, StatusCode::OK);
+            started += 1;
+        }
+    }
+    let fresh = sign_up(&server, "198.18.255.1").await;
+    let over = log_in_without_enrolling(&server, &fresh, "2001:db8:ffff::1", CLIENT_IP).await;
+    assert_eq!(over.status, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(over.error(), "rate-limited");
+
+    log_in(&server, &fresh, "198.51.100.9").await;
 }
 
 async fn enrolled_device(server: &TestServer) -> (Account, SigningKey, [u8; 16]) {

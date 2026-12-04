@@ -22,7 +22,7 @@ use crate::api::wire::{
     RegisterStartResponse, SignInIdentityRequest,
 };
 use crate::audit::Event;
-use crate::auth::pending::{Rejected, account_quota};
+use crate::auth::pending::{Quota, Rejected, account_quota};
 use crate::config::SignupMode;
 use crate::state::{
     PENDING_CREDENTIAL_CHANGES_PER_ACCOUNT, PENDING_ENROLMENTS_PER_ACCOUNT,
@@ -81,6 +81,22 @@ pub async fn register_start(
         account: ByteArray::new(account.0),
         response: ByteBuf::from(response),
     }))
+}
+
+pub fn session_quotas(
+    scope: &[u8],
+    account: AccountId,
+    per_account: usize,
+    ip: IpAddr,
+) -> Vec<Quota> {
+    let mut quotas = source_quotas(
+        scope,
+        ip,
+        PENDING_LOGINS_PER_ADDRESS,
+        PENDING_LOGINS_PER_NETWORK,
+    );
+    quotas.push(account_quota(scope, account.0, per_account));
+    quotas
 }
 
 fn pending_rejection(rejected: Rejected) -> ApiError {
@@ -210,6 +226,7 @@ pub async fn login_start(
 
 pub async fn login_finish(
     State(state): State<AppState>,
+    ClientIp(ip): ClientIp,
     Cbor(body): Cbor<LoginFinishRequest>,
 ) -> Result<Cbor<LoginFinishResponse>, ApiError> {
     let login = body.login.into_array();
@@ -232,11 +249,7 @@ pub async fn login_finish(
         .insert(
             login,
             PendingEnrolment { session, account },
-            &[account_quota(
-                b"enrolment",
-                account.0,
-                PENDING_ENROLMENTS_PER_ACCOUNT,
-            )],
+            &session_quotas(b"enrolment", account, PENDING_ENROLMENTS_PER_ACCOUNT, ip),
         )
         .map_err(pending_rejection)?;
     let mut ledger = state.ledger().await?;
@@ -253,6 +266,7 @@ pub async fn login_finish(
 
 pub async fn credential_change_start(
     State(state): State<AppState>,
+    ClientIp(ip): ClientIp,
     Cbor(body): Cbor<CredentialChangeStartRequest>,
 ) -> Result<Cbor<CredentialChangeStartResponse>, ApiError> {
     let login = body.login.into_array();
@@ -270,11 +284,12 @@ pub async fn credential_change_start(
         .insert(
             login,
             pending,
-            &[account_quota(
+            &session_quotas(
                 b"credential-change",
-                account.0,
+                account,
                 PENDING_CREDENTIAL_CHANGES_PER_ACCOUNT,
-            )],
+                ip,
+            ),
         )
         .map_err(pending_rejection)?;
     Ok(Cbor(CredentialChangeStartResponse {
