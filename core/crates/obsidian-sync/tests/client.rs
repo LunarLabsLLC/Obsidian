@@ -1,9 +1,9 @@
 use obsidian_crypto::{Argon2Profile, SigningKey, SymmetricKey, random_bytes};
 use obsidian_sync::{
     AccountCreateRequest, AccountCreateResponse, Client, CommitWriteRequest, CommitWriteResponse,
-    CommitsReadResponse, CounterDrift, HeadRef, HeadsResponse, HttpMethod, PushOutcome,
-    ReceiptVault, RegistryResponse, RequestProof, RequestStamp, ServerReceipt, SyncError,
-    SyncErrorBody, VaultHead, WireRecordState,
+    CommitsReadResponse, CounterDrift, HeadRef, HeadsResponse, HttpMethod, MAX_COMMIT_REQUEST_LEN,
+    PushOutcome, ReceiptVault, RegistryResponse, RequestProof, RequestStamp, ServerReceipt,
+    SnapshotPageResponse, SyncError, SyncErrorBody, VaultHead, WireRecordState,
 };
 use obsidian_vault::{Protection, Unlock, VaultError, VaultId, VaultStore};
 use std::collections::BTreeMap;
@@ -1082,4 +1082,125 @@ fn a_paged_pull_refuses_a_signed_head_far_beyond_the_pinned_one() {
     let mut pull = client.begin_pull(&store, &request, &heads).unwrap();
     let read = pull.vault(&signer, vault, server.stamp()).unwrap().unwrap();
     assert_eq!(pull.page_vault(&read), Err(SyncError::TooLarge));
+}
+
+#[test]
+fn a_paged_pull_accepts_a_history_gap_up_to_the_commit_limit() {
+    let (_dir, store, mut client, mut server, vault) = fixture();
+    let previous = head(&client, vault);
+    let registry = client.state().registry_head();
+    let signer = store.sync_signer().unwrap();
+    for (gap, outcome) in [(100_000, Ok(true)), (100_001, Err(SyncError::TooLarge))] {
+        let request = client.heads(&signer, server.stamp()).unwrap();
+        let heads = server.heads(
+            &client,
+            registry,
+            vec![ReceiptVault {
+                seq: previous.seq + gap,
+                hash: [0x99; 32],
+                ..previous.clone()
+            }],
+        );
+        let mut pull = client.begin_pull(&store, &request, &heads).unwrap();
+        let read = pull.vault(&signer, vault, server.stamp()).unwrap().unwrap();
+        assert_eq!(pull.page_vault(&read), outcome);
+    }
+}
+
+#[test]
+fn a_paged_pull_refuses_history_beyond_the_byte_limit() {
+    let (_dir, store, mut client, mut server, vault) = fixture();
+    let previous = head(&client, vault);
+    let registry = client.state().registry_head();
+    let signer = store.sync_signer().unwrap();
+    let request = client.heads(&signer, server.stamp()).unwrap();
+    let heads = server.heads(
+        &client,
+        registry,
+        vec![ReceiptVault {
+            seq: previous.seq + 64,
+            hash: [0x99; 32],
+            ..previous.clone()
+        }],
+    );
+    let mut pull = client.begin_pull(&store, &request, &heads).unwrap();
+    let read = pull.vault(&signer, vault, server.stamp()).unwrap().unwrap();
+    assert!(pull.page_vault(&read).unwrap());
+    let response = CommitsReadResponse {
+        commits: vec![vec![0x42; MAX_COMMIT_REQUEST_LEN - 64]],
+        records: Vec::new(),
+        receipt: None,
+    }
+    .to_cbor()
+    .unwrap();
+    let mut accepted = 0;
+    let refused = loop {
+        let history = pull.vault(&signer, vault, server.stamp()).unwrap().unwrap();
+        match pull.accept_vault(&history, &response) {
+            Ok(()) => accepted += 1,
+            Err(error) => break error,
+        }
+    };
+    assert_eq!(refused, SyncError::TooLarge);
+    assert_eq!(accepted, 32);
+}
+
+#[test]
+fn a_paged_pull_of_a_real_commit_completes_within_the_limits() {
+    let (_dir, mut store, mut client, mut server, vault) = fixture();
+    let previous = head(&client, vault);
+    let registry = client.state().registry_head();
+    store.create_folder(vault, "Next", None).unwrap();
+    let local = store.sync_state().unwrap();
+    let (commit, records) = local.vault_snapshot(vault).unwrap();
+    let (seq, hash, counter) = local.vault_head(vault).unwrap();
+    let target = ReceiptVault {
+        vault,
+        seq,
+        hash,
+        counter,
+    };
+    assert_eq!(seq, previous.seq + 1);
+    let signer = store.sync_signer().unwrap();
+    let request = client.heads(&signer, server.stamp()).unwrap();
+    let heads = server.heads(&client, registry, vec![target.clone()]);
+    let mut pull = client.begin_pull(&store, &request, &heads).unwrap();
+    let read = pull.vault(&signer, vault, server.stamp()).unwrap().unwrap();
+    assert!(pull.page_vault(&read).unwrap());
+    let history = pull.vault(&signer, vault, server.stamp()).unwrap().unwrap();
+    let response = CommitsReadResponse {
+        commits: vec![commit.clone()],
+        records: Vec::new(),
+        receipt: None,
+    }
+    .to_cbor()
+    .unwrap();
+    pull.accept_vault(&history, &response).unwrap();
+    let stamp = server.stamp();
+    let snapshot = pull.vault(&signer, vault, stamp).unwrap().unwrap();
+    let response = SnapshotPageResponse {
+        commit,
+        records,
+        next_page: None,
+        receipt: ServerReceipt::sign(
+            &server.key,
+            SERVER,
+            local.account(),
+            local.device(),
+            stamp.jti,
+            200_000,
+            registry,
+            vec![target],
+        )
+        .unwrap()
+        .to_cbor(),
+    }
+    .to_cbor()
+    .unwrap();
+    pull.accept_vault(&snapshot, &response).unwrap();
+    assert!(
+        pull.vault(&signer, vault, server.stamp())
+            .unwrap()
+            .is_none()
+    );
 }
