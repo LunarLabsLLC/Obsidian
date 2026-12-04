@@ -9,7 +9,7 @@ use crate::{
     Client, ClientRequest, CommitsReadResponse, EpochRotation, HttpMethod, IdentityRotation,
     PendingPairing, PushOutcome, RegistryResponse, RequestProof, RequestStamp, ServerReceipt,
     SnapshotPageResponse, SyncError, SyncErrorBody, SyncErrorCode, VaultCreate, VaultRemoval,
-    VerifiedPairing,
+    VerifiedPairing, buffer_history, ensure_history_span, ensure_snapshot_capacity,
 };
 
 pub const PROOF_HEADER: &str = "obsidian-proof";
@@ -177,6 +177,7 @@ impl<T: Transport> Session<T> {
                 )?;
                 let receipt = ServerReceipt::from_cbor(&page.receipt)?;
                 bootstrap.verify_snapshot_receipt(&proof, &receipt)?;
+                ensure_snapshot_capacity(records.len(), page.records.len())?;
                 records.extend(page.records);
                 match page.next_page {
                     Some(next) => token = Some(next),
@@ -189,6 +190,7 @@ impl<T: Transport> Session<T> {
                 .find(|head| head.vault == pin.vault)
                 .ok_or(SyncError::MissingVault)?
                 .seq;
+            ensure_history_span(head.saturating_add(1))?;
             let mut history: Vec<Vec<u8>> = Vec::new();
             while history.last() != Some(&commit) {
                 if history.len() as u64 > head {
@@ -202,7 +204,7 @@ impl<T: Transport> Session<T> {
                 if page.commits.is_empty() {
                     return Err(SyncError::StaleResponse.into());
                 }
-                history.extend(page.commits);
+                buffer_history(&mut history, page.commits, head.saturating_add(1))?;
             }
             bootstrap.receive_snapshot(pin.vault, &history, records, receipt)?;
         }

@@ -12,7 +12,7 @@ use super::lenient::Lenient;
 use super::{bounded, json_error, text};
 use crate::builder::{Builder, Collector};
 use crate::otp::Names;
-use crate::text::non_empty;
+use crate::text::{non_empty, printable};
 use crate::{Format, Import, ImportError, Lost, MAX_DATA_LEN, SkipReason};
 
 const DATA_JSON: &str = "Proton Pass/data.json";
@@ -156,7 +156,7 @@ fn collect(text: &str, format: Format) -> Result<Import, ImportError> {
                 continue;
             }
             let Some(kind) = kind(data, item) else {
-                collector.skip(name, SkipReason::UnsupportedType(data.kind.clone()))?;
+                collector.skip(name, SkipReason::UnsupportedType(printable(&data.kind)))?;
                 continue;
             };
             let mut builder = Builder::new(kind.clone(), name);

@@ -26,6 +26,7 @@ pub(crate) struct AccountState {
     pub(crate) slots: BTreeMap<String, Hash>,
     pub(crate) stale: BTreeSet<DeviceId>,
     pub(crate) password_reentry: bool,
+    pub(crate) restored: BTreeMap<VaultId, VaultId>,
     pub(crate) server: String,
     pub(crate) receipt_key: Option<VerifyingKey>,
 }
@@ -80,6 +81,7 @@ impl AccountState {
             slots: BTreeMap::new(),
             stale: BTreeSet::new(),
             password_reentry: false,
+            restored: BTreeMap::new(),
             server: LOCAL_SERVER.to_owned(),
             receipt_key: None,
         };
@@ -119,6 +121,16 @@ impl AccountState {
             .map(|device| DeviceId(device.into_array()))
             .collect();
         state.password_reentry = contents.password_reentry;
+        state.restored = contents
+            .restored
+            .iter()
+            .map(|pair| {
+                (
+                    VaultId(pair.backup.into_array()),
+                    VaultId(pair.target.into_array()),
+                )
+            })
+            .collect();
         if state.contents() != plaintext.as_bytes() {
             return Err(VaultError::NonCanonical);
         }
@@ -166,6 +178,14 @@ impl AccountState {
                 hash: ByteArray::new(self.registry.1),
             },
             password_reentry: self.password_reentry,
+            restored: self
+                .restored
+                .iter()
+                .map(|(backup, target)| WireRestored {
+                    backup: ByteArray::new(backup.0),
+                    target: ByteArray::new(target.0),
+                })
+                .collect(),
         })
     }
 
@@ -332,6 +352,14 @@ struct WireContents {
     receipt_key: Option<ByteArray<PUBLIC_KEY_LEN>>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     password_reentry: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    restored: Vec<WireRestored>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct WireRestored {
+    backup: ByteArray<ID_LEN>,
+    target: ByteArray<ID_LEN>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -501,12 +529,14 @@ mod tests {
             slots: BTreeMap::from([("password".to_owned(), [4; KEY_LEN])]),
             stale: BTreeSet::new(),
             password_reentry: false,
+            restored: BTreeMap::new(),
             server: LOCAL_SERVER.to_owned(),
             receipt_key: None,
         };
         let with_fallback = AccountState {
             stale: BTreeSet::from([DeviceId([6; ID_LEN]), DeviceId([7; ID_LEN])]),
             password_reentry: true,
+            restored: BTreeMap::from([(VaultId([8; ID_LEN]), VaultId([9; ID_LEN]))]),
             ..state.clone()
         };
         let sealed = with_fallback.seal(&user_key, store).unwrap();
