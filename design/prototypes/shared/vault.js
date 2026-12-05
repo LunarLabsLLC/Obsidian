@@ -330,6 +330,7 @@
             h('span', { class: 'stack stack--4' },
               h('span', null, h('strong', { text: `${D.account.server} is in maintenance.` }), web ? ' You can read your vault. Nothing can be saved until it ends.' : ' You can read and sync down. Changes you make stay on this device and are sent when it ends.'),
               h('span', { class: 'c-secondary', text: `From the server's admin: “${S.maintenance}”` }))),
+          opts.notices?.(),
           h('div', { class: 'input-box' }, icon('action.search'), searchInput, clear, hint),
           h('div', { class: 'list-pane__filters' },
             h('button', { type: 'button', class: 'btn btn--quiet', 'aria-haspopup': 'menu', 'aria-expanded': 'false', onclick: event => typeMenu(event.currentTarget) }, icon('action.filter', 14), S.type ? D.types[S.type].label : 'All types'),

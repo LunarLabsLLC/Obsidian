@@ -7,6 +7,7 @@ if [ -S /var/run/docker.sock ]; then
 fi
 home=/tmp/ci-home
 mkdir -p "$home"
+getent passwd 1000 >/dev/null || useradd --uid 1000 --no-create-home --home-dir "$home" ci
 chown -R 1000:1000 /w "$home"
 for dir in "${CARGO_HOME:-}" "${RUSTUP_HOME:-}"; do
   [ -n "$dir" ] && [ -d "$dir" ] && chown -R 1000:1000 "$dir"

@@ -18,6 +18,7 @@ struct Synced {
 struct Folders {
     id: VaultId,
     entry: ItemId,
+    spare: ItemId,
     work: ItemId,
     play: ItemId,
     solo: ItemId,
@@ -59,6 +60,9 @@ fn synced(path: &std::path::Path) -> (Synced, Folders) {
     let entry = store
         .add_item(id, Item::new(ItemKind::Login, "One").unwrap())
         .unwrap();
+    let spare = store
+        .add_item(id, Item::new(ItemKind::Login, "Spare").unwrap())
+        .unwrap();
     let work = store.create_folder(id, "Work", None).unwrap();
     let play = store.create_folder(id, "Play", None).unwrap();
     let solo = store.create_folder(id, "Solo", None).unwrap();
@@ -90,6 +94,7 @@ fn synced(path: &std::path::Path) -> (Synced, Folders) {
         Folders {
             id,
             entry,
+            spare,
             work,
             play,
             solo,
@@ -329,4 +334,98 @@ fn a_folder_created_under_a_folder_nested_remotely_does_not_become_a_third_level
                 .unwrap()
         },
     );
+}
+
+#[test]
+fn a_peer_favourite_toggle_that_changes_nothing_does_not_revive_an_item_deleted_offline() {
+    let fixture = fixture();
+    let (mut synced, ctx) = synced(&fixture.path);
+    let id = ctx.id;
+    synced.store.trash_item(id, ctx.spare).unwrap();
+    synced.store.delete_forever(id, ctx.spare).unwrap();
+    pause();
+    synced.remote.set_favourite(id, ctx.spare, true).unwrap();
+    synced.remote.set_favourite(id, ctx.spare, false).unwrap();
+    assert_eq!(pull(&mut synced, id, 0), Ok(()));
+    assert!(synced.store.item(id, ctx.spare).is_err());
+    reopen(&mut synced, &fixture.path);
+    assert!(synced.store.item(id, ctx.spare).is_err());
+}
+
+#[test]
+fn an_offline_trash_survives_a_later_peer_tag_edit_of_the_item() {
+    let fixture = fixture();
+    let (mut synced, ctx) = synced(&fixture.path);
+    let id = ctx.id;
+    synced.store.trash_item(id, ctx.entry).unwrap();
+    pause();
+    synced
+        .remote
+        .edit_item(id, ctx.entry, RecordEdit::Tags(vec!["peer".into()]))
+        .unwrap();
+    assert_eq!(pull(&mut synced, id, 0), Ok(()));
+    let record = synced.store.item(id, ctx.entry).unwrap();
+    assert_eq!(record.tags(), &["peer"]);
+    assert!(record.trashed().is_some());
+}
+
+#[test]
+fn an_offline_folder_move_and_favourite_survive_a_later_peer_tag_edit() {
+    let fixture = fixture();
+    let (mut synced, ctx) = synced(&fixture.path);
+    let id = ctx.id;
+    synced
+        .store
+        .edit_item(id, ctx.entry, RecordEdit::Folder(Some(ctx.work)))
+        .unwrap();
+    synced.store.set_favourite(id, ctx.entry, true).unwrap();
+    pause();
+    synced
+        .remote
+        .edit_item(id, ctx.entry, RecordEdit::Tags(vec!["peer".into()]))
+        .unwrap();
+    assert_eq!(pull(&mut synced, id, 0), Ok(()));
+    let record = synced.store.item(id, ctx.entry).unwrap();
+    assert_eq!(record.tags(), &["peer"]);
+    assert_eq!(record.folder(), Some(ctx.work));
+    assert!(record.favourite().is_some());
+}
+
+fn titled(label: &str) -> RecordEdit {
+    RecordEdit::Item(Item::new(ItemKind::Login, label).unwrap())
+}
+
+#[test]
+fn a_peer_revert_after_a_rebase_without_a_push_is_not_undone_by_the_next_pull() {
+    let fixture = fixture();
+    let (mut synced, ctx) = synced(&fixture.path);
+    let id = ctx.id;
+    synced.store.set_favourite(id, ctx.entry, true).unwrap();
+    pause();
+    synced
+        .remote
+        .edit_item(id, ctx.entry, titled("Typo"))
+        .unwrap();
+    synced
+        .remote
+        .edit_item(id, ctx.entry, RecordEdit::Tags(vec!["x".into()]))
+        .unwrap();
+    assert_eq!(pull(&mut synced, id, 0), Ok(()));
+    let record = synced.store.item(id, ctx.entry).unwrap();
+    assert_eq!(record.item().title(), "Typo");
+    assert!(record.favourite().is_some());
+    pause();
+    synced
+        .remote
+        .edit_item(id, ctx.entry, titled("One"))
+        .unwrap();
+    synced
+        .remote
+        .edit_item(id, ctx.entry, RecordEdit::Tags(Vec::new()))
+        .unwrap();
+    assert_eq!(pull(&mut synced, id, 1), Ok(()));
+    let record = synced.store.item(id, ctx.entry).unwrap();
+    assert_eq!(record.item().title(), "One");
+    assert!(record.tags().is_empty());
+    assert!(record.favourite().is_some());
 }

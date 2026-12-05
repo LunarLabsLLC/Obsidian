@@ -295,7 +295,7 @@ impl VaultStore {
         device: DeviceId,
         credential: Unlock<'_>,
         rotation: Rotation<'_>,
-    ) -> Result<(), VaultError> {
+    ) -> Result<RecoveryKey, VaultError> {
         if device == self.device || self.registry.active(device).is_none() {
             return Err(VaultError::NotFound);
         }
@@ -304,7 +304,8 @@ impl VaultStore {
             Unlock::Device(_) | Unlock::Password(_) | Unlock::Account(_) => None,
         };
         self.reauthenticated(credential)?;
-        self.rotate_with(&rotation, Some(device), signer, |_| Ok(()))
+        self.rotate_with(&rotation, Some(device), signer, |_| Ok(()))?;
+        self.pending_recovery_key()?.ok_or(VaultError::Tampered)
     }
 
     pub fn sync_ready(&self) -> Result<(), VaultError> {
@@ -540,6 +541,9 @@ impl VaultStore {
         recovery_signed: bool,
         new_password: bool,
     ) -> Result<(), VaultError> {
+        if revoke.is_some() && matches!(recovery, RotationRecovery::Replace(_)) {
+            return Err(VaultError::InvalidField);
+        }
         let mut changes = Vec::new();
         if let Some(device) = revoke {
             changes.push(self.reseal_change(device)?);
@@ -557,7 +561,7 @@ impl VaultStore {
         match recovery {
             RotationRecovery::Entered(recovery_key) => self.check_entered(recovery_key)?,
             RotationRecovery::Replace(_) => {}
-            RotationRecovery::None if self.registry.recovery().is_some() => {
+            RotationRecovery::None if revoke.is_none() && self.registry.recovery().is_some() => {
                 return Err(VaultError::CredentialRequired);
             }
             RotationRecovery::None => {}
@@ -615,6 +619,16 @@ impl VaultStore {
         if let Some(error) = self.read_only {
             return Err(error);
         }
+        if replacement.is_some() && db::slot(&self.connection, PENDING_REVOKE_SLOT)?.is_some() {
+            return Err(VaultError::InvalidField);
+        }
+        let generated = match replacement {
+            None if db::slot(&self.connection, PENDING_REVOKE_SLOT)?.is_some() => {
+                Some(RecoveryKey::generate()?)
+            }
+            _ => None,
+        };
+        let replacement = replacement.or(generated.as_ref());
         self.install_epoch(|store| {
             let state = store.write_epoch(seals, recovery_signer, replacement, &BTreeSet::new())?;
             interrupt(Stage::Written)?;
@@ -678,7 +692,10 @@ impl VaultStore {
             .map(|bytes| RevokeIntent::from_cbor(&bytes))
             .transpose()?;
         if intent.is_some_and(|intent| intent.recovery) && recovery_signer.is_none()
-            || plan.reason == Reason::ReplaceRecoveryKey && replacement.is_none()
+            || matches!(
+                plan.reason,
+                Reason::ReplaceRecoveryKey | Reason::RevokeDevice
+            ) && replacement.is_none()
         {
             return Err(VaultError::CredentialRequired);
         }
@@ -763,22 +780,8 @@ impl VaultStore {
                 Signer::Device(self.device),
                 &[&self.signer, &signing],
             )?);
-            let ring = self.keyring.with_recovery(
-                Some(RecoveryPublic {
-                    seal: public.clone(),
-                    sign: signing.verifying_key(),
-                }),
-                Some(crate::backup::derive_backup_auth(recovery_key)),
-            )?;
-            entries.push(registry.append(
-                EntryKind::Keyring {
-                    keyring: ring.seal(&self.user_key, account, registry.epoch())?,
-                },
-                Signer::Device(self.device),
-                &[&self.signer],
-            )?);
             recovery_public = Some(public);
-            recovery_displayed = true;
+            recovery_displayed = intent.is_none();
         }
         if let Some(error) = self.read_only {
             return Err(error);
@@ -858,6 +861,10 @@ impl VaultStore {
             db::put_registry(connection, seq, entry)?;
         }
         let heads = self.rekey_vaults(&registry, &fresh, &next, epoch, seals.argon2)?;
+        let kept = match replacement {
+            None => self.pending_recovery_key()?,
+            Some(_) => None,
+        };
         self.write_epoch_slots(
             seals,
             &fresh,
@@ -869,6 +876,17 @@ impl VaultStore {
                 backup_auth: keyring.backup_auth(),
             },
         )?;
+        let held = match (intent, replacement) {
+            (Some(_), Some(recovery_key)) => Some(recovery_key),
+            _ => kept.as_ref(),
+        };
+        if let Some(recovery_key) = held {
+            db::put_slot(
+                connection,
+                RECOVERY_PENDING_SLOT,
+                &super::sealed_pending_recovery(&next, recovery_key)?,
+            )?;
+        }
         if blobs.is_empty() {
             db::delete_slot(connection, ROTATION_BLOBS_SLOT)?;
         } else {
@@ -1709,48 +1727,307 @@ mod tests {
     }
 
     #[test]
-    fn revoking_a_device_rotates_keys_and_the_recovery_key_still_recovers() {
+    fn revoking_a_device_replaces_the_recovery_key_and_holds_it_until_confirmed() {
+        let key = FixedKey::fixed();
+        let fixture = fixture();
+        let (mut store, recovery_key) = seeded(&fixture.path, Kind::Both, &key);
+        let paired = add_devices(&mut store, 2);
+        let made_by_the_app = RecoveryKey::generate().unwrap();
+        let wrong = RecoveryKey::generate().unwrap();
+        for (device, credential, rotation) in [
+            (
+                store.device_id(),
+                Unlock::Device(&key),
+                rotation(Kind::Both, &key, &recovery_key),
+            ),
+            (
+                paired[0],
+                Unlock::RecoveryKey(&wrong),
+                rotation(Kind::Both, &key, &recovery_key),
+            ),
+            (
+                paired[0],
+                Unlock::Device(&key),
+                Rotation {
+                    recovery: RotationRecovery::Replace(&made_by_the_app),
+                    ..rotation(Kind::Both, &key, &recovery_key)
+                },
+            ),
+        ] {
+            assert!(store.revoke_device(device, credential, rotation).is_err());
+            assert!(!store.revocation_unfinished().unwrap());
+            assert!(!store.rotation_pending().unwrap());
+            assert!(store.pending_recovery_key().unwrap().is_none());
+        }
+        assert_eq!(store.epoch(), 0);
+        assert_eq!(store.active_devices().len(), 3);
+        let before = store
+            .create_backup(crate::BackupProtection::RecoveryKey, None)
+            .unwrap();
+        let first = store
+            .revoke_device(
+                paired[0],
+                Unlock::Device(&key),
+                rotation(Kind::Both, &key, &recovery_key),
+            )
+            .unwrap();
+        assert!(first.encode() != recovery_key.encode());
+        assert!(first.encode() != made_by_the_app.encode());
+        assert!(store.pending_recovery_key().unwrap().unwrap().encode() == first.encode());
+        assert!(!store.recovery_key_displayed());
+        assert!(!store.revocation_unfinished().unwrap());
+        assert_eq!(store.require_confirmed_recovery_key(), Ok(()));
+        assert_eq!(
+            store.discard_pending_recovery_key(),
+            Err(VaultError::RecoveryKeyUnconfirmed)
+        );
+        assert_eq!(
+            store.confirm_recovery_key(),
+            Err(VaultError::CredentialRequired)
+        );
+        assert_eq!(
+            store.confirm_recovery_key_with(Unlock::Device(&key)),
+            Err(VaultError::CredentialRequired)
+        );
+        assert_eq!(
+            store.confirm_recovery_key_with(Unlock::RecoveryKey(&first)),
+            Err(VaultError::CredentialRequired)
+        );
+        assert!(
+            store
+                .confirm_recovery_key_with(Unlock::Password(b"not the master password"))
+                .is_err()
+        );
+        assert!(store.pending_recovery_key().unwrap().unwrap().encode() == first.encode());
+        let second = store
+            .revoke_device(
+                paired[1],
+                Unlock::Device(&key),
+                rotation(Kind::Both, &key, &first),
+            )
+            .unwrap();
+        assert!(second.encode() != first.encode());
+        assert!(store.pending_recovery_key().unwrap().unwrap().encode() == second.encode());
+        assert!(store.reauthenticate(Unlock::RecoveryKey(&first)).is_err());
+        store
+            .rotate_keys(rotation(Kind::Both, &key, &second))
+            .unwrap();
+        assert_eq!(store.epoch(), 3);
+        assert!(store.pending_recovery_key().unwrap().unwrap().encode() == second.encode());
+        assert!(!store.recovery_key_displayed());
+        assert_eq!(store.require_confirmed_recovery_key(), Ok(()));
+        assert!(store.sync_state().is_ok());
+        store
+            .confirm_recovery_key_with(Unlock::Password(PASSWORD))
+            .unwrap();
+        assert!(store.recovery_key_displayed());
+        assert!(store.pending_recovery_key().unwrap().is_none());
+        assert_eq!(store.active_devices(), [store.device_id()]);
+        let after = store
+            .create_backup(crate::BackupProtection::RecoveryKey, None)
+            .unwrap();
+        drop(store);
+        let open = |backup: &[u8], key: &RecoveryKey| {
+            crate::BackupFile::from_bytes(backup)
+                .unwrap()
+                .open(crate::BackupUnlock::RecoveryKey(key))
+                .is_ok()
+        };
+        assert!(open(&before, &recovery_key));
+        assert!(!open(&before, &second));
+        assert!(open(&after, &second));
+        assert!(!open(&after, &recovery_key));
+        for old in [&recovery_key, &first] {
+            assert!(VaultStore::unlock(&fixture.path, Unlock::RecoveryKey(old)).is_err());
+        }
+        let mut recovered =
+            VaultStore::unlock(&fixture.path, Unlock::RecoveryKey(&second)).unwrap();
+        assert_eq!(recovered.epoch(), 3);
+        recovered.create_vault("After recovery").unwrap();
+    }
+
+    #[test]
+    fn resuming_a_revocation_refuses_a_caller_made_recovery_key() {
+        let key = FixedKey::fixed();
+        let fixture = fixture();
+        let (mut store, recovery_key) = seeded(&fixture.path, Kind::Both, &key);
+        let paired = add_devices(&mut store, 1)[0];
+        assert_eq!(
+            store
+                .rotate_with(
+                    &rotation(Kind::Both, &key, &recovery_key),
+                    Some(paired),
+                    None,
+                    |stage| match stage {
+                        Stage::Prepared => Err(VaultError::Storage),
+                        Stage::Written => Ok(()),
+                    },
+                )
+                .err(),
+            Some(VaultError::Storage)
+        );
+        let made_by_the_app = RecoveryKey::generate().unwrap();
+        assert_eq!(
+            store
+                .resume_with_keys(
+                    Some(&key),
+                    Some(RotationPassword::Current(PASSWORD)),
+                    None,
+                    Some(&made_by_the_app),
+                )
+                .err(),
+            Some(VaultError::InvalidField)
+        );
+        assert!(store.revocation_unfinished().unwrap());
+        assert!(store.active_devices().contains(&paired));
+        store
+            .resume_with_keys(
+                Some(&key),
+                Some(RotationPassword::Current(PASSWORD)),
+                None,
+                None,
+            )
+            .unwrap();
+        assert!(!store.active_devices().contains(&paired));
+        let replacement = store.pending_recovery_key().unwrap().unwrap();
+        assert!(replacement.encode() != made_by_the_app.encode());
+        assert!(VaultStore::unlock(&fixture.path, Unlock::RecoveryKey(&made_by_the_app)).is_err());
+    }
+
+    fn readable_recovery(
+        user_key: &SymmetricKey,
+        account: AccountId,
+        last_epoch: u64,
+        entries: &[Vec<u8>],
+    ) -> Vec<(SealingPublicKey, Zeroizing<[u8; obsidian_crypto::KEY_LEN]>)> {
+        entries
+            .iter()
+            .filter_map(
+                |bytes| match crate::registry::Entry::from_cbor(bytes).unwrap().kind {
+                    EntryKind::Keyring { keyring } | EntryKind::Epoch { keyring, .. } => {
+                        Some(keyring)
+                    }
+                    _ => None,
+                },
+            )
+            .flat_map(|keyring| {
+                (0..=last_epoch)
+                    .filter_map(move |epoch| Keyring::open(user_key, account, epoch, &keyring).ok())
+            })
+            .filter_map(|ring| {
+                let auth = ring.backup_auth()?;
+                Some((ring.recovery?.seal, auth))
+            })
+            .collect()
+    }
+
+    fn planted_backup(path: &std::path::Path) -> Zeroizing<Vec<u8>> {
+        let mut attacker = VaultStore::create(
+            path,
+            Protection::Password(PASSWORD, Argon2Profile::Constrained),
+        )
+        .unwrap();
+        let planted = attacker.personal_vault();
+        let otp = obsidian_otp::OtpUri::parse(
+            "otpauth://totp/Planted:luna?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&issuer=Planted",
+        )
+        .unwrap();
+        attacker
+            .add_item(planted, crate::otp_item(&otp).unwrap())
+            .unwrap();
+        crate::BackupFile::from_bytes(
+            &attacker
+                .create_backup(crate::BackupProtection::Password(PASSWORD), None)
+                .unwrap(),
+        )
+        .unwrap()
+        .open(crate::BackupUnlock::Password(PASSWORD))
+        .unwrap()
+        .to_cbor()
+        .unwrap()
+    }
+
+    #[test]
+    fn a_revoked_device_cannot_forge_a_backup_that_restores_with_the_new_recovery_key() {
+        let key = FixedKey::fixed();
+        let (victim, attacker) = (fixture(), fixture());
+        let (mut store, recovery_key) = seeded(&victim.path, Kind::Device, &key);
+        let paired = add_devices(&mut store, 1)[0];
+        let before = victim.directory.join("before-revocation.sqlite");
+        std::fs::copy(&victim.path, &before).unwrap();
+        let replacement = store
+            .revoke_device(
+                paired,
+                Unlock::Device(&key),
+                Rotation {
+                    recovery: RotationRecovery::None,
+                    ..rotation(Kind::Device, &key, &recovery_key)
+                },
+            )
+            .unwrap();
+        let revoked = VaultStore::unlock(&before, Unlock::Device(&key)).unwrap();
+        let new_auth = store.backup_auth().unwrap();
+        let readable = readable_recovery(
+            &revoked.user_key,
+            store.registry.account(),
+            store.epoch(),
+            &db::registry(&store.connection).unwrap(),
+        );
+        assert!(!readable.is_empty());
+        assert!(
+            readable
+                .iter()
+                .all(|(_, auth)| auth.as_slice() != new_auth.as_slice())
+        );
+        let plaintext = planted_backup(&attacker.path);
+        let items = snapshot(&store);
+        for (public, auth) in &readable {
+            let forged = crate::BackupFile::seal(
+                &plaintext,
+                Some(public),
+                None,
+                crate::store::unix_now(),
+                Some(auth),
+            )
+            .unwrap()
+            .to_bytes();
+            let restored = crate::BackupFile::from_bytes(&forged)
+                .unwrap()
+                .open(crate::BackupUnlock::RecoveryKey(&replacement))
+                .and_then(|contents| store.restore_backup(&contents));
+            assert!(restored.is_err());
+        }
+        assert_eq!(snapshot(&store), items);
+    }
+
+    #[test]
+    fn a_linked_revocation_stages_no_keyring_the_old_user_key_opens() {
         let key = FixedKey::fixed();
         let fixture = fixture();
         let (mut store, recovery_key) = seeded(&fixture.path, Kind::Device, &key);
-        let paired = add_devices(&mut store, 2);
-        assert_eq!(
-            store
-                .revoke_device(
-                    store.device_id(),
-                    Unlock::Device(&key),
-                    rotation(Kind::Device, &key, &recovery_key)
-                )
-                .err(),
-            Some(VaultError::NotFound)
-        );
-        let wrong = RecoveryKey::generate().unwrap();
+        let paired = add_devices(&mut store, 1)[0];
+        let replacement = RecoveryKey::generate().unwrap();
+        let revocation = Rotation {
+            recovery: RotationRecovery::Replace(&replacement),
+            ..rotation(Kind::Device, &key, &recovery_key)
+        };
+        let seals = store.rotation_seals(&revocation).unwrap();
+        store.connection.execute_batch("BEGIN IMMEDIATE").unwrap();
+        let staged = store.stage_epoch(&seals, 1, &BTreeSet::from([paired]), Some(&replacement));
+        store.connection.execute_batch("ROLLBACK").unwrap();
+        let (state, artifacts) = staged.unwrap();
+        let account = store.registry.account();
+        let new_auth = crate::backup::derive_backup_auth(&replacement);
         assert!(
-            store
-                .revoke_device(
-                    paired[0],
-                    Unlock::RecoveryKey(&wrong),
-                    rotation(Kind::Device, &key, &recovery_key)
-                )
-                .is_err()
+            readable_recovery(&state.user_key, account, 1, &artifacts.entries)
+                .iter()
+                .any(|(_, auth)| auth.as_slice() == new_auth.as_slice())
         );
-        assert_eq!(store.epoch(), 0);
-        for device in &paired {
-            store
-                .revoke_device(
-                    *device,
-                    Unlock::Device(&key),
-                    rotation(Kind::Device, &key, &recovery_key),
-                )
-                .unwrap();
-        }
-        assert_eq!(store.epoch(), 2);
-        assert_eq!(store.active_devices(), [store.device_id()]);
-        drop(store);
-        let mut recovered =
-            VaultStore::unlock(&fixture.path, Unlock::RecoveryKey(&recovery_key)).unwrap();
-        assert_eq!(recovered.epoch(), 2);
-        recovered.create_vault("After recovery").unwrap();
+        assert!(
+            readable_recovery(&store.user_key, account, 1, &artifacts.entries)
+                .iter()
+                .all(|(_, auth)| auth.as_slice() != new_auth.as_slice())
+        );
     }
 
     #[test]
@@ -1759,7 +2036,7 @@ mod tests {
         let fixture = fixture();
         let (mut store, recovery_key) = seeded(&fixture.path, Kind::Device, &key);
         let paired = add_devices(&mut store, 1)[0];
-        store
+        let replacement = store
             .revoke_device(
                 paired,
                 Unlock::RecoveryKey(&recovery_key),
@@ -1785,7 +2062,7 @@ mod tests {
         );
         drop(store);
         let recovered =
-            VaultStore::unlock(&fixture.path, Unlock::RecoveryKey(&recovery_key)).unwrap();
+            VaultStore::unlock(&fixture.path, Unlock::RecoveryKey(&replacement)).unwrap();
         assert_eq!(recovered.epoch(), 1);
         assert!(!recovered.active_devices().contains(&paired));
     }
