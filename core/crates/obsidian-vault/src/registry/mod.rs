@@ -158,7 +158,9 @@ impl EntryKind {
             } => {
                 wire.device = Some(ByteArray::new(device.0));
                 wire.dsk_pub = Some(ByteArray::new(key.to_bytes()));
-                wire.dek_pub = encryption.map(|key| ByteArray::new(key.to_bytes()));
+                wire.dek_pub = encryption
+                    .as_ref()
+                    .map(|key| ByteArray::new(key.to_bytes()));
                 wire.personal = Some(ByteArray::new(personal.0));
                 wire.server = Some(server.clone());
                 wire.recovery = recovery.as_deref().map(WireRecovery::from_info);
@@ -171,7 +173,9 @@ impl EntryKind {
             } => {
                 wire.device = Some(ByteArray::new(device.0));
                 wire.dsk_pub = Some(ByteArray::new(key.to_bytes()));
-                wire.dek_pub = encryption.map(|key| ByteArray::new(key.to_bytes()));
+                wire.dek_pub = encryption
+                    .as_ref()
+                    .map(|key| ByteArray::new(key.to_bytes()));
                 wire.via = Some(via.name().to_owned());
             }
             Self::RevokeDevice { device, last } => {
@@ -520,7 +524,7 @@ impl Registry {
                 *device,
                 DeviceRecord {
                     key: *key,
-                    encryption: *encryption,
+                    encryption: encryption.clone(),
                     via: None,
                     added: 0,
                     removed: None,
@@ -734,7 +738,7 @@ impl Registry {
                     *device,
                     DeviceRecord {
                         key: *key,
-                        encryption: *encryption,
+                        encryption: encryption.clone(),
                         via: Some(*via),
                         added: entry.seq,
                         removed: None,
@@ -785,7 +789,7 @@ impl Registry {
                 }
                 self.keyring = Some(keyring.clone());
                 self.user_key = Some(*user_key);
-                self.uek = Some(*uek);
+                self.uek = Some(uek.clone());
                 self.ask = Some(*ask);
                 self.epoch = entry.epoch;
             }
@@ -865,7 +869,7 @@ impl Registry {
         self.devices
             .get(&device)
             .filter(|record| record.removed.is_none())
-            .and_then(|record| record.encryption)
+            .and_then(|record| record.encryption.clone())
     }
 
     pub(crate) fn epoch(&self) -> u64 {
@@ -889,7 +893,7 @@ impl Registry {
     }
 
     pub(crate) fn account_keys(&self) -> Option<(SealingPublicKey, VerifyingKey)> {
-        self.uek.zip(self.ask)
+        self.uek.clone().zip(self.ask)
     }
 
     pub(crate) fn vaults(&self) -> &BTreeMap<VaultId, VaultKind> {
@@ -2115,8 +2119,8 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         json!({
-            "description": "Account registry entries, version 3: deterministic CBOR {body: bstr(entry_body), sigs: [ed25519]}; entry_body is {v, seq, body, prev, type, epoch, signer, account}; prev is SHA-256 of the previous entry_body; each signature covers \"obsidian/v1/registry-entry\" || entry_body. Genesis and add-device carry dek_pub (X25519) and are never self-signed. replace-device is always co-signed by the device it retires. An epoch entry carries uk_id, uek_pub (X25519), ask_pub (Ed25519), keyring and sealed, the blob hash for every device active after the entry other than its signer, sorted by device id. set-recovery always names a key, and vault-add only adds personal vaults. A server entry, signed by an active device, pins {url, receipt_key} once",
-            "confirmed_by": "SHA-256 of each body, every Ed25519 signature and every Ed25519 and X25519 public key from its seed checked with the Python cryptography package; every body and entry rebuilt from field values by the standard-library CBOR encoder in spec/tools/check_vectors.py, which takes the public keys, the recovery id and the signatures from this file",
+            "description": "Account registry entries, version 3: deterministic CBOR {body: bstr(entry_body), sigs: [ed25519]}; entry_body is {v, seq, body, prev, type, epoch, signer, account}; prev is SHA-256 of the previous entry_body; each signature covers \"obsidian/v1/registry-entry\" || entry_body. Genesis and add-device carry dek_pub (X-Wing, 1216 bytes) and are never self-signed. replace-device is always co-signed by the device it retires. An epoch entry carries uk_id, uek_pub (X-Wing, 1216 bytes), ask_pub (Ed25519), keyring and sealed, the blob hash for every device active after the entry other than its signer, sorted by device id. set-recovery always names a key, and vault-add only adds personal vaults. A server entry, signed by an active device, pins {url, receipt_key} once",
+            "confirmed_by": "SHA-256 of each body, every Ed25519 signature and every Ed25519 and X-Wing public key from its seed checked with the Python cryptography package; every body and entry rebuilt from field values by the standard-library CBOR encoder in spec/tools/check_vectors.py, which takes the public keys, the recovery id and the signatures from this file",
             "keys": {
                 "first": {"seed_hex": hex::encode([1u8; KEY_LEN]), "public_hex": key(&keys.first), "dek_seed_hex": hex::encode([0x41u8; KEY_LEN]), "dek_public_hex": hex::encode(dek(0x41).to_bytes())},
                 "second": {"seed_hex": hex::encode([2u8; KEY_LEN]), "public_hex": key(&keys.second), "dek_seed_hex": hex::encode([0x42u8; KEY_LEN]), "dek_public_hex": hex::encode(dek(0x42).to_bytes())},

@@ -175,7 +175,7 @@ impl BackupFile {
             suite: Suite::One.id(),
             created: self.created,
             password: self.password.map(|slot| ByteBuf::from(slot.to_cbor())),
-            recovery: self.recovery.map(|sealed| WireRecoverySlot {
+            recovery: self.recovery.as_ref().map(|sealed| WireRecoverySlot {
                 ct: ByteArray::new(sealed.ciphertext),
                 enc: ByteArray::new(sealed.encapped),
             }),
@@ -945,6 +945,52 @@ mod tests {
             .try_into()
             .unwrap();
         let backup_key = SymmetricKey::from_bytes(backup_key);
+        let recovery_public = recovery_key.sealing_key().unwrap().public_key();
+        let created = json["created"].as_u64().unwrap();
+        let sealed = seal_key(
+            &recovery_public,
+            BACKUP_SEAL_INFO,
+            &header_aad(created),
+            &backup_key,
+        )
+        .unwrap();
+        let recovery_slot = ciborium::Value::Map(vec![
+            (
+                "ct".into(),
+                ciborium::Value::Bytes(sealed.ciphertext.to_vec()),
+            ),
+            (
+                "enc".into(),
+                ciborium::Value::Bytes(sealed.encapped.to_vec()),
+            ),
+        ]);
+        let reseal_recovery = |text: &str| {
+            let bytes = hex::decode(text).unwrap();
+            let mut reader = std::io::Cursor::new(bytes.as_slice());
+            let mut wire: ciborium::Value = ciborium::from_reader(&mut reader).unwrap();
+            let trailing = &bytes[reader.position() as usize..];
+            if let Some((_, slot)) = wire
+                .as_map_mut()
+                .unwrap()
+                .iter_mut()
+                .find(|(key, _)| key.as_text() == Some("recovery"))
+            {
+                *slot = recovery_slot.clone();
+            }
+            let mut out = Vec::new();
+            ciborium::into_writer(&wire, &mut out).unwrap();
+            out.extend_from_slice(trailing);
+            hex::encode(out)
+        };
+        for name in ["backup_hex", "recovery_only_backup_hex"] {
+            json[name] = reseal_recovery(json[name].as_str().unwrap()).into();
+        }
+        for group in ["decode_failures", "open_failures"] {
+            for failure in json[group].as_array_mut().unwrap() {
+                failure["backup_hex"] =
+                    reseal_recovery(failure["backup_hex"].as_str().unwrap()).into();
+            }
+        }
         let original = file(json["backup_hex"].as_str().unwrap());
         let reseal = |text: &str| {
             let mut backup = file(text);

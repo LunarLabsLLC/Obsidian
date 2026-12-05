@@ -16,7 +16,7 @@ use obsidian_keys::{ItemRecord, WrappedItemKey};
 const PENDING_ROTATION_VERSION: u64 = 1;
 const CARRIED_EPOCH_VERSION: u64 = 1;
 const MAX_PENDING_ROTATION_LEN: usize = 24 * 1024 * 1024;
-const MAX_CARRIED_EPOCH_LEN: usize = 4 * 1024;
+const MAX_CARRIED_EPOCH_LEN: usize = 8 * 1024;
 const SEALED_LEN: usize = 2 * KEY_LEN + TAG_LEN;
 const CREDENTIAL_SLOTS: [&str; 3] = [ROOT_KEY_SLOT, PASSWORD_SLOT, DEVICE_SLOT];
 
@@ -760,7 +760,10 @@ impl VaultStore {
         }
         self.reseal_outboxes(&next)?;
         let heads = self.write_rekeys(connection, &registry, &next, &pending.vaults)?;
-        let public = keyring.recovery.map(|recovery| recovery.seal);
+        let public = keyring
+            .recovery
+            .as_ref()
+            .map(|recovery| recovery.seal.clone());
         let displayed = pending.pending_recovery.is_none()
             && (self.recovery_displayed || public != self.recovery_public);
         let kept = match public == self.recovery_public {
@@ -770,7 +773,7 @@ impl VaultStore {
         let recovery = EpochRecovery {
             blob: pending.recovery,
             displayed,
-            public,
+            public: public.clone(),
             backup_auth: keyring.backup_auth(),
         };
         self.write_epoch_slots(seals, &fresh, (&next, epoch), recovery)?;
@@ -938,7 +941,10 @@ impl VaultStore {
             db::put_outbox(connection, vault, nonce.as_bytes(), &sealed)?;
         }
         let wrapping = user_key.derive(Purpose::KeyWrap);
-        let public = keyring.recovery.map(|recovery| recovery.seal);
+        let public = keyring
+            .recovery
+            .as_ref()
+            .map(|recovery| recovery.seal.clone());
         let replaced = public != self.recovery_public;
         match (recovery, public, keyring.backup_auth()) {
             (Some(blob), Some(public), Some(auth)) => {
@@ -949,7 +955,7 @@ impl VaultStore {
                     &WrappedKey::seal_bytes(
                         &wrapping,
                         &WrapContext::RecoveryPublicKey,
-                        &public.to_bytes(),
+                        &sha256(&public.to_bytes()),
                     )?
                     .to_cbor(),
                 )?;
@@ -965,7 +971,7 @@ impl VaultStore {
                         &WrappedKey::seal_bytes(
                             &wrapping,
                             &WrapContext::RecoveryKeyDisplayed,
-                            &public.to_bytes(),
+                            &sha256(&public.to_bytes()),
                         )?
                         .to_cbor(),
                     )?;
@@ -1286,7 +1292,7 @@ mod tests {
     fn render() -> Value {
         let artifacts = artifacts();
         json!({
-            "description": "Pending key rotation slot: deterministic CBOR {v, ct, own, blobs, epoch, nonce, suite, device, vaults, entries, sign_in?, recovery?}; ct is XChaCha20-Poly1305 of the rotating device's fresh signing seed || encryption (X25519) seed under HKDF-SHA-256(next user key, \"obsidian/v1/key-wrap\"); own is the next user key sealed to the device's current encryption key; blobs are {blob, device} rotation blobs for every other active device; vaults are {commit, records} rekey commits with every live record re-wrapped; aad is the deterministic CBOR map {v, kind: \"pending-rotation\", epoch, label: \"obsidian/v1/pending-rotation\", store, suite, device, account}. Local only; its parts are sent once in POST /v1/epochs",
+            "description": "Pending key rotation slot: deterministic CBOR {v, ct, own, blobs, epoch, nonce, suite, device, vaults, entries, sign_in?, recovery?}; ct is XChaCha20-Poly1305 of the rotating device's fresh signing seed || encryption (X-Wing) seed under HKDF-SHA-256(next user key, \"obsidian/v1/key-wrap\"); own is the next user key sealed to the device's current encryption key; blobs are {blob, device} rotation blobs for every other active device; vaults are {commit, records} rekey commits with every live record re-wrapped; aad is the deterministic CBOR map {v, kind: \"pending-rotation\", epoch, label: \"obsidian/v1/pending-rotation\", store, suite, device, account}. Local only; its parts are sent once in POST /v1/epochs",
             "confirmed_by": "aad and structure rebuilt by the standard library in spec/tools/check_vectors.py; ciphertext produced by the Rust core only",
             "user_key_hex": hex::encode([0x90u8; KEY_LEN]),
             "signing_public_hex": hex::encode(identity().signer.verifying_key().to_bytes()),

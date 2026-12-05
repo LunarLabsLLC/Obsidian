@@ -636,14 +636,14 @@ impl SyncState {
             self.epoch(),
             self.registry.keyring().ok_or(VaultError::Tampered)?,
         )?;
-        let recovery_public = keyring.recovery.map(|public| public.seal);
+        let recovery_public = keyring.recovery.as_ref().map(|public| public.seal.clone());
         if recovery_public.is_some() != recovery_blob.is_some() {
             return Err(VaultError::Tampered);
         }
         check_recovery(
             &self.registry,
             &keyring,
-            recovery_public,
+            recovery_public.as_ref(),
             recovery_blob,
             None,
         )?;
@@ -654,7 +654,8 @@ impl SyncState {
                 (RECOVERY_PUBLIC_SLOT, WrapContext::RecoveryPublicKey),
                 (RECOVERY_DISPLAYED_SLOT, WrapContext::RecoveryKeyDisplayed),
             ] {
-                let sealed = WrappedKey::seal_bytes(&wrapping, &context, &public.to_bytes())?;
+                let sealed =
+                    WrappedKey::seal_bytes(&wrapping, &context, &sha256(&public.to_bytes()))?;
                 slots.push(Change::Slot(name, sealed.to_cbor()));
             }
         }
@@ -1308,7 +1309,11 @@ impl VaultStore {
                 self.keyring = keyring;
             }
             Some(_) => {
-                let public = self.keyring.recovery.map(|recovery| recovery.seal);
+                let public = self
+                    .keyring
+                    .recovery
+                    .as_ref()
+                    .map(|recovery| recovery.seal.clone());
                 self.recovery_displayed =
                     public.is_some() && (self.recovery_displayed || public != self.recovery_public);
                 self.recovery_public = public;
