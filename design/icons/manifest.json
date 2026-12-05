@@ -138,6 +138,11 @@
       "pro": "",
       "open": "user-plus"
     },
+    "action.share-link": {
+      "free": "link-2",
+      "pro": "",
+      "open": "link"
+    },
     "action.more": {
       "free": "3-dots-more",
       "pro": "",

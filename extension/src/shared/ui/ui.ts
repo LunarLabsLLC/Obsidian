@@ -237,9 +237,11 @@ export function menu(anchor: HTMLElement, entries: MenuEntry[], label: string, a
   (buttons().find((button) => button.getAttribute("aria-checked") === "true") ?? buttons()[0])?.focus();
 }
 
-export function reportHeight(): void {
+export function reportHeight(token: string): void {
   if (parent === window) return;
-  new ResizeObserver(() => parent.postMessage({ obsidianFrameHeight: document.body.offsetHeight }, "*")).observe(document.body);
+  new ResizeObserver(() => {
+    void chrome.runtime.sendMessage({ kind: "frame:height", token, height: document.body.offsetHeight }).catch(() => undefined);
+  }).observe(document.body);
 }
 
 export function dialog(title: string, body: Node, actions: Node[]): HTMLDialogElement {

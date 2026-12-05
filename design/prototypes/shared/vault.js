@@ -148,7 +148,8 @@
         h('div', { class: 'sidebar__scroll' },
           h('div', { class: 'nav-list' },
             navRow('All items', icon('nav.all-items', glyph), { kind: 'all' }, count({ kind: 'all' })),
-            navRow('Favourites', icon('nav.favourites', glyph), { kind: 'favourites' }, count({ kind: 'favourites' }))),
+            navRow('Favourites', icon('nav.favourites', glyph), { kind: 'favourites' }, count({ kind: 'favourites' })),
+            (opts.navPages || []).map(([label, name, total]) => pageRow(label, name, total?.()))),
           h('div', { class: 'nav-head' }, h('span', { text: 'Vaults' }),
             h('button', { type: 'button', class: 'icon-btn icon-btn--sm', 'aria-label': 'New vault', 'data-tip': 'end', onclick: () => vaultDialog() }, icon('action.add', 14))),
           h('div', { class: 'nav-list' }, D.vaults.map(vault => {
@@ -329,6 +330,7 @@
             h('span', { class: 'stack stack--4' },
               h('span', null, h('strong', { text: `${D.account.server} is in maintenance.` }), web ? ' You can read your vault. Nothing can be saved until it ends.' : ' You can read and sync down. Changes you make stay on this device and are sent when it ends.'),
               h('span', { class: 'c-secondary', text: `From the server's admin: “${S.maintenance}”` }))),
+          opts.notices?.(),
           h('div', { class: 'input-box' }, icon('action.search'), searchInput, clear, hint),
           h('div', { class: 'list-pane__filters' },
             h('button', { type: 'button', class: 'btn btn--quiet', 'aria-haspopup': 'menu', 'aria-expanded': 'false', onclick: event => typeMenu(event.currentTarget) }, icon('action.filter', 14), S.type ? D.types[S.type].label : 'All types'),
@@ -491,6 +493,7 @@
           select(copy.id, { open: false });
           renderSidebar();
         } },
+        ...(opts.itemMenu?.(item) || []),
         { label: 'History', icon: 'action.history', onSelect: () => historyDialog(item) },
         { sep: true },
         { label: 'Move to trash', icon: 'action.delete', danger: true, onSelect: () => trash([id]) }
@@ -520,7 +523,7 @@
           h('div', { class: 'stack stack--8 grow' }, h('div', { class: 'skeleton', style: 'width:220px;height:20px' }), h('div', { class: 'skeleton', style: 'width:140px;height:12px' }))),
           h('div', { class: 'detail__scroll' }, h('div', { class: 'detail__col' }, [72, 48, 56, 64].map(width => h('div', { class: 'field-row' }, h('div', { class: 'stack stack--8' }, h('div', { class: 'skeleton', style: 'width:64px;height:8px' }), h('div', { class: 'skeleton', style: `width:${width * 4}px;height:12px` })))))));
       }
-      if (view.kind === 'new' || view.kind === 'edit') return renderForm(view, back);
+      if (view.kind === 'new' || view.kind === 'edit') return opts.form?.(view, { detail, back, vaultPicker, addItem, cancel: closeForm, touch: dirty => { S.dirty = dirty !== false; } }) || renderForm(view, back);
       if (view.kind === 'bulk') {
         const ids = [...S.checked];
         return detail.replaceChildren(h('div', { class: 'bulk' },
@@ -548,13 +551,16 @@
               h('span', null, I.vaultTile(vault, 20), vault.name),
               h('span', { text: type.label }),
               vault.shared && h('span', null, icon('state.shared', 14), `Shared with ${vault.shared} people`),
+              opts.detailMeta?.(item),
               item.status && status(item.status[0], item.status[1], true))),
           h('div', { class: 'cluster cluster--4' },
             h('button', { type: 'button', class: 'icon-btn', 'aria-label': 'Favourite', 'aria-pressed': String(Boolean(item.fav)), 'data-tip': '', onclick: () => { item.fav = !item.fav; renderRows(); renderSidebar(); renderDetail(); detail.querySelector('[aria-label="Favourite"]').focus(); } }, star),
+            opts.headActions?.(item),
             h('button', { type: 'button', class: 'btn', onclick: () => openForm({ kind: 'edit', type: item.type, item, vault: item.vault }) }, icon('action.edit', glyph), 'Edit'),
             more)),
         h('div', { class: 'detail__scroll' }, h('div', { class: 'detail__col' },
-          I.sections(item),
+          opts.detailBody?.(item) || I.sections(item),
+          opts.detailExtra?.(item),
           h('footer', { class: 'detail__foot' },
             h('span', { text: 'Modified ' + I.formatDate(item.modified) }),
             h('span', { text: 'Created ' + I.formatDate(item.created, false) }),
@@ -569,6 +575,37 @@
       renderRows();
       renderDetail();
       detail.querySelector('input')?.focus();
+    }
+
+    function closeForm() {
+      guard(() => {
+        S.dirty = false;
+        S.view = { kind: 'item' };
+        if (!S.active) root.dataset.stack = 'list';
+        renderDetail();
+        detail.focus();
+      });
+    }
+
+    function addItem(created) {
+      S.dirty = false;
+      S.items.unshift(created);
+      S.scope = { kind: 'all' };
+      S.query = '';
+      S.type = null;
+      render();
+      select(created.id);
+    }
+
+    function vaultPicker(draft) {
+      const button = h('button', { type: 'button', class: 'btn', 'aria-haspopup': 'menu', 'aria-expanded': 'false', onclick: () => menu(button, D.vaults.map(vault => ({ label: vault.name, tile: I.vaultTile(vault, 20), checked: draft.vault === vault.id, onSelect: () => { draft.vault = vault.id; S.dirty = true; paint(); } })), { label: 'Save in vault', align: 'end' }) });
+      const paint = () => {
+        const vault = D.vaults.find(v => v.id === draft.vault);
+        button.replaceChildren(I.vaultTile(vault, 20), h('span', { class: 'truncate', text: vault.name }), icon('chevron.down', 14));
+        button.setAttribute('aria-label', 'Vault: ' + vault.name);
+      };
+      paint();
+      return button;
     }
 
     function labelled(label, control, { hint, error } = {}) {
@@ -622,12 +659,7 @@
       const draft = { vault: view.vault };
       const title = h('input', { class: 'input', type: 'text', value: item?.title || (sample ? 'Example Travel' : ''), autocomplete: 'off', required: true, 'aria-required': 'true' });
       const titleField = labelled('Title', title, { error: 'Give this item a title.' });
-      const vaultButton = h('button', { type: 'button', class: 'btn', 'aria-haspopup': 'menu', 'aria-expanded': 'false', onclick: () => menu(vaultButton, D.vaults.map(vault => ({ label: vault.name, tile: I.vaultTile(vault, 20), checked: draft.vault === vault.id, onSelect: () => { draft.vault = vault.id; S.dirty = true; paintVault(); } })), { label: 'Save in vault', align: 'end' }) });
-      const paintVault = () => {
-        const vault = D.vaults.find(v => v.id === draft.vault);
-        vaultButton.replaceChildren(I.vaultTile(vault, 20), h('span', { class: 'truncate', text: vault.name }), icon('chevron.down', 14));
-        vaultButton.setAttribute('aria-label', 'Vault: ' + vault.name);
-      };
+      const vaultButton = vaultPicker(draft);
       const body = h('form', { class: 'form', novalidate: true, oninput: () => { S.dirty = true; }, onsubmit: event => { event.preventDefault(); save(); } }, titleField);
       const customs = h('div', { class: 'stack stack--8' });
 
@@ -646,13 +678,7 @@
           item.versions += 1;
           select(item.id);
         } else {
-          const created = { id: 'new-' + (++seq), type: view.type, title: title.value.trim(), sub: body.querySelector('[data-role="username"]')?.value || type.label, vault: draft.vault, modified: D.now, created: D.now, versions: 1, sections: [{ fields: [{ label: 'Title', type: 'text', value: title.value.trim() }] }] };
-          S.items.unshift(created);
-          S.scope = { kind: 'all' };
-          S.query = '';
-          S.type = null;
-          render();
-          select(created.id);
+          addItem({ id: 'new-' + (++seq), type: view.type, title: title.value.trim(), sub: body.querySelector('[data-role="username"]')?.value || type.label, vault: draft.vault, modified: D.now, created: D.now, versions: 1, sections: [{ fields: [{ label: 'Title', type: 'text', value: title.value.trim() }] }] });
         }
         announce(`${type.label} saved`);
         detail.focus();
@@ -762,15 +788,6 @@
 
       body.append(h('h3', { class: 'section-head', text: 'Custom fields' }), customs, h('div', null, addField));
       if (view.type !== 'note') body.append(labelled('Note', h('textarea', { class: 'input', rows: 3, value: sample ? 'Sample item for the design prototype.' : '' })));
-      paintVault();
-
-      const cancel = () => guard(() => {
-        S.dirty = false;
-        S.view = { kind: 'item' };
-        if (!S.active) root.dataset.stack = 'list';
-        renderDetail();
-        detail.focus();
-      });
 
       detail.replaceChildren(
         h('header', { class: 'detail__head' },
@@ -779,7 +796,7 @@
             h('h2', { class: 't-heading', text: item ? `Edit ${item.title}` : `New ${type.label.replace(/^[A-Z](?=[a-z])/, c => c.toLowerCase())}` }),
             item && h('div', { class: 'detail__meta' }, h('span', { text: type.label }))),
           h('div', { class: 'cluster' }, vaultButton,
-            h('button', { type: 'button', class: 'btn', onclick: cancel, text: 'Cancel' }),
+            h('button', { type: 'button', class: 'btn', onclick: closeForm, text: 'Cancel' }),
             h('button', { type: 'button', class: 'btn btn--primary', onclick: save, text: 'Save' }))),
         h('div', { class: 'detail__scroll' }, h('div', { class: 'detail__col' }, body)));
     }
@@ -967,7 +984,7 @@
     }
 
     render();
-    return { apply, showPage, setScope, get local() { return S.local; }, set local(on) { S.local = on; }, get singleKeys() { return S.singleKeys; }, set singleKeys(on) { S.singleKeys = on; renderListHead(); } };
+    return { apply, showPage, setScope, select, openForm, refresh: renderDetail, get local() { return S.local; }, set local(on) { S.local = on; }, get singleKeys() { return S.singleKeys; }, set singleKeys(on) { S.singleKeys = on; renderListHead(); } };
   }
 
   window.Vault = { mount };

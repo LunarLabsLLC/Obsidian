@@ -3,6 +3,7 @@ import { hasVault, isUnlocked, lock, onLockChange } from "./vault.ts";
 
 const KEEPALIVE_MS = 20_000;
 const ICON_SIZES = [16, 19, 32, 38];
+const CLEAR_PENDING = "clipboardClearPending";
 
 let keepalive: ReturnType<typeof setInterval> | undefined;
 let clipboardTimer: ReturnType<typeof setTimeout> | undefined;
@@ -12,6 +13,7 @@ async function clearClipboard(): Promise<void> {
   clipboardTimer = undefined;
   if (typeof document !== "undefined") {
     await navigator.clipboard.writeText("").catch(() => undefined);
+    await chrome.storage.local.remove(CLEAR_PENDING);
     return;
   }
   const url = chrome.runtime.getURL("offscreen.html");
@@ -25,12 +27,15 @@ async function clearClipboard(): Promise<void> {
   }
   await chrome.runtime.sendMessage({ kind: "offscreen:clear" }).catch(() => undefined);
   await chrome.offscreen.closeDocument().catch(() => undefined);
+  await chrome.storage.local.remove(CLEAR_PENDING);
 }
 
 export async function scheduleClipboardClear(): Promise<number | null> {
   const seconds = (await settings()).clearSeconds;
   clearTimeout(clipboardTimer);
   clipboardTimer = seconds === null ? undefined : setTimeout(() => void clearClipboard(), seconds * 1000);
+  if (seconds === null) await chrome.storage.local.remove(CLEAR_PENDING);
+  else await chrome.storage.local.set({ [CLEAR_PENDING]: true });
   return seconds;
 }
 
@@ -43,6 +48,9 @@ export async function refreshIcon(): Promise<void> {
 }
 
 export function startLifecycle(): void {
+  void chrome.storage.local.get(CLEAR_PENDING).then((stored) => {
+    if (stored[CLEAR_PENDING] === true) void clearClipboard();
+  });
   void settings().then(({ lockMinutes }) => chrome.idle.setDetectionInterval(lockMinutes * 60));
   onSettings(({ lockMinutes }) => chrome.idle.setDetectionInterval(lockMinutes * 60));
   chrome.idle.onStateChanged.addListener((state) => {

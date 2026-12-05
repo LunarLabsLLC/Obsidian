@@ -89,10 +89,10 @@ impl Session {
         self.secret_keys().load().map(|(text, _)| text)
     }
 
-    pub fn forget_device(&self) {
+    pub fn forget_device(&self) -> AppResult<()> {
         let _ = std::fs::remove_file(self.store_path());
         let _ = std::fs::remove_file(self.profile_path());
-        self.secret_keys().forget();
+        Ok(self.secret_keys().forget()?)
     }
 
     pub fn create_account(
@@ -119,7 +119,7 @@ impl Session {
             SecretKey::generate().map_err(|_| AppError::Failed("no randomness".to_owned()))?;
         let created = self.create_store(password, &secret_key, server, email);
         if created.is_err() && matches!(VaultStore::account_id(&self.store_path()), Ok(Some(_))) {
-            self.forget_device();
+            let _ = self.forget_device();
         }
         created
     }
@@ -191,8 +191,7 @@ impl Session {
         }
         self.account()?;
         self.lock();
-        self.forget_device();
-        Ok(())
+        self.forget_device()
     }
 
     pub fn connect_server(&self, server: &str, email: &str, password: &str) -> AppResult<()> {
@@ -222,8 +221,7 @@ impl Session {
         }
         self.account()?;
         self.lock();
-        self.forget_device();
-        Ok(())
+        self.forget_device()
     }
 
     fn account(&self) -> AppResult<AccountId> {
@@ -313,7 +311,10 @@ const KIT_WARNING: &str = "This is the only time the Secret Key and the Recovery
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::Ordering;
+
     use crate::error::AppError;
+    use crate::vault::Session;
     use crate::vault::testing::{PASSWORD, Scratch};
 
     #[test]
@@ -333,6 +334,57 @@ mod tests {
         );
         session.unlock(PASSWORD, None).unwrap();
         assert!(session.is_unlocked());
+    }
+
+    fn idle_for_minutes(session: &Session, minutes: u64) {
+        let past = std::time::Instant::now()
+            .checked_sub(std::time::Duration::from_secs(minutes * 60))
+            .unwrap();
+        *session.activity.lock().unwrap() = past;
+    }
+
+    #[test]
+    fn idle_auto_lock_waits_a_bounded_time_while_the_recovery_kit_is_unconfirmed() {
+        let scratch = Scratch::new("idle-kit");
+        let session = &scratch.session;
+        session.create_account(PASSWORD, None, None).unwrap();
+        session.auto_lock_minutes.store(1, Ordering::Relaxed);
+        idle_for_minutes(session, 5);
+        assert!(!session.idle_expired());
+        assert!(session.kit_text().is_ok());
+        idle_for_minutes(session, 11);
+        assert!(session.idle_expired());
+        session.confirm_kit(false).unwrap();
+        idle_for_minutes(session, 5);
+        assert!(session.idle_expired());
+    }
+
+    #[test]
+    fn a_configured_auto_lock_longer_than_the_kit_grace_still_applies() {
+        let scratch = Scratch::new("idle-kit-long");
+        let session = &scratch.session;
+        session.create_account(PASSWORD, None, None).unwrap();
+        session.auto_lock_minutes.store(60, Ordering::Relaxed);
+        idle_for_minutes(session, 30);
+        assert!(!session.idle_expired());
+        idle_for_minutes(session, 61);
+        assert!(session.idle_expired());
+    }
+
+    #[test]
+    fn a_poisoned_kit_mutex_does_not_pause_idle_auto_lock() {
+        let scratch = Scratch::new("idle-kit-poisoned");
+        let session = &scratch.session;
+        session.create_account(PASSWORD, None, None).unwrap();
+        session.auto_lock_minutes.store(1, Ordering::Relaxed);
+        let poisoner = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _held = session.kit.lock().unwrap();
+            panic!("poison the kit mutex");
+        }));
+        assert!(poisoner.is_err());
+        assert!(session.kit.is_poisoned());
+        idle_for_minutes(session, 2);
+        assert!(session.idle_expired());
     }
 
     #[test]
@@ -385,6 +437,16 @@ mod tests {
             Err(AppError::Invalid(_))
         ));
         assert!(session.status().exists);
+    }
+
+    #[test]
+    fn discarding_an_account_reports_a_secret_key_that_could_not_be_removed() {
+        let scratch = Scratch::new("discard-stuck-key");
+        let session = &scratch.session;
+        session.create_account(PASSWORD, None, None).unwrap();
+        std::fs::remove_file(session.secret_key_path()).unwrap();
+        std::fs::create_dir(session.secret_key_path()).unwrap();
+        assert!(session.discard_account().is_err());
     }
 
     #[test]
