@@ -8,6 +8,17 @@ export const TEAM = [
   { title: "Team Ivy", username: "ivy@team.example", password: "e2e-Team-ivy-13!not-real" },
   { title: "Team Jo", username: "jo@team.example", password: "e2e-Team-jo-14!not-real" },
 ];
+export const CROWD = [
+  {
+    title: "Northern Regional Credit Union Business Online Banking for the Finance Team",
+    username: "a.very.long.administrative.account.name+obsidian.review.of.the.finance.team@crowd.example",
+    password: "e2e-Crowd-1!not-real",
+  },
+  { title: "Crowd Two", username: "two@crowd.example", password: "e2e-Crowd-2!not-real" },
+  { title: "Crowd Three", username: "three@crowd.example", password: "e2e-Crowd-3!not-real" },
+  { title: "Crowd Four", username: "four@crowd.example", password: "e2e-Crowd-4!not-real" },
+  { title: "Crowd Five", username: "five@crowd.example", password: "e2e-Crowd-5!not-real" },
+];
 export const MAIL = { title: "Example Mail", username: "mara@mail.example", password: "e2e-Mail-pw-2!not-real" };
 export const SSO = { title: "Example SSO", username: "sso@sso.example" };
 export const CANARY = "e2e-canary-note-never-in-a-page";
@@ -47,6 +58,7 @@ export function vaultBytes(port: number): Uint8Array {
   ]);
   login(MAIL.title, MAIL.username, MAIL.password, `http://mail.example:${port}/`);
   for (const member of TEAM) login(member.title, member.username, member.password, `http://team.example:${port}/`);
+  for (const member of CROWD) login(member.title, member.username, member.password, `http://crowd.example:${port}/`);
   vault.addItem(
     personal,
     JSON.stringify({

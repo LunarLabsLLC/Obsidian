@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { chromiumDriver, type Driver, type Frame, firefoxDriver, scratch, type Tab } from "./browsers.ts";
-import { BANK, CANARY, MAIL, PASSWORD, SSO, TEAM, vaultBytes } from "./fixture.ts";
+import { BANK, CANARY, CROWD, MAIL, PASSWORD, SSO, TEAM, vaultBytes } from "./fixture.ts";
 import { serve } from "./server.ts";
 
 const browsers = (process.env.BROWSERS ?? "chromium,firefox").split(",") as ("chromium" | "firefox")[];
@@ -591,6 +591,41 @@ for (const name of browsers) {
         ).toEqual({ u: member.username, p: password });
         await again.close();
       }
+    });
+
+    async function crowdPrompt(): Promise<{ page: Tab; prompt: Frame }> {
+      const page = await driver.open(url("crowd.example", "/login"));
+      await setValue(page, "#u", CROWD[1].username);
+      await page.typeInto("#p", "e2e-Crowd-new-18!");
+      await page.click("#go");
+      await page.waitForSelector("#welcome");
+      const prompt = await page.frame("save-prompt.html");
+      await prompt.waitForSelector("input[type=radio]");
+      await sleep(500);
+      return { page, prompt };
+    }
+
+    test("five saved logins scroll the prompt body, never the prompt frame", async () => {
+      const { page, prompt } = await crowdPrompt();
+      expect(await prompt.evaluate<number>("document.querySelectorAll('input[type=radio]').length")).toBe(CROWD.length);
+      expect(await prompt.evaluate<number>("document.documentElement.scrollHeight - innerHeight")).toBe(0);
+      expect(
+        await prompt.evaluate<boolean>(
+          "(() => { const b = document.querySelector('.inpage__body'); return b.scrollHeight > b.clientHeight; })()",
+        ),
+      ).toBe(true);
+      await page.close();
+    });
+
+    test("a long name and username in the several-logins list wrap instead of scrolling sideways", async () => {
+      const { page, prompt } = await crowdPrompt();
+      expect(await prompt.evaluate<string>("document.body.innerText")).toContain(CROWD[0].username);
+      expect(
+        await prompt.evaluate<number>(
+          "(() => { const b = document.querySelector('.inpage__body'); return b.scrollWidth - b.clientWidth; })()",
+        ),
+      ).toBe(0);
+      await page.close();
     });
 
     test("a new login keeps only the username typed in the prompt, never one the page set", async () => {

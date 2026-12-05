@@ -14,6 +14,7 @@ export const HOSTS = [
   "bank-example.test",
   "team.example",
   "save.example",
+  "crowd.example",
 ];
 const FIREFOX_ID = "extension@obsidian.scala.gg";
 const FIREFOX_UUID = "7c0b6a4e-3f0e-4d2b-9a7c-2e5f1d8b4c60";
