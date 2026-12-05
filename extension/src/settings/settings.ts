@@ -277,7 +277,7 @@ async function render(): Promise<void> {
           h("h2", { class: "section-head", id: "g-saving", text: "Saving logins" }),
           setting(
             "Offer to save and update logins",
-            "A prompt appears on the page after you sign in with a login that is new or has a changed password.",
+            "After you type a password and sign in, a prompt on the page offers to save a new login or a changed password. Some sign-ins get no prompt, for example when the browser filled the password or it was typed while shown. Save those with New login in the toolbar popup.",
             [
               locked && h("span", { class: "c-secondary t-body-sm", "aria-hidden": "true", text: offer ? "On" : "Off" }),
               h("input", {

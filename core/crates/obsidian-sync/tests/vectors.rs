@@ -3,7 +3,8 @@ use std::path::PathBuf;
 
 use data_encoding::BASE64URL_NOPAD;
 use obsidian_crypto::{
-    RecoveryId, RecoveryKey, SealingKey, Signature, SigningKey, SymmetricKey, VerifyingKey, sha256,
+    ENCAPPED_KEY_LEN, RecoveryId, RecoveryKey, SEALING_PUBLIC_KEY_LEN, SealingKey, Signature,
+    SigningKey, SymmetricKey, VerifyingKey, sha256,
 };
 use obsidian_sync::{
     AccountCreateRequest, AccountCreateResponse, CommitWriteRequest, CommitWriteResponse,
@@ -808,7 +809,7 @@ struct RawPairingQr {
     v: u64,
     expiry: u64,
     server: String,
-    dek_pub: ByteArray<32>,
+    dek_pub: ByteArray<SEALING_PUBLIC_KEY_LEN>,
     dsk_pub: ByteArray<32>,
     pairing_id: ByteArray<ID_LEN>,
     read_secret: ByteArray<32>,
@@ -820,7 +821,7 @@ struct UnsortedPairingQr {
     v: u64,
     expiry: u64,
     server: String,
-    dek_pub: ByteArray<32>,
+    dek_pub: ByteArray<SEALING_PUBLIC_KEY_LEN>,
     dsk_pub: ByteArray<32>,
     pairing_id: ByteArray<ID_LEN>,
 }
@@ -853,7 +854,7 @@ struct RawPairingPayload {
 struct RawSealedPairing {
     v: u64,
     ct: ByteBuf,
-    enc: ByteArray<32>,
+    enc: ByteArray<ENCAPPED_KEY_LEN>,
     suite: u64,
     pairing_id: ByteArray<ID_LEN>,
 }

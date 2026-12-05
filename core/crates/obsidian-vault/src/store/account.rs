@@ -13,6 +13,7 @@ use crate::registry::{Hash, LOCAL_SERVER, Registry, SealedKeyring, server_url};
 use crate::{AccountId, DeviceId, ID_LEN, StoreId, VaultError, VaultId, WrapContext};
 
 const MAX_STATE_LEN: usize = 64 * 1024;
+const MAX_KEYRING_LEN: usize = 2048;
 const STATE_VERSION: u64 = 3;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -25,6 +26,7 @@ pub(crate) struct AccountState {
     pub(crate) slots: BTreeMap<String, Hash>,
     pub(crate) stale: BTreeSet<DeviceId>,
     pub(crate) password_reentry: bool,
+    pub(crate) restored: BTreeMap<VaultId, VaultId>,
     pub(crate) server: String,
     pub(crate) receipt_key: Option<VerifyingKey>,
 }
@@ -79,6 +81,7 @@ impl AccountState {
             slots: BTreeMap::new(),
             stale: BTreeSet::new(),
             password_reentry: false,
+            restored: BTreeMap::new(),
             server: LOCAL_SERVER.to_owned(),
             receipt_key: None,
         };
@@ -118,6 +121,16 @@ impl AccountState {
             .map(|device| DeviceId(device.into_array()))
             .collect();
         state.password_reentry = contents.password_reentry;
+        state.restored = contents
+            .restored
+            .iter()
+            .map(|pair| {
+                (
+                    VaultId(pair.backup.into_array()),
+                    VaultId(pair.target.into_array()),
+                )
+            })
+            .collect();
         if state.contents() != plaintext.as_bytes() {
             return Err(VaultError::NonCanonical);
         }
@@ -165,6 +178,14 @@ impl AccountState {
                 hash: ByteArray::new(self.registry.1),
             },
             password_reentry: self.password_reentry,
+            restored: self
+                .restored
+                .iter()
+                .map(|(backup, target)| WireRestored {
+                    backup: ByteArray::new(backup.0),
+                    target: ByteArray::new(target.0),
+                })
+                .collect(),
         })
     }
 
@@ -177,7 +198,7 @@ impl AccountState {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct RecoveryPublic {
     pub(crate) seal: SealingPublicKey,
     pub(crate) sign: VerifyingKey,
@@ -244,16 +265,18 @@ impl Keyring {
                 uek: SecretBytes(Zeroizing::new(self.uek.to_vec())),
                 seal_pub: self
                     .recovery
+                    .as_ref()
                     .map(|recovery| ByteArray::new(recovery.seal.to_bytes())),
                 sign_pub: self
                     .recovery
+                    .as_ref()
                     .map(|recovery| ByteArray::new(recovery.sign.to_bytes())),
                 backup_auth: self
                     .backup_auth
                     .as_ref()
                     .map(|auth| SecretBytes(Zeroizing::new(auth.to_vec()))),
             },
-            256,
+            MAX_KEYRING_LEN,
         );
         let nonce = Nonce::generate()?;
         let ciphertext = obsidian_crypto::encrypt(
@@ -277,7 +300,7 @@ impl Keyring {
             &WrapContext::AccountKeyring { account, epoch }.aad(),
             &sealed.ciphertext,
         )?;
-        let wire: WireKeyring = decode_canonical(plaintext.as_bytes(), 256)?;
+        let wire: WireKeyring = decode_canonical(plaintext.as_bytes(), MAX_KEYRING_LEN)?;
         let seed = |bytes: &SecretBytes| -> Result<Zeroizing<[u8; KEY_LEN]>, VaultError> {
             let mut seed = Zeroizing::new([0; KEY_LEN]);
             if bytes.0.len() != KEY_LEN {
@@ -329,6 +352,14 @@ struct WireContents {
     receipt_key: Option<ByteArray<PUBLIC_KEY_LEN>>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     password_reentry: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    restored: Vec<WireRestored>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct WireRestored {
+    backup: ByteArray<ID_LEN>,
+    target: ByteArray<ID_LEN>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -383,7 +414,7 @@ mod tests {
             .unwrap();
         let keyring = Keyring::generate(None)
             .unwrap()
-            .with_recovery(Some(recovery), Some(backup_auth.clone()))
+            .with_recovery(Some(recovery.clone()), Some(backup_auth.clone()))
             .unwrap();
         let sealed = keyring.seal(&user_key, account, 0).unwrap();
         let opened = Keyring::open(&user_key, account, 0, &sealed).unwrap();
@@ -431,7 +462,7 @@ mod tests {
             .unwrap();
         let base = Keyring::generate(None).unwrap();
         assert_eq!(
-            base.with_recovery(Some(recovery), None).err(),
+            base.with_recovery(Some(recovery.clone()), None).err(),
             Some(VaultError::InvalidField)
         );
         assert_eq!(
@@ -498,12 +529,14 @@ mod tests {
             slots: BTreeMap::from([("password".to_owned(), [4; KEY_LEN])]),
             stale: BTreeSet::new(),
             password_reentry: false,
+            restored: BTreeMap::new(),
             server: LOCAL_SERVER.to_owned(),
             receipt_key: None,
         };
         let with_fallback = AccountState {
             stale: BTreeSet::from([DeviceId([6; ID_LEN]), DeviceId([7; ID_LEN])]),
             password_reentry: true,
+            restored: BTreeMap::from([(VaultId([8; ID_LEN]), VaultId([9; ID_LEN]))]),
             ..state.clone()
         };
         let sealed = with_fallback.seal(&user_key, store).unwrap();

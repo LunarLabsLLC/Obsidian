@@ -16,3 +16,8 @@ body:has(.popup) {
   min-height: 100%;
   background: var(--color-bg-canvas);
 }
+#prompt {
+  display: flex;
+  flex-direction: column;
+  height: 100vh;
+}

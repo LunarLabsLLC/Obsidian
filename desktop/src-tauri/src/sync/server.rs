@@ -272,7 +272,7 @@ impl Session {
                 Ok(())
             }
             Err(error) => {
-                self.forget_device();
+                let _ = self.forget_device();
                 Err(error)
             }
         }

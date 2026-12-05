@@ -8,7 +8,7 @@ use crate::{FINGERPRINT_LEN, FORMAT_VERSION, Fingerprint, IdentityKeys, Identity
 
 pub const DIRECTORY_LABEL: &str = "obsidian/v1/key-directory";
 pub const DIRECTORY_CONTINUITY_LABEL: &str = "obsidian/v1/key-continuity";
-const MAX_ENTRY_LEN: usize = 512;
+const MAX_ENTRY_LEN: usize = 2048;
 const MAX_PIN_LEN: usize = 160;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -70,8 +70,8 @@ impl DirectoryEntry {
         self.seq
     }
 
-    pub fn keys(&self) -> IdentityPublic {
-        self.keys
+    pub fn keys(&self) -> &IdentityPublic {
+        &self.keys
     }
 
     pub fn previous(&self) -> Option<Fingerprint> {
@@ -162,7 +162,7 @@ pub enum Trust {
     Rotated,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VerifiedIdentity {
     account: AccountId,
     seq: u64,
@@ -174,7 +174,7 @@ impl VerifiedIdentity {
         Self {
             account: entry.account,
             seq: entry.seq,
-            keys: entry.keys,
+            keys: entry.keys.clone(),
         }
     }
 
@@ -186,8 +186,8 @@ impl VerifiedIdentity {
         self.seq
     }
 
-    pub fn keys(&self) -> IdentityPublic {
-        self.keys
+    pub fn keys(&self) -> &IdentityPublic {
+        &self.keys
     }
 
     pub fn fingerprint(&self) -> Fingerprint {

@@ -106,6 +106,12 @@ pub fn recover(
         .and_then(|bytes| <[u8; 16]>::try_from(bytes).ok())
         .map(AccountId)
         .ok_or_else(damaged)?;
+    if paths.secret_key().exists() {
+        return Err(CliError::Invalid(format!(
+            "{} is left from an earlier vault; move it away and run this command again",
+            paths.secret_key().display()
+        )));
+    }
     let response = send(
         &http,
         &recovery_key,
@@ -162,7 +168,7 @@ fn finish(
     recovery: &str,
     kit_file: Option<&std::path::Path>,
 ) -> Result<Reply, CliError> {
-    super::account::rotate_keys(paths, password, recovery, None)?;
+    super::account::rotate_keys(paths, password, Some(recovery), None, false)?;
     let _ = std::fs::remove_file(claim_file(paths));
     let account = VaultStore::account_id(&paths.store())?.ok_or(CliError::NotInitialised)?;
     kit(
@@ -171,6 +177,7 @@ fn finish(
         &read_secret_key(paths)?.encode(account),
         None,
         kit_file,
+        Some("obsidian account rotate-secret-key"),
     )
     .map(|reply| reply.with_secret_key_storage(paths.secret_keys().location(), &paths.secret_key()))
 }

@@ -195,29 +195,22 @@ pub async fn snapshot(
     let heads = db::vault_heads(&mut *tx, principal.account).await?;
     let receipt = sign_for(&state, &principal, registry, &heads)?;
     let budget = budget(&receipt).saturating_sub(head.commit.len() as u64);
-    let rows = db::record_page(
-        &mut *tx,
+    let page = db::record_page_within_budget(
+        &mut tx,
         principal.account,
         vault,
         page.map(|(_, item)| item),
         MAX_RECORDS_PER_VAULT + 1,
+        budget,
+        RECORD_OVERHEAD,
     )
     .await?;
     tx.commit().await?;
-    let total = rows.len();
-    let mut used = 0u64;
-    let mut records = Vec::new();
-    for (record, size) in rows {
-        used = used.saturating_add(size + RECORD_OVERHEAD);
-        if used > budget {
-            break;
-        }
-        records.push(record);
-    }
-    if records.is_empty() && total > 0 {
+    let records: Vec<_> = page.records.into_iter().map(|(record, _)| record).collect();
+    if records.is_empty() && page.has_more {
         return Err(SyncFailure::too_large());
     }
-    let next_page = (records.len() < total).then(|| {
+    let next_page = page.has_more.then(|| {
         let last = records.last().map_or([0; 16], |record| record.item.0);
         format!(
             "{}.{}",

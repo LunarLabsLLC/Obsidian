@@ -20,7 +20,7 @@ use crate::{
 
 pub const PAIRING_TTL_MS: u64 = 600_000;
 
-const QUERY_VALUE: &AsciiSet = &NON_ALPHANUMERIC
+pub(crate) const QUERY_VALUE: &AsciiSet = &NON_ALPHANUMERIC
     .remove(b'-')
     .remove(b'.')
     .remove(b'_')
@@ -156,7 +156,7 @@ impl PairingScan {
                     &mut candidate,
                     DeviceId(*qr.pairing_id()),
                     qr.dsk_pub(),
-                    qr.dek_pub(),
+                    qr.dek_pub().clone(),
                     credential,
                 )
                 .map_err(pairing_credential_error)?;
@@ -213,7 +213,7 @@ impl PairingScan {
                 state,
                 DeviceId(*qr.pairing_id()),
                 qr.dsk_pub(),
-                qr.dek_pub(),
+                qr.dek_pub().clone(),
                 credential,
             )
             .map_err(pairing_credential_error)?;
@@ -464,7 +464,11 @@ impl PendingPairing {
             entries,
             (pin.seq, pin.hash),
             self.payload.account(),
-            (DeviceId(*qr.pairing_id()), qr.dsk_pub(), qr.dek_pub()),
+            (
+                DeviceId(*qr.pairing_id()),
+                qr.dsk_pub(),
+                qr.dek_pub().clone(),
+            ),
             self.payload.epoch(),
             &self.payload.user_key(),
         )
@@ -502,6 +506,7 @@ impl PendingPairing {
             pairing: self,
             state,
             snapshot_heads: None,
+            registry_candidate: None,
         })
     }
 }
@@ -510,6 +515,7 @@ pub struct PairingBootstrap {
     pairing: PendingPairing,
     state: SyncState,
     snapshot_heads: Option<Vec<obsidian_vault::ReceiptVault>>,
+    registry_candidate: Option<((u64, crate::Hash), SyncState)>,
 }
 
 impl PairingBootstrap {
@@ -587,19 +593,37 @@ impl PairingBootstrap {
         Ok(None)
     }
 
-    pub fn advance_registry(
+    pub fn receive_registry_page(
         &mut self,
         entries: &[Vec<u8>],
         target: (u64, crate::Hash),
-    ) -> Result<(), SyncError> {
-        let mut state = self.state.clone();
-        state.receive_registry(entries)?;
-        exact_head(target, state.registry_head())?;
-        if state.epoch() != self.state.epoch() || !state.vault_ids().eq(self.state.vault_ids()) {
+    ) -> Result<Option<u64>, SyncError> {
+        let mut candidate = match self.registry_candidate.take() {
+            Some((pending_target, candidate)) if pending_target == target => candidate,
+            _ => self.state.clone(),
+        };
+        let head_seq = candidate.registry_head().0;
+        if head_seq >= target.0 || entries.is_empty() {
+            return Err(SyncError::StaleResponse);
+        }
+        let remaining = target.0 - head_seq;
+        let count = entries
+            .len()
+            .min(usize::try_from(remaining).unwrap_or(usize::MAX));
+        candidate.receive_registry_page(&entries[..count], count as u64 == remaining)?;
+        let advanced_seq = candidate.registry_head().0;
+        if advanced_seq < target.0 {
+            self.registry_candidate = Some((target, candidate));
+            return Ok(Some(advanced_seq));
+        }
+        exact_head(target, candidate.registry_head())?;
+        if candidate.epoch() != self.state.epoch()
+            || !candidate.vault_ids().eq(self.state.vault_ids())
+        {
             return Err(SyncError::HeadAdvanced);
         }
-        self.state = state;
-        Ok(())
+        self.state = candidate;
+        Ok(None)
     }
 
     pub fn verify_snapshot_receipt(

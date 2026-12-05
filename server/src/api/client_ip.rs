@@ -112,12 +112,15 @@ pub fn source_quotas(
     let mut quotas = vec![Quota {
         owner: owner(0, &source_key(ip)),
         limit: per_address,
+        source: true,
     }];
     if let IpAddr::V6(address) = ip.to_canonical() {
         quotas.push(Quota {
             owner: owner(1, &address.octets()[..6]),
             limit: per_network,
+            source: true,
         });
+        quotas[0].source = false;
     }
     quotas
 }

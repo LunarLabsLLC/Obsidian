@@ -10,6 +10,7 @@ use zeroize::Zeroizing;
 
 use crate::builder::Collector;
 use crate::format::bounded;
+use crate::text::display;
 use crate::{Format, Import, ImportError, ImportedItem, MAX_DATA_LEN, MAX_FILE_LEN, MAX_ITEMS};
 
 pub const EXPORT_LABEL: &str = "obsidian/v1/export";
@@ -184,9 +185,9 @@ pub(crate) fn read_payload(bytes: &[u8]) -> Result<Import, ImportError> {
             let item = Item::from_cbor(&entry.item.0).map_err(|_| ImportError::Malformed)?;
             collector.push(ImportedItem {
                 item,
-                vault: Some(vault.name.clone()),
-                folder: entry.folder,
-                tags: entry.tags,
+                vault: display(&vault.name),
+                folder: entry.folder.as_deref().and_then(display),
+                tags: entry.tags.iter().filter_map(|tag| display(tag)).collect(),
                 warnings: Vec::new(),
             })?;
         }
@@ -596,5 +597,31 @@ mod tests {
         }
         let other = export(&vaults, PASSWORD, CREATED).unwrap();
         assert_ne!(file, other);
+    }
+
+    #[test]
+    fn vault_folder_and_tag_names_from_the_file_carry_no_control_characters() {
+        let mut item = Item::new(ItemKind::Login, "Site").unwrap();
+        item.push(Field::text("password", FieldKind::Hidden, "  secret\nvalue  ").unwrap())
+            .unwrap();
+        let tags = vec!["a\u{1b}[1mb".to_owned(), "\u{1b}\u{7}".to_owned()];
+        let vaults = [ExportVault {
+            name: "Work\u{1b}]0;PWNED\u{7}",
+            items: vec![ExportItem {
+                item: &item,
+                folder: Some("\u{1b}[2JFolder\r"),
+                tags: &tags,
+            }],
+        }];
+        let file = export(&vaults, PASSWORD, CREATED).unwrap();
+        let import = crate::parse(&file, Some(PASSWORD.as_bytes())).unwrap();
+        let imported = &import.items[0];
+        assert_eq!(imported.vault.as_deref(), Some("Work ]0;PWNED"));
+        assert_eq!(imported.folder.as_deref(), Some("[2JFolder"));
+        assert_eq!(imported.tags, ["a [1mb"]);
+        assert_eq!(
+            item.to_cbor().unwrap().as_slice(),
+            imported.item.to_cbor().unwrap().as_slice()
+        );
     }
 }

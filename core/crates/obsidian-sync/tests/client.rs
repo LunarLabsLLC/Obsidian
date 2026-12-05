@@ -1,9 +1,10 @@
 use obsidian_crypto::{Argon2Profile, SigningKey, SymmetricKey, random_bytes};
 use obsidian_sync::{
     AccountCreateRequest, AccountCreateResponse, Client, CommitWriteRequest, CommitWriteResponse,
-    CommitsReadResponse, CounterDrift, HeadRef, HeadsResponse, HttpMethod, PushOutcome,
-    ReceiptVault, RegistryResponse, RequestProof, RequestStamp, ServerReceipt, SyncError,
-    SyncErrorBody, VaultHead, WireRecordState,
+    CommitsReadResponse, CounterDrift, HeadRef, HeadsResponse, HttpMethod, MAX_RECORDS_PER_VAULT,
+    PushOutcome, ReceiptVault, RegistryResponse, RequestProof, RequestStamp, ServerReceipt,
+    SnapshotPageResponse, SyncError, SyncErrorBody, VaultHead, WireRecordState, buffer_history,
+    ensure_history_span, ensure_snapshot_capacity,
 };
 use obsidian_vault::{Protection, Unlock, VaultError, VaultId, VaultStore};
 use std::collections::BTreeMap;
@@ -112,6 +113,12 @@ fn head(client: &Client, vault: VaultId) -> ReceiptVault {
 }
 
 fn fixture() -> (Fixture, VaultStore, Client, Server, VaultId) {
+    fixture_with(|_| {})
+}
+
+fn fixture_with(
+    prepare: impl FnOnce(&mut VaultStore),
+) -> (Fixture, VaultStore, Client, Server, VaultId) {
     let fixture = Fixture(std::env::temp_dir().join(format!(
         "obsidian-client-{}",
         hex::encode(random_bytes::<16>().unwrap()),
@@ -123,6 +130,7 @@ fn fixture() -> (Fixture, VaultStore, Client, Server, VaultId) {
     .unwrap();
     let vault = store.personal_vault();
     store.create_folder(vault, "Local", None).unwrap();
+    prepare(&mut store);
     let mut server = Server {
         key: SigningKey::from_seed(SymmetricKey::from_bytes([0x72; 32])),
         next: 0,
@@ -659,7 +667,7 @@ fn exercise_pairing(forked: bool) {
     let swapped = obsidian_sync::PairingQr::new(
         id,
         zeroize::Zeroizing::new(random_bytes().unwrap()),
-        alternative.qr().dek_pub(),
+        alternative.qr().dek_pub().clone(),
         offer.qr().dsk_pub(),
         SERVER.to_owned(),
         now + PAIRING_TTL_MS - 1,
@@ -1061,4 +1069,639 @@ fn a_refreshed_pull_checks_vault_pins_inside_the_returned_chain() {
         );
     }
     assert_eq!(head(&client, vault), previous);
+}
+
+#[test]
+fn a_paged_pull_refuses_a_signed_head_far_beyond_the_pinned_one() {
+    let (_dir, store, mut client, mut server, vault) = fixture();
+    let previous = head(&client, vault);
+    let registry = client.state().registry_head();
+    let signer = store.sync_signer().unwrap();
+    let request = client.heads(&signer, server.stamp()).unwrap();
+    let heads = server.heads(
+        &client,
+        registry,
+        vec![ReceiptVault {
+            seq: previous.seq + (1 << 40),
+            hash: [0x99; 32],
+            ..previous.clone()
+        }],
+    );
+    let mut pull = client.begin_pull(&store, &request, &heads).unwrap();
+    let read = pull.vault(&signer, vault, server.stamp()).unwrap().unwrap();
+    assert_eq!(pull.page_vault(&read), Err(SyncError::TooLarge));
+}
+
+#[test]
+fn a_paged_pull_accepts_a_history_gap_up_to_the_commit_limit() {
+    let (_dir, store, mut client, mut server, vault) = fixture();
+    let previous = head(&client, vault);
+    let registry = client.state().registry_head();
+    let signer = store.sync_signer().unwrap();
+    for (gap, outcome) in [(100_000, Ok(true)), (100_001, Err(SyncError::TooLarge))] {
+        let request = client.heads(&signer, server.stamp()).unwrap();
+        let heads = server.heads(
+            &client,
+            registry,
+            vec![ReceiptVault {
+                seq: previous.seq + gap,
+                hash: [0x99; 32],
+                ..previous.clone()
+            }],
+        );
+        let mut pull = client.begin_pull(&store, &request, &heads).unwrap();
+        let read = pull.vault(&signer, vault, server.stamp()).unwrap().unwrap();
+        assert_eq!(pull.page_vault(&read), outcome);
+    }
+}
+
+#[test]
+fn a_paged_pull_refuses_history_beyond_the_byte_limit() {
+    let (_dir, store, mut client, mut server, vault) = fixture();
+    let previous = head(&client, vault);
+    let registry = client.state().registry_head();
+    let signer = store.sync_signer().unwrap();
+    let request = client.heads(&signer, server.stamp()).unwrap();
+    let heads = server.heads(
+        &client,
+        registry,
+        vec![ReceiptVault {
+            seq: previous.seq + 100,
+            hash: [0x99; 32],
+            ..previous.clone()
+        }],
+    );
+    let mut pull = client.begin_pull(&store, &request, &heads).unwrap();
+    let read = pull.vault(&signer, vault, server.stamp()).unwrap().unwrap();
+    assert!(pull.page_vault(&read).unwrap());
+    let page = |len| {
+        CommitsReadResponse {
+            commits: vec![vec![0x42; len]],
+            records: Vec::new(),
+            receipt: None,
+        }
+        .to_cbor()
+        .unwrap()
+    };
+    let mebibyte = 1024 * 1024;
+    for _ in 0..64 {
+        let history = pull.vault(&signer, vault, server.stamp()).unwrap().unwrap();
+        pull.accept_vault(&history, &page(mebibyte)).unwrap();
+    }
+    let history = pull.vault(&signer, vault, server.stamp()).unwrap().unwrap();
+    assert_eq!(
+        pull.accept_vault(&history, &page(1)),
+        Err(SyncError::TooLarge)
+    );
+}
+
+#[test]
+fn a_paged_pull_of_a_real_commit_completes_within_the_limits() {
+    let (_dir, mut store, mut client, mut server, vault) = fixture();
+    let previous = head(&client, vault);
+    let registry = client.state().registry_head();
+    store.create_folder(vault, "Next", None).unwrap();
+    let local = store.sync_state().unwrap();
+    let (commit, records) = local.vault_snapshot(vault).unwrap();
+    let (seq, hash, counter) = local.vault_head(vault).unwrap();
+    let target = ReceiptVault {
+        vault,
+        seq,
+        hash,
+        counter,
+    };
+    assert_eq!(seq, previous.seq + 1);
+    let signer = store.sync_signer().unwrap();
+    let request = client.heads(&signer, server.stamp()).unwrap();
+    let heads = server.heads(&client, registry, vec![target.clone()]);
+    let mut pull = client.begin_pull(&store, &request, &heads).unwrap();
+    let read = pull.vault(&signer, vault, server.stamp()).unwrap().unwrap();
+    assert!(pull.page_vault(&read).unwrap());
+    let history = pull.vault(&signer, vault, server.stamp()).unwrap().unwrap();
+    let response = CommitsReadResponse {
+        commits: vec![commit.clone()],
+        records: Vec::new(),
+        receipt: None,
+    }
+    .to_cbor()
+    .unwrap();
+    pull.accept_vault(&history, &response).unwrap();
+    let stamp = server.stamp();
+    let snapshot = pull.vault(&signer, vault, stamp).unwrap().unwrap();
+    let response = SnapshotPageResponse {
+        commit,
+        records,
+        next_page: None,
+        receipt: ServerReceipt::sign(
+            &server.key,
+            SERVER,
+            local.account(),
+            local.device(),
+            stamp.jti,
+            200_000,
+            registry,
+            vec![target],
+        )
+        .unwrap()
+        .to_cbor(),
+    }
+    .to_cbor()
+    .unwrap();
+    pull.accept_vault(&snapshot, &response).unwrap();
+    assert!(
+        pull.vault(&signer, vault, server.stamp())
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[test]
+fn bounded_history_accepts_the_commit_limit_and_refuses_one_more() {
+    assert_eq!(ensure_history_span(100_000), Ok(()));
+    assert_eq!(ensure_history_span(100_001), Err(SyncError::TooLarge));
+    assert_eq!(ensure_history_span(u64::MAX), Err(SyncError::TooLarge));
+}
+
+#[test]
+fn bounded_history_accepts_the_byte_limit_and_refuses_one_more() {
+    let limit = 64 * 1024 * 1024;
+    let mut history = Vec::new();
+    buffer_history(&mut history, vec![vec![0x42; limit - 1]], 10).unwrap();
+    buffer_history(&mut history, vec![vec![0x42; 1]], 10).unwrap();
+    assert_eq!(history.len(), 2);
+    assert_eq!(
+        buffer_history(&mut history, vec![vec![0x42; 1]], 10),
+        Err(SyncError::TooLarge)
+    );
+    assert_eq!(history.len(), 2);
+}
+
+#[test]
+fn bounded_history_keeps_only_the_wanted_commits() {
+    let mut history = Vec::new();
+    buffer_history(&mut history, vec![vec![1], vec![2], vec![3]], 2).unwrap();
+    assert_eq!(history, vec![vec![1], vec![2]]);
+}
+
+#[test]
+fn bounded_snapshot_accepts_the_record_limit_and_refuses_one_more() {
+    assert_eq!(
+        ensure_snapshot_capacity(MAX_RECORDS_PER_VAULT - 1, 1),
+        Ok(())
+    );
+    assert_eq!(
+        ensure_snapshot_capacity(MAX_RECORDS_PER_VAULT, 1),
+        Err(SyncError::TooLarge)
+    );
+    assert_eq!(
+        ensure_snapshot_capacity(usize::MAX, 1),
+        Err(SyncError::TooLarge)
+    );
+}
+
+struct JoinServer<F>(F);
+
+impl<F> obsidian_sync::session::Transport for JoinServer<F>
+where
+    F: FnMut(obsidian_sync::session::HttpRequest) -> obsidian_sync::session::HttpResponse,
+{
+    fn send(
+        &mut self,
+        request: obsidian_sync::session::HttpRequest,
+    ) -> Result<obsidian_sync::session::HttpResponse, obsidian_sync::session::SessionError> {
+        Ok((self.0)(request))
+    }
+}
+
+fn join_against(
+    seq: u64,
+    pages: Vec<Vec<obsidian_sync::WireRecord>>,
+    mut history: impl FnMut(usize) -> Option<Vec<Vec<u8>>>,
+) -> (obsidian_sync::session::SessionError, usize) {
+    use obsidian_sync::session::{HttpResponse, PROOF_HEADER, Session};
+    use obsidian_sync::{
+        MailboxCreateRequest, MailboxReadResponse, PairingOffer, PairingScan,
+        RegistryAppendRequest, RegistryAppendResponse,
+    };
+    use serde::Deserialize;
+
+    #[derive(Deserialize)]
+    struct SignedEntry {
+        body: serde_bytes::ByteBuf,
+    }
+
+    let (_dir, mut store, mut client, mut server, vault) = fixture();
+    let now = 101_000;
+    let offer = PairingOffer::new(SERVER.to_owned(), now).unwrap();
+    let code = offer.code().unwrap();
+    let pairing = PairingScan::new(&client, &offer.qr().to_cbor().unwrap(), now)
+        .unwrap()
+        .confirm(
+            &client,
+            &store,
+            Unlock::Password(b"correct horse battery"),
+            code,
+            now,
+            server.stamp(),
+        )
+        .unwrap();
+    let appended = RegistryAppendRequest::from_cbor(pairing.request().body())
+        .unwrap()
+        .entries;
+    let body: SignedEntry = ciborium::from_reader(appended[0].as_slice()).unwrap();
+    let pin = (
+        client.state().registry_head().0 + 1,
+        obsidian_crypto::sha256(&body.body),
+    );
+    let mut entries = client.state().registry_entries().to_vec();
+    entries.extend(appended);
+    let receipt = RegistryAppendResponse {
+        receipt: server.receipt(&client, pin, vec![]).to_cbor(),
+    };
+    let mailbox = pairing
+        .accept(
+            &mut client,
+            &mut store,
+            &receipt.to_cbor().unwrap(),
+            now,
+            server.stamp(),
+        )
+        .unwrap();
+    let blob = MailboxCreateRequest::from_cbor(mailbox.request(now).unwrap().body())
+        .unwrap()
+        .blob;
+    let pending = offer
+        .accept(code, &MailboxReadResponse { blob }.to_cbor().unwrap(), now)
+        .unwrap();
+
+    let key = server.key;
+    let mut served = 0;
+    let mut reads = 0;
+    let transport = JoinServer(|request: obsidian_sync::session::HttpRequest| {
+        let ok = |body| HttpResponse { status: 200, body };
+        if request.url.ends_with("/v1/registry") {
+            return ok(RegistryResponse {
+                entries: entries.clone(),
+                receipt: None,
+            }
+            .to_cbor()
+            .unwrap());
+        }
+        let header = &request
+            .headers
+            .iter()
+            .find(|(name, _)| *name == PROOF_HEADER)
+            .unwrap()
+            .1;
+        let proof = RequestProof::from_header(header).unwrap();
+        if request.url.contains("/snapshot") {
+            served += 1;
+            return ok(SnapshotPageResponse {
+                commit: vec![0x55],
+                records: pages[served - 1].clone(),
+                next_page: (served < pages.len()).then(|| format!("page{served}")),
+                receipt: ServerReceipt::sign(
+                    &key,
+                    SERVER,
+                    proof.account(),
+                    proof.device(),
+                    *proof.jti(),
+                    now,
+                    pin,
+                    vec![ReceiptVault {
+                        vault,
+                        seq,
+                        hash: [0x99; 32],
+                        counter: 0,
+                    }],
+                )
+                .unwrap()
+                .to_cbor(),
+            }
+            .to_cbor()
+            .unwrap());
+        }
+        assert!(request.url.contains("/commits?history"));
+        reads += 1;
+        match history(reads) {
+            Some(commits) => ok(CommitsReadResponse {
+                commits,
+                records: Vec::new(),
+                receipt: None,
+            }
+            .to_cbor()
+            .unwrap()),
+            None => HttpResponse {
+                status: 503,
+                body: Vec::new(),
+            },
+        }
+    });
+    let error = Session::new(transport).join(pending, now).err().unwrap();
+    (error, reads)
+}
+
+fn deleted_records(range: std::ops::Range<u32>) -> Vec<obsidian_sync::WireRecord> {
+    range
+        .map(|index| {
+            let mut item = [0; 16];
+            item[12..].copy_from_slice(&index.to_be_bytes());
+            obsidian_sync::WireRecord {
+                item: obsidian_vault::ItemId(item),
+                version: 1,
+                state: WireRecordState::Deleted,
+            }
+        })
+        .collect()
+}
+
+fn refused(error: &obsidian_sync::session::SessionError) -> bool {
+    matches!(
+        error,
+        obsidian_sync::session::SessionError::Refused { status: 503, .. }
+    )
+}
+
+#[test]
+fn joining_accepts_snapshot_records_up_to_the_vault_limit() {
+    let limit = MAX_RECORDS_PER_VAULT as u32;
+    let (error, reads) = join_against(1000, vec![deleted_records(0..limit)], |_| None);
+    assert!(refused(&error), "{error:?}");
+    assert_eq!(reads, 1);
+    let (error, reads) = join_against(
+        1000,
+        vec![deleted_records(0..limit), deleted_records(limit..limit + 1)],
+        |_| None,
+    );
+    assert_eq!(error, SyncError::TooLarge.into());
+    assert_eq!(reads, 0);
+}
+
+#[test]
+fn joining_accepts_history_up_to_the_commit_limit() {
+    const MAX_PAGED_HISTORY_COMMITS: u64 = 100_000;
+
+    let page = |reads| (reads == 1).then(|| vec![vec![0x42]]);
+    let (error, reads) = join_against(MAX_PAGED_HISTORY_COMMITS - 1, vec![vec![]], page);
+    assert!(refused(&error), "{error:?}");
+    assert_eq!(reads, 2);
+    let (error, reads) = join_against(MAX_PAGED_HISTORY_COMMITS, vec![vec![]], page);
+    assert_eq!(error, SyncError::TooLarge.into());
+    assert_eq!(reads, 0);
+}
+
+#[test]
+fn joining_refuses_history_beyond_the_byte_limit() {
+    let mebibyte = 1024 * 1024;
+    let full = 64;
+    let (error, reads) = join_against(1000, vec![vec![]], |reads| {
+        Some(if reads <= full {
+            vec![vec![0x42; mebibyte]]
+        } else {
+            vec![vec![0x42]]
+        })
+    });
+    assert_eq!(error, SyncError::TooLarge.into());
+    assert_eq!(reads, full + 1);
+}
+
+#[test]
+fn a_paged_pull_percent_encodes_the_snapshot_page_token() {
+    let (_dir, mut store, mut client, mut server, vault) = fixture();
+    let previous = head(&client, vault);
+    let registry = client.state().registry_head();
+    store.create_folder(vault, "Next", None).unwrap();
+    let local = store.sync_state().unwrap();
+    let (commit, records) = local.vault_snapshot(vault).unwrap();
+    let (seq, hash, counter) = local.vault_head(vault).unwrap();
+    let target = ReceiptVault {
+        vault,
+        seq,
+        hash,
+        counter,
+    };
+    assert_eq!(seq, previous.seq + 1);
+    let issued = format!("{}.{}", "a".repeat(64), "b".repeat(32));
+    let cases = [
+        ("a&b=+/%", "a%26b%3D%2B%2F%25"),
+        ("a#b", "a%23b"),
+        ("caf\u{e9}", "caf%C3%A9"),
+        ("-._~", "-._~"),
+        (issued.as_str(), issued.as_str()),
+    ];
+    for (token, encoded) in cases {
+        let signer = store.sync_signer().unwrap();
+        let request = client.heads(&signer, server.stamp()).unwrap();
+        let heads = server.heads(&client, registry, vec![target.clone()]);
+        let mut pull = client.begin_pull(&store, &request, &heads).unwrap();
+        let read = pull.vault(&signer, vault, server.stamp()).unwrap().unwrap();
+        assert!(pull.page_vault(&read).unwrap());
+        let history = pull.vault(&signer, vault, server.stamp()).unwrap().unwrap();
+        let response = CommitsReadResponse {
+            commits: vec![commit.clone()],
+            records: Vec::new(),
+            receipt: None,
+        }
+        .to_cbor()
+        .unwrap();
+        pull.accept_vault(&history, &response).unwrap();
+        let stamp = server.stamp();
+        let snapshot = pull.vault(&signer, vault, stamp).unwrap().unwrap();
+        let response = SnapshotPageResponse {
+            commit: commit.clone(),
+            records: records[..1].to_vec(),
+            next_page: Some(token.to_owned()),
+            receipt: ServerReceipt::sign(
+                &server.key,
+                SERVER,
+                local.account(),
+                local.device(),
+                stamp.jti,
+                200_000,
+                registry,
+                vec![target.clone()],
+            )
+            .unwrap()
+            .to_cbor(),
+        }
+        .to_cbor()
+        .unwrap();
+        pull.accept_vault(&snapshot, &response).unwrap();
+        let next = pull.vault(&signer, vault, server.stamp()).unwrap().unwrap();
+        assert!(
+            next.url().ends_with(&format!("/snapshot?page={encoded}")),
+            "{}",
+            next.url()
+        );
+        let proof = RequestProof::from_header(next.proof().unwrap()).unwrap();
+        assert_eq!(proof.htu(), next.url());
+    }
+}
+
+#[test]
+fn a_pull_verifies_a_recovery_replacement_and_its_epoch_on_separate_registry_pages() {
+    let page = |entries: &[Vec<u8>]| {
+        RegistryResponse {
+            entries: entries.to_vec(),
+            receipt: None,
+        }
+        .to_cbor()
+        .unwrap()
+    };
+    let (_dir, mut store, mut client, mut server, vault) = fixture_with(with_recovery_key);
+    let previous = client.state().registry_head();
+    let entries = recovery_replacement(&client, &mut store, &mut server);
+    let (first, second) = entries.split_at(entries.len() - 1);
+    let signer = store.sync_signer().unwrap();
+    let cut = (
+        previous.0 + first.len() as u64,
+        entry_hash(&first[first.len() - 1]),
+    );
+    let request = client.heads(&signer, server.stamp()).unwrap();
+    let heads = server.heads(&client, cut, vec![head(&client, vault)]);
+    let mut pull = client.begin_pull(&store, &request, &heads).unwrap();
+    let read = pull.registry(&signer, server.stamp()).unwrap().unwrap();
+    assert_eq!(
+        pull.accept_registry(&read, &page(first)),
+        Err(SyncError::Vault(VaultError::InvalidField))
+    );
+    assert_eq!(client.state().registry_head(), previous);
+    let target = (previous.0 + entries.len() as u64, entry_hash(&second[0]));
+    let request = client.heads(&signer, server.stamp()).unwrap();
+    let heads = server.heads(&client, target, vec![head(&client, vault)]);
+    let mut pull = client.begin_pull(&store, &request, &heads).unwrap();
+    let read = pull.registry(&signer, server.stamp()).unwrap().unwrap();
+    pull.accept_registry(&read, &page(first)).unwrap();
+    let read = pull.registry(&signer, server.stamp()).unwrap().unwrap();
+    pull.accept_registry(&read, &page(second)).unwrap();
+    assert!(pull.registry(&signer, server.stamp()).unwrap().is_none());
+    assert!(pull.epoch(&signer, server.stamp()).unwrap().is_some());
+}
+
+fn with_recovery_key(store: &mut VaultStore) {
+    store.create_recovery_key().unwrap();
+    store.mark_recovery_key_displayed().unwrap();
+}
+
+fn entry_hash(entry: &[u8]) -> obsidian_sync::Hash {
+    #[derive(serde::Deserialize)]
+    struct SignedEntry {
+        #[serde(with = "serde_bytes")]
+        body: Vec<u8>,
+    }
+
+    let signed: SignedEntry = ciborium::from_reader(entry).unwrap();
+    obsidian_crypto::sha256(&signed.body)
+}
+
+fn recovery_replacement(
+    client: &Client,
+    store: &mut VaultStore,
+    server: &mut Server,
+) -> Vec<Vec<u8>> {
+    use obsidian_crypto::RecoveryKey;
+    use obsidian_sync::EpochRotation;
+    use obsidian_vault::{Rotation, RotationPassword, RotationRecovery};
+
+    let replacement = RecoveryKey::generate().unwrap();
+    EpochRotation::prepare(
+        client,
+        store,
+        Rotation {
+            recovery: RotationRecovery::Replace(&replacement),
+            device_key: None,
+            password: Some(RotationPassword::Current(b"correct horse battery")),
+        },
+        None,
+        None,
+        server.stamp(),
+    )
+    .unwrap();
+    store
+        .pending_linked_epoch()
+        .unwrap()
+        .unwrap()
+        .entries()
+        .to_vec()
+}
+
+#[test]
+fn pairing_verifies_a_recovery_replacement_and_its_epoch_on_separate_registry_pages() {
+    use obsidian_sync::{
+        MailboxCreateRequest, MailboxCreateResponse, MailboxReadResponse, PAIRING_TTL_MS,
+        PairingOffer, PairingScan, RegistryAppendRequest, RegistryAppendResponse,
+    };
+
+    let (_dir, mut store, mut client, mut server, _) = fixture_with(with_recovery_key);
+    let now = 101_000;
+    let offer = PairingOffer::new(SERVER.to_owned(), now).unwrap();
+    let code = offer.code().unwrap();
+    let pairing = PairingScan::new(&client, &offer.qr().to_cbor().unwrap(), now)
+        .unwrap()
+        .confirm(
+            &client,
+            &store,
+            Unlock::Password(b"correct horse battery"),
+            code,
+            now,
+            server.stamp(),
+        )
+        .unwrap();
+    let mut entries = client.state().registry_entries().to_vec();
+    let appended = RegistryAppendRequest::from_cbor(pairing.request().body())
+        .unwrap()
+        .entries;
+    let pin = (
+        client.state().registry_head().0 + 1,
+        entry_hash(&appended[0]),
+    );
+    entries.extend(appended);
+    let receipt = RegistryAppendResponse {
+        receipt: server.receipt(&client, pin, vec![]).to_cbor(),
+    };
+    let mailbox = pairing
+        .accept(
+            &mut client,
+            &mut store,
+            &receipt.to_cbor().unwrap(),
+            now,
+            server.stamp(),
+        )
+        .unwrap();
+    let create = MailboxCreateRequest::from_cbor(mailbox.request(now).unwrap().body()).unwrap();
+    mailbox
+        .accept(
+            &MailboxCreateResponse {
+                id: *offer.qr().pairing_id(),
+                expires_at: Some(now + PAIRING_TTL_MS),
+            }
+            .to_cbor(),
+            now,
+        )
+        .unwrap();
+    let response = MailboxReadResponse { blob: create.blob }.to_cbor().unwrap();
+    let mut bootstrap = offer
+        .accept(code, &response, now)
+        .unwrap()
+        .verify_registry(entries, now)
+        .unwrap();
+    let advance = recovery_replacement(&client, &mut store, &mut server);
+    let (first, second) = advance.split_at(advance.len() - 1);
+    let cut = (
+        pin.0 + first.len() as u64,
+        entry_hash(&first[first.len() - 1]),
+    );
+    let target = (pin.0 + advance.len() as u64, entry_hash(&second[0]));
+    assert_eq!(
+        bootstrap.receive_registry_page(first, cut),
+        Err(SyncError::Vault(VaultError::InvalidField))
+    );
+    assert_eq!(
+        bootstrap.receive_registry_page(first, target),
+        Ok(Some(cut.0))
+    );
+    assert_eq!(
+        bootstrap.receive_registry_page(second, target),
+        Err(SyncError::HeadAdvanced)
+    );
 }

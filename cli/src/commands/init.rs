@@ -1,3 +1,5 @@
+use std::io::IsTerminal;
+
 use obsidian_account::{AccountId, SecretKey};
 use obsidian_crypto::{Argon2Profile, RecoveryKey};
 use obsidian_generator::MASTER_PASSWORD_POLICY;
@@ -16,10 +18,17 @@ pub const KIT_WARNING: &str = "Keep the Secret Key and the Recovery Key offline 
 
 pub const CONFIRM_HINT: &str = "Confirm the kit with `obsidian account recovery-kit --confirm` before you link this vault; after that it is never shown again.\n";
 
+pub const KIT_ON_A_TERMINAL_ONLY: &str = "the recovery kit is printed only to a terminal, never as JSON; pass `--kit-file <path>` to save it to a file instead";
+
+pub fn on_terminal(json: bool) -> bool {
+    !json && std::io::stdout().is_terminal()
+}
+
 pub fn init(
     paths: &Paths,
     password: &str,
     kit_file: Option<&std::path::Path>,
+    json: bool,
 ) -> Result<Reply, CliError> {
     private_dir(&paths.data)?;
     if paths.store().exists() || paths.secret_key().exists() {
@@ -36,10 +45,13 @@ pub fn init(
     MASTER_PASSWORD_POLICY
         .check(password, &[])
         .map_err(|violation| CliError::Invalid(violation.to_string()))?;
+    if kit_file.is_none() && !on_terminal(json) {
+        return Err(CliError::Invalid(KIT_ON_A_TERMINAL_ONLY.to_owned()));
+    }
     let created = create(paths, password, kit_file);
     if created.is_err() {
         let _ = std::fs::remove_file(paths.store());
-        paths.secret_keys().forget();
+        let _ = paths.secret_keys().forget();
     }
     created
 }
@@ -73,6 +85,7 @@ fn create(
         &encoded_secret_key,
         Some(&recovery_key),
         kit_file,
+        None,
     )?;
     Ok(reply
         .with_secret_key_storage(paths.secret_keys().location(), &paths.secret_key())
@@ -85,32 +98,51 @@ pub fn kit(
     secret_key: &str,
     recovery_key: Option<&str>,
     kit_file: Option<&std::path::Path>,
+    rerun: Option<&str>,
 ) -> Result<Reply, CliError> {
     let text = Zeroizing::new(format!(
         "Obsidian recovery kit\n\nAccount       {}\nSecret Key    {secret_key}\nRecovery Key  {}\n\n{KIT_WARNING}\n",
         hex(account.0),
         recovery_key.unwrap_or(RECOVERY_KEY_UNCHANGED),
     ));
-    match kit_file {
-        Some(kit_file) => {
-            write_private(kit_file, text.as_bytes())?;
-            Ok(Reply::new(
-                format!(
-                    "{done}. The recovery kit is in {} (mode 0600).\n{KIT_WARNING}\n",
-                    kit_file.display()
-                ),
-                json!({"account": hex(account.0), "kit_file": kit_file}),
-            ))
-        }
-        None => Ok(Reply::new(
-            text.to_string(),
+    let printed = |text: String, failure: Option<String>| {
+        Reply::new(
+            text,
             json!({
                 "account": hex(account.0),
                 "secret_key": secret_key,
                 "recovery_key": recovery_key,
                 "warning": KIT_WARNING,
+                "kit_file_error": failure,
             }),
-        )),
+        )
+    };
+    match kit_file {
+        Some(kit_file) => match write_private(kit_file, text.as_bytes()) {
+            Ok(()) => Ok(Reply::new(
+                format!(
+                    "{done}. The recovery kit is in {} (mode 0600).\n{KIT_WARNING}\n",
+                    kit_file.display()
+                ),
+                json!({"account": hex(account.0), "kit_file": kit_file}),
+            )),
+            Err(error) => match rerun {
+                Some(_) if std::io::stdout().is_terminal() => Ok(printed(
+                    format!(
+                        "{done}. The recovery kit could not be written to {} ({error}); it is printed here instead; keep it.\n\n{}",
+                        kit_file.display(),
+                        text.as_str()
+                    ),
+                    Some(error.to_string()),
+                )),
+                Some(rerun) => Err(CliError::Invalid(format!(
+                    "{done}, but the recovery kit could not be written to {} ({error}); it is shown only on a terminal, so run `{rerun}` with a writable --kit-file for a new kit",
+                    kit_file.display()
+                ))),
+                None => Err(error),
+            },
+        },
+        None => Ok(printed(text.to_string(), None)),
     }
 }
 

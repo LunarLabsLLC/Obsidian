@@ -186,6 +186,14 @@ pub struct Account {
 }
 
 pub async fn sign_up(server: &TestServer, client_ip: &str) -> Account {
+    sign_up_as(server, client_ip, None).await
+}
+
+pub async fn sign_up_as(
+    server: &TestServer,
+    client_ip: &str,
+    wanted: Option<AccountId>,
+) -> Account {
     let (setup, request) = CredentialSetup::with_new_secret_key(PASSWORD).unwrap();
     let started = server
         .post(
@@ -193,7 +201,7 @@ pub async fn sign_up(server: &TestServer, client_ip: &str) -> Account {
             client_ip,
             &RegisterStartRequest {
                 email: None,
-                account: None,
+                account: wanted.map(|id| ByteArray::new(id.0)),
                 request: ByteBuf::from(request),
             },
         )

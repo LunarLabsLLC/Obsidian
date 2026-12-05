@@ -10,6 +10,7 @@ SPEC = Path(__file__).resolve().parents[1] / "vectors"
 VECTORS = SPEC / "vault"
 SYNC_VECTORS = SPEC / "sync"
 ACCOUNT_VECTORS = SPEC / "account"
+XWING_ENC_LEN = 1120
 
 
 def head(major, value):
@@ -517,7 +518,7 @@ def check_recovery_blob():
     expect("recovery blob: fields", sorted(fields), ["account", "ct", "enc", "epoch", "suite", "v"])
     expect("recovery blob: header", (fields["v"], fields["suite"], fields["epoch"], fields["account"]),
            (1, 1, vectors["epoch"], account))
-    expect("recovery blob: lengths", (len(fields["enc"]), len(fields["ct"])), (32, 32 + 16))
+    expect("recovery blob: lengths", (len(fields["enc"]), len(fields["ct"])), (XWING_ENC_LEN, 32 + 16))
     rebuilt = {"v": 1, "ct": fields["ct"], "enc": fields["enc"], "epoch": vectors["epoch"], "suite": 1, "account": account}
     expect("recovery blob: slot", encode(rebuilt), blob)
 
@@ -533,7 +534,7 @@ def check_rotation_blob():
     canonical("rotation blob: canonical blob", blob)
     fields = decode(blob)
     expect("rotation blob: fields", sorted(fields), ["account", "ct", "device", "enc", "epoch", "suite", "v"])
-    expect("rotation blob: lengths", (len(fields["enc"]), len(fields["ct"])), (32, 32 + 16))
+    expect("rotation blob: lengths", (len(fields["enc"]), len(fields["ct"])), (XWING_ENC_LEN, 32 + 16))
     rebuilt = {"v": 1, "ct": fields["ct"], "enc": fields["enc"], "epoch": vectors["epoch"], "suite": 1,
                "device": device, "account": account}
     expect("rotation blob: layout", encode(rebuilt), blob)
@@ -853,7 +854,7 @@ def check_sync_pairing():
     expect("sync pairing: sealed fields", sorted(fields), ["ct", "enc", "pairing_id", "suite", "v"])
     expect("sync pairing: sealed header", (fields["v"], fields["suite"], fields["pairing_id"]),
            (1, 1, unhex(vectors["qr"]["pairing_id_hex"])))
-    expect("sync pairing: sealed lengths", (len(fields["enc"]), len(fields["ct"])), (32, len(payload_cbor) + 16))
+    expect("sync pairing: sealed lengths", (len(fields["enc"]), len(fields["ct"])), (XWING_ENC_LEN, len(payload_cbor) + 16))
     for failure in vectors["failures"]:
         name = f"sync pairing failure: {failure['name']}"
         if failure["stage"] == "open":
@@ -1136,7 +1137,7 @@ def check_account_slots():
         fields = decode(slot)
         expect(f"account slots: {kind}: ct length", len(fields.get("ct", b"")), 32 + 16)
         if extra_slot is None:
-            expect(f"account slots: {kind}: enc length", len(fields.get("enc", b"")), 32)
+            expect(f"account slots: {kind}: enc length", len(fields.get("enc", b"")), XWING_ENC_LEN)
             extra_slot = {"enc": fields.get("enc")}
         rebuilt = {**header, "kind": kind, "ct": fields.get("ct"), **extra_slot}
         expect(f"account slots: {kind}: layout", encode(rebuilt), slot)
@@ -1305,7 +1306,7 @@ def check_keys_share():
     grant = unhex(vectors["grant_hex"])
     canonical("keys share: canonical", grant)
     fields = decode(grant)
-    expect("keys share: enc length", len(fields.get("enc", b"")), 32)
+    expect("keys share: enc length", len(fields.get("enc", b"")), XWING_ENC_LEN)
     expect("keys share: ct length", len(fields.get("ct", b"")), 32 + 16)
     body = {**common, "ct": fields.get("ct"), "enc": fields.get("enc")}
     expect("keys share: body", encode(body), unhex(vectors["body_hex"]))

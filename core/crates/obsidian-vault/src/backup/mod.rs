@@ -175,7 +175,7 @@ impl BackupFile {
             suite: Suite::One.id(),
             created: self.created,
             password: self.password.map(|slot| ByteBuf::from(slot.to_cbor())),
-            recovery: self.recovery.map(|sealed| WireRecoverySlot {
+            recovery: self.recovery.as_ref().map(|sealed| WireRecoverySlot {
                 ct: ByteArray::new(sealed.ciphertext),
                 enc: ByteArray::new(sealed.encapped),
             }),
@@ -529,6 +529,9 @@ impl VaultStore {
                 vault.set_order(next_vault_order);
                 next_vault_order = next_position(next_vault_order)?;
                 changes.push(Change::Vault(target, vault));
+                if target != backup.id {
+                    changes.push(Change::RestoredVault(backup.id, target));
+                }
                 report.vaults_created += 1;
             }
             let mut taken: BTreeSet<ItemId> = existing
@@ -551,35 +554,42 @@ impl VaultStore {
                 })
                 .unwrap_or_default();
             let mut restored = Vec::new();
+            let mut restored_ids = BTreeSet::new();
             for (id, folder) in &backup.folders {
                 if taken.insert(*id) {
                     parents.insert(*id, folder.parent());
+                    restored_ids.insert(*id);
                     restored.push((*id, folder));
                 }
             }
             restored.sort_by_key(|(id, folder)| (folder.order(), *id));
             let mut next_sibling: BTreeMap<Option<ItemId>, u64> = BTreeMap::new();
             for (id, folder) in restored {
-                if let Some(parent) = folder.parent() {
-                    match parents.get(&parent) {
-                        _ if parent == id => return Err(VaultError::FolderDepth),
+                let mut parent = folder.parent();
+                if let Some(wanted) = parent {
+                    match parents.get(&wanted) {
+                        _ if wanted == id => return Err(VaultError::FolderDepth),
                         None => return Err(VaultError::NotFound),
-                        Some(Some(_)) => return Err(VaultError::FolderDepth),
+                        Some(Some(_)) if restored_ids.contains(&wanted) => {
+                            return Err(VaultError::FolderDepth);
+                        }
+                        Some(Some(_)) => parent = None,
                         Some(None) => {}
                     }
                 }
-                let position = match next_sibling.get(&folder.parent()) {
+                let position = match next_sibling.get(&parent) {
                     Some(position) => *position,
                     None => after_last(
                         existing
                             .into_iter()
                             .flat_map(|state| state.folders.values())
-                            .filter(|sealed| sealed.value.parent() == folder.parent())
+                            .filter(|sealed| sealed.value.parent() == parent)
                             .map(|sealed| sealed.value.order()),
                     )?,
                 };
-                next_sibling.insert(folder.parent(), next_position(position)?);
+                next_sibling.insert(parent, next_position(position)?);
                 let mut folder = folder.clone();
+                folder.set_parent(parent);
                 folder.set_order(position);
                 changes.push(Change::Folder(target, id, folder));
                 report.folders_created += 1;
@@ -935,6 +945,52 @@ mod tests {
             .try_into()
             .unwrap();
         let backup_key = SymmetricKey::from_bytes(backup_key);
+        let recovery_public = recovery_key.sealing_key().unwrap().public_key();
+        let created = json["created"].as_u64().unwrap();
+        let sealed = seal_key(
+            &recovery_public,
+            BACKUP_SEAL_INFO,
+            &header_aad(created),
+            &backup_key,
+        )
+        .unwrap();
+        let recovery_slot = ciborium::Value::Map(vec![
+            (
+                "ct".into(),
+                ciborium::Value::Bytes(sealed.ciphertext.to_vec()),
+            ),
+            (
+                "enc".into(),
+                ciborium::Value::Bytes(sealed.encapped.to_vec()),
+            ),
+        ]);
+        let reseal_recovery = |text: &str| {
+            let bytes = hex::decode(text).unwrap();
+            let mut reader = std::io::Cursor::new(bytes.as_slice());
+            let mut wire: ciborium::Value = ciborium::from_reader(&mut reader).unwrap();
+            let trailing = &bytes[reader.position() as usize..];
+            if let Some((_, slot)) = wire
+                .as_map_mut()
+                .unwrap()
+                .iter_mut()
+                .find(|(key, _)| key.as_text() == Some("recovery"))
+            {
+                *slot = recovery_slot.clone();
+            }
+            let mut out = Vec::new();
+            ciborium::into_writer(&wire, &mut out).unwrap();
+            out.extend_from_slice(trailing);
+            hex::encode(out)
+        };
+        for name in ["backup_hex", "recovery_only_backup_hex"] {
+            json[name] = reseal_recovery(json[name].as_str().unwrap()).into();
+        }
+        for group in ["decode_failures", "open_failures"] {
+            for failure in json[group].as_array_mut().unwrap() {
+                failure["backup_hex"] =
+                    reseal_recovery(failure["backup_hex"].as_str().unwrap()).into();
+            }
+        }
         let original = file(json["backup_hex"].as_str().unwrap());
         let reseal = |text: &str| {
             let mut backup = file(text);
