@@ -1,0 +1,200 @@
+<!doctype html>
+<html lang="en" data-density="comfortable">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Revoke a device · Obsidian prototype</title>
+<meta name="description" content="Desktop prototype for revoking a device in Obsidian: choosing the device, the confirmation that says the Recovery Key is replaced, its error states, a revocation that did not finish, and the reminders while the new recovery kit is not saved.">
+<link rel="icon" href="../../assets/brand/favicon.svg">
+<link rel="stylesheet" href="../tokens/tokens.css">
+<link rel="stylesheet" href="shared/base.css">
+<link rel="stylesheet" href="shared/vault.css">
+<link rel="stylesheet" href="shared/security.css">
+<script src="shared/icons.js"></script>
+<script src="shared/kit.js"></script>
+<script src="shared/demo-data.js"></script>
+<script src="shared/items.js"></script>
+<script src="shared/vault.js"></script>
+<script src="shared/security.js"></script>
+</head>
+<body data-proto="Revoke a device" data-densities="compact comfortable" data-states="devices:Devices and sign-ins,revoke:Revoke a device,revoke-empty:Password missing,revoke-wrong:Wrong master password,revoke-offline:Offline,revoke-key-waiting:Revoke while a key waits,revoking:Revoking,revoke-failed:Server did not answer,revoke-unfinished:Connection lost part-way,devices-unfinished:Device not revoked yet,attention-unfinished:Needs attention: not revoked yet,vault-unfinished:Vault: not revoked yet,devices-revoked:Device revoked,devices-key-waiting:Devices: new key not saved,attention-key-waiting:Needs attention: new key not saved,recovery-key-waiting:Recovery: new key not saved,vault-key-waiting:Vault: new key not saved,recovery-saved:Recovery after the new kit is saved">
+<div class="proto-root" id="app"></div>
+<script>
+document.addEventListener('DOMContentLoaded', () => {
+  const { h, icon, dialog, announce } = Kit;
+  const SERVER = DEMO.account.server;
+  const PHONE = DEMO.devices.find(entry => entry.icon === 'device.phone');
+  const OTHER = DEMO.devices.find(entry => entry.icon === 'device.extension');
+  const DIALOG = ['revoke', 'revoke-empty', 'revoke-wrong', 'revoke-offline', 'revoke-key-waiting', 'revoking', 'revoke-failed', 'revoke-unfinished'];
+  const KEY_WAITING = ['revoke-key-waiting', 'devices-key-waiting', 'attention-key-waiting', 'recovery-key-waiting', 'vault-key-waiting'];
+  const UNFINISHED = ['revoke-unfinished', 'devices-unfinished', 'attention-unfinished', 'vault-unfinished'];
+  const GONE = [...KEY_WAITING, 'devices-revoked', 'recovery-saved'];
+  const PREFILL = { 'revoke-wrong': 'not-the-password', revoking: 'correct', 'revoke-failed': 'correct' };
+  let view, sheet, timer;
+  let switching = false;
+
+  const to = (file, state) => {
+    const query = new URLSearchParams(location.search);
+    query.set('state', state);
+    return `${file}?${query}`;
+  };
+  const paneOf = state => state.startsWith('vault-') ? null : state.startsWith('attention-') ? 'attention' : state.startsWith('recovery-') ? 'recovery' : 'devices';
+  const saveKit = () => { location.href = to('recovery-key.html', 'resume-key'); };
+  const retry = () => { location.href = to('recovery-key.html', 'resume-finishing'); };
+  const note = (kind, glyph, role, title, text, tail) => h('div', { class: `banner status--${kind}`, role }, icon(glyph), h('span', null, h('strong', { text: title }), ' ' + text, tail));
+
+  const keyAlert = {
+    kind: 'warning', icon: 'finding.recovery', title: 'Your new Recovery Key is not saved.',
+    text: `It was made when you revoked ${PHONE.name} today at 16:02. The kit you saved before no longer recovers this account.`, action: 'Save the kit', onAction: saveKit
+  };
+  const unfinishedAlert = {
+    kind: 'danger', icon: 'status.danger', title: `${PHONE.name} is not revoked yet.`,
+    text: `The revocation you started today at 16:02 has not reached ${SERVER}, so that device can still sync. Obsidian tries again each time it syncs.`, action: 'Try again', onAction: retry
+  };
+
+  function notices() {
+    if (KEY_WAITING.includes(Kit.state)) return note('warning', 'status.warning', 'status', 'Your new Recovery Key is not saved.', 'The kit you saved before no longer works. ',
+      h('button', { type: 'button', class: 'link-btn', onclick: saveKit, text: 'Save the kit' }));
+    if (UNFINISHED.includes(Kit.state)) return note('danger', 'status.danger', 'status', `${PHONE.name} is not revoked yet.`, 'It can still sync. ',
+      h('button', { type: 'button', class: 'link-btn', onclick: retry, text: 'Try again' }));
+    return null;
+  }
+
+  function focusDevice(name) {
+    document.querySelector(`.finding__actions button[aria-label$="${name}"]`)?.focus();
+  }
+
+  function revokeDialog(entry, first) {
+    const base = { 'revoke-key-waiting': 'devices-key-waiting', 'revoke-unfinished': 'devices-unfinished' }[first] || 'devices';
+    const fact = (glyph, text) => h('li', null, icon(glyph), h('span', { text }));
+    const password = h('input', { id: 'revoke-password', type: 'password', class: 't-secret', autocomplete: 'current-password', spellcheck: 'false', 'aria-describedby': 'revoke-hint' });
+    const reveal = h('button', { type: 'button', class: 'icon-btn', 'aria-label': 'Show master password', 'aria-pressed': 'false', 'aria-controls': 'revoke-password', 'data-reveal': 'master password' }, icon('action.reveal'));
+    const error = h('p', { class: 'field__error', id: 'revoke-error', hidden: true, role: 'alert' }, icon('status.danger', 14), h('span'));
+    const hint = h('p', { class: 'field__hint', id: 'revoke-hint', text: 'Asked again because revoking replaces your Recovery Key.' });
+    const slot = h('div', { hidden: true });
+    const progress = h('p', { class: 'c-secondary t-body-sm', role: 'status' });
+    const facts = h('ul', { class: 'facts' },
+      fact('action.sign-out', 'It stops syncing and gets nothing new from your account.'),
+      fact(entry.icon, 'It keeps what it already has. Revoking cannot erase a device.'),
+      fact('item.recovery-codes', first === 'revoke-key-waiting'
+        ? 'Your Recovery Key is replaced again. The key that is waiting to be saved is dropped, and Obsidian shows you a newer kit next. Save only the newest.'
+        : 'Your Recovery Key is replaced. Obsidian shows you a new recovery kit next, and the kit you saved before stops working.'));
+    const field = h('div', { class: 'field' },
+      h('label', { class: 'field__label', for: 'revoke-password', text: 'Master password' }),
+      h('div', { class: 'input-box' }, password, reveal),
+      hint,
+      error);
+    const who = h('p', { class: 'c-secondary', text: `${entry.seen}.` });
+    const form = h('form', { class: 'stack stack--16', id: 'revoke-form', novalidate: true }, who, slot, facts, field, progress);
+    const cancel = h('button', { type: 'button', class: 'btn', onclick: () => el.close(), text: 'Cancel' });
+    const submit = h('button', { type: 'submit', form: 'revoke-form', class: 'btn btn--danger' });
+    let now = first;
+
+    const el = dialog({
+      title: `Revoke ${entry.name}?`,
+      body: form,
+      actions: [cancel, submit],
+      onClose: () => {
+        clearTimeout(timer);
+        sheet = null;
+        if (switching) return;
+        Kit.setState(now === 'revoke-unfinished' ? 'devices-unfinished' : base);
+        focusDevice(entry.name);
+      }
+    });
+    const close = el.querySelector('.dialog__head .icon-btn');
+    const heading = el.querySelector('.dialog__head h2');
+    el.addEventListener('cancel', event => { if (now === 'revoking') event.preventDefault(); });
+
+    function paint(state) {
+      now = state;
+      const busy = state === 'revoking';
+      const offline = state === 'revoke-offline';
+      const unfinished = state === 'revoke-unfinished';
+      const message = {
+        'revoke-empty': 'Enter your master password to revoke this device.',
+        'revoke-wrong': 'That password did not match, and nothing was revoked. Check Caps Lock and your keyboard layout.'
+      }[state];
+      const banner = offline ? note('neutral', 'state.offline', 'status', 'This device is offline.', `Revoking needs a connection to ${SERVER}. Nothing has changed. Reconnect and choose Revoke again.`)
+        : state === 'revoke-failed' ? note('danger', 'status.danger', 'alert', `${entry.name} was not revoked.`, `${SERVER} did not answer, and nothing has changed. Check your connection and try again.`)
+        : unfinished ? note('danger', 'status.danger', 'alert', 'The revocation is not finished.', `The connection to ${SERVER} dropped part-way, so that device can still sync. Obsidian finishes it the next time it reaches the server. Keep the recovery kit you have until Obsidian shows you a new one.`)
+        : null;
+      if (PREFILL[state] && !password.value) password.value = PREFILL[state];
+      slot.hidden = !banner;
+      slot.replaceChildren(...(banner ? [banner] : []));
+      heading.textContent = unfinished ? `${entry.name} is not revoked yet` : `Revoke ${entry.name}?`;
+      who.hidden = facts.hidden = field.hidden = unfinished;
+      error.hidden = !message;
+      hint.hidden = Boolean(message);
+      password.setAttribute('aria-describedby', message ? 'revoke-error' : 'revoke-hint');
+      error.lastChild.textContent = message || '';
+      if (message) password.setAttribute('aria-invalid', 'true');
+      else password.removeAttribute('aria-invalid');
+      password.disabled = reveal.disabled = busy || offline;
+      cancel.disabled = close.disabled = busy;
+      cancel.textContent = unfinished ? 'Close' : 'Cancel';
+      submit.disabled = offline;
+      submit.setAttribute('aria-busy', String(busy));
+      submit.classList.toggle('btn--danger', !unfinished && state !== 'revoke-failed');
+      submit.classList.toggle('btn--primary', unfinished || state === 'revoke-failed');
+      submit.replaceChildren(...(busy ? [h('span', { class: 'spinner' }), 'Revoking'] : [unfinished || state === 'revoke-failed' ? 'Try again' : 'Revoke device']));
+      progress.hidden = !busy;
+      progress.textContent = busy ? `Revoking ${entry.name}. Keep Obsidian open until this finishes.` : '';
+      if (offline) cancel.focus();
+      else if (message) password.select();
+      else if (unfinished || state === 'revoke-failed' || busy) submit.focus();
+      else password.focus();
+    }
+
+    form.addEventListener('submit', event => {
+      event.preventDefault();
+      if (now === 'revoking') return;
+      if (now === 'revoke-unfinished') return retry();
+      if (!password.value) return Kit.setState('revoke-empty');
+      if (password.value !== 'correct') return Kit.setState('revoke-wrong');
+      Kit.setState('revoking');
+      if (!Kit.frozen) timer = setTimeout(() => { location.href = to('recovery-key.html', 'key'); }, 1600);
+    });
+    password.addEventListener('input', () => { if (now === 'revoke-empty' || now === 'revoke-wrong') Kit.setState(first === 'revoke-key-waiting' ? first : 'revoke'); });
+
+    sheet = { paint };
+    paint(first);
+  }
+
+  function onRevoke(entry) {
+    if (UNFINISHED.includes(Kit.state)) return retry();
+    sheet = null;
+    revokeDialog(entry, KEY_WAITING.includes(Kit.state) ? 'revoke-key-waiting' : 'revoke');
+    Kit.setState(KEY_WAITING.includes(Kit.state) ? 'revoke-key-waiting' : 'revoke');
+  }
+
+  const vault = Vault.mount(document.getElementById('app'), { platform: 'desktop', pages: { 'Security Center': () => view.el }, notices });
+
+  Kit.onState(state => {
+    if (DIALOG.includes(state) && sheet) return sheet.paint(state);
+    switching = true;
+    vault.apply('default');
+    switching = false;
+    const waiting = KEY_WAITING.includes(state);
+    const unfinished = UNFINISHED.includes(state);
+    const gone = GONE.includes(state);
+    view = Security.create({ onRevoke });
+    view.set({
+      alerts: waiting ? [keyAlert] : unfinished ? [unfinishedAlert] : [],
+      devices: gone ? { [PHONE.name]: null } : unfinished ? { [PHONE.name]: { kind: 'danger', label: 'Not revoked yet', detail: `It can still sync. ${PHONE.seen}.`, action: 'Try again', name: `Try again to revoke ${PHONE.name}` } } : {},
+      strip: gone ? `${PHONE.name} was revoked today at 16:02.` : null,
+      kit: waiting ? { kind: 'warning', label: 'Not saved yet', detail: `Made on 2 Dec 2026 when ${PHONE.name} was revoked. The kit you saved before no longer recovers this account. The new key stays on this device until you confirm you saved it.`, action: 'Save the kit', onAction: saveKit }
+        : gone ? { kind: 'success', label: 'Saved', detail: `Made on 2 Dec 2026 when ${PHONE.name} was revoked. You confirmed you kept a copy.`, action: 'Replace' }
+        : null
+    });
+    const pane = paneOf(state);
+    if (pane) {
+      vault.showPage('Security Center', view.el);
+      view.go(pane, false);
+    }
+    if (DIALOG.includes(state)) revokeDialog(state === 'revoke-key-waiting' ? OTHER : PHONE, state);
+  });
+});
+</script>
+</body>
+</html>

@@ -439,6 +439,7 @@ struct DeviceRecord {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Registry {
     over_cap: bool,
+    awaiting_epoch: bool,
     account: AccountId,
     server: String,
     receipt_key: Option<VerifyingKey>,
@@ -517,6 +518,7 @@ impl Registry {
         entry.verify(&keys)?;
         Ok(Self {
             over_cap: false,
+            awaiting_epoch: false,
             account: entry.account,
             server: server.clone(),
             receipt_key: None,
@@ -594,8 +596,16 @@ impl Registry {
         entries: &[Entry],
         pinned: &BTreeMap<VaultId, BTreeMap<DeviceId, u64>>,
     ) -> Result<(), VaultError> {
+        self.receive_page(entries, pinned, true)
+    }
+
+    pub(crate) fn receive_page(
+        &mut self,
+        entries: &[Entry],
+        pinned: &BTreeMap<VaultId, BTreeMap<DeviceId, u64>>,
+        last: bool,
+    ) -> Result<(), VaultError> {
         let mut next = self.clone();
-        let mut needs_epoch = false;
         let mut epoch_signer = None;
         for entry in entries {
             let replaces_recovery =
@@ -616,15 +626,15 @@ impl Registry {
             }
             match &entry.kind {
                 EntryKind::RevokeDevice { .. } => {
-                    needs_epoch = true;
+                    next.awaiting_epoch = true;
                     epoch_signer = None;
                 }
                 EntryKind::SetRecovery { .. } if replaces_recovery => {
-                    needs_epoch = true;
+                    next.awaiting_epoch = true;
                     epoch_signer = None;
                 }
                 EntryKind::Epoch { .. } => {
-                    needs_epoch = false;
+                    next.awaiting_epoch = false;
                     epoch_signer = match entry.signer {
                         Signer::Device(device) => Some(device),
                         Signer::Recovery(_) => None,
@@ -633,7 +643,7 @@ impl Registry {
                 _ => {}
             }
         }
-        if needs_epoch {
+        if last && next.awaiting_epoch {
             return Err(VaultError::InvalidField);
         }
         if epoch_signer.is_some_and(|device| next.active(device).is_none()) {
@@ -2660,6 +2670,49 @@ mod tests {
         )
         .unwrap();
         fresh.clone().receive(&[first], &BTreeMap::new()).unwrap();
+    }
+
+    #[test]
+    fn a_revocation_and_its_epoch_on_either_side_of_a_page_boundary_verify_together() {
+        let keys = keys();
+        let (mut registry, _) = genesis(&keys, LOCAL_SERVER);
+        paired(&mut registry, &keys);
+        let base = registry.clone();
+        let mut append = |kind| {
+            Entry::from_cbor(
+                &registry
+                    .append(kind, Signer::Device(FIRST), &[&keys.first])
+                    .unwrap(),
+            )
+            .unwrap()
+        };
+        let mut entries: Vec<Entry> = (0..255)
+            .map(|_| append(epoch_kind(&[SECOND], None)))
+            .collect();
+        entries.push(append(EntryKind::RevokeDevice {
+            device: SECOND,
+            last: BTreeMap::new(),
+        }));
+        entries.push(append(epoch_kind(&[], None)));
+        let (page, rest) = entries.split_at(256);
+        let pinned = BTreeMap::new();
+        let mut receiver = base.clone();
+        assert_eq!(
+            receiver.receive_page(page, &pinned, true).err(),
+            Some(VaultError::InvalidField)
+        );
+        assert_eq!(receiver, base);
+        receiver.receive_page(page, &pinned, false).unwrap();
+        let carried = receiver.clone();
+        assert_eq!(
+            receiver.receive_page(&[], &pinned, true).err(),
+            Some(VaultError::InvalidField)
+        );
+        assert_eq!(receiver, carried);
+        receiver.receive_page(rest, &pinned, true).unwrap();
+        assert!(receiver.active(SECOND).is_none());
+        assert_eq!(receiver.epoch(), 256);
+        assert_eq!(receiver, registry);
     }
 
     #[test]
