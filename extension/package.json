@@ -8,7 +8,7 @@
     "typecheck": "tsc --noEmit",
     "lint": "biome check .",
     "test": "bun test ./test/unit",
-    "test:browsers": "bun test ./test/e2e --timeout 60000"
+    "test:browsers": "bun run scripts/e2e.ts"
   },
   "devDependencies": {
     "@biomejs/biome": "2.6.8",
