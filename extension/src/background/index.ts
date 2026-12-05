@@ -1,14 +1,15 @@
-import type {
-  FrameRequest,
-  ListResponse,
-  MenuView,
-  Notice,
-  PageRequest,
-  PopupRequest,
-  PopupState,
-  SettingsRequest,
-  SettingsState,
-  TabMessage,
+import {
+  COVERED,
+  type FrameRequest,
+  type ListResponse,
+  type MenuView,
+  type Notice,
+  type PageRequest,
+  type PopupRequest,
+  type PopupState,
+  type SettingsRequest,
+  type SettingsState,
+  type TabMessage,
 } from "../shared/messages.ts";
 import { parseSiteUrl, siteKey } from "../shared/site/site.ts";
 import { readStore } from "../shared/store.ts";
@@ -318,7 +319,7 @@ async function onFrame(request: FrameRequest, sender: chrome.runtime.MessageSend
   const key =
     isExtensionPage(sender, "save-prompt.html") && "token" in request ? prompts.claim(request.token, tabId, frameOf(sender)) : null;
   if (key) {
-    if (!["prompt:init", "prompt:dismiss"].includes(request.kind) && !(await promptShown(tabId, key))) return false;
+    if (!["prompt:init", "prompt:dismiss"].includes(request.kind) && !(await promptShown(tabId, key))) return COVERED;
     switch (request.kind) {
       case "prompt:init":
         return prompts.view(key, tabId);

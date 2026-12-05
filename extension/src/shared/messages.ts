@@ -140,6 +140,8 @@ export type PageRequest =
   | { kind: "page:submitted"; username: string; password: string; pasted: boolean }
   | { kind: "menu:moved"; token: string };
 
+export const COVERED = "covered";
+
 export type FrameRequest =
   | { kind: "menu:init"; token: string }
   | { kind: "menu:pick"; token: string; id: string }

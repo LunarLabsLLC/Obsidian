@@ -226,6 +226,37 @@ for (const name of browsers) {
       }, 60000);
     }
 
+    test("a press the cover rule refuses says so in the prompt, and the next uncovered press saves", async () => {
+      const tab = await driver.open(at("new.example"));
+      await tab.typeInto("#u", "refused@new.example");
+      await tab.typeInto("#p", "e2e-Refused-pw-1!not-real");
+      await tab.press("Enter");
+      const prompt = await tab.frame("save-prompt.html");
+      await prompt.waitForSelector("form button[type=submit]");
+      await sleep(1500);
+      await tab.evaluate(COVERS.popover);
+      await sleep(400);
+      await prompt.click("form button[type=submit]");
+      await prompt.waitForSelector("#refused[role=alert]", 5000);
+      expect(await prompt.evaluate<string>("document.getElementById('refused').textContent")).toContain(
+        "Obsidian ignored that press because this page could hide or alter this prompt. Nothing was changed.",
+      );
+      expect(await prompt.evaluate<string>("document.getElementById('title').textContent")).toBe("Save this login?");
+      expect(await prompt.evaluate<string>("document.activeElement.textContent")).toBe("Save");
+      expect(await prompt.evaluate<boolean>("document.querySelector('.inpage__body').firstElementChild.id === 'refused'")).toBe(true);
+      await tab.evaluate(`document.querySelector("[popover]").hidePopover()`);
+      await sleep(1500);
+      await prompt.click("form button[type=submit]");
+      expect(
+        await until(
+          () => prompt.evaluate<string>("document.getElementById('title')?.textContent ?? ''"),
+          (text) => text === "Saved",
+        ),
+      ).toBe("Saved");
+      expect(await prompt.evaluate<boolean>("document.getElementById('refused') === null")).toBe(true);
+      await tab.close();
+    }, 60000);
+
     const triggers = {
       "typed submit": async (tab: Tab, password: string) => {
         await tab.evaluate(`document.getElementById("u").value = ""; document.getElementById("p").value = ""`);

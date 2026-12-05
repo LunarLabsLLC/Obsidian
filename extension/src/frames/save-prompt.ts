@@ -1,4 +1,4 @@
-import type { FrameRequest, PromptView } from "../shared/messages.ts";
+import { COVERED, type FrameRequest, type PromptView } from "../shared/messages.ts";
 import { h, icon, mark, menu, setSecret, tile } from "../shared/ui/ui.ts";
 
 const token = location.hash.slice(1);
@@ -16,6 +16,20 @@ const TITLES = {
 
 function ask<T>(request: FrameRequest): Promise<T> {
   return chrome.runtime.sendMessage(request);
+}
+
+const REFUSED =
+  "Obsidian ignored that press because this page could hide or alter this prompt. Nothing was changed. Try again, or use the Obsidian button in your browser toolbar.";
+
+async function act(request: FrameRequest): Promise<void> {
+  const reply = await ask<unknown>(request);
+  root.querySelector("#refused")?.remove();
+  const body = root.querySelector<HTMLElement>(".inpage__body");
+  if (reply !== COVERED || !body) return;
+  body.prepend(
+    h("div", { class: "banner status--warning", id: "refused", role: "alert" }, icon("status.warning"), h("span", { text: REFUSED })),
+  );
+  body.scrollTop = 0;
 }
 
 const dismiss = () => ask({ kind: "prompt:dismiss", token });
@@ -101,7 +115,7 @@ function saveBody(view: PromptView): HTMLElement {
       onsubmit: async (event: SubmitEvent) => {
         event.preventDefault();
         savedTitle = name.value.trim() || view.host;
-        await ask({ kind: "prompt:save", token, title: savedTitle, username: username.value, vault: vault?.id ?? "" });
+        await act({ kind: "prompt:save", token, title: savedTitle, username: username.value, vault: vault?.id ?? "" });
       },
     },
     h(
@@ -165,7 +179,7 @@ function updateBody(view: PromptView): HTMLElement {
       novalidate: true,
       onsubmit: async (event: SubmitEvent) => {
         event.preventDefault();
-        await ask({ kind: "prompt:update", token, choice });
+        await act({ kind: "prompt:update", token, choice });
       },
     },
     h(
@@ -199,7 +213,7 @@ function updateBody(view: PromptView): HTMLElement {
           class: "link-btn",
           text: "Save as a new login instead",
           onclick: (event: MouseEvent) => {
-            if (event.isTrusted) void ask({ kind: "prompt:as-new", token });
+            if (event.isTrusted) void act({ kind: "prompt:as-new", token });
           },
         }),
       ),
@@ -226,13 +240,13 @@ function savedBody(view: PromptView): HTMLElement {
         h(
           "p",
           null,
-          h("button", { type: "button", class: "link-btn", text: "Open item", onclick: () => ask({ kind: "prompt:open", token }) }),
+          h("button", { type: "button", class: "link-btn", text: "Open item", onclick: () => act({ kind: "prompt:open", token }) }),
         ),
     ),
     h(
       "div",
       { class: "inpage__actions" },
-      h("button", { type: "button", class: "btn", text: "Undo", onclick: () => ask({ kind: "prompt:undo", token }) }),
+      h("button", { type: "button", class: "btn", text: "Undo", onclick: () => act({ kind: "prompt:undo", token }) }),
       h("button", { type: "button", class: "btn", text: "Close", onclick: dismiss }),
     ),
   );
@@ -273,7 +287,7 @@ function neverBody(view: PromptView): HTMLElement {
     h(
       "div",
       { class: "inpage__actions" },
-      h("button", { type: "button", class: "btn", text: "Undo", onclick: () => ask({ kind: "prompt:ask-again", token }) }),
+      h("button", { type: "button", class: "btn", text: "Undo", onclick: () => act({ kind: "prompt:ask-again", token }) }),
       h("button", { type: "button", class: "btn", text: "Close", onclick: dismiss }),
     ),
   );
@@ -300,7 +314,7 @@ function moreButton(view: PromptView): HTMLElement {
           label: `Never ask on ${view.site}`,
           hint: "Stops save and update prompts on this site",
           leading: icon("action.mute"),
-          onSelect: () => void ask({ kind: "prompt:never", token }),
+          onSelect: () => void act({ kind: "prompt:never", token }),
         },
         { label: "Saving settings", leading: icon("nav.settings"), onSelect: () => void ask({ kind: "prompt:settings" }) },
       ],
