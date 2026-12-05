@@ -4,6 +4,15 @@ import { addNever, isNever, removeNever, settings } from "./settings.ts";
 import * as vault from "./vault.ts";
 
 const HOLD_MS = 5 * 60 * 1000;
+const CAPTURE_WINDOW_MS = 60 * 1000;
+const CAPTURES_PER_WINDOW = 5;
+
+interface Target {
+  vault: string;
+  id: string;
+  title: string;
+  username: string | null;
+}
 
 interface Pending {
   token: string;
@@ -14,17 +23,33 @@ interface Pending {
   site: string;
   username: string;
   password: string;
+  pasted: boolean;
   createdAt: number;
   state: PromptState;
   before: PromptState;
   saved: { vault: string; id: string } | null;
-  target: { vault: string; id: string; title: string; username: string | null } | null;
+  holder: string | null;
+  nonce: string;
+  frame: string | null;
+  target: Target | null;
+  choices: Target[];
   undo: (() => Promise<void>) | null;
   timer: ReturnType<typeof setTimeout>;
 }
 
 const pending = new Map<string, Pending>();
+const tops = new Map<number, string>();
 const ports = new Map<string, Set<chrome.runtime.Port>>();
+const captures = new Map<number, number[]>();
+
+function withinLimit(tabId: number): boolean {
+  const now = Date.now();
+  const recent = (captures.get(tabId) ?? []).filter((at) => now - at < CAPTURE_WINDOW_MS);
+  const allowed = recent.length < CAPTURES_PER_WINDOW;
+  if (allowed) recent.push(now);
+  captures.set(tabId, recent);
+  return allowed;
+}
 
 export function token(): string {
   return [...crypto.getRandomValues(new Uint8Array(16))].map((byte) => byte.toString(16).padStart(2, "0")).join("");
@@ -46,6 +71,7 @@ function expire(entry: Pending): void {
     return;
   }
   forget(entry);
+  if (entry.state === "known") return;
   entry.state = "expired";
   refresh(entry);
 }
@@ -64,20 +90,21 @@ function classify(entry: Pending): void {
     entry.state = "locked";
     return;
   }
-  const same = vault.candidates(entry.url).filter((item) => item.fills && (item.username ?? "") === entry.username);
-  const target = same[0];
-  entry.target = target ? { vault: target.vault, id: target.id, title: target.title, username: target.username } : null;
-  if (!target) {
-    entry.state = "save";
-    return;
-  }
-  entry.state = vault.reveal(target.vault, target.id, "password") === entry.password ? "saved" : "update";
+  const logins: Target[] = vault
+    .candidates(entry.url)
+    .filter((item) => item.fills && item.hasPassword)
+    .map((item) => ({ vault: item.vault, id: item.id, title: item.title, username: item.username }));
+  const same = logins.find((login) => vault.reveal(login.vault, login.id, "password") === entry.password);
+  entry.target = same ?? (logins.length === 1 ? logins[0] : null);
+  entry.choices = same || logins.length < 2 ? [] : logins;
+  entry.state = same ? "known" : logins.length ? "update" : "save";
 }
 
-export async function capture(tabId: number, url: string, username: string, password: string): Promise<string | null> {
+export async function capture(tabId: number, url: string, username: string, password: string, pasted: boolean): Promise<string | null> {
   const site = parseSiteUrl(url);
   if (!site || !password) return null;
   if (!(await settings()).offer || (await isNever(siteKey(site.host)))) return null;
+  if (!withinLimit(tabId)) return null;
   for (const [key, entry] of pending) if (entry.tabId === tabId) drop(key);
   const entry: Pending = {
     token: token(),
@@ -88,27 +115,37 @@ export async function capture(tabId: number, url: string, username: string, pass
     site: siteKey(site.host),
     username,
     password,
+    pasted,
     createdAt: Date.now(),
     state: "save",
     before: "save",
     saved: null,
+    holder: null,
+    nonce: "",
+    frame: null,
     target: null,
+    choices: [],
     undo: null,
     timer: setTimeout(() => expire(entry), HOLD_MS),
   };
   classify(entry);
-  if (entry.state === "saved") {
+  if (entry.state === "known") {
     forget(entry);
-    return null;
+    if (!pasted) return null;
   }
   pending.set(entry.token, entry);
   return entry.token;
 }
 
-export function forTab(tabId: number, url: string): string | null {
+export function arrived(tabId: number, document: string): void {
+  tops.set(tabId, document);
+}
+
+export function forTab(tabId: number, url: string, document: string): string | null {
   const page = parseSiteUrl(url);
+  if (tops.get(tabId) !== document) return null;
   for (const entry of pending.values()) {
-    if (entry.tabId === tabId && page && siteKey(page.host) === siteKey(entry.host)) return entry.token;
+    if (entry.tabId === tabId && page && siteKey(page.host) === siteKey(entry.host)) return handOut(entry, document);
   }
   return null;
 }
@@ -138,6 +175,7 @@ export function view(key: string, tabId: number): PromptView | null {
     vaults: unlocked ? vault.vaults() : [],
     savedTo: (unlocked && entry.state === "saved" && vault.vaults().find((info) => info.id === entry.saved?.vault)?.name) || "",
     item: entry.target ? { title: entry.target.title, username: entry.target.username } : null,
+    choices: entry.state === "update" ? entry.choices.map(({ title, username }) => ({ title, username })) : [],
     secondsLeft: Math.max(0, Math.round((entry.createdAt + HOLD_MS - Date.now()) / 1000)),
   };
 }
@@ -145,6 +183,23 @@ export function view(key: string, tabId: number): PromptView | null {
 function owned(key: string, tabId: number): Pending | null {
   const entry = pending.get(key);
   return entry && entry.tabId === tabId ? entry : null;
+}
+
+function handOut(entry: Pending, document: string): string {
+  if (entry.holder !== document) {
+    entry.holder = document;
+    entry.nonce = token();
+    entry.frame = null;
+  }
+  return `${entry.token}.${entry.nonce}`;
+}
+
+export function claim(credential: string, tabId: number, frame: string): string | null {
+  const [key = "", nonce] = String(credential).split(".");
+  const entry = owned(key, tabId);
+  if (!entry || !nonce || nonce !== entry.nonce) return null;
+  entry.frame ??= frame;
+  return entry.frame === frame ? key : null;
 }
 
 async function store(entry: Pending, title: string, vaultId: string): Promise<void> {
@@ -166,17 +221,30 @@ async function store(entry: Pending, title: string, vaultId: string): Promise<vo
   refresh(entry);
 }
 
-export async function save(key: string, tabId: number, title: string, vaultId: string): Promise<boolean> {
+export async function save(key: string, tabId: number, title: string, username: string, vaultId: string): Promise<boolean> {
   const entry = owned(key, tabId);
   if (entry?.state !== "save" || !vault.isUnlocked()) return false;
+  entry.username = username;
   await store(entry, title, vaultId);
   return true;
 }
 
-export async function update(key: string, tabId: number): Promise<boolean> {
+export async function update(key: string, tabId: number, choice: number | null): Promise<boolean> {
   const entry = owned(key, tabId);
   if (entry?.state !== "update" || !vault.isUnlocked()) return false;
+  if (entry.choices.length) entry.target = (choice !== null && entry.choices[choice]) || null;
+  if (!entry.target) return false;
   await store(entry, "", "");
+  return true;
+}
+
+export function asNew(key: string, tabId: number): boolean {
+  const entry = owned(key, tabId);
+  if (entry?.state !== "update" || !vault.isUnlocked()) return false;
+  entry.state = "save";
+  entry.target = null;
+  entry.choices = [];
+  refresh(entry);
   return true;
 }
 
@@ -211,36 +279,32 @@ export function savedItem(key: string, tabId: number): { vault: string; id: stri
   return owned(key, tabId)?.saved ?? null;
 }
 
-export async function afterUnlock(tabId: number | undefined): Promise<{ notice: Notice; undo: (() => Promise<boolean>) | null } | null> {
-  let result: { notice: Notice; undo: (() => Promise<boolean>) | null } | null = null;
+export function afterUnlock(tabId: number | undefined): Notice | null {
+  let result: Notice | null = null;
   for (const entry of [...pending.values()]) {
     if (entry.state !== "locked") continue;
     classify(entry);
     const state = entry.state as PromptState;
-    if (state === "saved") {
-      drop(entry.token);
-      continue;
+    const active = entry.tabId === tabId;
+    if (state === "known") {
+      if (active && entry.target) result = { kind: "already-saved", title: entry.target.title };
+      forget(entry);
+      if (!entry.pasted) {
+        drop(entry.token);
+        continue;
+      }
     }
-    if (entry.tabId !== tabId) {
-      refresh(entry);
-      continue;
-    }
-    if (state === "update") {
-      refresh(entry);
-      if (entry.target) result = { notice: { kind: "update", title: entry.target.title }, undo: null };
-      continue;
-    }
-    const personal = vault.personalVault();
-    await store(entry, entry.host, personal);
-    result = {
-      notice: { kind: "saved", host: entry.host, vault: vault.vaults().find((info) => info.id === personal)?.name ?? "" },
-      undo: () => undo(entry.token, entry.tabId),
-    };
+    refresh(entry);
+    if (!active) continue;
+    if (state === "update") result = { kind: "update", title: entry.target?.title ?? entry.host };
+    else if (state === "save") result = { kind: "save-waiting", host: entry.host };
   }
   return result;
 }
 
 export function dropTab(tabId: number): void {
+  captures.delete(tabId);
+  tops.delete(tabId);
   for (const [key, entry] of pending) if (entry.tabId === tabId) drop(key);
 }
 
