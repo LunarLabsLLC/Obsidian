@@ -223,7 +223,7 @@ pub enum DeviceCommand {
         #[arg(long, help = "The verification code the new device shows")]
         code: String,
     },
-    #[command(about = "Revoke a device and replace the account keys; needs the Recovery Key")]
+    #[command(about = "Revoke a device and replace the account keys and the Recovery Key")]
     Revoke { device: String },
 }
 

@@ -144,6 +144,16 @@ impl ObsidianStore {
         })
     }
 
+    pub fn confirm_new_recovery_key(&self, password: SecretBytes) -> Result<(), ObsidianError> {
+        self.with(|session| {
+            session
+                .store
+                .confirm_recovery_key_with(Unlock::Password(password.bytes()))?;
+            session.new_recovery_key = None;
+            Ok(())
+        })
+    }
+
     pub fn take_new_recovery_key(&self) -> Result<Option<Arc<RecoveryKeyDisplay>>, ObsidianError> {
         self.with(|session| {
             let Some(recovery_key) = session.new_recovery_key.take() else {
@@ -277,6 +287,10 @@ impl ObsidianStore {
         self.with(|session| Ok(session.store.rotation_pending()?))
     }
 
+    pub fn revocation_unfinished(&self) -> Result<bool, ObsidianError> {
+        self.with(|session| Ok(session.store.revocation_unfinished()?))
+    }
+
     pub fn master_password_needs_reentry(&self) -> Result<bool, ObsidianError> {
         self.with(|session| Ok(session.store.master_password_needs_reentry()))
     }
@@ -292,7 +306,7 @@ impl ObsidianStore {
         key: Option<DeviceKey>,
         password: Option<SecretBytes>,
         recovery_key: Option<SecretBytes>,
-    ) -> Result<(), ObsidianError> {
+    ) -> Result<Arc<RecoveryKeyDisplay>, ObsidianError> {
         let device = id(&device_id).map(obsidian_vault::DeviceId)?;
         self.with_released_write(|session| {
             require_hardware(session, &credential)?;
@@ -301,7 +315,7 @@ impl ObsidianStore {
             let extra = platform
                 .as_ref()
                 .map(|platform| platform as &dyn DeviceWrappingKey);
-            with_credential(credential, |unlock| {
+            let revoked = with_credential(credential, |unlock| {
                 let (device_key, typed) = match &unlock {
                     Unlock::Device(key) => (Some(*key), None),
                     Unlock::RecoveryKey(recovery_key) => (extra, Some(*recovery_key)),
@@ -322,13 +336,18 @@ impl ObsidianStore {
                     },
                 )
             })
-            .map(|_| ())
+            .map(|(replacement, _)| RecoveryKeyDisplay::of(&replacement))
             .map_err(
                 |error| match platform.as_ref().and_then(PlatformKey::failure) {
                     Some(reason) => ObsidianError::DeviceKey { reason },
                     None => error,
                 },
-            )
+            );
+            if revoked.is_ok() {
+                session.pending_recovery_key = None;
+                session.new_recovery_key = None;
+            }
+            revoked
         })
     }
 

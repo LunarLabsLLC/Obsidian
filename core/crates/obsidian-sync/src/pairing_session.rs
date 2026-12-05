@@ -606,7 +606,7 @@ impl PairingBootstrap {
         let count = entries
             .len()
             .min(usize::try_from(remaining).unwrap_or(usize::MAX));
-        candidate.receive_registry(&entries[..count])?;
+        candidate.receive_registry_page(&entries[..count], count as u64 == remaining)?;
         let advanced_seq = candidate.registry_head().0;
         if advanced_seq < target.0 {
             self.registry_candidate = Some((target, candidate));
