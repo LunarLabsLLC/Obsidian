@@ -1295,11 +1295,18 @@ impl VaultStore {
             checkpoint,
             &mut previous,
         );
-        if written.is_err()
-            && let Some((user_key, keyring)) = previous
-        {
-            self.user_key = user_key;
-            self.keyring = keyring;
+        match previous {
+            Some((user_key, keyring)) if written.is_err() => {
+                self.user_key = user_key;
+                self.keyring = keyring;
+            }
+            Some(_) => {
+                let public = self.keyring.recovery.map(|recovery| recovery.seal);
+                self.recovery_displayed =
+                    public.is_some() && (self.recovery_displayed || public != self.recovery_public);
+                self.recovery_public = public;
+            }
+            None => {}
         }
         written
     }
