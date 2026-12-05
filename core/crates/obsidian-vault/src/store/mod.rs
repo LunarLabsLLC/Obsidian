@@ -1363,6 +1363,9 @@ impl VaultStore {
         &mut self,
         recovery_key: &RecoveryKey,
     ) -> Result<(), VaultError> {
+        if self.registry.epoch() > 0 {
+            return Err(VaultError::InvalidField);
+        }
         self.install_recovery(recovery_key, false, true)
     }
 
@@ -1400,6 +1403,26 @@ impl VaultStore {
     }
 
     pub fn confirm_recovery_key(&mut self) -> Result<(), VaultError> {
+        if self.revocation_key_waits()? {
+            return Err(VaultError::CredentialRequired);
+        }
+        self.confirm_pending_recovery_key()
+    }
+
+    pub fn confirm_recovery_key_with(&mut self, password: Unlock<'_>) -> Result<(), VaultError> {
+        if !matches!(password, Unlock::Password(_) | Unlock::Account(_)) {
+            return Err(VaultError::CredentialRequired);
+        }
+        self.reauthenticate(password)?;
+        self.confirm_pending_recovery_key()
+    }
+
+    fn revocation_key_waits(&self) -> Result<bool, VaultError> {
+        Ok(self.registry.epoch() > 0
+            && db::slot(&self.connection, RECOVERY_PENDING_SLOT)?.is_some())
+    }
+
+    fn confirm_pending_recovery_key(&mut self) -> Result<(), VaultError> {
         let public = self
             .recovery_public
             .clone()
@@ -1414,6 +1437,9 @@ impl VaultStore {
     }
 
     pub fn discard_pending_recovery_key(&mut self) -> Result<(), VaultError> {
+        if self.revocation_key_waits()? {
+            return Err(VaultError::RecoveryKeyUnconfirmed);
+        }
         self.apply(vec![Change::DeleteSlot(RECOVERY_PENDING_SLOT)])
     }
 
@@ -1494,12 +1520,10 @@ impl VaultStore {
             changes.push(self.displayed_slot(&public)?);
         }
         changes.push(if pending {
-            let sealed = WrappedKey::wrap(
-                &self.user_key.derive(Purpose::KeyWrap),
-                &WrapContext::RecoveryKeyPending,
-                recovery_key.key(),
-            )?;
-            Change::Slot(RECOVERY_PENDING_SLOT, sealed.to_cbor())
+            Change::Slot(
+                RECOVERY_PENDING_SLOT,
+                sealed_pending_recovery(&self.user_key, recovery_key)?,
+            )
         } else {
             Change::DeleteSlot(RECOVERY_PENDING_SLOT)
         });
@@ -1522,6 +1546,9 @@ impl VaultStore {
     }
 
     pub fn require_confirmed_recovery_key(&self) -> Result<(), VaultError> {
+        if self.revocation_key_waits()? {
+            return Ok(());
+        }
         let unconfirmed = self.recovery_public.is_some()
             && (!self.recovery_displayed
                 || db::slot(&self.connection, RECOVERY_PENDING_SLOT)?.is_some());
@@ -3128,6 +3155,18 @@ fn fallback_enrolment(
         return Err(VaultError::TooLarge);
     }
     Ok(vec![entry])
+}
+
+fn sealed_pending_recovery(
+    user_key: &SymmetricKey,
+    recovery_key: &RecoveryKey,
+) -> Result<Vec<u8>, VaultError> {
+    Ok(WrappedKey::wrap(
+        &user_key.derive(Purpose::KeyWrap),
+        &WrapContext::RecoveryKeyPending,
+        recovery_key.key(),
+    )?
+    .to_cbor())
 }
 
 fn public_of(encryption: &SymmetricKey) -> Option<SealingPublicKey> {
@@ -5538,6 +5577,8 @@ mod tests {
         );
         assert!(store.active_devices().contains(&revoked));
         assert!(store.rotation_pending().unwrap());
+        assert!(store.revocation_unfinished().unwrap());
+        assert!(store.pending_recovery_key().unwrap().is_none());
         let prepared_stamp = anchor.only();
         drop(store);
         anchor.fail_writes(true);
@@ -5558,12 +5599,28 @@ mod tests {
         assert_eq!(anchor.only(), prepared_stamp);
         drop(recovered);
         anchor.fail_writes(false);
-        let finished =
+        let mut finished =
             VaultStore::unlock_anchored(&fixture.path, password_unlock(), anchor.clone()).unwrap();
         assert!(!finished.active_devices().contains(&revoked));
         assert!(!finished.rotation_pending().unwrap());
         assert!(anchor.only().generation > prepared_stamp.generation);
+        let replacement = finished.pending_recovery_key().unwrap().unwrap();
+        assert!(replacement.encode() != recovery_key.encode());
+        assert!(!finished.recovery_key_displayed());
+        assert!(!finished.revocation_unfinished().unwrap());
+        assert!(finished.sync_state().is_ok());
+        finished
+            .confirm_recovery_key_with(Unlock::Password(b"correct horse battery"))
+            .unwrap();
         drop(finished);
+        assert!(
+            VaultStore::unlock_anchored(
+                &fixture.path,
+                Unlock::RecoveryKey(&replacement),
+                anchor.clone(),
+            )
+            .is_ok()
+        );
         assert_eq!(
             VaultStore::unlock_anchored(
                 &prepared,

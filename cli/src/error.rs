@@ -18,6 +18,7 @@ pub enum CliError {
     Agent(String),
     Server(String),
     Damaged(String),
+    Undelivered(String, serde_json::Value),
     NotLinked,
     Vault(VaultError),
     Io(std::io::Error),
@@ -45,6 +46,7 @@ impl std::fmt::Display for CliError {
             Self::Agent(why) => write!(formatter, "agent: {why}"),
             Self::Server(why) => write!(formatter, "server: {why}"),
             Self::Damaged(why) => write!(formatter, "{why}"),
+            Self::Undelivered(why, _) => write!(formatter, "{why}"),
             Self::NotLinked => write!(
                 formatter,
                 "this vault is not linked to a server; run `obsidian server signup <url> --email <email>`"

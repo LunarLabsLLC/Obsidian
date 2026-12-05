@@ -31,8 +31,10 @@ cleanup() {
   docker ps -aq --filter "label=obsidian-ci.id=$id" | xargs -r docker rm -f >/dev/null
   docker network rm "$id" >/dev/null 2>&1 || true
   docker image ls -q --filter "label=obsidian-ci.id=$id" | xargs -r docker image rm -f >/dev/null
+  docker volume ls -q --filter "label=obsidian-ci.id=$id" | xargs -r docker volume rm >/dev/null
 }
 trap cleanup EXIT
+{ tail --pid=$$ -f /dev/null && cleanup; } </dev/null >/dev/null 2>&1 &
 
 args=(-i --init --name "$id" "${labels[@]}" --env-file "$here/../versions"
   -e CI -e SHIPYARD_EVENT -e SHIPYARD_GIT_REF -e SHIPYARD_GIT_SHA -e SHIPYARD_PR_BASE_SHA -e SHIPYARD_PR_TITLE -e "CI_ID=$id" -e "CI_LABELS=obsidian-ci.id=$id $extra_label")
@@ -43,6 +45,12 @@ for cache in downloads:/var/cache/obsidian-ci ${CONTAINER_CACHES:-}; do
   volume="obsidian-ci-${SHIPYARD_JOB_NAME:?}-${cache%%:*}"
   [ "${cache%%:*}" = downloads ] && volume=obsidian-ci-downloads
   docker volume create --label "$extra_label" "$volume" >/dev/null
+  if [ "${cache%%:*}" = target ]; then
+    seed=$volume
+    volume="$id-target"
+    docker volume create "${labels[@]}" "$volume" >/dev/null
+    docker run --rm "${labels[@]}" -v "$seed:/seed:ro" -v "$volume:/target" --entrypoint flock "$image" -s /seed cp -a /seed/. /target/
+  fi
   args+=(-v "$volume:${cache#*:}")
 done
 if [ "${CONTAINER_DOCKER:-}" = 1 ]; then
@@ -67,6 +75,10 @@ fi
 status=0
 tar -C "${SHIPYARD_WORKSPACE:?}" -cf - . | timeout "${CONTAINER_TIMEOUT:-30m}" docker run "${args[@]}" \
   -w /w --entrypoint sh "$image" -c 'tar --no-same-owner -xf - -C /w && exec bash -euo pipefail "$1"' sh "$script" || status=$?
+if [ "$status" = 0 ] && [ "$SHIPYARD_EVENT" = push ] && [ -n "${seed:-}" ]; then
+  docker run --rm "${labels[@]}" -v "$seed:/seed" -v "$id-target:/target:ro" --entrypoint flock "$image" -x /seed \
+    sh -c 'find /seed -mindepth 1 -delete && cp -a /target/. /seed/' || echo "target cache not refreshed" >&2
+fi
 for output in ${CONTAINER_OUTPUTS:-}; do
   docker cp "$id:/w/$output" "$SHIPYARD_WORKSPACE/$output" || [ "$status" != 0 ] || status=1
 done

@@ -300,20 +300,11 @@ fn pairing_registry(
     pending: &PendingPairing,
     transport: &dyn SyncTransport,
 ) -> Result<Vec<Vec<u8>>, ObsidianError> {
-    pairing_registry_range(None, pending.registry().seq, transport, |after| {
-        Ok(pending.registry_request(after, now_ms()?, stamp()?)?)
-    })
-}
-
-fn pairing_registry_range(
-    mut after: Option<u64>,
-    last_seq: u64,
-    transport: &dyn SyncTransport,
-    request: impl Fn(Option<u64>) -> Result<RequestProof, ObsidianError>,
-) -> Result<Vec<Vec<u8>>, ObsidianError> {
+    let last_seq = pending.registry().seq;
+    let mut after = None;
     let mut entries = Vec::new();
     loop {
-        let proof = request(after)?;
+        let proof = pending.registry_request(after, now_ms()?, stamp()?)?;
         let response = send(transport, (&proof).into())?;
         let batch = RegistryResponse::from_cbor(response.body_for(&[200])?)?;
         if batch.entries.is_empty() {
@@ -348,16 +339,19 @@ fn pairing_snapshots(
             }
             let batch = SnapshotPageResponse::from_cbor(response.body_for(&[200])?)?;
             let receipt = batch.parsed_receipt()?;
-            if let Some(after) = bootstrap.snapshot_registry(&proof, &receipt)? {
-                let entries =
-                    pairing_registry_range(Some(after), receipt.registry.0, transport, |after| {
-                        Ok(bootstrap.registry_request(
-                            after.ok_or(ObsidianError::Internal)?,
-                            now_ms()?,
-                            stamp()?,
-                        )?)
-                    })?;
-                bootstrap.advance_registry(&entries, receipt.registry)?;
+            if let Some(mut after) = bootstrap.snapshot_registry(&proof, &receipt)? {
+                loop {
+                    let proof = bootstrap.registry_request(after, now_ms()?, stamp()?)?;
+                    let response = send(transport, (&proof).into())?;
+                    let page = RegistryResponse::from_cbor(response.body_for(&[200])?)?;
+                    if page.entries.is_empty() {
+                        return Err(ObsidianError::SyncRollback);
+                    }
+                    match bootstrap.receive_registry_page(&page.entries, receipt.registry)? {
+                        Some(next_after) => after = next_after,
+                        None => break,
+                    }
+                }
             }
             bootstrap.verify_snapshot_receipt(&proof, &receipt)?;
             if snapshot.get_or_insert_with(|| batch.commit.clone()) != &batch.commit {
@@ -909,6 +903,18 @@ fn pair_snapshot_against(
     pages: Vec<Vec<obsidian_sync::WireRecord>>,
     history: impl Fn(usize) -> Option<Vec<Vec<u8>>> + Send + Sync,
 ) -> (ObsidianError, usize) {
+    let (error, history_reads, _) = pair_snapshot_with_registry(seq, pages, history, 0, |_| None);
+    (error, history_reads)
+}
+
+#[cfg(test)]
+fn pair_snapshot_with_registry(
+    seq: u64,
+    pages: Vec<Vec<obsidian_sync::WireRecord>>,
+    history: impl Fn(usize) -> Option<Vec<Vec<u8>>> + Send + Sync,
+    registry_ahead: u64,
+    registry_page: impl Fn(usize) -> Option<Vec<Vec<u8>>> + Send + Sync,
+) -> (ObsidianError, usize, usize) {
     use obsidian_crypto::{SigningKey, SymmetricKey};
     use obsidian_sync::{
         AccountCreateResponse, CommitWriteResponse, MailboxCreateRequest, MailboxReadResponse,
@@ -1039,10 +1045,38 @@ fn pair_snapshot_against(
     drop(store);
     let _ = std::fs::remove_dir_all(&dir);
 
+    let claimed = (
+        pin.0 + registry_ahead,
+        if registry_ahead == 0 {
+            pin.1
+        } else {
+            [0x77; 32]
+        },
+    );
     let served = Mutex::new(0);
     let reads = Mutex::new(0);
+    let registry_reads = Mutex::new(0);
     let transport = PagedServer(|request: SyncRequest| {
         let proof = RequestProof::from_header(request.proof.as_deref().unwrap()).unwrap();
+        if request.url.contains("/registry") {
+            let mut registry_reads = registry_reads.lock().unwrap();
+            *registry_reads += 1;
+            return Ok(match registry_page(*registry_reads) {
+                Some(entries) => SyncResponse {
+                    status: 200,
+                    body: RegistryResponse {
+                        entries,
+                        receipt: None,
+                    }
+                    .to_cbor()
+                    .unwrap(),
+                },
+                None => SyncResponse {
+                    status: 503,
+                    body: Vec::new(),
+                },
+            });
+        }
         if request.url.contains("/snapshot") {
             let mut served = served.lock().unwrap();
             *served += 1;
@@ -1057,7 +1091,7 @@ fn pair_snapshot_against(
                     proof.device(),
                     *proof.jti(),
                     now,
-                    pin,
+                    claimed,
                     vec![ReceiptVault {
                         vault,
                         seq,
@@ -1095,7 +1129,8 @@ fn pair_snapshot_against(
     });
     let error = pairing_snapshots(&mut bootstrap, &transport).err().unwrap();
     let reads = *reads.lock().unwrap();
-    (error, reads)
+    let registry_reads = *registry_reads.lock().unwrap();
+    (error, reads, registry_reads)
 }
 
 #[cfg(test)]
@@ -1154,4 +1189,15 @@ fn pairing_refuses_history_beyond_the_byte_limit() {
     });
     assert_eq!(error, obsidian_sync::SyncError::TooLarge.into());
     assert_eq!(reads, full + 1);
+}
+
+#[test]
+fn pairing_verifies_a_registry_advance_before_reading_further_pages() {
+    const MAX_REGISTRY_READS: usize = 50;
+
+    let invalid_page = |reads| (reads <= MAX_REGISTRY_READS).then(|| vec![vec![0x42; 64]; 256]);
+    let (error, _, registry_reads) =
+        pair_snapshot_with_registry(1000, vec![vec![]], |_| None, 1_000_000, invalid_page);
+    assert_eq!(error, ObsidianError::InvalidData);
+    assert_eq!(registry_reads, 1);
 }
