@@ -511,6 +511,14 @@ impl SyncState {
     }
 
     pub fn receive_registry(&mut self, entries: &[Vec<u8>]) -> Result<(), VaultError> {
+        self.receive_registry_page(entries, true)
+    }
+
+    pub fn receive_registry_page(
+        &mut self,
+        entries: &[Vec<u8>],
+        last: bool,
+    ) -> Result<(), VaultError> {
         let decoded = entries
             .iter()
             .map(|entry| RegistryEntry::from_cbor(entry))
@@ -536,7 +544,7 @@ impl SyncState {
             .map(|(id, vault)| (*id, vault.head.header().counters.clone()))
             .collect();
         let mut registry = self.registry.clone();
-        registry.receive(&decoded, &counters)?;
+        registry.receive_page(&decoded, &counters, last)?;
         if registry
             .vaults()
             .values()
