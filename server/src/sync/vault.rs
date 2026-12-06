@@ -186,6 +186,9 @@ pub async fn snapshot(
     require_empty(&body)?;
     let vault = vault_id(&vault)?;
     let page = page_token(query.as_deref())?;
+    if !state.snapshot_limiter.allow(principal.account.to_vec()) {
+        return Err(SyncFailure::rate_limited());
+    }
     let mut tx = state.db.begin().await?;
     let head = live_head(&mut tx, principal.account, vault).await?;
     if page.is_some_and(|(hash, _)| hash != head.hash) {

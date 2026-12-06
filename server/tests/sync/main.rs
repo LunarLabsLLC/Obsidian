@@ -4,6 +4,7 @@ mod devices;
 mod epochs;
 mod linked;
 mod registry_changes;
+mod snapshot_limit;
 
 use std::path::PathBuf;
 
