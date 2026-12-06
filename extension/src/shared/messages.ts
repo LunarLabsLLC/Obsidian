@@ -7,6 +7,7 @@ export interface Candidate {
   username: string | null;
   url: string | null;
   host: string | null;
+  port: string | null;
   fills: boolean;
   exact: boolean;
   hasPassword: boolean;
@@ -31,6 +32,15 @@ export interface VaultInfo {
   name: string;
 }
 
+export interface TabAddress {
+  host: string | null;
+  port: string | null;
+}
+
+export interface DetailResponse extends TabAddress {
+  detail: Detail;
+}
+
 export interface PendingSummary {
   host: string;
   secondsLeft: number;
@@ -44,7 +54,7 @@ export interface PopupState {
 }
 
 export type Notice =
-  | { kind: "saved"; host: string; vault: string }
+  | { kind: "saved"; host: string; address: boolean; vault: string }
   | { kind: "update"; title: string }
   | { kind: "save-waiting"; host: string }
   | { kind: "already-saved"; title: string };
