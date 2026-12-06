@@ -614,7 +614,10 @@ for (const name of browsers) {
       expect(await prompt.evaluate<number>("document.querySelectorAll('input[type=radio]:checked').length")).toBe(0);
       await page.close();
 
-      for (const member of TEAM) {
+      for (const [member, password] of [
+        [TEAM[0], "e2e-Team-new-16!"],
+        [TEAM[1], TEAM[1].password],
+      ] as const) {
         const again = await driver.open(url("team.example", "/login"));
         const menu = await openInlineMenu(again, "#u");
         await menu.evaluate(
@@ -626,7 +629,7 @@ for (const name of browsers) {
             () => values(again),
             (value) => value.p !== "",
           ),
-        ).toEqual({ u: member.username, p: member.password });
+        ).toEqual({ u: member.username, p: password });
         await again.close();
       }
     });
