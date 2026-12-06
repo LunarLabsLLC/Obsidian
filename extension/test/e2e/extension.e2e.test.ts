@@ -607,7 +607,7 @@ for (const name of browsers) {
       await page.waitForSelector("#welcome");
       const prompt = await page.frame("save-prompt.html");
       await prompt.waitForSelector("input[type=radio]");
-      await prompt.click("button[type=submit]");
+      await prompt.evaluate("document.querySelector('button[type=submit]').click()");
       await sleep(500);
       expect(await title(prompt)).toBe("Update saved password?");
       expect(await prompt.evaluate<boolean>("document.activeElement === document.querySelector('input[type=radio]')")).toBe(true);
