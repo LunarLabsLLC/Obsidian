@@ -54,12 +54,16 @@ pub fn recover(
     recovery: &str,
     new_password: impl FnOnce() -> Result<Zeroizing<String>, CliError>,
     kit_file: Option<&std::path::Path>,
+    json: bool,
 ) -> Result<Reply, CliError> {
     let http = Http::new(url)?;
     let email = email(email_address)?;
     let recovery_key = RecoveryKey::parse(recovery.trim())
         .map_err(|_| CliError::Invalid("that is not a Recovery Key".to_owned()))?;
     let saved = std::fs::read_to_string(claim_file(paths)).ok();
+    if saved.is_some() {
+        super::init::require_terminal_or_kit_file(kit_file, json)?;
+    }
     if paths.store().exists() {
         return match saved {
             Some(_) => finish(paths, &new_password()?, recovery, kit_file),
