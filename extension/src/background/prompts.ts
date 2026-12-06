@@ -1,4 +1,5 @@
 import type { Notice, PromptState, PromptView } from "../shared/messages.ts";
+import { updateNotice } from "../shared/notice.ts";
 import { parseSiteUrl, siteKey } from "../shared/site/site.ts";
 import { addNever, isNever, removeNever, settings } from "./settings.ts";
 import * as vault from "./vault.ts";
@@ -296,7 +297,7 @@ export function afterUnlock(tabId: number | undefined): Notice | null {
     }
     refresh(entry);
     if (!active) continue;
-    if (state === "update") result = { kind: "update", title: entry.target?.title ?? entry.host };
+    if (state === "update") result = updateNotice(entry.host, entry.target?.title ?? null, entry.choices.length);
     else if (state === "save") result = { kind: "save-waiting", host: entry.host };
   }
   return result;

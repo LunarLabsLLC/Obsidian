@@ -1,4 +1,5 @@
 import { COVERED, type FrameRequest, type PromptView } from "../shared/messages.ts";
+import { DIFFERENT_FROM_EACH_LOGIN, PASSWORD_USED_ON } from "../shared/notice.ts";
 import { h, icon, mark, menu, setSecret, tile } from "../shared/ui/ui.ts";
 
 const token = location.hash.slice(1);
@@ -188,9 +189,9 @@ function updateBody(view: PromptView): HTMLElement {
       h(
         "p",
         null,
-        "The password you just used on ",
+        PASSWORD_USED_ON,
         h("strong", { class: "ident", text: view.host }),
-        view.choices.length ? " is different from each saved login." : " is different from the saved one.",
+        view.choices.length ? DIFFERENT_FROM_EACH_LOGIN : " is different from the saved one.",
       ),
       picker,
       view.item &&
