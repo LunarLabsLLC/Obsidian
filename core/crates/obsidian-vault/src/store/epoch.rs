@@ -81,6 +81,24 @@ impl PendingEpoch {
     pub fn vaults(&self) -> &[StagedVault] {
         &self.vaults
     }
+
+    pub fn superseded_in(&self, state: &SyncState) -> Result<bool, VaultError> {
+        let slot =
+            usize::try_from(next_position(self.after)?).map_err(|_| VaultError::Malformed)?;
+        if let Some(entry) = state.registry_entries().get(slot) {
+            return Ok(self.entries.first() != Some(entry));
+        }
+        for staged in &self.vaults {
+            let seq = Commit::from_cbor(&staged.commit)?.header().seq;
+            if state
+                .vault_head(staged.vault)
+                .is_some_and(|(head, _, _)| head >= seq)
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
 }
 
 struct OpenedEpoch {

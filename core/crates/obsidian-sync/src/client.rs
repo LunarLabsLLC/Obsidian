@@ -985,7 +985,12 @@ impl Pull<'_> {
         Ok(())
     }
 
-    pub fn finish(mut self, store: &mut VaultStore) -> Result<(), SyncError> {
+    pub fn verified(self) -> Result<SyncState, SyncError> {
+        self.check_complete()?;
+        Ok(self.candidate)
+    }
+
+    fn check_complete(&self) -> Result<(), SyncError> {
         exact_head(self.receipt.registry, self.candidate.registry_head())?;
         check_vault_set(&self.candidate, &self.receipt)?;
         for head in &self.receipt.vaults {
@@ -1003,6 +1008,11 @@ impl Pull<'_> {
                 return Err(SyncError::StaleResponse);
             }
         }
+        Ok(())
+    }
+
+    pub fn finish(mut self, store: &mut VaultStore) -> Result<(), SyncError> {
+        self.check_complete()?;
         store.persist_sync(
             &mut self.candidate,
             &self.receipt.to_cbor(),
