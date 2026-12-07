@@ -2383,6 +2383,11 @@ impl VaultStore {
         account.slots = slot_digests(&tx)?;
         let sealed = account.seal(&self.user_key, self.store)?;
         db::put_slot(&tx, ACCOUNT_SLOT, &sealed)?;
+        self.announce_anchor(
+            self.anchored_position(),
+            account.generation,
+            &sha256(&sealed),
+        )?;
         tx.commit()?;
         self.revision = self.revision.wrapping_add(1);
         self.registry = registry;
@@ -2390,15 +2395,35 @@ impl VaultStore {
         self.account = account;
         self.account_slot = Some(sealed);
         self.absorb(changes, staged);
-        self.remember_owed_anchor()?;
         self.publish_anchor()
     }
 
-    fn remember_owed_anchor(&self) -> Result<(), VaultError> {
-        if self.anchor.is_some() {
-            anchor::note_owed_anchor(self.store, self.account.generation, self.account_digest()?);
-        }
-        Ok(())
+    fn anchored_position(&self) -> Option<(u64, [u8; obsidian_crypto::KEY_LEN])> {
+        self.account_slot
+            .as_deref()
+            .map(|slot| (self.account.generation, sha256(slot)))
+    }
+
+    fn announce_anchor(
+        &self,
+        current: Option<(u64, [u8; obsidian_crypto::KEY_LEN])>,
+        generation: u64,
+        next: &[u8; obsidian_crypto::KEY_LEN],
+    ) -> Result<(), VaultError> {
+        let Some(anchor) = self.anchor.as_ref() else {
+            return Ok(());
+        };
+        let previous = match current {
+            Some((current, digest)) => {
+                let stamp = anchor.read(self.store)?;
+                if anchor::standing(stamp, current, &digest) == anchor::Standing::Rollback {
+                    return Err(VaultError::Rollback);
+                }
+                Some(digest)
+            }
+            None => None,
+        };
+        anchor.write(self.store, generation, anchor::announcement(previous, next))
     }
 
     pub fn anchor_warning(&self) -> Option<AnchorWarning> {
@@ -2412,49 +2437,28 @@ impl VaultStore {
     }
 
     fn publish_anchor(&mut self) -> Result<(), VaultError> {
+        self.settle_anchor().map(drop)
+    }
+
+    fn settle_anchor(&self) -> Result<Option<anchor::Standing>, VaultError> {
         let Some(anchor) = self.anchor.clone() else {
-            return Ok(());
+            return Ok(None);
         };
         let generation = self.account.generation;
         let digest = self.account_digest()?;
-        match anchor.read(self.store)? {
-            Some(stamp) if generation < stamp.generation => Err(VaultError::Rollback),
-            Some(stamp) if generation == stamp.generation && digest != stamp.digest => {
-                Err(VaultError::Rollback)
-            }
-            Some(stamp) if generation == stamp.generation => {
-                anchor::clear_owed_anchor(self.store, generation);
-                Ok(())
-            }
-            Some(_) if anchor::owed_anchor(self.store, generation, digest) => {
-                anchor.write(self.store, generation, digest)?;
-                anchor::clear_owed_anchor(self.store, generation);
-                Ok(())
-            }
-            Some(_) => Err(VaultError::Rollback),
-            None => {
-                anchor.write(self.store, generation, digest)?;
-                anchor::clear_owed_anchor(self.store, generation);
-                Ok(())
+        let standing = anchor::standing(anchor.read(self.store)?, generation, &digest);
+        match standing {
+            anchor::Standing::Current | anchor::Standing::Withdrawn => {}
+            anchor::Standing::Rollback => return Err(VaultError::Rollback),
+            anchor::Standing::Missing | anchor::Standing::Announced => {
+                anchor.write(self.store, generation, digest)?
             }
         }
+        Ok(Some(standing))
     }
 
     fn reconcile_anchor(&mut self) -> Result<(), VaultError> {
-        let Some(anchor) = self.anchor.clone() else {
-            return Ok(());
-        };
-        let generation = self.account.generation;
-        let digest = self.account_digest()?;
-        let missing = match anchor.read(self.store)? {
-            Some(stamp) if generation < stamp.generation => return Err(VaultError::Rollback),
-            Some(stamp) if generation == stamp.generation && digest != stamp.digest => {
-                return Err(VaultError::Rollback);
-            }
-            None => true,
-            Some(_) => false,
-        };
-        self.publish_anchor()?;
+        let missing = self.settle_anchor()? == Some(anchor::Standing::Missing);
         if missing && self.account.receipt_key.is_none() {
             self.anchor_warning = Some(AnchorWarning::Recreated);
         }
@@ -5520,7 +5524,7 @@ mod tests {
             Some(VaultError::Storage)
         );
         let owed = store.account.generation;
-        assert!(owed > stamped.generation);
+        assert_eq!(owed, stamped.generation);
         assert_eq!(anchor.only(), stamped);
         drop(store);
         let mut walked = VaultStore::unlock(&fork, password_unlock()).unwrap();
@@ -5545,7 +5549,7 @@ mod tests {
     }
 
     #[test]
-    fn finish_on_unlock_surfaces_a_failed_anchor_write() {
+    fn finish_on_unlock_leaves_the_rotation_pending_after_a_failed_anchor_write() {
         let fixture = fixture();
         let anchor = MemoryAnchor::new();
         let mut store =
@@ -5578,10 +5582,12 @@ mod tests {
         let prepared_stamp = anchor.only();
         drop(store);
         anchor.fail_writes(true);
-        assert_eq!(
-            VaultStore::unlock_anchored(&fixture.path, password_unlock(), anchor.clone()).err(),
-            Some(VaultError::Storage)
-        );
+        let unfinished =
+            VaultStore::unlock_anchored(&fixture.path, password_unlock(), anchor.clone()).unwrap();
+        assert!(unfinished.rotation_pending().unwrap());
+        assert!(unfinished.revocation_unfinished().unwrap());
+        assert!(unfinished.active_devices().contains(&revoked));
+        drop(unfinished);
         assert_eq!(anchor.only(), prepared_stamp);
         let recovered = VaultStore::unlock_anchored(
             &prepared,
@@ -5629,6 +5635,322 @@ mod tests {
         assert!(anchor.only().generation > prepared_stamp.generation);
     }
 
+    struct Interrupted {
+        fixture: Fixture,
+        anchor: Arc<MemoryAnchor>,
+        older: std::path::PathBuf,
+        previous: std::path::PathBuf,
+        before: u64,
+        after: u64,
+    }
+
+    fn interrupted_write(
+        setup: impl FnOnce(&mut VaultStore),
+        write: impl FnOnce(&mut VaultStore, &Arc<MemoryAnchor>) -> Result<(), VaultError>,
+    ) -> Interrupted {
+        let fixture = fixture();
+        let anchor = MemoryAnchor::new();
+        let mut store =
+            VaultStore::create_anchored(&fixture.path, password(), anchor.clone()).unwrap();
+        setup(&mut store);
+        store
+            .create_folder(store.personal_vault(), "Older", None)
+            .unwrap();
+        let older = fixture.directory.join("older.sqlite");
+        std::fs::copy(&fixture.path, &older).unwrap();
+        store
+            .create_folder(store.personal_vault(), "Before", None)
+            .unwrap();
+        let previous = fixture.directory.join("previous.sqlite");
+        std::fs::copy(&fixture.path, &previous).unwrap();
+        let before = store.account.generation;
+        assert_eq!(write(&mut store, &anchor).err(), Some(VaultError::Storage));
+        let after = store.account.generation;
+        drop(store);
+        anchor.fail_writes(false);
+        Interrupted {
+            fixture,
+            anchor,
+            older,
+            previous,
+            before,
+            after,
+        }
+    }
+
+    fn unlocks_after_every_anchor_write_failed(interrupted: Interrupted) {
+        let Interrupted {
+            fixture,
+            anchor,
+            older,
+            ..
+        } = interrupted;
+        assert_eq!(
+            VaultStore::unlock_anchored(&older, password_unlock(), anchor.clone()).err(),
+            Some(VaultError::Rollback)
+        );
+        let mut opened =
+            VaultStore::unlock_anchored(&fixture.path, password_unlock(), anchor.clone()).unwrap();
+        assert!(opened.anchor_warning().is_none());
+        assert_eq!(
+            anchor.only(),
+            AnchorStamp {
+                generation: opened.account.generation,
+                digest: opened.account_digest().unwrap(),
+            }
+        );
+        opened
+            .create_folder(opened.personal_vault(), "Later", None)
+            .unwrap();
+        assert_eq!(anchor.only().generation, opened.account.generation);
+        drop(opened);
+        assert_eq!(
+            VaultStore::unlock_anchored(&older, password_unlock(), anchor.clone()).err(),
+            Some(VaultError::Rollback)
+        );
+    }
+
+    fn unlocks_after_a_crash_between_commit_and_anchor_write(interrupted: Interrupted) {
+        let Interrupted {
+            fixture,
+            anchor,
+            older,
+            previous,
+            before,
+            after,
+        } = interrupted;
+        assert!(after > before);
+        assert_eq!(
+            VaultStore::unlock_anchored(&older, password_unlock(), anchor.clone()).err(),
+            Some(VaultError::Rollback)
+        );
+        let fork = fixture.directory.join("fork.sqlite");
+        std::fs::copy(&previous, &fork).unwrap();
+        let mut walked = VaultStore::unlock(&fork, password_unlock()).unwrap();
+        walked
+            .create_folder(walked.personal_vault(), "Fork", None)
+            .unwrap();
+        assert_eq!(walked.account.generation, before + 1);
+        drop(walked);
+        let pending = anchor.only();
+        for _ in 0..2 {
+            assert_eq!(
+                VaultStore::unlock_anchored(&fork, password_unlock(), anchor.clone()).err(),
+                Some(VaultError::Rollback)
+            );
+            assert_eq!(anchor.only(), pending);
+            let mut walked = VaultStore::unlock(&fork, password_unlock()).unwrap();
+            walked
+                .create_folder(walked.personal_vault(), "Further", None)
+                .unwrap();
+        }
+        let opened =
+            VaultStore::unlock_anchored(&fixture.path, password_unlock(), anchor.clone()).unwrap();
+        assert!(opened.anchor_warning().is_none());
+        assert_eq!(opened.account.generation, after);
+        assert_eq!(
+            anchor.only(),
+            AnchorStamp {
+                generation: after,
+                digest: opened.account_digest().unwrap(),
+            }
+        );
+        drop(opened);
+        for rolled in [&previous, &older, &fork] {
+            assert_eq!(
+                VaultStore::unlock_anchored(rolled, password_unlock(), anchor.clone()).err(),
+                Some(VaultError::Rollback)
+            );
+        }
+        let mut again =
+            VaultStore::unlock_anchored(&fixture.path, password_unlock(), anchor.clone()).unwrap();
+        again
+            .create_folder(again.personal_vault(), "Later", None)
+            .unwrap();
+        assert_eq!(anchor.only().generation, after + 1);
+    }
+
+    fn unprepared(_: &mut VaultStore) {}
+
+    fn folder_write(store: &mut VaultStore) -> Result<(), VaultError> {
+        store
+            .create_folder(store.personal_vault(), "Work", None)
+            .map(drop)
+    }
+
+    fn rotation_write(
+        store: &mut VaultStore,
+        anchor: &Arc<MemoryAnchor>,
+        lose: impl Fn(&MemoryAnchor),
+    ) -> Result<(), VaultError> {
+        let replacement = RecoveryKey::generate().unwrap();
+        store.rotate_with(
+            &Rotation {
+                recovery: RotationRecovery::Replace(&replacement),
+                device_key: None,
+                password: Some(RotationPassword::Current(b"correct horse battery")),
+            },
+            None,
+            None,
+            |stage| {
+                if stage == super::rotation::Stage::Prepared {
+                    lose(anchor);
+                }
+                Ok(())
+            },
+        )
+    }
+
+    fn recovery_ready(store: &mut VaultStore) {
+        let _ = store.create_recovery_key().unwrap();
+        store.mark_recovery_key_displayed().unwrap();
+    }
+
+    fn sync_server() -> SigningKey {
+        SigningKey::generate().unwrap()
+    }
+
+    fn sync_write(
+        store: &mut VaultStore,
+        key: &SigningKey,
+        anchor: &MemoryAnchor,
+        lose: impl Fn(&MemoryAnchor),
+    ) -> Result<(), VaultError> {
+        let mut state = store.sync_checkpoint().unwrap();
+        let receipt = crate::Receipt::sign(
+            key,
+            "https://example.test",
+            state.account(),
+            state.device(),
+            [0; crate::JTI_LEN],
+            unix_now_ms().unwrap(),
+            state.registry_head(),
+            Vec::new(),
+        )
+        .unwrap()
+        .to_cbor();
+        lose(anchor);
+        store.persist_sync(&mut state, &receipt, SyncScope::Registration)
+    }
+
+    fn every_write_lost(anchor: &MemoryAnchor) {
+        anchor.fail_writes(true);
+    }
+
+    fn catch_up_lost(anchor: &MemoryAnchor) {
+        anchor.fail_writes_after(1);
+    }
+
+    #[test]
+    fn a_failed_anchor_write_on_an_edit_leaves_a_store_that_unlocks() {
+        unlocks_after_every_anchor_write_failed(interrupted_write(unprepared, |store, anchor| {
+            every_write_lost(anchor);
+            folder_write(store)
+        }));
+    }
+
+    #[test]
+    fn a_crash_between_commit_and_anchor_write_on_an_edit_still_unlocks() {
+        unlocks_after_a_crash_between_commit_and_anchor_write(interrupted_write(
+            unprepared,
+            |store, anchor| {
+                catch_up_lost(anchor);
+                folder_write(store)
+            },
+        ));
+    }
+
+    #[test]
+    fn a_failed_anchor_write_on_a_rotation_leaves_a_store_that_unlocks() {
+        unlocks_after_every_anchor_write_failed(interrupted_write(
+            recovery_ready,
+            |store, anchor| rotation_write(store, anchor, every_write_lost),
+        ));
+    }
+
+    #[test]
+    fn a_crash_between_commit_and_anchor_write_on_a_rotation_still_unlocks() {
+        unlocks_after_a_crash_between_commit_and_anchor_write(interrupted_write(
+            recovery_ready,
+            |store, anchor| rotation_write(store, anchor, catch_up_lost),
+        ));
+    }
+
+    #[test]
+    fn a_failed_anchor_write_on_a_sync_leaves_a_store_that_unlocks() {
+        let key = sync_server();
+        unlocks_after_every_anchor_write_failed(interrupted_write(
+            |store| {
+                store
+                    .pin_server("https://example.test", key.verifying_key())
+                    .unwrap();
+            },
+            |store, anchor| sync_write(store, &key, anchor, every_write_lost),
+        ));
+    }
+
+    #[test]
+    fn a_crash_between_commit_and_anchor_write_on_a_sync_still_unlocks() {
+        let key = sync_server();
+        unlocks_after_a_crash_between_commit_and_anchor_write(interrupted_write(
+            |store| {
+                store
+                    .pin_server("https://example.test", key.verifying_key())
+                    .unwrap();
+            },
+            |store, anchor| sync_write(store, &key, anchor, catch_up_lost),
+        ));
+    }
+
+    #[test]
+    fn a_crash_after_the_announcement_before_the_commit_still_unlocks() {
+        let Interrupted {
+            fixture,
+            anchor,
+            older,
+            previous,
+            before,
+            ..
+        } = interrupted_write(unprepared, |store, anchor| {
+            catch_up_lost(anchor);
+            folder_write(store)
+        });
+        let abandoned = fixture.directory.join("abandoned.sqlite");
+        std::fs::copy(&fixture.path, &abandoned).unwrap();
+        std::fs::copy(&previous, &fixture.path).unwrap();
+        let pending = anchor.only();
+        assert_eq!(pending.generation, before + 1);
+        assert_eq!(
+            VaultStore::unlock_anchored(&older, password_unlock(), anchor.clone()).err(),
+            Some(VaultError::Rollback)
+        );
+        let mut opened =
+            VaultStore::unlock_anchored(&fixture.path, password_unlock(), anchor.clone()).unwrap();
+        assert!(opened.anchor_warning().is_none());
+        assert_eq!(opened.account.generation, before);
+        assert_eq!(anchor.only(), pending);
+        opened
+            .create_folder(opened.personal_vault(), "Later", None)
+            .unwrap();
+        assert_eq!(
+            anchor.only(),
+            AnchorStamp {
+                generation: before + 1,
+                digest: opened.account_digest().unwrap(),
+            }
+        );
+        drop(opened);
+        for rolled in [&previous, &abandoned] {
+            assert_eq!(
+                VaultStore::unlock_anchored(rolled, password_unlock(), anchor.clone()).err(),
+                Some(VaultError::Rollback)
+            );
+        }
+        assert!(
+            VaultStore::unlock_anchored(&fixture.path, password_unlock(), anchor.clone()).is_ok()
+        );
+    }
+
     fn password_unlock() -> Unlock<'static> {
         Unlock::Password(b"correct horse battery")
     }
@@ -5645,6 +5967,7 @@ mod tests {
         stamps: std::sync::Mutex<std::collections::BTreeMap<StoreId, AnchorStamp>>,
         reads_fail: std::sync::atomic::AtomicBool,
         writes_fail: std::sync::atomic::AtomicBool,
+        writes_left: std::sync::Mutex<Option<usize>>,
     }
 
     impl MemoryAnchor {
@@ -5653,6 +5976,7 @@ mod tests {
                 stamps: std::sync::Mutex::new(std::collections::BTreeMap::new()),
                 reads_fail: std::sync::atomic::AtomicBool::new(false),
                 writes_fail: std::sync::atomic::AtomicBool::new(false),
+                writes_left: std::sync::Mutex::new(None),
             })
         }
 
@@ -5680,6 +6004,11 @@ mod tests {
         fn fail_writes(&self, fail: bool) {
             self.writes_fail
                 .store(fail, std::sync::atomic::Ordering::SeqCst);
+            *self.writes_left.lock().unwrap() = None;
+        }
+
+        fn fail_writes_after(&self, writes: usize) {
+            *self.writes_left.lock().unwrap() = Some(writes);
         }
     }
 
@@ -5699,6 +6028,12 @@ mod tests {
         ) -> Result<(), VaultError> {
             if self.writes_fail.load(std::sync::atomic::Ordering::SeqCst) {
                 return Err(VaultError::Storage);
+            }
+            if let Some(left) = self.writes_left.lock().unwrap().as_mut() {
+                if *left == 0 {
+                    return Err(VaultError::Storage);
+                }
+                *left -= 1;
             }
             self.stamps
                 .lock()
