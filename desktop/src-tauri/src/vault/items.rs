@@ -200,12 +200,17 @@ fn changes(before: &Item, after: &Item) -> Vec<FieldChange> {
     found
 }
 
+const SHELL_UNSAFE: [char; 7] = ['"', '^', '<', '>', '|', '`', '\\'];
+
 pub fn website(text: &str) -> Option<&str> {
     let lower = text.get(..8).unwrap_or(text).to_ascii_lowercase();
     let rest = ["https://", "http://"]
         .into_iter()
         .find_map(|scheme| lower.starts_with(scheme).then(|| &text[scheme.len()..]))?;
-    let clean = !rest.is_empty() && !text.chars().any(|c| c.is_whitespace() || c.is_control());
+    let clean = !rest.is_empty()
+        && !text
+            .chars()
+            .any(|c| c.is_whitespace() || c.is_control() || SHELL_UNSAFE.contains(&c));
     clean.then_some(text)
 }
 
@@ -855,6 +860,28 @@ pub mod tests {
             "https://exa mple.com",
             "example.com",
             "ftp://example.com",
+        ] {
+            assert_eq!(super::website(refused), None, "{refused}");
+        }
+    }
+
+    #[test]
+    fn website_accepts_query_and_percent_encoding_but_not_shell_breakout() {
+        for accepted in [
+            "https://example.com/path?a=1&b=2",
+            "http://example.com/a%20b?q=%22x%22&r=100%25",
+        ] {
+            assert_eq!(super::website(accepted), Some(accepted), "{accepted}");
+        }
+        for refused in [
+            "https://example.com/\"&calc.exe&\"",
+            "https://example.com/^x",
+            "https://example.com/<x",
+            "https://example.com/>x",
+            "https://example.com/|x",
+            "https://example.com/`x",
+            "https://example.com/\\x",
+            "https://example.com/\tx",
         ] {
             assert_eq!(super::website(refused), None, "{refused}");
         }
