@@ -446,6 +446,30 @@ fn the_password_and_the_secret_key_can_be_replaced() {
 }
 
 #[test]
+fn a_wrong_password_stages_no_new_secret_key() {
+    let home = Home::new();
+    home.init();
+    let secret_key_file = home.data().join("secret-key");
+    let before = std::fs::read_to_string(&secret_key_file).unwrap();
+    let refused = home.run(
+        &["--password-stdin", "account", "rotate-secret-key"],
+        "not the demo password\n",
+    );
+    assert!(!refused.status.success());
+    assert!(!home.data().join("secret-key.new").exists());
+    assert_eq!(std::fs::read_to_string(&secret_key_file).unwrap(), before);
+    let kit = home.json(
+        &["--password-stdin", "account", "rotate-secret-key"],
+        &format!("{PASSWORD}\n"),
+    );
+    assert_eq!(
+        std::fs::read_to_string(&secret_key_file).unwrap().trim(),
+        kit["secret_key"].as_str().unwrap()
+    );
+    assert!(!home.data().join("secret-key.new").exists());
+}
+
+#[test]
 fn items_are_added_found_shown_masked_and_coded_without_an_agent() {
     let home = Home::new();
     home.init();
