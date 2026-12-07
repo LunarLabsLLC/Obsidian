@@ -577,10 +577,13 @@ impl Session {
         }
         self.with(|open| {
             let id = if open.store.linked_server().is_some() {
+                let live = self.live(open);
                 let (mut client, http) = crate::sync::server::linked(&open.store)?;
-                obsidian_sync::session::Session::new(&http)
-                    .create_vault(&mut client, &mut open.store, name)
-                    .map_err(|error| AppError::Failed(error.to_string()))?
+                obsidian_sync::session::Session::new(crate::sync::server::LiveTransport::new(
+                    &http, live,
+                ))
+                .create_vault(&mut client, &mut open.store, name)
+                .map_err(|error| AppError::Failed(error.to_string()))?
             } else {
                 open.store.create_vault(name)?
             };

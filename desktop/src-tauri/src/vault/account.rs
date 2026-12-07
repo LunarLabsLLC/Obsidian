@@ -169,17 +169,25 @@ impl Session {
     }
 
     pub fn confirm_kit(&self, local: bool) -> AppResult<()> {
-        let mut pending = self.kit.lock().map_err(|_| AppError::Locked)?;
-        let kit = pending.as_ref().ok_or(AppError::Locked)?;
+        let (server, email, password, secret_key) = {
+            let pending = self.kit.lock().map_err(|_| AppError::Locked)?;
+            let kit = pending.as_ref().ok_or(AppError::Locked)?;
+            (
+                kit.server.clone(),
+                kit.email.clone(),
+                kit.password.clone(),
+                kit.secret_key.clone(),
+            )
+        };
         self.with(|open| {
             open.store.mark_recovery_key_displayed()?;
-            let (Some(server), Some(email), false) = (&kit.server, &kit.email, local) else {
+            let (Some(server), Some(email), false) = (&server, &email, local) else {
                 return Ok(());
             };
-            let secret_key = parse_secret_key(&kit.secret_key, self.account()?, false)?;
-            self.link(open, server, email, &kit.password, &secret_key)
+            let secret_key = parse_secret_key(&secret_key, self.account()?, false)?;
+            self.link(open, server, email, &password, &secret_key)
         })?;
-        pending.take();
+        self.kit.lock().map_err(|_| AppError::Locked)?.take();
         Ok(())
     }
 
@@ -190,7 +198,7 @@ impl Session {
             ));
         }
         self.account()?;
-        self.lock();
+        self.lock_and_close();
         self.forget_device()
     }
 
@@ -220,7 +228,7 @@ impl Session {
             ));
         }
         self.account()?;
-        self.lock();
+        self.lock_and_close();
         self.forget_device()
     }
 
@@ -241,8 +249,10 @@ impl Session {
             secret_key,
             password,
         };
+        let live = self.live(open);
         let (server, email) = crate::sync::server::signup(
             &mut open.store,
+            live,
             self.account()?,
             server,
             email,
@@ -314,8 +324,7 @@ mod tests {
     use std::sync::atomic::Ordering;
 
     use crate::error::AppError;
-    use crate::vault::Session;
-    use crate::vault::testing::{PASSWORD, Scratch};
+    use crate::vault::testing::{PASSWORD, Scratch, idle_for_minutes};
 
     #[test]
     fn a_created_vault_unlocks_with_the_password_and_the_kept_secret_key() {
@@ -334,13 +343,6 @@ mod tests {
         );
         session.unlock(PASSWORD, None).unwrap();
         assert!(session.is_unlocked());
-    }
-
-    fn idle_for_minutes(session: &Session, minutes: u64) {
-        let past = std::time::Instant::now()
-            .checked_sub(std::time::Duration::from_secs(minutes * 60))
-            .unwrap();
-        *session.activity.lock().unwrap() = past;
     }
 
     #[test]
