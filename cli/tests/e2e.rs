@@ -1937,6 +1937,50 @@ fn an_export_opens_only_with_its_password_and_imports_back_through_the_agent() {
     assert!(other.ok(&["totp", TITLE], "").contains("valid for"));
 }
 
+#[test]
+fn an_export_item_type_cannot_put_control_characters_on_the_terminal() {
+    let login = obsidian_model::Item::new(obsidian_model::ItemKind::Login, "Site")
+        .unwrap()
+        .to_cbor()
+        .unwrap();
+    let at = login
+        .windows(6)
+        .position(|window| window == b"\x65login")
+        .unwrap();
+    let mut bytes = login.to_vec();
+    bytes[at + 1..at + 6].copy_from_slice(b"\x1b[2Jx");
+    let hostile = obsidian_model::Item::from_cbor(&bytes).unwrap();
+    let file = obsidian_import::export(
+        &[obsidian_import::ExportVault {
+            name: "Work",
+            items: vec![obsidian_import::ExportItem {
+                item: &hostile,
+                folder: None,
+                tags: &[],
+            }],
+        }],
+        EXPORT_PASSWORD,
+        1_767_225_600,
+    )
+    .unwrap();
+    let home = Home::new();
+    home.init();
+    let source = home.root.join("hostile.obsidian");
+    std::fs::write(&source, file).unwrap();
+    let report = home.with_password(
+        &["import", source.to_str().unwrap(), "--dry-run"],
+        &format!("{EXPORT_PASSWORD}\n"),
+    );
+    assert!(
+        !report.chars().any(|symbol| symbol == '\u{1b}'),
+        "{report:?}"
+    );
+    assert!(
+        report.contains("item type [2Jx is not supported"),
+        "{report}"
+    );
+}
+
 fn linked_import(server: &Server) {
     let (a, b, _) = linked_pair(server);
     let imported = a.json(
