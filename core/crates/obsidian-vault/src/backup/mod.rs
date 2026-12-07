@@ -407,14 +407,18 @@ impl VaultStore {
             }
         }
         let contents = self.backup_contents()?;
-        Ok(BackupFile::seal(
+        let bytes = BackupFile::seal(
             &contents.to_cbor()?,
             recovery.as_ref(),
             password,
             self.unix_now(),
             backup_auth.as_deref(),
         )?
-        .to_bytes())
+        .to_bytes();
+        if bytes.len() > MAX_BACKUP_LEN {
+            return Err(VaultError::TooLarge);
+        }
+        Ok(bytes)
     }
 
     fn backup_contents(&self) -> Result<BackupContents, VaultError> {
@@ -1679,6 +1683,46 @@ mod review_regressions {
                 .store
                 .add_item(other, otp("one more", b"a shared test seed"))
                 .is_ok()
+        );
+    }
+
+    #[test]
+    fn a_store_too_large_for_one_backup_file_is_refused_when_the_backup_is_made() {
+        let mut fixture = fixture();
+        let page = "n".repeat(30 * 1024);
+        let notes = (0..300u64)
+            .map(|index| {
+                let mut id = [0; ID_LEN];
+                id[..8].copy_from_slice(&(index + 1).to_be_bytes());
+                let mut note = obsidian_model::Item::new(
+                    obsidian_model::ItemKind::Note,
+                    &format!("note {index}"),
+                )
+                .unwrap();
+                for name in ["first", "second"] {
+                    note.push(
+                        obsidian_model::Field::text(
+                            name,
+                            obsidian_model::FieldKind::Multiline,
+                            &page,
+                        )
+                        .unwrap(),
+                    )
+                    .unwrap();
+                }
+                (ItemId(id), Record::new(note, 1))
+            })
+            .collect();
+        fixture
+            .store
+            .restore_backup(&personal_backup(Vec::new(), notes))
+            .unwrap();
+        assert_eq!(
+            fixture
+                .store
+                .create_backup(BackupProtection::Password(b"plain test password"), None)
+                .err(),
+            Some(VaultError::TooLarge)
         );
     }
 }
