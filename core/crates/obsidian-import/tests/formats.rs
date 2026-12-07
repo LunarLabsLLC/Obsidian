@@ -613,3 +613,58 @@ fn a_dropped_field_name_from_the_file_carries_no_control_characters() {
     );
     assert_eq!(text(imported, "note"), Some("line one\nline two"));
 }
+
+#[test]
+fn proton_pass_keeps_custom_sections_and_identity_extras() {
+    let import = parse(&fixture("proton-pass-sections.json"), None).unwrap();
+    assert_eq!(import.items.len(), 3);
+    let custom = &import.items[0];
+    assert_eq!(text(custom, "Root password"), Some("example-value-1"));
+    assert_eq!(kind(custom, "Root password"), Some(FieldKind::Hidden));
+    assert_eq!(text(custom, "Console"), Some("example-value-2"));
+    assert_eq!(kind(custom, "Rack code"), Some(FieldKind::Totp));
+    assert_eq!(text(custom, "IBAN"), Some("example-value-3"));
+    assert_eq!(
+        custom.item.field("Root password").unwrap().section(),
+        Some("Access")
+    );
+    assert_eq!(
+        custom.item.field("IBAN").unwrap().section(),
+        Some("Two factor")
+    );
+    assert!(custom.warnings.is_empty());
+    let identity = &import.items[1];
+    for (name, value) in [
+        ("first-name", "example-value-4"),
+        ("middle-name", "example-value-5"),
+        ("last-name", "example-value-6"),
+        ("gender", "example-value-7"),
+        ("second-phone", "example-value-8"),
+        ("work-email", "work.synthetic@example.com"),
+        ("work-phone", "example-value-9"),
+        ("personal-website", "https://example.com/me"),
+        ("floor", "example-value-10"),
+        ("county", "example-value-11"),
+        ("x-handle", "example-value-12"),
+        ("linkedin", "example-value-13"),
+        ("reddit", "example-value-14"),
+        ("facebook", "example-value-15"),
+        ("yahoo", "example-value-16"),
+        ("instagram", "example-value-17"),
+        ("Contact", "example-value-18"),
+    ] {
+        assert_eq!(text(identity, name), Some(value), "{name}");
+    }
+    assert_eq!(
+        identity.item.field("Contact").unwrap().section(),
+        Some("Emergency")
+    );
+    assert!(identity.warnings.is_empty());
+    let ssh = &import.items[2];
+    assert_eq!(text(ssh, "Passphrase"), Some("example-value-20"));
+    assert_eq!(
+        ssh.item.field("Passphrase").unwrap().section(),
+        Some("Key details")
+    );
+    assert!(ssh.warnings.is_empty());
+}
