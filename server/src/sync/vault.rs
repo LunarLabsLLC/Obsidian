@@ -25,6 +25,7 @@ use crate::store::sync::{self as db, StoredHead, VaultState, int};
 
 const RESPONSE_SLACK: usize = 32 * 1024;
 const RECORD_OVERHEAD: u64 = 96;
+const COMMIT_OVERHEAD: u64 = 16;
 
 pub async fn heads(
     State(state): State<AppState>,
@@ -123,7 +124,10 @@ pub async fn read(
             let records =
                 db::changed_records_size(&mut *tx, principal.account, vault, after).await?;
             if count > MAX_COMMIT_BATCH as u64
-                || size.saturating_add(records).saturating_add(count * 16) > budget
+                || size
+                    .saturating_add(records)
+                    .saturating_add(count * COMMIT_OVERHEAD)
+                    > budget
             {
                 return Err(SyncFailure::too_large());
             }
@@ -135,17 +139,16 @@ pub async fn read(
             }
         }
         ReadMode::History(after) => {
-            let mut used = 0u64;
-            let mut commits = Vec::new();
-            for commit in
-                db::commits(&mut *tx, principal.account, vault, after, MAX_COMMIT_BATCH).await?
-            {
-                used = used.saturating_add(commit.len() as u64 + 16);
-                if used > budget {
-                    break;
-                }
-                commits.push(commit);
-            }
+            let commits = db::commit_page_within_budget(
+                &mut tx,
+                principal.account,
+                vault,
+                after,
+                MAX_COMMIT_BATCH,
+                budget,
+                COMMIT_OVERHEAD,
+            )
+            .await?;
             if commits.is_empty() {
                 return Err(SyncFailure::too_large());
             }
