@@ -1,4 +1,5 @@
 import type { PageRequest, TabMessage } from "../shared/messages.ts";
+import { insideViewport, menuTop } from "../shared/settle.ts";
 import { marks } from "../shared/ui/icons.ts";
 import { bestLoginFields, fieldsAround, isLoginField, type LoginFields, setValue, visible, wantsNewPassword } from "./forms.ts";
 
@@ -209,7 +210,7 @@ function trackMenu(): void {
 function placeMenu(): void {
   if (!menu) return;
   const rect = menu.field.getBoundingClientRect();
-  menu.iframe.style.top = `${rect.bottom + 4}px`;
+  menu.iframe.style.top = `${menuTop(rect, menu.iframe.getBoundingClientRect().height, innerHeight)}px`;
   menu.iframe.style.left = menuLeft(rect);
   trackMenu();
 }
@@ -300,7 +301,13 @@ function onKeydown(event: KeyboardEvent): void {
 function fill(message: Extract<TabMessage, { kind: "fill" }>): boolean {
   if (location.origin !== message.origin) return false;
   trackMenu();
-  if (message.fromMenu && (!menu || performance.now() - menu.movedAt < SETTLE_MS || hiddenByPage(menu.element, menu.iframe))) {
+  if (
+    message.fromMenu &&
+    (!menu ||
+      performance.now() - menu.movedAt < SETTLE_MS ||
+      !insideViewport(menu.iframe.getBoundingClientRect(), innerWidth, innerHeight) ||
+      hiddenByPage(menu.element, menu.iframe))
+  ) {
     closeMenu(false);
     return false;
   }
@@ -374,7 +381,7 @@ function resize(token: string, height: number): void {
   const value = `${Math.min(Math.max(0, height), 600)}px`;
   if (!target || target.style.height === value) return;
   target.style.height = value;
-  if (menu?.iframe === target) trackMenu();
+  placeMenu();
 }
 
 function selection(input: HTMLInputElement): Caret {

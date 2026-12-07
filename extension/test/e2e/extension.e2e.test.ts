@@ -228,6 +228,27 @@ for (const name of browsers) {
       await popup.close();
     });
 
+    test("a field at the bottom of the viewport gets its inline menu fully in view, and it fills", async () => {
+      const page = await driver.open(url("bank.example", "/login"));
+      await page.evaluate<void>(
+        `(() => { const field = document.getElementById("u"); field.style.cssText = "position:fixed;left:40px;margin:0"; field.style.top = (innerHeight - 5 - field.offsetHeight) + "px"; })()`,
+      );
+      const menu = await openInlineMenu(page, "#u");
+      const menuHeight = await menu.evaluate<number>("innerHeight");
+      const inView = await page.evaluate<number>(
+        `(() => { let rows = 0; for (let y = 0; y < innerHeight; y++) if (document.elementsFromPoint(60, y + 0.5).some((el) => el.localName === "obsidian-menu")) rows++; return rows; })()`,
+      );
+      expect(menuHeight).toBeGreaterThan(40);
+      expect(inView).toBeGreaterThanOrEqual(menuHeight - 1);
+      await menu.click(".row");
+      const filled = await until(
+        () => values(page),
+        (value) => value.p !== "",
+      );
+      expect(filled).toEqual({ u: BANK.username, p: BANK.password });
+      await page.close();
+    });
+
     test("fill on this exact address only keeps a login off its other addresses", async () => {
       const setExact = async (on: boolean) => {
         const popup = await driver.extension("popup.html");
