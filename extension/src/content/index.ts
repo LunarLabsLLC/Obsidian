@@ -1,6 +1,7 @@
 import type { PageRequest, TabMessage } from "../shared/messages.ts";
-import { insideViewport, menuTop } from "../shared/settle.ts";
+import { insideViewport, menuTop, Settle } from "../shared/settle.ts";
 import { marks } from "../shared/ui/icons.ts";
+import { concealedStyle } from "./concealment.ts";
 import { bestLoginFields, fieldsAround, isLoginField, type LoginFields, setValue, visible, wantsNewPassword } from "./forms.ts";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
@@ -59,7 +60,6 @@ function frame(page: string, token: string, title: string): HTMLIFrameElement {
 }
 
 const TOP_LAYER = ":popover-open, dialog:modal";
-const SETTLE_MS = 500;
 const ACTIVE_VIEW_TRANSITION = ":active-view-transition";
 
 function viewTransitionActive(): boolean {
@@ -91,26 +91,7 @@ function pseudoContent(pseudo: string, element: Element = document.documentEleme
 }
 
 function concealed(element: Element): boolean {
-  const style = getComputedStyle(element);
-  const effects = [
-    style.filter,
-    style.clipPath,
-    style.maskImage || "none",
-    style.transform,
-    style.translate,
-    style.scale,
-    style.rotate,
-    style.perspective,
-  ].some((value) => value !== "none");
-  return (
-    Number(style.opacity) < 1 ||
-    effects ||
-    !["", "1", "normal"].includes(style.zoom) ||
-    style.mixBlendMode !== "normal" ||
-    style.visibility !== "visible" ||
-    style.contentVisibility === "hidden" ||
-    style.display === "none"
-  );
+  return concealedStyle(getComputedStyle(element));
 }
 
 function hiddenByPage(host: HTMLElement, iframe: HTMLIFrameElement): boolean {
@@ -139,15 +120,14 @@ let menu: {
   field: HTMLInputElement;
   token: string;
   watch: ReturnType<typeof setInterval>;
-  movedAt: number;
-  rect: string;
+  settle: Settle;
 } | null = null;
 let prompt: {
   element: HTMLElement;
   iframe: HTMLIFrameElement;
   token: string;
   watch: ReturnType<typeof setInterval>;
-  hiddenAt: number;
+  settle: Settle;
 } | null = null;
 interface Caret {
   start: number | null;
@@ -198,13 +178,7 @@ function showNote(target: HTMLInputElement): void {
 }
 
 function trackMenu(): void {
-  if (!menu) return;
-  const { x, y, width, height } = menu.iframe.getBoundingClientRect();
-  const rect = `${x},${y},${width},${height}`;
-  if (rect === menu.rect) return;
-  menu.rect = rect;
-  menu.movedAt = performance.now();
-  void send({ kind: "menu:moved", token: menu.token });
+  if (menu?.settle.moved(menu.iframe.getBoundingClientRect(), performance.now())) void send({ kind: "menu:moved", token: menu.token });
 }
 
 function placeMenu(): void {
@@ -246,7 +220,7 @@ async function openMenu(target: HTMLInputElement): Promise<void> {
     closeMenu(false);
     showNote(target);
   }, 100);
-  menu = { element, iframe, field: target, token, watch, movedAt: performance.now(), rect: "" };
+  menu = { element, iframe, field: target, token, watch, settle: new Settle(performance.now()) };
   marker?.button.setAttribute("aria-expanded", "true");
   placeMenu();
 }
@@ -303,8 +277,7 @@ function fill(message: Extract<TabMessage, { kind: "fill" }>): boolean {
   trackMenu();
   if (
     message.fromMenu &&
-    (!menu ||
-      performance.now() - menu.movedAt < SETTLE_MS ||
+    (!menu?.settle.settled(performance.now()) ||
       !insideViewport(menu.iframe.getBoundingClientRect(), innerWidth, innerHeight) ||
       hiddenByPage(menu.element, menu.iframe))
   ) {
@@ -365,15 +338,24 @@ function showPrompt(token: string): void {
   root.append(iframe);
   document.documentElement.append(element);
   const watch = setInterval(() => {
-    if (prompt?.element === element && hiddenByPage(element, iframe)) prompt.hiddenAt = performance.now();
+    if (prompt?.element === element) trackPrompt();
   }, 100);
-  prompt = { element, iframe, token, watch, hiddenAt: hiddenByPage(element, iframe) ? performance.now() : -SETTLE_MS };
+  prompt = { element, iframe, token, watch, settle: new Settle(performance.now()) };
+  trackPrompt();
+}
+
+function trackPrompt(): void {
+  if (!prompt) return;
+  const now = performance.now();
+  const box = prompt.iframe.getBoundingClientRect();
+  prompt.settle.moved(box, now);
+  if (!insideViewport(box, innerWidth, innerHeight) || hiddenByPage(prompt.element, prompt.iframe)) prompt.settle.restart(now);
 }
 
 function promptShown(key: string): boolean {
   if (!prompt || prompt.token.split(".")[0] !== key) return false;
-  if (hiddenByPage(prompt.element, prompt.iframe)) prompt.hiddenAt = performance.now();
-  return performance.now() - prompt.hiddenAt >= SETTLE_MS;
+  trackPrompt();
+  return prompt.settle.settled(performance.now());
 }
 
 function resize(token: string, height: number): void {

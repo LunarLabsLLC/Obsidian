@@ -8,6 +8,7 @@ import { serve } from "./server.ts";
 const browsers = (process.env.BROWSERS ?? "chromium,firefox").split(",") as ("chromium" | "firefox")[];
 const dist = join(import.meta.dir, "../../dist");
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+const promptSettled = () => sleep(600);
 const server = serve();
 const url = (host: string, path: string) => `http://${host}:${server.port}${path}`;
 
@@ -51,6 +52,7 @@ async function submitLogin(host: string, username: string, password: string): Pr
   await page.waitForSelector("#welcome");
   const prompt = await page.frame("save-prompt.html");
   await prompt.waitForSelector("#title");
+  await promptSettled();
   return { page, prompt };
 }
 
@@ -489,6 +491,7 @@ for (const name of browsers) {
       await page.waitForSelector("#welcome");
       const prompt = await page.frame("save-prompt.html");
       await prompt.waitForSelector("#name");
+      await promptSettled();
       expect(await prompt.evaluate<string>("document.getElementById('title').textContent")).toBe("Save this login?");
       expect(await prompt.evaluate<string>("document.body.innerText")).not.toContain("e2e-New-pw-3!not-real");
       expect(await prompt.evaluate<string>("document.getElementById('username').value")).toBe("nina@new.example");
@@ -506,6 +509,30 @@ for (const name of browsers) {
       await again.close();
     });
 
+    test("the prompt refuses a press while html can move it, and counts one after it settles again", async () => {
+      const { page, prompt } = await submitLogin("new.example", "wren@new.example", "e2e-Wren-pw-21!not-real");
+      await prompt.waitForSelector(".link-btn");
+      expect(await title(prompt)).toBe("Update saved password?");
+      await page.evaluate(`document.documentElement.style.willChange = "transform"`);
+      await prompt.click(".link-btn");
+      await prompt.waitForSelector("#refused[role=alert]", 5000);
+      expect(await title(prompt)).toBe("Update saved password?");
+      await page.evaluate(`document.documentElement.style.willChange = ""`);
+      await prompt.click(".link-btn");
+      await sleep(300);
+      expect(await title(prompt)).toBe("Update saved password?");
+      await promptSettled();
+      await prompt.click(".link-btn");
+      expect(
+        await until(
+          () => title(prompt),
+          (text) => text === "Save this login?",
+        ),
+      ).toBe("Save this login?");
+      await clickText(prompt, ".inpage__actions .btn", "Not now");
+      await page.close();
+    });
+
     test("submitting a changed password offers an update that replaces it", async () => {
       const page = await driver.open(url("mail.example", "/login"));
       await page.typeInto("#u", MAIL.username);
@@ -515,6 +542,7 @@ for (const name of browsers) {
       const prompt = await page.frame("save-prompt.html");
       await prompt.waitForSelector("button[type=submit]");
       expect(await prompt.evaluate<string>("document.getElementById('title').textContent")).toBe("Update saved password?");
+      await promptSettled();
       await prompt.click("button[type=submit]");
       await until(
         () => prompt.evaluate<string>("document.getElementById('title')?.textContent ?? ''"),
@@ -576,6 +604,7 @@ for (const name of browsers) {
       await page.waitForSelector("#welcome");
       const prompt = await page.frame("save-prompt.html");
       await prompt.waitForSelector("input[type=radio]");
+      await promptSettled();
       expect(await title(prompt)).toBe("Update saved password?");
       expect(
         (await prompt.evaluate<string[]>("[...document.querySelectorAll('label.option .ident')].map((el) => el.textContent)")).sort(),
@@ -657,6 +686,7 @@ for (const name of browsers) {
       await page.waitForSelector("#welcome");
       const prompt = await page.frame("save-prompt.html");
       await prompt.waitForSelector("#username");
+      await promptSettled();
       expect(await title(prompt)).toBe("Save this login?");
       expect(await prompt.evaluate<string>("document.getElementById('username').value")).toBe("");
       const hint = () =>
@@ -759,6 +789,7 @@ for (const name of browsers) {
       await page.waitForSelector("#welcome");
       const prompt = await page.frame("save-prompt.html");
       await prompt.waitForSelector(".link-btn");
+      await promptSettled();
       expect(await title(prompt)).toBe("Update saved password?");
       expect(await prompt.evaluate<string>("document.querySelector('.link-btn').textContent")).toBe("Save as a new login instead");
       await prompt.click(".link-btn");

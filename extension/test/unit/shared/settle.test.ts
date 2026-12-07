@@ -1,5 +1,14 @@
 import { describe, expect, test } from "bun:test";
-import { type Box, insideViewport, menuTop, SHOWN_FRACTION, SHOWN_THRESHOLDS, shownFraction } from "../../../src/shared/settle.ts";
+import {
+  type Box,
+  insideViewport,
+  menuTop,
+  SETTLE_MS,
+  Settle,
+  SHOWN_FRACTION,
+  SHOWN_THRESHOLDS,
+  shownFraction,
+} from "../../../src/shared/settle.ts";
 
 const box = (left: number, top: number, width: number, height: number): Box => ({
   left,
@@ -8,6 +17,41 @@ const box = (left: number, top: number, width: number, height: number): Box => (
   height,
   right: left + width,
   bottom: top + height,
+});
+
+describe("settle", () => {
+  test("a press right after the control appears is refused and one after the settle time counts", () => {
+    const settle = new Settle(1000);
+    settle.moved(box(948, 12, 320, 400), 1000);
+    expect(settle.settled(1000)).toBe(false);
+    expect(settle.settled(1000 + SETTLE_MS - 1)).toBe(false);
+    expect(settle.settled(1000 + SETTLE_MS)).toBe(true);
+  });
+
+  test("an unchanged box keeps the settle and a moved box restarts it", () => {
+    const settle = new Settle(0);
+    expect(settle.moved(box(948, 12, 320, 400), 0)).toBe(true);
+    expect(settle.moved(box(948, 12, 320, 400), 600)).toBe(false);
+    expect(settle.settled(600)).toBe(true);
+    expect(settle.moved(box(948, 182, 320, 400), 650)).toBe(true);
+    expect(settle.settled(700)).toBe(false);
+    expect(settle.settled(650 + SETTLE_MS)).toBe(true);
+  });
+
+  test("a resized box restarts the settle", () => {
+    const settle = new Settle(0);
+    settle.moved(box(10, 10, 320, 100), 0);
+    expect(settle.moved(box(10, 10, 320, 120), 900)).toBe(true);
+    expect(settle.settled(1000)).toBe(false);
+  });
+
+  test("a restart while hidden delays the next press by the settle time", () => {
+    const settle = new Settle(0);
+    settle.moved(box(948, 12, 320, 400), 0);
+    settle.restart(800);
+    expect(settle.settled(1000)).toBe(false);
+    expect(settle.settled(800 + SETTLE_MS)).toBe(true);
+  });
 });
 
 describe("viewport", () => {

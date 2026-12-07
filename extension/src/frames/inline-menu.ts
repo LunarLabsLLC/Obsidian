@@ -1,6 +1,6 @@
 import type { FrameRequest, Generated, MenuView } from "../shared/messages.ts";
 import { DEFAULT_GENERATOR } from "../shared/messages.ts";
-import { SHOWN_FRACTION, SHOWN_THRESHOLDS, shownFraction } from "../shared/settle.ts";
+import { SETTLE_MS, SHOWN_FRACTION, SHOWN_THRESHOLDS, shownFraction } from "../shared/settle.ts";
 import { h, icon, mark, reportHeight, roving, setSecret, tile } from "../shared/ui/ui.ts";
 
 const token = location.hash.slice(1);
@@ -10,7 +10,6 @@ function ask<T>(request: FrameRequest): Promise<T> {
   return chrome.runtime.sendMessage(request);
 }
 
-const SETTLE_MS = 500;
 let shownAt = 0;
 
 let firstPick: string | null = null;

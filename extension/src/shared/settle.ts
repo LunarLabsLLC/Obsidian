@@ -1,3 +1,4 @@
+export const SETTLE_MS = 500;
 export const SHOWN_FRACTION = 0.99;
 export const SHOWN_THRESHOLDS = Array.from({ length: 101 }, (_, step) => step / 100);
 const MENU_GAP = 4;
@@ -10,6 +11,31 @@ export interface Box {
   readonly bottom: number;
   readonly width: number;
   readonly height: number;
+}
+
+export class Settle {
+  #box = "";
+  #since: number;
+
+  constructor(now: number) {
+    this.#since = now;
+  }
+
+  restart(now: number): void {
+    this.#since = now;
+  }
+
+  moved(box: Box, now: number): boolean {
+    const key = `${box.left},${box.top},${box.width},${box.height}`;
+    if (key === this.#box) return false;
+    this.#box = key;
+    this.#since = now;
+    return true;
+  }
+
+  settled(now: number): boolean {
+    return now - this.#since >= SETTLE_MS;
+  }
 }
 
 export function insideViewport(box: Box, width: number, height: number): boolean {
