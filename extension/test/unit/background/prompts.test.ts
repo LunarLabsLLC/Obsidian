@@ -152,3 +152,23 @@ test("a failed store can be pressed again", async () => {
   expect(await again).toBe(true);
   expect(writes).toEqual(["add:Example"]);
 });
+test("a keep-alive runs while a login waits and stops when nothing waits", async () => {
+  const tab = 4;
+  unlockedState.value = false;
+  expect(intervals.size).toBe(0);
+  await prompts.capture(tab, "https://example.com/login", "ada", "pw-1", false);
+  expect(intervals.size).toBe(1);
+  prompts.dropTab(tab);
+  expect(intervals.size).toBe(0);
+});
+
+test("one keep-alive serves several waiting logins", async () => {
+  unlockedState.value = false;
+  await prompts.capture(5, "https://example.com/login", "ada", "pw-1", false);
+  await prompts.capture(6, "https://example.com/login", "ada", "pw-2", false);
+  expect(intervals.size).toBe(1);
+  prompts.dropTab(5);
+  expect(intervals.size).toBe(1);
+  prompts.dropAll();
+  expect(intervals.size).toBe(0);
+});
