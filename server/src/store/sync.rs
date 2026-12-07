@@ -751,3 +751,14 @@ pub async fn consume_mailbox<'e>(
     .await?;
     Ok(updated.rows_affected() == 1)
 }
+
+pub async fn delete_expired_mailboxes<'e>(
+    db: impl Executor<'e, Database = Any>,
+    now: u64,
+) -> Result<u64, sqlx::Error> {
+    let deleted = sqlx::query("DELETE FROM sync_mailboxes WHERE expires_at <= $1")
+        .bind(int(now))
+        .execute(db)
+        .await?;
+    Ok(deleted.rows_affected())
+}
