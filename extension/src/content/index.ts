@@ -205,6 +205,7 @@ async function openMenu(target: HTMLInputElement): Promise<void> {
   if (!token || !target.isConnected) return;
   const { element, root } = host("obsidian-menu");
   const iframe = frame("inline-menu.html", token, "Obsidian autofill menu");
+  iframe.style.maxHeight = "calc(100vh - 8px)";
   root.append(iframe);
   document.documentElement.append(element);
   if (hiddenByPage(element, iframe)) {
@@ -335,6 +336,8 @@ function showPrompt(token: string): void {
   iframe.style.top = "12px";
   iframe.style.right = "12px";
   iframe.style.height = `${PROMPT_HEIGHT}px`;
+  iframe.style.maxHeight = "calc(100vh - 24px)";
+  iframe.style.maxWidth = "calc(100vw - 24px)";
   root.append(iframe);
   document.documentElement.append(element);
   const watch = setInterval(() => {
