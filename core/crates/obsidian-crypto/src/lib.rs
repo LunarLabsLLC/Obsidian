@@ -36,4 +36,4 @@ pub use recovery::{
     RK_CHECK_LABEL, RK_CHECK_LEN, RK_GROUP_LEN, RK_SYMBOLS, RecoveryKey, RecoveryKeyError,
 };
 pub use stream::{STREAM_NONCE_LEN, open_chunk, seal_chunk};
-pub use suite::Suite;
+pub use suite::{SignatureAlgorithm, Suite};
