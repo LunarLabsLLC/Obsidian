@@ -84,7 +84,7 @@ pub(crate) fn seal_password_identity(
                 .map_err(|_| VaultError::InvalidField)?,
         ),
         nonce: ByteArray::new(*nonce.as_bytes()),
-        suite: Suite::One.id(),
+        suite: Suite::Two.id(),
     }))
 }
 
