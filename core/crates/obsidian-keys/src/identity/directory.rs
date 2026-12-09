@@ -1,9 +1,11 @@
 use obsidian_account::{ACCOUNT_ID_LEN, AccountId};
-use obsidian_crypto::{PUBLIC_KEY_LEN, SIGNATURE_LEN, Signature, VerifyingKey};
+use obsidian_crypto::{
+    PUBLIC_KEY_LEN, SIGNATURE_LEN, Signature, SignatureAlgorithm, Suite, VerifyingKey,
+};
 use serde::{Deserialize, Serialize};
 use serde_bytes::ByteArray;
 
-use crate::cbor::{decode_canonical, encode, labelled};
+use crate::cbor::{check_header, check_signature_algorithm, decode_canonical, encode, labelled};
 use crate::{FINGERPRINT_LEN, FORMAT_VERSION, Fingerprint, IdentityKeys, IdentityPublic, KeyError};
 
 pub const DIRECTORY_LABEL: &str = "obsidian/v1/key-directory";
@@ -119,11 +121,13 @@ impl DirectoryEntry {
             seq: self.seq,
             sig: signed.then(|| ByteArray::new(self.signature.to_bytes())),
             uek: ByteArray::new(self.keys.uek().to_bytes()),
+            suite: Suite::Two.id(),
             cont: self
                 .continuity
                 .filter(|_| signed)
                 .map(|continuity| ByteArray::new(continuity.to_bytes())),
             account: ByteArray::new(self.account.0),
+            sig_alg: SignatureAlgorithm::Ed25519.id(),
             previous: self.previous.map(|previous| ByteArray::new(previous.0)),
         }
     }
@@ -134,13 +138,16 @@ impl DirectoryEntry {
 
     pub fn from_cbor(bytes: &[u8]) -> Result<Self, KeyError> {
         let wire: WireEntry = decode_canonical(bytes, MAX_ENTRY_LEN)?;
-        if wire.v != FORMAT_VERSION {
-            return Err(KeyError::UnsupportedVersion);
-        }
+        check_header(wire.v, wire.suite)?;
+        check_signature_algorithm(wire.sig_alg)?;
         let entry = Self {
             account: AccountId(wire.account.into_array()),
             seq: wire.seq,
-            keys: IdentityPublic::from_bytes(wire.uek.into_array(), &wire.ask.into_array())?,
+            keys: IdentityPublic::from_bytes(
+                wire.uek.into_array(),
+                &wire.ask.into_array(),
+                (wire.suite, wire.sig_alg),
+            )?,
             previous: wire
                 .previous
                 .map(|previous| Fingerprint(previous.into_array())),
@@ -331,7 +338,9 @@ struct WireEntry {
     uek: ByteArray<{ obsidian_crypto::SEALING_PUBLIC_KEY_LEN }>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     cont: Option<ByteArray<SIGNATURE_LEN>>,
+    suite: u64,
     account: ByteArray<ACCOUNT_ID_LEN>,
+    sig_alg: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     previous: Option<ByteArray<FINGERPRINT_LEN>>,
 }
