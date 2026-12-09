@@ -619,6 +619,34 @@ for (const name of browsers) {
       }
     });
 
+    test("a mouse press on Update with no login chosen draws the focus ring on the first login", async () => {
+      const page = await driver.open(url("team.example", "/login"));
+      await setValue(page, "#u", TEAM[1].username);
+      await page.typeInto("#p", "e2e-Team-new-21!");
+      await page.click("#go");
+      await page.waitForSelector("#welcome");
+      const prompt = await page.frame("save-prompt.html");
+      await prompt.waitForSelector("input[type=radio]");
+      await until(
+        () => prompt.evaluate<boolean>(`document.getElementById("prompt").hasAttribute("data-settling")`),
+        (settling) => !settling,
+      );
+      const box = await prompt.evaluate<{ x: number; y: number; w: number; h: number }>(
+        `(() => { const r = document.querySelector("button[type=submit]").getBoundingClientRect(); return { x: r.x, y: r.y, w: r.width, h: r.height }; })()`,
+      );
+      const left = await page.evaluate<number>("innerWidth - 332");
+      await page.mouseClick(left + box.x + box.w / 2, 12 + box.y + box.h / 2);
+      await sleep(400);
+      expect(await title(prompt)).toBe("Update saved password?");
+      expect(await prompt.evaluate<boolean>("document.activeElement === document.querySelector('input[type=radio]')")).toBe(true);
+      expect(await prompt.evaluate<number>("document.querySelectorAll('input[type=radio]:checked').length")).toBe(0);
+      const ring = await prompt.evaluate<{ style: string; width: string }>(
+        `(() => { const s = getComputedStyle(document.querySelector("input[type=radio]")); return { style: s.outlineStyle, width: s.outlineWidth }; })()`,
+      );
+      expect(ring).toEqual({ style: "solid", width: "2px" });
+      await page.close();
+    });
+
     test("a press on Update with no login chosen changes nothing and moves focus to the first login", async () => {
       const page = await driver.open(url("team.example", "/login"));
       await setValue(page, "#u", TEAM[1].username);

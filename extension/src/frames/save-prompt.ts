@@ -188,7 +188,12 @@ function updateBody(view: PromptView): HTMLElement {
       onsubmit: async (event: SubmitEvent) => {
         event.preventDefault();
         if (choiceMissing(view.choices.length, choice)) {
-          root.querySelector<HTMLInputElement>("input[type=radio]")?.focus();
+          const first = root.querySelector<HTMLInputElement>("input[type=radio]");
+          if (first) {
+            first.setAttribute("data-asked", "");
+            first.addEventListener("blur", () => first.removeAttribute("data-asked"), { once: true });
+            first.focus();
+          }
           return;
         }
         await act({ kind: "prompt:update", token, choice });
