@@ -75,7 +75,7 @@ impl WrapContext {
             epoch: None,
             label: WRAP_LABEL,
             store: None,
-            suite: Suite::One.id(),
+            suite: Suite::Two.id(),
             argon2: None,
             device: None,
             account: None,
@@ -260,7 +260,7 @@ impl WrappedKey {
             v: FORMAT_VERSION,
             ct: ByteArray::new(self.ciphertext),
             nonce: ByteArray::new(*self.nonce.as_bytes()),
-            suite: Suite::One.id(),
+            suite: Suite::Two.id(),
         })
     }
 
