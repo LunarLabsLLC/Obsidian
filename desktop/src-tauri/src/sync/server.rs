@@ -16,8 +16,8 @@ fn email(raw: &str) -> AppResult<String> {
 }
 
 fn account_id(raw: &str) -> AppResult<obsidian_account::AccountId> {
-    obsidian_account::AccountId::parse(&raw.trim().to_ascii_lowercase())
-        .ok_or_else(|| AppError::Invalid(format!("{raw} is not an account id")))
+    obsidian_account::AccountId::parse(raw)
+        .ok_or_else(|| AppError::Invalid(obsidian_account::ACCOUNT_ID_REFUSED.to_owned()))
 }
 
 fn now_ms() -> u64 {
@@ -52,11 +52,11 @@ pub fn signup(
     store: &mut VaultStore,
     account_id: obsidian_account::AccountId,
     url: &str,
-    email_address: &str,
+    email_address: Option<&str>,
     credential: AccountCredential<'_>,
-) -> AppResult<(String, String)> {
+) -> AppResult<(String, Option<String>)> {
     let http = Http::new(url)?;
-    let email = email(email_address)?;
+    let email = email_address.map(email).transpose()?;
     let (root_key, epoch) = store.account_root_key(credential)?;
     let recovery = store.recovery_target().ok_or_else(|| {
         AppError::Invalid("this vault has no recovery key; it cannot be linked".to_owned())
@@ -64,7 +64,7 @@ pub fn signup(
     auth::register(
         &http,
         &Registration {
-            email: &email,
+            email: email.as_deref(),
             account: account_id,
             epoch,
             root_key: &root_key,
@@ -408,12 +408,12 @@ mod tests {
         session.confirm_kit(false).unwrap();
         add_login(session, "Example Travel");
         assert_eq!(
-            session.connect_server(&server.url, &email, "a wrong password entirely"),
+            session.connect_server(&server.url, Some(&email), "a wrong password entirely"),
             Err(crate::error::AppError::WrongPassword)
         );
         assert_eq!(session.status().server, None);
         session
-            .connect_server(&server.url, &email, PASSWORD)
+            .connect_server(&server.url, Some(&email), PASSWORD)
             .unwrap();
         assert_eq!(
             session.status().server.as_deref(),

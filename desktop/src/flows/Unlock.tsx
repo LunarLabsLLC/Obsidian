@@ -1,5 +1,5 @@
 import { type FormEvent, useEffect, useRef, useState } from 'react';
-import { api, errorCode, errorText, type Status as VaultStatus } from '../api';
+import { api, errorCode, errorText, serverHost, type Status as VaultStatus } from '../api';
 import { FieldError, RevealInput } from '../kit/controls';
 import { Icon, Spinner } from '../kit/visual';
 import { SecretKeyField } from './SecretKeyField';
@@ -8,14 +8,6 @@ import { confirmSignOut } from './SignOut';
 type State = 'locked' | 'unlocking' | 'wrong' | 'limited' | 'key' | 'bad-key' | 'failed';
 
 const PAUSE = 30;
-
-function host(server: string) {
-  try {
-    return new URL(server).host;
-  } catch {
-    return server;
-  }
-}
 
 export function Unlock({
   status,
@@ -90,7 +82,8 @@ export function Unlock({
 
   const busy = state === 'unlocking';
   const limited = state === 'limited';
-  const who = [status.email, status.server && host(status.server)].filter(Boolean).join(' · ') || 'This device only';
+  const who =
+    [status.email, status.server && serverHost(status.server)].filter(Boolean).join(' · ') || 'This device only';
 
   return (
     <main className="flow">

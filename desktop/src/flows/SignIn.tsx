@@ -1,6 +1,6 @@
 import { type FormEvent, useEffect, useRef, useState } from 'react';
-import { api, errorCode, errorText } from '../api';
-import { RevealInput } from '../kit/controls';
+import { api, errorCode, errorText, formatAccountId } from '../api';
+import { FieldError, RevealInput } from '../kit/controls';
 import { Icon, Spinner, Status } from '../kit/visual';
 import { formatDate } from '../vault/model';
 import { FlowBar } from './Onboarding';
@@ -21,8 +21,13 @@ export function SignIn({ onCreate, onDone }: { onCreate: () => void; onDone: () 
   const [refused, setRefused] = useState(false);
   const [invalid, setInvalid] = useState(false);
   const [failure, setFailure] = useState('');
+  const [shortId, setShortId] = useState(false);
   const [busy, setBusy] = useState(false);
   const main = useRef<HTMLElement>(null);
+  const serverRef = useRef<HTMLInputElement>(null);
+  const accountRef = useRef<HTMLInputElement>(null);
+  const passwordRef = useRef<HTMLInputElement>(null);
+  const typedId = account.replace(/ /g, '');
 
   useEffect(() => {
     main.current?.querySelector<HTMLElement>('h1')?.focus();
@@ -30,7 +35,10 @@ export function SignIn({ onCreate, onDone }: { onCreate: () => void; onDone: () 
 
   const toKey = (event: FormEvent) => {
     event.preventDefault();
-    if (!server.trim() || !account.trim() || !password) return;
+    const short = typedId.length !== 32;
+    setShortId(short);
+    const first = !server.trim() ? serverRef : short ? accountRef : !password ? passwordRef : null;
+    if (first) return first.current?.focus();
     setStep('secret-key');
   };
 
@@ -41,7 +49,7 @@ export function SignIn({ onCreate, onDone }: { onCreate: () => void; onDone: () 
     setBusy(true);
     setFailure('');
     try {
-      await api.signIn(server.trim(), account.trim(), password, `S1-${secretKey}`);
+      await api.signIn(server.trim(), typedId, password, `S1-${secretKey}`);
       setPassword('');
       setSecretKey('');
       setStep('registered');
@@ -76,7 +84,7 @@ export function SignIn({ onCreate, onDone }: { onCreate: () => void; onDone: () 
               <div className="banner status--danger" role="alert">
                 <Icon name="status.danger" />
                 <span>
-                  <strong>Sign-in was refused.</strong> The account id, master password or Secret Key is incorrect.
+                  <strong>Sign-in was refused.</strong> The Account ID, master password or Secret Key is incorrect.
                   Obsidian does not say which one.
                 </span>
               </div>
@@ -92,6 +100,7 @@ export function SignIn({ onCreate, onDone }: { onCreate: () => void; onDone: () 
                 Server address
               </label>
               <input
+                ref={serverRef}
                 className="input ident"
                 id="server"
                 type="url"
@@ -107,15 +116,32 @@ export function SignIn({ onCreate, onDone }: { onCreate: () => void; onDone: () 
                 Account ID
               </label>
               <input
-                className="input ident"
+                ref={accountRef}
+                className="input key-input key-input--id"
                 id="account"
                 type="text"
                 autoComplete="off"
                 spellCheck={false}
+                autoCapitalize="none"
+                aria-describedby="account-hint account-error"
+                aria-invalid={shortId || undefined}
                 value={account}
-                onChange={event => setAccount(event.target.value)}
+                onChange={event => {
+                  setAccount(formatAccountId(event.target.value));
+                  setShortId(false);
+                }}
               />
-              <p className="field__hint">The 32-character id printed on your recovery kit.</p>
+              <div className="cluster cluster--between">
+                <p className="field__hint" id="account-hint">
+                  On the Account ID line of your recovery kit.
+                </p>
+                <span className="count">{typedId.length} / 32</span>
+              </div>
+              {shortId && (
+                <FieldError id="account-error">
+                  An Account ID has 32 characters. Copy it from the Account ID line of your recovery kit.
+                </FieldError>
+              )}
             </div>
             <div className="field">
               <label className="field__label" htmlFor="password">
@@ -124,6 +150,7 @@ export function SignIn({ onCreate, onDone }: { onCreate: () => void; onDone: () 
               <RevealInput
                 id="password"
                 noun="master password"
+                inputRef={passwordRef}
                 autoComplete="current-password"
                 value={password}
                 onChange={event => setPassword(event.target.value)}
@@ -146,10 +173,12 @@ export function SignIn({ onCreate, onDone }: { onCreate: () => void; onDone: () 
                 Enter your Secret Key
               </h1>
               <p>This device has not signed in to this account before. The Secret Key is in your recovery kit.</p>
+              <p className="c-secondary t-body-sm">Account ID {account}</p>
             </div>
             <SecretKeyField
               value={secretKey}
               invalid={invalid}
+              error="This Account ID and Secret Key do not belong together. A character is mistyped in one of them. Compare both with your kit."
               autoFocus
               onChange={value => {
                 setSecretKey(value);

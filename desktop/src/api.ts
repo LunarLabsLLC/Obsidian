@@ -20,10 +20,35 @@ export interface AppError {
 export interface Status {
   exists: boolean;
   unlocked: boolean;
+  account: string | null;
   email: string | null;
   server: string | null;
   protection: 'password-only' | 'keystore';
   autoLockMinutes: number;
+}
+
+export function serverHost(server: string) {
+  try {
+    return new URL(server).host;
+  } catch {
+    return server;
+  }
+}
+
+export function accountName(status: Status) {
+  return status.email ?? (status.server ? serverHost(status.server) : null);
+}
+
+export function groupAccountId(account: string) {
+  return account.replace(/(.{4})(?=.)/g, '$1 ').split(' ');
+}
+
+export function formatAccountId(value: string) {
+  return value
+    .toLowerCase()
+    .replace(/[^0-9a-f]/g, '')
+    .slice(0, 32)
+    .replace(/(.{4})(?=.)/g, '$1 ');
 }
 
 export interface Kit {
@@ -160,7 +185,7 @@ export const api = {
     invoke<Kit>('create_account', { password, server, email }),
   confirmKit: (local = false) => invoke<void>('confirm_kit', { local }),
   discardAccount: () => invoke<void>('discard_account'),
-  connectServer: (server: string, email: string, password: string) =>
+  connectServer: (server: string, email: string | null, password: string) =>
     invoke<void>('connect_server', { server, email, password }),
   signOut: () => invoke<void>('sign_out'),
   unsyncedChanges: () => invoke<number | null>('unsynced_changes'),

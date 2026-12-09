@@ -9,12 +9,14 @@ import {
   useState
 } from 'react';
 import {
+  accountName,
   api,
   type Detail,
   errorCode,
   errorText,
   type ItemSummary,
   type Snapshot,
+  serverHost,
   type Status as VaultStatus
 } from '../api';
 import { ImportFlow } from '../flows/Import';
@@ -577,8 +579,7 @@ export function Vault({
       [
         {
           heading:
-            [status.email, status.server && new URL(status.server).host].filter(Boolean).join(' · ') ||
-            'This device only'
+            [status.email, status.server && serverHost(status.server)].filter(Boolean).join(' · ') || 'This device only'
         },
         !status.server && { label: 'Connect to a server', icon: 'state.synced', onSelect: connect },
         linked && { label: 'Sync now', icon: 'state.synced', onSelect: () => void runSync() },
@@ -780,6 +781,7 @@ export function Vault({
   const vaultOf = (id: string) => vaults.find(vault => vault.id === id);
   const label = scopeLabel(scope);
   const syncLabel = SYNC_LABEL[sync];
+  const who = accountName(status);
 
   const emptyState = () => {
     if (!snapshot) return <div role="status" aria-label="Loading items" />;
@@ -1054,14 +1056,18 @@ export function Vault({
               className="account__who"
               aria-haspopup="menu"
               aria-expanded="false"
-              aria-label={`Account: ${status.email ?? 'local vault'}, ${syncLabel.toLowerCase()}`}
+              aria-label={`Account: ${who ?? 'local vault'}, ${syncLabel.toLowerCase()}`}
               onClick={event => accountMenu(event.currentTarget)}
             >
               <span className="avatar" aria-hidden="true">
-                {status.email ? initials(status.email) : <Icon name="device.laptop" size={14} />}
+                {status.email ? (
+                  initials(status.email)
+                ) : (
+                  <Icon name={status.server ? 'state.synced' : 'device.laptop'} size={14} />
+                )}
               </span>
               <span className="account__text">
-                <span className="account__name">{status.email ?? 'Local vault'}</span>
+                <span className="account__name">{who ?? 'Local vault'}</span>
                 <span className="account__sync">
                   {sync !== 'local' && (
                     <Icon name={sync === 'offline' || sync === 'failed' ? 'state.offline' : 'state.synced'} size={12} />

@@ -77,11 +77,12 @@ pub async fn discard_account(app: AppHandle) -> AppResult<()> {
 pub async fn connect_server(
     app: AppHandle,
     server: String,
-    email: String,
+    email: Option<String>,
     password: Zeroizing<String>,
 ) -> AppResult<()> {
+    let email = email.filter(|value| !value.trim().is_empty());
     run(app, move |_, session| {
-        session.connect_server(&server, &email, &password)
+        session.connect_server(&server, email.as_deref(), &password)
     })
     .await
 }

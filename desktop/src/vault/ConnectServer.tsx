@@ -13,13 +13,13 @@ function ConnectForm({ close, onConnected }: { close: () => void; onConnected: (
   const submit = async (event: FormEvent) => {
     event.preventDefault();
     if (busy) return;
-    if (!server.trim() || !email.trim() || !password) {
-      return setFailure('Enter the server address, your email and your master password.');
+    if (!server.trim() || !password) {
+      return setFailure('Enter the server address and your master password.');
     }
     setBusy(true);
     setFailure('');
     try {
-      await api.connectServer(server.trim(), email.trim(), password);
+      await api.connectServer(server.trim(), email.trim() || null, password);
       setPassword('');
       close();
       announce('Connected to the server');
@@ -54,7 +54,11 @@ function ConnectForm({ close, onConnected }: { close: () => void; onConnected: (
           onChange={event => setServer(event.target.value)}
         />
       </Field>
-      <Field label="Email" id="connect-email">
+      <Field
+        label="Contact email (optional)"
+        id="connect-email"
+        hint="Used only to warn you if someone starts recovering your account. It is not verified, and you do not sign in with it."
+      >
         <input
           className="input"
           id="connect-email"
@@ -79,7 +83,8 @@ function ConnectForm({ close, onConnected }: { close: () => void; onConnected: (
       <div className="banner status--neutral" role="note">
         <Icon name="key.keyboard" />
         <span>
-          Signing in on another device asks for the Secret Key from the recovery kit you saved for this vault.
+          Signing in on another device asks for your Account ID and Secret Key. Both are in the recovery kit you saved
+          for this vault, and the Account ID is under Settings › Security.
         </span>
       </div>
       {busy && (
