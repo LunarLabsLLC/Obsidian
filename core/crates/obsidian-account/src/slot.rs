@@ -285,7 +285,7 @@ impl RootKeySlot {
             salt: None,
             epoch: self.epoch,
             nonce: None,
-            suite: Suite::One.id(),
+            suite: Suite::Two.id(),
             argon2: None,
             account: ByteArray::new(self.account.0),
         };
@@ -370,7 +370,7 @@ pub(crate) fn aad(
         salt: argon2.map(|(salt, _)| ByteArray::new(salt)),
         epoch,
         label: SLOT_LABEL,
-        suite: Suite::One.id(),
+        suite: Suite::Two.id(),
         argon2: argon2.map(|(_, profile)| profile.name()),
         account: ByteArray::new(account.0),
         recovery_id: recovery_id.map(|id| ByteArray::new(*id.as_bytes())),
