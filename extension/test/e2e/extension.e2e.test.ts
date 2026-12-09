@@ -442,6 +442,26 @@ for (const name of browsers) {
       await page.close();
     });
 
+    test("a sandboxed document on a saved host gets no marker, no menu and no fill", async () => {
+      const page = await driver.open(url("bank.example", "/sandbox"));
+      await page.waitForSelector("#u");
+      expect(await page.evaluate<string>("self.origin")).toBe("null");
+      const field = await rect(page, "#p");
+      await page.mouseClick(field.x, field.y);
+      await sleep(1000);
+      expect(await page.evaluate<number>("document.querySelectorAll('obsidian-marker, obsidian-menu').length")).toBe(0);
+      const popup = await driver.extension("popup.html");
+      await popup.waitForSelector(".popup-row");
+      await page.front();
+      const filled = await popup.evaluate<boolean>(
+        `(async () => { const list = await chrome.runtime.sendMessage({ kind: "popup:list", query: "", vault: null }); const item = list.items.find((entry) => entry.title === ${JSON.stringify(BANK.title)}); return chrome.runtime.sendMessage({ kind: "popup:fill", vault: item.vault, id: item.id }); })()`,
+      );
+      expect(filled).toBe(false);
+      expect(await values(page)).toEqual({ u: "", p: "" });
+      await popup.close();
+      await page.close();
+    });
+
     test("a new-password field offers a generated password and fills both fields", async () => {
       const page = await driver.open(url("new.example", "/signup"));
       const menu = await openInlineMenu(page, "#p");
