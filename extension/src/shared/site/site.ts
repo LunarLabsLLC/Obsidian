@@ -57,6 +57,7 @@ export function registrableDomain(host: string): string | null {
 export interface SiteUrl {
   scheme: "http:" | "https:";
   host: string;
+  port: string;
 }
 
 export function parseSiteUrl(value: string): SiteUrl | null {
@@ -70,7 +71,7 @@ export function parseSiteUrl(value: string): SiteUrl | null {
   }
   if (url.protocol !== "https:" && url.protocol !== "http:") return null;
   if (!url.hostname || url.username || url.password) return null;
-  return { scheme: url.protocol, host: url.hostname.replace(/\.$/, "") };
+  return { scheme: url.protocol, host: url.hostname.replace(/\.$/, ""), port: url.port };
 }
 
 export function siteKey(host: string): string {
@@ -82,7 +83,7 @@ export function fillsOn(itemUrl: string, exactHost: boolean, pageUrl: string): b
   const page = parseSiteUrl(pageUrl);
   if (!item || !page) return false;
   if (item.scheme === "https:" && page.scheme !== "https:") return false;
-  if (exactHost || isIpAddress(item.host) || isIpAddress(page.host)) return item.host === page.host;
+  if (exactHost || isIpAddress(item.host) || isIpAddress(page.host)) return item.host === page.host && item.port === page.port;
   const itemSite = registrableDomain(item.host);
   const pageSite = registrableDomain(page.host);
   if (!itemSite || !pageSite) return item.host === page.host;
