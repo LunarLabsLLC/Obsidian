@@ -26,9 +26,10 @@ fn recovery_id_is_its_own_type_and_label() {
 #[test]
 fn suite_ids_round_trip_and_unknown_ids_are_rejected() {
     use obsidian_crypto::Suite;
-    assert_eq!(Suite::from_id(Suite::One.id()), Some(Suite::One));
+    assert_eq!(Suite::from_id(Suite::Two.id()), Some(Suite::Two));
     assert_eq!(Suite::from_id(0), None);
-    assert_eq!(Suite::from_id(2), None);
+    assert_eq!(Suite::from_id(1), None);
+    assert_eq!(Suite::from_id(3), None);
 }
 
 static_assertions::assert_impl_all!(sha2::Sha256: zeroize::ZeroizeOnDrop);
