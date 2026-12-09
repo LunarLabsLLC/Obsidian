@@ -15,7 +15,7 @@ export function deviceName() {
 export function SignIn({ onCreate, onDone }: { onCreate: () => void; onDone: () => void }) {
   const [step, setStep] = useState<Step>('signin');
   const [server, setServer] = useState('');
-  const [email, setEmail] = useState('');
+  const [account, setAccount] = useState('');
   const [password, setPassword] = useState('');
   const [secretKey, setSecretKey] = useState('');
   const [refused, setRefused] = useState(false);
@@ -30,7 +30,7 @@ export function SignIn({ onCreate, onDone }: { onCreate: () => void; onDone: () 
 
   const toKey = (event: FormEvent) => {
     event.preventDefault();
-    if (!server.trim() || !email.trim() || !password) return;
+    if (!server.trim() || !account.trim() || !password) return;
     setStep('secret-key');
   };
 
@@ -41,7 +41,7 @@ export function SignIn({ onCreate, onDone }: { onCreate: () => void; onDone: () 
     setBusy(true);
     setFailure('');
     try {
-      await api.signIn(server.trim(), email.trim(), password, `S1-${secretKey}`);
+      await api.signIn(server.trim(), account.trim(), password, `S1-${secretKey}`);
       setPassword('');
       setSecretKey('');
       setStep('registered');
@@ -76,8 +76,8 @@ export function SignIn({ onCreate, onDone }: { onCreate: () => void; onDone: () 
               <div className="banner status--danger" role="alert">
                 <Icon name="status.danger" />
                 <span>
-                  <strong>Sign-in was refused.</strong> The email, master password or Secret Key is incorrect. Obsidian
-                  does not say which one.
+                  <strong>Sign-in was refused.</strong> The account id, master password or Secret Key is incorrect.
+                  Obsidian does not say which one.
                 </span>
               </div>
             )}
@@ -103,18 +103,19 @@ export function SignIn({ onCreate, onDone }: { onCreate: () => void; onDone: () 
               />
             </div>
             <div className="field">
-              <label className="field__label" htmlFor="email">
-                Email
+              <label className="field__label" htmlFor="account">
+                Account ID
               </label>
               <input
-                className="input"
-                id="email"
-                type="email"
+                className="input ident"
+                id="account"
+                type="text"
                 autoComplete="off"
                 spellCheck={false}
-                value={email}
-                onChange={event => setEmail(event.target.value)}
+                value={account}
+                onChange={event => setAccount(event.target.value)}
               />
+              <p className="field__hint">The 32-character id printed on your recovery kit.</p>
             </div>
             <div className="field">
               <label className="field__label" htmlFor="password">

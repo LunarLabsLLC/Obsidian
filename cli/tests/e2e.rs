@@ -784,7 +784,7 @@ fn titles(home: &Home) -> Vec<String> {
     titles_with(home, PASSWORD)
 }
 
-fn sign_in(server: &Server, password: &str, secret_key: &str) -> (Home, Output) {
+fn sign_in(server: &Server, account: &str, password: &str, secret_key: &str) -> (Home, Output) {
     let home = Home::new();
     let output = home.run(
         &[
@@ -792,8 +792,8 @@ fn sign_in(server: &Server, password: &str, secret_key: &str) -> (Home, Output) 
             "server",
             "signin",
             &server.url,
-            "--email",
-            &server.email.to_uppercase(),
+            "--account",
+            &account.to_uppercase(),
         ],
         &format!("{password}\n{secret_key}\n"),
     );
@@ -819,7 +819,7 @@ fn two_devices_sync(server: &Server) {
     assert_eq!(status["server"], server.url.as_str());
     assert_eq!(status["account"], account.as_str());
 
-    let (b, signed_in) = sign_in(server, PASSWORD, &secret_key);
+    let (b, signed_in) = sign_in(server, &account, PASSWORD, &secret_key);
     assert!(
         signed_in.status.success(),
         "{}",
@@ -855,7 +855,7 @@ fn two_devices_sync(server: &Server) {
         (PASSWORD, wrong_key.as_str()),
         ("not the password", &secret_key),
     ] {
-        refused_sign_in(server, password, key);
+        refused_sign_in(server, &account, password, key);
     }
 
     a.with_password(&["sync"], "");
@@ -873,8 +873,8 @@ fn two_devices_sync(server: &Server) {
             "server",
             "signin",
             &format!("{}/", server.url),
-            "--email",
-            &server.email,
+            "--account",
+            &account,
             "--kit-file",
             kit_file.to_str().unwrap(),
         ],
@@ -960,8 +960,8 @@ fn vaults_with(home: &Home, password: &str) -> Vec<String> {
     names
 }
 
-fn refused_sign_in(server: &Server, password: &str, secret_key: &str) {
-    let (home, refused) = sign_in(server, password, secret_key);
+fn refused_sign_in(server: &Server, account: &str, password: &str, secret_key: &str) {
+    let (home, refused) = sign_in(server, account, password, secret_key);
     assert!(!refused.status.success());
     assert!(
         String::from_utf8_lossy(&refused.stderr).contains("wrong password or Secret Key"),
@@ -971,8 +971,8 @@ fn refused_sign_in(server: &Server, password: &str, secret_key: &str) {
     assert!(!home.data().join("vault.sqlite").exists());
 }
 
-fn signed_in(server: &Server, password: &str, secret_key: &str) -> Home {
-    let (home, output) = sign_in(server, password, secret_key);
+fn signed_in(server: &Server, account: &str, password: &str, secret_key: &str) -> Home {
+    let (home, output) = sign_in(server, account, password, secret_key);
     assert!(
         output.status.success(),
         "{}",
@@ -981,21 +981,22 @@ fn signed_in(server: &Server, password: &str, secret_key: &str) -> Home {
     home
 }
 
-fn linked_pair(server: &Server) -> (Home, Home, String) {
+fn linked_pair(server: &Server) -> (Home, Home, String, String) {
     let a = Home::new();
     let kit = a.init();
     let secret_key = kit["secret_key"].as_str().unwrap().to_owned();
+    let account = kit["account"].as_str().unwrap().to_owned();
     add_demo(&a);
     a.with_password(
         &["server", "signup", &server.url, "--email", &server.email],
         "",
     );
-    let b = signed_in(server, PASSWORD, &secret_key);
-    (a, b, secret_key)
+    let b = signed_in(server, &account, PASSWORD, &secret_key);
+    (a, b, secret_key, account)
 }
 
 fn linked_password_change(server: &Server) {
-    let (a, b, secret_key) = linked_pair(server);
+    let (a, b, secret_key, account) = linked_pair(server);
     let created = a.json(
         &["--password-stdin", "vault", "create", "Work"],
         &format!("{PASSWORD}\n"),
@@ -1044,8 +1045,8 @@ fn linked_password_change(server: &Server) {
     b.with_password(&["sync"], "");
     assert_eq!(titles(&b), titles_with(&a, NEW_PASSWORD));
 
-    refused_sign_in(server, PASSWORD, &secret_key);
-    let c = signed_in(server, NEW_PASSWORD, &secret_key);
+    refused_sign_in(server, &account, PASSWORD, &secret_key);
+    let c = signed_in(server, &account, NEW_PASSWORD, &secret_key);
     assert_eq!(titles_with(&c, NEW_PASSWORD), titles(&b));
     assert_eq!(vaults_with(&c, NEW_PASSWORD), ["Personal", "Work"]);
 
@@ -1061,7 +1062,7 @@ fn linked_password_change(server: &Server) {
 }
 
 fn linked_secret_key_rotation(server: &Server) {
-    let (a, b, first_key) = linked_pair(server);
+    let (a, b, first_key, account) = linked_pair(server);
     let rotated = a.json(
         &["--password-stdin", "account", "rotate-secret-key"],
         &format!("{PASSWORD}\n"),
@@ -1069,8 +1070,8 @@ fn linked_secret_key_rotation(server: &Server) {
     let second_key = rotated["secret_key"].as_str().unwrap().to_owned();
     assert_ne!(second_key, first_key);
     b.with_password(&["sync"], "");
-    refused_sign_in(server, PASSWORD, &first_key);
-    let d = signed_in(server, PASSWORD, &second_key);
+    refused_sign_in(server, &account, PASSWORD, &first_key);
+    let d = signed_in(server, &account, PASSWORD, &second_key);
     assert_eq!(titles(&d), titles(&a));
 
     let staged = b.data().join("secret-key.new");
@@ -1155,13 +1156,14 @@ fn linked_key_rotation(server: &Server) {
     let a = Home::new();
     let kit = a.init();
     let secret_key = kit["secret_key"].as_str().unwrap().to_owned();
+    let account = kit["account"].as_str().unwrap().to_owned();
     let recovery_key = kit["recovery_key"].as_str().unwrap().to_owned();
     add_demo(&a);
     a.with_password(
         &["server", "signup", &server.url, "--email", &server.email],
         "",
     );
-    let b = signed_in(server, PASSWORD, &secret_key);
+    let b = signed_in(server, &account, PASSWORD, &secret_key);
     b.with_password(
         &["item", "edit", TITLE, "--title", "canary-offline-edit-1c4f"],
         "",
@@ -1179,7 +1181,7 @@ fn linked_key_rotation(server: &Server) {
     assert_eq!(titles(&a), titles(&b));
     assert!(titles(&a).contains(&"canary-offline-edit-1c4f".to_owned()));
 
-    let c = signed_in(server, PASSWORD, &secret_key);
+    let c = signed_in(server, &account, PASSWORD, &secret_key);
     assert_eq!(titles(&c), titles(&a));
 
     let again = rotate_keys(&b, &recovery_key);
@@ -1194,7 +1196,7 @@ fn linked_key_rotation(server: &Server) {
         assert_eq!(titles(home), titles(&c));
     }
     assert!(titles(&a).contains(&"canary-after-rotations-6e2b".to_owned()));
-    let d = signed_in(server, PASSWORD, &secret_key);
+    let d = signed_in(server, &account, PASSWORD, &secret_key);
     assert_eq!(titles(&d), titles(&a));
 }
 
@@ -1204,7 +1206,7 @@ fn a_linked_key_rotation_reaches_every_device_on_sqlite() {
 }
 
 fn linked_vault_delete(server: &Server) {
-    let (a, b, secret_key) = linked_pair(server);
+    let (a, b, secret_key, account) = linked_pair(server);
     a.json(
         &["--password-stdin", "vault", "create", "Work"],
         &format!("{PASSWORD}\n"),
@@ -1222,7 +1224,7 @@ fn linked_vault_delete(server: &Server) {
     );
     a.with_password(&["sync"], "");
     b.with_password(&["sync"], "");
-    let c = signed_in(server, PASSWORD, &secret_key);
+    let c = signed_in(server, &account, PASSWORD, &secret_key);
     assert_eq!(vaults_with(&c, PASSWORD).len(), 2);
     b.with_password(
         &[
@@ -1426,13 +1428,8 @@ fn plaintext_stays_on_the_devices(server: &Server) {
         &["--password-stdin", "account", "recovery-kit", "--confirm"],
         &format!("{master}\n{recovery_key}\n"),
     );
-    let account = obsidian_account::AccountId(
-        data_encoding::HEXLOWER
-            .decode(kit["account"].as_str().unwrap().as_bytes())
-            .unwrap()
-            .try_into()
-            .unwrap(),
-    );
+    let account_hex = kit["account"].as_str().unwrap().to_owned();
+    let account = obsidian_account::AccountId::parse(&account_hex).unwrap();
     a.ok(
         &[
             "--password-stdin",
@@ -1486,8 +1483,8 @@ fn plaintext_stays_on_the_devices(server: &Server) {
             "server",
             "signin",
             &server.url,
-            "--email",
-            &server.email,
+            "--account",
+            &account_hex,
         ],
         &format!("{master}\n{secret_key}\n"),
     );
@@ -1611,8 +1608,8 @@ fn plaintext_stays_on_the_devices(server: &Server) {
             "server",
             "signin",
             &server.url,
-            "--email",
-            &server.email,
+            "--account",
+            &account_hex,
         ],
         &format!("{next_master}\n{next_secret_key}\n"),
     );
@@ -1938,7 +1935,7 @@ fn an_export_opens_only_with_its_password_and_imports_back_through_the_agent() {
 }
 
 fn linked_import(server: &Server) {
-    let (a, b, _) = linked_pair(server);
+    let (a, b, _, _) = linked_pair(server);
     let imported = a.json(
         &[
             "--password-stdin",
@@ -1985,7 +1982,7 @@ fn failed_import(home: &Home, source: &str, env: &[(&str, &str)]) -> String {
 }
 
 fn linked_import_rollback(server: &Server) {
-    let (a, b, _) = linked_pair(server);
+    let (a, b, _, _) = linked_pair(server);
     a.with_password(&["item", "add", "--title", "Second"], "");
     a.with_password(&["sync"], "");
     let source = overflowing_import(&a);
@@ -2083,6 +2080,7 @@ fn linked_device_lifecycle(server: &Server) {
     let a = Home::new();
     let kit = a.init();
     let secret_key = kit["secret_key"].as_str().unwrap().to_owned();
+    let account = kit["account"].as_str().unwrap().to_owned();
     let recovery_key = kit["recovery_key"].as_str().unwrap().to_owned();
     add_demo(&a);
     a.with_password(
@@ -2126,7 +2124,7 @@ fn linked_device_lifecycle(server: &Server) {
         std::fs::read_to_string(a.data().join("secret-key")).unwrap()
     );
 
-    let c = signed_in(server, PASSWORD, &secret_key);
+    let c = signed_in(server, &account, PASSWORD, &secret_key);
     let listed = devices(&c);
     let entry = listed
         .iter()
@@ -2333,6 +2331,7 @@ fn linked_recovery_key_replacement(server: &Server) {
     let a = Home::new();
     let kit = a.init_unconfirmed();
     let secret_key = kit["secret_key"].as_str().unwrap().to_owned();
+    let account = kit["account"].as_str().unwrap().to_owned();
     let first = kit["recovery_key"].as_str().unwrap().to_owned();
     add_demo(&a);
     let unconfirmed = a.run(
@@ -2360,7 +2359,7 @@ fn linked_recovery_key_replacement(server: &Server) {
         &["server", "signup", &server.url, "--email", &server.email],
         "",
     );
-    let b = signed_in(server, PASSWORD, &secret_key);
+    let b = signed_in(server, &account, PASSWORD, &secret_key);
 
     let synced = replace_recovery_key(&a);
     assert_ne!(synced, first);
@@ -2369,7 +2368,7 @@ fn linked_recovery_key_replacement(server: &Server) {
     assert_eq!(rotate_keys(&b, &synced)["synced"], true);
     a.with_password(&["sync"], "");
     assert_eq!(titles(&a), titles(&b));
-    let c = signed_in(server, PASSWORD, &secret_key);
+    let c = signed_in(server, &account, PASSWORD, &secret_key);
     assert_eq!(titles(&c), titles(&a));
     refused_rotation(&c, &first);
 }
@@ -2384,7 +2383,13 @@ fn a_replaced_recovery_key_reaches_every_device_on_postgres() {
     on_postgres(linked_recovery_key_replacement);
 }
 
-fn recover(home: &Home, server: &Server, recovery_key: &str, password: &str) -> Output {
+fn recover(
+    home: &Home,
+    server: &Server,
+    account: &str,
+    recovery_key: &str,
+    password: &str,
+) -> Output {
     home.run(
         &[
             "--json",
@@ -2392,8 +2397,8 @@ fn recover(home: &Home, server: &Server, recovery_key: &str, password: &str) -> 
             "server",
             "recover",
             &server.url,
-            "--email",
-            &server.email,
+            "--account",
+            account,
         ],
         &format!("{recovery_key}\n{password}\n"),
     )
@@ -2518,6 +2523,7 @@ fn linked_attachments(server: &Server) {
     let a = Home::new();
     let kit = a.init();
     let secret_key = kit["secret_key"].as_str().unwrap().to_owned();
+    let account = kit["account"].as_str().unwrap().to_owned();
     let recovery_key = kit["recovery_key"].as_str().unwrap().to_owned();
     add_demo(&a);
     let outside = Home::new();
@@ -2528,7 +2534,7 @@ fn linked_attachments(server: &Server) {
         &["server", "signup", &server.url, "--email", &server.email],
         "",
     );
-    let b = signed_in(server, PASSWORD, &secret_key);
+    let b = signed_in(server, &account, PASSWORD, &secret_key);
 
     let attached = attach(&a, &report, &[]);
     assert!(
@@ -2657,7 +2663,7 @@ fn linked_attachments(server: &Server) {
     let kept = outside.root.join("kept.png");
     assert!(download(&a, "scan.png", &kept).status.success());
     assert_eq!(std::fs::read(&kept).unwrap(), std::fs::read(&scan).unwrap());
-    let c = signed_in(server, PASSWORD, &secret_key);
+    let c = signed_in(server, &account, PASSWORD, &secret_key);
     assert_eq!(attachment_ids(&c), [resealed]);
     let shared = outside.root.join("shared.png");
     assert!(download(&c, "scan.png", &shared).status.success());
@@ -2766,12 +2772,12 @@ fn a_started_recovery_mails_a_notice_without_secrets_when_smtp_is_set() {
             ),
         ],
     );
-    let (a, _b, secret_key) = linked_pair(&server);
+    let (a, _b, secret_key, account) = linked_pair(&server);
     let recovery_key = replace_recovery_key(&a);
     let search = format!("/api/v1/search?query=to:{}", server.email);
     assert_eq!(mailpit(&api, &search)["messages_count"], 0);
     let r = Home::new();
-    stdout_json(&recover(&r, &server, &recovery_key, NEW_PASSWORD));
+    stdout_json(&recover(&r, &server, &account, &recovery_key, NEW_PASSWORD));
     let started = std::time::Instant::now();
     let listed = loop {
         let listed = mailpit(&api, &search);
@@ -2812,21 +2818,21 @@ fn a_started_recovery_mails_a_notice_without_secrets_when_smtp_is_set() {
 }
 
 fn linked_recovery_hold(server: &Server) {
-    let (a, b, secret_key) = linked_pair(server);
+    let (a, b, secret_key, account) = linked_pair(server);
     let recovery_key = {
         let replaced = replace_recovery_key(&a);
         b.with_password(&["sync"], "");
         replaced
     };
     let r = Home::new();
-    let started = stdout_json(&recover(&r, server, &recovery_key, NEW_PASSWORD));
+    let started = stdout_json(&recover(&r, server, &account, &recovery_key, NEW_PASSWORD));
     assert_eq!(started["held"], true);
     assert!(
         a.with_password(&["sync"], "")
             .contains("warning: someone with the Recovery Key")
     );
     refused_with(
-        &recover(&r, server, &recovery_key, NEW_PASSWORD),
+        &recover(&r, server, &account, &recovery_key, NEW_PASSWORD),
         "still on hold",
     );
     let cancelled = b.json(
@@ -2835,12 +2841,12 @@ fn linked_recovery_hold(server: &Server) {
     );
     assert_eq!(cancelled["cancelled"].as_array().unwrap().len(), 1);
     refused_with(
-        &recover(&r, server, &recovery_key, NEW_PASSWORD),
+        &recover(&r, server, &account, &recovery_key, NEW_PASSWORD),
         "cancelled",
     );
     assert!(!a.with_password(&["sync"], "").contains("warning"));
 
-    stdout_json(&recover(&r, server, &recovery_key, NEW_PASSWORD));
+    stdout_json(&recover(&r, server, &account, &recovery_key, NEW_PASSWORD));
     std::fs::write(
         server.dir.join("clock"),
         (7 * 24 * 3600 * 1000 + 60_000).to_string(),
@@ -2848,22 +2854,22 @@ fn linked_recovery_hold(server: &Server) {
     .unwrap();
     let saved_claim = std::fs::read_to_string(r.data().join("recovery-claim")).unwrap();
     refused_with(
-        &recover(&r, server, "not a recovery key", NEW_PASSWORD),
+        &recover(&r, server, &account, "not a recovery key", NEW_PASSWORD),
         "not a Recovery Key",
     );
     refused_with(
-        &recover(&r, server, &recovery_key, "short pass"),
+        &recover(&r, server, &account, &recovery_key, "short pass"),
         "shorter than 12",
     );
     assert!(!r.data().join("vault.sqlite").exists());
-    let recovered = stdout_json(&recover(&r, server, &recovery_key, NEW_PASSWORD));
+    let recovered = stdout_json(&recover(&r, server, &account, &recovery_key, NEW_PASSWORD));
     let new_secret_key = recovered["secret_key"].as_str().unwrap().to_owned();
     assert_ne!(new_secret_key, secret_key);
     assert!(!r.data().join("recovery-claim").exists());
     assert_eq!(titles_with(&r, NEW_PASSWORD), titles(&a));
 
-    refused_sign_in(server, PASSWORD, &secret_key);
-    let d = signed_in(server, NEW_PASSWORD, &new_secret_key);
+    refused_sign_in(server, &account, PASSWORD, &secret_key);
+    let d = signed_in(server, &account, NEW_PASSWORD, &new_secret_key);
     assert_eq!(titles_with(&d, NEW_PASSWORD), titles(&a));
     a.with_password(&["sync"], "");
     b.with_password(&["sync"], "");
@@ -2878,7 +2884,7 @@ fn linked_recovery_hold(server: &Server) {
     std::fs::set_permissions(r.data(), std::fs::Permissions::from_mode(0o700)).unwrap();
     std::fs::write(r.data().join("recovery-claim"), saved_claim).unwrap();
     refused_with(
-        &recover(&r, server, &recovery_key, NEW_PASSWORD),
+        &recover(&r, server, &account, &recovery_key, NEW_PASSWORD),
         "cancelled",
     );
 }
@@ -2896,14 +2902,14 @@ fn a_recovery_waits_out_its_hold_can_be_cancelled_and_then_completes_on_postgres
 #[test]
 fn a_recovery_with_a_leftover_secret_key_file_is_refused_and_keeps_its_claim() {
     let server = Server::start(None);
-    let (a, b, _) = linked_pair(&server);
+    let (a, b, _, account) = linked_pair(&server);
     let recovery_key = {
         let replaced = replace_recovery_key(&a);
         b.with_password(&["sync"], "");
         replaced
     };
     let r = Home::new();
-    let started = stdout_json(&recover(&r, &server, &recovery_key, NEW_PASSWORD));
+    let started = stdout_json(&recover(&r, &server, &account, &recovery_key, NEW_PASSWORD));
     assert_eq!(started["held"], true);
     std::fs::write(
         server.dir.join("clock"),
@@ -2913,12 +2919,12 @@ fn a_recovery_with_a_leftover_secret_key_file_is_refused_and_keeps_its_claim() {
     let leftover = r.data().join("secret-key");
     std::fs::write(&leftover, "leftover\n").unwrap();
     refused_with(
-        &recover(&r, &server, &recovery_key, NEW_PASSWORD),
+        &recover(&r, &server, &account, &recovery_key, NEW_PASSWORD),
         leftover.to_str().unwrap(),
     );
     assert!(r.data().join("recovery-claim").exists());
     std::fs::remove_file(&leftover).unwrap();
-    let recovered = stdout_json(&recover(&r, &server, &recovery_key, NEW_PASSWORD));
+    let recovered = stdout_json(&recover(&r, &server, &account, &recovery_key, NEW_PASSWORD));
     assert!(recovered["secret_key"].as_str().is_some());
     assert!(!r.data().join("recovery-claim").exists());
 }
@@ -3299,6 +3305,7 @@ fn rotated_before_first_link(server: &Server) {
     let a = Home::new();
     let kit = a.init();
     let secret_key = kit["secret_key"].as_str().unwrap().to_owned();
+    let account = kit["account"].as_str().unwrap().to_owned();
     let first = kit["recovery_key"].as_str().unwrap().to_owned();
     add_demo(&a);
     assert_eq!(rotate_keys(&a, &first)["synced"], false);
@@ -3320,7 +3327,7 @@ fn rotated_before_first_link(server: &Server) {
         "{}",
         String::from_utf8_lossy(&signup.stderr)
     );
-    let b = signed_in(server, PASSWORD, &secret_key);
+    let b = signed_in(server, &account, PASSWORD, &secret_key);
     assert_eq!(titles(&b), titles(&a));
     refused_rotation(&b, &first);
     assert_eq!(rotate_keys(&b, &next)["synced"], true);
@@ -3330,6 +3337,7 @@ fn rotated_before_first_link(server: &Server) {
     let c = Home::new();
     let kit = c.init();
     let c_secret_key = kit["secret_key"].as_str().unwrap().to_owned();
+    let c_account = kit["account"].as_str().unwrap().to_owned();
     let c_first = kit["recovery_key"].as_str().unwrap().to_owned();
     add_demo(&c);
     let c_next = replace_recovery_key(&c);
@@ -3337,7 +3345,7 @@ fn rotated_before_first_link(server: &Server) {
     c.with_password(&["server", "signup", &server.url, "--email", &other], "");
     let d = Home::new();
     d.with_password(
-        &["server", "signin", &server.url, "--email", &other],
+        &["server", "signin", &server.url, "--account", &c_account],
         &format!("{c_secret_key}\n"),
     );
     assert_eq!(titles(&d), titles(&c));
@@ -3361,14 +3369,15 @@ fn a_reseal_survives_a_second_device_sweep_between_swap_and_sync() {
     let a = Home::new();
     let kit = a.init();
     let secret_key = kit["secret_key"].as_str().unwrap().to_owned();
+    let account = kit["account"].as_str().unwrap().to_owned();
     let recovery_key = kit["recovery_key"].as_str().unwrap().to_owned();
     add_demo(&a);
     a.with_password(
         &["server", "signup", &server.url, "--email", &server.email],
         "",
     );
-    let b = signed_in(&server, PASSWORD, &secret_key);
-    let c = signed_in(&server, PASSWORD, &secret_key);
+    let b = signed_in(&server, &account, PASSWORD, &secret_key);
+    let c = signed_in(&server, &account, PASSWORD, &secret_key);
     let outside = Home::new();
     let one = file_of(&outside.root, "one.bin", 1_200_000, 4);
     let two = file_of(&outside.root, "two.bin", 1_200_000, 5);
@@ -3467,13 +3476,14 @@ fn revoking_setup(server: &Server) -> (Home, Home, String, String) {
     let a = Home::new();
     let kit = a.init();
     let secret_key = kit["secret_key"].as_str().unwrap().to_owned();
+    let account = kit["account"].as_str().unwrap().to_owned();
     let recovery_key = kit["recovery_key"].as_str().unwrap().to_owned();
     add_demo(&a);
     a.with_password(
         &["server", "signup", &server.url, "--email", &server.email],
         "",
     );
-    let b = signed_in(server, PASSWORD, &secret_key);
+    let b = signed_in(server, &account, PASSWORD, &secret_key);
     let device_b = b.json(
         &["--password-stdin", "server", "status"],
         &format!("{PASSWORD}\n"),

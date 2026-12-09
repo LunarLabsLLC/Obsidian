@@ -12,7 +12,7 @@ use serde_json::json;
 use zeroize::Zeroizing;
 
 use super::init::{kit, read_secret_key};
-use super::server::{email, expect_ok, linked, signin};
+use super::server::{account_id, expect_ok, linked, signin};
 use super::{Reply, date_time, hex};
 use crate::error::CliError;
 use crate::net::auth;
@@ -50,13 +50,13 @@ fn send(
 pub fn recover(
     paths: &Paths,
     url: &str,
-    email_address: &str,
+    wanted: &str,
     recovery: &str,
     new_password: impl FnOnce() -> Result<Zeroizing<String>, CliError>,
     kit_file: Option<&std::path::Path>,
 ) -> Result<Reply, CliError> {
     let http = Http::new(url)?;
-    let email = email(email_address)?;
+    let wanted = account_id(wanted)?;
     let recovery_key = RecoveryKey::parse(recovery.trim())
         .map_err(|_| CliError::Invalid("that is not a Recovery Key".to_owned()))?;
     let saved = std::fs::read_to_string(claim_file(paths)).ok();
@@ -67,8 +67,7 @@ pub fn recover(
         };
     }
     let Some(saved) = saved else {
-        let account = auth::lookup(&http, &email)?;
-        let response = send(&http, &recovery_key, account, "/v1/recovery/claims")?;
+        let response = send(&http, &recovery_key, wanted, "/v1/recovery/claims")?;
         let claim = RecoveryClaims::from_cbor(&expect_ok(response)?)?
             .claims
             .first()
@@ -81,7 +80,7 @@ pub fn recover(
                 "{} {} {}\n",
                 hex(claim.claim),
                 claim.ready_at,
-                hex(account.0)
+                hex(wanted.0)
             )
             .as_bytes(),
         )?;
@@ -158,7 +157,13 @@ pub fn recover(
         &secret_key,
         &password,
     )?;
-    signin(paths, url, &email, &password, &secret_key.encode(account))?;
+    signin(
+        paths,
+        url,
+        &hex(account.0),
+        &password,
+        &secret_key.encode(account),
+    )?;
     finish(paths, &password, recovery, kit_file)
 }
 

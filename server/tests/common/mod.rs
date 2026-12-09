@@ -194,13 +194,26 @@ pub async fn sign_up_as(
     client_ip: &str,
     wanted: Option<AccountId>,
 ) -> Account {
+    sign_up_with(server, client_ip, wanted, None).await
+}
+
+pub async fn sign_up_with_email(server: &TestServer, client_ip: &str, email: &str) -> Account {
+    sign_up_with(server, client_ip, None, Some(email)).await
+}
+
+pub async fn sign_up_with(
+    server: &TestServer,
+    client_ip: &str,
+    wanted: Option<AccountId>,
+    email: Option<&str>,
+) -> Account {
     let (setup, request) = CredentialSetup::with_new_secret_key(PASSWORD).unwrap();
     let started = server
         .post(
             "/v1/auth/opaque/register/start",
             client_ip,
             &RegisterStartRequest {
-                email: None,
+                email: email.map(str::to_owned),
                 account: wanted.map(|id| ByteArray::new(id.0)),
                 request: ByteBuf::from(request),
             },

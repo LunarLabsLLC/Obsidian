@@ -313,12 +313,12 @@ pub async fn strength(password: Zeroizing<String>) -> AppResult<Strength> {
 pub async fn sign_in(
     app: AppHandle,
     server: String,
-    email: String,
+    account: String,
     password: Zeroizing<String>,
     secret_key: Zeroizing<String>,
 ) -> AppResult<()> {
     run(app, move |_, session| {
-        session.sign_in(&server, &email, &password, &secret_key)
+        session.sign_in(&server, &account, &password, &secret_key)
     })
     .await
 }

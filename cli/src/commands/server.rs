@@ -16,6 +16,11 @@ pub fn email(raw: &str) -> Result<String, CliError> {
     normalize_email(raw).ok_or_else(|| CliError::Invalid(format!("{raw} is not an email address")))
 }
 
+pub fn account_id(raw: &str) -> Result<obsidian_account::AccountId, CliError> {
+    obsidian_account::AccountId::parse(&raw.trim().to_ascii_lowercase())
+        .ok_or_else(|| CliError::Invalid(format!("{raw} is not an account id")))
+}
+
 pub fn now_ms() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -67,7 +72,7 @@ pub fn signup(
     let recovery = store.recovery_target().ok_or_else(|| {
         CliError::Invalid("this vault has no recovery key; it cannot be linked".to_owned())
     })?;
-    let registered = auth::register(
+    auth::register(
         &http,
         &Registration {
             email: &email,
@@ -79,14 +84,7 @@ pub fn signup(
         &secret_key,
         password,
     )?;
-    let login = auth::login(&http, account, &secret_key, password).map_err(|error| {
-        match (registered, error) {
-            (false, CliError::WrongCredentials) => {
-                CliError::Server("that email or account is already registered there".to_owned())
-            }
-            (_, error) => error,
-        }
-    })?;
+    let login = auth::login(&http, account, &secret_key, password)?;
     let mut session = Session::new(&http);
     let mut client = match existing {
         Some(client) => client,
@@ -121,9 +119,8 @@ pub fn signup(
     }
     Ok(Reply::new(
         format!(
-            "Linked account {} to {}. Sign in on another device with `obsidian server signin {} --email {email}`.\n",
+            "Linked account {0} to {1}. Sign in on another device with `obsidian server signin {1} --account {0}`.\n",
             hex(account.0),
-            http.server,
             http.server
         ),
         json!({"account": hex(account.0), "server": http.server, "email": email}),
@@ -133,7 +130,7 @@ pub fn signup(
 pub fn signin(
     paths: &Paths,
     url: &str,
-    email_address: &str,
+    account: &str,
     password: &str,
     secret_key: &str,
 ) -> Result<Reply, CliError> {
@@ -141,8 +138,7 @@ pub fn signin(
         return Err(CliError::AlreadyInitialised);
     }
     let http = Http::new(url)?;
-    let email = email(email_address)?;
-    let account = auth::lookup(&http, &email)?;
+    let account = account_id(account)?;
     let secret_key =
         SecretKey::parse(secret_key.trim(), account).map_err(|_| CliError::WrongCredentials)?;
     let login = auth::login(&http, account, &secret_key, password)?;
@@ -180,8 +176,9 @@ pub fn signin(
         .sum();
     Ok(Reply::new(
         format!(
-            "Signed in to {} as {email}. This device has {items} items.\n",
-            http.server
+            "Signed in to {} as account {}. This device has {items} items.\n",
+            http.server,
+            hex(account.0)
         ),
         json!({"account": hex(account.0), "server": http.server, "items": items}),
     )

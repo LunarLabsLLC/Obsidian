@@ -6,8 +6,8 @@ use obsidian_crypto::{Argon2Profile, RecoveryId, SealingPublicKey, SigningKey, S
 use obsidian_sync::auth::{
     CredentialChangeFinishRequest, CredentialChangeStartRequest, CredentialChangeStartResponse,
     EnrolDeviceRequest, EnrolDeviceResponse, LoginFinishRequest, LoginFinishResponse,
-    LoginStartRequest, LoginStartResponse, LookupRequest, LookupResponse, RegisterFinishRequest,
-    RegisterFinishResponse, RegisterStartRequest, RegisterStartResponse,
+    LoginStartRequest, LoginStartResponse, RegisterFinishRequest, RegisterFinishResponse,
+    RegisterStartRequest, RegisterStartResponse,
 };
 use serde_bytes::{ByteArray, ByteBuf};
 
@@ -32,16 +32,6 @@ impl Login {
     }
 }
 
-pub fn lookup(http: &Http, email: &str) -> Result<AccountId, CliError> {
-    let found: LookupResponse = http.post(
-        "/v1/auth/lookup",
-        &LookupRequest {
-            email: email.to_owned(),
-        },
-    )?;
-    Ok(AccountId(found.account.into_array()))
-}
-
 pub struct Registration<'a> {
     pub email: &'a str,
     pub account: AccountId,
@@ -55,7 +45,7 @@ pub fn register(
     registration: &Registration<'_>,
     secret_key: &SecretKey,
     password: &str,
-) -> Result<bool, CliError> {
+) -> Result<(), CliError> {
     let account = registration.account;
     let (client, request) =
         RegistrationClient::start(secret_key, password).map_err(account_error)?;
@@ -67,9 +57,6 @@ pub fn register(
             request: ByteBuf::from(request),
         },
     )?;
-    if started.status == 409 {
-        return Ok(false);
-    }
     let started: RegisterStartResponse = http.decode(&started)?;
     if started.account.into_array() != account.0 {
         return Err(CliError::Server(
@@ -105,7 +92,7 @@ pub fn register(
             recovery_slot: ByteBuf::from(recovery_slot.to_cbor()),
         },
     )?;
-    Ok(true)
+    Ok(())
 }
 
 pub fn login(

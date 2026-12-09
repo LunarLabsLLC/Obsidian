@@ -17,9 +17,9 @@ use crate::api::client_ip::{ClientIp, source_key, source_quotas};
 use crate::api::error::ApiError;
 use crate::api::wire::{
     CredentialChangeFinishRequest, CredentialChangeStartRequest, CredentialChangeStartResponse,
-    LoginFinishRequest, LoginFinishResponse, LoginStartRequest, LoginStartResponse, LookupRequest,
-    LookupResponse, RegisterFinishRequest, RegisterFinishResponse, RegisterStartRequest,
-    RegisterStartResponse, SignInIdentityRequest,
+    LoginFinishRequest, LoginFinishResponse, LoginStartRequest, LoginStartResponse,
+    RegisterFinishRequest, RegisterFinishResponse, RegisterStartRequest, RegisterStartResponse,
+    SignInIdentityRequest,
 };
 use crate::audit::Event;
 use crate::auth::pending::{Quota, Rejected, account_quota};
@@ -57,9 +57,6 @@ pub async fn register_start(
         Some(account) => AccountId(account.into_array()),
         None => AccountId(random_bytes()?),
     };
-    if accounts::taken(&state.db, account, email.as_deref()).await? {
-        return Err(ApiError::Conflict);
-    }
     let response = state
         .opaque
         .registration_response(account, &body.request)
@@ -124,10 +121,7 @@ pub async fn register_finish(
     check_slot(&body.server_slot, SlotKind::ServerPassword, account)?;
     check_slot(&body.recovery_slot, SlotKind::Recovery, account)?;
     let mut ledger = state.ledger().await?;
-    if accounts::taken(&mut *ledger.tx, account, email.as_deref()).await? {
-        return Err(ApiError::Conflict);
-    }
-    accounts::insert(
+    let registered = accounts::insert(
         &mut *ledger.tx,
         &NewAccount {
             id: account,
@@ -140,9 +134,11 @@ pub async fn register_finish(
         },
     )
     .await?;
-    ledger
-        .append(Event::AccountRegistered, Some(account), None)
-        .await?;
+    if registered {
+        ledger
+            .append(Event::AccountRegistered, Some(account), None)
+            .await?;
+    }
     ledger.commit().await?;
     Ok((
         StatusCode::CREATED,
@@ -150,30 +146,6 @@ pub async fn register_finish(
             account: ByteArray::new(account.0),
         }),
     ))
-}
-
-pub async fn lookup(
-    State(state): State<AppState>,
-    ClientIp(ip): ClientIp,
-    Cbor(body): Cbor<LookupRequest>,
-) -> Result<Cbor<LookupResponse>, ApiError> {
-    let email = normalize_email(&body.email).ok_or(ApiError::InvalidRequest)?;
-    if !state
-        .login_limiter
-        .allow(limiter_key(b"lookup", email.as_bytes(), ip))
-    {
-        return Err(ApiError::RateLimited);
-    }
-    let account = match accounts::by_email(&state.db, &email).await? {
-        Some(account) => account,
-        None => {
-            let decoy = state.opaque.decoy("account", email.as_bytes());
-            AccountId(decoy[..16].try_into().map_err(|_| ApiError::Internal)?)
-        }
-    };
-    Ok(Cbor(LookupResponse {
-        account: ByteArray::new(account.0),
-    }))
 }
 
 pub async fn login_start(

@@ -1,5 +1,4 @@
 use obsidian_account::SecretKey;
-use obsidian_cli::error::CliError;
 use obsidian_cli::net::auth::{self, PROFILE, Registration};
 use obsidian_cli::net::http::{Http, refusal};
 use obsidian_sync::auth::normalize_email;
@@ -14,6 +13,11 @@ use crate::vault::{Open, Session};
 
 fn email(raw: &str) -> AppResult<String> {
     normalize_email(raw).ok_or_else(|| AppError::Invalid(format!("{raw} is not an email address")))
+}
+
+fn account_id(raw: &str) -> AppResult<obsidian_account::AccountId> {
+    obsidian_account::AccountId::parse(&raw.trim().to_ascii_lowercase())
+        .ok_or_else(|| AppError::Invalid(format!("{raw} is not an account id")))
 }
 
 fn now_ms() -> u64 {
@@ -57,7 +61,7 @@ pub fn signup(
     let recovery = store.recovery_target().ok_or_else(|| {
         AppError::Invalid("this vault has no recovery key; it cannot be linked".to_owned())
     })?;
-    let registered = auth::register(
+    auth::register(
         &http,
         &Registration {
             email: &email,
@@ -74,13 +78,7 @@ pub fn signup(
         account_id,
         credential.secret_key,
         credential.password,
-    )
-    .map_err(|error| match (registered, error) {
-        (false, CliError::WrongCredentials) => {
-            AppError::Invalid("that email or account is already registered there".to_owned())
-        }
-        (_, error) => error.into(),
-    })?;
+    )?;
     let mut session = SyncSession::new(&http);
     let info = ServerInfo::from_cbor(&expect_ok(http.get("/v1/info")?)?).map_err(sync_error)?;
     let mut client =
@@ -190,7 +188,7 @@ impl Session {
     pub fn sign_in(
         &self,
         url: &str,
-        email_address: &str,
+        account: &str,
         password: &str,
         typed_key: &str,
     ) -> AppResult<()> {
@@ -200,11 +198,7 @@ impl Session {
             ));
         }
         let http = Http::new(url)?;
-        let email = email(email_address)?;
-        let account = auth::lookup(&http, &email).map_err(|error| match error {
-            CliError::Server(why) if why.starts_with("cannot reach") => AppError::Unreachable(why),
-            _ => AppError::Refused,
-        })?;
+        let account = account_id(account)?;
         let secret_key: SecretKey = parse_secret_key(typed_key, account, true)?;
         let login = auth::login(&http, account, &secret_key, password)?;
         let root_key = login.root_key()?;
@@ -261,7 +255,7 @@ impl Session {
             .and_then(|store| {
                 self.keep_secret_key(&secret_key.encode(account))?;
                 self.save_profile(&Profile {
-                    email: Some(email.clone()),
+                    email: None,
                     server: Some(http.server.clone()),
                 })?;
                 Ok(store)
@@ -373,7 +367,7 @@ mod tests {
         assert_eq!(
             second.session.sign_in(
                 &server.url,
-                &email,
+                &kit.account,
                 "a wrong password entirely",
                 &kit.secret_key
             ),
@@ -381,7 +375,7 @@ mod tests {
         );
         second
             .session
-            .sign_in(&server.url, &email, PASSWORD, &kit.secret_key)
+            .sign_in(&server.url, &kit.account, PASSWORD, &kit.secret_key)
             .unwrap();
         let titles: Vec<String> = second
             .session

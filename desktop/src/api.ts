@@ -184,8 +184,8 @@ export const api = {
   createVault: (name: string) => invoke<string>('create_vault', { name }),
   generate: (options: GeneratorOptions) => invoke<Generated>('generate', { options }),
   strength: (password: string) => invoke<Strength>('strength', { password }),
-  signIn: (server: string, email: string, password: string, secretKey: string) =>
-    invoke<void>('sign_in', { server, email, password, secretKey }),
+  signIn: (server: string, account: string, password: string, secretKey: string) =>
+    invoke<void>('sign_in', { server, account, password, secretKey }),
   syncNow: () => invoke<Synced | null>('sync_now'),
   importPick: (password: string | null = null) => invoke<ImportPreview | null>('import_pick', { password }),
   importApply: (vault: string) => invoke<number>('import_apply', { vault }),

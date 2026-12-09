@@ -238,8 +238,8 @@ pub enum ServerCommand {
     #[command(about = "Set up this computer from an account on a server")]
     Signin {
         url: String,
-        #[arg(long)]
-        email: String,
+        #[arg(long, help = "The account id from the recovery kit")]
+        account: String,
         #[arg(long, help = "Read the Secret Key from this recovery kit file")]
         kit_file: Option<std::path::PathBuf>,
     },
@@ -248,8 +248,8 @@ pub enum ServerCommand {
     #[command(about = "Recover a forgotten password with the Recovery Key after a 7-day hold")]
     Recover {
         url: String,
-        #[arg(long)]
-        email: String,
+        #[arg(long, help = "The account id from the recovery kit")]
+        account: String,
         #[arg(
             long,
             help = "Write the recovery kit to this new file (mode 0600); if it cannot be written after the key is replaced, the kit is shown on the terminal instead, never on redirected output"
