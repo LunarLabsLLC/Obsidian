@@ -232,13 +232,19 @@ pub enum ServerCommand {
     #[command(about = "Register this account on a server and upload the vault")]
     Signup {
         url: String,
-        #[arg(long)]
-        email: String,
+        #[arg(
+            long,
+            help = "Contact address for recovery notices; not verified and never used to sign in"
+        )]
+        email: Option<String>,
     },
     #[command(about = "Set up this computer from an account on a server")]
     Signin {
         url: String,
-        #[arg(long, help = "The account id from the recovery kit")]
+        #[arg(
+            long,
+            help = "The Account ID: the Account ID line of the recovery kit, or the Account line of `obsidian server status` on a signed-in device"
+        )]
         account: String,
         #[arg(long, help = "Read the Secret Key from this recovery kit file")]
         kit_file: Option<std::path::PathBuf>,
@@ -248,7 +254,10 @@ pub enum ServerCommand {
     #[command(about = "Recover a forgotten password with the Recovery Key after a 7-day hold")]
     Recover {
         url: String,
-        #[arg(long, help = "The account id from the recovery kit")]
+        #[arg(
+            long,
+            help = "The Account ID: the Account ID line of the recovery kit, or the Account line of `obsidian server status` on a signed-in device"
+        )]
         account: String,
         #[arg(
             long,

@@ -33,7 +33,7 @@ impl Login {
 }
 
 pub struct Registration<'a> {
-    pub email: &'a str,
+    pub email: Option<&'a str>,
     pub account: AccountId,
     pub epoch: u64,
     pub root_key: &'a SymmetricKey,
@@ -52,7 +52,7 @@ pub fn register(
     let started = http.post_raw(
         "/v1/auth/opaque/register/start",
         &RegisterStartRequest {
-            email: Some(registration.email.to_owned()),
+            email: registration.email.map(str::to_owned),
             account: Some(ByteArray::new(account.0)),
             request: ByteBuf::from(request),
         },
@@ -60,7 +60,7 @@ pub fn register(
     let started: RegisterStartResponse = http.decode(&started)?;
     if started.account.into_array() != account.0 {
         return Err(CliError::Server(
-            "the server registered another account id".to_owned(),
+            "the server registered another Account ID".to_owned(),
         ));
     }
     let outcome = client

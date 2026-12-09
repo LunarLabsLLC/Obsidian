@@ -61,14 +61,14 @@ Create your vault, then link it to the server and sync:
 
 ```sh
 target/release/obsidian init
-target/release/obsidian server signup http://127.0.0.1:8080 --email you@example.com
+target/release/obsidian server signup http://127.0.0.1:8080
 target/release/obsidian sync
 ```
 
-`init` shows your recovery kit once, including the account id and the Secret Key. Store it somewhere safe; a new device needs the account id, the master password and the Secret Key to sign in. The email address is an unverified contact hint for recovery notices: it is never an account name, and the server neither checks nor reserves it.
+`init` shows your recovery kit once, including the Account ID and the Secret Key. Store it somewhere safe; a new device needs the Account ID, the master password and the Secret Key to sign in. `--email <address>` is optional: it is an unverified contact hint for recovery notices, it is never an account name, and the server neither checks nor reserves it.
 
 ```sh
-target/release/obsidian server signin https://vault.example.com --account <account id>
+target/release/obsidian server signin https://vault.example.com --account <Account ID>
 ```
 
 When every account you want exists, close sign-ups: set `OBSIDIAN_SIGNUP_MODE=closed` in `.env`, then run `docker compose up -d`.

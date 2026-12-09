@@ -808,10 +808,12 @@ fn two_devices_sync(server: &Server) {
     add_demo(&a);
     let refused = a.run(&["--password-stdin", "sync"], &format!("{PASSWORD}\n"));
     assert!(String::from_utf8_lossy(&refused.stderr).contains("not linked"));
-    a.with_password(
-        &["server", "signup", &server.url, "--email", &server.email],
-        "",
+    let linked = a.json(
+        &["--password-stdin", "server", "signup", &server.url],
+        &format!("{PASSWORD}\n"),
     );
+    assert_eq!(linked["account"], account.as_str());
+    assert!(linked["email"].is_null(), "{linked}");
     let status = a.json(
         &["--password-stdin", "server", "status"],
         &format!("{PASSWORD}\n"),
@@ -863,7 +865,7 @@ fn two_devices_sync(server: &Server) {
     let kit_file = a.root.join("kit.txt");
     std::fs::write(
         &kit_file,
-        format!("Account       {account}\nSecret Key    {secret_key}\n"),
+        format!("Account ID    {account}\nSecret Key    {secret_key}\n"),
     )
     .unwrap();
     let d = Home::new();
@@ -964,7 +966,8 @@ fn refused_sign_in(server: &Server, account: &str, password: &str, secret_key: &
     let (home, refused) = sign_in(server, account, password, secret_key);
     assert!(!refused.status.success());
     assert!(
-        String::from_utf8_lossy(&refused.stderr).contains("wrong password or Secret Key"),
+        String::from_utf8_lossy(&refused.stderr)
+            .contains("wrong Account ID, password or Secret Key"),
         "{}",
         String::from_utf8_lossy(&refused.stderr)
     );

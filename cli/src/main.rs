@@ -130,7 +130,7 @@ fn run(cli: &Cli) -> Result<Reply, CliError> {
             initialised(&paths)?;
             lock_agent(&paths)?;
             let password = master_password(cli)?;
-            commands::server::signup(&paths, url, email, &password)
+            commands::server::signup(&paths, url, email.as_deref(), &password)
         }
         Command::Device(DeviceCommand::Add { url }) => {
             let password = master_password(cli)?;

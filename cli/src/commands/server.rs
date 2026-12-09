@@ -17,8 +17,17 @@ pub fn email(raw: &str) -> Result<String, CliError> {
 }
 
 pub fn account_id(raw: &str) -> Result<obsidian_account::AccountId, CliError> {
-    obsidian_account::AccountId::parse(&raw.trim().to_ascii_lowercase())
-        .ok_or_else(|| CliError::Invalid(format!("{raw} is not an account id")))
+    obsidian_account::AccountId::parse(raw)
+        .ok_or_else(|| CliError::Invalid(obsidian_account::ACCOUNT_ID_REFUSED.to_owned()))
+}
+
+pub fn wrong_server_credentials(error: CliError) -> CliError {
+    match error {
+        CliError::WrongCredentials => {
+            CliError::Invalid("wrong Account ID, password or Secret Key".to_owned())
+        }
+        other => other,
+    }
 }
 
 pub fn now_ms() -> u64 {
@@ -45,11 +54,11 @@ pub fn linked(store: &VaultStore) -> Result<(Client, Http), CliError> {
 pub fn signup(
     paths: &Paths,
     url: &str,
-    email_address: &str,
+    email_address: Option<&str>,
     password: &str,
 ) -> Result<Reply, CliError> {
     let http = Http::new(url)?;
-    let email = email(email_address)?;
+    let email = email_address.map(email).transpose()?;
     let secret_key = read_secret_key(paths)?;
     let credential = AccountCredential {
         secret_key: &secret_key,
@@ -75,7 +84,7 @@ pub fn signup(
     auth::register(
         &http,
         &Registration {
-            email: &email,
+            email: email.as_deref(),
             account,
             epoch,
             root_key: &root_key,
@@ -139,9 +148,10 @@ pub fn signin(
     }
     let http = Http::new(url)?;
     let account = account_id(account)?;
-    let secret_key =
-        SecretKey::parse(secret_key.trim(), account).map_err(|_| CliError::WrongCredentials)?;
-    let login = auth::login(&http, account, &secret_key, password)?;
+    let secret_key = SecretKey::parse(secret_key.trim(), account)
+        .map_err(|_| wrong_server_credentials(CliError::WrongCredentials))?;
+    let login =
+        auth::login(&http, account, &secret_key, password).map_err(wrong_server_credentials)?;
     let root_key = login.root_key()?;
     let identity = login.finished.identity.as_deref().ok_or_else(|| {
         CliError::Server(
