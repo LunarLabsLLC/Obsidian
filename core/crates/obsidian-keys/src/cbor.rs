@@ -33,6 +33,12 @@ pub(crate) fn check_header(version: u64, suite: u64) -> Result<(), KeyError> {
     Ok(())
 }
 
+pub(crate) fn check_signature_algorithm(id: u64) -> Result<(), KeyError> {
+    obsidian_crypto::SignatureAlgorithm::from_id(id)
+        .map(|_| ())
+        .ok_or(KeyError::UnsupportedSuite)
+}
+
 pub(crate) fn labelled(label: &str, body: &[u8]) -> Vec<u8> {
     let mut message = Vec::with_capacity(label.len() + body.len());
     message.extend_from_slice(label.as_bytes());

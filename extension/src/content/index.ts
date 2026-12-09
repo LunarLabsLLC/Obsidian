@@ -298,7 +298,7 @@ function onKeydown(event: KeyboardEvent): void {
 }
 
 function fill(message: Extract<TabMessage, { kind: "fill" }>): boolean {
-  if (location.origin !== message.origin) return false;
+  if (self.origin !== message.origin) return false;
   trackMenu();
   if (message.fromMenu && (!menu || performance.now() - menu.movedAt < SETTLE_MS || hiddenByPage(menu.element, menu.iframe))) {
     closeMenu(false);
