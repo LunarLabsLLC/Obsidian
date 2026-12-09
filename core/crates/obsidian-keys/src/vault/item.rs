@@ -173,7 +173,7 @@ impl WrappedItemKey {
             kind: "item-key",
             epoch: self.epoch,
             label: ITEM_KEY_LABEL,
-            suite: Suite::One.id(),
+            suite: Suite::Two.id(),
             vault: ByteArray::new(self.vault.0),
         })
     }
@@ -185,7 +185,7 @@ impl WrappedItemKey {
             item: ByteArray::new(self.item.0),
             epoch: self.epoch,
             nonce: ByteArray::new(*self.nonce.as_bytes()),
-            suite: Suite::One.id(),
+            suite: Suite::Two.id(),
             vault: ByteArray::new(self.vault.0),
         })
     }
@@ -211,7 +211,7 @@ pub struct ItemRecord {
 
 impl ItemRecord {
     pub fn suite(&self) -> Suite {
-        Suite::One
+        Suite::Two
     }
 
     pub fn to_cbor(&self) -> Vec<u8> {
@@ -219,7 +219,7 @@ impl ItemRecord {
             v: FORMAT_VERSION,
             ct: ByteBuf::from(self.ciphertext.clone()),
             nonce: ByteArray::new(*self.nonce.as_bytes()),
-            suite: Suite::One.id(),
+            suite: Suite::Two.id(),
         })
     }
 
@@ -245,7 +245,7 @@ pub(crate) fn record_aad(vault: VaultId, item: ItemId, version: u64) -> Vec<u8> 
         item: ByteArray::new(item.0),
         kind: "item",
         label: ITEM_RECORD_LABEL,
-        suite: Suite::One.id(),
+        suite: Suite::Two.id(),
         vault: ByteArray::new(vault.0),
         version,
     })
