@@ -132,7 +132,7 @@ fn unknown_item_fields_survive_encryption() {
 }
 
 #[test]
-fn versions_and_suites_other_than_one_are_refused() {
+fn versions_and_suites_other_than_two_are_refused() {
     let key = VaultKey::generate(VAULT, 1).unwrap();
     let wrapped = key
         .wrap_for_user(AccountId([1; 16]), 1, &SymmetricKey::generate().unwrap())
@@ -147,10 +147,10 @@ fn versions_and_suites_other_than_one_are_refused() {
     );
     let suite = wrapped
         .windows(6)
-        .position(|window| window == b"suite\x01")
+        .position(|window| window == b"suite\x02")
         .unwrap();
     let mut changed = wrapped.clone();
-    changed[suite + 5] = 0x02;
+    changed[suite + 5] = 0x01;
     assert_eq!(
         WrappedVaultKey::from_cbor(&changed).err(),
         Some(KeyError::UnsupportedSuite)
