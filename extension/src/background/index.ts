@@ -131,6 +131,7 @@ async function addFromPopup(request: Extract<PopupRequest, { kind: "popup:add" }
     notice: {
       kind: "saved",
       host: site?.host ?? title,
+      port: site?.port || null,
       address: Boolean(site),
       vault: vault.vaults().find((info) => info.id === vaultId)?.name ?? "",
     },

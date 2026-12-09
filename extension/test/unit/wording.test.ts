@@ -135,13 +135,28 @@ describe("list wording", () => {
 
 describe("saved notice", () => {
   test("a login with a website names the address", () => {
-    expect(asText(savedNotice({ host: "popup.example", address: true, vault: "Personal" }))).toBe(
+    expect(asText(savedNotice({ host: "popup.example", port: null, address: true, vault: "Personal" }))).toBe(
       "Saved the login for popup.example to Personal. ",
     );
   });
 
+  test("a login for a name host leaves the port out even when the tab had one", () => {
+    expect(asText(savedNotice({ host: "popup.example", port: "8443", address: true, vault: "Personal" }))).toBe(
+      "Saved the login for popup.example to Personal. ",
+    );
+  });
+
+  test("a login for an IP address names the port it fills on", () => {
+    expect(asText(savedNotice({ host: "127.0.0.1", port: "37683", address: true, vault: "Personal" }))).toBe(
+      "Saved the login for 127.0.0.1:37683 to Personal. ",
+    );
+    expect(asText(savedNotice({ host: "127.0.0.1", port: null, address: true, vault: "Personal" }))).toBe(
+      "Saved the login for 127.0.0.1 to Personal. ",
+    );
+  });
+
   test("a login without a website names the login, and the name is not an address", () => {
-    const parts = savedNotice({ host: "No Site Login", address: false, vault: "Personal" });
+    const parts = savedNotice({ host: "No Site Login", port: null, address: false, vault: "Personal" });
     expect(asText(parts)).toBe("Saved No Site Login to Personal. ");
     expect(parts).toContainEqual({ name: "No Site Login" });
     expect(parts.some((part) => typeof part === "object" && "ident" in part)).toBe(false);

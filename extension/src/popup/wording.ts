@@ -62,10 +62,10 @@ export function elsewhere(
   return ` · for ${decides ? addressLabel({ host: item.host, port: item.port }) : item.host}, not this ${decides ? "address" : "site"}`;
 }
 
-export function savedNotice(notice: { host: string; vault: string; address: boolean }): Part[] {
-  return notice.address
-    ? ["Saved the login for ", { ident: notice.host }, ` to ${notice.vault}. `]
-    : ["Saved ", { name: notice.host }, ` to ${notice.vault}. `];
+export function savedNotice(notice: { host: string; port: string | null; vault: string; address: boolean }): Part[] {
+  if (!notice.address) return ["Saved ", { name: notice.host }, ` to ${notice.vault}. `];
+  const label = isIpAddress(notice.host) ? addressLabel(notice) : notice.host;
+  return ["Saved the login for ", { ident: label }, ` to ${notice.vault}. `];
 }
 
 export const asText = (parts: Part[]) =>

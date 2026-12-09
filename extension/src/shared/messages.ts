@@ -54,7 +54,7 @@ export interface PopupState {
 }
 
 export type Notice =
-  | { kind: "saved"; host: string; address: boolean; vault: string }
+  | { kind: "saved"; host: string; port: string | null; address: boolean; vault: string }
   | { kind: "update"; title: string }
   | { kind: "save-waiting"; host: string }
   | { kind: "already-saved"; title: string };

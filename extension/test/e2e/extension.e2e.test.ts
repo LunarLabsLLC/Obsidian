@@ -317,6 +317,32 @@ for (const name of browsers) {
       await popup.close();
     });
 
+    test("a new login for an IP address is announced with the port it fills on", async () => {
+      const popup = await driver.extension("popup.html");
+      await popup.waitForSelector(".popup-row");
+      await clickText(popup, ".popup__foot .btn", "New login");
+      await popup.waitForSelector("#new-name");
+      await popup.typeInto("#new-name", "Local Login");
+      await popup.typeInto("#new-username", "pat@local.example");
+      await clickText(popup, ".input-box .btn", "Generate");
+      await until(
+        () => popup.evaluate<number>("document.getElementById('new-password').value.length"),
+        (length) => length === 20,
+      );
+      await setValue(popup, "#new-url", `http://127.0.0.1:${server.port}/login`);
+      await popup.click("button[type=submit]");
+      await popup.waitForSelector(".popup__notice");
+      expect(await popup.evaluate<string>("document.querySelector('.popup__notice').textContent")).toBe(
+        `Saved the login for 127.0.0.1:${server.port} to Personal. Undo`,
+      );
+      await popup.click(".popup__notice .link-btn");
+      await until(
+        () => popup.evaluate<string>("document.body.innerText"),
+        (text) => !text.includes("Local Login"),
+      );
+      await popup.close();
+    });
+
     test("a new login on an http page starts with that page's address, and the hint follows the field", async () => {
       const page = await driver.open(url("new.example", "/login"));
       const popup = await driver.extension("popup.html");
