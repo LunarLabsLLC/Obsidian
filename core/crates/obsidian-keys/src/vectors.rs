@@ -77,7 +77,7 @@ fn build() -> [(&'static str, Value); 5] {
         "pin_after_rotation_hex": hex::encode(Pin::trust_on_first_use(&first).unwrap().0.check(std::slice::from_ref(&rotated)).unwrap().0.to_cbor()),
     });
     let identities = json!({
-        "description": "Identity keys: UEK is the 1216-byte X-Wing public key from its 32-byte seed, ASK is Ed25519 from its 32-byte seed. Fingerprint = SHA-256 of canonical CBOR {ask, uek}. The safety number reads the first 30 fingerprint bytes as six big-endian 40-bit integers, each modulo 100000, printed as five digits and joined by spaces.",
+        "description": "Identity keys: UEK is the 1216-byte X-Wing public key from its 32-byte seed, ASK is Ed25519 from its 32-byte seed. Fingerprint = SHA-256 of canonical CBOR {v, ask, uek, suite, sig_alg} with v 1, suite 2 and sig_alg 1 (Ed25519). The safety number reads the first 30 fingerprint bytes as six big-endian 40-bit integers, each modulo 100000, printed as five digits and joined by spaces.",
         "alice": identity_json(0x21, ALICE),
         "bob": identity_json(0x31, BOB),
     });

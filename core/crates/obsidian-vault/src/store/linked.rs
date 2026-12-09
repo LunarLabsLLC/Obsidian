@@ -79,7 +79,7 @@ pub(crate) fn seal_pending_identity(
                 .map_err(|_| VaultError::InvalidField)?,
         ),
         nonce: ByteArray::new(*nonce.as_bytes()),
-        suite: Suite::One.id(),
+        suite: Suite::Two.id(),
         device: ByteArray::new(identity.device.0),
         entries: entries.iter().cloned().map(ByteBuf::from).collect(),
     }))
