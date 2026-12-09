@@ -11,7 +11,7 @@ import type {
 import { DEFAULT_GENERATOR } from "../shared/messages.ts";
 import { parseSiteUrl, registrableDomain } from "../shared/site/site.ts";
 import { announce, confirmButton, dialog, flash, h, icon, mark, menu, roving, setSecret, strength, tile } from "../shared/ui/ui.ts";
-import { type UnlockResult, unlockErrorText, WRONG_PASSWORD_TEXT } from "../shared/unlock.ts";
+import { SECRET_KEY_LEAD, SECRET_KEY_TEXT, type UnlockResult, WRONG_PASSWORD_TEXT } from "../shared/unlock.ts";
 
 const root = document.getElementById("popup") as HTMLElement;
 const S: {
@@ -416,8 +416,18 @@ async function renderList(): Promise<void> {
 }
 
 function renderLocked(state: PopupState): void {
-  const errorMessage = h("span", { text: WRONG_PASSWORD_TEXT });
-  const error = h("p", { class: "field__error", hidden: true, role: "alert" }, icon("status.danger", 14), errorMessage);
+  const error = h(
+    "p",
+    { class: "field__error", hidden: true, role: "alert" },
+    icon("status.danger", 14),
+    h("span", { text: WRONG_PASSWORD_TEXT }),
+  );
+  const secretKeyNotice = h(
+    "div",
+    { class: "banner status--warning", role: "alert", hidden: true },
+    icon("status.warning"),
+    h("span", null, h("strong", { text: SECRET_KEY_LEAD }), ` ${SECRET_KEY_TEXT}`),
+  );
   const input = h("input", {
     id: "pw",
     type: "password",
@@ -475,7 +485,10 @@ function renderLocked(state: PopupState): void {
             if (close) return window.close();
             return show("list");
           }
-          errorMessage.textContent = unlockErrorText(result);
+          if (result === "needs-secret-key") {
+            secretKeyNotice.hidden = false;
+            return;
+          }
           error.hidden = false;
           input.setAttribute("aria-invalid", "true");
           input.focus();
@@ -498,6 +511,7 @@ function renderLocked(state: PopupState): void {
             " more and dropped if you close this popup.",
           ),
         ),
+      secretKeyNotice,
       h(
         "div",
         { class: "field" },

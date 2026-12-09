@@ -333,6 +333,7 @@ Engineering confirms each of these before it ships, or the wording changes:
 - "**Example Bank** is already saved with this password. Nothing was changed." The login named is the one whose password matched.
 - "Save as a new login instead" The Save it leads to adds a login and leaves every saved login as it was.
 - "Fills on **bank.example:8443** only." and "A login for an IP address never fills on another address or port." Design read both off `fillsOn` in PR #130.
+- "**This vault also needs its Secret Key.** This version of the extension cannot unlock it with any password. It still opens with the command-line tool." The last sentence goes if it is not true of every vault the extension refuses for a Secret Key.
 
 ## Known limit
 
