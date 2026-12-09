@@ -17,8 +17,23 @@ env:
   COSIGN_VERSION: 3.1.6
 
 jobs:
+  guard:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Require a protected ref
+        run: |
+          set -eu
+          if [ "$REF_PROTECTED" = "true" ]; then
+            exit 0
+          fi
+          printf 'release refused: %s is not a protected branch, so build, sign and release would be skipped and the run would still report success. Protect the branch (and require the shipyard check on it) before releasing.\n' "$GITHUB_REF" >&2
+          exit 1
+        env:
+          REF_PROTECTED: ${{ github.ref_protected }}
+
   build:
-    if: github.ref_protected
+    needs: guard
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
