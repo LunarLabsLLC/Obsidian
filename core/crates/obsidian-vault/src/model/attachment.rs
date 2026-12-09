@@ -138,7 +138,7 @@ impl Attachment {
             v: FORMAT_VERSION,
             kind: "attachment-chunk",
             label: ATTACHMENT_LABEL,
-            suite: Suite::One.id(),
+            suite: Suite::Two.id(),
             chunks: self.chunks(),
             attachment: ByteArray::new(self.id.0),
         })
