@@ -35,6 +35,7 @@ use crate::{
 use obsidian_keys::{ItemKey, VaultKey};
 
 const MAX_PLAN_LEN: usize = 128;
+const MAX_ROTATION_BLOB_LEN: usize = 1536;
 pub(crate) const ROTATION_BLOB_INFO: &[u8] = b"obsidian/v1/rotation-blob";
 
 #[derive(Clone, Copy)]
@@ -137,7 +138,7 @@ pub(crate) fn seal_rotation_blob(
         ct: ByteArray::new(sealed.ciphertext),
         enc: ByteArray::new(sealed.encapped),
         epoch,
-        suite: Suite::One.id(),
+        suite: Suite::Two.id(),
         device: ByteArray::new(device.0),
         account: ByteArray::new(account.0),
     }))
@@ -160,11 +161,11 @@ pub(crate) fn open_rotation_blob(
     if sha256(bytes) != expected.blob_hash {
         return Err(VaultError::Tampered);
     }
-    let wire: WireRotationBlob = decode_canonical(bytes, 256)?;
+    let wire: WireRotationBlob = decode_canonical(bytes, MAX_ROTATION_BLOB_LEN)?;
     if wire.v != FORMAT_VERSION {
         return Err(VaultError::UnsupportedVersion);
     }
-    if wire.suite != Suite::One.id() {
+    if wire.suite != Suite::Two.id() {
         return Err(VaultError::UnsupportedSuite);
     }
     let device = DeviceId(wire.device.into_array());
@@ -222,7 +223,9 @@ struct WireRevoke {
 
 fn rotation_blob_aad(account: AccountId, epoch: u64, device: DeviceId) -> Vec<u8> {
     encode(&WireRotationAad {
+        v: FORMAT_VERSION,
         epoch,
+        suite: Suite::Two.id(),
         device: ByteArray::new(device.0),
         account: ByteArray::new(account.0),
     })
@@ -241,7 +244,9 @@ struct WireRotationBlob {
 
 #[derive(Serialize)]
 struct WireRotationAad {
+    v: u64,
     epoch: u64,
+    suite: u64,
     device: ByteArray<ID_LEN>,
     account: ByteArray<ID_LEN>,
 }
@@ -593,8 +598,13 @@ impl VaultStore {
             .is_some_and(|auth| bool::from(auth.as_slice().ct_eq(expected_auth.as_slice())));
         let named = info.id == *recovery_key.recovery_id().as_bytes()
             && info.sign == recovery_key.signing_key().verifying_key()
-            && self.keyring.recovery.map(|recovery| recovery.seal) == Some(public)
-            && self.recovery_public == Some(public)
+            && self
+                .keyring
+                .recovery
+                .as_ref()
+                .map(|recovery| &recovery.seal)
+                == Some(&public)
+            && self.recovery_public.as_ref() == Some(&public)
             && auth_matches;
         if opens && named {
             Ok(())
@@ -751,7 +761,7 @@ impl VaultStore {
                 &[&self.signer],
             )?);
         }
-        let mut recovery_public = self.recovery_public;
+        let mut recovery_public = self.recovery_public.clone();
         let mut recovery_displayed = self.recovery_displayed;
         if let Some(recovery_key) = replacement {
             let public = recovery_key.sealing_key()?.public_key();
@@ -794,7 +804,7 @@ impl VaultStore {
                 },
                 crate::backup::derive_backup_auth(recovery_key),
             )),
-            None => match (self.keyring.recovery, self.keyring.backup_auth()) {
+            None => match (self.keyring.recovery.clone(), self.keyring.backup_auth()) {
                 (Some(recovery), Some(auth)) => Some((recovery, auth)),
                 (None, None) => None,
                 _ => return Err(VaultError::Tampered),
@@ -815,10 +825,10 @@ impl VaultStore {
             );
         }
         let (uek, ask) = keyring.public_keys()?;
-        let blob = match (registry.recovery(), recovery_public) {
-            (Some(info), Some(public)) => Some(RecoveryBlob::seal(
-                &public, account, &info.id, epoch, &next,
-            )?),
+        let blob = match (registry.recovery(), &recovery_public) {
+            (Some(info), Some(public)) => {
+                Some(RecoveryBlob::seal(public, account, &info.id, epoch, &next)?)
+            }
             (None, _) => None,
             (Some(_), None) => return Err(VaultError::Tampered),
         };
@@ -865,7 +875,7 @@ impl VaultStore {
             (&next, epoch),
             EpochRecovery {
                 blob,
-                public: recovery_public,
+                public: recovery_public.clone(),
                 displayed: recovery_displayed,
                 backup_auth: keyring.backup_auth(),
             },
@@ -994,7 +1004,7 @@ impl VaultStore {
             header.registry = registry.head();
             header.epoch = epoch;
             header.rekey = true;
-            header.min_suite = header.min_suite.max(Suite::One.id());
+            header.min_suite = header.min_suite.max(Suite::Two.id());
             header.argon2 = argon2;
             header.vault_key =
                 Some(vault_key.wrap_for_user(account_of(registry.account()), epoch, next)?);
@@ -1072,7 +1082,7 @@ impl VaultStore {
                     WrappedKey::seal_bytes(
                         &wrapping,
                         &WrapContext::RecoveryPublicKey,
-                        &public.to_bytes(),
+                        &sha256(&public.to_bytes()),
                     )?
                     .to_cbor(),
                 ));
@@ -1086,7 +1096,7 @@ impl VaultStore {
                         WrappedKey::seal_bytes(
                             &wrapping,
                             &WrapContext::RecoveryKeyDisplayed,
-                            &public.to_bytes(),
+                            &sha256(&public.to_bytes()),
                         )?
                         .to_cbor(),
                     )
@@ -1158,12 +1168,12 @@ impl VaultStore {
         )?;
         check_account_keys(&registry, &keyring)?;
         let recovery_public = db::slot(connection, RECOVERY_PUBLIC_SLOT)?
-            .map(|slot| open_recovery_public(&self.user_key, &slot))
+            .map(|slot| open_recovery_public(&self.user_key, &keyring, &slot))
             .transpose()?;
         check_recovery(
             &registry,
             &keyring,
-            recovery_public,
+            recovery_public.as_ref(),
             db::slot(connection, RECOVERY_SLOT)?.as_deref(),
             None,
         )?;
@@ -1367,7 +1377,7 @@ mod blob_vectors {
         println!(
             "{}",
             serde_json::to_string_pretty(&serde_json::json!({
-                "description": "Rotation blob: the new User Key HPKE-sealed in base mode (DHKEM(X25519, HKDF-SHA256), HKDF-SHA256, ChaCha20-Poly1305) to a device's DEK, info \"obsidian/v1/rotation-blob\", aad canonical CBOR {epoch, device, account}; the blob is canonical CBOR {v, ct, enc, epoch, suite, device, account} and its SHA-256 is the device's blob_hash in the epoch entry's sealed list. HPKE sealing is randomised, so blob_hex is one fixed seal that must open to user_key_hex",
+                "description": "Rotation blob: the new User Key HPKE-sealed in base mode (X-Wing KEM 0x647a, HKDF-SHA256, ChaCha20-Poly1305) to a device's DEK, info \"obsidian/v1/rotation-blob\", aad canonical CBOR {v, epoch, suite, device, account}; the blob is canonical CBOR {v, ct, enc, epoch, suite, device, account} and its SHA-256 is the device's blob_hash in the epoch entry's sealed list. HPKE sealing is randomised, so blob_hex is one fixed seal that must open to user_key_hex",
                 "confirmed_by": "AAD and blob layout rebuilt by the standard-library CBOR encoder in spec/tools/check_vectors.py; the seal opened to user_key_hex by the RFC 9180 base-mode open in spec/tools/check_signatures.py, built on the Python cryptography package",
                 "dek_seed_hex": hex::encode([0x42; KEY_LEN]),
                 "user_key_hex": hex::encode([0x55; KEY_LEN]),
@@ -1427,7 +1437,7 @@ mod blob_vectors {
             open_rotation_blob(&recipient, &blob, &wrong).err(),
             Some(VaultError::Tampered)
         );
-        let mut wire: WireRotationBlob = decode_canonical(&blob, 256).unwrap();
+        let mut wire: WireRotationBlob = decode_canonical(&blob, MAX_ROTATION_BLOB_LEN).unwrap();
         wire.v = FORMAT_VERSION + 1;
         let changed = encode(&wire);
         wrong.blob_hash = sha256(&changed);
@@ -1436,13 +1446,35 @@ mod blob_vectors {
             Some(VaultError::UnsupportedVersion)
         );
         wire.v = FORMAT_VERSION;
-        wire.suite = Suite::One.id() + 1;
-        let changed = encode(&wire);
-        wrong.blob_hash = sha256(&changed);
-        assert_eq!(
-            open_rotation_blob(&recipient, &changed, &wrong).err(),
-            Some(VaultError::UnsupportedSuite)
-        );
+        for suite in [1, Suite::Two.id() + 1] {
+            wire.suite = suite;
+            let changed = encode(&wire);
+            wrong.blob_hash = sha256(&changed);
+            assert_eq!(
+                open_rotation_blob(&recipient, &changed, &wrong).err(),
+                Some(VaultError::UnsupportedSuite)
+            );
+        }
+        let classical_aad = encode(&WireRotationAad {
+            v: FORMAT_VERSION,
+            epoch,
+            suite: 1,
+            device: ByteArray::new(device.0),
+            account: ByteArray::new(account.0),
+        });
+        let sealed = seal_key(
+            &recipient.public_key(),
+            ROTATION_BLOB_INFO,
+            &classical_aad,
+            &user_key,
+        )
+        .unwrap();
+        wire.suite = Suite::Two.id();
+        wire.ct = ByteArray::new(sealed.ciphertext);
+        wire.enc = ByteArray::new(sealed.encapped);
+        let relabelled = encode(&wire);
+        wrong.blob_hash = sha256(&relabelled);
+        assert!(open_rotation_blob(&recipient, &relabelled, &wrong).is_err());
     }
 }
 
@@ -1908,7 +1940,10 @@ mod tests {
                 (0..=last_epoch)
                     .filter_map(move |epoch| Keyring::open(user_key, account, epoch, &keyring).ok())
             })
-            .filter_map(|ring| Some((ring.recovery?.seal, ring.backup_auth()?)))
+            .filter_map(|ring| {
+                let auth = ring.backup_auth()?;
+                Some((ring.recovery?.seal, auth))
+            })
             .collect()
     }
 

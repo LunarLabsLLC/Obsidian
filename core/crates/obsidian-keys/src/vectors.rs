@@ -77,7 +77,7 @@ fn build() -> [(&'static str, Value); 5] {
         "pin_after_rotation_hex": hex::encode(Pin::trust_on_first_use(&first).unwrap().0.check(std::slice::from_ref(&rotated)).unwrap().0.to_cbor()),
     });
     let identities = json!({
-        "description": "Identity keys: UEK is X25519 from its 32-byte seed, ASK is Ed25519 from its 32-byte seed. Fingerprint = SHA-256 of canonical CBOR {ask, uek}. The safety number reads the first 30 fingerprint bytes as six big-endian 40-bit integers, each modulo 100000, printed as five digits and joined by spaces.",
+        "description": "Identity keys: UEK is the 1216-byte X-Wing public key from its 32-byte seed, ASK is Ed25519 from its 32-byte seed. Fingerprint = SHA-256 of canonical CBOR {v, ask, uek, suite, sig_alg} with v 1, suite 2 and sig_alg 1 (Ed25519). The safety number reads the first 30 fingerprint bytes as six big-endian 40-bit integers, each modulo 100000, printed as five digits and joined by spaces.",
         "alice": identity_json(0x21, ALICE),
         "bob": identity_json(0x31, BOB),
     });
@@ -119,7 +119,7 @@ fn build() -> [(&'static str, Value); 5] {
         .1;
     let grant = ShareGrant::seal(&vault_key(), Role::Edit, ALICE, &alice, &bob_verified).unwrap();
     let share = json!({
-        "description": "Share grant from alice to bob. HPKE base mode (DHKEM X25519 HKDF-SHA256, HKDF-SHA256, ChaCha20-Poly1305) seals the vault key to bob's UEK with info = label and the canonical CBOR aad. sig is Ed25519 by alice's ASK over label || body, where body is the grant without sig. HPKE output is randomised, so this file pins one sealed grant.",
+        "description": "Share grant from alice to bob. HPKE base mode (X-Wing KEM 0x647a, HKDF-SHA256, ChaCha20-Poly1305) seals the vault key to bob's UEK with info = label and the canonical CBOR aad. sig is Ed25519 by alice's ASK over label || body, where body is the grant without sig. HPKE output is randomised, so this file pins one sealed grant.",
         "label": SHARE_LABEL,
         "role": "edit",
         "vault_id_hex": hex::encode(VAULT.0),

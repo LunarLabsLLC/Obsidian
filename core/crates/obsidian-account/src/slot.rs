@@ -14,7 +14,7 @@ use crate::{ACCOUNT_ID_LEN, AccountError, AccountId, ExportKey, SecretKey};
 pub const SLOT_LABEL: &str = "obsidian/v1/account-slot";
 pub const SLOT_VERSION: u64 = 1;
 
-const MAX_SLOT_LEN: usize = 256;
+const MAX_SLOT_LEN: usize = 1536;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SlotKind {
@@ -39,21 +39,21 @@ impl SlotKind {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RootKeySlot {
     account: AccountId,
     epoch: u64,
     sealed: Sealed,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 enum Sealed {
     Wrapped {
         lock: Lock,
         nonce: Nonce,
         ciphertext: [u8; WRAPPED_KEY_LEN],
     },
-    Recovery(SealedKey),
+    Recovery(Box<SealedKey>),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -144,7 +144,7 @@ impl RootKeySlot {
         Ok(Self {
             account,
             epoch,
-            sealed: Sealed::Recovery(sealed),
+            sealed: Sealed::Recovery(Box::new(sealed)),
         })
     }
 
@@ -285,7 +285,7 @@ impl RootKeySlot {
             salt: None,
             epoch: self.epoch,
             nonce: None,
-            suite: Suite::One.id(),
+            suite: Suite::Two.id(),
             argon2: None,
             account: ByteArray::new(self.account.0),
         };
@@ -302,7 +302,7 @@ impl RootKeySlot {
                     wire.argon2 = Some(profile.name().to_owned());
                 }
             }
-            Sealed::Recovery(sealed) => {
+            Sealed::Recovery(ref sealed) => {
                 wire.ct = ByteArray::new(sealed.ciphertext);
                 wire.enc = Some(ByteArray::new(sealed.encapped));
             }
@@ -338,10 +338,10 @@ impl RootKeySlot {
                 wrapped(Lock::LocalPassword { salt, profile }, nonce)
             }
             (Some(SlotKind::Recovery), None, Some(enc), None, None) => {
-                Sealed::Recovery(SealedKey {
+                Sealed::Recovery(Box::new(SealedKey {
                     encapped: enc.into_array(),
                     ciphertext,
-                })
+                }))
             }
             _ => return Err(AccountError::Malformed),
         };
@@ -370,7 +370,7 @@ pub(crate) fn aad(
         salt: argon2.map(|(salt, _)| ByteArray::new(salt)),
         epoch,
         label: SLOT_LABEL,
-        suite: Suite::One.id(),
+        suite: Suite::Two.id(),
         argon2: argon2.map(|(_, profile)| profile.name()),
         account: ByteArray::new(account.0),
         recovery_id: recovery_id.map(|id| ByteArray::new(*id.as_bytes())),

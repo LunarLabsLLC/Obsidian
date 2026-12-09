@@ -2,7 +2,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use obsidian_crypto::{
     KEY_LEN, NONCE_LEN, Nonce, PUBLIC_KEY_LEN, SEALING_PUBLIC_KEY_LEN, SIGNATURE_LEN,
-    SealingPublicKey, Signature, SigningKey, TAG_LEN, VerifyingKey, sha256,
+    SealingPublicKey, Signature, SignatureAlgorithm, SigningKey, Suite, TAG_LEN, VerifyingKey,
+    sha256,
 };
 use serde::{Deserialize, Serialize};
 use serde_bytes::{ByteArray, ByteBuf};
@@ -158,7 +159,9 @@ impl EntryKind {
             } => {
                 wire.device = Some(ByteArray::new(device.0));
                 wire.dsk_pub = Some(ByteArray::new(key.to_bytes()));
-                wire.dek_pub = encryption.map(|key| ByteArray::new(key.to_bytes()));
+                wire.dek_pub = encryption
+                    .as_ref()
+                    .map(|key| ByteArray::new(key.to_bytes()));
                 wire.personal = Some(ByteArray::new(personal.0));
                 wire.server = Some(server.clone());
                 wire.recovery = recovery.as_deref().map(WireRecovery::from_info);
@@ -171,7 +174,9 @@ impl EntryKind {
             } => {
                 wire.device = Some(ByteArray::new(device.0));
                 wire.dsk_pub = Some(ByteArray::new(key.to_bytes()));
-                wire.dek_pub = encryption.map(|key| ByteArray::new(key.to_bytes()));
+                wire.dek_pub = encryption
+                    .as_ref()
+                    .map(|key| ByteArray::new(key.to_bytes()));
                 wire.via = Some(via.name().to_owned());
             }
             Self::RevokeDevice { device, last } => {
@@ -342,8 +347,10 @@ impl Entry {
             prev: ByteArray::new(prev),
             kind: kind.name().to_owned(),
             epoch,
+            suite: Suite::Two.id(),
             signer: WireSigner::from_signer(signer),
             account: ByteArray::new(account.0),
+            sig_alg: SignatureAlgorithm::Ed25519.id(),
         });
         let signatures = keys
             .iter()
@@ -368,6 +375,8 @@ impl Entry {
         if wire.v != REGISTRY_VERSION {
             return Err(VaultError::UnsupportedVersion);
         }
+        Suite::from_id(wire.suite).ok_or(VaultError::UnsupportedSuite)?;
+        SignatureAlgorithm::from_id(wire.sig_alg).ok_or(VaultError::UnsupportedSuite)?;
         if signed.sigs.is_empty() || signed.sigs.len() > 2 {
             return Err(VaultError::Malformed);
         }
@@ -520,7 +529,7 @@ impl Registry {
                 *device,
                 DeviceRecord {
                     key: *key,
-                    encryption: *encryption,
+                    encryption: encryption.clone(),
                     via: None,
                     added: 0,
                     removed: None,
@@ -734,7 +743,7 @@ impl Registry {
                     *device,
                     DeviceRecord {
                         key: *key,
-                        encryption: *encryption,
+                        encryption: encryption.clone(),
                         via: Some(*via),
                         added: entry.seq,
                         removed: None,
@@ -785,7 +794,7 @@ impl Registry {
                 }
                 self.keyring = Some(keyring.clone());
                 self.user_key = Some(*user_key);
-                self.uek = Some(*uek);
+                self.uek = Some(uek.clone());
                 self.ask = Some(*ask);
                 self.epoch = entry.epoch;
             }
@@ -865,7 +874,7 @@ impl Registry {
         self.devices
             .get(&device)
             .filter(|record| record.removed.is_none())
-            .and_then(|record| record.encryption)
+            .and_then(|record| record.encryption.clone())
     }
 
     pub(crate) fn epoch(&self) -> u64 {
@@ -889,7 +898,7 @@ impl Registry {
     }
 
     pub(crate) fn account_keys(&self) -> Option<(SealingPublicKey, VerifyingKey)> {
-        self.uek.zip(self.ask)
+        self.uek.clone().zip(self.ask)
     }
 
     pub(crate) fn vaults(&self) -> &BTreeMap<VaultId, VaultKind> {
@@ -1111,8 +1120,10 @@ struct WireBody {
     #[serde(rename = "type")]
     kind: String,
     epoch: u64,
+    suite: u64,
     signer: WireSigner,
     account: ByteArray<ID_LEN>,
+    sig_alg: u64,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -1542,8 +1553,10 @@ mod tests {
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn raw_entry(
         version: u64,
+        (suite, sig_alg): (u64, u64),
         seq: u64,
         prev: Hash,
         kind: &str,
@@ -1558,8 +1571,10 @@ mod tests {
             prev: ByteArray::new(prev),
             kind: kind.to_owned(),
             epoch: 0,
+            suite,
             signer: WireSigner::from_signer(signer),
             account: ByteArray::new(ACCOUNT.0),
+            sig_alg,
         });
         encode(&WireEntry {
             sigs: vec![ByteArray::new(key.sign(&signed_message(&body)).to_bytes())],
@@ -1928,6 +1943,7 @@ mod tests {
         let epoch_raw = |fields| {
             raw_entry(
                 REGISTRY_VERSION,
+                (Suite::Two.id(), SignatureAlgorithm::Ed25519.id()),
                 5,
                 entries[4].1.hash(),
                 "epoch",
@@ -1937,6 +1953,51 @@ mod tests {
             )
         };
         rows.extend([
+            (
+                "a classical suite 1 entry",
+                5,
+                raw_entry(
+                    REGISTRY_VERSION,
+                    (1, SignatureAlgorithm::Ed25519.id()),
+                    5,
+                    entries[4].1.hash(),
+                    "epoch",
+                    epoch_fields(),
+                    Signer::Device(SECOND),
+                    &keys.second,
+                ),
+                "unsupported_suite",
+            ),
+            (
+                "a future suite 3 entry",
+                5,
+                raw_entry(
+                    REGISTRY_VERSION,
+                    (3, SignatureAlgorithm::Ed25519.id()),
+                    5,
+                    entries[4].1.hash(),
+                    "epoch",
+                    epoch_fields(),
+                    Signer::Device(SECOND),
+                    &keys.second,
+                ),
+                "unsupported_suite",
+            ),
+            (
+                "an entry with an unknown signature algorithm",
+                5,
+                raw_entry(
+                    REGISTRY_VERSION,
+                    (Suite::Two.id(), 2),
+                    5,
+                    entries[4].1.hash(),
+                    "epoch",
+                    epoch_fields(),
+                    Signer::Device(SECOND),
+                    &keys.second,
+                ),
+                "unsupported_suite",
+            ),
             (
                 "an epoch entry without uek_pub",
                 5,
@@ -1987,6 +2048,7 @@ mod tests {
             5,
             raw_entry(
                 REGISTRY_VERSION,
+                (Suite::Two.id(), SignatureAlgorithm::Ed25519.id()),
                 5,
                 entries[4].1.hash(),
                 "replace-device",
@@ -2005,6 +2067,7 @@ mod tests {
             5,
             raw_entry(
                 REGISTRY_VERSION,
+                (Suite::Two.id(), SignatureAlgorithm::Ed25519.id()),
                 5,
                 entries[4].1.hash(),
                 "add-device",
@@ -2024,6 +2087,7 @@ mod tests {
             5,
             raw_entry(
                 REGISTRY_VERSION + 1,
+                (Suite::Two.id(), SignatureAlgorithm::Ed25519.id()),
                 5,
                 entries[4].1.hash(),
                 "vault-delete",
@@ -2115,8 +2179,8 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         json!({
-            "description": "Account registry entries, version 3: deterministic CBOR {body: bstr(entry_body), sigs: [ed25519]}; entry_body is {v, seq, body, prev, type, epoch, signer, account}; prev is SHA-256 of the previous entry_body; each signature covers \"obsidian/v1/registry-entry\" || entry_body. Genesis and add-device carry dek_pub (X25519) and are never self-signed. replace-device is always co-signed by the device it retires. An epoch entry carries uk_id, uek_pub (X25519), ask_pub (Ed25519), keyring and sealed, the blob hash for every device active after the entry other than its signer, sorted by device id. set-recovery always names a key, and vault-add only adds personal vaults. A server entry, signed by an active device, pins {url, receipt_key} once",
-            "confirmed_by": "SHA-256 of each body, every Ed25519 signature and every Ed25519 and X25519 public key from its seed checked with the Python cryptography package; every body and entry rebuilt from field values by the standard-library CBOR encoder in spec/tools/check_vectors.py, which takes the public keys, the recovery id and the signatures from this file",
+            "description": "Account registry entries, version 3: deterministic CBOR {body: bstr(entry_body), sigs: [ed25519]}; entry_body is {v, seq, body, prev, type, epoch, signer, account}; prev is SHA-256 of the previous entry_body; each signature covers \"obsidian/v1/registry-entry\" || entry_body. Genesis and add-device carry dek_pub (X-Wing, 1216 bytes) and are never self-signed. replace-device is always co-signed by the device it retires. An epoch entry carries uk_id, uek_pub (X-Wing, 1216 bytes), ask_pub (Ed25519), keyring and sealed, the blob hash for every device active after the entry other than its signer, sorted by device id. set-recovery always names a key, and vault-add only adds personal vaults. A server entry, signed by an active device, pins {url, receipt_key} once",
+            "confirmed_by": "SHA-256 of each body, every Ed25519 signature and every Ed25519 and X-Wing public key from its seed checked with the Python cryptography package; every body and entry rebuilt from field values by the standard-library CBOR encoder in spec/tools/check_vectors.py, which takes the public keys, the recovery id and the signatures from this file",
             "keys": {
                 "first": {"seed_hex": hex::encode([1u8; KEY_LEN]), "public_hex": key(&keys.first), "dek_seed_hex": hex::encode([0x41u8; KEY_LEN]), "dek_public_hex": hex::encode(dek(0x41).to_bytes())},
                 "second": {"seed_hex": hex::encode([2u8; KEY_LEN]), "public_hex": key(&keys.second), "dek_seed_hex": hex::encode([0x42u8; KEY_LEN]), "dek_public_hex": hex::encode(dek(0x42).to_bytes())},

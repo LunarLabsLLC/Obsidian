@@ -79,7 +79,7 @@ pub(crate) fn seal_pending_identity(
                 .map_err(|_| VaultError::InvalidField)?,
         ),
         nonce: ByteArray::new(*nonce.as_bytes()),
-        suite: Suite::One.id(),
+        suite: Suite::Two.id(),
         device: ByteArray::new(identity.device.0),
         entries: entries.iter().cloned().map(ByteBuf::from).collect(),
     }))
@@ -381,7 +381,7 @@ mod tests {
 
     fn render() -> Value {
         json!({
-            "description": "Pending identity rotation slot: deterministic CBOR {v, ct, nonce, suite, device, entries}; ct is XChaCha20-Poly1305 of the fresh device signing seed || device encryption (X25519) seed under HKDF-SHA-256(user key, \"obsidian/v1/key-wrap\"); entries are the signed add-device and replace-device registry entries in order; aad is the deterministic CBOR map {v, kind: \"pending-identity\", label: \"obsidian/v1/pending-identity\", store, suite, device, account}. Local only, never sent to a server",
+            "description": "Pending identity rotation slot: deterministic CBOR {v, ct, nonce, suite, device, entries}; ct is XChaCha20-Poly1305 of the fresh device signing seed || device encryption (X-Wing) seed under HKDF-SHA-256(user key, \"obsidian/v1/key-wrap\"); entries are the signed add-device and replace-device registry entries in order; aad is the deterministic CBOR map {v, kind: \"pending-identity\", label: \"obsidian/v1/pending-identity\", store, suite, device, account}. Local only, never sent to a server",
             "confirmed_by": "aad and structure rebuilt by the standard library in spec/tools/check_vectors.py; ciphertext produced by the Rust core only",
             "user_key_hex": hex::encode([0x80u8; KEY_LEN]),
             "signing_public_hex": hex::encode(identity().signer.verifying_key().to_bytes()),

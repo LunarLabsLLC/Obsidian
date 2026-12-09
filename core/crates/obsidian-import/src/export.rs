@@ -133,7 +133,7 @@ fn seal(
         ct: ByteBuf::from(ciphertext),
         salt: ByteArray::new(salt),
         nonce: ByteArray::new(*nonce.as_bytes()),
-        suite: Suite::One.id(),
+        suite: Suite::Two.id(),
         argon2: PROFILE.name().to_owned(),
         created,
     });
@@ -200,7 +200,7 @@ fn header(salt: &[u8], argon2: &str, created: u64) -> Vec<u8> {
         v: EXPORT_VERSION,
         salt: Bytes::new(salt),
         label: EXPORT_LABEL,
-        suite: Suite::One.id(),
+        suite: Suite::Two.id(),
         argon2,
         created,
     })

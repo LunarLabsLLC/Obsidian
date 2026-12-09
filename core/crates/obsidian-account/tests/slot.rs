@@ -2,7 +2,7 @@ use ciborium::Value;
 use obsidian_account::{
     AccountError, AccountId, EXPORT_KEY_LEN, ExportKey, RootKeySlot, SecretKey, SlotKind,
 };
-use obsidian_crypto::{Argon2Profile, RecoveryKey, SymmetricKey};
+use obsidian_crypto::{Argon2Profile, ENCAPPED_KEY_LEN, RecoveryKey, SymmetricKey};
 use proptest::prelude::*;
 
 const ACCOUNT: AccountId = AccountId([0x0a; 16]);
@@ -191,7 +191,7 @@ fn tampering_with_any_bound_field_fails_to_open() {
     }
     let tampered = RootKeySlot::from_cbor(&edit(
         &recovery_slot(),
-        set("enc", Value::Bytes([9u8; 32].to_vec())),
+        set("enc", Value::Bytes([9u8; ENCAPPED_KEY_LEN].to_vec())),
     ))
     .unwrap();
     assert_eq!(
@@ -232,8 +232,13 @@ fn malformed_encodings_are_rejected_before_any_decryption() {
             AccountError::UnsupportedVersion,
         ),
         (
-            "suite 2",
-            edit(&server, set("suite", Value::Integer(2.into()))),
+            "suite 1",
+            edit(&server, set("suite", Value::Integer(1.into()))),
+            AccountError::UnsupportedSuite,
+        ),
+        (
+            "suite 3",
+            edit(&server, set("suite", Value::Integer(3.into()))),
             AccountError::UnsupportedSuite,
         ),
         (
@@ -303,7 +308,7 @@ fn malformed_encodings_are_rejected_before_any_decryption() {
             [server.to_cbor(), vec![0]].concat(),
             AccountError::NonCanonical,
         ),
-        ("oversized", vec![0; 257], AccountError::TooLarge),
+        ("oversized", vec![0; 1537], AccountError::TooLarge),
         ("empty", Vec::new(), AccountError::Malformed),
     ];
     for (name, bytes, error) in cases {

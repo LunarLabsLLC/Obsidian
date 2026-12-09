@@ -8,6 +8,7 @@ from pathlib import Path
 
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
+from cryptography.hazmat.primitives.asymmetric.mlkem import MLKEM768PrivateKey, MLKEM768PublicKey
 from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey, X25519PublicKey
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms
 from cryptography.hazmat.primitives.ciphers.aead import ChaCha20Poly1305
@@ -15,6 +16,7 @@ from cryptography.hazmat.primitives.kdf.argon2 import Argon2id
 
 TOOLS = Path(__file__).resolve().parent
 VECTORS = TOOLS.parent / "vectors" / "vault"
+CRYPTO_VECTORS = TOOLS.parent / "vectors" / "crypto"
 spec = importlib.util.spec_from_file_location("check_vectors", TOOLS / "check_vectors.py")
 check_vectors = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(check_vectors)
@@ -52,8 +54,8 @@ def check_registry():
     for name, byte in (("first", 0x11), ("second", 0x22), ("third", 0x33), ("fourth", 0x44)):
         signing = Ed25519PrivateKey.from_private_bytes(bytes.fromhex(keys[name]["seed_hex"]))
         expect(f"registry: {name} public key", raw(signing.public_key()).hex() == keys[name]["public_hex"])
-        dek = X25519PrivateKey.from_private_bytes(bytes.fromhex(keys[name]["dek_seed_hex"]))
-        expect(f"registry: {name} dek", raw(dek.public_key()).hex() == keys[name]["dek_public_hex"])
+        dek = XWing(bytes.fromhex(keys[name]["dek_seed_hex"]))
+        expect(f"registry: {name} dek", dek.public.hex() == keys[name]["dek_public_hex"])
         devices[bytes([byte] * 16)] = raw(signing.public_key())
     recoveries = {}
     for name in ("recovery", "next_recovery"):
@@ -61,8 +63,8 @@ def check_registry():
         public = raw(Ed25519PrivateKey.from_private_bytes(subkey(recovery_key, b"obsidian/v1/recovery-sign")).public_key())
         expect(f"registry: {name} public key", public.hex() == keys[name]["public_hex"])
         recoveries[bytes.fromhex(keys[name]["recovery_id_hex"])] = public
-    uek = X25519PrivateKey.from_private_bytes(bytes.fromhex(keys["uek"]["seed_hex"]))
-    expect("registry: uek public key", raw(uek.public_key()).hex() == keys["uek"]["public_hex"])
+    uek = XWing(bytes.fromhex(keys["uek"]["seed_hex"]))
+    expect("registry: uek public key", uek.public.hex() == keys["uek"]["public_hex"])
     ask = Ed25519PrivateKey.from_private_bytes(bytes.fromhex(keys["ask"]["seed_hex"]))
     expect("registry: ask public key", raw(ask.public_key()).hex() == keys["ask"]["public_hex"])
     receipt = Ed25519PrivateKey.from_private_bytes(bytes.fromhex(keys["receipt"]["seed_hex"]))
@@ -153,32 +155,145 @@ def labeled_expand(prk, label, info, length, suite):
 def check_recovery_blob():
     vectors = json.loads((VECTORS / "recovery-blob.json").read_text())
     recovery_key = bytes.fromhex(vectors["recovery_key_hex"])
-    seal = X25519PrivateKey.from_private_bytes(subkey(recovery_key, b"obsidian/v1/recovery-seal"))
+    seal = XWing(subkey(recovery_key, b"obsidian/v1/recovery-seal"))
     expect("recovery blob: opens to the user key", hpke_open(seal, vectors) == vectors["user_key_hex"])
+
+
+def check_backup_recovery_slot():
+    vectors = json.loads((VECTORS / "backup.json").read_text())
+    recovery_key = check_vectors.decode_recovery_key(vectors["recovery_key"])
+    seal = XWing(subkey(recovery_key, b"obsidian/v1/recovery-seal"))
+    aad = check_vectors.encode(["obsidian/v1/backup", 1, 2, vectors["created"]])
+    for name in ("backup_hex", "recovery_only_backup_hex"):
+        slot = decode(bytes.fromhex(vectors[name]))["recovery"]
+        opened = hpke_open_sealed(seal, slot["enc"], slot["ct"], b"obsidian/v1/backup-recovery-seal", aad)
+        expect(f"backup: {name}: recovery slot opens to the backup key", opened == vectors["backup_key_hex"])
 
 
 def check_rotation_blob():
     vectors = json.loads((VECTORS / "rotation-blob.json").read_text())
-    dek = X25519PrivateKey.from_private_bytes(bytes.fromhex(vectors["dek_seed_hex"]))
+    dek = XWing(bytes.fromhex(vectors["dek_seed_hex"]))
     expect("rotation blob: opens to the user key", hpke_open(dek, vectors) == vectors["user_key_hex"])
+
+
+XWING_LABEL = b"\\.//^\\"
+XWING_KEM = b"KEM" + (0x647A).to_bytes(2, "big")
+XWING_SUITE = b"HPKE" + (0x647A).to_bytes(2, "big") + (0x0001).to_bytes(2, "big") + (0x0003).to_bytes(2, "big")
+XWING_ENC_LEN = 1120
+MLKEM_CT_LEN = 1088
+
+
+class XWing:
+    def __init__(self, seed):
+        expanded = hashlib.shake_256(seed).digest(96)
+        self.mlkem = MLKEM768PrivateKey.from_seed_bytes(expanded[:64])
+        self.x25519 = X25519PrivateKey.from_private_bytes(expanded[64:])
+        self.pk_x = raw(self.x25519.public_key())
+        self.public = self.mlkem.public_key().public_bytes_raw() + self.pk_x
+
+    def decapsulate(self, enc):
+        if len(enc) != XWING_ENC_LEN:
+            return None
+        ct_x = enc[MLKEM_CT_LEN:]
+        try:
+            ss_x = self.x25519.exchange(X25519PublicKey.from_public_bytes(ct_x))
+        except ValueError:
+            return None
+        ss_m = self.mlkem.decapsulate(enc[:MLKEM_CT_LEN])
+        return hashlib.sha3_256(ss_m + ss_x + ct_x + self.pk_x + XWING_LABEL).digest()
+
+
+def xwing_derive_seed(ikm):
+    label = b"DeriveKeyPair"
+    return hashlib.shake_256(ikm + b"HPKE-v1" + XWING_KEM + len(label).to_bytes(2, "big") + label
+                             + (32).to_bytes(2, "big")).digest(32)
+
+
+def hpke_schedule(secret, info):
+    context = (bytes([0]) + labeled_extract(b"", b"psk_id_hash", b"", XWING_SUITE)
+               + labeled_extract(b"", b"info_hash", info, XWING_SUITE))
+    schedule = labeled_extract(secret, b"secret", b"", XWING_SUITE)
+    return (labeled_expand(schedule, b"key", context, 32, XWING_SUITE),
+            labeled_expand(schedule, b"base_nonce", context, 12, XWING_SUITE))
+
+
+def hpke_open_sealed(seal, enc, ct, info, aad):
+    secret = seal.decapsulate(enc)
+    if secret is None:
+        return ""
+    key, nonce = hpke_schedule(secret, info)
+    try:
+        return ChaCha20Poly1305(key).decrypt(nonce, ct, aad).hex()
+    except Exception:
+        return ""
 
 
 def hpke_open_raw(seal, blob_hex, info, aad_hex):
     blob = decode(bytes.fromhex(blob_hex))
-    kem = b"KEM" + (0x0020).to_bytes(2, "big")
-    suite = b"HPKE" + (0x0020).to_bytes(2, "big") + (0x0001).to_bytes(2, "big") + (0x0003).to_bytes(2, "big")
-    shared = seal.exchange(X25519PublicKey.from_public_bytes(blob["enc"]))
-    eae = labeled_extract(b"", b"eae_prk", shared, kem)
-    secret = labeled_expand(eae, b"shared_secret", blob["enc"] + raw(seal.public_key()), 32, kem)
-    context = (bytes([0]) + labeled_extract(b"", b"psk_id_hash", b"", suite)
-               + labeled_extract(b"", b"info_hash", info.encode(), suite))
-    schedule = labeled_extract(secret, b"secret", b"", suite)
-    key = labeled_expand(schedule, b"key", context, 32, suite)
-    nonce = labeled_expand(schedule, b"base_nonce", context, 12, suite)
+    return hpke_open_sealed(seal, blob["enc"], blob["ct"], info.encode(), bytes.fromhex(aad_hex))
+
+
+def check_post_quantum():
+    case = json.loads((CRYPTO_VECTORS / "hpke-xwing.json").read_text())["case"]
+    expect("hpke x-wing: suite", (case["kem_id"], case["kdf_id"], case["aead_id"], case["mode"]) == (0x647A, 1, 3, 0))
+    seed = xwing_derive_seed(bytes.fromhex(case["ikmR"]))
+    expect("hpke x-wing: derived private key", seed.hex() == case["skRm"])
+    recipient = XWing(seed)
+    expect("hpke x-wing: derived public key", recipient.public.hex() == case["pkRm"])
+    secret = recipient.decapsulate(bytes.fromhex(case["enc"]))
+    expect("hpke x-wing: shared secret", secret is not None and secret.hex() == case["shared_secret"])
+    key, nonce = hpke_schedule(secret or b"", bytes.fromhex(case["info"]))
+    expect("hpke x-wing: key schedule", (key.hex(), nonce.hex()) == (case["key"], case["base_nonce"]))
+    for seq, encryption in enumerate(case["encryptions"]):
+        seq_nonce = bytes(a ^ b for a, b in zip(nonce, seq.to_bytes(12, "big")))
+        try:
+            opened = ChaCha20Poly1305(key).decrypt(seq_nonce, bytes.fromhex(encryption["ct"]), bytes.fromhex(encryption["aad"]))
+        except Exception:
+            opened = b""
+        expect(f"hpke x-wing: encryption {seq}", opened.hex() == encryption["pt"])
+    for index, case in enumerate(json.loads((CRYPTO_VECTORS / "xwing.json").read_text())["cases"]):
+        recipient = XWing(bytes.fromhex(case["sk"]))
+        expect(f"x-wing {index}: public key", recipient.public.hex() == case["pk"])
+        secret = recipient.decapsulate(bytes.fromhex(case["ct"]))
+        expect(f"x-wing {index}: shared secret", secret is not None and secret.hex() == case["ss"])
+    sealing = json.loads((CRYPTO_VECTORS / "sealing.json").read_text())
+    for case in sealing["keys"]:
+        expect(f"sealing: public key of {case['seed_hex'][:8]}",
+               XWing(bytes.fromhex(case["seed_hex"])).public.hex() == case["public_hex"])
+    seal = sealing["seal"]
+    recipient = XWing(bytes.fromhex(seal["seed_hex"]))
+    enc, ct, aad = bytes.fromhex(seal["enc_hex"]), bytes.fromhex(seal["ct_hex"]), bytes.fromhex(seal["aad_hex"])
+    expect("sealing: seal opens", hpke_open_sealed(recipient, enc, ct, seal["info"].encode(), aad) == seal["plaintext_hex"])
+    for index in (0, MLKEM_CT_LEN - 1, MLKEM_CT_LEN, XWING_ENC_LEN - 1):
+        tampered = bytearray(enc)
+        tampered[index] ^= 1
+        expect(f"sealing: tampered encapsulated key byte {index} refused",
+               hpke_open_sealed(recipient, bytes(tampered), ct, seal["info"].encode(), aad) == "")
+    expect("sealing: all-zero x25519 share refused",
+           recipient.decapsulate(enc[:MLKEM_CT_LEN] + bytes(32)) is None)
+    recovery = json.loads((CRYPTO_VECTORS / "recovery-key.json").read_text())
+    expect("recovery key: sealing public key",
+           XWing(subkey(bytes.fromhex(recovery["key_hex"]), b"obsidian/v1/recovery-seal")).public.hex()
+           == recovery["recovery_sealing_public_key_hex"])
+    mlkem = json.loads((CRYPTO_VECTORS / "ml-kem-768.json").read_text())
+    expect("ml-kem-768: keygen cases", len(mlkem["keygen"]) == 25)
+    for index, case in enumerate(mlkem["keygen"]):
+        key = MLKEM768PrivateKey.from_seed_bytes(bytes.fromhex(case["d"] + case["z"]))
+        expect(f"ml-kem-768: keygen {index}", key.public_key().public_bytes_raw() == bytes.fromhex(case["ek"]))
+    expect("ml-kem-768: encapsulation key check cases", len(mlkem["encapsulationKeyCheck"]) == 10)
+    for case in mlkem["encapsulationKeyCheck"]:
+        expect(f"ml-kem-768: encapsulation key check {case['tcId']}",
+               mlkem_public_key_accepted(case["ek"]) == case["testPassed"])
+    for case in mlkem["encapsulation"]:
+        expect(f"ml-kem-768: encapsulation key {case['tcId']} accepted", mlkem_public_key_accepted(case["ek"]))
+
+
+def mlkem_public_key_accepted(ek_hex):
     try:
-        return ChaCha20Poly1305(key).decrypt(nonce, blob["ct"], bytes.fromhex(aad_hex)).hex()
-    except Exception:
-        return ""
+        MLKEM768PublicKey.from_public_bytes(bytes.fromhex(ek_hex))
+    except ValueError:
+        return False
+    return True
 
 
 def hpke_open(seal, vectors):
@@ -237,12 +352,12 @@ def check_sync_recovery_proof():
 def check_sync_pairing():
     vectors = json.loads((SYNC_VECTORS / "pairing.json").read_text())
     keys = vectors["keys"]
-    dek = X25519PrivateKey.from_private_bytes(bytes.fromhex(keys["dek"]["seed_hex"]))
-    other_dek = X25519PrivateKey.from_private_bytes(bytes.fromhex(keys["other_dek"]["seed_hex"]))
+    dek = XWing(bytes.fromhex(keys["dek"]["seed_hex"]))
+    other_dek = XWing(bytes.fromhex(keys["other_dek"]["seed_hex"]))
     dsk = Ed25519PrivateKey.from_private_bytes(bytes.fromhex(keys["dsk"]["seed_hex"]))
     receipt = Ed25519PrivateKey.from_private_bytes(bytes.fromhex(keys["receipt"]["seed_hex"]))
-    expect("sync pairing: dek public key", raw(dek.public_key()).hex() == keys["dek"]["public_hex"])
-    expect("sync pairing: other_dek public key", raw(other_dek.public_key()).hex() == keys["other_dek"]["public_hex"])
+    expect("sync pairing: dek public key", dek.public.hex() == keys["dek"]["public_hex"])
+    expect("sync pairing: other_dek public key", other_dek.public.hex() == keys["other_dek"]["public_hex"])
     expect("sync pairing: dsk public key", raw(dsk.public_key()).hex() == keys["dsk"]["public_hex"])
     expect("sync pairing: receipt public key", raw(receipt.public_key()).hex() == keys["receipt"]["public_hex"])
 
@@ -421,9 +536,9 @@ def check_keys():
     identities = load_keys("identity.json")
     for name in ("alice", "bob"):
         keys = identities[name]
-        uek = X25519PrivateKey.from_private_bytes(bytes.fromhex(keys["uek_seed_hex"]))
+        uek = XWing(bytes.fromhex(keys["uek_seed_hex"]))
         ask = Ed25519PrivateKey.from_private_bytes(bytes.fromhex(keys["ask_seed_hex"]))
-        expect(f"keys identity: {name}: uek", raw(uek.public_key()).hex() == keys["uek_pub_hex"])
+        expect(f"keys identity: {name}: uek", uek.public.hex() == keys["uek_pub_hex"])
         expect(f"keys identity: {name}: ask", raw(ask.public_key()).hex() == keys["ask_pub_hex"])
     directory = load_keys("directory.json")
     first, rotated = directory["first"], directory["rotated"]
@@ -442,10 +557,10 @@ def check_keys():
     expect("keys share: signature by the sender",
            verifies(bytes.fromhex(identities["alice"]["ask_pub_hex"]), grant["sig"],
                     share["label"].encode() + bytes.fromhex(share["body_hex"])))
-    bob = X25519PrivateKey.from_private_bytes(bytes.fromhex(identities["bob"]["uek_seed_hex"]))
+    bob = XWing(bytes.fromhex(identities["bob"]["uek_seed_hex"]))
     expect("keys share: HPKE opens to the vault key",
            hpke_open_raw(bob, share["grant_hex"], share["label"], share["aad_hex"]) == share["vault_key_hex"])
-    alice = X25519PrivateKey.from_private_bytes(bytes.fromhex(identities["alice"]["uek_seed_hex"]))
+    alice = XWing(bytes.fromhex(identities["alice"]["uek_seed_hex"]))
     expect("keys share: HPKE refuses another recipient",
            hpke_open_raw(alice, share["grant_hex"], share["label"], share["aad_hex"]) == "")
     vault = load_keys("vault-keys.json")
@@ -506,10 +621,12 @@ def check_attachment_stream():
                    {**decode(aad), "chunks": chunks + 1})) is None)
 
 
+check_post_quantum()
 check_registry()
 check_receipts()
 check_commits()
 check_recovery_blob()
+check_backup_recovery_slot()
 check_rotation_blob()
 check_sync_request_proof()
 check_sync_recovery_proof()
@@ -523,4 +640,4 @@ for failure in failures:
     print(f"mismatch: {failure}", file=sys.stderr)
 if failures:
     sys.exit(1)
-print("vault, sync, keys and export signatures, public keys, Argon2id keys, HPKE and XChaCha20-Poly1305 blobs, attachment streams and Ed25519 edge cases verify independently")
+print("X-Wing, HPKE and ML-KEM-768 seals and key generation, vault, sync, keys and export signatures, public keys, Argon2id keys, HPKE and XChaCha20-Poly1305 blobs, attachment streams and Ed25519 edge cases verify independently")

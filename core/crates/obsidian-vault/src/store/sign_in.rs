@@ -71,7 +71,7 @@ pub(super) fn seal_identity(
         ),
         epoch,
         nonce: ByteArray::new(*nonce.as_bytes()),
-        suite: Suite::One.id(),
+        suite: Suite::Two.id(),
         device: ByteArray::new(identity.device.0),
         account: ByteArray::new(account.0),
     }))
@@ -137,7 +137,7 @@ impl VaultStore {
 
     pub fn recovery_target(&self) -> Option<(SealingPublicKey, RecoveryId)> {
         Some((
-            self.recovery_public?,
+            self.recovery_public.clone()?,
             RecoveryId::from_bytes(self.registry.recovery()?.id),
         ))
     }
@@ -286,7 +286,7 @@ mod tests {
         )
         .unwrap();
         json!({
-            "description": "Sign-in identity: deterministic CBOR {v, ct, epoch, nonce, suite, device, account}; ct is XChaCha20-Poly1305 of the device signing seed || device encryption (X25519) seed under HKDF-SHA-256(user key, \"obsidian/v1/key-wrap\"); aad is the deterministic CBOR map {v, kind: \"sign-in-identity\", epoch, label: \"obsidian/v1/sign-in-identity\", suite, device, account}. The server keeps it and returns it only after an OPAQUE login",
+            "description": "Sign-in identity: deterministic CBOR {v, ct, epoch, nonce, suite, device, account}; ct is XChaCha20-Poly1305 of the device signing seed || device encryption (X-Wing) seed under HKDF-SHA-256(user key, \"obsidian/v1/key-wrap\"); aad is the deterministic CBOR map {v, kind: \"sign-in-identity\", epoch, label: \"obsidian/v1/sign-in-identity\", suite, device, account}. The server keeps it and returns it only after an OPAQUE login",
             "confirmed_by": "aad and structure rebuilt by the standard library in spec/tools/check_vectors.py; ciphertext produced by the Rust core only",
             "user_key_hex": hex::encode([0x70u8; KEY_LEN]),
             "signing_public_hex": hex::encode(identity().signer.verifying_key().to_bytes()),
