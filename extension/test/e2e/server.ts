@@ -39,6 +39,10 @@ export function serve() {
       const host = url.hostname;
       const html = (body: string) => new Response(page(host, body), { headers: { "content-type": "text/html; charset=utf-8" } });
       if (url.pathname === "/login") return html(`<h1>Sign in to ${host}</h1>${loginForm()}`);
+      if (url.pathname === "/sandbox")
+        return new Response(page(host, `<h1>Upload on ${host}</h1>${loginForm()}`), {
+          headers: { "content-type": "text/html; charset=utf-8", "content-security-policy": "sandbox allow-scripts allow-forms" },
+        });
       if (url.pathname === "/signup")
         return html(
           `<h1>Create account</h1><form method="post" action="/welcome"><input id="u" name="u" type="email"><input id="p" name="p" type="password" autocomplete="new-password"><input id="p2" name="p2" type="password" autocomplete="new-password"><button id="go" type="submit">Create</button></form>`,
