@@ -80,13 +80,6 @@ function ConnectForm({ close, onConnected }: { close: () => void; onConnected: (
           onChange={event => setPassword(event.target.value)}
         />
       </Field>
-      <div className="banner status--neutral" role="note">
-        <Icon name="key.keyboard" />
-        <span>
-          Signing in on another device asks for your Account ID and Secret Key. Both are in the recovery kit you saved
-          for this vault, and the Account ID is under Settings › Security.
-        </span>
-      </div>
       {busy && (
         <p className="cluster c-secondary t-body-sm" role="status">
           <Spinner />
@@ -94,6 +87,13 @@ function ConnectForm({ close, onConnected }: { close: () => void; onConnected: (
         </p>
       )}
       {failure && <FieldError>{failure}</FieldError>}
+      <div className="banner status--neutral" role="note">
+        <Icon name="key.keyboard" />
+        <span>
+          Signing in on another device asks for your Account ID and Secret Key. Both are in the recovery kit you saved
+          for this vault, and the Account ID is under Settings › Security.
+        </span>
+      </div>
     </form>
   );
 }
