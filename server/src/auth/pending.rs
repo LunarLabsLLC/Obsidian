@@ -48,9 +48,9 @@ struct Table<K, V> {
 impl<K: Eq + Hash + Clone, V> Table<K, V> {
     fn purge(&mut self, now: Instant, report: bool) {
         while let Some((serial, key)) = self.order.front() {
-            match self.entries.get(key) {
-                Some(entry) if entry.serial == *serial && entry.expires > now => break,
-                Some(entry) if entry.serial == *serial => {
+            match live_entry(&self.entries, *serial, key) {
+                Some(entry) if entry.expires > now => break,
+                Some(_) => {
                     let key = key.clone();
                     if let Some(entry) = self.remove(&key)
                         && report
@@ -58,9 +58,17 @@ impl<K: Eq + Hash + Clone, V> Table<K, V> {
                         self.expired.push(entry.value);
                     }
                 }
-                _ => {}
+                None => {}
             }
             self.order.pop_front();
+        }
+    }
+
+    fn compact_order(&mut self, capacity: usize) {
+        if self.order.len() > 2 * capacity {
+            let entries = &self.entries;
+            self.order
+                .retain(|(serial, key)| live_entry(entries, *serial, key).is_some());
         }
     }
 
@@ -86,7 +94,7 @@ impl<K: Eq + Hash + Clone, V> Table<K, V> {
             left.1
                 .len()
                 .cmp(&right.1.len())
-                .then_with(|| right.0.cmp(left.0))
+                .then_with(|| oldest_serial(right.1).cmp(&oldest_serial(left.1)))
         }) else {
             return false;
         };
@@ -199,6 +207,7 @@ impl<K: Eq + Hash + Clone, V> Expiring<K, V> {
                 value,
             },
         );
+        table.compact_order(self.capacity);
         Ok(())
     }
 
@@ -214,6 +223,18 @@ impl<K: Eq + Hash + Clone, V> Expiring<K, V> {
         table.purge(now, self.report);
         table.remove(key).map(|entry| entry.value)
     }
+}
+
+fn live_entry<'a, K: Eq + Hash, V>(
+    entries: &'a HashMap<K, Entry<V>>,
+    serial: u64,
+    key: &K,
+) -> Option<&'a Entry<V>> {
+    entries.get(key).filter(|entry| entry.serial == serial)
+}
+
+fn oldest_serial<K>(keys: &BTreeMap<u64, K>) -> Option<u64> {
+    keys.first_key_value().map(|(serial, _)| *serial)
 }
 
 fn release(held: &mut HashMap<Vec<u8>, usize>, owners: &[Vec<u8>]) {
@@ -453,6 +474,54 @@ mod tests {
             table.insert(1u32, (), &source(b"light", 5)),
             Err(Rejected::Full)
         );
+    }
+
+    #[test]
+    fn among_equally_heavy_sources_the_one_with_the_oldest_entry_loses_it() {
+        let table = Expiring::evicting_heaviest(Duration::from_secs(60), 4);
+        assert_eq!(table.insert(0u32, 0u32, &source(b"z", 100)), Ok(()));
+        assert_eq!(table.insert(1, 1, &source(b"a", 100)), Ok(()));
+        assert_eq!(table.insert(2, 2, &source(b"z", 100)), Ok(()));
+        assert_eq!(table.insert(3, 3, &source(b"a", 100)), Ok(()));
+        assert_eq!(table.insert(4, 4, &source(b"new", 100)), Ok(()));
+        assert_eq!(table.take(&0), None);
+        for key in [1, 2, 3, 4] {
+            assert_eq!(table.take(&key), Some(key), "key {key}");
+        }
+    }
+
+    fn order_length<V>(table: &Expiring<u32, V>) -> usize {
+        lock(&table.table).order.len()
+    }
+
+    #[test]
+    fn the_expiry_queue_stays_within_twice_the_capacity_under_insert_and_take() {
+        let capacity = 4;
+        let table = Expiring::evicting_heaviest(Duration::from_secs(60), capacity);
+        assert_eq!(
+            table.insert(u32::MAX, (), &source(b"anchor", 1_000)),
+            Ok(())
+        );
+        for key in 0..200u32 {
+            assert_eq!(table.insert(key, (), &source(b"a", 1_000)), Ok(()));
+            assert!(order_length(&table) <= 2 * capacity, "key {key}");
+            assert_eq!(table.take(&key), Some(()));
+        }
+    }
+
+    #[test]
+    fn the_expiry_queue_stays_within_twice_the_capacity_under_insert_and_evict() {
+        let capacity = 4;
+        let table = Expiring::evicting_heaviest(Duration::from_secs(60), capacity);
+        for key in 0..capacity as u32 {
+            assert_eq!(table.insert(key, (), &source(b"heavy", 1_000)), Ok(()));
+        }
+        for key in 100..300u32 {
+            let owner = key.to_be_bytes();
+            assert_eq!(table.insert(key, (), &source(&owner, 1_000)), Ok(()));
+            assert!(order_length(&table) <= 2 * capacity, "key {key}");
+        }
+        assert_eq!(lock(&table.table).entries.len(), capacity);
     }
 
     fn counts(table: &Expiring<u32, ()>) -> HashMap<Vec<u8>, usize> {

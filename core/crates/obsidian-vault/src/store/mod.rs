@@ -2533,7 +2533,7 @@ impl VaultStore {
         let mut header = CommitHeader::after(previous, vault, kind, self.device)?;
         header.registry = registry.head();
         header.epoch = registry.epoch();
-        header.min_suite = header.min_suite.max(Suite::One.id());
+        header.min_suite = header.min_suite.max(Suite::Two.id());
         header.argon2 = self.argon2;
         if previous.is_none() {
             header.vault_key = Some(
