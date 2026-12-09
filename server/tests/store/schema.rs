@@ -293,3 +293,92 @@ async fn an_older_binary_refuses_a_newer_or_edited_schema() {
         );
     }
 }
+
+const KEPT_EMAILS: [&str; 2] = ["owner@example.com", "o'neil+tag@example.com"];
+
+const CLEARED_EMAILS: [&str; 8] = [
+    "x <victim@example.com>",
+    "\"victim@example.com\"@attacker.example",
+    "a(b)@example.com",
+    "a[b]@example.com",
+    "owner@example.com,victim@example.com",
+    "owner@example.com;victim@example.com",
+    "owner@example.com:25",
+    "a\\b@example.com",
+];
+
+static SQLITE_0008: sqlx::migrate::Migrator = sqlx::migrate!("migrations/sqlite");
+static POSTGRES_0008: sqlx::migrate::Migrator = sqlx::migrate!("migrations/postgres");
+
+async fn seed_email(pool: &AnyPool, email: &str) -> [u8; 16] {
+    let id: [u8; 16] = obsidian_crypto::random_bytes().unwrap();
+    sqlx::query(
+        "INSERT INTO accounts (id, opaque_record, stretching_profile, server_slot, recovery_slot, created_at, email) \
+         VALUES ($1, $2, 'standard', $3, $4, 0, $5)",
+    )
+    .bind(id.to_vec())
+    .bind(vec![1u8; 8])
+    .bind(vec![2u8; 8])
+    .bind(vec![3u8; 8])
+    .bind(email.to_owned())
+    .execute(pool)
+    .await
+    .unwrap();
+    id
+}
+
+async fn stored_email(pool: &AnyPool, id: [u8; 16]) -> Option<String> {
+    sqlx::query_scalar("SELECT email FROM accounts WHERE id = $1")
+        .bind(id.to_vec())
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn migration_0008_clears_stored_emails_the_new_rules_refuse() {
+    let mut urls = vec![super::sqlite_url()];
+    match super::common::postgres_url().await {
+        Some(url) => urls.push(url),
+        None => eprintln!("postgres skipped: OBSIDIAN_TEST_POSTGRES_URL is not set"),
+    }
+    for url in urls {
+        let dialect = Dialect::from_url(&url).unwrap();
+        sqlx::any::install_default_drivers();
+        let pool = AnyPool::connect(&url).await.unwrap();
+        let migrations = match dialect {
+            Dialect::Sqlite => &SQLITE_0008,
+            Dialect::Postgres => &POSTGRES_0008,
+        };
+        migrations.run_to(7, &pool).await.unwrap();
+
+        let mut kept = Vec::new();
+        for email in KEPT_EMAILS {
+            kept.push((email, seed_email(&pool, email).await));
+        }
+        let mut cleared = Vec::new();
+        for email in CLEARED_EMAILS {
+            cleared.push((email, seed_email(&pool, email).await));
+        }
+
+        migrations.run(&pool).await.unwrap();
+
+        for (email, id) in kept {
+            assert_eq!(
+                stored_email(&pool, id).await.as_deref(),
+                Some(email),
+                "{}: dropped {email}",
+                dialect.name()
+            );
+        }
+        for (email, id) in cleared {
+            assert_eq!(
+                stored_email(&pool, id).await,
+                None,
+                "{}: kept {email}",
+                dialect.name()
+            );
+        }
+        pool.close().await;
+    }
+}
