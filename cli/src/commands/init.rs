@@ -24,6 +24,16 @@ pub fn on_terminal(json: bool) -> bool {
     !json && std::io::stdout().is_terminal()
 }
 
+pub fn require_terminal_or_kit_file(
+    kit_file: Option<&std::path::Path>,
+    json: bool,
+) -> Result<(), CliError> {
+    match kit_file.is_none() && !on_terminal(json) {
+        true => Err(CliError::Invalid(KIT_ON_A_TERMINAL_ONLY.to_owned())),
+        false => Ok(()),
+    }
+}
+
 pub fn init(
     paths: &Paths,
     password: &str,
@@ -45,9 +55,7 @@ pub fn init(
     MASTER_PASSWORD_POLICY
         .check(password, &[])
         .map_err(|violation| CliError::Invalid(violation.to_string()))?;
-    if kit_file.is_none() && !on_terminal(json) {
-        return Err(CliError::Invalid(KIT_ON_A_TERMINAL_ONLY.to_owned()));
-    }
+    require_terminal_or_kit_file(kit_file, json)?;
     let created = create(paths, password, kit_file);
     if created.is_err() {
         let _ = std::fs::remove_file(paths.store());
