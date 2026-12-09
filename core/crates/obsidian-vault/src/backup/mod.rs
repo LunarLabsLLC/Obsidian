@@ -172,7 +172,7 @@ impl BackupFile {
             ct: ByteBuf::from(self.ciphertext.clone()),
             mac: self.mac.map(ByteArray::new),
             nonce: ByteArray::new(*self.nonce.as_bytes()),
-            suite: Suite::One.id(),
+            suite: Suite::Two.id(),
             created: self.created,
             password: self.password.map(|slot| ByteBuf::from(slot.to_cbor())),
             recovery: self.recovery.as_ref().map(|sealed| WireRecoverySlot {
@@ -665,7 +665,7 @@ pub(crate) fn derive_restored_vault_id(
 }
 
 fn header_aad(created: u64) -> Vec<u8> {
-    encode(&(BACKUP_LABEL, FORMAT_VERSION, Suite::One.id(), created))
+    encode(&(BACKUP_LABEL, FORMAT_VERSION, Suite::Two.id(), created))
 }
 
 #[derive(Serialize, Deserialize)]
@@ -964,18 +964,32 @@ mod tests {
                 ciborium::Value::Bytes(sealed.encapped.to_vec()),
             ),
         ]);
+        let password = hex::decode(json["password_hex"].as_str().unwrap()).unwrap();
+        let password_slot = ciborium::Value::Bytes(
+            PasswordSlot::seal(
+                &password,
+                Argon2Profile::Standard,
+                PasswordTarget::BackupKey,
+                &backup_key,
+            )
+            .unwrap()
+            .to_cbor(),
+        );
         let reseal_recovery = |text: &str| {
             let bytes = hex::decode(text).unwrap();
             let mut reader = std::io::Cursor::new(bytes.as_slice());
             let mut wire: ciborium::Value = ciborium::from_reader(&mut reader).unwrap();
             let trailing = &bytes[reader.position() as usize..];
-            if let Some((_, slot)) = wire
-                .as_map_mut()
-                .unwrap()
-                .iter_mut()
-                .find(|(key, _)| key.as_text() == Some("recovery"))
-            {
-                *slot = recovery_slot.clone();
+            for (key, value) in wire.as_map_mut().unwrap().iter_mut() {
+                match key.as_text() {
+                    Some("recovery") => *value = recovery_slot.clone(),
+                    Some("password") => *value = password_slot.clone(),
+                    Some("suite") => {
+                        let suite = u64::try_from(value.as_integer().unwrap()).unwrap();
+                        *value = ciborium::Value::from(3 - suite);
+                    }
+                    _ => {}
+                }
             }
             let mut out = Vec::new();
             ciborium::into_writer(&wire, &mut out).unwrap();
