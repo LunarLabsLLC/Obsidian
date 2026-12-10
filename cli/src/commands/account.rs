@@ -103,6 +103,7 @@ pub fn rotate_secret_key(
     paths: &Paths,
     password: &str,
     kit_file: Option<&std::path::Path>,
+    json: bool,
 ) -> Result<Reply, CliError> {
     if let Some(kit_file) = kit_file
         && kit_file.exists()
@@ -112,6 +113,7 @@ pub fn rotate_secret_key(
             kit_file.display()
         )));
     }
+    super::init::require_terminal_or_kit_file(kit_file, json)?;
     let current = read_secret_key(paths)?;
     let account = VaultStore::account_id(&paths.store())?.ok_or(CliError::NotInitialised)?;
     let staged = paths.secret_key().with_extension("new");
@@ -311,10 +313,8 @@ pub fn recovery_kit(
     typed: Option<&str>,
     json: bool,
 ) -> Result<Reply, CliError> {
-    if typed.is_none() && kit_file.is_none() && !super::init::on_terminal(json) {
-        return Err(CliError::Invalid(
-            super::init::KIT_ON_A_TERMINAL_ONLY.to_owned(),
-        ));
+    if typed.is_none() {
+        super::init::require_terminal_or_kit_file(kit_file, json)?;
     }
     let secret_key = read_secret_key(paths)?;
     let account = VaultStore::account_id(&paths.store())?.ok_or(CliError::NotInitialised)?;
@@ -364,6 +364,7 @@ pub fn replace_recovery_key(
     paths: &Paths,
     password: &str,
     kit_file: Option<&std::path::Path>,
+    json: bool,
 ) -> Result<Reply, CliError> {
     if let Some(kit_file) = kit_file
         && kit_file.exists()
@@ -373,6 +374,7 @@ pub fn replace_recovery_key(
             kit_file.display()
         )));
     }
+    super::init::require_terminal_or_kit_file(kit_file, json)?;
     let secret_key = read_secret_key(paths)?;
     let account = VaultStore::account_id(&paths.store())?.ok_or(CliError::NotInitialised)?;
     let credential = AccountCredential {
