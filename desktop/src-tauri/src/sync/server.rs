@@ -291,6 +291,7 @@ impl Session {
                 self.save_profile(&Profile {
                     email: None,
                     server: Some(http.server.clone()),
+                    created: None,
                 })?;
                 Ok(store)
             });

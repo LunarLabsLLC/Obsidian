@@ -57,6 +57,7 @@ export interface Kit {
   recoveryKey: string;
   email: string | null;
   server: string | null;
+  created: number | null;
 }
 
 export interface VaultView {
@@ -189,6 +190,7 @@ export const api = {
   status: () => invoke<Status>('status'),
   createAccount: (password: string, server: string | null, email: string | null) =>
     invoke<Kit>('create_account', { password, server, email }),
+  pendingKit: () => invoke<Kit | null>('pending_kit'),
   confirmKit: (local = false) => invoke<void>('confirm_kit', { local }),
   discardAccount: () => invoke<void>('discard_account'),
   connectServer: (server: string, email: string | null, password: string) =>
