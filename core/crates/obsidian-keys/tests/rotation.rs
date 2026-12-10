@@ -38,8 +38,7 @@ fn revoking_a_member_rotates_the_vault_key_and_reseals_it_to_the_remaining_membe
         &current,
         &[carol.account],
         &[(bob.verified(), Role::Edit)],
-        alice.account,
-        &alice.keys,
+        (&alice.keys, &alice.verified()),
         [item_id(1)],
     )
     .unwrap();
@@ -48,14 +47,14 @@ fn revoking_a_member_rotates_the_vault_key_and_reseals_it_to_the_remaining_membe
     let grant = ShareGrant::from_cbor(&rotation.grants[0].to_cbor()).unwrap();
     assert_eq!(grant.epoch(), 2);
     let (bob_key, _) = grant
-        .open(bob.account, &bob.keys, &alice.verified())
+        .open((&bob.keys, &bob.verified()), &alice.verified())
         .unwrap();
     let probe = ItemKey::generate().unwrap();
     let wrapped = rotation.key.wrap_item_key(item_id(1), &probe).unwrap();
     assert!(bob_key.open_item_key(&wrapped, item_id(1)).is_ok());
     assert_eq!(
         grant
-            .open(carol.account, &carol.keys, &alice.verified())
+            .open((&carol.keys, &carol.verified()), &alice.verified())
             .err(),
         Some(KeyError::WrongRecipient)
     );
@@ -64,8 +63,7 @@ fn revoking_a_member_rotates_the_vault_key_and_reseals_it_to_the_remaining_membe
             &current,
             &[bob.account],
             &[(bob.verified(), Role::View)],
-            alice.account,
-            &alice.keys,
+            (&alice.keys, &alice.verified()),
             [],
         )
         .err(),
@@ -80,13 +78,12 @@ fn a_removed_member_cannot_open_items_rekeyed_or_written_after_rotation() {
     let carol_grant = ShareGrant::seal(
         &current,
         Role::Edit,
-        alice.account,
-        &alice.keys,
+        (&alice.keys, &alice.verified()),
         &carol.verified(),
     )
     .unwrap();
     let (carol_old_key, _) = carol_grant
-        .open(carol.account, &carol.keys, &alice.verified())
+        .open((&carol.keys, &carol.verified()), &alice.verified())
         .unwrap();
     let items = store(&current, 2);
     let carol_old_item_key = carol_old_key
@@ -96,8 +93,7 @@ fn a_removed_member_cannot_open_items_rekeyed_or_written_after_rotation() {
         &current,
         &[carol.account],
         &[],
-        alice.account,
-        &alice.keys,
+        (&alice.keys, &alice.verified()),
         items.iter().map(|stored| stored.id),
     )
     .unwrap();
@@ -147,21 +143,19 @@ fn a_removed_member_keeps_what_it_already_synced() {
     let grant = ShareGrant::seal(
         &current,
         Role::View,
-        alice.account,
-        &alice.keys,
+        (&alice.keys, &alice.verified()),
         &carol.verified(),
     )
     .unwrap();
     let (carol_key, _) = grant
-        .open(carol.account, &carol.keys, &alice.verified())
+        .open((&carol.keys, &carol.verified()), &alice.verified())
         .unwrap();
     let items = store(&current, 1);
     let _rotation = Rotation::revoke(
         &current,
         &[carol.account],
         &[],
-        alice.account,
-        &alice.keys,
+        (&alice.keys, &alice.verified()),
         [items[0].id],
     )
     .unwrap();
@@ -182,8 +176,7 @@ fn the_rekey_job_tracks_progress_until_every_item_is_done() {
         &current,
         &[Person::new(3).account],
         &[],
-        alice.account,
-        &alice.keys,
+        (&alice.keys, &alice.verified()),
         items.iter().map(|stored| stored.id).chain([item_id(9)]),
     )
     .unwrap();
