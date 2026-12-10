@@ -52,6 +52,7 @@ function candidate(detail: RawDetail): Candidate {
     username: field(detail, "username")?.value ?? field(detail, "email")?.value ?? null,
     url,
     host: url ? (parseSiteUrl(url)?.host ?? null) : null,
+    port: url ? parseSiteUrl(url)?.port || null : null,
     fills: false,
     exact: field(detail, EXACT)?.value === "true",
     hasPassword: Boolean(field(detail, "password")),
