@@ -3259,8 +3259,11 @@ fn a_recovery_cut_off_after_the_credential_reset_resumes_with_the_staged_secret_
 
     r.set_env("OBSIDIAN_TEST_FAIL_AFTER_CREDENTIAL_RESET", None);
     let recovered = stdout_json(&recover(&r, &server, &recovery_key, NEW_PASSWORD));
+    assert!(recovered["secret_key"].is_null());
     assert_eq!(
-        recovered["secret_key"].as_str().unwrap(),
+        read_kit(&recovered_kit_file(&r))["secret_key"]
+            .as_str()
+            .unwrap(),
         staged_text.trim()
     );
     assert!(!staged.exists());
