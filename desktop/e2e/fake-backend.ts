@@ -19,6 +19,7 @@ export interface FakeOptions {
   kitPending?: boolean;
   unsynced?: number | null;
   register?: 'ok' | 'unreachable';
+  importPreview?: unknown;
   stuckSignOuts?: number;
   exportFails?: boolean;
   items?: { kind: string; title: string; fields: { name: string; kind: string; value: string }[] }[];
@@ -197,7 +198,7 @@ export function installFakeBackend(options: FakeOptions) {
       setTimeout(() => emit('locked'), 50);
       return null;
     },
-    import_pick: () => null,
+    import_pick: () => options.importPreview ?? null,
     export_vault: () => (options.exportFails ? fail('file-not-written') : items.length),
     sync_now: () => (server ? { server, items: items.length } : null),
     open_website: () => null,

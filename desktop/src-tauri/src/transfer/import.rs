@@ -23,6 +23,13 @@ pub struct KindCount {
     pub with_code: usize,
 }
 
+#[derive(Serialize, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SkippedEntry {
+    pub title: Option<String>,
+    pub reason: String,
+}
+
 #[derive(Serialize, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct Preview {
@@ -32,7 +39,8 @@ pub struct Preview {
     pub kinds: Vec<KindCount>,
     pub total: usize,
     pub duplicates: usize,
-    pub skipped: usize,
+    pub skipped: Vec<SkippedEntry>,
+    pub ignored_columns: Vec<String>,
     pub warnings: usize,
 }
 
@@ -83,7 +91,8 @@ impl Session {
                 kinds: Vec::new(),
                 total: 0,
                 duplicates: 0,
-                skipped: 0,
+                skipped: Vec::new(),
+                ignored_columns: Vec::new(),
                 warnings: 0,
             });
         }
@@ -138,7 +147,15 @@ impl Session {
                 .collect(),
             total: entries.len(),
             duplicates,
-            skipped: import.skipped.len(),
+            skipped: import
+                .skipped
+                .into_iter()
+                .map(|skipped| SkippedEntry {
+                    title: skipped.source_name,
+                    reason: skipped.reason.to_string(),
+                })
+                .collect(),
+            ignored_columns: import.ignored_columns,
             warnings,
         };
         *self.import.lock().map_err(|_| AppError::Locked)? = Some(PendingImport {
@@ -165,5 +182,49 @@ impl Session {
                 .map_err(|error| AppError::Invalid(format!("nothing was imported: {error}")))
         })?;
         Ok(count)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::vault::testing::{PASSWORD, Scratch};
+
+    const BITWARDEN: &str = r#"{"items":[
+        {"type":1,"name":"Example Travel","login":{"username":"nina","password":"keep-this-1!"}},
+        {"type":6,"name":"Office door"}
+    ]}"#;
+
+    const CSV: &str = "name,username,password,loyalty_points\nExample Shop,nina,keep-this-2!,420\n";
+
+    fn preview_of(name: &str, body: &str) -> super::Preview {
+        let scratch = Scratch::new("import-skipped");
+        scratch
+            .session
+            .create_account(PASSWORD, None, None)
+            .unwrap();
+        let file = scratch.session.dir.join(name);
+        std::fs::write(&file, body).unwrap();
+        scratch.session.import_read(&file).unwrap()
+    }
+
+    #[test]
+    fn a_preview_names_the_entries_the_parser_dropped() {
+        let preview = preview_of("bitwarden.json", BITWARDEN);
+        assert_eq!(preview.total, 1);
+        assert_eq!(
+            preview.skipped,
+            vec![super::SkippedEntry {
+                title: Some("Office door".to_owned()),
+                reason: "item type 6 is not supported".to_owned(),
+            }]
+        );
+    }
+
+    #[test]
+    fn a_preview_names_the_csv_columns_the_parser_ignored() {
+        let preview = preview_of("export.csv", CSV);
+        assert_eq!(preview.total, 1);
+        assert!(preview.skipped.is_empty());
+        assert_eq!(preview.ignored_columns, vec!["loyalty_points".to_owned()]);
     }
 }

@@ -170,7 +170,8 @@ export interface ImportPreview {
   kinds: { kind: string; count: number; withCode: number }[];
   total: number;
   duplicates: number;
-  skipped: number;
+  skipped: { title: string | null; reason: string }[];
+  ignoredColumns: string[];
   warnings: number;
 }
 
