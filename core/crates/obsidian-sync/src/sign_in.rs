@@ -126,7 +126,7 @@ impl SignIn {
                 error => error.into(),
             })?;
         Ok(Self {
-            offer: PairingOffer::new(server, now_ms)?,
+            offer: PairingOffer::for_sign_in(server, now_ms)?,
             account,
             user_key,
             identity,
@@ -252,6 +252,7 @@ impl SignInAppend {
         .with_recovery_blob(self.sign_in.recovery);
         Ok(PendingPairing {
             offer: self.sign_in.offer,
+            approver: None,
             payload,
             signed_in: true,
         })

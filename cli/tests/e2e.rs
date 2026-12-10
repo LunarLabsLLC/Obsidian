@@ -2209,7 +2209,14 @@ fn a_failed_linked_import_removes_its_new_vaults_on_sqlite() {
     linked_import_rollback(&Server::start(None));
 }
 
-fn start_pairing(server: &Server) -> (Home, std::process::Child, String, String) {
+struct Pairing {
+    home: Home,
+    child: std::process::Child,
+    request: String,
+    lines: Box<dyn Iterator<Item = String> + Send>,
+}
+
+fn start_pairing(server: &Server) -> Pairing {
     use std::io::BufRead;
     let home = Home::new();
     let mut child = Command::new(env!("CARGO_BIN_EXE_obsidian"))
@@ -2229,23 +2236,74 @@ fn start_pairing(server: &Server) -> (Home, std::process::Child, String, String)
         .unwrap()
         .write_all(format!("{PASSWORD}\n").as_bytes())
         .unwrap();
-    let mut lines = std::io::BufReader::new(child.stderr.take().unwrap()).lines();
-    let line = lines
+    let mut lines = std::io::BufReader::new(child.stderr.take().unwrap())
+        .lines()
+        .map(Result::unwrap);
+    let request = lines
         .find_map(|line| {
-            line.unwrap()
-                .trim()
+            line.trim()
                 .strip_prefix("obsidian device approve ")
                 .map(str::to_owned)
         })
         .unwrap();
-    std::thread::spawn(move || lines.for_each(drop));
-    let (request, code) = line.split_once(" --code ").unwrap();
-    (
+    Pairing {
         home,
         child,
-        request.to_owned(),
-        code.trim_matches('"').to_owned(),
-    )
+        request,
+        lines: Box::new(lines),
+    }
+}
+
+impl Pairing {
+    fn code(&mut self) -> String {
+        self.lines
+            .find_map(|line| {
+                line.trim()
+                    .strip_prefix("Verification code: ")
+                    .map(str::to_owned)
+            })
+            .unwrap()
+    }
+
+    fn drain(&mut self) {
+        let lines = std::mem::replace(&mut self.lines, Box::new(std::iter::empty()));
+        std::thread::spawn(move || lines.for_each(drop));
+    }
+}
+
+fn approve(a: &Home, pairing: &mut Pairing, env: &[(&str, &str)], code: Option<&str>) -> Output {
+    let request = pairing.request.clone();
+    let mut args = vec!["--json", "--password-stdin", "device", "approve", &request];
+    if let Some(code) = code {
+        args.push("--code");
+        args.push(code);
+    }
+    let mut child = Command::new(env!("CARGO_BIN_EXE_obsidian"))
+        .args(&args)
+        .current_dir(&a.root)
+        .env_clear()
+        .env("HOME", &a.root)
+        .env("XDG_RUNTIME_DIR", &a.runtime)
+        .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+        .env(
+            "DBUS_SESSION_BUS_ADDRESS",
+            format!("unix:path={}", a.runtime.join("no-bus").display()),
+        )
+        .envs(a.env.borrow().iter().cloned())
+        .envs(env.iter().copied())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    stdin.write_all(format!("{PASSWORD}\n").as_bytes()).unwrap();
+    if code.is_none() {
+        let typed = pairing.code();
+        stdin.write_all(format!("{typed}\n").as_bytes()).unwrap();
+    }
+    drop(stdin);
+    child.wait_with_output().unwrap()
 }
 
 fn devices(home: &Home) -> Vec<serde_json::Value> {
@@ -2270,31 +2328,29 @@ fn linked_device_lifecycle(server: &Server) {
         "",
     );
 
-    let (b, child, request, code) = start_pairing(server);
-    let wrong = a.run(
-        &[
-            "--password-stdin",
-            "device",
-            "approve",
-            &request,
-            "--code",
-            "000 000",
-        ],
-        &format!("{PASSWORD}\n"),
-    );
+    let mut refused = start_pairing(server);
+    let wrong = approve(&a, &mut refused, &[], Some("000 000"));
     assert!(!wrong.status.success());
-    assert!(String::from_utf8_lossy(&wrong.stderr).contains("do not approve"));
-    let approved = a.json(
-        &[
-            "--password-stdin",
-            "device",
-            "approve",
-            &request,
-            "--code",
-            &code,
-        ],
-        &format!("{PASSWORD}\n"),
+    let refusal = format!(
+        "{}{}",
+        String::from_utf8_lossy(&wrong.stdout),
+        String::from_utf8_lossy(&wrong.stderr)
     );
+    assert!(refusal.contains("do not approve"), "{refusal}");
+    refused.drain();
+    let _ = refused.child.kill();
+
+    let mut pairing = start_pairing(server);
+    let approved: serde_json::Value =
+        serde_json::from_slice(&approve(&a, &mut pairing, &[], None).stdout).unwrap();
+    let Pairing {
+        home: b,
+        child,
+        mut lines,
+        ..
+    } = pairing;
+    let drained = std::mem::replace(&mut lines, Box::new(std::iter::empty()));
+    std::thread::spawn(move || drained.for_each(drop));
     let added = child.wait_with_output().unwrap();
     assert!(added.status.success());
     let joined: serde_json::Value = serde_json::from_slice(&added.stdout).unwrap();
@@ -2376,20 +2432,12 @@ fn interrupted_approval(server: &Server) {
         &["server", "signup", &server.url, "--email", &server.email],
         "",
     );
-    let (b, child, request, code) = start_pairing(server);
-    let approve = [
-        "--password-stdin",
-        "device",
-        "approve",
-        &request,
-        "--code",
-        &code,
-    ];
-    let stopped = a.run_in(
-        &a.root,
-        &approve,
-        &format!("{PASSWORD}\n"),
+    let mut pairing = start_pairing(server);
+    let stopped = approve(
+        &a,
+        &mut pairing,
         &[("OBSIDIAN_TEST_STOP_AFTER_APPEND", "1")],
+        None,
     );
     assert!(!stopped.status.success());
     let left = devices(&a)
@@ -2397,8 +2445,19 @@ fn interrupted_approval(server: &Server) {
         .find(|device| device["joined"] == "pairing")
         .unwrap();
     assert!(left["revoked"].is_null());
-    let approved = a.json(&approve, &format!("{PASSWORD}\n"));
+    let approved = a.json(
+        &["--password-stdin", "device", "approve", &pairing.request],
+        &format!("{PASSWORD}\n"),
+    );
     assert_eq!(approved["approved"], left["device"]);
+    let Pairing {
+        home: b,
+        child,
+        mut lines,
+        ..
+    } = pairing;
+    let drained = std::mem::replace(&mut lines, Box::new(std::iter::empty()));
+    std::thread::spawn(move || drained.for_each(drop));
     let added = child.wait_with_output().unwrap();
     assert!(
         added.status.success(),

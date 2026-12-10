@@ -878,6 +878,7 @@ pub struct NewMailbox {
     pub read_secret_hash: Hash,
     pub blob: Vec<u8>,
     pub expires_at: u64,
+    pub kind: &'static str,
 }
 
 pub async fn insert_mailbox<'e>(
@@ -885,8 +886,8 @@ pub async fn insert_mailbox<'e>(
     mailbox: &NewMailbox,
 ) -> Result<bool, sqlx::Error> {
     let inserted = sqlx::query(
-        "INSERT INTO sync_mailboxes (id, account_id, device_id, read_secret_hash, blob, expires_at) \
-         VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT (id) DO NOTHING",
+        "INSERT INTO sync_mailboxes (id, account_id, device_id, read_secret_hash, blob, expires_at, kind) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7) ON CONFLICT (id) DO NOTHING",
     )
     .bind(mailbox.id.to_vec())
     .bind(mailbox.account.to_vec())
@@ -894,6 +895,7 @@ pub async fn insert_mailbox<'e>(
     .bind(mailbox.read_secret_hash.to_vec())
     .bind(mailbox.blob.clone())
     .bind(int(mailbox.expires_at))
+    .bind(mailbox.kind)
     .execute(db)
     .await?;
     Ok(inserted.rows_affected() == 1)
@@ -905,28 +907,69 @@ pub struct StoredMailbox {
     pub read_secret_hash: Vec<u8>,
     pub blob: Option<Vec<u8>>,
     pub expires_at: u64,
+    pub kind: String,
 }
 
 pub async fn mailbox<'e>(
     db: impl Executor<'e, Database = Any>,
     id: [u8; 16],
 ) -> Result<Option<StoredMailbox>, sqlx::Error> {
-    type Row = (Vec<u8>, Vec<u8>, Vec<u8>, Option<Vec<u8>>, i64);
+    type Row = (Vec<u8>, Vec<u8>, Vec<u8>, Option<Vec<u8>>, i64, String);
     let row: Option<Row> = sqlx::query_as(
-        "SELECT account_id, device_id, read_secret_hash, blob, expires_at FROM sync_mailboxes WHERE id = $1",
+        "SELECT account_id, device_id, read_secret_hash, blob, expires_at, kind FROM sync_mailboxes WHERE id = $1",
     )
     .bind(id.to_vec())
     .fetch_optional(db)
     .await?;
     Ok(row.map(
-        |(account, device, read_secret_hash, blob, expires_at)| StoredMailbox {
+        |(account, device, read_secret_hash, blob, expires_at, kind)| StoredMailbox {
             account,
             device,
             read_secret_hash,
             blob,
             expires_at: uint(expires_at),
+            kind,
         },
     ))
+}
+
+pub async fn post_pairing_reveal<'e>(
+    db: impl Executor<'e, Database = Any>,
+    id: [u8; 16],
+    nonce: Hash,
+    at: u64,
+) -> Result<bool, sqlx::Error> {
+    let updated = sqlx::query(
+        "UPDATE sync_mailboxes SET reveal_nonce = $1, reveal_posted = 1 \
+         WHERE id = $2 AND kind = 'pairing-challenge' AND reveal_posted = 0 AND expires_at > $3",
+    )
+    .bind(nonce.to_vec())
+    .bind(id.to_vec())
+    .bind(int(at))
+    .execute(db)
+    .await?;
+    Ok(updated.rows_affected() == 1)
+}
+
+pub async fn pairing_reveal<'e>(
+    db: impl Executor<'e, Database = Any>,
+    id: [u8; 16],
+    account: SyncAccountId,
+    device: [u8; 16],
+    at: u64,
+) -> Result<Option<Vec<u8>>, sqlx::Error> {
+    let row: Option<(Vec<u8>,)> = sqlx::query_as(
+        "SELECT reveal_nonce FROM sync_mailboxes \
+         WHERE id = $1 AND kind = 'pairing-challenge' AND account_id = $2 AND device_id = $3 \
+           AND reveal_nonce IS NOT NULL AND expires_at > $4",
+    )
+    .bind(id.to_vec())
+    .bind(account.to_vec())
+    .bind(device.to_vec())
+    .bind(int(at))
+    .fetch_optional(db)
+    .await?;
+    Ok(row.map(|(nonce,)| nonce))
 }
 
 pub async fn consume_mailbox<'e>(

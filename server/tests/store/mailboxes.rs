@@ -16,6 +16,7 @@ async fn expired_mailboxes_are_removed() {
             read_secret_hash: [9; 32],
             blob: vec![0x42; 64],
             expires_at,
+            kind: "pairing",
         };
         let expired = mailbox(NOW - 1);
         let due = mailbox(NOW);

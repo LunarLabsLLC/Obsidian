@@ -13,6 +13,19 @@ import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
+private const val SERVER = "https://sync.example/obsidian"
+
+private const val SERVER_INFO_CBOR_HEX =
+    "a6617601666c696d697473a76a6d61785f7661756c747318646b6d61785f6465766963657318326b6d61785f72" +
+        "65636f7264731927106b6d61785f726571756573741a002000006b6d61785f73746f726167651a0320000" +
+        "06c6d61785f656e76656c6f70651a00010000706d61785f6d61696c626f785f626c6f621a000100006876" +
+        "657273696f6e738201026b726563656970745f6b65795820e2fe2a39b7326642827d6d82d497622cd6c29" +
+        "7fe78270eaa436b01f086b6f3cb6b7369676e75705f6d6f6465646f70656e7570616972696e675f636f6d" +
+        "6d69745f72657665616cf5"
+
+private fun decodeHex(text: String): ByteArray =
+    ByteArray(text.length / 2) { text.substring(it * 2, it * 2 + 2).toInt(16).toByte() }
+
 /**
  * @author Luna
  * @date 2026-11-28
@@ -78,17 +91,16 @@ class EndToEndTest {
 
     @Test
     fun pairingUsesTheForeignTransportOnlyAfterCodeConfirmation() {
-        val offer = pairingOffer("https://sync.example/obsidian")
-        val code = offer.verificationCode()
-        val qr = offer.qr()
-        assertTrue(qr.isNotEmpty())
-        qr.fill(0)
         var requests = 0
         val transport = object : SyncTransport {
             override fun send(request: SyncRequest): SyncResponse {
+                if (request.url == "$SERVER/v1/info") {
+                    assertEquals(SyncMethod.GET, request.method)
+                    return SyncResponse(200u, decodeHex(SERVER_INFO_CBOR_HEX))
+                }
                 requests++
                 assertEquals(SyncMethod.GET, request.method)
-                assertTrue(request.url.startsWith("https://sync.example/obsidian/v1/mailboxes/"))
+                assertTrue(request.url.startsWith("$SERVER/v1/mailboxes/"))
                 assertTrue(request.body.isEmpty())
                 assertEquals(null, request.proof)
                 request.mailboxReadSecret!!.fill(0)
@@ -96,14 +108,17 @@ class EndToEndTest {
             }
         }
 
+        val offer = pairingOffer(SERVER, transport)
+        val qr = offer.qr()
+        assertTrue(qr.isNotEmpty())
+        qr.fill(0)
+        assertEquals(null, offer.pairingCode(transport))
+        assertEquals(1, requests)
+
         val destination = ObsidianStore(directory.resolve("paired.sqlite").toString())
         val protection = NewProtection.Device(DeviceKey.Wrapping(SoftwareDeviceKey()))
-        assertFailsWith<ObsidianException.SyncIntegrity> {
-            pairingAccept(offer, "", transport, destination, protection)
-        }
-        assertEquals(0, requests)
-        assertFailsWith<ObsidianException.SyncHttp> {
-            pairingAccept(offer, code, transport, destination, protection)
+        assertFailsWith<ObsidianException> {
+            pairingAccept(offer, "000 000", transport, destination, protection)
         }
         assertFalse(destination.exists())
         assertEquals(1, requests)
