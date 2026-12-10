@@ -578,6 +578,15 @@ fn record_leaf(
     })
 }
 
+pub fn commit_counters(bytes: &[u8]) -> Result<Vec<(DeviceId, u64)>, VaultError> {
+    Ok(Commit::from_cbor(bytes)?
+        .header()
+        .counters
+        .iter()
+        .map(|(device, counter)| (*device, *counter))
+        .collect())
+}
+
 pub fn commit_counter(bytes: &[u8], device: DeviceId) -> Result<u64, VaultError> {
     Ok(Commit::from_cbor(bytes)?
         .header()

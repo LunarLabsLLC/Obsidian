@@ -71,7 +71,7 @@ pub async fn append(
         .current(&mut ledger.tx, principal.account)
         .await?;
     let before = registry.head();
-    let stored_heads = db::vault_heads(&mut *ledger.tx, principal.account).await?;
+    let stored_heads = db::vault_head_commits(&mut *ledger.tx, principal.account).await?;
     let pins: Vec<&[u8]> = stored_heads
         .iter()
         .map(|head| head.commit.as_slice())
@@ -140,7 +140,7 @@ pub async fn append(
     for device in registry.devices() {
         db::upsert_device(&mut *ledger.tx, principal.account, &device).await?;
     }
-    let heads = db::vault_heads(&mut *ledger.tx, principal.account).await?;
+    let heads = db::vault_heads(&mut ledger.tx, principal.account).await?;
     ledger
         .append(
             Event::SyncRegistryAppended,
