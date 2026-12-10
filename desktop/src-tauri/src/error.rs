@@ -35,7 +35,7 @@ impl From<CliError> for AppError {
     fn from(error: CliError) -> Self {
         match error {
             CliError::WrongCredentials => Self::Refused,
-            CliError::Server(why) if why.starts_with("cannot reach") => Self::Unreachable(why),
+            CliError::Unreachable(why) => Self::Unreachable(why),
             CliError::Vault(error) => error.into(),
             other => Self::Invalid(other.to_string()),
         }
