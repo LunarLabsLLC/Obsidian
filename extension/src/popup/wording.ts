@@ -1,0 +1,72 @@
+import { isIpAddress, registrableDomain } from "../shared/site/site.ts";
+
+export type Part = string | { ident: string } | { name: string };
+
+export interface Address {
+  host: string;
+  port: string | null;
+}
+
+export interface ItemAddress extends Address {
+  exact: boolean;
+}
+
+export const siteOf = (host: string) => registrableDomain(host) ?? host;
+
+export const portDecides = (item: { host: string; exact: boolean }) => item.exact || isIpAddress(item.host);
+
+export const addressLabel = (address: Address) => (address.port ? `${address.host}:${address.port}` : address.host);
+
+export const tabLabel = (tab: Address, itemPortDecides: boolean) =>
+  itemPortDecides || isIpAddress(tab.host) ? addressLabel(tab) : tab.host;
+
+export const headingLabel = (tab: Address) => tabLabel(tab, false);
+
+export function reach(address: Address, exact: boolean): Part[] {
+  if (portDecides({ host: address.host, exact })) return ["Fills on ", { ident: addressLabel(address) }, " only."];
+  const site = siteOf(address.host);
+  return address.host === site
+    ? ["Fills on any address at ", { ident: address.host }, "."]
+    : ["Fills on ", { ident: address.host }, " and any other address at ", { ident: site }, "."];
+}
+
+export function ipAddressLine(address: Address): Part[] {
+  return [...reach(address, false), " A login for an IP address never fills on another address or port."];
+}
+
+export function offNote(item: ItemAddress, tab: Address): Part[] {
+  if (isIpAddress(item.host))
+    return [
+      "Saved for ",
+      { ident: addressLabel(item) },
+      ". This tab is ",
+      { ident: addressLabel(tab) },
+      ", so fill is off here; copying still works.",
+    ];
+  const decides = portDecides(item);
+  return [
+    "Set to fill on ",
+    { ident: decides ? addressLabel(item) : item.host },
+    " only. This tab is ",
+    { ident: tabLabel(tab, decides) },
+    ", so fill is off here; copying still works.",
+  ];
+}
+
+export function elsewhere(
+  item: { host: string | null; port: string | null; exact: boolean; fills: boolean },
+  tabHost: string | null,
+): string {
+  if (!item.host || item.fills || !tabHost) return "";
+  const decides = portDecides({ host: item.host, exact: item.exact });
+  return ` · for ${decides ? addressLabel({ host: item.host, port: item.port }) : item.host}, not this ${decides ? "address" : "site"}`;
+}
+
+export function savedNotice(notice: { host: string; port: string | null; vault: string; address: boolean }): Part[] {
+  if (!notice.address) return ["Saved ", { name: notice.host }, ` to ${notice.vault}. `];
+  const label = isIpAddress(notice.host) ? addressLabel(notice) : notice.host;
+  return ["Saved the login for ", { ident: label }, ` to ${notice.vault}. `];
+}
+
+export const asText = (parts: Part[]) =>
+  parts.map((part) => (typeof part === "string" ? part : "ident" in part ? part.ident : part.name)).join("");

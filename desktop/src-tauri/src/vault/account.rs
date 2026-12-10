@@ -90,9 +90,14 @@ impl Session {
     }
 
     pub fn forget_device(&self) -> AppResult<()> {
+        let forgotten = self.secret_keys().forget();
+        self.remove_vault_files();
+        Ok(forgotten?)
+    }
+
+    fn remove_vault_files(&self) {
         let _ = std::fs::remove_file(self.store_path());
         let _ = std::fs::remove_file(self.profile_path());
-        Ok(self.secret_keys().forget()?)
     }
 
     pub fn create_account(
@@ -229,7 +234,9 @@ impl Session {
         }
         self.account()?;
         self.lock_and_close();
-        self.forget_device()
+        self.secret_keys().forget()?;
+        self.remove_vault_files();
+        Ok(())
     }
 
     fn account(&self) -> AppResult<AccountId> {
@@ -323,6 +330,7 @@ const KIT_WARNING: &str = "This is the only time the Secret Key and the Recovery
 mod tests {
     use std::sync::atomic::Ordering;
 
+    use super::Profile;
     use crate::error::AppError;
     use crate::vault::testing::{PASSWORD, Scratch, idle_for_minutes};
 
@@ -449,6 +457,31 @@ mod tests {
         std::fs::remove_file(session.secret_key_path()).unwrap();
         std::fs::create_dir(session.secret_key_path()).unwrap();
         assert!(session.discard_account().is_err());
+    }
+
+    #[test]
+    fn a_secret_key_that_could_not_be_removed_keeps_the_vault_so_sign_out_can_be_retried() {
+        let scratch = Scratch::new("sign-out-retry");
+        let session = &scratch.session;
+        session.create_account(PASSWORD, None, None).unwrap();
+        session.confirm_kit(false).unwrap();
+        let profile = Profile {
+            email: Some("mara.demo@example.com".to_owned()),
+            server: Some("https://sync.example.com".to_owned()),
+        };
+        session.save_profile(&profile).unwrap();
+        let kept = std::fs::read(session.secret_key_path()).unwrap();
+        std::fs::remove_file(session.secret_key_path()).unwrap();
+        std::fs::create_dir(session.secret_key_path()).unwrap();
+        assert!(session.sign_out().is_err());
+        assert!(session.status().exists);
+        assert_eq!(session.profile(), profile);
+        std::fs::remove_dir(session.secret_key_path()).unwrap();
+        std::fs::write(session.secret_key_path(), kept).unwrap();
+        session.sign_out().unwrap();
+        assert!(!session.status().exists);
+        assert_eq!(session.profile(), Profile::default());
+        assert!(!session.secret_key_path().exists());
     }
 
     #[test]
