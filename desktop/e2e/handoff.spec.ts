@@ -293,7 +293,10 @@ test('sign-in refuses a short Account ID on step 1, then registers the device wi
   const id = page.getByRole('textbox', { name: 'Account ID' });
   await page.getByRole('button', { name: 'Continue' }).click();
   await expect(page.getByRole('textbox', { name: 'Server address' })).toBeFocused();
+  await expect(page.getByText('Enter the server address.')).toBeVisible();
+  await expect(page.getByText('Enter your master password.')).toBeVisible();
   await page.getByRole('textbox', { name: 'Server address' }).fill('https://vault.example.org');
+  await expect(page.getByText('Enter the server address.')).toHaveCount(0);
   await id.fill('abc123');
   await page.getByRole('button', { name: 'Continue' }).click();
   await expect(
@@ -302,22 +305,36 @@ test('sign-in refuses a short Account ID on step 1, then registers the device wi
   await expect(id).toBeFocused();
   await expect(page.getByRole('heading', { name: 'Sign in' })).toBeVisible();
 
-  await id.fill(`  ${ACCOUNT_ID.toUpperCase().replace(/(.{4})(?=.)/g, '$1-')}  `);
+  await id.fill(
+    `  ${ACCOUNT_ID.replace('5b7d', '597d')
+      .toUpperCase()
+      .replace(/(.{4})(?=.)/g, '$1-')}  `
+  );
+  await expect(id).toHaveValue('3f9a 1c0e 597d 42a8 961e 0c4d 7fb2 5a13');
+  await id.evaluate((input: HTMLInputElement) => input.setSelectionRange(12, 12));
+  await page.keyboard.press('Backspace');
+  await page.keyboard.type('b');
   await expect(id).toHaveValue('3f9a 1c0e 5b7d 42a8 961e 0c4d 7fb2 5a13');
+  expect(await id.evaluate((input: HTMLInputElement) => input.selectionStart)).toBe(12);
   await expect(page.getByText('32 / 32')).toBeVisible();
   await page.getByRole('button', { name: 'Continue' }).click();
   await expect(page.getByRole('textbox', { name: 'Master password' })).toBeFocused();
+  await expect(page.getByText('Enter your master password.')).toBeVisible();
   await page.getByRole('textbox', { name: 'Master password' }).fill(MASTER_PASSWORD);
   await page.getByRole('button', { name: 'Continue' }).click();
 
   await expect(page.getByRole('heading', { name: 'Enter your Secret Key' })).toBeVisible();
   await expect(page.getByText('Account ID 3f9a 1c0e 5b7d 42a8 961e 0c4d 7fb2 5a13')).toBeVisible();
   const key = page.getByRole('textbox', { name: 'Secret Key' });
-  await key.fill('DEM0-N0TR-EA1K-EYEX-AMP1-E000-0000-0008');
+  await key.fill(SECRET_KEY.replace('AMP1', 'AMP2'));
   await page.getByRole('button', { name: 'Register this device' }).click();
   await expect(page.getByText('This Account ID and Secret Key do not belong together.')).toBeVisible();
 
-  await key.fill(SECRET_KEY);
+  await key.focus();
+  await key.evaluate((input: HTMLInputElement) => input.setSelectionRange(24, 24));
+  await page.keyboard.press('Backspace');
+  await page.keyboard.type('1');
+  await expect(key).toHaveValue(SECRET_KEY);
   await page.getByRole('button', { name: 'Register this device' }).click();
   await expect(page.getByRole('heading', { name: 'This device is registered' })).toBeVisible();
   expect((await calls(page, 'sign_in')).at(-1)?.args).toEqual({

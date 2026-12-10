@@ -6,7 +6,7 @@ use obsidian_sync::recovery::{
     claims_request,
 };
 use obsidian_sync::session::{HttpRequest, HttpResponse, stamp};
-use obsidian_sync::{Client, HttpMethod, RecoveryProof};
+use obsidian_sync::{Client, HttpMethod, RecoveryProof, SyncErrorBody, SyncErrorCode};
 use obsidian_vault::VaultStore;
 use serde_json::json;
 use zeroize::Zeroizing;
@@ -51,6 +51,15 @@ fn fail_for_test(variable: &str, error: CliError) -> Result<(), CliError> {
 
 fn when(ms: u64) -> String {
     date_time(ms / 1000)
+}
+
+fn refused(response: &HttpResponse) -> CliError {
+    match SyncErrorBody::from_cbor(&response.body).map(|body| body.error) {
+        Ok(SyncErrorCode::Proof | SyncErrorCode::NotFound) => {
+            CliError::Invalid("wrong Account ID or Recovery Key".to_owned())
+        }
+        _ => refusal(response),
+    }
 }
 
 fn send(
@@ -98,7 +107,10 @@ pub fn recover(
     }
     let Some(saved) = saved else {
         let response = send(&http, &recovery_key, wanted, "/v1/recovery/claims")?;
-        let claim = RecoveryClaims::from_cbor(&expect_ok(response)?)?
+        if !(200..300).contains(&response.status) {
+            return Err(refused(&response));
+        }
+        let claim = RecoveryClaims::from_cbor(&response.body)?
             .claims
             .first()
             .copied()
@@ -178,7 +190,7 @@ pub fn recover(
                     .to_owned(),
             ));
         }
-        _ => return Err(refusal(&response)),
+        _ => return Err(refused(&response)),
     };
     let slot = RootKeySlot::from_cbor(&release.recovery_slot)
         .map_err(|_| CliError::Server("the server sent a damaged recovery slot".to_owned()))?;
