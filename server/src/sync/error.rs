@@ -8,6 +8,7 @@ use obsidian_vault::relay::RelayError;
 use crate::api::cbor::CBOR_MEDIA_TYPE;
 use crate::api::error::ApiError;
 use crate::auth::proof::ProofRejected;
+use crate::store::sync::RegistryError;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SyncFailure {
@@ -145,6 +146,15 @@ impl From<RelayError> for SyncFailure {
             }
             RelayError::Unsupported => Self::unsupported(),
             RelayError::Invalid(error) => error.into(),
+        }
+    }
+}
+
+impl From<RegistryError> for SyncFailure {
+    fn from(error: RegistryError) -> Self {
+        match error {
+            RegistryError::Full => Self::too_large(),
+            RegistryError::Database(error) => error.into(),
         }
     }
 }

@@ -16,6 +16,7 @@ use crate::config::{BlobBackend, Config, SignupMode};
 use crate::mail::{MailError, Mailer};
 use crate::store;
 use crate::store::blobs::{BlobError, Blobs, FsBlobs};
+use crate::sync::cache::RegistryCache;
 
 pub const PENDING_CAPACITY: usize = 10_000;
 const REPLAY_CAPACITY: usize = 100_000;
@@ -35,6 +36,7 @@ pub const REPLAYS_PER_SOURCE_WHEN_CROWDED: usize = 256;
 pub const SIGNUPS_PER_MINUTE: u32 = 5;
 pub const COMMITS_PER_MINUTE: u32 = 60;
 pub const PAIRINGS_PER_TEN_MINUTES: u32 = 5;
+pub const RECOVERY_CLAIMS_PER_SOURCE_PER_MINUTE: u32 = 30;
 pub const MAILBOX_READS_PER_MINUTE: u32 = 60;
 pub const ATTACHMENT_REQUESTS_PER_MINUTE: u32 = 600;
 pub const SNAPSHOT_PULLS_PER_MINUTE: u32 = 2;
@@ -77,11 +79,13 @@ pub struct Inner {
     pub signup_limiter: RateLimiter,
     pub commit_limiter: RateLimiter,
     pub pairing_limiter: RateLimiter,
+    pub recovery_source_limiter: RateLimiter,
     pub mailbox_limiter: RateLimiter,
     pub attachment_limiter: RateLimiter,
     pub snapshot_limiter: RateLimiter,
     pub receipt_key: SigningKey,
     pub ledger: Mutex<()>,
+    pub registry_cache: RegistryCache,
     pub blobs: Blobs,
     pub max_attachment_bytes: u64,
     pub default_quota_bytes: u64,
@@ -118,6 +122,7 @@ pub enum StartError {
 impl AppState {
     pub async fn open(config: &Config) -> Result<Self, StartError> {
         let db = store::connect(&config.database_url).await?;
+        crate::sync::cache::backfill_recovery(&db).await?;
         let opaque = setup_key::load_or_create(&config.opaque_setup_file)?;
         let receipt_key = setup_key::load_or_create_receipt_key(&config.receipt_key_file)?;
         let minute = Duration::from_secs(60);
@@ -158,6 +163,11 @@ impl AppState {
                 Duration::from_secs(600),
                 LIMITER_CAPACITY,
             ),
+            recovery_source_limiter: RateLimiter::new(
+                RECOVERY_CLAIMS_PER_SOURCE_PER_MINUTE,
+                minute,
+                LIMITER_CAPACITY,
+            ),
             mailbox_limiter: RateLimiter::new(MAILBOX_READS_PER_MINUTE, minute, LIMITER_CAPACITY),
             attachment_limiter: RateLimiter::new(
                 ATTACHMENT_REQUESTS_PER_MINUTE,
@@ -171,6 +181,7 @@ impl AppState {
             ),
             receipt_key,
             ledger: Mutex::new(()),
+            registry_cache: RegistryCache::new(),
             blobs,
             max_attachment_bytes: config.max_attachment_bytes,
             default_quota_bytes: config.default_quota_bytes,

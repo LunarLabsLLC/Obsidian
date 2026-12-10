@@ -6,6 +6,7 @@ mod cas;
 mod dialect;
 mod mailboxes;
 mod perf;
+mod registry;
 mod schema;
 
 use obsidian_account::AccountId;
@@ -76,6 +77,7 @@ pub async fn seed_vault(pool: &AnyPool) -> Vault {
             id: account,
             owner: AccountId(owner),
             head: (0, [0; 32]),
+            recovery: None,
             quota: 1 << 40,
             created_at: 0,
         },

@@ -1,8 +1,15 @@
 use super::*;
+use obsidian_crypto::RecoveryId;
 use obsidian_crypto::{
     CryptoError, DeviceKeyKind, DeviceWrappingKey, NONCE_LEN, Nonce, Purpose, SubKey,
 };
-use obsidian_sync::{IdentityRotation, RegistryAppendRequest, VaultCreate, VaultPin, VaultRemoval};
+use obsidian_server::state::RECOVERY_CLAIMS_PER_SOURCE_PER_MINUTE;
+use obsidian_sync::recovery::RecoveryStartRequest;
+use obsidian_sync::{
+    IdentityRotation, RecoveryProof, RegistryAppendRequest, VaultCreate, VaultPin, VaultRemoval,
+};
+use obsidian_vault::relay::RelayRegistry;
+use obsidian_vault::{Rotation, RotationPassword, RotationRecovery};
 
 struct MemoryKey(SubKey);
 
@@ -184,7 +191,7 @@ fn deleted_vault_releases_its_quota(h: &Harness) {
             .fetch_one(&h.server.state.db),
         )
         .unwrap();
-    assert_eq!(used, live);
+    assert_eq!(used, live + registry_bytes(h));
     assert_eq!(
         stored_rows(
             h,
@@ -472,4 +479,300 @@ fn an_enrolment_the_server_accepted_is_finished_after_a_crash() {
     assert!(b.store.active_devices().contains(&fresh));
     reopen(&mut a, Unlock::Device(&key));
     assert_eq!(a.store.device_id(), fresh);
+}
+
+fn scalar(h: &Harness, query: &'static str) -> i64 {
+    h.rt.block_on(sqlx::query_scalar(query).fetch_one(&h.server.state.db))
+        .unwrap()
+}
+
+fn used(h: &Harness) -> i64 {
+    scalar(h, "SELECT used_bytes FROM sync_accounts")
+}
+
+fn registry_bytes(h: &Harness) -> i64 {
+    scalar(
+        h,
+        "SELECT CAST(COALESCE(SUM(length(entry)), 0) AS BIGINT) FROM sync_registry_entries",
+    )
+}
+
+fn live_bytes(h: &Harness) -> i64 {
+    scalar(
+        h,
+        "SELECT CAST((SELECT COALESCE(SUM(length(c.body)), 0) FROM sync_commits c \
+         JOIN sync_vaults v ON v.account_id = c.account_id AND v.vault_id = c.vault_id \
+         WHERE v.deleted_at IS NULL) + \
+         (SELECT COALESCE(SUM(r.size), 0) FROM sync_records r \
+         JOIN sync_vaults v ON v.account_id = r.account_id AND v.vault_id = r.vault_id \
+         WHERE v.deleted_at IS NULL) AS BIGINT)",
+    )
+}
+
+#[test]
+fn registry_entries_are_charged_and_a_delete_at_a_full_quota_still_succeeds() {
+    registry_entries_are_charged(&Harness::sqlite());
+}
+
+#[test]
+fn registry_entries_are_charged_on_postgres() {
+    if let Some(h) = Harness::postgres() {
+        registry_entries_are_charged(&h);
+    }
+}
+
+fn registry_entries_are_charged(h: &Harness) {
+    let (mut session, mut a, mut b) = two_devices(h);
+    assert_eq!(used(h), live_bytes(h) + registry_bytes(h));
+    let genesis_registry = registry_bytes(h);
+
+    let personal = a.vault;
+    let work = work_vault(&mut session, &mut a, &mut b);
+    add(&mut a, personal, "personal-canary");
+    sync(&mut session, &mut a).unwrap();
+    let grown = registry_bytes(h);
+    let filled = used(h);
+    assert!(grown > genesis_registry);
+    assert_eq!(filled, live_bytes(h) + grown);
+
+    let removal = VaultRemoval::prepare(&a.client, &a.store, work, stamp()).unwrap();
+    let body = removal.request().body().to_vec();
+    h.rt.block_on(
+        sqlx::query("UPDATE sync_accounts SET quota_bytes = used_bytes")
+            .execute(&h.server.state.db),
+    )
+    .unwrap();
+    assert_eq!(append(&mut session, &a, body).status, 200);
+    assert!(registry_bytes(h) > grown);
+    assert_eq!(used(h), live_bytes(h) + registry_bytes(h));
+    assert!(used(h) < filled);
+}
+
+fn snapshot_of(registry: &RelayRegistry) -> String {
+    format!(
+        "{:?} {} {:?} {:?} {:?}",
+        registry.head(),
+        registry.epoch(),
+        registry.recovery().map(|(id, key)| (id, key.to_bytes())),
+        registry.devices().collect::<Vec<_>>(),
+        registry.vaults().collect::<Vec<_>>(),
+    )
+}
+
+fn cached_matches_stored(h: &Harness, server: &TestServer, account: [u8; 16]) {
+    h.rt.block_on(async {
+        let mut connection = server.state.db.acquire().await.unwrap();
+        let cached = server
+            .state
+            .registry_cache
+            .current(&mut connection, account)
+            .await
+            .unwrap();
+        let entries = obsidian_server::store::sync::registry_entries(
+            &server.state.db,
+            account,
+            None,
+            usize::MAX,
+        )
+        .await
+        .unwrap();
+        let stored = RelayRegistry::from_stored(&entries).unwrap();
+        assert_eq!(snapshot_of(&cached), snapshot_of(&stored));
+    });
+}
+
+fn second_server(h: &Harness) -> TestServer {
+    h.rt.block_on(start(h.server.config.clone()))
+}
+
+fn session_for<'h>(h: &'h Harness, server: &TestServer) -> Session<Wire<'h>> {
+    Session::new(Wire {
+        rt: &h.rt,
+        app: server.app.clone(),
+        intercept: None,
+        tamper: None,
+        log: Vec::new(),
+    })
+}
+
+#[test]
+fn the_cached_registry_matches_a_full_replay_after_writes_from_two_instances() {
+    let h = Harness::sqlite();
+    let second = second_server(&h);
+    let (mut first_session, mut a, mut b) = two_devices(&h);
+    let account = a.client.state().account().0;
+    let mut second_session = session_for(&h, &second);
+
+    let personal = a.vault;
+    let mut seed = 0x2545_f491_4f6c_dd1du64;
+    let mut vaults: Vec<VaultId> = Vec::new();
+    let mut rotated = false;
+    for round in 0..12 {
+        seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+        let on_second = round % 3 == 2;
+        let session = if on_second {
+            &mut second_session
+        } else {
+            &mut first_session
+        };
+        match seed >> 62 {
+            0 if vaults.len() < 3 => vaults.push(
+                session
+                    .create_vault(&mut a.client, &mut a.store, &format!("vault-{round}"))
+                    .unwrap(),
+            ),
+            1 if !vaults.is_empty() => {
+                let vault = vaults.remove(0);
+                session
+                    .delete_vault(&mut a.client, &mut a.store, vault, false)
+                    .unwrap();
+            }
+            2 if !rotated => {
+                rotated = true;
+                session
+                    .rotate_keys(
+                        &mut a.client,
+                        &mut a.store,
+                        Rotation {
+                            recovery: RotationRecovery::None,
+                            device_key: None,
+                            password: Some(RotationPassword::Account(credential())),
+                        },
+                        None,
+                        None,
+                    )
+                    .unwrap();
+            }
+            _ => {
+                add(&mut a, personal, &format!("item-{round}"));
+                session.sync(&mut a.client, &mut a.store).unwrap();
+            }
+        }
+        cached_matches_stored(&h, &h.server, account);
+        cached_matches_stored(&h, &second, account);
+    }
+    first_session.sync(&mut b.client, &mut b.store).unwrap();
+    assert!(
+        scalar(
+            &h,
+            "SELECT CAST(COUNT(*) AS BIGINT) FROM sync_registry_entries"
+        ) > 1
+    );
+}
+
+#[test]
+fn a_restart_backfills_the_cached_recovery_key() {
+    let h = Harness::sqlite();
+    let (_session, a) = device_with_recovery_key(&h);
+    let account = a.client.state().account().0;
+    let stored = stored_recovery(&h, account);
+
+    h.rt.block_on(
+        sqlx::query(
+            "UPDATE sync_accounts SET recovery_id = NULL, recovery_key = NULL, recovery_seq = -1",
+        )
+        .execute(&h.server.state.db),
+    )
+    .unwrap();
+    assert_eq!(stored_recovery(&h, account), None);
+
+    let restarted = second_server(&h);
+    let backfilled =
+        h.rt.block_on(obsidian_server::store::sync::recovery(
+            &restarted.state.db,
+            account,
+        ))
+        .unwrap()
+        .map(|(id, key)| (id, key.to_bytes()));
+    assert_eq!(backfilled, stored);
+}
+
+fn device_with_recovery_key<'h>(h: &'h Harness) -> (Session<Wire<'h>>, Device) {
+    let mut session = h.session();
+    let owner = h.owner();
+    let mut device = registered_device(h, &mut session, &owner, |store| {
+        store.create_recovery_key().unwrap();
+        store.mark_recovery_key_displayed().unwrap();
+    });
+    session.push(&mut device.client, &mut device.store).unwrap();
+    assert!(
+        stored_recovery(h, device.client.state().account().0).is_some(),
+        "the account was created without a cached recovery key"
+    );
+    (session, device)
+}
+
+fn stored_recovery(h: &Harness, account: [u8; 16]) -> Option<([u8; 32], [u8; 32])> {
+    h.rt.block_on(obsidian_server::store::sync::recovery(
+        &h.server.state.db,
+        account,
+    ))
+    .unwrap()
+    .map(|(id, key)| (id, key.to_bytes()))
+}
+
+fn claim(session: &mut Session<Wire<'_>>, account: [u8; 16], key: &SigningKey) -> HttpResponse {
+    let body = RecoveryStartRequest { account }.to_cbor();
+    let url = format!("{PUBLIC_URL}/v1/recovery/claims");
+    let stamp = stamp();
+    let proof = RecoveryProof::sign(
+        key,
+        HttpMethod::Post,
+        &url,
+        stamp.now_secs,
+        stamp.jti,
+        &body,
+        RecoveryId::from_bytes([7; 32]),
+    )
+    .unwrap();
+    session
+        .send(HttpRequest {
+            method: HttpMethod::Post,
+            url,
+            headers: vec![
+                ("content-type", "application/cbor".to_owned()),
+                (obsidian_sync::session::PROOF_HEADER, proof.to_header()),
+            ],
+            body,
+        })
+        .unwrap()
+}
+
+#[test]
+fn a_recovery_claim_reads_no_registry_entries_and_is_limited_by_source() {
+    let h = Harness::sqlite();
+    let (mut session, a) = device_with_recovery_key(&h);
+    let account = a.client.state().account().0;
+    let stranger = SigningKey::generate().unwrap();
+
+    let deleted =
+        h.rt.block_on(sqlx::query("DELETE FROM sync_registry_entries").execute(&h.server.state.db))
+            .unwrap()
+            .rows_affected();
+    assert!(deleted > 1);
+    let refused = claim(&mut session, account, &stranger);
+    assert_eq!(refused.status, 401);
+    assert_eq!(
+        SyncErrorBody::from_cbor(&refused.body).unwrap().error,
+        SyncErrorCode::Proof
+    );
+
+    for n in 1..RECOVERY_CLAIMS_PER_SOURCE_PER_MINUTE {
+        let unknown = claim(
+            &mut session,
+            obsidian_crypto::random_bytes().unwrap(),
+            &stranger,
+        );
+        assert_eq!(unknown.status, 404, "claim {n}");
+    }
+    let over = claim(
+        &mut session,
+        obsidian_crypto::random_bytes().unwrap(),
+        &stranger,
+    );
+    assert_eq!(over.status, 429);
+    assert_eq!(
+        SyncErrorBody::from_cbor(&over.body).unwrap().error,
+        SyncErrorCode::RateLimited
+    );
 }
