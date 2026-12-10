@@ -39,6 +39,8 @@ const openPopup = () => ask({ kind: "frame:open-popup" });
 let savedTitle = "";
 let countdown: ReturnType<typeof setInterval> | undefined;
 let shown: PromptView["state"] | undefined;
+let latest: PromptView | undefined;
+let closing = false;
 
 function secretRow(text: string, value: string): HTMLElement {
   const id = `secret-${text.replace(/\W+/g, "-").toLowerCase()}`;
@@ -398,8 +400,12 @@ function expiredBody(view: PromptView): HTMLElement {
   );
 }
 
+function lost(): PromptView | null {
+  return latest ? { ...latest, state: "expired", username: "", password: "" } : null;
+}
+
 async function render(): Promise<void> {
-  const view = await ask<PromptView | null>({ kind: "prompt:init", token });
+  const view = (await ask<PromptView | null>({ kind: "prompt:init", token })) ?? lost();
   if (!view) return;
   clearInterval(countdown);
   const body = {
@@ -430,11 +436,18 @@ async function render(): Promise<void> {
   root.setAttribute("aria-labelledby", "title");
   if (shown && shown !== view.state && (shown !== "locked" || document.hasFocus())) root.querySelector<HTMLElement>("#title")?.focus();
   shown = view.state;
+  latest = view;
 }
 
 const port = chrome.runtime.connect({ name: `prompt:${token}` });
 port.onMessage.addListener((message: { kind: string }) => {
+  if (message.kind === "close") closing = true;
   if (message.kind === "refresh") void render();
+});
+port.onDisconnect.addListener(() => {
+  if (closing) return;
+  clearInterval(countdown);
+  void render();
 });
 window.addEventListener("keydown", (event) => {
   if (event.key === "Escape" && !document.querySelector(":popover-open")) void dismiss();

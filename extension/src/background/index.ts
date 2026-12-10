@@ -374,6 +374,8 @@ async function onFrame(request: FrameRequest, sender: chrome.runtime.MessageSend
         return true;
       }
     }
+  } else if (request.kind === "prompt:init" && isExtensionPage(sender, "save-prompt.html")) {
+    void chrome.tabs.sendMessage(tabId, { kind: "prompt:reoffer" } satisfies TabMessage, { frameId: 0 }).catch(() => undefined);
   }
   return null;
 }

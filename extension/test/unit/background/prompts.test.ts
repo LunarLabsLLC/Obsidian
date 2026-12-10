@@ -189,6 +189,30 @@ test("after unlock a typed login that is already saved stays as Already saved", 
   expect(intervals.size).toBe(0);
 });
 
+test("a waiting login reaches its page again when the worker forgot which document greeted", async () => {
+  const tab = 8;
+  unlockedState.value = false;
+  await prompts.capture(tab, "https://example.com/login", "ada", "pw-1", false);
+  const credential = prompts.forTab(tab, "https://example.com/login", "fresh-document");
+  expect(credential).not.toBeNull();
+  expect(prompts.claim(credential ?? "", tab, "frame")).not.toBeNull();
+  expect(prompts.forTab(tab, "https://example.com/login", "another-document")).toBeNull();
+});
+
+test("never and save as new change nothing while a store is in flight", async () => {
+  const tab = 9;
+  logins.push({ vault: "v1", id: "item-b", title: "Example", username: "ada", fills: true, hasPassword: true, password: "old" });
+  await prompts.capture(tab, "https://example.com/login", "ada", "new", false);
+  const key = claimed(tab);
+  const storing = prompts.update(key, tab, null);
+  expect(prompts.asNew(key, tab)).toBe(false);
+  expect(await prompts.never(key, tab)).toBe(false);
+  await flushWrites();
+  expect(await storing).toBe(true);
+  expect(writes).toEqual(["set:item-b:new"]);
+  expect(prompts.view(key, tab)?.state).toBe("updated");
+});
+
 test("a missed sign-in is held for its tab and site", () => {
   prompts.miss(7, "https://example.com/login");
   expect(prompts.missedOn(7, "https://app.example.com/")).toBe(true);
