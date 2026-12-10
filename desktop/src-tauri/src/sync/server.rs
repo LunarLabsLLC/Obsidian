@@ -85,23 +85,32 @@ pub fn signup(
 ) -> AppResult<(String, Option<String>)> {
     let http = Http::new(url)?;
     let email = email_address.map(email).transpose()?;
-    let (root_key, epoch) = store.account_root_key(credential)?;
-    let recovery = store.recovery_target().ok_or_else(|| {
-        AppError::Invalid("this vault has no recovery key; it cannot be linked".to_owned())
-    })?;
-    auth::register(
-        &http,
-        &Registration {
-            email: email.as_deref(),
-            account: account_id,
-            epoch,
-            root_key: &root_key,
-            recovery,
-        },
-        credential.secret_key,
-        credential.password,
-    )?;
-    live.check()?;
+    let pinned = store.linked_server().map(str::to_owned);
+    if let Some(pinned) = pinned.as_deref() {
+        if pinned != http.server {
+            return Err(AppError::Invalid(format!(
+                "this vault is already being linked to {pinned}"
+            )));
+        }
+    } else {
+        let (root_key, epoch) = store.account_root_key(credential)?;
+        let recovery = store.recovery_target().ok_or_else(|| {
+            AppError::Invalid("this vault has no recovery key; it cannot be linked".to_owned())
+        })?;
+        auth::register(
+            &http,
+            &Registration {
+                email: email.as_deref(),
+                account: account_id,
+                epoch,
+                root_key: &root_key,
+                recovery,
+            },
+            credential.secret_key,
+            credential.password,
+        )?;
+        live.check()?;
+    }
     let login = auth::login(
         &http,
         account_id,
@@ -110,28 +119,35 @@ pub fn signup(
     )?;
     live.check()?;
     let mut session = SyncSession::new(LiveTransport::new(&http, live));
-    let info = ServerInfo::from_cbor(&expect_ok(http.get("/v1/info")?)?).map_err(sync_error)?;
-    live.check()?;
-    let mut client =
-        Client::turn_on_sync(store, &http.server, info.receipt_key).map_err(sync_error)?;
-    let (owner_key, owner_device) = auth::enrol(&http, &login)?;
-    live.check()?;
-    session
-        .register(&mut client, store, |request| {
-            let stamp = stamp()?;
-            Ok(RequestProof::sign(
-                &owner_key,
-                request.method,
-                &request.url,
-                stamp.now_secs,
-                stamp.jti,
-                &request.body,
-                obsidian_vault::AccountId(account_id.0),
-                obsidian_vault::DeviceId(owner_device),
-            )?
-            .to_header())
-        })
-        .map_err(sync_error)?;
+    let mut client = match pinned {
+        Some(_) => Client::open(store).map_err(sync_error)?,
+        None => {
+            let info =
+                ServerInfo::from_cbor(&expect_ok(http.get("/v1/info")?)?).map_err(sync_error)?;
+            live.check()?;
+            Client::turn_on_sync(store, &http.server, info.receipt_key).map_err(sync_error)?
+        }
+    };
+    if client.state().registry_receipt().is_none() {
+        let (owner_key, owner_device) = auth::enrol(&http, &login)?;
+        live.check()?;
+        session
+            .register(&mut client, store, |request| {
+                let stamp = stamp()?;
+                Ok(RequestProof::sign(
+                    &owner_key,
+                    request.method,
+                    &request.url,
+                    stamp.now_secs,
+                    stamp.jti,
+                    &request.body,
+                    obsidian_vault::AccountId(account_id.0),
+                    obsidian_vault::DeviceId(owner_device),
+                )?
+                .to_header())
+            })
+            .map_err(sync_error)?;
+    }
     session.push(&mut client, store).map_err(sync_error)?;
     if login.finished.identity.is_none() {
         let setup = SignInSetup::prepare(
@@ -291,6 +307,7 @@ impl Session {
                 self.save_profile(&Profile {
                     email: None,
                     server: Some(http.server.clone()),
+                    created: None,
                 })?;
                 Ok(store)
             });
@@ -323,6 +340,7 @@ mod tests {
     use std::sync::mpsc;
     use std::time::Duration;
 
+    use obsidian_cli::net::auth;
     use obsidian_sync::session::{HttpRequest, HttpResponse, SessionError, Transport};
 
     use super::LiveTransport;
@@ -594,6 +612,139 @@ mod tests {
         assert_eq!(first.session.sync_now().unwrap().unwrap().items, 2);
         second.session.lock();
         second.session.unlock(PASSWORD, None).unwrap();
+    }
+
+    fn half_link(session: &crate::vault::Session, url: &str, email: &str, secret_key: &str) {
+        use obsidian_cli::net::auth::Registration;
+        use obsidian_vault::{AccountCredential, VaultStore};
+
+        use super::{Client, RequestProof, ServerInfo, SyncSession, expect_ok, stamp};
+        use crate::vault::account::parse_secret_key;
+
+        let http = obsidian_cli::net::http::Http::new(url).unwrap();
+        let account = VaultStore::account_id(&session.store_path())
+            .unwrap()
+            .unwrap();
+        let secret_key = parse_secret_key(secret_key, account, true).unwrap();
+        let credential = AccountCredential {
+            secret_key: &secret_key,
+            password: PASSWORD,
+        };
+        session
+            .with(|open| {
+                let live = session.live(open);
+                let store = &mut open.store;
+                let (root_key, epoch) = store.account_root_key(credential).unwrap();
+                let recovery = store.recovery_target().unwrap();
+                auth::register(
+                    &http,
+                    &Registration {
+                        email: Some(email),
+                        account,
+                        epoch,
+                        root_key: &root_key,
+                        recovery,
+                    },
+                    &secret_key,
+                    PASSWORD,
+                )
+                .unwrap();
+                let login = auth::login(&http, account, &secret_key, PASSWORD).unwrap();
+                let info =
+                    ServerInfo::from_cbor(&expect_ok(http.get("/v1/info").unwrap()).unwrap())
+                        .unwrap();
+                let mut client =
+                    Client::turn_on_sync(store, &http.server, info.receipt_key).unwrap();
+                let (owner_key, owner_device) = auth::enrol(&http, &login).unwrap();
+                SyncSession::new(LiveTransport::new(&http, live))
+                    .register(&mut client, store, |request| {
+                        let stamp = stamp()?;
+                        Ok(RequestProof::sign(
+                            &owner_key,
+                            request.method,
+                            &request.url,
+                            stamp.now_secs,
+                            stamp.jti,
+                            &request.body,
+                            obsidian_vault::AccountId(account.0),
+                            obsidian_vault::DeviceId(owner_device),
+                        )?
+                        .to_header())
+                    })
+                    .unwrap();
+                Ok(())
+            })
+            .unwrap();
+    }
+
+    #[test]
+    fn a_link_interrupted_after_registration_is_finished_by_the_next_connect() {
+        let Some(server) = server() else {
+            return;
+        };
+        let email = format!(
+            "half-{}@example.com",
+            crate::vault::hex(obsidian_crypto::random_bytes::<16>().unwrap())
+        );
+        let device = Scratch::new("half-link");
+        let session = &device.session;
+        let kit = session.create_account(PASSWORD, None, None).unwrap();
+        let (account, secret_key) = (kit.account.clone(), kit.secret_key.clone());
+        drop(kit);
+        session.confirm_kit(false).unwrap();
+        add_login(session, "Example Travel");
+        half_link(session, &server.url, &email, &secret_key);
+        assert_eq!(session.status().server, None);
+        session
+            .connect_server(&server.url, Some(&email), PASSWORD)
+            .unwrap();
+        assert_eq!(
+            session.status().server.as_deref(),
+            Some(server.url.as_str())
+        );
+        assert_eq!(session.unsynced_changes(), Ok(Some(0)));
+        assert_eq!(session.sync_now().unwrap().unwrap().items, 1);
+
+        let second = Scratch::new("half-link-second");
+        second
+            .session
+            .sign_in(&server.url, &account, PASSWORD, &secret_key)
+            .unwrap();
+        let titles: Vec<String> = second
+            .session
+            .snapshot()
+            .unwrap()
+            .items
+            .into_iter()
+            .map(|row| row.title)
+            .collect();
+        assert_eq!(titles, ["Example Travel"]);
+    }
+
+    #[test]
+    fn a_vault_being_linked_to_one_server_is_not_linked_to_another() {
+        let Some(server) = server() else {
+            return;
+        };
+        let email = format!(
+            "other-{}@example.com",
+            crate::vault::hex(obsidian_crypto::random_bytes::<16>().unwrap())
+        );
+        let device = Scratch::new("half-link-other");
+        let session = &device.session;
+        let kit = session.create_account(PASSWORD, None, None).unwrap();
+        let secret_key = kit.secret_key.clone();
+        drop(kit);
+        session.confirm_kit(false).unwrap();
+        half_link(session, &server.url, &email, &secret_key);
+        let refused = session.connect_server("https://other.example.org", None, PASSWORD);
+        assert_eq!(
+            refused,
+            Err(AppError::Invalid(format!(
+                "this vault is already being linked to {}",
+                server.url
+            )))
+        );
     }
 
     #[test]

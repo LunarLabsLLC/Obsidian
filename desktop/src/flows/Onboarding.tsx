@@ -278,6 +278,13 @@ function KitSheet({ kit, print }: { kit: Kit; print?: boolean }) {
   );
 }
 
+export function resumeLine(created: number | null) {
+  const made = created
+    ? ` on ${new Date(created * 1000).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' })}`
+    : '';
+  return `These are the same keys that were made when you created the account${made}.`;
+}
+
 function KitStep({
   kit,
   saved,
@@ -288,7 +295,7 @@ function KitStep({
   kit: Kit;
   saved: string;
   onSaved: (how: string) => void;
-  onBack: () => void;
+  onBack: (() => void) | null;
   onNext: () => void;
 }) {
   const [missing, setMissing] = useState(false);
@@ -300,6 +307,14 @@ function KitStep({
   return (
     <div className="flow__col flow__col--split">
       <div className="stack stack--24">
+        {!onBack && (
+          <div className="banner status--neutral" role="note">
+            <Icon name="state.pending" />
+            <span>
+              <strong>Obsidian locked before this kit was saved.</strong> {resumeLine(kit.created)}
+            </span>
+          </div>
+        )}
         <div className="flow__head">
           <h1 className="t-display" tabIndex={-1}>
             Save your recovery kit
@@ -373,9 +388,11 @@ function KitStep({
           {failure && <FieldError>{failure}</FieldError>}
         </div>
         <div className="cluster">
-          <button type="button" className="btn" onClick={onBack}>
-            Back
-          </button>
+          {onBack && (
+            <button type="button" className="btn" onClick={onBack}>
+              Back
+            </button>
+          )}
           <button
             type="button"
             className={saved ? 'btn btn--primary' : 'btn'}
@@ -384,6 +401,12 @@ function KitStep({
             I saved it, continue
           </button>
         </div>
+        {!onBack && (
+          <p className="c-secondary">
+            These keys stay on this device until you confirm you saved them. This screen comes back each time you
+            unlock.
+          </p>
+        )}
       </div>
       <KitSheet kit={kit} />
       <KitSheet kit={kit} print />
@@ -497,9 +520,17 @@ function Confirm({ kit, onBack, onConfirmed }: { kit: Kit; onBack: () => void; o
   );
 }
 
-export function Onboarding({ onSignIn, onDone }: { onSignIn: () => void; onDone: () => void }) {
-  const [step, setStep] = useState<Step>('account');
-  const [kit, setKit] = useState<Kit | null>(null);
+export function Onboarding({
+  resume,
+  onSignIn,
+  onDone
+}: {
+  resume?: Kit | null;
+  onSignIn: () => void;
+  onDone: () => void;
+}) {
+  const [step, setStep] = useState<Step>(resume ? 'kit' : 'account');
+  const [kit, setKit] = useState<Kit | null>(resume ?? null);
   const [saved, setSaved] = useState('');
   const main = useRef<HTMLElement>(null);
   const startOver = async () => {
@@ -560,7 +591,13 @@ export function Onboarding({ onSignIn, onDone }: { onSignIn: () => void; onDone:
           />
         )}
         {step === 'kit' && kit && (
-          <KitStep kit={kit} saved={saved} onSaved={setSaved} onBack={leaveKit} onNext={() => setStep('confirm')} />
+          <KitStep
+            kit={kit}
+            saved={saved}
+            onSaved={setSaved}
+            onBack={resume ? null : leaveKit}
+            onNext={() => setStep('confirm')}
+          />
         )}
         {step === 'confirm' && kit && (
           <Confirm
