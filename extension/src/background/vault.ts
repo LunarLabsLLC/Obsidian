@@ -3,7 +3,7 @@ import type { Candidate, Detail, DetailField, Generated, GeneratorOptions, Vault
 import { loadModule } from "../shared/module.ts";
 import { fillsOn, parseSiteUrl } from "../shared/site/site.ts";
 import { ByteStore, readSecretKey, readStore, removeSecretKey, removeStore } from "../shared/store.ts";
-import { failedUnlock, type UnlockResult } from "../shared/unlock.ts";
+import { failedUnlock, isUnreadable, type UnlockResult } from "../shared/unlock.ts";
 
 export interface VaultShape {
   needsSecretKey: boolean;
@@ -26,6 +26,7 @@ interface RawDetail extends Summary {
 
 let open: { vault: Vault; storage: ByteStore; index: Candidate[]; vaults: VaultInfo[] } | null = null;
 let described: VaultShape | null | undefined;
+let damaged = false;
 const listeners = new Set<(unlocked: boolean) => void>();
 const used = new Map<string, number>();
 
@@ -93,6 +94,23 @@ export async function shape(): Promise<VaultShape | null> {
 
 export function forgetShape(): void {
   described = undefined;
+  damaged = false;
+}
+
+export async function unreadable(): Promise<boolean> {
+  if (damaged) return true;
+  try {
+    await shape();
+  } catch (error) {
+    damaged = isUnreadable(error);
+  }
+  return damaged;
+}
+
+function failed(hasSecretKey: boolean, error: unknown): UnlockResult {
+  const result = failedUnlock(hasSecretKey, error);
+  damaged = result === "unreadable";
+  return result;
 }
 
 export async function needsSecretKey(): Promise<boolean> {
@@ -117,14 +135,14 @@ export async function unlock(password: string): Promise<UnlockResult> {
       secretKey = (await readSecretKey())?.key ?? null;
       if (!secretKey) return "needs-secret-key";
     }
-  } catch {
-    return "wrong-password";
+  } catch (error) {
+    return failed(false, error);
   }
   let vault: Vault;
   try {
     vault = secretKey ? Vault.unlockWithSecretKey(storage, password, secretKey) : Vault.unlock(storage, password);
-  } catch {
-    return failedUnlock(secretKey !== null);
+  } catch (error) {
+    return failed(secretKey !== null, error);
   }
   open = { vault, storage, index: [], vaults: [] };
   reindex();
@@ -232,7 +250,7 @@ export async function removeVault(): Promise<void> {
   const writing = open?.storage.flush().catch(() => undefined);
   lock();
   await writing;
-  described = undefined;
+  forgetShape();
   await removeStore();
 }
 

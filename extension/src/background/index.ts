@@ -99,10 +99,12 @@ async function fillFromPopup(vaultId: string, id: string): Promise<boolean> {
 
 async function popupState(): Promise<PopupState> {
   const tab = await activeTab();
+  const unreadable = !vault.isUnlocked() && (await vault.unreadable());
   return {
     hasVault: vault.isUnlocked() || (await vault.hasVault()),
     unlocked: vault.isUnlocked(),
-    needsSecretKey: !vault.isUnlocked() && (await vault.needsSecretKey()),
+    unreadable,
+    needsSecretKey: !vault.isUnlocked() && !unreadable && (await vault.needsSecretKey()),
     pending: tab?.id ? prompts.lockedFor(tab.id) : null,
     open: vault.isUnlocked() ? openTarget : null,
   };
@@ -391,7 +393,9 @@ async function settingsState(): Promise<SettingsState> {
     settings: await settings.settings(),
     sites: unlocked ? sites : null,
     siteCount: sites.length,
-    vault: bytes ? { added: typeof added === "number" ? added : null, bytes: bytes.byteLength } : null,
+    vault: bytes
+      ? { added: typeof added === "number" ? added : null, bytes: bytes.byteLength, unreadable: !unlocked && (await vault.unreadable()) }
+      : null,
     secretKey: await secretKeyRow(bytes),
   };
 }

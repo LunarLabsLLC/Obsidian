@@ -8,6 +8,7 @@ const names = [
   "hasVault",
   "shape",
   "forgetShape",
+  "unreadable",
   "needsSecretKey",
   "unlock",
   "forgetSecretKey",
