@@ -129,6 +129,26 @@ impl VaultStore {
         })
     }
 
+    pub(super) fn abandoned_reseal_change(&self) -> Result<Option<Change>, VaultError> {
+        let Some(mut intent) = self.reseal_intent()? else {
+            return Ok(None);
+        };
+        let kept: BTreeSet<DeviceId> = intent
+            .devices
+            .iter()
+            .copied()
+            .filter(|device| self.registry.active(*device).is_none())
+            .collect();
+        if kept.len() == intent.devices.len() {
+            return Ok(None);
+        }
+        if kept.is_empty() && intent.swaps.is_empty() {
+            return Ok(Some(Change::DeleteSlot(RESEAL_SLOT)));
+        }
+        intent.devices = kept;
+        Ok(Some(Change::Slot(RESEAL_SLOT, intent.to_cbor())))
+    }
+
     pub fn reseal_plan(&self) -> Result<Option<ResealPlan>, VaultError> {
         let Some(intent) = self.reseal_intent()? else {
             return Ok(None);
@@ -140,7 +160,7 @@ impl VaultStore {
                 .iter()
                 .any(|device| self.registry.active(*device).is_some())
         {
-            return Ok(None);
+            return Err(VaultError::RevocationUnfinished);
         }
         let mut plan = ResealPlan {
             due: Vec::new(),
