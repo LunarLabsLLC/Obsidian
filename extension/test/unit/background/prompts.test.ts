@@ -1,4 +1,6 @@
-import { afterEach, beforeEach, expect, mock, test } from "bun:test";
+import { afterEach, beforeEach, expect, test } from "bun:test";
+
+import { useVaultMock } from "./vault-mock.ts";
 
 const unlockedState = { value: true };
 const logins: {
@@ -19,33 +21,6 @@ async function flushWrites(): Promise<void> {
   while (releasers.length) releasers.shift()?.();
   await settle();
 }
-
-mock.module("../../../src/background/vault.ts", () => ({
-  isUnlocked: () => unlockedState.value,
-  vaults: () => [{ id: "v1", name: "Personal" }],
-  candidates: () => logins,
-  reveal: (_vault: string, id: string) => logins.find((login) => login.id === id)?.password ?? "",
-  addLogin: async (_vault: string, title: string) => {
-    await new Promise<void>((resolve) => releasers.push(resolve));
-    if (failures.next) {
-      failures.next = false;
-      throw new Error("write failed");
-    }
-    writes.push(`add:${title}`);
-    return `item-${writes.length}`;
-  },
-  setPassword: async (_vault: string, id: string, password: string) => {
-    await new Promise<void>((resolve) => releasers.push(resolve));
-    if (failures.next) {
-      failures.next = false;
-      throw new Error("write failed");
-    }
-    writes.push(`set:${id}:${password}`);
-    const login = logins.find((candidate) => candidate.id === id);
-    if (login) login.password = password;
-  },
-  trash: async () => undefined,
-}));
 
 const stored: Record<string, unknown> = {};
 Object.assign(globalThis, {
@@ -85,6 +60,32 @@ async function settle(): Promise<void> {
 }
 
 beforeEach(async () => {
+  useVaultMock({
+    isUnlocked: () => unlockedState.value,
+    vaults: () => [{ id: "v1", name: "Personal" }],
+    candidates: () => logins,
+    reveal: (_vault: string, id: string) => logins.find((login) => login.id === id)?.password ?? "",
+    addLogin: async (_vault: string, title: string) => {
+      await new Promise<void>((resolve) => releasers.push(resolve));
+      if (failures.next) {
+        failures.next = false;
+        throw new Error("write failed");
+      }
+      writes.push(`add:${title}`);
+      return `item-${writes.length}`;
+    },
+    setPassword: async (_vault: string, id: string, password: string) => {
+      await new Promise<void>((resolve) => releasers.push(resolve));
+      if (failures.next) {
+        failures.next = false;
+        throw new Error("write failed");
+      }
+      writes.push(`set:${id}:${password}`);
+      const login = logins.find((candidate) => candidate.id === id);
+      if (login) login.password = password;
+    },
+    trash: async () => undefined,
+  });
   for (const key of Object.keys(stored)) delete stored[key];
   await settings.change({ offer: true });
   unlockedState.value = true;

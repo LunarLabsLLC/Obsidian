@@ -1,14 +1,9 @@
-import { beforeEach, expect, mock, test } from "bun:test";
+import { beforeEach, expect, test } from "bun:test";
+
+import { useVaultMock } from "./vault-mock.ts";
 
 let unlocked = false;
 let pendingHasVault: (() => void)[] = [];
-
-mock.module("../../../src/background/vault.ts", () => ({
-  isUnlocked: () => unlocked,
-  hasVault: () => new Promise<boolean>((resolve) => pendingHasVault.push(() => resolve(true))),
-  lock: () => undefined,
-  onLockChange: () => undefined,
-}));
 
 let rejectIcon = false;
 const icons: string[] = [];
@@ -32,6 +27,12 @@ const { refreshIcon } = await import("../../../src/background/lifecycle.ts");
 const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
 
 beforeEach(() => {
+  useVaultMock({
+    isUnlocked: () => unlocked,
+    hasVault: () => new Promise<boolean>((resolve) => pendingHasVault.push(() => resolve(true))),
+    lock: () => undefined,
+    onLockChange: () => undefined,
+  });
   unlocked = false;
   rejectIcon = false;
   pendingHasVault = [];
