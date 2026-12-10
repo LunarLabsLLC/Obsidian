@@ -2,6 +2,7 @@ import init, { generatePassphrase, generatePassword, passphraseEntropy, password
 import type { Candidate, Detail, DetailField, Generated, GeneratorOptions, VaultInfo } from "../shared/messages.ts";
 import { fillsOn, parseSiteUrl } from "../shared/site/site.ts";
 import { ByteStore, readStore, removeStore } from "../shared/store.ts";
+import { failedUnlock, type UnlockResult } from "../shared/unlock.ts";
 
 const EXACT = "url-exact";
 
@@ -77,23 +78,31 @@ function current() {
   return open;
 }
 
-export async function unlock(password: string): Promise<boolean> {
-  if (open) return true;
+export async function unlock(password: string): Promise<UnlockResult> {
+  if (open) return "unlocked";
   const bytes = await readStore();
-  if (!bytes) return false;
+  if (!bytes) return "wrong-password";
   await loadModule();
   const storage = new ByteStore(bytes);
   let vault: Vault;
   try {
     vault = Vault.unlock(storage, password);
   } catch {
-    return false;
+    return failedUnlock(requiresSecretKey(storage));
   }
   open = { vault, storage, index: [], vaults: [] };
   reindex();
   await storage.flush();
   for (const listener of listeners) listener(true);
-  return true;
+  return "unlocked";
+}
+
+function requiresSecretKey(storage: ByteStore): boolean {
+  try {
+    return Vault.requiresSecretKey(storage);
+  } catch {
+    return false;
+  }
 }
 
 export function lock(): void {

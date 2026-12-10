@@ -485,6 +485,13 @@ impl VaultStore {
         })
     }
 
+    pub fn requires_secret_key_in(storage: &dyn ByteStore) -> Result<bool, VaultError> {
+        let bytes = storage.load()?.ok_or(VaultError::NotFound)?;
+        let connection = db::open_bytes(&bytes)?;
+        Ok(db::slot(&connection, ROOT_KEY_SLOT)?.is_some()
+            && db::slot(&connection, PASSWORD_SLOT)?.is_none())
+    }
+
     #[cfg(not(target_arch = "wasm32"))]
     pub fn account_id(path: &Path) -> Result<Option<obsidian_account::AccountId>, VaultError> {
         db::slot(&db::open(path)?, ROOT_KEY_SLOT)?
