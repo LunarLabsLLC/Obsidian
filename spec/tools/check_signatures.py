@@ -170,6 +170,23 @@ def check_backup_recovery_slot():
         expect(f"backup: {name}: recovery slot opens to the backup key", opened == vectors["backup_key_hex"])
 
 
+def check_account_recovery_slot():
+    vectors = json.loads((VECTORS.parent / "account" / "root-key-slots.json").read_text())
+    recovery = vectors["recovery"]
+    seal = XWing(subkey(bytes.fromhex(recovery["recovery_key_hex"]), b"obsidian/v1/recovery-seal"))
+    slot = decode(bytes.fromhex(recovery["slot_hex"]))
+    aad = bytes.fromhex(recovery["aad_hex"])
+    info = vectors["label"].encode()
+    expect("account slots: recovery slot opens to the root key",
+           hpke_open_sealed(seal, slot["enc"], slot["ct"], info, aad) == vectors["root_key_hex"])
+    tampered = bytearray(slot["ct"])
+    tampered[0] ^= 1
+    expect("account slots: tampered recovery ciphertext refused",
+           hpke_open_sealed(seal, slot["enc"], bytes(tampered), info, aad) == "")
+    expect("account slots: recovery slot refuses another aad",
+           hpke_open_sealed(seal, slot["enc"], slot["ct"], info, aad + b"\x00") == "")
+
+
 def check_rotation_blob():
     vectors = json.loads((VECTORS / "rotation-blob.json").read_text())
     dek = XWing(bytes.fromhex(vectors["dek_seed_hex"]))
@@ -627,6 +644,7 @@ check_receipts()
 check_commits()
 check_recovery_blob()
 check_backup_recovery_slot()
+check_account_recovery_slot()
 check_rotation_blob()
 check_sync_request_proof()
 check_sync_recovery_proof()
