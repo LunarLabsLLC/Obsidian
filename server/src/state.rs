@@ -31,6 +31,7 @@ pub const PENDING_CREDENTIAL_CHANGES_PER_ACCOUNT: usize = 2;
 pub const REPLAYS_PER_DEVICE: usize = 1_024;
 pub const REPLAYS_PER_ADDRESS: usize = 4_096;
 pub const REPLAYS_PER_NETWORK: usize = 8_192;
+pub const REPLAYS_PER_SOURCE_WHEN_CROWDED: usize = 256;
 pub const SIGNUPS_PER_MINUTE: u32 = 5;
 pub const COMMITS_PER_MINUTE: u32 = 60;
 pub const PAIRINGS_PER_TEN_MINUTES: u32 = 5;
@@ -139,9 +140,10 @@ impl AppState {
             logins: Expiring::reporting_expired(minute, pending),
             enrolments: Expiring::evicting_heaviest(Duration::from_secs(120), pending),
             credential_changes: Expiring::evicting_heaviest(Duration::from_secs(120), pending),
-            replays: Expiring::new(
+            replays: Expiring::admitting_light_sources(
                 Duration::from_secs(2 * PROOF_CLOCK_WINDOW_SECS + 1),
                 REPLAY_CAPACITY,
+                REPLAYS_PER_SOURCE_WHEN_CROWDED,
             ),
             login_limiter: RateLimiter::new(LOGIN_ATTEMPTS_PER_MINUTE, minute, LIMITER_CAPACITY),
             login_source_limiter: RateLimiter::new(

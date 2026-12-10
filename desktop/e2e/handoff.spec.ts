@@ -249,3 +249,23 @@ test('sign-in refuses a short Account ID on step 1, then registers the device wi
     secretKey: `S1-${SECRET_KEY}`
   });
 });
+
+test('a recovery kit that was never saved comes back after unlocking', async ({ page }) => {
+  await start(page, { kitPending: true });
+  await expect(page.getByRole('heading', { name: 'Unlock Obsidian' })).toBeVisible();
+  await page.getByRole('textbox', { name: 'Master password' }).fill(MASTER_PASSWORD);
+  await page.getByRole('button', { name: 'Unlock' }).click();
+  await expect(page.getByRole('heading', { name: 'Save your recovery kit' })).toBeVisible();
+  await expect(page.getByRole('note')).toContainText('Obsidian locked before this kit was saved.');
+  await expect(page.getByRole('note')).toContainText('These are the same keys that were made');
+  await expect(page.getByText('Step 2 of 5 · Recovery kit')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Back' })).toHaveCount(0);
+  await expect(page.getByRole('figure', { name: 'Recovery kit preview' }).locator('.key--id')).toHaveText(ACCOUNT_ID);
+  await page.getByRole('button', { name: 'Save kit' }).click();
+  await expect(page.getByText('Saved as a text file')).toBeVisible();
+  await page.getByRole('button', { name: 'I saved it, continue' }).click();
+  await expect(page.getByRole('heading', { name: 'Check your kit' })).toBeVisible();
+  await page.getByRole('textbox', { name: 'Last four characters of the Recovery Key' }).fill('0007');
+  await page.getByRole('button', { name: 'Confirm' }).click();
+  await expect(page.getByRole('heading', { name: 'Choose a theme' })).toBeVisible();
+});
