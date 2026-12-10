@@ -96,13 +96,13 @@ export function announce(text: string): void {
   });
 }
 
-export function flash(el: Element | null, text: string): void {
+export function flash(el: Element | null, text: string, spoken = text): void {
   if (!(el instanceof HTMLElement) || el.dataset.flash) return;
   const before = el.textContent;
   el.dataset.flash = "1";
   el.classList.add("row__sub--flash");
   el.textContent = text;
-  announce(text);
+  announce(spoken);
   setTimeout(() => {
     delete el.dataset.flash;
     el.classList.remove("row__sub--flash");
@@ -203,7 +203,7 @@ export function menu(anchor: HTMLElement, entries: MenuEntry[], label: string, a
         h(
           "span",
           { class: "menu__text" },
-          h("span", { class: "truncate", text: entry.label }),
+          h("span", { text: entry.label }),
           entry.hint && h("span", { class: "menu__hint", text: entry.hint }),
         ),
         entry.checked !== undefined && h("span", { class: "menu__check" }, icon("action.confirm")),

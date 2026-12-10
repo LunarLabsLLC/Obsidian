@@ -2,13 +2,15 @@ import { describe, expect, test } from "bun:test";
 import {
   addressLabel,
   asText,
-  elsewhere,
+  copyNote,
   headingLabel,
   ipAddressLine,
   offNote,
   portDecides,
   reach,
   savedNotice,
+  schemeAlone,
+  tabLabel,
 } from "../../src/popup/wording.ts";
 import { fillsOn, parseSiteUrl } from "../../src/shared/site/site.ts";
 
@@ -83,33 +85,72 @@ describe("the line under the switch and the New login hint", () => {
 
 describe("the note when fill is off", () => {
   test("exact address names both ports", () => {
-    const item = { host: "bank.example", port: "8443", exact: true };
-    expect(asText(offNote(item, { host: "bank.example", port: "9000" }))).toBe(
+    const item = { host: "bank.example", port: "8443", exact: true, url: "http://bank.example:8443" };
+    expect(asText(offNote(item, { host: "bank.example", port: "9000", scheme: "http:" }))).toBe(
       "Set to fill on bank.example:8443 only. This tab is bank.example:9000, so fill is off here; copying still works.",
     );
     expect(fillsOn("http://bank.example:8443", true, "http://bank.example:9000")).toBe(false);
   });
 
   test("exact address on a default port on the tab is written without it", () => {
-    const item = { host: "bank.example", port: "8443", exact: true };
-    expect(asText(offNote(item, { host: "bank.example", port: null }))).toBe(
+    const item = { host: "bank.example", port: "8443", exact: true, url: "http://bank.example:8443" };
+    expect(asText(offNote(item, { host: "bank.example", port: null, scheme: "http:" }))).toBe(
       "Set to fill on bank.example:8443 only. This tab is bank.example, so fill is off here; copying still works.",
     );
   });
 
   test("IP address says where it was saved", () => {
-    const item = { host: "192.168.1.10", port: "8080", exact: false };
-    expect(asText(offNote(item, { host: "192.168.1.10", port: "9090" }))).toBe(
+    const item = { host: "192.168.1.10", port: "8080", exact: false, url: "http://192.168.1.10:8080" };
+    expect(asText(offNote(item, { host: "192.168.1.10", port: "9090", scheme: "http:" }))).toBe(
       "Saved for 192.168.1.10:8080. This tab is 192.168.1.10:9090, so fill is off here; copying still works.",
     );
     expect(fillsOn("http://192.168.1.10:8080", false, "http://192.168.1.10:9090")).toBe(false);
   });
 
   test("a login for a name that fills across ports keeps its old wording with no port", () => {
-    const item = { host: "bank.example", port: "8443", exact: false };
-    expect(asText(offNote(item, { host: "bank.example", port: "9000" }))).toBe(
+    const item = { host: "bank.example", port: "8443", exact: false, url: "http://bank.example:8443" };
+    expect(asText(offNote(item, { host: "bank.example", port: "9000", scheme: "http:" }))).toBe(
       "Set to fill on bank.example only. This tab is bank.example, so fill is off here; copying still works.",
     );
+  });
+
+  test("a secure login on a tab that is not secure names the scheme, whatever the switch says", () => {
+    const sentence = "Saved for a secure address (https). This tab is not secure (http), so fill is off here; copying still works.";
+    for (const [url, exact, tab] of [
+      ["https://bank.example", false, { host: "bank.example", port: null }],
+      ["https://bank.example", true, { host: "bank.example", port: null }],
+      ["https://bank.example:8443", true, { host: "bank.example", port: "8443" }],
+      ["https://bank.example", false, { host: "login.bank.example", port: "8080" }],
+      ["https://192.168.1.10:8443", false, { host: "192.168.1.10", port: "8443" }],
+    ] as const) {
+      const site = addressOf(url);
+      const page = `${tab.host}${tab.port ? `:${tab.port}` : ""}`;
+      expect(fillsOn(url, exact, `http://${page}`)).toBe(false);
+      expect(fillsOn(url, exact, `https://${page}`)).toBe(true);
+      expect(asText(offNote({ ...site, exact, url }, { ...tab, scheme: "http:" }))).toBe(sentence);
+    }
+  });
+
+  test("the scheme is named only when it alone keeps the login off", () => {
+    const tab = { host: "bank.example", port: "9000", scheme: "http:" };
+    expect(schemeAlone({ url: "https://bank.example:8443", exact: true }, tab)).toBe(false);
+    expect(schemeAlone({ url: "https://other.example", exact: false }, tab)).toBe(false);
+    expect(schemeAlone({ url: "http://bank.example:8443", exact: true }, tab)).toBe(false);
+    expect(schemeAlone({ url: "http://bank.example", exact: true }, { host: "bank.example", port: "443", scheme: "http:" })).toBe(false);
+    expect(schemeAlone({ url: "https://bank.example", exact: false }, { ...tab, scheme: "https:" })).toBe(false);
+    expect(schemeAlone({ url: null, exact: false }, tab)).toBe(false);
+    expect(asText(offNote({ host: "bank.example", port: "8443", exact: true, url: "https://bank.example:8443" }, tab))).toBe(
+      "Set to fill on bank.example:8443 only. This tab is bank.example:9000, so fill is off here; copying still works.",
+    );
+  });
+});
+
+describe("the Fill button and the suggested row", () => {
+  test("name the tab's port when the port decides the fill", () => {
+    expect(tabLabel({ host: "127.0.0.1", port: "37683" }, false)).toBe("127.0.0.1:37683");
+    expect(tabLabel({ host: "bank.example", port: "8443" }, true)).toBe("bank.example:8443");
+    expect(tabLabel({ host: "bank.example", port: "8443" }, false)).toBe("bank.example");
+    expect(tabLabel({ host: "bank.example", port: null }, true)).toBe("bank.example");
   });
 });
 
@@ -119,17 +160,42 @@ describe("list wording", () => {
     expect(headingLabel({ host: "127.0.0.1", port: null })).toBe("127.0.0.1");
     expect(headingLabel({ host: "bank.example", port: "9090" })).toBe("bank.example");
   });
+});
 
-  test("copy feedback names the address when the port decides, the site otherwise", () => {
-    const base = { host: "bank.example", port: "8443", fills: false };
-    expect(elsewhere({ ...base, exact: true }, "bank.example")).toBe(" · for bank.example:8443, not this address");
-    expect(elsewhere({ ...base, host: "192.168.1.10", port: "8080", exact: false }, "192.168.1.11")).toBe(
-      " · for 192.168.1.10:8080, not this address",
+describe("the note after copying from a login for somewhere else", () => {
+  const base = { url: "http://bank.example:8443", host: "bank.example", port: "8443", fills: false };
+  const tab = (host: string, port: string | null = null, scheme = "http:") => ({ host, port, scheme });
+  const note = (...args: Parameters<typeof copyNote>) => {
+    const parts = copyNote(...args);
+    return parts && asText(parts);
+  };
+
+  test("names the address when the port decides, the site otherwise", () => {
+    expect(note({ ...base, exact: true }, tab("bank.example", "9000"))).toBe(
+      "This login is for bank.example:8443, not this address. Check where you paste it.",
     );
-    expect(elsewhere({ ...base, exact: false }, "other.example")).toBe(" · for bank.example, not this site");
-    expect(elsewhere({ ...base, exact: true, fills: true }, "bank.example")).toBe("");
-    expect(elsewhere({ ...base, exact: true }, null)).toBe("");
-    expect(elsewhere({ ...base, host: null, exact: true }, "bank.example")).toBe("");
+    expect(note({ ...base, url: "http://192.168.1.10:8080", host: "192.168.1.10", port: "8080", exact: false }, tab("192.168.1.11"))).toBe(
+      "This login is for 192.168.1.10:8080, not this address. Check where you paste it.",
+    );
+    expect(note({ ...base, exact: false }, tab("other.example"))).toBe(
+      "This login is for bank.example, not this site. Check where you paste it.",
+    );
+  });
+
+  test("names the scheme when the scheme alone keeps the login off", () => {
+    expect(note({ ...base, url: "https://bank.example", port: null, exact: false }, tab("bank.example"))).toBe(
+      "This login is for a secure address (https). This tab is not secure (http). Check where you paste it.",
+    );
+  });
+
+  test("the address is the part drawn as an address", () => {
+    expect(copyNote({ ...base, exact: true }, tab("bank.example", "9000"))).toContainEqual({ ident: "bank.example:8443" });
+  });
+
+  test("nothing for a login that fills here, a tab with no site or a login with no website", () => {
+    expect(copyNote({ ...base, exact: true, fills: true }, tab("bank.example", "8443"))).toBeNull();
+    expect(copyNote({ ...base, exact: true }, { host: "", port: null, scheme: null })).toBeNull();
+    expect(copyNote({ ...base, url: null, host: null, exact: true }, tab("bank.example"))).toBeNull();
   });
 });
 

@@ -1,4 +1,4 @@
-import { isIpAddress, registrableDomain } from "../shared/site/site.ts";
+import { fillsOn, isIpAddress, parseSiteUrl, registrableDomain } from "../shared/site/site.ts";
 
 export type Part = string | { ident: string } | { name: string };
 
@@ -7,8 +7,13 @@ export interface Address {
   port: string | null;
 }
 
+export interface Tab extends Address {
+  scheme: string | null;
+}
+
 export interface ItemAddress extends Address {
   exact: boolean;
+  url: string | null;
 }
 
 export const siteOf = (host: string) => registrableDomain(host) ?? host;
@@ -34,7 +39,19 @@ export function ipAddressLine(address: Address): Part[] {
   return [...reach(address, false), " A login for an IP address never fills on another address or port."];
 }
 
-export function offNote(item: ItemAddress, tab: Address): Part[] {
+export function schemeAlone(item: { url: string | null; exact: boolean }, tab: Tab): boolean {
+  return Boolean(
+    item.url &&
+      tab.scheme === "http:" &&
+      parseSiteUrl(item.url)?.scheme === "https:" &&
+      fillsOn(item.url, item.exact, `https://${addressLabel(tab)}`),
+  );
+}
+
+const SECURE: Part[] = ["a secure address (", { ident: "https" }, "). This tab is not secure (", { ident: "http" }, ")"];
+
+export function offNote(item: ItemAddress, tab: Tab): Part[] {
+  if (schemeAlone(item, tab)) return ["Saved for ", ...SECURE, ", so fill is off here; copying still works."];
   if (isIpAddress(item.host))
     return [
       "Saved for ",
@@ -53,13 +70,18 @@ export function offNote(item: ItemAddress, tab: Address): Part[] {
   ];
 }
 
-export function elsewhere(
-  item: { host: string | null; port: string | null; exact: boolean; fills: boolean },
-  tabHost: string | null,
-): string {
-  if (!item.host || item.fills || !tabHost) return "";
+export function copyNote(
+  item: { url: string | null; host: string | null; port: string | null; exact: boolean; fills: boolean },
+  tab: Tab,
+): Part[] | null {
+  if (!item.host || item.fills || !tab.host) return null;
+  if (schemeAlone(item, tab)) return ["This login is for ", ...SECURE, ". Check where you paste it."];
   const decides = portDecides({ host: item.host, exact: item.exact });
-  return ` · for ${decides ? addressLabel({ host: item.host, port: item.port }) : item.host}, not this ${decides ? "address" : "site"}`;
+  return [
+    "This login is for ",
+    { ident: decides ? addressLabel({ host: item.host, port: item.port }) : item.host },
+    `, not this ${decides ? "address" : "site"}. Check where you paste it.`,
+  ];
 }
 
 export function savedNotice(notice: { host: string; port: string | null; vault: string; address: boolean }): Part[] {

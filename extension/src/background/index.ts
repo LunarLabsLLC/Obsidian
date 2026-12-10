@@ -145,7 +145,7 @@ async function addFromPopup(request: Extract<PopupRequest, { kind: "popup:add" }
 
 function detailResponse(vaultId: string, id: string, pageUrl: string | null): DetailResponse {
   const site = pageUrl ? parseSiteUrl(pageUrl) : null;
-  return { host: site?.host ?? null, port: site?.port || null, detail: vault.detail(vaultId, id, pageUrl) };
+  return { host: site?.host ?? null, scheme: site?.scheme ?? null, port: site?.port || null, detail: vault.detail(vaultId, id, pageUrl) };
 }
 
 async function onPopup(request: PopupRequest): Promise<unknown> {

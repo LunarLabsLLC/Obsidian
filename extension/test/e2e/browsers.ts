@@ -3,7 +3,9 @@ import { basename, join } from "node:path";
 import { type BrowserContext, chromium, type Page as PwPage } from "playwright-core";
 import puppeteer, { type Browser as PpBrowser, type Frame as PpFrame, type Page as PpPage } from "puppeteer-core";
 
+export const LONG_HOST = "international-cooperative-banking-association-of-europe-online.example";
 export const HOSTS = [
+  LONG_HOST,
   "bank.example",
   "login.bank.example",
   "mail.example",
