@@ -238,20 +238,26 @@ export function installFakeBackend(options: FakeOptions) {
         vault: string;
         kind: string;
         title: string;
-        fields: { name: string; kind: string; value: string | null }[];
+        fields: { name: string; kind: string; value: string | null; previousName?: string | null }[];
+        opened?: { title: string; fields: string[] } | null;
       };
       const previous = input.handle === null ? undefined : find(input.handle);
       const fields = input.fields
         .map(field => ({
           name: field.name,
           kind: field.kind,
-          value: field.value ?? previous?.fields.find(old => old.name === field.name)?.value ?? ''
+          value:
+            field.value ?? previous?.fields.find(old => old.name === (field.previousName ?? field.name))?.value ?? ''
         }))
         .filter(field => field.value !== '');
+      const named = new Set(input.fields.flatMap(field => [field.name, field.previousName ?? field.name]));
+      for (const old of previous?.fields ?? []) {
+        if (input.opened && !named.has(old.name) && !input.opened.fields.includes(old.name)) fields.push(old);
+      }
       if (previous) {
         Object.assign(previous, {
           vault: input.vault,
-          title: input.title,
+          title: input.opened && input.opened.title === input.title ? previous.title : input.title,
           fields,
           updated: now(),
           versions: previous.versions + 1

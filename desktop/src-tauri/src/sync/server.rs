@@ -341,6 +341,36 @@ mod tests {
     }
 
     #[test]
+    fn signing_in_to_an_address_nothing_listens_on_is_unreachable() {
+        let port = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let device = Scratch::new("unreachable");
+        let account = obsidian_account::AccountId(obsidian_crypto::random_bytes::<16>().unwrap());
+        let secret_key = obsidian_account::SecretKey::generate().unwrap();
+        let result = device.session.sign_in(
+            &format!("http://127.0.0.1:{port}"),
+            &crate::vault::hex(account.0),
+            PASSWORD,
+            &secret_key.encode(account),
+        );
+        assert!(
+            matches!(result, Err(crate::error::AppError::Unreachable(_))),
+            "{result:?}"
+        );
+    }
+
+    #[test]
+    fn an_unreachable_server_keeps_its_own_error_code() {
+        let error = crate::error::AppError::from(obsidian_cli::error::CliError::Unreachable(
+            "cannot reach the server".to_owned(),
+        ));
+        assert!(matches!(error, crate::error::AppError::Unreachable(_)));
+    }
+
+    #[test]
     fn a_second_device_signs_in_and_both_sync_items() {
         let Some(server) = server() else {
             return;

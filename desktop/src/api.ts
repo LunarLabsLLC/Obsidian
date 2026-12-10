@@ -132,6 +132,12 @@ export interface ItemInput {
   kind: string;
   title: string;
   fields: FieldInput[];
+  opened?: Opened | null;
+}
+
+export interface Opened {
+  title: string;
+  fields: string[];
 }
 
 export type GeneratorOptions =
