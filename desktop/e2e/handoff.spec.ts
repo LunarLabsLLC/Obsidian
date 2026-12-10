@@ -182,6 +182,31 @@ test('an export that cannot be written says where to go next instead of the syst
   );
 });
 
+for (const [system, userAgent, sentence] of [
+  [
+    'Windows',
+    'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/141.0.0.0 Safari/537.36 Edg/141.0.0.0',
+    'Obsidian also locks when the screen locks or the computer goes to sleep.'
+  ],
+  [
+    'Linux',
+    'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15',
+    'Obsidian also locks when the screen locks or the computer goes to sleep, if your system reports it. Lock the screen once and see if Obsidian locks too.'
+  ]
+] as const) {
+  test.describe(system, () => {
+    test.use({ userAgent });
+
+    test(`settings on ${system} say how far the lock on screen lock and sleep can be relied on`, async ({ page }) => {
+      await start(page, { unlocked: true });
+      await page.getByRole('button', { name: 'Settings', exact: true }).click();
+      await expect(page.locator('.setting', { hasText: 'Lock after inactivity' }).locator('.setting__desc')).toHaveText(
+        sentence
+      );
+    });
+  });
+}
+
 test('a local vault has no sign out on the lock screen', async ({ page }) => {
   await start(page, { protection: 'password-only' });
   await expect(page.getByRole('heading', { name: 'Unlock Obsidian' })).toBeVisible();
