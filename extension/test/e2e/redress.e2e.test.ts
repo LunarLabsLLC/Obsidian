@@ -257,6 +257,60 @@ for (const name of browsers) {
       await tab.close();
     }, 60000);
 
+    test("a short window keeps the prompt usable: a settled press still saves", async () => {
+      const tab = await driver.open(at("save.example"));
+      await tab.resize(1280, 383);
+      await tab.typeInto("#u", "short@save.example");
+      await tab.typeInto("#p", "e2e-Short-pw-1!not-real");
+      await tab.press("Enter");
+      const prompt = await tab.frame("save-prompt.html");
+      await prompt.waitForSelector("form button[type=submit]");
+      expect(await prompt.evaluate<number>("innerHeight")).toBeLessThanOrEqual(359);
+      await prompt.waitForSelector("form button[type=submit]");
+      await sleep(1700);
+      await prompt.click("form button[type=submit]");
+      expect(
+        await until(
+          () => prompt.evaluate<string>("document.getElementById('title')?.textContent ?? ''"),
+          (text) => text === "Saved",
+        ),
+      ).toBe("Saved");
+      expect(await prompt.evaluate<boolean>("document.getElementById('refused') === null")).toBe(true);
+      await tab.close();
+    }, 60000);
+
+    test("a short window keeps the menu usable: it arms and a pick fills", async () => {
+      const tab = await driver.open(at("crowd.example"));
+      await tab.resize(1280, 213);
+      const field = await box(tab, "#u");
+      await tab.mouseClick(field.x + 4, field.y + field.h / 2);
+      await until(
+        () => tab.evaluate<number>("document.querySelectorAll('obsidian-marker').length"),
+        (n) => n > 0,
+      );
+      await tab.mouseClick(field.x + field.w - 20, field.y + field.h / 2);
+      const menu = await tab.frame("inline-menu.html");
+      await menu.waitForSelector(".row");
+      expect(await menu.evaluate<number>("innerHeight")).toBeLessThanOrEqual(205);
+      expect(
+        await until(
+          () => menu.evaluate<boolean>(`document.getElementById("menu").hasAttribute("data-settling")`),
+          (settling) => !settling,
+        ),
+      ).toBe(false);
+      await menu.click(".row");
+      expect(
+        (
+          await until(
+            () => values(tab),
+            (value) => value.p !== "",
+            8000,
+          )
+        ).p,
+      ).not.toBe("");
+      await tab.close();
+    }, 60000);
+
     const triggers = {
       "typed submit": async (tab: Tab, password: string) => {
         await tab.evaluate(`document.getElementById("u").value = ""; document.getElementById("p").value = ""`);
