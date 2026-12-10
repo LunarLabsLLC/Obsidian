@@ -72,6 +72,7 @@ export interface ListResponse {
   recent: string[];
   notice: Notice | null;
   never: string | null;
+  missed: boolean;
 }
 
 export interface Settings {
@@ -153,6 +154,7 @@ export type PageRequest =
   | { kind: "page:prompt" }
   | { kind: "page:menu"; newPassword: boolean }
   | { kind: "page:submitted"; username: string; password: string; pasted: boolean }
+  | { kind: "page:missed" }
   | { kind: "menu:moved"; token: string };
 
 export const COVERED = "covered";
