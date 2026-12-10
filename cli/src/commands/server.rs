@@ -93,7 +93,8 @@ pub fn signup(
         &secret_key,
         password,
     )?;
-    let login = auth::login(&http, account, &secret_key, password)?;
+    let login =
+        auth::login(&http, account, &secret_key, password).map_err(auth::registered_elsewhere)?;
     let mut session = Session::new(&http);
     let mut client = match existing {
         Some(client) => client,

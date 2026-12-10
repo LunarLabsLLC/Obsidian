@@ -1061,6 +1061,44 @@ fn signed_in(server: &Server, account: &str, password: &str, secret_key: &str) -
     home
 }
 
+fn copied_vault(home: &Home) -> Home {
+    let copy = Home::new();
+    std::fs::create_dir_all(copy.data()).unwrap();
+    std::fs::set_permissions(copy.data(), std::fs::Permissions::from_mode(0o700)).unwrap();
+    for entry in std::fs::read_dir(home.data()).unwrap() {
+        let entry = entry.unwrap();
+        std::fs::copy(entry.path(), copy.data().join(entry.file_name())).unwrap();
+    }
+    copy
+}
+
+#[test]
+fn a_sign_up_for_an_account_id_held_with_other_credentials_names_the_cause() {
+    let server = Server::start(None);
+    let owner = Home::new();
+    let account = owner.init()["account"].as_str().unwrap().to_owned();
+    let squatter = copied_vault(&owner);
+    let rotated = squatter.rotated_secret_key(PASSWORD);
+    assert_eq!(rotated["account"], account.as_str());
+    owner.with_password(&["server", "signup", &server.url], "");
+    let refused = squatter.run(
+        &["--password-stdin", "server", "signup", &server.url],
+        &format!("{PASSWORD}\n"),
+    );
+    assert!(!refused.status.success());
+    let shown = String::from_utf8_lossy(&refused.stderr);
+    assert!(
+        shown.contains("already registered on this server with different credentials"),
+        "{shown}"
+    );
+    assert!(!shown.contains("wrong password or Secret Key"), "{shown}");
+    let still_owner = owner.json(
+        &["--password-stdin", "server", "status"],
+        &format!("{PASSWORD}\n"),
+    );
+    assert_eq!(still_owner["account"], account.as_str());
+}
+
 fn linked_pair(server: &Server) -> (Home, Home, String, String) {
     let a = Home::new();
     let kit = a.init();
