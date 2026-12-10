@@ -1,6 +1,6 @@
 import { type FormEvent, useEffect, useRef, useState } from 'react';
 import { api, errorCode, errorText, formatAccountId } from '../api';
-import { FieldError, RevealInput } from '../kit/controls';
+import { FieldError, RevealInput, regroup } from '../kit/controls';
 import { Icon, Spinner, Status } from '../kit/visual';
 import { formatDate } from '../vault/model';
 import { FlowBar } from './Onboarding';
@@ -21,7 +21,7 @@ export function SignIn({ onCreate, onDone }: { onCreate: () => void; onDone: () 
   const [refused, setRefused] = useState(false);
   const [invalid, setInvalid] = useState(false);
   const [failure, setFailure] = useState('');
-  const [shortId, setShortId] = useState(false);
+  const [missing, setMissing] = useState({ server: false, account: false, password: false });
   const [busy, setBusy] = useState(false);
   const main = useRef<HTMLElement>(null);
   const serverRef = useRef<HTMLInputElement>(null);
@@ -35,9 +35,9 @@ export function SignIn({ onCreate, onDone }: { onCreate: () => void; onDone: () 
 
   const toKey = (event: FormEvent) => {
     event.preventDefault();
-    const short = typedId.length !== 32;
-    setShortId(short);
-    const first = !server.trim() ? serverRef : short ? accountRef : !password ? passwordRef : null;
+    const next = { server: !server.trim(), account: typedId.length !== 32, password: !password };
+    setMissing(next);
+    const first = next.server ? serverRef : next.account ? accountRef : next.password ? passwordRef : null;
     if (first) return first.current?.focus();
     setStep('secret-key');
   };
@@ -107,9 +107,15 @@ export function SignIn({ onCreate, onDone }: { onCreate: () => void; onDone: () 
                 placeholder="https://"
                 autoComplete="off"
                 spellCheck={false}
+                aria-describedby="server-error"
+                aria-invalid={missing.server || undefined}
                 value={server}
-                onChange={event => setServer(event.target.value)}
+                onChange={event => {
+                  setServer(event.target.value);
+                  setMissing(current => ({ ...current, server: false }));
+                }}
               />
+              {missing.server && <FieldError id="server-error">Enter the server address.</FieldError>}
             </div>
             <div className="field">
               <label className="field__label" htmlFor="account">
@@ -124,11 +130,11 @@ export function SignIn({ onCreate, onDone }: { onCreate: () => void; onDone: () 
                 spellCheck={false}
                 autoCapitalize="none"
                 aria-describedby="account-hint account-error"
-                aria-invalid={shortId || undefined}
+                aria-invalid={missing.account || undefined}
                 value={account}
                 onChange={event => {
-                  setAccount(formatAccountId(event.target.value));
-                  setShortId(false);
+                  setAccount(regroup(event, account, formatAccountId));
+                  setMissing(current => ({ ...current, account: false }));
                 }}
               />
               <div className="cluster cluster--between">
@@ -137,7 +143,7 @@ export function SignIn({ onCreate, onDone }: { onCreate: () => void; onDone: () 
                 </p>
                 <span className="count">{typedId.length} / 32</span>
               </div>
-              {shortId && (
+              {missing.account && (
                 <FieldError id="account-error">
                   An Account ID has 32 characters. Copy it from the Account ID line of your recovery kit.
                 </FieldError>
@@ -152,9 +158,15 @@ export function SignIn({ onCreate, onDone }: { onCreate: () => void; onDone: () 
                 noun="master password"
                 inputRef={passwordRef}
                 autoComplete="current-password"
+                aria-describedby="password-error"
+                aria-invalid={missing.password || undefined}
                 value={password}
-                onChange={event => setPassword(event.target.value)}
+                onChange={event => {
+                  setPassword(event.target.value);
+                  setMissing(current => ({ ...current, password: false }));
+                }}
               />
+              {missing.password && <FieldError id="password-error">Enter your master password.</FieldError>}
             </div>
             <div className="flow__actions">
               <button type="submit" className="btn btn--primary btn--block">
@@ -173,7 +185,9 @@ export function SignIn({ onCreate, onDone }: { onCreate: () => void; onDone: () 
                 Enter your Secret Key
               </h1>
               <p>This device has not signed in to this account before. The Secret Key is in your recovery kit.</p>
-              <p className="c-secondary t-body-sm">Account ID {account}</p>
+              <p className="c-secondary t-body-sm">
+                Account ID <span className="t-code">{account}</span>
+              </p>
             </div>
             <SecretKeyField
               value={secretKey}

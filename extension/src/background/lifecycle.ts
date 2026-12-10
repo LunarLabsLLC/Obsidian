@@ -1,5 +1,5 @@
 import { onSettings, settings } from "./settings.ts";
-import { hasVault, isUnlocked, lock, onLockChange } from "./vault.ts";
+import { forgetShape, hasVault, isUnlocked, lock, onLockChange } from "./vault.ts";
 
 const KEEPALIVE_MS = 20_000;
 const ICON_SIZES = [16, 19, 32, 38];
@@ -71,7 +71,9 @@ export function startLifecycle(): void {
     void refreshIcon();
   });
   chrome.storage.onChanged.addListener((changes, area) => {
-    if (area === "local" && "vaultAdded" in changes) void refreshIcon();
+    if (area !== "local" || !("vaultAdded" in changes)) return;
+    forgetShape();
+    void refreshIcon();
   });
   void refreshIcon();
 }

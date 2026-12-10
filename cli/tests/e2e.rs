@@ -3278,6 +3278,39 @@ fn a_recovery_with_a_leftover_secret_key_file_is_refused_and_keeps_its_claim() {
     assert!(!r.data().join("recovery-claim").exists());
 }
 
+#[test]
+fn a_recovery_the_server_refuses_names_the_account_id_and_the_recovery_key() {
+    const REFUSED: &str = "wrong Account ID or Recovery Key";
+    let server = Server::start(None);
+    let (_a, r, _, recovery_key, account) = held_recovery(&server);
+    let other_key = Home::new().init_unconfirmed()["recovery_key"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let stranger = Home::new();
+    refused_with(
+        &recover(&stranger, &server, &account, &other_key, NEW_PASSWORD),
+        REFUSED,
+    );
+    refused_with(
+        &recover(
+            &stranger,
+            &server,
+            "0123456789abcdef0123456789abcdef",
+            &recovery_key,
+            NEW_PASSWORD,
+        ),
+        REFUSED,
+    );
+    assert!(!stranger.data().join("recovery-claim").exists());
+    refused_with(
+        &recover(&r, &server, &account, &other_key, NEW_PASSWORD),
+        REFUSED,
+    );
+    assert!(r.data().join("recovery-claim").exists());
+    stdout_json(&recover(&r, &server, &account, &recovery_key, NEW_PASSWORD));
+}
+
 fn held_recovery(server: &Server) -> (Home, Home, String, String, String) {
     let (a, b, secret_key, account) = linked_pair(server);
     let recovery_key = {
