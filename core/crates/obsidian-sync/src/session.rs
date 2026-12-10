@@ -424,18 +424,16 @@ impl<T: Transport> Session<T> {
         via: Via,
         finish: impl FnOnce(&mut VaultStore) -> Result<V, obsidian_vault::VaultError>,
     ) -> Result<V, SessionError> {
-        if !self.identity_landed(client, store)? {
-            self.land_identity(client, store, via)?;
-        }
+        self.land_identity(client, store, via)?;
         let value = finish(store)?;
         *client = Client::open(store)?;
         self.pull(client, store)?;
         Ok(value)
     }
 
-    fn identity_landed(
+    fn resume_identity_rotation(
         &mut self,
-        client: &Client,
+        client: &mut Client,
         store: &mut VaultStore,
     ) -> Result<bool, SessionError> {
         let Some(pending) = store.pending_identity_rotation()? else {
@@ -445,8 +443,23 @@ impl<T: Transport> Session<T> {
         if IdentityRotation::landed(&pending, response.status, &response.body)? {
             return Ok(true);
         }
-        store.discard_identity_rotation()?;
-        Ok(false)
+        for _ in 0..MAX_SYNC_ATTEMPTS {
+            if pending.superseded_in(&self.verified_state(client, store)?)? {
+                store.discard_identity_rotation()?;
+                return Ok(false);
+            }
+            let resent = IdentityRotation::resume(client, store, stamp()?)?;
+            let response = self.send(HttpRequest::from_client(resent.request()))?;
+            match response.status {
+                200 | 201 => {
+                    resent.accept(client, &response.body)?;
+                    return Ok(true);
+                }
+                409 => {}
+                _ => return Err(refused(&response)),
+            }
+        }
+        Err(SessionError::Contended)
     }
 
     fn land_identity(
@@ -456,13 +469,16 @@ impl<T: Transport> Session<T> {
         via: Via,
     ) -> Result<(), SessionError> {
         for _ in 0..MAX_SYNC_ATTEMPTS {
+            if self.resume_identity_rotation(client, store)? {
+                return Ok(());
+            }
             self.sync(client, store)?;
             let rotation = IdentityRotation::prepare(client, store, via, stamp()?)?;
             let response = self.send(HttpRequest::from_client(rotation.request()))?;
             match response.status {
                 200 | 201 => return Ok(rotation.accept(client, &response.body)?),
-                409 => store.discard_identity_rotation()?,
-                _ => return Err(refused(&response)),
+                status if status >= 500 => return Err(refused(&response)),
+                _ => {}
             }
         }
         Err(SessionError::Contended)

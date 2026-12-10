@@ -142,6 +142,14 @@ impl IdentityRotation {
             return Err(SyncError::StaleResponse);
         }
         store.prepare_identity_rotation(client.state(), via)?;
+        Self::resume(client, store, stamp)
+    }
+
+    pub fn resume(
+        client: &Client,
+        store: &VaultStore,
+        stamp: RequestStamp,
+    ) -> Result<Self, SyncError> {
         let pending = store
             .pending_identity_rotation()?
             .ok_or(SyncError::InvalidField)?;
