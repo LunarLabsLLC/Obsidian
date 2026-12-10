@@ -13,7 +13,18 @@ import { DEFAULT_GENERATOR } from "../shared/messages.ts";
 import { CHOICE_NOTICE_TAIL, DIFFERENT_FROM_EACH_LOGIN, PASSWORD_USED_ON } from "../shared/notice.ts";
 import { isIpAddress, parseSiteUrl } from "../shared/site/site.ts";
 import { announce, confirmButton, dialog, flash, h, icon, mark, menu, roving, setSecret, strength, tile } from "../shared/ui/ui.ts";
-import { SECRET_KEY_LEAD, SECRET_KEY_TEXT, type UnlockResult, WRONG_PASSWORD_TEXT } from "../shared/unlock.ts";
+import {
+  ENTER_KEY,
+  ENTER_KEY_AGAIN,
+  KEY_PAGE,
+  KEY_REPLACE_PAGE,
+  NO_KEY_ONCE,
+  NO_KEY_TEXT,
+  NO_KEY_TITLE,
+  REFUSED_WITH_KEY_TEXT,
+  type UnlockResult,
+  WRONG_PASSWORD_TEXT,
+} from "../shared/unlock.ts";
 import { addressLabel, elsewhere, headingLabel, ipAddressLine, offNote, type Part, reach, savedNotice, siteOf } from "./wording.ts";
 
 const root = document.getElementById("popup") as HTMLElement;
@@ -426,19 +437,48 @@ async function renderList(): Promise<void> {
   await paint();
 }
 
+function keyPage(page: string): void {
+  void chrome.tabs.create({ url: chrome.runtime.getURL(page) }).then(() => window.close());
+}
+
+function renderNoKey(): void {
+  root.replaceChildren(
+    h(
+      "div",
+      { class: "popup__locked" },
+      mark(32),
+      h(
+        "div",
+        { class: "stack stack--4" },
+        h("h1", { class: "t-heading", tabindex: -1, text: NO_KEY_TITLE }),
+        h("p", { class: "c-secondary", text: NO_KEY_TEXT }),
+      ),
+      h(
+        "button",
+        { type: "button", class: "btn btn--primary btn--block", autofocus: true, onclick: () => keyPage(KEY_PAGE) },
+        icon("key.keyboard"),
+        ENTER_KEY,
+      ),
+      h("p", { class: "c-secondary t-label", text: NO_KEY_ONCE }),
+    ),
+    h("footer", { class: "popup__foot popup__foot--end" }, settingsButton()),
+  );
+}
+
 function renderLocked(state: PopupState): void {
-  const error = h(
-    "p",
-    { class: "field__error", hidden: true, role: "alert" },
-    icon("status.danger", 14),
-    h("span", { text: WRONG_PASSWORD_TEXT }),
-  );
-  const secretKeyNotice = h(
-    "div",
-    { class: "banner status--warning", role: "alert", hidden: true },
-    icon("status.warning"),
-    h("span", null, h("strong", { text: SECRET_KEY_LEAD }), ` ${SECRET_KEY_TEXT}`),
-  );
+  if (state.needsSecretKey) {
+    renderNoKey();
+    return;
+  }
+  const errorText = h("span", { text: WRONG_PASSWORD_TEXT });
+  const error = h("p", { class: "field__error", hidden: true, role: "alert" }, icon("status.danger", 14), errorText);
+  const replaceKey = h("button", {
+    type: "button",
+    class: "btn btn--quiet btn--block",
+    hidden: true,
+    text: ENTER_KEY_AGAIN,
+    onclick: () => keyPage(KEY_REPLACE_PAGE),
+  });
   const input = h("input", {
     id: "pw",
     type: "password",
@@ -497,9 +537,11 @@ function renderLocked(state: PopupState): void {
             return show("list");
           }
           if (result === "needs-secret-key") {
-            secretKeyNotice.hidden = false;
+            renderNoKey();
             return;
           }
+          errorText.textContent = result === "refused-with-key" ? REFUSED_WITH_KEY_TEXT : WRONG_PASSWORD_TEXT;
+          replaceKey.hidden = result !== "refused-with-key";
           error.hidden = false;
           input.setAttribute("aria-invalid", "true");
           input.focus();
@@ -522,7 +564,6 @@ function renderLocked(state: PopupState): void {
             " more and dropped if you close this popup.",
           ),
         ),
-      secretKeyNotice,
       h(
         "div",
         { class: "field" },
@@ -530,7 +571,7 @@ function renderLocked(state: PopupState): void {
         h("div", { class: "input-box" }, input, reveal),
         error,
       ),
-      h("div", { class: "stack stack--8" }, submit),
+      h("div", { class: "stack stack--8" }, submit, replaceKey),
       h("p", {
         class: "c-secondary t-label",
         text: "The extension only asks for your master password here in the toolbar popup, never inside a page you are visiting.",

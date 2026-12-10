@@ -172,21 +172,17 @@ for (const name of browsers) {
       await page.close();
     });
 
-    test("locked: a vault that needs its Secret Key is not drawn as a wrong password", async () => {
+    test("locked: a vault that needs no Secret Key still blames the password alone", async () => {
       const popup = await driver.extension("popup.html");
       await popup.waitForSelector("#pw");
-      await popup.evaluate<void>(
-        `(() => { const real = chrome.runtime.sendMessage.bind(chrome.runtime); chrome.runtime.sendMessage = (request) => (request.kind === "popup:unlock" ? Promise.resolve({ result: "needs-secret-key", close: false }) : real(request)); })()`,
-      );
-      await popup.typeInto("#pw", PASSWORD);
+      await popup.typeInto("#pw", "the wrong master password");
       await popup.click("button[type=submit]");
-      await popup.waitForSelector(".banner.status--warning:not([hidden])");
-      const notice = await popup.evaluate<string>("document.querySelector('.banner.status--warning').textContent");
-      expect(notice).toContain("This vault also needs its Secret Key.");
-      expect(notice).toContain("It still opens with the command-line tool.");
-      expect(await popup.evaluate<boolean>("document.querySelector('.field__error').hidden")).toBe(true);
-      expect(await popup.evaluate<string>("document.getElementById('pw').getAttribute('aria-invalid') ?? 'unset'")).toBe("unset");
-      expect(await popup.evaluate<string>("document.activeElement.tagName")).toBe("BUTTON");
+      await popup.waitForSelector(".field__error:not([hidden])");
+      expect(await popup.evaluate<string>("document.querySelector('.field__error').textContent")).toBe(
+        "That password did not unlock this vault.",
+      );
+      expect(await popup.evaluate<string>("document.body.innerText")).not.toContain("Secret Key");
+      expect(await popup.evaluate<string>("document.getElementById('pw').getAttribute('aria-invalid') ?? 'unset'")).toBe("true");
       await popup.close();
     });
 

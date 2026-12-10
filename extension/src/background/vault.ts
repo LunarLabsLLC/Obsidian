@@ -1,8 +1,14 @@
-import init, { generatePassphrase, generatePassword, passphraseEntropy, passwordEntropy, Vault } from "obsidian-vault";
+import { generatePassphrase, generatePassword, passphraseEntropy, passwordEntropy, Vault } from "obsidian-vault";
 import type { Candidate, Detail, DetailField, Generated, GeneratorOptions, VaultInfo } from "../shared/messages.ts";
+import { loadModule } from "../shared/module.ts";
 import { fillsOn, parseSiteUrl } from "../shared/site/site.ts";
-import { ByteStore, readStore, removeStore } from "../shared/store.ts";
+import { ByteStore, readSecretKey, readStore, removeSecretKey, removeStore } from "../shared/store.ts";
 import { failedUnlock, type UnlockResult } from "../shared/unlock.ts";
+
+export interface VaultShape {
+  needsSecretKey: boolean;
+  account: string | null;
+}
 
 const EXACT = "url-exact";
 
@@ -18,15 +24,10 @@ interface RawDetail extends Summary {
   fields: DetailField[];
 }
 
-let ready: Promise<unknown> | undefined;
 let open: { vault: Vault; storage: ByteStore; index: Candidate[]; vaults: VaultInfo[] } | null = null;
+let described: VaultShape | null | undefined;
 const listeners = new Set<(unlocked: boolean) => void>();
 const used = new Map<string, number>();
-
-function loadModule(): Promise<unknown> {
-  if (!ready) ready = init({ module_or_path: chrome.runtime.getURL("obsidian-vault_bg.wasm") });
-  return ready;
-}
 
 export function onLockChange(listener: (unlocked: boolean) => void): void {
   listeners.add(listener);
@@ -78,17 +79,52 @@ function current() {
   return open;
 }
 
+export async function shape(): Promise<VaultShape | null> {
+  if (described !== undefined) return described;
+  const bytes = await readStore();
+  if (!bytes) {
+    described = null;
+    return described;
+  }
+  await loadModule();
+  described = JSON.parse(Vault.describe(new ByteStore(bytes))) as VaultShape;
+  return described;
+}
+
+export function forgetShape(): void {
+  described = undefined;
+}
+
+export async function needsSecretKey(): Promise<boolean> {
+  if ((await readSecretKey()) !== null) return false;
+  try {
+    return Boolean((await shape())?.needsSecretKey);
+  } catch {
+    return false;
+  }
+}
+
 export async function unlock(password: string): Promise<UnlockResult> {
   if (open) return "unlocked";
   const bytes = await readStore();
   if (!bytes) return "wrong-password";
   await loadModule();
   const storage = new ByteStore(bytes);
+  let secretKey: string | null = null;
+  try {
+    described = JSON.parse(Vault.describe(storage)) as VaultShape;
+    if (described.needsSecretKey) {
+      secretKey = (await readSecretKey())?.key ?? null;
+      if (!secretKey) return "needs-secret-key";
+    }
+  } catch {
+    return "wrong-password";
+  }
   let vault: Vault;
   try {
-    vault = Vault.unlock(storage, password);
+    vault = secretKey ? Vault.unlockWithSecretKey(storage, password, secretKey) : Vault.unlock(storage, password);
   } catch {
-    return failedUnlock(requiresSecretKey(storage));
+    return failedUnlock(secretKey !== null);
   }
   open = { vault, storage, index: [], vaults: [] };
   reindex();
@@ -97,12 +133,9 @@ export async function unlock(password: string): Promise<UnlockResult> {
   return "unlocked";
 }
 
-function requiresSecretKey(storage: ByteStore): boolean {
-  try {
-    return Vault.requiresSecretKey(storage);
-  } catch {
-    return false;
-  }
+export async function forgetSecretKey(): Promise<void> {
+  lock();
+  await removeSecretKey();
 }
 
 export function lock(): void {
@@ -199,6 +232,7 @@ export async function removeVault(): Promise<void> {
   const writing = open?.storage.flush().catch(() => undefined);
   lock();
   await writing;
+  described = undefined;
   await removeStore();
 }
 
