@@ -1,7 +1,7 @@
 use hmac::{Hmac, KeyInit, Mac};
 use obsidian_crypto::{
-    Argon2Profile, CryptoError, KEY_LEN, PUBLIC_KEY_LEN, Signature, SigningKey, VerifyingKey,
-    sha256,
+    Argon2Profile, CryptoError, KEY_LEN, PUBLIC_KEY_LEN, Signature, SignatureAlgorithm, SigningKey,
+    VerifyingKey, sha256,
 };
 use serde::Serialize;
 use serde_bytes::ByteArray;
@@ -84,6 +84,7 @@ impl DeviceEnrolment {
             kind: self.kind.name(),
             login: ByteArray::new(self.login),
             account: ByteArray::new(self.account.0),
+            sig_alg: SignatureAlgorithm::Ed25519.id(),
             signing_key: ByteArray::new(self.signing_key.to_bytes()),
         }));
         transcript
@@ -103,6 +104,7 @@ struct WireEnrolment<'a> {
     kind: &'a str,
     login: ByteArray<LOGIN_ID_LEN>,
     account: ByteArray<ACCOUNT_ID_LEN>,
+    sig_alg: u64,
     signing_key: ByteArray<PUBLIC_KEY_LEN>,
 }
 
@@ -163,6 +165,34 @@ struct WireCredentialChange<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_enrolment_transcript_names_its_signature_algorithm() {
+        let key = SigningKey::from_seed(obsidian_crypto::SymmetricKey::from_bytes([3; KEY_LEN]));
+        let enrolment = DeviceEnrolment {
+            account: AccountId([1; ACCOUNT_ID_LEN]),
+            login: [2; LOGIN_ID_LEN],
+            signing_key: key.verifying_key(),
+            kind: DeviceKind::Native,
+        };
+        let tag = [
+            0x67,
+            b's',
+            b'i',
+            b'g',
+            b'_',
+            b'a',
+            b'l',
+            b'g',
+            SignatureAlgorithm::Ed25519.id() as u8,
+        ];
+        assert!(
+            enrolment
+                .transcript()
+                .windows(tag.len())
+                .any(|window| window == tag)
+        );
+    }
 
     #[test]
     fn a_credential_change_mac_binds_every_field() {

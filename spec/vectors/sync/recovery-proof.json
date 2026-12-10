@@ -2,8 +2,8 @@
   "cases": [
     {
       "ath_hex": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-      "body_cbor_hex": "a7617601636174685820e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b8556368746d6347455463687475787168747470733a2f2f73796e632e6578616d706c652e636f6d2f6f6273696469616e2f76312f7265636f766572793f69643d37396331663534363430346263386638373031393631653763396437323037646464373033373063333131613235646364666263646635316139633231363639636961741a6553f100636a746950616161616161616161616161616161616b7265636f766572795f6964582079c1f546404bc8f8701961e7c9d7207ddd70370c311a25dcdfbcdf51a9c21669",
-      "header": "p2F2AWNhdGhYIOOwxEKY_BwUmvv0yJlvuSQnrkHkZJuTTKSVmRt4UrhVY2h0bWNHRVRjaHR1eHFodHRwczovL3N5bmMuZXhhbXBsZS5jb20vb2JzaWRpYW4vdjEvcmVjb3Zlcnk_aWQ9NzljMWY1NDY0MDRiYzhmODcwMTk2MWU3YzlkNzIwN2RkZDcwMzcwYzMxMWEyNWRjZGZiY2RmNTFhOWMyMTY2OWNpYXQaZVPxAGNqdGlQYWFhYWFhYWFhYWFhYWFhYWtyZWNvdmVyeV9pZFggecH1RkBLyPhwGWHnydcgfd1wNwwxGiXc37zfUanCFmk.Ab1QMaLFM7fyuoRYTsPFYyHsY1CsaHbZx-ofvD9z-RqlARUY9lZODiZhBIlTE75Lax6k-XuFntsNU8uw8ZrxBA",
+      "body_cbor_hex": "a8617601636174685820e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b8556368746d6347455463687475787168747470733a2f2f73796e632e6578616d706c652e636f6d2f6f6273696469616e2f76312f7265636f766572793f69643d37396331663534363430346263386638373031393631653763396437323037646464373033373063333131613235646364666263646635316139633231363639636961741a6553f100636a74695061616161616161616161616161616161677369675f616c67016b7265636f766572795f6964582079c1f546404bc8f8701961e7c9d7207ddd70370c311a25dcdfbcdf51a9c21669",
+      "header": "qGF2AWNhdGhYIOOwxEKY_BwUmvv0yJlvuSQnrkHkZJuTTKSVmRt4UrhVY2h0bWNHRVRjaHR1eHFodHRwczovL3N5bmMuZXhhbXBsZS5jb20vb2JzaWRpYW4vdjEvcmVjb3Zlcnk_aWQ9NzljMWY1NDY0MDRiYzhmODcwMTk2MWU3YzlkNzIwN2RkZDcwMzcwYzMxMWEyNWRjZGZiY2RmNTFhOWMyMTY2OWNpYXQaZVPxAGNqdGlQYWFhYWFhYWFhYWFhYWFhYWdzaWdfYWxnAWtyZWNvdmVyeV9pZFggecH1RkBLyPhwGWHnydcgfd1wNwwxGiXc37zfUanCFmk.GXahLOzpy2PMoUnH1N0HWR1ouRjfSikiUBzseJOrt_wUK703Jql_M7LGklkMq1Kk348TP49YYFUxZltX3ULhAg",
       "htm": "GET",
       "htu": "https://sync.example.com/obsidian/v1/recovery?id=79c1f546404bc8f8701961e7c9d7207ddd70370c311a25dcdfbcdf51a9c21669",
       "iat": 1700000000,
@@ -12,13 +12,13 @@
       "now": 1700000000,
       "recovery_id_hex": "79c1f546404bc8f8701961e7c9d7207ddd70370c311a25dcdfbcdf51a9c21669",
       "request_body_hex": "",
-      "signature_hex": "01bd5031a2c533b7f2ba84584ec3c56321ec6350ac6876d9c7ea1fbc3f73f91aa5011518f6564e0e266104895313be4b6b1ea4f97b859edb0d53cbb0f19af104",
+      "signature_hex": "1976a12cece9cb63cca149c7d4dd07591d68b918df4a2922501cec7893abb7fc142bbd3726a97f33b2c692590cab52a4df8f133f8f58605531665b57dd42e102",
       "v": 1
     },
     {
       "ath_hex": "1a192210cda38666a0d04cb15e6afd2b27bc097c1bc872240329e11bbfb4c1cb",
-      "body_cbor_hex": "a76176016361746858201a192210cda38666a0d04cb15e6afd2b27bc097c1bc872240329e11bbfb4c1cb6368746d64504f535463687475783368747470733a2f2f73796e632e6578616d706c652e636f6d2f6f6273696469616e2f76312f7265636f766572792f636c61696d636961741a6553f100636a746950626262626262626262626262626262626b7265636f766572795f6964582079c1f546404bc8f8701961e7c9d7207ddd70370c311a25dcdfbcdf51a9c21669",
-      "header": "p2F2AWNhdGhYIBoZIhDNo4ZmoNBMsV5q_SsnvAl8G8hyJAMp4Ru_tMHLY2h0bWRQT1NUY2h0dXgzaHR0cHM6Ly9zeW5jLmV4YW1wbGUuY29tL29ic2lkaWFuL3YxL3JlY292ZXJ5L2NsYWltY2lhdBplU_EAY2p0aVBiYmJiYmJiYmJiYmJiYmJia3JlY292ZXJ5X2lkWCB5wfVGQEvI-HAZYefJ1yB93XA3DDEaJdzfvN9RqcIWaQ.FxWx7Su7_wCRoKGbCdQaBMTTcjrwL824h4uTtBMpK2005hXSsjWGhV9bXqFRlRyCntdqMHhb56rGkyqJSb05DA",
+      "body_cbor_hex": "a86176016361746858201a192210cda38666a0d04cb15e6afd2b27bc097c1bc872240329e11bbfb4c1cb6368746d64504f535463687475783368747470733a2f2f73796e632e6578616d706c652e636f6d2f6f6273696469616e2f76312f7265636f766572792f636c61696d636961741a6553f100636a74695062626262626262626262626262626262677369675f616c67016b7265636f766572795f6964582079c1f546404bc8f8701961e7c9d7207ddd70370c311a25dcdfbcdf51a9c21669",
+      "header": "qGF2AWNhdGhYIBoZIhDNo4ZmoNBMsV5q_SsnvAl8G8hyJAMp4Ru_tMHLY2h0bWRQT1NUY2h0dXgzaHR0cHM6Ly9zeW5jLmV4YW1wbGUuY29tL29ic2lkaWFuL3YxL3JlY292ZXJ5L2NsYWltY2lhdBplU_EAY2p0aVBiYmJiYmJiYmJiYmJiYmJiZ3NpZ19hbGcBa3JlY292ZXJ5X2lkWCB5wfVGQEvI-HAZYefJ1yB93XA3DDEaJdzfvN9RqcIWaQ.TGV-vWXa9Irb14H3oCo2UCAStYlS4xs35Sd4cU_iwyuMBVyJkf5a-SlvGZOqxWXj85PH7t1lO77TcQSyUdciCw",
       "htm": "POST",
       "htu": "https://sync.example.com/obsidian/v1/recovery/claim",
       "iat": 1700000000,
@@ -27,35 +27,41 @@
       "now": 1700000060,
       "recovery_id_hex": "79c1f546404bc8f8701961e7c9d7207ddd70370c311a25dcdfbcdf51a9c21669",
       "request_body_hex": "a1617601",
-      "signature_hex": "1715b1ed2bbbff0091a0a19b09d41a04c4d3723af02fcdb8878b93b413292b6d34e615d2b23586855f5b5ea151951c829ed76a30785be7aac6932a8949bd390c",
+      "signature_hex": "4c657ebd65daf48adbd781f7a02a36502012b58952e31b37e52778714fe2c32b8c055c8991fe5af9296f1993aac565e3f393c7eedd653bbed37104b251d7220b",
       "v": 1
     }
   ],
   "clock_window_secs": 60,
   "confirmed_by": "Generated by obsidian-sync and independently checked by spec/tools/check_vectors.py and spec/tools/check_signatures.py",
-  "description": "Obsidian-Proof recovery proof vectors (ADR 0003 A514): uses 32-byte recovery_id = HKDF-SHA-256(RK, 'obsidian/v1/recovery-id') and Ed25519 signing key from HKDF-SHA-256(RK, 'obsidian/v1/recovery-sign') with label 'obsidian/v1/recovery-proof'.",
+  "description": "Obsidian-Proof recovery proof vectors (ADR 0003 A514): uses 32-byte recovery_id = HKDF-SHA-256(RK, 'obsidian/v1/recovery-id') and Ed25519 signing key from HKDF-SHA-256(RK, 'obsidian/v1/recovery-sign') with label 'obsidian/v1/recovery-proof'. Every signed body carries sig_alg: 1 for Ed25519 and any other value is refused.",
   "failures": [
     {
       "error": "malformed",
-      "header": "p2F2AWNhdGhYIBoZIhDNo4ZmoNBMsV5q_SsnvAl8G8hyJAMp4Ru_tMHLY2h0bWRQT1NUY2h0dXgzaHR0cHM6Ly9zeW5jLmV4YW1wbGUuY29tL29ic2lkaWFuL3YxL3JlY292ZXJ5L2NsYWltY2lhdBplU_EAY2p0aVBiYmJiYmJiYmJiYmJiYmJia3JlY292ZXJ5X2lkWCB5wfVGQEvI-HAZYefJ1yB93XA3DDEaJdzfvN9RqcIWaQ.FxWx7Su7_wCRoKGbCdQaBMTTcjrwL824h4uTtBMpK2005hXSsjWGhV9bXqFRlRyCntdqMHhb56rGkyqJSb05DA==",
+      "header": "qGF2AWNhdGhYIBoZIhDNo4ZmoNBMsV5q_SsnvAl8G8hyJAMp4Ru_tMHLY2h0bWRQT1NUY2h0dXgzaHR0cHM6Ly9zeW5jLmV4YW1wbGUuY29tL29ic2lkaWFuL3YxL3JlY292ZXJ5L2NsYWltY2lhdBplU_EAY2p0aVBiYmJiYmJiYmJiYmJiYmJiZ3NpZ19hbGcBa3JlY292ZXJ5X2lkWCB5wfVGQEvI-HAZYefJ1yB93XA3DDEaJdzfvN9RqcIWaQ.TGV-vWXa9Irb14H3oCo2UCAStYlS4xs35Sd4cU_iwyuMBVyJkf5a-SlvGZOqxWXj85PH7t1lO77TcQSyUdciCw==",
       "name": "padded base64url signature",
       "stage": "parse"
     },
     {
       "error": "non_canonical",
-      "header": "p2tyZWNvdmVyeV9pZFggecH1RkBLyPhwGWHnydcgfd1wNwwxGiXc37zfUanCFmlhdgFjYXRoWCAaGSIQzaOGZqDQTLFeav0rJ7wJfBvIciQDKeEbv7TBy2NodG1kUE9TVGNodHV4M2h0dHBzOi8vc3luYy5leGFtcGxlLmNvbS9vYnNpZGlhbi92MS9yZWNvdmVyeS9jbGFpbWNpYXQaZVPxAGNqdGlQYmJiYmJiYmJiYmJiYmJiYg.I5VwVFoq95lEXOaU-xn5koJngUOZ4AHI0QQrJyDj2Q07BVoUzUtadsVTN34B6j1nipQ6XfzS6hpJIrJVC8eLDA",
+      "header": "qGtyZWNvdmVyeV9pZFggecH1RkBLyPhwGWHnydcgfd1wNwwxGiXc37zfUanCFmlhdgFjYXRoWCAaGSIQzaOGZqDQTLFeav0rJ7wJfBvIciQDKeEbv7TBy2NodG1kUE9TVGNodHV4M2h0dHBzOi8vc3luYy5leGFtcGxlLmNvbS9vYnNpZGlhbi92MS9yZWNvdmVyeS9jbGFpbWNpYXQaZVPxAGNqdGlQYmJiYmJiYmJiYmJiYmJiYmdzaWdfYWxnAQ.fcKmwkILLnExhkjPpwbhehHpfl9JntimePB04_fv2txtrHZDRVfZnoXKg8VWNrz6PWDKRTValOEHzTfKGz0ECA",
       "name": "non-canonical CBOR body (unsorted keys)",
       "stage": "parse"
     },
     {
       "error": "unsupported_version",
-      "header": "p2F2AmNhdGhYIBoZIhDNo4ZmoNBMsV5q_SsnvAl8G8hyJAMp4Ru_tMHLY2h0bWRQT1NUY2h0dXgzaHR0cHM6Ly9zeW5jLmV4YW1wbGUuY29tL29ic2lkaWFuL3YxL3JlY292ZXJ5L2NsYWltY2lhdBplU_EAY2p0aVBiYmJiYmJiYmJiYmJiYmJia3JlY292ZXJ5X2lkWCB5wfVGQEvI-HAZYefJ1yB93XA3DDEaJdzfvN9RqcIWaQ.4BQ6gouH676stb_jjl2a6dr-T-JFnSwhgbkqVm-g6vT75kP6MOZL0xQ3fNRS2yVtoloooS0vY1f688Pz6p70Dw",
+      "header": "qGF2AmNhdGhYIBoZIhDNo4ZmoNBMsV5q_SsnvAl8G8hyJAMp4Ru_tMHLY2h0bWRQT1NUY2h0dXgzaHR0cHM6Ly9zeW5jLmV4YW1wbGUuY29tL29ic2lkaWFuL3YxL3JlY292ZXJ5L2NsYWltY2lhdBplU_EAY2p0aVBiYmJiYmJiYmJiYmJiYmJiZ3NpZ19hbGcBa3JlY292ZXJ5X2lkWCB5wfVGQEvI-HAZYefJ1yB93XA3DDEaJdzfvN9RqcIWaQ.IGRly6IgXnZ2xUIGNGnXG5Cr83Prb177JMRKlftSvj5DtzkhjzJmFehqPRKGZPMYbZWr4nQkq52hZfB4ncZ3BQ",
       "name": "unsupported proof version (v = 2)",
       "stage": "parse"
     },
     {
+      "error": "unsupported_suite",
+      "header": "qGF2AWNhdGhYIBoZIhDNo4ZmoNBMsV5q_SsnvAl8G8hyJAMp4Ru_tMHLY2h0bWRQT1NUY2h0dXgzaHR0cHM6Ly9zeW5jLmV4YW1wbGUuY29tL29ic2lkaWFuL3YxL3JlY292ZXJ5L2NsYWltY2lhdBplU_EAY2p0aVBiYmJiYmJiYmJiYmJiYmJiZ3NpZ19hbGcCa3JlY292ZXJ5X2lkWCB5wfVGQEvI-HAZYefJ1yB93XA3DDEaJdzfvN9RqcIWaQ.k7WhQVHdwBuzIIc5ZZcl8AFJM7YMa2k5azajgBT1wk-IW3qSXtTS8ivkbHo6e1b9BJqEtuUrJUriN13vV3YvBw",
+      "name": "unknown signature algorithm (sig_alg = 2)",
+      "stage": "parse"
+    },
+    {
       "error": "invalid_field",
-      "header": "p2F2AWNhdGhYIBoZIhDNo4ZmoNBMsV5q_SsnvAl8G8hyJAMp4Ru_tMHLY2h0bWRQT1NUY2h0dXgyaHR0cDovL3N5bmMuZXhhbXBsZS5jb20vb2JzaWRpYW4vdjEvcmVjb3ZlcnkvY2xhaW1jaWF0GmVT8QBjanRpUGJiYmJiYmJiYmJiYmJiYmJrcmVjb3ZlcnlfaWRYIHnB9UZAS8j4cBlh58nXIH3dcDcMMRol3N-831GpwhZp.0ndPl6HtUHtmYzELCuuymwr3kTuf_hA1jMXARWBeV0TjixM-qZ-FRrodJByWVyPbx2Yqg5wzLLoKP5VNZgC9Dg",
+      "header": "qGF2AWNhdGhYIBoZIhDNo4ZmoNBMsV5q_SsnvAl8G8hyJAMp4Ru_tMHLY2h0bWRQT1NUY2h0dXgyaHR0cDovL3N5bmMuZXhhbXBsZS5jb20vb2JzaWRpYW4vdjEvcmVjb3ZlcnkvY2xhaW1jaWF0GmVT8QBjanRpUGJiYmJiYmJiYmJiYmJiYmJnc2lnX2FsZwFrcmVjb3ZlcnlfaWRYIHnB9UZAS8j4cBlh58nXIH3dcDcMMRol3N-831GpwhZp.gw_bXMLADBZntJUHXQxgKJWLDtJU2qvluQgNKPcOtGvzkvbSZ1CAWsGUbobaalrqgmm9H2YSWU8HAemPDlgVAw",
       "name": "insecure http scheme in htu",
       "stage": "parse"
     },
@@ -65,7 +71,7 @@
       "expected_htm": "POST",
       "expected_htu": "https://sync.example.com/obsidian/v1/recovery/claim",
       "expected_recovery_id_hex": "79c1f546404bc8f8701961e7c9d7207ddd70370c311a25dcdfbcdf51a9c21669",
-      "header": "p2F2AWNhdGhYIBoZIhDNo4ZmoNBMsV5q_SsnvAl8G8hyJAMp4Ru_tMHLY2h0bWRQT1NUY2h0dXgzaHR0cHM6Ly9zeW5jLmV4YW1wbGUuY29tL29ic2lkaWFuL3YxL3JlY292ZXJ5L2NsYWltY2lhdBplU_EAY2p0aVBiYmJiYmJiYmJiYmJiYmJia3JlY292ZXJ5X2lkWCB5wfVGQEvI-HAZYefJ1yB93XA3DDEaJdzfvN9RqcIWaQ.xF7uGRyNRZpyrcRHSGoHh83xNU8iYfGhxDQOTEO4XXH-0iMyXo5He_cOyqtP7sCDHUuK_7rP4C0u_I9_7adZBg",
+      "header": "qGF2AWNhdGhYIBoZIhDNo4ZmoNBMsV5q_SsnvAl8G8hyJAMp4Ru_tMHLY2h0bWRQT1NUY2h0dXgzaHR0cHM6Ly9zeW5jLmV4YW1wbGUuY29tL29ic2lkaWFuL3YxL3JlY292ZXJ5L2NsYWltY2lhdBplU_EAY2p0aVBiYmJiYmJiYmJiYmJiYmJiZ3NpZ19hbGcBa3JlY292ZXJ5X2lkWCB5wfVGQEvI-HAZYefJ1yB93XA3DDEaJdzfvN9RqcIWaQ.CWDnKP4bHGQqxZzNNlWGJlCyed1QBJKJ42W2VPKB0HOqyh3XVFBbkwnBcmzmh_I7BrP5DbKxX3KDNu-t8JMNBw",
       "name": "signed with request-proof label",
       "now": 1700000000,
       "stage": "verify"
@@ -76,7 +82,7 @@
       "expected_htm": "POST",
       "expected_htu": "https://sync.example.com/obsidian/v1/recovery/claim",
       "expected_recovery_id_hex": "79c1f546404bc8f8701961e7c9d7207ddd70370c311a25dcdfbcdf51a9c21669",
-      "header": "p2F2AWNhdGhYIBoZIhDNo4ZmoNBMsV5q_SsnvAl8G8hyJAMp4Ru_tMHLY2h0bWRQT1NUY2h0dXgzaHR0cHM6Ly9zeW5jLmV4YW1wbGUuY29tL29ic2lkaWFuL3YxL3JlY292ZXJ5L2NsYWltY2lhdBplU_EAY2p0aVBiYmJiYmJiYmJiYmJiYmJia3JlY292ZXJ5X2lkWCB5wfVGQEvI-HAZYefJ1yB93XA3DDEaJdzfvN9RqcIWaQ.widziU5CRT5vXgDRoO1CDWfa2U8PShdsCMX7pPBj6-l6eiamsg__FZxj5ikPqBqq9LoKNAP_cBvQHtWcMj_rBw",
+      "header": "qGF2AWNhdGhYIBoZIhDNo4ZmoNBMsV5q_SsnvAl8G8hyJAMp4Ru_tMHLY2h0bWRQT1NUY2h0dXgzaHR0cHM6Ly9zeW5jLmV4YW1wbGUuY29tL29ic2lkaWFuL3YxL3JlY292ZXJ5L2NsYWltY2lhdBplU_EAY2p0aVBiYmJiYmJiYmJiYmJiYmJiZ3NpZ19hbGcBa3JlY292ZXJ5X2lkWCB5wfVGQEvI-HAZYefJ1yB93XA3DDEaJdzfvN9RqcIWaQ.rNGZDFkZ6sOYcWK9CEpOiIBCGOBPd75P_qXPdkqTeKQ6dY3zm1tpYWQB_e693eNUoeMf8M9k8bL5ZiILVWGgDQ",
       "name": "signed by another key",
       "now": 1700000000,
       "stage": "verify"
@@ -87,7 +93,7 @@
       "expected_htm": "POST",
       "expected_htu": "https://sync.example.com/obsidian/v1/recovery/claim",
       "expected_recovery_id_hex": "79c1f546404bc8f8701961e7c9d7207ddd70370c311a25dcdfbcdf51a9c21669",
-      "header": "p2F2AWNhdGhYIBoZIhDNo4ZmoNBMsV5q_SsnvAl8G8hyJAMp4Ru_tMHLY2h0bWRQT1NUY2h0dXgzaHR0cHM6Ly9zeW5jLmV4YW1wbGUuY29tL29ic2lkaWFuL3YxL3JlY292ZXJ5L2NsYWltY2lhdBplU_EAY2p0aVBiYmJiYmJiYmJiYmJiYmJia3JlY292ZXJ5X2lkWCB5wfVGQEvI-HAZYefJ1yB93XA3DDEaJdzfvN9RqcIWaQ.FhWx7Su7_wCRoKGbCdQaBMTTcjrwL824h4uTtBMpK2005hXSsjWGhV9bXqFRlRyCntdqMHhb56rGkyqJSb05DA",
+      "header": "qGF2AWNhdGhYIBoZIhDNo4ZmoNBMsV5q_SsnvAl8G8hyJAMp4Ru_tMHLY2h0bWRQT1NUY2h0dXgzaHR0cHM6Ly9zeW5jLmV4YW1wbGUuY29tL29ic2lkaWFuL3YxL3JlY292ZXJ5L2NsYWltY2lhdBplU_EAY2p0aVBiYmJiYmJiYmJiYmJiYmJiZ3NpZ19hbGcBa3JlY292ZXJ5X2lkWCB5wfVGQEvI-HAZYefJ1yB93XA3DDEaJdzfvN9RqcIWaQ.TWV-vWXa9Irb14H3oCo2UCAStYlS4xs35Sd4cU_iwyuMBVyJkf5a-SlvGZOqxWXj85PH7t1lO77TcQSyUdciCw",
       "name": "flipped signature bit",
       "now": 1700000000,
       "stage": "verify"
@@ -98,7 +104,7 @@
       "expected_htm": "POST",
       "expected_htu": "https://sync.example.com/obsidian/v1/recovery/claim",
       "expected_recovery_id_hex": "9999999999999999999999999999999999999999999999999999999999999999",
-      "header": "p2F2AWNhdGhYIBoZIhDNo4ZmoNBMsV5q_SsnvAl8G8hyJAMp4Ru_tMHLY2h0bWRQT1NUY2h0dXgzaHR0cHM6Ly9zeW5jLmV4YW1wbGUuY29tL29ic2lkaWFuL3YxL3JlY292ZXJ5L2NsYWltY2lhdBplU_EAY2p0aVBiYmJiYmJiYmJiYmJiYmJia3JlY292ZXJ5X2lkWCB5wfVGQEvI-HAZYefJ1yB93XA3DDEaJdzfvN9RqcIWaQ.FxWx7Su7_wCRoKGbCdQaBMTTcjrwL824h4uTtBMpK2005hXSsjWGhV9bXqFRlRyCntdqMHhb56rGkyqJSb05DA",
+      "header": "qGF2AWNhdGhYIBoZIhDNo4ZmoNBMsV5q_SsnvAl8G8hyJAMp4Ru_tMHLY2h0bWRQT1NUY2h0dXgzaHR0cHM6Ly9zeW5jLmV4YW1wbGUuY29tL29ic2lkaWFuL3YxL3JlY292ZXJ5L2NsYWltY2lhdBplU_EAY2p0aVBiYmJiYmJiYmJiYmJiYmJiZ3NpZ19hbGcBa3JlY292ZXJ5X2lkWCB5wfVGQEvI-HAZYefJ1yB93XA3DDEaJdzfvN9RqcIWaQ.TGV-vWXa9Irb14H3oCo2UCAStYlS4xs35Sd4cU_iwyuMBVyJkf5a-SlvGZOqxWXj85PH7t1lO77TcQSyUdciCw",
       "name": "wrong recovery_id at verification",
       "now": 1700000000,
       "stage": "verify"
@@ -109,7 +115,7 @@
       "expected_htm": "POST",
       "expected_htu": "https://sync.example.com/obsidian/v1/recovery/claim",
       "expected_recovery_id_hex": "79c1f546404bc8f8701961e7c9d7207ddd70370c311a25dcdfbcdf51a9c21669",
-      "header": "p2F2AWNhdGhYIBoZIhDNo4ZmoNBMsV5q_SsnvAl8G8hyJAMp4Ru_tMHLY2h0bWRQT1NUY2h0dXgzaHR0cHM6Ly9zeW5jLmV4YW1wbGUuY29tL29ic2lkaWFuL3YxL3JlY292ZXJ5L2NsYWltY2lhdBplU_EAY2p0aVBiYmJiYmJiYmJiYmJiYmJia3JlY292ZXJ5X2lkWCB5wfVGQEvI-HAZYefJ1yB93XA3DDEaJdzfvN9RqcIWaQ.FxWx7Su7_wCRoKGbCdQaBMTTcjrwL824h4uTtBMpK2005hXSsjWGhV9bXqFRlRyCntdqMHhb56rGkyqJSb05DA",
+      "header": "qGF2AWNhdGhYIBoZIhDNo4ZmoNBMsV5q_SsnvAl8G8hyJAMp4Ru_tMHLY2h0bWRQT1NUY2h0dXgzaHR0cHM6Ly9zeW5jLmV4YW1wbGUuY29tL29ic2lkaWFuL3YxL3JlY292ZXJ5L2NsYWltY2lhdBplU_EAY2p0aVBiYmJiYmJiYmJiYmJiYmJiZ3NpZ19hbGcBa3JlY292ZXJ5X2lkWCB5wfVGQEvI-HAZYefJ1yB93XA3DDEaJdzfvN9RqcIWaQ.TGV-vWXa9Irb14H3oCo2UCAStYlS4xs35Sd4cU_iwyuMBVyJkf5a-SlvGZOqxWXj85PH7t1lO77TcQSyUdciCw",
       "name": "wrong request body hash (ath mismatch)",
       "now": 1700000000,
       "stage": "verify"
@@ -120,7 +126,7 @@
       "expected_htm": "POST",
       "expected_htu": "https://sync.example.com/obsidian/v1/recovery/other",
       "expected_recovery_id_hex": "79c1f546404bc8f8701961e7c9d7207ddd70370c311a25dcdfbcdf51a9c21669",
-      "header": "p2F2AWNhdGhYIBoZIhDNo4ZmoNBMsV5q_SsnvAl8G8hyJAMp4Ru_tMHLY2h0bWRQT1NUY2h0dXgzaHR0cHM6Ly9zeW5jLmV4YW1wbGUuY29tL29ic2lkaWFuL3YxL3JlY292ZXJ5L2NsYWltY2lhdBplU_EAY2p0aVBiYmJiYmJiYmJiYmJiYmJia3JlY292ZXJ5X2lkWCB5wfVGQEvI-HAZYefJ1yB93XA3DDEaJdzfvN9RqcIWaQ.FxWx7Su7_wCRoKGbCdQaBMTTcjrwL824h4uTtBMpK2005hXSsjWGhV9bXqFRlRyCntdqMHhb56rGkyqJSb05DA",
+      "header": "qGF2AWNhdGhYIBoZIhDNo4ZmoNBMsV5q_SsnvAl8G8hyJAMp4Ru_tMHLY2h0bWRQT1NUY2h0dXgzaHR0cHM6Ly9zeW5jLmV4YW1wbGUuY29tL29ic2lkaWFuL3YxL3JlY292ZXJ5L2NsYWltY2lhdBplU_EAY2p0aVBiYmJiYmJiYmJiYmJiYmJiZ3NpZ19hbGcBa3JlY292ZXJ5X2lkWCB5wfVGQEvI-HAZYefJ1yB93XA3DDEaJdzfvN9RqcIWaQ.TGV-vWXa9Irb14H3oCo2UCAStYlS4xs35Sd4cU_iwyuMBVyJkf5a-SlvGZOqxWXj85PH7t1lO77TcQSyUdciCw",
       "name": "wrong htu at verification",
       "now": 1700000000,
       "stage": "verify"
@@ -131,7 +137,7 @@
       "expected_htm": "POST",
       "expected_htu": "https://sync.example.com/obsidian/v1/recovery/claim",
       "expected_recovery_id_hex": "79c1f546404bc8f8701961e7c9d7207ddd70370c311a25dcdfbcdf51a9c21669",
-      "header": "p2F2AWNhdGhYIBoZIhDNo4ZmoNBMsV5q_SsnvAl8G8hyJAMp4Ru_tMHLY2h0bWRQT1NUY2h0dXgzaHR0cHM6Ly9zeW5jLmV4YW1wbGUuY29tL29ic2lkaWFuL3YxL3JlY292ZXJ5L2NsYWltY2lhdBplU_EAY2p0aVBiYmJiYmJiYmJiYmJiYmJia3JlY292ZXJ5X2lkWCB5wfVGQEvI-HAZYefJ1yB93XA3DDEaJdzfvN9RqcIWaQ.FxWx7Su7_wCRoKGbCdQaBMTTcjrwL824h4uTtBMpK2005hXSsjWGhV9bXqFRlRyCntdqMHhb56rGkyqJSb05DA",
+      "header": "qGF2AWNhdGhYIBoZIhDNo4ZmoNBMsV5q_SsnvAl8G8hyJAMp4Ru_tMHLY2h0bWRQT1NUY2h0dXgzaHR0cHM6Ly9zeW5jLmV4YW1wbGUuY29tL29ic2lkaWFuL3YxL3JlY292ZXJ5L2NsYWltY2lhdBplU_EAY2p0aVBiYmJiYmJiYmJiYmJiYmJiZ3NpZ19hbGcBa3JlY292ZXJ5X2lkWCB5wfVGQEvI-HAZYefJ1yB93XA3DDEaJdzfvN9RqcIWaQ.TGV-vWXa9Irb14H3oCo2UCAStYlS4xs35Sd4cU_iwyuMBVyJkf5a-SlvGZOqxWXj85PH7t1lO77TcQSyUdciCw",
       "name": "expired proof (now = iat + 61)",
       "now": 1700000061,
       "stage": "verify"
@@ -142,7 +148,7 @@
       "expected_htm": "POST",
       "expected_htu": "https://sync.example.com/obsidian/v1/recovery/claim",
       "expected_recovery_id_hex": "79c1f546404bc8f8701961e7c9d7207ddd70370c311a25dcdfbcdf51a9c21669",
-      "header": "p2F2AWNhdGhYIBoZIhDNo4ZmoNBMsV5q_SsnvAl8G8hyJAMp4Ru_tMHLY2h0bWRQT1NUY2h0dXgzaHR0cHM6Ly9zeW5jLmV4YW1wbGUuY29tL29ic2lkaWFuL3YxL3JlY292ZXJ5L2NsYWltY2lhdBplU_EAY2p0aVBiYmJiYmJiYmJiYmJiYmJia3JlY292ZXJ5X2lkWCB5wfVGQEvI-HAZYefJ1yB93XA3DDEaJdzfvN9RqcIWaQ.FxWx7Su7_wCRoKGbCdQaBMTTcjrwL824h4uTtBMpK2005hXSsjWGhV9bXqFRlRyCntdqMHhb56rGkyqJSb05DA",
+      "header": "qGF2AWNhdGhYIBoZIhDNo4ZmoNBMsV5q_SsnvAl8G8hyJAMp4Ru_tMHLY2h0bWRQT1NUY2h0dXgzaHR0cHM6Ly9zeW5jLmV4YW1wbGUuY29tL29ic2lkaWFuL3YxL3JlY292ZXJ5L2NsYWltY2lhdBplU_EAY2p0aVBiYmJiYmJiYmJiYmJiYmJiZ3NpZ19hbGcBa3JlY292ZXJ5X2lkWCB5wfVGQEvI-HAZYefJ1yB93XA3DDEaJdzfvN9RqcIWaQ.TGV-vWXa9Irb14H3oCo2UCAStYlS4xs35Sd4cU_iwyuMBVyJkf5a-SlvGZOqxWXj85PH7t1lO77TcQSyUdciCw",
       "name": "future-dated proof (now = iat - 61)",
       "now": 1699999939,
       "stage": "verify"

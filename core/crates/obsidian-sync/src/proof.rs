@@ -1,6 +1,7 @@
 use data_encoding::BASE64URL_NOPAD;
 use obsidian_crypto::{
-    KEY_LEN, RecoveryId, SIGNATURE_LEN, Signature, SigningKey, VerifyingKey, sha256,
+    KEY_LEN, RecoveryId, SIGNATURE_LEN, Signature, SignatureAlgorithm, SigningKey, VerifyingKey,
+    sha256,
 };
 use obsidian_vault::{AccountId, DeviceId, Hash, ID_LEN, JTI_LEN};
 use serde::{Deserialize, Serialize};
@@ -105,6 +106,7 @@ impl RequestProof {
             jti: ByteArray::new(jti),
             device: ByteArray::new(device.0),
             account: ByteArray::new(account.0),
+            sig_alg: SignatureAlgorithm::Ed25519.id(),
         });
         if body.len() > MAX_PROOF_BODY_LEN {
             return Err(SyncError::TooLarge);
@@ -129,6 +131,7 @@ impl RequestProof {
         if wire.v != PROOF_VERSION {
             return Err(SyncError::UnsupportedVersion);
         }
+        SignatureAlgorithm::from_id(wire.sig_alg).ok_or(SyncError::UnsupportedSuite)?;
         let htm = HttpMethod::parse(&wire.htm)?;
         validate_htu(&wire.htu)?;
         Ok(Self {
@@ -251,6 +254,7 @@ impl RecoveryProof {
             htu: htu.to_owned(),
             iat,
             jti: ByteArray::new(jti),
+            sig_alg: SignatureAlgorithm::Ed25519.id(),
             recovery_id: ByteArray::new(*recovery_id.as_bytes()),
         });
         if body.len() > MAX_PROOF_BODY_LEN {
@@ -275,6 +279,7 @@ impl RecoveryProof {
         if wire.v != PROOF_VERSION {
             return Err(SyncError::UnsupportedVersion);
         }
+        SignatureAlgorithm::from_id(wire.sig_alg).ok_or(SyncError::UnsupportedSuite)?;
         let htm = HttpMethod::parse(&wire.htm)?;
         validate_htu(&wire.htu)?;
         Ok(Self {
@@ -405,6 +410,7 @@ struct WireRequestProof {
     jti: ByteArray<JTI_LEN>,
     device: ByteArray<ID_LEN>,
     account: ByteArray<ID_LEN>,
+    sig_alg: u64,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -416,5 +422,6 @@ struct WireRecoveryProof {
     htu: String,
     iat: u64,
     jti: ByteArray<JTI_LEN>,
+    sig_alg: u64,
     recovery_id: ByteArray<KEY_LEN>,
 }
