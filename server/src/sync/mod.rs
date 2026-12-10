@@ -13,7 +13,7 @@ mod vault;
 use axum::Router;
 use axum::extract::DefaultBodyLimit;
 use axum::middleware::from_fn_with_state;
-use axum::routing::{delete, get, post};
+use axum::routing::{delete, get, post, put};
 use obsidian_sync::{MAX_COMMIT_REQUEST_LEN, MAX_EPOCH_REQUEST_LEN};
 
 use crate::AppState;
@@ -50,6 +50,7 @@ pub fn routes(state: &AppState) -> Router<AppState> {
             "/v1/sign-in",
             post(crate::auth::opaque::store_sign_in_identity),
         )
+        .route("/v1/account/email", put(crate::account::set_email))
         .route_layer(from_fn_with_state(state.clone(), proof::require_sync_proof))
         .layer(DefaultBodyLimit::max(MAX_COMMIT_REQUEST_LEN));
     let rotation = Router::new()

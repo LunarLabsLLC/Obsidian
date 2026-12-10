@@ -37,6 +37,7 @@ pub(crate) enum Operation {
     PairingMailbox,
     PairingReveal,
     SignInIdentity,
+    AccountEmail,
     Register,
     Heads,
     Registry(HeadRef),
@@ -576,6 +577,7 @@ impl Client {
             | Operation::SignInIdentity
             | Operation::CreateAttachment
             | Operation::UploadPart => HttpMethod::Post,
+            Operation::AccountEmail => HttpMethod::Put,
             Operation::CancelRecovery | Operation::DeleteAttachment => HttpMethod::Delete,
             _ => HttpMethod::Get,
         };

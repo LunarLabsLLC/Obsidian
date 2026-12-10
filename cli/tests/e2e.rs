@@ -113,8 +113,9 @@ impl Home {
         let output = self.run(args, stdin);
         assert!(
             output.status.success(),
-            "{args:?} failed: {}",
-            String::from_utf8_lossy(&output.stderr)
+            "{args:?} failed: {} {}",
+            String::from_utf8_lossy(&output.stderr),
+            String::from_utf8_lossy(&output.stdout)
         );
         String::from_utf8(output.stdout).unwrap()
     }
@@ -897,6 +898,22 @@ fn two_devices_sync(server: &Server) {
     );
     assert_eq!(status["server"], server.url.as_str());
     assert_eq!(status["account"], account.as_str());
+
+    let set = a.json(
+        &["--password-stdin", "server", "email", "Owner@Example.COM"],
+        &format!("{PASSWORD}\n"),
+    );
+    assert_eq!(set["email"], "owner@example.com");
+    let refused_address = a.run(
+        &["--password-stdin", "server", "email", "not an address"],
+        &format!("{PASSWORD}\n"),
+    );
+    assert!(!refused_address.status.success());
+    let cleared = a.json(
+        &["--password-stdin", "server", "email", "--clear"],
+        &format!("{PASSWORD}\n"),
+    );
+    assert!(cleared["email"].is_null(), "{cleared}");
 
     let (b, signed_in) = sign_in(server, &account, PASSWORD, &secret_key);
     assert!(

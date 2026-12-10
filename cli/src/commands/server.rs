@@ -1,5 +1,5 @@
 use obsidian_account::SecretKey;
-use obsidian_sync::auth::normalize_email;
+use obsidian_sync::auth::{account_email_request, normalize_email};
 use obsidian_sync::session::{HttpRequest, Session, stamp};
 use obsidian_sync::{Client, RegistryResponse, RequestProof, ServerInfo, SignIn, SignInSetup};
 use obsidian_vault::{AccountCredential, Protection, Unlock, VaultStore};
@@ -133,7 +133,7 @@ pub fn signup(
             hex(account.0),
             http.server
         ),
-        json!({"account": hex(account.0), "server": http.server, "email": email}),
+        json!({"account": hex(account.0), "server": http.server}),
     ))
 }
 
@@ -225,6 +225,24 @@ pub fn install(
         let _ = std::fs::remove_file(paths.store());
         let _ = paths.secret_keys().forget();
     })
+}
+
+pub fn set_email(store: &VaultStore, address: Option<&str>) -> Result<Reply, CliError> {
+    let (client, http) = linked(store)?;
+    let address = address.map(email).transpose()?;
+    let request = account_email_request(&client, store, address.as_deref(), stamp()?)?;
+    expect_ok(http.exchange(HttpRequest::from_client(&request))?)?;
+    let text = match address.as_deref() {
+        Some(address) => format!(
+            "{address} is the contact address for recovery notices on {}. It is not verified and never signs you in.\n",
+            http.server
+        ),
+        None => format!("Cleared the contact address on {}.\n", http.server),
+    };
+    Ok(Reply::new(
+        text,
+        json!({"server": http.server, "email": address}),
+    ))
 }
 
 pub fn status(store: &VaultStore) -> Result<Reply, CliError> {
