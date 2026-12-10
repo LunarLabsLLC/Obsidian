@@ -93,6 +93,8 @@ The `tls` profile adds Caddy, which gets and renews a certificate for your domai
 
 To use a reverse proxy you already run instead, leave `COMPOSE_PROFILES` empty, forward your HTTPS site to `127.0.0.1:${OBSIDIAN_PORT}` and set `OBSIDIAN_TRUSTED_PROXIES` to the address the proxy connects from.
 
+Put volumetric flood protection at the reverse proxy: the server's own limits are per source and per account, so one client cannot crowd the others out, but they do not absorb a large distributed flood.
+
 ## Use PostgreSQL instead of SQLite
 
 SQLite is the default and suits a personal server. To use the bundled PostgreSQL 18 instead, before the first start:

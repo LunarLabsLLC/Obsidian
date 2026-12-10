@@ -6,10 +6,13 @@ pub use sync::{
     pairing_offer, sync_server_info,
 };
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{SystemTime, UNIX_EPOCH};
+
+use sync::sync_status_of;
 
 use data_encoding::HEXLOWER;
 use obsidian_crypto::{Argon2Profile, DeviceWrappingKey, RecoveryKey};
@@ -47,11 +50,17 @@ impl Session {
     }
 }
 
+struct Reads {
+    vaults: Vec<VaultView>,
+    folders: BTreeMap<String, Vec<FolderView>>,
+    sync: SyncStatus,
+}
+
 enum State {
     Locked,
     Opening(u64),
     Open(Box<Session>),
-    Busy(u64),
+    Busy(u64, Option<Box<Reads>>),
     Cancelled(u64),
 }
 
@@ -487,18 +496,10 @@ impl ObsidianStore {
     }
 
     pub fn vaults(&self) -> Result<Vec<VaultView>, ObsidianError> {
-        self.with(|session| {
-            Ok(session
-                .store
-                .vaults()
-                .into_iter()
-                .map(|(id, vault)| VaultView {
-                    id: hex(&id.0),
-                    name: vault.name().to_owned(),
-                    personal: id == session.store.personal_vault(),
-                })
-                .collect())
-        })
+        self.with_reads(
+            |session| Ok(vault_views(session)),
+            |reads| Ok(reads.vaults.clone()),
+        )
     }
 
     pub fn create_vault(
@@ -557,19 +558,16 @@ impl ObsidianStore {
     }
 
     pub fn folders(&self, vault_id: String) -> Result<Vec<FolderView>, ObsidianError> {
-        self.with(|session| {
-            Ok(session
-                .store
-                .folders(vault(&vault_id)?)?
-                .into_iter()
-                .map(|(id, folder)| FolderView {
-                    id: hex(&id.0),
-                    vault_id: vault_id.clone(),
-                    name: folder.name().to_owned(),
-                    parent_id: folder.parent().map(|parent| hex(&parent.0)),
-                })
-                .collect())
-        })
+        self.with_reads(
+            |session| folder_views(session, &vault_id),
+            |reads| {
+                reads
+                    .folders
+                    .get(&vault_id)
+                    .cloned()
+                    .ok_or(ObsidianError::NotFound)
+            },
+        )
     }
 
     pub fn create_folder(
@@ -728,7 +726,7 @@ impl ObsidianStore {
     fn close(&self, state: &mut State) {
         self.unlocked.store(false, Ordering::SeqCst);
         *state = match *state {
-            State::Opening(ticket) | State::Busy(ticket) | State::Cancelled(ticket) => {
+            State::Opening(ticket) | State::Busy(ticket, _) | State::Cancelled(ticket) => {
                 State::Cancelled(ticket)
             }
             State::Locked | State::Open(_) => State::Locked,
@@ -751,7 +749,27 @@ impl ObsidianStore {
         let mut state = self.state();
         let result = match &mut *state {
             State::Open(session) => run(session),
-            State::Busy(_) => return Err(ObsidianError::Busy),
+            State::Busy(..) => return Err(ObsidianError::Busy),
+            State::Locked | State::Opening(_) | State::Cancelled(_) => {
+                return Err(ObsidianError::Locked);
+            }
+        };
+        if matches!(result, Err(ObsidianError::Stale)) {
+            self.close(&mut state);
+        }
+        result
+    }
+
+    fn with_reads<T>(
+        &self,
+        live: impl FnOnce(&mut Session) -> Result<T, ObsidianError>,
+        parked: impl FnOnce(&Reads) -> Result<T, ObsidianError>,
+    ) -> Result<T, ObsidianError> {
+        let mut state = self.state();
+        let result = match &mut *state {
+            State::Open(session) => live(session),
+            State::Busy(_, Some(reads)) => return parked(reads),
+            State::Busy(_, None) => return Err(ObsidianError::Busy),
             State::Locked | State::Opening(_) | State::Cancelled(_) => {
                 return Err(ObsidianError::Locked);
             }
@@ -788,11 +806,15 @@ impl ObsidianStore {
         };
         let mut session = {
             let mut state = self.state();
-            match std::mem::replace(&mut *state, State::Busy(ticket)) {
+            let parked = match &*state {
+                State::Open(session) => reads(session).ok().map(Box::new),
+                _ => None,
+            };
+            match std::mem::replace(&mut *state, State::Busy(ticket, parked)) {
                 State::Open(session) => session,
                 other => {
                     let error = match other {
-                        State::Busy(_) => ObsidianError::Busy,
+                        State::Busy(..) => ObsidianError::Busy,
                         _ => ObsidianError::Locked,
                     };
                     *state = other;
@@ -802,7 +824,7 @@ impl ObsidianStore {
         };
         let result = run(&mut session);
         let mut state = self.state();
-        if !matches!(*state, State::Busy(current) if current == ticket) {
+        if !matches!(*state, State::Busy(current, _) if current == ticket) {
             drop(session);
             return if committed {
                 result
@@ -833,7 +855,7 @@ impl ObsidianStore {
             match *state {
                 State::Locked => *state = State::Opening(ticket),
                 State::Opening(_) | State::Cancelled(_) => return Err(ObsidianError::Busy),
-                State::Open(_) | State::Busy(_) => return Err(ObsidianError::AlreadyUnlocked),
+                State::Open(_) | State::Busy(..) => return Err(ObsidianError::AlreadyUnlocked),
             }
         }
         let result = open();
@@ -1066,6 +1088,46 @@ impl Drop for NewStore {
     }
 }
 
+fn vault_views(session: &Session) -> Vec<VaultView> {
+    session
+        .store
+        .vaults()
+        .into_iter()
+        .map(|(id, vault)| VaultView {
+            id: hex(&id.0),
+            name: vault.name().to_owned(),
+            personal: id == session.store.personal_vault(),
+        })
+        .collect()
+}
+
+fn folder_views(session: &Session, vault_id: &str) -> Result<Vec<FolderView>, ObsidianError> {
+    Ok(session
+        .store
+        .folders(vault(vault_id)?)?
+        .into_iter()
+        .map(|(id, folder)| FolderView {
+            id: hex(&id.0),
+            vault_id: vault_id.to_owned(),
+            name: folder.name().to_owned(),
+            parent_id: folder.parent().map(|parent| hex(&parent.0)),
+        })
+        .collect())
+}
+
+fn reads(session: &Session) -> Result<Reads, ObsidianError> {
+    let vaults = vault_views(session);
+    let mut folders = BTreeMap::new();
+    for view in &vaults {
+        folders.insert(view.id.clone(), folder_views(session, &view.id)?);
+    }
+    Ok(Reads {
+        vaults,
+        folders,
+        sync: sync_status_of(session)?,
+    })
+}
+
 struct Release<'a> {
     store: &'a ObsidianStore,
     ticket: u64,
@@ -1076,7 +1138,7 @@ impl Drop for Release<'_> {
         let mut state = self.store.state();
         if matches!(
             *state,
-            State::Busy(ticket) | State::Opening(ticket) | State::Cancelled(ticket)
+            State::Busy(ticket, _) | State::Opening(ticket) | State::Cancelled(ticket)
                 if ticket == self.ticket
         ) {
             self.store.settle(&mut state);

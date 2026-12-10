@@ -59,6 +59,38 @@ fn only_plain_https_server_addresses_are_accepted() {
 }
 
 #[test]
+fn only_the_canonical_account_id_form_is_accepted_in_a_payload() {
+    let payload = kit("https://vault.example.com").unwrap().qr_payload();
+    let canonical = "0a".repeat(16);
+    for typed in [
+        canonical.to_uppercase(),
+        format!("0A{}", &canonical[2..]),
+        canonical
+            .as_bytes()
+            .chunks(4)
+            .map(|group| String::from_utf8_lossy(group).into_owned())
+            .collect::<Vec<_>>()
+            .join(" "),
+        canonical
+            .as_bytes()
+            .chunks(4)
+            .map(|group| String::from_utf8_lossy(group).into_owned())
+            .collect::<Vec<_>>()
+            .join("-"),
+        format!(" {canonical}"),
+        canonical[..30].to_owned(),
+    ] {
+        let input = payload.replacen(canonical.as_str(), &typed, 1);
+        assert_eq!(
+            RecoveryKit::parse_qr_payload(&input).err(),
+            Some(RecoveryKitError::Malformed),
+            "{input}"
+        );
+    }
+    assert!(RecoveryKit::parse_qr_payload(&payload).is_ok());
+}
+
+#[test]
 fn a_payload_for_another_product_or_version_is_refused() {
     let payload = kit("https://vault.example.com").unwrap().qr_payload();
     for (input, expected) in [

@@ -65,6 +65,24 @@ impl RelayRegistry {
         })
     }
 
+    pub fn extend_stored(&mut self, entries: &[Vec<u8>]) -> Result<(), RelayError> {
+        self.registry
+            .accept_stored(entries.iter().map(Vec::as_slice))?;
+        Ok(())
+    }
+
+    pub fn removes(entries: &[Vec<u8>]) -> Result<bool, RelayError> {
+        for entry in entries {
+            if matches!(
+                Entry::from_cbor(entry)?.kind,
+                EntryKind::RevokeDevice { .. } | EntryKind::VaultDelete { .. }
+            ) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     pub fn append(&mut self, entries: &[Vec<u8>], heads: &[&[u8]]) -> Result<(), RelayError> {
         let decoded = entries
             .iter()

@@ -4,6 +4,7 @@ use std::path::PathBuf;
 use obsidian_sync::validate_server_url;
 
 use crate::api::client_ip::TrustedProxies;
+use crate::state::PENDING_CAPACITY;
 use crate::store::blobs::S3Config;
 
 const MIB: u64 = 1024 * 1024;
@@ -69,6 +70,7 @@ pub struct Config {
     pub blobs: BlobBackend,
     pub max_attachment_bytes: u64,
     pub default_quota_bytes: u64,
+    pub pending_capacity: usize,
     pub smtp: Option<SmtpConfig>,
     pub pinned_breach_source: Option<BreachSource>,
     pub pinned_two_step_minimum: Option<TwoStepMinimum>,
@@ -216,6 +218,7 @@ impl Config {
             return Err(ConfigError::Invalid("OBSIDIAN_LOG_LEVEL"));
         }
         let blobs = blob_backend(&var, &data_dir)?;
+        let pending_capacity = PENDING_CAPACITY;
         let max_attachment_bytes = megabytes(&var, "OBSIDIAN_MAX_ATTACHMENT_MB", 100)?;
         let default_quota_bytes = megabytes(&var, "OBSIDIAN_DEFAULT_QUOTA_MB", 1024)?;
         let smtp = smtp(&var)?;
@@ -238,6 +241,7 @@ impl Config {
             blobs,
             max_attachment_bytes,
             default_quota_bytes,
+            pending_capacity,
             smtp,
             pinned_breach_source,
             pinned_two_step_minimum,

@@ -1,5 +1,6 @@
 mod account;
 mod attachment;
+pub mod cache;
 mod epoch;
 pub mod error;
 mod mailbox;

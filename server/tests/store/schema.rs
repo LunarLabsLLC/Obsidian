@@ -382,3 +382,72 @@ async fn migration_0008_clears_stored_emails_the_new_rules_refuse() {
         pool.close().await;
     }
 }
+
+static SQLITE_0009: sqlx::migrate::Migrator = sqlx::migrate!("migrations/sqlite");
+static POSTGRES_0009: sqlx::migrate::Migrator = sqlx::migrate!("migrations/postgres");
+
+async fn seed_sync_account(pool: &AnyPool) -> [u8; 16] {
+    let owner = seed_email(pool, "owner@example.com").await;
+    let account: [u8; 16] = obsidian_crypto::random_bytes().unwrap();
+    sqlx::query(
+        "INSERT INTO sync_accounts (id, owner_id, registry_seq, registry_hash, used_bytes, quota_bytes, created_at) \
+         VALUES ($1, $2, 3, $3, 0, 1024, 0)",
+    )
+    .bind(account.to_vec())
+    .bind(owner.to_vec())
+    .bind(vec![4u8; 32])
+    .execute(pool)
+    .await
+    .unwrap();
+    account
+}
+
+#[tokio::test]
+async fn migration_0009_adds_recovery_columns_an_existing_account_has_not_cached_yet() {
+    let mut urls = vec![super::sqlite_url()];
+    match super::common::postgres_url().await {
+        Some(url) => urls.push(url),
+        None => eprintln!("postgres skipped: OBSIDIAN_TEST_POSTGRES_URL is not set"),
+    }
+    for url in urls {
+        let dialect = Dialect::from_url(&url).unwrap();
+        sqlx::any::install_default_drivers();
+        let pool = AnyPool::connect(&url).await.unwrap();
+        let migrations = match dialect {
+            Dialect::Sqlite => &SQLITE_0009,
+            Dialect::Postgres => &POSTGRES_0009,
+        };
+        migrations.run_to(8, &pool).await.unwrap();
+        let missing: Result<i64, _> = sqlx::query_scalar("SELECT recovery_seq FROM sync_accounts")
+            .fetch_optional(&pool)
+            .await
+            .map(Option::unwrap_or_default);
+        assert!(missing.is_err(), "{}", dialect.name());
+        let account = seed_sync_account(&pool).await;
+
+        migrations.run(&pool).await.unwrap();
+
+        type Row = (Option<Vec<u8>>, Option<Vec<u8>>, i64, i64);
+        let row: Row = sqlx::query_as(
+            "SELECT recovery_id, recovery_key, recovery_seq, registry_seq FROM sync_accounts WHERE id = $1",
+        )
+        .bind(account.to_vec())
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(row, (None, None, -1, 3), "{}", dialect.name());
+
+        let refused = sqlx::query("UPDATE sync_accounts SET recovery_id = $1 WHERE id = $2")
+            .bind(vec![5u8; 31])
+            .bind(account.to_vec())
+            .execute(&pool)
+            .await;
+        assert!(refused.is_err(), "{}", dialect.name());
+
+        let backfilled = obsidian_server::store::sync::accounts_without_cached_recovery(&pool)
+            .await
+            .unwrap();
+        assert_eq!(backfilled, vec![account], "{}", dialect.name());
+        pool.close().await;
+    }
+}

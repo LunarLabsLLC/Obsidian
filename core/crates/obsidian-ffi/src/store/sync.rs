@@ -115,7 +115,23 @@ pub struct SyncServerInfo {
     pub signup_mode: SyncSignupMode,
 }
 
-#[derive(uniffi::Record)]
+pub(super) fn sync_status_of(session: &Session) -> Result<SyncStatus, ObsidianError> {
+    let state = session.store.sync_checkpoint()?;
+    Ok(SyncStatus {
+        account_id: hex(&state.account().0),
+        server_url: state.server_pin().map(|(server, _)| server.to_owned()),
+        registered: state.registry_receipt().is_some(),
+        vaults: state
+            .vault_ids()
+            .map(|vault| VaultSyncStatus {
+                vault_id: hex(&vault.0),
+                last_synced_ms: state.receipt(vault).map(|receipt| receipt.time),
+            })
+            .collect(),
+    })
+}
+
+#[derive(Clone, uniffi::Record)]
 pub struct SyncStatus {
     pub account_id: String,
     pub server_url: Option<String>,
@@ -123,7 +139,7 @@ pub struct SyncStatus {
     pub vaults: Vec<VaultSyncStatus>,
 }
 
-#[derive(uniffi::Record)]
+#[derive(Clone, uniffi::Record)]
 pub struct VaultSyncStatus {
     pub vault_id: String,
     pub last_synced_ms: Option<u64>,
@@ -397,21 +413,10 @@ fn pairing_snapshots(
 #[uniffi::export]
 impl ObsidianStore {
     pub fn sync_status(&self) -> Result<SyncStatus, ObsidianError> {
-        self.with(|session| {
-            let state = session.store.sync_checkpoint()?;
-            Ok(SyncStatus {
-                account_id: hex(&state.account().0),
-                server_url: state.server_pin().map(|(server, _)| server.to_owned()),
-                registered: state.registry_receipt().is_some(),
-                vaults: state
-                    .vault_ids()
-                    .map(|vault| VaultSyncStatus {
-                        vault_id: hex(&vault.0),
-                        last_synced_ms: state.receipt(vault).map(|receipt| receipt.time),
-                    })
-                    .collect(),
-            })
-        })
+        self.with_reads(
+            |session| sync_status_of(session),
+            |reads| Ok(reads.sync.clone()),
+        )
     }
 
     pub fn turn_on_sync(
