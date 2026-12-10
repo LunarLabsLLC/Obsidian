@@ -123,6 +123,7 @@ fn handle(
         Ok(cli) => cli,
         Err(error) => return (failure(error.to_string()), false),
     };
+    let json = cli.json;
     if matches!(cli.command, Command::Lock) {
         return (
             Response {
@@ -130,7 +131,8 @@ fn handle(
                 json: SecretJson(serde_json::json!({"locked": true})),
                 error: None,
                 copy: None,
-            },
+            }
+            .only_format(json),
             true,
         );
     }
@@ -144,7 +146,8 @@ fn handle(
                 json: reply.json,
                 error: None,
                 copy: reply.copy,
-            },
+            }
+            .only_format(json),
             false,
         ),
         Err(error) => (failure(error.to_string()), false),

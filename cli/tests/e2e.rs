@@ -491,6 +491,40 @@ fn items_are_added_found_shown_masked_and_coded_without_an_agent() {
     assert!(String::from_utf8_lossy(&missing.stdout).contains("\"error\""));
 }
 
+fn add_titled(home: &Home, title: &str) -> String {
+    let added = home.json(
+        &["--password-stdin", "item", "add", "--title", title],
+        &format!("{PASSWORD}\n"),
+    );
+    added["id"].as_str().unwrap().to_owned()
+}
+
+fn picked_id(home: &Home, wanted: &str) -> String {
+    let shown = home.json(
+        &["--password-stdin", "item", "get", wanted],
+        &format!("{PASSWORD}\n"),
+    );
+    shown["id"].as_str().unwrap().to_owned()
+}
+
+#[test]
+fn an_exact_title_beats_an_id_prefix_of_another_item() {
+    let home = Home::new();
+    home.init();
+    let other = add_titled(&home, "Other");
+    let titled = add_titled(&home, &other[..4]);
+    assert_eq!(picked_id(&home, &other[..4]), titled);
+}
+
+#[test]
+fn an_id_prefix_selects_an_item_when_no_title_matches() {
+    let home = Home::new();
+    home.init();
+    let other = add_titled(&home, "Other");
+    add_titled(&home, "Unrelated");
+    assert_eq!(picked_id(&home, &other[..8]), other);
+}
+
 #[test]
 fn the_agent_serves_commands_until_locked_and_writes_nothing_readable() {
     let home = Home::new();
@@ -1751,6 +1785,33 @@ fn the_agent_returns_replies_larger_than_one_mebibyte() {
     assert!(direct.len() > 1024 * 1024);
     home.with_password(&["unlock", "--timeout", "60"], "");
     assert_eq!(home.ok(&["--json", "item", "list"], ""), direct);
+}
+
+fn raw_agent_reply(home: &Home, argv: &[&str]) -> serde_json::Value {
+    use std::io::{BufRead, Write};
+    let mut stream =
+        std::os::unix::net::UnixStream::connect(home.runtime.join("obsidian/agent.sock")).unwrap();
+    let request = serde_json::json!({"argv": argv, "secrets": [], "cwd": null});
+    writeln!(stream, "{request}").unwrap();
+    let mut line = String::new();
+    std::io::BufReader::new(stream)
+        .read_line(&mut line)
+        .unwrap();
+    serde_json::from_str(&line).unwrap()
+}
+
+#[test]
+fn the_agent_sends_only_the_requested_output_format() {
+    let home = Home::new();
+    home.init();
+    add_demo(&home);
+    home.with_password(&["unlock", "--timeout", "60"], "");
+    let text = raw_agent_reply(&home, &["obsidian", "item", "list"]);
+    assert!(text["text"].as_str().unwrap().contains(TITLE));
+    assert!(text["json"].is_null());
+    let json = raw_agent_reply(&home, &["obsidian", "--json", "item", "list"]);
+    assert_eq!(json["text"], "");
+    assert_eq!(json["json"].as_array().unwrap().len(), 1);
 }
 
 #[test]
@@ -3089,6 +3150,78 @@ fn a_recovery_with_a_leftover_secret_key_file_is_refused_and_keeps_its_claim() {
             .is_some()
     );
     assert!(!r.data().join("recovery-claim").exists());
+}
+
+fn held_recovery(server: &Server) -> (Home, Home, String, String) {
+    let (a, b, secret_key) = linked_pair(server);
+    let recovery_key = {
+        let replaced = replace_recovery_key(&a);
+        b.with_password(&["sync"], "");
+        replaced
+    };
+    let r = Home::new();
+    let started = stdout_json(&recover(&r, server, &recovery_key, NEW_PASSWORD));
+    assert_eq!(started["held"], true);
+    std::fs::write(
+        server.dir.join("clock"),
+        (7 * 24 * 3600 * 1000 + 60_000).to_string(),
+    )
+    .unwrap();
+    (a, r, secret_key, recovery_key)
+}
+
+fn staged_secret_key(home: &Home) -> PathBuf {
+    home.data().join("recovery-staged/secret-key")
+}
+
+#[test]
+fn a_recovery_cut_off_after_the_credential_reset_resumes_with_the_staged_secret_key() {
+    let server = Server::start(None);
+    let (a, r, old_secret_key, recovery_key) = held_recovery(&server);
+    r.set_env("OBSIDIAN_TEST_FAIL_AFTER_CREDENTIAL_RESET", Some("1"));
+    let cut_off = recover(&r, &server, &recovery_key, NEW_PASSWORD);
+    assert!(!cut_off.status.success());
+    let staged = staged_secret_key(&r);
+    assert_eq!(mode(&staged), 0o600);
+    let staged_text = std::fs::read_to_string(&staged).unwrap();
+    assert!(!r.data().join("vault.sqlite").exists());
+    assert!(!r.data().join("secret-key").exists());
+    assert!(r.data().join("recovery-claim").exists());
+    refused_sign_in(&server, PASSWORD, &old_secret_key);
+
+    r.set_env("OBSIDIAN_TEST_FAIL_AFTER_CREDENTIAL_RESET", None);
+    let recovered = stdout_json(&recover(&r, &server, &recovery_key, NEW_PASSWORD));
+    assert_eq!(
+        recovered["secret_key"].as_str().unwrap(),
+        staged_text.trim()
+    );
+    assert!(!staged.exists());
+    assert!(!r.data().join("recovery-claim").exists());
+    assert_eq!(titles_with(&r, NEW_PASSWORD), titles(&a));
+    let d = signed_in(&server, NEW_PASSWORD, staged_text.trim());
+    assert_eq!(titles_with(&d, NEW_PASSWORD), titles(&a));
+}
+
+#[test]
+fn a_recovery_that_completes_leaves_no_staged_secret_key() {
+    let server = Server::start(None);
+    let (_a, r, _, recovery_key) = held_recovery(&server);
+    stdout_json(&recover(&r, &server, &recovery_key, NEW_PASSWORD));
+    assert!(!r.data().join("recovery-staged").exists());
+}
+
+#[test]
+fn a_refused_credential_reset_leaves_no_staged_secret_key_and_the_old_credential() {
+    let server = Server::start(None);
+    let (a, r, old_secret_key, recovery_key) = held_recovery(&server);
+    r.set_env("OBSIDIAN_TEST_REFUSE_CREDENTIAL_RESET", Some("1"));
+    let refused = recover(&r, &server, &recovery_key, NEW_PASSWORD);
+    assert!(!refused.status.success());
+    assert!(!staged_secret_key(&r).exists());
+    assert!(!r.data().join("vault.sqlite").exists());
+    assert!(r.data().join("recovery-claim").exists());
+    let still_old = signed_in(&server, PASSWORD, &old_secret_key);
+    assert_eq!(titles(&still_old), titles(&a));
 }
 
 const WEAK_PASSWORD: &str = "password1";
