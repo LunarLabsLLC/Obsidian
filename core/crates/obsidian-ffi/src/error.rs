@@ -47,6 +47,8 @@ pub enum ObsidianError {
     NoRecoveryKey,
     #[error("no replacement Recovery Key is waiting for confirmation")]
     NoPendingRecoveryKey,
+    #[error("this vault store has no master password to confirm the new Recovery Key with")]
+    NoMasterPassword,
     #[error("the master password may have leaked; set a new one to finish the key rotation")]
     NewPasswordRequired,
     #[error("the data is damaged or not an Obsidian file")]
