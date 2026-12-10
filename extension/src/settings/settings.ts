@@ -1,4 +1,5 @@
 import type { Settings, SettingsRequest, SettingsState } from "../shared/messages.ts";
+import { followOwnOffer, thisBrowsersOffer } from "../shared/own-offer.ts";
 import { readStore } from "../shared/store.ts";
 import { announce, dialog, h, icon, mark } from "../shared/ui/ui.ts";
 import { ENTER_KEY, KEY_PAGE } from "../shared/unlock.ts";
@@ -215,6 +216,17 @@ function secretKeyRow(state: SettingsState): HTMLElement | null {
   );
 }
 
+function ownOfferRow(): HTMLElement {
+  const offer = thisBrowsersOffer();
+  const act: HTMLButtonElement = h(
+    "button",
+    { type: "button", class: "btn", id: "own-offer", onclick: () => followOwnOffer(offer, act) },
+    icon(offer.opens ? "action.open" : "action.copy"),
+    h("span", { class: "btn__label", text: offer.action }),
+  );
+  return setting(offer.title, `${offer.state} ${offer.before}${offer.shown}${offer.after}`, act);
+}
+
 function sites(state: SettingsState): HTMLElement {
   const count = state.siteCount;
   if (!state.sites)
@@ -404,6 +416,7 @@ function draw(state: SettingsState): void {
             ],
             "offer",
           ),
+          ownOfferRow(),
           h("h3", { class: "ext-sites__title", id: "never-title", tabindex: -1, text: "Sites that are never asked" }),
           sites(state),
         ),
