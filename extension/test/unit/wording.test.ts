@@ -11,6 +11,7 @@ import {
   savedNotice,
   schemeAlone,
   tabLabel,
+  unfilledNote,
 } from "../../src/popup/wording.ts";
 import { fillsOn, parseSiteUrl } from "../../src/shared/site/site.ts";
 
@@ -196,6 +197,19 @@ describe("the note after copying from a login for somewhere else", () => {
     expect(copyNote({ ...base, exact: true, fills: true }, tab("bank.example", "8443"))).toBeNull();
     expect(copyNote({ ...base, exact: true }, { host: "", port: null, scheme: null })).toBeNull();
     expect(copyNote({ ...base, url: null, host: null, exact: true }, tab("bank.example"))).toBeNull();
+  });
+});
+
+describe("unfilled note", () => {
+  const SAID = "Obsidian could not fill on this page. The sign-in form may be in a part of the page that Obsidian does not fill.";
+
+  test("names only what the login holds to copy", () => {
+    expect(unfilledNote({ username: "sam@bank.example", hasPassword: true })).toBe(
+      `${SAID} Copy the username and the password from the login instead.`,
+    );
+    expect(unfilledNote({ username: null, hasPassword: true })).toBe(`${SAID} Copy the password from the login instead.`);
+    expect(unfilledNote({ username: "sam@bank.example", hasPassword: false })).toBe(`${SAID} Copy the username from the login instead.`);
+    expect(unfilledNote({ username: null, hasPassword: false })).toBe(SAID);
   });
 });
 
