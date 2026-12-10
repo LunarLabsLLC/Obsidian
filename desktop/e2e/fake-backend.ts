@@ -16,12 +16,15 @@ export interface FakeOptions {
   email?: string | null;
   protection?: 'password-only' | 'keystore';
   unlocked?: boolean;
+  kitPending?: boolean;
   unsynced?: number | null;
   register?: 'ok' | 'unreachable';
   items?: { kind: string; title: string; fields: { name: string; kind: string; value: string }[] }[];
 }
 
 export function installFakeBackend(options: FakeOptions) {
+  const recoveryKey = 'DEM0-REC0-VERY-KEY0-N0TR-EA1E-XAMP-1E00-0000-0000-0000-0000-0007';
+  const kitCreated = 1_764_633_600;
   const masterPassword = options.password;
   const accountId = options.accountId;
   const key = options.secretKey;
@@ -50,7 +53,9 @@ export function installFakeBackend(options: FakeOptions) {
   let server = options.server ?? null;
   let email = options.email ?? null;
   let account = options.account ?? (options.exists === false ? null : accountId);
-  let pendingKit: { server: string | null; email: string | null } | null = null;
+  let pendingKit: { server: string | null; email: string | null; created: number } | null = options.kitPending
+    ? { server: options.server ?? null, email: options.email ?? null, created: kitCreated }
+    : null;
   let next = 1;
   for (const seed of options.items ?? []) {
     items.push({
@@ -108,15 +113,31 @@ export function installFakeBackend(options: FakeOptions) {
       exists = true;
       unlocked = true;
       account = accountId;
-      pendingKit = { server: (args.server as string | null) ?? null, email: (args.email as string | null) ?? null };
+      pendingKit = {
+        server: (args.server as string | null) ?? null,
+        email: (args.email as string | null) ?? null,
+        created: now()
+      };
       return {
         account: accountId,
         secretKey: `S1-${key}`,
-        recoveryKey: 'DEM0-REC0-VERY-KEY0-N0TR-EA1E-XAMP-1E00-0000-0000-0000-0000-0007',
+        recoveryKey,
         email: pendingKit.email,
-        server: pendingKit.server
+        server: pendingKit.server,
+        created: pendingKit.created
       };
     },
+    pending_kit: () =>
+      unlocked && pendingKit
+        ? {
+            account: accountId,
+            secretKey: `S1-${key}`,
+            recoveryKey,
+            email: pendingKit.email,
+            server: pendingKit.server,
+            created: pendingKit.created
+          }
+        : null,
     save_kit: () => true,
     discard_account: () => {
       exists = false;
