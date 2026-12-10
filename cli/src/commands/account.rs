@@ -45,23 +45,44 @@ fn change_on_server(
     }
 }
 
+enum Synced {
+    NotLinked,
+    Done,
+    Failed(String),
+}
+
+impl Synced {
+    fn reason(&self) -> Option<&str> {
+        match self {
+            Self::Failed(reason) => Some(reason),
+            Self::NotLinked | Self::Done => None,
+        }
+    }
+
+    fn json(&self) -> bool {
+        matches!(self, Self::Done)
+    }
+}
+
 fn change(
     store: &mut VaultStore,
     account: AccountId,
     current: AccountCredential<'_>,
     new: AccountCredential<'_>,
-) -> Result<bool, CliError> {
+) -> Result<Synced, CliError> {
     store.check_account_credential(new, PROFILE)?;
     let linked = store.linked_server().is_some();
     if linked {
         change_on_server(store, account, current, new)?;
     }
     store.change_account_credential(current, new, PROFILE, None)?;
-    Ok(linked && super::server::sync(store).is_ok())
-}
-
-fn unsynced(linked: bool, synced: bool) -> bool {
-    linked && !synced
+    if !linked {
+        return Ok(Synced::NotLinked);
+    }
+    Ok(match super::server::sync(store) {
+        Ok(_) => Synced::Done,
+        Err(error) => Synced::Failed(error.to_string()),
+    })
 }
 
 const SYNC_LATER: &str = "run `obsidian sync` to send the change to your other devices";
@@ -74,7 +95,6 @@ pub fn change_password(paths: &Paths, current: &str, new: &str) -> Result<Reply,
         password: current,
     };
     let mut store = unlock(paths, current)?;
-    let linked = store.linked_server().is_some();
     let synced = change(
         &mut store,
         account,
@@ -85,12 +105,13 @@ pub fn change_password(paths: &Paths, current: &str, new: &str) -> Result<Reply,
         },
     )?;
     Ok(Reply::new(
-        if unsynced(linked, synced) {
-            format!("Changed the password; {SYNC_LATER}. Unlock with the new one from now on.\n")
-        } else {
-            "Changed the password. Unlock with the new one from now on.\n".to_owned()
+        match synced.reason() {
+            Some(reason) => format!(
+                "Changed the password, but the sync after it failed: {reason}; {SYNC_LATER}. Unlock with the new one from now on.\n"
+            ),
+            None => "Changed the password. Unlock with the new one from now on.\n".to_owned(),
         },
-        json!({"changed": "password", "synced": synced}),
+        json!({"changed": "password", "synced": synced.json(), "sync_error": synced.reason()}),
     ))
 }
 
@@ -133,7 +154,7 @@ pub fn rotate_secret_key(
         secret_key: &new,
         password,
     };
-    let (linked, synced) = match unlock(paths, current) {
+    let synced = match unlock(paths, current) {
         Ok(mut store) => {
             if !resumed {
                 let mut file = Zeroizing::new(encoded.as_bytes().to_vec());
@@ -143,7 +164,7 @@ pub fn rotate_secret_key(
             }
             let linked = store.linked_server().is_some();
             match change(&mut store, account, current, next) {
-                Ok(synced) => (linked, synced),
+                Ok(synced) => synced,
                 Err(error) => {
                     if !linked && !resumed {
                         let _ = std::fs::remove_file(&staged);
@@ -154,16 +175,20 @@ pub fn rotate_secret_key(
         }
         Err(VaultError::Crypto(_)) if resumed => {
             let store = unlock(paths, next)?;
-            (store.linked_server().is_some(), false)
+            match store.linked_server() {
+                Some(_) => Synced::Failed("it was not tried on this device".to_owned()),
+                None => Synced::NotLinked,
+            }
         }
         Err(error) => return Err(error.into()),
     };
     paths.secret_keys().save(&encoded)?;
     std::fs::remove_file(&staged)?;
-    let done = if unsynced(linked, synced) {
-        format!("Replaced the Secret Key; {SYNC_LATER}")
-    } else {
-        "Replaced the Secret Key".to_owned()
+    let done = match synced.reason() {
+        Some(reason) => {
+            format!("Replaced the Secret Key, but the sync after it failed: {reason}; {SYNC_LATER}")
+        }
+        None => "Replaced the Secret Key".to_owned(),
     };
     kit(
         &done,

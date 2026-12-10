@@ -1141,7 +1141,7 @@ fn linked_password_change(server: &Server) {
         &["--password-stdin", "account", "change-password"],
         &format!("{PASSWORD}\n{NEW_PASSWORD}\n"),
     );
-    assert_eq!(changed["synced"], true);
+    assert_eq!(changed["synced"], true, "{changed}");
     let old = a.run(
         &["--password-stdin", "item", "list"],
         &format!("{PASSWORD}\n"),
@@ -1172,7 +1172,7 @@ fn linked_password_change(server: &Server) {
         &["--password-stdin", "account", "change-password"],
         &format!("{PASSWORD}\n{NEW_PASSWORD}\n"),
     );
-    assert_eq!(resumed["synced"], true);
+    assert_eq!(resumed["synced"], true, "{resumed}");
     for home in [&a, &b, &c] {
         run_with(home, &["sync"], &format!("{NEW_PASSWORD}\n"));
     }
@@ -1283,7 +1283,7 @@ fn linked_key_rotation(server: &Server) {
     );
     assert!(!refused.status.success());
     let rotated = rotate_keys(&a, &recovery_key);
-    assert_eq!(rotated["synced"], true);
+    assert_eq!(rotated["synced"], true, "{rotated}");
     let epoch = rotated["epoch"].as_u64().unwrap();
     b.with_password(&["sync"], "");
     a.with_password(&["sync"], "");
@@ -1691,7 +1691,7 @@ fn plaintext_stays_on_the_devices(server: &Server) {
         &["--password-stdin", "account", "rotate-keys"],
         &format!("{next_master}\n{recovery_key}\n"),
     );
-    assert_eq!(keys["synced"], true);
+    assert_eq!(keys["synced"], true, "{keys}");
 
     b.ok(&["--password-stdin", "sync"], &format!("{master}\n"));
     b.ok(
@@ -2943,7 +2943,7 @@ fn linked_attachments(server: &Server) {
     );
 
     let rotated = rotate_keys(&a, &recovery_key);
-    assert_eq!(rotated["synced"], true);
+    assert_eq!(rotated["synced"], true, "{rotated}");
     let device_b = b.json(
         &["--password-stdin", "server", "status"],
         &format!("{PASSWORD}\n"),
