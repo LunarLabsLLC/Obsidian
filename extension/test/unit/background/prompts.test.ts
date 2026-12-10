@@ -173,3 +173,18 @@ test("one keep-alive serves several waiting logins", async () => {
   prompts.dropAll();
   expect(intervals.size).toBe(0);
 });
+
+test("after unlock a typed login that is already saved stays as Already saved", async () => {
+  const tab = 7;
+  logins.push({ vault: "v1", id: "item-known", title: "Example", username: "ada", fills: true, hasPassword: true, password: "pw-same" });
+  unlockedState.value = false;
+  await prompts.capture(tab, "https://example.com/login", "ada", "pw-same", false);
+  const key = claimed(tab);
+  expect(prompts.view(key, tab)?.state).toBe("locked");
+  unlockedState.value = true;
+  expect(prompts.afterUnlock(tab)).toEqual({ kind: "already-saved", title: "Example" });
+  expect(prompts.view(key, tab)?.state).toBe("known");
+  expect(prompts.view(key, tab)?.item?.title).toBe("Example");
+  expect(prompts.view(key, tab)?.password).toBe("");
+  expect(intervals.size).toBe(0);
+});
