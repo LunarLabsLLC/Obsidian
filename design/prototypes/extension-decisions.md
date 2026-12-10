@@ -8,6 +8,10 @@ A review of the running build from PR #130 (Chromium 157, headless, light and da
 
 A second review of the PR #130 build, at 22c785b with those changes in it (Chromium 157, headless in light and dark, and one headed run on a private display for the toolbar popup over the page prompt), answered the six questions that PR left for design. It added the "New login, saved" row, changed the "New login, website" row, and added "After the review of the boundary build". Where that section and an older one differ, that section is right.
 
+A third review of the PR #130 build, at a10ac78 (Chromium 157, headless, light and dark, beside a build of main for comparison), looked at what the capture rules of #126 and the frame rule of #128 show the person: a password typed while it is shown, a sign-in button outside a form, a username the person did not type, and a login inside a frame. It added the last five rows of Surfaces and "After the review of the capture rules". The prototypes are not redrawn for these.
+
+A fourth review of the PR #130 build, at 9349217 (Chromium 157, headless, light and dark), looked at the save prompt after the second security re-review fixed its frame at 320 by 400 pixels: every state of the prompt, the new "Already saved" state, the list for several saved logins, and a second account on a site with one saved login. It changed the "Save prompt, username" and "Save prompt, login already saved" rows, added the four "Save prompt" and "Update prompt" rows after them, and added "After the review of the prompt states". Where that section and an older one differ, that section is right. The prototypes are not redrawn for these.
+
 Prototypes: `extension-popup.html`, `extension-save-prompt.html`, `extension-inline-menu.html`, `extension-setup.html`, `extension-settings.html`, and `extension.html` for all of them over a sample page.
 
 ## Defaults
@@ -16,7 +20,8 @@ Prototypes: `extension-popup.html`, `extension-save-prompt.html`, `extension-inl
 | --- | --- | --- |
 | Auto-lock | 15 minutes without keyboard or pointer use. Choices: 1, 5, 15 minutes, 1 hour, 4 hours. No "never". | Long enough to finish a sign-in, short enough that an unattended browser locks; a password manager that never locks is not offered. |
 | Clipboard | Copied passwords and one-time codes are cleared after 30 seconds, whatever the clipboard holds by then. Choices: 30 seconds, 1 minute, 2 minutes, never. Usernames are not cleared. | The extension cannot check what the clipboard holds without a wider permission, so clearing every time is the safe side. |
-| Copy feedback | The row says "Password copied for 30 s" or "Code copied for 30 s", with the chosen time: "for 30 s", "for 1 min", "for 2 min". With "never" it says "Password copied" and no time. | The clear also removes anything copied in between, so the time has to be said where the copy happens. |
+| Copy feedback | The row says "Password copied for 30 s" or "Code copied for 30 s", with the chosen time: "for 30 s", "for 1 min", "for 2 min". With "never" it says "Password copied" and no time. The line is never cut short: the name of the login gives way to it. | The clear also removes anything copied in between, so the time has to be said where the copy happens. |
+| Copy from a login for another place | Copying from a login that does not fill on this tab adds a warning between the list and the footer: "This login is for **mail.example**, not this site. Check where you paste it." It stays until it is dismissed, another copy replaces it or the popup closes. A login that fills on this tab gets no warning. | The row line lasts 1.5 seconds and is drawn as a success. A warning about where the password is about to go is neither, and it does not fit in a one-line row. |
 | Unlock with a login waiting | Unlocking never writes to the vault, and the popup button always reads "Unlock". After unlock every waiting login is checked against the vault: a new login becomes "Save this login?" on its page, a changed password becomes "Update saved password?", and a login that is already saved is dropped. This is the same on the active tab and on every other tab. A waiting login is dropped when its tab closes. Security review. | While locked the extension cannot tell a new login from a changed or an already saved one, so "Unlock and save" named an outcome it could not know: in the build the same button ended in "Nothing was changed" for a changed password. Neither the locked prompt nor the popup shows the username, so the earlier rule wrote a login the person had not been shown, and always to Personal. The Save prompt shows the name, username, password, website and vault before anything is written. The review in #127 asked for this. It costs one more press than saving straight after unlock. |
 | Open item | Opens the popup on that item's detail. If the browser cannot open the popup, the button is left out. | A button named "Open item" that shows the list does not do what it says. |
 
@@ -35,7 +40,8 @@ Prototypes: `extension-popup.html`, `extension-save-prompt.html`, `extension-inl
 | Unsaved new login | Back and Cancel ask before discarding. Closing the popup discards the form; it is never written to storage. | Keeping a typed password outside the vault to survive a closed popup is not worth the exposure. |
 | Open full vault, Edit | Removed from the popup and the item detail. They return when a desktop app or web vault exists. | No destination ships, and a dead link is worse than no link. |
 | Desktop app unlock | The `locked-paired` state stays as a design for later and is not part of this build. | It needs a desktop app. |
-| Never ask on this site | "More options" in the save and update prompts holds "Never ask on example.com" and "Saving settings". It covers the whole site, for save and update prompts. Filling is not affected. The login that raised the prompt is not saved. | One site-wide rule matches how fill suggestions already group addresses. |
+| Never ask on this site | "More options" in the save and update prompts holds "Never ask on example.com" and "Saving settings". It covers the whole site, for save and update prompts. Filling is not affected. The login that raised the prompt is not saved. The site name is written in full and wraps. | One site-wide rule matches how fill suggestions already group addresses. A rule that silences a site has to show which site. |
+| Menus | A menu is never wider than its window less 16 pixels, and never wider than 320. A label that does not fit wraps; it is not cut with an ellipsis. | In the 320 pixel prompt frame a 320 pixel menu lost 8 pixels off the right edge. |
 | Undoing a never-ask | Three places: Undo in the prompt right after choosing it, "Ask again" on a notice in the popup when the tab is on that site, and "Ask again" in the list under Settings › Saving logins. | The person meets the undo where they notice the missing prompt. |
 | Never-asked list | Site names are shown only while unlocked; locked shows the count: "1 site. Unlock Obsidian to see or change it.", "3 sites. Unlock Obsidian to see or change them.", and "No sites." alone when the count is zero. Removing the vault clears the list. | The list names sites a person has accounts on, and removing the vault must not be a way to read it. Security review. "0 sites. Unlock Obsidian to see or change them." asks for an unlock that shows nothing. |
 | Vault in this browser | Settings shows when the file was added and its size, with "Save a copy" and "Remove". The remove dialog says what is lost and offers the copy first. The copy is named `obsidian-vault-YYYY-MM-DD.sqlite` with the date of the person's own clock, not UTC, and the page then says "Download started: obsidian-vault-2026-12-03.sqlite". | Logins saved in the extension exist only in the browser's copy, so there must be a way out before deleting it. The page starts the download and is not told how it ends, so "Saved … to your downloads" claims more than it knows. |
@@ -44,8 +50,18 @@ Prototypes: `extension-popup.html`, `extension-save-prompt.html`, `extension-inl
 | Tooltips | A tooltip is hidden while the menu its button opened is showing. In a frame placed on a page, a tooltip opens towards the inside of the frame. | The "More options" tooltip showed behind its own menu, and the "Generate another" tooltip opened upwards out of the inline menu's frame and was cut off. |
 | Inline menu, new password | First focus goes to "Use this password", at the moment set by "Inline menu, first moment". | Focus fell on "Generate another", so Enter replaced the password instead of using it. |
 | Setup, "Vault added" | The small toolbar icon in step 1 has a 1 pixel outline in the default border colour. | The charcoal tile disappears on the dark canvas, and the step asks the person to find that icon. |
-| Inline menu, not shown | The menu stays closed while the page has something open in the top layer (a popover, a modal dialog, full screen) or an effect on the whole page. That is a security rule from #128 and it stays as built. The marker is still shown. Pressing it, or Arrow Down in the field, shows a note where the menu would be: "Obsidian is not showing its menu because this page could hide or alter it. To fill, use the Obsidian button in your browser toolbar." Focus returns to the field. The same note is shown when this rule closes a menu that was open. The note is text only, is announced once, and goes away on Escape, on typing in the field, when the field and the marker lose focus, and when a menu opens. Security review. | In the build the marker did nothing in these cases and gave no reason, on a page with a small cookie popover, on a page with a filter on `<html>`, and for a sign-in form inside a modal dialog. A menu closed by a popover the page opened left focus on the page body. A control that is shown has to answer, and the toolbar popup is the place that still fills. |
-| Inline menu, first moment | For as long as picks are ignored after the menu appears, the rows and "Use this password" do not react: no hover fill, no pressed state, the default pointer. Their text stays at full contrast. Focus is on the menu itself. When picks start to count, the first row or "Use this password" takes focus and shows the focus ring, and hover works. There is no message, countdown, spinner or dimming. | The wait is a security rule from #128 and it stays. As built, the first row had the focus ring and the hover fill from the first frame, and a press or Enter during the wait did nothing with no sign of it; Arrow Down then Enter always lost the Enter. The wait is when the person should read the row, so the row is not dimmed. |
+| Inline menu, not shown | The menu stays closed while the page has something open in the top layer (a popover, a modal dialog, full screen) or an effect on the whole page. That is a security rule from #128 and it stays as built. The marker is still shown. Pressing it, or Arrow Down in the field, shows a note where the menu would be, above the field when there is no room under it: "Obsidian is not showing its menu because this page could hide or alter it. To fill, use the Obsidian button in your browser toolbar." The note keeps that place when the page scrolls or the window changes size. Focus returns to the field. The same note is shown when this rule closes a menu that was open, and when it refuses a pick made as the page hid the menu. The note is text only, is announced once, and goes away on Escape in the field or on the marker, on typing in the field, when the field and the marker lose focus, and when a menu opens. Security review. | In the build the marker did nothing in these cases and gave no reason, on a page with a small cookie popover, on a page with a filter on `<html>`, and for a sign-in form inside a modal dialog. A menu closed by a popover the page opened left focus on the page body. A control that is shown has to answer, and the toolbar popup is the place that still fills. |
+| Inline menu, first moment | For as long as picks are ignored after the menu appears, the rows and "Use this password" do not react: no hover fill, no pressed state, the default pointer. Their text stays at full contrast. Focus is on the menu itself. When picks start to count, the first row or "Use this password" takes focus and shows the focus ring, and hover works. There is no message, countdown, spinner or dimming. The same wait starts again each time the menu moves, on a scroll or a resize, with the same look, and focus stays where it was. A pick that is still refused in that wait closes the menu and returns focus to the field, never to the page body. | The wait is a security rule from #128 and it stays. As built, the first row had the focus ring and the hover fill from the first frame, and a press or Enter during the wait did nothing with no sign of it; Arrow Down then Enter always lost the Enter. The wait is when the person should read the row, so the row is not dimmed. |
+| Save prompt, username | "Save this login?" always has a "Username or email" field the person can type in, under Name. It starts with the username Obsidian read from the page, or empty. When it starts empty, the line under it reads "Obsidian only reads a username you type or paste on the page. Add it here to save it." and stays while the person types. An empty field is allowed and saves a login without a username. The prompt does not take focus from the page. The username never decides which prompt shows; see "Save prompt, which one shows". | Since #126 a username counts only if the person entered it key by key or Obsidian filled it. One the site put in the field, the browser filled, or the person picked from the browser's suggestions is read as empty. In the build the prompt then had no Username row at all, the login was saved without one, and the extension has no way to add it afterwards. The review of 22c785b offered this way out: show the person exactly which username will be stored. |
+| Save prompt, login already saved | When a login saved for the site, one that fills on the page, has the password that was typed, the login counts as saved whatever the username, and no prompt is shown. After an unlock it is dropped with "**Example Bank** is already saved. Nothing was changed." When a captured value was pasted, the frame is shown all the same; see "Save prompt, already saved". Engineering's ruling on PR #130. | In the build a person whose site had put their saved username in the field, and who typed the saved password, was asked "Save this login?" with no username, where main asked nothing. A changed password was offered as a new login instead of "Update saved password?". The password-only step of a two-step sign-in has asked "Save this login?" for a saved login since before PR #130. |
+| Save prompt, which one shows | Only the site and the typed password decide, never a username. No saved login that fills on the page: "Save this login?". One of them has the typed password: no prompt. Exactly one, with another password: "Update saved password?" naming it. Several, none with the typed password: "Update saved password?" with a list. A username or password dragged into its field is never offered. Engineering's rulings on PR #130; design does not change them. | A prompt chosen by a username the page can set would tell the page which usernames are saved, which is #126. A page can choose what a person drags into a field. |
+| Save prompt, frame | The frame is 320 by 400 pixels in every state. Inside, every state is a title bar, a body and an action bar, the anatomy of the toolbar popup's forms. The two bars never move. The body takes the 312 pixels left and scrolls by itself when its content is taller. Action bars: Save has Not now and Save; Update has Not now and Update; Saved has Undo and Close, with "Open item" as a link in the body; Already saved and Login not saved have Close; Not asking has Undo and Close; Locked has Not now and Unlock to save. | The size is a security rule from the second re-review of PR #130: the frame's size must tell the page nothing about the vault. In the build the content sat at the top of the card with up to 273 pixels of it empty underneath, and the whole card scrolled, buttons included. With the bar fixed, the button under the pointer after a press on Save is the right-hand one of Saved, so that one is Close: a double-click saves and closes. |
+| Save prompt, already saved | Shown only when a captured value was pasted and the login is saved with that password. Title "Already saved", the sentence "**Example Bank** is already saved with this password. Nothing was changed.", and Close. It does not go away by itself. | The page has to see the same frame whether a pasted login is new, changed or saved, because a page can put a guess on the clipboard. The state asks for nothing, so it says what happened and offers the way out. |
+| Update prompt, several logins | The sentence reads "The password you just used on **team.example** is different from each saved login." Under it a `fieldset` with the legend "Choose the login to update" holds one radio button per login, name first and username under it, none chosen. Update is unavailable until one is chosen. Tab reaches the list as one stop, the arrow keys move and choose, Space chooses the focused login. | With several logins and no username to go by, the person has to say which password is replaced, and nothing is chosen for them because the wrong choice overwrites a password. The instruction is the legend, so it is announced as the name of the group. |
+| Update prompt, another account | "Update saved password?" has the link "Save as a new login instead" under the login row or the list. A press turns the prompt into "Save this login?" with the username the person typed on the page, or an empty field with its line. Nothing is written until Save. Focus goes to the title. Security review. | With only the password deciding, a second account on a site with one saved login is offered Update for the other account's login, where main offered "Save this login?". Without the link the only button that does anything replaces the wrong password. |
+| Settings, saving logins | The line under "Offer to save and update logins" reads "After you type a password and sign in, a prompt on the page offers to save a new login or a changed password. Some sign-ins get no prompt, for example when the browser filled the password or it was typed while shown. Save those with New login in the toolbar popup." | "A prompt appears on the page after you sign in with a login that is new or has a changed password." is no longer true for the sign-ins in the next row. |
+| Sign-in with no save offer | A password typed while a "show password" control has the field as text, a password the browser or another tool filled, and a sign-in sent with a button that is not the submit control of the field's form get no save or update prompt. These are security rules from #126 and stay as built. Nothing is drawn in the page and the toolbar icon does not change. The way to save such a login is "New login for this site" in the toolbar popup, where the person types it again. The popup says why when it knows a sign-in was missed, #188. Whether a button outside a form can ever count is a joint decision for an ADR, #189. | A missing prompt saves nothing wrong, so it does not hold PR #130. A note in the page would show on every sign-in the browser filled, saved or not, and Obsidian cannot tell which without comparing a value it did not accept. |
+| Login inside a frame | A login field inside a frame gets no marker, no menu and no note, in every browser. That is a security rule from #128 and stays as built. The toolbar popup does not fill inside a frame either: a pick answers "Could not fill on this page". Until #190 the person copies the username and the password from the popup. | The parent page can move or cover a frame and the frame cannot see it. The note ends with "To fill, use the Obsidian button in your browser toolbar.", which is false inside a frame, so the marker that shows it is left out there. |
 
 ## Toolbar icon
 
@@ -191,6 +207,165 @@ Also seen, and not caused by PR #130: in a headed Chromium with a new profile th
 
 Not reviewed in a running build: Firefox, a screen reader, more than one vault, a note for a field at the bottom edge of the window.
 
+## After the review of the capture rules
+
+Found in the running build from PR #130 at a10ac78, beside a build of main's extension at fec7507: Chromium 157, headless, light and dark, a scratch profile and the test vault. The popup was opened as a tab of its own at its 360 pixel width. Paths are under `extension/` unless they start with `shared/`. Nothing here loosens a rule from #126 or #128. Items marked "Security review" stand once engineering accepts them.
+
+What each build did with the same page and the same typing, vault unlocked:
+
+| Sign-in | main | PR #130 |
+| --- | --- | --- |
+| Password typed while hidden, submit clicked | Save prompt | Save prompt |
+| Typed hidden, shown and hidden again without typing | Save prompt | Save prompt |
+| Typed while shown, hidden again before submit | Save prompt | nothing |
+| All but the last character typed hidden, the last one typed while shown | Save prompt | nothing |
+| Typed while shown and still shown at submit | nothing | nothing |
+| Click on a `<button type="button">` outside a form | Save prompt | nothing |
+| Click on a `[role=button]` | Save prompt | nothing |
+| Click on a `<button type="button">` inside a form | Save prompt | nothing |
+| Enter in the password field, no form | Save prompt | Save prompt |
+| Enter in the username field, no form | Save prompt | nothing |
+| New site, username put there by the site, password typed | Save prompt with the username | Save prompt with no Username row |
+| Saved login, username put there by the site, saved password typed | nothing | "Save this login?" with no Username row |
+| Saved login, username put there by the site, changed password typed | "Update saved password?" | "Save this login?" with no Username row |
+| Saved login, password-only step, saved password typed | "Save this login?" | "Save this login?" |
+| Same-site frame: click in the field | marker, and the menu on a press | no marker, no menu, no note |
+| Same-site frame: pick the suggested login in the popup | "Could not fill on this page", fields empty | the same |
+| Same-site frame: login typed and submitted in the frame | Save prompt on the page | Save prompt on the page |
+
+A login saved from the prompt with no Username row has no username anywhere: the list shows the site under its name, the detail has Password and Website only, and the inline menu row has one line. A pick fills the password and leaves the username field alone. The extension cannot edit a saved login, so the username cannot be added later.
+
+From the code, not run: a username picked from the browser's own suggestion list, or filled by the browser, is read as empty in the same way, and a password the browser or another extension filled gets no prompt.
+
+Asked for in PR #130 itself:
+
+1. `src/frames/save-prompt.ts` (`saveBody`): the Username row leaves the `dl`. A field goes under Name: `div.field` with `label.field__label` "Username or email", `input.input.ident#username` (`type="text"`, `autocomplete="off"`, `autocapitalize="off"`, `spellcheck="false"`, value from the view) and, only when that value is empty, `p.field__hint.t-label#username-hint` with the sentence from "Save prompt, username", named by the input's `aria-describedby`. No `autofocus`. The label is the one the popup's New login uses. Rendered in the build in both themes through a patch that is not part of any PR: the hint takes two lines, and the prompt is 337 pixels tall with a username and 381 without.
+2. `src/shared/messages.ts`, `src/background/index.ts`, `src/background/prompts.ts` (`save`): `prompt:save` carries the field's value, trimmed and cut at 256 characters like the title. `save` puts it on the waiting login and runs `classify` again before writing. "save" stores it. "update" writes nothing and refreshes the prompt, which then reads "Update saved password?" with focus on its title. "saved" writes nothing and closes the prompt. Security review: the value is typed in the extension's own frame, like Name. Update still needs its own press.
+3. `src/background/prompts.ts` (`classify`): when the username is empty, a login from `candidates` that fills here and whose password equals the captured one is the match, and the state is "saved". A login with no password is skipped (#163). With no such login the state is "save". Security review: no prompt then tells the page that the password the person just typed there is saved for the site. With a typed username the page can see the same today.
+4. `src/settings/settings.ts`, the description of "Offer to save and update logins": the three sentences from "Settings, saving logins".
+5. The description of PR #130 says the toolbar popup still fills inside a same-site frame. In the build it does not. The description says what the build does.
+
+If engineering rules item 3 out, that goes into an ADR and items 1 and 2 carry the case alone: the person is then asked to save a login they already have, and types its username to reach "Update saved password?".
+
+Left for later:
+
+- The popup says why a sign-in got no offer: #188.
+- Whether a click on a button outside a form can count: #189, a joint decision.
+- Filling a login inside a frame from the popup, a refusal that stays on screen, and a failure that is not drawn in the success colour: #190. In the build "Could not fill on this page" replaces the username for 1.5 seconds in `--color-status-success-fg`.
+
+Not reviewed in a running build: Firefox, a screen reader, the real toolbar popup over the page, the browser's own autofill and suggestion list, more than one vault, a cross-site frame.
+
+## After the review of the prompt states
+
+Found in the running build from PR #130 at 9349217: Chromium 157, headless, light and dark, a scratch profile and the test vault. The popup was opened as a tab of its own at its 360 pixel width. Paths are under `extension/` unless they start with `shared/`. The fixed size of the frame, what picks the prompt and the drop rule are engineering's and are not changed here. Items marked "Security review" stand once engineering accepts them.
+
+This section replaces the answer "A prompt frame of one fixed height: not wanted" in "After the review of the boundary build". Engineering needs the state hidden from the page's geometry, and that row said design would then draw the states to one height.
+
+Inside the 400 pixel frame the card is 398 pixels tall and the title bar 41. The build draws the content from the top:
+
+| State | Content ends at | Empty card under it |
+| --- | --- | --- |
+| Saved | 126 | 273 |
+| Already saved | 146 | 253 |
+| Not asking | 226 | 173 |
+| Locked | 242 | 157 |
+| Update, one login | 297 | 102 |
+| Save, username read | 336 | 63 |
+| Save, username empty | 380 | 19 |
+| Update, two logins | 385 | 14 |
+
+`#prompt` scrolls as a whole, title bar and buttons included. Nothing in the test vault is tall enough to show it. From the measured heights, not run: a third login adds 50 pixels and puts Not now and Update almost wholly below the fold, and Save with an empty username and a vault picker is 21 pixels taller than the card.
+
+The several-logins list, run from the keyboard: Tab goes More options, Dismiss, the first login (focused, not chosen), Show password, Not now, and skips Update while it is unavailable. Arrow Down moved to the second login and chose it. After a choice Update is the last stop. A whole row takes a press, 294 by 46 pixels. The accessibility tree, read from the build with no screen reader run, has the group "Login to update", two radio buttons named by name and username, and the button "Update" as disabled with no description.
+
+A second account: with one login saved for `bank.example`, a sign-in there with another username typed by hand shows "Update saved password?" for **Example Bank**, `alice@bank.example`, with Not now and Update.
+
+Asked for in PR #130 itself:
+
+1. `src/frames/save-prompt.ts`: each state returns one element with the class `inpage__state`, the `form` for Save and Update and a `div` for the rest, with exactly two children: `div.inpage__body` and `div.inpage__actions`. The lines that sat under the buttons in Locked and Not asking move into the body. `role="status"` moves from the wrapper to the body, and in Saved to the sentence, so the buttons are not read as part of the status. Saved has Undo and Close in the bar, Close calling `dismiss`, and `button.link-btn` "Open item" in a `p` under the sentence when the popup can be opened.
+2. `src/pages/app.css`: `#prompt` is `display: flex; flex-direction: column; height: 100vh;` and no longer scrolls.
+3. `shared/extension.css`, after `.inpage__actions .btn`:
+
+   ```css
+   .inpage__state { display: flex; flex: 1; flex-direction: column; min-height: 0; }
+   .inpage__state > .inpage__body { flex: 1; min-height: 0; overflow-y: auto; scrollbar-width: thin; }
+   .inpage__state > .inpage__actions { flex: none; padding: var(--space-8) var(--space-12); border-top: 1px solid var(--color-border-default); }
+   ```
+
+4. `src/frames/save-prompt.ts` (`updateBody`): after the login row or the list and before the password, `p.t-label` holding `button.link-btn` "Save as a new login instead". For several logins the sentence loses "Choose the one to update." and the legend becomes "Choose the login to update", so that two logins and the link fit the body without scrolling.
+5. `src/shared/messages.ts`, `src/background/index.ts`, `src/background/prompts.ts`: the link sends `prompt:as-new` with the token. For an entry of that tab in the state "update", with the vault unlocked, the state becomes "save", the target and the choices are cleared and the prompt is refreshed. Nothing is written. Security review: the switch is a press inside the extension's frame, the frame keeps its size and place, and no value from the page takes part.
+
+Rendered in the build in both themes through a patch that is not part of any PR:
+
+- Every state has a title bar of 41 pixels, a body of 312 and an action bar of 45, in a frame of 320 by 400.
+- Save with an empty username and Update with two logins and the link fit with nothing scrolling. The second is exactly 312 pixels, so a site name long enough to wrap the sentence onto a third line scrolls the body.
+- With three logins the body scrolls, 397 pixels of content in 312, and the title bar, Not now and Update stay in place.
+- The Tab order of Update is More options, Dismiss, the list, Save as a new login instead, Show password, Not now, Update. Saved: Dismiss, Open item, Undo, Close.
+- From a second account the link gave "Save this login?" with `second@bank.example` in the field and focus on the title.
+- A double-click on Save left the login in the vault and the prompt closed.
+- "Login not saved", after its five minutes, has both of its lines in the body and Close in the bar.
+
+Not run: more than one vault. From the heights, Save with an empty username and the vault picker is 26 pixels taller than the body and scrolls, with Not now and Save in view.
+
+Accepted as built: "Already saved" with its sentence and Close; the list with none chosen and Update unavailable until a choice; nothing drawn for a dropped value.
+
+Left for later:
+
+- The popup notice after an unlock with several logins waiting reads "**team.example** is already saved with a different password. Nothing was changed. The page now asks whether to update it." It becomes "The password you just used on **team.example** is different from each saved login. Nothing was changed. The page now asks which one to update.": #192.
+- "Update" takes the legend as its description while nothing is chosen, and stays reachable so that a press on it leads to the list: #193.
+- How long "Saved" stays at 320 by 400, which is engineering's ruling because the page sees when the frame goes, and the login row in "Saved" and "Already saved": #194.
+
+Not reviewed in a running build: Firefox, a screen reader, more than one vault, the real toolbar popup over the page.
+
+## Secret Key entry and unlock
+
+Designed in the prototypes for #310. Nothing in this section is built: the extension cannot unlock a vault that needs a Secret Key until the wasm module has the calls listed under "What the build needs" (#162). Until then the build keeps the stop-gap from #212.
+
+The basis is engineering's ruling on #310: the key is entered once, kept in extension local storage next to the vault file, never synced, never sent to a page or content script, and removed with the vault. Unlock combines it with the master password as the command-line tool does.
+
+States: `extension-setup.html` from `key` to `key-saved` and `unsupported`, `extension-popup.html` `locked-no-key` and `locked-refused`, `extension-settings.html` `key-missing` and `remove-key`.
+
+| Topic | Decision | Reason |
+| --- | --- | --- |
+| Where the key is entered | On the setup page, in a tab. Never in the toolbar popup and never in a page. | The key is 34 characters copied from a kit in another window or on paper. The popup closes when it loses focus and would lose what was typed. One place means one field to build and review. |
+| When | Right after the vault file is chosen, as a second step on the same page. The file is added only together with a key that passes its check. Until then nothing is stored. | A vault in the browser that cannot be unlocked is a dead end the person meets later, in the popup, away from the kit. |
+| The field | One text field with `S1-` drawn in front of it and the key shown as typed, in 8 groups of 4. Hyphens are added while typing, O is read as zero, I and L as one, and lower case is accepted. A paste of the whole line from the kit works: everything up to `S1` is dropped. "27 / 32" on the label line counts the characters. | The same field as the new-device sign-in in `new-device.html`, so the key is entered the same way everywhere. It is shown, not masked: 32 characters cannot be compared with a kit blind. |
+| Checking the key | On "Add the vault", never while typing. Too few characters: "The Secret Key has 32 characters after S1. This one has 27." A key that fails its check: "This key does not pass its check for this vault. A character is mistyped, or the key belongs to a different vault. Compare each group with your kit. Nothing was added." Focus returns to the field, which is marked invalid and described by the error. The error goes at the next keystroke. | The key carries a check against the vault's account, so a typing mistake is caught on this page, before the master password is asked for anywhere. |
+| Locked popup, key in this browser | Unchanged: "Obsidian is locked" and the master password. | The key is not something to think about at each unlock. |
+| Locked popup, key not in this browser | "This vault needs its Secret Key", one sentence saying why, and one button, "Enter the Secret Key", which opens the setup page on the key step. No password field. | No password can unlock it, so a password field invites a try that has to fail. This covers vaults added before the key step existed and a key removed in Settings. It replaces the stop-gap from #212. |
+| Refused unlock with a key kept | "That did not unlock this vault. The master password or the Secret Key kept in this browser is wrong. Obsidian cannot tell which." After a refusal, and only then, "Enter the Secret Key again" appears under Unlock and opens the setup page to replace the key. A vault without a Secret Key keeps "That password did not unlock this vault." | The kept key passed its check when it was entered, but the check ties it to the account only. A key that has since been replaced with the command-line tool still passes and no longer unlocks, so the sentence cannot blame the password. The way out is held back until a refusal so that a mistyped password does not send anyone to look for a kit. |
+| Settings | "Vault in this browser" gets a "Secret Key" row. Kept: "Kept in this browser since 2 Dec 2026, next to the vault. It is not synced and not part of a saved copy. With it here, your master password alone unlocks the vault in this browser." with "Remove the key". Not kept: "Not in this browser. The vault cannot be unlocked here until you enter it." with "Enter the Secret Key", and the locked banner carries the same link. A vault that needs no Secret Key has no such row. The key is never shown. | What keeping the key costs is said where it can be undone. The command-line tool says the same of a key it keeps in a file. |
+| Removing the key | A dialog says that Obsidian locks, that the vault stays and that the kit is needed to get back in. "Keep the key" has focus. It works while locked. Afterwards focus moves to "Enter the Secret Key" in the same row and the change is announced. Removing the vault removes the key with it, and that dialog says so. | Removing needs no secret and only takes access away, like removing the vault. |
+| A vault this version cannot open | "**vault.sqlite** is an Obsidian vault file, but this version of the extension cannot open it. Nothing was added." with "Update the extension, then add the file again. The file still opens with the command-line tool that made it." | "Not an Obsidian vault file" is false for it and sends the person to look for another file. |
+| Focus and Tab order | Each step moves focus to the page title. Key step: Secret Key, Add the vault, Choose another file. Reached from the popup or Settings: Secret Key, Save the Secret Key, Open settings. | As on the rest of the setup page. |
+| Busy | "Add the vault" becomes "Adding the vault" with a spinner and ignores a second press. Reached from the popup the button reads "Save the Secret Key", then "Saving the Secret Key". | As "Choose a file" on the same page. |
+
+Engineering confirms each of these before it ships, or the wording changes:
+
+- "This browser keeps the Secret Key next to the vault, so you enter it once. After that the toolbar popup asks for your master password only."
+- "With the key kept here, the vault in this browser is protected by your master password alone. The key is not synced, and no page you visit can read it."
+- "It is not synced and not part of a saved copy." Save a copy writes the vault file and nothing else.
+- "Obsidian locks now." in the dialog that removes the key.
+- "The extension never shows the key."
+- "Obsidian cannot tell which.", said of the master password and the kept key.
+- "The key is in your recovery kit, on the line that starts with Secret Key." The command-line tool prints the kit with that line when it makes the vault and when it replaces the key.
+- "The file still opens with the command-line tool that made it."
+
+What the build needs from the wasm module, tracked in #162:
+
+1. An unlock that takes the master password and the Secret Key.
+2. From the stored vault bytes and without any secret: whether the vault needs a Secret Key, and the account its key is checked against.
+3. A check of a typed key against that account that needs no password and tells apart wrong characters or length, a kind of key this version does not read, and a failed check.
+4. A refused unlock told apart from a file that cannot be read.
+5. For the tests, a way to make a vault that needs a Secret Key.
+
+Open for engineering:
+
+- Whether a login that is waiting to be saved is still held while the popup shows "This vault needs its Secret Key".
+- A key of a later kind. Proposed: "This key starts with S2. This version of the extension reads keys that start with S1. Update the extension, then enter the key again."
+
+Reviewed in the prototypes only, in Chromium 157 under a virtual display, in light and dark: the setup page at 1280 and 390 wide, the popup at 360 by 600 and Settings at 1280 and 390. Of 74 captures (37 states, two themes) none scrolls sideways, none logs an error, and axe-core 4.10.2 reports nothing, run against WCAG 2.0 to 2.2 A and AA in light and for contrast in dark. The key step was walked with the keyboard: the Tab order is the one above, and a key typed in lower case with spaces, a pasted kit line and a key without hyphens all come out as the same 8 groups. Both errors return focus to the field, marked `aria-invalid="true"`. The states this work did not change (setup `choose`, `adding`, `wrong-file`, `added` and `existing`, popup `locked` and `suggested`) are pixel for pixel what they are on `main`. Not reviewed: a screen reader, Firefox, and anything built. The field's formatting in the prototype is a stand-in: the build reads the key with the core parser.
+
 ## Wording that must stay true
 
 Engineering confirms each of these before it ships, or the wording changes:
@@ -203,9 +378,81 @@ Engineering confirms each of these before it ships, or the wording changes:
 - "This version does not sync. Changes made with the command-line tool do not reach the browser's copy."
 - "Nothing is saved until you confirm it on the page." and "Nothing is saved until you confirm here."
 - "Obsidian is not showing its menu because this page could hide or alter it." Every cause of a refused menu has to fit these words.
-- "To fill, use the Obsidian button in your browser toolbar." PR #130 reports that the popup still fills on these pages; design did not run it.
+- "To fill, use the Obsidian button in your browser toolbar." Run at a10ac78 on a plain page: the pick in the popup filled both fields. Not run with a popover open or an effect on the page. Inside a frame the popup does not fill, so the sentence is never shown there.
+- "Obsidian only reads a username you type or paste on the page." A username Obsidian filled is not read from the page. Since 9349217 text dragged into the field does not count, and the line never said it did.
+- "Some sign-ins get no prompt, for example when the browser filled the password or it was typed while shown." and "Save those with New login in the toolbar popup."
+- "**Example Bank** is already saved with this password. Nothing was changed." The login named is the one whose password matched.
+- "Save as a new login instead" The Save it leads to adds a login and leaves every saved login as it was.
 - "Fills on **bank.example:8443** only." and "A login for an IP address never fills on another address or port." Design read both off `fillsOn` in PR #130.
+- "**This vault also needs its Secret Key.** This version of the extension cannot unlock it with any password. It still opens with the command-line tool." The last sentence goes if it is not true of every vault the extension refuses for a Secret Key.
+- The port sentences of #142: "Set to fill on **A:port** only. This tab is **B:port**, so fill is off here; copying still works." for an exact address login, "Saved for **A:port**. This tab is **B:port**, so fill is off here; copying still works." for a login for an IP address, "Fills on **ip:port** only." for a typed IP address, "Fill on **B:port**" on the Fill button and in the name of a suggested row, and "This login is for **A:port**, not this address. Check where you paste it." The port is written only when it is not the default for the scheme and only when it decides the match (exact address on, or an IP address). Checked against `fillsOn`: an item with exact on or an IP host fills only when host and port are equal, and the parsed port is empty for a default port, so the label never shows a port the match ignores.
+- The scheme sentences of #142: "Saved for a secure address (**https**). This tab is not secure (**http**), so fill is off here; copying still works." and "This login is for a secure address (**https**). This tab is not secure (**http**). Check where you paste it." They are shown only when the scheme alone decides: the login is for https, the tab is http, and `fillsOn` gives true for the same tab address over https. They come before the port and site sentences.
+- "This login is for **mail.example**, not this site. Check where you paste it." It is shown exactly when `fillsOn` is false for the tab, and "site" becomes "address" when the port decides.
 
-## Known limit
+## After the review of the popup copy line
 
-In a one-line list row the copy feedback is cut short when the item belongs to another site, and the row's hover actions cover its end. The full sentence is announced to screen readers. A wider place for this note is a later design task.
+Found in the running build at 067bd56 and changed in the build that closes #309, #255 and #142: Chromium 157, headless, light and dark, a scratch profile and a review vault. The popup was opened as a tab of its own at 360 by 600, and at 360 by 300 for 200 % zoom. This section replaces "Known limit", which said the copy line was cut short.
+
+| Case | Before | After |
+| --- | --- | --- |
+| Password copied from a login for another site | The line needs 321 pixels and has 210. It ends in an ellipsis under the row's hover actions. | "Password copied for 30 s" in full. Warning of two lines, 58 pixels. |
+| The same from an exact address login on another port | Needs 421 pixels, has 210. | Warning of three lines, 78 pixels. |
+| A 70 character address with a port, clear time 2 minutes | Not readable. | "Password copied for 2 min" in full, the name cut to 141 pixels. Warning of four lines, 98 pixels, nothing scrolls sideways. |
+| An https login on an http tab at the same address | "· for bank.example, not this site" on a tab at bank.example, in the success colour. The detail note named the same address twice. | The two scheme sentences. |
+| A login for an IP address on its own tab | "Fill on 127.0.0.1" | "Fill on 127.0.0.1:34387" on the button and in the name of the suggested row. |
+| More options on a 70 character site name | Menu 320 pixels wide in a 320 pixel frame, 8 pixels off the right edge, label cut to "Never ask on international-cooperative…" | Menu 304 pixels wide with 8 on each side, the name on three lines. |
+
+| Topic | Decision | Reason |
+| --- | --- | --- |
+| Place of the warning | Between the list and the footer, in the banner with the warning colour and icon. The list gets shorter by its height and no row moves. If the row that was copied from would be covered, the list scrolls just enough to keep it in view. | A banner above the list pushes every row down while the pointer is still over the row that was pressed, so a second press lands on another login. |
+| Row actions during the confirmation | For the 1.5 seconds the row shows the confirmation its hover actions are not drawn. They still take a press. | The actions cover the end of the line. Removing them would let a second press fall through to the row, which opens the login or, on a suggested row, fills it and closes the popup. |
+| Dismiss | An icon button in the warning. It ignores a press in the first half second. Afterwards it removes the warning and moves focus to the row that was copied from. | At 200 % zoom the list has to scroll to keep the row in view, and the button can arrive under a pointer that is still pressing. |
+| What a screen reader hears | One polite announcement: "Password copied for 30 s. This login is for mail.example, not this site. Check where you paste it." The warning itself is a note, not a live region. | Two live regions changing at once are read twice or out of order. |
+| Focus | Copying with the keyboard leaves focus on the row. The Tab order with a warning shown is the search box, Lock, the list, Dismiss, Generator, New login, Settings. | The keyboard shortcuts copy from the row that has focus, so focus has to stay there for the next one. |
+
+Measured in the build: the row that was copied from did not move in any case at 360 by 600. At 360 by 300 with the last row copied from, the list scrolled by the 58 pixels of the warning and the row stayed in view. The announcement was read from the live region once per copy. No screen reader was run.
+
+Left for later:
+
+- "Fills on any address at **bank.example**." under the exact address switch says nothing of the scheme. A login saved for https does not fill on an http address of the same site.
+- "Could not fill on this page" is still drawn in the success colour of the row line: #190.
+- A second copy from the same row inside the 1.5 seconds keeps the first confirmation on the row. The warning is replaced as it should be.
+- `extension-popup.html` in the prototypes still shows the one-line wording.
+
+Not reviewed in a running build: a screen reader, the real toolbar popup over the page, browser zoom in the real popup.
+
+## A vault file that cannot be read
+
+Designed and built for #342. Since #341 the wasm module tells a file it cannot read (`unreadable`) apart from a refused unlock and from a version it does not support. Before this, the setup page called such a file "not an Obsidian vault file", the popup asked for a master password that could not work and answered "That password did not unlock this vault.", and the setup page opened on the key step stayed blank.
+
+States: `extension-setup.html` `unreadable` and `stored-unreadable`, `extension-popup.html` `locked-unreadable`, `extension-settings.html` `unreadable` and `remove-unreadable`.
+
+| Topic | Decision | Reason |
+| --- | --- | --- |
+| Choosing a file that cannot be read | "**vault-copy.sqlite** could not be read. The file is damaged or incomplete, or it is not an Obsidian vault file. Nothing was added." Under the path hint: "If the command-line tool still opens your vault, choose the file from the path above. If it does not, restore the file from a backup." | The module cannot tell a damaged vault from another program's database, so the sentence names both. The hint about exports stays with files that are not databases at all. The next step starts from the one file that is known to be the vault. |
+| Popup, copy in the browser cannot be read | "This vault cannot be read", a danger banner "**The copy in this browser is damaged.** No password can unlock it.", "Remove the vault in Settings, then add your vault file again.", one button, "Open settings", and under it "Logins saved only in this browser may be lost. The file you added the vault from is not changed." No password field and no footer. | A password field invites tries that have to fail and blames the password. The only way out is in Settings, so the footer's Settings button would be a second control to the same place. What may be lost and what is safe is said before anything is removed. |
+| Found at unlock | When the file's header reads but the unlock reports `unreadable`, the form is replaced by the same view and focus moves to "Open settings". The same now happens when the unlock finds the Secret Key missing: focus moves to "Enter the Secret Key". | Same condition, same words. Replacing the form used to leave focus on nothing. |
+| Setup page with a copy that cannot be read | Whatever step was asked for, the page shows "The vault in this browser cannot be read", the banner with "No password or Secret Key can unlock it.", the next step with the sentence about what may be lost, and "Open settings" as the primary button. The tab is titled the same. | On the key step the page stayed blank, and without a step it sent the person to the toolbar to unlock. |
+| Settings | A danger banner replaces the locked banner: "**The vault in this browser cannot be read.** The copy kept here is damaged, so Obsidian cannot be unlocked and these settings cannot be changed. Remove it under Vault in this browser, then add your vault file again." "Vault in this browser" links to that group. The vault row reads "Added 2 Dec 2026 · 412 KB. This copy is damaged. A saved copy is the same damaged file." There is no Secret Key row. The never-asked sites line reads "3 sites. Removing the vault clears this list." | The locked banner tells the person to unlock from the popup, which cannot work, and the controls stay off with no reason given. The group is below the fold at 1280 by 800 and at 390 wide. "Save a copy" stays: those bytes may be all that is left of logins saved only in this browser. |
+| Removing it | The same dialog. Its last line reads "This copy is damaged. A saved copy is the same damaged file." in place of "To keep those logins, save a copy first." "Remove" stays a plain button and the dialog keeps its danger button, with focus on "Keep the vault". | "To keep those logins" promises what a damaged copy cannot give. The step deletes data, so it keeps its confirmation even though it is the way forward. |
+| Announcing | The banner is an alert in the popup, on the setup page and in Settings. | It is an error that changes what the person can do. In the popup focus lands on the button, which alone does not say why. |
+
+Engineering confirms each of these before it ships, or the wording changes:
+
+- "No password can unlock it." and "No password or Secret Key can unlock it." They are shown for every `unreadable`, from reading the file and from unlocking it.
+- "The copy in this browser is damaged." The module reports `unreadable` for every failure that is not a refused unlock or a version it does not support.
+- "Logins saved only in this browser may be lost."
+- "The file you added the vault from is not changed."
+- "A saved copy is the same damaged file." Save a copy writes the stored bytes as they are.
+- "Removing the vault clears this list."
+- "If the command-line tool still opens your vault", said of a file the extension could not read.
+
+Open for engineering:
+
+- A login waiting to be saved is not mentioned in this view, as in "This vault needs its Secret Key".
+- A copy found unreadable only at unlock is remembered in memory. After the background restarts the popup asks for the master password once more and arrives at the same view, and until then Settings shows the locked banner.
+- A stored copy of a later version (`unsupported`) still gets the refusal wording in the popup, and the setup page shows "This browser already has a vault."
+
+Reviewed in the build of this change, in Chromium 157 under a virtual display with a scratch profile and a review vault cut to half its length: the popup opened as a tab at 360 by 600 and at 360 by 300, the setup page and Settings at 1280 by 800 and at 390 by 844, in light and dark. Of 26 captures (13 views, two themes) none scrolls sideways and axe-core 4.10.2 reports nothing, run against WCAG 2.0 to 2.2 A and AA in both themes. The new prototype states were captured the same way, 18 captures, with no error logged. In the build, focus is on "Open settings" when the popup opens and after an unlock that finds the copy damaged, on "Keep the vault" in the dialog and on the page title after the vault is removed. The link in the Settings banner scrolls the group into view. Every kind of damage tried on a real vault file (cut short, a page of zeros, a page of noise, the header alone) was already reported when the file was read, so the view after an unlock was reached by damaging the stored copy while the password form was open.
+
+Not reviewed: a screen reader, the real toolbar popup over a page, and Firefox by eye. Firefox ran the browser tests only.

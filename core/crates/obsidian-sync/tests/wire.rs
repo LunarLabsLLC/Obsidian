@@ -1043,3 +1043,32 @@ fn inline_commit_request_accepts_its_byte_limit_and_rejects_the_next_byte() {
         Err(SyncError::TooLarge)
     );
 }
+
+#[test]
+fn normalize_email_keeps_a_plain_address_and_refuses_a_display_name() {
+    use obsidian_sync::auth::normalize_email;
+
+    assert_eq!(
+        normalize_email("  Owner@Example.COM "),
+        Some("owner@example.com".to_owned())
+    );
+    assert_eq!(
+        normalize_email("o'neil+tag@example.com").as_deref(),
+        Some("o'neil+tag@example.com")
+    );
+    for refused in [
+        "x <victim@example.com>",
+        "\"victim@example.com\"@attacker.example",
+        "victim@example.com, other@example.com",
+        "victim@example.com;other@example.com",
+        "a(b)@example.com",
+        "a[b]@example.com",
+        "a\\b@example.com",
+        "victim@example.com:25",
+        "nobody",
+        "@example.com",
+        "nobody@",
+    ] {
+        assert_eq!(normalize_email(refused), None, "accepted {refused}");
+    }
+}

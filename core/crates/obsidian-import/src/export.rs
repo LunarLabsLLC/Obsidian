@@ -2,7 +2,7 @@ use obsidian_crypto::{
     Argon2Profile, NONCE_LEN, Nonce, Purpose, SALT_LEN, Suite, TAG_LEN, decrypt,
     derive_password_key, encrypt, normalize_password, random_bytes,
 };
-use obsidian_model::Item;
+use obsidian_model::{Item, is_valid_display_text};
 use serde::de::{DeserializeOwned, Visitor};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_bytes::{ByteArray, ByteBuf, Bytes};
@@ -10,7 +10,10 @@ use zeroize::Zeroizing;
 
 use crate::builder::Collector;
 use crate::format::bounded;
-use crate::{Format, Import, ImportError, ImportedItem, MAX_DATA_LEN, MAX_FILE_LEN, MAX_ITEMS};
+use crate::text::{display, printable};
+use crate::{
+    Format, Import, ImportError, ImportedItem, MAX_DATA_LEN, MAX_FILE_LEN, MAX_ITEMS, SkipReason,
+};
 
 pub const EXPORT_LABEL: &str = "obsidian/v1/export";
 pub const EXPORT_VERSION: u64 = 1;
@@ -132,7 +135,7 @@ fn seal(
         ct: ByteBuf::from(ciphertext),
         salt: ByteArray::new(salt),
         nonce: ByteArray::new(*nonce.as_bytes()),
-        suite: Suite::One.id(),
+        suite: Suite::Two.id(),
         argon2: PROFILE.name().to_owned(),
         created,
     });
@@ -182,11 +185,19 @@ pub(crate) fn read_payload(bytes: &[u8]) -> Result<Import, ImportError> {
     for vault in payload.vaults {
         for entry in vault.items {
             let item = Item::from_cbor(&entry.item.0).map_err(|_| ImportError::Malformed)?;
+            let kind = item.kind().name();
+            if !is_valid_display_text(kind) {
+                collector.skip(
+                    Some(item.title()),
+                    SkipReason::UnsupportedType(printable(kind)),
+                )?;
+                continue;
+            }
             collector.push(ImportedItem {
                 item,
-                vault: Some(vault.name.clone()),
-                folder: entry.folder,
-                tags: entry.tags,
+                vault: display(&vault.name),
+                folder: entry.folder.as_deref().and_then(display),
+                tags: entry.tags.iter().filter_map(|tag| display(tag)).collect(),
                 warnings: Vec::new(),
             })?;
         }
@@ -199,7 +210,7 @@ fn header(salt: &[u8], argon2: &str, created: u64) -> Vec<u8> {
         v: EXPORT_VERSION,
         salt: Bytes::new(salt),
         label: EXPORT_LABEL,
-        suite: Suite::One.id(),
+        suite: Suite::Two.id(),
         argon2,
         created,
     })
@@ -596,5 +607,77 @@ mod tests {
         }
         let other = export(&vaults, PASSWORD, CREATED).unwrap();
         assert_ne!(file, other);
+    }
+
+    #[test]
+    fn vault_folder_and_tag_names_from_the_file_carry_no_control_characters() {
+        let mut item = Item::new(ItemKind::Login, "Site").unwrap();
+        item.push(Field::text("password", FieldKind::Hidden, "  secret\nvalue  ").unwrap())
+            .unwrap();
+        let tags = vec!["a\u{1b}[1mb".to_owned(), "\u{1b}\u{7}".to_owned()];
+        let vaults = [ExportVault {
+            name: "Work\u{1b}]0;PWNED\u{7}",
+            items: vec![ExportItem {
+                item: &item,
+                folder: Some("\u{1b}[2JFolder\r"),
+                tags: &tags,
+            }],
+        }];
+        let file = export(&vaults, PASSWORD, CREATED).unwrap();
+        let import = crate::parse(&file, Some(PASSWORD.as_bytes())).unwrap();
+        let imported = &import.items[0];
+        assert_eq!(imported.vault.as_deref(), Some("Work ]0;PWNED"));
+        assert_eq!(imported.folder.as_deref(), Some("[2JFolder"));
+        assert_eq!(imported.tags, ["a [1mb"]);
+        assert_eq!(
+            item.to_cbor().unwrap().as_slice(),
+            imported.item.to_cbor().unwrap().as_slice()
+        );
+    }
+
+    fn with_type(name: &str) -> Item {
+        let login = Item::new(ItemKind::Login, "Site")
+            .unwrap()
+            .to_cbor()
+            .unwrap();
+        let at = login
+            .windows(6)
+            .position(|window| window == b"\x65login")
+            .unwrap();
+        let mut bytes = login.to_vec();
+        bytes[at + 1..at + 6].copy_from_slice(name.as_bytes());
+        Item::from_cbor(&bytes).unwrap()
+    }
+
+    #[test]
+    fn an_item_type_name_with_control_characters_is_skipped_with_a_cleaned_name() {
+        let hostile = with_type("\u{1b}[2Jx");
+        let newer = with_type("token");
+        let vaults = [ExportVault {
+            name: "Work",
+            items: vec![
+                ExportItem {
+                    item: &hostile,
+                    folder: None,
+                    tags: &[],
+                },
+                ExportItem {
+                    item: &newer,
+                    folder: None,
+                    tags: &[],
+                },
+            ],
+        }];
+        let file = export(&vaults, PASSWORD, CREATED).unwrap();
+        let import = crate::parse(&file, Some(PASSWORD.as_bytes())).unwrap();
+        assert_eq!(
+            import.skipped,
+            [crate::Skipped {
+                source_name: Some("Site".to_owned()),
+                reason: crate::SkipReason::UnsupportedType("[2Jx".to_owned()),
+            }]
+        );
+        assert_eq!(import.items.len(), 1);
+        assert_eq!(import.items[0].item.kind().name(), "token");
     }
 }

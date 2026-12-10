@@ -7,9 +7,9 @@ use obsidian_vault::{
 
 use crate::{
     Client, ClientRequest, CommitsReadResponse, EpochRotation, HttpMethod, IdentityRotation,
-    PendingPairing, PushOutcome, RegistryResponse, RequestProof, RequestStamp, ServerReceipt,
+    PendingPairing, Pull, PushOutcome, RegistryResponse, RequestProof, RequestStamp, ServerReceipt,
     SnapshotPageResponse, SyncError, SyncErrorBody, SyncErrorCode, VaultCreate, VaultRemoval,
-    VerifiedPairing,
+    VerifiedPairing, buffer_history, ensure_history_span, ensure_snapshot_capacity,
 };
 
 pub const PROOF_HEADER: &str = "obsidian-proof";
@@ -177,6 +177,7 @@ impl<T: Transport> Session<T> {
                 )?;
                 let receipt = ServerReceipt::from_cbor(&page.receipt)?;
                 bootstrap.verify_snapshot_receipt(&proof, &receipt)?;
+                ensure_snapshot_capacity(records.len(), page.records.len())?;
                 records.extend(page.records);
                 match page.next_page {
                     Some(next) => token = Some(next),
@@ -189,6 +190,7 @@ impl<T: Transport> Session<T> {
                 .find(|head| head.vault == pin.vault)
                 .ok_or(SyncError::MissingVault)?
                 .seq;
+            ensure_history_span(head.saturating_add(1))?;
             let mut history: Vec<Vec<u8>> = Vec::new();
             while history.last() != Some(&commit) {
                 if history.len() as u64 > head {
@@ -202,7 +204,7 @@ impl<T: Transport> Session<T> {
                 if page.commits.is_empty() {
                     return Err(SyncError::StaleResponse.into());
                 }
-                history.extend(page.commits);
+                buffer_history(&mut history, page.commits, head.saturating_add(1))?;
             }
             bootstrap.receive_snapshot(pin.vault, &history, records, receipt)?;
         }
@@ -237,6 +239,31 @@ impl<T: Transport> Session<T> {
         client: &mut Client,
         store: &mut VaultStore,
     ) -> Result<(), SessionError> {
+        let pull = self.read(client, store)?;
+        pull.finish(store)?;
+        Ok(())
+    }
+
+    fn verified_state(
+        &mut self,
+        client: &mut Client,
+        store: &VaultStore,
+    ) -> Result<SyncState, SessionError> {
+        for _ in 0..MAX_SYNC_ATTEMPTS {
+            match self.read(client, store) {
+                Err(SessionError::Sync(SyncError::HeadAdvanced)) => {}
+                Err(error) => return Err(error),
+                Ok(pull) => return Ok(pull.verified()?),
+            }
+        }
+        Err(SessionError::Contended)
+    }
+
+    fn read<'c>(
+        &mut self,
+        client: &'c mut Client,
+        store: &VaultStore,
+    ) -> Result<Pull<'c>, SessionError> {
         let signer = store.sync_signer()?;
         let heads = client.heads(&signer, stamp()?)?;
         let body = self.expect_ok(HttpRequest::from_client(&heads))?;
@@ -262,8 +289,7 @@ impl<T: Transport> Session<T> {
                 pull.accept_vault(&request, &response.body)?;
             }
         }
-        pull.finish(store)?;
-        Ok(())
+        Ok(pull)
     }
 
     pub fn push(
@@ -458,8 +484,24 @@ impl<T: Transport> Session<T> {
             self.complete_key_rotation(client, store, rotation)?;
             return Ok(true);
         }
-        store.discard_linked_epoch()?;
-        Ok(false)
+        for _ in 0..MAX_SYNC_ATTEMPTS {
+            if pending.superseded_in(&self.verified_state(client, store)?)? {
+                store.discard_linked_epoch()?;
+                return Ok(false);
+            }
+            let resent = EpochRotation::resume(client, store, stamp()?)?;
+            let response = self.send(HttpRequest::from_client(resent.request()))?;
+            match response.status {
+                200 | 201 => {
+                    resent.accept(client, &response.body)?;
+                    self.complete_key_rotation(client, store, rotation)?;
+                    return Ok(true);
+                }
+                409 => {}
+                _ => return Err(refused(&response)),
+            }
+        }
+        Err(SessionError::Contended)
     }
 
     pub fn rotate_keys(
@@ -470,10 +512,10 @@ impl<T: Transport> Session<T> {
         sign_in: Option<DeviceId>,
         revoke: Option<DeviceId>,
     ) -> Result<(), SessionError> {
-        if self.resume_key_rotation(client, store, rotation)? {
-            return Ok(());
-        }
         for _ in 0..MAX_SYNC_ATTEMPTS {
+            if self.resume_key_rotation(client, store, rotation)? {
+                return Ok(());
+            }
             self.sync(client, store)?;
             let prepared =
                 EpochRotation::prepare(client, store, rotation, sign_in, revoke, stamp()?)?;
@@ -483,12 +525,8 @@ impl<T: Transport> Session<T> {
                     prepared.accept(client, &response.body)?;
                     return self.complete_key_rotation(client, store, rotation);
                 }
-                409 => store.discard_linked_epoch()?,
                 status if status >= 500 => return Err(refused(&response)),
-                _ => {
-                    store.discard_linked_epoch()?;
-                    return Err(refused(&response));
-                }
+                _ => {}
             }
         }
         Err(SessionError::Contended)

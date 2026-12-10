@@ -4,7 +4,9 @@ mod common;
 mod blobs;
 mod cas;
 mod dialect;
+mod mailboxes;
 mod perf;
+mod registry;
 mod schema;
 
 use obsidian_account::AccountId;
@@ -75,6 +77,7 @@ pub async fn seed_vault(pool: &AnyPool) -> Vault {
             id: account,
             owner: AccountId(owner),
             head: (0, [0; 32]),
+            recovery: None,
             quota: 1 << 40,
             created_at: 0,
         },
@@ -83,7 +86,7 @@ pub async fn seed_vault(pool: &AnyPool) -> Vault {
     .unwrap();
     let vault = VaultId(random_bytes().unwrap());
     let genesis = (0, sha256(b"genesis"));
-    create_vault(pool, account, vault, genesis, 0)
+    create_vault(pool, account, vault, genesis, None, 0)
         .await
         .unwrap();
     insert_commit(pool, account, vault, genesis, b"genesis")

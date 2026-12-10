@@ -49,7 +49,12 @@ fn main() -> ExitCode {
         }
         Err(error) => {
             if cli.json {
-                println!("{}", json!({"error": error.to_string()}));
+                let mut body = match &error {
+                    CliError::Undelivered(_, details) => details.clone(),
+                    _ => json!({}),
+                };
+                body["error"] = json!(error.to_string());
+                println!("{body}");
             } else {
                 eprintln!("obsidian: {error}");
             }
@@ -63,7 +68,7 @@ fn run(cli: &Cli) -> Result<Reply, CliError> {
     match &cli.command {
         Command::Init { kit_file } => {
             let password = new_password(cli)?;
-            commands::init::init(&paths, &password, kit_file.as_deref())
+            commands::init::init(&paths, &password, kit_file.as_deref(), cli.json)
         }
         Command::Unlock { timeout } => {
             initialised(&paths)?;
@@ -96,7 +101,7 @@ fn run(cli: &Cli) -> Result<Reply, CliError> {
         Command::Generate { copy, kind } => commands::generate::generate(kind, *copy, cli.json),
         Command::Server(ServerCommand::Signin {
             url,
-            email,
+            account,
             kit_file,
         }) => {
             let password = master_password(cli)?;
@@ -104,28 +109,29 @@ fn run(cli: &Cli) -> Result<Reply, CliError> {
                 Some(kit_file) => kit_secret_key(kit_file)?,
                 None => prompt::secret("Secret Key: ", cli.password_stdin)?,
             };
-            commands::server::signin(&paths, url, email, &password, &secret_key)
+            commands::server::signin(&paths, url, account, &password, &secret_key)
         }
         Command::Server(ServerCommand::Recover {
             url,
-            email,
+            account,
             kit_file,
         }) => {
             let recovery = prompt::secret("Recovery Key: ", cli.password_stdin)?;
             commands::recovery::recover(
                 &paths,
                 url,
-                email,
+                account,
                 &recovery,
                 || new_password(cli),
                 kit_file.as_deref(),
+                cli.json,
             )
         }
         Command::Server(ServerCommand::Signup { url, email }) => {
             initialised(&paths)?;
             lock_agent(&paths)?;
             let password = master_password(cli)?;
-            commands::server::signup(&paths, url, email, &password)
+            commands::server::signup(&paths, url, email.as_deref(), &password)
         }
         Command::Device(DeviceCommand::Add { url }) => {
             let password = master_password(cli)?;
@@ -141,8 +147,7 @@ fn run(cli: &Cli) -> Result<Reply, CliError> {
             initialised(&paths)?;
             lock_agent(&paths)?;
             let password = master_password(cli)?;
-            let recovery = prompt::secret("Recovery Key: ", cli.password_stdin)?;
-            commands::account::rotate_keys(&paths, &password, &recovery, Some(device))
+            commands::account::rotate_keys(&paths, &password, None, Some(device), cli.json)
         }
         Command::Account(command) => {
             initialised(&paths)?;
@@ -154,7 +159,12 @@ fn run(cli: &Cli) -> Result<Reply, CliError> {
                     commands::account::change_password(&paths, &password, &new)
                 }
                 AccountCommand::RotateSecretKey { kit_file } => {
-                    commands::account::rotate_secret_key(&paths, &password, kit_file.as_deref())
+                    commands::account::rotate_secret_key(
+                        &paths,
+                        &password,
+                        kit_file.as_deref(),
+                        cli.json,
+                    )
                 }
                 AccountCommand::RecoveryKit { kit_file, confirm } => {
                     let typed = match confirm {
@@ -166,25 +176,37 @@ fn run(cli: &Cli) -> Result<Reply, CliError> {
                         &password,
                         kit_file.as_deref(),
                         typed.as_deref().map(String::as_str),
+                        cli.json,
                     )
                 }
                 AccountCommand::ReplaceRecoveryKey { kit_file } => {
-                    commands::account::replace_recovery_key(&paths, &password, kit_file.as_deref())
+                    commands::account::replace_recovery_key(
+                        &paths,
+                        &password,
+                        kit_file.as_deref(),
+                        cli.json,
+                    )
                 }
                 AccountCommand::RotateKeys => {
                     let recovery = prompt::secret("Recovery Key: ", cli.password_stdin)?;
-                    commands::account::rotate_keys(&paths, &password, &recovery, None)
+                    commands::account::rotate_keys(
+                        &paths,
+                        &password,
+                        Some(&recovery),
+                        None,
+                        cli.json,
+                    )
                 }
             }
         }
         command => {
             initialised(&paths)?;
             if let Some(stream) = client::connect(&paths) {
-                let mut secrets = item_secrets(command)?;
+                let mut secrets = item_secrets(command, cli.password_stdin)?;
                 return agent_reply(client::call(stream, &request(&mut secrets))?);
             }
             let password = master_password(cli)?;
-            let mut secrets = item_secrets(command)?;
+            let mut secrets = item_secrets(command, false)?;
             let secret_key = commands::init::read_secret_key(&paths)?;
             let mut store = VaultStore::unlock(
                 &paths.store(),
@@ -248,13 +270,16 @@ fn new_password(cli: &Cli) -> Result<Zeroizing<String>, CliError> {
     }
 }
 
-fn item_secrets(command: &Command) -> Result<Secrets, CliError> {
+fn item_secrets(command: &Command, skip_account_line: bool) -> Result<Secrets, CliError> {
     let from_stdin = !std::io::stdin().is_terminal();
     let mut prompts = command.secret_prompts(!from_stdin);
     if let Command::Import(args) = command
         && commands::import::needs_password(&args.file)
     {
         prompts.push("Password of the file to import: ");
+    }
+    if skip_account_line && !prompts.is_empty() {
+        prompt::stdin_line()?;
     }
     prompts
         .into_iter()

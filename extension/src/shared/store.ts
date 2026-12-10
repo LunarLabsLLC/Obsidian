@@ -2,6 +2,8 @@ const DATABASE = "obsidian";
 const TABLE = "store";
 const KEY = "vault";
 const SQLITE_HEADER = "SQLite format 3\0";
+const SECRET_KEY = "secretKey";
+const SECRET_KEY_KEPT = "secretKeyKept";
 
 function open(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
@@ -38,6 +40,23 @@ export async function writeStore(bytes: Uint8Array): Promise<void> {
 
 export async function removeStore(): Promise<void> {
   await run("readwrite", (table) => table.delete(KEY));
+  await removeSecretKey();
+}
+
+export async function readSecretKey(): Promise<{ key: string; kept: number | null } | null> {
+  const stored = await chrome.storage.local.get([SECRET_KEY, SECRET_KEY_KEPT]);
+  const key = stored[SECRET_KEY];
+  if (typeof key !== "string" || !key) return null;
+  const kept = stored[SECRET_KEY_KEPT];
+  return { key, kept: typeof kept === "number" ? kept : null };
+}
+
+export async function writeSecretKey(key: string): Promise<void> {
+  await chrome.storage.local.set({ [SECRET_KEY]: key, [SECRET_KEY_KEPT]: Date.now() });
+}
+
+export async function removeSecretKey(): Promise<void> {
+  await chrome.storage.local.remove([SECRET_KEY, SECRET_KEY_KEPT]);
 }
 
 export function looksLikeStore(bytes: Uint8Array): boolean {

@@ -17,7 +17,9 @@ pub enum CliError {
     Invalid(String),
     Agent(String),
     Server(String),
+    Unreachable(String),
     Damaged(String),
+    Undelivered(String, serde_json::Value),
     NotLinked,
     Vault(VaultError),
     Io(std::io::Error),
@@ -43,11 +45,12 @@ impl std::fmt::Display for CliError {
             Self::Ambiguous(what) => write!(formatter, "{what} matches more than one item"),
             Self::Invalid(why) => write!(formatter, "{why}"),
             Self::Agent(why) => write!(formatter, "agent: {why}"),
-            Self::Server(why) => write!(formatter, "server: {why}"),
+            Self::Server(why) | Self::Unreachable(why) => write!(formatter, "server: {why}"),
             Self::Damaged(why) => write!(formatter, "{why}"),
+            Self::Undelivered(why, _) => write!(formatter, "{why}"),
             Self::NotLinked => write!(
                 formatter,
-                "this vault is not linked to a server; run `obsidian server signup <url> --email <email>`"
+                "this vault is not linked to a server; run `obsidian server signup <url>`"
             ),
             Self::Vault(error) => write!(formatter, "{error}"),
             Self::Io(error) => write!(formatter, "{error}"),
@@ -112,7 +115,9 @@ impl From<obsidian_sync::session::SessionError> for CliError {
         use obsidian_sync::session::SessionError;
         match error {
             SessionError::Sync(error) => error.into(),
-            SessionError::Unreachable => Self::Server("the server cannot be reached".to_owned()),
+            SessionError::Unreachable => {
+                Self::Unreachable("the server cannot be reached".to_owned())
+            }
             SessionError::Refused { status: 401, .. } => Self::Server(
                 "the server does not accept this device; it was revoked or is not enrolled"
                     .to_owned(),

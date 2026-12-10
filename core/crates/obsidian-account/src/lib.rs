@@ -15,7 +15,7 @@ pub use enrolment::{
     DEVICE_ENROLMENT_VERSION, DeviceEnrolment, DeviceKind, ENROLMENT_MAC_LEN, LOGIN_ID_LEN,
 };
 pub use error::AccountError;
-pub use id::{ACCOUNT_ID_LEN, AccountId};
+pub use id::{ACCOUNT_ID_LEN, ACCOUNT_ID_REFUSED, AccountId};
 pub use key::{
     LOCAL_IDENTITY_LABEL, LOCAL_PASSWORD_WRAP_LABEL, MAX_PASSWORD_LEN, MAX_SERVER_URL_LEN,
     OPAQUE_PASSWORD_LABEL, RECOVERY_KIT_PREFIX, RECOVERY_KIT_SCHEME, RecoveryKit, RecoveryKitError,

@@ -12,7 +12,7 @@ use super::lenient::Lenient;
 use super::{bounded, json_error, text};
 use crate::builder::{Builder, Collector};
 use crate::otp::Names;
-use crate::text::non_empty;
+use crate::text::{non_empty, printable};
 use crate::{Format, Import, ImportError, Lost, MAX_DATA_LEN, SkipReason};
 
 const DATA_JSON: &str = "Proton Pass/data.json";
@@ -104,6 +104,38 @@ struct Content {
     private_key: Lenient,
     public_key: Lenient,
     ssid: Lenient,
+    first_name: Lenient,
+    middle_name: Lenient,
+    last_name: Lenient,
+    gender: Lenient,
+    second_phone_number: Lenient,
+    work_email: Lenient,
+    work_phone_number: Lenient,
+    personal_website: Lenient,
+    floor: Lenient,
+    county: Lenient,
+    x_handle: Lenient,
+    linkedin: Lenient,
+    reddit: Lenient,
+    facebook: Lenient,
+    yahoo: Lenient,
+    instagram: Lenient,
+    #[serde(deserialize_with = "bounded::optional_list")]
+    sections: Vec<Section>,
+    #[serde(deserialize_with = "bounded::optional_list")]
+    extra_sections: Vec<Section>,
+}
+
+#[derive(Deserialize)]
+struct Section {
+    #[serde(rename = "sectionName")]
+    name: Option<String>,
+    #[serde(
+        rename = "sectionFields",
+        default,
+        deserialize_with = "bounded::optional_list"
+    )]
+    fields: Vec<ExtraField>,
 }
 
 #[derive(Deserialize)]
@@ -156,7 +188,7 @@ fn collect(text: &str, format: Format) -> Result<Import, ImportError> {
                 continue;
             }
             let Some(kind) = kind(data, item) else {
-                collector.skip(name, SkipReason::UnsupportedType(data.kind.clone()))?;
+                collector.skip(name, SkipReason::UnsupportedType(printable(&data.kind)))?;
                 continue;
             };
             let mut builder = Builder::new(kind.clone(), name);
@@ -178,28 +210,15 @@ fn collect(text: &str, format: Format) -> Result<Import, ImportError> {
                         .and_then(|content| non_empty(content.item_email.get()))
                 });
             for field in &data.extra_fields {
-                let field_name = field.name.as_deref().unwrap_or("field");
-                let data = field.data.as_ref();
-                match field.kind.as_str() {
-                    TOTP_FIELD => builder.otp(
-                        field_name,
-                        data.and_then(|data| secret(&data.totp_uri)),
-                        Names {
-                            account: account.or(field.name.as_deref()),
-                            placeholder_account: Some(PLACEHOLDER_ACCOUNT),
-                            ..Names::default()
-                        },
-                    ),
-                    HIDDEN_FIELD => builder.text(
-                        field_name,
-                        FieldKind::Hidden,
-                        data.and_then(|data| secret(&data.content)),
-                    ),
-                    _ => builder.text(
-                        field_name,
-                        FieldKind::Text,
-                        data.and_then(|data| secret(&data.content)),
-                    ),
+                add_extra_field(&mut builder, field, account);
+            }
+            if let Some(content) = &data.content {
+                for section in content.sections.iter().chain(&content.extra_sections) {
+                    builder.in_section(section.name.as_deref());
+                    for field in &section.fields {
+                        add_extra_field(&mut builder, field, account);
+                    }
+                    builder.in_section(None);
                 }
             }
             if item.pinned {
@@ -219,6 +238,32 @@ fn collect(text: &str, format: Format) -> Result<Import, ImportError> {
         }
     }
     Ok(collector.finish(format))
+}
+
+fn add_extra_field(builder: &mut Builder, field: &ExtraField, account: Option<&str>) {
+    let field_name = field.name.as_deref().unwrap_or("field");
+    let data = field.data.as_ref();
+    match field.kind.as_str() {
+        TOTP_FIELD => builder.otp(
+            field_name,
+            data.and_then(|data| secret(&data.totp_uri)),
+            Names {
+                account: account.or(field.name.as_deref()),
+                placeholder_account: Some(PLACEHOLDER_ACCOUNT),
+                ..Names::default()
+            },
+        ),
+        HIDDEN_FIELD => builder.text(
+            field_name,
+            FieldKind::Hidden,
+            data.and_then(|data| secret(&data.content)),
+        ),
+        _ => builder.text(
+            field_name,
+            FieldKind::Text,
+            data.and_then(|data| secret(&data.content)),
+        ),
+    }
 }
 
 fn kind(data: &Data, item: &Item) -> Option<ItemKind> {
@@ -270,8 +315,23 @@ fn add_content(builder: &mut Builder, kind: &ItemKind, content: &Content) {
         }
         ItemKind::Identity => {
             builder.text("full-name", FieldKind::Text, content.full_name.get());
+            builder.text("first-name", FieldKind::Text, content.first_name.get());
+            builder.text("middle-name", FieldKind::Text, content.middle_name.get());
+            builder.text("last-name", FieldKind::Text, content.last_name.get());
+            builder.text("gender", FieldKind::Text, content.gender.get());
             builder.text("email", FieldKind::Email, content.email.get());
             builder.text("phone", FieldKind::Phone, content.phone_number.get());
+            builder.text(
+                "second-phone",
+                FieldKind::Phone,
+                content.second_phone_number.get(),
+            );
+            builder.text("work-email", FieldKind::Email, content.work_email.get());
+            builder.text(
+                "work-phone",
+                FieldKind::Phone,
+                content.work_phone_number.get(),
+            );
             let locality = [content.zip_or_postal_code.get(), content.city.get()]
                 .into_iter()
                 .filter_map(non_empty)
@@ -290,6 +350,8 @@ fn add_content(builder: &mut Builder, kind: &ItemKind, content: &Content) {
             .collect::<Vec<_>>()
             .join("\n");
             builder.text("address", FieldKind::Multiline, Some(&address));
+            builder.text("floor", FieldKind::Text, content.floor.get());
+            builder.text("county", FieldKind::Text, content.county.get());
             builder.text("birth-date", FieldKind::Date, content.birthdate.get());
             builder.text(
                 "company",
@@ -298,6 +360,17 @@ fn add_content(builder: &mut Builder, kind: &ItemKind, content: &Content) {
             );
             builder.text("job-title", FieldKind::Text, content.job_title.get());
             builder.text("website", FieldKind::Url, content.website.get());
+            builder.text(
+                "personal-website",
+                FieldKind::Url,
+                content.personal_website.get(),
+            );
+            builder.text("x-handle", FieldKind::Text, content.x_handle.get());
+            builder.text("linkedin", FieldKind::Text, content.linkedin.get());
+            builder.text("reddit", FieldKind::Text, content.reddit.get());
+            builder.text("facebook", FieldKind::Text, content.facebook.get());
+            builder.text("yahoo", FieldKind::Text, content.yahoo.get());
+            builder.text("instagram", FieldKind::Text, content.instagram.get());
             builder.text(
                 "ssn",
                 FieldKind::Hidden,

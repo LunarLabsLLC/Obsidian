@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { api, type Status } from './api';
+import { api, type Kit, type Status } from './api';
 import { Onboarding } from './flows/Onboarding';
 import { SignIn } from './flows/SignIn';
 import { Unlock } from './flows/Unlock';
@@ -13,6 +13,7 @@ const TOUCH_EVERY = 15000;
 export function App() {
   const [screen, setScreen] = useState<Screen>('loading');
   const [status, setStatus] = useState<Status | null>(null);
+  const [resume, setResume] = useState<Kit | null>(null);
   const [session, setSession] = useState(0);
   const touched = useRef(0);
 
@@ -24,8 +25,18 @@ export function App() {
 
   const route = useCallback(async () => {
     const next = await refresh();
+    const pending = next.exists && next.unlocked ? await api.pendingKit() : null;
+    setResume(pending);
     setScreen(current =>
-      !next.exists ? (current === 'signin' ? current : 'onboarding') : next.unlocked ? 'vault' : 'unlock'
+      !next.exists
+        ? current === 'signin'
+          ? current
+          : 'onboarding'
+        : !next.unlocked
+          ? 'unlock'
+          : pending
+            ? 'onboarding'
+            : 'vault'
     );
   }, [refresh]);
 
@@ -34,6 +45,8 @@ export function App() {
     setSession(n => n + 1);
     void route();
   }, [route]);
+
+  const showLock = useCallback(() => void route().then(() => setSession(n => n + 1)), [route]);
 
   const signedOut = useCallback(() => {
     closeOverlays();
@@ -66,13 +79,27 @@ export function App() {
 
   return (
     <>
-      {screen === 'onboarding' && <Onboarding onSignIn={() => setScreen('signin')} onDone={() => void route()} />}
+      {screen === 'onboarding' && (
+        <Onboarding
+          key={resume ? 'resume' : 'new'}
+          resume={resume}
+          onSignIn={() => setScreen('signin')}
+          onDone={() => void route()}
+        />
+      )}
       {screen === 'signin' && <SignIn onCreate={() => setScreen('onboarding')} onDone={() => void route()} />}
       {screen === 'unlock' && status && (
-        <Unlock status={status} onUnlocked={() => void route()} onSignedOut={signedOut} />
+        <Unlock key={session} status={status} onUnlocked={() => void route()} onSignedOut={signedOut} />
       )}
       {screen === 'vault' && status && (
-        <Vault key={session} status={status} onStatus={() => void refresh()} onLock={locked} onSignedOut={signedOut} />
+        <Vault
+          key={session}
+          status={status}
+          onStatus={() => void refresh()}
+          onLock={locked}
+          onSignedOut={signedOut}
+          onSignOutStuck={showLock}
+        />
       )}
       <OverlayHost />
     </>

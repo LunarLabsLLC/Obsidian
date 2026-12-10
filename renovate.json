@@ -19,7 +19,7 @@
   },
   "lockFileMaintenance": {
     "enabled": true,
-    "automerge": true
+    "automerge": false
   },
   "packageRules": [
     {
@@ -39,6 +39,25 @@
       ],
       "matchCurrentVersion": "!/^v?0\\./",
       "automerge": true
+    },
+    {
+      "matchManagers": [
+        "custom.regex"
+      ],
+      "automerge": false
+    },
+    {
+      "matchFileNames": [
+        ".github/node/package.json",
+        ".github/commitlint/package.json"
+      ],
+      "automerge": false
+    },
+    {
+      "matchDatasources": [
+        "node-version"
+      ],
+      "automerge": false
     }
   ],
   "customManagers": [
@@ -90,5 +109,6 @@
       "datasourceTemplate": "github-releases",
       "extractVersionTemplate": "^v(?<version>.+)$"
     }
-  ]
+  ],
+  "minimumReleaseAge": "7 days"
 }

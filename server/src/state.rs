@@ -16,22 +16,39 @@ use crate::config::{BlobBackend, Config, SignupMode};
 use crate::mail::{MailError, Mailer};
 use crate::store;
 use crate::store::blobs::{BlobError, Blobs, FsBlobs};
+use crate::sync::cache::RegistryCache;
 
-const PENDING_CAPACITY: usize = 10_000;
+pub const PENDING_CAPACITY: usize = 10_000;
 const REPLAY_CAPACITY: usize = 100_000;
 const LIMITER_CAPACITY: usize = 100_000;
 pub const LOGIN_ATTEMPTS_PER_MINUTE: u32 = 10;
 pub const LOGIN_STARTS_PER_SOURCE_PER_MINUTE: u32 = 60;
 pub const PENDING_LOGINS_PER_ADDRESS: usize = 64;
 pub const PENDING_LOGINS_PER_NETWORK: usize = 512;
+pub const PENDING_SIGNUPS_PER_ADDRESS: usize = 8;
+pub const PENDING_SIGNUPS_PER_NETWORK: usize = 64;
+pub const PENDING_ENROLMENTS_PER_ACCOUNT: usize = 4;
+pub const PENDING_CREDENTIAL_CHANGES_PER_ACCOUNT: usize = 2;
 pub const REPLAYS_PER_DEVICE: usize = 1_024;
 pub const REPLAYS_PER_ADDRESS: usize = 4_096;
 pub const REPLAYS_PER_NETWORK: usize = 8_192;
+pub const REPLAYS_PER_SOURCE_WHEN_CROWDED: usize = 256;
 pub const SIGNUPS_PER_MINUTE: u32 = 5;
 pub const COMMITS_PER_MINUTE: u32 = 60;
 pub const PAIRINGS_PER_TEN_MINUTES: u32 = 5;
+pub const RECOVERY_CLAIMS_PER_SOURCE_PER_MINUTE: u32 = 30;
 pub const MAILBOX_READS_PER_MINUTE: u32 = 60;
 pub const ATTACHMENT_REQUESTS_PER_MINUTE: u32 = 600;
+pub const SNAPSHOT_PULLS_PER_MINUTE: u32 = 2;
+pub const SNAPSHOT_PAGE_MIN_BYTES: u64 = 1024 * 1024;
+
+pub fn snapshot_reads_per_minute(quota_bytes: u64) -> u32 {
+    let pages_per_pull = quota_bytes
+        .div_ceil(SNAPSHOT_PAGE_MIN_BYTES)
+        .saturating_add(1);
+    u32::try_from(pages_per_pull.saturating_mul(u64::from(SNAPSHOT_PULLS_PER_MINUTE)))
+        .unwrap_or(u32::MAX)
+}
 
 pub struct PendingLogin {
     pub server: LoginServer,
@@ -62,10 +79,13 @@ pub struct Inner {
     pub signup_limiter: RateLimiter,
     pub commit_limiter: RateLimiter,
     pub pairing_limiter: RateLimiter,
+    pub recovery_source_limiter: RateLimiter,
     pub mailbox_limiter: RateLimiter,
     pub attachment_limiter: RateLimiter,
+    pub snapshot_limiter: RateLimiter,
     pub receipt_key: SigningKey,
     pub ledger: Mutex<()>,
+    pub registry_cache: RegistryCache,
     pub blobs: Blobs,
     pub max_attachment_bytes: u64,
     pub default_quota_bytes: u64,
@@ -102,6 +122,7 @@ pub enum StartError {
 impl AppState {
     pub async fn open(config: &Config) -> Result<Self, StartError> {
         let db = store::connect(&config.database_url).await?;
+        crate::sync::cache::backfill_recovery(&db).await?;
         let opaque = setup_key::load_or_create(&config.opaque_setup_file)?;
         let receipt_key = setup_key::load_or_create_receipt_key(&config.receipt_key_file)?;
         let minute = Duration::from_secs(60);
@@ -113,19 +134,21 @@ impl AppState {
             BlobBackend::S3(_) => return Err(BlobError::S3("not built in".to_owned()).into()),
         };
         let mailer = config.smtp.as_ref().map(Mailer::new).transpose()?;
+        let pending = config.pending_capacity;
         Ok(Self(Arc::new(Inner {
             db,
             opaque,
             public_url: config.public_url.clone(),
             signup: config.signup,
             proxies: config.trusted_proxies.clone(),
-            registrations: Expiring::new(Duration::from_secs(300), PENDING_CAPACITY),
-            logins: Expiring::reporting_expired(minute, PENDING_CAPACITY),
-            enrolments: Expiring::new(Duration::from_secs(120), PENDING_CAPACITY),
-            credential_changes: Expiring::new(Duration::from_secs(120), PENDING_CAPACITY),
-            replays: Expiring::new(
+            registrations: Expiring::evicting_heaviest(Duration::from_secs(300), pending),
+            logins: Expiring::reporting_expired(minute, pending),
+            enrolments: Expiring::evicting_heaviest(Duration::from_secs(120), pending),
+            credential_changes: Expiring::evicting_heaviest(Duration::from_secs(120), pending),
+            replays: Expiring::admitting_light_sources(
                 Duration::from_secs(2 * PROOF_CLOCK_WINDOW_SECS + 1),
                 REPLAY_CAPACITY,
+                REPLAYS_PER_SOURCE_WHEN_CROWDED,
             ),
             login_limiter: RateLimiter::new(LOGIN_ATTEMPTS_PER_MINUTE, minute, LIMITER_CAPACITY),
             login_source_limiter: RateLimiter::new(
@@ -140,14 +163,25 @@ impl AppState {
                 Duration::from_secs(600),
                 LIMITER_CAPACITY,
             ),
+            recovery_source_limiter: RateLimiter::new(
+                RECOVERY_CLAIMS_PER_SOURCE_PER_MINUTE,
+                minute,
+                LIMITER_CAPACITY,
+            ),
             mailbox_limiter: RateLimiter::new(MAILBOX_READS_PER_MINUTE, minute, LIMITER_CAPACITY),
             attachment_limiter: RateLimiter::new(
                 ATTACHMENT_REQUESTS_PER_MINUTE,
                 minute,
                 LIMITER_CAPACITY,
             ),
+            snapshot_limiter: RateLimiter::new(
+                snapshot_reads_per_minute(config.default_quota_bytes),
+                minute,
+                LIMITER_CAPACITY,
+            ),
             receipt_key,
             ledger: Mutex::new(()),
+            registry_cache: RegistryCache::new(),
             blobs,
             max_attachment_bytes: config.max_attachment_bytes,
             default_quota_bytes: config.default_quota_bytes,

@@ -6,6 +6,8 @@ use serde_bytes::{ByteArray, ByteBuf};
 pub const DEVICE_ID_LEN: usize = 16;
 pub const MAX_EMAIL_LEN: usize = 254;
 
+const ADDRESS_SPECIALS: &[u8] = b"<>()[]\\,;:\"";
+
 pub fn normalize_email(input: &str) -> Option<String> {
     let email = input.trim().to_ascii_lowercase();
     let (local, domain) = email.split_once('@')?;
@@ -13,7 +15,9 @@ pub fn normalize_email(input: &str) -> Option<String> {
         && !local.is_empty()
         && !domain.is_empty()
         && !domain.contains('@')
-        && email.bytes().all(|byte| byte.is_ascii_graphic());
+        && email
+            .bytes()
+            .all(|byte| byte.is_ascii_graphic() && !ADDRESS_SPECIALS.contains(&byte));
     valid.then_some(email)
 }
 
@@ -47,18 +51,6 @@ pub struct RegisterFinishRequest {
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RegisterFinishResponse {
-    pub account: ByteArray<ACCOUNT_ID_LEN>,
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct LookupRequest {
-    pub email: String,
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct LookupResponse {
     pub account: ByteArray<ACCOUNT_ID_LEN>,
 }
 

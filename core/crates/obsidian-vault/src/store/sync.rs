@@ -511,6 +511,14 @@ impl SyncState {
     }
 
     pub fn receive_registry(&mut self, entries: &[Vec<u8>]) -> Result<(), VaultError> {
+        self.receive_registry_page(entries, true)
+    }
+
+    pub fn receive_registry_page(
+        &mut self,
+        entries: &[Vec<u8>],
+        last: bool,
+    ) -> Result<(), VaultError> {
         let decoded = entries
             .iter()
             .map(|entry| RegistryEntry::from_cbor(entry))
@@ -536,7 +544,7 @@ impl SyncState {
             .map(|(id, vault)| (*id, vault.head.header().counters.clone()))
             .collect();
         let mut registry = self.registry.clone();
-        registry.receive(&decoded, &counters)?;
+        registry.receive_page(&decoded, &counters, last)?;
         if registry
             .vaults()
             .values()
@@ -628,14 +636,14 @@ impl SyncState {
             self.epoch(),
             self.registry.keyring().ok_or(VaultError::Tampered)?,
         )?;
-        let recovery_public = keyring.recovery.map(|public| public.seal);
+        let recovery_public = keyring.recovery.as_ref().map(|public| public.seal.clone());
         if recovery_public.is_some() != recovery_blob.is_some() {
             return Err(VaultError::Tampered);
         }
         check_recovery(
             &self.registry,
             &keyring,
-            recovery_public,
+            recovery_public.as_ref(),
             recovery_blob,
             None,
         )?;
@@ -646,7 +654,8 @@ impl SyncState {
                 (RECOVERY_PUBLIC_SLOT, WrapContext::RecoveryPublicKey),
                 (RECOVERY_DISPLAYED_SLOT, WrapContext::RecoveryKeyDisplayed),
             ] {
-                let sealed = WrappedKey::seal_bytes(&wrapping, &context, &public.to_bytes())?;
+                let sealed =
+                    WrappedKey::seal_bytes(&wrapping, &context, &sha256(&public.to_bytes()))?;
                 slots.push(Change::Slot(name, sealed.to_cbor()));
             }
         }
@@ -684,10 +693,12 @@ impl SyncState {
             generation: 1,
             epoch: self.epoch(),
             registry: self.registry_head(),
+            suite_floor: self.registry.suite_floor(),
             vaults,
             slots: slot_digests(&tx)?,
             stale: BTreeSet::new(),
             password_reentry: false,
+            restored: BTreeMap::new(),
             server: String::new(),
             receipt_key: None,
         };
@@ -1254,16 +1265,22 @@ impl VaultStore {
         next.received.clear();
         next.epoch_blob = None;
         *state = next;
-        self.remember_owed_anchor()?;
         self.publish_anchor()
     }
 }
+
+type RebasedVault = (
+    Vec<Change>,
+    BTreeMap<ItemId, Presence>,
+    BTreeMap<ItemId, LiveRecord>,
+);
 
 struct SyncInstall {
     base: Option<u64>,
     remote: VaultState,
     changes: Vec<Change>,
     merged: BTreeMap<ItemId, Presence>,
+    remote_records: BTreeMap<ItemId, LiveRecord>,
 }
 
 impl VaultStore {
@@ -1286,11 +1303,22 @@ impl VaultStore {
             checkpoint,
             &mut previous,
         );
-        if written.is_err()
-            && let Some((user_key, keyring)) = previous
-        {
-            self.user_key = user_key;
-            self.keyring = keyring;
+        match previous {
+            Some((user_key, keyring)) if written.is_err() => {
+                self.user_key = user_key;
+                self.keyring = keyring;
+            }
+            Some(_) => {
+                let public = self
+                    .keyring
+                    .recovery
+                    .as_ref()
+                    .map(|recovery| recovery.seal.clone());
+                self.recovery_displayed =
+                    public.is_some() && (self.recovery_displayed || public != self.recovery_public);
+                self.recovery_public = public;
+            }
+            None => {}
         }
         written
     }
@@ -1344,7 +1372,7 @@ impl VaultStore {
             for (seq, entry) in (next_position(local.registry_head().0)?..).zip(registry_entries) {
                 db::put_registry(&tx, seq, entry)?;
             }
-            account.registry = registry.head();
+            account.pin_registry(&registry);
             account.epoch = registry.epoch();
             account.adopt_server(&registry);
         }
@@ -1393,6 +1421,7 @@ impl VaultStore {
                     remote,
                     changes: edits,
                     merged,
+                    remote_records,
                 } = self.prepare_sync_install(id, base, local, vault, commits, authenticated)?;
                 db::replace_sync_rows(&tx, id, pin)?;
                 for commit in commits {
@@ -1423,11 +1452,7 @@ impl VaultStore {
                                     {
                                         written.clock = live.clock;
                                     }
-                                    if let Some(before) =
-                                        old_outbox.as_ref().and_then(|old| old.items.get(&item))
-                                    {
-                                        delta.base = before.base.clone();
-                                    }
+                                    delta.base = remote_records.get(&item).cloned();
                                 }
                             }
                         }
@@ -1467,6 +1492,11 @@ impl VaultStore {
         account.slots = slot_digests(&tx)?;
         let sealed = account.seal(&self.user_key, self.store)?;
         db::put_slot(&tx, ACCOUNT_SLOT, &sealed)?;
+        self.announce_anchor(
+            self.anchored_position(),
+            account.generation,
+            &sha256(&sealed),
+        )?;
         tx.commit()?;
         self.account = account;
         self.account_slot = Some(sealed);
@@ -1553,32 +1583,43 @@ impl VaultStore {
                 remote,
                 changes: Vec::new(),
                 merged: BTreeMap::new(),
+                remote_records: BTreeMap::new(),
             });
         };
         let mut changes = Vec::new();
         let mut merged = BTreeMap::new();
+        let mut remote_records = BTreeMap::new();
         let pin = pinned.head.header().seq;
         let local = &local.vaults[&id];
         if local.head != pinned.head {
             let previous = previous.ok_or(VaultError::NotFound)?;
-            if commits
+            let unsent = &history[prefix.len()..];
+            let landed = commits
+                .iter()
+                .zip(unsent)
+                .take_while(|(incoming, held)| incoming.hash() == held.hash())
+                .count();
+            if commits[landed..]
                 .iter()
                 .any(|commit| commit.header().device == self.device)
             {
                 return Err(VaultError::Stale);
             }
-            (changes, merged) = self.rebase_sync_vault(
-                (pinned, local, vault),
-                (previous, &remote),
-                (prefix, commits),
-                authenticated,
-            )?;
+            if landed < unsent.len() {
+                (changes, merged, remote_records) = self.rebase_sync_vault(
+                    (pinned, local, vault),
+                    (previous, &remote),
+                    (prefix, commits),
+                    authenticated,
+                )?;
+            }
         }
         Ok(SyncInstall {
             base: Some(pin),
             remote,
             changes,
             merged,
+            remote_records,
         })
     }
 }
@@ -1599,7 +1640,7 @@ impl VaultStore {
         opened: (&VaultState, &VaultState),
         history: (&[Commit], &[Commit]),
         authenticated: u64,
-    ) -> Result<(Vec<Change>, BTreeMap<ItemId, Presence>), VaultError> {
+    ) -> Result<RebasedVault, VaultError> {
         let (base, local, remote) = snapshots;
         let (previous, target) = opened;
         let id = target.head.header().vault;
@@ -1614,6 +1655,9 @@ impl VaultStore {
             if before == Some(record) || remote.records.get(item) == Some(record) {
                 outbox.items.remove(item);
                 continue;
+            }
+            if previous.folders.contains_key(item) || target.folders.contains_key(item) {
+                outbox.items.remove(item);
             }
             if !previous.folders.contains_key(item)
                 && !target.folders.contains_key(item)
@@ -1650,19 +1694,63 @@ impl VaultStore {
                 changes.push(Change::Delete(id, *item));
             }
         }
+        let mut merged_folders: BTreeMap<ItemId, Folder> = target
+            .folders
+            .iter()
+            .map(|(item, row)| (*item, row.value.clone()))
+            .collect();
+        for change in &changes {
+            match change {
+                Change::Folder(_, item, folder) => {
+                    merged_folders.insert(*item, folder.clone());
+                }
+                Change::Delete(_, item) => {
+                    merged_folders.remove(item);
+                }
+                _ => {}
+            }
+        }
+        let misplaced: Vec<ItemId> = merged_folders
+            .iter()
+            .filter(|(_, folder)| {
+                folder.parent().is_some_and(|parent| {
+                    merged_folders
+                        .get(&parent)
+                        .is_none_or(|parent| parent.parent().is_some())
+                })
+            })
+            .map(|(item, _)| *item)
+            .collect();
+        for item in misplaced {
+            let mut lifted = merged_folders[&item].clone();
+            lifted.set_parent(None);
+            let change = Change::Folder(id, item, lifted);
+            let existing = changes.iter_mut().find(
+                |existing| matches!(existing, Change::Folder(_, changed, _) if *changed == item),
+            );
+            match existing {
+                Some(existing) => *existing = change,
+                None => changes.push(change),
+            }
+        }
         let mut clocks = BTreeMap::new();
         for commit in history.0.iter().chain(history.1) {
             for change in &commit.header().changes {
-                clocks.insert(change.item, FieldClock::at(change.hlc));
+                clocks.insert(change.item, change.hlc);
             }
         }
         let mut snapshot = BTreeMap::new();
         for (item, row) in &target.entries {
-            let clock = *clocks.get(item).ok_or(VaultError::Tampered)?;
-            snapshot.insert(
-                *item,
-                Presence::Live(Box::new(live_from_record(&row.value, row.version, clock)?)),
-            );
+            let hlc = *clocks.get(item).ok_or(VaultError::Tampered)?;
+            let mut remote_record = live_from_record(&row.value, row.version, FieldClock::at(hlc))?;
+            if let Some(base) = outbox
+                .items
+                .get(item)
+                .and_then(|pending| pending.base.as_ref())
+            {
+                remote_record.clock = FieldClock::changed_since(base, &remote_record.fields, hlc);
+            }
+            snapshot.insert(*item, Presence::Live(Box::new(remote_record)));
         }
         for item in target.tombstones.keys() {
             if outbox.items.contains_key(item) {
@@ -1715,7 +1803,14 @@ impl VaultStore {
                 _ => {}
             }
         }
-        Ok((changes, rebased.entries))
+        let remote_records = snapshot
+            .into_iter()
+            .filter_map(|(item, presence)| match presence {
+                Presence::Live(record) => Some((item, *record)),
+                Presence::Deleted => None,
+            })
+            .collect();
+        Ok((changes, rebased.entries, remote_records))
     }
 }
 

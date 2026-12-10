@@ -3,7 +3,8 @@ use std::path::PathBuf;
 
 use data_encoding::BASE64URL_NOPAD;
 use obsidian_crypto::{
-    RecoveryId, RecoveryKey, SealingKey, Signature, SigningKey, SymmetricKey, VerifyingKey, sha256,
+    ENCAPPED_KEY_LEN, RecoveryId, RecoveryKey, SEALING_PUBLIC_KEY_LEN, SealingKey, Signature,
+    SigningKey, SymmetricKey, VerifyingKey, sha256,
 };
 use obsidian_sync::{
     AccountCreateRequest, AccountCreateResponse, CommitWriteRequest, CommitWriteResponse,
@@ -808,7 +809,7 @@ struct RawPairingQr {
     v: u64,
     expiry: u64,
     server: String,
-    dek_pub: ByteArray<32>,
+    dek_pub: ByteArray<SEALING_PUBLIC_KEY_LEN>,
     dsk_pub: ByteArray<32>,
     pairing_id: ByteArray<ID_LEN>,
     read_secret: ByteArray<32>,
@@ -820,7 +821,7 @@ struct UnsortedPairingQr {
     v: u64,
     expiry: u64,
     server: String,
-    dek_pub: ByteArray<32>,
+    dek_pub: ByteArray<SEALING_PUBLIC_KEY_LEN>,
     dsk_pub: ByteArray<32>,
     pairing_id: ByteArray<ID_LEN>,
 }
@@ -853,7 +854,7 @@ struct RawPairingPayload {
 struct RawSealedPairing {
     v: u64,
     ct: ByteBuf,
-    enc: ByteArray<32>,
+    enc: ByteArray<ENCAPPED_KEY_LEN>,
     suite: u64,
     pairing_id: ByteArray<ID_LEN>,
 }
@@ -1033,18 +1034,25 @@ fn render_pairing(existing_sealed_hex: Option<&str>) -> Value {
         suite: 99,
         pairing_id: ByteArray::new(sealed.pairing_id),
     });
+    let classical_sealed = cbor::encode(&RawSealedPairing {
+        v: 1,
+        ct: ByteBuf::from(sealed.ciphertext.clone()),
+        enc: ByteArray::new(sealed.encapped),
+        suite: 1,
+        pairing_id: ByteArray::new(sealed.pairing_id),
+    });
     let bad_ver_sealed = cbor::encode(&RawSealedPairing {
         v: 2,
         ct: ByteBuf::from(sealed.ciphertext.clone()),
         enc: ByteArray::new(sealed.encapped),
-        suite: 1,
+        suite: 2,
         pairing_id: ByteArray::new(sealed.pairing_id),
     });
     let short_ct_sealed = cbor::encode(&RawSealedPairing {
         v: 1,
         ct: ByteBuf::from(vec![0u8; 15]),
         enc: ByteArray::new(sealed.encapped),
-        suite: 1,
+        suite: 2,
         pairing_id: ByteArray::new(sealed.pairing_id),
     });
     let different_id_qr = PairingQr::new(
@@ -1062,7 +1070,7 @@ fn render_pairing(existing_sealed_hex: Option<&str>) -> Value {
         "description": "Device pairing wire vectors (ADR 0003 A313-A317, ADR 0002): PairingQr canonical CBOR (online and offline), SHA-256 transcript hash and 6-digit verification code (XXX XXX), pairing AAD, PairingPayload canonical CBOR, HPKE base-mode SealedPairingPayload (info = 'obsidian/v1/pairing-blob'), and negative cases.",
         "transcript_label": std::str::from_utf8(PAIRING_TRANSCRIPT_LABEL).unwrap(),
         "info": std::str::from_utf8(PAIRING_BLOB_INFO).unwrap(),
-        "suite": 1,
+        "suite": 2,
         "keys": {
             "dek": {
                 "seed_hex": hex::encode([0x41u8; 32]),
@@ -1144,6 +1152,12 @@ fn render_pairing(existing_sealed_hex: Option<&str>) -> Value {
                 "name": "sealed with unsupported suite",
                 "stage": "sealed_parse",
                 "cbor_hex": hex::encode(&bad_suite_sealed),
+                "error": "unsupported_suite",
+            },
+            {
+                "name": "sealed with classical suite 1",
+                "stage": "sealed_parse",
+                "cbor_hex": hex::encode(&classical_sealed),
                 "error": "unsupported_suite",
             },
             {

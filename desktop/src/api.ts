@@ -8,6 +8,8 @@ export type ErrorCode =
   | 'needs-secret-key'
   | 'bad-secret-key'
   | 'refused'
+  | 'sign-out-unfinished'
+  | 'file-not-written'
   | 'unreachable'
   | 'invalid'
   | 'failed';
@@ -20,10 +22,35 @@ export interface AppError {
 export interface Status {
   exists: boolean;
   unlocked: boolean;
+  account: string | null;
   email: string | null;
   server: string | null;
   protection: 'password-only' | 'keystore';
   autoLockMinutes: number;
+}
+
+export function serverHost(server: string) {
+  try {
+    return new URL(server).host;
+  } catch {
+    return server;
+  }
+}
+
+export function accountName(status: Status) {
+  return status.email ?? (status.server ? serverHost(status.server) : null);
+}
+
+export function groupAccountId(account: string) {
+  return account.replace(/(.{4})(?=.)/g, '$1 ').split(' ');
+}
+
+export function formatAccountId(value: string) {
+  return value
+    .toLowerCase()
+    .replace(/[^0-9a-f]/g, '')
+    .slice(0, 32)
+    .replace(/(.{4})(?=.)/g, '$1 ');
 }
 
 export interface Kit {
@@ -32,6 +59,7 @@ export interface Kit {
   recoveryKey: string;
   email: string | null;
   server: string | null;
+  created: number | null;
 }
 
 export interface VaultView {
@@ -98,6 +126,7 @@ export interface FieldInput {
   name: string;
   kind: string;
   value: string | null;
+  previousName?: string | null;
 }
 
 export interface ItemInput {
@@ -106,6 +135,12 @@ export interface ItemInput {
   kind: string;
   title: string;
   fields: FieldInput[];
+  opened?: Opened | null;
+}
+
+export interface Opened {
+  title: string;
+  fields: string[];
 }
 
 export type GeneratorOptions =
@@ -135,7 +170,8 @@ export interface ImportPreview {
   kinds: { kind: string; count: number; withCode: number }[];
   total: number;
   duplicates: number;
-  skipped: number;
+  skipped: { title: string | null; reason: string }[];
+  ignoredColumns: string[];
   warnings: number;
 }
 
@@ -157,9 +193,10 @@ export const api = {
   status: () => invoke<Status>('status'),
   createAccount: (password: string, server: string | null, email: string | null) =>
     invoke<Kit>('create_account', { password, server, email }),
+  pendingKit: () => invoke<Kit | null>('pending_kit'),
   confirmKit: (local = false) => invoke<void>('confirm_kit', { local }),
   discardAccount: () => invoke<void>('discard_account'),
-  connectServer: (server: string, email: string, password: string) =>
+  connectServer: (server: string, email: string | null, password: string) =>
     invoke<void>('connect_server', { server, email, password }),
   signOut: () => invoke<void>('sign_out'),
   unsyncedChanges: () => invoke<number | null>('unsynced_changes'),
@@ -183,8 +220,8 @@ export const api = {
   createVault: (name: string) => invoke<string>('create_vault', { name }),
   generate: (options: GeneratorOptions) => invoke<Generated>('generate', { options }),
   strength: (password: string) => invoke<Strength>('strength', { password }),
-  signIn: (server: string, email: string, password: string, secretKey: string) =>
-    invoke<void>('sign_in', { server, email, password, secretKey }),
+  signIn: (server: string, account: string, password: string, secretKey: string) =>
+    invoke<void>('sign_in', { server, account, password, secretKey }),
   syncNow: () => invoke<Synced | null>('sync_now'),
   importPick: (password: string | null = null) => invoke<ImportPreview | null>('import_pick', { password }),
   importApply: (vault: string) => invoke<number>('import_apply', { vault }),

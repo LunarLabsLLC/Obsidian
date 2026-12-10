@@ -7,6 +7,7 @@ export interface Candidate {
   username: string | null;
   url: string | null;
   host: string | null;
+  port: string | null;
   fills: boolean;
   exact: boolean;
   hasPassword: boolean;
@@ -31,6 +32,16 @@ export interface VaultInfo {
   name: string;
 }
 
+export interface TabAddress {
+  host: string | null;
+  scheme: string | null;
+  port: string | null;
+}
+
+export interface DetailResponse extends TabAddress {
+  detail: Detail;
+}
+
 export interface PendingSummary {
   host: string;
   secondsLeft: number;
@@ -39,15 +50,23 @@ export interface PendingSummary {
 export interface PopupState {
   hasVault: boolean;
   unlocked: boolean;
+  unreadable: boolean;
+  needsSecretKey: boolean;
   pending: PendingSummary | null;
   open: { vault: string; id: string } | null;
 }
 
-export type Notice = { kind: "saved"; host: string; vault: string } | { kind: "update"; title: string };
+export type Notice =
+  | { kind: "saved"; host: string; port: string | null; address: boolean; vault: string }
+  | { kind: "update"; title: string }
+  | { kind: "update-choice"; host: string }
+  | { kind: "save-waiting"; host: string }
+  | { kind: "already-saved"; title: string };
 
 export interface ListResponse {
   host: string | null;
   scheme: string | null;
+  port: string | null;
   items: Candidate[];
   vaults: VaultInfo[];
   recent: string[];
@@ -67,7 +86,8 @@ export interface SettingsState {
   settings: Settings;
   sites: string[] | null;
   siteCount: number;
-  vault: { added: number | null; bytes: number } | null;
+  vault: { added: number | null; bytes: number; unreadable: boolean } | null;
+  secretKey: { kept: boolean; since: number | null } | null;
 }
 
 export interface GeneratorOptions {
@@ -94,7 +114,7 @@ export interface MenuView {
   items: { id: string; title: string; username: string | null }[];
 }
 
-export type PromptState = "save" | "update" | "saved" | "updated" | "never" | "locked" | "expired";
+export type PromptState = "save" | "update" | "known" | "saved" | "updated" | "never" | "locked" | "expired";
 
 export interface PromptView {
   state: PromptState;
@@ -106,6 +126,7 @@ export interface PromptView {
   vaults: VaultInfo[];
   savedTo: string;
   item: { title: string; username: string | null } | null;
+  choices: { title: string; username: string | null }[];
   site: string;
   canOpen: boolean;
   secondsLeft: number;
@@ -129,8 +150,12 @@ export type PopupRequest =
 
 export type PageRequest =
   | { kind: "page:hello" }
+  | { kind: "page:prompt" }
   | { kind: "page:menu"; newPassword: boolean }
-  | { kind: "page:submitted"; username: string; password: string };
+  | { kind: "page:submitted"; username: string; password: string; pasted: boolean }
+  | { kind: "menu:moved"; token: string };
+
+export const COVERED = "covered";
 
 export type FrameRequest =
   | { kind: "menu:init"; token: string }
@@ -138,9 +163,11 @@ export type FrameRequest =
   | { kind: "menu:use"; token: string; password: string }
   | { kind: "menu:close"; token: string; refocus: boolean }
   | { kind: "frame:open-popup" }
+  | { kind: "frame:height"; token: string; height: number }
   | { kind: "prompt:init"; token: string }
-  | { kind: "prompt:save"; token: string; title: string; vault: string }
-  | { kind: "prompt:update"; token: string }
+  | { kind: "prompt:save"; token: string; title: string; username: string; vault: string }
+  | { kind: "prompt:update"; token: string; choice: number | null }
+  | { kind: "prompt:as-new"; token: string }
   | { kind: "prompt:undo"; token: string }
   | { kind: "prompt:dismiss"; token: string }
   | { kind: "prompt:never"; token: string }
@@ -154,13 +181,16 @@ export type SettingsRequest =
   | { kind: "settings:set"; settings: Partial<Settings> }
   | { kind: "settings:ask-again"; site: string }
   | { kind: "settings:flush" }
-  | { kind: "settings:remove" };
+  | { kind: "settings:remove" }
+  | { kind: "settings:remove-key" };
 
 export type TabMessage =
   | { kind: "fill"; origin: string; username: string | null; password: string | null; fromMenu: boolean }
   | { kind: "menu:close"; refocus: boolean }
-  | { kind: "prompt:show"; token: string }
-  | { kind: "prompt:close" };
+  | { kind: "prompt:show" }
+  | { kind: "prompt:close" }
+  | { kind: "prompt:shown"; token: string }
+  | { kind: "frame:height"; token: string; height: number };
 
 export const DEFAULT_GENERATOR: GeneratorOptions = {
   kind: "password",

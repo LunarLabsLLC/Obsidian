@@ -1,5 +1,6 @@
 mod account;
 mod attachment;
+pub mod cache;
 mod epoch;
 pub mod error;
 mod mailbox;
@@ -16,7 +17,7 @@ use axum::routing::{delete, get, post};
 use obsidian_sync::{MAX_COMMIT_REQUEST_LEN, MAX_EPOCH_REQUEST_LEN};
 
 use crate::AppState;
-use crate::auth::proof::require_proof;
+use crate::auth::proof::require_account_proof;
 
 pub fn routes(state: &AppState) -> Router<AppState> {
     let signed = Router::new()
@@ -59,7 +60,7 @@ pub fn routes(state: &AppState) -> Router<AppState> {
         .layer(DefaultBodyLimit::max(MAX_EPOCH_REQUEST_LEN));
     let enrolled = Router::new()
         .route("/v1/accounts", post(account::create))
-        .route_layer(from_fn_with_state(state.clone(), require_proof))
+        .route_layer(from_fn_with_state(state.clone(), require_account_proof))
         .layer(DefaultBodyLimit::max(MAX_COMMIT_REQUEST_LEN));
     Router::new()
         .route("/v1/info", get(account::info))

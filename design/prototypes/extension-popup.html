@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Extension popup · Obsidian prototype</title>
-<meta name="description" content="Browser extension popup prototype for Obsidian at 360 by 600: no vault, locked, suggestions, site matching, search, item detail, new login and generator.">
+<meta name="description" content="Browser extension popup prototype for Obsidian at 360 by 600: no vault, locked, a vault that needs its Secret Key, suggestions, site matching, search, item detail, new login and generator.">
 <link rel="icon" href="../../assets/brand/favicon.svg">
 <link rel="stylesheet" href="../tokens/tokens.css">
 <link rel="stylesheet" href="shared/base.css">
@@ -14,7 +14,7 @@
 <script src="shared/demo-data.js"></script>
 <script src="shared/items.js"></script>
 </head>
-<body data-states="suggestions:Suggestions,subdomain:Another address on the same site,saved-unlock:Saved after unlock,update-unlock:Unlocked with an update waiting,never-site:Save prompts off for this site,no-vault:No vault in this browser,locked:Locked,locked-save:Locked with a login waiting,locked-paired:Locked with the desktop app paired,search:Search,no-results:Search with no results,no-match:No login for this site,detail:Item detail,mismatch:Item for another site,exact:Item set to its exact address,exact-other:Exact address item on another address,new-login:New login,new-login-error:New login without a password,generator:Generator">
+<body data-states="suggestions:Suggestions,subdomain:Another address on the same site,saved-unlock:Saved after unlock,update-unlock:Unlocked with an update waiting,never-site:Save prompts off for this site,no-vault:No vault in this browser,locked:Locked,locked-save:Locked with a login waiting,locked-paired:Locked with the desktop app paired,locked-no-key:Locked · Secret Key not in this browser,locked-refused:Locked · unlock refused with a Secret Key kept,locked-unreadable:Locked · copy cannot be read,search:Search,no-results:Search with no results,no-match:No login for this site,detail:Item detail,mismatch:Item for another site,exact:Item set to its exact address,exact-other:Exact address item on another address,new-login:New login,new-login-error:New login without a password,generator:Generator">
 <main class="popup" id="popup"></main>
 <script>
 document.addEventListener('DOMContentLoaded', () => {
@@ -23,7 +23,7 @@ document.addEventListener('DOMContentLoaded', () => {
   const root = document.getElementById('popup');
   const USED = ['bank', 'forge', 'sso'];
   const CLEARS = ' for 30 s';
-  const S = { view: 'list', site: 'mail.example.com', query: '', vault: null, item: null, pending: false, paired: false, notice: null, never: false, missing: false };
+  const S = { view: 'list', site: 'mail.example.com', query: '', vault: null, item: null, pending: false, paired: false, noKey: false, refused: false, notice: null, never: false, missing: false };
   let leaveForm = null;
 
   const iconButton = (glyph, label, attrs = {}) => h('button', { type: 'button', class: 'icon-btn', 'aria-label': label, 'data-tip': 'end', ...attrs }, icon(glyph));
@@ -157,9 +157,36 @@ document.addEventListener('DOMContentLoaded', () => {
       h('footer', { class: 'popup__foot popup__foot--end' }, settings()));
   }
 
+  function renderNoKey() {
+    root.replaceChildren(
+      h('div', { class: 'popup__locked' },
+        mark(32),
+        h('div', { class: 'stack stack--4' },
+          h('h1', { class: 't-heading', tabindex: -1, text: 'This vault needs its Secret Key' }),
+          h('p', { class: 'c-secondary', text: 'It is protected by your master password and a Secret Key, and this browser does not have the key.' })),
+        h('a', { class: 'btn btn--primary btn--block', href: 'extension-setup.html?state=key-missing', target: '_top', autofocus: true }, icon('key.keyboard'), 'Enter the Secret Key'),
+        h('p', { class: 'c-secondary t-label', text: 'You enter it once, on a page that opens in a tab. After that, unlocking asks for your master password only.' })),
+      h('footer', { class: 'popup__foot popup__foot--end' }, settings()));
+  }
+
+  function renderUnreadable() {
+    root.replaceChildren(
+      h('div', { class: 'popup__locked' },
+        mark(32),
+        h('h1', { class: 't-heading', tabindex: -1, text: 'This vault cannot be read' }),
+        h('div', { class: 'banner status--danger', role: 'alert' }, icon('status.danger'),
+          h('span', null, h('strong', { text: 'The copy in this browser is damaged.' }), ' No password can unlock it.')),
+        h('p', { class: 'c-secondary', text: 'Remove the vault in Settings, then add your vault file again.' }),
+        h('a', { class: 'btn btn--primary btn--block', href: 'extension-settings.html?state=unreadable', target: '_top', autofocus: true }, icon('nav.settings'), 'Open settings'),
+        h('p', { class: 'c-secondary t-label', text: 'Logins saved only in this browser may be lost. The file you added the vault from is not changed.' })));
+  }
+
   function renderLocked() {
-    const error = h('p', { class: 'field__error', hidden: true, role: 'alert' }, icon('status.danger', 14), h('span', { text: 'That password did not unlock this vault.' }));
-    const input = h('input', { id: 'pw', type: 'password', class: 't-secret', autofocus: true, autocomplete: 'current-password', spellcheck: 'false' });
+    if (S.unreadable) return renderUnreadable();
+    if (S.noKey) return renderNoKey();
+    const error = h('p', { class: 'field__error', hidden: !S.refused, role: 'alert' }, icon('status.danger', 14),
+      h('span', { text: S.refused ? 'That did not unlock this vault. The master password or the Secret Key kept in this browser is wrong. Obsidian cannot tell which.' : 'That password did not unlock this vault.' }));
+    const input = h('input', { id: 'pw', type: 'password', class: 't-secret', autofocus: true, autocomplete: 'current-password', spellcheck: 'false', 'aria-invalid': S.refused ? 'true' : null });
     root.replaceChildren(h('form', {
       class: 'popup__locked', novalidate: true,
       onsubmit: event => {
@@ -178,7 +205,8 @@ document.addEventListener('DOMContentLoaded', () => {
       h('div', { class: 'input-box' }, input, h('button', { type: 'button', class: 'icon-btn', 'aria-label': 'Show master password', 'aria-pressed': 'false', 'aria-controls': 'pw', 'data-reveal': 'master password' }, icon('action.reveal'))), error),
     h('div', { class: 'stack stack--8' },
       h('button', { type: 'submit', class: 'btn btn--primary btn--block', text: S.pending ? 'Unlock and save' : 'Unlock' }),
-      S.paired && h('button', { type: 'button', class: 'btn btn--block', onclick: () => show('list') }, icon('device.desktop'), 'Unlock with the desktop app')),
+      S.paired && h('button', { type: 'button', class: 'btn btn--block', onclick: () => show('list') }, icon('device.desktop'), 'Unlock with the desktop app'),
+      S.refused && h('a', { class: 'btn btn--quiet btn--block', href: 'extension-setup.html?state=key-replace', target: '_top', text: 'Enter the Secret Key again' })),
     h('p', { class: 'c-secondary t-label', text: 'The extension only asks for your master password here in the toolbar popup, never inside a page you are visiting.' })),
     h('footer', { class: 'popup__foot popup__foot--end' }, settings()));
   }
@@ -316,7 +344,7 @@ document.addEventListener('DOMContentLoaded', () => {
     const item = id => DEMO.items.find(entry => entry.id === id);
     item('mail').match = state === 'exact' ? 'exact' : 'site';
     item('mail-work').match = 'exact';
-    Object.assign(S, { view: 'list', site: 'mail.example.com', query: '', vault: null, item: item('mail'), pending: state === 'locked-save', paired: state === 'locked-paired', never: state === 'never-site', missing: state === 'new-login-error',
+    Object.assign(S, { view: 'list', site: 'mail.example.com', query: '', vault: null, item: item('mail'), pending: state === 'locked-save', paired: state === 'locked-paired', noKey: state === 'locked-no-key', refused: state === 'locked-refused', unreadable: state === 'locked-unreadable', never: state === 'never-site', missing: state === 'new-login-error',
       notice: { 'saved-unlock': 'saved', 'update-unlock': 'update' }[state] || null });
     if (state.startsWith('locked')) S.view = 'locked';
     if (state === 'no-vault') S.view = 'empty';

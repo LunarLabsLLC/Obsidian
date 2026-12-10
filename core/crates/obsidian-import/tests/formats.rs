@@ -544,3 +544,127 @@ fn damaged_or_foreign_zips_fail_closed() {
         Some(ImportError::UnknownFormat)
     );
 }
+
+fn has_control_characters(text: &str) -> bool {
+    text.chars().any(char::is_control)
+}
+
+fn reason_text(import: &Import) -> Vec<String> {
+    import
+        .skipped
+        .iter()
+        .map(|skipped| skipped.reason.to_string())
+        .collect()
+}
+
+#[test]
+fn csv_column_names_and_types_from_the_file_carry_no_control_characters() {
+    let generic = parse(
+        b"title,password,x\x1b]0;PWNED\x07\x1b[2K\rImported 1 item.\nA,secret,1\n",
+        None,
+    )
+    .unwrap();
+    assert_eq!(generic.ignored_columns.len(), 1);
+    assert!(
+        generic
+            .ignored_columns
+            .iter()
+            .all(|name| !has_control_characters(name))
+    );
+
+    let mut bitwarden = fixture("bitwarden.csv");
+    bitwarden.extend_from_slice(b",,card\x1b[2J,Visa,,,0,,,,,\n");
+    let import = parse(&bitwarden, None).unwrap();
+    let texts = reason_text(&import);
+    assert!(texts.iter().any(|text| text.contains("card")));
+    assert!(texts.iter().all(|text| !has_control_characters(text)));
+}
+
+#[test]
+fn proton_pass_item_types_from_the_file_carry_no_control_characters() {
+    let file = String::from_utf8(fixture("proton-pass-items.json"))
+        .unwrap()
+        .replacen("\"type\":\"wifi\"", "\"type\":\"wifi\\u001b[2J\"", 1);
+    let import = parse(file.as_bytes(), None).unwrap();
+    assert!(!reason_text(&import).is_empty());
+    assert!(
+        reason_text(&import)
+            .iter()
+            .all(|text| !has_control_characters(text))
+    );
+}
+
+#[test]
+fn a_dropped_field_name_from_the_file_carries_no_control_characters() {
+    let file = br#"{"encrypted":false,"folders":[],"items":[{"type":2,"name":"Note","notes":"line one\nline two","fields":[{"name":"\u001b\r\u0007","value":"x","type":0}]}]}"#;
+    let import = parse(file, None).unwrap();
+    let imported = &import.items[0];
+    assert!(
+        imported
+            .warnings
+            .iter()
+            .any(|warning| matches!(warning, Warning::FieldDropped(_)))
+    );
+    assert!(
+        imported
+            .warnings
+            .iter()
+            .all(|warning| !has_control_characters(&warning.to_string()))
+    );
+    assert_eq!(text(imported, "note"), Some("line one\nline two"));
+}
+
+#[test]
+fn proton_pass_keeps_custom_sections_and_identity_extras() {
+    let import = parse(&fixture("proton-pass-sections.json"), None).unwrap();
+    assert_eq!(import.items.len(), 3);
+    let custom = &import.items[0];
+    assert_eq!(text(custom, "Root password"), Some("example-value-1"));
+    assert_eq!(kind(custom, "Root password"), Some(FieldKind::Hidden));
+    assert_eq!(text(custom, "Console"), Some("example-value-2"));
+    assert_eq!(kind(custom, "Rack code"), Some(FieldKind::Totp));
+    assert_eq!(text(custom, "IBAN"), Some("example-value-3"));
+    assert_eq!(
+        custom.item.field("Root password").unwrap().section(),
+        Some("Access")
+    );
+    assert_eq!(
+        custom.item.field("IBAN").unwrap().section(),
+        Some("Two factor")
+    );
+    assert!(custom.warnings.is_empty());
+    let identity = &import.items[1];
+    for (name, value) in [
+        ("first-name", "example-value-4"),
+        ("middle-name", "example-value-5"),
+        ("last-name", "example-value-6"),
+        ("gender", "example-value-7"),
+        ("second-phone", "example-value-8"),
+        ("work-email", "work.synthetic@example.com"),
+        ("work-phone", "example-value-9"),
+        ("personal-website", "https://example.com/me"),
+        ("floor", "example-value-10"),
+        ("county", "example-value-11"),
+        ("x-handle", "example-value-12"),
+        ("linkedin", "example-value-13"),
+        ("reddit", "example-value-14"),
+        ("facebook", "example-value-15"),
+        ("yahoo", "example-value-16"),
+        ("instagram", "example-value-17"),
+        ("Contact", "example-value-18"),
+    ] {
+        assert_eq!(text(identity, name), Some(value), "{name}");
+    }
+    assert_eq!(
+        identity.item.field("Contact").unwrap().section(),
+        Some("Emergency")
+    );
+    assert!(identity.warnings.is_empty());
+    let ssh = &import.items[2];
+    assert_eq!(text(ssh, "Passphrase"), Some("example-value-20"));
+    assert_eq!(
+        ssh.item.field("Passphrase").unwrap().section(),
+        Some("Key details")
+    );
+    assert!(ssh.warnings.is_empty());
+}

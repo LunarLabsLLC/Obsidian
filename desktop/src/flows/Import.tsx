@@ -17,6 +17,23 @@ const SOURCES: [string, string, string][] = [
 
 const plural = (count: number, one: string, many = `${one}s`) => `${count} ${count === 1 ? one : many}`;
 
+const LISTED = 3;
+
+export function skippedLine(skipped: ImportPreview['skipped']): string | null {
+  if (skipped.length === 0) return null;
+  const named = skipped
+    .slice(0, LISTED)
+    .map(entry => `${entry.title ?? 'untitled entry'} (${entry.reason})`)
+    .join(', ');
+  const rest = skipped.length - LISTED;
+  return `${plural(skipped.length, 'entry', 'entries')} ${skipped.length === 1 ? 'is' : 'are'} not imported: ${named}${rest > 0 ? `, and ${rest} more` : ''}.`;
+}
+
+export function ignoredColumnsLine(columns: string[]): string | null {
+  if (columns.length === 0) return null;
+  return `${plural(columns.length, 'column')} in this file ${columns.length === 1 ? 'is' : 'are'} not imported: ${columns.join(', ')}.`;
+}
+
 function Head({ page, title, children }: { page: boolean; title: string; children: React.ReactNode }) {
   if (!page) {
     return (
@@ -103,7 +120,12 @@ export function ImportFlow({
     setError('');
     try {
       const count = await api.importApply(target.id);
-      announce(`${plural(count, 'item')} imported`);
+      const dropped = preview?.skipped.length ?? 0;
+      announce(
+        dropped > 0
+          ? `${plural(count, 'item')} imported, ${plural(dropped, 'entry', 'entries')} not imported`
+          : `${plural(count, 'item')} imported`
+      );
       onDone(count);
     } catch (failure) {
       setError(errorText(failure));
@@ -145,6 +167,8 @@ export function ImportFlow({
   }
 
   if (phase === 'preview' && preview) {
+    const dropped = skippedLine(preview.skipped);
+    const ignored = ignoredColumnsLine(preview.ignoredColumns);
     return (
       <div className={column}>
         <Head page={page} title="Review the import">
@@ -177,6 +201,18 @@ export function ImportFlow({
               {plural(preview.duplicates, 'entry', 'entries')} already in your vault{' '}
               {preview.duplicates === 1 ? 'is' : 'are'} left out.
             </span>
+          </div>
+        )}
+        {dropped && (
+          <div className="banner status--warning">
+            <Icon name="status.warning" />
+            <span>{dropped}</span>
+          </div>
+        )}
+        {ignored && (
+          <div className="banner status--neutral" role="status">
+            <Icon name="status.neutral" />
+            <span>{ignored}</span>
           </div>
         )}
         {preview.warnings > 0 && (

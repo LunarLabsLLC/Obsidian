@@ -73,6 +73,15 @@ pub async fn begin_write(pool: &AnyPool) -> Result<Transaction<'static, Any>, sq
     }
 }
 
+pub async fn begin_read(pool: &AnyPool) -> Result<Transaction<'static, Any>, sqlx::Error> {
+    if Dialect::of(pool) == Some(Dialect::Postgres) {
+        pool.begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY")
+            .await
+    } else {
+        pool.begin().await
+    }
+}
+
 pub fn busy(error: &sqlx::Error) -> bool {
     error
         .as_database_error()

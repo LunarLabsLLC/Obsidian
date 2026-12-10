@@ -6,10 +6,13 @@ pub use sync::{
     pairing_offer, sync_server_info,
 };
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{SystemTime, UNIX_EPOCH};
+
+use sync::sync_status_of;
 
 use data_encoding::HEXLOWER;
 use obsidian_crypto::{Argon2Profile, DeviceWrappingKey, RecoveryKey};
@@ -47,11 +50,17 @@ impl Session {
     }
 }
 
+struct Reads {
+    vaults: Vec<VaultView>,
+    folders: BTreeMap<String, Vec<FolderView>>,
+    sync: SyncStatus,
+}
+
 enum State {
     Locked,
     Opening(u64),
     Open(Box<Session>),
-    Busy(u64),
+    Busy(u64, Option<Box<Reads>>),
     Cancelled(u64),
 }
 
@@ -139,6 +148,33 @@ impl ObsidianStore {
             } else {
                 session.store.discard_pending_recovery_key()?;
             }
+            session.new_recovery_key = None;
+            Ok(())
+        })
+    }
+
+    pub fn confirm_new_recovery_key(&self, password: SecretBytes) -> Result<(), ObsidianError> {
+        self.with(|session| {
+            if !session.store.has_master_password()? {
+                return Err(ObsidianError::NoMasterPassword);
+            }
+            session
+                .store
+                .confirm_recovery_key_with(Unlock::Password(password.bytes()))?;
+            session.new_recovery_key = None;
+            Ok(())
+        })
+    }
+
+    pub fn confirm_new_recovery_key_by_typing_it(
+        &self,
+        recovery_key: SecretBytes,
+    ) -> Result<(), ObsidianError> {
+        self.with(|session| {
+            let typed = recovery(&recovery_key)?;
+            session
+                .store
+                .confirm_recovery_key_with(Unlock::RecoveryKey(&typed))?;
             session.new_recovery_key = None;
             Ok(())
         })
@@ -277,6 +313,10 @@ impl ObsidianStore {
         self.with(|session| Ok(session.store.rotation_pending()?))
     }
 
+    pub fn revocation_unfinished(&self) -> Result<bool, ObsidianError> {
+        self.with(|session| Ok(session.store.revocation_unfinished()?))
+    }
+
     pub fn master_password_needs_reentry(&self) -> Result<bool, ObsidianError> {
         self.with(|session| Ok(session.store.master_password_needs_reentry()))
     }
@@ -292,7 +332,8 @@ impl ObsidianStore {
         key: Option<DeviceKey>,
         password: Option<SecretBytes>,
         recovery_key: Option<SecretBytes>,
-    ) -> Result<(), ObsidianError> {
+        transport: Option<Arc<dyn SyncTransport>>,
+    ) -> Result<Arc<RecoveryKeyDisplay>, ObsidianError> {
         let device = id(&device_id).map(obsidian_vault::DeviceId)?;
         self.with_released_write(|session| {
             require_hardware(session, &credential)?;
@@ -301,34 +342,47 @@ impl ObsidianStore {
             let extra = platform
                 .as_ref()
                 .map(|platform| platform as &dyn DeviceWrappingKey);
-            with_credential(credential, |unlock| {
+            let linked = session.store.syncs_registry()?;
+            let revoked = with_credential(credential, |unlock| {
                 let (device_key, typed) = match &unlock {
                     Unlock::Device(key) => (Some(*key), None),
                     Unlock::RecoveryKey(recovery_key) => (extra, Some(*recovery_key)),
                     Unlock::Password(_) | Unlock::Account(_) => (extra, None),
                 };
-                session.store.revoke_device(
-                    device,
-                    unlock,
-                    Rotation {
-                        recovery: match typed.or(entered.as_ref()) {
-                            Some(recovery_key) => RotationRecovery::Entered(recovery_key),
-                            None => RotationRecovery::None,
-                        },
-                        device_key,
-                        password: password
-                            .as_ref()
-                            .map(|password| RotationPassword::Current(password.bytes())),
+                let rotation = Rotation {
+                    recovery: match typed.or(entered.as_ref()) {
+                        Some(recovery_key) => RotationRecovery::Entered(recovery_key),
+                        None => RotationRecovery::None,
                     },
-                )
+                    device_key,
+                    password: password
+                        .as_ref()
+                        .map(|password| RotationPassword::Current(password.bytes())),
+                };
+                match (linked, transport.as_deref()) {
+                    (false, _) => Ok(session.store.revoke_device(device, unlock, rotation)?),
+                    (true, None) => Err(ObsidianError::SyncRequired),
+                    (true, Some(transport)) => self.revoke_over_sync(
+                        &mut session.store,
+                        transport,
+                        device,
+                        unlock,
+                        rotation,
+                    ),
+                }
             })
-            .map(|_| ())
+            .map(|(replacement, _)| RecoveryKeyDisplay::of(&replacement))
             .map_err(
                 |error| match platform.as_ref().and_then(PlatformKey::failure) {
                     Some(reason) => ObsidianError::DeviceKey { reason },
                     None => error,
                 },
-            )
+            );
+            if revoked.is_ok() {
+                session.pending_recovery_key = None;
+                session.new_recovery_key = None;
+            }
+            revoked
         })
     }
 
@@ -337,30 +391,45 @@ impl ObsidianStore {
         key: Option<DeviceKey>,
         password: Option<SecretBytes>,
         new_password_profile: Option<PasswordProfile>,
+        transport: Option<Arc<dyn SyncTransport>>,
     ) -> Result<(), ObsidianError> {
         self.with_released_write(|session| {
             let platform = key.as_ref().map(PlatformKey::new);
-            session
-                .store
-                .resume_rotation(
-                    platform
-                        .as_ref()
-                        .map(|platform| platform as &dyn DeviceWrappingKey),
-                    password
-                        .as_ref()
-                        .map(|password| match new_password_profile {
-                            Some(profile) => {
-                                RotationPassword::New(password.bytes(), argon2(profile))
-                            }
-                            None => RotationPassword::Current(password.bytes()),
-                        }),
-                )
-                .map_err(
-                    |error| match platform.as_ref().and_then(PlatformKey::failure) {
-                        Some(reason) => ObsidianError::DeviceKey { reason },
-                        None => error.into(),
-                    },
-                )
+            let device_key = platform
+                .as_ref()
+                .map(|platform| platform as &dyn DeviceWrappingKey);
+            let password = password
+                .as_ref()
+                .map(|password| match new_password_profile {
+                    Some(profile) => RotationPassword::New(password.bytes(), argon2(profile)),
+                    None => RotationPassword::Current(password.bytes()),
+                });
+            let store = &mut session.store;
+            let resumed = match (store.pending_linked_epoch()?, transport.as_deref()) {
+                (Some(_), Some(transport)) => self
+                    .over_sync(store, transport, |sync, client, store| {
+                        sync.resume_key_rotation(
+                            client,
+                            store,
+                            Rotation {
+                                recovery: RotationRecovery::None,
+                                device_key,
+                                password,
+                            },
+                        )
+                    })
+                    .map(drop),
+                (Some(_), None) => Err(ObsidianError::SyncRequired),
+                (None, _) => store
+                    .resume_rotation(device_key, password)
+                    .map_err(ObsidianError::from),
+            };
+            resumed.map_err(
+                |error| match platform.as_ref().and_then(PlatformKey::failure) {
+                    Some(reason) => ObsidianError::DeviceKey { reason },
+                    None => error,
+                },
+            )
         })
     }
 
@@ -441,18 +510,10 @@ impl ObsidianStore {
     }
 
     pub fn vaults(&self) -> Result<Vec<VaultView>, ObsidianError> {
-        self.with(|session| {
-            Ok(session
-                .store
-                .vaults()
-                .into_iter()
-                .map(|(id, vault)| VaultView {
-                    id: hex(&id.0),
-                    name: vault.name().to_owned(),
-                    personal: id == session.store.personal_vault(),
-                })
-                .collect())
-        })
+        self.with_reads(
+            |session| Ok(vault_views(session)),
+            |reads| Ok(reads.vaults.clone()),
+        )
     }
 
     pub fn create_vault(
@@ -511,19 +572,16 @@ impl ObsidianStore {
     }
 
     pub fn folders(&self, vault_id: String) -> Result<Vec<FolderView>, ObsidianError> {
-        self.with(|session| {
-            Ok(session
-                .store
-                .folders(vault(&vault_id)?)?
-                .into_iter()
-                .map(|(id, folder)| FolderView {
-                    id: hex(&id.0),
-                    vault_id: vault_id.clone(),
-                    name: folder.name().to_owned(),
-                    parent_id: folder.parent().map(|parent| hex(&parent.0)),
-                })
-                .collect())
-        })
+        self.with_reads(
+            |session| folder_views(session, &vault_id),
+            |reads| {
+                reads
+                    .folders
+                    .get(&vault_id)
+                    .cloned()
+                    .ok_or(ObsidianError::NotFound)
+            },
+        )
     }
 
     pub fn create_folder(
@@ -682,7 +740,7 @@ impl ObsidianStore {
     fn close(&self, state: &mut State) {
         self.unlocked.store(false, Ordering::SeqCst);
         *state = match *state {
-            State::Opening(ticket) | State::Busy(ticket) | State::Cancelled(ticket) => {
+            State::Opening(ticket) | State::Busy(ticket, _) | State::Cancelled(ticket) => {
                 State::Cancelled(ticket)
             }
             State::Locked | State::Open(_) => State::Locked,
@@ -705,7 +763,27 @@ impl ObsidianStore {
         let mut state = self.state();
         let result = match &mut *state {
             State::Open(session) => run(session),
-            State::Busy(_) => return Err(ObsidianError::Busy),
+            State::Busy(..) => return Err(ObsidianError::Busy),
+            State::Locked | State::Opening(_) | State::Cancelled(_) => {
+                return Err(ObsidianError::Locked);
+            }
+        };
+        if matches!(result, Err(ObsidianError::Stale)) {
+            self.close(&mut state);
+        }
+        result
+    }
+
+    fn with_reads<T>(
+        &self,
+        live: impl FnOnce(&mut Session) -> Result<T, ObsidianError>,
+        parked: impl FnOnce(&Reads) -> Result<T, ObsidianError>,
+    ) -> Result<T, ObsidianError> {
+        let mut state = self.state();
+        let result = match &mut *state {
+            State::Open(session) => live(session),
+            State::Busy(_, Some(reads)) => return parked(reads),
+            State::Busy(_, None) => return Err(ObsidianError::Busy),
             State::Locked | State::Opening(_) | State::Cancelled(_) => {
                 return Err(ObsidianError::Locked);
             }
@@ -742,11 +820,15 @@ impl ObsidianStore {
         };
         let mut session = {
             let mut state = self.state();
-            match std::mem::replace(&mut *state, State::Busy(ticket)) {
+            let parked = match &*state {
+                State::Open(session) => reads(session).ok().map(Box::new),
+                _ => None,
+            };
+            match std::mem::replace(&mut *state, State::Busy(ticket, parked)) {
                 State::Open(session) => session,
                 other => {
                     let error = match other {
-                        State::Busy(_) => ObsidianError::Busy,
+                        State::Busy(..) => ObsidianError::Busy,
                         _ => ObsidianError::Locked,
                     };
                     *state = other;
@@ -756,7 +838,7 @@ impl ObsidianStore {
         };
         let result = run(&mut session);
         let mut state = self.state();
-        if !matches!(*state, State::Busy(current) if current == ticket) {
+        if !matches!(*state, State::Busy(current, _) if current == ticket) {
             drop(session);
             return if committed {
                 result
@@ -787,7 +869,7 @@ impl ObsidianStore {
             match *state {
                 State::Locked => *state = State::Opening(ticket),
                 State::Opening(_) | State::Cancelled(_) => return Err(ObsidianError::Busy),
-                State::Open(_) | State::Busy(_) => return Err(ObsidianError::AlreadyUnlocked),
+                State::Open(_) | State::Busy(..) => return Err(ObsidianError::AlreadyUnlocked),
             }
         }
         let result = open();
@@ -1020,6 +1102,46 @@ impl Drop for NewStore {
     }
 }
 
+fn vault_views(session: &Session) -> Vec<VaultView> {
+    session
+        .store
+        .vaults()
+        .into_iter()
+        .map(|(id, vault)| VaultView {
+            id: hex(&id.0),
+            name: vault.name().to_owned(),
+            personal: id == session.store.personal_vault(),
+        })
+        .collect()
+}
+
+fn folder_views(session: &Session, vault_id: &str) -> Result<Vec<FolderView>, ObsidianError> {
+    Ok(session
+        .store
+        .folders(vault(vault_id)?)?
+        .into_iter()
+        .map(|(id, folder)| FolderView {
+            id: hex(&id.0),
+            vault_id: vault_id.to_owned(),
+            name: folder.name().to_owned(),
+            parent_id: folder.parent().map(|parent| hex(&parent.0)),
+        })
+        .collect())
+}
+
+fn reads(session: &Session) -> Result<Reads, ObsidianError> {
+    let vaults = vault_views(session);
+    let mut folders = BTreeMap::new();
+    for view in &vaults {
+        folders.insert(view.id.clone(), folder_views(session, &view.id)?);
+    }
+    Ok(Reads {
+        vaults,
+        folders,
+        sync: sync_status_of(session)?,
+    })
+}
+
 struct Release<'a> {
     store: &'a ObsidianStore,
     ticket: u64,
@@ -1030,7 +1152,7 @@ impl Drop for Release<'_> {
         let mut state = self.store.state();
         if matches!(
             *state,
-            State::Busy(ticket) | State::Opening(ticket) | State::Cancelled(ticket)
+            State::Busy(ticket, _) | State::Opening(ticket) | State::Cancelled(ticket)
                 if ticket == self.ticket
         ) {
             self.store.settle(&mut state);

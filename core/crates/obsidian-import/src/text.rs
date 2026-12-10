@@ -5,6 +5,10 @@ pub(crate) fn display(text: &str) -> Option<String> {
     clean(text, false).or_else(|| clean(text, true))
 }
 
+pub(crate) fn printable(text: &str) -> String {
+    display(text).unwrap_or_default()
+}
+
 fn clean(text: &str, strip_invisible: bool) -> Option<String> {
     let mut cleaned = String::with_capacity(text.len().min(MAX_TEXT_LEN));
     for symbol in text.trim().chars() {

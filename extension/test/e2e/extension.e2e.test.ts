@@ -1,18 +1,22 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { chromiumDriver, type Driver, type Frame, firefoxDriver, scratch, type Tab } from "./browsers.ts";
-import { BANK, CANARY, MAIL, PASSWORD, vaultBytes } from "./fixture.ts";
+import { chromiumDriver, type Driver, type Frame, firefoxDriver, LONG_HOST, scratch, type Tab } from "./browsers.ts";
+import { BANK, CANARY, CROWD, MAIL, PASSWORD, SSO, TEAM, vaultBytes } from "./fixture.ts";
 import { serve } from "./server.ts";
 
 const browsers = (process.env.BROWSERS ?? "chromium,firefox").split(",") as ("chromium" | "firefox")[];
 const dist = join(import.meta.dir, "../../dist");
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+const promptSettled = () => sleep(600);
 const server = serve();
+const otherServer = serve();
 const url = (host: string, path: string) => `http://${host}:${server.port}${path}`;
+const otherUrl = (host: string, path: string) => `http://${host}:${otherServer.port}${path}`;
 
 afterAll(() => {
   server.stop(true);
+  otherServer.stop(true);
 });
 
 async function until<T>(read: () => Promise<T>, ok: (value: T) => boolean, timeout = 10000): Promise<T> {
@@ -51,12 +55,45 @@ async function submitLogin(host: string, username: string, password: string): Pr
   await page.waitForSelector("#welcome");
   const prompt = await page.frame("save-prompt.html");
   await prompt.waitForSelector("#title");
+  await promptSettled();
   return { page, prompt };
 }
 
 const setValue = (tab: Frame, selector: string, value: string) =>
   tab.evaluate<void>(
     `(() => { const el = document.querySelector(${JSON.stringify(selector)}); el.value = ${JSON.stringify(value)}; el.dispatchEvent(new Event("input", { bubbles: true })); })()`,
+  );
+
+async function popupOn(page: Tab): Promise<Tab> {
+  const popup = await driver().extension("popup.html");
+  await popup.waitForSelector(".popup-row");
+  await page.front();
+  await popup.typeInto("[role=searchbox]", "x");
+  await popup.press("Backspace");
+  await until(
+    () => popup.evaluate<string>("document.querySelector('.group-head .ident, .empty .ident')?.textContent ?? ''"),
+    (site) => site !== "",
+  );
+  return popup;
+}
+
+const copyFrom = (popup: Frame, title: string, action: string) =>
+  popup.evaluate<{ line: string; fits: boolean; moved: number; note: string | null }>(
+    `(async () => {
+      navigator.clipboard.writeText = async () => undefined;
+      const row = [...document.querySelectorAll(".popup-row")].find((el) => el.querySelector(".row__title").textContent === ${JSON.stringify(title)});
+      const line = row.querySelector(".row__sub");
+      const top = row.getBoundingClientRect().top;
+      const flashed = new Promise((done) => new MutationObserver(done).observe(line, { attributes: true }));
+      row.querySelector(${JSON.stringify(`[aria-label="${action}"]`)}).click();
+      await flashed;
+      return {
+        line: line.textContent,
+        fits: line.scrollWidth <= line.clientWidth,
+        moved: row.getBoundingClientRect().top - top,
+        note: document.querySelector("#copy-note > span")?.textContent ?? null,
+      };
+    })()`,
   );
 
 async function unlock(page?: Tab): Promise<void> {
@@ -90,6 +127,10 @@ async function openInlineMenu(tab: Tab, selector: string): Promise<Frame> {
   await tab.mouseClick(field.right - 20, field.top + field.height / 2);
   const menu = await tab.frame("inline-menu.html");
   await menu.waitForSelector("main > *");
+  await until(
+    () => menu.evaluate<boolean>(`!document.getElementById("menu").hasAttribute("data-settling")`),
+    (ready) => ready,
+  );
   return menu;
 }
 
@@ -100,11 +141,11 @@ for (const name of browsers) {
 
     beforeAll(async () => {
       dir = scratch(name);
-      writeFileSync(join(dir, "vault.obsidian"), vaultBytes());
+      writeFileSync(join(dir, "vault.obsidian"), vaultBytes(Number(server.port)));
       writeFileSync(join(dir, "not-a-vault.txt"), "hello");
       driver = name === "chromium" ? await chromiumDriver(dir, join(dist, "chromium")) : await firefoxDriver(dir, join(dist, "firefox"));
       current = driver;
-    }, 60000);
+    }, 240000);
 
     afterAll(async () => {
       await driver?.close();
@@ -163,13 +204,32 @@ for (const name of browsers) {
       await page.close();
     });
 
+    test("locked: a vault that needs no Secret Key still blames the password alone", async () => {
+      const popup = await driver.extension("popup.html");
+      await popup.waitForSelector("#pw");
+      await popup.typeInto("#pw", "the wrong master password");
+      await popup.click("button[type=submit]");
+      await popup.waitForSelector(".field__error:not([hidden])");
+      expect(await popup.evaluate<string>("document.querySelector('.field__error').textContent")).toBe(
+        "That password did not unlock this vault.",
+      );
+      expect(await popup.evaluate<string>("document.body.innerText")).not.toContain("Secret Key");
+      expect(await popup.evaluate<string>("document.getElementById('pw').getAttribute('aria-invalid') ?? 'unset'")).toBe("true");
+      await popup.close();
+    });
+
     test("unlock in the popup lists the logins and the generator works", async () => {
       const popup = await driver.extension("popup.html");
       await popup.waitForSelector("#pw");
       await popup.typeInto("#pw", PASSWORD);
       await popup.press("Enter");
       await popup.waitForSelector(".popup-row", 20000);
-      expect(await tooltip(popup)).toBe("Obsidian (unlocked)");
+      expect(
+        await until(
+          () => tooltip(popup),
+          (text) => text === "Obsidian (unlocked)",
+        ),
+      ).toBe("Obsidian (unlocked)");
       const titles = await popup.evaluate<string[]>("[...document.querySelectorAll('.row__title')].map((el) => el.textContent)");
       expect(titles).toEqual(expect.arrayContaining([BANK.title, MAIL.title, "Private note"]));
       await popup.typeInto("input[role=searchbox]", "mail");
@@ -219,6 +279,27 @@ for (const name of browsers) {
       await popup.close();
     });
 
+    test("a field at the bottom of the viewport gets its inline menu fully in view, and it fills", async () => {
+      const page = await driver.open(url("bank.example", "/login"));
+      await page.evaluate<void>(
+        `(() => { const field = document.getElementById("u"); field.style.cssText = "position:fixed;left:40px;margin:0"; field.style.top = (innerHeight - 5 - field.offsetHeight) + "px"; })()`,
+      );
+      const menu = await openInlineMenu(page, "#u");
+      const menuHeight = await menu.evaluate<number>("innerHeight");
+      const inView = await page.evaluate<number>(
+        `(() => { let rows = 0; for (let y = 0; y < innerHeight; y++) if (document.elementsFromPoint(60, y + 0.5).some((el) => el.localName === "obsidian-menu")) rows++; return rows; })()`,
+      );
+      expect(menuHeight).toBeGreaterThan(40);
+      expect(inView).toBeGreaterThanOrEqual(menuHeight - 1);
+      await menu.click(".row");
+      const filled = await until(
+        () => values(page),
+        (value) => value.p !== "",
+      );
+      expect(filled).toEqual({ u: BANK.username, p: BANK.password });
+      await page.close();
+    });
+
     test("fill on this exact address only keeps a login off its other addresses", async () => {
       const setExact = async (on: boolean) => {
         const popup = await driver.extension("popup.html");
@@ -228,7 +309,7 @@ for (const name of browsers) {
         if ((await popup.evaluate<boolean>("document.getElementById('exact').checked")) !== on) await popup.click("#exact");
         await until(
           () => popup.evaluate<string>("document.getElementById('exact-desc').textContent"),
-          (text) => text === (on ? "Fills on bank.example only." : "Fills on any address at bank.example."),
+          (text) => text === (on ? `Fills on bank.example:${server.port} only.` : "Fills on any address at bank.example."),
         );
         expect(await popup.evaluate<boolean>("document.getElementById('exact').checked")).toBe(on);
         await popup.close();
@@ -241,6 +322,30 @@ for (const name of browsers) {
       expect(await (await openInlineMenu(same, "#u")).evaluate<string>("document.body.innerText")).toContain(BANK.title);
       await same.close();
       await setExact(false);
+    });
+
+    test("an exact address login on one port, the tab on another: the note names both ports", async () => {
+      const setup = await driver.extension("popup.html");
+      await setup.waitForSelector(".popup-row");
+      await clickText(setup, ".popup-row .row", BANK.title);
+      await setup.waitForSelector("#exact");
+      if (!(await setup.evaluate<boolean>("document.getElementById('exact').checked"))) await setup.click("#exact");
+      await setup.close();
+      const page = await driver.open(otherUrl("bank.example", "/login"));
+      const popup = await driver.extension("popup.html");
+      await popup.waitForSelector(".popup-row");
+      await page.front();
+      await clickText(popup, ".popup-row .row", BANK.title);
+      await popup.waitForSelector(".banner");
+      expect(await popup.evaluate<string>("document.querySelector('.banner').textContent")).toBe(
+        `Set to fill on bank.example:${server.port} only. This tab is bank.example:${otherServer.port}, so fill is off here; copying still works.`,
+      );
+      expect(await popup.evaluate<string>("document.getElementById('exact-desc').textContent")).toBe(
+        `Fills on bank.example:${server.port} only.`,
+      );
+      await popup.click("#exact");
+      await popup.close();
+      await page.close();
     });
 
     test("a new login made in the popup is saved, and Undo removes it", async () => {
@@ -281,6 +386,32 @@ for (const name of browsers) {
       await popup.close();
     });
 
+    test("a new login for an IP address is announced with the port it fills on", async () => {
+      const popup = await driver.extension("popup.html");
+      await popup.waitForSelector(".popup-row");
+      await clickText(popup, ".popup__foot .btn", "New login");
+      await popup.waitForSelector("#new-name");
+      await popup.typeInto("#new-name", "Local Login");
+      await popup.typeInto("#new-username", "pat@local.example");
+      await clickText(popup, ".input-box .btn", "Generate");
+      await until(
+        () => popup.evaluate<number>("document.getElementById('new-password').value.length"),
+        (length) => length === 20,
+      );
+      await setValue(popup, "#new-url", `http://127.0.0.1:${server.port}/login`);
+      await popup.click("button[type=submit]");
+      await popup.waitForSelector(".popup__notice");
+      expect(await popup.evaluate<string>("document.querySelector('.popup__notice').textContent")).toBe(
+        `Saved the login for 127.0.0.1:${server.port} to Personal. Undo`,
+      );
+      await popup.click(".popup__notice .link-btn");
+      await until(
+        () => popup.evaluate<string>("document.body.innerText"),
+        (text) => !text.includes("Local Login"),
+      );
+      await popup.close();
+    });
+
     test("a new login on an http page starts with that page's address, and the hint follows the field", async () => {
       const page = await driver.open(url("new.example", "/login"));
       const popup = await driver.extension("popup.html");
@@ -290,7 +421,7 @@ for (const name of browsers) {
       await popup.waitForSelector("#new-url");
       const hint = () =>
         popup.evaluate<string>("(() => { const el = document.getElementById('new-url-hint'); return el.hidden ? '' : el.textContent; })()");
-      expect(await popup.evaluate<string>("document.getElementById('new-url').value")).toBe("http://new.example");
+      expect(await popup.evaluate<string>("document.getElementById('new-url').value")).toBe(`http://new.example:${server.port}`);
       expect(await hint()).toBe("Fills on any address at new.example.");
       await setValue(popup, "#new-url", "https://login.bank.example");
       expect(await hint()).toBe("Fills on login.bank.example and any other address at bank.example.");
@@ -320,6 +451,125 @@ for (const name of browsers) {
       ).toContain("new.example");
       await popup.click(".popup__notice .link-btn");
       await popup.waitForSelector(".empty__title");
+      await popup.close();
+      await page.close();
+    });
+
+    test("a new login made in the popup on a non-default port fills on its own tab", async () => {
+      const page = await driver.open(url("127.0.0.1", "/login"));
+      const popup = await driver.extension("popup.html");
+      await popup.waitForSelector(".popup-row");
+      await page.front();
+      await clickText(popup, ".popup__foot .btn", "New login");
+      await popup.waitForSelector("#new-url");
+      expect(await popup.evaluate<string>("document.getElementById('new-url').value")).toBe(`http://127.0.0.1:${server.port}`);
+      await popup.typeInto("#new-username", "port@example.test");
+      await popup.typeInto("#new-password", "e2e-Port-pw-9!");
+      await popup.click("button[type=submit]");
+      await popup.waitForSelector(".popup__notice");
+      await popup.close();
+      const menu = await openInlineMenu(page, "#u");
+      expect(await menu.evaluate<string>("document.body.innerText")).toContain("port@example.test");
+      await menu.click(".row");
+      expect(
+        await until(
+          () => values(page),
+          (value) => value.p !== "",
+        ),
+      ).toEqual({ u: "port@example.test", p: "e2e-Port-pw-9!" });
+      await page.close();
+      const other = await driver.open(otherUrl("127.0.0.1", "/login"));
+      const detail = await driver.extension("popup.html");
+      await detail.waitForSelector(".popup-row");
+      await other.front();
+      await clickText(detail, ".popup-row .row", "port@example.test");
+      await detail.waitForSelector("#exact-desc");
+      expect(await detail.evaluate<number>("document.querySelectorAll('#exact, input[role=switch]').length")).toBe(0);
+      expect(await detail.evaluate<string>("document.getElementById('exact-desc').textContent")).toBe(
+        `Fills on 127.0.0.1:${server.port} only. A login for an IP address never fills on another address or port.`,
+      );
+      expect(await detail.evaluate<string>("document.querySelector('.banner').textContent")).toBe(
+        `Saved for 127.0.0.1:${server.port}. This tab is 127.0.0.1:${otherServer.port}, so fill is off here; copying still works.`,
+      );
+      await detail.close();
+      await other.close();
+    });
+
+    test("a login for an IP address names the tab's port on its row and on Fill", async () => {
+      const page = await driver.open(url("127.0.0.1", "/login"));
+      const popup = await popupOn(page);
+      expect(
+        await popup.evaluate<string>("document.querySelector('[aria-labelledby=g-Suggested-for-] .row').getAttribute('aria-label')"),
+      ).toEndWith(`, port@example.test, on 127.0.0.1:${server.port}`);
+      await popup.evaluate("document.querySelector('[aria-labelledby=g-Suggested-for-] [aria-label=\"Open details\"]').click()");
+      await popup.waitForSelector(".detail__top .btn__label");
+      expect(await popup.evaluate<string>("document.querySelector('.detail__top .btn__label').textContent")).toBe(
+        `Fill on 127.0.0.1:${server.port}`,
+      );
+      await popup.close();
+      await page.close();
+    });
+
+    test("copying a login for another site keeps the row line whole and docks a warning that names the site", async () => {
+      const page = await driver.open(url("bank.example", "/login"));
+      const popup = await popupOn(page);
+      expect(await copyFrom(popup, BANK.title, "Copy password")).toEqual({
+        line: "Password copied for 30 s",
+        fits: true,
+        moved: 0,
+        note: null,
+      });
+      expect(await copyFrom(popup, MAIL.title, "Copy password")).toEqual({
+        line: "Password copied for 30 s",
+        fits: true,
+        moved: 0,
+        note: "This login is for mail.example, not this site. Check where you paste it.",
+      });
+      expect(
+        await popup.evaluate<boolean>(
+          "(() => { const note = document.getElementById('copy-note'); return note.scrollWidth <= note.clientWidth && note.getBoundingClientRect().bottom <= document.querySelector('.popup__foot').getBoundingClientRect().top; })()",
+        ),
+      ).toBe(true);
+      expect((await copyFrom(popup, TEAM[0].title, "Copy username")).note).toBe(
+        "This login is for team.example, not this site. Check where you paste it.",
+      );
+      expect(await popup.evaluate<number>("document.querySelectorAll('#copy-note').length")).toBe(1);
+      await sleep(600);
+      await popup.click("#copy-note button");
+      expect(await popup.evaluate<number>("document.querySelectorAll('#copy-note').length")).toBe(0);
+      await popup.close();
+      await page.close();
+    });
+
+    test("a login saved for https, the tab on http: the note and the copy warning say the scheme decides", async () => {
+      const page = await driver.open(url("bank.example", "/login"));
+      const popup = await popupOn(page);
+      await clickText(popup, ".popup__foot .btn", "New login");
+      await popup.waitForSelector("#new-name");
+      await setValue(popup, "#new-name", "Secure Bank");
+      await popup.typeInto("#new-username", "sam@bank.example");
+      await popup.typeInto("#new-password", "e2e-Secure-pw-19!");
+      await setValue(popup, "#new-url", `https://bank.example:${server.port}/login`);
+      await popup.click("button[type=submit]");
+      await popup.waitForSelector(".popup__notice");
+      expect((await copyFrom(popup, "Secure Bank", "Copy password")).note).toBe(
+        "This login is for a secure address (https). This tab is not secure (http). Check where you paste it.",
+      );
+      await clickText(popup, ".popup-row .row", "Secure Bank");
+      await popup.waitForSelector(".detail__top .banner");
+      expect(await popup.evaluate<string>("document.querySelector('.detail__top .banner').textContent")).toBe(
+        "Saved for a secure address (https). This tab is not secure (http), so fill is off here; copying still works.",
+      );
+      expect(
+        await popup.evaluate<string[]>("[...document.querySelectorAll('.detail__top .banner strong.ident')].map((el) => el.textContent)"),
+      ).toEqual(["https", "http"]);
+      await popup.click("button[aria-label='Back to list']");
+      await popup.waitForSelector(".popup__notice .link-btn");
+      await popup.click(".popup__notice .link-btn");
+      await until(
+        () => popup.evaluate<string>("document.body.innerText"),
+        (text) => !text.includes("Secure Bank"),
+      );
       await popup.close();
       await page.close();
     });
@@ -408,6 +658,26 @@ for (const name of browsers) {
       await page.close();
     });
 
+    test("a sandboxed document on a saved host gets no marker, no menu and no fill", async () => {
+      const page = await driver.open(url("bank.example", "/sandbox"));
+      await page.waitForSelector("#u");
+      expect(await page.evaluate<string>("self.origin")).toBe("null");
+      const field = await rect(page, "#p");
+      await page.mouseClick(field.x, field.y);
+      await sleep(1000);
+      expect(await page.evaluate<number>("document.querySelectorAll('obsidian-marker, obsidian-menu').length")).toBe(0);
+      const popup = await driver.extension("popup.html");
+      await popup.waitForSelector(".popup-row");
+      await page.front();
+      const filled = await popup.evaluate<boolean>(
+        `(async () => { const list = await chrome.runtime.sendMessage({ kind: "popup:list", query: "", vault: null }); const item = list.items.find((entry) => entry.title === ${JSON.stringify(BANK.title)}); return chrome.runtime.sendMessage({ kind: "popup:fill", vault: item.vault, id: item.id }); })()`,
+      );
+      expect(filled).toBe(false);
+      expect(await values(page)).toEqual({ u: "", p: "" });
+      await popup.close();
+      await page.close();
+    });
+
     test("a new-password field offers a generated password and fills both fields", async () => {
       const page = await driver.open(url("new.example", "/signup"));
       const menu = await openInlineMenu(page, "#p");
@@ -434,8 +704,11 @@ for (const name of browsers) {
       await page.waitForSelector("#welcome");
       const prompt = await page.frame("save-prompt.html");
       await prompt.waitForSelector("#name");
+      await promptSettled();
       expect(await prompt.evaluate<string>("document.getElementById('title').textContent")).toBe("Save this login?");
       expect(await prompt.evaluate<string>("document.body.innerText")).not.toContain("e2e-New-pw-3!not-real");
+      expect(await prompt.evaluate<string>("document.getElementById('username').value")).toBe("nina@new.example");
+      expect(await prompt.evaluate<boolean>("document.getElementById('username-hint') === null")).toBe(true);
       await prompt.click("button[type=submit]");
       await until(
         () => prompt.evaluate<string>("document.getElementById('title')?.textContent ?? ''"),
@@ -449,6 +722,30 @@ for (const name of browsers) {
       await again.close();
     });
 
+    test("the prompt refuses a press while html can move it, and counts one after it settles again", async () => {
+      const { page, prompt } = await submitLogin("new.example", "wren@new.example", "e2e-Wren-pw-21!not-real");
+      await prompt.waitForSelector(".link-btn");
+      expect(await title(prompt)).toBe("Update saved password?");
+      await page.evaluate(`document.documentElement.style.willChange = "transform"`);
+      await prompt.click(".link-btn");
+      await prompt.waitForSelector("#refused[role=alert]", 5000);
+      expect(await title(prompt)).toBe("Update saved password?");
+      await page.evaluate(`document.documentElement.style.willChange = ""`);
+      await prompt.click(".link-btn");
+      await sleep(300);
+      expect(await title(prompt)).toBe("Update saved password?");
+      await promptSettled();
+      await prompt.click(".link-btn");
+      expect(
+        await until(
+          () => title(prompt),
+          (text) => text === "Save this login?",
+        ),
+      ).toBe("Save this login?");
+      await clickText(prompt, ".inpage__actions .btn", "Not now");
+      await page.close();
+    });
+
     test("submitting a changed password offers an update that replaces it", async () => {
       const page = await driver.open(url("mail.example", "/login"));
       await page.typeInto("#u", MAIL.username);
@@ -458,6 +755,7 @@ for (const name of browsers) {
       const prompt = await page.frame("save-prompt.html");
       await prompt.waitForSelector("button[type=submit]");
       expect(await prompt.evaluate<string>("document.getElementById('title').textContent")).toBe("Update saved password?");
+      await promptSettled();
       await prompt.click("button[type=submit]");
       await until(
         () => prompt.evaluate<string>("document.getElementById('title')?.textContent ?? ''"),
@@ -475,6 +773,364 @@ for (const name of browsers) {
         ),
       ).toEqual({ u: MAIL.username, p: "e2e-Mail-changed-4!" });
       await again.close();
+    });
+
+    test("a typed password that is already saved gets no prompt, whatever username the page set", async () => {
+      for (const planted of [MAIL.username, "page@evil.test", ""]) {
+        const page = await driver.open(url("mail.example", "/login"));
+        await setValue(page, "#u", planted);
+        await page.typeInto("#p", "e2e-Mail-changed-4!");
+        await page.click("#go");
+        await page.waitForSelector("#welcome");
+        await sleep(1500);
+        expect(
+          await page.frame("save-prompt.html", 500).then(
+            () => true,
+            () => false,
+          ),
+        ).toBe(false);
+        await page.close();
+      }
+    });
+
+    test("one saved login and a different typed password ask to update it, whatever username the page set", async () => {
+      for (const planted of [MAIL.username, "page@evil.test", ""]) {
+        const page = await driver.open(url("mail.example", "/login"));
+        await setValue(page, "#u", planted);
+        await page.typeInto("#p", "e2e-Mail-other-15!");
+        await page.click("#go");
+        await page.waitForSelector("#welcome");
+        const prompt = await page.frame("save-prompt.html");
+        await prompt.waitForSelector("button[type=submit]");
+        expect(await title(prompt)).toBe("Update saved password?");
+        expect(await prompt.evaluate<string>("document.querySelector('.row__sub').textContent")).toBe(MAIL.username);
+        expect(await prompt.evaluate<number>("document.querySelectorAll('input[type=radio]').length")).toBe(0);
+        await page.close();
+      }
+    });
+
+    test("several saved logins ask which one to update, with none chosen", async () => {
+      const page = await driver.open(url("team.example", "/login"));
+      await setValue(page, "#u", TEAM[1].username);
+      await page.typeInto("#p", "e2e-Team-new-16!");
+      await page.click("#go");
+      await page.waitForSelector("#welcome");
+      const prompt = await page.frame("save-prompt.html");
+      await prompt.waitForSelector("input[type=radio]");
+      await promptSettled();
+      expect(await title(prompt)).toBe("Update saved password?");
+      expect(
+        (await prompt.evaluate<string[]>("[...document.querySelectorAll('label.option .ident')].map((el) => el.textContent)")).sort(),
+      ).toEqual(TEAM.map((member) => member.username).sort());
+      expect(await prompt.evaluate<string>("document.querySelector('legend').textContent")).toBe("Choose the login to update");
+      expect(await prompt.evaluate<number>("document.querySelectorAll('input[type=radio]:checked').length")).toBe(0);
+      expect(await prompt.evaluate<string>("document.querySelector('legend').id")).toBe("choice");
+      expect(await prompt.evaluate<string>("document.querySelector('button[type=submit]').getAttribute('aria-disabled')")).toBe("true");
+      expect(await prompt.evaluate<string>("document.querySelector('button[type=submit]').getAttribute('aria-describedby')")).toBe(
+        "choice",
+      );
+      expect(await prompt.evaluate<boolean>("document.querySelector('button[type=submit]').disabled")).toBe(false);
+      await clickText(prompt, "label.option", TEAM[0].username);
+      expect(await prompt.evaluate<boolean>("document.querySelector('button[type=submit]').hasAttribute('aria-disabled')")).toBe(false);
+      expect(await prompt.evaluate<boolean>("document.querySelector('button[type=submit]').hasAttribute('aria-describedby')")).toBe(false);
+      await prompt.click("button[type=submit]");
+      expect(
+        await until(
+          () => title(prompt),
+          (text) => text === "Saved",
+        ),
+      ).toBe("Saved");
+      await page.close();
+
+      for (const [member, password] of [
+        [TEAM[0], "e2e-Team-new-16!"],
+        [TEAM[1], TEAM[1].password],
+      ] as const) {
+        const again = await driver.open(url("team.example", "/login"));
+        const menu = await openInlineMenu(again, "#u");
+        await menu.evaluate(
+          `[...document.querySelectorAll(".row")].find((row) => row.textContent.includes(${JSON.stringify(member.username)})).id = "pick"`,
+        );
+        await menu.click("#pick");
+        expect(
+          await until(
+            () => values(again),
+            (value) => value.p !== "",
+          ),
+        ).toEqual({ u: member.username, p: password });
+        await again.close();
+      }
+    });
+
+    test("a mouse press on Update with no login chosen draws the focus ring on the first login", async () => {
+      const page = await driver.open(url("team.example", "/login"));
+      await setValue(page, "#u", TEAM[1].username);
+      await page.typeInto("#p", "e2e-Team-new-21!");
+      await page.click("#go");
+      await page.waitForSelector("#welcome");
+      const prompt = await page.frame("save-prompt.html");
+      await prompt.waitForSelector("input[type=radio]");
+      await promptSettled();
+      const box = await prompt.evaluate<{ x: number; y: number; w: number; h: number }>(
+        `(() => { const r = document.querySelector("button[type=submit]").getBoundingClientRect(); return { x: r.x, y: r.y, w: r.width, h: r.height }; })()`,
+      );
+      const left = await page.evaluate<number>("innerWidth - 332");
+      await page.mouseClick(left + box.x + box.w / 2, 12 + box.y + box.h / 2);
+      await sleep(400);
+      expect(await title(prompt)).toBe("Update saved password?");
+      expect(await prompt.evaluate<boolean>("document.activeElement === document.querySelector('input[type=radio]')")).toBe(true);
+      expect(await prompt.evaluate<number>("document.querySelectorAll('input[type=radio]:checked').length")).toBe(0);
+      const ring = await prompt.evaluate<{ style: string; width: string }>(
+        `(() => { const s = getComputedStyle(document.querySelector("input[type=radio]")); return { style: s.outlineStyle, width: s.outlineWidth }; })()`,
+      );
+      expect(ring).toEqual({ style: "solid", width: "2px" });
+      await page.close();
+    });
+
+    test("a press on Update with no login chosen changes nothing and moves focus to the first login", async () => {
+      const page = await driver.open(url("team.example", "/login"));
+      await setValue(page, "#u", TEAM[1].username);
+      await page.typeInto("#p", "e2e-Team-new-19!");
+      await page.click("#go");
+      await page.waitForSelector("#welcome");
+      const prompt = await page.frame("save-prompt.html");
+      await prompt.waitForSelector("input[type=radio]");
+      await prompt.evaluate("document.querySelector('button[type=submit]').click()");
+      await sleep(500);
+      expect(await title(prompt)).toBe("Update saved password?");
+      expect(await prompt.evaluate<boolean>("document.activeElement === document.querySelector('input[type=radio]')")).toBe(true);
+      expect(await prompt.evaluate<number>("document.querySelectorAll('input[type=radio]:checked').length")).toBe(0);
+      await page.close();
+
+      for (const [member, password] of [
+        [TEAM[0], "e2e-Team-new-16!"],
+        [TEAM[1], TEAM[1].password],
+      ] as const) {
+        const again = await driver.open(url("team.example", "/login"));
+        const menu = await openInlineMenu(again, "#u");
+        await menu.evaluate(
+          `[...document.querySelectorAll(".row")].find((row) => row.textContent.includes(${JSON.stringify(member.username)})).id = "pick"`,
+        );
+        await menu.click("#pick");
+        expect(
+          await until(
+            () => values(again),
+            (value) => value.p !== "",
+          ),
+        ).toEqual({ u: member.username, p: password });
+        await again.close();
+      }
+    });
+
+    async function crowdPrompt(): Promise<{ page: Tab; prompt: Frame }> {
+      const page = await driver.open(url("crowd.example", "/login"));
+      await setValue(page, "#u", CROWD[1].username);
+      await page.typeInto("#p", "e2e-Crowd-new-18!");
+      await page.click("#go");
+      await page.waitForSelector("#welcome");
+      const prompt = await page.frame("save-prompt.html");
+      await prompt.waitForSelector("input[type=radio]");
+      await sleep(500);
+      return { page, prompt };
+    }
+
+    test("five saved logins scroll the prompt body, never the prompt frame", async () => {
+      const { page, prompt } = await crowdPrompt();
+      expect(await prompt.evaluate<number>("document.querySelectorAll('input[type=radio]').length")).toBe(CROWD.length);
+      expect(await prompt.evaluate<number>("document.documentElement.scrollHeight - innerHeight")).toBe(0);
+      expect(
+        await prompt.evaluate<boolean>(
+          "(() => { const b = document.querySelector('.inpage__body'); return b.scrollHeight > b.clientHeight; })()",
+        ),
+      ).toBe(true);
+      await page.close();
+    });
+
+    test("a long name and username in the several-logins list wrap instead of scrolling sideways", async () => {
+      const { page, prompt } = await crowdPrompt();
+      expect(await prompt.evaluate<string>("document.body.innerText")).toContain(CROWD[0].username);
+      expect(
+        await prompt.evaluate<number>(
+          "(() => { const b = document.querySelector('.inpage__body'); return b.scrollWidth - b.clientWidth; })()",
+        ),
+      ).toBe(0);
+      await page.close();
+    });
+
+    test("a new login keeps only the username typed in the prompt, never one the page set", async () => {
+      const page = await driver.open(url("save.example", "/login"));
+      await setValue(page, "#u", "planted@evil.test");
+      await page.typeInto("#p", "e2e-Save-pw-17!");
+      await page.click("#go");
+      await page.waitForSelector("#welcome");
+      const prompt = await page.frame("save-prompt.html");
+      await prompt.waitForSelector("#username");
+      await promptSettled();
+      expect(await title(prompt)).toBe("Save this login?");
+      expect(await prompt.evaluate<string>("document.getElementById('username').value")).toBe("");
+      const hint = () =>
+        prompt.evaluate<string>(
+          "document.getElementById(document.getElementById('username').getAttribute('aria-describedby'))?.textContent ?? ''",
+        );
+      expect(await hint()).toBe("Obsidian only reads a username you type or paste on the page. Add it here to save it.");
+      await setValue(prompt, "#username", "  sam@save.example ");
+      expect(await hint()).toBe("Obsidian only reads a username you type or paste on the page. Add it here to save it.");
+      await prompt.click("button[type=submit]");
+      expect(
+        await until(
+          () => title(prompt),
+          (text) => text === "Saved",
+        ),
+      ).toBe("Saved");
+      await page.close();
+
+      const again = await driver.open(url("save.example", "/login"));
+      const menu = await openInlineMenu(again, "#u");
+      expect(await menu.evaluate<string>("document.body.innerText")).not.toContain("planted@evil.test");
+      await menu.click(".row");
+      expect(
+        await until(
+          () => values(again),
+          (value) => value.p !== "",
+        ),
+      ).toEqual({ u: "sam@save.example", p: "e2e-Save-pw-17!" });
+      await again.close();
+    });
+
+    test("only the prompt frame can turn Update into Save, once, by the capture's ID and with the captured values", async () => {
+      const page = await driver.open(url("save.example", "/login"));
+      await page.typeInto("#u", "x@save.example");
+      await page.typeInto("#p", "e2e-Cond-pw-18!");
+      await page.click("#go");
+      await page.waitForSelector("#welcome");
+      const prompt = await page.frame("save-prompt.html");
+      await prompt.waitForSelector(".link-btn");
+      expect(await title(prompt)).toBe("Update saved password?");
+      const token = new URL(prompt.url()).hash.slice(1);
+      const asNew = (frame: Frame, key: string, extra: object = {}) =>
+        frame.evaluate<unknown>(`chrome.runtime.sendMessage(${JSON.stringify({ kind: "prompt:as-new", token: key, ...extra })})`);
+
+      expect(await page.evaluate<string>("typeof globalThis.chrome?.runtime?.sendMessage")).toBe("undefined");
+
+      const other = await driver.extension("settings.html");
+      expect(await asNew(other, token)).not.toBe(true);
+      await other.close();
+      await sleep(300);
+      expect(await title(prompt)).toBe("Update saved password?");
+
+      await page.evaluate(
+        `(() => { const f = document.createElement("iframe"); f.src = ${JSON.stringify(`${prompt.url().split("#")[0]}?forged#${token}`)}; document.body.append(f); })()`,
+      );
+      const forged = await page.frame("save-prompt.html?forged");
+      await sleep(500);
+      expect(await forged.evaluate<number>("document.getElementById('prompt').childElementCount")).toBe(0);
+      expect(await asNew(forged, token)).not.toBe(true);
+      await sleep(300);
+      expect(await title(prompt)).toBe("Update saved password?");
+
+      await prompt.evaluate("document.querySelector('.link-btn').click()");
+      await sleep(500);
+      expect(await title(prompt)).toBe("Update saved password?");
+
+      expect(await asNew(prompt, token, { username: "planted@evil.test", password: "planted-pw" })).toBe(true);
+      expect(
+        await until(
+          () => title(prompt),
+          (text) => text === "Save this login?",
+        ),
+      ).toBe("Save this login?");
+      expect(await prompt.evaluate<string>("document.getElementById('username').value")).toBe("x@save.example");
+      await prompt.click("[aria-label='Show password']");
+      expect(await prompt.evaluate<string>("document.getElementById('secret-password').textContent")).toBe("e2e-Cond-pw-18!");
+      expect(await asNew(prompt, token)).not.toBe(true);
+      expect(await title(prompt)).toBe("Save this login?");
+      await clickText(prompt, ".inpage__actions .btn", "Not now");
+      await page.close();
+
+      const next = await driver.open(url("save.example", "/login"));
+      await next.typeInto("#u", "y@save.example");
+      await next.typeInto("#p", "e2e-Cond-pw-20!");
+      await next.click("#go");
+      await next.waitForSelector("#welcome");
+      const fresh = await next.frame("save-prompt.html");
+      await fresh.waitForSelector(".link-btn");
+      expect(await asNew(fresh, token)).not.toBe(true);
+      await sleep(300);
+      expect(await title(fresh)).toBe("Update saved password?");
+      await next.close();
+    });
+
+    test("a second account gets Save through the link, and the saved login keeps its password", async () => {
+      const page = await driver.open(url("save.example", "/login"));
+      await page.typeInto("#u", "second@save.example");
+      await page.typeInto("#p", "e2e-Second-pw-19!");
+      await page.click("#go");
+      await page.waitForSelector("#welcome");
+      const prompt = await page.frame("save-prompt.html");
+      await prompt.waitForSelector(".link-btn");
+      await promptSettled();
+      expect(await title(prompt)).toBe("Update saved password?");
+      expect(await prompt.evaluate<string>("document.querySelector('.link-btn').textContent")).toBe("Save as a new login instead");
+      await prompt.click(".link-btn");
+      expect(
+        await until(
+          () => title(prompt),
+          (text) => text === "Save this login?",
+        ),
+      ).toBe("Save this login?");
+      expect(await prompt.evaluate<string>("document.getElementById('username').value")).toBe("second@save.example");
+      expect(await prompt.evaluate<string>("document.activeElement?.id ?? ''")).toBe("title");
+      await prompt.click("button[type=submit]");
+      expect(
+        await until(
+          () => title(prompt),
+          (text) => text === "Saved",
+        ),
+      ).toBe("Saved");
+      await page.close();
+
+      const again = await driver.open(url("save.example", "/login"));
+      const menu = await openInlineMenu(again, "#u");
+      const text = await menu.evaluate<string>("document.body.innerText");
+      expect(text).toContain("sam@save.example");
+      expect(text).toContain("second@save.example");
+      await menu.evaluate(`[...document.querySelectorAll(".row")].find((row) => row.textContent.includes("sam@save.example")).id = "pick"`);
+      await menu.click("#pick");
+      expect(
+        await until(
+          () => values(again),
+          (value) => value.p !== "",
+        ),
+      ).toEqual({ u: "sam@save.example", p: "e2e-Save-pw-17!" });
+      await again.close();
+    });
+
+    test("More options on a very long site name stays inside the prompt and shows the whole name", async () => {
+      const { page, prompt } = await submitLogin(LONG_HOST, "lena@long.example", "e2e-Long-pw-18!");
+      await prompt.evaluate("document.querySelector('[aria-label=\"More options\"]').click()");
+      await prompt.waitForSelector(".menu__item");
+      const menu = await prompt.evaluate<{
+        left: number;
+        right: number;
+        frame: number;
+        scroll: number;
+        client: number;
+        label: string;
+        whole: boolean;
+      }>(
+        `(() => {
+          const menu = document.querySelector(".menu");
+          const box = menu.getBoundingClientRect();
+          const label = menu.querySelector(".menu__text span");
+          return { left: box.left, right: box.right, frame: innerWidth, scroll: menu.scrollWidth, client: menu.clientWidth, label: label.textContent, whole: label.clientWidth > 0 && label.scrollWidth <= label.clientWidth };
+        })()`,
+      );
+      expect(menu.label).toBe(`Never ask on ${LONG_HOST}`);
+      expect(menu.whole).toBe(true);
+      expect(menu.left).toBeGreaterThanOrEqual(8);
+      expect(menu.right).toBeLessThanOrEqual(menu.frame - 8);
+      expect(menu.scroll).toBe(menu.client);
+      await page.close();
     });
 
     test("never asking on a site stops its prompts, with Undo in the prompt and Ask again in Settings", async () => {
@@ -579,15 +1235,26 @@ for (const name of browsers) {
       await page.close();
     });
 
-    test("unlock saves only the waiting login the popup named, and leaves a changed password to the update prompt", async () => {
+    test("unlock writes nothing: each waiting login becomes its page's save or update prompt", async () => {
       const gone = await submitLogin("new.example", "gone@new.example", "e2e-Gone-pw-10!");
       expect(await title(gone.prompt)).toBe("Unlock to save this login");
       await gone.page.close();
       const other = await submitLogin("evil.test", "olive@evil.test", "e2e-Other-pw-11!");
       expect(await title(other.prompt)).toBe("Unlock to save this login");
-      const fresh = await submitLogin("bank.example", "carol@bank.example", "e2e-Waiting-pw-8!");
+      const fresh = await submitLogin("bank-example.test", "carol@bank-example.test", "e2e-Waiting-pw-8!");
       expect(await title(fresh.prompt)).toBe("Unlock to save this login");
       await unlock(fresh.page);
+      expect(
+        await until(
+          () => title(fresh.prompt),
+          (text) => text === "Save this login?",
+        ),
+      ).toBe("Save this login?");
+      const popup = await driver.extension("popup.html");
+      await popup.waitForSelector(".popup-row", 20000);
+      expect(await popup.evaluate<string>("document.body.innerText")).not.toContain("carol@bank-example.test");
+      await popup.close();
+      await fresh.prompt.click("button[type=submit]");
       expect(
         await until(
           () => title(fresh.prompt),
@@ -595,7 +1262,7 @@ for (const name of browsers) {
         ),
       ).toBe("Saved");
       expect(await fresh.prompt.evaluate<string>("document.querySelector('.inpage__body p').textContent")).toBe(
-        "bank.example saved to Personal.",
+        "bank-example.test saved to Personal.",
       );
       expect(
         await until(
@@ -636,6 +1303,102 @@ for (const name of browsers) {
         ),
       ).toEqual({ u: MAIL.username, p: "e2e-Mail-changed-4!" });
       await again.close();
+    });
+
+    async function unlockFromPopupWith(page: Tab): Promise<{ text: string; strong: string[]; classes: string; role: string }> {
+      const popup = await driver.extension("popup.html");
+      await popup.waitForSelector("#pw");
+      await page.front();
+      await popup.typeInto("#pw", PASSWORD);
+      await popup.press("Enter");
+      await popup.waitForSelector(".popup__notice", 20000);
+      const notice = {
+        text: await popup.evaluate<string>("document.querySelector('.popup__notice').textContent"),
+        strong: await popup.evaluate<string[]>(
+          "[...document.querySelectorAll('.popup__notice strong')].map((el) => el.className + ':' + el.textContent)",
+        ),
+        classes: await popup.evaluate<string>("document.querySelector('.popup__notice').className"),
+        role: await popup.evaluate<string>("document.querySelector('.popup__notice').getAttribute('role')"),
+      };
+      await popup.close();
+      return notice;
+    }
+
+    test("unlocking with a changed password and several saved logins names the site, not a login", async () => {
+      await lockNow();
+      const waiting = await submitLogin("team.example", TEAM[1].username, "e2e-Team-waiting-21!");
+      expect(await title(waiting.prompt)).toBe("Unlock to save this login");
+      const notice = await unlockFromPopupWith(waiting.page);
+      expect(notice.classes).toBe("banner status--info popup__notice");
+      expect(notice.role).toBe("status");
+      expect(notice.strong).toEqual(["ident:team.example"]);
+      expect(notice.text).toBe(
+        "The password you just used on team.example is different from each saved login. Nothing was changed. The page now asks which one to update.",
+      );
+      await waiting.page.close();
+    });
+
+    test("unlocking with a changed password and one saved login still names that login", async () => {
+      await lockNow();
+      const waiting = await submitLogin("mail.example", MAIL.username, "e2e-Mail-waiting-22!");
+      expect(await title(waiting.prompt)).toBe("Unlock to save this login");
+      const notice = await unlockFromPopupWith(waiting.page);
+      expect(notice.classes).toBe("banner status--info popup__notice");
+      expect(notice.role).toBe("status");
+      expect(notice.text).toBe(
+        "Example Mail is already saved with a different password. Nothing was changed. The page now asks whether to update it.",
+      );
+      await waiting.page.close();
+    });
+
+    test("going back to the login page shows the waiting prompt again, never an empty frame", async () => {
+      const { page, prompt } = await submitLogin("sso.example", "back@sso.example", "e2e-Back-pw-20!");
+      expect(await title(prompt)).toBe("Save this login?");
+      await page.back();
+      await page.waitForSelector("#go");
+      expect(
+        await until(
+          async () => title(await page.frame("save-prompt.html")).catch(() => ""),
+          (text) => text === "Save this login?",
+        ),
+      ).toBe("Save this login?");
+      await page.close();
+    });
+
+    test("a saved login without a password still gets a save prompt, and unlock works with it waiting", async () => {
+      const unlocked = await submitLogin("sso.example", SSO.username, "e2e-Sso-pw-14!");
+      expect(await title(unlocked.prompt)).toBe("Save this login?");
+      await unlocked.page.close();
+
+      await lockNow();
+      const waiting = await submitLogin("sso.example", SSO.username, "e2e-Sso-pw-15!");
+      expect(await title(waiting.prompt)).toBe("Unlock to save this login");
+      await unlock(waiting.page);
+      expect(
+        await until(
+          () => title(waiting.prompt),
+          (text) => text === "Save this login?",
+        ),
+      ).toBe("Save this login?");
+      await waiting.page.close();
+    });
+
+    test("after unlocking, an already-saved typed login leaves Already saved in the prompt", async () => {
+      await lockNow();
+      const waiting = await submitLogin("save.example", "sam@save.example", "e2e-Save-pw-17!");
+      expect(await title(waiting.prompt)).toBe("Unlock to save this login");
+      await unlock(waiting.page);
+      expect(
+        await until(
+          () => title(waiting.prompt),
+          (text) => text === "Already saved",
+        ),
+      ).toBe("Already saved");
+      expect(await waiting.prompt.evaluate<string>("document.querySelector('.inpage__body p').textContent")).toBe(
+        "save.example is already saved with this password. Nothing was changed.",
+      );
+      expect(await waiting.prompt.evaluate<string>("document.body.innerText")).not.toContain("e2e-Save-pw-17!");
+      await waiting.page.close();
     });
 
     test("settings are read-only while locked, and removing the vault clears it", async () => {

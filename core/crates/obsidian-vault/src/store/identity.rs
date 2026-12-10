@@ -84,7 +84,7 @@ pub(crate) fn seal_password_identity(
                 .map_err(|_| VaultError::InvalidField)?,
         ),
         nonce: ByteArray::new(*nonce.as_bytes()),
-        suite: Suite::One.id(),
+        suite: Suite::Two.id(),
     }))
 }
 
@@ -162,7 +162,7 @@ mod tests {
         )
         .unwrap();
         json!({
-            "description": "Password identity slot: deterministic CBOR {v, ct, nonce, suite}; ct is XChaCha20-Poly1305 of the device signing seed || device encryption (X25519) seed under HKDF-SHA-256(password key, \"obsidian/v1/password-identity\"); aad is the deterministic CBOR map {v, kind: \"password-identity\", label: \"obsidian/v1/password-identity\", store, suite, device}, apart from every key-wrap aad. The password key is the Argon2id output of the master password slot, so the identity never sits under the User Key",
+            "description": "Password identity slot: deterministic CBOR {v, ct, nonce, suite}; ct is XChaCha20-Poly1305 of the device signing seed || device encryption (X-Wing) seed under HKDF-SHA-256(password key, \"obsidian/v1/password-identity\"); aad is the deterministic CBOR map {v, kind: \"password-identity\", label: \"obsidian/v1/password-identity\", store, suite, device}, apart from every key-wrap aad. The password key is the Argon2id output of the master password slot, so the identity never sits under the User Key",
             "confirmed_by": "aad and slot structure rebuilt by the standard library in spec/tools/check_vectors.py; both public keys from their seeds checked with the Python cryptography package; ciphertext produced by the Rust core only",
             "password_key_hex": hex::encode([0x70u8; KEY_LEN]),
             "signing_seed_hex": hex::encode([0x71u8; KEY_LEN]),

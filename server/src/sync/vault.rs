@@ -10,7 +10,7 @@ use obsidian_sync::{
     MAX_COMMIT_BATCH, MAX_COMMIT_REQUEST_LEN, MAX_RECORDS_PER_VAULT, SnapshotPageResponse,
     VaultHead,
 };
-use obsidian_vault::relay::{CommitWrite, RelayError, RelayRegistry};
+use obsidian_vault::relay::{CommitWrite, RelayError};
 use obsidian_vault::{ItemId, VaultId};
 
 use super::error::SyncFailure;
@@ -21,10 +21,12 @@ use super::receipt::{
 use crate::AppState;
 use crate::audit::Event;
 use crate::state::{now_ms, timestamp};
-use crate::store::sync::{self as db, StoredHead, VaultState, int};
+use crate::store::begin_read;
+use crate::store::sync::{self as db, StoredHead, VaultState, encode_counters, int};
 
 const RESPONSE_SLACK: usize = 32 * 1024;
 const RECORD_OVERHEAD: u64 = 96;
+const COMMIT_OVERHEAD: u64 = 16;
 
 pub async fn heads(
     State(state): State<AppState>,
@@ -36,11 +38,11 @@ pub async fn heads(
         return Err(SyncFailure::invalid());
     }
     require_empty(&body)?;
-    let mut tx = state.db.begin().await?;
+    let mut tx = begin_read(&state.db).await?;
     let registry = db::registry_head(&mut *tx, principal.account).await?;
-    let stored = db::vault_heads(&mut *tx, principal.account).await?;
+    let stored = db::vault_heads(&mut tx, principal.account).await?;
     tx.commit().await?;
-    let vaults = receipt_heads(principal.device, &stored)?;
+    let vaults = receipt_heads(principal.device, &stored);
     let receipt = sign_for(&state, &principal, registry, &stored)?;
     let body = HeadsResponse {
         registry: HeadRef {
@@ -108,10 +110,10 @@ pub async fn read(
     require_empty(&body)?;
     let vault = vault_id(&vault)?;
     let mode = read_mode(query.as_deref())?;
-    let mut tx = state.db.begin().await?;
+    let mut tx = begin_read(&state.db).await?;
     let head = live_head(&mut tx, principal.account, vault).await?;
     let registry = db::registry_head(&mut *tx, principal.account).await?;
-    let heads = db::vault_heads(&mut *tx, principal.account).await?;
+    let heads = db::vault_heads(&mut tx, principal.account).await?;
     let receipt = sign_for(&state, &principal, registry, &heads)?;
     let budget = budget(&receipt);
     let response = match mode {
@@ -123,7 +125,10 @@ pub async fn read(
             let records =
                 db::changed_records_size(&mut *tx, principal.account, vault, after).await?;
             if count > MAX_COMMIT_BATCH as u64
-                || size.saturating_add(records).saturating_add(count * 16) > budget
+                || size
+                    .saturating_add(records)
+                    .saturating_add(count * COMMIT_OVERHEAD)
+                    > budget
             {
                 return Err(SyncFailure::too_large());
             }
@@ -135,17 +140,16 @@ pub async fn read(
             }
         }
         ReadMode::History(after) => {
-            let mut used = 0u64;
-            let mut commits = Vec::new();
-            for commit in
-                db::commits(&mut *tx, principal.account, vault, after, MAX_COMMIT_BATCH).await?
-            {
-                used = used.saturating_add(commit.len() as u64 + 16);
-                if used > budget {
-                    break;
-                }
-                commits.push(commit);
-            }
+            let commits = db::commit_page_within_budget(
+                &mut tx,
+                principal.account,
+                vault,
+                after,
+                MAX_COMMIT_BATCH,
+                budget,
+                COMMIT_OVERHEAD,
+            )
+            .await?;
             if commits.is_empty() {
                 return Err(SyncFailure::too_large());
             }
@@ -186,38 +190,34 @@ pub async fn snapshot(
     require_empty(&body)?;
     let vault = vault_id(&vault)?;
     let page = page_token(query.as_deref())?;
-    let mut tx = state.db.begin().await?;
+    if !state.snapshot_limiter.allow(principal.account.to_vec()) {
+        return Err(SyncFailure::rate_limited());
+    }
+    let mut tx = begin_read(&state.db).await?;
     let head = live_head(&mut tx, principal.account, vault).await?;
     if page.is_some_and(|(hash, _)| hash != head.hash) {
         return Err(SyncFailure::head_moved(head.seq, head.hash));
     }
     let registry = db::registry_head(&mut *tx, principal.account).await?;
-    let heads = db::vault_heads(&mut *tx, principal.account).await?;
+    let heads = db::vault_heads(&mut tx, principal.account).await?;
     let receipt = sign_for(&state, &principal, registry, &heads)?;
     let budget = budget(&receipt).saturating_sub(head.commit.len() as u64);
-    let rows = db::record_page(
-        &mut *tx,
+    let page = db::record_page_within_budget(
+        &mut tx,
         principal.account,
         vault,
         page.map(|(_, item)| item),
         MAX_RECORDS_PER_VAULT + 1,
+        budget,
+        RECORD_OVERHEAD,
     )
     .await?;
     tx.commit().await?;
-    let total = rows.len();
-    let mut used = 0u64;
-    let mut records = Vec::new();
-    for (record, size) in rows {
-        used = used.saturating_add(size + RECORD_OVERHEAD);
-        if used > budget {
-            break;
-        }
-        records.push(record);
-    }
-    if records.is_empty() && total > 0 {
+    let records: Vec<_> = page.records.into_iter().map(|(record, _)| record).collect();
+    if records.is_empty() && page.has_more {
         return Err(SyncFailure::too_large());
     }
-    let next_page = (records.len() < total).then(|| {
+    let next_page = page.has_more.then(|| {
         let last = records.last().map_or([0; 16], |record| record.item.0);
         format!(
             "{}.{}",
@@ -257,10 +257,15 @@ pub async fn write(
     if request.upload.is_some() {
         return Err(SyncFailure::unsupported());
     }
+    state
+        .registry_cache
+        .warm(&state.db, principal.account)
+        .await?;
     let mut ledger = state.ledger().await?;
-    let entries =
-        db::registry_entries(&mut *ledger.tx, principal.account, None, usize::MAX).await?;
-    let mut registry = RelayRegistry::from_stored(&entries).map_err(|_| SyncFailure::internal())?;
+    let mut registry = state
+        .registry_cache
+        .current(&mut ledger.tx, principal.account)
+        .await?;
     let registry_before = registry.head();
     if !request.registry.is_empty() {
         match registry.add_vault(vault, &request.registry) {
@@ -328,23 +333,35 @@ pub async fn write(
         .iter()
         .filter_map(|record| sizes.get(&record.item))
         .sum();
+    let registry_added = db::append_entries(
+        &mut ledger.tx,
+        principal.account,
+        registry_before.0 + 1,
+        &request.registry,
+        false,
+    )
+    .await?;
     if !db::charge(
         &mut *ledger.tx,
         principal.account,
-        int(added) - int(removed),
+        int(added.saturating_add(registry_added)) - int(removed),
     )
     .await?
     {
         return Err(SyncFailure::quota_exceeded());
     }
-    for (seq, entry) in (registry_before.0 + 1..).zip(&request.registry) {
-        db::insert_entry(&mut *ledger.tx, principal.account, seq, entry).await?;
-    }
     if !request.registry.is_empty() {
-        db::set_registry_head(&mut *ledger.tx, principal.account, registry.head()).await?;
+        db::set_registry_state(
+            &mut *ledger.tx,
+            principal.account,
+            registry.head(),
+            registry.recovery(),
+        )
+        .await?;
     }
     let last = accepted.commits.last().ok_or_else(SyncFailure::internal)?;
     let position = (last.seq, last.hash);
+    let counters = encode_counters(&last.bytes);
     match &head {
         Some(head) => {
             if !db::move_head(
@@ -353,6 +370,7 @@ pub async fn write(
                 vault,
                 (head.seq, head.hash),
                 position,
+                counters,
             )
             .await?
             {
@@ -365,6 +383,7 @@ pub async fn write(
                 principal.account,
                 vault,
                 position,
+                counters,
                 timestamp(),
             )
             .await?;
@@ -392,7 +411,7 @@ pub async fn write(
         .await?;
     }
     let registry_head = db::registry_head(&mut *ledger.tx, principal.account).await?;
-    let heads = db::vault_heads(&mut *ledger.tx, principal.account).await?;
+    let heads = db::vault_heads(&mut ledger.tx, principal.account).await?;
     let receipt = sign_for(&state, &principal, registry_head, &heads)?;
     ledger
         .append(
@@ -402,6 +421,7 @@ pub async fn write(
         )
         .await?;
     ledger.commit().await?;
+    state.registry_cache.store(principal.account, &registry);
     let body = CommitWriteResponse { receipt }.to_cbor()?;
     Ok(cbor(
         if head.is_some() {

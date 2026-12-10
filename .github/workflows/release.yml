@@ -11,13 +11,29 @@ concurrency:
 
 env:
   TRIVY_VERSION: 0.76.2
+  TRIVY_SHA256: bc0fc726e017b8927a62b2d3531d7a84ee01769daf5c99ed866dced54089fdbf
   SYFT_VERSION: 1.57.2
+  SYFT_SHA256: ad92bd3ec1b94a3df01d4d0aec199afa9c42b72e86da436ff5f837914d32706b
   COSIGN_VERSION: 3.1.6
-  SEMANTIC_RELEASE_PACKAGES: semantic-release@26.0.1 @semantic-release/exec@7.1.0 @semantic-release/git@11.0.1 @semantic-release/github@12.0.11 conventional-changelog-conventionalcommits@10.4.1 git-cliff@2.14.2
 
 jobs:
+  guard:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Require a protected ref
+        run: |
+          set -eu
+          if [ "$REF_PROTECTED" = "true" ]; then
+            exit 0
+          fi
+          printf 'release refused: %s is not a protected branch, so build, sign and release would be skipped and the run would still report success. Protect the branch (and require the shipyard check on it) before releasing.\n' "$GITHUB_REF" >&2
+          exit 1
+        env:
+          REF_PROTECTED: ${{ github.ref_protected }}
+
   build:
-    if: github.ref_protected
+    needs: guard
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
@@ -41,12 +57,10 @@ jobs:
           cd "$RUNNER_TEMP"
           base="https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VERSION}"
           curl -fsSLO "$base/trivy_${TRIVY_VERSION}_Linux-64bit.tar.gz"
-          curl -fsSLO "$base/trivy_${TRIVY_VERSION}_checksums.txt"
-          grep " trivy_${TRIVY_VERSION}_Linux-64bit.tar.gz\$" "trivy_${TRIVY_VERSION}_checksums.txt" | sha256sum -c -
+          echo "$TRIVY_SHA256  trivy_${TRIVY_VERSION}_Linux-64bit.tar.gz" | sha256sum -c -
           base="https://github.com/anchore/syft/releases/download/v${SYFT_VERSION}"
           curl -fsSLO "$base/syft_${SYFT_VERSION}_linux_amd64.tar.gz"
-          curl -fsSLO "$base/syft_${SYFT_VERSION}_checksums.txt"
-          grep " syft_${SYFT_VERSION}_linux_amd64.tar.gz\$" "syft_${SYFT_VERSION}_checksums.txt" | sha256sum -c -
+          echo "$SYFT_SHA256  syft_${SYFT_VERSION}_linux_amd64.tar.gz" | sha256sum -c -
           tar -xzf "trivy_${TRIVY_VERSION}_Linux-64bit.tar.gz" trivy
           tar -xzf "syft_${SYFT_VERSION}_linux_amd64.tar.gz" syft
           install -D -m 0755 trivy "$RUNNER_TEMP/bin/trivy"
@@ -113,16 +127,16 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: lts/*
+          node-version: 26.14.0
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: dist-signed
           path: dist
+      - name: Install release tools from the lockfile
+        run: |
+          npm ci --prefix .github/node --ignore-scripts --no-audit --no-fund
+          echo "$GITHUB_WORKSPACE/.github/node/node_modules/.bin" >> "$GITHUB_PATH"
       - name: Publish release
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          set -eu
-          pkgs=""
-          for p in $SEMANTIC_RELEASE_PACKAGES; do pkgs="$pkgs -p $p"; done
-          npx --yes $pkgs semantic-release
+        run: semantic-release

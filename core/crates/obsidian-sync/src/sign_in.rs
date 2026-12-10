@@ -186,7 +186,7 @@ impl SignIn {
             &self.identity,
             obsidian_vault::DeviceId(*qr.pairing_id()),
             qr.dsk_pub(),
-            qr.dek_pub(),
+            qr.dek_pub().clone(),
         )?;
         let body = RegistryAppendRequest {
             deleted: Vec::new(),

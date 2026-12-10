@@ -60,11 +60,18 @@ pub async fn append(
     }
     require_cbor(&headers)?;
     let request = RegistryAppendRequest::from_cbor(&body)?;
+    let removal = RelayRegistry::removes(&request.entries)?;
+    state
+        .registry_cache
+        .warm(&state.db, principal.account)
+        .await?;
     let mut ledger = state.ledger().await?;
-    let stored = db::registry_entries(&mut *ledger.tx, principal.account, None, usize::MAX).await?;
-    let mut registry = RelayRegistry::from_stored(&stored).map_err(|_| SyncFailure::internal())?;
+    let mut registry = state
+        .registry_cache
+        .current(&mut ledger.tx, principal.account)
+        .await?;
     let before = registry.head();
-    let stored_heads = db::vault_heads(&mut *ledger.tx, principal.account).await?;
+    let stored_heads = db::vault_head_commits(&mut *ledger.tx, principal.account).await?;
     let pins: Vec<&[u8]> = stored_heads
         .iter()
         .map(|head| head.commit.as_slice())
@@ -75,14 +82,6 @@ pub async fn append(
             return Err(SyncFailure::head_moved(before.0, before.1));
         }
         Err(error) => return Err(error.into()),
-    }
-    for (seq, entry) in (before.0 + 1..).zip(&request.entries) {
-        db::insert_entry(&mut *ledger.tx, principal.account, seq, entry).await?;
-    }
-    let head = registry.head();
-    db::set_registry_head(&mut *ledger.tx, principal.account, head).await?;
-    for device in registry.devices() {
-        db::upsert_device(&mut *ledger.tx, principal.account, &device).await?;
     }
     let kept: BTreeSet<_> = registry.vaults().collect();
     let removed: Vec<_> = stored_heads
@@ -104,12 +103,44 @@ pub async fn append(
             return Err(SyncFailure::head_moved(head.seq, head.hash));
         }
     }
+    let mut released = 0u64;
     for vault in db::vault_ids(&mut *ledger.tx, principal.account).await? {
         if !kept.contains(&vault) {
             db::mark_deleted(&mut *ledger.tx, principal.account, vault, timestamp()).await?;
+            released = released.saturating_add(
+                db::release_vault_data(&mut ledger.tx, principal.account, vault).await?,
+            );
         }
     }
-    let heads = db::vault_heads(&mut *ledger.tx, principal.account).await?;
+    let added = db::append_entries(
+        &mut ledger.tx,
+        principal.account,
+        before.0 + 1,
+        &request.entries,
+        removal,
+    )
+    .await?;
+    if !db::charge(
+        &mut *ledger.tx,
+        principal.account,
+        db::int(added) - db::int(released),
+    )
+    .await?
+    {
+        return Err(SyncFailure::quota_exceeded());
+    }
+    let head = registry.head();
+    db::set_registry_state(
+        &mut *ledger.tx,
+        principal.account,
+        head,
+        registry.recovery(),
+    )
+    .await?;
+    for device in registry.devices() {
+        db::upsert_device(&mut *ledger.tx, principal.account, &device).await?;
+    }
+    let heads = db::vault_heads(&mut ledger.tx, principal.account).await?;
     ledger
         .append(
             Event::SyncRegistryAppended,
@@ -119,6 +150,7 @@ pub async fn append(
         .await?;
     let receipt = sign_for(&state, &principal, head, &heads)?;
     ledger.commit().await?;
+    state.registry_cache.store(principal.account, &registry);
     let body = RegistryAppendResponse { receipt }.to_cbor()?;
     Ok(cbor(StatusCode::OK, body))
 }

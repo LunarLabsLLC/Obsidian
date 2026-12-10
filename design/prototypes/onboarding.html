@@ -12,6 +12,7 @@
 <script src="shared/icons.js"></script>
 <script src="shared/kit.js"></script>
 <script src="shared/demo-data.js"></script>
+<script src="shared/recovery.js"></script>
 </head>
 <body data-proto="Sign-up in an app or the extension" data-states="account:1 Create account,policy:1 Password below policy,local:1 Vault on this device only,kit:2 Recovery kit,kit-saved:2 Recovery kit saved,kit-back:2 Going back from a saved kit,kit-qr:2 Recovery kit with a scannable code,confirm:3 Confirm kit,not-registered:3 Server did not register the account,theme:4 Theme,theme-system:4 Theme matching the system,import:5 Import,preview:5 Import preview">
 <div class="proto-root flow">
@@ -61,65 +62,9 @@
       </div>
     </form>
 
-    <div class="flow__col flow__col--split" data-when="kit kit-saved kit-back kit-qr">
-      <div class="stack stack--24">
-        <div class="flow__head">
-          <h1 class="t-display">Save your recovery kit</h1>
-          <p>The kit holds two keys made on this device. The server never receives either of them.</p>
-        </div>
-        <ul class="def-list">
-          <li><i data-icon="item.passkey"></i><div><strong>Secret Key</strong><span>Needed once, together with your master password, when you sign in on a new device.</span></div></li>
-          <li><i data-icon="item.recovery-codes"></i><div><strong>Recovery Key</strong><span>Recovers your account by itself if you forget your master password. Keep it where only you can reach it.</span></div></li>
-        </ul>
-        <div class="banner status--warning">
-          <i data-icon="status.warning"></i>
-          <span>If you forget your password and have neither this kit nor a signed-in device, nobody can restore your account: not Scala Studios, and not the person who runs your server. Obsidian staff will never ask for your Recovery Key.</span>
-        </div>
-        <div class="stack stack--8">
-          <div class="cluster">
-            <button type="button" class="btn btn--primary" id="download"><i data-icon="action.download"></i>Save kit</button>
-            <button type="button" class="btn" id="print"><i data-icon="action.print"></i>Print</button>
-          </div>
-          <p id="kit-saved" role="status"></p>
-          <p class="field__error" id="kit-error" hidden role="alert"><i data-icon="status.danger" data-size="14"></i><span>Save or print the kit before you continue.</span></p>
-        </div>
-        <div class="cluster">
-          <button type="button" class="btn" id="kit-leave">Back</button>
-          <button type="button" class="btn" id="kit-next">I saved it, continue</button>
-        </div>
-      </div>
-      <figure class="kit-sheet" aria-label="Recovery kit preview">
-        <div class="kit-sheet__head"><i data-mark="20"></i>Obsidian recovery kit</div>
-        <dl>
-          <div><dt>Account</dt><dd class="ident">mara.demo@example.com</dd></div>
-          <div><dt>Server</dt><dd class="ident">https://vault.example.org</dd></div>
-          <div><dt>Secret Key</dt><dd class="key key--secret" id="kit-secret"></dd></div>
-          <div><dt>Recovery Key</dt><dd class="key" id="kit-recovery"></dd></div>
-        </dl>
-        <div class="kit-sheet__qr" data-when="kit-qr"><span id="kit-qr"></span><span>Scan this code with the Obsidian app on a new device instead of typing the Secret Key.</span></div>
-      </figure>
-    </div>
+    <div class="flow__col flow__col--split" data-when="kit kit-saved kit-back kit-qr" id="kit"></div>
 
-    <form class="flow__col" data-when="confirm not-registered" id="confirm" novalidate>
-      <div class="flow__head">
-        <h1 class="t-display">Check your kit</h1>
-        <p>Open the kit you saved and enter the last four characters of the Recovery Key. This confirms the copy is readable.</p>
-      </div>
-      <div class="field">
-        <label class="field__label" for="tail">Last four characters of the Recovery Key</label>
-        <input class="input key-input" id="tail" type="text" maxlength="4" autocomplete="off" spellcheck="false" autocapitalize="characters" aria-describedby="tail-error" style="max-width:120px">
-        <p class="field__error" id="tail-error" hidden role="alert"><i data-icon="status.danger" data-size="14"></i><span>That does not match your Recovery Key. Check the last group in your kit.</span></p>
-      </div>
-      <div class="banner status--danger" data-when="not-registered" role="alert">
-        <i data-icon="status.danger"></i>
-        <span><strong>The server did not register your account.</strong> vault.example.org could not be reached. Your vault is ready on this device. Try again, or continue on this device and connect to the server later in Settings › Security.</span>
-      </div>
-      <div class="cluster">
-        <button type="button" class="btn" data-when="confirm" data-go="kit-saved">Show the kit again</button>
-        <button type="button" class="btn" data-when="not-registered" data-go="theme">Continue on this device</button>
-        <button type="submit" class="btn btn--primary" id="confirm-submit">Confirm</button>
-      </div>
-    </form>
+    <form class="flow__col" data-when="confirm not-registered" id="confirm" novalidate></form>
 
     <div class="flow__col flow__col--picker" data-when="theme theme-system">
       <div class="flow__head">
@@ -193,16 +138,39 @@ document.addEventListener('DOMContentLoaded', () => {
     document.querySelector('main [data-when]:not([hidden]) h1').focus();
   };
 
+  const notRegistered = h('div', { class: 'banner status--danger', role: 'alert' }, icon('status.danger'),
+    h('span', null, h('strong', { text: 'The server did not register your account.' }), ' vault.example.org could not be reached. Your vault is ready on this device. Try again, or continue on this device and connect to the server later in Settings › Security.'));
+  const showKit = h('button', { type: 'button', class: 'btn', onclick: () => go('kit-saved'), text: 'Show the kit again' });
+  const stayLocal = h('button', { type: 'button', class: 'btn', onclick: () => go('theme'), text: 'Continue on this device' });
+
+  const kit = Recovery.kitStep($('kit'), {
+    ...Recovery.SIGNUP.kit,
+    kit: { account: DEMO.account.email, server: 'https://' + DEMO.account.server, secretKey: DEMO.secretKey, recoveryKey: DEMO.recoveryKey },
+    back: 'Back',
+    onSaved: text => { savedAs = text; Kit.setState('kit-saved'); },
+    onNext: () => go('confirm'),
+    onBack: () => (kitSaved() ? Kit.setState('kit-back') : go('account'))
+  });
+
+  const check = Recovery.checkStep($('confirm'), {
+    ...Recovery.SIGNUP.check,
+    expected: () => DEMO.recoveryKey.slice(-4),
+    notice: notRegistered,
+    actions: [showKit, stayLocal],
+    onConfirmed: () => go('theme')
+  });
+
   Kit.onState(state => {
     const step = STEP[state] || state;
     const at = ORDER.indexOf(step);
     if (state === 'theme-system') Kit.setAppearance({ mode: 'system' }, false);
     if (state === 'local') $('server').value = $('email').value = '';
-    if (state === 'not-registered') $('tail').value = DEMO.recoveryKey.slice(-4);
-    $('confirm-submit').textContent = state === 'not-registered' ? 'Try again' : 'Confirm';
-    $('download').classList.toggle('btn--primary', !kitSaved());
-    $('kit-next').classList.toggle('btn--primary', kitSaved());
-    $('kit-saved').replaceChildren(...(kitSaved() ? [Kit.status('success', savedAs)] : []));
+    if (state === 'not-registered') check.input.value = DEMO.recoveryKey.slice(-4);
+    check.submit.textContent = state === 'not-registered' ? 'Try again' : 'Confirm';
+    notRegistered.hidden = stayLocal.hidden = state !== 'not-registered';
+    showKit.hidden = state !== 'confirm';
+    kit.qr.hidden = state !== 'kit-qr';
+    kit.setSaved(kitSaved() ? savedAs : null);
     if (state === 'kit-back') leaveKit();
     $('steps').replaceChildren(
       h('span', { text: `Step ${at + 1} of ${ORDER.length} · ${NAMES[step]}` }),
@@ -211,13 +179,6 @@ document.addEventListener('DOMContentLoaded', () => {
 
   for (const heading of document.querySelectorAll('main h1')) heading.tabIndex = -1;
   for (const button of document.querySelectorAll('[data-go]')) button.addEventListener('click', () => go(button.dataset.go));
-
-  const groups = key => key.split('-').map(group => h('span', { text: group }));
-  const secret = DEMO.secretKey.split('-').map((group, index, all) => h('span', { text: index < all.length - 1 ? group + '-' : group }));
-  secret.splice(5, 0, h('span'));
-  $('kit-secret').append(...secret);
-  $('kit-recovery').append(...groups(DEMO.recoveryKey));
-  $('kit-qr').append(Kit.fakeQr());
 
   const score = length => length < 10 ? 1 : length < 14 ? 2 : length < 20 ? 3 : 4;
   const policyError = value => value.length < 12 ? 'Use at least 12 characters.' : score(value.length) < 3 ? 'This password is rated Fair. Make it longer or add another unrelated word until it is rated Good.' : '';
@@ -251,33 +212,6 @@ document.addEventListener('DOMContentLoaded', () => {
     } else {
       $('repeat-password').removeAttribute('aria-invalid');
       go('kit');
-    }
-  });
-
-  const saved = text => {
-    savedAs = text;
-    $('kit-error').hidden = true;
-    Kit.setState('kit-saved');
-  };
-  $('download').addEventListener('click', () => saved('Saved as obsidian-recovery-kit.txt'));
-  $('print').addEventListener('click', () => saved('Sent to the printer'));
-  $('kit-leave').addEventListener('click', () => (kitSaved() ? Kit.setState('kit-back') : go('account')));
-  $('kit-next').addEventListener('click', () => {
-    if (kitSaved()) return go('confirm');
-    $('kit-error').hidden = false;
-    $('download').focus();
-  });
-
-  $('confirm').addEventListener('submit', event => {
-    event.preventDefault();
-    const ok = $('tail').value.trim().toUpperCase().replace(/O/g, '0') === DEMO.recoveryKey.slice(-4);
-    $('tail-error').hidden = ok;
-    if (ok) {
-      $('tail').removeAttribute('aria-invalid');
-      go('theme');
-    } else {
-      $('tail').setAttribute('aria-invalid', 'true');
-      $('tail').select();
     }
   });
 

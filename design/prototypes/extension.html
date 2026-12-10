@@ -12,7 +12,7 @@
 <script src="shared/icons-open.js"></script>
 <script src="shared/kit.js"></script>
 </head>
-<body data-proto="Browser extension" data-states="inline:Inline menu,inline-locked:Inline menu · locked,inline-none:Inline menu · no saved login,new-password:Inline menu · new password,save:Save prompt,update:Update prompt,save-locked:Save prompt · locked,save-expired:Save prompt · unlock window ended,save-never:Save prompt · never ask on this site,popup:Popup,popup-subdomain:Popup · another address on the same site,popup-no-vault:Popup · no vault in this browser,popup-locked:Popup · locked,popup-locked-save:Popup · locked with a login waiting,popup-saved-unlock:Popup · saved after unlock,popup-update-unlock:Popup · unlocked with an update waiting,popup-never-site:Popup · save prompts off for this site,popup-new-login:Popup · new login,popup-search:Popup · search,popup-no-results:Popup · no results,popup-no-match:Popup · no login for site,popup-detail:Popup · item detail,popup-mismatch:Popup · item for another site,popup-generator:Popup · generator">
+<body data-proto="Browser extension" data-states="inline:Inline menu,inline-locked:Inline menu · locked,inline-none:Inline menu · no saved login,new-password:Inline menu · new password,save:Save prompt,update:Update prompt,save-locked:Save prompt · locked,save-expired:Save prompt · unlock window ended,save-never:Save prompt · never ask on this site,popup:Popup,popup-subdomain:Popup · another address on the same site,popup-no-vault:Popup · no vault in this browser,popup-locked:Popup · locked,popup-locked-save:Popup · locked with a login waiting,popup-locked-no-key:Popup · Secret Key not in this browser,popup-locked-refused:Popup · unlock refused with a Secret Key kept,popup-saved-unlock:Popup · saved after unlock,popup-update-unlock:Popup · unlocked with an update waiting,popup-never-site:Popup · save prompts off for this site,popup-new-login:Popup · new login,popup-search:Popup · search,popup-no-results:Popup · no results,popup-no-match:Popup · no login for site,popup-detail:Popup · item detail,popup-mismatch:Popup · item for another site,popup-generator:Popup · generator">
 <div class="proto-root browser">
   <div class="browser__chrome" role="region" aria-label="Sample browser toolbar">
     <span aria-hidden="true"><i data-icon="chevron.left"></i></span>
@@ -73,6 +73,8 @@ document.addEventListener('DOMContentLoaded', () => {
     'popup-subdomain': { popup: 'subdomain' },
     popup: { popup: 'suggestions' },
     'popup-locked': { popup: 'locked', locked: true },
+    'popup-locked-no-key': { popup: 'locked-no-key', locked: true },
+    'popup-locked-refused': { popup: 'locked-refused', locked: true },
     'popup-search': { popup: 'search' },
     'popup-no-results': { popup: 'no-results' },
     'popup-no-match': { popup: 'no-match', site: 'docs' },

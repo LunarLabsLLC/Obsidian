@@ -337,6 +337,12 @@ select.input {
 
 .input-box .icon-btn { width: calc(var(--density-control-height) - 8px); height: calc(var(--density-control-height) - 8px); border-radius: var(--radius-sm); }
 .input-box .btn { height: calc(var(--density-control-height) - 8px); padding: 0 var(--space-8); border-radius: var(--radius-sm); }
+.key-input { font: var(--type-secret); letter-spacing: 1px; text-transform: uppercase; }
+.key-box { padding-left: var(--space-12); }
+.key-box__prefix { flex: none; color: var(--color-text-secondary); font: var(--type-secret); letter-spacing: 1px; }
+@media (max-width: 480px) {
+  .key-box .key-input, .key-box__prefix { font: var(--type-code); letter-spacing: 0; }
+}
 
 .field { display: flex; flex-direction: column; gap: var(--space-4); min-width: 0; }
 .field__label { font: var(--type-label); color: var(--color-text-secondary); }
@@ -434,6 +440,7 @@ select.input {
 .option:has(> .stack) { align-items: flex-start; padding: var(--space-4) 0; }
 .option:has(> .stack) > input { margin-top: 2px; }
 .option:has(> input:disabled) > .stack > :first-child { color: var(--color-text-secondary); }
+.option__sub { display: flex; flex-direction: column; gap: var(--space-4); margin: 0 0 var(--space-8) var(--space-24); }
 
 .page { display: flex; flex-direction: column; gap: var(--space-16); max-width: 720px; margin-inline: auto; padding: var(--space-32) var(--space-32) var(--space-48); }
 .page__head { display: flex; flex-direction: column; gap: var(--space-4); }
@@ -650,7 +657,7 @@ select.input {
 
 .menu {
   min-width: 208px;
-  max-width: 320px;
+  max-width: min(320px, calc(100vw - var(--space-16)));
   max-height: min(520px, calc(100vh - 16px));
   padding: var(--space-4);
   overflow-y: auto;
@@ -675,7 +682,7 @@ select.input {
 .menu__item[aria-disabled="true"] > .icon { color: inherit; }
 .menu__item--danger,
 .menu__item--danger > .icon { color: var(--color-status-danger-fg); }
-.menu__text { display: flex; flex-direction: column; flex: 1; min-width: 0; }
+.menu__text { display: flex; flex-direction: column; flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .menu__hint { font: var(--type-label); font-weight: var(--font-weight-regular); color: var(--color-text-secondary); white-space: normal; }
 .menu__check { visibility: hidden; color: var(--color-text-primary); }
 .menu__item[aria-checked="true"] .menu__check { visibility: visible; }

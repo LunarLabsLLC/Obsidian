@@ -1,5 +1,5 @@
 import { expect, type Page, test } from '@playwright/test';
-import { installFakeBackend, MASTER_PASSWORD } from './fake-backend';
+import { FAKE_KIT, installFakeBackend, MASTER_PASSWORD } from './fake-backend';
 
 const SECRET = 'Tidal-Gravel-Orbit-52';
 
@@ -13,7 +13,7 @@ const calls = (page: Page, cmd: string) =>
   );
 
 test('unlock, add a login, copy its password and lock', async ({ page }) => {
-  await page.addInitScript(installFakeBackend, { password: MASTER_PASSWORD });
+  await page.addInitScript(installFakeBackend, { password: MASTER_PASSWORD, ...FAKE_KIT });
   await page.goto('/');
 
   await expect(page.getByRole('heading', { name: 'Unlock Obsidian' })).toBeVisible();
@@ -46,4 +46,36 @@ test('unlock, add a login, copy its password and lock', async ({ page }) => {
   await page.getByRole('button', { name: 'Lock', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'Unlock Obsidian' })).toBeVisible();
   await expect(page.getByText('Example Mail')).toHaveCount(0);
+});
+
+test('the import review screen names the entries and columns that are left out', async ({ page }) => {
+  await page.addInitScript(installFakeBackend, {
+    password: MASTER_PASSWORD,
+    ...FAKE_KIT,
+    importPreview: {
+      file: 'bitwarden.json',
+      format: 'Bitwarden JSON',
+      needsPassword: false,
+      kinds: [{ kind: 'login', count: 1, withCode: 0 }],
+      total: 1,
+      duplicates: 0,
+      skipped: [
+        { title: 'Office door', reason: 'item type 6 is not supported' },
+        { title: null, reason: 'larger than an item can be' }
+      ],
+      ignoredColumns: ['loyalty_points'],
+      warnings: 0
+    }
+  });
+  await page.goto('/');
+  await page.getByRole('textbox', { name: 'Master password' }).fill(MASTER_PASSWORD);
+  await page.getByRole('button', { name: 'Unlock' }).click();
+  await page.getByRole('button', { name: 'Import items' }).click();
+  await page.getByRole('button', { name: 'Bitwarden' }).click();
+
+  await expect(page.getByRole('heading', { name: 'Review the import' })).toBeVisible();
+  await expect(page.getByText('2 entries are not imported')).toBeVisible();
+  await expect(page.getByText('Office door (item type 6 is not supported)')).toBeVisible();
+  await expect(page.getByText('untitled entry (larger than an item can be)')).toBeVisible();
+  await expect(page.getByText('1 column in this file is not imported: loyalty_points.')).toBeVisible();
 });

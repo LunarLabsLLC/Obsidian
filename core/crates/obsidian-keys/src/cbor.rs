@@ -27,10 +27,27 @@ pub(crate) fn check_header(version: u64, suite: u64) -> Result<(), KeyError> {
     if version != crate::FORMAT_VERSION {
         return Err(KeyError::UnsupportedVersion);
     }
-    if obsidian_crypto::Suite::from_id(suite).is_none() {
+    if !known_suite(suite) {
         return Err(KeyError::UnsupportedSuite);
     }
     Ok(())
+}
+
+#[cfg(test)]
+pub(crate) const TEST_SUITE: u64 = 0x7e57;
+
+fn known_suite(id: u64) -> bool {
+    #[cfg(test)]
+    if id == TEST_SUITE {
+        return true;
+    }
+    obsidian_crypto::Suite::from_id(id).is_some()
+}
+
+pub(crate) fn check_signature_algorithm(id: u64) -> Result<(), KeyError> {
+    obsidian_crypto::SignatureAlgorithm::from_id(id)
+        .map(|_| ())
+        .ok_or(KeyError::UnsupportedSuite)
 }
 
 pub(crate) fn labelled(label: &str, body: &[u8]) -> Vec<u8> {

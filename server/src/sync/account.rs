@@ -79,13 +79,16 @@ pub async fn create(
                     id: account,
                     owner: principal.account,
                     head,
+                    recovery: registry.recovery(),
                     quota: state.default_quota_bytes,
                     created_at: timestamp(),
                 },
             )
             .await?;
-            for (seq, entry) in (0..).zip(&request.entries) {
-                db::insert_entry(&mut *ledger.tx, account, seq, entry).await?;
+            let added =
+                db::append_entries(&mut ledger.tx, account, 0, &request.entries, false).await?;
+            if !db::charge(&mut *ledger.tx, account, db::int(added)).await? {
+                return Err(SyncFailure::quota_exceeded());
             }
             for device in registry.devices() {
                 db::upsert_device(&mut *ledger.tx, account, &device).await?;
@@ -101,6 +104,7 @@ pub async fn create(
         }
     };
     ledger.commit().await?;
+    state.registry_cache.store(account, &registry);
     let receipt = sign(&state, account, signer.0, random_bytes()?, head, Vec::new())?;
     let body = AccountCreateResponse { receipt }.to_cbor()?;
     Ok(cbor(

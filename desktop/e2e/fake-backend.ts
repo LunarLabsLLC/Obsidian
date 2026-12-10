@@ -1,19 +1,36 @@
 export const MASTER_PASSWORD = ['lantern', 'quartz', 'meadow', 'otter', '41'].join('-');
 
+export const ACCOUNT_ID = '3f9a1c0e5b7d42a8961e0c4d7fb25a13';
+
+export const SECRET_KEY = 'DEM0-N0TR-EA1K-EYEX-AMP1-E000-0000-0007';
+
+export const FAKE_KIT = { accountId: ACCOUNT_ID, secretKey: SECRET_KEY };
+
 export interface FakeOptions {
   password: string;
+  accountId: string;
+  secretKey: string;
   exists?: boolean;
   server?: string | null;
+  account?: string | null;
   email?: string | null;
   protection?: 'password-only' | 'keystore';
   unlocked?: boolean;
+  kitPending?: boolean;
   unsynced?: number | null;
   register?: 'ok' | 'unreachable';
+  importPreview?: unknown;
+  stuckSignOuts?: number;
+  exportFails?: boolean;
   items?: { kind: string; title: string; fields: { name: string; kind: string; value: string }[] }[];
 }
 
 export function installFakeBackend(options: FakeOptions) {
+  const recoveryKey = 'DEM0-REC0-VERY-KEY0-N0TR-EA1E-XAMP-1E00-0000-0000-0000-0000-0007';
+  const kitCreated = 1_764_633_600;
   const masterPassword = options.password;
+  const accountId = options.accountId;
+  const key = options.secretKey;
   type Field = { name: string; kind: string; value: string };
   type Item = {
     handle: number;
@@ -38,7 +55,11 @@ export function installFakeBackend(options: FakeOptions) {
   let exists = options.exists ?? true;
   let server = options.server ?? null;
   let email = options.email ?? null;
-  let pendingKit: { server: string | null; email: string | null } | null = null;
+  let account = options.account ?? (options.exists === false ? null : accountId);
+  let pendingKit: { server: string | null; email: string | null; created: number } | null = options.kitPending
+    ? { server: options.server ?? null, email: options.email ?? null, created: kitCreated }
+    : null;
+  let stuckSignOuts = options.stuckSignOuts ?? 0;
   let next = 1;
   for (const seed of options.items ?? []) {
     items.push({
@@ -86,6 +107,7 @@ export function installFakeBackend(options: FakeOptions) {
     status: () => ({
       exists,
       unlocked,
+      account,
       email,
       server,
       protection: options.protection ?? 'keystore',
@@ -94,19 +116,37 @@ export function installFakeBackend(options: FakeOptions) {
     create_account: args => {
       exists = true;
       unlocked = true;
-      pendingKit = { server: (args.server as string | null) ?? null, email: (args.email as string | null) ?? null };
+      account = accountId;
+      pendingKit = {
+        server: (args.server as string | null) ?? null,
+        email: (args.email as string | null) ?? null,
+        created: now()
+      };
       return {
-        account: 'demo',
-        secretKey: 'S1-DEM0-N0TR-EA1K-EYEX-AMP1-E000-0000-0007',
-        recoveryKey: 'DEM0-REC0-VERY-KEY0-N0TR-EA1E-XAMP-1E00-0000-0000-0000-0000-0007',
+        account: accountId,
+        secretKey: `S1-${key}`,
+        recoveryKey,
         email: pendingKit.email,
-        server: pendingKit.server
+        server: pendingKit.server,
+        created: pendingKit.created
       };
     },
+    pending_kit: () =>
+      unlocked && pendingKit
+        ? {
+            account: accountId,
+            secretKey: `S1-${key}`,
+            recoveryKey,
+            email: pendingKit.email,
+            server: pendingKit.server,
+            created: pendingKit.created
+          }
+        : null,
     save_kit: () => true,
     discard_account: () => {
       exists = false;
       unlocked = false;
+      account = null;
       pendingKit = null;
       return null;
     },
@@ -123,21 +163,43 @@ export function installFakeBackend(options: FakeOptions) {
     connect_server: args => {
       if (args.password !== masterPassword) return fail('wrong-password');
       server = String(args.server);
-      email = String(args.email);
+      email = (args.email as string | null) ?? null;
+      return null;
+    },
+    sign_in: args => {
+      const typed = String(args.account ?? '');
+      if (!/^[0-9a-f]{32}$/.test(typed)) {
+        return fail(
+          'invalid',
+          'that is not an Account ID; it has 32 characters, 0-9 and a-f, and is on the Account ID line of the recovery kit'
+        );
+      }
+      if (String(args.secretKey ?? '').replace(/^S1-/, '') !== key || typed !== accountId) {
+        return fail('bad-secret-key');
+      }
+      if (args.password !== masterPassword) return fail('refused');
+      exists = true;
+      unlocked = false;
+      account = typed;
+      server = String(args.server);
+      email = null;
       return null;
     },
     unsynced_changes: () => (unlocked ? (options.unsynced ?? 0) : null),
     sign_out: () => {
       if (!server) return fail('invalid', 'this vault is kept on this device only');
-      exists = false;
       unlocked = false;
+      if (stuckSignOuts-- > 0) return fail('sign-out-unfinished');
+      exists = false;
+      account = null;
       server = null;
       email = null;
       items.length = 0;
       setTimeout(() => emit('locked'), 50);
       return null;
     },
-    import_pick: () => null,
+    import_pick: () => options.importPreview ?? null,
+    export_vault: () => (options.exportFails ? fail('file-not-written') : items.length),
     sync_now: () => (server ? { server, items: items.length } : null),
     open_website: () => null,
     item_history: args => {
@@ -203,20 +265,26 @@ export function installFakeBackend(options: FakeOptions) {
         vault: string;
         kind: string;
         title: string;
-        fields: { name: string; kind: string; value: string | null }[];
+        fields: { name: string; kind: string; value: string | null; previousName?: string | null }[];
+        opened?: { title: string; fields: string[] } | null;
       };
       const previous = input.handle === null ? undefined : find(input.handle);
       const fields = input.fields
         .map(field => ({
           name: field.name,
           kind: field.kind,
-          value: field.value ?? previous?.fields.find(old => old.name === field.name)?.value ?? ''
+          value:
+            field.value ?? previous?.fields.find(old => old.name === (field.previousName ?? field.name))?.value ?? ''
         }))
         .filter(field => field.value !== '');
+      const named = new Set(input.fields.flatMap(field => [field.name, field.previousName ?? field.name]));
+      for (const old of previous?.fields ?? []) {
+        if (input.opened && !named.has(old.name) && !input.opened.fields.includes(old.name)) fields.push(old);
+      }
       if (previous) {
         Object.assign(previous, {
           vault: input.vault,
-          title: input.title,
+          title: input.opened && input.opened.title === input.title ? previous.title : input.title,
           fields,
           updated: now(),
           versions: previous.versions + 1

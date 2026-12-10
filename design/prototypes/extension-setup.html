@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Extension setup · Obsidian prototype</title>
-<meta name="description" content="Browser extension setup page prototype for Obsidian: adding an existing encrypted vault file to the browser, with its error and success states.">
+<meta name="description" content="Browser extension setup page prototype for Obsidian: adding an existing encrypted vault file to the browser and entering its Secret Key, with the error and success states.">
 <link rel="icon" href="../../assets/brand/favicon.svg">
 <link rel="stylesheet" href="../tokens/tokens.css">
 <link rel="stylesheet" href="shared/base.css">
@@ -12,7 +12,7 @@
 <script src="shared/icons-open.js"></script>
 <script src="shared/kit.js"></script>
 </head>
-<body data-proto="Extension setup" data-states="choose:Choose a file,adding:Adding the file,wrong-file:Not a vault file,too-large:File too large,not-stored:Browser could not store it,added:Vault added,existing:Browser already has a vault">
+<body data-proto="Extension setup" data-states="choose:Choose a file,adding:Adding the file,wrong-file:Not a vault file,too-large:File too large,not-stored:Browser could not store it,unsupported:Vault this version cannot open,unreadable:File that cannot be read,added:Vault added,existing:Browser already has a vault,stored-unreadable:Vault here · cannot be read,key:Secret Key,key-short:Secret Key · characters missing,key-typo:Secret Key · does not pass its check,key-adding:Secret Key · adding the vault,added-key:Vault added with its Secret Key,key-missing:Vault here · Secret Key not in this browser,key-replace:Vault here · replace the Secret Key,key-saved:Secret Key saved">
 <div class="proto-root">
 <main class="page ext-page">
   <header class="page__head">
@@ -20,7 +20,7 @@
     <h1 class="t-heading" id="title" tabindex="-1">Add your vault to this browser</h1>
   </header>
 
-  <div class="stack stack--16" data-when="choose adding wrong-file too-large not-stored">
+  <div class="stack stack--16" data-when="choose adding wrong-file too-large not-stored unsupported unreadable">
     <p class="c-secondary">Choose the encrypted vault file made by the Obsidian command-line tool. This version of the extension cannot create a vault.</p>
     <div class="field">
       <span class="field__label" id="file-label">Vault file</span>
@@ -29,14 +29,38 @@
         <span class="ident c-secondary" id="file-name"></span>
         <input type="file" id="file" aria-labelledby="file-label" hidden>
       </div>
-      <p class="field__error" id="file-error" role="alert" data-when="wrong-file too-large not-stored"><i data-icon="status.danger" data-size="14"></i><span id="file-error-text"></span></p>
+      <p class="field__error" id="file-error" role="alert" data-when="wrong-file too-large not-stored unsupported unreadable"><i data-icon="status.danger" data-size="14"></i><span id="file-error-text"></span></p>
       <p class="field__hint" id="file-hint">Unless you moved it, the command-line tool keeps it at <span class="t-code">~/.local/share/obsidian/vault.sqlite</span> <button type="button" class="icon-btn icon-btn--sm ext-page__inline" aria-label="Copy the file path" data-copy="File path" data-tip="top-end"><i data-icon="action.copy" data-size="14"></i></button></p>
       <p class="field__hint" data-when="wrong-file">Exports from other password managers are not vault files. Import them with the command-line tool, then add the vault file here.</p>
+      <p class="field__hint" data-when="unsupported">Update the extension, then add the file again. The file still opens with the command-line tool that made it.</p>
+      <p class="field__hint" data-when="unreadable">If the command-line tool still opens your vault, choose the file from the path above. If it does not, restore the file from a backup.</p>
     </div>
   </div>
 
-  <div class="stack stack--16" data-when="added">
-    <div class="banner status--success" role="status"><i data-icon="status.success"></i><span><strong class="ident" id="added-name"></strong> was added to this browser.</span></div>
+  <form class="stack stack--16" id="key-form" data-when="key key-short key-typo key-adding key-missing key-replace" novalidate>
+    <p class="c-secondary" id="key-lead"></p>
+    <div class="field">
+      <div class="cluster cluster--between">
+        <label class="field__label" for="secret-key">Secret Key</label>
+        <span class="count" id="key-count">0 / 32</span>
+      </div>
+      <div class="input-box key-box">
+        <span class="key-box__prefix" aria-hidden="true">S1-</span>
+        <input class="key-input" id="secret-key" type="text" autocomplete="off" spellcheck="false" autocapitalize="characters" placeholder="XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX" aria-describedby="key-hint">
+      </div>
+      <p class="field__hint" id="key-hint">Starts with S1, then 32 characters in 8 groups. Hyphens are added for you, and O is read as zero.</p>
+      <p class="field__error" id="key-error" role="alert" hidden><i data-icon="status.danger" data-size="14"></i><span id="key-error-text"></span></p>
+    </div>
+    <div class="cluster cluster--12 cluster--wrap">
+      <button type="submit" class="btn btn--primary" id="key-submit"></button>
+      <button type="button" class="btn" id="key-other" data-when="key key-short key-typo key-adding">Choose another file</button>
+      <a class="btn" href="extension-settings.html" data-when="key-missing key-replace"><i data-icon="nav.settings"></i>Open settings</a>
+      <button type="button" class="btn btn--quiet proto-action" id="key-sample">Prototype only: type a key that passes</button>
+    </div>
+  </form>
+
+  <div class="stack stack--16" data-when="added added-key key-saved">
+    <div class="banner status--success" role="status"><i data-icon="status.success"></i><span id="added-text"></span></div>
     <h2 class="sr-only">Next steps</h2>
     <ol class="facts">
       <li><span class="count" aria-hidden="true">1</span><span>Click the Obsidian icon <img class="ext-page__icon" src="../../assets/brand/favicon.svg" width="16" height="16" alt=""> in the browser toolbar. If it is not there, open the browser's Extensions menu and pin Obsidian.</span></li>
@@ -51,12 +75,20 @@
     <div><a class="btn" href="extension-settings.html"><i data-icon="nav.settings"></i>Open settings</a></div>
   </div>
 
-  <section aria-labelledby="facts-title" data-when="choose adding wrong-file too-large not-stored added">
-    <h2 class="section-head" id="facts-title">What adding a vault does</h2>
+  <div class="stack stack--16" data-when="stored-unreadable">
+    <div class="banner status--danger" role="alert"><i data-icon="status.danger"></i><span><strong>The copy in this browser is damaged.</strong> No password or Secret Key can unlock it.</span></div>
+    <p class="c-secondary">Remove the vault in Settings, then add your vault file again. Logins saved only in this browser may be lost. The file you added the vault from is not changed.</p>
+    <div><a class="btn btn--primary" href="extension-settings.html?state=unreadable"><i data-icon="nav.settings"></i>Open settings</a></div>
+  </div>
+
+  <section aria-labelledby="facts-title" data-when="choose adding wrong-file too-large not-stored unsupported unreadable added added-key key key-short key-typo key-adding key-missing key-replace key-saved">
+    <h2 class="section-head" id="facts-title"></h2>
     <ul class="facts">
-      <li data-when="choose adding wrong-file too-large not-stored"><i data-icon="action.lock"></i><span>The file stays encrypted. Your master password is asked for in the toolbar popup only, never on this page.</span></li>
-      <li><i data-icon="device.browser"></i><span>The browser keeps its own copy. Logins you save in the extension go into that copy, not into the file you chose.</span></li>
-      <li><i data-icon="state.offline"></i><span>This version does not sync. Changes made with the command-line tool do not reach the browser's copy.</span></li>
+      <li data-when="choose adding wrong-file too-large not-stored unsupported unreadable key key-short key-typo key-adding"><i data-icon="action.lock"></i><span>The file stays encrypted. Your master password is asked for in the toolbar popup only, never on this page.</span></li>
+      <li data-when="key key-short key-typo key-adding added-key key-missing key-replace key-saved"><i data-icon="key.keyboard"></i><span>This browser keeps the Secret Key next to the vault, so you enter it once. After that the toolbar popup asks for your master password only.</span></li>
+      <li data-when="key key-short key-typo key-adding added-key key-missing key-replace key-saved"><i data-icon="field.password"></i><span>With the key kept here, the vault in this browser is protected by your master password alone. The key is not synced, and no page you visit can read it.</span></li>
+      <li data-when="choose adding wrong-file too-large not-stored unsupported unreadable added added-key key key-short key-typo key-adding"><i data-icon="device.browser"></i><span>The browser keeps its own copy. Logins you save in the extension go into that copy, not into the file you chose.</span></li>
+      <li data-when="choose adding wrong-file too-large not-stored unsupported unreadable added added-key key key-short key-typo key-adding"><i data-icon="state.offline"></i><span>This version does not sync. Changes made with the command-line tool do not reach the browser's copy.</span></li>
     </ul>
   </section>
 </main>
@@ -64,48 +96,122 @@
 <script>
 document.addEventListener('DOMContentLoaded', () => {
   const $ = id => document.getElementById(id);
+  const key = $('secret-key');
+  const PASSES = '7K3M-9QWX-R2TD-HV5B-C8NP-4YJF-6GZA-1ES0';
+  const NEW_FILE = ['key', 'key-short', 'key-typo', 'key-adding'];
+  const KEY_STATES = [...NEW_FILE, 'key-missing', 'key-replace'];
   const SAMPLES = {
     adding: ['vault.sqlite', '412 KB'],
     'wrong-file': ['logins-export.csv', '38 KB'],
     'too-large': ['backup.sqlite', '412 MB'],
     'not-stored': ['vault.sqlite', '412 KB'],
-    added: ['vault.sqlite', '412 KB']
+    unsupported: ['vault.sqlite', '412 KB'],
+    unreadable: ['vault-copy.sqlite', '206 KB'],
+    added: ['vault.sqlite', '412 KB'],
+    'added-key': ['vault.sqlite', '412 KB'],
+    key: ['vault.sqlite', '412 KB'],
+    'key-short': ['vault.sqlite', '412 KB'],
+    'key-typo': ['vault.sqlite', '412 KB'],
+    'key-adding': ['vault.sqlite', '412 KB']
   };
+  const KEYS = { 'key-short': PASSES.slice(0, 33), 'key-typo': PASSES.slice(0, -1) + '8', 'key-adding': PASSES };
   const ERRORS = {
     'wrong-file': name => [name, ' is not an Obsidian vault file. Nothing was added.'],
     'too-large': (name, size) => [name, ` is ${size}. A vault file is at most 256 MB. Nothing was added.`],
-    'not-stored': () => ['The browser could not store the vault. Its storage may be full or turned off for extensions. Nothing was added.']
+    'not-stored': () => ['The browser could not store the vault. Its storage may be full or turned off for extensions. Nothing was added.'],
+    unsupported: name => [name, ' is an Obsidian vault file, but this version of the extension cannot open it. Nothing was added.'],
+    unreadable: name => [name, ' could not be read. The file is damaged or incomplete, or it is not an Obsidian vault file. Nothing was added.']
+  };
+  const LEADS = {
+    'key-missing': () => ['The vault in this browser is protected by a master password and a Secret Key, and this browser does not have the key. It is in your recovery kit, on the line that starts with Secret Key.'],
+    'key-replace': () => ['Enter the Secret Key from your newest recovery kit. It replaces the key this browser keeps for its vault.']
+  };
+  const TYPO_TAILS = { 'key-missing': '', 'key-replace': ' The key this browser keeps was not changed.' };
+  const DONE = {
+    added: name => [Kit.h('strong', { class: 'ident', text: name }), ' was added to this browser.'],
+    'added-key': name => [Kit.h('strong', { class: 'ident', text: name }), ' was added to this browser, with its Secret Key.'],
+    'key-saved': () => ['This browser now keeps the Secret Key for its vault.']
   };
   let picked = null;
+  let file = SAMPLES.key;
+  let origin = 'key';
 
   const size = bytes => bytes >= 1048576 ? Math.round(bytes / 1048576) + ' MB' : Math.max(1, Math.round(bytes / 1024)) + ' KB';
+  const format = value => {
+    const upper = value.toUpperCase();
+    const prefix = upper.match(/(?:^|\s)S1[-\s]/);
+    let clean = (prefix ? upper.slice(prefix.index + prefix[0].length) : upper).replace(/O/g, '0').replace(/[IL]/g, '1').replace(/[^0-9A-HJKMNP-TV-Z]/g, '');
+    if (clean.length > 32 && clean.startsWith('S1')) clean = clean.slice(2);
+    return clean.slice(0, 32).replace(/(.{4})(?=.)/g, '$1-');
+  };
+  const typed = () => key.value.replace(/-/g, '').length;
+  const count = () => { $('key-count').textContent = `${typed()} / 32`; };
+
+  function keyError(text) {
+    $('key-error').hidden = !text;
+    $('key-error-text').textContent = text || '';
+    if (text) key.setAttribute('aria-invalid', 'true');
+    else key.removeAttribute('aria-invalid');
+    key.setAttribute('aria-describedby', text ? 'key-hint key-error' : 'key-hint');
+  }
+
+  const short = () => `The Secret Key has 32 characters after S1. This one has ${typed()}.`;
+  const typo = from => 'This key does not pass its check for this vault. A character is mistyped, or the key belongs to a different vault. Compare each group with your kit.' + (TYPO_TAILS[from] ?? ' Nothing was added.');
 
   $('choose').addEventListener('click', () => { if ($('choose').getAttribute('aria-busy') !== 'true') $('file').click(); });
   $('file').addEventListener('change', () => {
-    const file = $('file').files[0];
-    if (!file) return;
-    picked = [file.name, size(file.size)];
+    const chosen = $('file').files[0];
+    if (!chosen) return;
+    picked = [chosen.name, size(chosen.size)];
     $('file').value = '';
-    if (file.size > 268435456) return Kit.setState('too-large');
-    if (!file.name.endsWith('.sqlite')) return Kit.setState('wrong-file');
-    Kit.setState('adding');
-    setTimeout(() => { Kit.setState('added'); $('title').focus(); }, 900);
+    if (chosen.size > 268435456) return Kit.setState('too-large');
+    if (!chosen.name.endsWith('.sqlite')) return Kit.setState('wrong-file');
+    file = picked;
+    Kit.setState('key');
+    $('title').focus();
+  });
+
+  key.addEventListener('input', () => { key.value = format(key.value); count(); keyError(''); });
+  $('key-sample').addEventListener('click', () => { key.value = PASSES; count(); keyError(''); key.focus(); });
+  $('key-other').addEventListener('click', () => { Kit.setState('choose'); $('choose').focus(); });
+  $('key-form').addEventListener('submit', event => {
+    event.preventDefault();
+    if ($('key-submit').getAttribute('aria-busy') === 'true') return;
+    if (typed() < 32) { keyError(short()); return key.focus(); }
+    if (key.value !== PASSES) { keyError(typo(origin)); return key.focus(); }
+    const done = origin === 'key' ? 'added-key' : 'key-saved';
+    const label = origin === 'key' ? 'Adding the vault' : 'Saving the Secret Key';
+    $('key-submit').setAttribute('aria-busy', 'true');
+    $('key-submit').replaceChildren(Kit.h('span', { class: 'spinner' }), label);
+    setTimeout(() => { Kit.setState(done); $('title').focus(); }, Kit.frozen ? 0 : 900);
   });
 
   Kit.onState(state => {
     const [name, bytes] = picked || SAMPLES[state] || [];
     const busy = state === 'adding';
+    const inKey = KEY_STATES.includes(state);
     picked = null;
+    if (NEW_FILE.includes(state) && name) file = [name, bytes];
+    if (inKey) origin = NEW_FILE.includes(state) ? 'key' : state;
     $('choose').setAttribute('aria-busy', String(busy));
     $('choose').replaceChildren(...(busy ? [Kit.h('span', { class: 'spinner' }), 'Adding the vault'] : [Kit.icon('action.import'), name ? 'Choose another file' : 'Choose a file']));
     $('file-name').textContent = name ? `${name} · ${bytes}` : 'No file chosen';
-    $('added-name').textContent = name || '';
-    $('title').textContent = state === 'added' ? 'Vault added' : 'Add your vault to this browser';
+    $('title').textContent = inKey ? 'Enter the Secret Key for this vault' : state === 'key-saved' ? 'Secret Key saved' : state.startsWith('added') ? 'Vault added' : state === 'stored-unreadable' ? 'The vault in this browser cannot be read' : 'Add your vault to this browser';
+    $('facts-title').textContent = ['key-missing', 'key-replace', 'key-saved'].includes(state) ? 'What keeping the key here does' : 'What adding a vault does';
     if (ERRORS[state]) {
       const [first, ...rest] = ERRORS[state](name, bytes);
       $('file-error-text').replaceChildren(...(rest.length ? [Kit.h('strong', { class: 'ident', text: first }), ...rest] : [first]));
     }
     $('choose').setAttribute('aria-describedby', ERRORS[state] ? 'file-name file-error' : 'file-name file-hint');
+    if (DONE[state]) $('added-text').replaceChildren(...DONE[state](file[0]));
+    if (!inKey) return;
+    const adding = state === 'key-adding';
+    $('key-lead').replaceChildren(...(LEADS[state]?.() ?? [Kit.h('strong', { class: 'ident', text: file[0] }), ' is protected by a master password and a Secret Key. The key is in your recovery kit, on the line that starts with Secret Key.']));
+    key.value = KEYS[state] ?? '';
+    count();
+    keyError(state === 'key-short' ? short() : state === 'key-typo' ? typo('key') : '');
+    $('key-submit').setAttribute('aria-busy', String(adding));
+    $('key-submit').replaceChildren(...(adding ? [Kit.h('span', { class: 'spinner' }), 'Adding the vault'] : origin === 'key' ? [Kit.icon('action.import'), 'Add the vault'] : ['Save the Secret Key']));
   });
 });
 </script>

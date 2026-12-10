@@ -2,7 +2,7 @@ use obsidian_model::{Field, FieldKind, Item, ItemKind, MAX_FIELDS};
 use obsidian_otp::OtpKind;
 
 use crate::otp::{Names, OtpProblem, normalize};
-use crate::text::{display, non_empty};
+use crate::text::{display, non_empty, printable};
 use crate::{
     Format, Import, ImportError, ImportedItem, Lost, MAX_ITEMS, SkipReason, Skipped, Warning,
 };
@@ -16,6 +16,7 @@ pub(crate) struct Builder {
     warnings: Vec<Warning>,
     vault: Option<String>,
     folder: Option<String>,
+    section: Option<String>,
 }
 
 impl Builder {
@@ -27,6 +28,7 @@ impl Builder {
             warnings: Vec::new(),
             vault: None,
             folder: None,
+            section: None,
         }
     }
 
@@ -39,6 +41,10 @@ impl Builder {
         self.folder = folder.and_then(display);
     }
 
+    pub fn in_section(&mut self, section: Option<&str>) {
+        self.section = section.and_then(display);
+    }
+
     pub fn text(&mut self, name: &str, kind: FieldKind, value: Option<&str>) {
         let Some(value) = value.filter(|value| !value.trim().is_empty()) else {
             return;
@@ -48,7 +54,7 @@ impl Builder {
             _ => value.trim(),
         };
         let Some(name) = display(name) else {
-            return self.warnings.push(Warning::FieldDropped(name.to_owned()));
+            return self.warnings.push(Warning::FieldDropped(printable(name)));
         };
         let fallback = if kind.is_concealed() {
             FieldKind::Hidden
@@ -62,7 +68,11 @@ impl Builder {
                 }
                 _ => Field::text(&name, FieldKind::Text, value),
             })
-            .or_else(|_| Field::text(&name, fallback, value));
+            .or_else(|_| Field::text(&name, fallback, value))
+            .and_then(|field| match &self.section {
+                Some(section) => field.with_section(section),
+                None => Ok(field),
+            });
         match field {
             Ok(field) => self.fields.push(field),
             Err(_) => self.warnings.push(Warning::FieldDropped(name)),
