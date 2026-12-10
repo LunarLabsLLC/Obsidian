@@ -5,6 +5,7 @@ import { addNever, isNever, removeNever, settings } from "./settings.ts";
 import * as vault from "./vault.ts";
 
 const HOLD_MS = 5 * 60 * 1000;
+const KEEPALIVE_MS = 20_000;
 const CAPTURE_WINDOW_MS = 60 * 1000;
 const CAPTURES_PER_WINDOW = 5;
 
@@ -35,6 +36,7 @@ interface Pending {
   target: Target | null;
   choices: Target[];
   undo: (() => Promise<void>) | null;
+  storing: boolean;
   timer: ReturnType<typeof setTimeout>;
 }
 
@@ -42,6 +44,16 @@ const pending = new Map<string, Pending>();
 const tops = new Map<number, string>();
 const ports = new Map<string, Set<chrome.runtime.Port>>();
 const captures = new Map<number, number[]>();
+let keepalive: ReturnType<typeof setInterval> | undefined;
+
+function keepWorkerWhileHolding(): void {
+  const holding = [...pending.values()].some((entry) => entry.state !== "expired" && entry.state !== "known");
+  if (holding && keepalive === undefined) keepalive = setInterval(() => void chrome.runtime.getPlatformInfo(), KEEPALIVE_MS);
+  else if (!holding && keepalive !== undefined) {
+    clearInterval(keepalive);
+    keepalive = undefined;
+  }
+}
 
 function withinLimit(tabId: number): boolean {
   const now = Date.now();
@@ -74,6 +86,7 @@ function expire(entry: Pending): void {
   forget(entry);
   if (entry.state === "known") return;
   entry.state = "expired";
+  keepWorkerWhileHolding();
   refresh(entry);
 }
 
@@ -82,6 +95,7 @@ export function drop(key: string): void {
   if (!entry) return;
   forget(entry);
   pending.delete(key);
+  keepWorkerWhileHolding();
   for (const port of ports.get(key) ?? []) port.postMessage({ kind: "close" });
   void chrome.tabs.sendMessage(entry.tabId, { kind: "prompt:close" }, { frameId: 0 }).catch(() => undefined);
 }
@@ -127,6 +141,7 @@ export async function capture(tabId: number, url: string, username: string, pass
     target: null,
     choices: [],
     undo: null,
+    storing: false,
     timer: setTimeout(() => expire(entry), HOLD_MS),
   };
   classify(entry);
@@ -135,6 +150,7 @@ export async function capture(tabId: number, url: string, username: string, pass
     if (!pasted) return null;
   }
   pending.set(entry.token, entry);
+  keepWorkerWhileHolding();
   return entry.token;
 }
 
@@ -204,6 +220,18 @@ export function claim(credential: string, tabId: number, frame: string): string 
 }
 
 async function store(entry: Pending, title: string, vaultId: string): Promise<void> {
+  entry.storing = true;
+  try {
+    await write(entry, title, vaultId);
+  } finally {
+    entry.storing = false;
+  }
+  forget(entry);
+  entry.timer = setTimeout(() => drop(entry.token), HOLD_MS);
+  refresh(entry);
+}
+
+async function write(entry: Pending, title: string, vaultId: string): Promise<void> {
   if (entry.state === "save") {
     const id = await vault.addLogin(vaultId, title || entry.host, entry.username, entry.password, entry.origin);
     entry.undo = () => vault.trash(vaultId, id);
@@ -217,14 +245,11 @@ async function store(entry: Pending, title: string, vaultId: string): Promise<vo
     entry.saved = { vault: targetVault, id };
     entry.state = "updated";
   }
-  forget(entry);
-  entry.timer = setTimeout(() => drop(entry.token), HOLD_MS);
-  refresh(entry);
 }
 
 export async function save(key: string, tabId: number, title: string, username: string, vaultId: string): Promise<boolean> {
   const entry = owned(key, tabId);
-  if (entry?.state !== "save" || !vault.isUnlocked()) return false;
+  if (entry?.state !== "save" || entry.storing || !vault.isUnlocked()) return false;
   entry.username = username;
   await store(entry, title, vaultId);
   return true;
@@ -232,7 +257,7 @@ export async function save(key: string, tabId: number, title: string, username: 
 
 export async function update(key: string, tabId: number, choice: number | null): Promise<boolean> {
   const entry = owned(key, tabId);
-  if (entry?.state !== "update" || !vault.isUnlocked()) return false;
+  if (entry?.state !== "update" || entry.storing || !vault.isUnlocked()) return false;
   if (entry.choices.length) entry.target = (choice !== null && entry.choices[choice]) || null;
   if (!entry.target) return false;
   await store(entry, "", "");
