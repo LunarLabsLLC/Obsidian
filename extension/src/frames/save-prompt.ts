@@ -1,6 +1,6 @@
 import { COVERED, type FrameRequest, type PromptView } from "../shared/messages.ts";
 import { DIFFERENT_FROM_EACH_LOGIN, PASSWORD_USED_ON } from "../shared/notice.ts";
-import { h, icon, mark, menu, setSecret, tile } from "../shared/ui/ui.ts";
+import { announce, h, icon, mark, menu, setSecret, tile } from "../shared/ui/ui.ts";
 import { choiceMissing } from "./update-choice.ts";
 
 const token = location.hash.slice(1);
@@ -145,6 +145,8 @@ function saveBody(view: PromptView): HTMLElement {
   );
 }
 
+const CHOOSE = "Choose the login to update";
+
 function updateBody(view: PromptView): HTMLElement {
   let choice: number | null = null;
   const submit = h("button", {
@@ -159,7 +161,7 @@ function updateBody(view: PromptView): HTMLElement {
     h(
       "fieldset",
       { class: "stack stack--4" },
-      h("legend", { class: "field__label", id: "choice", text: "Choose the login to update" }),
+      h("legend", { class: "field__label", id: "choice", text: CHOOSE }),
       view.choices.map((login, index) =>
         h(
           "label",
@@ -193,6 +195,7 @@ function updateBody(view: PromptView): HTMLElement {
         if (choiceMissing(view.choices.length, choice)) {
           const first = root.querySelector<HTMLInputElement>("input[type=radio]");
           if (first) {
+            if (document.activeElement === first) announce(CHOOSE);
             first.setAttribute("data-asked", "");
             first.addEventListener("blur", () => first.removeAttribute("data-asked"), { once: true });
             first.focus();
