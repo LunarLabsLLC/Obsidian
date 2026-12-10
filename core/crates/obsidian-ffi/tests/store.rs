@@ -2466,6 +2466,72 @@ fn personal_vault(store: &ObsidianStore) -> String {
 }
 
 #[test]
+fn pairing_finishes_when_the_registry_append_reply_is_lost() {
+    let directory = TempDir::new();
+    let relay = Relay::new();
+    let (store, _) = linked_store(&directory, &relay, master_protection());
+    let offer = obsidian_ffi::pairing_offer(SYNC_SERVER.to_owned(), relay.transport()).unwrap();
+    let scan = store
+        .pairing_scan(offer.qr().unwrap(), relay.transport())
+        .unwrap();
+    let code = offer.pairing_code(relay.transport()).unwrap().unwrap();
+    assert_eq!(
+        store
+            .pairing_scan_code(scan.clone(), relay.transport())
+            .unwrap(),
+        Some(code.clone())
+    );
+    relay.fail(Fault::After, "/v1/registry");
+    assert_eq!(
+        store.pairing_confirm(
+            scan.clone(),
+            code.clone(),
+            password_credential(),
+            relay.transport(),
+        ),
+        Err(ObsidianError::PairingIncomplete)
+    );
+    store
+        .pairing_confirm(
+            scan.clone(),
+            code.clone(),
+            password_credential(),
+            relay.transport(),
+        )
+        .unwrap();
+    let joined = directory.store("resumed.sqlite");
+    obsidian_ffi::pairing_accept(
+        offer,
+        code,
+        relay.transport(),
+        joined.clone(),
+        master_protection(),
+    )
+    .unwrap();
+    joined.sync_now(relay.transport()).unwrap();
+    joined.lock();
+    let device = obsidian_vault::VaultStore::unlock(
+        &directory.0.join("resumed.sqlite"),
+        obsidian_vault::Unlock::Password(MASTER_PASSWORD),
+    )
+    .unwrap()
+    .device_id();
+    assert!(relay.registry().is_active(device));
+    store.lock();
+    let sender = obsidian_vault::VaultStore::unlock(
+        &directory.0.join("linked.sqlite"),
+        obsidian_vault::Unlock::Password(MASTER_PASSWORD),
+    )
+    .unwrap();
+    assert!(
+        sender
+            .devices()
+            .iter()
+            .any(|listed| listed.device == device && listed.revoked.is_none())
+    );
+}
+
+#[test]
 fn a_linked_store_revokes_a_device_and_confirms_the_new_key_with_the_master_password() {
     let directory = TempDir::new();
     let relay = Relay::new();
