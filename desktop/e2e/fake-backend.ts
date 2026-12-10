@@ -19,6 +19,8 @@ export interface FakeOptions {
   kitPending?: boolean;
   unsynced?: number | null;
   register?: 'ok' | 'unreachable';
+  stuckSignOuts?: number;
+  exportFails?: boolean;
   items?: { kind: string; title: string; fields: { name: string; kind: string; value: string }[] }[];
 }
 
@@ -56,6 +58,7 @@ export function installFakeBackend(options: FakeOptions) {
   let pendingKit: { server: string | null; email: string | null; created: number } | null = options.kitPending
     ? { server: options.server ?? null, email: options.email ?? null, created: kitCreated }
     : null;
+  let stuckSignOuts = options.stuckSignOuts ?? 0;
   let next = 1;
   for (const seed of options.items ?? []) {
     items.push({
@@ -184,8 +187,9 @@ export function installFakeBackend(options: FakeOptions) {
     unsynced_changes: () => (unlocked ? (options.unsynced ?? 0) : null),
     sign_out: () => {
       if (!server) return fail('invalid', 'this vault is kept on this device only');
-      exists = false;
       unlocked = false;
+      if (stuckSignOuts-- > 0) return fail('sign-out-unfinished');
+      exists = false;
       account = null;
       server = null;
       email = null;
@@ -194,6 +198,7 @@ export function installFakeBackend(options: FakeOptions) {
       return null;
     },
     import_pick: () => null,
+    export_vault: () => (options.exportFails ? fail('file-not-written') : items.length),
     sync_now: () => (server ? { server, items: items.length } : null),
     open_website: () => null,
     item_history: args => {

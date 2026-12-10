@@ -1,5 +1,5 @@
 import { type FormEvent, useState } from 'react';
-import { accountName, api, errorText, groupAccountId, serverHost, type Status as VaultStatus } from '../api';
+import { accountName, api, errorCode, errorText, groupAccountId, serverHost, type Status as VaultStatus } from '../api';
 import { FieldError, RevealInput } from '../kit/controls';
 import { announce, openDialog } from '../kit/overlay';
 import { ThemePicker } from '../kit/theme';
@@ -24,7 +24,11 @@ function ExportForm({ close }: { close: () => void }) {
       announce(`${count} ${count === 1 ? 'item' : 'items'} exported`);
       close();
     } catch (error) {
-      setFailure(errorText(error));
+      setFailure(
+        errorCode(error) === 'file-not-written'
+          ? 'The export was not saved. Obsidian could not write the file there. Choose another location and try again.'
+          : errorText(error)
+      );
     }
   };
   return (

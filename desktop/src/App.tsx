@@ -46,6 +46,8 @@ export function App() {
     void route();
   }, [route]);
 
+  const showLock = useCallback(() => void route().then(() => setSession(n => n + 1)), [route]);
+
   const signedOut = useCallback(() => {
     closeOverlays();
     setSession(n => n + 1);
@@ -87,10 +89,17 @@ export function App() {
       )}
       {screen === 'signin' && <SignIn onCreate={() => setScreen('onboarding')} onDone={() => void route()} />}
       {screen === 'unlock' && status && (
-        <Unlock status={status} onUnlocked={() => void route()} onSignedOut={signedOut} />
+        <Unlock key={session} status={status} onUnlocked={() => void route()} onSignedOut={signedOut} />
       )}
       {screen === 'vault' && status && (
-        <Vault key={session} status={status} onStatus={() => void refresh()} onLock={locked} onSignedOut={signedOut} />
+        <Vault
+          key={session}
+          status={status}
+          onStatus={() => void refresh()}
+          onLock={locked}
+          onSignedOut={signedOut}
+          onSignOutStuck={showLock}
+        />
       )}
       <OverlayHost />
     </>
