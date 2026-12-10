@@ -2,6 +2,7 @@ import type {
   Candidate,
   Detail,
   DetailField,
+  DetailResponse,
   Generated,
   GeneratorOptions,
   ListResponse,
@@ -9,8 +10,9 @@ import type {
   PopupState,
 } from "../shared/messages.ts";
 import { DEFAULT_GENERATOR } from "../shared/messages.ts";
-import { parseSiteUrl, registrableDomain } from "../shared/site/site.ts";
+import { isIpAddress, parseSiteUrl } from "../shared/site/site.ts";
 import { announce, confirmButton, dialog, flash, h, icon, mark, menu, roving, setSecret, strength, tile } from "../shared/ui/ui.ts";
+import { addressLabel, elsewhere, headingLabel, ipAddressLine, offNote, type Part, reach, savedNotice, siteOf } from "./wording.ts";
 
 const root = document.getElementById("popup") as HTMLElement;
 const S: {
@@ -19,12 +21,14 @@ const S: {
   vault: string | null;
   detail: Detail | null;
   host: string | null;
+  port: string | null;
 } = {
   view: "list",
   query: "",
   vault: null,
   detail: null,
   host: null,
+  port: null,
 };
 
 chrome.runtime.connect({ name: "popup" });
@@ -36,13 +40,12 @@ function ask<T>(request: PopupRequest): Promise<T> {
 const iconButton = (glyph: string, label: string, attrs: Record<string, unknown> = {}) =>
   h("button", { type: "button", class: "icon-btn", "aria-label": label, "data-tip": "end", ...attrs }, icon(glyph));
 
-const elsewhere = (item: Candidate) => (item.host && !item.fills && S.host ? ` · for ${item.host}, not this site` : "");
-const siteOf = (host: string) => registrableDomain(host) ?? host;
-const ident = (text: string) => h("span", { class: "ident", text });
-const reach = (host: string) =>
-  host === siteOf(host)
-    ? ["Fills on any address at ", ident(host), "."]
-    : ["Fills on ", ident(host), " and any other address at ", ident(siteOf(host)), "."];
+const parts = (list: Part[], tag: "span" | "strong" = "span") =>
+  list.map((part) =>
+    typeof part === "string" ? part : "ident" in part ? h(tag, { class: "ident", text: part.ident }) : h("strong", { text: part.name }),
+  );
+const tabAddress = () => ({ host: S.host ?? "", port: S.port });
+const itemAddress = (item: Candidate) => ({ host: item.host ?? "", port: item.port, exact: item.exact });
 const linkButton = (text: string, onclick: () => void) => h("button", { type: "button", class: "link-btn", text, onclick });
 const settingsButton = () =>
   h(
@@ -67,7 +70,7 @@ async function copy(item: Candidate, field: "username" | "password" | "totp"): P
         : (await ask<{ code: string }>({ kind: "popup:totp", vault: item.vault, id: item.id })).code;
   await navigator.clipboard.writeText(value);
   const clears = field === "username" ? "" : await copied(item);
-  return { username: "Username copied", password: "Password copied", totp: "Code copied" }[field] + clears + elsewhere(item);
+  return { username: "Username copied", password: "Password copied", totp: "Code copied" }[field] + clears + elsewhere(item, S.host);
 }
 
 async function fill(item: Candidate): Promise<boolean> {
@@ -83,9 +86,10 @@ async function show(view: typeof S.view): Promise<void> {
 }
 
 async function openDetail(item: Candidate): Promise<void> {
-  const response = await ask<{ host: string | null; detail: Detail }>({ kind: "popup:detail", vault: item.vault, id: item.id });
+  const response = await ask<DetailResponse>({ kind: "popup:detail", vault: item.vault, id: item.id });
   S.detail = response.detail;
   S.host = response.host;
+  S.port = response.port;
   await show("detail");
 }
 
@@ -175,9 +179,7 @@ function notice(response: ListResponse): HTMLElement | null {
       h(
         "span",
         null,
-        "Saved the login for ",
-        h("strong", { class: "ident", text: shown.host }),
-        ` to ${shown.vault}. `,
+        ...parts(savedNotice(shown), "strong"),
         linkButton("Undo", () => void ask<boolean>({ kind: "popup:undo" }).then(() => close("Removed the saved login"))),
       ),
     );
@@ -258,6 +260,7 @@ async function renderList(): Promise<void> {
     const response = await ask<ListResponse | { locked: true }>({ kind: "popup:list", query: S.query, vault: S.vault });
     if ("locked" in response) return show("locked");
     S.host = response.host;
+    S.port = response.port;
     const current = response.items;
     const suggested = S.query ? [] : current.filter((item) => item.fills);
     const others = current.filter((item) => !suggested.includes(item));
@@ -278,7 +281,7 @@ async function renderList(): Promise<void> {
           h(
             "div",
             { class: "empty" },
-            h("p", { class: "empty__title" }, "No saved login for ", h("span", { class: "ident", text: S.host })),
+            h("p", { class: "empty__title" }, "No saved login for ", h("span", { class: "ident", text: headingLabel(tabAddress()) })),
             h(
               "div",
               null,
@@ -290,7 +293,7 @@ async function renderList(): Promise<void> {
               ),
             ),
           ),
-        group("Suggested for ", suggested, true, S.host),
+        group("Suggested for ", suggested, true, S.host && headingLabel(tabAddress())),
         S.query &&
           !current.length &&
           h(
@@ -643,44 +646,49 @@ function renderDetail(): void {
   });
   const fields = item.fields.filter((field) => field.concealed || field.type === "totp" || field.value);
   const sameSite = Boolean(item.host && S.host && siteOf(item.host) === siteOf(S.host));
-  const exact = item.host
-    ? h(
-        "div",
-        { class: "option option--between popup__option" },
-        h(
-          "div",
-          { class: "stack stack--2" },
-          h("label", { for: "exact", text: "Fill on this exact address only" }),
-          h(
-            "span",
-            { class: "c-secondary t-label", id: "exact-desc" },
-            item.exact ? ["Fills on ", ident(item.host), " only."] : reach(item.host),
-          ),
-        ),
-        h("input", {
-          id: "exact",
-          class: "switch",
-          type: "checkbox",
-          role: "switch",
-          checked: item.exact,
-          "aria-describedby": "exact-desc",
-          onchange: async (event: Event) => {
-            const on = (event.target as HTMLInputElement).checked;
-            const response = await ask<{ host: string | null; detail: Detail }>({
-              kind: "popup:exact",
-              vault: item.vault,
-              id: item.id,
-              exact: on,
-            });
-            S.detail = response.detail;
-            S.host = response.host;
-            renderDetail();
-            document.getElementById("exact")?.focus();
-            announce(on ? `Fills on ${item.host} only` : `Fills on any address at ${siteOf(item.host ?? "")}`);
-          },
-        }),
-      )
-    : null;
+  const ipAddressItem = Boolean(item.host && isIpAddress(item.host));
+  const exact =
+    item.host && ipAddressItem
+      ? h("p", { class: "c-secondary t-label", id: "exact-desc" }, parts(ipAddressLine({ host: item.host, port: item.port })))
+      : item.host
+        ? h(
+            "div",
+            { class: "option option--between popup__option" },
+            h(
+              "div",
+              { class: "stack stack--2" },
+              h("label", { for: "exact", text: "Fill on this exact address only" }),
+              h("span", { class: "c-secondary t-label", id: "exact-desc" }, parts(reach({ host: item.host, port: item.port }, item.exact))),
+            ),
+            h("input", {
+              id: "exact",
+              class: "switch",
+              type: "checkbox",
+              role: "switch",
+              checked: item.exact,
+              "aria-describedby": "exact-desc",
+              onchange: async (event: Event) => {
+                const on = (event.target as HTMLInputElement).checked;
+                const response = await ask<DetailResponse>({
+                  kind: "popup:exact",
+                  vault: item.vault,
+                  id: item.id,
+                  exact: on,
+                });
+                S.detail = response.detail;
+                S.host = response.host;
+                S.port = response.port;
+                renderDetail();
+                document.getElementById("exact")?.focus();
+                announce(
+                  on
+                    ? `Fills on ${addressLabel({ host: item.host ?? "", port: item.port })} only`
+                    : `Fills on any address at ${siteOf(item.host ?? "")}`,
+                );
+              },
+            }),
+          )
+        : null;
   root.replaceChildren(
     h(
       "header",
@@ -723,15 +731,7 @@ function renderDetail(): void {
             "div",
             { class: "banner status--neutral", role: "note" },
             icon("status.info"),
-            h(
-              "span",
-              null,
-              "Set to fill on ",
-              h("strong", { class: "ident", text: item.host ?? "" }),
-              " only. This tab is ",
-              h("strong", { class: "ident", text: S.host ?? "" }),
-              ", so fill is off here; copying still works.",
-            ),
+            h("span", null, parts(offNote(itemAddress(item), tabAddress()), "strong")),
           ),
         item.fills &&
           item.host !== S.host &&
@@ -849,7 +849,11 @@ async function renderNew(): Promise<void> {
     const typed = (form.querySelector("#new-url") as HTMLInputElement).value.trim();
     const site = parseSiteUrl(typed);
     hint.hidden = !urlError.hidden || Boolean(typed && !site);
-    hint.replaceChildren(...(site ? reach(site.host) : ["Without a website, this login is never suggested for filling."]));
+    hint.replaceChildren(
+      ...(site
+        ? parts(reach({ host: site.host, port: site.port || null }, false))
+        : ["Without a website, this login is never suggested for filling."]),
+    );
   };
   const picker = h("button", { type: "button", class: "btn btn--start btn--block", "aria-haspopup": "menu", "aria-expanded": "false" });
   const paintVault = () =>
@@ -1107,9 +1111,10 @@ async function render(): Promise<void> {
   else if (!state.unlocked) S.view = "locked";
   else if (S.view === "locked" || S.view === "empty") S.view = "list";
   if (state.open && S.view === "list") {
-    const response = await ask<{ host: string | null; detail: Detail }>({ kind: "popup:detail", ...state.open });
+    const response = await ask<DetailResponse>({ kind: "popup:detail", ...state.open });
     S.detail = response.detail;
     S.host = response.host;
+    S.port = response.port;
     S.view = "detail";
   }
   leaveForm = null;

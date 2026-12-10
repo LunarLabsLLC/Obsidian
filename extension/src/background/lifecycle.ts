@@ -39,12 +39,20 @@ export async function scheduleClipboardClear(): Promise<number | null> {
   return seconds;
 }
 
-export async function refreshIcon(): Promise<void> {
+let iconQueue: Promise<void> = Promise.resolve();
+
+async function writeIcon(): Promise<void> {
   const unlocked = isUnlocked();
   const state = unlocked ? "unlocked" : (await hasVault()) ? "locked" : "no vault";
   const art = unlocked ? "unlocked" : "locked";
   await chrome.action.setIcon({ path: Object.fromEntries(ICON_SIZES.map((size) => [size, `icons/${art}-${size}.png`])) });
   await chrome.action.setTitle({ title: `Obsidian (${state})` });
+}
+
+export function refreshIcon(): Promise<void> {
+  const run = iconQueue.then(writeIcon);
+  iconQueue = run.catch(() => undefined);
+  return run;
 }
 
 export function startLifecycle(): void {
