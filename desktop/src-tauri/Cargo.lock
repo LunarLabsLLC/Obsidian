@@ -3303,9 +3303,12 @@ name = "obsidian-desktop"
 version = "0.0.0"
 dependencies = [
  "arboard",
+ "block2",
  "data-encoding",
  "futures-util",
  "gtk",
+ "objc2-app-kit",
+ "objc2-foundation",
  "obsidian-account",
  "obsidian-cli",
  "obsidian-crypto",
@@ -3324,6 +3327,7 @@ dependencies = [
  "tauri-build",
  "tauri-plugin-dialog",
  "tokio",
+ "windows",
  "zbus",
  "zeroize",
 ]
