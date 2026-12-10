@@ -48,7 +48,7 @@ const realClearInterval = globalThis.clearInterval;
 const intervals = new Set<unknown>();
 
 function claimed(tab: number): string {
-  prompts.arrived(tab, "doc");
+  prompts.arrived(tab, "doc", "https://example.com/login");
   const credential = prompts.forTab(tab, "https://example.com/login", "doc");
   const key = prompts.claim(credential ?? "", tab, "frame");
   if (!key) throw new Error("not claimed");
@@ -187,4 +187,43 @@ test("after unlock a typed login that is already saved stays as Already saved", 
   expect(prompts.view(key, tab)?.item?.title).toBe("Example");
   expect(prompts.view(key, tab)?.password).toBe("");
   expect(intervals.size).toBe(0);
+});
+
+test("a missed sign-in is held for its tab and site", () => {
+  prompts.miss(7, "https://example.com/login");
+  expect(prompts.missedOn(7, "https://app.example.com/")).toBe(true);
+  expect(prompts.missedOn(8, "https://example.com/login")).toBe(false);
+  expect(prompts.missedOn(7, "https://example.com/login")).toBe(true);
+});
+
+test("a capture, another site, a closed tab, a lock and five minutes each drop a missed sign-in", async () => {
+  const url = "https://example.com/login";
+  const held = () => prompts.missedOn(7, url);
+
+  prompts.miss(7, url);
+  await prompts.capture(7, url, "sam", "typed-pw", false);
+  expect(held()).toBe(false);
+  prompts.miss(7, url);
+  expect(held()).toBe(false);
+  prompts.dropTab(7);
+
+  prompts.miss(7, url);
+  prompts.arrived(7, "next", "https://other.example/");
+  expect(held()).toBe(false);
+
+  prompts.miss(7, url);
+  prompts.dropTab(7);
+  expect(held()).toBe(false);
+
+  prompts.miss(7, url);
+  prompts.dropAll();
+  expect(held()).toBe(false);
+
+  prompts.miss(7, url);
+  const now = Date.now;
+  Date.now = () => now() + 5 * 60 * 1000;
+  const late = held();
+  Date.now = now;
+  expect(late).toBe(false);
+  expect(held()).toBe(false);
 });
