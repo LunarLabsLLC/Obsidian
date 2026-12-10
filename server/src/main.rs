@@ -99,6 +99,16 @@ async fn run(config: &Config) -> Result<(), Box<dyn std::error::Error>> {
                 Ok(removed) => tracing::info!(removed, "unfinished attachments removed"),
                 Err(error) => tracing::warn!(%error, "unfinished attachment sweep failed"),
             }
+            match obsidian_server::store::sync::delete_expired_mailboxes(
+                &collector.db,
+                obsidian_server::state::now_ms(),
+            )
+            .await
+            {
+                Ok(0) => {}
+                Ok(removed) => tracing::info!(removed, "expired mailboxes removed"),
+                Err(error) => tracing::warn!(%error, "expired mailbox sweep failed"),
+            }
         }
     });
     let listener = TcpListener::bind(config.listen).await?;
