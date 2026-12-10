@@ -165,13 +165,13 @@ pub fn find_item(store: &VaultStore, wanted: &str) -> Result<(VaultId, ItemId), 
         candidates.extend(store.items(vault)?.into_iter().map(|(id, _)| (vault, id)));
     }
     for (vault, id) in candidates {
-        if wanted.len() >= 4 && hex(id.0).starts_with(&wanted_lower) {
-            by_id.push((vault, id));
-        } else if store.item(vault, id)?.item().title().to_lowercase() == wanted_lower {
+        if store.item(vault, id)?.item().title().to_lowercase() == wanted_lower {
             by_title.push((vault, id));
+        } else if wanted.len() >= 4 && hex(id.0).starts_with(&wanted_lower) {
+            by_id.push((vault, id));
         }
     }
-    let found = if by_id.is_empty() { by_title } else { by_id };
+    let found = if by_title.is_empty() { by_id } else { by_title };
     match found.as_slice() {
         [one] => Ok(*one),
         [] => Err(CliError::NotFound(format!("item {wanted}"))),

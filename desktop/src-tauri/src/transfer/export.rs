@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::io::Write;
 use std::path::Path;
 
 use obsidian_import::{ExportItem, ExportVault};
@@ -62,7 +63,9 @@ impl Session {
                 .map_err(|error| AppError::Failed(error.to_string()))
         })?;
         let (bytes, count) = bytes;
-        if let Err(error) = files::write_private(path, &bytes, true) {
+        let mut file = files::open_private(path, true)?;
+        if let Err(error) = file.write_all(&bytes).and_then(|()| file.sync_all()) {
+            drop(file);
             let _ = std::fs::remove_file(path);
             return Err(error.into());
         }
@@ -98,5 +101,21 @@ mod tests {
         assert!(again.needs_password);
         let preview = target.session.import_unlock(PASSWORD).unwrap();
         assert_eq!((preview.total, preview.duplicates), (0, 1));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_export_that_cannot_open_the_chosen_file_leaves_it_as_it_was() {
+        use std::os::unix::fs::PermissionsExt;
+        let source = Scratch::new("export-read-only");
+        source.session.create_account(PASSWORD, None, None).unwrap();
+        let file = source.session.dir.join("previous-export.json");
+        std::fs::write(&file, b"previous export").unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o444)).unwrap();
+        if std::fs::OpenOptions::new().write(true).open(&file).is_ok() {
+            return;
+        }
+        assert!(source.session.export_to(&file, PASSWORD).is_err());
+        assert_eq!(std::fs::read(&file).unwrap(), b"previous export");
     }
 }

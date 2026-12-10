@@ -10,7 +10,7 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
     && libgcc="/usr/lib/$(uname -m)-linux-gnu/libgcc_s.so.1" \
     && install -D -m 0644 "$libgcc" "/out/root$libgcc"
 
-FROM gcr.io/distroless/base-nossl-debian13:nonroot@sha256:4006ac92504be607b70de01d1f64f38288c69fcd8faa820f6d3aed266ea32ac5
+FROM gcr.io/distroless/base-nossl-debian13:nonroot@sha256:a6d287ece9070d33e24682f426e24c95f3ee30ca5a5ffc0826d6be87aba0441b
 COPY --from=build /out/root/ /
 COPY --from=build /out/obsidian-server /usr/local/bin/obsidian-server
 COPY --from=build --chown=65532:65532 /out/data /data
