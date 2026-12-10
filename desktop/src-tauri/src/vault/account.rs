@@ -70,7 +70,10 @@ impl Session {
         Status {
             exists: self.store_path().exists(),
             unlocked: self.is_unlocked(),
-            account: self.account().ok().map(|account| hex(account.0)),
+            account: self
+                .is_unlocked()
+                .then(|| self.account().ok().map(|account| hex(account.0)))
+                .flatten(),
             email: profile.email,
             server: profile.server,
             protection: match self.secret_keys().location() {
@@ -485,6 +488,38 @@ mod tests {
     }
 
     #[test]
+    fn locking_does_not_wait_for_a_connect_that_never_answers() {
+        use std::sync::mpsc;
+        use std::time::{Duration, Instant};
+
+        let scratch = Scratch::new("connect-stall");
+        let session = &scratch.session;
+        session.create_account(PASSWORD, None, None).unwrap();
+        session.confirm_kit(false).unwrap();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let server = format!("http://{}", listener.local_addr().unwrap());
+        let (reached, arrived) = mpsc::channel();
+        std::thread::scope(|scope| {
+            let accepting = scope.spawn(move || {
+                let held = listener.accept().unwrap().0;
+                reached.send(()).unwrap();
+                held
+            });
+            let connecting = scope.spawn(|| session.connect_server(&server, None, PASSWORD));
+            arrived.recv().unwrap();
+            let started = Instant::now();
+            let locked = session.lock();
+            let waited = started.elapsed();
+            assert!(locked);
+            assert!(waited < Duration::from_secs(1), "lock waited {waited:?}");
+            assert!(!session.is_unlocked());
+            drop(accepting.join().unwrap());
+            assert!(connecting.join().unwrap().is_err());
+        });
+        assert!(!session.is_unlocked());
+    }
+
+    #[test]
     fn an_unconfirmed_account_is_discarded_after_an_unlock() {
         let scratch = Scratch::new("resume-discard");
         let session = &scratch.session;
@@ -604,6 +639,25 @@ mod tests {
         let status = session.status();
         assert_eq!((status.server, status.email), (None, None));
         assert!(session.is_unlocked());
+    }
+
+    #[test]
+    fn the_account_id_is_shown_only_while_the_vault_is_unlocked() {
+        let scratch = Scratch::new("locked-account-id");
+        let session = &scratch.session;
+        let kit = session.create_account(PASSWORD, None, None).unwrap();
+        assert_eq!(
+            session.status().account.as_deref(),
+            Some(kit.account.as_str())
+        );
+        session.lock();
+        assert!(session.status().exists);
+        assert_eq!(session.status().account, None);
+        session.unlock(PASSWORD, None).unwrap();
+        assert_eq!(
+            session.status().account.as_deref(),
+            Some(kit.account.as_str())
+        );
     }
 
     #[test]
