@@ -1408,6 +1408,24 @@ for (const name of browsers) {
       await waiting.page.close();
     });
 
+    test("after unlocking, an already-saved typed login leaves Already saved in the prompt", async () => {
+      await lockNow();
+      const waiting = await submitLogin("save.example", "sam@save.example", "e2e-Save-pw-17!");
+      expect(await title(waiting.prompt)).toBe("Unlock to save this login");
+      await unlock(waiting.page);
+      expect(
+        await until(
+          () => title(waiting.prompt),
+          (text) => text === "Already saved",
+        ),
+      ).toBe("Already saved");
+      expect(await waiting.prompt.evaluate<string>("document.querySelector('.inpage__body p').textContent")).toBe(
+        "save.example is already saved with this password. Nothing was changed.",
+      );
+      expect(await waiting.prompt.evaluate<string>("document.body.innerText")).not.toContain("e2e-Save-pw-17!");
+      await waiting.page.close();
+    });
+
     test("settings are read-only while locked, and removing the vault clears it", async () => {
       await lockNow();
       const settings = await driver.extension("settings.html");

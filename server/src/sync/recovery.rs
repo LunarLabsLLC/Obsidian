@@ -27,6 +27,7 @@ use crate::state::{
     REPLAYS_PER_NETWORK, now_ms, now_secs,
 };
 use crate::store::accounts;
+use crate::store::begin_read;
 use crate::store::recovery::{self as db, StoredClaim};
 use crate::store::sync::{self as sync_db, SyncAccountId};
 
@@ -212,15 +213,17 @@ pub async fn list(
         return Err(SyncFailure::invalid());
     }
     require_empty(&body)?;
-    let current = current_recovery(&state, principal.account).await.ok();
-    let claims = db::open_claims(&state.db, principal.account)
-        .await?
+    let mut tx = begin_read(&state.db).await?;
+    let current = sync_db::recovery(&mut *tx, principal.account).await?;
+    let claims = db::open_claims(&mut *tx, principal.account).await?;
+    let claims = claims
         .iter()
         .filter(|claim| {
             claim.state == "held" && Some(claim.recovery_id) == current.map(|(id, _)| id)
         })
         .map(view)
         .collect();
+    tx.commit().await?;
     let body = RecoveryClaims { claims }.to_cbor()?;
     Ok(cbor(StatusCode::OK, body))
 }

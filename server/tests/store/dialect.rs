@@ -1,9 +1,76 @@
 use std::path::{Path, PathBuf};
 
-use obsidian_server::store::Dialect;
+use obsidian_crypto::sha256;
 use obsidian_server::store::sync::{self as db, NewMailbox};
+use obsidian_server::store::{Dialect, begin_read};
+use obsidian_vault::DeviceId;
 
 use super::{databases, put_record, seed_vault};
+
+#[tokio::test]
+async fn a_read_transaction_sees_one_snapshot_on_both_dialects() {
+    for db in databases().await {
+        let vault = seed_vault(&db.pool).await;
+        let mut tx = begin_read(&db.pool).await.unwrap();
+        let first = db::registry_head(&mut *tx, vault.account).await.unwrap();
+        sqlx::query("UPDATE sync_accounts SET registry_seq = registry_seq + 1 WHERE id = $1")
+            .bind(vault.account.to_vec())
+            .execute(&db.pool)
+            .await
+            .unwrap();
+        let second = db::registry_head(&mut *tx, vault.account).await.unwrap();
+        tx.commit().await.unwrap();
+        assert_eq!(first, second, "{}", db.dialect.name());
+        let after = db::registry_head(&db.pool, vault.account).await.unwrap();
+        assert_eq!(after.0, first.0 + 1, "{}", db.dialect.name());
+    }
+}
+
+#[tokio::test]
+async fn vault_heads_answers_from_stored_counters_without_the_commit_body() {
+    for db in databases().await {
+        let vault = seed_vault(&db.pool).await;
+        let device = DeviceId([7; 16]);
+        let mut counters = device.0.to_vec();
+        counters.extend_from_slice(&42u64.to_be_bytes());
+        let next = (1, sha256(b"next"));
+        assert!(
+            db::move_head(
+                &db.pool,
+                vault.account,
+                vault.vault,
+                vault.genesis,
+                next,
+                Some(counters),
+            )
+            .await
+            .unwrap()
+        );
+        sqlx::query("DELETE FROM sync_commits WHERE account_id = $1")
+            .bind(vault.account.to_vec())
+            .execute(&db.pool)
+            .await
+            .unwrap();
+        let mut connection = db.pool.acquire().await.unwrap();
+        let heads = db::vault_heads(&mut connection, vault.account)
+            .await
+            .unwrap();
+        assert_eq!(heads.len(), 1, "{}", db.dialect.name());
+        assert_eq!(heads[0].seq, 1, "{}", db.dialect.name());
+        assert_eq!(
+            db::counter_of(&heads[0].counters, device),
+            42,
+            "{}",
+            db.dialect.name()
+        );
+        assert_eq!(
+            db::counter_of(&heads[0].counters, DeviceId([8; 16])),
+            0,
+            "{}",
+            db.dialect.name()
+        );
+    }
+}
 
 #[tokio::test]
 async fn ids_sort_bytewise_on_both_dialects() {
