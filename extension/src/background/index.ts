@@ -179,6 +179,7 @@ async function onPopup(request: PopupRequest): Promise<unknown> {
         .filter((entry) => !request.vault || entry.vault === request.vault)
         .filter((entry) => !query || [entry.title, entry.username, entry.host].some((text) => text?.toLowerCase().includes(query)));
       const site = pageUrl ? parseSiteUrl(pageUrl) : null;
+      const never = await neverSite(pageUrl);
       return {
         host: site?.host ?? null,
         scheme: site?.scheme ?? null,
@@ -187,7 +188,8 @@ async function onPopup(request: PopupRequest): Promise<unknown> {
         vaults: vault.vaults(),
         recent: vault.recent(),
         notice: notice?.notice ?? null,
-        never: await neverSite(pageUrl),
+        never,
+        missed: Boolean(tab?.id && pageUrl && !never && (await settings.settings()).offer && prompts.missedOn(tab.id, pageUrl)),
       } satisfies ListResponse;
     }
     case "popup:detail":
@@ -224,7 +226,7 @@ async function onPage(request: PageRequest, frame: NonNullable<ReturnType<typeof
   const trusted = frame.frameId === 0 || sameSite(frame.url, frame.topUrl);
   switch (request.kind) {
     case "page:hello":
-      if (frame.frameId === 0) prompts.arrived(frame.tabId, frame.document);
+      if (frame.frameId === 0) prompts.arrived(frame.tabId, frame.document, frame.url);
       return { menus: trusted, prompt: frame.frameId === 0 ? prompts.forTab(frame.tabId, frame.url, frame.document) : null };
     case "page:prompt":
       return frame.frameId === 0 ? prompts.forTab(frame.tabId, frame.url, frame.document) : null;
@@ -248,6 +250,9 @@ async function onPage(request: PageRequest, frame: NonNullable<ReturnType<typeof
         void chrome.tabs.sendMessage(frame.tabId, { kind: "prompt:show" } satisfies TabMessage, { frameId: 0 }).catch(() => undefined);
       return Boolean(key);
     }
+    case "page:missed":
+      if (trusted) prompts.miss(frame.tabId, frame.topUrl);
+      return null;
     case "menu:moved": {
       const session = menus.get(request.token);
       if (session?.tabId === frame.tabId && session.frameId === frame.frameId) menuPorts.get(request.token)?.postMessage({ kind: "moved" });
