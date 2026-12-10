@@ -300,6 +300,35 @@ async fn register_start_answers_the_same_for_known_and_unknown_emails() {
 }
 
 #[tokio::test]
+async fn register_start_can_be_repeated_for_the_same_account() {
+    let server = sqlite_server().await;
+    let account = AccountId(random_bytes().unwrap());
+    let first =
+        register_start_for(&server, CLIENT_IP, Some("typo@example.com"), Some(account)).await;
+    assert_eq!(first.status, StatusCode::OK);
+    let again =
+        register_start_for(&server, CLIENT_IP, Some("right@example.com"), Some(account)).await;
+    assert_eq!(again.status, StatusCode::OK);
+    let elsewhere = register_start_for(
+        &server,
+        "203.0.113.9",
+        Some("other@example.com"),
+        Some(account),
+    )
+    .await;
+    assert_eq!(elsewhere.status, StatusCode::SERVICE_UNAVAILABLE);
+    let signed =
+        common::sign_up_with(&server, CLIENT_IP, Some(account), Some("final@example.com")).await;
+    assert_eq!(signed.id, account);
+    assert_eq!(
+        obsidian_server::store::accounts::email(&server.state.db, account)
+            .await
+            .unwrap(),
+        Some("final@example.com".to_owned())
+    );
+}
+
+#[tokio::test]
 async fn a_second_sign_up_with_an_unverified_email_is_not_blocked() {
     let server = sqlite_server().await;
     let first = sign_up_with_email(&server, CLIENT_IP, "shared@example.com").await;
