@@ -124,6 +124,7 @@ fn run(cli: &Cli) -> Result<Reply, CliError> {
                 &recovery,
                 || new_password(cli),
                 kit_file.as_deref(),
+                cli.json,
             )
         }
         Command::Server(ServerCommand::Signup { url, email }) => {
@@ -158,7 +159,12 @@ fn run(cli: &Cli) -> Result<Reply, CliError> {
                     commands::account::change_password(&paths, &password, &new)
                 }
                 AccountCommand::RotateSecretKey { kit_file } => {
-                    commands::account::rotate_secret_key(&paths, &password, kit_file.as_deref())
+                    commands::account::rotate_secret_key(
+                        &paths,
+                        &password,
+                        kit_file.as_deref(),
+                        cli.json,
+                    )
                 }
                 AccountCommand::RecoveryKit { kit_file, confirm } => {
                     let typed = match confirm {
@@ -174,7 +180,12 @@ fn run(cli: &Cli) -> Result<Reply, CliError> {
                     )
                 }
                 AccountCommand::ReplaceRecoveryKey { kit_file } => {
-                    commands::account::replace_recovery_key(&paths, &password, kit_file.as_deref())
+                    commands::account::replace_recovery_key(
+                        &paths,
+                        &password,
+                        kit_file.as_deref(),
+                        cli.json,
+                    )
                 }
                 AccountCommand::RotateKeys => {
                     let recovery = prompt::secret("Recovery Key: ", cli.password_stdin)?;

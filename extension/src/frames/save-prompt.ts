@@ -1,5 +1,6 @@
 import { COVERED, type FrameRequest, type PromptView } from "../shared/messages.ts";
 import { h, icon, mark, menu, setSecret, tile } from "../shared/ui/ui.ts";
+import { choiceMissing } from "./update-choice.ts";
 
 const token = location.hash.slice(1);
 const root = document.getElementById("prompt") as HTMLElement;
@@ -143,13 +144,19 @@ function saveBody(view: PromptView): HTMLElement {
 
 function updateBody(view: PromptView): HTMLElement {
   let choice: number | null = null;
-  const submit = h("button", { type: "submit", class: "btn btn--primary", text: "Update", disabled: view.choices.length > 0 });
+  const submit = h("button", {
+    type: "submit",
+    class: "btn btn--primary",
+    text: "Update",
+    "aria-disabled": view.choices.length > 0 ? "true" : null,
+    "aria-describedby": view.choices.length > 0 ? "choice" : null,
+  });
   const picker =
     view.choices.length > 0 &&
     h(
       "fieldset",
       { class: "stack stack--4" },
-      h("legend", { class: "field__label", text: "Choose the login to update" }),
+      h("legend", { class: "field__label", id: "choice", text: "Choose the login to update" }),
       view.choices.map((login, index) =>
         h(
           "label",
@@ -160,7 +167,8 @@ function updateBody(view: PromptView): HTMLElement {
             name: "choice",
             onchange: () => {
               choice = index;
-              submit.disabled = false;
+              submit.removeAttribute("aria-disabled");
+              submit.removeAttribute("aria-describedby");
             },
           }),
           h(
@@ -179,6 +187,15 @@ function updateBody(view: PromptView): HTMLElement {
       novalidate: true,
       onsubmit: async (event: SubmitEvent) => {
         event.preventDefault();
+        if (choiceMissing(view.choices.length, choice)) {
+          const first = root.querySelector<HTMLInputElement>("input[type=radio]");
+          if (first) {
+            first.setAttribute("data-asked", "");
+            first.addEventListener("blur", () => first.removeAttribute("data-asked"), { once: true });
+            first.focus();
+          }
+          return;
+        }
         await act({ kind: "prompt:update", token, choice });
       },
     },
