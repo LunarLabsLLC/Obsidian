@@ -680,6 +680,9 @@ impl Registry {
                         Signer::Recovery(_) => None,
                     };
                 }
+                EntryKind::ReplaceDevice { old, new, .. } if epoch_signer == Some(*old) => {
+                    epoch_signer = Some(*new);
+                }
                 _ => {}
             }
         }
@@ -2835,6 +2838,225 @@ mod tests {
         assert!(receiver.active(SECOND).is_none());
         assert_eq!(receiver.epoch(), 256);
         assert_eq!(receiver, registry);
+    }
+
+    fn identity_rotation(registry: &mut Registry, keys: &Keys) -> [Entry; 2] {
+        [
+            registry
+                .append(
+                    EntryKind::AddDevice {
+                        device: THIRD,
+                        key: keys.third.verifying_key(),
+                        encryption: Some(dek(0x43)),
+                        via: Via::PasswordCredential,
+                    },
+                    Signer::Device(FIRST),
+                    &[&keys.first],
+                )
+                .unwrap(),
+            registry
+                .append(
+                    EntryKind::ReplaceDevice {
+                        old: FIRST,
+                        new: THIRD,
+                        last: BTreeMap::new(),
+                    },
+                    Signer::Device(THIRD),
+                    &[&keys.third, &keys.first],
+                )
+                .unwrap(),
+        ]
+        .map(|bytes| Entry::from_cbor(&bytes).unwrap())
+    }
+
+    #[test]
+    fn an_epoch_then_its_signers_identity_rotation_verify_in_one_batch() {
+        let keys = keys();
+        let (mut registry, _) = genesis(&keys, LOCAL_SERVER);
+        paired(&mut registry, &keys);
+        let base = registry.clone();
+        let epoch = Entry::from_cbor(
+            &registry
+                .append(
+                    epoch_kind(&[SECOND], None),
+                    Signer::Device(FIRST),
+                    &[&keys.first],
+                )
+                .unwrap(),
+        )
+        .unwrap();
+        let [added, replaced] = identity_rotation(&mut registry, &keys);
+        let pinned = BTreeMap::new();
+        let mut split = base.clone();
+        split
+            .receive(std::slice::from_ref(&epoch), &pinned)
+            .unwrap();
+        split
+            .receive(&[added.clone(), replaced.clone()], &pinned)
+            .unwrap();
+        assert_eq!(split, registry);
+        let mut batch = base.clone();
+        batch.receive(&[epoch, added, replaced], &pinned).unwrap();
+        assert_eq!(batch, registry);
+        assert!(batch.active(FIRST).is_none());
+        assert!(batch.active(THIRD).is_some());
+        assert_eq!(batch.epoch(), 1);
+    }
+
+    #[test]
+    fn a_replaced_identity_cannot_sign_an_epoch_before_or_within_the_batch() {
+        let keys = keys();
+        let (mut registry, _) = genesis(&keys, LOCAL_SERVER);
+        paired(&mut registry, &keys);
+        let base = registry.clone();
+        let pinned = BTreeMap::new();
+        let rotation = identity_rotation(&mut registry, &keys);
+        let late = Entry::from_cbor(&registry.signed_unchecked(
+            epoch_kind(&[SECOND, THIRD], None),
+            Signer::Device(FIRST),
+            &[&keys.first],
+        ))
+        .unwrap();
+        let mut receiver = base.clone();
+        assert_eq!(
+            receiver
+                .receive(
+                    &[rotation[0].clone(), rotation[1].clone(), late.clone()],
+                    &pinned
+                )
+                .err(),
+            Some(VaultError::UnknownSigner)
+        );
+        assert_eq!(receiver, base);
+        receiver.receive(&rotation, &pinned).unwrap();
+        let replaced = receiver.clone();
+        assert_eq!(
+            receiver.receive(&[late], &pinned).err(),
+            Some(VaultError::UnknownSigner)
+        );
+        assert_eq!(receiver, replaced);
+    }
+
+    #[test]
+    fn an_epoch_whose_signer_is_replaced_and_then_revoked_still_needs_a_new_epoch() {
+        let keys = keys();
+        let (mut registry, _) = genesis(&keys, LOCAL_SERVER);
+        paired(&mut registry, &keys);
+        let base = registry.clone();
+        let mut entries = vec![
+            Entry::from_cbor(
+                &registry
+                    .append(
+                        epoch_kind(&[SECOND], None),
+                        Signer::Device(FIRST),
+                        &[&keys.first],
+                    )
+                    .unwrap(),
+            )
+            .unwrap(),
+        ];
+        entries.extend(identity_rotation(&mut registry, &keys));
+        entries.push(
+            Entry::from_cbor(
+                &registry
+                    .append(
+                        EntryKind::RevokeDevice {
+                            device: THIRD,
+                            last: BTreeMap::new(),
+                        },
+                        Signer::Device(SECOND),
+                        &[&keys.second],
+                    )
+                    .unwrap(),
+            )
+            .unwrap(),
+        );
+        let pinned = BTreeMap::new();
+        let mut receiver = base.clone();
+        assert_eq!(
+            receiver.receive(&entries, &pinned).err(),
+            Some(VaultError::InvalidField)
+        );
+        assert_eq!(receiver, base);
+        let by_revoked = Entry::from_cbor(&registry.signed_unchecked(
+            epoch_kind(&[SECOND], None),
+            Signer::Device(THIRD),
+            &[&keys.third],
+        ))
+        .unwrap();
+        let mut refused = entries.clone();
+        refused.push(by_revoked);
+        assert_eq!(
+            receiver.receive(&refused, &pinned).err(),
+            Some(VaultError::UnknownSigner)
+        );
+        assert_eq!(receiver, base);
+        entries.push(
+            Entry::from_cbor(
+                &registry
+                    .append(
+                        epoch_kind(&[], None),
+                        Signer::Device(SECOND),
+                        &[&keys.second],
+                    )
+                    .unwrap(),
+            )
+            .unwrap(),
+        );
+        receiver.receive(&entries, &pinned).unwrap();
+        assert_eq!(receiver, registry);
+        assert_eq!(receiver.epoch(), 2);
+    }
+
+    #[test]
+    fn an_identity_replacement_must_carry_the_old_identitys_signature() {
+        let keys = keys();
+        let (mut registry, _) = genesis(&keys, LOCAL_SERVER);
+        paired(&mut registry, &keys);
+        registry
+            .append(
+                epoch_kind(&[SECOND], None),
+                Signer::Device(FIRST),
+                &[&keys.first],
+            )
+            .unwrap();
+        let base = registry.clone();
+        let added = Entry::from_cbor(
+            &registry
+                .append(
+                    EntryKind::AddDevice {
+                        device: THIRD,
+                        key: keys.third.verifying_key(),
+                        encryption: Some(dek(0x43)),
+                        via: Via::PasswordCredential,
+                    },
+                    Signer::Device(FIRST),
+                    &[&keys.first],
+                )
+                .unwrap(),
+        )
+        .unwrap();
+        let replace = EntryKind::ReplaceDevice {
+            old: FIRST,
+            new: THIRD,
+            last: BTreeMap::new(),
+        };
+        let pinned = BTreeMap::new();
+        for signing in [
+            &[&keys.third, &keys.second][..],
+            &[&keys.third][..],
+            &[&keys.second, &keys.first][..],
+        ] {
+            let forged = Entry::from_cbor(&registry.signed_unchecked(
+                replace.clone(),
+                Signer::Device(THIRD),
+                signing,
+            ))
+            .unwrap();
+            let mut receiver = base.clone();
+            assert!(receiver.receive(&[added.clone(), forged], &pinned).is_err());
+            assert_eq!(receiver, base);
+        }
     }
 
     #[test]
