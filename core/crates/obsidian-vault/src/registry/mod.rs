@@ -1328,6 +1328,8 @@ mod tests {
     use crate::tests::error_name;
     use obsidian_crypto::{RecoveryKey, SealingKey, SymmetricKey};
     use serde_json::{Value, json};
+    #[cfg(target_arch = "wasm32")]
+    use wasm_bindgen_test::wasm_bindgen_test as test;
 
     const ACCOUNT: AccountId = AccountId([0x0a; ID_LEN]);
     const FIRST: DeviceId = DeviceId([0x11; ID_LEN]);

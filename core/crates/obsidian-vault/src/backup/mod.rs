@@ -713,7 +713,7 @@ struct WireItem {
     record: SecretBytes,
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use super::*;
     use crate::tests::error_name;
@@ -1109,7 +1109,7 @@ mod restored_ids {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(target_arch = "wasm32")))]
 mod restore_tests {
     use super::*;
     use crate::{Protection, RecordEdit};
@@ -1262,7 +1262,7 @@ mod restore_tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(target_arch = "wasm32")))]
 mod review_regressions {
     use super::*;
     use crate::{Protection, Unlock};
@@ -1741,7 +1741,7 @@ mod review_regressions {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(target_arch = "wasm32")))]
 mod authentication {
     use super::*;
     use crate::Protection;
