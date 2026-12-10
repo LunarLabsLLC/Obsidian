@@ -639,6 +639,7 @@ def check_receipts():
         "server": vectors["server"],
         "vaults": vaults,
         "account": unhex(vectors["account_hex"]),
+        "sig_alg": 1,
         "registry": {
             "seq": vectors["registry"]["seq"],
             "hash": unhex(vectors["registry"]["hash_hex"]),
@@ -714,6 +715,7 @@ def check_sync_request_proof():
             "jti": unhex(case["jti_hex"]),
             "device": unhex(case["device_hex"]),
             "account": unhex(case["account_hex"]),
+            "sig_alg": 1,
         })
         expect(f"{name}: body", body, unhex(case["body_cbor_hex"]))
         canonical(f"{name}: canonical", body)
@@ -767,6 +769,7 @@ def check_sync_recovery_proof():
             "htu": case["htu"],
             "iat": case["iat"],
             "jti": unhex(case["jti_hex"]),
+            "sig_alg": 1,
             "recovery_id": unhex(case["recovery_id_hex"]),
         })
         expect(f"{name}: body", body, unhex(case["body_cbor_hex"]))
