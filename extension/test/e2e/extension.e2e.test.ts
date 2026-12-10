@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { chromiumDriver, type Driver, type Frame, firefoxDriver, scratch, type Tab } from "./browsers.ts";
+import { chromiumDriver, type Driver, type Frame, firefoxDriver, LONG_HOST, scratch, type Tab } from "./browsers.ts";
 import { BANK, CANARY, CROWD, MAIL, PASSWORD, SSO, TEAM, vaultBytes } from "./fixture.ts";
 import { serve } from "./server.ts";
 
@@ -62,6 +62,38 @@ async function submitLogin(host: string, username: string, password: string): Pr
 const setValue = (tab: Frame, selector: string, value: string) =>
   tab.evaluate<void>(
     `(() => { const el = document.querySelector(${JSON.stringify(selector)}); el.value = ${JSON.stringify(value)}; el.dispatchEvent(new Event("input", { bubbles: true })); })()`,
+  );
+
+async function popupOn(page: Tab): Promise<Tab> {
+  const popup = await driver().extension("popup.html");
+  await popup.waitForSelector(".popup-row");
+  await page.front();
+  await popup.typeInto("[role=searchbox]", "x");
+  await popup.press("Backspace");
+  await until(
+    () => popup.evaluate<string>("document.querySelector('.group-head .ident, .empty .ident')?.textContent ?? ''"),
+    (site) => site !== "",
+  );
+  return popup;
+}
+
+const copyFrom = (popup: Frame, title: string, action: string) =>
+  popup.evaluate<{ line: string; fits: boolean; moved: number; note: string | null }>(
+    `(async () => {
+      navigator.clipboard.writeText = async () => undefined;
+      const row = [...document.querySelectorAll(".popup-row")].find((el) => el.querySelector(".row__title").textContent === ${JSON.stringify(title)});
+      const line = row.querySelector(".row__sub");
+      const top = row.getBoundingClientRect().top;
+      const flashed = new Promise((done) => new MutationObserver(done).observe(line, { attributes: true }));
+      row.querySelector(${JSON.stringify(`[aria-label="${action}"]`)}).click();
+      await flashed;
+      return {
+        line: line.textContent,
+        fits: line.scrollWidth <= line.clientWidth,
+        moved: row.getBoundingClientRect().top - top,
+        note: document.querySelector("#copy-note > span")?.textContent ?? null,
+      };
+    })()`,
   );
 
 async function unlock(page?: Tab): Promise<void> {
@@ -467,6 +499,85 @@ for (const name of browsers) {
       await other.close();
     });
 
+    test("a login for an IP address names the tab's port on its row and on Fill", async () => {
+      const page = await driver.open(url("127.0.0.1", "/login"));
+      const popup = await popupOn(page);
+      expect(
+        await popup.evaluate<string>("document.querySelector('[aria-labelledby=g-Suggested-for-] .row').getAttribute('aria-label')"),
+      ).toEndWith(`, port@example.test, on 127.0.0.1:${server.port}`);
+      await popup.evaluate("document.querySelector('[aria-labelledby=g-Suggested-for-] [aria-label=\"Open details\"]').click()");
+      await popup.waitForSelector(".detail__top .btn__label");
+      expect(await popup.evaluate<string>("document.querySelector('.detail__top .btn__label').textContent")).toBe(
+        `Fill on 127.0.0.1:${server.port}`,
+      );
+      await popup.close();
+      await page.close();
+    });
+
+    test("copying a login for another site keeps the row line whole and docks a warning that names the site", async () => {
+      const page = await driver.open(url("bank.example", "/login"));
+      const popup = await popupOn(page);
+      expect(await copyFrom(popup, BANK.title, "Copy password")).toEqual({
+        line: "Password copied for 30 s",
+        fits: true,
+        moved: 0,
+        note: null,
+      });
+      expect(await copyFrom(popup, MAIL.title, "Copy password")).toEqual({
+        line: "Password copied for 30 s",
+        fits: true,
+        moved: 0,
+        note: "This login is for mail.example, not this site. Check where you paste it.",
+      });
+      expect(
+        await popup.evaluate<boolean>(
+          "(() => { const note = document.getElementById('copy-note'); return note.scrollWidth <= note.clientWidth && note.getBoundingClientRect().bottom <= document.querySelector('.popup__foot').getBoundingClientRect().top; })()",
+        ),
+      ).toBe(true);
+      expect((await copyFrom(popup, TEAM[0].title, "Copy username")).note).toBe(
+        "This login is for team.example, not this site. Check where you paste it.",
+      );
+      expect(await popup.evaluate<number>("document.querySelectorAll('#copy-note').length")).toBe(1);
+      await sleep(600);
+      await popup.click("#copy-note button");
+      expect(await popup.evaluate<number>("document.querySelectorAll('#copy-note').length")).toBe(0);
+      await popup.close();
+      await page.close();
+    });
+
+    test("a login saved for https, the tab on http: the note and the copy warning say the scheme decides", async () => {
+      const page = await driver.open(url("bank.example", "/login"));
+      const popup = await popupOn(page);
+      await clickText(popup, ".popup__foot .btn", "New login");
+      await popup.waitForSelector("#new-name");
+      await setValue(popup, "#new-name", "Secure Bank");
+      await popup.typeInto("#new-username", "sam@bank.example");
+      await popup.typeInto("#new-password", "e2e-Secure-pw-19!");
+      await setValue(popup, "#new-url", `https://bank.example:${server.port}/login`);
+      await popup.click("button[type=submit]");
+      await popup.waitForSelector(".popup__notice");
+      expect((await copyFrom(popup, "Secure Bank", "Copy password")).note).toBe(
+        "This login is for a secure address (https). This tab is not secure (http). Check where you paste it.",
+      );
+      await clickText(popup, ".popup-row .row", "Secure Bank");
+      await popup.waitForSelector(".detail__top .banner");
+      expect(await popup.evaluate<string>("document.querySelector('.detail__top .banner').textContent")).toBe(
+        "Saved for a secure address (https). This tab is not secure (http), so fill is off here; copying still works.",
+      );
+      expect(
+        await popup.evaluate<string[]>("[...document.querySelectorAll('.detail__top .banner strong.ident')].map((el) => el.textContent)"),
+      ).toEqual(["https", "http"]);
+      await popup.click("button[aria-label='Back to list']");
+      await popup.waitForSelector(".popup__notice .link-btn");
+      await popup.click(".popup__notice .link-btn");
+      await until(
+        () => popup.evaluate<string>("document.body.innerText"),
+        (text) => !text.includes("Secure Bank"),
+      );
+      await popup.close();
+      await page.close();
+    });
+
     test("the popup takes the height it is given and keeps its bar and footer in view", async () => {
       const host = await driver.extension("setup.html");
       await host.waitForSelector("h1");
@@ -763,10 +874,7 @@ for (const name of browsers) {
       await page.waitForSelector("#welcome");
       const prompt = await page.frame("save-prompt.html");
       await prompt.waitForSelector("input[type=radio]");
-      await until(
-        () => prompt.evaluate<boolean>(`document.getElementById("prompt").hasAttribute("data-settling")`),
-        (settling) => !settling,
-      );
+      await promptSettled();
       const box = await prompt.evaluate<{ x: number; y: number; w: number; h: number }>(
         `(() => { const r = document.querySelector("button[type=submit]").getBoundingClientRect(); return { x: r.x, y: r.y, w: r.width, h: r.height }; })()`,
       );
@@ -999,6 +1107,34 @@ for (const name of browsers) {
         ),
       ).toEqual({ u: "sam@save.example", p: "e2e-Save-pw-17!" });
       await again.close();
+    });
+
+    test("More options on a very long site name stays inside the prompt and shows the whole name", async () => {
+      const { page, prompt } = await submitLogin(LONG_HOST, "lena@long.example", "e2e-Long-pw-18!");
+      await prompt.evaluate("document.querySelector('[aria-label=\"More options\"]').click()");
+      await prompt.waitForSelector(".menu__item");
+      const menu = await prompt.evaluate<{
+        left: number;
+        right: number;
+        frame: number;
+        scroll: number;
+        client: number;
+        label: string;
+        whole: boolean;
+      }>(
+        `(() => {
+          const menu = document.querySelector(".menu");
+          const box = menu.getBoundingClientRect();
+          const label = menu.querySelector(".menu__text span");
+          return { left: box.left, right: box.right, frame: innerWidth, scroll: menu.scrollWidth, client: menu.clientWidth, label: label.textContent, whole: label.clientWidth > 0 && label.scrollWidth <= label.clientWidth };
+        })()`,
+      );
+      expect(menu.label).toBe(`Never ask on ${LONG_HOST}`);
+      expect(menu.whole).toBe(true);
+      expect(menu.left).toBeGreaterThanOrEqual(8);
+      expect(menu.right).toBeLessThanOrEqual(menu.frame - 8);
+      expect(menu.scroll).toBe(menu.client);
+      await page.close();
     });
 
     test("never asking on a site stops its prompts, with Undo in the prompt and Ask again in Settings", async () => {

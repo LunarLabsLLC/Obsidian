@@ -523,7 +523,7 @@ pub(crate) struct VaultOutbox {
     pub(crate) delete_vault: bool,
 }
 
-pub(crate) const OUTBOX_LIMIT: usize = 8 * 1024 * 1024;
+pub(crate) const OUTBOX_LIMIT: usize = 128 * 1024 * 1024;
 
 pub(crate) fn live_from_record(
     record: &Record,
