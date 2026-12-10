@@ -18,9 +18,8 @@ pub struct SecretService {
 impl SecretService {
     pub fn new(dir: &Path) -> Self {
         let store = scope(dir);
-        let raw = dir.to_string_lossy().into_owned();
         Self {
-            legacy_store: (raw != store).then_some(raw),
+            legacy_store: legacy_scope(dir, &store),
             store,
             location: if oo7::ashpd::is_sandboxed() {
                 Location::SecretPortal
@@ -86,6 +85,11 @@ async fn read_migrating(
         secrets.remove(legacy_store).await;
     }
     Some(secret)
+}
+
+fn legacy_scope(dir: &Path, store: &str) -> Option<String> {
+    let raw = dir.to_string_lossy().into_owned();
+    (dir.is_absolute() && raw != store).then_some(raw)
 }
 
 fn scope(dir: &Path) -> String {
@@ -257,6 +261,31 @@ mod tests {
         let found = block_on(read_migrating(&secrets, "/work/data", Some("data/"))).unwrap();
         assert_eq!(found.as_slice(), b"current");
         assert!(secrets.entries.borrow().contains_key("data/"));
+    }
+
+    #[test]
+    fn a_relative_directory_adopts_no_legacy_entry() {
+        let dir = Path::new("data/obsidian");
+        let store = scope(dir);
+        assert_eq!(legacy_scope(dir, &store), None);
+        let secrets = FakeSecrets::default();
+        secrets
+            .entries
+            .borrow_mut()
+            .insert("data/obsidian".to_owned(), b"another-vaults-key".to_vec());
+        assert!(block_on(read_migrating(&secrets, &store, None)).is_none());
+        assert!(secrets.entries.borrow().contains_key("data/obsidian"));
+    }
+
+    #[test]
+    fn an_absolute_directory_keeps_its_own_legacy_spelling() {
+        let dir = Path::new("/work/./data/obsidian");
+        let store = scope(dir);
+        assert_eq!(store, "/work/data/obsidian");
+        assert_eq!(
+            legacy_scope(dir, &store).as_deref(),
+            Some("/work/./data/obsidian")
+        );
     }
 
     #[test]
