@@ -19,7 +19,7 @@
   },
   "lockFileMaintenance": {
     "enabled": true,
-    "automerge": true
+    "automerge": false
   },
   "packageRules": [
     {
@@ -48,7 +48,14 @@
     },
     {
       "matchFileNames": [
-        ".github/node/package.json"
+        ".github/node/package.json",
+        ".github/commitlint/package.json"
+      ],
+      "automerge": false
+    },
+    {
+      "matchDatasources": [
+        "node-version"
       ],
       "automerge": false
     }
@@ -102,5 +109,6 @@
       "datasourceTemplate": "github-releases",
       "extractVersionTemplate": "^v(?<version>.+)$"
     }
-  ]
+  ],
+  "minimumReleaseAge": "7 days"
 }
