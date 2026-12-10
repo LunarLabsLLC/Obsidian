@@ -9,10 +9,13 @@ const browsers = (process.env.BROWSERS ?? "chromium,firefox").split(",") as ("ch
 const dist = join(import.meta.dir, "../../dist");
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 const server = serve();
+const otherServer = serve();
 const url = (host: string, path: string) => `http://${host}:${server.port}${path}`;
+const otherUrl = (host: string, path: string) => `http://${host}:${otherServer.port}${path}`;
 
 afterAll(() => {
   server.stop(true);
+  otherServer.stop(true);
 });
 
 async function until<T>(read: () => Promise<T>, ok: (value: T) => boolean, timeout = 10000): Promise<T> {
@@ -237,7 +240,7 @@ for (const name of browsers) {
         if ((await popup.evaluate<boolean>("document.getElementById('exact').checked")) !== on) await popup.click("#exact");
         await until(
           () => popup.evaluate<string>("document.getElementById('exact-desc').textContent"),
-          (text) => text === (on ? "Fills on bank.example only." : "Fills on any address at bank.example."),
+          (text) => text === (on ? `Fills on bank.example:${server.port} only.` : "Fills on any address at bank.example."),
         );
         expect(await popup.evaluate<boolean>("document.getElementById('exact').checked")).toBe(on);
         await popup.close();
@@ -250,6 +253,30 @@ for (const name of browsers) {
       expect(await (await openInlineMenu(same, "#u")).evaluate<string>("document.body.innerText")).toContain(BANK.title);
       await same.close();
       await setExact(false);
+    });
+
+    test("an exact address login on one port, the tab on another: the note names both ports", async () => {
+      const setup = await driver.extension("popup.html");
+      await setup.waitForSelector(".popup-row");
+      await clickText(setup, ".popup-row .row", BANK.title);
+      await setup.waitForSelector("#exact");
+      if (!(await setup.evaluate<boolean>("document.getElementById('exact').checked"))) await setup.click("#exact");
+      await setup.close();
+      const page = await driver.open(otherUrl("bank.example", "/login"));
+      const popup = await driver.extension("popup.html");
+      await popup.waitForSelector(".popup-row");
+      await page.front();
+      await clickText(popup, ".popup-row .row", BANK.title);
+      await popup.waitForSelector(".banner");
+      expect(await popup.evaluate<string>("document.querySelector('.banner').textContent")).toBe(
+        `Set to fill on bank.example:${server.port} only. This tab is bank.example:${otherServer.port}, so fill is off here; copying still works.`,
+      );
+      expect(await popup.evaluate<string>("document.getElementById('exact-desc').textContent")).toBe(
+        `Fills on bank.example:${server.port} only.`,
+      );
+      await popup.click("#exact");
+      await popup.close();
+      await page.close();
     });
 
     test("a new login made in the popup is saved, and Undo removes it", async () => {
@@ -287,6 +314,32 @@ for (const name of browsers) {
       await clickText(popup, "dialog .btn", "Discard");
       await popup.waitForSelector(".popup-row");
       expect(await popup.evaluate<string>("document.body.innerText")).not.toContain("Half typed");
+      await popup.close();
+    });
+
+    test("a new login for an IP address is announced with the port it fills on", async () => {
+      const popup = await driver.extension("popup.html");
+      await popup.waitForSelector(".popup-row");
+      await clickText(popup, ".popup__foot .btn", "New login");
+      await popup.waitForSelector("#new-name");
+      await popup.typeInto("#new-name", "Local Login");
+      await popup.typeInto("#new-username", "pat@local.example");
+      await clickText(popup, ".input-box .btn", "Generate");
+      await until(
+        () => popup.evaluate<number>("document.getElementById('new-password').value.length"),
+        (length) => length === 20,
+      );
+      await setValue(popup, "#new-url", `http://127.0.0.1:${server.port}/login`);
+      await popup.click("button[type=submit]");
+      await popup.waitForSelector(".popup__notice");
+      expect(await popup.evaluate<string>("document.querySelector('.popup__notice').textContent")).toBe(
+        `Saved the login for 127.0.0.1:${server.port} to Personal. Undo`,
+      );
+      await popup.click(".popup__notice .link-btn");
+      await until(
+        () => popup.evaluate<string>("document.body.innerText"),
+        (text) => !text.includes("Local Login"),
+      );
       await popup.close();
     });
 
@@ -356,6 +409,21 @@ for (const name of browsers) {
         ),
       ).toEqual({ u: "port@example.test", p: "e2e-Port-pw-9!" });
       await page.close();
+      const other = await driver.open(otherUrl("127.0.0.1", "/login"));
+      const detail = await driver.extension("popup.html");
+      await detail.waitForSelector(".popup-row");
+      await other.front();
+      await clickText(detail, ".popup-row .row", "port@example.test");
+      await detail.waitForSelector("#exact-desc");
+      expect(await detail.evaluate<number>("document.querySelectorAll('#exact, input[role=switch]').length")).toBe(0);
+      expect(await detail.evaluate<string>("document.getElementById('exact-desc').textContent")).toBe(
+        `Fills on 127.0.0.1:${server.port} only. A login for an IP address never fills on another address or port.`,
+      );
+      expect(await detail.evaluate<string>("document.querySelector('.banner').textContent")).toBe(
+        `Saved for 127.0.0.1:${server.port}. This tab is 127.0.0.1:${otherServer.port}, so fill is off here; copying still works.`,
+      );
+      await detail.close();
+      await other.close();
     });
 
     test("the popup takes the height it is given and keeps its bar and footer in view", async () => {
