@@ -878,6 +878,150 @@ async fn one_source_cannot_fill_enrolments_with_many_accounts() {
     log_in(&server, &fresh, "198.51.100.9").await;
 }
 
+async fn crowded_server(capacity: usize) -> TestServer {
+    let dir = common::temp_dir();
+    let mut config = config(&dir, sqlite_url(&dir), SignupMode::Open);
+    config.pending_capacity = capacity;
+    start(config).await
+}
+
+async fn begin_login(
+    server: &TestServer,
+    account: &Account,
+    client_ip: &str,
+) -> (LoginClient, common::Reply) {
+    let (client, request) = LoginClient::start(&account.secret_key, common::PASSWORD).unwrap();
+    let reply = server
+        .post(
+            "/v1/auth/opaque/login/start",
+            client_ip,
+            &LoginStartRequest {
+                account: ByteArray::new(account.id.0),
+                request: ByteBuf::from(request),
+            },
+        )
+        .await;
+    (client, reply)
+}
+
+async fn end_login(
+    server: &TestServer,
+    account: &Account,
+    client: LoginClient,
+    started: &LoginStartResponse,
+    client_ip: &str,
+) -> StatusCode {
+    let outcome = client
+        .finish(account.id, common::PROFILE, &started.response)
+        .unwrap();
+    server
+        .post(
+            "/v1/auth/opaque/login/finish",
+            client_ip,
+            &LoginFinishRequest {
+                login: started.login,
+                finalization: ByteBuf::from(outcome.finalization),
+            },
+        )
+        .await
+        .status
+}
+
+#[tokio::test]
+async fn a_full_login_table_evicts_the_heaviest_source_and_then_refuses_it() {
+    const HEAVY: &str = "198.51.100.1";
+    let server = crowded_server(4).await;
+    let account = sign_up(&server, CLIENT_IP).await;
+    let mut heavy = Vec::new();
+    for n in 0..4 {
+        let (client, reply) = begin_login(&server, &account, HEAVY).await;
+        assert_eq!(reply.status, StatusCode::OK, "heavy login {n}");
+        heavy.push((client, reply.decode::<LoginStartResponse>()));
+    }
+
+    let (light_client, light) = begin_login(&server, &account, "203.0.113.5").await;
+    assert_eq!(light.status, StatusCode::OK);
+    let light = light.decode::<LoginStartResponse>();
+
+    let (_, refused) = begin_login(&server, &account, HEAVY).await;
+    assert_eq!(refused.status, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(refused.error(), "rate-limited");
+
+    let mut heavy = heavy.into_iter();
+    let (evicted_client, evicted) = heavy.next().unwrap();
+    assert_eq!(
+        end_login(&server, &account, evicted_client, &evicted, HEAVY).await,
+        StatusCode::UNAUTHORIZED
+    );
+    let (kept_client, kept) = heavy.next().unwrap();
+    assert_eq!(
+        end_login(&server, &account, kept_client, &kept, HEAVY).await,
+        StatusCode::OK
+    );
+    assert_eq!(
+        end_login(&server, &account, light_client, &light, "203.0.113.5").await,
+        StatusCode::OK
+    );
+}
+
+#[tokio::test]
+async fn a_full_enrolment_table_evicts_the_heaviest_source_and_then_refuses_it() {
+    const HEAVY: &str = "198.51.100.1";
+    let server = crowded_server(3).await;
+    let account = sign_up(&server, CLIENT_IP).await;
+    for n in 0..3 {
+        let reply = log_in_without_enrolling(&server, &account, CLIENT_IP, HEAVY).await;
+        assert_eq!(reply.status, StatusCode::OK, "heavy enrolment {n}");
+    }
+
+    let light = log_in_without_enrolling(&server, &account, CLIENT_IP, "203.0.113.5").await;
+    assert_eq!(light.status, StatusCode::OK);
+
+    let refused = log_in_without_enrolling(&server, &account, CLIENT_IP, HEAVY).await;
+    assert_eq!(refused.status, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(refused.error(), "rate-limited");
+}
+
+async fn begin_credential_change(
+    server: &TestServer,
+    account: &Account,
+    login_ip: &str,
+    change_ip: &str,
+) -> common::Reply {
+    let session = log_in(server, account, login_ip).await;
+    let (_, request) = RegistrationClient::start(&account.secret_key, common::PASSWORD).unwrap();
+    server
+        .post(
+            "/v1/auth/opaque/change/start",
+            change_ip,
+            &CredentialChangeStartRequest {
+                login: ByteArray::new(session.login),
+                request: ByteBuf::from(request),
+            },
+        )
+        .await
+}
+
+#[tokio::test]
+async fn a_full_credential_change_table_evicts_the_heaviest_source_and_then_refuses_it() {
+    const HEAVY: &str = "198.51.100.1";
+    let server = crowded_server(3).await;
+    let first = sign_up(&server, "198.18.0.1").await;
+    let second = sign_up(&server, "198.18.0.2").await;
+    let third = sign_up(&server, "198.18.0.3").await;
+    for account in [&first, &first, &second] {
+        let reply = begin_credential_change(&server, account, CLIENT_IP, HEAVY).await;
+        assert_eq!(reply.status, StatusCode::OK);
+    }
+
+    let light = begin_credential_change(&server, &third, CLIENT_IP, "203.0.113.5").await;
+    assert_eq!(light.status, StatusCode::OK);
+
+    let refused = begin_credential_change(&server, &first, CLIENT_IP, HEAVY).await;
+    assert_eq!(refused.status, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(refused.error(), "rate-limited");
+}
+
 async fn enrolled_device(server: &TestServer) -> (Account, SigningKey, [u8; 16]) {
     let account = sign_up(server, CLIENT_IP).await;
     let session = log_in(server, &account, CLIENT_IP).await;
