@@ -561,6 +561,7 @@ impl VaultStore {
             ));
         } else {
             changes.push(Change::DeleteSlot(PENDING_REVOKE_SLOT));
+            changes.extend(self.abandoned_reseal_change()?);
         }
         match recovery {
             RotationRecovery::Entered(recovery_key) => self.check_entered(recovery_key)?,
@@ -1756,6 +1757,66 @@ mod tests {
     }
 
     #[test]
+    fn a_store_with_only_a_device_key_confirms_a_revocation_key_by_typing_it_back() {
+        let key = FixedKey::fixed();
+        let fixture = fixture();
+        let (mut store, recovery_key) = seeded(&fixture.path, Kind::Device, &key);
+        let paired = add_devices(&mut store, 2);
+        let first = store
+            .revoke_device(
+                paired[0],
+                Unlock::Device(&key),
+                rotation(Kind::Device, &key, &recovery_key),
+            )
+            .unwrap();
+        assert_eq!(
+            store.confirm_recovery_key(),
+            Err(VaultError::CredentialRequired)
+        );
+        assert_eq!(
+            store.confirm_recovery_key_with(Unlock::Device(&key)),
+            Err(VaultError::CredentialRequired)
+        );
+        assert!(
+            store
+                .confirm_recovery_key_with(Unlock::RecoveryKey(&recovery_key))
+                .is_err()
+        );
+        assert!(
+            store
+                .confirm_recovery_key_with(Unlock::RecoveryKey(&RecoveryKey::generate().unwrap()))
+                .is_err()
+        );
+        assert!(store.pending_recovery_key().unwrap().unwrap().encode() == first.encode());
+        assert!(!store.recovery_key_displayed());
+        store
+            .confirm_recovery_key_with(Unlock::RecoveryKey(&first))
+            .unwrap();
+        assert!(store.recovery_key_displayed());
+        assert!(store.pending_recovery_key().unwrap().is_none());
+
+        store
+            .set_master_password(PASSWORD, Argon2Profile::Constrained, Some(&key))
+            .unwrap();
+        let second = store
+            .revoke_device(
+                paired[1],
+                Unlock::Device(&key),
+                rotation(Kind::Both, &key, &first),
+            )
+            .unwrap();
+        assert_eq!(
+            store.confirm_recovery_key_with(Unlock::RecoveryKey(&second)),
+            Err(VaultError::CredentialRequired)
+        );
+        assert!(store.pending_recovery_key().unwrap().unwrap().encode() == second.encode());
+        store
+            .confirm_recovery_key_with(Unlock::Password(PASSWORD))
+            .unwrap();
+        assert!(store.pending_recovery_key().unwrap().is_none());
+    }
+
+    #[test]
     fn revoking_a_device_replaces_the_recovery_key_and_holds_it_until_confirmed() {
         let key = FixedKey::fixed();
         let fixture = fixture();
@@ -2676,6 +2737,45 @@ mod tests {
     }
 
     #[test]
+    fn a_revocation_that_was_abandoned_leaves_the_reseal_list_to_the_next_one() {
+        use crate::{Attachment, AttachmentId};
+        let key = FixedKey::fixed();
+        let fixture = fixture();
+        let (mut store, recovery_key) = seeded(&fixture.path, Kind::Device, &key);
+        let personal = store.personal_vault();
+        let github = store.items(personal).unwrap()[0].0;
+        let attachment =
+            Attachment::new(AttachmentId([7; ID_LEN]), "scan.pdf", 4, [7; 32], 9).unwrap();
+        store
+            .edit_item(personal, github, RecordEdit::Attach(attachment))
+            .unwrap();
+        let abandoned = add_devices(&mut store, 1)[0];
+        let listed = store.reseal_change(abandoned).unwrap();
+        store.apply(vec![listed]).unwrap();
+        store
+            .rotate_keys(rotation(Kind::Device, &key, &recovery_key))
+            .unwrap();
+        assert!(store.active_devices().contains(&abandoned));
+        assert!(store.reseal_plan().unwrap().is_none());
+        let revoked = add_devices(&mut store, 1)[0];
+        store
+            .revoke_device(
+                revoked,
+                Unlock::Device(&key),
+                rotation(Kind::Device, &key, &recovery_key),
+            )
+            .unwrap();
+        let plan = store.reseal_plan().unwrap().unwrap();
+        assert_eq!(
+            plan.due
+                .iter()
+                .map(|(_, _, held)| held.id())
+                .collect::<Vec<_>>(),
+            [AttachmentId([7; ID_LEN])]
+        );
+    }
+
+    #[test]
     fn deleting_the_reseal_list_on_disk_is_detected() {
         let key = FixedKey::fixed();
         let fixture = fixture();
@@ -2713,7 +2813,14 @@ mod tests {
         let paired = add_devices(&mut store, 1)[0];
         let listed = store.reseal_change(paired).unwrap();
         store.apply(vec![listed]).unwrap();
-        assert!(store.reseal_plan().unwrap().is_none());
+        assert_eq!(
+            store.reseal_plan().err(),
+            Some(VaultError::RevocationUnfinished)
+        );
+        assert_eq!(
+            store.finish_reseal().err(),
+            Some(VaultError::RevocationUnfinished)
+        );
         store
             .revoke_device(
                 paired,
@@ -2725,7 +2832,10 @@ mod tests {
         store
             .apply(vec![Change::Slot(PENDING_ROTATION_SLOT, vec![0])])
             .unwrap();
-        assert!(store.reseal_plan().unwrap().is_none());
+        assert_eq!(
+            store.reseal_plan().err(),
+            Some(VaultError::RevocationUnfinished)
+        );
         store
             .apply(vec![Change::DeleteSlot(PENDING_ROTATION_SLOT)])
             .unwrap();

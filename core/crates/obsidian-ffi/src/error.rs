@@ -147,7 +147,9 @@ impl From<VaultError> for ObsidianError {
             | VaultError::UnknownSigner
             | VaultError::Tampered => Self::Tampered,
             VaultError::CredentialRequired => Self::CredentialTooWeak,
-            VaultError::RotationRequired | VaultError::LinkedRotation => Self::RotationRequired,
+            VaultError::RotationRequired
+            | VaultError::LinkedRotation
+            | VaultError::RevocationUnfinished => Self::RotationRequired,
             VaultError::LinkedChange => Self::SyncRequired,
             VaultError::NotEnrolled => Self::NotEnrolled,
             VaultError::NotFound => Self::NotFound,

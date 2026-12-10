@@ -168,6 +168,59 @@ fn a_new_recovery_key_is_confirmed_with_the_typed_master_password() {
 }
 
 #[test]
+fn a_store_with_only_a_device_key_confirms_a_new_recovery_key_by_typing_it_back() {
+    let directory = TempDir::new();
+    let key = TestKey::new(Ok(ProtectionLevel::SecureEnclave));
+    let store = directory.store("vault.sqlite");
+    store
+        .create_with_pending_recovery_key(new_device(&key))
+        .unwrap();
+    let waiting = store.pending_new_recovery_key().unwrap().unwrap().grouped();
+    assert_eq!(
+        store
+            .confirm_new_recovery_key(b"correct horse battery".to_vec().into())
+            .err(),
+        Some(ObsidianError::NoMasterPassword)
+    );
+    assert!(
+        store
+            .confirm_new_recovery_key_by_typing_it(b"not a recovery key".to_vec().into())
+            .is_err()
+    );
+    assert!(store.pending_new_recovery_key().unwrap().is_some());
+    assert!(!store.recovery_key_displayed().unwrap());
+    store
+        .confirm_new_recovery_key_by_typing_it(waiting.clone().into_bytes().into())
+        .unwrap();
+    assert!(store.pending_new_recovery_key().unwrap().is_none());
+    assert!(store.recovery_key_displayed().unwrap());
+
+    let with_password = directory.store("password.sqlite");
+    with_password
+        .create_with_pending_recovery_key(NewProtection::Password {
+            password: b"correct horse battery".to_vec().into(),
+            profile: PasswordProfile::Constrained,
+        })
+        .unwrap();
+    let typed = with_password
+        .pending_new_recovery_key()
+        .unwrap()
+        .unwrap()
+        .grouped();
+    assert_eq!(
+        with_password
+            .confirm_new_recovery_key_by_typing_it(typed.into_bytes().into())
+            .err(),
+        Some(ObsidianError::CredentialTooWeak)
+    );
+    assert!(with_password.pending_new_recovery_key().unwrap().is_some());
+    with_password
+        .confirm_new_recovery_key(b"correct horse battery".to_vec().into())
+        .unwrap();
+    assert!(with_password.pending_new_recovery_key().unwrap().is_none());
+}
+
+#[test]
 fn a_password_unlock_re_enrols_a_device_store_and_is_otherwise_not_enrolled() {
     let directory = TempDir::new();
     let store = directory.store("vault.sqlite");

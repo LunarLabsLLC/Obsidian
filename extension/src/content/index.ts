@@ -161,18 +161,23 @@ function hideNote(): void {
   marker?.button.removeAttribute("aria-describedby");
 }
 
+function placeNote(): void {
+  if (!note || !marker) return;
+  const rect = marker.field.getBoundingClientRect();
+  note.style.top = `${menuTop(rect, note.getBoundingClientRect().height, innerHeight)}px`;
+  note.style.left = menuLeft(rect);
+}
+
 function showNote(target: HTMLInputElement): void {
   hideNote();
   showMarker(target);
   if (!marker) return;
-  const rect = target.getBoundingClientRect();
   note = document.createElement("p");
   note.id = "obsidian-note";
   note.setAttribute("role", "status");
   note.textContent = REFUSED;
-  note.style.top = `${rect.bottom + 4}px`;
-  note.style.left = menuLeft(rect);
   marker.root.append(note);
+  placeNote();
   marker.button.setAttribute("aria-describedby", note.id);
   target.focus();
 }
@@ -262,7 +267,9 @@ function onFocus(event: Event): void {
 }
 
 function onKeydown(event: KeyboardEvent): void {
-  if (!event.isTrusted || event.target !== field || !field) return;
+  if (!event.isTrusted) return;
+  if (event.key === "Escape" && event.target === marker?.element) hideNote();
+  if (event.target !== field || !field) return;
   if (event.key === "ArrowDown" && !event.altKey && !event.ctrlKey && !event.metaKey) {
     event.preventDefault();
     if (menu) menu.iframe.focus();
@@ -276,14 +283,18 @@ function onKeydown(event: KeyboardEvent): void {
 function fill(message: Extract<TabMessage, { kind: "fill" }>): boolean {
   if (self.origin !== message.origin) return false;
   trackMenu();
-  if (
-    message.fromMenu &&
-    (!menu?.settle.settled(performance.now()) ||
+  if (message.fromMenu) {
+    const target = menu?.field;
+    const hidden = Boolean(menu && hiddenByPage(menu.element, menu.iframe));
+    if (
+      !menu?.settle.settled(performance.now()) ||
       !insideViewport(menu.iframe.getBoundingClientRect(), innerWidth, innerHeight) ||
-      hiddenByPage(menu.element, menu.iframe))
-  ) {
-    closeMenu(false);
-    return false;
+      hidden
+    ) {
+      closeMenu(!hidden);
+      if (hidden && target) showNote(target);
+      return false;
+    }
   }
   const fields: LoginFields | null = message.fromMenu && menu ? fieldsAround(menu.field) : bestLoginFields();
   if (!fields) return false;
@@ -326,6 +337,12 @@ function capture(inputs: Iterable<HTMLInputElement>): void {
   if (key === lastSubmitted) return;
   lastSubmitted = key;
   void send({ kind: "page:submitted", username, password: password.value, pasted: Boolean(pasted) });
+}
+
+function reoffer(): void {
+  if (!prompt) return;
+  lastSubmitted = "";
+  capture(document.querySelectorAll("input"));
 }
 
 function showPrompt(token: string): void {
@@ -489,6 +506,7 @@ function start(): void {
         if (token) showPrompt(token);
       });
     else if (message.kind === "prompt:close") closePrompt();
+    else if (message.kind === "prompt:reoffer") reoffer();
     else if (message.kind === "prompt:shown") reply(promptShown(message.token));
     else if (message.kind === "frame:height") resize(message.token, message.height);
   });
@@ -536,6 +554,7 @@ function start(): void {
     if (!event.isTrusted) return;
     placeMarker();
     placeMenu();
+    placeNote();
   };
   addEventListener("scroll", place, { capture: true, passive: true });
   addEventListener("resize", place, { passive: true });

@@ -33,6 +33,15 @@ impl PendingIdentity {
     pub fn entries(&self) -> &[Vec<u8>] {
         &self.entries
     }
+
+    pub fn superseded_in(&self, state: &SyncState) -> Result<bool, VaultError> {
+        let slot =
+            usize::try_from(next_position(self.after)?).map_err(|_| VaultError::Malformed)?;
+        match state.registry_entries().get(slot) {
+            Some(entry) => Ok(self.entries.first() != Some(entry)),
+            None => Ok(false),
+        }
+    }
 }
 
 pub struct PreparedVault {

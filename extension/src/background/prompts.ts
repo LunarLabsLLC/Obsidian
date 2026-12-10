@@ -160,6 +160,7 @@ export function arrived(tabId: number, document: string): void {
 
 export function forTab(tabId: number, url: string, document: string): string | null {
   const page = parseSiteUrl(url);
+  if (!tops.has(tabId)) tops.set(tabId, document);
   if (tops.get(tabId) !== document) return null;
   for (const entry of pending.values()) {
     if (entry.tabId === tabId && page && siteKey(page.host) === siteKey(entry.host)) return handOut(entry, document);
@@ -266,7 +267,7 @@ export async function update(key: string, tabId: number, choice: number | null):
 
 export function asNew(key: string, tabId: number): boolean {
   const entry = owned(key, tabId);
-  if (entry?.state !== "update" || !vault.isUnlocked()) return false;
+  if (entry?.state !== "update" || entry.storing || !vault.isUnlocked()) return false;
   entry.state = "save";
   entry.target = null;
   entry.choices = [];
@@ -276,7 +277,7 @@ export function asNew(key: string, tabId: number): boolean {
 
 export async function undo(key: string, tabId: number): Promise<boolean> {
   const entry = owned(key, tabId);
-  if (!entry?.undo || !vault.isUnlocked()) return false;
+  if (!entry?.undo || entry.storing || !vault.isUnlocked()) return false;
   await entry.undo();
   drop(key);
   return true;
@@ -284,7 +285,7 @@ export async function undo(key: string, tabId: number): Promise<boolean> {
 
 export async function never(key: string, tabId: number): Promise<boolean> {
   const entry = owned(key, tabId);
-  if ((entry?.state !== "save" && entry?.state !== "update") || !vault.isUnlocked()) return false;
+  if ((entry?.state !== "save" && entry?.state !== "update") || entry.storing || !vault.isUnlocked()) return false;
   await addNever(entry.site);
   entry.before = entry.state;
   entry.state = "never";
@@ -315,16 +316,13 @@ export function afterUnlock(tabId: number | undefined): Notice | null {
     if (state === "known") {
       if (active && entry.target) result = { kind: "already-saved", title: entry.target.title };
       forget(entry);
-      if (!entry.pasted) {
-        drop(entry.token);
-        continue;
-      }
     }
     refresh(entry);
     if (!active) continue;
     if (state === "update") result = updateNotice(entry.host, entry.target?.title ?? null, entry.choices.length);
     else if (state === "save") result = { kind: "save-waiting", host: entry.host };
   }
+  keepWorkerWhileHolding();
   return result;
 }
 

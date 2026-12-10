@@ -71,7 +71,7 @@ fn a_rotated_identity_reaches_the_other_device_and_retires_the_old_key() {
 }
 
 #[test]
-fn a_rotation_prepared_but_never_sent_is_discarded_and_redone() {
+fn a_rotation_prepared_but_never_sent_is_sent_again() {
     let h = Harness::sqlite();
     let (mut session, mut a, mut b) = two_devices(&h);
     let before = a.store.device_id();
@@ -124,6 +124,59 @@ fn a_rotation_the_server_accepted_is_completed_after_a_crash() {
     assert!(b.store.active_devices().contains(&fresh));
     rotate(&mut session, &mut a);
     assert_eq!(a.store.device_id(), fresh);
+    converged(&mut session, &mut a, &mut b);
+}
+
+#[test]
+fn a_landed_identity_rotation_is_kept_when_the_server_says_it_did_not_land() {
+    let h = Harness::sqlite();
+    let (mut session, mut a, mut b) = two_devices(&h);
+    sync(&mut session, &mut a).unwrap();
+    let rotation =
+        IdentityRotation::prepare(&a.client, &mut a.store, Via::PasswordCredential, stamp())
+            .unwrap();
+    let fresh = a
+        .store
+        .pending_identity_rotation()
+        .unwrap()
+        .unwrap()
+        .device();
+    let sent = session
+        .send(HttpRequest::from_client(rotation.request()))
+        .unwrap();
+    assert_eq!(sent.status, 200);
+    drop(rotation);
+    reopen(&mut a);
+    for status in [404, 401, 403] {
+        session.transport.tamper = Some(Box::new(move |request, response| {
+            if is(request, HttpMethod::Get, "/v1/registry?after=") {
+                HttpResponse {
+                    status,
+                    body: Vec::new(),
+                }
+            } else {
+                response
+            }
+        }));
+        assert!(
+            session
+                .rotate_identity(&mut a.client, &mut a.store, credential(), None)
+                .is_err()
+        );
+        assert_eq!(
+            a.store
+                .pending_identity_rotation()
+                .unwrap()
+                .unwrap()
+                .device(),
+            fresh
+        );
+    }
+    session.transport.tamper = None;
+    rotate(&mut session, &mut a);
+    assert_eq!(a.store.device_id(), fresh);
+    sync(&mut session, &mut b).unwrap();
+    assert!(b.store.active_devices().contains(&fresh));
     converged(&mut session, &mut a, &mut b);
 }
 

@@ -451,7 +451,7 @@ fn the_password_and_the_secret_key_can_be_replaced() {
     assert_ne!(after, before);
     assert_eq!(after.trim(), secret_key);
     assert_eq!(mode(&secret_key_file), 0o600);
-    assert!(!home.data().join("secret-key.new").exists());
+    assert!(!home.data().join("secret-key-rotation").exists());
     let found = home.ok(
         &["--password-stdin", "search", "canary"],
         &format!("{NEW_PASSWORD}\n"),
@@ -478,14 +478,14 @@ fn a_wrong_password_stages_no_new_secret_key() {
     );
     assert!(!refused.status.success());
     assert!(!kit_file.exists());
-    assert!(!home.data().join("secret-key.new").exists());
+    assert!(!home.data().join("secret-key-rotation").exists());
     assert_eq!(std::fs::read_to_string(&secret_key_file).unwrap(), before);
     let kit = home.rotated_secret_key(PASSWORD);
     assert_eq!(
         std::fs::read_to_string(&secret_key_file).unwrap().trim(),
         kit["secret_key"].as_str().unwrap()
     );
-    assert!(!home.data().join("secret-key.new").exists());
+    assert!(!home.data().join("secret-key-rotation").exists());
 }
 
 #[test]
@@ -1141,7 +1141,7 @@ fn linked_password_change(server: &Server) {
         &["--password-stdin", "account", "change-password"],
         &format!("{PASSWORD}\n{NEW_PASSWORD}\n"),
     );
-    assert_eq!(changed["synced"], true);
+    assert_eq!(changed["synced"], true, "{changed}");
     let old = a.run(
         &["--password-stdin", "item", "list"],
         &format!("{PASSWORD}\n"),
@@ -1172,7 +1172,7 @@ fn linked_password_change(server: &Server) {
         &["--password-stdin", "account", "change-password"],
         &format!("{PASSWORD}\n{NEW_PASSWORD}\n"),
     );
-    assert_eq!(resumed["synced"], true);
+    assert_eq!(resumed["synced"], true, "{resumed}");
     for home in [&a, &b, &c] {
         run_with(home, &["sync"], &format!("{NEW_PASSWORD}\n"));
     }
@@ -1189,17 +1189,22 @@ fn linked_secret_key_rotation(server: &Server) {
     let d = signed_in(server, &account, PASSWORD, &second_key);
     assert_eq!(titles(&d), titles(&a));
 
-    let staged = b.data().join("secret-key.new");
+    let rotation = b.data().join("secret-key-rotation");
+    std::fs::create_dir_all(&rotation).unwrap();
+    std::fs::set_permissions(&rotation, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let staged = rotation.join("secret-key");
     std::fs::write(&staged, format!("{second_key}\n")).unwrap();
     std::fs::set_permissions(&staged, std::fs::Permissions::from_mode(0o600)).unwrap();
     let finished = b.rotated_secret_key(PASSWORD);
     assert_eq!(finished["secret_key"], second_key.as_str());
-    assert!(!staged.exists());
+    assert!(!rotation.exists());
     let key_file = b.data().join("secret-key");
     assert_eq!(
         std::fs::read_to_string(&key_file).unwrap().trim(),
         second_key
     );
+    std::fs::create_dir_all(&rotation).unwrap();
+    std::fs::set_permissions(&rotation, std::fs::Permissions::from_mode(0o700)).unwrap();
     std::fs::rename(&key_file, &staged).unwrap();
     std::fs::write(&key_file, format!("{first_key}\n")).unwrap();
     std::fs::set_permissions(&key_file, std::fs::Permissions::from_mode(0o600)).unwrap();
@@ -1283,7 +1288,7 @@ fn linked_key_rotation(server: &Server) {
     );
     assert!(!refused.status.success());
     let rotated = rotate_keys(&a, &recovery_key);
-    assert_eq!(rotated["synced"], true);
+    assert_eq!(rotated["synced"], true, "{rotated}");
     let epoch = rotated["epoch"].as_u64().unwrap();
     b.with_password(&["sync"], "");
     a.with_password(&["sync"], "");
@@ -1691,7 +1696,7 @@ fn plaintext_stays_on_the_devices(server: &Server) {
         &["--password-stdin", "account", "rotate-keys"],
         &format!("{next_master}\n{recovery_key}\n"),
     );
-    assert_eq!(keys["synced"], true);
+    assert_eq!(keys["synced"], true, "{keys}");
 
     b.ok(&["--password-stdin", "sync"], &format!("{master}\n"));
     b.ok(
@@ -1796,7 +1801,7 @@ fn plaintext_stays_on_the_devices(server: &Server) {
         for directory in [&home.root, &home.runtime] {
             for file in files(directory) {
                 let allowed: &[&str] = match file.file_name().and_then(|name| name.to_str()) {
-                    Some("secret-key" | "secret-key.new") => &["Secret Key"],
+                    Some("secret-key") => &["Secret Key"],
                     _ => &[],
                 };
                 let bytes = std::fs::read(&file).unwrap_or_default();
@@ -2614,7 +2619,7 @@ fn rotating_the_secret_key_needs_a_terminal_or_a_kit_file() {
         assert!(shown.contains("never as JSON"), "{shown}");
         assert_no_key_material(&refused, &[&first]);
         assert_eq!(std::fs::read_to_string(&secret_key_file).unwrap(), before);
-        assert!(!home.data().join("secret-key.new").exists());
+        assert!(!home.data().join("secret-key-rotation").exists());
         assert!(!kit_file.exists());
     }
     let reply = home.run(
@@ -3002,7 +3007,7 @@ fn linked_attachments(server: &Server) {
     );
 
     let rotated = rotate_keys(&a, &recovery_key);
-    assert_eq!(rotated["synced"], true);
+    assert_eq!(rotated["synced"], true, "{rotated}");
     let device_b = b.json(
         &["--password-stdin", "server", "status"],
         &format!("{PASSWORD}\n"),
@@ -3772,6 +3777,9 @@ fn the_secret_key_lives_in_a_private_secret_service_when_one_answers() {
     let rotated = home.rotated_secret_key(PASSWORD);
     assert_eq!(rotated["secret_key_storage"], "secret-service");
     assert_ne!(rotated["secret_key"], kit["secret_key"]);
+    assert_eq!(names(&home.data()), ["vault.sqlite"]);
+    let again = home.rotated_secret_key(PASSWORD);
+    assert_ne!(again["secret_key"], rotated["secret_key"]);
     assert_eq!(names(&home.data()), ["vault.sqlite"]);
     assert!(home.with_password(&["item", "list"], "").contains(TITLE));
     drop(keyring);

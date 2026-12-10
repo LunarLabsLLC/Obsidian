@@ -28,6 +28,13 @@ export interface Frame {
   waitForSelector(selector: string, timeout?: number): Promise<void>;
 }
 
+export interface ShadowRect {
+  top: number;
+  bottom: number;
+  left: number;
+  text: string;
+}
+
 export interface Tab extends Frame {
   goto(url: string): Promise<void>;
   back(): Promise<void>;
@@ -41,6 +48,7 @@ export interface Tab extends Frame {
   paste(): Promise<void>;
   selectAll(): Promise<void>;
   upload(selector: string, path: string): Promise<void>;
+  shadowRect(host: string, selector: string): Promise<ShadowRect | null>;
   front(): Promise<void>;
   close(): Promise<void>;
 }
@@ -51,12 +59,14 @@ export interface Driver {
   base: string;
   open(url: string): Promise<Tab>;
   extension(page: string): Promise<Tab>;
+  stopWorker?(): Promise<void>;
   close(): Promise<void>;
 }
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 const LAUNCH_MS = 90000;
 const STEP_MS = 20000;
+const LAYOUT_MS = 15000;
 
 function bounded<T>(work: Promise<T>, what: string, ms = STEP_MS): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -66,9 +76,12 @@ function bounded<T>(work: Promise<T>, what: string, ms = STEP_MS): Promise<T> {
   return Promise.race([work, limit]).finally(() => clearTimeout(timer));
 }
 
-async function laidOut(frame: AnyFrame): Promise<void> {
-  const deadline = Date.now() + 5000;
-  while (Date.now() < deadline && !(await bounded(frame.evaluate("innerHeight > 0"), "frame layout"))) await sleep(50);
+async function laidOut(frame: AnyFrame, selector: string): Promise<void> {
+  const deadline = Date.now() + LAYOUT_MS;
+  while (!(await bounded(frame.evaluate("innerHeight > 0"), "frame layout"))) {
+    if (Date.now() >= deadline) throw new Error(`${selector} sits in a frame that never laid out`);
+    await sleep(50);
+  }
 }
 
 export function scratch(name: string): string {
@@ -106,7 +119,7 @@ function wrapFrame(frame: AnyFrame): Frame {
     evaluate: <T>(expression: string) => bounded(frame.evaluate(expression) as Promise<T>, `evaluate ${expression.slice(0, 60)}`),
     click: (selector) =>
       bounded(
-        laidOut(frame).then(() => frame.click(selector)),
+        laidOut(frame, selector).then(() => frame.click(selector)),
         `click ${selector}`,
       ),
     async waitForSelector(selector, timeout = 10000) {
@@ -141,6 +154,27 @@ async function findFrame(frames: () => AnyFrame[], part: string, timeout: number
     await sleep(100);
   }
   throw new Error(`no frame matching ${part}: ${frames().map((frame) => frame.url())}`);
+}
+
+async function shadowRect(page: PwPage, host: string, selector: string): Promise<ShadowRect | null> {
+  const session = await page.context().newCDPSession(page);
+  try {
+    const { root } = await session.send("DOM.getDocument");
+    const { nodeId } = await session.send("DOM.querySelector", { nodeId: root.nodeId, selector: host });
+    const shadow = nodeId ? (await session.send("DOM.describeNode", { nodeId })).node.shadowRoots?.[0] : undefined;
+    if (!shadow) return null;
+    const { object } = await session.send("DOM.resolveNode", { backendNodeId: shadow.backendNodeId });
+    const { result } = await session.send("Runtime.callFunctionOn", {
+      objectId: object.objectId,
+      functionDeclaration:
+        "function (selector) { const el = this.querySelector(selector); if (!el) return null; const r = el.getBoundingClientRect(); return { top: r.top, bottom: r.bottom, left: r.left, text: el.textContent }; }",
+      arguments: [{ value: selector }],
+      returnByValue: true,
+    });
+    return (result.value as ShadowRect | undefined) ?? null;
+  } finally {
+    await session.detach();
+  }
 }
 
 function pwTab(page: PwPage): Tab {
@@ -178,6 +212,7 @@ function pwTab(page: PwPage): Tab {
     paste: () => bounded(page.keyboard.press("Control+V"), "paste"),
     selectAll: () => bounded(page.keyboard.press("Control+A"), "select all"),
     upload: (selector, path) => bounded(page.setInputFiles(selector, path), "upload"),
+    shadowRect: (host, selector) => bounded(shadowRect(page, host, selector), `read ${selector} in ${host}`),
     front: () => bounded(page.bringToFront(), "bring to front"),
     close: () => bounded(page.close(), "close page"),
   };
@@ -241,6 +276,7 @@ function ppTab(page: PpPage): Tab {
         `(() => { const bytes = Uint8Array.from(atob(${JSON.stringify(data)}), (c) => c.charCodeAt(0)); const input = document.querySelector(${JSON.stringify(selector)}); const files = new DataTransfer(); files.items.add(new File([bytes], ${JSON.stringify(basename(path))})); input.files = files.files; input.dispatchEvent(new Event("change", { bubbles: true })); })()`,
       );
     },
+    shadowRect: () => Promise.reject(new Error("a closed shadow root is read over the DevTools protocol, which this Firefox driver lacks")),
     front: () => bounded(page.bringToFront(), "bring to front"),
     close: () => bounded(page.close(), "close page"),
   };
@@ -281,6 +317,13 @@ export async function chromiumDriver(dir: string, extension: string): Promise<Dr
       const tab = await bounded(context.newPage(), "new page");
       await bounded(tab.goto(`${base}/${page}`), `goto ${page}`);
       return pwTab(tab);
+    },
+    async stopWorker() {
+      const page = context.pages()[0] ?? (await context.newPage());
+      const session = await context.newCDPSession(page);
+      await session.send("ServiceWorker.enable");
+      await session.send("ServiceWorker.stopAllWorkers");
+      await session.detach();
     },
     close: () => bounded(context.close(), "close browser").catch(() => undefined),
   };

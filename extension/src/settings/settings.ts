@@ -12,6 +12,7 @@ const LOCK: [string, string][] = [
   ["60", "1 hour"],
   ["240", "4 hours"],
 ];
+const VAULT_GROUP = "Vault in this browser";
 const CLEAR: [string, string][] = [
   ["30", "After 30 seconds"],
   ["60", "After 1 minute"],
@@ -98,7 +99,7 @@ function saveCopy(): HTMLButtonElement {
   return button;
 }
 
-function removeDialog(): void {
+function removeDialog(damaged: boolean): void {
   const box = dialog(
     "Remove the vault from this browser?",
     h(
@@ -126,7 +127,10 @@ function removeDialog(): void {
       h(
         "div",
         { class: "cluster cluster--12 cluster--wrap" },
-        h("span", { class: "c-secondary t-body-sm grow", text: "To keep those logins, save a copy first." }),
+        h("span", {
+          class: "c-secondary t-body-sm grow",
+          text: damaged ? "This copy is damaged. A saved copy is the same damaged file." : "To keep those logins, save a copy first.",
+        }),
         saveCopy(),
       ),
     ),
@@ -219,7 +223,9 @@ function sites(state: SettingsState): HTMLElement {
       text:
         count === 0
           ? "No sites."
-          : `${count} ${count === 1 ? "site" : "sites"}. Unlock Obsidian to see or change ${count === 1 ? "it" : "them"}.`,
+          : state.vault?.unreadable
+            ? `${count} ${count === 1 ? "site" : "sites"}. Removing the vault clears this list.`
+            : `${count} ${count === 1 ? "site" : "sites"}. Unlock Obsidian to see or change ${count === 1 ? "it" : "them"}.`,
     });
   if (!state.sites.length)
     return h("p", { class: "ext-sites__note", text: "No sites. To add one, open More options in a save prompt and choose Never ask." });
@@ -262,18 +268,28 @@ function vaultRows(state: SettingsState): HTMLElement[] {
       ),
     ];
   const added = state.vault.added === null ? "" : `Added ${day(state.vault.added)} · `;
+  const damaged = state.vault.unreadable;
   const key = secretKeyRow(state);
   return [
     setting(
       "Encrypted vault file",
-      `${added}${size(state.vault.bytes)}. Logins saved in the extension are in this copy only, until you save a copy.`,
+      damaged
+        ? `${added}${size(state.vault.bytes)}. This copy is damaged. A saved copy is the same damaged file.`
+        : `${added}${size(state.vault.bytes)}. Logins saved in the extension are in this copy only, until you save a copy.`,
       saveCopy(),
     ),
     ...(key ? [key] : []),
     setting(
       "Remove the vault from this browser",
       "Deletes this browser's copy. The file you added it from is not changed.",
-      h("button", { type: "button", class: "btn", "aria-haspopup": "dialog", id: "remove", text: "Remove", onclick: removeDialog }),
+      h("button", {
+        type: "button",
+        class: "btn",
+        "aria-haspopup": "dialog",
+        id: "remove",
+        text: "Remove",
+        onclick: () => removeDialog(damaged),
+      }),
     ),
   ];
 }
@@ -283,6 +299,7 @@ const render = latestOnly(() => ask<SettingsState>({ kind: "settings:state" }), 
 function draw(state: SettingsState): void {
   const active = document.activeElement?.id;
   const locked = !state.unlocked;
+  const damaged = Boolean(state.vault?.unreadable);
   const { lockMinutes, clearSeconds, offer } = state.settings;
   root.replaceChildren(
     ...[
@@ -292,7 +309,22 @@ function draw(state: SettingsState): void {
         h("p", { class: "page__crumb ext-page__brand" }, mark(16), "Obsidian browser extension"),
         h("h1", { class: "t-heading", tabindex: -1, text: "Settings" }),
       ),
+      damaged &&
+        h(
+          "div",
+          { class: "banner status--danger", role: "alert" },
+          icon("status.danger"),
+          h(
+            "span",
+            null,
+            h("strong", { text: "The vault in this browser cannot be read." }),
+            " The copy kept here is damaged, so Obsidian cannot be unlocked and these settings cannot be changed. Remove it under ",
+            h("a", { href: `#g-${slug(VAULT_GROUP)}`, text: VAULT_GROUP }),
+            ", then add your vault file again.",
+          ),
+        ),
       locked &&
+        !damaged &&
         h(
           "div",
           { class: "banner status--neutral", role: "status" },
@@ -375,7 +407,7 @@ function draw(state: SettingsState): void {
           h("h3", { class: "ext-sites__title", id: "never-title", tabindex: -1, text: "Sites that are never asked" }),
           sites(state),
         ),
-        group("Vault in this browser", ...vaultRows(state)),
+        group(VAULT_GROUP, ...vaultRows(state)),
       ),
       h("p", { class: "c-tertiary t-label", text: `Obsidian browser extension ${chrome.runtime.getManifest().version}` }),
     ].filter((node): node is HTMLElement => Boolean(node)),

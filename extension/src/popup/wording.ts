@@ -90,5 +90,10 @@ export function savedNotice(notice: { host: string; port: string | null; vault: 
   return ["Saved the login for ", { ident: label }, ` to ${notice.vault}. `];
 }
 
+export function unfilledNote(item: { username: string | null; hasPassword: boolean }): string {
+  const held = [item.username && "the username", item.hasPassword && "the password"].filter(Boolean).join(" and ");
+  return `Obsidian could not fill on this page. The sign-in form may be in a part of the page that Obsidian does not fill.${held ? ` Copy ${held} from the login instead.` : ""}`;
+}
+
 export const asText = (parts: Part[]) =>
   parts.map((part) => (typeof part === "string" ? part : "ident" in part ? part.ident : part.name)).join("");

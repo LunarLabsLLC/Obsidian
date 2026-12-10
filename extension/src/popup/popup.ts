@@ -23,6 +23,10 @@ import {
   NO_KEY_TEXT,
   NO_KEY_TITLE,
   REFUSED_WITH_KEY_TEXT,
+  UNREADABLE_CAUSE,
+  UNREADABLE_LOSS,
+  UNREADABLE_STEP,
+  UNREADABLE_TITLE,
   type UnlockResult,
   WRONG_PASSWORD_TEXT,
 } from "../shared/unlock.ts";
@@ -39,6 +43,7 @@ import {
   savedNotice,
   siteOf,
   tabLabel,
+  unfilledNote,
 } from "./wording.ts";
 
 const root = document.getElementById("popup") as HTMLElement;
@@ -50,6 +55,7 @@ const S: {
   host: string | null;
   scheme: string | null;
   port: string | null;
+  unfilled: Candidate | null;
 } = {
   view: "list",
   query: "",
@@ -58,6 +64,7 @@ const S: {
   host: null,
   scheme: null,
   port: null,
+  unfilled: null,
 };
 
 chrome.runtime.connect({ name: "popup" });
@@ -77,13 +84,8 @@ const tabAddress = () => ({ host: S.host ?? "", scheme: S.scheme, port: S.port }
 const itemAddress = (item: Candidate) => ({ host: item.host ?? "", port: item.port, exact: item.exact, url: item.url });
 const fillTarget = (item: Candidate) => tabLabel(tabAddress(), portDecides(itemAddress(item)));
 const linkButton = (text: string, onclick: () => void) => h("button", { type: "button", class: "link-btn", text, onclick });
-const settingsButton = () =>
-  h(
-    "button",
-    { type: "button", class: "btn", onclick: () => void chrome.runtime.openOptionsPage().then(() => window.close()) },
-    icon("nav.settings", 14),
-    "Settings",
-  );
+const openSettings = () => void chrome.runtime.openOptionsPage().then(() => window.close());
+const settingsButton = () => h("button", { type: "button", class: "btn", onclick: openSettings }, icon("nav.settings", 14), "Settings");
 
 async function copied(item?: { vault: string; id: string }): Promise<string> {
   const seconds = await ask<number | null>({ kind: "popup:copied", vault: item?.vault, id: item?.id });
@@ -133,7 +135,21 @@ async function copy(item: Candidate, field: CopyField, row: HTMLElement): Promis
 async function fill(item: Candidate): Promise<boolean> {
   const done = await ask<boolean>({ kind: "popup:fill", vault: item.vault, id: item.id });
   if (done) window.close();
+  else {
+    S.unfilled = item;
+    announce(unfilledNote(item));
+  }
   return done;
+}
+
+function unfilledNotice(item: Candidate, listed: boolean): HTMLElement {
+  document.getElementById("unfilled")?.remove();
+  return h(
+    "div",
+    { id: "unfilled", class: `banner status--warning${listed ? " popup__notice" : ""}`, role: "note" },
+    icon("status.warning"),
+    h("span", { text: unfilledNote(item) }),
+  );
 }
 
 async function show(view: typeof S.view): Promise<void> {
@@ -169,10 +185,12 @@ function rowFor(item: Candidate, suggested: boolean): HTMLElement {
     ),
     h("span", { class: "row__meta" }),
   );
-  const subLine = () => main.querySelector(".row__sub");
   main.addEventListener("click", async () => {
     if (!suggested) return openDetail(item);
-    if (!(await fill(item))) flash(subLine(), "Could not fill on this page");
+    if (await fill(item)) return;
+    const results = document.getElementById("results");
+    results?.prepend(unfilledNotice(item, true));
+    results?.scrollTo(0, 0);
   });
   const act = (glyph: string, label: string, run: () => unknown) =>
     h(
@@ -327,6 +345,7 @@ async function renderList(): Promise<void> {
     shown = [...suggested, ...recent, ...rest];
     list.replaceChildren(
       ...[
+        !S.query && S.unfilled && unfilledNotice(S.unfilled, true),
         !S.query && notice(response),
         !S.query &&
           !suggested.length &&
@@ -497,7 +516,36 @@ function renderNoKey(): void {
   );
 }
 
+function renderUnreadable(): void {
+  root.replaceChildren(
+    h(
+      "div",
+      { class: "popup__locked" },
+      mark(32),
+      h("h1", { class: "t-heading", tabindex: -1, text: UNREADABLE_TITLE }),
+      h(
+        "div",
+        { class: "banner status--danger", role: "alert" },
+        icon("status.danger"),
+        h("span", null, h("strong", { text: UNREADABLE_CAUSE }), " No password can unlock it."),
+      ),
+      h("p", { class: "c-secondary", text: UNREADABLE_STEP }),
+      h(
+        "button",
+        { type: "button", class: "btn btn--primary btn--block", autofocus: true, onclick: openSettings },
+        icon("nav.settings"),
+        "Open settings",
+      ),
+      h("p", { class: "c-secondary t-label", text: UNREADABLE_LOSS }),
+    ),
+  );
+}
+
 function renderLocked(state: PopupState): void {
+  if (state.unreadable) {
+    renderUnreadable();
+    return;
+  }
   if (state.needsSecretKey) {
     renderNoKey();
     return;
@@ -568,8 +616,9 @@ function renderLocked(state: PopupState): void {
             if (close) return window.close();
             return show("list");
           }
-          if (result === "needs-secret-key") {
-            renderNoKey();
+          if (result === "needs-secret-key" || result === "unreadable") {
+            (result === "unreadable" ? renderUnreadable : renderNoKey)();
+            root.querySelector<HTMLElement>("[autofocus]")?.focus();
             return;
           }
           errorText.textContent = result === "refused-with-key" ? REFUSED_WITH_KEY_TEXT : WRONG_PASSWORD_TEXT;
@@ -737,7 +786,7 @@ function renderDetail(): void {
     h("span", { class: "btn__label", text: `Fill on ${fillTarget(item)}` }),
   );
   fillButton.addEventListener("click", async () => {
-    if (!(await fill(item))) announce("Could not fill on this page");
+    if (!(await fill(item))) fillButton.after(unfilledNotice(item, false));
   });
   const fields = item.fields.filter((field) => field.concealed || field.type === "totp" || field.value);
   const sameSite = Boolean(item.host && S.host && siteOf(item.host) === siteOf(S.host));
@@ -841,6 +890,7 @@ function renderDetail(): void {
             ").",
           ),
         item.fills && fillButton,
+        item.fills && S.unfilled && unfilledNotice(item, false),
       ),
       h(
         "section",

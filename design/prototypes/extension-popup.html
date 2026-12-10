@@ -14,7 +14,7 @@
 <script src="shared/demo-data.js"></script>
 <script src="shared/items.js"></script>
 </head>
-<body data-states="suggestions:Suggestions,subdomain:Another address on the same site,saved-unlock:Saved after unlock,update-unlock:Unlocked with an update waiting,never-site:Save prompts off for this site,no-vault:No vault in this browser,locked:Locked,locked-save:Locked with a login waiting,locked-paired:Locked with the desktop app paired,locked-no-key:Locked · Secret Key not in this browser,locked-refused:Locked · unlock refused with a Secret Key kept,search:Search,no-results:Search with no results,no-match:No login for this site,detail:Item detail,mismatch:Item for another site,exact:Item set to its exact address,exact-other:Exact address item on another address,new-login:New login,new-login-error:New login without a password,generator:Generator">
+<body data-states="suggestions:Suggestions,subdomain:Another address on the same site,saved-unlock:Saved after unlock,update-unlock:Unlocked with an update waiting,never-site:Save prompts off for this site,no-vault:No vault in this browser,locked:Locked,locked-save:Locked with a login waiting,locked-paired:Locked with the desktop app paired,locked-no-key:Locked · Secret Key not in this browser,locked-refused:Locked · unlock refused with a Secret Key kept,locked-unreadable:Locked · copy cannot be read,search:Search,no-results:Search with no results,no-match:No login for this site,detail:Item detail,mismatch:Item for another site,exact:Item set to its exact address,exact-other:Exact address item on another address,new-login:New login,new-login-error:New login without a password,generator:Generator">
 <main class="popup" id="popup"></main>
 <script>
 document.addEventListener('DOMContentLoaded', () => {
@@ -169,7 +169,20 @@ document.addEventListener('DOMContentLoaded', () => {
       h('footer', { class: 'popup__foot popup__foot--end' }, settings()));
   }
 
+  function renderUnreadable() {
+    root.replaceChildren(
+      h('div', { class: 'popup__locked' },
+        mark(32),
+        h('h1', { class: 't-heading', tabindex: -1, text: 'This vault cannot be read' }),
+        h('div', { class: 'banner status--danger', role: 'alert' }, icon('status.danger'),
+          h('span', null, h('strong', { text: 'The copy in this browser is damaged.' }), ' No password can unlock it.')),
+        h('p', { class: 'c-secondary', text: 'Remove the vault in Settings, then add your vault file again.' }),
+        h('a', { class: 'btn btn--primary btn--block', href: 'extension-settings.html?state=unreadable', target: '_top', autofocus: true }, icon('nav.settings'), 'Open settings'),
+        h('p', { class: 'c-secondary t-label', text: 'Logins saved only in this browser may be lost. The file you added the vault from is not changed.' })));
+  }
+
   function renderLocked() {
+    if (S.unreadable) return renderUnreadable();
     if (S.noKey) return renderNoKey();
     const error = h('p', { class: 'field__error', hidden: !S.refused, role: 'alert' }, icon('status.danger', 14),
       h('span', { text: S.refused ? 'That did not unlock this vault. The master password or the Secret Key kept in this browser is wrong. Obsidian cannot tell which.' : 'That password did not unlock this vault.' }));
@@ -331,7 +344,7 @@ document.addEventListener('DOMContentLoaded', () => {
     const item = id => DEMO.items.find(entry => entry.id === id);
     item('mail').match = state === 'exact' ? 'exact' : 'site';
     item('mail-work').match = 'exact';
-    Object.assign(S, { view: 'list', site: 'mail.example.com', query: '', vault: null, item: item('mail'), pending: state === 'locked-save', paired: state === 'locked-paired', noKey: state === 'locked-no-key', refused: state === 'locked-refused', never: state === 'never-site', missing: state === 'new-login-error',
+    Object.assign(S, { view: 'list', site: 'mail.example.com', query: '', vault: null, item: item('mail'), pending: state === 'locked-save', paired: state === 'locked-paired', noKey: state === 'locked-no-key', refused: state === 'locked-refused', unreadable: state === 'locked-unreadable', never: state === 'never-site', missing: state === 'new-login-error',
       notice: { 'saved-unlock': 'saved', 'update-unlock': 'update' }[state] || null });
     if (state.startsWith('locked')) S.view = 'locked';
     if (state === 'no-vault') S.view = 'empty';

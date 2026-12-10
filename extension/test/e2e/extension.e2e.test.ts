@@ -9,6 +9,8 @@ const browsers = (process.env.BROWSERS ?? "chromium,firefox").split(",") as ("ch
 const dist = join(import.meta.dir, "../../dist");
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 const promptSettled = () => sleep(600);
+const UNFILLED =
+  "Obsidian could not fill on this page. The sign-in form may be in a part of the page that Obsidian does not fill. Copy the username and the password from the login instead.";
 const server = serve();
 const otherServer = serve();
 const url = (host: string, path: string) => `http://${host}:${server.port}${path}`;
@@ -627,6 +629,84 @@ for (const name of browsers) {
         ),
       ).toBe(false);
       expect(await values(child)).toEqual({ u: "", p: "" });
+      await page.close();
+    });
+
+    test("a pick that fills nothing leaves a notice above the list, the row as it was and copying at hand", async () => {
+      const page = await driver.open(url("bank.example", `/frame?src=${encodeURIComponent(url("bank.example", "/login"))}`));
+      const child = await page.frame(`bank.example:${server.port}/login`);
+      await child.waitForSelector("#u");
+      const popup = await popupOn(page);
+      const row = `[...document.querySelectorAll(".popup-row")].find((el) => el.querySelector(".row__title").textContent === ${JSON.stringify(BANK.title)}).querySelector(".row")`;
+      await popup.evaluate(`(() => { const row = ${row}; row.focus(); row.click(); })()`);
+      await popup.waitForSelector("#unfilled");
+      const shown = () =>
+        popup.evaluate<{
+          text: string[];
+          role: string | null;
+          warning: boolean;
+          first: boolean;
+          line: string;
+          flash: number;
+          focus: boolean;
+          top: number;
+        }>(
+          `(() => { const notes = [...document.querySelectorAll("#unfilled")]; const note = notes[0]; const row = ${row}; return { text: notes.map((el) => el.textContent), role: note.getAttribute("role"), warning: note.classList.contains("status--warning"), first: document.getElementById("results").firstElementChild === note, line: row.querySelector(".row__sub").textContent, flash: document.querySelectorAll(".row__sub--flash").length, focus: document.activeElement === row, top: document.getElementById("results").scrollTop }; })()`,
+        );
+      const expected = {
+        text: [UNFILLED],
+        role: "note",
+        warning: true,
+        first: true,
+        line: BANK.username,
+        flash: 0,
+        focus: true,
+        top: 0,
+      };
+      expect(await shown()).toEqual(expected);
+      expect(
+        await until(
+          () => popup.evaluate<string>("document.getElementById('live').textContent"),
+          (text) => text !== "",
+        ),
+      ).toBe(UNFILLED);
+      expect(await values(child)).toEqual({ u: "", p: "" });
+      expect((await copyFrom(popup, BANK.title, "Copy password")).line).toBe("Password copied for 30 s");
+      await popup.typeInto("[role=searchbox]", "x");
+      await until(
+        () => popup.evaluate<number>("document.querySelectorAll('#unfilled').length"),
+        (count) => count === 0,
+      );
+      await popup.press("Backspace");
+      await popup.waitForSelector("#unfilled");
+      expect(await shown()).toEqual({ ...expected, focus: false });
+      expect(await popup.evaluate<string>("document.getElementById('live').textContent")).not.toBe(UNFILLED);
+      await popup.close();
+      await page.close();
+    });
+
+    test("a pick in the popup never fills a cross-site frame, and the details view says so beside Fill", async () => {
+      const page = await driver.open(url("bank.example", `/frame?src=${encodeURIComponent(url("evil.test", "/login"))}`));
+      const child = await page.frame(`evil.test:${server.port}/login`);
+      await child.waitForSelector("#u");
+      const popup = await popupOn(page);
+      await popup.evaluate(
+        `[...document.querySelectorAll(".popup-row")].find((el) => el.querySelector(".row__title").textContent === ${JSON.stringify(BANK.title)}).querySelector("button[aria-label='Open details']").click()`,
+      );
+      await popup.waitForSelector(".detail__top .btn--primary");
+      expect(await popup.evaluate<number>("document.querySelectorAll('#unfilled').length")).toBe(0);
+      await popup.evaluate("(() => { const fill = document.querySelector('.detail__top .btn--primary'); fill.focus(); fill.click(); })()");
+      await popup.waitForSelector("#unfilled");
+      expect(
+        await popup.evaluate<{ text: string; after: boolean; focus: boolean }>(
+          `(() => { const note = document.getElementById("unfilled"); const fill = document.querySelector(".detail__top .btn--primary"); return { text: note.textContent, after: fill.nextElementSibling === note, focus: document.activeElement === fill }; })()`,
+        ),
+      ).toEqual({ text: UNFILLED, after: true, focus: true });
+      expect(await values(child)).toEqual({ u: "", p: "" });
+      await popup.click("button[aria-label='Back to list']");
+      await popup.waitForSelector(".popup-row");
+      expect(await popup.evaluate<string[]>("[...document.querySelectorAll('#unfilled')].map((el) => el.textContent)")).toEqual([UNFILLED]);
+      await popup.close();
       await page.close();
     });
 
@@ -1365,6 +1445,31 @@ for (const name of browsers) {
       await page.close();
     });
 
+    test("stopping the background worker keeps a login waiting on a page that does not navigate", async () => {
+      if (!driver.stopWorker) return;
+      await lockNow();
+      const page = await driver.open(url("new.example", "/stay"));
+      await driver.stopWorker();
+      await page.typeInto("#u", "stay@new.example");
+      await page.typeInto("#p", "e2e-Stay-pw-30!");
+      await page.click("#go");
+      const text = () =>
+        page
+          .frame("save-prompt.html", 2000)
+          .then((frame) => title(frame))
+          .catch(() => "");
+      expect(await until(text, (shown) => shown === "Unlock to save this login", 20000)).toBe("Unlock to save this login");
+      await driver.stopWorker();
+      expect(await until(text, (shown) => shown === "Unlock to save this login", 20000)).toBe("Unlock to save this login");
+      await unlock(page);
+      expect(await until(text, (shown) => shown === "Update saved password?", 20000)).toBe("Update saved password?");
+      const prompt = await page.frame("save-prompt.html");
+      const shown = await prompt.evaluate<string>("document.body.innerText");
+      expect(shown).toContain("new.example");
+      expect(shown).not.toContain("e2e-Stay-pw-30!");
+      await page.close();
+    });
+
     test("a saved login without a password still gets a save prompt, and unlock works with it waiting", async () => {
       const unlocked = await submitLogin("sso.example", SSO.username, "e2e-Sso-pw-14!");
       expect(await title(unlocked.prompt)).toBe("Save this login?");
@@ -1380,6 +1485,24 @@ for (const name of browsers) {
           (text) => text === "Save this login?",
         ),
       ).toBe("Save this login?");
+      await waiting.page.close();
+    });
+
+    test("after unlocking, an already-saved typed login leaves Already saved in the prompt", async () => {
+      await lockNow();
+      const waiting = await submitLogin("save.example", "sam@save.example", "e2e-Save-pw-17!");
+      expect(await title(waiting.prompt)).toBe("Unlock to save this login");
+      await unlock(waiting.page);
+      expect(
+        await until(
+          () => title(waiting.prompt),
+          (text) => text === "Already saved",
+        ),
+      ).toBe("Already saved");
+      expect(await waiting.prompt.evaluate<string>("document.querySelector('.inpage__body p').textContent")).toBe(
+        "save.example is already saved with this password. Nothing was changed.",
+      );
+      expect(await waiting.prompt.evaluate<string>("document.body.innerText")).not.toContain("e2e-Save-pw-17!");
       await waiting.page.close();
     });
 

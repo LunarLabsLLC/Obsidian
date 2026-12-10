@@ -1,8 +1,8 @@
 use obsidian_account::AccountId;
 use obsidian_crypto::VerifyingKey;
 use obsidian_sync::{WireRecord, WireRecordState};
-use obsidian_vault::relay::{RelayDevice, RelayLeaf};
-use obsidian_vault::{ItemId, VaultId};
+use obsidian_vault::relay::{RelayDevice, RelayLeaf, commit_counters};
+use obsidian_vault::{DeviceId, ItemId, VaultId};
 use obsidian_vault::{MAX_REGISTRY_BYTES, MAX_REGISTRY_ENTRIES};
 use sqlx::{Any, Executor};
 
@@ -274,7 +274,40 @@ pub struct StoredHead {
     pub commit: Vec<u8>,
 }
 
-pub async fn vault_heads<'e>(
+const COUNTER_ENTRY: usize = 24;
+
+pub struct HeadCounters {
+    pub vault: VaultId,
+    pub seq: u64,
+    pub hash: Hash,
+    pub counters: Vec<u8>,
+}
+
+pub fn encode_counters(commit: &[u8]) -> Option<Vec<u8>> {
+    let counters = commit_counters(commit).ok()?;
+    let mut bytes = Vec::with_capacity(counters.len() * COUNTER_ENTRY);
+    for (device, counter) in counters {
+        bytes.extend_from_slice(&device.0);
+        bytes.extend_from_slice(&counter.to_be_bytes());
+    }
+    Some(bytes)
+}
+
+pub fn counter_of(counters: &[u8], device: DeviceId) -> u64 {
+    counters
+        .as_chunks::<COUNTER_ENTRY>()
+        .0
+        .iter()
+        .find(|entry| entry[..16] == device.0)
+        .map(|entry| {
+            let mut value = [0u8; 8];
+            value.copy_from_slice(&entry[16..]);
+            u64::from_be_bytes(value)
+        })
+        .unwrap_or(0)
+}
+
+pub async fn vault_head_commits<'e>(
     db: impl Executor<'e, Database = Any>,
     account: SyncAccountId,
 ) -> Result<Vec<StoredHead>, sqlx::Error> {
@@ -297,6 +330,56 @@ pub async fn vault_heads<'e>(
             })
         })
         .collect()
+}
+
+pub async fn vault_heads(
+    connection: &mut sqlx::AnyConnection,
+    account: SyncAccountId,
+) -> Result<Vec<HeadCounters>, sqlx::Error> {
+    type Row = (Vec<u8>, i64, Vec<u8>, Option<Vec<u8>>);
+    let rows: Vec<Row> = sqlx::query_as(
+        "SELECT vault_id, head_seq, head_hash, head_counters FROM sync_vaults \
+         WHERE account_id = $1 AND deleted_at IS NULL ORDER BY vault_id",
+    )
+    .bind(account.to_vec())
+    .fetch_all(&mut *connection)
+    .await?;
+    let mut heads = Vec::with_capacity(rows.len());
+    for (vault, seq, hash, counters) in rows {
+        let vault = VaultId(array(&vault)?);
+        let seq = uint(seq);
+        let counters = match counters {
+            Some(counters) => counters,
+            None => head_counters_from_commit(&mut *connection, account, vault, seq).await?,
+        };
+        heads.push(HeadCounters {
+            vault,
+            seq,
+            hash: array(&hash)?,
+            counters,
+        });
+    }
+    Ok(heads)
+}
+
+async fn head_counters_from_commit(
+    connection: &mut sqlx::AnyConnection,
+    account: SyncAccountId,
+    vault: VaultId,
+    seq: u64,
+) -> Result<Vec<u8>, sqlx::Error> {
+    let body: Option<Vec<u8>> = sqlx::query_scalar(
+        "SELECT body FROM sync_commits WHERE account_id = $1 AND vault_id = $2 AND seq = $3",
+    )
+    .bind(account.to_vec())
+    .bind(vault.0.to_vec())
+    .bind(int(seq))
+    .fetch_optional(connection)
+    .await?;
+    Ok(body
+        .as_deref()
+        .and_then(encode_counters)
+        .unwrap_or_default())
 }
 
 pub enum VaultState {
@@ -455,15 +538,17 @@ pub async fn create_vault<'e>(
     account: SyncAccountId,
     vault: VaultId,
     (seq, hash): (u64, Hash),
+    counters: Option<Vec<u8>>,
     at: i64,
 ) -> Result<(), sqlx::Error> {
     sqlx::query(
-        "INSERT INTO sync_vaults (account_id, vault_id, head_seq, head_hash, created_at) VALUES ($1, $2, $3, $4, $5)",
+        "INSERT INTO sync_vaults (account_id, vault_id, head_seq, head_hash, head_counters, created_at) VALUES ($1, $2, $3, $4, $5, $6)",
     )
     .bind(account.to_vec())
     .bind(vault.0.to_vec())
     .bind(int(seq))
     .bind(hash.to_vec())
+    .bind(counters)
     .bind(at)
     .execute(db)
     .await
@@ -476,13 +561,15 @@ pub async fn move_head<'e>(
     vault: VaultId,
     from: (u64, Hash),
     to: (u64, Hash),
+    counters: Option<Vec<u8>>,
 ) -> Result<bool, sqlx::Error> {
     let updated = sqlx::query(
-        "UPDATE sync_vaults SET head_seq = $1, head_hash = $2 \
-         WHERE account_id = $3 AND vault_id = $4 AND head_seq = $5 AND head_hash = $6 AND deleted_at IS NULL",
+        "UPDATE sync_vaults SET head_seq = $1, head_hash = $2, head_counters = $3 \
+         WHERE account_id = $4 AND vault_id = $5 AND head_seq = $6 AND head_hash = $7 AND deleted_at IS NULL",
     )
     .bind(int(to.0))
     .bind(to.1.to_vec())
+    .bind(counters)
     .bind(account.to_vec())
     .bind(vault.0.to_vec())
     .bind(int(from.0))

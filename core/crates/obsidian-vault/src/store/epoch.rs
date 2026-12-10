@@ -729,7 +729,9 @@ impl VaultStore {
         if db::slot(&self.connection, PENDING_ROTATION_SLOT)?.is_none() {
             return Ok(());
         }
-        self.apply(vec![Change::DeleteSlot(PENDING_ROTATION_SLOT)])
+        let mut changes = vec![Change::DeleteSlot(PENDING_ROTATION_SLOT)];
+        changes.extend(self.abandoned_reseal_change()?);
+        self.apply(changes)
     }
 
     pub fn complete_linked_epoch(&mut self, rotation: Rotation<'_>) -> Result<(), VaultError> {
