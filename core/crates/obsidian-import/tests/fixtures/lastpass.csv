@@ -1,0 +1,5 @@
+url,username,password,totp,extra,name,grouping,fav
+https://example.com/login,alice@example.com,synthetic-lastpass-1,otpauth://totp/example.com:alice%40example.com?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&issuer=example.com,"account note",Example,Work,1
+https://shop.example.com,alice,synthetic-lastpass-2,GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ,,Shop,,0
+http://sn,,,,"NoteType:Generic
+Notes:synthetic secure note",Recovery codes,Work,0

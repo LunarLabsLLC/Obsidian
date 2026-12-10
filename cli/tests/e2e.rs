@@ -1990,6 +1990,58 @@ fn an_import_previews_skips_duplicates_and_lands_every_item() {
 }
 
 #[test]
+fn a_lastpass_or_dashlane_import_names_its_format_and_lands_every_row() {
+    let home = Home::new();
+    home.init();
+    let lastpass = fixture("lastpass.csv");
+    let report = home.json(
+        &[
+            "--password-stdin",
+            "import",
+            &lastpass,
+            "--format",
+            "lastpass",
+        ],
+        &format!("{PASSWORD}\n"),
+    );
+    assert_eq!(report["format"], "LastPass CSV");
+    assert_eq!(report["imported"], 3);
+    assert_eq!(
+        report["vaults"][0]["new_folders"],
+        serde_json::json!(["Work"])
+    );
+    let dashlane = home.json(
+        &[
+            "--password-stdin",
+            "import",
+            &fixture("dashlane.zip"),
+            "--format",
+            "dashlane",
+        ],
+        &format!("{PASSWORD}\n"),
+    );
+    assert_eq!(dashlane["format"], "Dashlane ZIP");
+    assert_eq!(dashlane["imported"], 7);
+    assert_eq!(
+        dashlane["by_type"],
+        serde_json::json!({"card": 1, "custom": 1, "identity": 2, "login": 2, "note": 1})
+    );
+    assert_eq!(titles(&home).len(), 10);
+    let wrong = home.run(
+        &[
+            "--password-stdin",
+            "import",
+            &lastpass,
+            "--format",
+            "dashlane",
+        ],
+        &format!("{PASSWORD}\n"),
+    );
+    assert!(!wrong.status.success());
+    assert!(String::from_utf8_lossy(&wrong.stderr).contains("LastPass CSV"));
+}
+
+#[test]
 fn a_browser_or_apple_csv_import_names_its_format_and_lands_every_row() {
     let home = Home::new();
     home.init();

@@ -1,5 +1,6 @@
 mod bitwarden;
 pub(crate) mod bounded;
+mod dashlane;
 mod lenient;
 mod proton_authenticator;
 mod proton_pass;
@@ -35,7 +36,10 @@ pub fn parse(file: &[u8], password: Option<&[u8]>) -> Result<Import, ImportError
         return export::open(file, password);
     }
     if file.starts_with(ZIP_MAGIC) {
-        return proton_pass::parse_zip(file);
+        return match proton_pass::parse_zip(file) {
+            Err(ImportError::UnknownFormat) => dashlane::parse_zip(file),
+            parsed => parsed,
+        };
     }
     let text = text(file)?;
     let start = text.trim_start();
@@ -44,6 +48,9 @@ pub fn parse(file: &[u8], password: Option<&[u8]>) -> Result<Import, ImportError
     }
     if start.starts_with('{') {
         return parse_json(text, password);
+    }
+    if dashlane::detects(text) {
+        return dashlane::parse_csv(text);
     }
     table::parse(text)
 }
