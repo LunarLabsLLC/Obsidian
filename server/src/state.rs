@@ -12,7 +12,7 @@ use crate::api::client_ip::TrustedProxies;
 use crate::api::wire::DEVICE_ID_LEN;
 use crate::auth::pending::{Expiring, RateLimiter};
 use crate::auth::setup_key;
-use crate::config::{BlobBackend, Config, SignupMode};
+use crate::config::{BlobBackend, BreachSource, Config, SignupMode, TwoStepMinimum};
 use crate::mail::{MailError, Mailer};
 use crate::store;
 use crate::store::blobs::{BlobError, Blobs, FsBlobs};
@@ -90,6 +90,8 @@ pub struct Inner {
     pub max_attachment_bytes: u64,
     pub default_quota_bytes: u64,
     pub mailer: Option<Mailer>,
+    pub pinned_breach_source: Option<BreachSource>,
+    pub pinned_two_step_minimum: Option<TwoStepMinimum>,
 }
 
 #[derive(Clone)]
@@ -186,6 +188,8 @@ impl AppState {
             max_attachment_bytes: config.max_attachment_bytes,
             default_quota_bytes: config.default_quota_bytes,
             mailer,
+            pinned_breach_source: config.pinned_breach_source.clone(),
+            pinned_two_step_minimum: config.pinned_two_step_minimum,
         })))
     }
 }

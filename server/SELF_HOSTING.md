@@ -134,6 +134,8 @@ Leave a variable unset to leave the setting to the console. A mirror address has
 
 Today the server only reads and checks these values. It does not yet tell apps which breach source to use, and it does not yet refuse sign-in to an account without two-step sign-in, so setting `required` changes nothing for now. Each app still uses its own breach source setting.
 
+A signed-in device can read which of the two the environment pins, and the name of the variable that pins it, from `GET /v1/instance/settings`; the instance console will show that as a read-only row once it exists.
+
 ## Back up and restore
 
 Stop the server, then archive the data volume. The archive holds the database, the encrypted attachments and the server key files.
