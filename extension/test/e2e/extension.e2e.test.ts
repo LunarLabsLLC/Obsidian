@@ -8,6 +8,7 @@ import { serve } from "./server.ts";
 const browsers = (process.env.BROWSERS ?? "chromium,firefox").split(",") as ("chromium" | "firefox")[];
 const dist = join(import.meta.dir, "../../dist");
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+const SETTLE_MS = 500;
 const server = serve();
 const url = (host: string, path: string) => `http://${host}:${server.port}${path}`;
 
@@ -43,15 +44,20 @@ const clickText = (tab: Frame, selector: string, text: string) =>
     `[...document.querySelectorAll(${JSON.stringify(selector)})].find((el) => el.textContent.includes(${JSON.stringify(text)})).click()`,
   );
 
+async function pressablePrompt(page: Tab, ready: string): Promise<Frame> {
+  const prompt = await page.frame("save-prompt.html");
+  await prompt.waitForSelector(ready);
+  await sleep(SETTLE_MS);
+  return prompt;
+}
+
 async function submitLogin(host: string, username: string, password: string): Promise<{ page: Tab; prompt: Frame }> {
   const page = await driver().open(url(host, "/login"));
   await page.typeInto("#u", username);
   await page.typeInto("#p", password);
   await page.click("#go");
   await page.waitForSelector("#welcome");
-  const prompt = await page.frame("save-prompt.html");
-  await prompt.waitForSelector("#title");
-  return { page, prompt };
+  return { page, prompt: await pressablePrompt(page, "#title") };
 }
 
 const setValue = (tab: Frame, selector: string, value: string) =>
@@ -486,8 +492,7 @@ for (const name of browsers) {
       await page.typeInto("#p", "e2e-New-pw-3!not-real");
       await page.click("#go");
       await page.waitForSelector("#welcome");
-      const prompt = await page.frame("save-prompt.html");
-      await prompt.waitForSelector("#name");
+      const prompt = await pressablePrompt(page, "#name");
       expect(await prompt.evaluate<string>("document.getElementById('title').textContent")).toBe("Save this login?");
       expect(await prompt.evaluate<string>("document.body.innerText")).not.toContain("e2e-New-pw-3!not-real");
       expect(await prompt.evaluate<string>("document.getElementById('username').value")).toBe("nina@new.example");
@@ -511,8 +516,7 @@ for (const name of browsers) {
       await page.typeInto("#p", "e2e-Mail-changed-4!");
       await page.click("#go");
       await page.waitForSelector("#welcome");
-      const prompt = await page.frame("save-prompt.html");
-      await prompt.waitForSelector("button[type=submit]");
+      const prompt = await pressablePrompt(page, "button[type=submit]");
       expect(await prompt.evaluate<string>("document.getElementById('title').textContent")).toBe("Update saved password?");
       await prompt.click("button[type=submit]");
       await until(
@@ -558,8 +562,7 @@ for (const name of browsers) {
         await page.typeInto("#p", "e2e-Mail-other-15!");
         await page.click("#go");
         await page.waitForSelector("#welcome");
-        const prompt = await page.frame("save-prompt.html");
-        await prompt.waitForSelector("button[type=submit]");
+        const prompt = await pressablePrompt(page, "button[type=submit]");
         expect(await title(prompt)).toBe("Update saved password?");
         expect(await prompt.evaluate<string>("document.querySelector('.row__sub').textContent")).toBe(MAIL.username);
         expect(await prompt.evaluate<number>("document.querySelectorAll('input[type=radio]').length")).toBe(0);
@@ -573,8 +576,7 @@ for (const name of browsers) {
       await page.typeInto("#p", "e2e-Team-new-16!");
       await page.click("#go");
       await page.waitForSelector("#welcome");
-      const prompt = await page.frame("save-prompt.html");
-      await prompt.waitForSelector("input[type=radio]");
+      const prompt = await pressablePrompt(page, "input[type=radio]");
       expect(await title(prompt)).toBe("Update saved password?");
       expect(
         (await prompt.evaluate<string[]>("[...document.querySelectorAll('label.option .ident')].map((el) => el.textContent)")).sort(),
@@ -619,8 +621,7 @@ for (const name of browsers) {
       await page.typeInto("#p", "e2e-Crowd-new-18!");
       await page.click("#go");
       await page.waitForSelector("#welcome");
-      const prompt = await page.frame("save-prompt.html");
-      await prompt.waitForSelector("input[type=radio]");
+      const prompt = await pressablePrompt(page, "input[type=radio]");
       await sleep(500);
       return { page, prompt };
     }
@@ -654,8 +655,7 @@ for (const name of browsers) {
       await page.typeInto("#p", "e2e-Save-pw-17!");
       await page.click("#go");
       await page.waitForSelector("#welcome");
-      const prompt = await page.frame("save-prompt.html");
-      await prompt.waitForSelector("#username");
+      const prompt = await pressablePrompt(page, "#username");
       expect(await title(prompt)).toBe("Save this login?");
       expect(await prompt.evaluate<string>("document.getElementById('username').value")).toBe("");
       const hint = () =>
@@ -693,8 +693,7 @@ for (const name of browsers) {
       await page.typeInto("#p", "e2e-Cond-pw-18!");
       await page.click("#go");
       await page.waitForSelector("#welcome");
-      const prompt = await page.frame("save-prompt.html");
-      await prompt.waitForSelector(".link-btn");
+      const prompt = await pressablePrompt(page, ".link-btn");
       expect(await title(prompt)).toBe("Update saved password?");
       const token = new URL(prompt.url()).hash.slice(1);
       const asNew = (frame: Frame, key: string, extra: object = {}) =>
@@ -742,8 +741,7 @@ for (const name of browsers) {
       await next.typeInto("#p", "e2e-Cond-pw-20!");
       await next.click("#go");
       await next.waitForSelector("#welcome");
-      const fresh = await next.frame("save-prompt.html");
-      await fresh.waitForSelector(".link-btn");
+      const fresh = await pressablePrompt(next, ".link-btn");
       expect(await asNew(fresh, token)).not.toBe(true);
       await sleep(300);
       expect(await title(fresh)).toBe("Update saved password?");
@@ -756,8 +754,7 @@ for (const name of browsers) {
       await page.typeInto("#p", "e2e-Second-pw-19!");
       await page.click("#go");
       await page.waitForSelector("#welcome");
-      const prompt = await page.frame("save-prompt.html");
-      await prompt.waitForSelector(".link-btn");
+      const prompt = await pressablePrompt(page, ".link-btn");
       expect(await title(prompt)).toBe("Update saved password?");
       expect(await prompt.evaluate<string>("document.querySelector('.link-btn').textContent")).toBe("Save as a new login instead");
       await prompt.click(".link-btn");
@@ -889,8 +886,7 @@ for (const name of browsers) {
       await page.typeInto("#p", "e2e-Locked-pw-5!");
       await page.click("#go");
       await page.waitForSelector("#welcome");
-      const prompt = await page.frame("save-prompt.html");
-      await prompt.waitForSelector("[role=timer]");
+      const prompt = await pressablePrompt(page, "[role=timer]");
       expect(await prompt.evaluate<string>("document.getElementById('title').textContent")).toBe("Unlock to save this login");
       expect(await prompt.evaluate<string>("document.body.innerText")).not.toContain("e2e-Locked-pw-5!");
       await page.close();
