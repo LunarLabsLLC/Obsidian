@@ -33,6 +33,7 @@ export interface Tab extends Frame {
   frame(part: string, timeout?: number): Promise<Frame>;
   mouseClick(x: number, y: number): Promise<void>;
   mouseDrag(from: { x: number; y: number }, to: { x: number; y: number }): Promise<void>;
+  resize(width: number, height: number): Promise<void>;
   typeInto(selector: string, text: string): Promise<void>;
   press(key: string): Promise<void>;
   paste(): Promise<void>;
@@ -164,6 +165,7 @@ function pwTab(page: PwPage): Tab {
         "mouse drag",
       );
     },
+    resize: (width, height) => bounded(page.setViewportSize({ width, height }), "resize"),
     async typeInto(selector, text) {
       await bounded(
         page.focus(selector).then(() => page.keyboard.type(text)),
@@ -203,6 +205,7 @@ function ppTab(page: PpPage): Tab {
         "mouse drag",
       );
     },
+    resize: (width, height) => bounded(page.setViewport({ width, height }), "resize"),
     async typeInto(selector, text) {
       await bounded(
         page.focus(selector).then(() => page.keyboard.type(text)),

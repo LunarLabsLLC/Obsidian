@@ -1,0 +1,164 @@
+import { describe, expect, test } from "bun:test";
+import {
+  addressLabel,
+  asText,
+  elsewhere,
+  headingLabel,
+  ipAddressLine,
+  offNote,
+  portDecides,
+  reach,
+  savedNotice,
+} from "../../src/popup/wording.ts";
+import { fillsOn, parseSiteUrl } from "../../src/shared/site/site.ts";
+
+const addressOf = (url: string) => {
+  const site = parseSiteUrl(url);
+  if (!site) throw new Error(url);
+  return { host: site.host, port: site.port || null };
+};
+
+describe("address label", () => {
+  test("a port that is not the default is written with the host", () => {
+    expect(addressLabel(addressOf("http://bank.example:8443/login"))).toBe("bank.example:8443");
+    expect(addressLabel(addressOf("http://192.168.1.10:8080"))).toBe("192.168.1.10:8080");
+    expect(addressLabel(addressOf("http://[::1]:8080"))).toBe("[::1]:8080");
+  });
+
+  test("a default port is never written", () => {
+    expect(addressLabel(addressOf("http://bank.example:80/"))).toBe("bank.example");
+    expect(addressLabel(addressOf("https://bank.example:443/"))).toBe("bank.example");
+    expect(addressLabel(addressOf("https://192.168.1.10"))).toBe("192.168.1.10");
+  });
+
+  test("the label follows the match: same label when the fill rule agrees, another label when it does not", () => {
+    for (const [item, page] of [
+      ["http://bank.example:80", "http://bank.example"],
+      ["https://bank.example:443", "https://bank.example"],
+      ["http://bank.example:8443", "http://bank.example:8443"],
+      ["http://10.0.0.1:8080", "http://10.0.0.1:8080"],
+    ] as const) {
+      expect(fillsOn(item, true, page)).toBe(addressLabel(addressOf(item)) === addressLabel(addressOf(page)));
+    }
+    expect(fillsOn("http://bank.example:8443", true, "http://bank.example:9000")).toBe(false);
+    expect(addressLabel(addressOf("http://bank.example:8443"))).not.toBe(addressLabel(addressOf("http://bank.example:9000")));
+  });
+});
+
+describe("when the port decides", () => {
+  test("exact address and IP addresses only", () => {
+    expect(portDecides({ host: "bank.example", exact: true })).toBe(true);
+    expect(portDecides({ host: "bank.example", exact: false })).toBe(false);
+    expect(portDecides({ host: "192.168.1.10", exact: false })).toBe(true);
+    expect(portDecides({ host: "[::1]", exact: false })).toBe(true);
+  });
+
+  test("a non-exact login for a name fills across ports", () => {
+    expect(fillsOn("http://bank.example:8443", false, "http://bank.example:9000")).toBe(true);
+    expect(fillsOn("http://bank.example:8443", true, "http://bank.example:9000")).toBe(false);
+    expect(fillsOn("http://192.168.1.10:8080", false, "http://192.168.1.10:9090")).toBe(false);
+  });
+});
+
+describe("the line under the switch and the New login hint", () => {
+  test("exact address names the port", () => {
+    expect(asText(reach({ host: "bank.example", port: "8443" }, true))).toBe("Fills on bank.example:8443 only.");
+    expect(asText(reach({ host: "bank.example", port: null }, true))).toBe("Fills on bank.example only.");
+  });
+
+  test("without the exact switch nothing changes and the port is not written", () => {
+    expect(asText(reach({ host: "bank.example", port: "8443" }, false))).toBe("Fills on any address at bank.example.");
+    expect(asText(reach({ host: "login.bank.example", port: "8443" }, false))).toBe(
+      "Fills on login.bank.example and any other address at bank.example.",
+    );
+  });
+
+  test("an IP address names its port even without the switch", () => {
+    expect(asText(reach({ host: "192.168.1.10", port: "8080" }, false))).toBe("Fills on 192.168.1.10:8080 only.");
+    expect(asText(ipAddressLine({ host: "192.168.1.10", port: "8080" }))).toBe(
+      "Fills on 192.168.1.10:8080 only. A login for an IP address never fills on another address or port.",
+    );
+  });
+});
+
+describe("the note when fill is off", () => {
+  test("exact address names both ports", () => {
+    const item = { host: "bank.example", port: "8443", exact: true };
+    expect(asText(offNote(item, { host: "bank.example", port: "9000" }))).toBe(
+      "Set to fill on bank.example:8443 only. This tab is bank.example:9000, so fill is off here; copying still works.",
+    );
+    expect(fillsOn("http://bank.example:8443", true, "http://bank.example:9000")).toBe(false);
+  });
+
+  test("exact address on a default port on the tab is written without it", () => {
+    const item = { host: "bank.example", port: "8443", exact: true };
+    expect(asText(offNote(item, { host: "bank.example", port: null }))).toBe(
+      "Set to fill on bank.example:8443 only. This tab is bank.example, so fill is off here; copying still works.",
+    );
+  });
+
+  test("IP address says where it was saved", () => {
+    const item = { host: "192.168.1.10", port: "8080", exact: false };
+    expect(asText(offNote(item, { host: "192.168.1.10", port: "9090" }))).toBe(
+      "Saved for 192.168.1.10:8080. This tab is 192.168.1.10:9090, so fill is off here; copying still works.",
+    );
+    expect(fillsOn("http://192.168.1.10:8080", false, "http://192.168.1.10:9090")).toBe(false);
+  });
+
+  test("a login for a name that fills across ports keeps its old wording with no port", () => {
+    const item = { host: "bank.example", port: "8443", exact: false };
+    expect(asText(offNote(item, { host: "bank.example", port: "9000" }))).toBe(
+      "Set to fill on bank.example only. This tab is bank.example, so fill is off here; copying still works.",
+    );
+  });
+});
+
+describe("list wording", () => {
+  test("headings name the port on an IP address tab only", () => {
+    expect(headingLabel({ host: "127.0.0.1", port: "9090" })).toBe("127.0.0.1:9090");
+    expect(headingLabel({ host: "127.0.0.1", port: null })).toBe("127.0.0.1");
+    expect(headingLabel({ host: "bank.example", port: "9090" })).toBe("bank.example");
+  });
+
+  test("copy feedback names the address when the port decides, the site otherwise", () => {
+    const base = { host: "bank.example", port: "8443", fills: false };
+    expect(elsewhere({ ...base, exact: true }, "bank.example")).toBe(" · for bank.example:8443, not this address");
+    expect(elsewhere({ ...base, host: "192.168.1.10", port: "8080", exact: false }, "192.168.1.11")).toBe(
+      " · for 192.168.1.10:8080, not this address",
+    );
+    expect(elsewhere({ ...base, exact: false }, "other.example")).toBe(" · for bank.example, not this site");
+    expect(elsewhere({ ...base, exact: true, fills: true }, "bank.example")).toBe("");
+    expect(elsewhere({ ...base, exact: true }, null)).toBe("");
+    expect(elsewhere({ ...base, host: null, exact: true }, "bank.example")).toBe("");
+  });
+});
+
+describe("saved notice", () => {
+  test("a login with a website names the address", () => {
+    expect(asText(savedNotice({ host: "popup.example", port: null, address: true, vault: "Personal" }))).toBe(
+      "Saved the login for popup.example to Personal. ",
+    );
+  });
+
+  test("a login for a name host leaves the port out even when the tab had one", () => {
+    expect(asText(savedNotice({ host: "popup.example", port: "8443", address: true, vault: "Personal" }))).toBe(
+      "Saved the login for popup.example to Personal. ",
+    );
+  });
+
+  test("a login for an IP address names the port it fills on", () => {
+    expect(asText(savedNotice({ host: "127.0.0.1", port: "37683", address: true, vault: "Personal" }))).toBe(
+      "Saved the login for 127.0.0.1:37683 to Personal. ",
+    );
+    expect(asText(savedNotice({ host: "127.0.0.1", port: null, address: true, vault: "Personal" }))).toBe(
+      "Saved the login for 127.0.0.1 to Personal. ",
+    );
+  });
+
+  test("a login without a website names the login, and the name is not an address", () => {
+    const parts = savedNotice({ host: "No Site Login", port: null, address: false, vault: "Personal" });
+    expect(asText(parts)).toBe("Saved No Site Login to Personal. ");
+    expect(parts).toContainEqual({ name: "No Site Login" });
+    expect(parts.some((part) => typeof part === "object" && "ident" in part)).toBe(false);
+  });
+});
