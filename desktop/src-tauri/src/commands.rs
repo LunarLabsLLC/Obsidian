@@ -64,6 +64,11 @@ pub async fn create_account(
 }
 
 #[tauri::command]
+pub async fn pending_kit(app: AppHandle) -> AppResult<Option<KitView>> {
+    observe(app, |_, session| session.pending_kit()).await
+}
+
+#[tauri::command]
 pub async fn confirm_kit(app: AppHandle, local: bool) -> AppResult<()> {
     run(app, move |_, session| session.confirm_kit(local)).await
 }
