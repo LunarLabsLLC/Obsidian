@@ -315,6 +315,55 @@ Left for later:
 
 Not reviewed in a running build: Firefox, a screen reader, more than one vault, the real toolbar popup over the page.
 
+## Secret Key entry and unlock
+
+Designed in the prototypes for #310. Nothing in this section is built: the extension cannot unlock a vault that needs a Secret Key until the wasm module has the calls listed under "What the build needs" (#162). Until then the build keeps the stop-gap from #212.
+
+The basis is engineering's ruling on #310: the key is entered once, kept in extension local storage next to the vault file, never synced, never sent to a page or content script, and removed with the vault. Unlock combines it with the master password as the command-line tool does.
+
+States: `extension-setup.html` from `key` to `key-saved` and `unsupported`, `extension-popup.html` `locked-no-key` and `locked-refused`, `extension-settings.html` `key-missing` and `remove-key`.
+
+| Topic | Decision | Reason |
+| --- | --- | --- |
+| Where the key is entered | On the setup page, in a tab. Never in the toolbar popup and never in a page. | The key is 34 characters copied from a kit in another window or on paper. The popup closes when it loses focus and would lose what was typed. One place means one field to build and review. |
+| When | Right after the vault file is chosen, as a second step on the same page. The file is added only together with a key that passes its check. Until then nothing is stored. | A vault in the browser that cannot be unlocked is a dead end the person meets later, in the popup, away from the kit. |
+| The field | One text field with `S1-` drawn in front of it and the key shown as typed, in 8 groups of 4. Hyphens are added while typing, O is read as zero, I and L as one, and lower case is accepted. A paste of the whole line from the kit works: everything up to `S1` is dropped. "27 / 32" on the label line counts the characters. | The same field as the new-device sign-in in `new-device.html`, so the key is entered the same way everywhere. It is shown, not masked: 32 characters cannot be compared with a kit blind. |
+| Checking the key | On "Add the vault", never while typing. Too few characters: "The Secret Key has 32 characters after S1. This one has 27." A key that fails its check: "This key does not pass its check for this vault. A character is mistyped, or the key belongs to a different vault. Compare each group with your kit. Nothing was added." Focus returns to the field, which is marked invalid and described by the error. The error goes at the next keystroke. | The key carries a check against the vault's account, so a typing mistake is caught on this page, before the master password is asked for anywhere. |
+| Locked popup, key in this browser | Unchanged: "Obsidian is locked" and the master password. | The key is not something to think about at each unlock. |
+| Locked popup, key not in this browser | "This vault needs its Secret Key", one sentence saying why, and one button, "Enter the Secret Key", which opens the setup page on the key step. No password field. | No password can unlock it, so a password field invites a try that has to fail. This covers vaults added before the key step existed and a key removed in Settings. It replaces the stop-gap from #212. |
+| Refused unlock with a key kept | "That did not unlock this vault. The master password or the Secret Key kept in this browser is wrong. Obsidian cannot tell which." After a refusal, and only then, "Enter the Secret Key again" appears under Unlock and opens the setup page to replace the key. A vault without a Secret Key keeps "That password did not unlock this vault." | The kept key passed its check when it was entered, but the check ties it to the account only. A key that has since been replaced with the command-line tool still passes and no longer unlocks, so the sentence cannot blame the password. The way out is held back until a refusal so that a mistyped password does not send anyone to look for a kit. |
+| Settings | "Vault in this browser" gets a "Secret Key" row. Kept: "Kept in this browser since 2 Dec 2026, next to the vault. It is not synced and not part of a saved copy. With it here, your master password alone unlocks the vault in this browser." with "Remove the key". Not kept: "Not in this browser. The vault cannot be unlocked here until you enter it." with "Enter the Secret Key", and the locked banner carries the same link. A vault that needs no Secret Key has no such row. The key is never shown. | What keeping the key costs is said where it can be undone. The command-line tool says the same of a key it keeps in a file. |
+| Removing the key | A dialog says that Obsidian locks, that the vault stays and that the kit is needed to get back in. "Keep the key" has focus. It works while locked. Afterwards focus moves to "Enter the Secret Key" in the same row and the change is announced. Removing the vault removes the key with it, and that dialog says so. | Removing needs no secret and only takes access away, like removing the vault. |
+| A vault this version cannot open | "**vault.sqlite** is an Obsidian vault file, but this version of the extension cannot open it. Nothing was added." with "Update the extension, then add the file again. The file still opens with the command-line tool that made it." | "Not an Obsidian vault file" is false for it and sends the person to look for another file. |
+| Focus and Tab order | Each step moves focus to the page title. Key step: Secret Key, Add the vault, Choose another file. Reached from the popup or Settings: Secret Key, Save the Secret Key, Open settings. | As on the rest of the setup page. |
+| Busy | "Add the vault" becomes "Adding the vault" with a spinner and ignores a second press. Reached from the popup the button reads "Save the Secret Key", then "Saving the Secret Key". | As "Choose a file" on the same page. |
+
+Engineering confirms each of these before it ships, or the wording changes:
+
+- "This browser keeps the Secret Key next to the vault, so you enter it once. After that the toolbar popup asks for your master password only."
+- "With the key kept here, the vault in this browser is protected by your master password alone. The key is not synced, and no page you visit can read it."
+- "It is not synced and not part of a saved copy." Save a copy writes the vault file and nothing else.
+- "Obsidian locks now." in the dialog that removes the key.
+- "The extension never shows the key."
+- "Obsidian cannot tell which.", said of the master password and the kept key.
+- "The key is in your recovery kit, on the line that starts with Secret Key." The command-line tool prints the kit with that line when it makes the vault and when it replaces the key.
+- "The file still opens with the command-line tool that made it."
+
+What the build needs from the wasm module, tracked in #162:
+
+1. An unlock that takes the master password and the Secret Key.
+2. From the stored vault bytes and without any secret: whether the vault needs a Secret Key, and the account its key is checked against.
+3. A check of a typed key against that account that needs no password and tells apart wrong characters or length, a kind of key this version does not read, and a failed check.
+4. A refused unlock told apart from a file that cannot be read.
+5. For the tests, a way to make a vault that needs a Secret Key.
+
+Open for engineering:
+
+- Whether a login that is waiting to be saved is still held while the popup shows "This vault needs its Secret Key".
+- A key of a later kind. Proposed: "This key starts with S2. This version of the extension reads keys that start with S1. Update the extension, then enter the key again."
+
+Reviewed in the prototypes only, in Chromium 157 under a virtual display, in light and dark: the setup page at 1280 and 390 wide, the popup at 360 by 600 and Settings at 1280 and 390. Of 74 captures (37 states, two themes) none scrolls sideways, none logs an error, and axe-core 4.10.2 reports nothing, run against WCAG 2.0 to 2.2 A and AA in light and for contrast in dark. The key step was walked with the keyboard: the Tab order is the one above, and a key typed in lower case with spaces, a pasted kit line and a key without hyphens all come out as the same 8 groups. Both errors return focus to the field, marked `aria-invalid="true"`. The states this work did not change (setup `choose`, `adding`, `wrong-file`, `added` and `existing`, popup `locked` and `suggested`) are pixel for pixel what they are on `main`. Not reviewed: a screen reader, Firefox, and anything built. The field's formatting in the prototype is a stand-in: the build reads the key with the core parser.
+
 ## Wording that must stay true
 
 Engineering confirms each of these before it ships, or the wording changes:

@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Extension settings · Obsidian prototype</title>
-<meta name="description" content="Browser extension settings page prototype for Obsidian: auto-lock, clipboard clearing, save prompts with the never-asked sites, and the vault kept in this browser.">
+<meta name="description" content="Browser extension settings page prototype for Obsidian: auto-lock, clipboard clearing, save prompts with the never-asked sites, and the vault and Secret Key kept in this browser.">
 <link rel="icon" href="../../assets/brand/favicon.svg">
 <link rel="stylesheet" href="../tokens/tokens.css">
 <link rel="stylesheet" href="shared/base.css">
@@ -12,7 +12,7 @@
 <script src="shared/icons-open.js"></script>
 <script src="shared/kit.js"></script>
 </head>
-<body data-proto="Extension settings" data-states="unlocked:Unlocked,locked:Locked,no-sites:No never-asked sites,remove:Remove the vault,no-vault:No vault in this browser">
+<body data-proto="Extension settings" data-states="unlocked:Unlocked,locked:Locked,no-sites:No never-asked sites,remove:Remove the vault,key-missing:Secret Key not in this browser,remove-key:Remove the Secret Key,no-vault:No vault in this browser">
 <div class="proto-root">
 <main class="page ext-page" id="page"></main>
 </div>
@@ -22,7 +22,7 @@ document.addEventListener('DOMContentLoaded', () => {
   const root = document.getElementById('page');
   const LOCK = [['1', '1 minute'], ['5', '5 minutes'], ['15', '15 minutes'], ['60', '1 hour'], ['240', '4 hours']];
   const CLEAR = [['30', 'After 30 seconds'], ['60', 'After 1 minute'], ['120', 'After 2 minutes'], ['never', 'Never']];
-  const S = { locked: false, vault: true, lock: '15', clear: '30', offer: true, sites: [] };
+  const S = { locked: false, vault: true, key: true, lock: '15', clear: '30', offer: true, sites: [] };
 
   const setting = (title, desc, control, id) => h('div', { class: 'setting' },
     h('div', { class: 'setting__body' },
@@ -53,7 +53,7 @@ document.addEventListener('DOMContentLoaded', () => {
       title: 'Remove the vault from this browser?',
       body: h('div', { class: 'stack stack--16' },
         h('ul', { class: 'facts' },
-          h('li', null, icon('action.delete'), h('span', { text: "This browser's encrypted copy is deleted, with every login saved in the extension since the vault was added." })),
+          h('li', null, icon('action.delete'), h('span', { text: "This browser's encrypted copy is deleted, with the Secret Key kept beside it and every login saved in the extension since the vault was added." })),
           h('li', null, icon('field.file'), h('span', { text: 'The file you added it from is not changed. It does not hold the logins saved in this browser.' })),
           h('li', null, icon('nav.settings'), h('span', { text: 'The list of never-asked sites is cleared. The other settings are kept.' }))),
         h('div', { class: 'cluster cluster--12 cluster--wrap' },
@@ -62,6 +62,19 @@ document.addEventListener('DOMContentLoaded', () => {
       actions: [
         h('button', { type: 'button', class: 'btn', autofocus: true, text: 'Keep the vault', onclick: () => box.close() }),
         h('button', { type: 'button', class: 'btn btn--danger', text: 'Remove the vault', onclick: () => { box.close(); Object.assign(S, { vault: false, locked: false, sites: [] }); render(); announce('Vault removed from this browser'); root.querySelector('h1').focus(); } })]
+    });
+  }
+
+  function removeKeyDialog() {
+    const box = Kit.dialog({
+      title: 'Remove the Secret Key from this browser?',
+      body: h('ul', { class: 'facts' },
+        h('li', null, icon('action.lock'), h('span', { text: 'Obsidian locks now. The vault stays in this browser, but it cannot be unlocked here until you enter the Secret Key again.' })),
+        h('li', null, icon('key.keyboard'), h('span', { text: 'The extension never shows the key. Check that you still have your recovery kit before you remove it.' })),
+        h('li', null, icon('field.file'), h('span', { text: 'The vault, the logins saved in it and your settings are not changed.' }))),
+      actions: [
+        h('button', { type: 'button', class: 'btn', autofocus: true, text: 'Keep the key', onclick: () => box.close() }),
+        h('button', { type: 'button', class: 'btn btn--danger', text: 'Remove the key', onclick: () => { box.close(); Object.assign(S, { key: false, locked: true }); render(); announce('Secret Key removed from this browser. Obsidian is locked.'); document.getElementById('enter-key').focus(); } })]
     });
   }
 
@@ -88,6 +101,11 @@ document.addEventListener('DOMContentLoaded', () => {
     return [
       setting('Encrypted vault file', 'Added 2 Dec 2026 · 412 KB. Logins saved in the extension are in this copy only, until you save a copy.',
         h('button', { type: 'button', class: 'btn', onclick: event => download(event.currentTarget) }, icon('action.download'), 'Save a copy')),
+      S.key
+        ? setting('Secret Key', 'Kept in this browser since 2 Dec 2026, next to the vault. It is not synced and not part of a saved copy. With it here, your master password alone unlocks the vault in this browser.',
+          h('button', { type: 'button', class: 'btn', 'aria-haspopup': 'dialog', id: 'remove-key', onclick: removeKeyDialog }, 'Remove the key'))
+        : setting('Secret Key', 'Not in this browser. The vault cannot be unlocked here until you enter it.',
+          h('a', { class: 'btn btn--primary', href: 'extension-setup.html?state=key-missing', id: 'enter-key' }, icon('key.keyboard'), 'Enter the Secret Key')),
       setting('Remove the vault from this browser', "Deletes this browser's copy. The file you added it from is not changed.",
         h('button', { type: 'button', class: 'btn', 'aria-haspopup': 'dialog', id: 'remove', onclick: removeDialog }, 'Remove'))];
   }
@@ -98,7 +116,9 @@ document.addEventListener('DOMContentLoaded', () => {
         h('p', { class: 'page__crumb ext-page__brand' }, mark(16), 'Obsidian browser extension'),
         h('h1', { class: 't-heading', tabindex: -1, text: 'Settings' })),
       S.locked && h('div', { class: 'banner status--neutral', role: 'status' }, icon('action.lock'),
-        h('span', null, h('strong', { text: 'Obsidian is locked.' }), ' Unlock it from the toolbar popup to change these settings. This page never asks for your master password.')),
+        h('span', null, h('strong', { text: 'Obsidian is locked.' }), ...(S.key
+          ? [' Unlock it from the toolbar popup to change these settings. This page never asks for your master password.']
+          : [' It cannot be unlocked until this browser has the Secret Key for its vault. ', h('a', { href: 'extension-setup.html?state=key-missing', text: 'Enter the Secret Key' })]))),
       h('div', null,
         group('Locking',
           setting('Lock after no activity', 'Counts time without any keyboard or pointer use on this computer. Obsidian also locks when the computer locks and when the browser closes.',
@@ -119,10 +139,11 @@ document.addEventListener('DOMContentLoaded', () => {
   }
 
   Kit.onState(state => {
-    Object.assign(S, { locked: state === 'locked', vault: state !== 'no-vault', lock: '15', clear: '30', offer: true, sites: ['no-sites', 'no-vault'].includes(state) ? [] : ['example.net', 'intranet.example', 'streaming.example'] });
+    Object.assign(S, { locked: ['locked', 'key-missing'].includes(state), vault: state !== 'no-vault', key: state !== 'key-missing', lock: '15', clear: '30', offer: true, sites: ['no-sites', 'no-vault'].includes(state) ? [] : ['example.net', 'intranet.example', 'streaming.example'] });
     document.querySelector('dialog[open]')?.close();
     render();
     if (state === 'remove') removeDialog();
+    if (state === 'remove-key') removeKeyDialog();
   });
 });
 </script>
