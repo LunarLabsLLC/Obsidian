@@ -315,10 +315,11 @@ Left for later:
 
 - The popup notice after an unlock with several logins waiting reads "**team.example** is already saved with a different password. Nothing was changed. The page now asks whether to update it." It becomes "The password you just used on **team.example** is different from each saved login. Nothing was changed. The page now asks which one to update.": #192.
 - "Update" takes the legend as its description while nothing is chosen, and stays reachable so that a press on it leads to the list: #193.
-- Heard with Orca 48.1 in Chromium 156, a headed session with a real keyboard: entering the list reads "Choose the login to update panel" and "Team Ivy ivy@team.example not selected radio button."; "Update" with nothing chosen reads "Update button grayed." and "Choose the login to update."; after a choice it reads "Update button." alone. Enter in the list with the first login focused and none chosen moved nothing and read nothing, so in that one case the prompt now says "Choose the login to update" through a polite region: #193.
 - How long "Saved" stays at 320 by 400, which is engineering's ruling because the page sees when the frame goes, and the login row in "Saved" and "Already saved": #194.
 
 Not reviewed in a running build: Firefox, a screen reader, more than one vault, the real toolbar popup over the page.
+
+A screen reader was run later, for #193, Orca 48.1 in Chromium 156 in a headed session with a real keyboard: entering the list reads "Choose the login to update panel" and "Team Ivy ivy@team.example not selected radio button."; "Update" with nothing chosen reads "Update button grayed." and "Choose the login to update."; after a choice it reads "Update button." alone. Enter in the list with the first login focused and none chosen moved nothing and read nothing, so in that one case the prompt now says "Choose the login to update" through a polite region: #193.
 
 ## Secret Key entry and unlock
 
