@@ -122,15 +122,7 @@ pub fn rotate_secret_key(
     let resumed = staged_key.is_some();
     let new = match staged_key {
         Some(new) => new,
-        None => {
-            let new =
-                SecretKey::generate().map_err(|_| CliError::Invalid("no randomness".to_owned()))?;
-            let mut file = Zeroizing::new(new.encode(account).as_bytes().to_vec());
-            file.push(b'\n');
-            let _ = std::fs::remove_file(&staged);
-            write_private(&staged, &file)?;
-            new
-        }
+        None => SecretKey::generate().map_err(|_| CliError::Invalid("no randomness".to_owned()))?,
     };
     let encoded = new.encode(account);
     let current = AccountCredential {
@@ -143,6 +135,12 @@ pub fn rotate_secret_key(
     };
     let (linked, synced) = match unlock(paths, current) {
         Ok(mut store) => {
+            if !resumed {
+                let mut file = Zeroizing::new(encoded.as_bytes().to_vec());
+                file.push(b'\n');
+                let _ = std::fs::remove_file(&staged);
+                write_private(&staged, &file)?;
+            }
             let linked = store.linked_server().is_some();
             match change(&mut store, account, current, next) {
                 Ok(synced) => (linked, synced),

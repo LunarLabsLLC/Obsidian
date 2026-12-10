@@ -2424,6 +2424,7 @@ fn an_interrupted_linked_revocation_reports_what_changed_and_resumes() {
         "second.sqlite",
         "third.sqlite",
         "fourth.sqlite",
+        "fifth.sqlite",
     ] {
         let (_, device, id) = paired_store(&directory, &relay, &store, password_credential(), name);
         devices.push((device, id));
@@ -2439,27 +2440,12 @@ fn an_interrupted_linked_revocation_reports_what_changed_and_resumes() {
     assert!(store.pending_new_recovery_key().unwrap().is_none());
     resume(Some(relay.transport())).unwrap();
     assert!(!store.revocation_unfinished().unwrap());
-    assert!(store.pending_new_recovery_key().unwrap().is_none());
-    assert_eq!(relay.registry().epoch(), 0);
-    assert!(relay.registry().is_active(devices[0].0));
-    store.sync_now(relay.transport()).unwrap();
-
-    relay.fail(Fault::After, "/v1/epochs");
-    assert_eq!(
-        revoke_over(&store, &devices[0].1, Some(relay.transport())).err(),
-        Some(ObsidianError::SyncTransport)
-    );
-    assert!(store.revocation_unfinished().unwrap());
-    assert!(store.pending_new_recovery_key().unwrap().is_none());
-    assert!(!relay.registry().is_active(devices[0].0));
-    assert_eq!(resume(None).err(), Some(ObsidianError::SyncRequired));
-    assert!(store.revocation_unfinished().unwrap());
-    resume(Some(relay.transport())).unwrap();
-    assert!(!store.revocation_unfinished().unwrap());
-    let first = store.pending_new_recovery_key().unwrap().unwrap().grouped();
-    assert_ne!(first, old_key);
+    let unsent = store.pending_new_recovery_key().unwrap().unwrap().grouped();
+    assert_ne!(unsent, old_key);
     assert_eq!(relay.registry().epoch(), 1);
+    assert!(!relay.registry().is_active(devices[0].0));
     store.sync_now(relay.transport()).unwrap();
+    store.confirm_new_recovery_key(master_password()).unwrap();
 
     relay.fail(Fault::After, "/v1/epochs");
     assert_eq!(
@@ -2467,7 +2453,24 @@ fn an_interrupted_linked_revocation_reports_what_changed_and_resumes() {
         Some(ObsidianError::SyncTransport)
     );
     assert!(store.revocation_unfinished().unwrap());
-    let second = revoke_over(&store, &devices[1].1, Some(relay.transport()))
+    assert!(store.pending_new_recovery_key().unwrap().is_none());
+    assert!(!relay.registry().is_active(devices[1].0));
+    assert_eq!(resume(None).err(), Some(ObsidianError::SyncRequired));
+    assert!(store.revocation_unfinished().unwrap());
+    resume(Some(relay.transport())).unwrap();
+    assert!(!store.revocation_unfinished().unwrap());
+    let first = store.pending_new_recovery_key().unwrap().unwrap().grouped();
+    assert_ne!(first, unsent);
+    assert_eq!(relay.registry().epoch(), 2);
+    store.sync_now(relay.transport()).unwrap();
+
+    relay.fail(Fault::After, "/v1/epochs");
+    assert_eq!(
+        revoke_over(&store, &devices[2].1, Some(relay.transport())).err(),
+        Some(ObsidianError::SyncTransport)
+    );
+    assert!(store.revocation_unfinished().unwrap());
+    let second = revoke_over(&store, &devices[2].1, Some(relay.transport()))
         .unwrap()
         .grouped();
     assert!(!store.revocation_unfinished().unwrap());
@@ -2476,21 +2479,21 @@ fn an_interrupted_linked_revocation_reports_what_changed_and_resumes() {
         store.pending_new_recovery_key().unwrap().unwrap().grouped(),
         second
     );
-    assert_eq!(relay.registry().epoch(), 2);
-    assert!(!relay.registry().is_active(devices[1].0));
+    assert_eq!(relay.registry().epoch(), 3);
+    assert!(!relay.registry().is_active(devices[2].0));
 
     relay.fail(Fault::After, "/v1/epochs");
     assert_eq!(
-        revoke_over(&store, &devices[2].1, Some(relay.transport())).err(),
+        revoke_over(&store, &devices[3].1, Some(relay.transport())).err(),
         Some(ObsidianError::SyncTransport)
     );
-    let third = revoke_over(&store, &devices[3].1, Some(relay.transport()))
+    let third = revoke_over(&store, &devices[4].1, Some(relay.transport()))
         .unwrap()
         .grouped();
     let registry = relay.registry();
-    assert_eq!(registry.epoch(), 4);
-    assert!(!registry.is_active(devices[2].0));
+    assert_eq!(registry.epoch(), 5);
     assert!(!registry.is_active(devices[3].0));
+    assert!(!registry.is_active(devices[4].0));
     assert!(!store.revocation_unfinished().unwrap());
     assert_eq!(
         store.pending_new_recovery_key().unwrap().unwrap().grouped(),
@@ -2499,7 +2502,7 @@ fn an_interrupted_linked_revocation_reports_what_changed_and_resumes() {
     store.sync_now(relay.transport()).unwrap();
     store.confirm_new_recovery_key(master_password()).unwrap();
     store.lock();
-    for stale in [old_key, first, second] {
+    for stale in [old_key, unsent, first, second] {
         assert_eq!(
             store
                 .unlock(Credential::RecoveryKey {
