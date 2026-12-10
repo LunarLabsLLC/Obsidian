@@ -1787,6 +1787,33 @@ fn the_agent_returns_replies_larger_than_one_mebibyte() {
     assert_eq!(home.ok(&["--json", "item", "list"], ""), direct);
 }
 
+fn raw_agent_reply(home: &Home, argv: &[&str]) -> serde_json::Value {
+    use std::io::{BufRead, Write};
+    let mut stream =
+        std::os::unix::net::UnixStream::connect(home.runtime.join("obsidian/agent.sock")).unwrap();
+    let request = serde_json::json!({"argv": argv, "secrets": [], "cwd": null});
+    writeln!(stream, "{request}").unwrap();
+    let mut line = String::new();
+    std::io::BufReader::new(stream)
+        .read_line(&mut line)
+        .unwrap();
+    serde_json::from_str(&line).unwrap()
+}
+
+#[test]
+fn the_agent_sends_only_the_requested_output_format() {
+    let home = Home::new();
+    home.init();
+    add_demo(&home);
+    home.with_password(&["unlock", "--timeout", "60"], "");
+    let text = raw_agent_reply(&home, &["obsidian", "item", "list"]);
+    assert!(text["text"].as_str().unwrap().contains(TITLE));
+    assert!(text["json"].is_null());
+    let json = raw_agent_reply(&home, &["obsidian", "--json", "item", "list"]);
+    assert_eq!(json["text"], "");
+    assert_eq!(json["json"].as_array().unwrap().len(), 1);
+}
+
 #[test]
 fn an_import_previews_skips_duplicates_and_lands_every_item() {
     let home = Home::new();
