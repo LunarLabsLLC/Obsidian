@@ -11,14 +11,27 @@ import {
 } from "../shared/secret-key.ts";
 import { ByteStore, looksLikeStore, readSecretKey, readStore, writeSecretKey, writeStore } from "../shared/store.ts";
 import { announce, confirmButton, h, icon, mark } from "../shared/ui/ui.ts";
-import { ENTER_KEY } from "../shared/unlock.ts";
+import { ENTER_KEY, isUnreadable, UNREADABLE_CAUSE, UNREADABLE_LOSS, UNREADABLE_STEP } from "../shared/unlock.ts";
 
-type State = "choose" | "adding" | "wrong-file" | "too-large" | "unsupported" | "not-stored" | "added" | "existing" | "key" | "key-saved";
+type State =
+  | "choose"
+  | "adding"
+  | "wrong-file"
+  | "too-large"
+  | "unsupported"
+  | "unreadable"
+  | "not-stored"
+  | "added"
+  | "existing"
+  | "stored-unreadable"
+  | "key"
+  | "key-saved";
 
 const root = document.getElementById("setup") as HTMLElement;
 const MAX_BYTES = 256 * 1024 * 1024;
 const CLI_PATH = "~/.local/share/obsidian/vault.sqlite";
 const KIT_LINE = "in your recovery kit, on the line that starts with Secret Key.";
+const STORED_UNREADABLE_TITLE = "The vault in this browser cannot be read";
 
 const size = (bytes: number) => (bytes >= 1048576 ? `${Math.round(bytes / 1048576)} MB` : `${Math.max(1, Math.round(bytes / 1024))} KB`);
 
@@ -34,6 +47,8 @@ function errorText(state: State): (Node | string)[] | null {
   if (state === "too-large") return [name, ` is ${picked?.size}. A vault file is at most 256 MB. Nothing was added.`];
   if (state === "unsupported")
     return [name, " is an Obsidian vault file, but this version of the extension cannot open it. Nothing was added."];
+  if (state === "unreadable")
+    return [name, " could not be read. The file is damaged or incomplete, or it is not an Obsidian vault file. Nothing was added."];
   if (state === "not-stored")
     return ["The browser could not store the vault. Its storage may be full or turned off for extensions. Nothing was added."];
   return null;
@@ -154,6 +169,11 @@ function chooser(state: State): HTMLElement {
         h("p", {
           class: "field__hint",
           text: "Update the extension, then add the file again. The file still opens with the command-line tool that made it.",
+        }),
+      state === "unreadable" &&
+        h("p", {
+          class: "field__hint",
+          text: "If the command-line tool still opens your vault, choose the file from the path above. If it does not, restore the file from a backup.",
         }),
     ),
   );
@@ -326,26 +346,40 @@ function added(state: State): HTMLElement {
   );
 }
 
-function existing(): HTMLElement {
+function existing(damaged: boolean): HTMLElement {
   return h(
     "div",
     { class: "stack stack--16" },
-    h(
-      "div",
-      { class: "banner status--neutral", role: "status" },
-      icon("status.info"),
-      h("span", null, h("strong", { text: "This browser already has a vault." }), " Open Obsidian from the browser toolbar to unlock it."),
-    ),
+    damaged
+      ? h(
+          "div",
+          { class: "banner status--danger", role: "alert" },
+          icon("status.danger"),
+          h("span", null, h("strong", { text: UNREADABLE_CAUSE }), " No password or Secret Key can unlock it."),
+        )
+      : h(
+          "div",
+          { class: "banner status--neutral", role: "status" },
+          icon("status.info"),
+          h(
+            "span",
+            null,
+            h("strong", { text: "This browser already has a vault." }),
+            " Open Obsidian from the browser toolbar to unlock it.",
+          ),
+        ),
     h("p", {
       class: "c-secondary",
-      text: "A browser profile holds one vault. To use a different file, remove the current vault in Settings first.",
+      text: damaged
+        ? `${UNREADABLE_STEP} ${UNREADABLE_LOSS}`
+        : "A browser profile holds one vault. To use a different file, remove the current vault in Settings first.",
     }),
     h(
       "div",
       null,
       h(
         "button",
-        { type: "button", class: "btn", onclick: () => void chrome.runtime.openOptionsPage() },
+        { type: "button", class: damaged ? "btn btn--primary" : "btn", onclick: () => void chrome.runtime.openOptionsPage() },
         icon("nav.settings"),
         "Open settings",
       ),
@@ -357,13 +391,14 @@ function title(state: State): string {
   if (step) return "Enter the Secret Key for this vault";
   if (state === "key-saved") return "Secret Key saved";
   if (state === "added") return "Vault added";
+  if (state === "stored-unreadable") return STORED_UNREADABLE_TITLE;
   return "Add your vault to this browser";
 }
 
 function body(state: State): HTMLElement {
   if (step) return keyStep();
   if (state === "added" || state === "key-saved") return added(state);
-  if (state === "existing") return existing();
+  if (state === "existing" || state === "stored-unreadable") return existing(state === "stored-unreadable");
   return chooser(state);
 }
 
@@ -376,7 +411,7 @@ function render(state: State): void {
       h("h1", { class: "t-heading", id: "title", tabindex: -1, text: title(state) }),
     ),
     body(state),
-    ...(state === "existing" ? [] : [facts(state)]),
+    ...(state === "existing" || state === "stored-unreadable" ? [] : [facts(state)]),
   );
 }
 
@@ -401,7 +436,8 @@ input.addEventListener("change", async () => {
   try {
     shape = JSON.parse(Vault.describe(new ByteStore(bytes)));
   } catch (error) {
-    return render((error as Error).message === "unsupported" ? "unsupported" : "wrong-file");
+    const reason = (error as Error).message;
+    return render(reason === "unsupported" || reason === "unreadable" ? reason : "wrong-file");
   }
   if (shape.needsSecretKey && shape.account) return askForKey(shape.account, bytes, false);
   try {
@@ -419,9 +455,16 @@ async function start(): Promise<void> {
   const wanted = new URLSearchParams(location.search).get("step");
   const bytes = await readStore();
   if (!bytes) return render("choose");
-  if (wanted !== "key" && wanted !== "replace") return render("existing");
   await loadModule();
-  const shape: { needsSecretKey: boolean; account: string | null } = JSON.parse(Vault.describe(new ByteStore(bytes)));
+  let shape: { needsSecretKey: boolean; account: string | null };
+  try {
+    shape = JSON.parse(Vault.describe(new ByteStore(bytes)));
+  } catch (error) {
+    if (!isUnreadable(error)) return render("existing");
+    document.title = `${STORED_UNREADABLE_TITLE} · Obsidian`;
+    return render("stored-unreadable");
+  }
+  if (wanted !== "key" && wanted !== "replace") return render("existing");
   if (!shape.needsSecretKey || !shape.account) return render("existing");
   if (wanted === "key" && (await readSecretKey())) return render("existing");
   document.title = `${ENTER_KEY} · Obsidian`;

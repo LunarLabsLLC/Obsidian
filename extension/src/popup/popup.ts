@@ -23,6 +23,10 @@ import {
   NO_KEY_TEXT,
   NO_KEY_TITLE,
   REFUSED_WITH_KEY_TEXT,
+  UNREADABLE_CAUSE,
+  UNREADABLE_LOSS,
+  UNREADABLE_STEP,
+  UNREADABLE_TITLE,
   type UnlockResult,
   WRONG_PASSWORD_TEXT,
 } from "../shared/unlock.ts";
@@ -77,13 +81,8 @@ const tabAddress = () => ({ host: S.host ?? "", scheme: S.scheme, port: S.port }
 const itemAddress = (item: Candidate) => ({ host: item.host ?? "", port: item.port, exact: item.exact, url: item.url });
 const fillTarget = (item: Candidate) => tabLabel(tabAddress(), portDecides(itemAddress(item)));
 const linkButton = (text: string, onclick: () => void) => h("button", { type: "button", class: "link-btn", text, onclick });
-const settingsButton = () =>
-  h(
-    "button",
-    { type: "button", class: "btn", onclick: () => void chrome.runtime.openOptionsPage().then(() => window.close()) },
-    icon("nav.settings", 14),
-    "Settings",
-  );
+const openSettings = () => void chrome.runtime.openOptionsPage().then(() => window.close());
+const settingsButton = () => h("button", { type: "button", class: "btn", onclick: openSettings }, icon("nav.settings", 14), "Settings");
 
 async function copied(item?: { vault: string; id: string }): Promise<string> {
   const seconds = await ask<number | null>({ kind: "popup:copied", vault: item?.vault, id: item?.id });
@@ -497,7 +496,36 @@ function renderNoKey(): void {
   );
 }
 
+function renderUnreadable(): void {
+  root.replaceChildren(
+    h(
+      "div",
+      { class: "popup__locked" },
+      mark(32),
+      h("h1", { class: "t-heading", tabindex: -1, text: UNREADABLE_TITLE }),
+      h(
+        "div",
+        { class: "banner status--danger", role: "alert" },
+        icon("status.danger"),
+        h("span", null, h("strong", { text: UNREADABLE_CAUSE }), " No password can unlock it."),
+      ),
+      h("p", { class: "c-secondary", text: UNREADABLE_STEP }),
+      h(
+        "button",
+        { type: "button", class: "btn btn--primary btn--block", autofocus: true, onclick: openSettings },
+        icon("nav.settings"),
+        "Open settings",
+      ),
+      h("p", { class: "c-secondary t-label", text: UNREADABLE_LOSS }),
+    ),
+  );
+}
+
 function renderLocked(state: PopupState): void {
+  if (state.unreadable) {
+    renderUnreadable();
+    return;
+  }
   if (state.needsSecretKey) {
     renderNoKey();
     return;
@@ -568,8 +596,9 @@ function renderLocked(state: PopupState): void {
             if (close) return window.close();
             return show("list");
           }
-          if (result === "needs-secret-key") {
-            renderNoKey();
+          if (result === "needs-secret-key" || result === "unreadable") {
+            (result === "unreadable" ? renderUnreadable : renderNoKey)();
+            root.querySelector<HTMLElement>("[autofocus]")?.focus();
             return;
           }
           errorText.textContent = result === "refused-with-key" ? REFUSED_WITH_KEY_TEXT : WRONG_PASSWORD_TEXT;

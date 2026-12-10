@@ -50,6 +50,7 @@ export interface PendingSummary {
 export interface PopupState {
   hasVault: boolean;
   unlocked: boolean;
+  unreadable: boolean;
   needsSecretKey: boolean;
   pending: PendingSummary | null;
   open: { vault: string; id: string } | null;
@@ -85,7 +86,7 @@ export interface SettingsState {
   settings: Settings;
   sites: string[] | null;
   siteCount: number;
-  vault: { added: number | null; bytes: number } | null;
+  vault: { added: number | null; bytes: number; unreadable: boolean } | null;
   secretKey: { kept: boolean; since: number | null } | null;
 }
 
