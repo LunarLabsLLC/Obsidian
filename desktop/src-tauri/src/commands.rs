@@ -64,6 +64,11 @@ pub async fn create_account(
 }
 
 #[tauri::command]
+pub async fn pending_kit(app: AppHandle) -> AppResult<Option<KitView>> {
+    observe(app, |_, session| session.pending_kit()).await
+}
+
+#[tauri::command]
 pub async fn confirm_kit(app: AppHandle, local: bool) -> AppResult<()> {
     run(app, move |_, session| session.confirm_kit(local)).await
 }
@@ -77,11 +82,12 @@ pub async fn discard_account(app: AppHandle) -> AppResult<()> {
 pub async fn connect_server(
     app: AppHandle,
     server: String,
-    email: String,
+    email: Option<String>,
     password: Zeroizing<String>,
 ) -> AppResult<()> {
+    let email = email.filter(|value| !value.trim().is_empty());
     run(app, move |_, session| {
-        session.connect_server(&server, &email, &password)
+        session.connect_server(&server, email.as_deref(), &password)
     })
     .await
 }
@@ -139,12 +145,12 @@ pub async fn touch(app: AppHandle) -> AppResult<()> {
 
 #[tauri::command]
 pub async fn snapshot(app: AppHandle) -> AppResult<Snapshot> {
-    run(app, |_, session| session.snapshot()).await
+    observe(app, |_, session| session.snapshot()).await
 }
 
 #[tauri::command]
 pub async fn item_detail(app: AppHandle, handle: u32) -> AppResult<Detail> {
-    run(app, move |_, session| session.detail(handle)).await
+    observe(app, move |_, session| session.detail(handle)).await
 }
 
 #[tauri::command]
@@ -313,19 +319,19 @@ pub async fn strength(password: Zeroizing<String>) -> AppResult<Strength> {
 pub async fn sign_in(
     app: AppHandle,
     server: String,
-    email: String,
+    account: String,
     password: Zeroizing<String>,
     secret_key: Zeroizing<String>,
 ) -> AppResult<()> {
     run(app, move |_, session| {
-        session.sign_in(&server, &email, &password, &secret_key)
+        session.sign_in(&server, &account, &password, &secret_key)
     })
     .await
 }
 
 #[tauri::command]
 pub async fn sync_now(app: AppHandle) -> AppResult<Option<Synced>> {
-    run(app, |_, session| session.sync_now()).await
+    observe(app, |_, session| session.sync_now()).await
 }
 
 #[tauri::command]

@@ -44,6 +44,19 @@ pub(crate) struct FieldClock {
 }
 
 impl FieldClock {
+    pub(crate) fn changed_since(base: &LiveRecord, remote: &Fields, hlc: Hlc) -> Self {
+        let pick = |same: bool, kept: Hlc| if same { kept } else { hlc };
+        let (old, clock) = (&base.fields, &base.clock);
+        Self {
+            item: pick(old.item == remote.item, clock.item),
+            tags: pick(old.tags == remote.tags, clock.tags),
+            folder: pick(old.folder == remote.folder, clock.folder),
+            favourite: pick(old.favourite == remote.favourite, clock.favourite),
+            order: pick(old.order == remote.order, clock.order),
+            trashed: pick(old.trashed == remote.trashed, clock.trashed),
+        }
+    }
+
     pub(crate) fn at(hlc: Hlc) -> Self {
         Self {
             item: hlc,
@@ -198,9 +211,14 @@ fn merge_meta(metas: MetaSides<'_>, authenticated_ms: Option<u64>) -> VaultMeta 
         local,
         remote,
     } = metas;
-    if remote_hlc_accepted(remote.hlc, authenticated_ms) && remote.hlc > local.hlc {
+    let unchanged = |meta: &VaultMeta| (&meta.name, meta.order) == (&base.name, base.order);
+    if !unchanged(local) && unchanged(remote) {
+        local.clone()
+    } else if remote_hlc_accepted(remote.hlc, authenticated_ms)
+        && (remote.hlc > local.hlc || (unchanged(local) && !unchanged(remote)))
+    {
         remote.clone()
-    } else if local.hlc >= base.hlc {
+    } else if local.hlc >= base.hlc || !unchanged(local) {
         local.clone()
     } else {
         base.clone()
@@ -250,7 +268,7 @@ fn merge_live(
     let mut clock = local.clock;
 
     let content = three_way(
-        base.map_or(&local.fields.item, |entry| &entry.fields.item),
+        base.map(|entry| &entry.fields.item),
         &local.fields.item,
         local.clock.item,
         &remote.fields.item,
@@ -274,7 +292,7 @@ fn merge_live(
     fields.history = merge_history(history);
 
     let tags = three_way(
-        base.map_or(&local.fields.tags, |entry| &entry.fields.tags),
+        base.map(|entry| &entry.fields.tags),
         &local.fields.tags,
         local.clock.tags,
         &remote.fields.tags,
@@ -284,48 +302,46 @@ fn merge_live(
     fields.tags = tags.value;
     clock.tags = tags.hlc;
 
-    let folder = higher(
-        &local.fields.folder,
-        local.clock.folder,
-        &remote.fields.folder,
-        remote.clock.folder,
+    let existing = |folder: Option<ItemId>| folder.filter(|folder| ctx.folders.contains(folder));
+    let base_folder = base.map(|record| existing(record.fields.folder));
+    let folder = pick_scalar(
+        base_folder.as_ref(),
+        (&existing(local.fields.folder), local.clock.folder),
+        (&existing(remote.fields.folder), remote.clock.folder),
         authenticated_ms,
     );
-    fields.folder = (*folder.0).filter(|folder| ctx.folders.contains(folder));
+    fields.folder = folder.0;
     clock.folder = folder.1;
 
-    let favourite = higher(
-        &local.fields.favourite,
-        local.clock.favourite,
-        &remote.fields.favourite,
-        remote.clock.favourite,
+    let favourite = pick_scalar(
+        base.map(|record| &record.fields.favourite),
+        (&local.fields.favourite, local.clock.favourite),
+        (&remote.fields.favourite, remote.clock.favourite),
         authenticated_ms,
     );
-    fields.favourite = *favourite.0;
+    fields.favourite = favourite.0;
     clock.favourite = favourite.1;
 
-    let order = higher(
-        &local.fields.order,
-        local.clock.order,
-        &remote.fields.order,
-        remote.clock.order,
+    let order = pick_scalar(
+        base.map(|record| &record.fields.order),
+        (&local.fields.order, local.clock.order),
+        (&remote.fields.order, remote.clock.order),
         authenticated_ms,
     );
-    fields.order = *order.0;
+    fields.order = order.0;
     clock.order = order.1;
 
-    let trashed = higher(
-        &local.fields.trashed,
-        local.clock.trashed,
-        &remote.fields.trashed,
-        remote.clock.trashed,
+    let trashed = pick_scalar(
+        base.map(|record| &record.fields.trashed),
+        (&local.fields.trashed, local.clock.trashed),
+        (&remote.fields.trashed, remote.clock.trashed),
         authenticated_ms,
     );
-    fields.trashed = *trashed.0;
+    fields.trashed = trashed.0;
     clock.trashed = trashed.1;
 
     fields.attachments = merge_attachments(
-        base.map_or(&local.fields.attachments, |entry| &entry.fields.attachments),
+        base.map_or(&[][..], |entry| &entry.fields.attachments),
         &local.fields.attachments,
         &remote.fields.attachments,
     );
@@ -377,7 +393,7 @@ struct Picked<T> {
 }
 
 fn three_way<T: Clone + PartialEq>(
-    base: &T,
+    base: Option<&T>,
     local: &T,
     local_hlc: Hlc,
     remote: &T,
@@ -385,13 +401,13 @@ fn three_way<T: Clone + PartialEq>(
     authenticated_ms: Option<u64>,
 ) -> Picked<T> {
     let remote_ok = remote_hlc_accepted(remote_hlc, authenticated_ms);
-    let local_changed = local != base;
-    let remote_changed = remote_ok && remote != base;
+    let local_changed = base.is_none_or(|base| local != base);
+    let remote_changed = remote_ok && base.is_none_or(|base| remote != base);
     match (local_changed, remote_changed) {
         (false, false) => {
-            let (_, hlc) = higher(base, local_hlc, base, remote_hlc, authenticated_ms);
+            let (_, hlc) = higher(local, local_hlc, local, remote_hlc, authenticated_ms);
             Picked {
-                value: base.clone(),
+                value: local.clone(),
                 hlc,
                 loser: None,
             }
@@ -428,6 +444,31 @@ fn three_way<T: Clone + PartialEq>(
                     loser: Some((remote.clone(), remote_hlc)),
                 }
             }
+        }
+    }
+}
+
+fn pick_scalar<T: Clone + PartialEq>(
+    base: Option<&T>,
+    local: (&T, Hlc),
+    remote: (&T, Hlc),
+    authenticated_ms: Option<u64>,
+) -> (T, Hlc) {
+    match base {
+        Some(base) => {
+            let picked = three_way(
+                Some(base),
+                local.0,
+                local.1,
+                remote.0,
+                remote.1,
+                authenticated_ms,
+            );
+            (picked.value, picked.hlc)
+        }
+        None => {
+            let (value, hlc) = higher(local.0, local.1, remote.0, remote.1, authenticated_ms);
+            (value.clone(), hlc)
         }
     }
 }
@@ -482,7 +523,7 @@ pub(crate) struct VaultOutbox {
     pub(crate) delete_vault: bool,
 }
 
-pub(crate) const OUTBOX_LIMIT: usize = 8 * 1024 * 1024;
+pub(crate) const OUTBOX_LIMIT: usize = 128 * 1024 * 1024;
 
 pub(crate) fn live_from_record(
     record: &Record,
@@ -1017,6 +1058,68 @@ mod tests {
     }
 
     #[test]
+    fn an_item_on_both_sides_without_a_base_keeps_the_newer_and_the_other_in_history() {
+        let mut local = entry("GitHub work", hlc(30, 1));
+        local.fields.tags = vec!["work".to_owned()];
+        local.fields.attachments = vec![attached(1), attached(3)];
+        let mut remote = entry("GitHub home", hlc(20, 2));
+        remote.fields.tags = vec!["home".to_owned()];
+        remote.fields.attachments = vec![attached(1), attached(4)];
+        let ids = |rebased: &Rebased| {
+            merged(rebased)
+                .fields
+                .attachments
+                .iter()
+                .map(|attachment| attachment.id().0[0])
+                .collect::<Vec<_>>()
+        };
+        let forward = merge_one(
+            None,
+            &Presence::Live(Box::new(local.clone())),
+            Some(&Presence::Live(Box::new(remote.clone()))),
+            None,
+        );
+        let entry = merged(&forward);
+        assert_eq!(entry.fields.item, content("GitHub work"));
+        assert_eq!(entry.fields.tags, vec!["work".to_owned()]);
+        assert_eq!(entry.fields.history.len(), 1);
+        assert_eq!(*entry.fields.history[0].bytes(), content("GitHub home"));
+        assert_eq!(ids(&forward), vec![1, 3, 4]);
+        assert!(
+            forward
+                .flags
+                .iter()
+                .any(|flag| flag.kind == FlagKind::ItemConflict)
+        );
+        let backward = merge_one(
+            None,
+            &Presence::Live(Box::new(remote)),
+            Some(&Presence::Live(Box::new(local))),
+            None,
+        );
+        assert_eq!(merged(&backward).fields.item, entry.fields.item);
+        assert_eq!(merged(&backward).fields.tags, entry.fields.tags);
+        assert_eq!(merged(&backward).fields.history, entry.fields.history);
+        assert_eq!(ids(&backward), vec![1, 3, 4]);
+    }
+
+    #[test]
+    fn the_same_item_on_both_sides_without_a_base_is_not_a_conflict() {
+        let mut local = entry("GitHub", hlc(20, 1));
+        local.fields.attachments = vec![attached(1)];
+        let rebased = merge_one(
+            None,
+            &Presence::Live(Box::new(local.clone())),
+            Some(&Presence::Live(Box::new(local.clone()))),
+            None,
+        );
+        assert_eq!(merged(&rebased).fields.item, local.fields.item);
+        assert!(merged(&rebased).fields.history.is_empty());
+        assert_eq!(merged(&rebased).fields.attachments, vec![attached(1)]);
+        assert!(rebased.flags.is_empty());
+    }
+
+    #[test]
     fn an_attachment_added_to_a_deleted_item_brings_it_back() {
         let base = entry("GitHub", hlc(10, 1));
         let mut edited = base.clone();
@@ -1080,15 +1183,15 @@ mod tests {
 
     #[test]
     fn trash_follows_the_hlc_and_a_deleted_folder_clears() {
-        let base = entry("GitHub", hlc(10, 1));
+        let mut base = entry("GitHub", hlc(10, 1));
+        base.fields.trashed = Some(3);
         let mut local = base.clone();
         local.fields.trashed = Some(5);
         local.clock.trashed = hlc(20, 1);
         local.fields.tags = vec!["local".to_owned()];
         local.clock.tags = hlc(20, 1);
-        local.fields.folder = Some(FOLDER);
-        local.clock.folder = hlc(12, 1);
         let mut remote = base.clone();
+        remote.fields.trashed = None;
         remote.clock.trashed = hlc(40, 2);
         remote.fields.folder = Some(MISSING_FOLDER);
         remote.clock.folder = hlc(40, 2);
@@ -1102,6 +1205,24 @@ mod tests {
         assert_eq!(entry.fields.trashed, None);
         assert_eq!(entry.fields.tags, vec!["local".to_owned()]);
         assert_eq!(entry.fields.folder, None);
+    }
+
+    #[test]
+    fn a_local_move_to_an_existing_folder_survives_a_remote_move_into_a_deleted_folder() {
+        let base = entry("GitHub", hlc(10, 1));
+        let mut local = base.clone();
+        local.fields.folder = Some(FOLDER);
+        local.clock.folder = hlc(12, 1);
+        let mut remote = base.clone();
+        remote.fields.folder = Some(MISSING_FOLDER);
+        remote.clock.folder = hlc(40, 2);
+        let rebased = merge_one(
+            Some(&base),
+            &Presence::Live(Box::new(local)),
+            Some(&Presence::Live(Box::new(remote))),
+            None,
+        );
+        assert_eq!(merged(&rebased).fields.folder, Some(FOLDER));
     }
 
     #[test]
@@ -1412,6 +1533,66 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    fn merged_meta(local: VaultMeta, remote: VaultMeta, auth: Option<u64>) -> VaultMeta {
+        let base = meta("X", 0, hlc(200_000_000, 2));
+        merge_meta(
+            MetaSides {
+                base: &base,
+                local: &local,
+                remote: &remote,
+            },
+            auth,
+        )
+    }
+
+    #[test]
+    fn an_unchanged_remote_vault_name_never_overrides_a_later_local_rename() {
+        let remote = meta("X", 0, hlc(200_000_000, 2));
+        for auth in [None, Some(1_000)] {
+            let local = meta("Y", 0, hlc(50_000_000, 1));
+            assert_eq!(merged_meta(local.clone(), remote.clone(), auth), local);
+        }
+    }
+
+    #[test]
+    fn a_remote_vault_rename_still_wins_over_an_older_unchanged_local_name() {
+        let local = meta("X", 0, hlc(100_000_000, 1));
+        let remote = meta("Z", 0, hlc(300_000_000, 2));
+        assert_eq!(merged_meta(local, remote.clone(), None), remote);
+    }
+
+    #[test]
+    fn a_remote_vault_rename_wins_over_a_newer_local_head_that_kept_the_name() {
+        let local = meta("X", 0, hlc(400_000_000, 1));
+        let remote = meta("Z", 0, hlc(300_000_000, 2));
+        assert_eq!(merged_meta(local.clone(), remote.clone(), None), remote);
+        assert_eq!(merged_meta(local.clone(), remote, Some(1_000)), local);
+    }
+
+    #[test]
+    fn an_unchanged_remote_flag_never_overrides_a_local_change() {
+        let mut base = entry("GitHub", hlc(100, 2));
+        base.fields.favourite = Some(1);
+        base.fields.trashed = None;
+        let mut local = base.clone();
+        local.fields.favourite = None;
+        local.fields.trashed = Some(5);
+        local.clock.favourite = hlc(50, 1);
+        local.clock.trashed = hlc(50, 1);
+        let remote = base.clone();
+        for auth in [None, Some(1)] {
+            let rebased = merge_one(
+                Some(&base),
+                &Presence::Live(Box::new(local.clone())),
+                Some(&Presence::Live(Box::new(remote.clone()))),
+                auth,
+            );
+            let entry = merged(&rebased);
+            assert_eq!(entry.fields.favourite, None);
+            assert_eq!(entry.fields.trashed, Some(5));
         }
     }
 }

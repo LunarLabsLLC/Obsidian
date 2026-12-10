@@ -1,8 +1,8 @@
 #![cfg(all(target_arch = "wasm32", feature = "setup"))]
 
 use obsidian_wasm::{
-    Storage, Vault, create_vault, generate_passphrase, generate_password, passphrase_entropy,
-    password_entropy, password_strength,
+    Storage, Vault, check_secret_key, create_account_vault, create_vault, generate_passphrase,
+    generate_password, passphrase_entropy, password_entropy, password_strength,
 };
 use serde_json::Value;
 use wasm_bindgen::prelude::*;
@@ -17,6 +17,8 @@ class MemoryStorage {
 }
 export function memoryStorage() { return new MemoryStorage(); }
 export function storedLength(storage) { return storage.bytes ? storage.bytes.length : 0; }
+export function putBytes(storage, bytes) { storage.bytes = bytes; }
+export function errorMessage(error) { return String(error && error.message); }
 ")]
 extern "C" {
     #[wasm_bindgen(js_name = memoryStorage)]
@@ -24,6 +26,12 @@ extern "C" {
 
     #[wasm_bindgen(js_name = storedLength)]
     fn stored_length(storage: &Storage) -> usize;
+
+    #[wasm_bindgen(js_name = putBytes)]
+    fn put_bytes(storage: &Storage, bytes: &[u8]);
+
+    #[wasm_bindgen(js_name = errorMessage)]
+    fn error_message(error: JsValue) -> String;
 }
 
 fn login() -> String {
@@ -157,4 +165,147 @@ fn generators_and_strength_run() {
     assert!(password_entropy(0, true, true, true, false).is_err());
     assert_eq!(password_strength("password1234"), "weak");
     assert_eq!(password_strength(PASSWORD), "very-strong");
+}
+
+fn described(storage: &Storage) -> Value {
+    parse(Vault::describe(storage.clone()))
+}
+
+fn refusal(error: JsError) -> String {
+    error_message(error.into())
+}
+
+#[wasm_bindgen_test]
+fn a_password_vault_needs_no_secret_key_and_refuses_the_wrong_password() {
+    let storage = memory_storage();
+    assert!(create_vault(&storage, PASSWORD, "constrained").is_ok());
+    let described = described(&storage);
+    assert_eq!(described["needsSecretKey"], false);
+    assert!(described["account"].is_null());
+    assert_eq!(
+        refusal(
+            Vault::unlock(storage.clone(), "the wrong password entirely")
+                .err()
+                .unwrap()
+        ),
+        "refused"
+    );
+    assert!(Vault::unlock(storage, PASSWORD).is_ok());
+}
+
+#[wasm_bindgen_test]
+fn an_unreadable_store_is_told_apart_from_a_refused_unlock() {
+    let storage = memory_storage();
+    put_bytes(&storage, b"not a vault file at all");
+    assert_eq!(
+        refusal(Vault::describe(storage.clone()).err().unwrap()),
+        "unreadable"
+    );
+    assert_eq!(
+        refusal(Vault::unlock(storage.clone(), PASSWORD).err().unwrap()),
+        "unreadable"
+    );
+    assert_eq!(
+        refusal(
+            Vault::unlock_with_secret_key(
+                storage,
+                PASSWORD,
+                "S1-7K3M-9QWX-R2TD-HV5B-C8NP-4YJF-6GZA-1ES0"
+            )
+            .err()
+            .unwrap()
+        ),
+        "unreadable"
+    );
+}
+
+#[wasm_bindgen_test]
+fn an_account_vault_unlocks_with_the_master_password_and_the_secret_key() {
+    let storage = memory_storage();
+    let secret_key = create_account_vault(&storage, PASSWORD, "constrained")
+        .ok()
+        .unwrap();
+    assert!(secret_key.starts_with("S1-"));
+
+    let described = described(&storage);
+    assert_eq!(described["needsSecretKey"], true);
+    let account = described["account"].as_str().unwrap().to_owned();
+    assert_eq!(account.len(), 32);
+
+    assert_eq!(check_secret_key(&secret_key, &account).ok().unwrap(), "ok");
+    assert_eq!(
+        check_secret_key(&secret_key.to_lowercase().replace('-', " "), &account)
+            .ok()
+            .unwrap(),
+        "ok"
+    );
+    assert_eq!(
+        check_secret_key("S1-7K3M-9QWX", &account).ok().unwrap(),
+        "malformed"
+    );
+    assert_eq!(
+        check_secret_key(&secret_key.replace("S1-", "S1-?"), &account)
+            .ok()
+            .unwrap(),
+        "malformed"
+    );
+    assert_eq!(
+        check_secret_key(&secret_key.replacen("S1", "S2", 1), &account)
+            .ok()
+            .unwrap(),
+        "unsupported-version"
+    );
+    let mistyped = flip_last(&secret_key);
+    assert_eq!(
+        check_secret_key(&mistyped, &account).ok().unwrap(),
+        "failed-check"
+    );
+    assert!(check_secret_key(&secret_key, "not an account id").is_err());
+
+    assert_eq!(
+        refusal(Vault::unlock(storage.clone(), PASSWORD).err().unwrap()),
+        "unreadable"
+    );
+    assert_eq!(
+        refusal(
+            Vault::unlock_with_secret_key(
+                storage.clone(),
+                "the wrong password entirely",
+                &secret_key
+            )
+            .err()
+            .unwrap()
+        ),
+        "refused"
+    );
+    assert_eq!(
+        refusal(
+            Vault::unlock_with_secret_key(storage.clone(), PASSWORD, &mistyped)
+                .err()
+                .unwrap()
+        ),
+        "refused"
+    );
+
+    let mut vault = Vault::unlock_with_secret_key(storage.clone(), PASSWORD, &secret_key)
+        .ok()
+        .unwrap();
+    let personal = vault.personal_vault();
+    let id = vault.add_item(&personal, &login()).ok().unwrap();
+    vault.lock();
+
+    let vault = Vault::unlock_with_secret_key(storage, PASSWORD, &secret_key)
+        .ok()
+        .unwrap();
+    assert_eq!(parse(vault.item(&personal, &id))["title"], "Example");
+}
+
+fn flip_last(encoded: &str) -> String {
+    let mut characters: Vec<char> = encoded.chars().collect();
+    let last = characters.len() - 1;
+    characters[last] = match characters[last] {
+        '0' => '1',
+        _ => '0',
+    };
+    characters.into_iter().collect()
 }

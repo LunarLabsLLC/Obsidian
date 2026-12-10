@@ -253,13 +253,15 @@ function DialogView({
   wide,
   body,
   actions,
+  content,
   onClosed
 }: {
   holder: Holder<HTMLDialogElement>;
   title: string;
   wide?: boolean;
-  body: ReactNode;
+  body?: ReactNode;
   actions?: ReactNode;
+  content?: ReactNode;
   onClosed: () => void;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
@@ -293,20 +295,25 @@ function DialogView({
           <Icon name="action.close" />
         </button>
       </div>
-      <div className="dialog__body">{body}</div>
-      {actions && <div className="dialog__foot">{actions}</div>}
+      {content ?? (
+        <>
+          <div className="dialog__body">{body}</div>
+          {actions && <div className="dialog__foot">{actions}</div>}
+        </>
+      )}
     </dialog>,
     document.body
   );
 }
 
-export function openDialog(spec: {
-  title: string;
-  wide?: boolean;
-  body: (close: () => void) => ReactNode;
-  actions?: (close: () => void) => ReactNode;
-  onClose?: () => void;
-}) {
+type DialogPart = (close: () => void) => ReactNode;
+
+export function openDialog(
+  spec: { title: string; wide?: boolean; onClose?: () => void } & (
+    | { body: DialogPart; actions?: DialogPart }
+    | { content: DialogPart }
+  )
+) {
   const holder: Holder<HTMLDialogElement> = { el: null };
   const hide = () => holder.el?.close();
   open(dispose => (
@@ -314,8 +321,9 @@ export function openDialog(spec: {
       holder={holder}
       title={spec.title}
       wide={spec.wide}
-      body={spec.body(hide)}
-      actions={spec.actions?.(hide)}
+      body={'body' in spec ? spec.body(hide) : undefined}
+      actions={'body' in spec ? spec.actions?.(hide) : undefined}
+      content={'content' in spec ? spec.content(hide) : undefined}
       onClosed={() => {
         dispose();
         spec.onClose?.();

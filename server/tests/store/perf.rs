@@ -143,3 +143,124 @@ async fn append_and_sync_since_cursor_at_100k_records() {
         );
     }
 }
+
+#[tokio::test]
+async fn snapshot_page_reads_only_the_rows_it_returns() {
+    const RECORD_OVERHEAD: u64 = 96;
+    const RECORD_BYTES: u64 = 256 + 72;
+    for db in databases().await {
+        let name = db.dialect.name();
+        let vault = seed_vault(&db.pool).await;
+        for index in 0..5u8 {
+            let mut item = [0x11; 16];
+            item[0] = index;
+            put_record(&db.pool, &vault, item, 1).await.unwrap();
+        }
+        let budget = 2 * (RECORD_BYTES + RECORD_OVERHEAD) + 1;
+        let mut connection = db.pool.acquire().await.unwrap();
+        let first = db::record_page_within_budget(
+            &mut connection,
+            vault.account,
+            vault.vault,
+            None,
+            10_001,
+            budget,
+            RECORD_OVERHEAD,
+        )
+        .await
+        .unwrap();
+        let first_items: Vec<u8> = first
+            .records
+            .iter()
+            .map(|(record, _)| record.item.0[0])
+            .collect();
+        assert_eq!(first_items, [0, 1], "{name}");
+        assert!(first.has_more, "{name}");
+        let last = first.records.last().unwrap().0.item;
+        let second = db::record_page_within_budget(
+            &mut connection,
+            vault.account,
+            vault.vault,
+            Some(last),
+            10_001,
+            budget,
+            RECORD_OVERHEAD,
+        )
+        .await
+        .unwrap();
+        assert_eq!(second.records.len(), 2, "{name}");
+        assert!(second.has_more, "{name}");
+        let rest = db::record_page_within_budget(
+            &mut connection,
+            vault.account,
+            vault.vault,
+            Some(second.records.last().unwrap().0.item),
+            10_001,
+            budget,
+            RECORD_OVERHEAD,
+        )
+        .await
+        .unwrap();
+        assert_eq!(rest.records.len(), 1, "{name}");
+        assert!(!rest.has_more, "{name}");
+        let too_small = db::record_page_within_budget(
+            &mut connection,
+            vault.account,
+            vault.vault,
+            None,
+            10_001,
+            RECORD_BYTES,
+            RECORD_OVERHEAD,
+        )
+        .await
+        .unwrap();
+        assert!(too_small.records.is_empty() && too_small.has_more, "{name}");
+    }
+}
+
+#[tokio::test]
+async fn history_page_reads_only_the_commits_it_returns() {
+    const COMMIT_OVERHEAD: u64 = 16;
+    const COMMIT_BYTES: usize = 1000;
+    for db in databases().await {
+        let name = db.dialect.name();
+        let vault = seed_vault(&db.pool).await;
+        for seq in 1..=5u8 {
+            db::insert_commit(
+                &db.pool,
+                vault.account,
+                vault.vault,
+                (u64::from(seq), sha256(&[seq])),
+                &[seq; COMMIT_BYTES],
+            )
+            .await
+            .unwrap();
+        }
+        let budget = 2 * (COMMIT_BYTES as u64 + COMMIT_OVERHEAD) + 1;
+        let mut connection = db.pool.acquire().await.unwrap();
+        let mut page = async |after: u64, budget: u64| -> Vec<u8> {
+            db::commit_page_within_budget(
+                &mut connection,
+                vault.account,
+                vault.vault,
+                Some(after),
+                MAX_COMMIT_BATCH,
+                budget,
+                COMMIT_OVERHEAD,
+            )
+            .await
+            .unwrap()
+            .iter()
+            .map(|body| {
+                assert_eq!(body.len(), COMMIT_BYTES, "{name}");
+                body[0]
+            })
+            .collect()
+        };
+        assert_eq!(page(0, budget).await, [1, 2], "{name}");
+        assert_eq!(page(2, budget).await, [3, 4], "{name}");
+        assert_eq!(page(4, budget).await, [5], "{name}");
+        assert!(page(5, budget).await.is_empty(), "{name}");
+        assert!(page(0, COMMIT_BYTES as u64).await.is_empty(), "{name}");
+    }
+}

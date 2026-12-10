@@ -29,7 +29,6 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/v1/auth/opaque/login/start", post(opaque::login_start))
         .route("/v1/auth/opaque/login/finish", post(opaque::login_finish))
-        .route("/v1/auth/lookup", post(opaque::lookup))
         .route(
             "/v1/auth/opaque/change/start",
             post(opaque::credential_change_start),

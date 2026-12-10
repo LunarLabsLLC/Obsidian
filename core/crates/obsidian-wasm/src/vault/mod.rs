@@ -1,8 +1,13 @@
 mod item;
+mod secret;
+
+pub use secret::check_secret_key;
 
 use obsidian_model::{Field, Item};
 use obsidian_otp::OtpKind;
-use obsidian_vault::{ItemId, RecordEdit, Unlock, VaultError, VaultId, VaultStore};
+use obsidian_vault::{
+    AccountCredential, ItemId, RecordEdit, Unlock, VaultError, VaultId, VaultStore,
+};
 use serde_json::{Value, json};
 use wasm_bindgen::prelude::*;
 
@@ -18,8 +23,28 @@ pub struct Vault {
 impl Vault {
     pub fn unlock(storage: Storage, password: &str) -> Result<Vault, JsError> {
         let store = VaultStore::unlock_in(&storage, clock(), Unlock::Password(password.as_bytes()))
-            .map_err(js_error)?;
+            .map_err(secret::unlock_error)?;
         Ok(Self { store, storage })
+    }
+
+    #[wasm_bindgen(js_name = unlockWithSecretKey)]
+    pub fn unlock_with_secret_key(
+        storage: Storage,
+        password: &str,
+        secret_key: &str,
+    ) -> Result<Vault, JsError> {
+        let secret_key = secret::account_key(&storage, secret_key)?;
+        let credential = AccountCredential {
+            secret_key: &secret_key,
+            password,
+        };
+        let store = VaultStore::unlock_in(&storage, clock(), Unlock::Account(credential))
+            .map_err(secret::unlock_error)?;
+        Ok(Self { store, storage })
+    }
+
+    pub fn describe(storage: Storage) -> Result<String, JsError> {
+        secret::describe(&storage)
     }
 
     pub fn lock(self) {

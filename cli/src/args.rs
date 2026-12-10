@@ -186,7 +186,10 @@ pub enum AccountCommand {
     ChangePassword,
     #[command(about = "Replace the Secret Key and print a new recovery kit")]
     RotateSecretKey {
-        #[arg(long, help = "Write the recovery kit to this new file (mode 0600)")]
+        #[arg(
+            long,
+            help = "Write the recovery kit to this new file (mode 0600); if it cannot be written after the key is replaced, the kit is shown on the terminal instead, never on redirected output"
+        )]
         kit_file: Option<std::path::PathBuf>,
     },
     #[command(about = "Replace the account keys on every device; needs the Recovery Key")]
@@ -200,7 +203,10 @@ pub enum AccountCommand {
     },
     #[command(about = "Replace the Recovery Key on every device and print a new kit")]
     ReplaceRecoveryKey {
-        #[arg(long, help = "Write the recovery kit to this new file (mode 0600)")]
+        #[arg(
+            long,
+            help = "Write the recovery kit to this new file (mode 0600); if it cannot be written after the key is replaced, the kit is shown on the terminal instead, never on redirected output"
+        )]
         kit_file: Option<std::path::PathBuf>,
     },
 }
@@ -217,7 +223,7 @@ pub enum DeviceCommand {
         #[arg(long, help = "The verification code the new device shows")]
         code: Option<String>,
     },
-    #[command(about = "Revoke a device and replace the account keys; needs the Recovery Key")]
+    #[command(about = "Revoke a device and replace the account keys and the Recovery Key")]
     Revoke { device: String },
 }
 
@@ -226,14 +232,20 @@ pub enum ServerCommand {
     #[command(about = "Register this account on a server and upload the vault")]
     Signup {
         url: String,
-        #[arg(long)]
-        email: String,
+        #[arg(
+            long,
+            help = "Contact address for recovery notices; not verified and never used to sign in"
+        )]
+        email: Option<String>,
     },
     #[command(about = "Set up this computer from an account on a server")]
     Signin {
         url: String,
-        #[arg(long)]
-        email: String,
+        #[arg(
+            long,
+            help = "The Account ID: the Account ID line of the recovery kit, or the Account line of `obsidian server status` on a signed-in device"
+        )]
+        account: String,
         #[arg(long, help = "Read the Secret Key from this recovery kit file")]
         kit_file: Option<std::path::PathBuf>,
     },
@@ -242,9 +254,15 @@ pub enum ServerCommand {
     #[command(about = "Recover a forgotten password with the Recovery Key after a 7-day hold")]
     Recover {
         url: String,
-        #[arg(long)]
-        email: String,
-        #[arg(long, help = "Write the new recovery kit to this new file (mode 0600)")]
+        #[arg(
+            long,
+            help = "The Account ID: the Account ID line of the recovery kit, or the Account line of `obsidian server status` on a signed-in device"
+        )]
+        account: String,
+        #[arg(
+            long,
+            help = "Write the recovery kit to this new file (mode 0600); if it cannot be written after the key is replaced, the kit is shown on the terminal instead, never on redirected output"
+        )]
         kit_file: Option<std::path::PathBuf>,
     },
     #[command(about = "Show account recoveries on hold, or cancel them")]

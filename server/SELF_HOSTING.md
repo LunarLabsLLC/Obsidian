@@ -61,14 +61,14 @@ Create your vault, then link it to the server and sync:
 
 ```sh
 target/release/obsidian init
-target/release/obsidian server signup http://127.0.0.1:8080 --email you@example.com
+target/release/obsidian server signup http://127.0.0.1:8080
 target/release/obsidian sync
 ```
 
-`init` shows your recovery kit once, including the Secret Key. Store it somewhere safe; a new device needs the master password and the Secret Key to sign in:
+`init` shows your recovery kit once, including the Account ID and the Secret Key. Store it somewhere safe; a new device needs the Account ID, the master password and the Secret Key to sign in. `--email <address>` is optional: it is an unverified contact hint for recovery notices, it is never an account name, and the server neither checks nor reserves it.
 
 ```sh
-target/release/obsidian server signin https://vault.example.com --email you@example.com
+target/release/obsidian server signin https://vault.example.com --account <Account ID>
 ```
 
 When every account you want exists, close sign-ups: set `OBSIDIAN_SIGNUP_MODE=closed` in `.env`, then run `docker compose up -d`.
@@ -92,6 +92,8 @@ The `tls` profile adds Caddy, which gets and renews a certificate for your domai
 `OBSIDIAN_TRUSTED_PROXIES` names the address Caddy has on the Compose network (fixed in `compose.yaml`), so the server takes the client address from Caddy's `X-Forwarded-For` header for rate limits. Leave it at `none` when no proxy sits in front. Settle on the final `OBSIDIAN_PUBLIC_URL` before you link the devices you keep.
 
 To use a reverse proxy you already run instead, leave `COMPOSE_PROFILES` empty, forward your HTTPS site to `127.0.0.1:${OBSIDIAN_PORT}` and set `OBSIDIAN_TRUSTED_PROXIES` to the address the proxy connects from.
+
+Put volumetric flood protection at the reverse proxy: the server's own limits are per source and per account, so one client cannot crowd the others out, but they do not absorb a large distributed flood.
 
 ## Use PostgreSQL instead of SQLite
 

@@ -172,10 +172,10 @@ impl BackupFile {
             ct: ByteBuf::from(self.ciphertext.clone()),
             mac: self.mac.map(ByteArray::new),
             nonce: ByteArray::new(*self.nonce.as_bytes()),
-            suite: Suite::One.id(),
+            suite: Suite::Two.id(),
             created: self.created,
             password: self.password.map(|slot| ByteBuf::from(slot.to_cbor())),
-            recovery: self.recovery.map(|sealed| WireRecoverySlot {
+            recovery: self.recovery.as_ref().map(|sealed| WireRecoverySlot {
                 ct: ByteArray::new(sealed.ciphertext),
                 enc: ByteArray::new(sealed.encapped),
             }),
@@ -407,14 +407,18 @@ impl VaultStore {
             }
         }
         let contents = self.backup_contents()?;
-        Ok(BackupFile::seal(
+        let bytes = BackupFile::seal(
             &contents.to_cbor()?,
             recovery.as_ref(),
             password,
             self.unix_now(),
             backup_auth.as_deref(),
         )?
-        .to_bytes())
+        .to_bytes();
+        if bytes.len() > MAX_BACKUP_LEN {
+            return Err(VaultError::TooLarge);
+        }
+        Ok(bytes)
     }
 
     fn backup_contents(&self) -> Result<BackupContents, VaultError> {
@@ -529,6 +533,9 @@ impl VaultStore {
                 vault.set_order(next_vault_order);
                 next_vault_order = next_position(next_vault_order)?;
                 changes.push(Change::Vault(target, vault));
+                if target != backup.id {
+                    changes.push(Change::RestoredVault(backup.id, target));
+                }
                 report.vaults_created += 1;
             }
             let mut taken: BTreeSet<ItemId> = existing
@@ -551,35 +558,42 @@ impl VaultStore {
                 })
                 .unwrap_or_default();
             let mut restored = Vec::new();
+            let mut restored_ids = BTreeSet::new();
             for (id, folder) in &backup.folders {
                 if taken.insert(*id) {
                     parents.insert(*id, folder.parent());
+                    restored_ids.insert(*id);
                     restored.push((*id, folder));
                 }
             }
             restored.sort_by_key(|(id, folder)| (folder.order(), *id));
             let mut next_sibling: BTreeMap<Option<ItemId>, u64> = BTreeMap::new();
             for (id, folder) in restored {
-                if let Some(parent) = folder.parent() {
-                    match parents.get(&parent) {
-                        _ if parent == id => return Err(VaultError::FolderDepth),
+                let mut parent = folder.parent();
+                if let Some(wanted) = parent {
+                    match parents.get(&wanted) {
+                        _ if wanted == id => return Err(VaultError::FolderDepth),
                         None => return Err(VaultError::NotFound),
-                        Some(Some(_)) => return Err(VaultError::FolderDepth),
+                        Some(Some(_)) if restored_ids.contains(&wanted) => {
+                            return Err(VaultError::FolderDepth);
+                        }
+                        Some(Some(_)) => parent = None,
                         Some(None) => {}
                     }
                 }
-                let position = match next_sibling.get(&folder.parent()) {
+                let position = match next_sibling.get(&parent) {
                     Some(position) => *position,
                     None => after_last(
                         existing
                             .into_iter()
                             .flat_map(|state| state.folders.values())
-                            .filter(|sealed| sealed.value.parent() == folder.parent())
+                            .filter(|sealed| sealed.value.parent() == parent)
                             .map(|sealed| sealed.value.order()),
                     )?,
                 };
-                next_sibling.insert(folder.parent(), next_position(position)?);
+                next_sibling.insert(parent, next_position(position)?);
                 let mut folder = folder.clone();
+                folder.set_parent(parent);
                 folder.set_order(position);
                 changes.push(Change::Folder(target, id, folder));
                 report.folders_created += 1;
@@ -655,7 +669,7 @@ pub(crate) fn derive_restored_vault_id(
 }
 
 fn header_aad(created: u64) -> Vec<u8> {
-    encode(&(BACKUP_LABEL, FORMAT_VERSION, Suite::One.id(), created))
+    encode(&(BACKUP_LABEL, FORMAT_VERSION, Suite::Two.id(), created))
 }
 
 #[derive(Serialize, Deserialize)]
@@ -935,6 +949,66 @@ mod tests {
             .try_into()
             .unwrap();
         let backup_key = SymmetricKey::from_bytes(backup_key);
+        let recovery_public = recovery_key.sealing_key().unwrap().public_key();
+        let created = json["created"].as_u64().unwrap();
+        let sealed = seal_key(
+            &recovery_public,
+            BACKUP_SEAL_INFO,
+            &header_aad(created),
+            &backup_key,
+        )
+        .unwrap();
+        let recovery_slot = ciborium::Value::Map(vec![
+            (
+                "ct".into(),
+                ciborium::Value::Bytes(sealed.ciphertext.to_vec()),
+            ),
+            (
+                "enc".into(),
+                ciborium::Value::Bytes(sealed.encapped.to_vec()),
+            ),
+        ]);
+        let password = hex::decode(json["password_hex"].as_str().unwrap()).unwrap();
+        let password_slot = ciborium::Value::Bytes(
+            PasswordSlot::seal(
+                &password,
+                Argon2Profile::Standard,
+                PasswordTarget::BackupKey,
+                &backup_key,
+            )
+            .unwrap()
+            .to_cbor(),
+        );
+        let reseal_recovery = |text: &str| {
+            let bytes = hex::decode(text).unwrap();
+            let mut reader = std::io::Cursor::new(bytes.as_slice());
+            let mut wire: ciborium::Value = ciborium::from_reader(&mut reader).unwrap();
+            let trailing = &bytes[reader.position() as usize..];
+            for (key, value) in wire.as_map_mut().unwrap().iter_mut() {
+                match key.as_text() {
+                    Some("recovery") => *value = recovery_slot.clone(),
+                    Some("password") => *value = password_slot.clone(),
+                    Some("suite") => {
+                        let suite = u64::try_from(value.as_integer().unwrap()).unwrap();
+                        *value = ciborium::Value::from(3 - suite);
+                    }
+                    _ => {}
+                }
+            }
+            let mut out = Vec::new();
+            ciborium::into_writer(&wire, &mut out).unwrap();
+            out.extend_from_slice(trailing);
+            hex::encode(out)
+        };
+        for name in ["backup_hex", "recovery_only_backup_hex"] {
+            json[name] = reseal_recovery(json[name].as_str().unwrap()).into();
+        }
+        for group in ["decode_failures", "open_failures"] {
+            for failure in json[group].as_array_mut().unwrap() {
+                failure["backup_hex"] =
+                    reseal_recovery(failure["backup_hex"].as_str().unwrap()).into();
+            }
+        }
         let original = file(json["backup_hex"].as_str().unwrap());
         let reseal = |text: &str| {
             let mut backup = file(text);
@@ -1623,6 +1697,46 @@ mod review_regressions {
                 .store
                 .add_item(other, otp("one more", b"a shared test seed"))
                 .is_ok()
+        );
+    }
+
+    #[test]
+    fn a_store_too_large_for_one_backup_file_is_refused_when_the_backup_is_made() {
+        let mut fixture = fixture();
+        let page = "n".repeat(30 * 1024);
+        let notes = (0..300u64)
+            .map(|index| {
+                let mut id = [0; ID_LEN];
+                id[..8].copy_from_slice(&(index + 1).to_be_bytes());
+                let mut note = obsidian_model::Item::new(
+                    obsidian_model::ItemKind::Note,
+                    &format!("note {index}"),
+                )
+                .unwrap();
+                for name in ["first", "second"] {
+                    note.push(
+                        obsidian_model::Field::text(
+                            name,
+                            obsidian_model::FieldKind::Multiline,
+                            &page,
+                        )
+                        .unwrap(),
+                    )
+                    .unwrap();
+                }
+                (ItemId(id), Record::new(note, 1))
+            })
+            .collect();
+        fixture
+            .store
+            .restore_backup(&personal_backup(Vec::new(), notes))
+            .unwrap();
+        assert_eq!(
+            fixture
+                .store
+                .create_backup(BackupProtection::Password(b"plain test password"), None)
+                .err(),
+            Some(VaultError::TooLarge)
         );
     }
 }

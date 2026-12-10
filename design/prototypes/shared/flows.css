@@ -63,6 +63,7 @@
 .kit-sheet dd { font: var(--type-body-sm); }
 .kit-sheet .key { display: grid; grid-template-columns: repeat(7, auto); justify-content: start; gap: var(--space-4) var(--space-8); font: var(--type-code); font-weight: var(--font-weight-medium); }
 .kit-sheet .key--secret { grid-template-columns: repeat(5, auto); column-gap: 0; }
+.kit-sheet .key--id { grid-template-columns: repeat(8, auto); }
 .kit-sheet__qr { display: flex; align-items: center; gap: var(--space-16); padding-top: var(--space-16); border-top: 1px solid var(--color-border-default); color: var(--color-text-secondary); font: var(--type-label); font-weight: var(--font-weight-regular); }
 .qr { flex: none; width: 88px; height: 88px; padding: var(--space-4); border-radius: var(--radius-sm); background: var(--color-text-primary); color: var(--color-bg-canvas); }
 .qr__gap { fill: var(--color-text-primary); }
@@ -73,9 +74,7 @@
 .source__text { display: flex; flex: 1; flex-direction: column; min-width: 0; }
 .source__text span:last-child { color: var(--color-text-secondary); font: var(--type-body-sm); }
 
-.key-input { font: var(--type-secret); letter-spacing: 1px; text-transform: uppercase; }
-.key-box { padding-left: var(--space-12); }
-.key-box__prefix { flex: none; color: var(--color-text-secondary); font: var(--type-secret); letter-spacing: 1px; }
+.key-input--id { font: var(--type-code); letter-spacing: 0; text-transform: none; }
 .flow__note { color: var(--color-text-secondary); font: var(--type-body-sm); }
 .viewfinder { position: relative; display: grid; place-items: center; aspect-ratio: 4 / 3; border: 1px solid var(--color-border-default); border-radius: var(--radius-lg); background: var(--color-bg-inset); color: var(--color-text-secondary); font: var(--type-body-sm); text-align: center; }
 .viewfinder__frame { position: absolute; inset: 20% 28%; border: 2px solid var(--color-text-primary); border-radius: var(--radius-lg); }
@@ -88,7 +87,6 @@
 }
 
 @media (max-width: 480px) {
-  .key-box .key-input, .key-box__prefix { font: var(--type-code); letter-spacing: 0; }
   .flow__bar > span { display: none; }
   .steps { white-space: nowrap; }
 }

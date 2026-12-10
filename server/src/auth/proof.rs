@@ -8,7 +8,7 @@ use axum::middleware::Next;
 use axum::response::Response;
 use obsidian_account::AccountId;
 use obsidian_crypto::VerifyingKey;
-use obsidian_sync::{HttpMethod, JTI_LEN, RequestProof};
+use obsidian_sync::{HttpMethod, JTI_LEN, MAX_COMMIT_REQUEST_LEN, RequestProof};
 
 use super::pending::{Quota, Rejected};
 use crate::AppState;
@@ -117,12 +117,13 @@ where
     quotas.push(Quota {
         owner: [account.as_slice(), device.as_slice()].concat(),
         limit: REPLAYS_PER_DEVICE,
+        source: false,
     });
     let jti = *proof.jti();
     match state.replays.insert((account, device, jti), (), &quotas) {
         Ok(()) => {}
         Err(Rejected::Duplicate) => return Err(ProofRejected::Unauthorized),
-        Err(Rejected::OverQuota) => return Err(ProofRejected::RateLimited),
+        Err(Rejected::OverQuota | Rejected::Crowded) => return Err(ProofRejected::RateLimited),
         Err(Rejected::Full) => return Err(ProofRejected::Busy),
     }
     Ok(Verified {
@@ -140,17 +141,29 @@ pub async fn require_proof(
     request: Request,
     next: Next,
 ) -> Result<Response, ApiError> {
+    principal(state, request, next, MAX_BODY_LEN).await
+}
+
+pub async fn require_account_proof(
+    State(state): State<AppState>,
+    request: Request,
+    next: Next,
+) -> Result<Response, ApiError> {
+    principal(state, request, next, MAX_COMMIT_REQUEST_LEN).await
+}
+
+async fn principal(
+    state: AppState,
+    request: Request,
+    next: Next,
+    limit: usize,
+) -> Result<Response, ApiError> {
     let db = state.db.clone();
-    let verified = verify(
-        &state,
-        request,
-        MAX_BODY_LEN,
-        |account, device| async move {
-            Ok(devices::active_signing_key(&db, AccountId(account), device)
-                .await?
-                .map(|key| (key, ())))
-        },
-    )
+    let verified = verify(&state, request, limit, |account, device| async move {
+        Ok(devices::active_signing_key(&db, AccountId(account), device)
+            .await?
+            .map(|key| (key, ())))
+    })
     .await?;
     let mut parts = verified.parts;
     parts.extensions.insert(Principal {

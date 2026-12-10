@@ -6,13 +6,13 @@ use obsidian_sync::recovery::{
     claims_request,
 };
 use obsidian_sync::session::{HttpRequest, HttpResponse, stamp};
-use obsidian_sync::{Client, HttpMethod, RecoveryProof};
+use obsidian_sync::{Client, HttpMethod, RecoveryProof, SyncErrorBody, SyncErrorCode};
 use obsidian_vault::VaultStore;
 use serde_json::json;
 use zeroize::Zeroizing;
 
 use super::init::{kit, read_secret_key};
-use super::server::{email, expect_ok, linked, signin};
+use super::server::{account_id, expect_ok, linked, signin};
 use super::{Reply, date_time, hex};
 use crate::error::CliError;
 use crate::net::auth;
@@ -23,8 +23,43 @@ fn claim_file(paths: &Paths) -> std::path::PathBuf {
     paths.data.join("recovery-claim")
 }
 
+fn discard(paths: &Paths) {
+    let _ = paths.staged_secret_keys().forget();
+    let _ = std::fs::remove_dir(paths.staged_dir());
+}
+
+fn asked(
+    ask: &mut Option<impl FnOnce() -> Result<Zeroizing<String>, CliError>>,
+) -> Result<Zeroizing<String>, CliError> {
+    ask.take().ok_or(CliError::NoPassword)?()
+}
+
+fn interrupted(error: CliError) -> CliError {
+    CliError::Invalid(format!(
+        "{error}; the new Secret Key is kept on this computer, so run this command again with the same Recovery Key and password to finish"
+    ))
+}
+
+fn fail_for_test(variable: &str, error: CliError) -> Result<(), CliError> {
+    #[cfg(debug_assertions)]
+    if std::env::var_os(variable).is_some() {
+        return Err(error);
+    }
+    let _ = (variable, error);
+    Ok(())
+}
+
 fn when(ms: u64) -> String {
     date_time(ms / 1000)
+}
+
+fn refused(response: &HttpResponse) -> CliError {
+    match SyncErrorBody::from_cbor(&response.body).map(|body| body.error) {
+        Ok(SyncErrorCode::Proof | SyncErrorCode::NotFound) => {
+            CliError::Invalid("wrong Account ID or Recovery Key".to_owned())
+        }
+        _ => refusal(response),
+    }
 }
 
 fn send(
@@ -50,16 +85,20 @@ fn send(
 pub fn recover(
     paths: &Paths,
     url: &str,
-    email_address: &str,
+    wanted: &str,
     recovery: &str,
     new_password: impl FnOnce() -> Result<Zeroizing<String>, CliError>,
     kit_file: Option<&std::path::Path>,
+    json: bool,
 ) -> Result<Reply, CliError> {
     let http = Http::new(url)?;
-    let email = email(email_address)?;
+    let wanted = account_id(wanted)?;
     let recovery_key = RecoveryKey::parse(recovery.trim())
         .map_err(|_| CliError::Invalid("that is not a Recovery Key".to_owned()))?;
     let saved = std::fs::read_to_string(claim_file(paths)).ok();
+    if saved.is_some() {
+        super::init::require_terminal_or_kit_file(kit_file, json)?;
+    }
     if paths.store().exists() {
         return match saved {
             Some(_) => finish(paths, &new_password()?, recovery, kit_file),
@@ -67,9 +106,11 @@ pub fn recover(
         };
     }
     let Some(saved) = saved else {
-        let account = auth::lookup(&http, &email)?;
-        let response = send(&http, &recovery_key, account, "/v1/recovery/claims")?;
-        let claim = RecoveryClaims::from_cbor(&expect_ok(response)?)?
+        let response = send(&http, &recovery_key, wanted, "/v1/recovery/claims")?;
+        if !(200..300).contains(&response.status) {
+            return Err(refused(&response));
+        }
+        let claim = RecoveryClaims::from_cbor(&response.body)?
             .claims
             .first()
             .copied()
@@ -81,7 +122,7 @@ pub fn recover(
                 "{} {} {}\n",
                 hex(claim.claim),
                 claim.ready_at,
-                hex(account.0)
+                hex(wanted.0)
             )
             .as_bytes(),
         )?;
@@ -106,6 +147,22 @@ pub fn recover(
         .and_then(|bytes| <[u8; 16]>::try_from(bytes).ok())
         .map(AccountId)
         .ok_or_else(damaged)?;
+    if paths.secret_key().exists() {
+        return Err(CliError::Invalid(format!(
+            "{} is left from an earlier vault; move it away and run this command again",
+            paths.secret_key().display()
+        )));
+    }
+    let mut ask = Some(new_password);
+    let mut password = None;
+    if let Some(staged) = paths.staged_secret_keys().load() {
+        let resumed = password.insert(asked(&mut ask)?);
+        match signin(paths, url, &hex(account.0), resumed, staged.0.trim()) {
+            Ok(_) => return finish(paths, resumed, recovery, kit_file),
+            Err(CliError::WrongCredentials) => {}
+            Err(error) => return Err(interrupted(error)),
+        }
+    }
     let response = send(
         &http,
         &recovery_key,
@@ -120,6 +177,12 @@ pub fn recover(
                 ready_at.parse().map_or_else(|_| ready_at.to_owned(), when)
             )));
         }
+        404 if password.is_some() => {
+            return Err(CliError::Invalid(
+                "the saved Secret Key did not sign in and the recovery can no longer be restarted; run this command again with the password you chose the first time"
+                    .to_owned(),
+            ));
+        }
         404 => {
             let _ = std::fs::remove_file(claim_file(paths));
             return Err(CliError::Invalid(
@@ -127,32 +190,66 @@ pub fn recover(
                     .to_owned(),
             ));
         }
-        _ => return Err(refusal(&response)),
+        _ => return Err(refused(&response)),
     };
     let slot = RootKeySlot::from_cbor(&release.recovery_slot)
         .map_err(|_| CliError::Server("the server sent a damaged recovery slot".to_owned()))?;
     let root_key = slot.open_recovery(account, &recovery_key).map_err(|_| {
         CliError::Invalid("that Recovery Key does not open this account".to_owned())
     })?;
-    let password = new_password()?;
+    let password = match password {
+        Some(password) => password,
+        None => asked(&mut ask)?,
+    };
     MASTER_PASSWORD_POLICY
         .check(&password, &[])
         .map_err(|violation| CliError::Invalid(violation.to_string()))?;
     let secret_key =
         SecretKey::generate().map_err(|_| CliError::Invalid("no randomness".to_owned()))?;
-    auth::reset_credential(
-        &http,
-        (
-            account,
-            release.login,
-            &SessionKey::from_bytes(*release.session),
-        ),
-        slot.epoch(),
-        &root_key,
-        &secret_key,
+    let staged = paths.staged_secret_keys();
+    private_dir(&paths.staged_dir())?;
+    staged.save(&secret_key.encode(account))?;
+    let reset = fail_for_test(
+        "OBSIDIAN_TEST_REFUSE_CREDENTIAL_RESET",
+        CliError::Invalid("stopped for the test".to_owned()),
+    )
+    .and_then(|()| {
+        auth::reset_credential(
+            &http,
+            (
+                account,
+                release.login,
+                &SessionKey::from_bytes(*release.session),
+            ),
+            slot.epoch(),
+            &root_key,
+            &secret_key,
+            &password,
+        )
+    })
+    .and_then(|()| {
+        fail_for_test(
+            "OBSIDIAN_TEST_FAIL_AFTER_CREDENTIAL_RESET",
+            CliError::Unreachable("stopped for the test".to_owned()),
+        )
+    });
+    if let Err(error) = reset {
+        return Err(match error {
+            CliError::Unreachable(_) => interrupted(error),
+            error => {
+                discard(paths);
+                error
+            }
+        });
+    }
+    signin(
+        paths,
+        url,
+        &hex(account.0),
         &password,
-    )?;
-    signin(paths, url, &email, &password, &secret_key.encode(account))?;
+        &secret_key.encode(account),
+    )
+    .map_err(interrupted)?;
     finish(paths, &password, recovery, kit_file)
 }
 
@@ -162,7 +259,8 @@ fn finish(
     recovery: &str,
     kit_file: Option<&std::path::Path>,
 ) -> Result<Reply, CliError> {
-    super::account::rotate_keys(paths, password, recovery, None)?;
+    discard(paths);
+    super::account::rotate_keys(paths, password, Some(recovery), None, false)?;
     let _ = std::fs::remove_file(claim_file(paths));
     let account = VaultStore::account_id(&paths.store())?.ok_or(CliError::NotInitialised)?;
     kit(
@@ -171,6 +269,7 @@ fn finish(
         &read_secret_key(paths)?.encode(account),
         None,
         kit_file,
+        Some("obsidian account rotate-secret-key"),
     )
     .map(|reply| reply.with_secret_key_storage(paths.secret_keys().location(), &paths.secret_key()))
 }

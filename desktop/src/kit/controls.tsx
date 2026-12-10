@@ -28,6 +28,29 @@ export function Field({
   );
 }
 
+export function regroup(
+  event: {
+    target: Pick<HTMLInputElement, 'value' | 'selectionStart' | 'setSelectionRange'>;
+    nativeEvent: Event;
+  },
+  previous: string,
+  format: (value: string) => string
+) {
+  const input = event.target;
+  const type = (event.nativeEvent as InputEvent).inputType;
+  let raw = input.value;
+  let at = input.selectionStart ?? raw.length;
+  if (format(raw) === previous && type === 'deleteContentBackward') raw = raw.slice(0, --at) + raw.slice(at + 1);
+  if (format(raw) === previous && type === 'deleteContentForward') raw = raw.slice(0, at) + raw.slice(at + 1);
+  const kept = format(raw.slice(0, at)).replace(/[ -]/g, '').length;
+  const value = format(raw);
+  let caret = 0;
+  for (let seen = 0; seen < kept && caret < value.length; caret++) if (!/[ -]/.test(value[caret])) seen++;
+  input.value = value;
+  input.setSelectionRange(caret, caret);
+  return value;
+}
+
 export function FieldError({ id, children }: { id?: string; children: ReactNode }) {
   return (
     <p className="field__error" id={id} role="alert">

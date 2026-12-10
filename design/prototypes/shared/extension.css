@@ -48,6 +48,8 @@ html, body { height: 100%; }
 .popup-row:focus-within .popup-row__actions { display: flex; }
 .popup-row:hover .row__meta,
 .popup-row:focus-within .row__meta { visibility: hidden; }
+.popup-row:has(.row__sub--flash) .popup-row__actions { opacity: 0; }
+.popup .popup-row .row__sub--flash { flex: none; }
 
 .popup__locked { display: flex; flex: 1; flex-direction: column; justify-content: center; gap: var(--space-16); padding: var(--space-24); }
 .popup__locked .mark { color: var(--color-text-primary); }
@@ -56,6 +58,9 @@ html, body { height: 100%; }
 .popup__foot--end { justify-content: flex-end; }
 .popup__foot--end .btn { flex: none; }
 .popup__notice { margin: var(--space-8) var(--space-4) 0; }
+.popup__dock { flex: none; margin: 0 var(--space-8) var(--space-8); animation: rise var(--duration-fast) var(--easing-enter); }
+.popup__dock > span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.popup__dock > .icon-btn { margin: calc(-1 * var(--space-2)) calc(-1 * var(--space-4)) calc(-1 * var(--space-2)) 0; }
 .popup__option { padding: var(--space-8) 0; border-bottom: 1px solid var(--color-border-default); }
 .popup__form { display: flex; flex: 1; flex-direction: column; min-height: 0; }
 .popup__actions { display: flex; flex: none; gap: var(--space-8); padding: var(--space-8) var(--space-12); border-top: 1px solid var(--color-border-default); }
@@ -67,6 +72,8 @@ html:has(body[data-autoheight]), body[data-autoheight] { height: auto; max-width
 .inpage .row { width: 100%; --hover-bg: var(--color-bg-selected); }
 .inpage .row:hover,
 .inpage .row:focus-visible { background: var(--color-bg-selected); }
+.inpage[data-settling] :is(.row, .btn--primary) { pointer-events: none; }
+.inpage[tabindex="-1"]:focus-visible { outline: 0; }
 .inpage .row__title { font: var(--type-body-sm); font-weight: var(--font-weight-medium); }
 .inpage__foot { display: flex; align-items: center; gap: var(--space-8); min-height: 32px; padding: var(--space-4) var(--space-8) var(--space-4) var(--space-12); border-top: 1px solid var(--color-border-default); color: var(--color-text-secondary); font: var(--type-label); font-weight: var(--font-weight-regular); }
 .inpage__foot .mark, .inpage__head .mark { flex: none; color: var(--color-text-primary); }
@@ -76,6 +83,11 @@ html:has(body[data-autoheight]), body[data-autoheight] { height: auto; max-width
 .inpage__head h1 { flex: 1; min-width: 0; font: var(--type-title-sm); }
 .inpage__actions { display: flex; gap: var(--space-8); }
 .inpage__actions .btn { flex: 1; }
+.inpage__state { display: flex; flex: 1; flex-direction: column; min-height: 0; }
+.inpage__state > .inpage__body { position: relative; flex: 1; min-height: 0; overflow-y: auto; scrollbar-width: thin; }
+.inpage .option > .stack { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.inpage .option > .radio[data-asked]:focus { outline: 2px solid var(--color-border-focus); outline-offset: 2px; }
+.inpage__state > .inpage__actions { flex: none; padding: var(--space-8) var(--space-12); border-top: 1px solid var(--color-border-default); }
 .inpage .fields { margin: 0; }
 .inpage .well { display: flex; align-items: center; gap: var(--space-8); padding: var(--space-8) var(--space-8) var(--space-8) var(--space-12); }
 .inpage .well .secret { flex: 1; min-width: 0; overflow-wrap: anywhere; }

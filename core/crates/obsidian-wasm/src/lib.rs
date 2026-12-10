@@ -16,8 +16,8 @@ pub use generate::{generate_passphrase, generate_password, passphrase_entropy, p
 #[cfg(feature = "vault")]
 pub use platform::Storage;
 #[cfg(feature = "setup")]
-pub use setup::{create_vault, password_strength};
+pub use setup::{create_account_vault, create_vault, password_strength};
 #[cfg(feature = "strength")]
 pub use strength::score;
 #[cfg(feature = "vault")]
-pub use vault::Vault;
+pub use vault::{Vault, check_secret_key};

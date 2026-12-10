@@ -1,4 +1,5 @@
-import { FieldError } from '../kit/controls';
+import type { Ref } from 'react';
+import { FieldError, regroup } from '../kit/controls';
 
 export function formatSecretKey(value: string) {
   let clean = value
@@ -11,16 +12,23 @@ export function formatSecretKey(value: string) {
   return clean.slice(0, 32).replace(/(.{4})(?=.)/g, '$1-');
 }
 
+const MISMATCH =
+  'This key does not pass its check for this account. A character is mistyped, or the key belongs to a different account. Compare each group with your kit.';
+
 export function SecretKeyField({
   value,
   onChange,
   invalid,
-  autoFocus
+  autoFocus,
+  error = MISMATCH,
+  inputRef
 }: {
   value: string;
   onChange: (value: string) => void;
   invalid: boolean;
   autoFocus?: boolean;
+  error?: string;
+  inputRef?: Ref<HTMLInputElement>;
 }) {
   return (
     <div className="field">
@@ -32,6 +40,7 @@ export function SecretKeyField({
           S1-
         </span>
         <input
+          ref={inputRef}
           className="key-input"
           id="secret-key"
           type="text"
@@ -43,7 +52,7 @@ export function SecretKeyField({
           aria-invalid={invalid || undefined}
           autoFocus={autoFocus}
           value={value}
-          onChange={event => onChange(formatSecretKey(event.target.value))}
+          onChange={event => onChange(regroup(event, value, formatSecretKey))}
         />
       </div>
       <div className="cluster cluster--between">
@@ -52,12 +61,7 @@ export function SecretKeyField({
         </p>
         <span className="count">{value.replace(/-/g, '').length} / 32</span>
       </div>
-      {invalid && (
-        <FieldError id="key-error">
-          This key does not pass its check for this account. A character is mistyped, or the key belongs to a different
-          account. Compare each group with your kit.
-        </FieldError>
-      )}
+      {invalid && <FieldError id="key-error">{error}</FieldError>}
     </div>
   );
 }

@@ -322,8 +322,14 @@ fn a_keyring_entry_that_changes_the_account_keys_is_refused_and_the_store_still_
             password: Some(RotationPassword::Current(PASSWORD)),
         })
         .unwrap();
-    let swapped =
-        Keyring::generate(store.keyring.recovery.zip(store.keyring.backup_auth())).unwrap();
+    let swapped = Keyring::generate(
+        store
+            .keyring
+            .recovery
+            .clone()
+            .zip(store.keyring.backup_auth()),
+    )
+    .unwrap();
     let entry = store
         .registry
         .clone()

@@ -54,7 +54,24 @@ fn set_active(h: &Harness, device: DeviceId) {
 }
 
 fn three_devices(h: &Harness) -> (Session<Wire<'_>>, Device, Device, Device) {
-    let (mut session, mut a, mut b) = two_devices(h);
+    let mut session = h.session();
+    let dir = Dir(temp_dir());
+    let mut store = VaultStore::create(
+        &dir.0.join("vault.sqlite"),
+        Protection::Account(credential(), Argon2Profile::Constrained),
+    )
+    .unwrap();
+    store.create_recovery_key().unwrap();
+    store.mark_recovery_key_displayed().unwrap();
+    let vault = store.personal_vault();
+    store.create_folder(vault, "Shared folder", None).unwrap();
+    let account = VaultStore::account_id(&dir.0.join("vault.sqlite"))
+        .unwrap()
+        .unwrap();
+    let owner = h.owner_as(Some(account));
+    let mut a = register_store(h, &mut session, &owner, store, vault, dir);
+    session.push(&mut a.client, &mut a.store).unwrap();
+    let mut b = pair(&mut session, &mut a);
     let mut c = pair(&mut session, &mut a);
     add_entry(&mut a, "before-revocation@example.com", "JBSWY3DPEHPK3PXP");
     for device in [&mut a, &mut b, &mut c] {
@@ -122,7 +139,7 @@ fn a_server_that_keeps_serving_a_revoked_device_still_cannot_give_it_new_items()
 #[test]
 fn revoking_this_device_or_an_unknown_one_is_refused_before_anything_is_sent() {
     let h = Harness::sqlite();
-    let (mut session, mut a, _b, _c) = three_devices(&h);
+    let (mut session, mut a, _b, c) = three_devices(&h);
     let epoch = a.store.epoch();
     let own = a.store.device_id();
     for target in [own, DeviceId([0x99; 16])] {
@@ -135,8 +152,54 @@ fn revoking_this_device_or_an_unknown_one_is_refused_before_anything_is_sent() {
             )))
         );
     }
+    let made_by_the_app = obsidian_crypto::RecoveryKey::generate().unwrap();
+    assert!(
+        session
+            .rotate_keys(
+                &mut a.client,
+                &mut a.store,
+                Rotation {
+                    recovery: RotationRecovery::Replace(&made_by_the_app),
+                    ..rotation()
+                },
+                None,
+                Some(c.store.device_id()),
+            )
+            .is_err()
+    );
     assert_eq!(a.store.epoch(), epoch);
     assert!(a.store.pending_linked_epoch().unwrap().is_none());
+    assert!(!a.store.revocation_unfinished().unwrap());
+    assert!(a.store.pending_recovery_key().unwrap().is_none());
+}
+
+#[test]
+fn a_revocation_holds_the_new_recovery_key_until_it_is_confirmed() {
+    let h = Harness::sqlite();
+    let (mut session, mut a, mut b, c) = three_devices(&h);
+    revoke(&mut session, &mut a, c.store.device_id());
+    let replacement = a.store.pending_recovery_key().unwrap().unwrap();
+    assert!(!a.store.recovery_key_displayed());
+    assert_eq!(a.store.require_confirmed_recovery_key(), Ok(()));
+    reopen(&mut a);
+    assert!(a.store.pending_recovery_key().unwrap().is_some());
+    add_entry(&mut a, "after-revocation@example.com", "JBSWY3DPEHPK3PXP");
+    sync(&mut session, &mut a).unwrap();
+    sync(&mut session, &mut b).unwrap();
+    assert_eq!(snapshot(&a), snapshot(&b));
+    assert!(b.store.pending_recovery_key().unwrap().is_none());
+    assert_eq!(
+        a.store.confirm_recovery_key(),
+        Err(VaultError::CredentialRequired)
+    );
+    a.store
+        .confirm_recovery_key_with(Unlock::Account(credential()))
+        .unwrap();
+    assert!(a.store.recovery_key_displayed());
+    assert_eq!(
+        a.store.reauthenticate(Unlock::RecoveryKey(&replacement)),
+        Ok(())
+    );
 }
 
 #[test]
@@ -161,11 +224,16 @@ fn a_revocation_the_server_accepted_is_finished_after_a_crash() {
     drop(prepared);
     reopen(&mut a);
     assert_eq!(a.store.epoch(), epoch);
+    assert!(a.store.revocation_unfinished().unwrap());
+    assert!(a.store.pending_recovery_key().unwrap().is_none());
     assert_eq!(refused(sync(&mut session, &mut c)), 401);
 
     revoke(&mut session, &mut a, revoked);
+    assert!(!a.store.revocation_unfinished().unwrap());
     assert_eq!(a.store.epoch(), epoch + 1);
     assert!(!a.store.active_devices().contains(&revoked));
+    assert!(a.store.pending_recovery_key().unwrap().is_some());
+    assert!(!a.store.recovery_key_displayed());
     sync(&mut session, &mut b).unwrap();
     assert!(!b.store.active_devices().contains(&revoked));
     assert_eq!(snapshot(&a), snapshot(&b));
@@ -188,9 +256,431 @@ fn a_revocation_prepared_but_never_sent_is_redone_and_the_device_stays_usable_un
         .unwrap(),
     );
     reopen(&mut a);
+    assert!(a.store.revocation_unfinished().unwrap());
+    assert!(a.store.pending_recovery_key().unwrap().is_none());
     sync(&mut session, &mut c).unwrap();
     revoke(&mut session, &mut a, revoked);
     assert_eq!(refused(sync(&mut session, &mut c)), 401);
     sync(&mut session, &mut b).unwrap();
     assert!(!b.store.active_devices().contains(&revoked));
+}
+
+#[test]
+fn a_newer_revocation_drops_the_recovery_key_it_superseded() {
+    let h = Harness::sqlite();
+    let (mut session, mut a, mut b, c) = three_devices(&h);
+    let d = pair(&mut session, &mut a);
+    sync(&mut session, &mut b).unwrap();
+    revoke(&mut session, &mut a, c.store.device_id());
+    let superseded = a.store.pending_recovery_key().unwrap().unwrap();
+    sync(&mut session, &mut b).unwrap();
+    revoke(&mut session, &mut b, d.store.device_id());
+    let current = b.store.pending_recovery_key().unwrap().unwrap();
+    sync(&mut session, &mut a).unwrap();
+    assert_eq!(a.store.epoch(), b.store.epoch());
+    assert!(a.store.pending_recovery_key().unwrap().is_none());
+    assert_eq!(a.store.require_confirmed_recovery_key(), Ok(()));
+    assert!(
+        a.store
+            .reauthenticate(Unlock::RecoveryKey(&superseded))
+            .is_err()
+    );
+    assert_eq!(
+        a.store.reauthenticate(Unlock::RecoveryKey(&current)),
+        Ok(())
+    );
+    reopen(&mut a);
+    assert!(a.store.pending_recovery_key().unwrap().is_none());
+    assert_eq!(a.store.require_confirmed_recovery_key(), Ok(()));
+}
+
+#[test]
+fn a_peer_rotation_keeps_an_unconfirmed_revocation_key_it_did_not_replace() {
+    let h = Harness::sqlite();
+    let (mut session, mut a, mut b, c) = three_devices(&h);
+    revoke(&mut session, &mut a, c.store.device_id());
+    let pending = a.store.pending_recovery_key().unwrap().unwrap();
+    sync(&mut session, &mut b).unwrap();
+    session
+        .rotate_keys(
+            &mut b.client,
+            &mut b.store,
+            Rotation {
+                recovery: RotationRecovery::Entered(&pending),
+                device_key: None,
+                password: Some(RotationPassword::Account(credential())),
+            },
+            None,
+            None,
+        )
+        .unwrap();
+    sync(&mut session, &mut a).unwrap();
+    assert_eq!(a.store.epoch(), b.store.epoch());
+    assert!(
+        a.store
+            .pending_recovery_key()
+            .unwrap()
+            .is_some_and(|kept| kept.recovery_id() == pending.recovery_id())
+    );
+    assert_eq!(a.store.require_confirmed_recovery_key(), Ok(()));
+    assert!(!a.store.recovery_key_displayed());
+    a.store
+        .confirm_recovery_key_with(Unlock::Account(credential()))
+        .unwrap();
+    assert!(a.store.recovery_key_displayed());
+    assert_eq!(
+        a.store.reauthenticate(Unlock::RecoveryKey(&pending)),
+        Ok(())
+    );
+}
+
+#[test]
+fn a_second_revocation_while_a_key_waits_replaces_it() {
+    let h = Harness::sqlite();
+    let (mut session, mut a, mut b, c) = three_devices(&h);
+    let d = pair(&mut session, &mut a);
+    revoke(&mut session, &mut a, c.store.device_id());
+    let first = a.store.pending_recovery_key().unwrap().unwrap();
+    revoke(&mut session, &mut a, d.store.device_id());
+    let second = a.store.pending_recovery_key().unwrap().unwrap();
+    assert!(second.recovery_id() != first.recovery_id());
+    assert!(a.store.reauthenticate(Unlock::RecoveryKey(&first)).is_err());
+    assert_eq!(a.store.reauthenticate(Unlock::RecoveryKey(&second)), Ok(()));
+    sync(&mut session, &mut b).unwrap();
+    assert_eq!(b.store.epoch(), a.store.epoch());
+    assert!(b.store.pending_recovery_key().unwrap().is_none());
+    assert_eq!(b.store.active_devices(), a.store.active_devices());
+    a.store
+        .confirm_recovery_key_with(Unlock::Account(credential()))
+        .unwrap();
+    assert!(a.store.pending_recovery_key().unwrap().is_none());
+}
+
+#[test]
+fn a_key_rotation_keeps_a_waiting_revocation_key() {
+    let h = Harness::sqlite();
+    let (mut session, mut a, mut b, c) = three_devices(&h);
+    revoke(&mut session, &mut a, c.store.device_id());
+    let waiting = a.store.pending_recovery_key().unwrap().unwrap();
+    let epoch = a.store.epoch();
+    session
+        .rotate_keys(
+            &mut a.client,
+            &mut a.store,
+            Rotation {
+                recovery: RotationRecovery::Entered(&waiting),
+                device_key: None,
+                password: Some(RotationPassword::Account(credential())),
+            },
+            None,
+            None,
+        )
+        .unwrap();
+    assert_eq!(a.store.epoch(), epoch + 1);
+    assert!(
+        a.store
+            .pending_recovery_key()
+            .unwrap()
+            .is_some_and(|kept| kept.recovery_id() == waiting.recovery_id())
+    );
+    assert!(!a.store.recovery_key_displayed());
+    assert_eq!(a.store.require_confirmed_recovery_key(), Ok(()));
+    add_entry(&mut a, "after-rotation@example.com", "JBSWY3DPEHPK3PXP");
+    sync(&mut session, &mut a).unwrap();
+    sync(&mut session, &mut b).unwrap();
+    assert_eq!(snapshot(&a), snapshot(&b));
+    reopen(&mut a);
+    a.store
+        .confirm_recovery_key_with(Unlock::Account(credential()))
+        .unwrap();
+    assert!(a.store.recovery_key_displayed());
+    assert_eq!(
+        a.store.reauthenticate(Unlock::RecoveryKey(&waiting)),
+        Ok(())
+    );
+}
+
+fn answer(status: u16) -> HttpResponse {
+    HttpResponse {
+        status,
+        body: Vec::new(),
+    }
+}
+
+fn revocation_sent(session: &mut Session<Wire<'_>>, a: &mut Device, target: DeviceId) {
+    let prepared = EpochRotation::prepare(
+        &a.client,
+        &mut a.store,
+        rotation(),
+        None,
+        Some(target),
+        stamp(),
+    )
+    .unwrap();
+    let sent = session
+        .send(HttpRequest::from_client(prepared.request()))
+        .unwrap();
+    assert_eq!(sent.status, 200);
+}
+
+fn pending_entries(device: &Device) -> Vec<Vec<u8>> {
+    device
+        .store
+        .pending_linked_epoch()
+        .unwrap()
+        .unwrap()
+        .entries()
+        .to_vec()
+}
+
+fn holds_entries(device: &Device, entries: &[Vec<u8>]) -> bool {
+    device
+        .client
+        .state()
+        .registry_entries()
+        .windows(entries.len())
+        .any(|window| window == entries)
+}
+
+fn assert_finished_with(
+    session: &mut Session<Wire<'_>>,
+    a: &mut Device,
+    b: &mut Device,
+    c: &mut Device,
+    entries: &[Vec<u8>],
+) {
+    let revoked = c.store.device_id();
+    assert!(!a.store.revocation_unfinished().unwrap());
+    assert!(holds_entries(a, entries));
+    assert!(!a.store.active_devices().contains(&revoked));
+    let replacement = a.store.pending_recovery_key().unwrap().unwrap();
+    assert_eq!(
+        a.store.reauthenticate(Unlock::RecoveryKey(&replacement)),
+        Ok(())
+    );
+    assert_eq!(refused(sync(session, c)), 401);
+    sync(session, b).unwrap();
+    assert!(holds_entries(b, entries));
+    assert_eq!(
+        b.store.reauthenticate(Unlock::RecoveryKey(&replacement)),
+        Ok(())
+    );
+}
+
+#[test]
+fn a_landed_revocation_is_kept_when_the_server_says_it_did_not_land() {
+    let h = Harness::sqlite();
+    let (mut session, mut a, mut b, mut c) = three_devices(&h);
+    let revoked = c.store.device_id();
+    revocation_sent(&mut session, &mut a, revoked);
+    let entries = pending_entries(&a);
+    for status in [404, 401, 403] {
+        session.transport.tamper = Some(Box::new(move |request, response| {
+            if is(request, HttpMethod::Get, "/v1/registry?after=") {
+                answer(status)
+            } else {
+                response
+            }
+        }));
+        assert!(
+            session
+                .rotate_keys(&mut a.client, &mut a.store, rotation(), None, Some(revoked))
+                .is_err()
+        );
+        assert!(a.store.revocation_unfinished().unwrap());
+        assert_eq!(pending_entries(&a), entries);
+    }
+    session.transport.tamper = None;
+    revoke(&mut session, &mut a, revoked);
+    assert_finished_with(&mut session, &mut a, &mut b, &mut c, &entries);
+}
+
+#[test]
+fn a_revocation_refused_after_it_landed_is_finished() {
+    for status in [409, 400, 403] {
+        let h = Harness::sqlite();
+        let (mut session, mut a, mut b, mut c) = three_devices(&h);
+        let revoked = c.store.device_id();
+        let entries = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let sent = entries.clone();
+        session.transport.tamper = Some(Box::new(move |request, response| {
+            if is(request, HttpMethod::Post, "/v1/epochs") {
+                let body = obsidian_sync::EpochWriteRequest::from_cbor(&request.body).unwrap();
+                sent.borrow_mut().push(body.entries);
+                answer(status)
+            } else {
+                response
+            }
+        }));
+        revoke(&mut session, &mut a, revoked);
+        session.transport.tamper = None;
+        let sent = entries.borrow().clone();
+        assert_eq!(sent.len(), 1, "{status}");
+        assert_finished_with(&mut session, &mut a, &mut b, &mut c, &sent[0]);
+    }
+}
+
+#[test]
+fn a_revocation_refused_before_it_reached_the_server_is_kept_and_sent_again() {
+    let h = Harness::sqlite();
+    let (mut session, mut a, mut b, mut c) = three_devices(&h);
+    let revoked = c.store.device_id();
+    let mut entries = None;
+    for (status, outcome) in [
+        (409, SessionError::Contended),
+        (
+            400,
+            SessionError::Refused {
+                status: 400,
+                code: None,
+            },
+        ),
+        (
+            403,
+            SessionError::Refused {
+                status: 403,
+                code: None,
+            },
+        ),
+    ] {
+        session.transport.intercept = Some(Box::new(move |request| {
+            is(request, HttpMethod::Post, "/v1/epochs").then(|| answer(status))
+        }));
+        assert_eq!(
+            session
+                .rotate_keys(&mut a.client, &mut a.store, rotation(), None, Some(revoked))
+                .err(),
+            Some(outcome)
+        );
+        assert!(a.store.revocation_unfinished().unwrap());
+        let kept = pending_entries(&a);
+        assert_eq!(entries.get_or_insert_with(|| kept.clone()), &kept);
+    }
+    session.transport.intercept = None;
+    revoke(&mut session, &mut a, revoked);
+    assert_finished_with(&mut session, &mut a, &mut b, &mut c, &entries.unwrap());
+}
+
+#[test]
+fn a_revocation_whose_place_another_device_took_is_dropped_and_redone() {
+    let h = Harness::sqlite();
+    let (mut session, mut a, mut b, c) = three_devices(&h);
+    let d = pair(&mut session, &mut a);
+    sync(&mut session, &mut a).unwrap();
+    sync(&mut session, &mut b).unwrap();
+    let epoch = a.store.epoch();
+    drop(
+        EpochRotation::prepare(
+            &a.client,
+            &mut a.store,
+            rotation(),
+            None,
+            Some(d.store.device_id()),
+            stamp(),
+        )
+        .unwrap(),
+    );
+    let lost = pending_entries(&a);
+    revoke(&mut session, &mut b, c.store.device_id());
+    revoke(&mut session, &mut a, d.store.device_id());
+    assert_eq!(a.store.epoch(), epoch + 2);
+    assert!(!a.store.revocation_unfinished().unwrap());
+    assert!(!holds_entries(&a, &lost[..1]));
+    let active = a.store.active_devices();
+    assert!(!active.contains(&c.store.device_id()));
+    assert!(!active.contains(&d.store.device_id()));
+}
+
+#[test]
+fn a_forged_entry_in_the_revocation_place_does_not_drop_it() {
+    let h = Harness::sqlite();
+    let (mut session, mut a, mut b, mut c) = three_devices(&h);
+    let revoked = c.store.device_id();
+    drop(
+        EpochRotation::prepare(
+            &a.client,
+            &mut a.store,
+            rotation(),
+            None,
+            Some(revoked),
+            stamp(),
+        )
+        .unwrap(),
+    );
+    let entries = pending_entries(&a);
+    drop(
+        EpochRotation::prepare(
+            &b.client,
+            &mut b.store,
+            rotation(),
+            None,
+            Some(revoked),
+            stamp(),
+        )
+        .unwrap(),
+    );
+    let mut forged = pending_entries(&b)[0].clone();
+    let last = forged.len() - 1;
+    forged[last] ^= 1;
+    reopen(&mut b);
+    b.store.discard_linked_epoch().unwrap();
+    let key = h.receipt_key();
+    let (account, device) = (a.client.state().account(), a.client.state().device());
+    session.transport.tamper = Some(Box::new(move |request, response| {
+        if response.status != 200 {
+            return response;
+        }
+        if is(request, HttpMethod::Get, "/v1/heads") {
+            let honest = HeadsResponse::from_cbor(&response.body).unwrap();
+            let vaults = ServerReceipt::from_cbor(&honest.receipt).unwrap().vaults;
+            let registry = obsidian_sync::HeadRef {
+                seq: honest.registry.seq + 1,
+                hash: [0x42; 32],
+            };
+            let receipt = ServerReceipt::sign(
+                &key,
+                PUBLIC_URL,
+                account,
+                device,
+                proof_jti(request),
+                now_ms() + 1000,
+                (registry.seq, registry.hash),
+                vaults,
+            )
+            .unwrap();
+            return HttpResponse {
+                status: 200,
+                body: HeadsResponse {
+                    registry,
+                    vaults: honest.vaults,
+                    receipt: receipt.to_cbor(),
+                }
+                .to_cbor()
+                .unwrap(),
+            };
+        }
+        if is(request, HttpMethod::Get, "/v1/registry?after=") {
+            return HttpResponse {
+                status: 200,
+                body: RegistryResponse {
+                    entries: vec![forged.clone()],
+                    receipt: None,
+                }
+                .to_cbor()
+                .unwrap(),
+            };
+        }
+        response
+    }));
+    assert_eq!(
+        session
+            .rotate_keys(&mut a.client, &mut a.store, rotation(), None, Some(revoked))
+            .err(),
+        Some(SessionError::Sync(SyncError::Vault(VaultError::Tampered)))
+    );
+    assert!(a.store.revocation_unfinished().unwrap());
+    assert_eq!(pending_entries(&a), entries);
+    session.transport.tamper = None;
+    revoke(&mut session, &mut a, revoked);
+    assert_finished_with(&mut session, &mut a, &mut b, &mut c, &entries);
 }

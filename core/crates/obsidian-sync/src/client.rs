@@ -1,17 +1,21 @@
 use std::collections::BTreeMap;
 
 use obsidian_vault::{ID_LEN, SyncScope, SyncSigner, SyncState, VaultId, VaultStore};
+use percent_encoding::utf8_percent_encode;
 
 use crate::{
     AccountCreateRequest, AccountCreateResponse, CommitWriteRequest, CommitWriteResponse,
     CommitsReadResponse, EpochBlobResponse, HeadRef, HeadsResponse, HttpMethod, JTI_LEN,
     MAX_COMMIT_REQUEST_LEN, MAX_RECORDS_PER_VAULT, RegistryResponse, RequestProof, ServerReceipt,
     SnapshotPageResponse, SyncError, SyncErrorBody, SyncErrorCode, UploadChunkRequest,
-    UploadCreateResponse, WireRecord, WireRecordState, counter_drift, validate_server_url,
+    UploadCreateResponse, WireRecord, WireRecordState, counter_drift, pairing_session::QUERY_VALUE,
+    validate_server_url,
 };
 
 const UPLOAD_CHUNK_BUDGET: usize = MAX_COMMIT_REQUEST_LEN - 4096;
 const UPLOAD_ITEM_OVERHEAD: usize = 128;
+const MAX_PAGED_HISTORY_COMMITS: u64 = 100_000;
+const MAX_PAGED_HISTORY_BYTES: usize = 64 * 1024 * 1024;
 
 pub struct Client {
     pub(crate) state: SyncState,
@@ -123,6 +127,36 @@ pub struct Pull<'a> {
     candidate: SyncState,
     receipt: ServerReceipt,
     paged: Option<PagedRead>,
+    landed: Vec<crate::ReceiptVault>,
+}
+
+pub fn ensure_history_span(wanted: u64) -> Result<(), SyncError> {
+    if wanted > MAX_PAGED_HISTORY_COMMITS {
+        return Err(SyncError::TooLarge);
+    }
+    Ok(())
+}
+
+pub fn buffer_history(
+    buffered: &mut Vec<Vec<u8>>,
+    incoming: Vec<Vec<u8>>,
+    wanted: u64,
+) -> Result<(), SyncError> {
+    let total =
+        buffered.iter().map(Vec::len).sum::<usize>() + incoming.iter().map(Vec::len).sum::<usize>();
+    if total > MAX_PAGED_HISTORY_BYTES {
+        return Err(SyncError::TooLarge);
+    }
+    buffered.extend(incoming);
+    buffered.truncate(usize::try_from(wanted).map_err(|_| SyncError::TooLarge)?);
+    Ok(())
+}
+
+pub fn ensure_snapshot_capacity(buffered: usize, incoming: usize) -> Result<(), SyncError> {
+    if buffered.saturating_add(incoming) > MAX_RECORDS_PER_VAULT {
+        return Err(SyncError::TooLarge);
+    }
+    Ok(())
 }
 
 struct PagedRead {
@@ -470,6 +504,7 @@ impl Client {
             return Err(SyncError::StaleResponse);
         }
         let mut local = None;
+        let mut landed = Vec::new();
         for head in &receipt.vaults {
             if let Some((seq, hash, counter)) = self.state.vault_head(head.vault) {
                 check_pin((seq, hash), (head.seq, head.hash))?;
@@ -486,10 +521,17 @@ impl Client {
                             && local.vault_head(head.vault)
                                 == Some((head.seq, head.hash, head.counter))
                     });
-                    if !matches_pending
-                        && !store.holds_own_commit(head.vault, head.seq, head.hash, head.counter)?
-                    {
-                        return Err(SyncError::Counter(drift));
+                    if !matches_pending {
+                        let (own_seq, own_hash) = store
+                            .own_commit_with_counter(head.vault, seq, head.counter)?
+                            .filter(|(own_seq, _)| *own_seq <= head.seq)
+                            .ok_or(SyncError::Counter(drift))?;
+                        landed.push(crate::ReceiptVault {
+                            vault: head.vault,
+                            seq: own_seq,
+                            hash: own_hash,
+                            counter: head.counter,
+                        });
                     }
                 }
             } else if store.pending_vault()?.as_ref() != Some(head) {
@@ -506,6 +548,7 @@ impl Client {
             candidate,
             receipt,
             paged: None,
+            landed,
         })
     }
 
@@ -634,7 +677,7 @@ impl Pull<'_> {
             .entries
             .len()
             .min(usize::try_from(remaining).unwrap_or(usize::MAX));
-        candidate.receive_registry(&response.entries[..count])?;
+        candidate.receive_registry_page(&response.entries[..count], count as u64 == remaining)?;
         let head = candidate.registry_head();
         check_pin(head, self.receipt.registry)?;
         for previous in self.client.moving_heads.iter().flatten() {
@@ -727,7 +770,8 @@ impl Pull<'_> {
             Some(paged) => {
                 let mut path = format!("/vaults/{}/snapshot", vault_path(vault));
                 if let Some(page) = &paged.next_page {
-                    path.push_str(&format!("?page={page}"));
+                    path.push_str("?page=");
+                    path.push_str(&utf8_percent_encode(page, QUERY_VALUE).to_string());
                 }
                 (
                     Operation::ReadSnapshot(vault, paged.snapshot.is_none()),
@@ -757,6 +801,12 @@ impl Pull<'_> {
         if base != self.candidate_head(vault) {
             return Err(SyncError::StaleResponse);
         }
+        let target = self.target(vault)?;
+        let wanted = match base {
+            Some(base) => target.seq.saturating_sub(base.seq),
+            None => target.seq.saturating_add(1),
+        };
+        ensure_history_span(wanted)?;
         self.paged = Some(PagedRead {
             vault,
             base,
@@ -817,11 +867,7 @@ impl Pull<'_> {
             return Err(SyncError::InvalidField);
         }
         let paged = self.paged.as_mut().ok_or(SyncError::StaleResponse)?;
-        paged.commits.extend(response.commits);
-        paged
-            .commits
-            .truncate(usize::try_from(wanted).map_err(|_| SyncError::TooLarge)?);
-        Ok(())
+        buffer_history(&mut paged.commits, response.commits, wanted)
     }
 
     fn accept_snapshot(
@@ -848,9 +894,7 @@ impl Pull<'_> {
         if first && paged.commits.last() != Some(&response.commit) {
             return Err(SyncError::HeadAdvanced);
         }
-        if paged.records.len() + response.records.len() > MAX_RECORDS_PER_VAULT {
-            return Err(SyncError::TooLarge);
-        }
+        ensure_snapshot_capacity(paged.records.len(), response.records.len())?;
         if paged.commits.last() != Some(&response.commit)
             || paged
                 .snapshot
@@ -920,6 +964,7 @@ impl Pull<'_> {
             .iter()
             .flatten()
             .flat_map(|previous| &previous.vaults)
+            .chain(&self.landed)
             .filter(|head| head.vault == vault)
             .cloned()
             .collect();
@@ -952,7 +997,12 @@ impl Pull<'_> {
         Ok(())
     }
 
-    pub fn finish(mut self, store: &mut VaultStore) -> Result<(), SyncError> {
+    pub fn verified(self) -> Result<SyncState, SyncError> {
+        self.check_complete()?;
+        Ok(self.candidate)
+    }
+
+    fn check_complete(&self) -> Result<(), SyncError> {
         exact_head(self.receipt.registry, self.candidate.registry_head())?;
         check_vault_set(&self.candidate, &self.receipt)?;
         for head in &self.receipt.vaults {
@@ -970,6 +1020,11 @@ impl Pull<'_> {
                 return Err(SyncError::StaleResponse);
             }
         }
+        Ok(())
+    }
+
+    pub fn finish(mut self, store: &mut VaultStore) -> Result<(), SyncError> {
+        self.check_complete()?;
         store.persist_sync(
             &mut self.candidate,
             &self.receipt.to_cbor(),

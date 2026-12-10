@@ -76,6 +76,7 @@ pub fn config(dir: &Path, database_url: String, signup: SignupMode) -> Config {
         blobs: BlobBackend::Fs(dir.join("attachments")),
         max_attachment_bytes: 4 * 1024 * 1024,
         default_quota_bytes: 16 * 1024 * 1024,
+        pending_capacity: obsidian_server::state::PENDING_CAPACITY,
         smtp: None,
         pinned_breach_source: None,
         pinned_two_step_minimum: None,
@@ -186,14 +187,35 @@ pub struct Account {
 }
 
 pub async fn sign_up(server: &TestServer, client_ip: &str) -> Account {
+    sign_up_as(server, client_ip, None).await
+}
+
+pub async fn sign_up_as(
+    server: &TestServer,
+    client_ip: &str,
+    wanted: Option<AccountId>,
+) -> Account {
+    sign_up_with(server, client_ip, wanted, None).await
+}
+
+pub async fn sign_up_with_email(server: &TestServer, client_ip: &str, email: &str) -> Account {
+    sign_up_with(server, client_ip, None, Some(email)).await
+}
+
+pub async fn sign_up_with(
+    server: &TestServer,
+    client_ip: &str,
+    wanted: Option<AccountId>,
+    email: Option<&str>,
+) -> Account {
     let (setup, request) = CredentialSetup::with_new_secret_key(PASSWORD).unwrap();
     let started = server
         .post(
             "/v1/auth/opaque/register/start",
             client_ip,
             &RegisterStartRequest {
-                email: None,
-                account: None,
+                email: email.map(str::to_owned),
+                account: wanted.map(|id| ByteArray::new(id.0)),
                 request: ByteBuf::from(request),
             },
         )

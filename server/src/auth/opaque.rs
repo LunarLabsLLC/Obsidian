@@ -17,16 +17,17 @@ use crate::api::client_ip::{ClientIp, source_key, source_quotas};
 use crate::api::error::ApiError;
 use crate::api::wire::{
     CredentialChangeFinishRequest, CredentialChangeStartRequest, CredentialChangeStartResponse,
-    LoginFinishRequest, LoginFinishResponse, LoginStartRequest, LoginStartResponse, LookupRequest,
-    LookupResponse, RegisterFinishRequest, RegisterFinishResponse, RegisterStartRequest,
-    RegisterStartResponse, SignInIdentityRequest,
+    LoginFinishRequest, LoginFinishResponse, LoginStartRequest, LoginStartResponse,
+    RegisterFinishRequest, RegisterFinishResponse, RegisterStartRequest, RegisterStartResponse,
+    SignInIdentityRequest,
 };
 use crate::audit::Event;
-use crate::auth::pending::Rejected;
+use crate::auth::pending::{Quota, Rejected, account_quota};
 use crate::config::SignupMode;
 use crate::state::{
-    PENDING_LOGINS_PER_ADDRESS, PENDING_LOGINS_PER_NETWORK, PendingEnrolment, PendingLogin,
-    timestamp,
+    PENDING_CREDENTIAL_CHANGES_PER_ACCOUNT, PENDING_ENROLMENTS_PER_ACCOUNT,
+    PENDING_LOGINS_PER_ADDRESS, PENDING_LOGINS_PER_NETWORK, PENDING_SIGNUPS_PER_ADDRESS,
+    PENDING_SIGNUPS_PER_NETWORK, PendingEnrolment, PendingLogin, timestamp,
 };
 use crate::store::accounts::{self, NewAccount};
 use crate::sync::error::SyncFailure;
@@ -56,21 +57,50 @@ pub async fn register_start(
         Some(account) => AccountId(account.into_array()),
         None => AccountId(random_bytes()?),
     };
-    if accounts::taken(&state.db, account, email.as_deref()).await? {
-        return Err(ApiError::Conflict);
-    }
     let response = state
         .opaque
         .registration_response(account, &body.request)
         .map_err(|_| ApiError::Malformed)?;
     state
         .registrations
-        .insert(account, email, &[])
-        .map_err(|_| ApiError::Busy)?;
+        .insert(
+            account,
+            email,
+            &source_quotas(
+                b"signup",
+                ip,
+                PENDING_SIGNUPS_PER_ADDRESS,
+                PENDING_SIGNUPS_PER_NETWORK,
+            ),
+        )
+        .map_err(pending_rejection)?;
     Ok(Cbor(RegisterStartResponse {
         account: ByteArray::new(account.0),
         response: ByteBuf::from(response),
     }))
+}
+
+pub fn session_quotas(
+    scope: &[u8],
+    account: AccountId,
+    per_account: usize,
+    ip: IpAddr,
+) -> Vec<Quota> {
+    let mut quotas = source_quotas(
+        scope,
+        ip,
+        PENDING_LOGINS_PER_ADDRESS,
+        PENDING_LOGINS_PER_NETWORK,
+    );
+    quotas.push(account_quota(scope, account.0, per_account));
+    quotas
+}
+
+fn pending_rejection(rejected: Rejected) -> ApiError {
+    match rejected {
+        Rejected::OverQuota | Rejected::Crowded => ApiError::RateLimited,
+        Rejected::Duplicate | Rejected::Full => ApiError::Busy,
+    }
 }
 
 pub async fn register_finish(
@@ -91,10 +121,7 @@ pub async fn register_finish(
     check_slot(&body.server_slot, SlotKind::ServerPassword, account)?;
     check_slot(&body.recovery_slot, SlotKind::Recovery, account)?;
     let mut ledger = state.ledger().await?;
-    if accounts::taken(&mut *ledger.tx, account, email.as_deref()).await? {
-        return Err(ApiError::Conflict);
-    }
-    accounts::insert(
+    let registered = accounts::insert(
         &mut *ledger.tx,
         &NewAccount {
             id: account,
@@ -107,9 +134,11 @@ pub async fn register_finish(
         },
     )
     .await?;
-    ledger
-        .append(Event::AccountRegistered, Some(account), None)
-        .await?;
+    if registered {
+        ledger
+            .append(Event::AccountRegistered, Some(account), None)
+            .await?;
+    }
     ledger.commit().await?;
     Ok((
         StatusCode::CREATED,
@@ -117,30 +146,6 @@ pub async fn register_finish(
             account: ByteArray::new(account.0),
         }),
     ))
-}
-
-pub async fn lookup(
-    State(state): State<AppState>,
-    ClientIp(ip): ClientIp,
-    Cbor(body): Cbor<LookupRequest>,
-) -> Result<Cbor<LookupResponse>, ApiError> {
-    let email = normalize_email(&body.email).ok_or(ApiError::InvalidRequest)?;
-    if !state
-        .login_limiter
-        .allow(limiter_key(b"lookup", email.as_bytes(), ip))
-    {
-        return Err(ApiError::RateLimited);
-    }
-    let account = match accounts::by_email(&state.db, &email).await? {
-        Some(account) => account,
-        None => {
-            let decoy = state.opaque.decoy("account", email.as_bytes());
-            AccountId(decoy[..16].try_into().map_err(|_| ApiError::Internal)?)
-        }
-    };
-    Ok(Cbor(LookupResponse {
-        account: ByteArray::new(account.0),
-    }))
 }
 
 pub async fn login_start(
@@ -183,10 +188,7 @@ pub async fn login_start(
                 PENDING_LOGINS_PER_NETWORK,
             ),
         )
-        .map_err(|rejected| match rejected {
-            Rejected::OverQuota => ApiError::RateLimited,
-            Rejected::Duplicate | Rejected::Full => ApiError::Busy,
-        })?;
+        .map_err(pending_rejection)?;
     Ok(Cbor(LoginStartResponse {
         login: ByteArray::new(login),
         profile: profile.to_owned(),
@@ -196,6 +198,7 @@ pub async fn login_start(
 
 pub async fn login_finish(
     State(state): State<AppState>,
+    ClientIp(ip): ClientIp,
     Cbor(body): Cbor<LoginFinishRequest>,
 ) -> Result<Cbor<LoginFinishResponse>, ApiError> {
     let login = body.login.into_array();
@@ -215,8 +218,12 @@ pub async fn login_finish(
         .ok_or(ApiError::Unauthorized)?;
     state
         .enrolments
-        .insert(login, PendingEnrolment { session, account }, &[])
-        .map_err(|_| ApiError::Busy)?;
+        .insert(
+            login,
+            PendingEnrolment { session, account },
+            &session_quotas(b"enrolment", account, PENDING_ENROLMENTS_PER_ACCOUNT, ip),
+        )
+        .map_err(pending_rejection)?;
     let mut ledger = state.ledger().await?;
     ledger
         .append(Event::LoginSucceeded, Some(account), None)
@@ -231,6 +238,7 @@ pub async fn login_finish(
 
 pub async fn credential_change_start(
     State(state): State<AppState>,
+    ClientIp(ip): ClientIp,
     Cbor(body): Cbor<CredentialChangeStartRequest>,
 ) -> Result<Cbor<CredentialChangeStartResponse>, ApiError> {
     let login = body.login.into_array();
@@ -238,14 +246,24 @@ pub async fn credential_change_start(
         .enrolments
         .take(&login)
         .ok_or(ApiError::Unauthorized)?;
+    let account = pending.account;
     let response = state
         .opaque
-        .registration_response(pending.account, &body.request)
+        .registration_response(account, &body.request)
         .map_err(|_| ApiError::Malformed)?;
     state
         .credential_changes
-        .insert(login, pending, &[])
-        .map_err(|_| ApiError::Busy)?;
+        .insert(
+            login,
+            pending,
+            &session_quotas(
+                b"credential-change",
+                account,
+                PENDING_CREDENTIAL_CHANGES_PER_ACCOUNT,
+                ip,
+            ),
+        )
+        .map_err(pending_rejection)?;
     Ok(Cbor(CredentialChangeStartResponse {
         response: ByteBuf::from(response),
     }))

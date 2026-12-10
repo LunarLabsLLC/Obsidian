@@ -1,7 +1,9 @@
 import type {
   Candidate,
+  CopyField,
   Detail,
   DetailField,
+  DetailResponse,
   Generated,
   GeneratorOptions,
   ListResponse,
@@ -9,8 +11,35 @@ import type {
   PopupState,
 } from "../shared/messages.ts";
 import { DEFAULT_GENERATOR } from "../shared/messages.ts";
-import { parseSiteUrl, registrableDomain } from "../shared/site/site.ts";
+import { CHOICE_NOTICE_TAIL, DIFFERENT_FROM_EACH_LOGIN, PASSWORD_USED_ON } from "../shared/notice.ts";
+import { isIpAddress, parseSiteUrl } from "../shared/site/site.ts";
 import { announce, confirmButton, dialog, flash, h, icon, mark, menu, roving, setSecret, strength, tile } from "../shared/ui/ui.ts";
+import {
+  ENTER_KEY,
+  ENTER_KEY_AGAIN,
+  KEY_PAGE,
+  KEY_REPLACE_PAGE,
+  NO_KEY_ONCE,
+  NO_KEY_TEXT,
+  NO_KEY_TITLE,
+  REFUSED_WITH_KEY_TEXT,
+  type UnlockResult,
+  WRONG_PASSWORD_TEXT,
+} from "../shared/unlock.ts";
+import {
+  addressLabel,
+  asText,
+  copyNote,
+  headingLabel,
+  ipAddressLine,
+  offNote,
+  type Part,
+  portDecides,
+  reach,
+  savedNotice,
+  siteOf,
+  tabLabel,
+} from "./wording.ts";
 
 const root = document.getElementById("popup") as HTMLElement;
 const S: {
@@ -19,12 +48,16 @@ const S: {
   vault: string | null;
   detail: Detail | null;
   host: string | null;
+  scheme: string | null;
+  port: string | null;
 } = {
   view: "list",
   query: "",
   vault: null,
   detail: null,
   host: null,
+  scheme: null,
+  port: null,
 };
 
 chrome.runtime.connect({ name: "popup" });
@@ -36,13 +69,13 @@ function ask<T>(request: PopupRequest): Promise<T> {
 const iconButton = (glyph: string, label: string, attrs: Record<string, unknown> = {}) =>
   h("button", { type: "button", class: "icon-btn", "aria-label": label, "data-tip": "end", ...attrs }, icon(glyph));
 
-const elsewhere = (item: Candidate) => (item.host && !item.fills && S.host ? ` · for ${item.host}, not this site` : "");
-const siteOf = (host: string) => registrableDomain(host) ?? host;
-const ident = (text: string) => h("span", { class: "ident", text });
-const reach = (host: string) =>
-  host === siteOf(host)
-    ? ["Fills on any address at ", ident(host), "."]
-    : ["Fills on ", ident(host), " and any other address at ", ident(siteOf(host)), "."];
+const parts = (list: Part[], tag: "span" | "strong" = "span") =>
+  list.map((part) =>
+    typeof part === "string" ? part : "ident" in part ? h(tag, { class: "ident", text: part.ident }) : h("strong", { text: part.name }),
+  );
+const tabAddress = () => ({ host: S.host ?? "", scheme: S.scheme, port: S.port });
+const itemAddress = (item: Candidate) => ({ host: item.host ?? "", port: item.port, exact: item.exact, url: item.url });
+const fillTarget = (item: Candidate) => tabLabel(tabAddress(), portDecides(itemAddress(item)));
 const linkButton = (text: string, onclick: () => void) => h("button", { type: "button", class: "link-btn", text, onclick });
 const settingsButton = () =>
   h(
@@ -58,7 +91,30 @@ async function copied(item?: { vault: string; id: string }): Promise<string> {
   return seconds < 60 ? ` for ${seconds} s` : ` for ${seconds / 60} min`;
 }
 
-async function copy(item: Candidate, field: "username" | "password" | "totp"): Promise<string> {
+function showCopyNote(note: Part[] | null, row: HTMLElement): void {
+  document.getElementById("copy-note")?.remove();
+  if (!note) return;
+  const shown = Date.now();
+  const el = h(
+    "div",
+    { id: "copy-note", class: "banner status--warning popup__dock", role: "note" },
+    icon("status.warning"),
+    h("span", null, parts(note, "strong")),
+    iconButton("action.close", "Dismiss", {
+      class: "icon-btn icon-btn--sm",
+      "data-tip": "top-end",
+      onclick: () => {
+        if (Date.now() - shown < 500) return;
+        el.remove();
+        (row.isConnected ? row : root.querySelector<HTMLElement>("[role=searchbox]"))?.focus();
+      },
+    }),
+  );
+  document.getElementById("results")?.after(el);
+  row.scrollIntoView({ block: "nearest" });
+}
+
+async function copy(item: Candidate, field: CopyField, row: HTMLElement): Promise<void> {
   const value =
     field === "username"
       ? (item.username ?? "")
@@ -66,8 +122,12 @@ async function copy(item: Candidate, field: "username" | "password" | "totp"): P
         ? await ask<string>({ kind: "popup:reveal", vault: item.vault, id: item.id, field: "password" })
         : (await ask<{ code: string }>({ kind: "popup:totp", vault: item.vault, id: item.id })).code;
   await navigator.clipboard.writeText(value);
-  const clears = field === "username" ? "" : await copied(item);
-  return { username: "Username copied", password: "Password copied", totp: "Code copied" }[field] + clears + elsewhere(item);
+  const done =
+    { username: "Username copied", password: "Password copied", totp: "Code copied" }[field] +
+    (field === "username" ? "" : await copied(item));
+  const note = copyNote(item, tabAddress());
+  flash(row.querySelector(".row__sub"), done, note ? `${done}. ${asText(note)}` : done);
+  showCopyNote(note, row);
 }
 
 async function fill(item: Candidate): Promise<boolean> {
@@ -83,9 +143,11 @@ async function show(view: typeof S.view): Promise<void> {
 }
 
 async function openDetail(item: Candidate): Promise<void> {
-  const response = await ask<{ host: string | null; detail: Detail }>({ kind: "popup:detail", vault: item.vault, id: item.id });
+  const response = await ask<DetailResponse>({ kind: "popup:detail", vault: item.vault, id: item.id });
   S.detail = response.detail;
   S.host = response.host;
+  S.scheme = response.scheme;
+  S.port = response.port;
   await show("detail");
 }
 
@@ -96,7 +158,7 @@ function rowFor(item: Candidate, suggested: boolean): HTMLElement {
     {
       type: "button",
       class: `row${suggested ? " row--two" : ""}`,
-      "aria-label": suggested ? `Fill ${item.title}, ${sub}, on ${S.host}` : `Open ${item.title}, ${sub}`,
+      "aria-label": suggested ? `Fill ${item.title}, ${sub}, on ${fillTarget(item)}` : `Open ${item.title}, ${sub}`,
     },
     tile(item.title),
     h(
@@ -112,20 +174,10 @@ function rowFor(item: Candidate, suggested: boolean): HTMLElement {
     if (!suggested) return openDetail(item);
     if (!(await fill(item))) flash(subLine(), "Could not fill on this page");
   });
-  const act = (glyph: string, label: string, run: () => Promise<string> | undefined) =>
+  const act = (glyph: string, label: string, run: () => unknown) =>
     h(
       "button",
-      {
-        type: "button",
-        class: "icon-btn icon-btn--sm",
-        tabindex: -1,
-        "aria-label": label,
-        "data-tip": "top-end",
-        onclick: async () => {
-          const result = run();
-          if (result) flash(subLine(), await result);
-        },
-      },
+      { type: "button", class: "icon-btn icon-btn--sm", tabindex: -1, "aria-label": label, "data-tip": "top-end", onclick: run },
       icon(glyph, 14),
     );
   return h(
@@ -135,13 +187,10 @@ function rowFor(item: Candidate, suggested: boolean): HTMLElement {
     h(
       "span",
       { class: "popup-row__actions" },
-      item.username && act("field.username", "Copy username", () => copy(item, "username")),
-      item.hasPassword && act("action.copy", "Copy password", () => copy(item, "password")),
-      item.hasTotp && act("field.totp", "Copy one-time code", () => copy(item, "totp")),
-      act("chevron.right", "Open details", () => {
-        void openDetail(item);
-        return undefined;
-      }),
+      item.username && act("field.username", "Copy username", () => copy(item, "username", main)),
+      item.hasPassword && act("action.copy", "Copy password", () => copy(item, "password", main)),
+      item.hasTotp && act("field.totp", "Copy one-time code", () => copy(item, "totp", main)),
+      act("chevron.right", "Open details", () => openDetail(item)),
     ),
   );
 }
@@ -175,11 +224,36 @@ function notice(response: ListResponse): HTMLElement | null {
       h(
         "span",
         null,
-        "Saved the login for ",
-        h("strong", { class: "ident", text: shown.host }),
-        ` to ${shown.vault}. `,
+        ...parts(savedNotice(shown), "strong"),
         linkButton("Undo", () => void ask<boolean>({ kind: "popup:undo" }).then(() => close("Removed the saved login"))),
       ),
+    );
+  if (shown?.kind === "save-waiting")
+    return h(
+      "div",
+      { class: "banner status--info popup__notice", role: "status" },
+      icon("status.info"),
+      h(
+        "span",
+        null,
+        "The login for ",
+        h("strong", { class: "ident", text: shown.host }),
+        " is not saved yet. The page now asks whether to save it.",
+      ),
+    );
+  if (shown?.kind === "already-saved")
+    return h(
+      "div",
+      { class: "banner status--info popup__notice", role: "status" },
+      icon("status.info"),
+      h("span", null, h("strong", { text: shown.title }), " is already saved. Nothing was changed."),
+    );
+  if (shown?.kind === "update-choice")
+    return h(
+      "div",
+      { class: "banner status--info popup__notice", role: "status" },
+      icon("status.info"),
+      h("span", null, PASSWORD_USED_ON, h("strong", { class: "ident", text: shown.host }), DIFFERENT_FROM_EACH_LOGIN, CHOICE_NOTICE_TAIL),
     );
   if (shown?.kind === "update")
     return h(
@@ -238,6 +312,8 @@ async function renderList(): Promise<void> {
     const response = await ask<ListResponse | { locked: true }>({ kind: "popup:list", query: S.query, vault: S.vault });
     if ("locked" in response) return show("locked");
     S.host = response.host;
+    S.scheme = response.scheme;
+    S.port = response.port;
     const current = response.items;
     const suggested = S.query ? [] : current.filter((item) => item.fills);
     const others = current.filter((item) => !suggested.includes(item));
@@ -258,7 +334,7 @@ async function renderList(): Promise<void> {
           h(
             "div",
             { class: "empty" },
-            h("p", { class: "empty__title" }, "No saved login for ", h("span", { class: "ident", text: S.host })),
+            h("p", { class: "empty__title" }, "No saved login for ", h("span", { class: "ident", text: headingLabel(tabAddress()) })),
             h(
               "div",
               null,
@@ -270,7 +346,7 @@ async function renderList(): Promise<void> {
               ),
             ),
           ),
-        group("Suggested for ", suggested, true, S.host),
+        group("Suggested for ", suggested, true, S.host && headingLabel(tabAddress())),
         S.query &&
           !current.length &&
           h(
@@ -329,10 +405,9 @@ async function renderList(): Promise<void> {
     const item = shown[index];
     if (!item) return;
     const mod = event.ctrlKey || event.metaKey;
-    const subLine = row.querySelector(".row__sub");
-    const run = (field: "username" | "password" | "totp") => {
+    const run = (field: CopyField) => {
       event.preventDefault();
-      void copy(item, field).then((text) => flash(subLine, text));
+      void copy(item, field, row as HTMLElement);
     };
     if (event.key === "ArrowUp" && index === 0) {
       event.preventDefault();
@@ -394,13 +469,48 @@ async function renderList(): Promise<void> {
   await paint();
 }
 
-function renderLocked(state: PopupState): void {
-  const error = h(
-    "p",
-    { class: "field__error", hidden: true, role: "alert" },
-    icon("status.danger", 14),
-    h("span", { text: "That password did not unlock this vault." }),
+function keyPage(page: string): void {
+  void chrome.tabs.create({ url: chrome.runtime.getURL(page) }).then(() => window.close());
+}
+
+function renderNoKey(): void {
+  root.replaceChildren(
+    h(
+      "div",
+      { class: "popup__locked" },
+      mark(32),
+      h(
+        "div",
+        { class: "stack stack--4" },
+        h("h1", { class: "t-heading", tabindex: -1, text: NO_KEY_TITLE }),
+        h("p", { class: "c-secondary", text: NO_KEY_TEXT }),
+      ),
+      h(
+        "button",
+        { type: "button", class: "btn btn--primary btn--block", autofocus: true, onclick: () => keyPage(KEY_PAGE) },
+        icon("key.keyboard"),
+        ENTER_KEY,
+      ),
+      h("p", { class: "c-secondary t-label", text: NO_KEY_ONCE }),
+    ),
+    h("footer", { class: "popup__foot popup__foot--end" }, settingsButton()),
   );
+}
+
+function renderLocked(state: PopupState): void {
+  if (state.needsSecretKey) {
+    renderNoKey();
+    return;
+  }
+  const errorText = h("span", { text: WRONG_PASSWORD_TEXT });
+  const error = h("p", { class: "field__error", hidden: true, role: "alert" }, icon("status.danger", 14), errorText);
+  const replaceKey = h("button", {
+    type: "button",
+    class: "btn btn--quiet btn--block",
+    hidden: true,
+    text: ENTER_KEY_AGAIN,
+    onclick: () => keyPage(KEY_REPLACE_PAGE),
+  });
   const input = h("input", {
     id: "pw",
     type: "password",
@@ -427,7 +537,7 @@ function renderLocked(state: PopupState): void {
     },
     icon("action.reveal"),
   );
-  const submit = h("button", { type: "submit", class: "btn btn--primary btn--block", text: state.pending ? "Unlock and save" : "Unlock" });
+  const submit = h("button", { type: "submit", class: "btn btn--primary btn--block", text: "Unlock" });
   const timer = h("span", { class: "tnum", role: "timer" });
   if (state.pending) {
     let left = state.pending.secondsLeft;
@@ -448,13 +558,22 @@ function renderLocked(state: PopupState): void {
           event.preventDefault();
           submit.disabled = true;
           submit.setAttribute("aria-busy", "true");
-          const ok = input.value ? await ask<boolean>({ kind: "popup:unlock", password: input.value }) : false;
+          const { result, close } = input.value
+            ? await ask<{ result: UnlockResult; close: boolean }>({ kind: "popup:unlock", password: input.value })
+            : { result: "wrong-password" as const, close: false };
           submit.disabled = false;
           submit.removeAttribute("aria-busy");
-          if (ok) {
+          if (result === "unlocked") {
             input.value = "";
+            if (close) return window.close();
             return show("list");
           }
+          if (result === "needs-secret-key") {
+            renderNoKey();
+            return;
+          }
+          errorText.textContent = result === "refused-with-key" ? REFUSED_WITH_KEY_TEXT : WRONG_PASSWORD_TEXT;
+          replaceKey.hidden = result !== "refused-with-key";
           error.hidden = false;
           input.setAttribute("aria-invalid", "true");
           input.focus();
@@ -472,7 +591,7 @@ function renderLocked(state: PopupState): void {
             null,
             "A login for ",
             h("strong", { class: "ident", text: state.pending.host }),
-            " is waiting to be saved. It is held in memory for ",
+            " is waiting. Nothing is saved until you confirm it on the page. It is held in memory for ",
             timer,
             " more and dropped if you close this popup.",
           ),
@@ -484,7 +603,7 @@ function renderLocked(state: PopupState): void {
         h("div", { class: "input-box" }, input, reveal),
         error,
       ),
-      h("div", { class: "stack stack--8" }, submit),
+      h("div", { class: "stack stack--8" }, submit, replaceKey),
       h("p", {
         class: "c-secondary t-label",
         text: "The extension only asks for your master password here in the toolbar popup, never inside a page you are visiting.",
@@ -615,51 +734,57 @@ function renderDetail(): void {
     "button",
     { type: "button", class: "btn btn--primary btn--block" },
     icon("action.fill"),
-    h("span", { class: "btn__label", text: `Fill on ${S.host}` }),
+    h("span", { class: "btn__label", text: `Fill on ${fillTarget(item)}` }),
   );
   fillButton.addEventListener("click", async () => {
     if (!(await fill(item))) announce("Could not fill on this page");
   });
   const fields = item.fields.filter((field) => field.concealed || field.type === "totp" || field.value);
   const sameSite = Boolean(item.host && S.host && siteOf(item.host) === siteOf(S.host));
-  const exact = item.host
-    ? h(
-        "div",
-        { class: "option option--between popup__option" },
-        h(
-          "div",
-          { class: "stack stack--2" },
-          h("label", { for: "exact", text: "Fill on this exact address only" }),
-          h(
-            "span",
-            { class: "c-secondary t-label", id: "exact-desc" },
-            item.exact ? ["Fills on ", ident(item.host), " only."] : reach(item.host),
-          ),
-        ),
-        h("input", {
-          id: "exact",
-          class: "switch",
-          type: "checkbox",
-          role: "switch",
-          checked: item.exact,
-          "aria-describedby": "exact-desc",
-          onchange: async (event: Event) => {
-            const on = (event.target as HTMLInputElement).checked;
-            const response = await ask<{ host: string | null; detail: Detail }>({
-              kind: "popup:exact",
-              vault: item.vault,
-              id: item.id,
-              exact: on,
-            });
-            S.detail = response.detail;
-            S.host = response.host;
-            renderDetail();
-            document.getElementById("exact")?.focus();
-            announce(on ? `Fills on ${item.host} only` : `Fills on any address at ${siteOf(item.host ?? "")}`);
-          },
-        }),
-      )
-    : null;
+  const ipAddressItem = Boolean(item.host && isIpAddress(item.host));
+  const exact =
+    item.host && ipAddressItem
+      ? h("p", { class: "c-secondary t-label", id: "exact-desc" }, parts(ipAddressLine({ host: item.host, port: item.port })))
+      : item.host
+        ? h(
+            "div",
+            { class: "option option--between popup__option" },
+            h(
+              "div",
+              { class: "stack stack--2" },
+              h("label", { for: "exact", text: "Fill on this exact address only" }),
+              h("span", { class: "c-secondary t-label", id: "exact-desc" }, parts(reach({ host: item.host, port: item.port }, item.exact))),
+            ),
+            h("input", {
+              id: "exact",
+              class: "switch",
+              type: "checkbox",
+              role: "switch",
+              checked: item.exact,
+              "aria-describedby": "exact-desc",
+              onchange: async (event: Event) => {
+                const on = (event.target as HTMLInputElement).checked;
+                const response = await ask<DetailResponse>({
+                  kind: "popup:exact",
+                  vault: item.vault,
+                  id: item.id,
+                  exact: on,
+                });
+                S.detail = response.detail;
+                S.host = response.host;
+                S.scheme = response.scheme;
+                S.port = response.port;
+                renderDetail();
+                document.getElementById("exact")?.focus();
+                announce(
+                  on
+                    ? `Fills on ${addressLabel({ host: item.host ?? "", port: item.port })} only`
+                    : `Fills on any address at ${siteOf(item.host ?? "")}`,
+                );
+              },
+            }),
+          )
+        : null;
   root.replaceChildren(
     h(
       "header",
@@ -702,15 +827,7 @@ function renderDetail(): void {
             "div",
             { class: "banner status--neutral", role: "note" },
             icon("status.info"),
-            h(
-              "span",
-              null,
-              "Set to fill on ",
-              h("strong", { class: "ident", text: item.host ?? "" }),
-              " only. This tab is ",
-              h("strong", { class: "ident", text: S.host ?? "" }),
-              ", so fill is off here; copying still works.",
-            ),
+            h("span", null, parts(offNote(itemAddress(item), tabAddress()), "strong")),
           ),
         item.fills &&
           item.host !== S.host &&
@@ -828,7 +945,11 @@ async function renderNew(): Promise<void> {
     const typed = (form.querySelector("#new-url") as HTMLInputElement).value.trim();
     const site = parseSiteUrl(typed);
     hint.hidden = !urlError.hidden || Boolean(typed && !site);
-    hint.replaceChildren(...(site ? reach(site.host) : ["Without a website, this login is never suggested for filling."]));
+    hint.replaceChildren(
+      ...(site
+        ? parts(reach({ host: site.host, port: site.port || null }, false))
+        : ["Without a website, this login is never suggested for filling."]),
+    );
   };
   const picker = h("button", { type: "button", class: "btn btn--start btn--block", "aria-haspopup": "menu", "aria-expanded": "false" });
   const paintVault = () =>
@@ -905,7 +1026,7 @@ async function renderNew(): Promise<void> {
           class: "input ident",
           id: "new-url",
           type: "url",
-          value: host ? `${response.scheme}//${host}` : "",
+          value: host ? `${response.scheme}//${host}${response.port ? `:${response.port}` : ""}` : "",
           autocomplete: "off",
           spellcheck: "false",
           "aria-describedby": "new-url-hint new-url-error",
@@ -1086,9 +1207,11 @@ async function render(): Promise<void> {
   else if (!state.unlocked) S.view = "locked";
   else if (S.view === "locked" || S.view === "empty") S.view = "list";
   if (state.open && S.view === "list") {
-    const response = await ask<{ host: string | null; detail: Detail }>({ kind: "popup:detail", ...state.open });
+    const response = await ask<DetailResponse>({ kind: "popup:detail", ...state.open });
     S.detail = response.detail;
     S.host = response.host;
+    S.scheme = response.scheme;
+    S.port = response.port;
     S.view = "detail";
   }
   leaveForm = null;

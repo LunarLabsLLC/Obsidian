@@ -144,6 +144,30 @@ fn a_pending_recovery_key_survives_until_it_is_saved_or_skipped() {
 }
 
 #[test]
+fn a_new_recovery_key_is_confirmed_with_the_typed_master_password() {
+    let directory = TempDir::new();
+    let store = directory.store("vault.sqlite");
+    store
+        .create_with_pending_recovery_key(NewProtection::Password {
+            password: b"correct horse battery".to_vec().into(),
+            profile: PasswordProfile::Constrained,
+        })
+        .unwrap();
+    assert!(!store.revocation_unfinished().unwrap());
+    assert!(
+        store
+            .confirm_new_recovery_key(b"wrong horse battery".to_vec().into())
+            .is_err()
+    );
+    assert!(store.pending_new_recovery_key().unwrap().is_some());
+    store
+        .confirm_new_recovery_key(b"correct horse battery".to_vec().into())
+        .unwrap();
+    assert!(store.pending_new_recovery_key().unwrap().is_none());
+    assert!(store.recovery_key_displayed().unwrap());
+}
+
+#[test]
 fn a_password_unlock_re_enrols_a_device_store_and_is_otherwise_not_enrolled() {
     let directory = TempDir::new();
     let store = directory.store("vault.sqlite");
@@ -1023,6 +1047,7 @@ fn a_replacement_recovery_key_confirms_only_with_the_master_password_and_after_a
             .resume_rotation(
                 Some(wrapping(&key)),
                 Some(b"not the master password".to_vec().into()),
+                None,
                 None
             )
             .err(),
@@ -1087,7 +1112,7 @@ fn revoking_a_device_refuses_a_weak_or_unreported_credential() {
         let weak = TestKey::new(Ok(level));
         assert_eq!(
             store
-                .revoke_device(unknown.clone(), device(&weak), None, None, None)
+                .revoke_device(unknown.clone(), device(&weak), None, None, None, None)
                 .err(),
             Some(ObsidianError::CredentialTooWeak)
         );
@@ -1115,6 +1140,7 @@ fn revoking_a_device_refuses_a_weak_or_unreported_credential() {
                     None,
                     None,
                     None,
+                    None,
                 )
                 .err(),
             Some(ObsidianError::CredentialTooWeak)
@@ -1129,6 +1155,7 @@ fn revoking_a_device_refuses_a_weak_or_unreported_credential() {
                 },
                 None,
                 Some(b"correct horse battery".to_vec().into()),
+                None,
                 None,
             )
             .err(),
@@ -1145,6 +1172,7 @@ fn revoking_a_device_refuses_a_weak_or_unreported_credential() {
                 device(&key),
                 Some(wrapping(&key)),
                 None,
+                None,
                 None
             )
             .err(),
@@ -1160,6 +1188,7 @@ fn revoking_a_device_refuses_a_weak_or_unreported_credential() {
                 Some(wrapping(&key)),
                 None,
                 Some(recovery_key.grouped().into_bytes().into()),
+                None,
             )
             .err(),
         Some(ObsidianError::NotFound)
@@ -1625,6 +1654,16 @@ fn sync_retries_after_http_413_and_pairing_preserves_scan_after_wrong_credential
         store.pairing_confirm(
             scan.clone(),
             code.clone(),
+            device(&TestKey::new(Ok(ProtectionLevel::Software))),
+            transport.clone(),
+        ),
+        Err(ObsidianError::CredentialTooWeak)
+    );
+    assert_eq!(*seen_registry_append.lock().unwrap(), 0);
+    assert_eq!(
+        store.pairing_confirm(
+            scan.clone(),
+            code.clone(),
             Credential::Password {
                 password: SecretBytes::from(b"wrong password guess!!".to_vec()),
             },
@@ -1830,4 +1869,899 @@ fn pairing_checks_confirmation_before_sending_the_mailbox_secret() {
         Err(ObsidianError::PairingUsed)
     );
     assert_eq!(*calls.lock().unwrap(), 3);
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Fault {
+    Before,
+    After,
+}
+
+#[derive(Default)]
+struct RelayVault {
+    commits: Vec<obsidian_vault::relay::RelayCommit>,
+    leaves: std::collections::BTreeMap<obsidian_vault::ItemId, obsidian_vault::relay::RelayLeaf>,
+    records: std::collections::BTreeMap<obsidian_vault::ItemId, (u64, obsidian_sync::WireRecord)>,
+}
+
+#[derive(Default)]
+struct RelayState {
+    registry: Vec<Vec<u8>>,
+    vaults: std::collections::BTreeMap<obsidian_vault::VaultId, RelayVault>,
+    epochs: std::collections::BTreeMap<obsidian_vault::DeviceId, obsidian_sync::EpochBlobResponse>,
+    mailboxes: std::collections::BTreeMap<String, Vec<u8>>,
+    reveals: std::collections::BTreeMap<String, Vec<u8>>,
+    fault: Option<(Fault, &'static str)>,
+    serve_revoked: bool,
+}
+
+struct Relay {
+    key: obsidian_crypto::SigningKey,
+    state: Mutex<RelayState>,
+}
+
+fn relay_now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64
+}
+
+fn relay_response(status: u16, body: Vec<u8>) -> obsidian_ffi::SyncResponse {
+    obsidian_ffi::SyncResponse { status, body }
+}
+
+impl Relay {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            key: obsidian_crypto::SigningKey::generate().unwrap(),
+            state: Mutex::new(RelayState::default()),
+        })
+    }
+
+    fn transport(self: &Arc<Self>) -> Arc<dyn obsidian_ffi::SyncTransport> {
+        self.clone()
+    }
+
+    fn fail(&self, fault: Fault, route: &'static str) {
+        self.state.lock().unwrap().fault = Some((fault, route));
+    }
+
+    fn registry(&self) -> obsidian_vault::relay::RelayRegistry {
+        obsidian_vault::relay::RelayRegistry::from_stored(&self.state.lock().unwrap().registry)
+            .unwrap()
+    }
+
+    fn receipt(
+        &self,
+        state: &RelayState,
+        device: obsidian_vault::DeviceId,
+        jti: [u8; 16],
+    ) -> Vec<u8> {
+        let registry = obsidian_vault::relay::RelayRegistry::from_stored(&state.registry).unwrap();
+        obsidian_sync::ServerReceipt::sign(
+            &self.key,
+            SYNC_SERVER,
+            registry.account(),
+            device,
+            jti,
+            relay_now_ms(),
+            registry.head(),
+            Self::heads(state, device),
+        )
+        .unwrap()
+        .to_cbor()
+    }
+
+    fn heads(
+        state: &RelayState,
+        device: obsidian_vault::DeviceId,
+    ) -> Vec<obsidian_sync::ReceiptVault> {
+        state
+            .vaults
+            .iter()
+            .filter_map(|(vault, stored)| {
+                let head = stored.commits.last()?;
+                Some(obsidian_sync::ReceiptVault {
+                    vault: *vault,
+                    seq: head.seq,
+                    hash: head.hash,
+                    counter: obsidian_vault::relay::commit_counter(&head.bytes, device).unwrap(),
+                })
+            })
+            .collect()
+    }
+
+    fn pins(state: &RelayState) -> Vec<Vec<u8>> {
+        state
+            .vaults
+            .values()
+            .filter_map(|stored| stored.commits.last().map(|head| head.bytes.clone()))
+            .collect()
+    }
+
+    fn head_moved(head: (u64, [u8; 32])) -> obsidian_ffi::SyncResponse {
+        relay_response(
+            409,
+            obsidian_sync::SyncErrorBody::head_moved(obsidian_sync::HeadRef {
+                seq: head.0,
+                hash: head.1,
+            })
+            .to_cbor()
+            .unwrap(),
+        )
+    }
+
+    fn handle(
+        &self,
+        state: &mut RelayState,
+        request: &obsidian_ffi::SyncRequest,
+        route: &str,
+        query: Option<&str>,
+    ) -> obsidian_ffi::SyncResponse {
+        use obsidian_ffi::SyncMethod;
+        use obsidian_sync::*;
+        use obsidian_vault::relay::{CommitWrite, RelayError, RelayRegistry};
+
+        let post = matches!(request.method, SyncMethod::Post);
+        if route == "/v1/info" {
+            return relay_response(
+                200,
+                ServerInfo {
+                    versions: vec![WIRE_VERSION],
+                    pairing_commit_reveal: true,
+                    signup_mode: SignupMode::Open,
+                    receipt_key: self.key.verifying_key(),
+                    limits: ServerLimits::default(),
+                }
+                .to_cbor()
+                .unwrap(),
+            );
+        }
+        if let Some(id) = route.strip_prefix("/v1/pairing/reveals/")
+            && post
+        {
+            assert!(request.mailbox_read_secret.is_some());
+            if state.reveals.contains_key(id) {
+                return relay_response(409, Vec::new());
+            }
+            let reveal = PairingRevealRequest::from_cbor(&request.body).unwrap();
+            state.reveals.insert(id.to_owned(), reveal.nonce.to_vec());
+            return relay_response(204, Vec::new());
+        }
+        if let Some(id) = route.strip_prefix("/v1/mailboxes/")
+            && !post
+        {
+            assert!(request.mailbox_read_secret.is_some());
+            return match state.mailboxes.remove(id) {
+                Some(blob) => relay_response(200, MailboxReadResponse { blob }.to_cbor().unwrap()),
+                None => relay_response(404, Vec::new()),
+            };
+        }
+        if route == "/v1/accounts" {
+            let account = AccountCreateRequest::from_cbor(&request.body).unwrap();
+            let (registry, signer) = RelayRegistry::register(&account.entries).unwrap();
+            state.registry = account.entries;
+            let receipt = ServerReceipt::sign(
+                &self.key,
+                SYNC_SERVER,
+                registry.account(),
+                signer,
+                [0x21; 16],
+                relay_now_ms(),
+                registry.head(),
+                Vec::new(),
+            )
+            .unwrap()
+            .to_cbor();
+            return relay_response(201, AccountCreateResponse { receipt }.to_cbor().unwrap());
+        }
+        let proof = RequestProof::from_header(request.proof.as_deref().unwrap()).unwrap();
+        let (device, jti) = (proof.device(), *proof.jti());
+        let mut registry = RelayRegistry::from_stored(&state.registry).unwrap();
+        if !state.serve_revoked && !registry.is_active(device) {
+            return relay_response(403, Vec::new());
+        }
+        let pins = Self::pins(state);
+        let pins: Vec<&[u8]> = pins.iter().map(Vec::as_slice).collect();
+        match (post, route) {
+            (false, "/v1/heads") => {
+                let (seq, hash) = registry.head();
+                let body = HeadsResponse {
+                    registry: HeadRef { seq, hash },
+                    vaults: Self::heads(state, device)
+                        .into_iter()
+                        .map(|head| VaultHead {
+                            vault: head.vault,
+                            seq: head.seq,
+                            hash: head.hash,
+                            counter: head.counter,
+                        })
+                        .collect(),
+                    receipt: self.receipt(state, device, jti),
+                };
+                relay_response(200, body.to_cbor().unwrap())
+            }
+            (false, "/v1/registry") => {
+                let first = match query {
+                    None => 0,
+                    Some(query) => {
+                        query
+                            .strip_prefix("after=")
+                            .unwrap()
+                            .parse::<usize>()
+                            .unwrap()
+                            + 1
+                    }
+                };
+                let entries = state
+                    .registry
+                    .iter()
+                    .skip(first)
+                    .take(MAX_REGISTRY_BATCH_ENTRIES)
+                    .cloned()
+                    .collect();
+                let body = RegistryResponse {
+                    entries,
+                    receipt: None,
+                };
+                relay_response(200, body.to_cbor().unwrap())
+            }
+            (true, "/v1/registry") => {
+                let append = RegistryAppendRequest::from_cbor(&request.body).unwrap();
+                match registry.append(&append.entries, &pins) {
+                    Ok(()) => {}
+                    Err(RelayError::HeadMoved) => return Self::head_moved(registry.head()),
+                    Err(_) => return relay_response(400, Vec::new()),
+                }
+                state.registry.extend(append.entries);
+                let receipt = self.receipt(state, device, jti);
+                relay_response(200, RegistryAppendResponse { receipt }.to_cbor().unwrap())
+            }
+            (false, reveal) if reveal.starts_with("/v1/pairing/reveals/") => {
+                let id = reveal.trim_start_matches("/v1/pairing/reveals/");
+                match state.reveals.get(id) {
+                    Some(nonce) => relay_response(
+                        200,
+                        PairingRevealRequest {
+                            nonce: nonce.as_slice().try_into().unwrap(),
+                        }
+                        .to_cbor(),
+                    ),
+                    None => relay_response(404, Vec::new()),
+                }
+            }
+            (true, "/v1/mailboxes") => {
+                let mailbox = MailboxCreateRequest::from_cbor(&request.body).unwrap();
+                let id = match mailbox.kind {
+                    MailboxKind::Pairing { id, .. } | MailboxKind::PairingChallenge { id, .. } => {
+                        id
+                    }
+                    _ => return relay_response(400, Vec::new()),
+                };
+                state
+                    .mailboxes
+                    .insert(data_encoding::HEXLOWER.encode(&id), mailbox.blob);
+                let body = MailboxCreateResponse {
+                    id,
+                    expires_at: Some(relay_now_ms() + PAIRING_TTL_MS / 2),
+                };
+                relay_response(201, body.to_cbor())
+            }
+            (true, "/v1/epochs") => {
+                let write = EpochWriteRequest::from_cbor(&request.body).unwrap();
+                let rotated = match registry.rotate(&write.entries, &pins) {
+                    Ok(rotated) => rotated,
+                    Err(RelayError::HeadMoved) => return Self::head_moved(registry.head()),
+                    Err(_) => return relay_response(400, Vec::new()),
+                };
+                let sealed: std::collections::BTreeMap<_, _> = write
+                    .blobs
+                    .iter()
+                    .map(|(device, blob)| (*device, obsidian_crypto::sha256(blob)))
+                    .collect();
+                if sealed != rotated.sealed
+                    || write.recovery.as_deref().map(obsidian_crypto::sha256) != rotated.recovery
+                    || write.sign_in.is_some()
+                {
+                    return relay_response(400, Vec::new());
+                }
+                let mut accepted = Vec::new();
+                for staged in &write.vaults {
+                    let stored = &state.vaults[&staged.vault];
+                    let checked = CommitWrite {
+                        vault: staged.vault,
+                        head: stored.commits.last().map(|head| head.bytes.as_slice()),
+                        stored: &stored.leaves,
+                        history: &[],
+                        commit: &staged.commit,
+                        records: &staged.records,
+                        now_ms: relay_now_ms(),
+                    }
+                    .check_rekey(&registry);
+                    match checked {
+                        Ok(write) => accepted.push(write),
+                        Err(_) => return relay_response(400, Vec::new()),
+                    }
+                }
+                state.registry.extend(write.entries);
+                for (staged, write) in write.vaults.iter().zip(accepted) {
+                    let stored = state.vaults.get_mut(&staged.vault).unwrap();
+                    let seq = write.commits.last().unwrap().seq;
+                    stored.commits.extend(write.commits);
+                    for (record, leaf) in staged.records.iter().zip(write.records) {
+                        stored.leaves.insert(leaf.item, leaf);
+                        stored.records.insert(record.item, (seq, record.clone()));
+                    }
+                }
+                state.epochs = write
+                    .blobs
+                    .into_iter()
+                    .map(|(device, blob)| {
+                        (
+                            device,
+                            EpochBlobResponse {
+                                epoch: rotated.epoch,
+                                blob,
+                                recovery: write.recovery.clone(),
+                            },
+                        )
+                    })
+                    .collect();
+                let receipt = self.receipt(state, device, jti);
+                relay_response(200, EpochWriteResponse { receipt }.to_cbor().unwrap())
+            }
+            (false, epoch) if epoch.starts_with("/v1/epochs/") => {
+                let epoch: u64 = epoch["/v1/epochs/".len()..].parse().unwrap();
+                match state.epochs.get(&device).filter(|blob| blob.epoch == epoch) {
+                    Some(blob) => relay_response(200, blob.to_cbor().unwrap()),
+                    None => relay_response(404, Vec::new()),
+                }
+            }
+            (_, vault_route) if vault_route.starts_with("/v1/vaults/") => {
+                let (vault, kind) = vault_route["/v1/vaults/".len()..].split_once('/').unwrap();
+                let vault = obsidian_vault::VaultId(
+                    data_encoding::HEXLOWER
+                        .decode(vault.as_bytes())
+                        .unwrap()
+                        .try_into()
+                        .unwrap(),
+                );
+                match (post, kind) {
+                    (false, "snapshot") => {
+                        let stored = &state.vaults[&vault];
+                        let body = SnapshotPageResponse {
+                            commit: stored.commits.last().unwrap().bytes.clone(),
+                            records: stored
+                                .records
+                                .values()
+                                .map(|(_, record)| record.clone())
+                                .collect(),
+                            next_page: None,
+                            receipt: self.receipt(state, device, jti),
+                        };
+                        relay_response(200, body.to_cbor().unwrap())
+                    }
+                    (false, "commits") => {
+                        let (after, history) = match query {
+                            None => (None, false),
+                            Some("history") => (None, true),
+                            Some(query) => match query.strip_prefix("after=") {
+                                Some(after) => (Some(after.parse::<u64>().unwrap()), false),
+                                None => (
+                                    Some(
+                                        query
+                                            .strip_prefix("history=")
+                                            .unwrap()
+                                            .parse::<u64>()
+                                            .unwrap(),
+                                    ),
+                                    true,
+                                ),
+                            },
+                        };
+                        let stored = &state.vaults[&vault];
+                        let newer = |seq: u64| after.is_none_or(|after| seq > after);
+                        let commits: Vec<_> = stored
+                            .commits
+                            .iter()
+                            .filter(|commit| newer(commit.seq))
+                            .collect();
+                        let records = if history {
+                            Vec::new()
+                        } else {
+                            stored
+                                .records
+                                .values()
+                                .filter(|(seq, _)| newer(*seq))
+                                .map(|(_, record)| record.clone())
+                                .collect()
+                        };
+                        let body = CommitsReadResponse {
+                            commits: commits.iter().map(|commit| commit.bytes.clone()).collect(),
+                            records,
+                            receipt: Some(self.receipt(state, device, jti)),
+                        };
+                        relay_response(200, body.to_cbor().unwrap())
+                    }
+                    (true, "commits") => {
+                        let write = CommitWriteRequest::from_cbor(&request.body).unwrap();
+                        if !write.registry.is_empty() {
+                            match registry.add_vault(vault, &write.registry) {
+                                Ok(()) => {}
+                                Err(RelayError::HeadMoved) => {
+                                    return Self::head_moved(registry.head());
+                                }
+                                Err(_) => return relay_response(400, Vec::new()),
+                            }
+                        }
+                        let empty = std::collections::BTreeMap::new();
+                        let stored = state.vaults.get(&vault);
+                        let checked = CommitWrite {
+                            vault,
+                            head: stored
+                                .and_then(|stored| stored.commits.last())
+                                .map(|head| head.bytes.as_slice()),
+                            stored: stored.map_or(&empty, |stored| &stored.leaves),
+                            history: &write.history,
+                            commit: &write.commit,
+                            records: &write.records,
+                            now_ms: relay_now_ms(),
+                        }
+                        .check(&registry);
+                        let accepted = match checked {
+                            Ok(accepted) => accepted,
+                            Err(RelayError::HeadMoved) => {
+                                let head = stored.unwrap().commits.last().unwrap();
+                                return Self::head_moved((head.seq, head.hash));
+                            }
+                            Err(_) => return relay_response(400, Vec::new()),
+                        };
+                        state.registry.extend(write.registry);
+                        let stored = state.vaults.entry(vault).or_default();
+                        let created = stored.commits.is_empty();
+                        let seq = accepted.commits.last().unwrap().seq;
+                        stored.commits.extend(accepted.commits);
+                        for (record, leaf) in write.records.iter().zip(accepted.records) {
+                            stored.leaves.insert(leaf.item, leaf);
+                            stored.records.insert(record.item, (seq, record.clone()));
+                        }
+                        let receipt = self.receipt(state, device, jti);
+                        relay_response(
+                            if created { 201 } else { 200 },
+                            CommitWriteResponse { receipt }.to_cbor().unwrap(),
+                        )
+                    }
+                    _ => panic!("unexpected vault route {vault_route}"),
+                }
+            }
+            _ => panic!("unexpected route {route}"),
+        }
+    }
+}
+
+impl obsidian_ffi::SyncTransport for Relay {
+    fn send(
+        &self,
+        request: obsidian_ffi::SyncRequest,
+    ) -> Result<obsidian_ffi::SyncResponse, obsidian_ffi::SyncTransportError> {
+        let path = request.url.strip_prefix(SYNC_SERVER).unwrap().to_owned();
+        let (route, query) = match path.split_once('?') {
+            Some((route, query)) => (route, Some(query)),
+            None => (path.as_str(), None),
+        };
+        let mut state = self.state.lock().unwrap();
+        let fault = match state.fault {
+            Some((fault, faulted))
+                if faulted == route && matches!(request.method, obsidian_ffi::SyncMethod::Post) =>
+            {
+                state.fault = None;
+                Some(fault)
+            }
+            _ => None,
+        };
+        if fault == Some(Fault::Before) {
+            return Err(obsidian_ffi::SyncTransportError::Failed);
+        }
+        let response = self.handle(&mut state, &request, route, query);
+        if fault == Some(Fault::After) {
+            return Err(obsidian_ffi::SyncTransportError::Failed);
+        }
+        Ok(response)
+    }
+}
+
+const MASTER_PASSWORD: &[u8] = b"correct horse battery";
+
+fn master_password() -> SecretBytes {
+    MASTER_PASSWORD.to_vec().into()
+}
+
+fn master_protection() -> NewProtection {
+    NewProtection::Password {
+        password: master_password(),
+        profile: PasswordProfile::Constrained,
+    }
+}
+
+fn linked_store(
+    directory: &TempDir,
+    relay: &Arc<Relay>,
+    protection: NewProtection,
+) -> (Arc<ObsidianStore>, String) {
+    let store = directory.store("linked.sqlite");
+    let recovery_key = create(&store, protection).grouped();
+    store
+        .turn_on_sync(SYNC_SERVER.to_owned(), None, relay.transport())
+        .unwrap();
+    (store, recovery_key)
+}
+
+fn paired_store(
+    directory: &TempDir,
+    relay: &Arc<Relay>,
+    sender: &ObsidianStore,
+    credential: Credential,
+    name: &str,
+) -> (Arc<ObsidianStore>, obsidian_vault::DeviceId, String) {
+    let offer = obsidian_ffi::pairing_offer(SYNC_SERVER.to_owned(), relay.transport()).unwrap();
+    let scan = sender
+        .pairing_scan(offer.qr().unwrap(), relay.transport())
+        .unwrap();
+    let code = offer.pairing_code(relay.transport()).unwrap().unwrap();
+    assert_eq!(
+        sender
+            .pairing_scan_code(scan.clone(), relay.transport())
+            .unwrap(),
+        Some(code.clone())
+    );
+    sender
+        .pairing_confirm(scan.clone(), code.clone(), credential, relay.transport())
+        .unwrap();
+    let paired = directory.store(name);
+    obsidian_ffi::pairing_accept(
+        offer.clone(),
+        code,
+        relay.transport(),
+        paired.clone(),
+        master_protection(),
+    )
+    .unwrap();
+    paired.sync_now(relay.transport()).unwrap();
+    paired.lock();
+    let device = obsidian_vault::VaultStore::unlock(
+        &directory.0.join(name),
+        obsidian_vault::Unlock::Password(MASTER_PASSWORD),
+    )
+    .unwrap()
+    .device_id();
+    paired.unlock(password_credential()).unwrap();
+    let id = data_encoding::HEXLOWER.encode(&device.0);
+    (paired, device, id)
+}
+
+fn revoke_over(
+    store: &ObsidianStore,
+    device: &str,
+    transport: Option<Arc<dyn obsidian_ffi::SyncTransport>>,
+) -> Result<Arc<RecoveryKeyDisplay>, ObsidianError> {
+    store.revoke_device(
+        device.to_owned(),
+        password_credential(),
+        None,
+        Some(master_password()),
+        None,
+        transport,
+    )
+}
+
+fn personal_vault(store: &ObsidianStore) -> String {
+    store
+        .vaults()
+        .unwrap()
+        .into_iter()
+        .find(|vault| vault.personal)
+        .unwrap()
+        .id
+}
+
+#[test]
+fn a_linked_store_revokes_a_device_and_confirms_the_new_key_with_the_master_password() {
+    let directory = TempDir::new();
+    let relay = Relay::new();
+    let (store, old_key) = linked_store(&directory, &relay, master_protection());
+    let (revoked, revoked_device, revoked_id) = paired_store(
+        &directory,
+        &relay,
+        &store,
+        password_credential(),
+        "revoked.sqlite",
+    );
+    assert!(relay.registry().is_active(revoked_device));
+
+    assert_eq!(
+        revoke_over(&store, &revoked_id, None).err(),
+        Some(ObsidianError::SyncRequired)
+    );
+    assert_eq!(relay.registry().epoch(), 0);
+    assert!(relay.registry().is_active(revoked_device));
+
+    let shown = revoke_over(&store, &revoked_id, Some(relay.transport())).unwrap();
+    assert_ne!(shown.grouped(), old_key);
+    let registry = relay.registry();
+    assert_eq!(registry.epoch(), 1);
+    assert!(!registry.is_active(revoked_device));
+    assert!(!store.revocation_unfinished().unwrap());
+    assert_eq!(
+        store.pending_new_recovery_key().unwrap().unwrap().grouped(),
+        shown.grouped()
+    );
+    assert!(!store.recovery_key_displayed().unwrap());
+    assert_eq!(
+        store.finish_new_recovery_key(true).err(),
+        Some(ObsidianError::CredentialTooWeak)
+    );
+    assert_eq!(
+        store.finish_new_recovery_key(false).err(),
+        Some(ObsidianError::NotAllowed)
+    );
+    assert_eq!(
+        store
+            .confirm_new_recovery_key(b"wrong horse battery".to_vec().into())
+            .err(),
+        Some(ObsidianError::WrongCredential)
+    );
+    assert!(!store.revocation_unfinished().unwrap());
+    assert_eq!(
+        store.pending_new_recovery_key().unwrap().unwrap().grouped(),
+        shown.grouped()
+    );
+    assert!(!store.recovery_key_displayed().unwrap());
+
+    let vault = personal_vault(&store);
+    store
+        .create_folder(vault.clone(), "After the revocation".to_owned(), None)
+        .unwrap();
+    store.sync_now(relay.transport()).unwrap();
+    assert_eq!(
+        revoked.sync_now(relay.transport()).err(),
+        Some(ObsidianError::SyncHttp { status: 403 })
+    );
+    relay.state.lock().unwrap().serve_revoked = true;
+    assert!(revoked.sync_now(relay.transport()).is_err());
+    assert!(
+        revoked
+            .folders(vault)
+            .unwrap()
+            .iter()
+            .all(|folder| folder.name != "After the revocation")
+    );
+    relay.state.lock().unwrap().serve_revoked = false;
+
+    store.confirm_new_recovery_key(master_password()).unwrap();
+    assert!(store.pending_new_recovery_key().unwrap().is_none());
+    assert!(store.recovery_key_displayed().unwrap());
+    assert!(!store.revocation_unfinished().unwrap());
+    store.lock();
+    assert_eq!(
+        store
+            .unlock(Credential::RecoveryKey {
+                recovery_key: old_key.into_bytes().into(),
+            })
+            .err(),
+        Some(ObsidianError::WrongCredential)
+    );
+    store
+        .unlock(Credential::RecoveryKey {
+            recovery_key: shown.grouped().into_bytes().into(),
+        })
+        .unwrap();
+    store.lock();
+    let local = obsidian_vault::VaultStore::unlock(
+        &directory.0.join("linked.sqlite"),
+        obsidian_vault::Unlock::Password(MASTER_PASSWORD),
+    )
+    .unwrap();
+    assert_eq!(local.epoch(), 1);
+    assert!(
+        local
+            .devices()
+            .iter()
+            .any(|listed| listed.device == revoked_device && listed.revoked.is_some())
+    );
+}
+
+#[test]
+fn an_interrupted_linked_revocation_reports_what_changed_and_resumes() {
+    let directory = TempDir::new();
+    let relay = Relay::new();
+    let (store, old_key) = linked_store(&directory, &relay, master_protection());
+    let mut devices = Vec::new();
+    for name in [
+        "first.sqlite",
+        "second.sqlite",
+        "third.sqlite",
+        "fourth.sqlite",
+        "fifth.sqlite",
+    ] {
+        let (_, device, id) = paired_store(&directory, &relay, &store, password_credential(), name);
+        devices.push((device, id));
+    }
+    let resume = |transport| store.resume_rotation(None, Some(master_password()), None, transport);
+
+    relay.fail(Fault::Before, "/v1/epochs");
+    assert_eq!(
+        revoke_over(&store, &devices[0].1, Some(relay.transport())).err(),
+        Some(ObsidianError::SyncTransport)
+    );
+    assert!(store.revocation_unfinished().unwrap());
+    assert!(store.pending_new_recovery_key().unwrap().is_none());
+    resume(Some(relay.transport())).unwrap();
+    assert!(!store.revocation_unfinished().unwrap());
+    let unsent = store.pending_new_recovery_key().unwrap().unwrap().grouped();
+    assert_ne!(unsent, old_key);
+    assert_eq!(relay.registry().epoch(), 1);
+    assert!(!relay.registry().is_active(devices[0].0));
+    store.sync_now(relay.transport()).unwrap();
+    store.confirm_new_recovery_key(master_password()).unwrap();
+
+    relay.fail(Fault::After, "/v1/epochs");
+    assert_eq!(
+        revoke_over(&store, &devices[1].1, Some(relay.transport())).err(),
+        Some(ObsidianError::SyncTransport)
+    );
+    assert!(store.revocation_unfinished().unwrap());
+    assert!(store.pending_new_recovery_key().unwrap().is_none());
+    assert!(!relay.registry().is_active(devices[1].0));
+    assert_eq!(resume(None).err(), Some(ObsidianError::SyncRequired));
+    assert!(store.revocation_unfinished().unwrap());
+    resume(Some(relay.transport())).unwrap();
+    assert!(!store.revocation_unfinished().unwrap());
+    let first = store.pending_new_recovery_key().unwrap().unwrap().grouped();
+    assert_ne!(first, unsent);
+    assert_eq!(relay.registry().epoch(), 2);
+    store.sync_now(relay.transport()).unwrap();
+
+    relay.fail(Fault::After, "/v1/epochs");
+    assert_eq!(
+        revoke_over(&store, &devices[2].1, Some(relay.transport())).err(),
+        Some(ObsidianError::SyncTransport)
+    );
+    assert!(store.revocation_unfinished().unwrap());
+    let second = revoke_over(&store, &devices[2].1, Some(relay.transport()))
+        .unwrap()
+        .grouped();
+    assert!(!store.revocation_unfinished().unwrap());
+    assert_ne!(second, first);
+    assert_eq!(
+        store.pending_new_recovery_key().unwrap().unwrap().grouped(),
+        second
+    );
+    assert_eq!(relay.registry().epoch(), 3);
+    assert!(!relay.registry().is_active(devices[2].0));
+
+    relay.fail(Fault::After, "/v1/epochs");
+    assert_eq!(
+        revoke_over(&store, &devices[3].1, Some(relay.transport())).err(),
+        Some(ObsidianError::SyncTransport)
+    );
+    let third = revoke_over(&store, &devices[4].1, Some(relay.transport()))
+        .unwrap()
+        .grouped();
+    let registry = relay.registry();
+    assert_eq!(registry.epoch(), 5);
+    assert!(!registry.is_active(devices[3].0));
+    assert!(!registry.is_active(devices[4].0));
+    assert!(!store.revocation_unfinished().unwrap());
+    assert_eq!(
+        store.pending_new_recovery_key().unwrap().unwrap().grouped(),
+        third
+    );
+    store.sync_now(relay.transport()).unwrap();
+    store.confirm_new_recovery_key(master_password()).unwrap();
+    store.lock();
+    for stale in [old_key, unsent, first, second] {
+        assert_eq!(
+            store
+                .unlock(Credential::RecoveryKey {
+                    recovery_key: stale.into_bytes().into(),
+                })
+                .err(),
+            Some(ObsidianError::WrongCredential)
+        );
+    }
+    store
+        .unlock(Credential::RecoveryKey {
+            recovery_key: third.into_bytes().into(),
+        })
+        .unwrap();
+}
+
+#[test]
+fn a_device_key_store_cannot_confirm_a_revocation_key_without_a_master_password() {
+    let directory = TempDir::new();
+    let relay = Relay::new();
+    let key = TestKey::new(Ok(ProtectionLevel::Tee));
+    let (store, _) = linked_store(&directory, &relay, new_device(&key));
+    let (_, revoked_device, revoked_id) =
+        paired_store(&directory, &relay, &store, device(&key), "revoked.sqlite");
+    let shown = store
+        .revoke_device(
+            revoked_id,
+            device(&key),
+            Some(wrapping(&key)),
+            None,
+            None,
+            Some(relay.transport()),
+        )
+        .unwrap();
+    assert!(!relay.registry().is_active(revoked_device));
+    assert_eq!(
+        store.confirm_new_recovery_key(master_password()).err(),
+        Some(ObsidianError::NoMasterPassword)
+    );
+    assert_eq!(
+        store.finish_new_recovery_key(true).err(),
+        Some(ObsidianError::CredentialTooWeak)
+    );
+    assert_eq!(
+        store.pending_new_recovery_key().unwrap().unwrap().grouped(),
+        shown.grouped()
+    );
+    assert!(!store.recovery_key_displayed().unwrap());
+    store.sync_now(relay.transport()).unwrap();
+}
+
+#[test]
+fn reads_during_a_released_write_are_served_from_the_snapshot() {
+    use obsidian_ffi::{SyncRequest, SyncTransport, SyncTransportError};
+
+    let directory = TempDir::new();
+    let store = directory.store("sync.sqlite");
+    let key = TestKey::new(Ok(ProtectionLevel::Software));
+    create(&store, new_device(&key));
+    let vault = store.create_vault("Work".to_owned(), None).unwrap();
+    store
+        .create_folder(vault.clone(), "Team".to_owned(), None)
+        .unwrap();
+    let expected_vaults = store.vaults().unwrap();
+    let expected_folders = store.folders(vault.clone()).unwrap();
+    let expected_account = store.sync_status().unwrap().account_id;
+    let during = Arc::new(Mutex::new(None));
+    let seen = during.clone();
+    let probe = store.clone();
+    let probed = vault.clone();
+    let transport: Arc<dyn SyncTransport> = Arc::new(SyncCallback(move |_: SyncRequest| {
+        *seen.lock().unwrap() = Some((
+            probe.vaults(),
+            probe.folders(probed.clone()),
+            probe.sync_status(),
+            probe.folders(hex_id(0x11)),
+            probe
+                .rename_vault(probed.clone(), "Renamed".to_owned())
+                .err(),
+            probe
+                .create_backup(BackupProtection::RecoveryKey, None)
+                .err(),
+        ));
+        Err(SyncTransportError::Failed)
+    }));
+    assert!(
+        store
+            .turn_on_sync(SYNC_SERVER.to_owned(), None, transport)
+            .is_err()
+    );
+    let (vaults, folders, status, missing, rename, backup) = during.lock().unwrap().take().unwrap();
+    assert_eq!(vaults.unwrap(), expected_vaults);
+    assert_eq!(folders.unwrap(), expected_folders);
+    assert_eq!(status.unwrap().account_id, expected_account);
+    assert_eq!(missing.err(), Some(ObsidianError::NotFound));
+    assert_eq!(rename, Some(ObsidianError::Busy));
+    assert_eq!(backup, Some(ObsidianError::Busy));
+    assert_eq!(store.vaults().unwrap(), expected_vaults);
+    store.rename_vault(vault, "Renamed".to_owned()).unwrap();
+}
+
+fn hex_id(byte: u8) -> String {
+    data_encoding::HEXLOWER.encode(&[byte; 16])
 }

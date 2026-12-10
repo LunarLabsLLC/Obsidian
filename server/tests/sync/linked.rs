@@ -1,5 +1,6 @@
 use super::*;
 use obsidian_sync::{IdentityRotation, VaultCreate};
+use obsidian_vault::{Rotation, RotationPassword, RotationRecovery};
 
 fn reopen(device: &mut Device) {
     let path = device._dir.0.join("vault.sqlite");
@@ -265,4 +266,39 @@ fn the_server_refuses_a_vault_add_for_another_vault_or_a_second_entry() {
     let mut doubled = body;
     doubled.registry.push(doubled.registry[0].clone());
     assert_eq!(doubled.to_cbor().err(), Some(SyncError::InvalidField));
+}
+
+#[test]
+fn a_vault_with_a_registry_over_64_kib_can_be_linked() {
+    let h = Harness::sqlite();
+    let mut session = h.session();
+    let owner = h.owner();
+    let mut a = registered_device(&h, &mut session, &owner, |store| {
+        for index in 0..100 {
+            let vault = store.create_vault(&format!("short-lived {index}")).unwrap();
+            store.delete_vault(vault, false).unwrap();
+        }
+        for _ in 0..5 {
+            store
+                .rotate_keys(Rotation {
+                    recovery: RotationRecovery::None,
+                    device_key: None,
+                    password: Some(RotationPassword::Account(credential())),
+                })
+                .unwrap();
+        }
+    });
+    let registry: usize = a
+        .client
+        .state()
+        .registry_entries()
+        .iter()
+        .map(Vec::len)
+        .sum();
+    assert!(registry > 64 * 1024, "{registry}");
+    session.push(&mut a.client, &mut a.store).unwrap();
+    assert!(a.client.latest_receipt(a.vault).is_some());
+    let mut b = pair(&mut session, &mut a);
+    assert_eq!(snapshot(&a), snapshot(&b));
+    sync(&mut session, &mut b).unwrap();
 }

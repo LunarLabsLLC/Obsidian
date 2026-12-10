@@ -65,6 +65,24 @@ impl RelayRegistry {
         })
     }
 
+    pub fn extend_stored(&mut self, entries: &[Vec<u8>]) -> Result<(), RelayError> {
+        self.registry
+            .accept_stored(entries.iter().map(Vec::as_slice))?;
+        Ok(())
+    }
+
+    pub fn removes(entries: &[Vec<u8>]) -> Result<bool, RelayError> {
+        for entry in entries {
+            if matches!(
+                Entry::from_cbor(entry)?.kind,
+                EntryKind::RevokeDevice { .. } | EntryKind::VaultDelete { .. }
+            ) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     pub fn append(&mut self, entries: &[Vec<u8>], heads: &[&[u8]]) -> Result<(), RelayError> {
         let decoded = entries
             .iter()
@@ -375,6 +393,9 @@ impl CommitWrite<'_> {
         if last.epoch != registry.epoch() {
             return Err(RelayError::EpochRequired);
         }
+        if last.min_suite < registry.suite_floor() {
+            return Err(VaultError::Downgrade.into());
+        }
         let mut provided = BTreeSet::new();
         let mut records = Vec::with_capacity(self.records.len());
         for record in self.records {
@@ -452,6 +473,9 @@ impl CommitWrite<'_> {
         verify_signer(registry, &incoming)?;
         if header.epoch != registry.epoch() {
             return Err(RelayError::EpochRequired);
+        }
+        if header.min_suite < registry.suite_floor() {
+            return Err(VaultError::Downgrade.into());
         }
         let mut leaves: BTreeMap<ItemId, Leaf> = self
             .stored

@@ -1,5 +1,5 @@
 use obsidian_account::{AccountId, SecretKey};
-use obsidian_crypto::Argon2Profile;
+use obsidian_crypto::{Argon2Profile, RecoveryKey};
 use obsidian_generator::MASTER_PASSWORD_POLICY;
 use obsidian_keystore::{Location, SecretKeyStore};
 use obsidian_vault::{AccountCredential, Protection, Unlock, VaultStore};
@@ -14,6 +14,7 @@ use crate::platform::files;
 pub struct Profile {
     pub email: Option<String>,
     pub server: Option<String>,
+    pub created: Option<u64>,
 }
 
 #[derive(Serialize, Debug)]
@@ -21,6 +22,7 @@ pub struct Profile {
 pub struct Status {
     pub exists: bool,
     pub unlocked: bool,
+    pub account: Option<String>,
     pub email: Option<String>,
     pub server: Option<String>,
     pub protection: &'static str,
@@ -35,6 +37,7 @@ pub struct KitView {
     pub recovery_key: String,
     pub email: Option<String>,
     pub server: Option<String>,
+    pub created: Option<u64>,
 }
 
 impl Drop for KitView {
@@ -67,6 +70,7 @@ impl Session {
         Status {
             exists: self.store_path().exists(),
             unlocked: self.is_unlocked(),
+            account: self.account().ok().map(|account| hex(account.0)),
             email: profile.email,
             server: profile.server,
             protection: match self.secret_keys().location() {
@@ -89,10 +93,15 @@ impl Session {
         self.secret_keys().load().map(|(text, _)| text)
     }
 
-    pub fn forget_device(&self) {
+    pub fn forget_device(&self) -> AppResult<()> {
+        let forgotten = self.secret_keys().forget();
+        self.remove_vault_files();
+        Ok(forgotten?)
+    }
+
+    fn remove_vault_files(&self) {
         let _ = std::fs::remove_file(self.store_path());
         let _ = std::fs::remove_file(self.profile_path());
-        self.secret_keys().forget();
     }
 
     pub fn create_account(
@@ -106,9 +115,9 @@ impl Session {
                 "a vault already exists on this device".to_owned(),
             ));
         }
-        if server.is_some() != email.is_some() {
+        if email.is_some() && server.is_none() {
             return Err(AppError::Invalid(
-                "enter both a server address and an email, or neither".to_owned(),
+                "a contact email needs a server address".to_owned(),
             ));
         }
         MASTER_PASSWORD_POLICY
@@ -119,7 +128,7 @@ impl Session {
             SecretKey::generate().map_err(|_| AppError::Failed("no randomness".to_owned()))?;
         let created = self.create_store(password, &secret_key, server, email);
         if created.is_err() && matches!(VaultStore::account_id(&self.store_path()), Ok(Some(_))) {
-            self.forget_device();
+            let _ = self.forget_device();
         }
         created
     }
@@ -142,9 +151,18 @@ impl Session {
         let account = VaultStore::account_id(&self.store_path())?
             .ok_or_else(|| AppError::Failed("the new vault has no account".to_owned()))?;
         let encoded = secret_key.encode(account);
-        let recovery_key = store.create_recovery_key()?.encode();
+        let pending =
+            RecoveryKey::generate().map_err(|_| AppError::Failed("no randomness".to_owned()))?;
+        store.install_pending_recovery_key(&pending)?;
+        let recovery_key = pending.encode();
         let account_hex = hex(account.0);
         self.keep_secret_key(&encoded)?;
+        let created = super::unix_now();
+        self.save_profile(&Profile {
+            email: None,
+            server: None,
+            created: Some(created),
+        })?;
         let kit = Kit {
             account: account_hex.clone(),
             password: Zeroizing::new(password.to_owned()),
@@ -159,6 +177,7 @@ impl Session {
             recovery_key: recovery_key.to_string(),
             email: kit.email.clone(),
             server: kit.server.clone(),
+            created: Some(created),
         };
         self.set_open(Open::new(store));
         *self
@@ -169,17 +188,27 @@ impl Session {
     }
 
     pub fn confirm_kit(&self, local: bool) -> AppResult<()> {
-        let mut pending = self.kit.lock().map_err(|_| AppError::Locked)?;
-        let kit = pending.as_ref().ok_or(AppError::Locked)?;
+        let (server, email, password, secret_key) = {
+            let pending = self.kit.lock().map_err(|_| AppError::Locked)?;
+            let kit = pending.as_ref().ok_or(AppError::Locked)?;
+            (
+                kit.server.clone(),
+                kit.email.clone(),
+                kit.password.clone(),
+                kit.secret_key.clone(),
+            )
+        };
         self.with(|open| {
-            open.store.mark_recovery_key_displayed()?;
-            let (Some(server), Some(email), false) = (&kit.server, &kit.email, local) else {
+            if !open.store.recovery_key_displayed() {
+                open.store.confirm_recovery_key()?;
+            }
+            let (Some(server), false) = (&server, local) else {
                 return Ok(());
             };
-            let secret_key = parse_secret_key(&kit.secret_key, self.account()?, false)?;
-            self.link(open, server, email, &kit.password, &secret_key)
+            let secret_key = parse_secret_key(&secret_key, self.account()?, false)?;
+            self.link(open, server, email.as_deref(), &password, &secret_key)
         })?;
-        pending.take();
+        self.kit.lock().map_err(|_| AppError::Locked)?.take();
         Ok(())
     }
 
@@ -190,12 +219,16 @@ impl Session {
             ));
         }
         self.account()?;
-        self.lock();
-        self.forget_device();
-        Ok(())
+        self.lock_and_close();
+        self.forget_device()
     }
 
-    pub fn connect_server(&self, server: &str, email: &str, password: &str) -> AppResult<()> {
+    pub fn connect_server(
+        &self,
+        server: &str,
+        email: Option<&str>,
+        password: &str,
+    ) -> AppResult<()> {
         if self.profile().server.is_some() {
             return Err(AppError::Invalid(
                 "this vault is already connected to a server".to_owned(),
@@ -221,8 +254,11 @@ impl Session {
             ));
         }
         self.account()?;
-        self.lock();
-        self.forget_device();
+        self.lock_and_close();
+        self.secret_keys()
+            .forget()
+            .map_err(|_| AppError::SignOutUnfinished)?;
+        self.remove_vault_files();
         Ok(())
     }
 
@@ -235,7 +271,7 @@ impl Session {
         &self,
         open: &mut Open,
         server: &str,
-        email: &str,
+        email: Option<&str>,
         password: &str,
         secret_key: &SecretKey,
     ) -> AppResult<()> {
@@ -243,25 +279,71 @@ impl Session {
             secret_key,
             password,
         };
+        let live = self.live(open);
         let (server, email) = crate::sync::server::signup(
             &mut open.store,
+            live,
             self.account()?,
             server,
             email,
             credential,
         )?;
         self.save_profile(&Profile {
-            email: Some(email),
+            email,
             server: Some(server),
+            created: self.profile().created,
         })
+    }
+
+    pub fn pending_kit(&self) -> AppResult<Option<KitView>> {
+        let created = self.profile().created;
+        let kit = self.kit.lock().map_err(|_| AppError::Locked)?;
+        Ok(kit.as_ref().map(|kit| KitView {
+            account: kit.account.clone(),
+            secret_key: kit.secret_key.to_string(),
+            recovery_key: kit.recovery_key.to_string(),
+            email: kit.email.clone(),
+            server: kit.server.clone(),
+            created,
+        }))
+    }
+
+    fn resume_kit(&self, account: AccountId, password: &str, secret_key: &str) {
+        let waiting = self
+            .with(|open| {
+                if open.store.recovery_key_displayed() {
+                    return Ok(None);
+                }
+                Ok(open.store.pending_recovery_key().ok().flatten())
+            })
+            .ok()
+            .flatten();
+        let Some(recovery_key) = waiting else {
+            return;
+        };
+        if let Ok(mut kit) = self.kit.lock() {
+            *kit = Some(Kit {
+                account: hex(account.0),
+                password: Zeroizing::new(password.to_owned()),
+                secret_key: Zeroizing::new(secret_key.to_owned()),
+                recovery_key: Zeroizing::new(recovery_key.encode().to_string()),
+                email: None,
+                server: None,
+            });
+        }
     }
 
     pub fn kit_text(&self) -> AppResult<Zeroizing<String>> {
         let kit = self.kit.lock().map_err(|_| AppError::Locked)?;
         let kit = kit.as_ref().ok_or(AppError::Locked)?;
+        let contact = kit
+            .email
+            .as_deref()
+            .map(|email| format!("Contact email  {email}\n"))
+            .unwrap_or_default();
         Ok(Zeroizing::new(format!(
-            "Obsidian recovery kit\n\nAccount       {}\nServer        {}\nSecret Key    {}\nRecovery Key  {}\n\n{}\n",
-            kit.email.as_deref().unwrap_or(&kit.account),
+            "Obsidian recovery kit\n\nAccount ID     {}\nServer         {}\n{contact}Secret Key     {}\nRecovery Key   {}\n\n{}\n",
+            kit.account,
             kit.server.as_deref().unwrap_or("this device only"),
             kit.secret_key.as_str(),
             kit.recovery_key.as_str(),
@@ -291,10 +373,12 @@ impl Session {
                 password,
             }),
         )?;
+        let encoded = secret_key.encode(account);
         if typed_key.is_some() {
-            self.keep_secret_key(&secret_key.encode(account))?;
+            self.keep_secret_key(&encoded)?;
         }
         self.set_open(Open::new(store));
+        self.resume_kit(account, password, &encoded);
         Ok(())
     }
 }
@@ -313,8 +397,11 @@ const KIT_WARNING: &str = "This is the only time the Secret Key and the Recovery
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::Ordering;
+
+    use super::Profile;
     use crate::error::AppError;
-    use crate::vault::testing::{PASSWORD, Scratch};
+    use crate::vault::testing::{PASSWORD, Scratch, idle_for_minutes};
 
     #[test]
     fn a_created_vault_unlocks_with_the_password_and_the_kept_secret_key() {
@@ -333,6 +420,79 @@ mod tests {
         );
         session.unlock(PASSWORD, None).unwrap();
         assert!(session.is_unlocked());
+    }
+
+    #[test]
+    fn the_idle_lock_applies_while_the_recovery_kit_is_unconfirmed() {
+        let scratch = Scratch::new("idle-kit");
+        let session = &scratch.session;
+        session.create_account(PASSWORD, None, None).unwrap();
+        session.auto_lock_minutes.store(1, Ordering::Relaxed);
+        idle_for_minutes(session, 2);
+        assert!(session.idle_expired());
+    }
+
+    #[test]
+    fn an_unconfirmed_recovery_kit_comes_back_with_the_same_keys_after_an_unlock() {
+        let scratch = Scratch::new("resume-kit");
+        let session = &scratch.session;
+        let kit = session.create_account(PASSWORD, None, None).unwrap();
+        let (secret_key, recovery_key) = (kit.secret_key.clone(), kit.recovery_key.clone());
+        let created = kit.created;
+        assert!(created.is_some());
+        drop(kit);
+        assert!(session.lock());
+        assert_eq!(session.kit_text().err(), Some(AppError::Locked));
+        session.unlock(PASSWORD, None).unwrap();
+        let resumed = session.pending_kit().unwrap().unwrap();
+        assert_eq!(resumed.secret_key, secret_key);
+        assert_eq!(resumed.recovery_key, recovery_key);
+        assert_eq!(resumed.created, created);
+        let text = session.kit_text().unwrap();
+        assert!(text.contains(recovery_key.as_str()));
+        session.confirm_kit(false).unwrap();
+        assert!(session.pending_kit().unwrap().is_none());
+        session.lock();
+        session.unlock(PASSWORD, None).unwrap();
+        assert!(session.pending_kit().unwrap().is_none());
+    }
+
+    #[test]
+    fn a_vault_whose_kit_was_never_confirmed_can_connect_after_an_unlock() {
+        let scratch = Scratch::new("resume-connect");
+        let session = &scratch.session;
+        session.create_account(PASSWORD, None, None).unwrap();
+        let port = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let server = format!("http://127.0.0.1:{port}");
+        assert_eq!(
+            session.connect_server(&server, None, PASSWORD).err(),
+            Some(AppError::Invalid(
+                "confirm your recovery kit before you connect to a server".to_owned()
+            ))
+        );
+        session.lock();
+        session.unlock(PASSWORD, None).unwrap();
+        session.confirm_kit(false).unwrap();
+        let refused = session.connect_server(&server, None, PASSWORD).err();
+        assert!(
+            matches!(refused, Some(AppError::Unreachable(_))),
+            "{refused:?}"
+        );
+    }
+
+    #[test]
+    fn an_unconfirmed_account_is_discarded_after_an_unlock() {
+        let scratch = Scratch::new("resume-discard");
+        let session = &scratch.session;
+        session.create_account(PASSWORD, None, None).unwrap();
+        session.lock();
+        session.unlock(PASSWORD, None).unwrap();
+        session.discard_account().unwrap();
+        assert!(!session.status().exists);
     }
 
     #[test]
@@ -388,6 +548,43 @@ mod tests {
     }
 
     #[test]
+    fn discarding_an_account_reports_a_secret_key_that_could_not_be_removed() {
+        let scratch = Scratch::new("discard-stuck-key");
+        let session = &scratch.session;
+        session.create_account(PASSWORD, None, None).unwrap();
+        std::fs::remove_file(session.secret_key_path()).unwrap();
+        std::fs::create_dir(session.secret_key_path()).unwrap();
+        assert!(session.discard_account().is_err());
+    }
+
+    #[test]
+    fn a_secret_key_that_could_not_be_removed_keeps_the_vault_so_sign_out_can_be_retried() {
+        let scratch = Scratch::new("sign-out-retry");
+        let session = &scratch.session;
+        session.create_account(PASSWORD, None, None).unwrap();
+        session.confirm_kit(false).unwrap();
+        let profile = Profile {
+            email: Some("mara.demo@example.com".to_owned()),
+            server: Some("https://sync.example.com".to_owned()),
+            created: None,
+        };
+        session.save_profile(&profile).unwrap();
+        let kept = std::fs::read(session.secret_key_path()).unwrap();
+        std::fs::remove_file(session.secret_key_path()).unwrap();
+        std::fs::create_dir(session.secret_key_path()).unwrap();
+        assert_eq!(session.sign_out(), Err(AppError::SignOutUnfinished));
+        assert!(!session.is_unlocked());
+        assert!(session.status().exists);
+        assert_eq!(session.profile(), profile);
+        std::fs::remove_dir(session.secret_key_path()).unwrap();
+        std::fs::write(session.secret_key_path(), kept).unwrap();
+        session.sign_out().unwrap();
+        assert!(!session.status().exists);
+        assert_eq!(session.profile(), Profile::default());
+        assert!(!session.secret_key_path().exists());
+    }
+
+    #[test]
     fn a_failed_registration_can_continue_on_this_device() {
         let scratch = Scratch::new("unregistered");
         let session = &scratch.session;
@@ -410,12 +607,38 @@ mod tests {
     }
 
     #[test]
+    fn a_server_account_needs_no_email_and_an_email_needs_a_server() {
+        let scratch = Scratch::new("email-optional");
+        let session = &scratch.session;
+        assert!(matches!(
+            session.create_account(PASSWORD, None, Some("mara.demo@example.com")),
+            Err(AppError::Invalid(_))
+        ));
+        let kit = session
+            .create_account(PASSWORD, Some("https://vault.example.org"), None)
+            .unwrap();
+        assert_eq!(kit.email, None);
+        assert_eq!(
+            session.status().account.as_deref(),
+            Some(kit.account.as_str())
+        );
+        let text = session.kit_text().unwrap();
+        let text = text.as_str();
+        assert!(
+            text.contains(&format!("Account ID     {}", kit.account)),
+            "{text}"
+        );
+        assert!(!text.contains("Contact email"), "{text}");
+    }
+
+    #[test]
     fn a_vault_on_this_device_only_cannot_be_signed_out() {
         let scratch = Scratch::new("local-sign-out");
         let session = &scratch.session;
         session.create_account(PASSWORD, None, None).unwrap();
         session.confirm_kit(false).unwrap();
         assert!(matches!(session.sign_out(), Err(AppError::Invalid(_))));
+        assert!(session.is_unlocked());
         assert!(session.status().exists);
         assert_eq!(session.unsynced_changes(), Ok(None));
     }

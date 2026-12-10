@@ -1,4 +1,4 @@
-import type { ItemSummary, Version } from '../api';
+import type { Detail, ItemSummary, Opened, Version } from '../api';
 
 export interface ItemType {
   label: string;
@@ -281,6 +281,14 @@ export function fieldLabel(kind: string, name: string) {
 
 export function userLabel(field: string) {
   return field === 'email' ? 'Email' : 'Username';
+}
+
+export function openedFrom(detail: Detail): Opened {
+  return { title: detail.title, fields: detail.fields.map(field => field.name) };
+}
+
+export function editedValue(value: string | null, opened: string | null) {
+  return value === opened ? null : value;
 }
 
 export function versionText(kind: string, version: Version) {

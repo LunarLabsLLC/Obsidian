@@ -65,9 +65,19 @@ describe("fill rule", () => {
     expect(fillsOn("data:text/html,x", false, "https://example.com/")).toBe(false);
   });
 
-  test("ip addresses need the exact address", () => {
-    expect(fillsOn("http://10.0.0.1", false, "http://10.0.0.1:8080/")).toBe(true);
+  test("ip addresses need the exact address and port", () => {
+    expect(fillsOn("http://10.0.0.1", false, "http://10.0.0.1/admin")).toBe(true);
+    expect(fillsOn("http://10.0.0.1", false, "http://10.0.0.1:8080/")).toBe(false);
+    expect(fillsOn("http://10.0.0.1:8080", false, "http://10.0.0.1:8080/")).toBe(true);
     expect(fillsOn("http://10.0.0.1", false, "http://10.0.0.2/")).toBe(false);
+  });
+
+  test("an exact-host item needs the same port", () => {
+    expect(fillsOn("https://example.com:8443", true, "https://example.com:8443/x")).toBe(true);
+    expect(fillsOn("https://example.com:8443", true, "https://example.com:9999/")).toBe(false);
+    expect(fillsOn("https://example.com", true, "https://example.com:9999/")).toBe(false);
+    expect(fillsOn("http://example.com", true, "https://example.com/")).toBe(true);
+    expect(fillsOn("https://example.com:8443", false, "https://example.com:9999/")).toBe(true);
   });
 
   test("urls with credentials are refused", () => {

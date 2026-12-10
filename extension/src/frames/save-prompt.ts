@@ -1,11 +1,14 @@
-import type { FrameRequest, PromptView } from "../shared/messages.ts";
-import { h, icon, mark, menu, reportHeight, setSecret, tile } from "../shared/ui/ui.ts";
+import { COVERED, type FrameRequest, type PromptView } from "../shared/messages.ts";
+import { DIFFERENT_FROM_EACH_LOGIN, PASSWORD_USED_ON } from "../shared/notice.ts";
+import { h, icon, mark, menu, setSecret, tile } from "../shared/ui/ui.ts";
+import { choiceMissing } from "./update-choice.ts";
 
 const token = location.hash.slice(1);
 const root = document.getElementById("prompt") as HTMLElement;
 const TITLES = {
   save: "Save this login?",
   update: "Update saved password?",
+  known: "Already saved",
   saved: "Saved",
   updated: "Saved",
   never: "Not asking on this site",
@@ -15,6 +18,20 @@ const TITLES = {
 
 function ask<T>(request: FrameRequest): Promise<T> {
   return chrome.runtime.sendMessage(request);
+}
+
+const REFUSED =
+  "Obsidian ignored that press because this page could hide or alter this prompt. Nothing was changed. Try again, or use the Obsidian button in your browser toolbar.";
+
+async function act(request: FrameRequest): Promise<void> {
+  const reply = await ask<unknown>(request);
+  root.querySelector("#refused")?.remove();
+  const body = root.querySelector<HTMLElement>(".inpage__body");
+  if (reply !== COVERED || !body) return;
+  body.prepend(
+    h("div", { class: "banner status--warning", id: "refused", role: "alert" }, icon("status.warning"), h("span", { text: REFUSED })),
+  );
+  body.scrollTop = 0;
 }
 
 const dismiss = () => ask({ kind: "prompt:dismiss", token });
@@ -64,6 +81,16 @@ const actions = (primary: HTMLElement | null, secondary = "Not now") =>
 function saveBody(view: PromptView): HTMLElement {
   let vault = view.vaults[0];
   const name = h("input", { class: "input", id: "name", type: "text", value: view.title, autocomplete: "off" });
+  const username = h("input", {
+    class: "input ident",
+    id: "username",
+    type: "text",
+    value: view.username,
+    autocomplete: "off",
+    autocapitalize: "off",
+    spellcheck: "false",
+    "aria-describedby": view.username ? null : "username-hint",
+  });
   const picker = h("button", { type: "button", class: "btn btn--start", id: "vault", "aria-haspopup": "menu", "aria-expanded": "false" });
   const paint = () =>
     picker.replaceChildren(h("span", { class: "grow", text: `Save to ${vault?.name ?? ""}` }), icon("chevron.updown", 14));
@@ -85,54 +112,133 @@ function saveBody(view: PromptView): HTMLElement {
   return h(
     "form",
     {
-      class: "inpage__body",
+      class: "inpage__state",
       novalidate: true,
       onsubmit: async (event: SubmitEvent) => {
         event.preventDefault();
         savedTitle = name.value.trim() || view.host;
-        await ask({ kind: "prompt:save", token, title: savedTitle, vault: vault?.id ?? "" });
+        await act({ kind: "prompt:save", token, title: savedTitle, username: username.value, vault: vault?.id ?? "" });
       },
     },
-    h("div", { class: "field" }, h("label", { class: "field__label", for: "name", text: "Name" }), name),
     h(
-      "dl",
-      { class: "fields" },
-      view.username && plainRow("Username", view.username),
-      secretRow("Password", view.password),
-      plainRow("Website", view.host),
+      "div",
+      { class: "inpage__body" },
+      h("div", { class: "field" }, h("label", { class: "field__label", for: "name", text: "Name" }), name),
+      h(
+        "div",
+        { class: "field" },
+        h("label", { class: "field__label", for: "username", text: "Username or email" }),
+        username,
+        !view.username &&
+          h("p", {
+            class: "field__hint t-label",
+            id: "username-hint",
+            text: "Obsidian only reads a username you type or paste on the page. Add it here to save it.",
+          }),
+      ),
+      h("dl", { class: "fields" }, secretRow("Password", view.password), plainRow("Website", view.host)),
+      view.vaults.length > 1 && picker,
     ),
-    view.vaults.length > 1 && picker,
     actions(h("button", { type: "submit", class: "btn btn--primary", text: "Save" })),
   );
 }
 
 function updateBody(view: PromptView): HTMLElement {
+  let choice: number | null = null;
+  const submit = h("button", {
+    type: "submit",
+    class: "btn btn--primary",
+    text: "Update",
+    "aria-disabled": view.choices.length > 0 ? "true" : null,
+    "aria-describedby": view.choices.length > 0 ? "choice" : null,
+  });
+  const picker =
+    view.choices.length > 0 &&
+    h(
+      "fieldset",
+      { class: "stack stack--4" },
+      h("legend", { class: "field__label", id: "choice", text: "Choose the login to update" }),
+      view.choices.map((login, index) =>
+        h(
+          "label",
+          { class: "option" },
+          h("input", {
+            class: "radio",
+            type: "radio",
+            name: "choice",
+            onchange: () => {
+              choice = index;
+              submit.removeAttribute("aria-disabled");
+              submit.removeAttribute("aria-describedby");
+            },
+          }),
+          h(
+            "span",
+            { class: "stack stack--2" },
+            h("span", { text: login.title }),
+            h("span", { class: "t-label c-secondary ident", text: login.username ?? "" }),
+          ),
+        ),
+      ),
+    );
   return h(
     "form",
     {
-      class: "inpage__body",
+      class: "inpage__state",
       novalidate: true,
       onsubmit: async (event: SubmitEvent) => {
         event.preventDefault();
-        await ask({ kind: "prompt:update", token });
+        if (choiceMissing(view.choices.length, choice)) {
+          const first = root.querySelector<HTMLInputElement>("input[type=radio]");
+          if (first) {
+            first.setAttribute("data-asked", "");
+            first.addEventListener("blur", () => first.removeAttribute("data-asked"), { once: true });
+            first.focus();
+          }
+          return;
+        }
+        await act({ kind: "prompt:update", token, choice });
       },
     },
-    h("p", null, "The password you just used on ", h("strong", { class: "ident", text: view.host }), " is different from the saved one."),
-    view.item &&
+    h(
+      "div",
+      { class: "inpage__body" },
       h(
-        "div",
-        { class: "row row--two" },
-        tile(view.item.title),
-        h(
-          "span",
-          { class: "row__body" },
-          h("span", { class: "row__title", text: view.item.title }),
-          h("span", { class: "row__sub ident", text: view.item.username ?? "" }),
-        ),
+        "p",
+        null,
+        PASSWORD_USED_ON,
+        h("strong", { class: "ident", text: view.host }),
+        view.choices.length ? DIFFERENT_FROM_EACH_LOGIN : " is different from the saved one.",
       ),
-    h("dl", { class: "fields" }, secretRow("New password", view.password)),
-    h("p", { class: "c-secondary t-label", text: "The current password moves to this item's history." }),
-    actions(h("button", { type: "submit", class: "btn btn--primary", text: "Update" })),
+      picker,
+      view.item &&
+        h(
+          "div",
+          { class: "row row--two" },
+          tile(view.item.title),
+          h(
+            "span",
+            { class: "row__body" },
+            h("span", { class: "row__title", text: view.item.title }),
+            h("span", { class: "row__sub ident", text: view.item.username ?? "" }),
+          ),
+        ),
+      h(
+        "p",
+        { class: "t-label" },
+        h("button", {
+          type: "button",
+          class: "link-btn",
+          text: "Save as a new login instead",
+          onclick: (event: MouseEvent) => {
+            if (event.isTrusted) void act({ kind: "prompt:as-new", token });
+          },
+        }),
+      ),
+      h("dl", { class: "fields" }, secretRow("New password", view.password)),
+      h("p", { class: "c-secondary t-label", text: "The current password moves to this item's history." }),
+    ),
+    actions(submit),
   );
 }
 
@@ -143,38 +249,65 @@ function savedBody(view: PromptView): HTMLElement {
       : [h("strong", { text: savedTitle || view.host }), view.savedTo ? ` saved to ${view.savedTo}.` : " saved."];
   return h(
     "div",
-    { class: "inpage__body", role: "status" },
-    h("p", null, text),
+    { class: "inpage__state" },
+    h(
+      "div",
+      { class: "inpage__body" },
+      h("p", { role: "status" }, text),
+      view.canOpen &&
+        h(
+          "p",
+          null,
+          h("button", { type: "button", class: "link-btn", text: "Open item", onclick: () => act({ kind: "prompt:open", token }) }),
+        ),
+    ),
     h(
       "div",
       { class: "inpage__actions" },
-      h("button", { type: "button", class: "btn", text: "Undo", onclick: () => ask({ kind: "prompt:undo", token }) }),
-      view.canOpen && h("button", { type: "button", class: "btn", text: "Open item", onclick: () => ask({ kind: "prompt:open", token }) }),
+      h("button", { type: "button", class: "btn", text: "Undo", onclick: () => act({ kind: "prompt:undo", token }) }),
+      h("button", { type: "button", class: "btn", text: "Close", onclick: dismiss }),
     ),
+  );
+}
+
+function knownBody(view: PromptView): HTMLElement {
+  return h(
+    "div",
+    { class: "inpage__state" },
+    h(
+      "div",
+      { class: "inpage__body", role: "status" },
+      h("p", null, h("strong", { text: view.item?.title ?? view.host }), " is already saved with this password. Nothing was changed."),
+    ),
+    actions(null, "Close"),
   );
 }
 
 function neverBody(view: PromptView): HTMLElement {
   return h(
     "div",
-    { class: "inpage__body", role: "status" },
+    { class: "inpage__state" },
     h(
-      "p",
-      null,
-      "Obsidian will not offer to save or update logins on ",
-      h("strong", { class: "ident", text: view.site }),
-      ". Filling saved logins there still works.",
+      "div",
+      { class: "inpage__body", role: "status" },
+      h(
+        "p",
+        null,
+        "Obsidian will not offer to save or update logins on ",
+        h("strong", { class: "ident", text: view.site }),
+        ". Filling saved logins there still works.",
+      ),
+      h("p", {
+        class: "c-secondary t-label",
+        text: "The login you just used was not saved. To be asked again later, open Settings and look under Saving logins.",
+      }),
     ),
     h(
       "div",
       { class: "inpage__actions" },
-      h("button", { type: "button", class: "btn", text: "Undo", onclick: () => ask({ kind: "prompt:ask-again", token }) }),
+      h("button", { type: "button", class: "btn", text: "Undo", onclick: () => act({ kind: "prompt:ask-again", token }) }),
       h("button", { type: "button", class: "btn", text: "Close", onclick: dismiss }),
     ),
-    h("p", {
-      class: "c-secondary t-label",
-      text: "The login you just used was not saved. To be asked again later, open Settings and look under Saving logins.",
-    }),
   );
 }
 
@@ -199,7 +332,7 @@ function moreButton(view: PromptView): HTMLElement {
           label: `Never ask on ${view.site}`,
           hint: "Stops save and update prompts on this site",
           leading: icon("action.mute"),
-          onSelect: () => void ask({ kind: "prompt:never", token }),
+          onSelect: () => void act({ kind: "prompt:never", token }),
         },
         { label: "Saving settings", leading: icon("nav.settings"), onSelect: () => void ask({ kind: "prompt:settings" }) },
       ],
@@ -222,37 +355,45 @@ function lockedBody(view: PromptView): HTMLElement {
   countdown = setInterval(tick, 1000);
   return h(
     "div",
-    { class: "inpage__body" },
+    { class: "inpage__state" },
     h(
-      "p",
-      null,
-      "Obsidian is locked. Unlock it to save the login you just used on ",
-      h("strong", { class: "ident", text: view.host }),
-      ".",
+      "div",
+      { class: "inpage__body" },
+      h(
+        "p",
+        null,
+        "Obsidian is locked. Unlock it to check the login you just used on ",
+        h("strong", { class: "ident", text: view.host }),
+        ". Nothing is saved until you confirm here.",
+      ),
+      h(
+        "p",
+        { class: "c-secondary t-label" },
+        "Until you unlock, the login is held in memory only, for ",
+        timer,
+        " more. It is dropped if you close the popup. Unlocking happens in the toolbar popup, never inside a page you are visiting.",
+      ),
     ),
     actions(h("button", { type: "button", class: "btn btn--primary", onclick: openPopup }, icon("action.unlock"), "Unlock to save")),
-    h(
-      "p",
-      { class: "c-secondary t-label" },
-      "Until you unlock, the login is held in memory only, for ",
-      timer,
-      " more. It is dropped if you close the popup. Unlocking happens in the toolbar popup, never inside a page you are visiting.",
-    ),
   );
 }
 
 function expiredBody(view: PromptView): HTMLElement {
   return h(
     "div",
-    { class: "inpage__body", role: "status" },
+    { class: "inpage__state" },
     h(
-      "p",
-      null,
-      "The login you used on ",
-      h("strong", { class: "ident", text: view.host }),
-      " was not saved. Obsidian held it in memory for 5 minutes while locked and has dropped it.",
+      "div",
+      { class: "inpage__body", role: "status" },
+      h(
+        "p",
+        null,
+        "The login you used on ",
+        h("strong", { class: "ident", text: view.host }),
+        " was not saved. Obsidian held it in memory for 5 minutes while locked and has dropped it.",
+      ),
+      h("p", { class: "c-secondary t-label", text: "Sign in to the site again while Obsidian is unlocked to get this prompt back." }),
     ),
-    h("p", { class: "c-secondary t-label", text: "Sign in to the site again while Obsidian is unlocked to get this prompt back." }),
     actions(null, "Close"),
   );
 }
@@ -264,6 +405,7 @@ async function render(): Promise<void> {
   const body = {
     save: saveBody,
     update: updateBody,
+    known: knownBody,
     saved: savedBody,
     updated: savedBody,
     never: neverBody,
@@ -286,7 +428,7 @@ async function render(): Promise<void> {
     body,
   );
   root.setAttribute("aria-labelledby", "title");
-  if (shown && shown !== view.state) root.querySelector<HTMLElement>("#title")?.focus();
+  if (shown && shown !== view.state && (shown !== "locked" || document.hasFocus())) root.querySelector<HTMLElement>("#title")?.focus();
   shown = view.state;
 }
 
@@ -297,5 +439,4 @@ port.onMessage.addListener((message: { kind: string }) => {
 window.addEventListener("keydown", (event) => {
   if (event.key === "Escape" && !document.querySelector(":popover-open")) void dismiss();
 });
-reportHeight();
 void render();

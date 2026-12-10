@@ -16,7 +16,7 @@ use obsidian_keys::{ItemRecord, WrappedItemKey};
 const PENDING_ROTATION_VERSION: u64 = 1;
 const CARRIED_EPOCH_VERSION: u64 = 1;
 const MAX_PENDING_ROTATION_LEN: usize = 24 * 1024 * 1024;
-const MAX_CARRIED_EPOCH_LEN: usize = 4 * 1024;
+const MAX_CARRIED_EPOCH_LEN: usize = 8 * 1024;
 const SEALED_LEN: usize = 2 * KEY_LEN + TAG_LEN;
 const CREDENTIAL_SLOTS: [&str; 3] = [ROOT_KEY_SLOT, PASSWORD_SLOT, DEVICE_SLOT];
 
@@ -38,6 +38,7 @@ pub struct PendingEpoch {
     account_recovery: Option<Vec<u8>>,
     sign_in: Option<Vec<u8>>,
     vaults: Vec<StagedVault>,
+    pending_recovery: Option<Vec<u8>>,
 }
 
 impl PendingEpoch {
@@ -80,6 +81,24 @@ impl PendingEpoch {
     pub fn vaults(&self) -> &[StagedVault] {
         &self.vaults
     }
+
+    pub fn superseded_in(&self, state: &SyncState) -> Result<bool, VaultError> {
+        let slot =
+            usize::try_from(next_position(self.after)?).map_err(|_| VaultError::Malformed)?;
+        if let Some(entry) = state.registry_entries().get(slot) {
+            return Ok(self.entries.first() != Some(entry));
+        }
+        for staged in &self.vaults {
+            let seq = Commit::from_cbor(&staged.commit)?.header().seq;
+            if state
+                .vault_head(staged.vault)
+                .is_some_and(|(head, _, _)| head >= seq)
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
 }
 
 struct OpenedEpoch {
@@ -93,6 +112,7 @@ pub(crate) struct Artifacts {
     pub(crate) recovery: Option<Vec<u8>>,
     pub(crate) sign_in: Option<Vec<u8>>,
     pub(crate) vaults: Vec<StagedVault>,
+    pub(crate) pending_recovery: Option<Vec<u8>>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -112,6 +132,8 @@ pub(crate) struct WirePendingRotation {
     sign_in: Option<ByteBuf>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     recovery: Option<ByteBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pending_recovery: Option<ByteBuf>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -186,7 +208,7 @@ pub(crate) fn seal_pending_rotation(
             })
             .collect(),
         nonce: ByteArray::new(*nonce.as_bytes()),
-        suite: Suite::One.id(),
+        suite: Suite::Two.id(),
         vaults: artifacts
             .vaults
             .iter()
@@ -221,6 +243,7 @@ pub(crate) fn seal_pending_rotation(
             .collect(),
         sign_in: artifacts.sign_in.clone().map(ByteBuf::from),
         recovery: artifacts.recovery.clone().map(ByteBuf::from),
+        pending_recovery: artifacts.pending_recovery.clone().map(ByteBuf::from),
     }))
 }
 
@@ -265,6 +288,7 @@ fn decode_pending_rotation(
         recovery: wire.recovery.as_ref().map(|blob| blob.to_vec()),
         sign_in: wire.sign_in.as_ref().map(|blob| blob.to_vec()),
         vaults,
+        pending_recovery: wire.pending_recovery.as_ref().map(|key| key.to_vec()),
     };
     let device = DeviceId(wire.device.into_array());
     Ok((wire, artifacts, device))
@@ -381,17 +405,25 @@ impl VaultStore {
         revoke: Option<DeviceId>,
     ) -> Result<(), VaultError> {
         self.require_synced(state)?;
+        if revoke.is_some() && matches!(rotation.recovery, RotationRecovery::Replace(_)) {
+            return Err(VaultError::InvalidField);
+        }
         let replacement = match rotation.recovery {
             RotationRecovery::Replace(recovery_key) => Some(recovery_key),
             RotationRecovery::Entered(recovery_key) => {
                 self.check_entered(recovery_key)?;
                 None
             }
-            RotationRecovery::None if self.registry.recovery().is_some() => {
+            RotationRecovery::None if revoke.is_none() && self.registry.recovery().is_some() => {
                 return Err(VaultError::CredentialRequired);
             }
             RotationRecovery::None => None,
         };
+        let generated = match (revoke, replacement) {
+            (Some(_), None) => Some(RecoveryKey::generate()?),
+            _ => None,
+        };
+        let replacement = replacement.or(generated.as_ref());
         if revoke
             .is_some_and(|device| device == self.device || self.registry.active(device).is_none())
         {
@@ -407,6 +439,10 @@ impl VaultStore {
         let staged = self.stage_epoch(&seals, epoch, &revoked, replacement);
         let _ = self.connection.execute_batch("ROLLBACK");
         let (state, mut artifacts) = staged?;
+        if let (Some(_), Some(recovery_key)) = (revoke, replacement) {
+            artifacts.pending_recovery =
+                Some(sealed_pending_recovery(&state.user_key, recovery_key)?);
+        }
         if sign_in.is_some() {
             let mut registry = state.registry.clone();
             let identity = Identity::generate()?;
@@ -456,7 +492,7 @@ impl VaultStore {
         self.apply(changes)
     }
 
-    fn stage_epoch(
+    pub(super) fn stage_epoch(
         &self,
         seals: &super::rotation::RotationSeals<'_>,
         epoch: u64,
@@ -540,6 +576,7 @@ impl VaultStore {
                 recovery,
                 sign_in: None,
                 vaults,
+                pending_recovery: None,
             },
         ))
     }
@@ -599,6 +636,7 @@ impl VaultStore {
                 account_recovery,
                 sign_in: artifacts.sign_in,
                 vaults: artifacts.vaults,
+                pending_recovery: artifacts.pending_recovery,
             },
         }))
     }
@@ -652,25 +690,35 @@ impl VaultStore {
         Ok(true)
     }
 
-    pub fn holds_own_commit(
+    pub fn own_commit_with_counter(
         &self,
         vault: VaultId,
-        seq: u64,
-        hash: Hash,
+        after: u64,
         counter: u64,
-    ) -> Result<bool, VaultError> {
-        let Some(bytes) = db::commit_at(&self.connection, vault, seq)? else {
-            return Ok(false);
+    ) -> Result<Option<(u64, Hash)>, VaultError> {
+        let Some(state) = self.vaults.get(&vault) else {
+            return Ok(None);
         };
-        let commit = Commit::from_cbor(&bytes)?;
-        Ok(commit.hash() == hash
-            && commit
-                .header()
-                .counters
-                .get(&self.device)
-                .copied()
-                .unwrap_or(0)
-                == counter)
+        for seq in after.saturating_add(1)..=state.head.header().seq {
+            let Some(bytes) = db::commit_at(&self.connection, vault, seq)? else {
+                return Ok(None);
+            };
+            let commit = Commit::from_cbor(&bytes)?;
+            let header = commit.header();
+            if header.device == self.device && header.counters.get(&self.device) == Some(&counter) {
+                return Ok(Some((seq, commit.hash())));
+            }
+        }
+        Ok(None)
+    }
+
+    pub fn revocation_unfinished(&self) -> Result<bool, VaultError> {
+        if db::slot(&self.connection, PENDING_REVOKE_SLOT)?.is_some() {
+            return Ok(true);
+        }
+        Ok(self
+            .pending_linked_epoch()?
+            .is_some_and(|pending| pending.pending_recovery.is_some()))
     }
 
     pub fn pending_linked_epoch(&self) -> Result<Option<PendingEpoch>, VaultError> {
@@ -731,21 +779,38 @@ impl VaultStore {
         }
         self.reseal_outboxes(&next)?;
         let heads = self.write_rekeys(connection, &registry, &next, &pending.vaults)?;
-        let public = keyring.recovery.map(|recovery| recovery.seal);
-        let displayed = self.recovery_displayed || public != self.recovery_public;
+        let public = keyring
+            .recovery
+            .as_ref()
+            .map(|recovery| recovery.seal.clone());
+        let displayed = pending.pending_recovery.is_none()
+            && (self.recovery_displayed || public != self.recovery_public);
+        let kept = match public == self.recovery_public {
+            true => self.pending_recovery_key()?,
+            false => None,
+        };
         let recovery = EpochRecovery {
             blob: pending.recovery,
             displayed,
-            public,
+            public: public.clone(),
             backup_auth: keyring.backup_auth(),
         };
         self.write_epoch_slots(seals, &fresh, (&next, epoch), recovery)?;
+        match (&pending.pending_recovery, kept) {
+            (Some(sealed), _) => db::put_slot(connection, RECOVERY_PENDING_SLOT, sealed)?,
+            (None, Some(kept)) => db::put_slot(
+                connection,
+                RECOVERY_PENDING_SLOT,
+                &sealed_pending_recovery(&next, &kept)?,
+            )?,
+            (None, None) => {}
+        }
         db::delete_slot(connection, ROTATION_BLOBS_SLOT)?;
         db::delete_slot(connection, PENDING_ROTATION_SLOT)?;
         db::delete_slot(connection, CARRIED_EPOCH_SLOT)?;
         let mut state = self.account.clone();
         state.generation = next_position(state.generation)?;
-        state.registry = registry.head();
+        state.pin_registry(&registry);
         state.epoch = epoch;
         state.adopt_server(&registry);
         state.vaults.extend(heads);
@@ -895,7 +960,10 @@ impl VaultStore {
             db::put_outbox(connection, vault, nonce.as_bytes(), &sealed)?;
         }
         let wrapping = user_key.derive(Purpose::KeyWrap);
-        let public = keyring.recovery.map(|recovery| recovery.seal);
+        let public = keyring
+            .recovery
+            .as_ref()
+            .map(|recovery| recovery.seal.clone());
         let replaced = public != self.recovery_public;
         match (recovery, public, keyring.backup_auth()) {
             (Some(blob), Some(public), Some(auth)) => {
@@ -906,7 +974,7 @@ impl VaultStore {
                     &WrappedKey::seal_bytes(
                         &wrapping,
                         &WrapContext::RecoveryPublicKey,
-                        &public.to_bytes(),
+                        &sha256(&public.to_bytes()),
                     )?
                     .to_cbor(),
                 )?;
@@ -922,7 +990,7 @@ impl VaultStore {
                         &WrappedKey::seal_bytes(
                             &wrapping,
                             &WrapContext::RecoveryKeyDisplayed,
-                            &public.to_bytes(),
+                            &sha256(&public.to_bytes()),
                         )?
                         .to_cbor(),
                     )?;
@@ -930,6 +998,14 @@ impl VaultStore {
             }
             (None, None, None) => {}
             _ => return Err(VaultError::Tampered),
+        }
+        match self.pending_recovery_key()? {
+            Some(pending) if !replaced => db::put_slot(
+                connection,
+                RECOVERY_PENDING_SLOT,
+                &sealed_pending_recovery(&user_key, &pending)?,
+            )?,
+            _ => db::delete_slot(connection, RECOVERY_PENDING_SLOT)?,
         }
         db::delete_slot(connection, ROTATION_BLOBS_SLOT)?;
         let mut old = match db::slot(connection, CARRIED_EPOCH_SLOT)? {
@@ -1215,6 +1291,7 @@ mod tests {
             recovery: Some(vec![0xc3; 8]),
             sign_in: Some(vec![0xe5; 8]),
             vaults: Vec::new(),
+            pending_recovery: None,
         }
     }
 
@@ -1234,7 +1311,7 @@ mod tests {
     fn render() -> Value {
         let artifacts = artifacts();
         json!({
-            "description": "Pending key rotation slot: deterministic CBOR {v, ct, own, blobs, epoch, nonce, suite, device, vaults, entries, sign_in?, recovery?}; ct is XChaCha20-Poly1305 of the rotating device's fresh signing seed || encryption (X25519) seed under HKDF-SHA-256(next user key, \"obsidian/v1/key-wrap\"); own is the next user key sealed to the device's current encryption key; blobs are {blob, device} rotation blobs for every other active device; vaults are {commit, records} rekey commits with every live record re-wrapped; aad is the deterministic CBOR map {v, kind: \"pending-rotation\", epoch, label: \"obsidian/v1/pending-rotation\", store, suite, device, account}. Local only; its parts are sent once in POST /v1/epochs",
+            "description": "Pending key rotation slot: deterministic CBOR {v, ct, own, blobs, epoch, nonce, suite, device, vaults, entries, sign_in?, recovery?}; ct is XChaCha20-Poly1305 of the rotating device's fresh signing seed || encryption (X-Wing) seed under HKDF-SHA-256(next user key, \"obsidian/v1/key-wrap\"); own is the next user key sealed to the device's current encryption key; blobs are {blob, device} rotation blobs for every other active device; vaults are {commit, records} rekey commits with every live record re-wrapped; aad is the deterministic CBOR map {v, kind: \"pending-rotation\", epoch, label: \"obsidian/v1/pending-rotation\", store, suite, device, account}. Local only; its parts are sent once in POST /v1/epochs",
             "confirmed_by": "aad and structure rebuilt by the standard library in spec/tools/check_vectors.py; ciphertext produced by the Rust core only",
             "user_key_hex": hex::encode([0x90u8; KEY_LEN]),
             "signing_public_hex": hex::encode(identity().signer.verifying_key().to_bytes()),

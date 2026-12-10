@@ -3,7 +3,9 @@ mod common;
 mod devices;
 mod epochs;
 mod linked;
+mod lost_replies;
 mod registry_changes;
+mod snapshot_limit;
 
 use std::path::PathBuf;
 
@@ -11,7 +13,7 @@ use axum::Router;
 use axum::body::Body;
 use axum::http::Request;
 use common::{
-    Account, CLIENT_IP, PUBLIC_URL, TestServer, config, enrol, log_in, postgres_url, sign_up,
+    Account, CLIENT_IP, PUBLIC_URL, TestServer, config, enrol, log_in, postgres_url, sign_up_as,
     sqlite_url, start, temp_dir,
 };
 use http_body_util::BodyExt;
@@ -46,10 +48,12 @@ fn credential() -> AccountCredential<'static> {
 const CANARY: &str = "canary-7f3a9c1e";
 
 type Tamper<'a> = Box<dyn FnMut(&HttpRequest, HttpResponse) -> HttpResponse + 'a>;
+type Intercept<'a> = Box<dyn FnMut(&HttpRequest) -> Option<HttpResponse> + 'a>;
 
 struct Wire<'a> {
     rt: &'a Runtime,
     app: Router,
+    intercept: Option<Intercept<'a>>,
     tamper: Option<Tamper<'a>>,
     log: Vec<(String, u16)>,
 }
@@ -61,6 +65,13 @@ impl Transport for Wire<'_> {
             .strip_prefix(PUBLIC_URL)
             .ok_or(SessionError::Unreachable)?
             .to_owned();
+        if let Some(answer) = self
+            .intercept
+            .as_mut()
+            .and_then(|intercept| intercept(&request))
+        {
+            return Ok(answer);
+        }
         let mut builder = Request::builder()
             .method(request.method.as_str())
             .uri(&path)
@@ -117,6 +128,7 @@ impl Harness {
         Session::new(Wire {
             rt: &self.rt,
             app: self.server.app.clone(),
+            intercept: None,
             tamper: None,
             log: Vec::new(),
         })
@@ -128,7 +140,13 @@ impl Harness {
     }
 
     fn owner(&self) -> Owner {
-        let account = self.rt.block_on(sign_up(&self.server, CLIENT_IP));
+        self.owner_as(None)
+    }
+
+    fn owner_as(&self, wanted: Option<obsidian_account::AccountId>) -> Owner {
+        let account = self
+            .rt
+            .block_on(sign_up_as(&self.server, CLIENT_IP, wanted));
         let login = self.rt.block_on(log_in(&self.server, &account, CLIENT_IP));
         let key = SigningKey::from_seed(SymmetricKey::generate().unwrap());
         let device = self
@@ -185,6 +203,17 @@ fn registered_device(
     let vault = store.personal_vault();
     store.create_folder(vault, "Shared folder", None).unwrap();
     prepare(&mut store);
+    register_store(h, session, owner, store, vault, dir)
+}
+
+fn register_store(
+    h: &Harness,
+    session: &mut Session<Wire<'_>>,
+    owner: &Owner,
+    mut store: VaultStore,
+    vault: VaultId,
+    dir: Dir,
+) -> Device {
     let info = session
         .send(HttpRequest {
             method: HttpMethod::Get,

@@ -38,10 +38,16 @@ pub async fn write(
         return Err(SyncFailure::rate_limited());
     }
     let request = EpochWriteRequest::from_cbor(&body)?;
+    let removal = RelayRegistry::removes(&request.entries)?;
+    state
+        .registry_cache
+        .warm(&state.db, principal.account)
+        .await?;
     let mut ledger = state.ledger().await?;
-    let entries =
-        db::registry_entries(&mut *ledger.tx, principal.account, None, usize::MAX).await?;
-    let mut registry = RelayRegistry::from_stored(&entries).map_err(|_| SyncFailure::internal())?;
+    let mut registry = state
+        .registry_cache
+        .current(&mut ledger.tx, principal.account)
+        .await?;
     let before = registry.head();
     let heads = db::vault_heads(&mut *ledger.tx, principal.account).await?;
     let pins: Vec<&[u8]> = heads.iter().map(|head| head.commit.as_slice()).collect();
@@ -136,13 +142,24 @@ pub async fn write(
         delta += int(added) - int(removed);
         accepted.push(write);
     }
+    delta += int(db::append_entries(
+        &mut ledger.tx,
+        principal.account,
+        before.0 + 1,
+        &request.entries,
+        removal,
+    )
+    .await?);
     if !db::charge(&mut *ledger.tx, principal.account, delta).await? {
         return Err(SyncFailure::quota_exceeded());
     }
-    for (seq, entry) in (before.0 + 1..).zip(&request.entries) {
-        db::insert_entry(&mut *ledger.tx, principal.account, seq, entry).await?;
-    }
-    db::set_registry_head(&mut *ledger.tx, principal.account, registry.head()).await?;
+    db::set_registry_state(
+        &mut *ledger.tx,
+        principal.account,
+        registry.head(),
+        registry.recovery(),
+    )
+    .await?;
     for device in registry.devices() {
         db::upsert_device(&mut *ledger.tx, principal.account, &device).await?;
     }
@@ -209,6 +226,7 @@ pub async fn write(
         .await?;
     let receipt = sign_for(&state, &principal, registry.head(), &heads)?;
     ledger.commit().await?;
+    state.registry_cache.store(principal.account, &registry);
     let body = EpochWriteResponse { receipt }.to_cbor()?;
     Ok(cbor(StatusCode::OK, body))
 }

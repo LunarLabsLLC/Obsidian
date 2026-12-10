@@ -1,5 +1,5 @@
 import { type FormEvent, useEffect, useRef, useState } from 'react';
-import { api, errorCode, errorText, type Kit } from '../api';
+import { api, errorCode, errorText, groupAccountId, type Kit } from '../api';
 import { FieldError, RevealInput } from '../kit/controls';
 import { announce, openDialog } from '../kit/overlay';
 import { ThemePicker } from '../kit/theme';
@@ -88,11 +88,11 @@ function Account({ onCreated, onSignIn }: { onCreated: (kit: Kit) => void; onSig
         ? ''
         : `This password is rated ${strengthWord(rated.score)}. Make it longer or add another unrelated word until it is rated Good.`;
     const mismatch = password !== repeat;
-    const half = Boolean(server.trim()) !== Boolean(email.trim());
+    const half = Boolean(email.trim()) && !server.trim();
     setPolicy(weak);
     setDiffer(mismatch);
     setPair(half);
-    const first = half ? (server.trim() ? emailRef : serverRef) : weak ? passwordRef : mismatch ? repeatRef : null;
+    const first = half ? serverRef : weak ? passwordRef : mismatch ? repeatRef : null;
     if (first) return first.current?.focus();
     setBusy(true);
     setFailure('');
@@ -132,13 +132,12 @@ function Account({ onCreated, onSignIn }: { onCreated: (kit: Kit) => void; onSig
           onChange={event => setServer(event.target.value)}
         />
         <p className="field__hint">
-          The Obsidian server that stores your encrypted vault. Leave it and the email empty to keep the vault on this
-          device only.
+          The Obsidian server that stores your encrypted vault. Leave it empty to keep the vault on this device only.
         </p>
       </div>
       <div className="field">
         <label className="field__label" htmlFor="email">
-          Email
+          Contact email (optional)
         </label>
         <input
           ref={emailRef}
@@ -148,10 +147,17 @@ function Account({ onCreated, onSignIn }: { onCreated: (kit: Kit) => void; onSig
           type="email"
           autoComplete="off"
           spellCheck={false}
+          aria-describedby="email-hint email-error"
           value={email}
           onChange={event => setEmail(event.target.value)}
         />
-        {pair && <FieldError>Enter both a server address and an email, or leave both empty.</FieldError>}
+        <p className="field__hint" id="email-hint">
+          Used only to warn you if someone starts recovering your account. It is not verified, and you do not sign in
+          with it.
+        </p>
+        {pair && (
+          <FieldError id="email-error">A contact email needs a server address. Add one, or clear the email.</FieldError>
+        )}
       </div>
       <div className="field">
         <label className="field__label" htmlFor="new-password">
@@ -231,13 +237,23 @@ function KitSheet({ kit, print }: { kit: Kit; print?: boolean }) {
       </div>
       <dl>
         <div>
-          <dt>Account</dt>
-          <dd className="ident">{kit.email ?? 'This device only'}</dd>
+          <dt>Account ID</dt>
+          <dd className="key key--id">
+            {groupAccountId(kit.account).map((group, index) => (
+              <span key={`a${index}`}>{group}</span>
+            ))}
+          </dd>
         </div>
         {kit.server && (
           <div>
             <dt>Server</dt>
             <dd className="ident">{kit.server}</dd>
+          </div>
+        )}
+        {kit.email && (
+          <div>
+            <dt>Contact email</dt>
+            <dd className="ident">{kit.email}</dd>
           </div>
         )}
         <div>
@@ -262,6 +278,13 @@ function KitSheet({ kit, print }: { kit: Kit; print?: boolean }) {
   );
 }
 
+export function resumeLine(created: number | null) {
+  const made = created
+    ? ` on ${new Date(created * 1000).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' })}`
+    : '';
+  return `These are the same keys that were made when you created the account${made}.`;
+}
+
 function KitStep({
   kit,
   saved,
@@ -272,7 +295,7 @@ function KitStep({
   kit: Kit;
   saved: string;
   onSaved: (how: string) => void;
-  onBack: () => void;
+  onBack: (() => void) | null;
   onNext: () => void;
 }) {
   const [missing, setMissing] = useState(false);
@@ -284,13 +307,28 @@ function KitStep({
   return (
     <div className="flow__col flow__col--split">
       <div className="stack stack--24">
+        {!onBack && (
+          <div className="banner status--neutral" role="note">
+            <Icon name="state.pending" />
+            <span>
+              <strong>Obsidian locked before this kit was saved.</strong> {resumeLine(kit.created)}
+            </span>
+          </div>
+        )}
         <div className="flow__head">
           <h1 className="t-display" tabIndex={-1}>
             Save your recovery kit
           </h1>
-          <p>The kit holds two keys made on this device. The server never receives either of them.</p>
+          <p>The kit holds your Account ID and two keys made on this device. The server never receives either key.</p>
         </div>
         <ul className="def-list">
+          <li>
+            <Icon name="field.username" />
+            <div>
+              <strong>Account ID</strong>
+              <span>Names your account when you sign in on a new device. There is no sign-in by email.</span>
+            </div>
+          </li>
           <li>
             <Icon name="item.passkey" />
             <div>
@@ -350,9 +388,11 @@ function KitStep({
           {failure && <FieldError>{failure}</FieldError>}
         </div>
         <div className="cluster">
-          <button type="button" className="btn" onClick={onBack}>
-            Back
-          </button>
+          {onBack && (
+            <button type="button" className="btn" onClick={onBack}>
+              Back
+            </button>
+          )}
           <button
             type="button"
             className={saved ? 'btn btn--primary' : 'btn'}
@@ -361,6 +401,12 @@ function KitStep({
             I saved it, continue
           </button>
         </div>
+        {!onBack && (
+          <p className="c-secondary">
+            These keys stay on this device until you confirm you saved them. This screen comes back each time you
+            unlock.
+          </p>
+        )}
       </div>
       <KitSheet kit={kit} />
       <KitSheet kit={kit} print />
@@ -474,9 +520,17 @@ function Confirm({ kit, onBack, onConfirmed }: { kit: Kit; onBack: () => void; o
   );
 }
 
-export function Onboarding({ onSignIn, onDone }: { onSignIn: () => void; onDone: () => void }) {
-  const [step, setStep] = useState<Step>('account');
-  const [kit, setKit] = useState<Kit | null>(null);
+export function Onboarding({
+  resume,
+  onSignIn,
+  onDone
+}: {
+  resume?: Kit | null;
+  onSignIn: () => void;
+  onDone: () => void;
+}) {
+  const [step, setStep] = useState<Step>(resume ? 'kit' : 'account');
+  const [kit, setKit] = useState<Kit | null>(resume ?? null);
   const [saved, setSaved] = useState('');
   const main = useRef<HTMLElement>(null);
   const startOver = async () => {
@@ -537,7 +591,13 @@ export function Onboarding({ onSignIn, onDone }: { onSignIn: () => void; onDone:
           />
         )}
         {step === 'kit' && kit && (
-          <KitStep kit={kit} saved={saved} onSaved={setSaved} onBack={leaveKit} onNext={() => setStep('confirm')} />
+          <KitStep
+            kit={kit}
+            saved={saved}
+            onSaved={setSaved}
+            onBack={resume ? null : leaveKit}
+            onNext={() => setStep('confirm')}
+          />
         )}
         {step === 'confirm' && kit && (
           <Confirm

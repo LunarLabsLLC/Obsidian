@@ -3,18 +3,20 @@ import { api, type Detail, errorText, type FieldInput, type VaultView } from '..
 import { Field, FieldError, Generator, RevealInput } from '../kit/controls';
 import { announce, openMenu, openPopover } from '../kit/overlay';
 import { Icon, MASK, Strength, Tile } from '../kit/visual';
-import { CUSTOM_KINDS, fieldLabel, isTemplateField, lowerType, typeOf } from './model';
+import { CUSTOM_KINDS, editedValue, fieldLabel, isTemplateField, lowerType, openedFrom, typeOf } from './model';
 import { VaultTile } from './VaultTile';
 
 interface Value {
   kind: string;
   value: string | null;
+  opened: string | null;
   concealed: boolean;
 }
 
 interface Custom extends Value {
   key: number;
   name: string;
+  previousName: string | null;
 }
 
 export type FormMode = { kind: 'new'; type: string; vault: string } | { kind: 'edit'; detail: Detail };
@@ -121,13 +123,10 @@ export function ItemForm({
     const initial: Record<string, Value> = {};
     for (const [name, fieldKind] of type.fields) {
       const existing = detail?.fields.find(field => field.name === name);
+      const value = existing ? (existing.concealed ? null : (existing.value ?? '')) : '';
       initial[name] = existing
-        ? {
-            kind: existing.kind,
-            value: existing.concealed ? null : (existing.value ?? ''),
-            concealed: existing.concealed
-          }
-        : { kind: fieldKind, value: '', concealed: CONCEALED.has(fieldKind) };
+        ? { kind: existing.kind, value, opened: value, concealed: existing.concealed }
+        : { kind: fieldKind, value, opened: value, concealed: CONCEALED.has(fieldKind) };
     }
     return initial;
   });
@@ -137,8 +136,10 @@ export function ItemForm({
       .map(field => ({
         key: ++customSeq,
         name: field.name,
+        previousName: field.name,
         kind: field.kind,
         value: field.concealed ? null : (field.value ?? ''),
+        opened: field.concealed ? null : (field.value ?? ''),
         concealed: field.concealed
       }))
   );
@@ -181,7 +182,7 @@ export function ItemForm({
     if (!detail) return true;
     try {
       const value = await api.reveal(detail.handle, name);
-      setValues(current => ({ ...current, [name]: { ...current[name], value } }));
+      setValues(current => ({ ...current, [name]: { ...current[name], value, opened: value } }));
       return true;
     } catch {
       return false;
@@ -191,8 +192,8 @@ export function ItemForm({
   const revealCustom = (row: Custom) => async () => {
     if (!detail) return true;
     try {
-      const value = await api.reveal(detail.handle, row.name);
-      setCustom(current => current.map(entry => (entry.key === row.key ? { ...entry, value } : entry)));
+      const value = await api.reveal(detail.handle, row.previousName ?? row.name);
+      setCustom(current => current.map(entry => (entry.key === row.key ? { ...entry, value, opened: value } : entry)));
       return true;
     } catch {
       return false;
@@ -206,13 +207,23 @@ export function ItemForm({
       setTitleError(true);
       return titleRef.current?.focus();
     }
+    const sent = (entry: Value) => (detail ? editedValue(entry.value, entry.opened) : entry.value);
     const fields: FieldInput[] = Object.entries(values).map(([name, entry]) => ({
       name,
       kind: entry.kind,
-      value: entry.value
+      value: sent(entry)
     }));
     for (const row of custom) {
-      if (row.name.trim()) fields.push({ name: row.name.trim(), kind: row.kind, value: row.value });
+      if (row.name.trim()) {
+        const name = row.name.trim();
+        const value = sent(row);
+        fields.push({
+          name,
+          kind: row.kind,
+          value,
+          previousName: value === null && row.previousName !== name ? row.previousName : null
+        });
+      }
     }
     const listed = new Set(fields.map(field => field.name));
     for (const field of detail?.fields ?? []) {
@@ -222,7 +233,14 @@ export function ItemForm({
     setBusy(true);
     setFailure('');
     try {
-      const handle = await api.saveItem({ handle: detail?.handle ?? null, vault, kind, title: title.trim(), fields });
+      const handle = await api.saveItem({
+        handle: detail?.handle ?? null,
+        vault,
+        kind,
+        title: title.trim(),
+        fields,
+        opened: detail ? openedFrom(detail) : null
+      });
       onDirty(false);
       announce(`${type.label} saved`);
       onSaved(handle);
@@ -496,7 +514,15 @@ export function ItemForm({
                         onSelect: () => {
                           setCustom(current => [
                             ...current,
-                            { key: ++customSeq, name: '', kind: id, value: '', concealed: id === 'hidden' }
+                            {
+                              key: ++customSeq,
+                              name: '',
+                              previousName: null,
+                              kind: id,
+                              value: '',
+                              opened: null,
+                              concealed: id === 'hidden'
+                            }
                           ]);
                           onDirty(true);
                         }

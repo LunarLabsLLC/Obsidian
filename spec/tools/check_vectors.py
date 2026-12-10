@@ -11,6 +11,7 @@ VECTORS = SPEC / "vault"
 SYNC_VECTORS = SPEC / "sync"
 PAIRING_VERSION = 3
 ACCOUNT_VECTORS = SPEC / "account"
+XWING_ENC_LEN = 1120
 
 
 def head(major, value):
@@ -223,8 +224,11 @@ def check_registry():
             "prev": prev,
             "type": kind,
             "epoch": epoch,
+            "suite": 2,
             "signer": signer,
             "account": account,
+            "sig_alg": 1,
+            "min_suite": 2,
         })
         sigs = [unhex(signature) for signature in entry["signatures_hex"]]
         expect(f"registry: {name}: signature count", len(sigs), 2 if name in cosigned else 1)
@@ -255,7 +259,7 @@ def check_device_slots():
             slot = {"v": version["v"], "blob": blob, "kind": case["kind"]}
             expect(f"{label}: slot", encode(slot), unhex(case["slot_hex"]))
     store, device = bytes(range(0x5A, 0x6A)), bytes(range(0xD0, 0xE0))
-    context = {"v": 1, "kind": "device-slot", "label": "obsidian/v1/key-wrap", "store": store, "suite": 1, "device": device}
+    context = {"v": 1, "kind": "device-slot", "label": "obsidian/v1/key-wrap", "store": store, "suite": 2, "device": device}
     expect("device slot: identity context", encode(context), unhex(vectors["identity"]["context_hex"]))
 
 
@@ -277,7 +281,7 @@ def check_password_identity():
         "kind": "password-identity",
         "label": "obsidian/v1/password-identity",
         "store": unhex(vectors["store_id_hex"]),
-        "suite": 1,
+        "suite": 2,
         "device": unhex(vectors["device_id_hex"]),
     }
     expect("password identity: aad", encode(aad), unhex(vectors["aad_hex"]))
@@ -285,7 +289,7 @@ def check_password_identity():
     canonical("password identity: canonical slot", slot)
     fields = decode(slot)
     expect("password identity: fields", sorted(fields), ["ct", "nonce", "suite", "v"])
-    expect("password identity: version", (fields["v"], fields["suite"]), (1, 1))
+    expect("password identity: version", (fields["v"], fields["suite"]), (1, 2))
     expect("password identity: nonce", fields["nonce"], unhex(vectors["nonce_hex"]))
     expect("password identity: ciphertext length", len(fields["ct"]), 2 * 32 + 16)
 
@@ -298,7 +302,7 @@ def check_sign_in_identity():
         "kind": "sign-in-identity",
         "epoch": vectors["epoch"],
         "label": "obsidian/v1/sign-in-identity",
-        "suite": 1,
+        "suite": 2,
         "device": device,
         "account": account,
     }
@@ -307,7 +311,7 @@ def check_sign_in_identity():
     canonical("sign-in identity: canonical", sealed)
     fields = decode(sealed)
     expect("sign-in identity: fields", sorted(fields), ["account", "ct", "device", "epoch", "nonce", "suite", "v"])
-    expect("sign-in identity: version", (fields["v"], fields["suite"], fields["epoch"]), (1, 1, vectors["epoch"]))
+    expect("sign-in identity: version", (fields["v"], fields["suite"], fields["epoch"]), (1, 2, vectors["epoch"]))
     expect("sign-in identity: ids", (fields["device"], fields["account"]), (device, account))
     expect("sign-in identity: nonce", fields["nonce"], unhex(vectors["nonce_hex"]))
     expect("sign-in identity: ciphertext length", len(fields["ct"]), 2 * 32 + 16)
@@ -321,7 +325,7 @@ def check_pending_identity():
         "kind": "pending-identity",
         "label": "obsidian/v1/pending-identity",
         "store": unhex(vectors["store_id_hex"]),
-        "suite": 1,
+        "suite": 2,
         "device": device,
         "account": unhex(vectors["account_id_hex"]),
     }
@@ -330,7 +334,7 @@ def check_pending_identity():
     canonical("pending identity: canonical", sealed)
     fields = decode(sealed)
     expect("pending identity: fields", sorted(fields), ["ct", "device", "entries", "nonce", "suite", "v"])
-    expect("pending identity: version", (fields["v"], fields["suite"]), (1, 1))
+    expect("pending identity: version", (fields["v"], fields["suite"]), (1, 2))
     expect("pending identity: device", fields["device"], device)
     expect("pending identity: nonce", fields["nonce"], unhex(vectors["nonce_hex"]))
     expect("pending identity: entries", fields["entries"], [unhex(item) for item in vectors["entries_hex"]])
@@ -346,7 +350,7 @@ def check_pending_rotation():
         "epoch": vectors["epoch"],
         "label": "obsidian/v1/pending-rotation",
         "store": unhex(vectors["store_id_hex"]),
-        "suite": 1,
+        "suite": 2,
         "device": device,
         "account": unhex(vectors["account_id_hex"]),
     }
@@ -359,7 +363,7 @@ def check_pending_rotation():
         sorted(fields),
         sorted(["v", "ct", "own", "blobs", "epoch", "nonce", "suite", "device", "vaults", "entries", "sign_in", "recovery"]),
     )
-    expect("pending rotation: version", (fields["v"], fields["suite"], fields["epoch"]), (1, 1, vectors["epoch"]))
+    expect("pending rotation: version", (fields["v"], fields["suite"], fields["epoch"]), (1, 2, vectors["epoch"]))
     expect("pending rotation: device", fields["device"], device)
     expect("pending rotation: nonce", fields["nonce"], unhex(vectors["nonce_hex"]))
     expect("pending rotation: own blob", fields["own"], unhex(vectors["own_hex"]))
@@ -417,7 +421,8 @@ def check_commits():
             "records": {"count": 3, "digest": sha256(preimage)},
             "counters": [{"device": id, "counter": count} for id, count in counters],
             "registry": {"seq": registry[0], "hash": bytes([registry[1]] * 32)},
-            "min_suite": 1,
+            "min_suite": 2,
+            "sig_alg": 1,
         }
         built.update(extra)
         return encode(built)
@@ -459,7 +464,7 @@ def check_commits():
 
 
 def vault_key_binding(vault, account, epoch):
-    return {"v": 1, "epoch": epoch, "suite": 1, "vault": vault, "account": account, "user_epoch": epoch}
+    return {"v": 1, "epoch": epoch, "suite": 2, "vault": vault, "account": account, "user_epoch": epoch}
 
 
 def vault_key_aad(vault, account, epoch):
@@ -483,7 +488,7 @@ def check_key_wrap():
         "epoch": "epoch",
     }
     for case in vectors["cases"]:
-        aad = {"v": 1, "kind": case["context"], "label": "obsidian/v1/key-wrap", "suite": 1}
+        aad = {"v": 1, "kind": case["context"], "label": "obsidian/v1/key-wrap", "suite": 2}
         for name, field in fields.items():
             if name in case:
                 aad[field] = unhex(case[name]) if name.endswith("_hex") else case[name]
@@ -509,7 +514,7 @@ def check_recovery_blob():
     recovery_id = subkey(recovery_key, "obsidian/v1/recovery-id")
     expect("recovery blob: recovery id", recovery_id, unhex(vectors["recovery_id_hex"]))
     account = unhex(vectors["account_id_hex"])
-    aad = {"epoch": vectors["epoch"], "account": account, "recovery_id": recovery_id}
+    aad = {"v": 1, "epoch": vectors["epoch"], "suite": 2, "account": account, "recovery_id": recovery_id}
     expect("recovery blob: aad", encode(aad), unhex(vectors["aad_hex"]))
     expect("recovery blob: info", vectors["info"], "obsidian/v1/recovery-blob")
     blob = unhex(vectors["blob_hex"])
@@ -517,9 +522,9 @@ def check_recovery_blob():
     fields = decode(blob)
     expect("recovery blob: fields", sorted(fields), ["account", "ct", "enc", "epoch", "suite", "v"])
     expect("recovery blob: header", (fields["v"], fields["suite"], fields["epoch"], fields["account"]),
-           (1, 1, vectors["epoch"], account))
-    expect("recovery blob: lengths", (len(fields["enc"]), len(fields["ct"])), (32, 32 + 16))
-    rebuilt = {"v": 1, "ct": fields["ct"], "enc": fields["enc"], "epoch": vectors["epoch"], "suite": 1, "account": account}
+           (1, 2, vectors["epoch"], account))
+    expect("recovery blob: lengths", (len(fields["enc"]), len(fields["ct"])), (XWING_ENC_LEN, 32 + 16))
+    rebuilt = {"v": 1, "ct": fields["ct"], "enc": fields["enc"], "epoch": vectors["epoch"], "suite": 2, "account": account}
     expect("recovery blob: slot", encode(rebuilt), blob)
 
 
@@ -527,15 +532,15 @@ def check_rotation_blob():
     vectors = load("rotation-blob.json")
     account = unhex(vectors["account_id_hex"])
     device = unhex(vectors["device_id_hex"])
-    aad = {"epoch": vectors["epoch"], "device": device, "account": account}
+    aad = {"v": 1, "epoch": vectors["epoch"], "suite": 2, "device": device, "account": account}
     expect("rotation blob: aad", encode(aad), unhex(vectors["aad_hex"]))
     expect("rotation blob: info", vectors["info"], "obsidian/v1/rotation-blob")
     blob = unhex(vectors["blob_hex"])
     canonical("rotation blob: canonical blob", blob)
     fields = decode(blob)
     expect("rotation blob: fields", sorted(fields), ["account", "ct", "device", "enc", "epoch", "suite", "v"])
-    expect("rotation blob: lengths", (len(fields["enc"]), len(fields["ct"])), (32, 32 + 16))
-    rebuilt = {"v": 1, "ct": fields["ct"], "enc": fields["enc"], "epoch": vectors["epoch"], "suite": 1,
+    expect("rotation blob: lengths", (len(fields["enc"]), len(fields["ct"])), (XWING_ENC_LEN, 32 + 16))
+    rebuilt = {"v": 1, "ct": fields["ct"], "enc": fields["enc"], "epoch": vectors["epoch"], "suite": 2,
                "device": device, "account": account}
     expect("rotation blob: layout", encode(rebuilt), blob)
 
@@ -830,6 +835,7 @@ def check_sync_pairing():
         expect(f"{label}: code formatted", f"{code // 1000:03d} {code % 1000:03d}", qr["verification_code"])
         aad = encode({
             "v": PAIRING_VERSION,
+            "suite": 2,
             "server": qr["server"],
             "dek_pub": unhex(qr["dek_pub_hex"]),
             "dsk_pub": unhex(qr["dsk_pub_hex"]),
@@ -858,8 +864,8 @@ def check_sync_pairing():
     fields = decode(sealed)
     expect("sync pairing: sealed fields", sorted(fields), ["ct", "enc", "pairing_id", "suite", "v"])
     expect("sync pairing: sealed header", (fields["v"], fields["suite"], fields["pairing_id"]),
-           (PAIRING_VERSION, 1, unhex(vectors["qr"]["pairing_id_hex"])))
-    expect("sync pairing: sealed lengths", (len(fields["enc"]), len(fields["ct"])), (32, len(payload_cbor) + 16))
+           (PAIRING_VERSION, 2, unhex(vectors["qr"]["pairing_id_hex"])))
+    expect("sync pairing: sealed lengths", (len(fields["enc"]), len(fields["ct"])), (XWING_ENC_LEN, len(payload_cbor) + 16))
     for failure in vectors["failures"]:
         name = f"sync pairing failure: {failure['name']}"
         if failure["stage"] == "open":
@@ -1124,7 +1130,7 @@ def check_account_slots():
     account = unhex(vectors["account_id_hex"])
     epoch = vectors["epoch"]
     expect("account slots: label", vectors["label"], "obsidian/v1/account-slot")
-    header = {"v": 1, "epoch": epoch, "suite": 1, "account": account}
+    header = {"v": 1, "epoch": epoch, "suite": 2, "account": account}
     aad_base = {**header, "label": "obsidian/v1/account-slot"}
     server = vectors["server_password"]
     local = vectors["local_password"]
@@ -1144,7 +1150,7 @@ def check_account_slots():
         fields = decode(slot)
         expect(f"account slots: {kind}: ct length", len(fields.get("ct", b"")), 32 + 16)
         if extra_slot is None:
-            expect(f"account slots: {kind}: enc length", len(fields.get("enc", b"")), 32)
+            expect(f"account slots: {kind}: enc length", len(fields.get("enc", b"")), XWING_ENC_LEN)
             extra_slot = {"enc": fields.get("enc")}
         rebuilt = {**header, "kind": kind, "ct": fields.get("ct"), **extra_slot}
         expect(f"account slots: {kind}: layout", encode(rebuilt), slot)
@@ -1187,7 +1193,7 @@ def check_import_export():
     password_key = unhex(vectors["password_key_hex"])
     expect("export: export key", subkey(password_key, vectors["label"]), unhex(vectors["export_key_hex"]))
     salt = unhex(vectors["salt_hex"])
-    aad = {"v": 1, "salt": salt, "label": vectors["label"], "suite": 1,
+    aad = {"v": 1, "salt": salt, "label": vectors["label"], "suite": 2,
            "argon2": vectors["argon2"], "created": vectors["created"]}
     expect("export: aad", encode(aad), unhex(vectors["aad_hex"]))
     vaults = []
@@ -1205,7 +1211,7 @@ def check_import_export():
     expect("export: payload", payload, unhex(vectors["payload_hex"]))
     ct = unhex(vectors["ct_hex"])
     expect("export: ciphertext length", len(ct), len(payload) + 16)
-    envelope = {"v": 1, "ct": ct, "salt": salt, "nonce": unhex(vectors["nonce_hex"]), "suite": 1,
+    envelope = {"v": 1, "ct": ct, "salt": salt, "nonce": unhex(vectors["nonce_hex"]), "suite": 2,
                 "argon2": vectors["argon2"], "created": vectors["created"]}
     file = unhex(vectors["file_hex"])
     expect("export: file", encode(envelope), file)
@@ -1223,7 +1229,8 @@ def safety_number(fingerprint):
 
 
 def identity_fingerprint(keys):
-    return sha256(encode({"ask": unhex(keys["ask_pub_hex"]), "uek": unhex(keys["uek_pub_hex"])}))
+    return sha256(encode({"v": 1, "ask": unhex(keys["ask_pub_hex"]), "uek": unhex(keys["uek_pub_hex"]),
+                          "suite": 2, "sig_alg": 1}))
 
 
 def check_keys_identity():
@@ -1244,7 +1251,7 @@ def check_keys_directory():
         case = vectors[name]
         keys = case["keys"]
         body = {"v": 1, "ask": unhex(keys["ask_pub_hex"]), "seq": seq, "uek": unhex(keys["uek_pub_hex"]),
-                "account": unhex(keys["account_id_hex"])}
+                "suite": 2, "account": unhex(keys["account_id_hex"]), "sig_alg": 1}
         if previous is not None:
             body["previous"] = previous
         expect(f"keys directory: {name}: body", encode(body), unhex(case["body_hex"]))
@@ -1259,7 +1266,7 @@ def check_keys_directory():
         expect(f"keys directory: {name}: layout", encode(signed), entry)
         previous = identity_fingerprint(keys)
     rotated = vectors["rotated"]["keys"]
-    pin = {"v": 1, "ask": unhex(rotated["ask_pub_hex"]), "seq": 2, "account": unhex(rotated["account_id_hex"]),
+    pin = {"v": 1, "ask": unhex(rotated["ask_pub_hex"]), "seq": 2, "suite": 2, "account": unhex(rotated["account_id_hex"]),
            "fingerprint": previous, "out_of_band": False}
     expect("keys directory: pin after rotation", encode(pin), unhex(vectors["pin_after_rotation_hex"]))
 
@@ -1268,7 +1275,7 @@ def check_keys_vault():
     vectors = load_keys("vault-keys.json")
     vault, item, account = (unhex(vectors[key]) for key in ("vault_id_hex", "item_id_hex", "account_id_hex"))
     epoch, user_epoch, version = vectors["epoch"], vectors["user_epoch"], vectors["item_version"]
-    header = {"v": 1, "suite": 1}
+    header = {"v": 1, "suite": 2}
     cases = [
         ("vault_key", "obsidian/v1/vault-key",
          {"kind": "vault-key", "epoch": epoch, "vault": vault, "account": account, "user_epoch": user_epoch},
@@ -1305,7 +1312,7 @@ def check_keys_share():
     identities = load_keys("identity.json")
     alice, bob = identities["alice"], identities["bob"]
     expect("keys share: label", vectors["label"], "obsidian/v1/vault-share")
-    common = {"v": 1, "role": vectors["role"], "epoch": vectors["epoch"], "suite": 1,
+    common = {"v": 1, "role": vectors["role"], "epoch": vectors["epoch"], "suite": 2,
               "vault": unhex(vectors["vault_id_hex"]), "sender": unhex(alice["account_id_hex"]),
               "recipient": unhex(bob["account_id_hex"]), "sender_fp": unhex(alice["fingerprint_hex"]),
               "recipient_fp": unhex(bob["fingerprint_hex"])}
@@ -1313,9 +1320,9 @@ def check_keys_share():
     grant = unhex(vectors["grant_hex"])
     canonical("keys share: canonical", grant)
     fields = decode(grant)
-    expect("keys share: enc length", len(fields.get("enc", b"")), 32)
+    expect("keys share: enc length", len(fields.get("enc", b"")), XWING_ENC_LEN)
     expect("keys share: ct length", len(fields.get("ct", b"")), 32 + 16)
-    body = {**common, "ct": fields.get("ct"), "enc": fields.get("enc")}
+    body = {**common, "ct": fields.get("ct"), "enc": fields.get("enc"), "sig_alg": 1}
     expect("keys share: body", encode(body), unhex(vectors["body_hex"]))
     expect("keys share: layout", encode({**body, "sig": fields.get("sig")}), grant)
 
@@ -1344,7 +1351,7 @@ def check_attachment_stream():
         expect(f"attachment {name}: plaintext", sha256(data), unhex(case["plaintext_sha256_hex"]))
         expect(f"attachment {name}: chunks", case["chunks"], chunks)
         expect(f"attachment {name}: sealed length", case["sealed_len"], chunks * (chunk + 16))
-        aad = encode({"v": 1, "kind": "attachment-chunk", "label": label, "suite": 1, "chunks": chunks,
+        aad = encode({"v": 1, "kind": "attachment-chunk", "label": label, "suite": 2, "chunks": chunks,
                       "attachment": ident})
         expect(f"attachment {name}: aad", aad, unhex(case["aad_hex"]))
         nonces = [prefix + index.to_bytes(4, "big") + bytes([index == chunks - 1]) for index in range(chunks)]

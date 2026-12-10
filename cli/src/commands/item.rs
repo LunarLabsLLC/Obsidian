@@ -27,7 +27,7 @@ pub fn execute(
                 .as_deref()
                 .ok_or_else(|| CliError::Invalid("an item needs --title".to_owned()))?;
             let mut item = Item::new(ItemKind::from_name(kind), title)?;
-            apply_fields(&mut item, fields, secrets, Vec::new())?;
+            apply_fields(&mut item, fields, secrets)?;
             let id = store.add_item(target, item)?;
             if !fields.tags.is_empty() {
                 store.edit_item(target, id, RecordEdit::Tags(fields.tags.clone()))?;
@@ -53,15 +53,7 @@ pub fn execute(
         }
         ItemCommand::Edit { item, fields } => {
             let (vault, id) = find_item(store, item)?;
-            let record = store.item(vault, id)?;
-            let mut edited = Item::new(record.item().kind().clone(), record.item().title())?;
-            let kept = record
-                .item()
-                .fields()
-                .iter()
-                .map(copy_field)
-                .collect::<Result<Vec<_>, _>>()?;
-            apply_fields(&mut edited, fields, secrets, kept)?;
+            let edited = edited(store.item(vault, id)?.item(), fields, secrets)?;
             store.edit_item(vault, id, RecordEdit::Item(edited))?;
             if !fields.tags.is_empty() {
                 store.edit_item(vault, id, RecordEdit::Tags(fields.tags.clone()))?;
@@ -299,36 +291,44 @@ fn show(store: &VaultStore, vault: VaultId, id: ItemId, record: &Record, reveal:
     )
 }
 
+fn edited(current: &Item, fields: &ItemFields, secrets: &mut Secrets) -> Result<Item, CliError> {
+    let mut edited = Item::from_cbor(&current.to_cbor()?)?;
+    apply_fields(&mut edited, fields, secrets)?;
+    Ok(edited)
+}
+
+fn set(item: &mut Item, name: &str, kind: FieldKind, value: &str) -> Result<(), CliError> {
+    match item.field_mut(name) {
+        Some(existing) if *existing.kind() == kind && existing.as_text().is_some() => {
+            existing.set_text(value)?
+        }
+        Some(existing) => *existing = Field::text(name, kind, value)?,
+        None => item.push(Field::text(name, kind, value)?)?,
+    }
+    Ok(())
+}
+
 fn apply_fields(
     item: &mut Item,
     fields: &ItemFields,
     secrets: &mut Secrets,
-    mut kept: Vec<Field>,
 ) -> Result<(), CliError> {
     if let Some(title) = &fields.title {
         item.set_title(title)?;
     }
-    let mut set = |name: &str, kind: FieldKind, value: &str| -> Result<(), CliError> {
-        let field = Field::text(name, kind, value)?;
-        match kept.iter().position(|existing| existing.name() == name) {
-            Some(index) => kept[index] = field,
-            None => kept.push(field),
-        }
-        Ok(())
-    };
     if let Some(username) = &fields.username {
-        set("username", FieldKind::Text, username)?;
+        set(item, "username", FieldKind::Text, username)?;
     }
     if fields.password {
         let password = secrets.pop_front().ok_or(CliError::NoPassword)?;
-        set("password", FieldKind::Hidden, &password)?;
+        set(item, "password", FieldKind::Hidden, &password)?;
     }
     for (index, url) in fields.urls.iter().enumerate() {
         let name = match index {
             0 => "website".to_owned(),
             _ => format!("website-{}", index + 1),
         };
-        set(&name, FieldKind::Url, url)?;
+        set(item, &name, FieldKind::Url, url)?;
     }
     if fields.totp {
         let input = secrets.pop_front().ok_or(CliError::NoPassword)?;
@@ -337,16 +337,15 @@ fn apply_fields(
             .clone()
             .unwrap_or_else(|| item.title().to_owned());
         let uri = otp_uri(&input, item.title(), account)?;
-        set("totp", FieldKind::Totp, &uri.to_uri())?;
+        set(item, "totp", FieldKind::Totp, &uri.to_uri())?;
     }
     if let Some(note) = &fields.note {
-        set("note", FieldKind::Multiline, note)?;
+        set(item, "note", FieldKind::Multiline, note)?;
     }
     for custom in &fields.custom {
         let (name, kind, value) = custom_field(custom)?;
-        set(name, kind, value)?;
+        set(item, name, kind, value)?;
     }
-    item.set_fields(kept)?;
     Ok(())
 }
 
@@ -400,23 +399,57 @@ fn otp_uri(input: &str, issuer: &str, account: String) -> Result<OtpUri, CliErro
     .map_err(invalid)
 }
 
-fn copy_field(field: &Field) -> Result<Field, CliError> {
-    let copied = if let Some(text) = field.as_text() {
-        Field::text(field.name(), field.kind().clone(), text)?
-    } else if let Some(value) = field.as_bool() {
-        Field::boolean(field.name(), value)?
-    } else if let Some(id) = field.reference_id() {
-        Field::reference(field.name(), id)?
-    } else if let Some(id) = field.attachment_id() {
-        Field::attachment(field.name(), id)?
-    } else {
-        return Err(CliError::Invalid(format!(
-            "field {} has a type this CLI cannot edit",
-            field.name()
-        )));
-    };
-    match field.section() {
-        Some(section) => Ok(copied.with_section(section)?),
-        None => Ok(copied),
+#[cfg(test)]
+mod tests {
+    use data_encoding::HEXLOWER;
+
+    use super::*;
+
+    const NEWER_LICENSE: &str = "a66176016474797065676c6963656e7365657469746c6563436172666669656c647382a4646e616d6565706c617465647479706564746578746576616c7565664f425320314466636f6c6f757264626c7565a3646e616d65686c6f636174696f6e64747970656367656f6576616c7565a2636c61746535322e3532636c6f6e6531332e34306670696e6e6564f5687a2d6675747572658201a161614100";
+
+    fn changes(title: &str, custom: &str) -> ItemFields {
+        ItemFields {
+            title: Some(title.to_owned()),
+            username: None,
+            urls: Vec::new(),
+            tags: Vec::new(),
+            password: false,
+            totp: false,
+            note: None,
+            custom: vec![custom.to_owned()],
+        }
+    }
+
+    #[test]
+    fn an_edit_keeps_the_members_a_newer_client_wrote() {
+        let stored = HEXLOWER.decode(NEWER_LICENSE.as_bytes()).unwrap();
+        let current = Item::from_cbor(&stored).unwrap();
+        let edited = edited(
+            &current,
+            &changes("Family car", "plate=OBS 2E"),
+            &mut Secrets::new(),
+        )
+        .unwrap();
+        assert_eq!(edited.kind(), &ItemKind::License);
+        assert_eq!(edited.title(), "Family car");
+        assert_eq!(
+            edited.field("plate").and_then(Field::as_text),
+            Some("OBS 2E")
+        );
+        let encoded = edited.to_cbor().unwrap();
+        for kept in [
+            &b"z-future"[..],
+            b"pinned",
+            b"colour",
+            b"blue",
+            b"geo",
+            b"13.40",
+        ] {
+            assert!(
+                encoded.windows(kept.len()).any(|window| window == kept),
+                "{}",
+                String::from_utf8_lossy(kept)
+            );
+        }
     }
 }

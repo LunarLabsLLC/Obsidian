@@ -1,15 +1,30 @@
-import { looksLikeStore, readStore, writeStore } from "../shared/store.ts";
+import { checkSecretKey, Vault } from "obsidian-vault";
+import { loadModule } from "../shared/module.ts";
+import {
+  formatSecretKey,
+  KEY_UNCHANGED,
+  keyErrorText,
+  NOTHING_ADDED,
+  SECRET_KEY_SYMBOLS,
+  secretKeySymbols,
+  withPrefix,
+} from "../shared/secret-key.ts";
+import { ByteStore, looksLikeStore, readSecretKey, readStore, writeSecretKey, writeStore } from "../shared/store.ts";
 import { announce, confirmButton, h, icon, mark } from "../shared/ui/ui.ts";
+import { ENTER_KEY } from "../shared/unlock.ts";
 
-type State = "choose" | "adding" | "wrong-file" | "too-large" | "not-stored" | "added" | "existing";
+type State = "choose" | "adding" | "wrong-file" | "too-large" | "unsupported" | "not-stored" | "added" | "existing" | "key" | "key-saved";
 
 const root = document.getElementById("setup") as HTMLElement;
 const MAX_BYTES = 256 * 1024 * 1024;
 const CLI_PATH = "~/.local/share/obsidian/vault.sqlite";
+const KIT_LINE = "in your recovery kit, on the line that starts with Secret Key.";
 
 const size = (bytes: number) => (bytes >= 1048576 ? `${Math.round(bytes / 1048576)} MB` : `${Math.max(1, Math.round(bytes / 1024))} KB`);
 
 let picked: { name: string; size: string } | null = null;
+let step: { account: string; bytes: Uint8Array | null; replacing: boolean } | null = null;
+let withKey = false;
 
 const input = h("input", { type: "file", id: "file", "aria-labelledby": "file-label", hidden: true });
 
@@ -17,40 +32,55 @@ function errorText(state: State): (Node | string)[] | null {
   const name = h("strong", { class: "ident", text: picked?.name ?? "" });
   if (state === "wrong-file") return [name, " is not an Obsidian vault file. Nothing was added."];
   if (state === "too-large") return [name, ` is ${picked?.size}. A vault file is at most 256 MB. Nothing was added.`];
+  if (state === "unsupported")
+    return [name, " is an Obsidian vault file, but this version of the extension cannot open it. Nothing was added."];
   if (state === "not-stored")
     return ["The browser could not store the vault. Its storage may be full or turned off for extensions. Nothing was added."];
   return null;
 }
 
+type Fact = [string, string];
+
+const LOCK_FACT: Fact = [
+  "action.lock",
+  "The file stays encrypted. Your master password is asked for in the toolbar popup only, never on this page.",
+];
+
+const KEY_FACTS: Fact[] = [
+  [
+    "key.keyboard",
+    "This browser keeps the Secret Key next to the vault, so you enter it once. After that the toolbar popup asks for your master password only.",
+  ],
+  [
+    "field.password",
+    "With the key kept here, the vault in this browser is protected by your master password alone. The key is not synced, and no page you visit can read it.",
+  ],
+];
+
+const FILE_FACTS: Fact[] = [
+  ["device.browser", "The browser keeps its own copy. Logins you save in the extension go into that copy, not into the file you chose."],
+  ["state.offline", "This version does not sync. Changes made with the command-line tool do not reach the browser's copy."],
+];
+
 function facts(state: State): HTMLElement {
+  const fromKit = step?.replacing === true || state === "key-saved";
+  const rows: Fact[] = [
+    ...(state === "added" || fromKit ? [] : [LOCK_FACT]),
+    ...(step || fromKit || withKey ? KEY_FACTS : []),
+    ...(fromKit ? [] : FILE_FACTS),
+  ];
   return h(
     "section",
     { "aria-labelledby": "facts-title" },
-    h("h2", { class: "section-head", id: "facts-title", text: "What adding a vault does" }),
+    h("h2", {
+      class: "section-head",
+      id: "facts-title",
+      text: fromKit ? "What keeping the key here does" : "What adding a vault does",
+    }),
     h(
       "ul",
       { class: "facts" },
-      state !== "added" &&
-        h(
-          "li",
-          null,
-          icon("action.lock"),
-          h("span", { text: "The file stays encrypted. Your master password is asked for in the toolbar popup only, never on this page." }),
-        ),
-      h(
-        "li",
-        null,
-        icon("device.browser"),
-        h("span", {
-          text: "The browser keeps its own copy. Logins you save in the extension go into that copy, not into the file you chose.",
-        }),
-      ),
-      h(
-        "li",
-        null,
-        icon("state.offline"),
-        h("span", { text: "This version does not sync. Changes made with the command-line tool do not reach the browser's copy." }),
-      ),
+      rows.map(([glyph, text]) => h("li", null, icon(glyph), h("span", { text }))),
     ),
   );
 }
@@ -120,20 +150,155 @@ function chooser(state: State): HTMLElement {
           class: "field__hint",
           text: "Exports from other password managers are not vault files. Import them with the command-line tool, then add the vault file here.",
         }),
+      state === "unsupported" &&
+        h("p", {
+          class: "field__hint",
+          text: "Update the extension, then add the file again. The file still opens with the command-line tool that made it.",
+        }),
     ),
   );
 }
 
-function added(): HTMLElement {
+function lead(): (Node | string)[] {
+  if (!step?.replacing)
+    return [
+      h("strong", { class: "ident", text: picked?.name ?? "" }),
+      ` is protected by a master password and a Secret Key. The key is ${KIT_LINE}`,
+    ];
+  return [
+    `The vault in this browser is protected by a master password and a Secret Key, and this browser does not have the key. It is ${KIT_LINE}`,
+  ];
+}
+
+function keyStep(): HTMLElement {
+  const adding = Boolean(step?.bytes);
+  const label = adding ? "Add the vault" : "Save the Secret Key";
+  const busyLabel = adding ? "Adding the vault" : "Saving the Secret Key";
+  const count = h("span", { class: "count", id: "key-count", text: `0 / ${SECRET_KEY_SYMBOLS}` });
+  const keyMessage = h("span", { id: "key-error-text" });
+  const error = h("p", { class: "field__error", id: "key-error", role: "alert", hidden: true }, icon("status.danger", 14), keyMessage);
+  const key: HTMLInputElement = h("input", {
+    class: "key-input",
+    id: "secret-key",
+    type: "text",
+    autocomplete: "off",
+    spellcheck: "false",
+    autocapitalize: "characters",
+    placeholder: "XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX",
+    "aria-describedby": "key-hint",
+    oninput: () => {
+      key.value = formatSecretKey(key.value);
+      count.textContent = `${secretKeySymbols(key.value)} / ${SECRET_KEY_SYMBOLS}`;
+      keyMessage.textContent = "";
+      error.hidden = true;
+      key.removeAttribute("aria-invalid");
+      key.setAttribute("aria-describedby", "key-hint");
+    },
+  });
+  const submit = h(
+    "button",
+    { type: "submit", class: "btn btn--primary", id: "key-submit" },
+    ...(adding ? [icon("action.import")] : []),
+    label,
+  );
+  const refuse = (text: string) => {
+    keyMessage.textContent = text;
+    error.hidden = false;
+    key.setAttribute("aria-invalid", "true");
+    key.setAttribute("aria-describedby", "key-hint key-error");
+    key.focus();
+  };
+  return h(
+    "form",
+    {
+      class: "stack stack--16",
+      novalidate: true,
+      onsubmit: async (event: SubmitEvent) => {
+        event.preventDefault();
+        if (!step || submit.getAttribute("aria-busy") === "true") return;
+        const tail = step.bytes ? NOTHING_ADDED : KEY_UNCHANGED;
+        if (secretKeySymbols(key.value) < SECRET_KEY_SYMBOLS || checkSecretKey(withPrefix(key.value), step.account) !== "ok")
+          return refuse(keyErrorText(key.value, tail));
+        submit.setAttribute("aria-busy", "true");
+        submit.replaceChildren(h("span", { class: "spinner" }), busyLabel);
+        await save(withPrefix(key.value), tail, refuse);
+      },
+    },
+    h("p", { class: "c-secondary" }, ...lead()),
+    h(
+      "div",
+      { class: "field" },
+      h("div", { class: "cluster cluster--between" }, h("label", { class: "field__label", for: "secret-key", text: "Secret Key" }), count),
+      h("div", { class: "input-box key-box" }, h("span", { class: "key-box__prefix", "aria-hidden": "true", text: "S1-" }), key),
+      h("p", {
+        class: "field__hint",
+        id: "key-hint",
+        text: "Starts with S1, then 32 characters in 8 groups. Hyphens are added for you, and O is read as zero.",
+      }),
+      error,
+    ),
+    h(
+      "div",
+      { class: "cluster cluster--12 cluster--wrap" },
+      submit,
+      step?.bytes
+        ? h(
+            "button",
+            {
+              type: "button",
+              class: "btn",
+              onclick: () => {
+                step = null;
+                render("choose");
+                document.getElementById("choose")?.focus();
+              },
+            },
+            "Choose another file",
+          )
+        : h(
+            "button",
+            { type: "button", class: "btn", onclick: () => void chrome.runtime.openOptionsPage() },
+            icon("nav.settings"),
+            "Open settings",
+          ),
+    ),
+  );
+}
+
+async function save(key: string, tail: string, refuse: (text: string) => void): Promise<void> {
+  const bytes = step?.bytes;
+  try {
+    if (bytes) await writeStore(bytes);
+    await writeSecretKey(key);
+    if (bytes) await chrome.storage.local.set({ vaultAdded: Date.now() });
+  } catch {
+    if (bytes) return render("not-stored");
+    return refuse(`The browser could not store the Secret Key.${tail}`);
+  }
+  step = null;
+  withKey = Boolean(bytes);
+  render(withKey ? "added" : "key-saved");
+  document.getElementById("title")?.focus();
+  announce(
+    withKey
+      ? `${picked?.name ?? "The vault"} was added to this browser, with its Secret Key`
+      : "This browser now keeps the Secret Key for its vault",
+  );
+}
+
+function banner(state: State): HTMLElement {
+  if (state === "key-saved") return h("span", { text: "This browser now keeps the Secret Key for its vault." });
+  const name = h("strong", { class: "ident", text: picked?.name ?? "" });
+  return withKey
+    ? h("span", null, name, " was added to this browser, with its Secret Key.")
+    : h("span", null, name, " was added to this browser.");
+}
+
+function added(state: State): HTMLElement {
   return h(
     "div",
     { class: "stack stack--16" },
-    h(
-      "div",
-      { class: "banner status--success", role: "status" },
-      icon("status.success"),
-      h("span", null, h("strong", { class: "ident", text: picked?.name ?? "" }), " was added to this browser."),
-    ),
+    h("div", { class: "banner status--success", role: "status" }, icon("status.success"), banner(state)),
     h("h2", { class: "sr-only", text: "Next steps" }),
     h(
       "ol",
@@ -188,22 +353,37 @@ function existing(): HTMLElement {
   );
 }
 
+function title(state: State): string {
+  if (step) return "Enter the Secret Key for this vault";
+  if (state === "key-saved") return "Secret Key saved";
+  if (state === "added") return "Vault added";
+  return "Add your vault to this browser";
+}
+
+function body(state: State): HTMLElement {
+  if (step) return keyStep();
+  if (state === "added" || state === "key-saved") return added(state);
+  if (state === "existing") return existing();
+  return chooser(state);
+}
+
 function render(state: State): void {
   root.replaceChildren(
     h(
       "header",
       { class: "page__head" },
       h("p", { class: "page__crumb ext-page__brand" }, mark(16), "Obsidian browser extension"),
-      h("h1", {
-        class: "t-heading",
-        id: "title",
-        tabindex: -1,
-        text: state === "added" ? "Vault added" : "Add your vault to this browser",
-      }),
+      h("h1", { class: "t-heading", id: "title", tabindex: -1, text: title(state) }),
     ),
-    state === "added" ? added() : state === "existing" ? existing() : chooser(state),
+    body(state),
     ...(state === "existing" ? [] : [facts(state)]),
   );
+}
+
+function askForKey(account: string, bytes: Uint8Array | null, replacing: boolean): void {
+  step = { account, bytes, replacing };
+  render("key");
+  document.getElementById("title")?.focus();
 }
 
 input.addEventListener("change", async () => {
@@ -216,6 +396,14 @@ input.addEventListener("change", async () => {
   const bytes = new Uint8Array(await file.arrayBuffer());
   if (!looksLikeStore(bytes)) return render("wrong-file");
   if (await readStore()) return render("existing");
+  await loadModule();
+  let shape: { needsSecretKey: boolean; account: string | null };
+  try {
+    shape = JSON.parse(Vault.describe(new ByteStore(bytes)));
+  } catch (error) {
+    return render((error as Error).message === "unsupported" ? "unsupported" : "wrong-file");
+  }
+  if (shape.needsSecretKey && shape.account) return askForKey(shape.account, bytes, false);
   try {
     await writeStore(bytes);
     await chrome.storage.local.set({ vaultAdded: Date.now() });
@@ -227,4 +415,17 @@ input.addEventListener("change", async () => {
   announce(`${file.name} was added to this browser`);
 });
 
-void readStore().then((bytes) => render(bytes ? "existing" : "choose"));
+async function start(): Promise<void> {
+  const wanted = new URLSearchParams(location.search).get("step");
+  const bytes = await readStore();
+  if (!bytes) return render("choose");
+  if (wanted !== "key" && wanted !== "replace") return render("existing");
+  await loadModule();
+  const shape: { needsSecretKey: boolean; account: string | null } = JSON.parse(Vault.describe(new ByteStore(bytes)));
+  if (!shape.needsSecretKey || !shape.account) return render("existing");
+  if (wanted === "key" && (await readSecretKey())) return render("existing");
+  document.title = `${ENTER_KEY} · Obsidian`;
+  askForKey(shape.account, null, true);
+}
+
+void start();

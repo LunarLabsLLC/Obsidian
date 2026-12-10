@@ -21,14 +21,14 @@ impl Server {
     fn store(opaque: OpaqueServer, credentials: &NewCredentials) -> Self {
         Self {
             record: OpaqueServer::registration_record(&credentials.registration_upload).unwrap(),
-            password_slot: credentials.server_slot,
+            password_slot: credentials.server_slot.clone(),
             opaque,
         }
     }
 
     fn replace(&mut self, credentials: &NewCredentials) {
         self.record = OpaqueServer::registration_record(&credentials.registration_upload).unwrap();
-        self.password_slot = credentials.server_slot;
+        self.password_slot = credentials.server_slot.clone();
     }
 
     fn sign_in(
@@ -238,7 +238,7 @@ fn another_device_keeps_the_old_password_offline_until_its_local_slot_is_replace
 #[test]
 fn a_secret_key_rotation_retires_the_old_secret_key_online() {
     let mut account = create_account();
-    let old_server_slot = account.server.password_slot;
+    let old_server_slot = account.server.password_slot.clone();
     let (setup, request) = CredentialSetup::with_new_secret_key(OLD_PASSWORD).unwrap();
     let rotated = finish(&account.server.opaque, setup, &request, &account.root_key);
     account.server.replace(&rotated);

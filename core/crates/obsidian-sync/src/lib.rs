@@ -27,7 +27,10 @@ pub use api::{
     UploadChunkRequest, UploadCreateResponse, VaultHead, VaultPin, WIRE_VERSION, WireRecord,
     WireRecordState,
 };
-pub use client::{Client, ClientRequest, Pull, PushOutcome, RequestStamp, VaultPush};
+pub use client::{
+    Client, ClientRequest, Pull, PushOutcome, RequestStamp, VaultPush, buffer_history,
+    ensure_history_span, ensure_snapshot_capacity,
+};
 pub use error::SyncError;
 pub use linked::{EpochRotation, IdentityRotation, VaultCreate, VaultRemoval};
 pub use obsidian_vault::{
