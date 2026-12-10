@@ -1,6 +1,16 @@
 import { describe, expect, test } from 'bun:test';
-import type { ItemSummary } from '../api';
-import { fieldLabel, initials, matches, recency, typeOf, userLabel, versionText } from './model';
+import type { Detail, ItemSummary } from '../api';
+import {
+  editedValue,
+  fieldLabel,
+  initials,
+  matches,
+  openedFrom,
+  recency,
+  typeOf,
+  userLabel,
+  versionText
+} from './model';
 
 const at = (text: string) => new Date(text).getTime() / 1000;
 
@@ -90,5 +100,39 @@ describe('item menu and history wording', () => {
         ]
       })
     ).toBe('Card number changed, PIN added');
+  });
+});
+
+describe('saving an edit form', () => {
+  test('sends only values the user changed, so newer values from elsewhere are kept', () => {
+    expect(editedValue('mara@example.com', 'mara@example.com')).toBeNull();
+    expect(editedValue('', '')).toBeNull();
+    expect(editedValue(null, null)).toBeNull();
+    expect(editedValue('mara.typed@example.com', 'mara@example.com')).toBe('mara.typed@example.com');
+    expect(editedValue('', 'https://travel.example.com')).toBe('');
+    expect(editedValue('', null)).toBe('');
+  });
+
+  test('names the title and fields the form was opened with', () => {
+    const detail: Detail = {
+      handle: 1,
+      vault: 'personal',
+      kind: 'login',
+      title: 'Example Travel',
+      sub: 'mara@example.com',
+      host: null,
+      favourite: false,
+      copyable: [],
+      tags: [],
+      created: 0,
+      updated: 0,
+      trashed: false,
+      versions: 1,
+      fields: [
+        { name: 'username', kind: 'text', concealed: false, value: 'mara@example.com', section: null, strength: null },
+        { name: 'password', kind: 'hidden', concealed: true, value: null, section: null, strength: 4 }
+      ]
+    };
+    expect(openedFrom(detail)).toEqual({ title: 'Example Travel', fields: ['username', 'password'] });
   });
 });

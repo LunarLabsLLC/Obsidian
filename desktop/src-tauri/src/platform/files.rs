@@ -13,6 +13,12 @@ pub fn private_dir(path: &Path) -> std::io::Result<()> {
 }
 
 pub fn write_private(path: &Path, contents: &[u8], replace: bool) -> std::io::Result<()> {
+    let mut file = open_private(path, replace)?;
+    file.write_all(contents)?;
+    file.sync_all()
+}
+
+pub fn open_private(path: &Path, replace: bool) -> std::io::Result<std::fs::File> {
     let mut options = std::fs::OpenOptions::new();
     options.write(true);
     if replace {
@@ -22,9 +28,7 @@ pub fn write_private(path: &Path, contents: &[u8], replace: bool) -> std::io::Re
     }
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    let mut file = options.open(path)?;
-    file.write_all(contents)?;
-    file.sync_all()
+    options.open(path)
 }
 
 #[cfg(test)]

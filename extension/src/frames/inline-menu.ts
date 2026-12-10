@@ -1,5 +1,6 @@
 import type { FrameRequest, Generated, MenuView } from "../shared/messages.ts";
 import { DEFAULT_GENERATOR } from "../shared/messages.ts";
+import { SETTLE_MS, SHOWN_FRACTION, SHOWN_THRESHOLDS, shownFraction } from "../shared/settle.ts";
 import { h, icon, mark, reportHeight, roving, setSecret, tile } from "../shared/ui/ui.ts";
 
 const token = location.hash.slice(1);
@@ -9,7 +10,6 @@ function ask<T>(request: FrameRequest): Promise<T> {
   return chrome.runtime.sendMessage(request);
 }
 
-const SETTLE_MS = 500;
 let shownAt = 0;
 
 let firstPick: string | null = null;
@@ -29,11 +29,13 @@ function sync(): void {
 
 new IntersectionObserver(
   ([entry]) => {
-    const seen = entry.intersectionRatio > 0 && (entry as IntersectionObserverEntry & { isVisible?: boolean }).isVisible !== false;
+    const seen =
+      shownFraction(entry.boundingClientRect, entry.intersectionRect, innerWidth, innerHeight) >= SHOWN_FRACTION &&
+      (entry as IntersectionObserverEntry & { isVisible?: boolean }).isVisible !== false;
     shownAt = seen ? shownAt || performance.now() : 0;
     sync();
   },
-  { threshold: [0, 0.01], trackVisibility: true, delay: 100 } as IntersectionObserverInit,
+  { threshold: SHOWN_THRESHOLDS, trackVisibility: true, delay: 100 } as IntersectionObserverInit,
 ).observe(document.body);
 chrome.runtime.connect({ name: `menu:${token}` }).onMessage.addListener((message: { kind?: unknown }) => {
   if (message?.kind !== "moved" || !shownAt) return;

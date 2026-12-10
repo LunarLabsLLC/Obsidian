@@ -1,5 +1,6 @@
 import {
   COVERED,
+  type DetailResponse,
   type FrameRequest,
   type ListResponse,
   type MenuView,
@@ -127,13 +128,24 @@ async function addFromPopup(request: Extract<PopupRequest, { kind: "popup:add" }
   const title = text(request.title, 256) || site?.host || username || "Login";
   const id = await vault.addLogin(vaultId, title, username, password, url);
   notice = {
-    notice: { kind: "saved", host: site?.host ?? title, vault: vault.vaults().find((info) => info.id === vaultId)?.name ?? "" },
+    notice: {
+      kind: "saved",
+      host: site?.host ?? title,
+      port: site?.port || null,
+      address: Boolean(site),
+      vault: vault.vaults().find((info) => info.id === vaultId)?.name ?? "",
+    },
     undo: async () => {
       await vault.trash(vaultId, id);
       return true;
     },
   };
   return true;
+}
+
+function detailResponse(vaultId: string, id: string, pageUrl: string | null): DetailResponse {
+  const site = pageUrl ? parseSiteUrl(pageUrl) : null;
+  return { host: site?.host ?? null, port: site?.port || null, detail: vault.detail(vaultId, id, pageUrl) };
 }
 
 async function onPopup(request: PopupRequest): Promise<unknown> {
@@ -176,7 +188,7 @@ async function onPopup(request: PopupRequest): Promise<unknown> {
     }
     case "popup:detail":
       if (openTarget?.vault === request.vault && openTarget.id === request.id) openTarget = null;
-      return { host: pageUrl ? (parseSiteUrl(pageUrl)?.host ?? null) : null, detail: vault.detail(request.vault, request.id, pageUrl) };
+      return detailResponse(request.vault, request.id, pageUrl);
     case "popup:reveal":
       return vault.reveal(request.vault, request.id, request.field);
     case "popup:totp":
@@ -188,7 +200,7 @@ async function onPopup(request: PopupRequest): Promise<unknown> {
       return fillFromPopup(request.vault, request.id);
     case "popup:exact":
       await vault.setExact(request.vault, request.id, Boolean(request.exact));
-      return { host: pageUrl ? (parseSiteUrl(pageUrl)?.host ?? null) : null, detail: vault.detail(request.vault, request.id, pageUrl) };
+      return detailResponse(request.vault, request.id, pageUrl);
     case "popup:add":
       return addFromPopup(request);
     case "popup:undo": {
