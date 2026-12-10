@@ -76,6 +76,7 @@ pub fn config(dir: &Path, database_url: String, signup: SignupMode) -> Config {
         blobs: BlobBackend::Fs(dir.join("attachments")),
         max_attachment_bytes: 4 * 1024 * 1024,
         default_quota_bytes: 16 * 1024 * 1024,
+        pending_capacity: obsidian_server::state::PENDING_CAPACITY,
         smtp: None,
         pinned_breach_source: None,
         pinned_two_step_minimum: None,
