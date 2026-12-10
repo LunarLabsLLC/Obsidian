@@ -11,14 +11,13 @@ use obsidian_sync::recovery::{
     RECOVERY_HOLD_MS, RecoveryClaim, RecoveryClaims, RecoveryRelease, RecoveryStartRequest,
 };
 use obsidian_sync::{HttpMethod, RecoveryProof};
-use obsidian_vault::relay::RelayRegistry;
 use zeroize::Zeroizing;
 
 use super::error::SyncFailure;
 use super::proof::SyncPrincipal;
 use super::receipt::{cbor, require_cbor, require_empty, route_id};
 use crate::AppState;
-use crate::api::client_ip::{ClientIp, source_quotas};
+use crate::api::client_ip::{ClientIp, source_key, source_quotas};
 use crate::audit::Event;
 use crate::auth::opaque::session_quotas;
 use crate::auth::pending::{Quota, Rejected};
@@ -58,13 +57,8 @@ async fn current_recovery(
     state: &AppState,
     account: SyncAccountId,
 ) -> Result<([u8; 32], obsidian_crypto::VerifyingKey), SyncFailure> {
-    let entries = sync_db::registry_entries(&state.db, account, None, usize::MAX).await?;
-    if entries.is_empty() {
-        return Err(SyncFailure::not_found());
-    }
-    RelayRegistry::from_stored(&entries)
-        .map_err(|_| SyncFailure::internal())?
-        .recovery()
+    sync_db::recovery(&state.db, account)
+        .await?
         .ok_or_else(SyncFailure::not_found)
 }
 
@@ -93,6 +87,15 @@ async fn proven(
         .and_then(|value| value.to_str().ok())
         .and_then(|header| RecoveryProof::from_header(header).ok())
         .ok_or_else(SyncFailure::proof)?;
+    proof
+        .check_timestamp(now_secs())
+        .map_err(|_| SyncFailure::proof())?;
+    if !state
+        .recovery_source_limiter
+        .allow([b"recovery".as_slice(), &source_key(ip)].concat())
+    {
+        return Err(SyncFailure::rate_limited());
+    }
     let (recovery_id, key) = current_recovery(state, request.account).await?;
     let method = HttpMethod::parse(method.as_str()).map_err(|_| SyncFailure::proof())?;
     proof

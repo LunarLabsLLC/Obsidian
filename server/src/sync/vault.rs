@@ -10,7 +10,7 @@ use obsidian_sync::{
     MAX_COMMIT_BATCH, MAX_COMMIT_REQUEST_LEN, MAX_RECORDS_PER_VAULT, SnapshotPageResponse,
     VaultHead,
 };
-use obsidian_vault::relay::{CommitWrite, RelayError, RelayRegistry};
+use obsidian_vault::relay::{CommitWrite, RelayError};
 use obsidian_vault::{ItemId, VaultId};
 
 use super::error::SyncFailure;
@@ -256,10 +256,15 @@ pub async fn write(
     if request.upload.is_some() {
         return Err(SyncFailure::unsupported());
     }
+    state
+        .registry_cache
+        .warm(&state.db, principal.account)
+        .await?;
     let mut ledger = state.ledger().await?;
-    let entries =
-        db::registry_entries(&mut *ledger.tx, principal.account, None, usize::MAX).await?;
-    let mut registry = RelayRegistry::from_stored(&entries).map_err(|_| SyncFailure::internal())?;
+    let mut registry = state
+        .registry_cache
+        .current(&mut ledger.tx, principal.account)
+        .await?;
     let registry_before = registry.head();
     if !request.registry.is_empty() {
         match registry.add_vault(vault, &request.registry) {
@@ -327,20 +332,31 @@ pub async fn write(
         .iter()
         .filter_map(|record| sizes.get(&record.item))
         .sum();
+    let registry_added = db::append_entries(
+        &mut ledger.tx,
+        principal.account,
+        registry_before.0 + 1,
+        &request.registry,
+        false,
+    )
+    .await?;
     if !db::charge(
         &mut *ledger.tx,
         principal.account,
-        int(added) - int(removed),
+        int(added.saturating_add(registry_added)) - int(removed),
     )
     .await?
     {
         return Err(SyncFailure::quota_exceeded());
     }
-    for (seq, entry) in (registry_before.0 + 1..).zip(&request.registry) {
-        db::insert_entry(&mut *ledger.tx, principal.account, seq, entry).await?;
-    }
     if !request.registry.is_empty() {
-        db::set_registry_head(&mut *ledger.tx, principal.account, registry.head()).await?;
+        db::set_registry_state(
+            &mut *ledger.tx,
+            principal.account,
+            registry.head(),
+            registry.recovery(),
+        )
+        .await?;
     }
     let last = accepted.commits.last().ok_or_else(SyncFailure::internal)?;
     let position = (last.seq, last.hash);
@@ -401,6 +417,7 @@ pub async fn write(
         )
         .await?;
     ledger.commit().await?;
+    state.registry_cache.store(principal.account, &registry);
     let body = CommitWriteResponse { receipt }.to_cbor()?;
     Ok(cbor(
         if head.is_some() {

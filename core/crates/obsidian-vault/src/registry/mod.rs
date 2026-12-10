@@ -16,6 +16,8 @@ pub(crate) const REGISTRY_VERSION: u64 = 3;
 pub const MAX_ENTRY_LEN: usize = 16 * 1024;
 pub const MAX_ACTIVE_DEVICES: usize = 50;
 pub const MAX_VAULTS: usize = 100;
+pub const MAX_REGISTRY_ENTRIES: usize = 4_096;
+pub const MAX_REGISTRY_BYTES: u64 = 4 * 1024 * 1024;
 pub(crate) const LOCAL_SERVER: &str = "local";
 
 pub type Hash = [u8; KEY_LEN];
@@ -511,13 +513,23 @@ impl Registry {
     ) -> Result<Self, VaultError> {
         let first = entries.next().ok_or(VaultError::NotFound)?;
         let mut registry = Self::from_genesis(&Entry::from_cbor(first)?)?;
+        registry.accept_stored(entries)?;
+        Ok(registry)
+    }
+
+    pub(crate) fn accept_stored<'a>(
+        &mut self,
+        entries: impl Iterator<Item = &'a [u8]>,
+    ) -> Result<(), VaultError> {
+        let mut next = self.clone();
         for bytes in entries {
-            registry.accept(&Entry::from_cbor(bytes)?)?;
+            next.accept(&Entry::from_cbor(bytes)?)?;
         }
-        if registry.over_cap {
+        if next.over_cap {
             return Err(VaultError::Tampered);
         }
-        Ok(registry)
+        *self = next;
+        Ok(())
     }
 
     fn from_genesis(entry: &Entry) -> Result<Self, VaultError> {
