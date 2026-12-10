@@ -3,6 +3,7 @@ set -euo pipefail
 
 case "$1" in
   rust) pattern='^(\.cargo/config\.toml$|core/|server/|cli/|spec/|spikes/s9-server-data-layer/|Cargo\.(toml|lock)$|rust-toolchain\.toml$|deny(-bindgen)?\.toml$)' ;;
+  wasm) pattern='^(\.cargo/config\.toml$|core/|Cargo\.(toml|lock)$|rust-toolchain\.toml$)' ;;
   extension) pattern='^(\.cargo/config\.toml$|extension/|core/|design/|assets/brand/|Cargo\.lock$|rust-toolchain\.toml$)' ;;
   image) pattern='^(\.cargo/config\.toml$|core/crates/|server/|deploy/docker/|cli/Cargo\.toml$|Cargo\.(toml|lock)$|trivy\.yaml$|\.trivyignore\.yaml$)' ;;
   desktop) pattern='^(\.cargo/config\.toml$|desktop/|core/crates/|cli/|design/(tokens|icons|prototypes/shared)/|rust-toolchain\.toml$|deny\.toml$)' ;;
