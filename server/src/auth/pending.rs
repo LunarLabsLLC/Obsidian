@@ -122,6 +122,7 @@ pub struct Expiring<K, V> {
     capacity: usize,
     report: bool,
     evicting: bool,
+    crowded_source: Option<usize>,
 }
 
 impl<K: Eq + Hash + Clone, V> Expiring<K, V> {
@@ -139,6 +140,14 @@ impl<K: Eq + Hash + Clone, V> Expiring<K, V> {
             capacity,
             report: false,
             evicting: false,
+            crowded_source: None,
+        }
+    }
+
+    pub fn admitting_light_sources(ttl: Duration, capacity: usize, per_source: usize) -> Self {
+        Self {
+            crowded_source: Some(per_source),
+            ..Self::new(ttl, capacity)
         }
     }
 
@@ -175,6 +184,12 @@ impl<K: Eq + Hash + Clone, V> Expiring<K, V> {
             .rev()
             .find(|quota| quota.source)
             .map(|quota| quota.owner.clone());
+        if let Some(per_source) = self.crowded_source
+            && 4 * table.entries.len() >= 3 * self.capacity
+            && held_by(&table, source.as_deref()) >= per_source
+        {
+            return Err(Rejected::Crowded);
+        }
         if table.entries.len() >= self.capacity {
             if !self.evicting {
                 return Err(Rejected::Full);
@@ -231,6 +246,12 @@ fn live_entry<'a, K: Eq + Hash, V>(
     key: &K,
 ) -> Option<&'a Entry<V>> {
     entries.get(key).filter(|entry| entry.serial == serial)
+}
+
+fn held_by<K: Eq + Hash, V>(table: &Table<K, V>, source: Option<&[u8]>) -> usize {
+    source
+        .and_then(|source| table.sources.get(source))
+        .map_or(0, BTreeMap::len)
 }
 
 fn oldest_serial<K>(keys: &BTreeMap<u64, K>) -> Option<u64> {
@@ -538,6 +559,58 @@ mod tests {
                 (owner.clone(), keys.len())
             })
             .collect()
+    }
+
+    #[test]
+    fn under_pressure_a_heavy_source_is_refused_and_a_light_one_is_admitted() {
+        let table = Expiring::admitting_light_sources(Duration::from_secs(60), 16, 4);
+        let next = fill(&table, &[(b"heavy", 4), (b"light", 3), (b"other", 5)]);
+        assert_eq!(lock(&table.table).entries.len(), 12);
+        assert_eq!(
+            table.insert(next, next, &source(b"heavy", 100)),
+            Err(Rejected::Crowded)
+        );
+        assert_eq!(
+            table.insert(next, next, &source(b"other", 100)),
+            Err(Rejected::Crowded)
+        );
+        assert_eq!(table.insert(next, next, &source(b"light", 100)), Ok(()));
+        assert_eq!(
+            table.insert(next + 1, next + 1, &source(b"fresh", 100)),
+            Ok(())
+        );
+        assert_eq!(lock(&table.table).entries.len(), 14);
+        for key in 0..next {
+            assert_eq!(table.take(&key), Some(key), "key {key}");
+        }
+    }
+
+    #[test]
+    fn below_pressure_a_heavy_source_is_still_admitted() {
+        let table = Expiring::admitting_light_sources(Duration::from_secs(60), 16, 4);
+        let next = fill(&table, &[(b"heavy", 11)]);
+        assert_eq!(lock(&table.table).entries.len(), 11);
+        assert_eq!(table.insert(next, next, &source(b"heavy", 100)), Ok(()));
+        assert_eq!(
+            table.insert(next + 1, next + 1, &source(b"heavy", 100)),
+            Err(Rejected::Crowded)
+        );
+    }
+
+    #[test]
+    fn pressure_never_removes_an_entry_and_never_fills_past_capacity() {
+        let capacity = 8;
+        let table = Expiring::admitting_light_sources(Duration::from_secs(60), capacity, 2);
+        let mut admitted = 0;
+        for key in 0..100u32 {
+            let owner = (key % 20).to_be_bytes();
+            if table.insert(key, key, &source(&owner, 100)).is_ok() {
+                admitted += 1;
+            }
+            assert!(lock(&table.table).entries.len() <= capacity, "key {key}");
+            assert_eq!(lock(&table.table).entries.len(), admitted);
+        }
+        assert_eq!(admitted, capacity);
     }
 
     #[test]
