@@ -15,7 +15,7 @@ if [ "${SHIPYARD_EVENT:?}" != pull_request ]; then
 fi
 
 base=$(git merge-base "${SHIPYARD_PR_BASE_SHA:?}" HEAD)
-if git diff --name-only "$base" HEAD | grep -Eq "$pattern|^\.shipyard/"; then
+if git diff --no-renames --name-only "$base" HEAD | grep -Eq "$pattern|^\.shipyard/"; then
   echo run
 else
   echo skip
