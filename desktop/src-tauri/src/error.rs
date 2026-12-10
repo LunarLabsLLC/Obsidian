@@ -11,6 +11,8 @@ pub enum AppError {
     NeedsSecretKey,
     BadSecretKey,
     Refused,
+    SignOutUnfinished,
+    FileNotWritten,
     Unreachable(String),
     Invalid(String),
     Failed(String),

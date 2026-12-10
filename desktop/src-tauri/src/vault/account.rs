@@ -255,7 +255,9 @@ impl Session {
         }
         self.account()?;
         self.lock_and_close();
-        self.secret_keys().forget()?;
+        self.secret_keys()
+            .forget()
+            .map_err(|_| AppError::SignOutUnfinished)?;
         self.remove_vault_files();
         Ok(())
     }
@@ -570,7 +572,8 @@ mod tests {
         let kept = std::fs::read(session.secret_key_path()).unwrap();
         std::fs::remove_file(session.secret_key_path()).unwrap();
         std::fs::create_dir(session.secret_key_path()).unwrap();
-        assert!(session.sign_out().is_err());
+        assert_eq!(session.sign_out(), Err(AppError::SignOutUnfinished));
+        assert!(!session.is_unlocked());
         assert!(session.status().exists);
         assert_eq!(session.profile(), profile);
         std::fs::remove_dir(session.secret_key_path()).unwrap();
@@ -635,6 +638,7 @@ mod tests {
         session.create_account(PASSWORD, None, None).unwrap();
         session.confirm_kit(false).unwrap();
         assert!(matches!(session.sign_out(), Err(AppError::Invalid(_))));
+        assert!(session.is_unlocked());
         assert!(session.status().exists);
         assert_eq!(session.unsynced_changes(), Ok(None));
     }

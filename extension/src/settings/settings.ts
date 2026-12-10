@@ -1,6 +1,7 @@
 import type { Settings, SettingsRequest, SettingsState } from "../shared/messages.ts";
 import { readStore } from "../shared/store.ts";
 import { announce, dialog, h, icon, mark } from "../shared/ui/ui.ts";
+import { ENTER_KEY, KEY_PAGE } from "../shared/unlock.ts";
 import { latestOnly } from "./latest.ts";
 
 const root = document.getElementById("page") as HTMLElement;
@@ -111,7 +112,7 @@ function removeDialog(): void {
           null,
           icon("action.delete"),
           h("span", {
-            text: "This browser's encrypted copy is deleted, with every login saved in the extension since the vault was added.",
+            text: "This browser's encrypted copy is deleted, with the Secret Key kept beside it and every login saved in the extension since the vault was added.",
           }),
         ),
         h(
@@ -144,6 +145,69 @@ function removeDialog(): void {
         },
       }),
     ],
+  );
+}
+
+function removeKeyDialog(): void {
+  const box = dialog(
+    "Remove the Secret Key from this browser?",
+    h(
+      "ul",
+      { class: "facts" },
+      h(
+        "li",
+        null,
+        icon("action.lock"),
+        h("span", {
+          text: "Obsidian locks now. The vault stays in this browser, but it cannot be unlocked here until you enter the Secret Key again.",
+        }),
+      ),
+      h(
+        "li",
+        null,
+        icon("key.keyboard"),
+        h("span", { text: "The extension never shows the key. Check that you still have your recovery kit before you remove it." }),
+      ),
+      h("li", null, icon("field.file"), h("span", { text: "The vault, the logins saved in it and your settings are not changed." })),
+    ),
+    [
+      h("button", { type: "button", class: "btn", autofocus: true, text: "Keep the key", onclick: () => box.close() }),
+      h("button", {
+        type: "button",
+        class: "btn btn--danger",
+        text: "Remove the key",
+        onclick: async () => {
+          await ask({ kind: "settings:remove-key" });
+          box.close();
+          await render();
+          announce("Secret Key removed from this browser. Obsidian is locked.");
+          document.getElementById("enter-key")?.focus();
+        },
+      }),
+    ],
+  );
+}
+
+function keyLink(id: string): HTMLElement {
+  return h("a", { class: "btn btn--primary", href: KEY_PAGE, id }, icon("key.keyboard"), ENTER_KEY);
+}
+
+function secretKeyRow(state: SettingsState): HTMLElement | null {
+  if (!state.secretKey) return null;
+  if (!state.secretKey.kept)
+    return setting("Secret Key", "Not in this browser. The vault cannot be unlocked here until you enter it.", keyLink("enter-key"));
+  const since = state.secretKey.since === null ? "Kept in this browser" : `Kept in this browser since ${day(state.secretKey.since)}`;
+  return setting(
+    "Secret Key",
+    `${since}, next to the vault. It is not synced and not part of a saved copy. With it here, your master password alone unlocks the vault in this browser.`,
+    h("button", {
+      type: "button",
+      class: "btn",
+      "aria-haspopup": "dialog",
+      id: "remove-key",
+      text: "Remove the key",
+      onclick: removeKeyDialog,
+    }),
   );
 }
 
@@ -198,12 +262,14 @@ function vaultRows(state: SettingsState): HTMLElement[] {
       ),
     ];
   const added = state.vault.added === null ? "" : `Added ${day(state.vault.added)} · `;
+  const key = secretKeyRow(state);
   return [
     setting(
       "Encrypted vault file",
       `${added}${size(state.vault.bytes)}. Logins saved in the extension are in this copy only, until you save a copy.`,
       saveCopy(),
     ),
+    ...(key ? [key] : []),
     setting(
       "Remove the vault from this browser",
       "Deletes this browser's copy. The file you added it from is not changed.",
@@ -232,12 +298,20 @@ function draw(state: SettingsState): void {
           { class: "banner status--neutral", role: "status" },
           icon("action.lock"),
           state.hasVault
-            ? h(
-                "span",
-                null,
-                h("strong", { text: "Obsidian is locked." }),
-                " Unlock it from the toolbar popup to change these settings. This page never asks for your master password.",
-              )
+            ? state.secretKey && !state.secretKey.kept
+              ? h(
+                  "span",
+                  null,
+                  h("strong", { text: "Obsidian is locked." }),
+                  " It cannot be unlocked until this browser has the Secret Key for its vault. ",
+                  h("a", { href: KEY_PAGE, text: ENTER_KEY }),
+                )
+              : h(
+                  "span",
+                  null,
+                  h("strong", { text: "Obsidian is locked." }),
+                  " Unlock it from the toolbar popup to change these settings. This page never asks for your master password.",
+                )
             : h(
                 "span",
                 null,

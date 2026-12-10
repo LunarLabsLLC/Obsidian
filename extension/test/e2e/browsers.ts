@@ -57,6 +57,7 @@ export interface Driver {
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 const LAUNCH_MS = 90000;
 const STEP_MS = 20000;
+const LAYOUT_MS = 15000;
 
 function bounded<T>(work: Promise<T>, what: string, ms = STEP_MS): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -66,9 +67,12 @@ function bounded<T>(work: Promise<T>, what: string, ms = STEP_MS): Promise<T> {
   return Promise.race([work, limit]).finally(() => clearTimeout(timer));
 }
 
-async function laidOut(frame: AnyFrame): Promise<void> {
-  const deadline = Date.now() + 5000;
-  while (Date.now() < deadline && !(await bounded(frame.evaluate("innerHeight > 0"), "frame layout"))) await sleep(50);
+async function laidOut(frame: AnyFrame, selector: string): Promise<void> {
+  const deadline = Date.now() + LAYOUT_MS;
+  while (!(await bounded(frame.evaluate("innerHeight > 0"), "frame layout"))) {
+    if (Date.now() >= deadline) throw new Error(`${selector} sits in a frame that never laid out`);
+    await sleep(50);
+  }
 }
 
 export function scratch(name: string): string {
@@ -106,7 +110,7 @@ function wrapFrame(frame: AnyFrame): Frame {
     evaluate: <T>(expression: string) => bounded(frame.evaluate(expression) as Promise<T>, `evaluate ${expression.slice(0, 60)}`),
     click: (selector) =>
       bounded(
-        laidOut(frame).then(() => frame.click(selector)),
+        laidOut(frame, selector).then(() => frame.click(selector)),
         `click ${selector}`,
       ),
     async waitForSelector(selector, timeout = 10000) {

@@ -50,6 +50,7 @@ export interface PendingSummary {
 export interface PopupState {
   hasVault: boolean;
   unlocked: boolean;
+  needsSecretKey: boolean;
   pending: PendingSummary | null;
   open: { vault: string; id: string } | null;
 }
@@ -85,6 +86,7 @@ export interface SettingsState {
   sites: string[] | null;
   siteCount: number;
   vault: { added: number | null; bytes: number } | null;
+  secretKey: { kept: boolean; since: number | null } | null;
 }
 
 export interface GeneratorOptions {
@@ -178,7 +180,8 @@ export type SettingsRequest =
   | { kind: "settings:set"; settings: Partial<Settings> }
   | { kind: "settings:ask-again"; site: string }
   | { kind: "settings:flush" }
-  | { kind: "settings:remove" };
+  | { kind: "settings:remove" }
+  | { kind: "settings:remove-key" };
 
 export type TabMessage =
   | { kind: "fill"; origin: string; username: string | null; password: string | null; fromMenu: boolean }

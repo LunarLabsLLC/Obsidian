@@ -8,6 +8,8 @@ export type ErrorCode =
   | 'needs-secret-key'
   | 'bad-secret-key'
   | 'refused'
+  | 'sign-out-unfinished'
+  | 'file-not-written'
   | 'unreachable'
   | 'invalid'
   | 'failed';
