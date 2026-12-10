@@ -1,6 +1,8 @@
 use std::cmp::Ordering;
 
-use obsidian_crypto::{KEY_LEN, SIGNATURE_LEN, Signature, SigningKey, VerifyingKey};
+use obsidian_crypto::{
+    KEY_LEN, SIGNATURE_LEN, Signature, SignatureAlgorithm, SigningKey, VerifyingKey,
+};
 use serde::{Deserialize, Serialize};
 use serde_bytes::{ByteArray, ByteBuf};
 
@@ -85,6 +87,7 @@ impl Receipt {
     pub fn from_cbor(bytes: &[u8]) -> Result<Self, VaultError> {
         let signed: WireSignedReceipt = decode_canonical(bytes, MAX_RECEIPT_LEN)?;
         let wire: WireReceipt = decode_canonical(&signed.body, MAX_RECEIPT_LEN)?;
+        SignatureAlgorithm::from_id(wire.sig_alg).ok_or(VaultError::UnsupportedSuite)?;
         let vaults = vaults_from_wire(&wire)?;
         Ok(Self {
             server: wire.server,
@@ -168,6 +171,7 @@ struct WireReceipt {
     server: String,
     vaults: Vec<WireReceiptVault>,
     account: ByteArray<ID_LEN>,
+    sig_alg: u64,
     registry: WireReceiptHead,
 }
 
@@ -196,6 +200,7 @@ impl WireReceipt {
                 })
                 .collect(),
             account: ByteArray::new(account.0),
+            sig_alg: SignatureAlgorithm::Ed25519.id(),
             registry: WireReceiptHead {
                 seq: registry.0,
                 hash: ByteArray::new(registry.1),
@@ -340,6 +345,24 @@ mod tests {
         );
     }
 
+    fn raw_receipt(key: &SigningKey, sig_alg: u64) -> Vec<u8> {
+        let mut wire = WireReceipt::from_parts(
+            SERVER,
+            ACCOUNT,
+            DEVICE,
+            [0x7c; JTI_LEN],
+            TIME,
+            (13, [0x93; KEY_LEN]),
+            &vaults(),
+        );
+        wire.sig_alg = sig_alg;
+        let body = encode(&wire);
+        encode(&WireSignedReceipt {
+            sig: ByteArray::new(key.sign(&signed_message(&body)).to_bytes()),
+            body: ByteBuf::from(body),
+        })
+    }
+
     fn render() -> Value {
         let key = receipt_key();
         let receipt = sample(&key, SERVER, ACCOUNT);
@@ -354,7 +377,7 @@ mod tests {
             })
         };
         json!({
-            "description": "Server receipt, version 1: deterministic CBOR {sig: ed25519, body: bstr(receipt)}. The signature covers \"obsidian/v1/server-receipt\" || receipt. The receipt is {jti: 16 bytes, time: unix milliseconds, device, server, vaults: [{seq, hash, vault, counter}] sorted by vault id, account, registry: {seq, hash}}",
+            "description": "Server receipt, version 1: deterministic CBOR {sig: ed25519, body: bstr(receipt)}. The signature covers \"obsidian/v1/server-receipt\" || receipt. The receipt is {jti: 16 bytes, time: unix milliseconds, device, server, vaults: [{seq, hash, vault, counter}] sorted by vault id, account, sig_alg: 1 for Ed25519, registry: {seq, hash}}, and any other sig_alg is refused",
             "confirmed_by": "The receipt body and the signed envelope rebuilt from field values by the standard-library CBOR encoder in spec/tools/check_vectors.py; the Ed25519 signature and the receipt public key checked with the Python cryptography package",
             "label": "obsidian/v1/server-receipt",
             "server": SERVER,
@@ -376,6 +399,11 @@ mod tests {
                 failure("signed by another key", &other, "tampered"),
                 failure("names another server", &renamed, "invalid_field"),
                 failure("names another account", &other_account, "invalid_field"),
+                json!({
+                    "name": "names an unknown signature algorithm",
+                    "receipt_hex": hex::encode(raw_receipt(&key, 2)),
+                    "error": "unsupported_suite",
+                }),
             ],
         })
     }
