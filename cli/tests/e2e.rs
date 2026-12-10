@@ -1990,6 +1990,65 @@ fn an_import_previews_skips_duplicates_and_lands_every_item() {
 }
 
 #[test]
+fn a_browser_or_apple_csv_import_names_its_format_and_lands_every_row() {
+    let home = Home::new();
+    home.init();
+    let chromium = fixture("chromium.csv");
+    let report = home.json(
+        &[
+            "--password-stdin",
+            "import",
+            &chromium,
+            "--format",
+            "browser",
+        ],
+        &format!("{PASSWORD}\n"),
+    );
+    assert_eq!(report["format"], "Chrome or Edge CSV");
+    assert_eq!(report["imported"], 3);
+    let firefox = home.json(
+        &[
+            "--password-stdin",
+            "import",
+            &fixture("firefox.csv"),
+            "--format",
+            "browser",
+        ],
+        &format!("{PASSWORD}\n"),
+    );
+    assert_eq!(firefox["format"], "Firefox CSV");
+    assert_eq!(firefox["imported"], 2);
+    let apple = home.json(
+        &[
+            "--password-stdin",
+            "import",
+            &fixture("apple-passwords.csv"),
+            "--format",
+            "apple",
+        ],
+        &format!("{PASSWORD}\n"),
+    );
+    assert_eq!(apple["format"], "Apple Passwords CSV");
+    assert_eq!(apple["imported"], 3);
+    let titles = titles(&home);
+    assert_eq!(titles.len(), 8);
+    for title in [
+        "Example",
+        "frank",
+        "https://intranet.example.com",
+        "example.com",
+    ] {
+        assert!(titles.contains(&title.to_owned()), "{title} missing");
+    }
+    let wrong = home.run(
+        &["--password-stdin", "import", &chromium, "--format", "apple"],
+        &format!("{PASSWORD}\n"),
+    );
+    assert!(!wrong.status.success());
+    assert!(String::from_utf8_lossy(&wrong.stderr).contains("Chrome or Edge CSV"));
+}
+
+#[test]
 fn an_export_opens_only_with_its_password_and_imports_back_through_the_agent() {
     let home = Home::new();
     home.init();
