@@ -645,12 +645,16 @@ impl VaultStore {
         write: impl FnOnce(&Self) -> Result<EpochState, VaultError>,
     ) -> Result<(), VaultError> {
         self.enrolment_until = None;
+        let current = self.anchored_position();
         self.connection.execute_batch("BEGIN IMMEDIATE")?;
         let outcome = write(self).and_then(|state| {
             let previous = self.swap_epoch(state);
             let verified = self
                 .load()
                 .and_then(|()| self.verify_epoch())
+                .and_then(|()| {
+                    self.announce_anchor(current, self.account.generation, &self.account_digest()?)
+                })
                 .and_then(|()| Ok(self.connection.execute_batch("COMMIT")?));
             if verified.is_err() {
                 self.swap_epoch(previous);
@@ -663,7 +667,6 @@ impl VaultStore {
         outcome?;
         self.pending.clear();
         self.revision = self.revision.wrapping_add(1);
-        self.remember_owed_anchor()?;
         self.publish_anchor()
     }
 

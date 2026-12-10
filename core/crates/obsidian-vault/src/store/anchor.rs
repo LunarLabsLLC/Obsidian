@@ -1,5 +1,4 @@
-use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::Arc;
 
 use obsidian_crypto::KEY_LEN;
 
@@ -29,49 +28,42 @@ pub trait FreshnessAnchor: Send + Sync {
 
 pub(crate) type AnchorHandle = Arc<dyn FreshnessAnchor>;
 
-struct OwedAnchor {
-    generation: u64,
-    digest: [u8; KEY_LEN],
+const HALF: usize = KEY_LEN / 2;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Standing {
+    Missing,
+    Current,
+    Announced,
+    Withdrawn,
+    Rollback,
 }
 
-fn owed_anchors() -> &'static Mutex<BTreeMap<StoreId, Vec<OwedAnchor>>> {
-    static OWED: OnceLock<Mutex<BTreeMap<StoreId, Vec<OwedAnchor>>>> = OnceLock::new();
-    OWED.get_or_init(|| Mutex::new(BTreeMap::new()))
-}
-
-fn lock_owed() -> std::sync::MutexGuard<'static, BTreeMap<StoreId, Vec<OwedAnchor>>> {
-    owed_anchors()
-        .lock()
-        .unwrap_or_else(|error| error.into_inner())
-}
-
-pub(crate) fn note_owed_anchor(store: StoreId, generation: u64, digest: [u8; KEY_LEN]) {
-    let mut owed = lock_owed();
-    let entries = owed.entry(store).or_default();
-    if entries
-        .iter()
-        .any(|entry| entry.generation == generation && entry.digest == digest)
-    {
-        return;
+pub(crate) fn announcement(previous: Option<[u8; KEY_LEN]>, next: &[u8; KEY_LEN]) -> [u8; KEY_LEN] {
+    let mut digest = [0; KEY_LEN];
+    if let Some(previous) = previous {
+        digest[..HALF].copy_from_slice(&previous[..HALF]);
     }
-    entries.push(OwedAnchor { generation, digest });
+    digest[HALF..].copy_from_slice(&next[..HALF]);
+    digest
 }
 
-pub(crate) fn owed_anchor(store: StoreId, generation: u64, digest: [u8; KEY_LEN]) -> bool {
-    lock_owed().get(&store).is_some_and(|entries| {
-        entries
-            .iter()
-            .any(|entry| entry.generation == generation && entry.digest == digest)
-    })
-}
-
-pub(crate) fn clear_owed_anchor(store: StoreId, generation: u64) {
-    let mut owed = lock_owed();
-    let Some(entries) = owed.get_mut(&store) else {
-        return;
+pub(crate) fn standing(
+    stamp: Option<AnchorStamp>,
+    generation: u64,
+    digest: &[u8; KEY_LEN],
+) -> Standing {
+    let Some(stamp) = stamp else {
+        return Standing::Missing;
     };
-    entries.retain(|entry| entry.generation > generation);
-    if entries.is_empty() {
-        owed.remove(&store);
+    let (previous, next) = stamp.digest.split_at(HALF);
+    if stamp.generation == generation && stamp.digest == *digest {
+        Standing::Current
+    } else if stamp.generation == generation && next == &digest[..HALF] {
+        Standing::Announced
+    } else if generation.checked_add(1) == Some(stamp.generation) && previous == &digest[..HALF] {
+        Standing::Withdrawn
+    } else {
+        Standing::Rollback
     }
 }

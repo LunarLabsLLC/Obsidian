@@ -1265,7 +1265,6 @@ impl VaultStore {
         next.received.clear();
         next.epoch_blob = None;
         *state = next;
-        self.remember_owed_anchor()?;
         self.publish_anchor()
     }
 }
@@ -1493,6 +1492,11 @@ impl VaultStore {
         account.slots = slot_digests(&tx)?;
         let sealed = account.seal(&self.user_key, self.store)?;
         db::put_slot(&tx, ACCOUNT_SLOT, &sealed)?;
+        self.announce_anchor(
+            self.anchored_position(),
+            account.generation,
+            &sha256(&sealed),
+        )?;
         tx.commit()?;
         self.account = account;
         self.account_slot = Some(sealed);
