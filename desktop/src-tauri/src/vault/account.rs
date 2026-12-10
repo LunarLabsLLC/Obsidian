@@ -70,7 +70,10 @@ impl Session {
         Status {
             exists: self.store_path().exists(),
             unlocked: self.is_unlocked(),
-            account: self.account().ok().map(|account| hex(account.0)),
+            account: self
+                .is_unlocked()
+                .then(|| self.account().ok().map(|account| hex(account.0)))
+                .flatten(),
             email: profile.email,
             server: profile.server,
             protection: match self.secret_keys().location() {
@@ -604,6 +607,25 @@ mod tests {
         let status = session.status();
         assert_eq!((status.server, status.email), (None, None));
         assert!(session.is_unlocked());
+    }
+
+    #[test]
+    fn the_account_id_is_shown_only_while_the_vault_is_unlocked() {
+        let scratch = Scratch::new("locked-account-id");
+        let session = &scratch.session;
+        let kit = session.create_account(PASSWORD, None, None).unwrap();
+        assert_eq!(
+            session.status().account.as_deref(),
+            Some(kit.account.as_str())
+        );
+        session.lock();
+        assert!(session.status().exists);
+        assert_eq!(session.status().account, None);
+        session.unlock(PASSWORD, None).unwrap();
+        assert_eq!(
+            session.status().account.as_deref(),
+            Some(kit.account.as_str())
+        );
     }
 
     #[test]
