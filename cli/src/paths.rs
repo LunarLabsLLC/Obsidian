@@ -37,6 +37,14 @@ impl Paths {
         SecretKeyStore::platform(&self.data, obsidian_keystore::wanted())
     }
 
+    pub fn staged_dir(&self) -> PathBuf {
+        self.data.join("recovery-staged")
+    }
+
+    pub fn staged_secret_keys(&self) -> SecretKeyStore {
+        SecretKeyStore::platform(&self.staged_dir(), obsidian_keystore::wanted())
+    }
+
     pub fn socket(&self) -> PathBuf {
         self.runtime.join("agent.sock")
     }

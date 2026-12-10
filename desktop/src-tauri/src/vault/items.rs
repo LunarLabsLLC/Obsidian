@@ -103,6 +103,15 @@ pub struct ItemInput {
     pub kind: String,
     pub title: String,
     pub fields: Vec<FieldInput>,
+    #[serde(default)]
+    pub opened: Option<Opened>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Opened {
+    pub title: String,
+    pub fields: Vec<String>,
 }
 
 impl Drop for FieldInput {
@@ -200,12 +209,17 @@ fn changes(before: &Item, after: &Item) -> Vec<FieldChange> {
     found
 }
 
+const SHELL_UNSAFE: [char; 7] = ['"', '^', '<', '>', '|', '`', '\\'];
+
 pub fn website(text: &str) -> Option<&str> {
     let lower = text.get(..8).unwrap_or(text).to_ascii_lowercase();
     let rest = ["https://", "http://"]
         .into_iter()
         .find_map(|scheme| lower.starts_with(scheme).then(|| &text[scheme.len()..]))?;
-    let clean = !rest.is_empty() && !text.chars().any(|c| c.is_whitespace() || c.is_control());
+    let clean = !rest.is_empty()
+        && !text
+            .chars()
+            .any(|c| c.is_whitespace() || c.is_control() || SHELL_UNSAFE.contains(&c));
     clean.then_some(text)
 }
 
@@ -470,12 +484,24 @@ impl Session {
                 || ItemKind::from_name(&input.kind),
                 |item| item.kind().clone(),
             );
+            let title = match (&input.opened, &previous) {
+                (Some(opened), Some(current)) if opened.title.trim() == title => current.title(),
+                _ => title,
+            };
             let mut item = Item::new(kind, title)?;
             let account = input
                 .fields
                 .iter()
                 .find(|field| field.name == "username" || field.name == "email")
-                .and_then(|field| field.value.clone())
+                .and_then(|field| {
+                    field.value.clone().or_else(|| {
+                        previous
+                            .as_ref()
+                            .and_then(|item| item.field(&field.name))
+                            .and_then(Field::as_text)
+                            .map(str::to_owned)
+                    })
+                })
                 .filter(|value| !value.is_empty())
                 .unwrap_or_else(|| title.to_owned());
             let mut fields = Vec::new();
@@ -515,7 +541,10 @@ impl Session {
                             || (wanted.value.is_none()
                                 && wanted.previous_name.as_deref() == Some(field.name()))
                     });
-                    if !named && field.as_text().is_none() {
+                    let added_since_opened = input.opened.as_ref().is_some_and(|opened| {
+                        !opened.fields.iter().any(|name| name == field.name())
+                    });
+                    if !named && (field.as_text().is_none() || added_since_opened) {
                         fields.push(copy_field(field, field.name())?);
                     }
                 }
@@ -591,10 +620,12 @@ impl Session {
 
 #[cfg(test)]
 pub mod tests {
-    use super::{FieldInput, ItemInput};
+    use super::{FieldInput, ItemInput, Opened};
     use crate::error::AppError;
     use crate::vault::Session;
     use crate::vault::testing::{PASSWORD, Scratch};
+    use obsidian_model::{Field, FieldKind, Item};
+    use obsidian_vault::RecordEdit;
 
     pub fn field(name: &str, kind: &str, value: Option<&str>) -> FieldInput {
         FieldInput {
@@ -619,6 +650,7 @@ pub mod tests {
                     field("url", "url", Some("https://travel.example.com/sign-in")),
                     field("totp", "totp", Some("JBSW Y3DP EHPK 3PXP")),
                 ],
+                opened: None,
             })
             .unwrap()
     }
@@ -683,6 +715,7 @@ pub mod tests {
                     field("password", "hidden", None),
                     field("totp", "totp", None),
                 ],
+                opened: None,
             })
             .unwrap();
         assert_eq!(edited, handle);
@@ -716,6 +749,7 @@ pub mod tests {
                         Some("ember-quartz-otter-meadow-41"),
                     ),
                 ],
+                opened: None,
             })
             .unwrap();
         let mut renamed = field("recovery-code", "hidden", None);
@@ -730,6 +764,7 @@ pub mod tests {
                     field("username", "text", Some("mara.demo@example.com")),
                     renamed,
                 ],
+                opened: None,
             })
             .unwrap();
         assert_eq!(
@@ -773,6 +808,7 @@ pub mod tests {
                     field("username", "text", Some("mara.demo@example.com")),
                     field("url", "url", Some("https://travel.example.com/sign-in")),
                 ],
+                opened: None,
             })
             .unwrap();
         let sections = session
@@ -804,6 +840,7 @@ pub mod tests {
                     field("password", "hidden", Some("ember-otter-quartz-meadow-77")),
                     field("totp", "totp", None),
                 ],
+                opened: None,
             })
             .unwrap();
         let versions = session.history(handle).unwrap();
@@ -861,6 +898,28 @@ pub mod tests {
     }
 
     #[test]
+    fn website_accepts_query_and_percent_encoding_but_not_shell_breakout() {
+        for accepted in [
+            "https://example.com/path?a=1&b=2",
+            "http://example.com/a%20b?q=%22x%22&r=100%25",
+        ] {
+            assert_eq!(super::website(accepted), Some(accepted), "{accepted}");
+        }
+        for refused in [
+            "https://example.com/\"&calc.exe&\"",
+            "https://example.com/^x",
+            "https://example.com/<x",
+            "https://example.com/>x",
+            "https://example.com/|x",
+            "https://example.com/`x",
+            "https://example.com/\\x",
+            "https://example.com/\tx",
+        ] {
+            assert_eq!(super::website(refused), None, "{refused}");
+        }
+    }
+
+    #[test]
     fn trash_restore_favourite_and_delete_follow_the_store() {
         let scratch = unlocked("trash");
         let session = &scratch.session;
@@ -903,6 +962,7 @@ pub mod tests {
                 kind: "login".to_owned(),
                 title: "Example Travel".to_owned(),
                 fields: vec![field("password", "hidden", None)],
+                opened: None,
             })
             .unwrap();
         let snapshot = session.snapshot().unwrap();
@@ -928,5 +988,192 @@ pub mod tests {
             super::host("https://user@Example.com:8443/a?b"),
             Some("example.com:8443".to_owned())
         );
+    }
+
+    fn opened(session: &Session, handle: u32) -> Opened {
+        let detail = session.detail(handle).unwrap();
+        Opened {
+            title: detail.summary.title,
+            fields: detail.fields.into_iter().map(|field| field.name).collect(),
+        }
+    }
+
+    fn edit_elsewhere(session: &Session, handle: u32, title: &str, set: &[(&str, &str)]) {
+        session
+            .with(|open| {
+                let (vault, id) = open.resolve(handle)?;
+                let current = open.store.item(vault, id)?.item();
+                let mut item = Item::new(current.kind().clone(), title)?;
+                let mut fields = Vec::new();
+                for field in current.fields() {
+                    match set.iter().find(|(name, _)| *name == field.name()) {
+                        Some((name, value)) => {
+                            fields.push(Field::text(name, field.kind().clone(), value)?);
+                        }
+                        None => fields.push(super::copy_field(field, field.name())?),
+                    }
+                }
+                for (name, value) in set {
+                    if current.field(name).is_none() {
+                        fields.push(Field::text(name, FieldKind::Text, value)?);
+                    }
+                }
+                item.set_fields(fields)?;
+                open.store.edit_item(vault, id, RecordEdit::Item(item))?;
+                Ok(())
+            })
+            .unwrap();
+    }
+
+    fn text_of(session: &Session, handle: u32, name: &str) -> Option<String> {
+        session
+            .reveal(handle, name)
+            .ok()
+            .map(|text| text.as_str().to_owned())
+    }
+
+    #[test]
+    fn a_stale_form_keeps_fields_changed_and_added_elsewhere() {
+        let scratch = unlocked("stale-merge");
+        let session = &scratch.session;
+        let vault = session.snapshot().unwrap().vaults[0].id.clone();
+        let handle = add_login(session, "Example Travel");
+        let opened = opened(session, handle);
+        edit_elsewhere(
+            session,
+            handle,
+            "Example Travel",
+            &[
+                ("username", "mara.rotated@example.com"),
+                ("url", "https://travel.example.com/login"),
+                ("member-number", "EX-40417"),
+            ],
+        );
+        session
+            .save_item(&ItemInput {
+                handle: Some(handle),
+                vault,
+                kind: "login".to_owned(),
+                title: "Example Travel Club".to_owned(),
+                fields: vec![
+                    field("email", "email", None),
+                    field("username", "text", None),
+                    field("password", "hidden", None),
+                    field("url", "url", None),
+                    field("totp", "totp", None),
+                    field("note", "multiline", None),
+                ],
+                opened: Some(opened),
+            })
+            .unwrap();
+        assert_eq!(
+            session.detail(handle).unwrap().summary.title,
+            "Example Travel Club"
+        );
+        assert_eq!(
+            text_of(session, handle, "username").as_deref(),
+            Some("mara.rotated@example.com")
+        );
+        assert_eq!(
+            text_of(session, handle, "url").as_deref(),
+            Some("https://travel.example.com/login")
+        );
+        assert_eq!(
+            text_of(session, handle, "member-number").as_deref(),
+            Some("EX-40417")
+        );
+        assert_eq!(
+            text_of(session, handle, "password").as_deref(),
+            Some("meadow-quartz-otter-ember-41")
+        );
+        assert!(session.totp(handle).is_ok());
+    }
+
+    #[test]
+    fn a_field_edited_in_the_form_wins_over_the_same_field_changed_elsewhere() {
+        let scratch = unlocked("stale-conflict");
+        let session = &scratch.session;
+        let vault = session.snapshot().unwrap().vaults[0].id.clone();
+        let handle = add_login(session, "Example Travel");
+        let opened = opened(session, handle);
+        edit_elsewhere(
+            session,
+            handle,
+            "Example Travel Rewards",
+            &[
+                ("username", "mara.rotated@example.com"),
+                ("member-number", "EX-40417"),
+            ],
+        );
+        session
+            .save_item(&ItemInput {
+                handle: Some(handle),
+                vault,
+                kind: "login".to_owned(),
+                title: "Example Travel".to_owned(),
+                fields: vec![
+                    field("username", "text", Some("mara.typed@example.com")),
+                    field("password", "hidden", None),
+                    field("totp", "totp", None),
+                ],
+                opened: Some(opened),
+            })
+            .unwrap();
+        let detail = session.detail(handle).unwrap();
+        assert_eq!(detail.summary.title, "Example Travel Rewards");
+        assert_eq!(detail.versions, 3);
+        assert_eq!(
+            text_of(session, handle, "username").as_deref(),
+            Some("mara.typed@example.com")
+        );
+        assert_eq!(text_of(session, handle, "url"), None);
+        assert_eq!(
+            text_of(session, handle, "member-number").as_deref(),
+            Some("EX-40417")
+        );
+    }
+
+    #[test]
+    fn a_form_saved_without_changes_elsewhere_saves_as_before() {
+        let saved = |name: &str, opened_with: bool| {
+            let scratch = unlocked(name);
+            let session = &scratch.session;
+            let vault = session.snapshot().unwrap().vaults[0].id.clone();
+            let handle = add_login(session, "Example Travel");
+            let opened = opened_with.then(|| opened(session, handle));
+            session
+                .save_item(&ItemInput {
+                    handle: Some(handle),
+                    vault,
+                    kind: "login".to_owned(),
+                    title: "Example Travel Club".to_owned(),
+                    fields: vec![
+                        field("email", "email", Some("")),
+                        field("username", "text", Some("mara@example.com")),
+                        field("password", "hidden", None),
+                        field("url", "url", Some("")),
+                        field("totp", "totp", None),
+                        field("note", "multiline", Some("Gate code 4417")),
+                    ],
+                    opened,
+                })
+                .unwrap();
+            let detail = session.detail(handle).unwrap();
+            let fields: Vec<(String, String, Option<String>)> = detail
+                .fields
+                .into_iter()
+                .map(|field| (field.name, field.kind, field.value))
+                .collect();
+            (
+                detail.summary.title,
+                fields,
+                text_of(session, handle, "password"),
+            )
+        };
+        let before = saved("unchanged-plain", false);
+        let after = saved("unchanged-opened", true);
+        assert_eq!(before, after);
+        assert_eq!(before.0, "Example Travel Club");
+        assert_eq!(before.2.as_deref(), Some("meadow-quartz-otter-ember-41"));
     }
 }
