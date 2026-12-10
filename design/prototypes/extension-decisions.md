@@ -420,3 +420,39 @@ Left for later:
 - `extension-popup.html` in the prototypes still shows the one-line wording.
 
 Not reviewed in a running build: a screen reader, the real toolbar popup over the page, browser zoom in the real popup.
+
+## A vault file that cannot be read
+
+Designed and built for #342. Since #341 the wasm module tells a file it cannot read (`unreadable`) apart from a refused unlock and from a version it does not support. Before this, the setup page called such a file "not an Obsidian vault file", the popup asked for a master password that could not work and answered "That password did not unlock this vault.", and the setup page opened on the key step stayed blank.
+
+States: `extension-setup.html` `unreadable` and `stored-unreadable`, `extension-popup.html` `locked-unreadable`, `extension-settings.html` `unreadable` and `remove-unreadable`.
+
+| Topic | Decision | Reason |
+| --- | --- | --- |
+| Choosing a file that cannot be read | "**vault-copy.sqlite** could not be read. The file is damaged or incomplete, or it is not an Obsidian vault file. Nothing was added." Under the path hint: "If the command-line tool still opens your vault, choose the file from the path above. If it does not, restore the file from a backup." | The module cannot tell a damaged vault from another program's database, so the sentence names both. The hint about exports stays with files that are not databases at all. The next step starts from the one file that is known to be the vault. |
+| Popup, copy in the browser cannot be read | "This vault cannot be read", a danger banner "**The copy in this browser is damaged.** No password can unlock it.", "Remove the vault in Settings, then add your vault file again.", one button, "Open settings", and under it "Logins saved only in this browser may be lost. The file you added the vault from is not changed." No password field and no footer. | A password field invites tries that have to fail and blames the password. The only way out is in Settings, so the footer's Settings button would be a second control to the same place. What may be lost and what is safe is said before anything is removed. |
+| Found at unlock | When the file's header reads but the unlock reports `unreadable`, the form is replaced by the same view and focus moves to "Open settings". The same now happens when the unlock finds the Secret Key missing: focus moves to "Enter the Secret Key". | Same condition, same words. Replacing the form used to leave focus on nothing. |
+| Setup page with a copy that cannot be read | Whatever step was asked for, the page shows "The vault in this browser cannot be read", the banner with "No password or Secret Key can unlock it.", the next step with the sentence about what may be lost, and "Open settings" as the primary button. The tab is titled the same. | On the key step the page stayed blank, and without a step it sent the person to the toolbar to unlock. |
+| Settings | A danger banner replaces the locked banner: "**The vault in this browser cannot be read.** The copy kept here is damaged, so Obsidian cannot be unlocked and these settings cannot be changed. Remove it under Vault in this browser, then add your vault file again." "Vault in this browser" links to that group. The vault row reads "Added 2 Dec 2026 · 412 KB. This copy is damaged. A saved copy is the same damaged file." There is no Secret Key row. The never-asked sites line reads "3 sites. Removing the vault clears this list." | The locked banner tells the person to unlock from the popup, which cannot work, and the controls stay off with no reason given. The group is below the fold at 1280 by 800 and at 390 wide. "Save a copy" stays: those bytes may be all that is left of logins saved only in this browser. |
+| Removing it | The same dialog. Its last line reads "This copy is damaged. A saved copy is the same damaged file." in place of "To keep those logins, save a copy first." "Remove" stays a plain button and the dialog keeps its danger button, with focus on "Keep the vault". | "To keep those logins" promises what a damaged copy cannot give. The step deletes data, so it keeps its confirmation even though it is the way forward. |
+| Announcing | The banner is an alert in the popup, on the setup page and in Settings. | It is an error that changes what the person can do. In the popup focus lands on the button, which alone does not say why. |
+
+Engineering confirms each of these before it ships, or the wording changes:
+
+- "No password can unlock it." and "No password or Secret Key can unlock it." They are shown for every `unreadable`, from reading the file and from unlocking it.
+- "The copy in this browser is damaged." The module reports `unreadable` for every failure that is not a refused unlock or a version it does not support.
+- "Logins saved only in this browser may be lost."
+- "The file you added the vault from is not changed."
+- "A saved copy is the same damaged file." Save a copy writes the stored bytes as they are.
+- "Removing the vault clears this list."
+- "If the command-line tool still opens your vault", said of a file the extension could not read.
+
+Open for engineering:
+
+- A login waiting to be saved is not mentioned in this view, as in "This vault needs its Secret Key".
+- A copy found unreadable only at unlock is remembered in memory. After the background restarts the popup asks for the master password once more and arrives at the same view, and until then Settings shows the locked banner.
+- A stored copy of a later version (`unsupported`) still gets the refusal wording in the popup, and the setup page shows "This browser already has a vault."
+
+Reviewed in the build of this change, in Chromium 157 under a virtual display with a scratch profile and a review vault cut to half its length: the popup opened as a tab at 360 by 600 and at 360 by 300, the setup page and Settings at 1280 by 800 and at 390 by 844, in light and dark. Of 26 captures (13 views, two themes) none scrolls sideways and axe-core 4.10.2 reports nothing, run against WCAG 2.0 to 2.2 A and AA in both themes. The new prototype states were captured the same way, 18 captures, with no error logged. In the build, focus is on "Open settings" when the popup opens and after an unlock that finds the copy damaged, on "Keep the vault" in the dialog and on the page title after the vault is removed. The link in the Settings banner scrolls the group into view. Every kind of damage tried on a real vault file (cut short, a page of zeros, a page of noise, the header alone) was already reported when the file was read, so the view after an unlock was reached by damaging the stored copy while the password form was open.
+
+Not reviewed: a screen reader, the real toolbar popup over a page, and Firefox by eye. Firefox ran the browser tests only.
