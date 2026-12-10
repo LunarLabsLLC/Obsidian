@@ -337,6 +337,12 @@ select.input {
 
 .input-box .icon-btn { width: calc(var(--density-control-height) - 8px); height: calc(var(--density-control-height) - 8px); border-radius: var(--radius-sm); }
 .input-box .btn { height: calc(var(--density-control-height) - 8px); padding: 0 var(--space-8); border-radius: var(--radius-sm); }
+.key-input { font: var(--type-secret); letter-spacing: 1px; text-transform: uppercase; }
+.key-box { padding-left: var(--space-12); }
+.key-box__prefix { flex: none; color: var(--color-text-secondary); font: var(--type-secret); letter-spacing: 1px; }
+@media (max-width: 480px) {
+  .key-box .key-input, .key-box__prefix { font: var(--type-code); letter-spacing: 0; }
+}
 
 .field { display: flex; flex-direction: column; gap: var(--space-4); min-width: 0; }
 .field__label { font: var(--type-label); color: var(--color-text-secondary); }
