@@ -899,7 +899,7 @@ impl VaultStore {
         }
         let mut state = self.account.clone();
         state.generation = next_position(state.generation)?;
-        state.registry = registry.head();
+        state.pin_registry(&registry);
         state.epoch = epoch;
         state.adopt_server(&registry);
         state.vaults.extend(heads);
@@ -1004,7 +1004,7 @@ impl VaultStore {
             header.registry = registry.head();
             header.epoch = epoch;
             header.rekey = true;
-            header.min_suite = header.min_suite.max(Suite::Two.id());
+            header.min_suite = header.min_suite.max(registry.suite_floor());
             header.argon2 = argon2;
             header.vault_key =
                 Some(vault_key.wrap_for_user(account_of(registry.account()), epoch, next)?);

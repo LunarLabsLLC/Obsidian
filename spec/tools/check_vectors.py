@@ -227,6 +227,7 @@ def check_registry():
             "signer": signer,
             "account": account,
             "sig_alg": 1,
+            "min_suite": 2,
         })
         sigs = [unhex(signature) for signature in entry["signatures_hex"]]
         expect(f"registry: {name}: signature count", len(sigs), 2 if name in cosigned else 1)
@@ -1257,7 +1258,7 @@ def check_keys_directory():
         expect(f"keys directory: {name}: layout", encode(signed), entry)
         previous = identity_fingerprint(keys)
     rotated = vectors["rotated"]["keys"]
-    pin = {"v": 1, "ask": unhex(rotated["ask_pub_hex"]), "seq": 2, "account": unhex(rotated["account_id_hex"]),
+    pin = {"v": 1, "ask": unhex(rotated["ask_pub_hex"]), "seq": 2, "suite": 2, "account": unhex(rotated["account_id_hex"]),
            "fingerprint": previous, "out_of_band": False}
     expect("keys directory: pin after rotation", encode(pin), unhex(vectors["pin_after_rotation_hex"]))
 

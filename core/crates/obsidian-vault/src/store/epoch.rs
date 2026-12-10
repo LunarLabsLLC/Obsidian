@@ -791,7 +791,7 @@ impl VaultStore {
         db::delete_slot(connection, CARRIED_EPOCH_SLOT)?;
         let mut state = self.account.clone();
         state.generation = next_position(state.generation)?;
-        state.registry = registry.head();
+        state.pin_registry(&registry);
         state.epoch = epoch;
         state.adopt_server(&registry);
         state.vaults.extend(heads);

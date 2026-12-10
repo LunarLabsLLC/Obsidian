@@ -26,6 +26,8 @@ pub enum KeyError {
     StaleDirectory,
     #[error("the identity key changed without a signed continuity chain")]
     KeyChanged,
+    #[error("the directory chain lowers the contact's cipher suite")]
+    Downgrade,
     #[error("the item is not pending in this re-encryption job")]
     NotPending,
     #[error("the membership change is invalid")]
