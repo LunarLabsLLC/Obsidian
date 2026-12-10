@@ -19,6 +19,7 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             commands::status,
             commands::create_account,
+            commands::pending_kit,
             commands::confirm_kit,
             commands::discard_account,
             commands::connect_server,

@@ -1,5 +1,5 @@
 use obsidian_account::{AccountId, SecretKey};
-use obsidian_crypto::Argon2Profile;
+use obsidian_crypto::{Argon2Profile, RecoveryKey};
 use obsidian_generator::MASTER_PASSWORD_POLICY;
 use obsidian_keystore::{Location, SecretKeyStore};
 use obsidian_vault::{AccountCredential, Protection, Unlock, VaultStore};
@@ -14,6 +14,7 @@ use crate::platform::files;
 pub struct Profile {
     pub email: Option<String>,
     pub server: Option<String>,
+    pub created: Option<u64>,
 }
 
 #[derive(Serialize, Debug)]
@@ -36,6 +37,7 @@ pub struct KitView {
     pub recovery_key: String,
     pub email: Option<String>,
     pub server: Option<String>,
+    pub created: Option<u64>,
 }
 
 impl Drop for KitView {
@@ -149,9 +151,18 @@ impl Session {
         let account = VaultStore::account_id(&self.store_path())?
             .ok_or_else(|| AppError::Failed("the new vault has no account".to_owned()))?;
         let encoded = secret_key.encode(account);
-        let recovery_key = store.create_recovery_key()?.encode();
+        let pending =
+            RecoveryKey::generate().map_err(|_| AppError::Failed("no randomness".to_owned()))?;
+        store.install_pending_recovery_key(&pending)?;
+        let recovery_key = pending.encode();
         let account_hex = hex(account.0);
         self.keep_secret_key(&encoded)?;
+        let created = super::unix_now();
+        self.save_profile(&Profile {
+            email: None,
+            server: None,
+            created: Some(created),
+        })?;
         let kit = Kit {
             account: account_hex.clone(),
             password: Zeroizing::new(password.to_owned()),
@@ -166,6 +177,7 @@ impl Session {
             recovery_key: recovery_key.to_string(),
             email: kit.email.clone(),
             server: kit.server.clone(),
+            created: Some(created),
         };
         self.set_open(Open::new(store));
         *self
@@ -187,7 +199,9 @@ impl Session {
             )
         };
         self.with(|open| {
-            open.store.mark_recovery_key_displayed()?;
+            if !open.store.recovery_key_displayed() {
+                open.store.confirm_recovery_key()?;
+            }
             let (Some(server), false) = (&server, local) else {
                 return Ok(());
             };
@@ -275,7 +289,46 @@ impl Session {
         self.save_profile(&Profile {
             email,
             server: Some(server),
+            created: self.profile().created,
         })
+    }
+
+    pub fn pending_kit(&self) -> AppResult<Option<KitView>> {
+        let created = self.profile().created;
+        let kit = self.kit.lock().map_err(|_| AppError::Locked)?;
+        Ok(kit.as_ref().map(|kit| KitView {
+            account: kit.account.clone(),
+            secret_key: kit.secret_key.to_string(),
+            recovery_key: kit.recovery_key.to_string(),
+            email: kit.email.clone(),
+            server: kit.server.clone(),
+            created,
+        }))
+    }
+
+    fn resume_kit(&self, account: AccountId, password: &str, secret_key: &str) {
+        let waiting = self
+            .with(|open| {
+                if open.store.recovery_key_displayed() {
+                    return Ok(None);
+                }
+                Ok(open.store.pending_recovery_key().ok().flatten())
+            })
+            .ok()
+            .flatten();
+        let Some(recovery_key) = waiting else {
+            return;
+        };
+        if let Ok(mut kit) = self.kit.lock() {
+            *kit = Some(Kit {
+                account: hex(account.0),
+                password: Zeroizing::new(password.to_owned()),
+                secret_key: Zeroizing::new(secret_key.to_owned()),
+                recovery_key: Zeroizing::new(recovery_key.encode().to_string()),
+                email: None,
+                server: None,
+            });
+        }
     }
 
     pub fn kit_text(&self) -> AppResult<Zeroizing<String>> {
@@ -318,10 +371,12 @@ impl Session {
                 password,
             }),
         )?;
+        let encoded = secret_key.encode(account);
         if typed_key.is_some() {
-            self.keep_secret_key(&secret_key.encode(account))?;
+            self.keep_secret_key(&encoded)?;
         }
         self.set_open(Open::new(store));
+        self.resume_kit(account, password, &encoded);
         Ok(())
     }
 }
@@ -366,47 +421,76 @@ mod tests {
     }
 
     #[test]
-    fn idle_auto_lock_waits_a_bounded_time_while_the_recovery_kit_is_unconfirmed() {
+    fn the_idle_lock_applies_while_the_recovery_kit_is_unconfirmed() {
         let scratch = Scratch::new("idle-kit");
         let session = &scratch.session;
         session.create_account(PASSWORD, None, None).unwrap();
         session.auto_lock_minutes.store(1, Ordering::Relaxed);
-        idle_for_minutes(session, 5);
-        assert!(!session.idle_expired());
-        assert!(session.kit_text().is_ok());
-        idle_for_minutes(session, 11);
-        assert!(session.idle_expired());
-        session.confirm_kit(false).unwrap();
-        idle_for_minutes(session, 5);
-        assert!(session.idle_expired());
-    }
-
-    #[test]
-    fn a_configured_auto_lock_longer_than_the_kit_grace_still_applies() {
-        let scratch = Scratch::new("idle-kit-long");
-        let session = &scratch.session;
-        session.create_account(PASSWORD, None, None).unwrap();
-        session.auto_lock_minutes.store(60, Ordering::Relaxed);
-        idle_for_minutes(session, 30);
-        assert!(!session.idle_expired());
-        idle_for_minutes(session, 61);
-        assert!(session.idle_expired());
-    }
-
-    #[test]
-    fn a_poisoned_kit_mutex_does_not_pause_idle_auto_lock() {
-        let scratch = Scratch::new("idle-kit-poisoned");
-        let session = &scratch.session;
-        session.create_account(PASSWORD, None, None).unwrap();
-        session.auto_lock_minutes.store(1, Ordering::Relaxed);
-        let poisoner = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let _held = session.kit.lock().unwrap();
-            panic!("poison the kit mutex");
-        }));
-        assert!(poisoner.is_err());
-        assert!(session.kit.is_poisoned());
         idle_for_minutes(session, 2);
         assert!(session.idle_expired());
+    }
+
+    #[test]
+    fn an_unconfirmed_recovery_kit_comes_back_with_the_same_keys_after_an_unlock() {
+        let scratch = Scratch::new("resume-kit");
+        let session = &scratch.session;
+        let kit = session.create_account(PASSWORD, None, None).unwrap();
+        let (secret_key, recovery_key) = (kit.secret_key.clone(), kit.recovery_key.clone());
+        let created = kit.created;
+        assert!(created.is_some());
+        drop(kit);
+        assert!(session.lock());
+        assert_eq!(session.kit_text().err(), Some(AppError::Locked));
+        session.unlock(PASSWORD, None).unwrap();
+        let resumed = session.pending_kit().unwrap().unwrap();
+        assert_eq!(resumed.secret_key, secret_key);
+        assert_eq!(resumed.recovery_key, recovery_key);
+        assert_eq!(resumed.created, created);
+        let text = session.kit_text().unwrap();
+        assert!(text.contains(recovery_key.as_str()));
+        session.confirm_kit(false).unwrap();
+        assert!(session.pending_kit().unwrap().is_none());
+        session.lock();
+        session.unlock(PASSWORD, None).unwrap();
+        assert!(session.pending_kit().unwrap().is_none());
+    }
+
+    #[test]
+    fn a_vault_whose_kit_was_never_confirmed_can_connect_after_an_unlock() {
+        let scratch = Scratch::new("resume-connect");
+        let session = &scratch.session;
+        session.create_account(PASSWORD, None, None).unwrap();
+        let port = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let server = format!("http://127.0.0.1:{port}");
+        assert_eq!(
+            session.connect_server(&server, None, PASSWORD).err(),
+            Some(AppError::Invalid(
+                "confirm your recovery kit before you connect to a server".to_owned()
+            ))
+        );
+        session.lock();
+        session.unlock(PASSWORD, None).unwrap();
+        session.confirm_kit(false).unwrap();
+        let refused = session.connect_server(&server, None, PASSWORD).err();
+        assert!(
+            matches!(refused, Some(AppError::Unreachable(_))),
+            "{refused:?}"
+        );
+    }
+
+    #[test]
+    fn an_unconfirmed_account_is_discarded_after_an_unlock() {
+        let scratch = Scratch::new("resume-discard");
+        let session = &scratch.session;
+        session.create_account(PASSWORD, None, None).unwrap();
+        session.lock();
+        session.unlock(PASSWORD, None).unwrap();
+        session.discard_account().unwrap();
+        assert!(!session.status().exists);
     }
 
     #[test]
@@ -480,6 +564,7 @@ mod tests {
         let profile = Profile {
             email: Some("mara.demo@example.com".to_owned()),
             server: Some("https://sync.example.com".to_owned()),
+            created: None,
         };
         session.save_profile(&profile).unwrap();
         let kept = std::fs::read(session.secret_key_path()).unwrap();
