@@ -495,13 +495,14 @@ impl VaultStore {
 
     #[cfg(not(target_arch = "wasm32"))]
     pub fn account_id(path: &Path) -> Result<Option<obsidian_account::AccountId>, VaultError> {
-        db::slot(&db::open(path)?, ROOT_KEY_SLOT)?
-            .map(|slot| {
-                obsidian_account::RootKeySlot::from_cbor(&slot)
-                    .map(|slot| slot.account())
-                    .map_err(|_| VaultError::Damaged)
-            })
-            .transpose()
+        stored_account(&db::open(path)?)
+    }
+
+    pub fn account_id_in(
+        storage: &dyn ByteStore,
+    ) -> Result<Option<obsidian_account::AccountId>, VaultError> {
+        let bytes = storage.load()?.ok_or(VaultError::NotFound)?;
+        stored_account(&db::open_bytes(&bytes)?)
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -3475,6 +3476,18 @@ pub(crate) fn open_vault_key(
         return Err(VaultError::Tampered);
     }
     Ok(wrapped.open(account_of(account), user_key)?)
+}
+
+fn stored_account(
+    connection: &Connection,
+) -> Result<Option<obsidian_account::AccountId>, VaultError> {
+    db::slot(connection, ROOT_KEY_SLOT)?
+        .map(|slot| {
+            obsidian_account::RootKeySlot::from_cbor(&slot)
+                .map(|slot| slot.account())
+                .map_err(|_| VaultError::Damaged)
+        })
+        .transpose()
 }
 
 fn open_user_key(
