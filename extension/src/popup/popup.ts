@@ -1,5 +1,6 @@
 import type {
   Candidate,
+  CopyField,
   Detail,
   DetailField,
   DetailResponse,
@@ -14,7 +15,20 @@ import { CHOICE_NOTICE_TAIL, DIFFERENT_FROM_EACH_LOGIN, PASSWORD_USED_ON } from 
 import { isIpAddress, parseSiteUrl } from "../shared/site/site.ts";
 import { announce, confirmButton, dialog, flash, h, icon, mark, menu, roving, setSecret, strength, tile } from "../shared/ui/ui.ts";
 import { SECRET_KEY_LEAD, SECRET_KEY_TEXT, type UnlockResult, WRONG_PASSWORD_TEXT } from "../shared/unlock.ts";
-import { addressLabel, elsewhere, headingLabel, ipAddressLine, offNote, type Part, reach, savedNotice, siteOf } from "./wording.ts";
+import {
+  addressLabel,
+  asText,
+  copyNote,
+  headingLabel,
+  ipAddressLine,
+  offNote,
+  type Part,
+  portDecides,
+  reach,
+  savedNotice,
+  siteOf,
+  tabLabel,
+} from "./wording.ts";
 
 const root = document.getElementById("popup") as HTMLElement;
 const S: {
@@ -23,6 +37,7 @@ const S: {
   vault: string | null;
   detail: Detail | null;
   host: string | null;
+  scheme: string | null;
   port: string | null;
 } = {
   view: "list",
@@ -30,6 +45,7 @@ const S: {
   vault: null,
   detail: null,
   host: null,
+  scheme: null,
   port: null,
 };
 
@@ -46,8 +62,9 @@ const parts = (list: Part[], tag: "span" | "strong" = "span") =>
   list.map((part) =>
     typeof part === "string" ? part : "ident" in part ? h(tag, { class: "ident", text: part.ident }) : h("strong", { text: part.name }),
   );
-const tabAddress = () => ({ host: S.host ?? "", port: S.port });
-const itemAddress = (item: Candidate) => ({ host: item.host ?? "", port: item.port, exact: item.exact });
+const tabAddress = () => ({ host: S.host ?? "", scheme: S.scheme, port: S.port });
+const itemAddress = (item: Candidate) => ({ host: item.host ?? "", port: item.port, exact: item.exact, url: item.url });
+const fillTarget = (item: Candidate) => tabLabel(tabAddress(), portDecides(itemAddress(item)));
 const linkButton = (text: string, onclick: () => void) => h("button", { type: "button", class: "link-btn", text, onclick });
 const settingsButton = () =>
   h(
@@ -63,7 +80,30 @@ async function copied(item?: { vault: string; id: string }): Promise<string> {
   return seconds < 60 ? ` for ${seconds} s` : ` for ${seconds / 60} min`;
 }
 
-async function copy(item: Candidate, field: "username" | "password" | "totp"): Promise<string> {
+function showCopyNote(note: Part[] | null, row: HTMLElement): void {
+  document.getElementById("copy-note")?.remove();
+  if (!note) return;
+  const shown = Date.now();
+  const el = h(
+    "div",
+    { id: "copy-note", class: "banner status--warning popup__dock", role: "note" },
+    icon("status.warning"),
+    h("span", null, parts(note, "strong")),
+    iconButton("action.close", "Dismiss", {
+      class: "icon-btn icon-btn--sm",
+      "data-tip": "top-end",
+      onclick: () => {
+        if (Date.now() - shown < 500) return;
+        el.remove();
+        (row.isConnected ? row : root.querySelector<HTMLElement>("[role=searchbox]"))?.focus();
+      },
+    }),
+  );
+  document.getElementById("results")?.after(el);
+  row.scrollIntoView({ block: "nearest" });
+}
+
+async function copy(item: Candidate, field: CopyField, row: HTMLElement): Promise<void> {
   const value =
     field === "username"
       ? (item.username ?? "")
@@ -71,8 +111,12 @@ async function copy(item: Candidate, field: "username" | "password" | "totp"): P
         ? await ask<string>({ kind: "popup:reveal", vault: item.vault, id: item.id, field: "password" })
         : (await ask<{ code: string }>({ kind: "popup:totp", vault: item.vault, id: item.id })).code;
   await navigator.clipboard.writeText(value);
-  const clears = field === "username" ? "" : await copied(item);
-  return { username: "Username copied", password: "Password copied", totp: "Code copied" }[field] + clears + elsewhere(item, S.host);
+  const done =
+    { username: "Username copied", password: "Password copied", totp: "Code copied" }[field] +
+    (field === "username" ? "" : await copied(item));
+  const note = copyNote(item, tabAddress());
+  flash(row.querySelector(".row__sub"), done, note ? `${done}. ${asText(note)}` : done);
+  showCopyNote(note, row);
 }
 
 async function fill(item: Candidate): Promise<boolean> {
@@ -91,6 +135,7 @@ async function openDetail(item: Candidate): Promise<void> {
   const response = await ask<DetailResponse>({ kind: "popup:detail", vault: item.vault, id: item.id });
   S.detail = response.detail;
   S.host = response.host;
+  S.scheme = response.scheme;
   S.port = response.port;
   await show("detail");
 }
@@ -102,7 +147,7 @@ function rowFor(item: Candidate, suggested: boolean): HTMLElement {
     {
       type: "button",
       class: `row${suggested ? " row--two" : ""}`,
-      "aria-label": suggested ? `Fill ${item.title}, ${sub}, on ${S.host}` : `Open ${item.title}, ${sub}`,
+      "aria-label": suggested ? `Fill ${item.title}, ${sub}, on ${fillTarget(item)}` : `Open ${item.title}, ${sub}`,
     },
     tile(item.title),
     h(
@@ -118,20 +163,10 @@ function rowFor(item: Candidate, suggested: boolean): HTMLElement {
     if (!suggested) return openDetail(item);
     if (!(await fill(item))) flash(subLine(), "Could not fill on this page");
   });
-  const act = (glyph: string, label: string, run: () => Promise<string> | undefined) =>
+  const act = (glyph: string, label: string, run: () => unknown) =>
     h(
       "button",
-      {
-        type: "button",
-        class: "icon-btn icon-btn--sm",
-        tabindex: -1,
-        "aria-label": label,
-        "data-tip": "top-end",
-        onclick: async () => {
-          const result = run();
-          if (result) flash(subLine(), await result);
-        },
-      },
+      { type: "button", class: "icon-btn icon-btn--sm", tabindex: -1, "aria-label": label, "data-tip": "top-end", onclick: run },
       icon(glyph, 14),
     );
   return h(
@@ -141,13 +176,10 @@ function rowFor(item: Candidate, suggested: boolean): HTMLElement {
     h(
       "span",
       { class: "popup-row__actions" },
-      item.username && act("field.username", "Copy username", () => copy(item, "username")),
-      item.hasPassword && act("action.copy", "Copy password", () => copy(item, "password")),
-      item.hasTotp && act("field.totp", "Copy one-time code", () => copy(item, "totp")),
-      act("chevron.right", "Open details", () => {
-        void openDetail(item);
-        return undefined;
-      }),
+      item.username && act("field.username", "Copy username", () => copy(item, "username", main)),
+      item.hasPassword && act("action.copy", "Copy password", () => copy(item, "password", main)),
+      item.hasTotp && act("field.totp", "Copy one-time code", () => copy(item, "totp", main)),
+      act("chevron.right", "Open details", () => openDetail(item)),
     ),
   );
 }
@@ -269,6 +301,7 @@ async function renderList(): Promise<void> {
     const response = await ask<ListResponse | { locked: true }>({ kind: "popup:list", query: S.query, vault: S.vault });
     if ("locked" in response) return show("locked");
     S.host = response.host;
+    S.scheme = response.scheme;
     S.port = response.port;
     const current = response.items;
     const suggested = S.query ? [] : current.filter((item) => item.fills);
@@ -361,10 +394,9 @@ async function renderList(): Promise<void> {
     const item = shown[index];
     if (!item) return;
     const mod = event.ctrlKey || event.metaKey;
-    const subLine = row.querySelector(".row__sub");
-    const run = (field: "username" | "password" | "totp") => {
+    const run = (field: CopyField) => {
       event.preventDefault();
-      void copy(item, field).then((text) => flash(subLine, text));
+      void copy(item, field, row as HTMLElement);
     };
     if (event.key === "ArrowUp" && index === 0) {
       event.preventDefault();
@@ -661,7 +693,7 @@ function renderDetail(): void {
     "button",
     { type: "button", class: "btn btn--primary btn--block" },
     icon("action.fill"),
-    h("span", { class: "btn__label", text: `Fill on ${S.host}` }),
+    h("span", { class: "btn__label", text: `Fill on ${fillTarget(item)}` }),
   );
   fillButton.addEventListener("click", async () => {
     if (!(await fill(item))) announce("Could not fill on this page");
@@ -699,6 +731,7 @@ function renderDetail(): void {
                 });
                 S.detail = response.detail;
                 S.host = response.host;
+                S.scheme = response.scheme;
                 S.port = response.port;
                 renderDetail();
                 document.getElementById("exact")?.focus();
@@ -1136,6 +1169,7 @@ async function render(): Promise<void> {
     const response = await ask<DetailResponse>({ kind: "popup:detail", ...state.open });
     S.detail = response.detail;
     S.host = response.host;
+    S.scheme = response.scheme;
     S.port = response.port;
     S.view = "detail";
   }
