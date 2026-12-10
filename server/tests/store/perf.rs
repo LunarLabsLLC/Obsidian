@@ -55,7 +55,8 @@ async fn append_and_sync_since_cursor_at_100k_records() {
                     vault.account,
                     vault.vault,
                     (head.seq, head.hash),
-                    next
+                    next,
+                    None,
                 )
                 .await
                 .unwrap()

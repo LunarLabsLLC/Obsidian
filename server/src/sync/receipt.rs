@@ -2,7 +2,6 @@ use axum::http::header::CONTENT_TYPE;
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use obsidian_sync::{ReceiptVault, ServerReceipt};
-use obsidian_vault::relay::commit_counter;
 use obsidian_vault::{AccountId, DeviceId, VaultId};
 
 use super::error::SyncFailure;
@@ -10,22 +9,16 @@ use super::proof::SyncPrincipal;
 use crate::AppState;
 use crate::api::cbor::CBOR_MEDIA_TYPE;
 use crate::state::now_ms;
-use crate::store::sync::{Hash, StoredHead};
+use crate::store::sync::{Hash, HeadCounters, counter_of};
 
-pub fn receipt_heads(
-    device: [u8; 16],
-    heads: &[StoredHead],
-) -> Result<Vec<ReceiptVault>, SyncFailure> {
+pub fn receipt_heads(device: [u8; 16], heads: &[HeadCounters]) -> Vec<ReceiptVault> {
     heads
         .iter()
-        .map(|head| {
-            Ok(ReceiptVault {
-                vault: head.vault,
-                seq: head.seq,
-                hash: head.hash,
-                counter: commit_counter(&head.commit, DeviceId(device))
-                    .map_err(|_| SyncFailure::internal())?,
-            })
+        .map(|head| ReceiptVault {
+            vault: head.vault,
+            seq: head.seq,
+            hash: head.hash,
+            counter: counter_of(&head.counters, DeviceId(device)),
         })
         .collect()
 }
@@ -56,7 +49,7 @@ pub fn sign_for(
     state: &AppState,
     principal: &SyncPrincipal,
     registry: (u64, Hash),
-    heads: &[StoredHead],
+    heads: &[HeadCounters],
 ) -> Result<Vec<u8>, SyncFailure> {
     sign(
         state,
@@ -64,7 +57,7 @@ pub fn sign_for(
         principal.device,
         principal.jti,
         registry,
-        receipt_heads(principal.device, heads)?,
+        receipt_heads(principal.device, heads),
     )
 }
 

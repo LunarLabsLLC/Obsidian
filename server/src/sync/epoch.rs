@@ -49,7 +49,7 @@ pub async fn write(
         .current(&mut ledger.tx, principal.account)
         .await?;
     let before = registry.head();
-    let heads = db::vault_heads(&mut *ledger.tx, principal.account).await?;
+    let heads = db::vault_head_commits(&mut *ledger.tx, principal.account).await?;
     let pins: Vec<&[u8]> = heads.iter().map(|head| head.commit.as_slice()).collect();
     let rotated = match registry.rotate(&request.entries, &pins) {
         Ok(rotated) => rotated,
@@ -171,6 +171,7 @@ pub async fn write(
             staged.vault,
             (head.seq, head.hash),
             (commit.seq, commit.hash),
+            db::encode_counters(&commit.bytes),
         )
         .await?
         {
@@ -216,7 +217,7 @@ pub async fn write(
         )
         .await?;
     }
-    let heads = db::vault_heads(&mut *ledger.tx, principal.account).await?;
+    let heads = db::vault_heads(&mut ledger.tx, principal.account).await?;
     ledger
         .append(
             Event::SyncRegistryAppended,
