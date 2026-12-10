@@ -690,25 +690,26 @@ impl VaultStore {
         Ok(true)
     }
 
-    pub fn holds_own_commit(
+    pub fn own_commit_with_counter(
         &self,
         vault: VaultId,
-        seq: u64,
-        hash: Hash,
+        after: u64,
         counter: u64,
-    ) -> Result<bool, VaultError> {
-        let Some(bytes) = db::commit_at(&self.connection, vault, seq)? else {
-            return Ok(false);
+    ) -> Result<Option<(u64, Hash)>, VaultError> {
+        let Some(state) = self.vaults.get(&vault) else {
+            return Ok(None);
         };
-        let commit = Commit::from_cbor(&bytes)?;
-        Ok(commit.hash() == hash
-            && commit
-                .header()
-                .counters
-                .get(&self.device)
-                .copied()
-                .unwrap_or(0)
-                == counter)
+        for seq in after.saturating_add(1)..=state.head.header().seq {
+            let Some(bytes) = db::commit_at(&self.connection, vault, seq)? else {
+                return Ok(None);
+            };
+            let commit = Commit::from_cbor(&bytes)?;
+            let header = commit.header();
+            if header.device == self.device && header.counters.get(&self.device) == Some(&counter) {
+                return Ok(Some((seq, commit.hash())));
+            }
+        }
+        Ok(None)
     }
 
     pub fn revocation_unfinished(&self) -> Result<bool, VaultError> {

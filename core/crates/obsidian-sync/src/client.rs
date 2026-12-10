@@ -126,6 +126,7 @@ pub struct Pull<'a> {
     candidate: SyncState,
     receipt: ServerReceipt,
     paged: Option<PagedRead>,
+    landed: Vec<crate::ReceiptVault>,
 }
 
 pub fn ensure_history_span(wanted: u64) -> Result<(), SyncError> {
@@ -502,6 +503,7 @@ impl Client {
             return Err(SyncError::StaleResponse);
         }
         let mut local = None;
+        let mut landed = Vec::new();
         for head in &receipt.vaults {
             if let Some((seq, hash, counter)) = self.state.vault_head(head.vault) {
                 check_pin((seq, hash), (head.seq, head.hash))?;
@@ -518,10 +520,17 @@ impl Client {
                             && local.vault_head(head.vault)
                                 == Some((head.seq, head.hash, head.counter))
                     });
-                    if !matches_pending
-                        && !store.holds_own_commit(head.vault, head.seq, head.hash, head.counter)?
-                    {
-                        return Err(SyncError::Counter(drift));
+                    if !matches_pending {
+                        let (own_seq, own_hash) = store
+                            .own_commit_with_counter(head.vault, seq, head.counter)?
+                            .filter(|(own_seq, _)| *own_seq <= head.seq)
+                            .ok_or(SyncError::Counter(drift))?;
+                        landed.push(crate::ReceiptVault {
+                            vault: head.vault,
+                            seq: own_seq,
+                            hash: own_hash,
+                            counter: head.counter,
+                        });
                     }
                 }
             } else if store.pending_vault()?.as_ref() != Some(head) {
@@ -538,6 +547,7 @@ impl Client {
             candidate,
             receipt,
             paged: None,
+            landed,
         })
     }
 
@@ -953,6 +963,7 @@ impl Pull<'_> {
             .iter()
             .flatten()
             .flat_map(|previous| &previous.vaults)
+            .chain(&self.landed)
             .filter(|head| head.vault == vault)
             .cloned()
             .collect();

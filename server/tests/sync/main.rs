@@ -3,6 +3,7 @@ mod common;
 mod devices;
 mod epochs;
 mod linked;
+mod lost_replies;
 mod registry_changes;
 mod snapshot_limit;
 

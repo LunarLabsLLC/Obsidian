@@ -1589,18 +1589,26 @@ impl VaultStore {
         let local = &local.vaults[&id];
         if local.head != pinned.head {
             let previous = previous.ok_or(VaultError::NotFound)?;
-            if commits
+            let unsent = &history[prefix.len()..];
+            let landed = commits
+                .iter()
+                .zip(unsent)
+                .take_while(|(incoming, held)| incoming.hash() == held.hash())
+                .count();
+            if commits[landed..]
                 .iter()
                 .any(|commit| commit.header().device == self.device)
             {
                 return Err(VaultError::Stale);
             }
-            (changes, merged, remote_records) = self.rebase_sync_vault(
-                (pinned, local, vault),
-                (previous, &remote),
-                (prefix, commits),
-                authenticated,
-            )?;
+            if landed < unsent.len() {
+                (changes, merged, remote_records) = self.rebase_sync_vault(
+                    (pinned, local, vault),
+                    (previous, &remote),
+                    (prefix, commits),
+                    authenticated,
+                )?;
+            }
         }
         Ok(SyncInstall {
             base: Some(pin),
