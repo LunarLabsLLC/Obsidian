@@ -71,6 +71,7 @@ async fn attempt(
         vault.vault,
         (head.seq, head.hash),
         next,
+        None,
     )
     .await?
     {

@@ -315,16 +315,13 @@ export function afterUnlock(tabId: number | undefined): Notice | null {
     if (state === "known") {
       if (active && entry.target) result = { kind: "already-saved", title: entry.target.title };
       forget(entry);
-      if (!entry.pasted) {
-        drop(entry.token);
-        continue;
-      }
     }
     refresh(entry);
     if (!active) continue;
     if (state === "update") result = updateNotice(entry.host, entry.target?.title ?? null, entry.choices.length);
     else if (state === "save") result = { kind: "save-waiting", host: entry.host };
   }
+  keepWorkerWhileHolding();
   return result;
 }
 

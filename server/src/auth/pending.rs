@@ -167,11 +167,34 @@ impl<K: Eq + Hash + Clone, V> Expiring<K, V> {
     }
 
     pub fn insert(&self, key: K, value: V, quotas: &[Quota]) -> Result<(), Rejected> {
+        self.admit(key, value, quotas, false)
+    }
+
+    pub fn replace_from_same_source(
+        &self,
+        key: K,
+        value: V,
+        quotas: &[Quota],
+    ) -> Result<(), Rejected> {
+        self.admit(key, value, quotas, true)
+    }
+
+    fn admit(&self, key: K, value: V, quotas: &[Quota], replacing: bool) -> Result<(), Rejected> {
         let now = Instant::now();
+        let source = quotas
+            .iter()
+            .rev()
+            .find(|quota| quota.source)
+            .map(|quota| quota.owner.clone());
         let mut table = lock(&self.table);
         table.purge(now, self.report);
-        if table.entries.contains_key(&key) {
-            return Err(Rejected::Duplicate);
+        let owners: Vec<Vec<u8>> = quotas.iter().map(|quota| quota.owner.clone()).collect();
+        let present = table.entries.get(&key).map(|entry| entry.owners == owners);
+        if let Some(same_source) = present {
+            if !(replacing && same_source) {
+                return Err(Rejected::Duplicate);
+            }
+            table.remove(&key);
         }
         if quotas
             .iter()
@@ -179,11 +202,6 @@ impl<K: Eq + Hash + Clone, V> Expiring<K, V> {
         {
             return Err(Rejected::OverQuota);
         }
-        let source = quotas
-            .iter()
-            .rev()
-            .find(|quota| quota.source)
-            .map(|quota| quota.owner.clone());
         if let Some(per_source) = self.crowded_source
             && 4 * table.entries.len() >= 3 * self.capacity
             && held_by(&table, source.as_deref()) >= per_source
@@ -198,7 +216,6 @@ impl<K: Eq + Hash + Clone, V> Expiring<K, V> {
                 return Err(Rejected::Crowded);
             }
         }
-        let owners: Vec<Vec<u8>> = quotas.iter().map(|quota| quota.owner.clone()).collect();
         for owner in &owners {
             *table.held.entry(owner.clone()).or_insert(0) += 1;
         }
@@ -361,6 +378,22 @@ mod tests {
         );
         assert_eq!(table.take(&1), Some(()));
         assert_eq!(table.insert(5, (), &quota(b"noisy", 3)), Ok(()));
+    }
+
+    #[test]
+    fn a_replacement_needs_the_same_owners_as_the_entry_it_replaces() {
+        let table = Expiring::new(Duration::from_secs(60), 10);
+        assert_eq!(table.insert(1u8, "first", &quota(b"mine", 2)), Ok(()));
+        assert_eq!(
+            table.replace_from_same_source(1, "theirs", &quota(b"theirs", 2)),
+            Err(Rejected::Duplicate)
+        );
+        assert_eq!(
+            table.replace_from_same_source(1, "second", &quota(b"mine", 2)),
+            Ok(())
+        );
+        assert_eq!(table.insert(2, "other", &quota(b"mine", 2)), Ok(()));
+        assert_eq!(table.take(&1), Some("second"));
     }
 
     #[test]

@@ -63,7 +63,7 @@ pub async fn register_start(
         .map_err(|_| ApiError::Malformed)?;
     state
         .registrations
-        .insert(
+        .replace_from_same_source(
             account,
             email,
             &source_quotas(

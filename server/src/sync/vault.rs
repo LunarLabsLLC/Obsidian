@@ -21,7 +21,8 @@ use super::receipt::{
 use crate::AppState;
 use crate::audit::Event;
 use crate::state::{now_ms, timestamp};
-use crate::store::sync::{self as db, StoredHead, VaultState, int};
+use crate::store::begin_read;
+use crate::store::sync::{self as db, StoredHead, VaultState, encode_counters, int};
 
 const RESPONSE_SLACK: usize = 32 * 1024;
 const RECORD_OVERHEAD: u64 = 96;
@@ -37,11 +38,11 @@ pub async fn heads(
         return Err(SyncFailure::invalid());
     }
     require_empty(&body)?;
-    let mut tx = state.db.begin().await?;
+    let mut tx = begin_read(&state.db).await?;
     let registry = db::registry_head(&mut *tx, principal.account).await?;
-    let stored = db::vault_heads(&mut *tx, principal.account).await?;
+    let stored = db::vault_heads(&mut tx, principal.account).await?;
     tx.commit().await?;
-    let vaults = receipt_heads(principal.device, &stored)?;
+    let vaults = receipt_heads(principal.device, &stored);
     let receipt = sign_for(&state, &principal, registry, &stored)?;
     let body = HeadsResponse {
         registry: HeadRef {
@@ -109,10 +110,10 @@ pub async fn read(
     require_empty(&body)?;
     let vault = vault_id(&vault)?;
     let mode = read_mode(query.as_deref())?;
-    let mut tx = state.db.begin().await?;
+    let mut tx = begin_read(&state.db).await?;
     let head = live_head(&mut tx, principal.account, vault).await?;
     let registry = db::registry_head(&mut *tx, principal.account).await?;
-    let heads = db::vault_heads(&mut *tx, principal.account).await?;
+    let heads = db::vault_heads(&mut tx, principal.account).await?;
     let receipt = sign_for(&state, &principal, registry, &heads)?;
     let budget = budget(&receipt);
     let response = match mode {
@@ -192,13 +193,13 @@ pub async fn snapshot(
     if !state.snapshot_limiter.allow(principal.account.to_vec()) {
         return Err(SyncFailure::rate_limited());
     }
-    let mut tx = state.db.begin().await?;
+    let mut tx = begin_read(&state.db).await?;
     let head = live_head(&mut tx, principal.account, vault).await?;
     if page.is_some_and(|(hash, _)| hash != head.hash) {
         return Err(SyncFailure::head_moved(head.seq, head.hash));
     }
     let registry = db::registry_head(&mut *tx, principal.account).await?;
-    let heads = db::vault_heads(&mut *tx, principal.account).await?;
+    let heads = db::vault_heads(&mut tx, principal.account).await?;
     let receipt = sign_for(&state, &principal, registry, &heads)?;
     let budget = budget(&receipt).saturating_sub(head.commit.len() as u64);
     let page = db::record_page_within_budget(
@@ -360,6 +361,7 @@ pub async fn write(
     }
     let last = accepted.commits.last().ok_or_else(SyncFailure::internal)?;
     let position = (last.seq, last.hash);
+    let counters = encode_counters(&last.bytes);
     match &head {
         Some(head) => {
             if !db::move_head(
@@ -368,6 +370,7 @@ pub async fn write(
                 vault,
                 (head.seq, head.hash),
                 position,
+                counters,
             )
             .await?
             {
@@ -380,6 +383,7 @@ pub async fn write(
                 principal.account,
                 vault,
                 position,
+                counters,
                 timestamp(),
             )
             .await?;
@@ -407,7 +411,7 @@ pub async fn write(
         .await?;
     }
     let registry_head = db::registry_head(&mut *ledger.tx, principal.account).await?;
-    let heads = db::vault_heads(&mut *ledger.tx, principal.account).await?;
+    let heads = db::vault_heads(&mut ledger.tx, principal.account).await?;
     let receipt = sign_for(&state, &principal, registry_head, &heads)?;
     ledger
         .append(

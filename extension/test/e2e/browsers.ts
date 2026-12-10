@@ -28,6 +28,13 @@ export interface Frame {
   waitForSelector(selector: string, timeout?: number): Promise<void>;
 }
 
+export interface ShadowRect {
+  top: number;
+  bottom: number;
+  left: number;
+  text: string;
+}
+
 export interface Tab extends Frame {
   goto(url: string): Promise<void>;
   back(): Promise<void>;
@@ -41,6 +48,7 @@ export interface Tab extends Frame {
   paste(): Promise<void>;
   selectAll(): Promise<void>;
   upload(selector: string, path: string): Promise<void>;
+  shadowRect(host: string, selector: string): Promise<ShadowRect | null>;
   front(): Promise<void>;
   close(): Promise<void>;
 }
@@ -147,6 +155,27 @@ async function findFrame(frames: () => AnyFrame[], part: string, timeout: number
   throw new Error(`no frame matching ${part}: ${frames().map((frame) => frame.url())}`);
 }
 
+async function shadowRect(page: PwPage, host: string, selector: string): Promise<ShadowRect | null> {
+  const session = await page.context().newCDPSession(page);
+  try {
+    const { root } = await session.send("DOM.getDocument");
+    const { nodeId } = await session.send("DOM.querySelector", { nodeId: root.nodeId, selector: host });
+    const shadow = nodeId ? (await session.send("DOM.describeNode", { nodeId })).node.shadowRoots?.[0] : undefined;
+    if (!shadow) return null;
+    const { object } = await session.send("DOM.resolveNode", { backendNodeId: shadow.backendNodeId });
+    const { result } = await session.send("Runtime.callFunctionOn", {
+      objectId: object.objectId,
+      functionDeclaration:
+        "function (selector) { const el = this.querySelector(selector); if (!el) return null; const r = el.getBoundingClientRect(); return { top: r.top, bottom: r.bottom, left: r.left, text: el.textContent }; }",
+      arguments: [{ value: selector }],
+      returnByValue: true,
+    });
+    return (result.value as ShadowRect | undefined) ?? null;
+  } finally {
+    await session.detach();
+  }
+}
+
 function pwTab(page: PwPage): Tab {
   return {
     ...wrapFrame(page.mainFrame() as unknown as AnyFrame),
@@ -182,6 +211,7 @@ function pwTab(page: PwPage): Tab {
     paste: () => bounded(page.keyboard.press("Control+V"), "paste"),
     selectAll: () => bounded(page.keyboard.press("Control+A"), "select all"),
     upload: (selector, path) => bounded(page.setInputFiles(selector, path), "upload"),
+    shadowRect: (host, selector) => bounded(shadowRect(page, host, selector), `read ${selector} in ${host}`),
     front: () => bounded(page.bringToFront(), "bring to front"),
     close: () => bounded(page.close(), "close page"),
   };
@@ -245,6 +275,7 @@ function ppTab(page: PpPage): Tab {
         `(() => { const bytes = Uint8Array.from(atob(${JSON.stringify(data)}), (c) => c.charCodeAt(0)); const input = document.querySelector(${JSON.stringify(selector)}); const files = new DataTransfer(); files.items.add(new File([bytes], ${JSON.stringify(basename(path))})); input.files = files.files; input.dispatchEvent(new Event("change", { bubbles: true })); })()`,
       );
     },
+    shadowRect: () => Promise.reject(new Error("a closed shadow root is read over the DevTools protocol, which this Firefox driver lacks")),
     front: () => bounded(page.bringToFront(), "bring to front"),
     close: () => bounded(page.close(), "close page"),
   };

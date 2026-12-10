@@ -555,6 +555,30 @@ fn storage_holds_no_plaintext_and_only_opaque_columns() {
 }
 
 #[test]
+fn commit_counters_lists_the_same_values_commit_counter_reads() {
+    let directory = TempDir::new();
+    let path = directory.path("vault.sqlite");
+    let device_key = MemoryDeviceKey::new();
+    let mut store = VaultStore::create(&path, Protection::Device(&device_key)).unwrap();
+    let vault = store.create_vault("Calder Works").unwrap();
+    store.rename_vault(vault, "Calder Works Ltd").unwrap();
+    drop(store);
+    let head = vault_rows(&path, vault).pop().unwrap().1;
+    let counters = obsidian_vault::relay::commit_counters(&head).unwrap();
+    assert!(!counters.is_empty());
+    for (device, counter) in counters {
+        assert_eq!(
+            obsidian_vault::relay::commit_counter(&head, device).unwrap(),
+            counter
+        );
+    }
+    assert_eq!(
+        obsidian_vault::relay::commit_counter(&head, obsidian_vault::DeviceId([0xaa; 16])).unwrap(),
+        0
+    );
+}
+
+#[test]
 fn a_rolled_back_or_rewritten_commit_is_refused() {
     let directory = TempDir::new();
     let path = directory.path("vault.sqlite");
