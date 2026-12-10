@@ -129,3 +129,53 @@ fn byte_store_creation_and_unlock_refuse_the_wrong_state() {
     garbage.replace(b"not a database").unwrap();
     assert!(VaultStore::unlock_in(&garbage, clock(1), Unlock::Password(PASSWORD)).is_err());
 }
+
+#[test]
+fn only_an_account_protected_store_requires_a_secret_key() {
+    let account_storage = MemoryStore::default();
+    let secret_key = obsidian_account::SecretKey::from_bytes([0x21; 16]);
+    let credential = obsidian_vault::AccountCredential {
+        secret_key: &secret_key,
+        password: "correct horse battery staple",
+    };
+    VaultStore::create_in(
+        &account_storage,
+        clock(1_700_000_000_000),
+        Protection::Account(credential, Argon2Profile::Constrained),
+    )
+    .unwrap();
+    assert_eq!(
+        VaultStore::requires_secret_key_in(&account_storage),
+        Ok(true)
+    );
+    assert!(matches!(
+        VaultStore::unlock_in(
+            &account_storage,
+            clock(1_700_000_000_000),
+            Unlock::Password(PASSWORD)
+        )
+        .err(),
+        Some(VaultError::NotFound)
+    ));
+
+    let password_storage = MemoryStore::default();
+    VaultStore::create_in(&password_storage, clock(1_700_000_000_000), password()).unwrap();
+    assert_eq!(
+        VaultStore::requires_secret_key_in(&password_storage),
+        Ok(false)
+    );
+    assert!(matches!(
+        VaultStore::unlock_in(
+            &password_storage,
+            clock(1_700_000_000_000),
+            Unlock::Password(b"the wrong password entirely")
+        )
+        .err(),
+        Some(VaultError::Crypto(_))
+    ));
+
+    assert_eq!(
+        VaultStore::requires_secret_key_in(&MemoryStore::default()),
+        Err(VaultError::NotFound)
+    );
+}

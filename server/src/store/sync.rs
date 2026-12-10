@@ -490,6 +490,49 @@ pub async fn commits<'e>(
     .await
 }
 
+pub async fn commit_page_within_budget(
+    connection: &mut sqlx::AnyConnection,
+    account: SyncAccountId,
+    vault: VaultId,
+    after: Option<u64>,
+    limit: usize,
+    budget: u64,
+    commit_overhead: u64,
+) -> Result<Vec<Vec<u8>>, sqlx::Error> {
+    let sizes: Vec<(i64, i64)> = sqlx::query_as(
+        "SELECT seq, CAST(length(body) AS BIGINT) FROM sync_commits \
+         WHERE account_id = $1 AND vault_id = $2 AND seq > $3 ORDER BY seq LIMIT $4",
+    )
+    .bind(account.to_vec())
+    .bind(vault.0.to_vec())
+    .bind(after.map_or(-1, int))
+    .bind(i64::try_from(limit).unwrap_or(i64::MAX))
+    .fetch_all(&mut *connection)
+    .await?;
+    let mut used = 0u64;
+    let mut last = None;
+    for (seq, size) in &sizes {
+        used = used.saturating_add(uint(*size).saturating_add(commit_overhead));
+        if used > budget {
+            break;
+        }
+        last = Some(*seq);
+    }
+    let Some(last) = last else {
+        return Ok(Vec::new());
+    };
+    sqlx::query_scalar(
+        "SELECT body FROM sync_commits \
+         WHERE account_id = $1 AND vault_id = $2 AND seq > $3 AND seq <= $4 ORDER BY seq",
+    )
+    .bind(account.to_vec())
+    .bind(vault.0.to_vec())
+    .bind(after.map_or(-1, int))
+    .bind(last)
+    .fetch_all(&mut *connection)
+    .await
+}
+
 pub async fn changed_records_size<'e>(
     db: impl Executor<'e, Database = Any>,
     account: SyncAccountId,
@@ -707,4 +750,15 @@ pub async fn consume_mailbox<'e>(
     .execute(db)
     .await?;
     Ok(updated.rows_affected() == 1)
+}
+
+pub async fn delete_expired_mailboxes<'e>(
+    db: impl Executor<'e, Database = Any>,
+    now: u64,
+) -> Result<u64, sqlx::Error> {
+    let deleted = sqlx::query("DELETE FROM sync_mailboxes WHERE expires_at <= $1")
+        .bind(int(now))
+        .execute(db)
+        .await?;
+    Ok(deleted.rows_affected())
 }

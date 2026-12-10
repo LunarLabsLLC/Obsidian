@@ -4,8 +4,8 @@ pub mod settings;
 
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::{Mutex, MutexGuard};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::{Mutex, MutexGuard, TryLockError};
 use std::time::{Duration, Instant};
 
 use obsidian_vault::{ItemId, VaultId, VaultStore};
@@ -19,6 +19,7 @@ const KIT_PENDING_IDLE_GRACE: Duration = Duration::from_secs(10 * 60);
 pub struct Open {
     pub store: VaultStore,
     pub handles: Handles,
+    generation: u64,
 }
 
 impl Open {
@@ -26,6 +27,7 @@ impl Open {
         Self {
             store,
             handles: Handles::default(),
+            generation: 0,
         }
     }
 
@@ -66,11 +68,33 @@ pub struct Kit {
     pub server: Option<String>,
 }
 
+#[derive(Clone, Copy)]
+pub struct Live<'a> {
+    session: &'a Session,
+    generation: u64,
+}
+
+impl Live<'_> {
+    pub fn holds(self) -> bool {
+        self.session.locks.load(Ordering::SeqCst) == self.generation
+    }
+
+    pub fn check(self) -> AppResult<()> {
+        if self.holds() {
+            Ok(())
+        } else {
+            Err(AppError::Locked)
+        }
+    }
+}
+
 pub struct Session {
     pub dir: PathBuf,
     pub keystore: bool,
     pub auto_lock_minutes: AtomicU32,
     open: Mutex<Option<Open>>,
+    locks: AtomicU64,
+    opened: AtomicU64,
     activity: Mutex<Instant>,
     pub kit: Mutex<Option<Kit>>,
     pub import: Mutex<Option<PendingImport>>,
@@ -83,6 +107,8 @@ impl Session {
             dir,
             keystore,
             open: Mutex::new(None),
+            locks: AtomicU64::new(0),
+            opened: AtomicU64::new(u64::MAX),
             activity: Mutex::new(Instant::now()),
             kit: Mutex::new(None),
             import: Mutex::new(None),
@@ -98,30 +124,93 @@ impl Session {
         self.dir.join("secret-key")
     }
 
-    pub fn guard(&self) -> MutexGuard<'_, Option<Open>> {
+    fn guard(&self) -> MutexGuard<'_, Option<Open>> {
         self.open
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
+    fn try_guard(&self) -> Option<MutexGuard<'_, Option<Open>>> {
+        match self.open.try_lock() {
+            Ok(open) => Some(open),
+            Err(TryLockError::Poisoned(poisoned)) => Some(poisoned.into_inner()),
+            Err(TryLockError::WouldBlock) => None,
+        }
+    }
+
+    fn release<'a>(&'a self, mut open: MutexGuard<'a, Option<Open>>) {
+        loop {
+            let seen = self.locks.load(Ordering::SeqCst);
+            if open
+                .as_ref()
+                .is_some_and(|current| current.generation != seen)
+            {
+                open.take();
+            }
+            drop(open);
+            if self.locks.load(Ordering::SeqCst) == seen {
+                return;
+            }
+            match self.try_guard() {
+                Some(next) => open = next,
+                None => return,
+            }
+        }
+    }
+
+    pub fn live(&self, open: &Open) -> Live<'_> {
+        Live {
+            session: self,
+            generation: open.generation,
+        }
+    }
+
     pub fn with<T>(&self, work: impl FnOnce(&mut Open) -> AppResult<T>) -> AppResult<T> {
+        if !self.is_unlocked() {
+            return Err(AppError::Locked);
+        }
         let mut open = self.guard();
-        work(open.as_mut().ok_or(AppError::Locked)?)
+        let generation = self.locks.load(Ordering::SeqCst);
+        let outcome = match open.as_mut() {
+            Some(current) if current.generation == generation => work(current),
+            _ => Err(AppError::Locked),
+        };
+        self.release(open);
+        if self.locks.load(Ordering::SeqCst) == generation {
+            outcome
+        } else {
+            Err(AppError::Locked)
+        }
     }
 
     pub fn is_unlocked(&self) -> bool {
-        self.guard().is_some()
+        self.opened.load(Ordering::SeqCst) == self.locks.load(Ordering::SeqCst)
     }
 
-    pub fn set_open(&self, open: Open) {
-        *self.guard() = Some(open);
+    pub fn set_open(&self, mut open: Open) {
+        let mut current = self.guard();
+        let generation = self.locks.load(Ordering::SeqCst);
+        open.generation = generation;
+        *current = Some(open);
+        self.opened.store(generation, Ordering::SeqCst);
+        self.release(current);
         self.touch();
     }
 
     pub fn lock(&self) -> bool {
+        let previous = self.locks.fetch_add(1, Ordering::SeqCst);
+        let was_unlocked = self.opened.load(Ordering::SeqCst) == previous;
+        if let Some(open) = self.try_guard() {
+            self.release(open);
+        }
         self.kit.lock().map(|mut kit| kit.take()).ok();
         self.import.lock().map(|mut import| import.take()).ok();
-        self.guard().take().is_some()
+        was_unlocked
+    }
+
+    pub fn lock_and_close(&self) {
+        self.lock();
+        self.release(self.guard());
     }
 
     pub fn touch(&self) {
@@ -205,4 +294,63 @@ pub mod testing {
     }
 
     pub const PASSWORD: &str = "lantern-quartz-meadow-otter-41";
+
+    pub fn idle_for_minutes(session: &Session, minutes: u64) {
+        let past = std::time::Instant::now()
+            .checked_sub(std::time::Duration::from_secs(minutes * 60))
+            .unwrap();
+        *session.activity.lock().unwrap() = past;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::Ordering;
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    use super::testing::{PASSWORD, Scratch, idle_for_minutes};
+    use crate::error::AppError;
+
+    const PROMPTLY: Duration = Duration::from_secs(1);
+
+    #[test]
+    fn a_lock_takes_effect_while_a_command_waits_on_the_network() {
+        let scratch = Scratch::new("lock-while-held");
+        let session = &scratch.session;
+        session.create_account(PASSWORD, None, None).unwrap();
+        session.confirm_kit(false).unwrap();
+        session.auto_lock_minutes.store(1, Ordering::Relaxed);
+        let (entered, holding) = mpsc::channel();
+        let (release, released) = mpsc::channel::<()>();
+        let (observed, held) = std::thread::scope(|scope| {
+            let holder = scope.spawn(move || {
+                session.with(|_| {
+                    entered.send(()).unwrap();
+                    let _ = released.recv();
+                    Ok(())
+                })
+            });
+            holding.recv().unwrap();
+            idle_for_minutes(session, 2);
+            let (report, reports) = mpsc::channel();
+            scope.spawn(move || {
+                let idle = session.idle_expired();
+                let locked = session.lock();
+                let refused = session.with(|_| Ok(()));
+                let _ = report.send((idle, locked, session.is_unlocked(), refused));
+            });
+            let observed = reports.recv_timeout(PROMPTLY).ok();
+            drop(release);
+            (observed, holder.join().unwrap())
+        });
+        assert_eq!(observed, Some((true, true, false, Err(AppError::Locked))));
+        assert_eq!(held, Err(AppError::Locked));
+        assert!(session.guard().is_none());
+        assert!(!session.is_unlocked());
+        assert_eq!(session.snapshot().err(), Some(AppError::Locked));
+        session.unlock(PASSWORD, None).unwrap();
+        assert!(session.is_unlocked());
+        assert!(session.snapshot().is_ok());
+    }
 }

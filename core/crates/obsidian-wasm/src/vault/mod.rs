@@ -22,6 +22,11 @@ impl Vault {
         Ok(Self { store, storage })
     }
 
+    #[wasm_bindgen(js_name = requiresSecretKey)]
+    pub fn requires_secret_key(storage: Storage) -> Result<bool, JsError> {
+        VaultStore::requires_secret_key_in(&storage).map_err(js_error)
+    }
+
     pub fn lock(self) {
         drop(self);
     }

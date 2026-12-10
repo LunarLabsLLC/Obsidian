@@ -2,14 +2,41 @@ use obsidian_account::SecretKey;
 use obsidian_cli::net::auth::{self, PROFILE, Registration};
 use obsidian_cli::net::http::{Http, refusal};
 use obsidian_sync::auth::normalize_email;
-use obsidian_sync::session::{HttpRequest, HttpResponse, Session as SyncSession, stamp};
+use obsidian_sync::session::{
+    HttpRequest, HttpResponse, Session as SyncSession, SessionError, Transport, stamp,
+};
 use obsidian_sync::{Client, RegistryResponse, RequestProof, ServerInfo, SignIn, SignInSetup};
 use obsidian_vault::{AccountCredential, Protection, SyncState, Unlock, VaultStore};
 use serde::Serialize;
 
 use crate::error::{AppError, AppResult};
 use crate::vault::account::{Profile, parse_secret_key};
-use crate::vault::{Open, Session};
+use crate::vault::{Live, Open, Session};
+
+pub struct LiveTransport<'a, T> {
+    inner: T,
+    live: Live<'a>,
+}
+
+impl<'a, T: Transport> LiveTransport<'a, T> {
+    pub fn new(inner: T, live: Live<'a>) -> Self {
+        Self { inner, live }
+    }
+}
+
+impl<T: Transport> Transport for LiveTransport<'_, T> {
+    fn send(&mut self, request: HttpRequest) -> Result<HttpResponse, SessionError> {
+        if !self.live.holds() {
+            return Err(SessionError::Unreachable);
+        }
+        let response = self.inner.send(request)?;
+        if self.live.holds() {
+            Ok(response)
+        } else {
+            Err(SessionError::Unreachable)
+        }
+    }
+}
 
 fn email(raw: &str) -> AppResult<String> {
     normalize_email(raw).ok_or_else(|| AppError::Invalid(format!("{raw} is not an email address")))
@@ -50,6 +77,7 @@ pub fn linked(store: &VaultStore) -> AppResult<(Client, Http)> {
 
 pub fn signup(
     store: &mut VaultStore,
+    live: Live<'_>,
     account_id: obsidian_account::AccountId,
     url: &str,
     email_address: Option<&str>,
@@ -73,17 +101,21 @@ pub fn signup(
         credential.secret_key,
         credential.password,
     )?;
+    live.check()?;
     let login = auth::login(
         &http,
         account_id,
         credential.secret_key,
         credential.password,
     )?;
-    let mut session = SyncSession::new(&http);
+    live.check()?;
+    let mut session = SyncSession::new(LiveTransport::new(&http, live));
     let info = ServerInfo::from_cbor(&expect_ok(http.get("/v1/info")?)?).map_err(sync_error)?;
+    live.check()?;
     let mut client =
         Client::turn_on_sync(store, &http.server, info.receipt_key).map_err(sync_error)?;
     let (owner_key, owner_device) = auth::enrol(&http, &login)?;
+    live.check()?;
     session
         .register(&mut client, store, |request| {
             let stamp = stamp()?;
@@ -133,9 +165,9 @@ pub struct Synced {
     pub items: usize,
 }
 
-pub fn sync(store: &mut VaultStore) -> AppResult<Synced> {
+pub fn sync(store: &mut VaultStore, live: Live<'_>) -> AppResult<Synced> {
     let (mut client, http) = linked(store)?;
-    SyncSession::new(&http)
+    SyncSession::new(LiveTransport::new(&http, live))
         .sync(&mut client, store)
         .map_err(|error| match error {
             obsidian_sync::session::SessionError::Unreachable => {
@@ -178,10 +210,12 @@ pub fn unsynced(store: &VaultStore) -> AppResult<usize> {
 
 impl Session {
     pub fn unsynced_changes(&self) -> AppResult<Option<usize>> {
-        let guard = self.guard();
-        match guard.as_ref() {
-            Some(open) if open.store.linked_server().is_some() => unsynced(&open.store).map(Some),
-            _ => Ok(None),
+        match self.with(|open| match open.store.linked_server() {
+            Some(_) => unsynced(&open.store).map(Some),
+            None => Ok(None),
+        }) {
+            Err(AppError::Locked) => Ok(None),
+            outcome => outcome,
         }
     }
 
@@ -277,7 +311,8 @@ impl Session {
             if open.store.linked_server().is_none() {
                 return Ok(None);
             }
-            sync(&mut open.store).map(Some)
+            let live = self.live(open);
+            sync(&mut open.store, live).map(Some)
         })
     }
 }
@@ -285,7 +320,13 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use std::process::{Child, Command, Stdio};
+    use std::sync::mpsc;
+    use std::time::Duration;
 
+    use obsidian_sync::session::{HttpRequest, HttpResponse, SessionError, Transport};
+
+    use super::LiveTransport;
+    use crate::error::AppError;
     use crate::vault::items::tests::add_login;
     use crate::vault::testing::{PASSWORD, Scratch};
 
@@ -338,6 +379,138 @@ mod tests {
             url,
             _scratch: scratch,
         })
+    }
+
+    struct Stalled {
+        entered: mpsc::Sender<()>,
+        release: mpsc::Receiver<()>,
+    }
+
+    impl Transport for Stalled {
+        fn send(&mut self, _: HttpRequest) -> Result<HttpResponse, SessionError> {
+            self.entered.send(()).unwrap();
+            let _ = self.release.recv();
+            Ok(HttpResponse {
+                status: 200,
+                body: Vec::new(),
+            })
+        }
+    }
+
+    fn heads() -> HttpRequest {
+        HttpRequest {
+            method: obsidian_sync::HttpMethod::Get,
+            url: "http://127.0.0.1:9/v1/heads".to_owned(),
+            headers: Vec::new(),
+            body: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn a_reply_that_arrives_after_a_lock_is_dropped_and_nothing_more_is_sent() {
+        let device = Scratch::new("live-transport");
+        let session = &device.session;
+        session.create_account(PASSWORD, None, None).unwrap();
+        session.confirm_kit(false).unwrap();
+        let (entered, entries) = mpsc::channel();
+        let (release, released) = mpsc::channel();
+        release.send(()).unwrap();
+        let (report, reports) = mpsc::channel();
+        let (locked, held) = std::thread::scope(|scope| {
+            let holder = scope.spawn(move || {
+                session.with(|open| {
+                    let mut transport = LiveTransport::new(
+                        Stalled {
+                            entered,
+                            release: released,
+                        },
+                        session.live(open),
+                    );
+                    let before = transport.send(heads());
+                    let during = transport.send(heads());
+                    let after = transport.send(heads());
+                    report.send((before, during, after)).unwrap();
+                    Ok(())
+                })
+            });
+            entries.recv().unwrap();
+            entries.recv().unwrap();
+            let locked = session.lock();
+            drop(release);
+            (locked, holder.join().unwrap())
+        });
+        assert!(locked);
+        assert_eq!(held, Err(AppError::Locked));
+        let (before, during, after) = reports.recv().unwrap();
+        assert_eq!(before.map(|response| response.status), Ok(200));
+        assert_eq!(during, Err(SessionError::Unreachable));
+        assert_eq!(after, Err(SessionError::Unreachable));
+        assert_eq!(entries.try_iter().count(), 0);
+        assert!(!session.is_unlocked());
+    }
+
+    struct Paused<'a>(&'a Server);
+
+    impl<'a> Paused<'a> {
+        fn new(server: &'a Server) -> Self {
+            signal(server, "-STOP");
+            Self(server)
+        }
+    }
+
+    impl Drop for Paused<'_> {
+        fn drop(&mut self) {
+            signal(self.0, "-CONT");
+        }
+    }
+
+    fn signal(server: &Server, name: &str) {
+        let status = Command::new("kill")
+            .arg(name)
+            .arg(server.child.id().to_string())
+            .status()
+            .unwrap();
+        assert!(status.success());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_lock_takes_effect_while_a_sync_waits_on_a_stalled_server() {
+        let Some(server) = server() else {
+            return;
+        };
+        let email = format!(
+            "stall-{}@example.com",
+            crate::vault::hex(obsidian_crypto::random_bytes::<16>().unwrap())
+        );
+        let device = Scratch::new("stalled");
+        let session = &device.session;
+        session
+            .create_account(PASSWORD, Some(&server.url), Some(&email))
+            .unwrap();
+        session.confirm_kit(false).unwrap();
+        add_login(session, "Example Travel");
+        let (observed, synced) = std::thread::scope(|scope| {
+            let paused = Paused::new(&server);
+            let syncing = scope.spawn(|| session.sync_now());
+            std::thread::sleep(Duration::from_millis(300));
+            let (report, reports) = mpsc::channel();
+            scope.spawn(move || {
+                let locked = session.lock();
+                let refused = session.snapshot().err();
+                let _ = report.send((locked, session.is_unlocked(), refused));
+            });
+            let observed = reports.recv_timeout(Duration::from_secs(1)).ok();
+            drop(paused);
+            (observed, syncing.join().unwrap())
+        });
+        assert_eq!(observed, Some((true, false, Some(AppError::Locked))));
+        assert_eq!(synced.err(), Some(AppError::Locked));
+        assert!(!session.is_unlocked());
+        session.unlock(PASSWORD, None).unwrap();
+        assert_eq!(session.unsynced_changes(), Ok(Some(1)));
+        assert_eq!(session.sync_now().unwrap().unwrap().items, 1);
+        assert_eq!(session.unsynced_changes(), Ok(Some(0)));
     }
 
     #[test]

@@ -35,10 +35,14 @@ impl IdentityKeys {
     }
 
     pub fn public(&self) -> IdentityPublic {
+        self.public_at(Suite::Two.id())
+    }
+
+    pub(crate) fn public_at(&self, suite: u64) -> IdentityPublic {
         IdentityPublic {
             uek: self.uek.public_key(),
             ask: self.ask.verifying_key(),
-            suite: Suite::Two.id(),
+            suite,
             sig_alg: SignatureAlgorithm::Ed25519.id(),
         }
     }
@@ -80,6 +84,14 @@ impl IdentityPublic {
 
     pub fn ask(&self) -> VerifyingKey {
         self.ask
+    }
+
+    pub(crate) fn suite(&self) -> u64 {
+        self.suite
+    }
+
+    pub(crate) fn sig_alg(&self) -> u64 {
+        self.sig_alg
     }
 
     pub fn fingerprint(&self) -> Fingerprint {

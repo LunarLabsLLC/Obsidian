@@ -172,6 +172,24 @@ for (const name of browsers) {
       await page.close();
     });
 
+    test("locked: a vault that needs its Secret Key is not drawn as a wrong password", async () => {
+      const popup = await driver.extension("popup.html");
+      await popup.waitForSelector("#pw");
+      await popup.evaluate<void>(
+        `(() => { const real = chrome.runtime.sendMessage.bind(chrome.runtime); chrome.runtime.sendMessage = (request) => (request.kind === "popup:unlock" ? Promise.resolve({ result: "needs-secret-key", close: false }) : real(request)); })()`,
+      );
+      await popup.typeInto("#pw", PASSWORD);
+      await popup.click("button[type=submit]");
+      await popup.waitForSelector(".banner.status--warning:not([hidden])");
+      const notice = await popup.evaluate<string>("document.querySelector('.banner.status--warning').textContent");
+      expect(notice).toContain("This vault also needs its Secret Key.");
+      expect(notice).toContain("It still opens with the command-line tool.");
+      expect(await popup.evaluate<boolean>("document.querySelector('.field__error').hidden")).toBe(true);
+      expect(await popup.evaluate<string>("document.getElementById('pw').getAttribute('aria-invalid') ?? 'unset'")).toBe("unset");
+      expect(await popup.evaluate<string>("document.activeElement.tagName")).toBe("BUTTON");
+      await popup.close();
+    });
+
     test("unlock in the popup lists the logins and the generator works", async () => {
       const popup = await driver.extension("popup.html");
       await popup.waitForSelector("#pw");
@@ -1153,6 +1171,52 @@ for (const name of browsers) {
         ),
       ).toEqual({ u: MAIL.username, p: "e2e-Mail-changed-4!" });
       await again.close();
+    });
+
+    async function unlockFromPopupWith(page: Tab): Promise<{ text: string; strong: string[]; classes: string; role: string }> {
+      const popup = await driver.extension("popup.html");
+      await popup.waitForSelector("#pw");
+      await page.front();
+      await popup.typeInto("#pw", PASSWORD);
+      await popup.press("Enter");
+      await popup.waitForSelector(".popup__notice", 20000);
+      const notice = {
+        text: await popup.evaluate<string>("document.querySelector('.popup__notice').textContent"),
+        strong: await popup.evaluate<string[]>(
+          "[...document.querySelectorAll('.popup__notice strong')].map((el) => el.className + ':' + el.textContent)",
+        ),
+        classes: await popup.evaluate<string>("document.querySelector('.popup__notice').className"),
+        role: await popup.evaluate<string>("document.querySelector('.popup__notice').getAttribute('role')"),
+      };
+      await popup.close();
+      return notice;
+    }
+
+    test("unlocking with a changed password and several saved logins names the site, not a login", async () => {
+      await lockNow();
+      const waiting = await submitLogin("team.example", TEAM[1].username, "e2e-Team-waiting-21!");
+      expect(await title(waiting.prompt)).toBe("Unlock to save this login");
+      const notice = await unlockFromPopupWith(waiting.page);
+      expect(notice.classes).toBe("banner status--info popup__notice");
+      expect(notice.role).toBe("status");
+      expect(notice.strong).toEqual(["ident:team.example"]);
+      expect(notice.text).toBe(
+        "The password you just used on team.example is different from each saved login. Nothing was changed. The page now asks which one to update.",
+      );
+      await waiting.page.close();
+    });
+
+    test("unlocking with a changed password and one saved login still names that login", async () => {
+      await lockNow();
+      const waiting = await submitLogin("mail.example", MAIL.username, "e2e-Mail-waiting-22!");
+      expect(await title(waiting.prompt)).toBe("Unlock to save this login");
+      const notice = await unlockFromPopupWith(waiting.page);
+      expect(notice.classes).toBe("banner status--info popup__notice");
+      expect(notice.role).toBe("status");
+      expect(notice.text).toBe(
+        "Example Mail is already saved with a different password. Nothing was changed. The page now asks whether to update it.",
+      );
+      await waiting.page.close();
     });
 
     test("going back to the login page shows the waiting prompt again, never an empty frame", async () => {

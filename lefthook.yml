@@ -41,7 +41,7 @@ commit-msg:
   jobs:
     - name: commitlint
       run: |
-        npx --yes -p @commitlint/cli@21.2.4 -p @commitlint/config-conventional@21.2.4 commitlint --edit {1}
+        .shipyard/bin/commitlint.sh --edit {1}
 
 pre-push:
   parallel: true

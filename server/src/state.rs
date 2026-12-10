@@ -36,6 +36,16 @@ pub const COMMITS_PER_MINUTE: u32 = 60;
 pub const PAIRINGS_PER_TEN_MINUTES: u32 = 5;
 pub const MAILBOX_READS_PER_MINUTE: u32 = 60;
 pub const ATTACHMENT_REQUESTS_PER_MINUTE: u32 = 600;
+pub const SNAPSHOT_PULLS_PER_MINUTE: u32 = 2;
+pub const SNAPSHOT_PAGE_MIN_BYTES: u64 = 1024 * 1024;
+
+pub fn snapshot_reads_per_minute(quota_bytes: u64) -> u32 {
+    let pages_per_pull = quota_bytes
+        .div_ceil(SNAPSHOT_PAGE_MIN_BYTES)
+        .saturating_add(1);
+    u32::try_from(pages_per_pull.saturating_mul(u64::from(SNAPSHOT_PULLS_PER_MINUTE)))
+        .unwrap_or(u32::MAX)
+}
 
 pub struct PendingLogin {
     pub server: LoginServer,
@@ -68,6 +78,7 @@ pub struct Inner {
     pub pairing_limiter: RateLimiter,
     pub mailbox_limiter: RateLimiter,
     pub attachment_limiter: RateLimiter,
+    pub snapshot_limiter: RateLimiter,
     pub receipt_key: SigningKey,
     pub ledger: Mutex<()>,
     pub blobs: Blobs,
@@ -150,6 +161,11 @@ impl AppState {
             mailbox_limiter: RateLimiter::new(MAILBOX_READS_PER_MINUTE, minute, LIMITER_CAPACITY),
             attachment_limiter: RateLimiter::new(
                 ATTACHMENT_REQUESTS_PER_MINUTE,
+                minute,
+                LIMITER_CAPACITY,
+            ),
+            snapshot_limiter: RateLimiter::new(
+                snapshot_reads_per_minute(config.default_quota_bytes),
                 minute,
                 LIMITER_CAPACITY,
             ),

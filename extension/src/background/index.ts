@@ -153,10 +153,11 @@ async function onPopup(request: PopupRequest): Promise<unknown> {
     case "popup:state":
       return popupState();
     case "popup:unlock": {
-      if (!(await vault.unlock(request.password))) return { ok: false, close: false };
+      const result = await vault.unlock(request.password);
+      if (result !== "unlocked") return { result, close: false };
       const waiting = prompts.afterUnlock((await activeTab())?.id);
       notice = waiting ? { notice: waiting, undo: null } : null;
-      return { ok: true, close: popupForPrompt };
+      return { result, close: popupForPrompt };
     }
     case "popup:lock":
       vault.lock();

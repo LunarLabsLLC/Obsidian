@@ -693,6 +693,7 @@ impl SyncState {
             generation: 1,
             epoch: self.epoch(),
             registry: self.registry_head(),
+            suite_floor: self.registry.suite_floor(),
             vaults,
             slots: slot_digests(&tx)?,
             stale: BTreeSet::new(),
@@ -1264,7 +1265,6 @@ impl VaultStore {
         next.received.clear();
         next.epoch_blob = None;
         *state = next;
-        self.remember_owed_anchor()?;
         self.publish_anchor()
     }
 }
@@ -1372,7 +1372,7 @@ impl VaultStore {
             for (seq, entry) in (next_position(local.registry_head().0)?..).zip(registry_entries) {
                 db::put_registry(&tx, seq, entry)?;
             }
-            account.registry = registry.head();
+            account.pin_registry(&registry);
             account.epoch = registry.epoch();
             account.adopt_server(&registry);
         }
@@ -1492,6 +1492,11 @@ impl VaultStore {
         account.slots = slot_digests(&tx)?;
         let sealed = account.seal(&self.user_key, self.store)?;
         db::put_slot(&tx, ACCOUNT_SLOT, &sealed)?;
+        self.announce_anchor(
+            self.anchored_position(),
+            account.generation,
+            &sha256(&sealed),
+        )?;
         tx.commit()?;
         self.account = account;
         self.account_slot = Some(sealed);
@@ -1588,18 +1593,26 @@ impl VaultStore {
         let local = &local.vaults[&id];
         if local.head != pinned.head {
             let previous = previous.ok_or(VaultError::NotFound)?;
-            if commits
+            let unsent = &history[prefix.len()..];
+            let landed = commits
+                .iter()
+                .zip(unsent)
+                .take_while(|(incoming, held)| incoming.hash() == held.hash())
+                .count();
+            if commits[landed..]
                 .iter()
                 .any(|commit| commit.header().device == self.device)
             {
                 return Err(VaultError::Stale);
             }
-            (changes, merged, remote_records) = self.rebase_sync_vault(
-                (pinned, local, vault),
-                (previous, &remote),
-                (prefix, commits),
-                authenticated,
-            )?;
+            if landed < unsent.len() {
+                (changes, merged, remote_records) = self.rebase_sync_vault(
+                    (pinned, local, vault),
+                    (previous, &remote),
+                    (prefix, commits),
+                    authenticated,
+                )?;
+            }
         }
         Ok(SyncInstall {
             base: Some(pin),

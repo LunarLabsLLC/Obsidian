@@ -10,8 +10,10 @@ import type {
   PopupState,
 } from "../shared/messages.ts";
 import { DEFAULT_GENERATOR } from "../shared/messages.ts";
+import { CHOICE_NOTICE_TAIL, DIFFERENT_FROM_EACH_LOGIN, PASSWORD_USED_ON } from "../shared/notice.ts";
 import { isIpAddress, parseSiteUrl } from "../shared/site/site.ts";
 import { announce, confirmButton, dialog, flash, h, icon, mark, menu, roving, setSecret, strength, tile } from "../shared/ui/ui.ts";
+import { SECRET_KEY_LEAD, SECRET_KEY_TEXT, type UnlockResult, WRONG_PASSWORD_TEXT } from "../shared/unlock.ts";
 import { addressLabel, elsewhere, headingLabel, ipAddressLine, offNote, type Part, reach, savedNotice, siteOf } from "./wording.ts";
 
 const root = document.getElementById("popup") as HTMLElement;
@@ -202,6 +204,13 @@ function notice(response: ListResponse): HTMLElement | null {
       { class: "banner status--info popup__notice", role: "status" },
       icon("status.info"),
       h("span", null, h("strong", { text: shown.title }), " is already saved. Nothing was changed."),
+    );
+  if (shown?.kind === "update-choice")
+    return h(
+      "div",
+      { class: "banner status--info popup__notice", role: "status" },
+      icon("status.info"),
+      h("span", null, PASSWORD_USED_ON, h("strong", { class: "ident", text: shown.host }), DIFFERENT_FROM_EACH_LOGIN, CHOICE_NOTICE_TAIL),
     );
   if (shown?.kind === "update")
     return h(
@@ -422,7 +431,13 @@ function renderLocked(state: PopupState): void {
     "p",
     { class: "field__error", hidden: true, role: "alert" },
     icon("status.danger", 14),
-    h("span", { text: "That password did not unlock this vault." }),
+    h("span", { text: WRONG_PASSWORD_TEXT }),
+  );
+  const secretKeyNotice = h(
+    "div",
+    { class: "banner status--warning", role: "alert", hidden: true },
+    icon("status.warning"),
+    h("span", null, h("strong", { text: SECRET_KEY_LEAD }), ` ${SECRET_KEY_TEXT}`),
   );
   const input = h("input", {
     id: "pw",
@@ -471,13 +486,19 @@ function renderLocked(state: PopupState): void {
           event.preventDefault();
           submit.disabled = true;
           submit.setAttribute("aria-busy", "true");
-          const result = input.value ? await ask<{ ok: boolean; close: boolean }>({ kind: "popup:unlock", password: input.value }) : null;
+          const { result, close } = input.value
+            ? await ask<{ result: UnlockResult; close: boolean }>({ kind: "popup:unlock", password: input.value })
+            : { result: "wrong-password" as const, close: false };
           submit.disabled = false;
           submit.removeAttribute("aria-busy");
-          if (result?.ok) {
+          if (result === "unlocked") {
             input.value = "";
-            if (result.close) return window.close();
+            if (close) return window.close();
             return show("list");
+          }
+          if (result === "needs-secret-key") {
+            secretKeyNotice.hidden = false;
+            return;
           }
           error.hidden = false;
           input.setAttribute("aria-invalid", "true");
@@ -501,6 +522,7 @@ function renderLocked(state: PopupState): void {
             " more and dropped if you close this popup.",
           ),
         ),
+      secretKeyNotice,
       h(
         "div",
         { class: "field" },
