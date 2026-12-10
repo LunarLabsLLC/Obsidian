@@ -89,12 +89,14 @@ export function Vault({
   status,
   onStatus,
   onLock,
-  onSignedOut
+  onSignedOut,
+  onSignOutStuck
 }: {
   status: VaultStatus;
   onStatus: () => void;
   onLock: () => void;
   onSignedOut: () => void;
+  onSignOutStuck: () => void;
 }) {
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
   const [scope, setScope] = useState<Scope>({ kind: 'all' });
@@ -598,7 +600,7 @@ export function Vault({
       void reload();
     });
 
-  const signOut = () => guard(() => void confirmSignOut(onSignedOut));
+  const signOut = () => guard(() => void confirmSignOut(onSignedOut, onSignOutStuck));
 
   const openWebsite = async (handle: number, field: string | null = null) => {
     try {

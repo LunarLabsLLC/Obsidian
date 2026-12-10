@@ -63,11 +63,15 @@ impl Session {
                 .map_err(|error| AppError::Failed(error.to_string()))
         })?;
         let (bytes, count) = bytes;
-        let mut file = files::open_private(path, true)?;
-        if let Err(error) = file.write_all(&bytes).and_then(|()| file.sync_all()) {
+        let mut file = files::open_private(path, true).map_err(|_| AppError::FileNotWritten)?;
+        if file
+            .write_all(&bytes)
+            .and_then(|()| file.sync_all())
+            .is_err()
+        {
             drop(file);
             let _ = std::fs::remove_file(path);
-            return Err(error.into());
+            return Err(AppError::FileNotWritten);
         }
         Ok(count)
     }
@@ -115,7 +119,10 @@ mod tests {
         if std::fs::OpenOptions::new().write(true).open(&file).is_ok() {
             return;
         }
-        assert!(source.session.export_to(&file, PASSWORD).is_err());
+        assert_eq!(
+            source.session.export_to(&file, PASSWORD),
+            Err(crate::error::AppError::FileNotWritten)
+        );
         assert_eq!(std::fs::read(&file).unwrap(), b"previous export");
     }
 }
