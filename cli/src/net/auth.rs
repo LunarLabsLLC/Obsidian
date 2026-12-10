@@ -95,6 +95,15 @@ pub fn register(
     Ok(())
 }
 
+pub const ACCOUNT_ID_REGISTERED: &str = "this Account ID is already registered on this server with different credentials; sign in with the master password and Secret Key from its recovery kit instead";
+
+pub fn registered_elsewhere(error: CliError) -> CliError {
+    match error {
+        CliError::WrongCredentials => CliError::Invalid(ACCOUNT_ID_REGISTERED.to_owned()),
+        other => other,
+    }
+}
+
 pub fn login(
     http: &Http,
     account: AccountId,
