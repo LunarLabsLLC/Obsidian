@@ -2553,3 +2553,57 @@ fn a_device_key_store_cannot_confirm_a_revocation_key_without_a_master_password(
     assert!(!store.recovery_key_displayed().unwrap());
     store.sync_now(relay.transport()).unwrap();
 }
+
+#[test]
+fn reads_during_a_released_write_are_served_from_the_snapshot() {
+    use obsidian_ffi::{SyncRequest, SyncTransport, SyncTransportError};
+
+    let directory = TempDir::new();
+    let store = directory.store("sync.sqlite");
+    let key = TestKey::new(Ok(ProtectionLevel::Software));
+    create(&store, new_device(&key));
+    let vault = store.create_vault("Work".to_owned(), None).unwrap();
+    store
+        .create_folder(vault.clone(), "Team".to_owned(), None)
+        .unwrap();
+    let expected_vaults = store.vaults().unwrap();
+    let expected_folders = store.folders(vault.clone()).unwrap();
+    let expected_account = store.sync_status().unwrap().account_id;
+    let during = Arc::new(Mutex::new(None));
+    let seen = during.clone();
+    let probe = store.clone();
+    let probed = vault.clone();
+    let transport: Arc<dyn SyncTransport> = Arc::new(SyncCallback(move |_: SyncRequest| {
+        *seen.lock().unwrap() = Some((
+            probe.vaults(),
+            probe.folders(probed.clone()),
+            probe.sync_status(),
+            probe.folders(hex_id(0x11)),
+            probe
+                .rename_vault(probed.clone(), "Renamed".to_owned())
+                .err(),
+            probe
+                .create_backup(BackupProtection::RecoveryKey, None)
+                .err(),
+        ));
+        Err(SyncTransportError::Failed)
+    }));
+    assert!(
+        store
+            .turn_on_sync(SYNC_SERVER.to_owned(), None, transport)
+            .is_err()
+    );
+    let (vaults, folders, status, missing, rename, backup) = during.lock().unwrap().take().unwrap();
+    assert_eq!(vaults.unwrap(), expected_vaults);
+    assert_eq!(folders.unwrap(), expected_folders);
+    assert_eq!(status.unwrap().account_id, expected_account);
+    assert_eq!(missing.err(), Some(ObsidianError::NotFound));
+    assert_eq!(rename, Some(ObsidianError::Busy));
+    assert_eq!(backup, Some(ObsidianError::Busy));
+    assert_eq!(store.vaults().unwrap(), expected_vaults);
+    store.rename_vault(vault, "Renamed".to_owned()).unwrap();
+}
+
+fn hex_id(byte: u8) -> String {
+    data_encoding::HEXLOWER.encode(&[byte; 16])
+}
