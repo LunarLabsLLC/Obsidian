@@ -465,17 +465,22 @@ fn a_wrong_password_stages_no_new_secret_key() {
     home.init();
     let secret_key_file = home.data().join("secret-key");
     let before = std::fs::read_to_string(&secret_key_file).unwrap();
+    let kit_file = home.root.join("refused-kit.txt");
     let refused = home.run(
-        &["--password-stdin", "account", "rotate-secret-key"],
+        &[
+            "--password-stdin",
+            "account",
+            "rotate-secret-key",
+            "--kit-file",
+            kit_file.to_str().unwrap(),
+        ],
         "not the demo password\n",
     );
     assert!(!refused.status.success());
+    assert!(!kit_file.exists());
     assert!(!home.data().join("secret-key.new").exists());
     assert_eq!(std::fs::read_to_string(&secret_key_file).unwrap(), before);
-    let kit = home.json(
-        &["--password-stdin", "account", "rotate-secret-key"],
-        &format!("{PASSWORD}\n"),
-    );
+    let kit = home.rotated_secret_key(PASSWORD);
     assert_eq!(
         std::fs::read_to_string(&secret_key_file).unwrap().trim(),
         kit["secret_key"].as_str().unwrap()
