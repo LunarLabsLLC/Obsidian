@@ -962,3 +962,59 @@ fn onepassword_1pux() {
     assert_eq!(text(&items[6], "code"), Some("ABC-123"));
     assert!(import.ignored_columns.is_empty());
 }
+
+#[test]
+fn keepass_kdbx4() {
+    assert!(needs_password(&fixture("keepass.kdbx")));
+    assert_eq!(
+        parse(&fixture("keepass.kdbx"), None).err(),
+        Some(ImportError::PasswordRequired)
+    );
+    assert_eq!(
+        parse(&fixture("keepass.kdbx"), Some(b"not the password")).err(),
+        Some(ImportError::WrongPassword)
+    );
+    let import = parse(&fixture("keepass.kdbx"), Some(PASSWORD)).unwrap();
+    assert_eq!(import.format, Format::Kdbx);
+    assert_eq!(
+        summary(&import),
+        [
+            ("login", "Tray TOTP", "bob"),
+            ("login", "With attachment", "carol"),
+            ("login", "Example", "alice@example.com"),
+            ("note", "Recovery codes", ""),
+        ]
+    );
+    assert_eq!(
+        reasons(&import),
+        [(Some("Retired login"), SkipReason::InTrash)]
+    );
+    let items = &import.items;
+    for imported in items {
+        assert_eq!(imported.vault.as_deref(), Some("Synthetic vault"));
+    }
+    let tray = &items[0];
+    assert_eq!(tray.folder, None);
+    assert_eq!(otp(tray).secret().expose(), RFC);
+    assert_eq!(otp(tray).account(), "bob");
+    assert_eq!(text(tray, "TOTP Settings"), Some("30;6"));
+    let attached = &items[1];
+    assert_eq!(attached.warnings, [Warning::NotCarried(Lost::Attachments)]);
+    let login = &items[2];
+    assert_eq!(login.folder.as_deref(), Some("Work"));
+    assert_eq!(login.tags, ["work", "shared"]);
+    assert_eq!(otp(login).secret().expose(), RFC);
+    assert_eq!(text(login, "url"), Some("https://example.com"));
+    assert_eq!(text(login, "note"), Some("account note\nsecond line"));
+    assert_eq!(kind(login, "password"), Some(FieldKind::Hidden));
+    assert_eq!(kind(login, "API token"), Some(FieldKind::Hidden));
+    assert_eq!(text(login, "Seat"), Some("12B"));
+    assert!(login.warnings.is_empty());
+    let note = &items[3];
+    assert_eq!(note.folder.as_deref(), Some("Work/Build"));
+    assert_eq!(
+        text(note, "note"),
+        Some("synthetic secure note\nsecond line")
+    );
+    assert!(import.ignored_columns.is_empty());
+}

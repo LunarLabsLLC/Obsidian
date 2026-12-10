@@ -29,6 +29,7 @@ pub enum Format {
     ProtonPassJson,
     ProtonPassCsv,
     OnePuxZip,
+    Kdbx,
     LastPassCsv,
     DashlaneZip,
     DashlaneCsv,
@@ -44,6 +45,7 @@ pub enum Source {
     Bitwarden,
     Proton,
     OnePassword,
+    KeePass,
     LastPass,
     Dashlane,
     Browser,
@@ -58,6 +60,7 @@ impl Format {
             self,
             Self::BitwardenPasswordProtectedJson
                 | Self::ProtonAuthenticatorEncryptedJson
+                | Self::Kdbx
                 | Self::ObsidianExport
         )
     }
@@ -72,6 +75,7 @@ impl Format {
             | Self::ProtonPassZip
             | Self::ProtonPassJson => Source::Proton,
             Self::OnePuxZip => Source::OnePassword,
+            Self::Kdbx => Source::KeePass,
             Self::LastPassCsv => Source::LastPass,
             Self::DashlaneZip | Self::DashlaneCsv => Source::Dashlane,
             Self::ChromiumCsv | Self::FirefoxCsv => Source::Browser,
@@ -97,6 +101,7 @@ impl Format {
             Self::ProtonPassJson => "Proton Pass JSON",
             Self::ProtonPassCsv => "Proton Pass CSV",
             Self::OnePuxZip => "1Password 1PUX",
+            Self::Kdbx => "KeePass KDBX 4",
             Self::LastPassCsv => "LastPass CSV",
             Self::DashlaneZip => "Dashlane ZIP",
             Self::DashlaneCsv => "Dashlane CSV",
