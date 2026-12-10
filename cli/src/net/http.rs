@@ -90,8 +90,9 @@ impl Http {
     }
 
     pub fn exchange(&self, request: HttpRequest) -> Result<HttpResponse, CliError> {
-        let unreachable =
-            |error: ureq::Error| CliError::Server(format!("cannot reach {}: {error}", self.server));
+        let unreachable = |error: ureq::Error| {
+            CliError::Unreachable(format!("cannot reach {}: {error}", self.server))
+        };
         let response = match request.method {
             HttpMethod::Get => {
                 let mut call = self.agent.get(&request.url);
