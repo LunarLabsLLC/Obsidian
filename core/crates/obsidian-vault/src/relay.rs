@@ -375,6 +375,9 @@ impl CommitWrite<'_> {
         if last.epoch != registry.epoch() {
             return Err(RelayError::EpochRequired);
         }
+        if last.min_suite < registry.suite_floor() {
+            return Err(VaultError::Downgrade.into());
+        }
         let mut provided = BTreeSet::new();
         let mut records = Vec::with_capacity(self.records.len());
         for record in self.records {
@@ -452,6 +455,9 @@ impl CommitWrite<'_> {
         verify_signer(registry, &incoming)?;
         if header.epoch != registry.epoch() {
             return Err(RelayError::EpochRequired);
+        }
+        if header.min_suite < registry.suite_floor() {
+            return Err(VaultError::Downgrade.into());
         }
         let mut leaves: BTreeMap<ItemId, Leaf> = self
             .stored

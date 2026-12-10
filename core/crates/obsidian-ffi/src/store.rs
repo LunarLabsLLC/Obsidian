@@ -146,6 +146,9 @@ impl ObsidianStore {
 
     pub fn confirm_new_recovery_key(&self, password: SecretBytes) -> Result<(), ObsidianError> {
         self.with(|session| {
+            if !session.store.has_master_password()? {
+                return Err(ObsidianError::NoMasterPassword);
+            }
             session
                 .store
                 .confirm_recovery_key_with(Unlock::Password(password.bytes()))?;
@@ -306,6 +309,7 @@ impl ObsidianStore {
         key: Option<DeviceKey>,
         password: Option<SecretBytes>,
         recovery_key: Option<SecretBytes>,
+        transport: Option<Arc<dyn SyncTransport>>,
     ) -> Result<Arc<RecoveryKeyDisplay>, ObsidianError> {
         let device = id(&device_id).map(obsidian_vault::DeviceId)?;
         self.with_released_write(|session| {
@@ -315,26 +319,34 @@ impl ObsidianStore {
             let extra = platform
                 .as_ref()
                 .map(|platform| platform as &dyn DeviceWrappingKey);
+            let linked = session.store.syncs_registry()?;
             let revoked = with_credential(credential, |unlock| {
                 let (device_key, typed) = match &unlock {
                     Unlock::Device(key) => (Some(*key), None),
                     Unlock::RecoveryKey(recovery_key) => (extra, Some(*recovery_key)),
                     Unlock::Password(_) | Unlock::Account(_) => (extra, None),
                 };
-                session.store.revoke_device(
-                    device,
-                    unlock,
-                    Rotation {
-                        recovery: match typed.or(entered.as_ref()) {
-                            Some(recovery_key) => RotationRecovery::Entered(recovery_key),
-                            None => RotationRecovery::None,
-                        },
-                        device_key,
-                        password: password
-                            .as_ref()
-                            .map(|password| RotationPassword::Current(password.bytes())),
+                let rotation = Rotation {
+                    recovery: match typed.or(entered.as_ref()) {
+                        Some(recovery_key) => RotationRecovery::Entered(recovery_key),
+                        None => RotationRecovery::None,
                     },
-                )
+                    device_key,
+                    password: password
+                        .as_ref()
+                        .map(|password| RotationPassword::Current(password.bytes())),
+                };
+                match (linked, transport.as_deref()) {
+                    (false, _) => Ok(session.store.revoke_device(device, unlock, rotation)?),
+                    (true, None) => Err(ObsidianError::SyncRequired),
+                    (true, Some(transport)) => self.revoke_over_sync(
+                        &mut session.store,
+                        transport,
+                        device,
+                        unlock,
+                        rotation,
+                    ),
+                }
             })
             .map(|(replacement, _)| RecoveryKeyDisplay::of(&replacement))
             .map_err(
@@ -356,30 +368,45 @@ impl ObsidianStore {
         key: Option<DeviceKey>,
         password: Option<SecretBytes>,
         new_password_profile: Option<PasswordProfile>,
+        transport: Option<Arc<dyn SyncTransport>>,
     ) -> Result<(), ObsidianError> {
         self.with_released_write(|session| {
             let platform = key.as_ref().map(PlatformKey::new);
-            session
-                .store
-                .resume_rotation(
-                    platform
-                        .as_ref()
-                        .map(|platform| platform as &dyn DeviceWrappingKey),
-                    password
-                        .as_ref()
-                        .map(|password| match new_password_profile {
-                            Some(profile) => {
-                                RotationPassword::New(password.bytes(), argon2(profile))
-                            }
-                            None => RotationPassword::Current(password.bytes()),
-                        }),
-                )
-                .map_err(
-                    |error| match platform.as_ref().and_then(PlatformKey::failure) {
-                        Some(reason) => ObsidianError::DeviceKey { reason },
-                        None => error.into(),
-                    },
-                )
+            let device_key = platform
+                .as_ref()
+                .map(|platform| platform as &dyn DeviceWrappingKey);
+            let password = password
+                .as_ref()
+                .map(|password| match new_password_profile {
+                    Some(profile) => RotationPassword::New(password.bytes(), argon2(profile)),
+                    None => RotationPassword::Current(password.bytes()),
+                });
+            let store = &mut session.store;
+            let resumed = match (store.pending_linked_epoch()?, transport.as_deref()) {
+                (Some(_), Some(transport)) => self
+                    .over_sync(store, transport, |sync, client, store| {
+                        sync.resume_key_rotation(
+                            client,
+                            store,
+                            Rotation {
+                                recovery: RotationRecovery::None,
+                                device_key,
+                                password,
+                            },
+                        )
+                    })
+                    .map(drop),
+                (Some(_), None) => Err(ObsidianError::SyncRequired),
+                (None, _) => store
+                    .resume_rotation(device_key, password)
+                    .map_err(ObsidianError::from),
+            };
+            resumed.map_err(
+                |error| match platform.as_ref().and_then(PlatformKey::failure) {
+                    Some(reason) => ObsidianError::DeviceKey { reason },
+                    None => error,
+                },
+            )
         })
     }
 

@@ -7,7 +7,7 @@ if [ "${SHIPYARD_EVENT:?}" != pull_request ]; then
 fi
 
 commitlint() {
-  npx --yes -p "@commitlint/cli@$COMMITLINT_VERSION" -p "@commitlint/config-conventional@$COMMITLINT_VERSION" commitlint "$@"
+  .shipyard/bin/commitlint.sh "$@"
 }
 base=$(git merge-base "${SHIPYARD_PR_BASE_SHA:?}" HEAD)
 printf '%s\n' "${SHIPYARD_PR_TITLE:?}" | commitlint

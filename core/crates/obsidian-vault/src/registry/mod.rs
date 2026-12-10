@@ -315,6 +315,17 @@ impl EntryKind {
     }
 }
 
+#[cfg(test)]
+pub(crate) const TEST_SUITE: u64 = 0x7e57;
+
+pub(crate) fn known_suite(id: u64) -> bool {
+    #[cfg(test)]
+    if id == TEST_SUITE {
+        return true;
+    }
+    Suite::from_id(id).is_some()
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Entry {
     pub(crate) version: u64,
@@ -322,6 +333,8 @@ pub(crate) struct Entry {
     pub(crate) seq: u64,
     pub(crate) prev: Hash,
     pub(crate) epoch: u64,
+    pub(crate) suite: u64,
+    pub(crate) min_suite: u64,
     pub(crate) kind: EntryKind,
     pub(crate) signer: Signer,
     body: Vec<u8>,
@@ -336,6 +349,7 @@ impl Entry {
         seq: u64,
         prev: Hash,
         epoch: u64,
+        (suite, min_suite): (u64, u64),
         kind: EntryKind,
         signer: Signer,
         keys: &[&SigningKey],
@@ -347,10 +361,11 @@ impl Entry {
             prev: ByteArray::new(prev),
             kind: kind.name().to_owned(),
             epoch,
-            suite: Suite::Two.id(),
+            suite,
             signer: WireSigner::from_signer(signer),
             account: ByteArray::new(account.0),
             sig_alg: SignatureAlgorithm::Ed25519.id(),
+            min_suite,
         });
         let signatures = keys
             .iter()
@@ -362,6 +377,8 @@ impl Entry {
             seq,
             prev,
             epoch,
+            suite,
+            min_suite,
             kind,
             signer,
             body,
@@ -375,7 +392,12 @@ impl Entry {
         if wire.v != REGISTRY_VERSION {
             return Err(VaultError::UnsupportedVersion);
         }
-        Suite::from_id(wire.suite).ok_or(VaultError::UnsupportedSuite)?;
+        if !known_suite(wire.suite) || !known_suite(wire.min_suite) {
+            return Err(VaultError::UnsupportedSuite);
+        }
+        if wire.min_suite > wire.suite {
+            return Err(VaultError::InvalidField);
+        }
         SignatureAlgorithm::from_id(wire.sig_alg).ok_or(VaultError::UnsupportedSuite)?;
         if signed.sigs.is_empty() || signed.sigs.len() > 2 {
             return Err(VaultError::Malformed);
@@ -386,6 +408,8 @@ impl Entry {
             seq: wire.seq,
             prev: wire.prev.into_array(),
             epoch: wire.epoch,
+            suite: wire.suite,
+            min_suite: wire.min_suite,
             kind: EntryKind::from_wire(&wire.kind, &wire.body)?,
             signer: wire.signer.to_signer()?,
             body: signed.body.into_vec(),
@@ -439,6 +463,7 @@ struct DeviceRecord {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Registry {
     over_cap: bool,
+    floors: Vec<u64>,
     awaiting_epoch: bool,
     account: AccountId,
     server: String,
@@ -472,6 +497,7 @@ impl Registry {
             0,
             [0; KEY_LEN],
             0,
+            (Suite::Two.id(), Suite::Two.id()),
             kind,
             signer,
             keys,
@@ -518,6 +544,7 @@ impl Registry {
         entry.verify(&keys)?;
         Ok(Self {
             over_cap: false,
+            floors: vec![entry.min_suite],
             awaiting_epoch: false,
             account: entry.account,
             server: server.clone(),
@@ -561,6 +588,7 @@ impl Registry {
             seq.checked_add(1).ok_or(VaultError::InvalidField)?,
             prev,
             epoch,
+            (self.suite_floor(), self.suite_floor()),
             kind,
             signer,
             keys,
@@ -576,6 +604,17 @@ impl Registry {
         signer: Signer,
         keys: &[&SigningKey],
     ) -> Vec<u8> {
+        self.signed_at((self.suite_floor(), self.suite_floor()), kind, signer, keys)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn signed_at(
+        &self,
+        suites: (u64, u64),
+        kind: EntryKind,
+        signer: Signer,
+        keys: &[&SigningKey],
+    ) -> Vec<u8> {
         let (seq, prev) = self.head();
         let epoch = self.epoch_after(&kind).unwrap();
         Entry::sign(
@@ -584,6 +623,7 @@ impl Registry {
             seq + 1,
             prev,
             epoch,
+            suites,
             kind,
             signer,
             keys,
@@ -640,6 +680,9 @@ impl Registry {
                         Signer::Recovery(_) => None,
                     };
                 }
+                EntryKind::ReplaceDevice { old, new, .. } if epoch_signer == Some(*old) => {
+                    epoch_signer = Some(*new);
+                }
                 _ => {}
             }
         }
@@ -663,6 +706,10 @@ impl Registry {
         }
         if entry.seq != seq + 1 || entry.prev != prev {
             return Err(VaultError::Tampered);
+        }
+        let floor = self.suite_floor();
+        if entry.suite < floor || entry.min_suite < floor {
+            return Err(VaultError::Downgrade);
         }
         if entry.epoch != self.epoch_after(&entry.kind)? {
             return Err(VaultError::UnsupportedVersion);
@@ -710,6 +757,7 @@ impl Registry {
         entry.verify(&keys)?;
         self.apply(entry)?;
         self.hashes.push(entry.hash());
+        self.floors.push(floor.max(entry.min_suite));
         Ok(())
     }
 
@@ -972,6 +1020,14 @@ impl Registry {
             .map(|(device, _)| *device)
     }
 
+    pub(crate) fn suite_floor(&self) -> u64 {
+        self.floors.last().copied().unwrap_or(Suite::Two.id())
+    }
+
+    pub(crate) fn suite_floor_at(&self, seq: u64) -> Option<u64> {
+        self.floors.get(usize::try_from(seq).ok()?).copied()
+    }
+
     pub(crate) fn commit_signer(
         &self,
         device: DeviceId,
@@ -1124,6 +1180,7 @@ struct WireBody {
     signer: WireSigner,
     account: ByteArray<ID_LEN>,
     sig_alg: u64,
+    min_suite: u64,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -1358,6 +1415,7 @@ mod tests {
                     seq,
                     prev,
                     epoch,
+                    (Suite::Two.id(), Suite::Two.id()),
                     kind,
                     signer,
                     signing,
@@ -1547,6 +1605,7 @@ mod tests {
             prefix as u64,
             previous.hash(),
             epoch,
+            (Suite::Two.id(), Suite::Two.id()),
             kind,
             signer,
             signing,
@@ -1575,6 +1634,7 @@ mod tests {
             signer: WireSigner::from_signer(signer),
             account: ByteArray::new(ACCOUNT.0),
             sig_alg,
+            min_suite: suite,
         });
         encode(&WireEntry {
             sigs: vec![ByteArray::new(key.sign(&signed_message(&body)).to_bytes())],
@@ -1619,6 +1679,7 @@ mod tests {
                 seq,
                 prev,
                 epoch,
+                (Suite::Two.id(), Suite::Two.id()),
                 vault_add(VaultId([0xa2; ID_LEN])),
                 Signer::Device(FIRST),
                 &[&keys.first],
@@ -1867,6 +1928,7 @@ mod tests {
                     11,
                     entries[10].1.hash(),
                     0,
+                    (Suite::Two.id(), Suite::Two.id()),
                     epoch_kind(&[], Some([0xbe; KEY_LEN])),
                     Signer::Device(FOURTH),
                     &[&keys.fourth],
@@ -1883,6 +1945,7 @@ mod tests {
                     12,
                     entries[11].1.hash(),
                     0,
+                    (Suite::Two.id(), Suite::Two.id()),
                     vault_add(VaultId([0xa2; ID_LEN])),
                     Signer::Device(FOURTH),
                     &[&keys.fourth],
@@ -2234,6 +2297,68 @@ mod tests {
     #[test]
     fn entries_match_the_shared_vectors() {
         assert_eq!(render(&keys()), vectors());
+    }
+
+    fn vault_add(registry: &Registry, byte: u8, suites: (u64, u64)) -> Vec<u8> {
+        registry.signed_at(
+            suites,
+            EntryKind::VaultAdd {
+                vault: VaultId([byte; ID_LEN]),
+                kind: VaultKind::Personal,
+            },
+            Signer::Device(FIRST),
+            &[&keys().first],
+        )
+    }
+
+    fn rebuilt(chain: &[Vec<u8>]) -> Result<Registry, VaultError> {
+        Registry::from_entries(chain.iter().map(Vec::as_slice))
+    }
+
+    #[test]
+    fn the_signed_suite_floor_only_rises() {
+        let two = Suite::Two.id();
+        let mut chain = stored(&vectors(), "entries")[..3].to_vec();
+        let base = rebuilt(&chain).unwrap();
+        assert_eq!(base.suite_floor(), two);
+        chain.push(vault_add(&base, 0xc1, (TEST_SUITE, TEST_SUITE)));
+        let raised = rebuilt(&chain).unwrap();
+        assert_eq!(raised.suite_floor(), TEST_SUITE);
+        assert_eq!(raised.suite_floor_at(2), Some(two));
+        assert_eq!(raised.suite_floor_at(3), Some(TEST_SUITE));
+        for suites in [(two, two), (TEST_SUITE, two)] {
+            let lower = [chain.clone(), vec![vault_add(&raised, 0xc2, suites)]].concat();
+            assert_eq!(rebuilt(&lower).err(), Some(VaultError::Downgrade));
+        }
+        let kept = [
+            chain.clone(),
+            vec![vault_add(&raised, 0xc2, (TEST_SUITE, TEST_SUITE))],
+        ]
+        .concat();
+        assert_eq!(rebuilt(&kept).unwrap().suite_floor(), TEST_SUITE);
+        assert_eq!(
+            Entry::from_cbor(&vault_add(&base, 0xc3, (two, TEST_SUITE))).err(),
+            Some(VaultError::InvalidField)
+        );
+    }
+
+    #[test]
+    fn the_relay_refuses_a_registry_append_below_the_floor() {
+        let mut chain = stored(&vectors(), "entries")[..3].to_vec();
+        let base = rebuilt(&chain).unwrap();
+        chain.push(vault_add(&base, 0xc1, (TEST_SUITE, TEST_SUITE)));
+        let raised = rebuilt(&chain).unwrap();
+        let mut relay = crate::relay::RelayRegistry::from_stored(&chain).unwrap();
+        let two = Suite::Two.id();
+        assert_eq!(
+            relay
+                .append(&[vault_add(&raised, 0xc2, (two, two))], &[])
+                .err(),
+            Some(crate::relay::RelayError::Invalid(VaultError::Downgrade))
+        );
+        relay
+            .append(&[vault_add(&raised, 0xc2, (TEST_SUITE, TEST_SUITE))], &[])
+            .unwrap();
     }
 
     #[test]
@@ -2713,6 +2838,225 @@ mod tests {
         assert!(receiver.active(SECOND).is_none());
         assert_eq!(receiver.epoch(), 256);
         assert_eq!(receiver, registry);
+    }
+
+    fn identity_rotation(registry: &mut Registry, keys: &Keys) -> [Entry; 2] {
+        [
+            registry
+                .append(
+                    EntryKind::AddDevice {
+                        device: THIRD,
+                        key: keys.third.verifying_key(),
+                        encryption: Some(dek(0x43)),
+                        via: Via::PasswordCredential,
+                    },
+                    Signer::Device(FIRST),
+                    &[&keys.first],
+                )
+                .unwrap(),
+            registry
+                .append(
+                    EntryKind::ReplaceDevice {
+                        old: FIRST,
+                        new: THIRD,
+                        last: BTreeMap::new(),
+                    },
+                    Signer::Device(THIRD),
+                    &[&keys.third, &keys.first],
+                )
+                .unwrap(),
+        ]
+        .map(|bytes| Entry::from_cbor(&bytes).unwrap())
+    }
+
+    #[test]
+    fn an_epoch_then_its_signers_identity_rotation_verify_in_one_batch() {
+        let keys = keys();
+        let (mut registry, _) = genesis(&keys, LOCAL_SERVER);
+        paired(&mut registry, &keys);
+        let base = registry.clone();
+        let epoch = Entry::from_cbor(
+            &registry
+                .append(
+                    epoch_kind(&[SECOND], None),
+                    Signer::Device(FIRST),
+                    &[&keys.first],
+                )
+                .unwrap(),
+        )
+        .unwrap();
+        let [added, replaced] = identity_rotation(&mut registry, &keys);
+        let pinned = BTreeMap::new();
+        let mut split = base.clone();
+        split
+            .receive(std::slice::from_ref(&epoch), &pinned)
+            .unwrap();
+        split
+            .receive(&[added.clone(), replaced.clone()], &pinned)
+            .unwrap();
+        assert_eq!(split, registry);
+        let mut batch = base.clone();
+        batch.receive(&[epoch, added, replaced], &pinned).unwrap();
+        assert_eq!(batch, registry);
+        assert!(batch.active(FIRST).is_none());
+        assert!(batch.active(THIRD).is_some());
+        assert_eq!(batch.epoch(), 1);
+    }
+
+    #[test]
+    fn a_replaced_identity_cannot_sign_an_epoch_before_or_within_the_batch() {
+        let keys = keys();
+        let (mut registry, _) = genesis(&keys, LOCAL_SERVER);
+        paired(&mut registry, &keys);
+        let base = registry.clone();
+        let pinned = BTreeMap::new();
+        let rotation = identity_rotation(&mut registry, &keys);
+        let late = Entry::from_cbor(&registry.signed_unchecked(
+            epoch_kind(&[SECOND, THIRD], None),
+            Signer::Device(FIRST),
+            &[&keys.first],
+        ))
+        .unwrap();
+        let mut receiver = base.clone();
+        assert_eq!(
+            receiver
+                .receive(
+                    &[rotation[0].clone(), rotation[1].clone(), late.clone()],
+                    &pinned
+                )
+                .err(),
+            Some(VaultError::UnknownSigner)
+        );
+        assert_eq!(receiver, base);
+        receiver.receive(&rotation, &pinned).unwrap();
+        let replaced = receiver.clone();
+        assert_eq!(
+            receiver.receive(&[late], &pinned).err(),
+            Some(VaultError::UnknownSigner)
+        );
+        assert_eq!(receiver, replaced);
+    }
+
+    #[test]
+    fn an_epoch_whose_signer_is_replaced_and_then_revoked_still_needs_a_new_epoch() {
+        let keys = keys();
+        let (mut registry, _) = genesis(&keys, LOCAL_SERVER);
+        paired(&mut registry, &keys);
+        let base = registry.clone();
+        let mut entries = vec![
+            Entry::from_cbor(
+                &registry
+                    .append(
+                        epoch_kind(&[SECOND], None),
+                        Signer::Device(FIRST),
+                        &[&keys.first],
+                    )
+                    .unwrap(),
+            )
+            .unwrap(),
+        ];
+        entries.extend(identity_rotation(&mut registry, &keys));
+        entries.push(
+            Entry::from_cbor(
+                &registry
+                    .append(
+                        EntryKind::RevokeDevice {
+                            device: THIRD,
+                            last: BTreeMap::new(),
+                        },
+                        Signer::Device(SECOND),
+                        &[&keys.second],
+                    )
+                    .unwrap(),
+            )
+            .unwrap(),
+        );
+        let pinned = BTreeMap::new();
+        let mut receiver = base.clone();
+        assert_eq!(
+            receiver.receive(&entries, &pinned).err(),
+            Some(VaultError::InvalidField)
+        );
+        assert_eq!(receiver, base);
+        let by_revoked = Entry::from_cbor(&registry.signed_unchecked(
+            epoch_kind(&[SECOND], None),
+            Signer::Device(THIRD),
+            &[&keys.third],
+        ))
+        .unwrap();
+        let mut refused = entries.clone();
+        refused.push(by_revoked);
+        assert_eq!(
+            receiver.receive(&refused, &pinned).err(),
+            Some(VaultError::UnknownSigner)
+        );
+        assert_eq!(receiver, base);
+        entries.push(
+            Entry::from_cbor(
+                &registry
+                    .append(
+                        epoch_kind(&[], None),
+                        Signer::Device(SECOND),
+                        &[&keys.second],
+                    )
+                    .unwrap(),
+            )
+            .unwrap(),
+        );
+        receiver.receive(&entries, &pinned).unwrap();
+        assert_eq!(receiver, registry);
+        assert_eq!(receiver.epoch(), 2);
+    }
+
+    #[test]
+    fn an_identity_replacement_must_carry_the_old_identitys_signature() {
+        let keys = keys();
+        let (mut registry, _) = genesis(&keys, LOCAL_SERVER);
+        paired(&mut registry, &keys);
+        registry
+            .append(
+                epoch_kind(&[SECOND], None),
+                Signer::Device(FIRST),
+                &[&keys.first],
+            )
+            .unwrap();
+        let base = registry.clone();
+        let added = Entry::from_cbor(
+            &registry
+                .append(
+                    EntryKind::AddDevice {
+                        device: THIRD,
+                        key: keys.third.verifying_key(),
+                        encryption: Some(dek(0x43)),
+                        via: Via::PasswordCredential,
+                    },
+                    Signer::Device(FIRST),
+                    &[&keys.first],
+                )
+                .unwrap(),
+        )
+        .unwrap();
+        let replace = EntryKind::ReplaceDevice {
+            old: FIRST,
+            new: THIRD,
+            last: BTreeMap::new(),
+        };
+        let pinned = BTreeMap::new();
+        for signing in [
+            &[&keys.third, &keys.second][..],
+            &[&keys.third][..],
+            &[&keys.second, &keys.first][..],
+        ] {
+            let forged = Entry::from_cbor(&registry.signed_unchecked(
+                replace.clone(),
+                Signer::Device(THIRD),
+                signing,
+            ))
+            .unwrap();
+            let mut receiver = base.clone();
+            assert!(receiver.receive(&[added.clone(), forged], &pinned).is_err());
+            assert_eq!(receiver, base);
+        }
     }
 
     #[test]

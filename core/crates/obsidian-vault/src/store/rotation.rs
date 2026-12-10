@@ -645,12 +645,16 @@ impl VaultStore {
         write: impl FnOnce(&Self) -> Result<EpochState, VaultError>,
     ) -> Result<(), VaultError> {
         self.enrolment_until = None;
+        let current = self.anchored_position();
         self.connection.execute_batch("BEGIN IMMEDIATE")?;
         let outcome = write(self).and_then(|state| {
             let previous = self.swap_epoch(state);
             let verified = self
                 .load()
                 .and_then(|()| self.verify_epoch())
+                .and_then(|()| {
+                    self.announce_anchor(current, self.account.generation, &self.account_digest()?)
+                })
                 .and_then(|()| Ok(self.connection.execute_batch("COMMIT")?));
             if verified.is_err() {
                 self.swap_epoch(previous);
@@ -663,7 +667,6 @@ impl VaultStore {
         outcome?;
         self.pending.clear();
         self.revision = self.revision.wrapping_add(1);
-        self.remember_owed_anchor()?;
         self.publish_anchor()
     }
 
@@ -899,7 +902,7 @@ impl VaultStore {
         }
         let mut state = self.account.clone();
         state.generation = next_position(state.generation)?;
-        state.registry = registry.head();
+        state.pin_registry(&registry);
         state.epoch = epoch;
         state.adopt_server(&registry);
         state.vaults.extend(heads);
@@ -1004,7 +1007,7 @@ impl VaultStore {
             header.registry = registry.head();
             header.epoch = epoch;
             header.rekey = true;
-            header.min_suite = header.min_suite.max(Suite::Two.id());
+            header.min_suite = header.min_suite.max(registry.suite_floor());
             header.argon2 = argon2;
             header.vault_key =
                 Some(vault_key.wrap_for_user(account_of(registry.account()), epoch, next)?);

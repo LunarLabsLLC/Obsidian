@@ -16,6 +16,7 @@ pub(crate) struct Builder {
     warnings: Vec<Warning>,
     vault: Option<String>,
     folder: Option<String>,
+    section: Option<String>,
 }
 
 impl Builder {
@@ -27,6 +28,7 @@ impl Builder {
             warnings: Vec::new(),
             vault: None,
             folder: None,
+            section: None,
         }
     }
 
@@ -37,6 +39,10 @@ impl Builder {
     pub fn place(&mut self, vault: Option<&str>, folder: Option<&str>) {
         self.vault = vault.and_then(display);
         self.folder = folder.and_then(display);
+    }
+
+    pub fn in_section(&mut self, section: Option<&str>) {
+        self.section = section.and_then(display);
     }
 
     pub fn text(&mut self, name: &str, kind: FieldKind, value: Option<&str>) {
@@ -62,7 +68,11 @@ impl Builder {
                 }
                 _ => Field::text(&name, FieldKind::Text, value),
             })
-            .or_else(|_| Field::text(&name, fallback, value));
+            .or_else(|_| Field::text(&name, fallback, value))
+            .and_then(|field| match &self.section {
+                Some(section) => field.with_section(section),
+                None => Ok(field),
+            });
         match field {
             Ok(field) => self.fields.push(field),
             Err(_) => self.warnings.push(Warning::FieldDropped(name)),

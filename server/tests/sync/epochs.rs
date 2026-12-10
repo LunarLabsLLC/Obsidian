@@ -128,6 +128,32 @@ fn a_device_that_missed_two_rotations_catches_up_in_one_sync() {
 }
 
 #[test]
+fn a_device_that_missed_a_rotation_and_the_rotators_new_identity_catches_up() {
+    let h = Harness::sqlite();
+    let (mut session, mut a, mut b) = two_devices(&h);
+    let id = add_entry(&mut a, "missed@example.com", "JBSWY3DPEHPK3PXP");
+    sync(&mut session, &mut a).unwrap();
+    sync(&mut session, &mut b).unwrap();
+    let epoch = b.store.epoch();
+    let before = a.store.device_id();
+    rotate_keys(&mut session, &mut a);
+    session
+        .rotate_identity(&mut a.client, &mut a.store, credential(), None)
+        .unwrap();
+    let after = a.store.device_id();
+    assert_ne!(after, before);
+    sync(&mut session, &mut b).unwrap();
+    assert_eq!(b.store.epoch(), epoch + 1);
+    assert!(b.store.active_devices().contains(&after));
+    assert!(!b.store.active_devices().contains(&before));
+    rename(&mut a, id, "after the new identity");
+    sync(&mut session, &mut a).unwrap();
+    sync(&mut session, &mut b).unwrap();
+    assert_eq!(snapshot(&a), snapshot(&b));
+    assert!(titles(&b).contains(&"after the new identity".to_owned()));
+}
+
+#[test]
 fn a_rotation_prepared_but_never_sent_blocks_edits_and_is_redone() {
     let h = Harness::sqlite();
     let (mut session, mut a, mut b) = two_devices(&h);

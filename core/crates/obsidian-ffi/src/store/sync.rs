@@ -11,6 +11,7 @@ use obsidian_sync::{
     SyncErrorCode, VerifiedPairing, WIRE_VERSION, buffer_history, ensure_history_span,
     ensure_snapshot_capacity, validate_server_url,
 };
+use obsidian_vault::DeviceId;
 
 #[derive(uniffi::Enum)]
 pub enum SyncMethod {
@@ -632,6 +633,28 @@ impl ObsidianStore {
                 (error, _) => error.into(),
             }
         })
+    }
+
+    pub(super) fn revoke_over_sync(
+        &self,
+        store: &mut VaultStore,
+        transport: &dyn SyncTransport,
+        device: DeviceId,
+        credential: Unlock<'_>,
+        rotation: Rotation<'_>,
+    ) -> Result<RecoveryKey, ObsidianError> {
+        if device == store.device_id() {
+            return Err(ObsidianError::NotFound);
+        }
+        store.reauthenticate(credential)?;
+        self.over_sync(store, transport, |sync, client, store| {
+            sync.rotate_keys(client, store, rotation, None, Some(device))?;
+            if store.active_devices().contains(&device) {
+                sync.rotate_keys(client, store, rotation, None, Some(device))?;
+            }
+            Ok(())
+        })?;
+        store.pending_recovery_key()?.ok_or(ObsidianError::Tampered)
     }
 
     fn send_sync(
