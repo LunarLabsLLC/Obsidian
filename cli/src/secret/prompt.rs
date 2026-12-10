@@ -40,6 +40,16 @@ pub fn hidden(prompt: &str) -> Result<Zeroizing<String>, CliError> {
     Ok(line.unwrap_or_default())
 }
 
+pub fn visible(prompt: &str) -> Result<Zeroizing<String>, CliError> {
+    let tty = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open("/dev/tty")
+        .map_err(|_| CliError::NoTerminal)?;
+    (&tty).write_all(prompt.as_bytes())?;
+    Ok(read_line(&tty)?.unwrap_or_default())
+}
+
 pub fn secret(prompt: &str, from_stdin: bool) -> Result<Zeroizing<String>, CliError> {
     let value = if from_stdin {
         stdin_line()?

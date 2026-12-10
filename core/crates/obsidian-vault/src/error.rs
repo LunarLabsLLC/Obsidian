@@ -44,6 +44,8 @@ pub enum VaultError {
     PasswordChangeRequired,
     #[error("this store has to rotate keys before it can be uploaded")]
     RotationRequired,
+    #[error("a device revocation has not finished; finish it before the attachments are re-sealed")]
+    RevocationUnfinished,
     #[error("this store syncs with a server; rotate its keys over sync")]
     LinkedRotation,
     #[error("this store syncs with a server; make this change over sync")]

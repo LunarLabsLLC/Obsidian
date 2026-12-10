@@ -17,8 +17,10 @@ use crate::api::{
 use crate::cbor::{SecretArray, SecretSlice, decode_canonical, encode, encode_secret};
 use crate::url::validate_server_url;
 
-pub const PAIRING_VERSION: u64 = 1;
+pub const PAIRING_VERSION: u64 = 3;
 pub const PAIRING_TRANSCRIPT_LABEL: &[u8] = b"obsidian/v1/pairing-transcript";
+pub const PAIRING_COMMIT_LABEL: &[u8] = b"obsidian/v1/pairing-commit";
+pub const PAIRING_CHALLENGE_ID_LABEL: &[u8] = b"obsidian/v1/pairing-challenge-id";
 pub const PAIRING_BLOB_INFO: &[u8] = b"obsidian/v1/pairing-blob";
 pub const PAIRING_OFFLINE_SERVER: &str = "offline";
 pub const PAIRING_ID_LEN: usize = ID_LEN;
@@ -53,6 +55,7 @@ pub struct PairingQr {
     dsk_pub: VerifyingKey,
     server: String,
     expiry: u64,
+    commit: Hash,
 }
 
 impl PairingQr {
@@ -63,6 +66,7 @@ impl PairingQr {
         dsk_pub: VerifyingKey,
         server: String,
         expiry: u64,
+        commit: Hash,
     ) -> Result<Self, SyncError> {
         validate_pairing_server(&server)?;
         Ok(Self {
@@ -72,6 +76,7 @@ impl PairingQr {
             dsk_pub,
             server,
             expiry,
+            commit,
         })
     }
 
@@ -80,6 +85,7 @@ impl PairingQr {
         let bytes = encode_secret(
             &WirePairingQrRef {
                 v: PAIRING_VERSION,
+                commit: ByteArray::new(self.commit),
                 expiry: self.expiry,
                 server: &self.server,
                 dek_pub: ByteArray::new(self.dek_pub.to_bytes()),
@@ -108,6 +114,7 @@ impl PairingQr {
             dsk_pub: VerifyingKey::from_bytes(&wire.dsk_pub.into_array())?,
             server: wire.server,
             expiry: wire.expiry,
+            commit: wire.commit.into_array(),
         })
     }
 
@@ -135,6 +142,17 @@ impl PairingQr {
         &self.server
     }
 
+    pub fn challenge_id(&self) -> [u8; PAIRING_ID_LEN] {
+        let digest = sha256(&[PAIRING_CHALLENGE_ID_LABEL, &self.pairing_id].concat());
+        let mut id = [0; PAIRING_ID_LEN];
+        id.copy_from_slice(&digest[..PAIRING_ID_LEN]);
+        id
+    }
+
+    pub const fn commit(&self) -> Hash {
+        self.commit
+    }
+
     pub const fn expiry(&self) -> u64 {
         self.expiry
     }
@@ -150,8 +168,36 @@ pub fn pairing_transcript_hash(qr: &PairingQr) -> Result<Hash, SyncError> {
     Ok(sha256(preimage.as_slice()))
 }
 
-pub fn pairing_verification_code(qr: &PairingQr) -> Result<VerificationCode, SyncError> {
-    let digest = pairing_transcript_hash(qr)?;
+pub fn pairing_commitment(nonce: &Hash) -> Hash {
+    let mut bytes = Zeroizing::new(Vec::with_capacity(PAIRING_COMMIT_LABEL.len() + nonce.len()));
+    bytes.extend_from_slice(PAIRING_COMMIT_LABEL);
+    bytes.extend_from_slice(nonce);
+    sha256(&bytes)
+}
+
+pub fn pairing_verification_code(
+    qr: &PairingQr,
+    nonce_new: &Hash,
+    nonce_approver: &[u8],
+) -> Result<VerificationCode, SyncError> {
+    if nonce_approver.is_empty() {
+        return Err(SyncError::InvalidField);
+    }
+    if nonce_approver.len() > crate::api::MAX_PAIRING_CHALLENGE_LEN {
+        return Err(SyncError::TooLarge);
+    }
+    if pairing_commitment(nonce_new) != qr.commit {
+        return Err(SyncError::Tampered);
+    }
+    let encoded = qr.to_cbor()?;
+    let mut bytes = Zeroizing::new(Vec::with_capacity(
+        encoded.len() + PAIRING_TRANSCRIPT_LABEL.len() + nonce_new.len() + nonce_approver.len(),
+    ));
+    bytes.extend_from_slice(PAIRING_TRANSCRIPT_LABEL);
+    bytes.extend_from_slice(&encoded);
+    bytes.extend_from_slice(nonce_new);
+    bytes.extend_from_slice(nonce_approver);
+    let digest = sha256(&bytes);
     let raw = u32::from_be_bytes([digest[0], digest[1], digest[2], digest[3]]);
     Ok(VerificationCode(raw % 1_000_000))
 }
@@ -404,6 +450,7 @@ fn validate_pairing_server(server: &str) -> Result<(), SyncError> {
 #[derive(Serialize)]
 struct WirePairingQrRef<'a> {
     v: u64,
+    commit: ByteArray<KEY_LEN>,
     expiry: u64,
     server: &'a str,
     dek_pub: ByteArray<SEALING_PUBLIC_KEY_LEN>,
@@ -416,6 +463,7 @@ struct WirePairingQrRef<'a> {
 #[serde(deny_unknown_fields)]
 struct WirePairingQr {
     v: u64,
+    commit: ByteArray<KEY_LEN>,
     expiry: u64,
     server: String,
     dek_pub: ByteArray<SEALING_PUBLIC_KEY_LEN>,

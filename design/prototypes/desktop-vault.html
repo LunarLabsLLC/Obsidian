@@ -16,7 +16,7 @@
 <script src="shared/items.js"></script>
 <script src="shared/vault.js"></script>
 </head>
-<body data-proto="Desktop vault" data-densities="compact comfortable" data-states="default:Vault,rail:Sidebar collapsed,selection:Multiple selected,context-menu:Item context menu,scope-menu:Vault switcher,new-vault:New vault,history:Item history,type-picker:New item type picker,new-login:New login form,generator:Password generator,no-results:Search with no results,empty:Empty vault,empty-local:Empty vault on this device only,settings:Security settings,settings-local:Security settings on this device only,settings-password-only:Security settings without a keystore,connect-server:Connect to a server,import:Import items,loading:Loading,offline:Offline,maintenance:Server in maintenance">
+<body data-proto="Desktop vault" data-densities="compact comfortable" data-states="default:Vault,rail:Sidebar collapsed,selection:Multiple selected,context-menu:Item context menu,scope-menu:Vault switcher,new-vault:New vault,history:Item history,type-picker:New item type picker,new-login:New login form,generator:Password generator,no-results:Search with no results,empty:Empty vault,empty-local:Empty vault on this device only,settings:Security settings,settings-local:Security settings on this device only,settings-password-only:Security settings without a keystore,settings-windows:Settings on Windows,connect-server:Connect to a server,import:Import items,loading:Loading,offline:Offline,maintenance:Server in maintenance">
 <div id="app" class="proto-root"></div>
 <script>
 document.addEventListener('DOMContentLoaded', () => {
@@ -54,7 +54,8 @@ document.addEventListener('DOMContentLoaded', () => {
     return h('div', { class: 'page' },
       h('header', { class: 'page__head' }, h('span', { class: 'page__crumb', text: 'Settings › Security' }), h('h1', { class: 't-heading', text: 'Security' })),
       h('div', null,
-        group('Lock', setting('action.lock', 'Lock after inactivity', 'Obsidian also locks when the screen locks or the computer goes to sleep.',
+        group('Lock', setting('action.lock', 'Lock after inactivity',
+          Kit.state === 'settings-windows' ? 'Obsidian also locks when the screen locks or the computer goes to sleep.' : 'Obsidian also locks when the screen locks or the computer goes to sleep, if your system reports it. Lock the screen once and see if Obsidian locks too.',
           h('div', { class: 'segmented', role: 'radiogroup', 'aria-label': 'Lock after inactivity' },
             [['1 min', 1], ['5 min', 5], ['15 min', 15], ['1 hour', 60]].map(([text, value]) => h('label', null, h('input', { type: 'radio', name: 'auto-lock', value, checked: value === 5 }), text))))),
         group('This device', setting('key.keyboard', 'Secret Key',

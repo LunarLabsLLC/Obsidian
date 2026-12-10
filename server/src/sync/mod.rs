@@ -31,6 +31,7 @@ pub fn routes(state: &AppState) -> Router<AppState> {
         .route("/v1/epochs/{epoch}", get(epoch::read))
         .route("/v1/mailboxes", post(mailbox::create))
         .route("/v1/mailboxes/{id}", delete(mailbox::delete))
+        .route("/v1/pairing/reveals/{id}", get(mailbox::read_reveal))
         .route(
             "/v1/attachments",
             get(attachment::list).post(attachment::create),
@@ -65,6 +66,7 @@ pub fn routes(state: &AppState) -> Router<AppState> {
     Router::new()
         .route("/v1/info", get(account::info))
         .route("/v1/mailboxes/{id}", get(mailbox::read))
+        .route("/v1/pairing/reveals/{id}", post(mailbox::post_reveal))
         .route("/v1/recovery/claims", post(recovery::start))
         .route("/v1/recovery/claims/{id}/release", post(recovery::release))
         .merge(signed)

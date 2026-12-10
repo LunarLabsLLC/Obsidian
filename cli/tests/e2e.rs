@@ -451,7 +451,7 @@ fn the_password_and_the_secret_key_can_be_replaced() {
     assert_ne!(after, before);
     assert_eq!(after.trim(), secret_key);
     assert_eq!(mode(&secret_key_file), 0o600);
-    assert!(!home.data().join("secret-key.new").exists());
+    assert!(!home.data().join("secret-key-rotation").exists());
     let found = home.ok(
         &["--password-stdin", "search", "canary"],
         &format!("{NEW_PASSWORD}\n"),
@@ -478,14 +478,14 @@ fn a_wrong_password_stages_no_new_secret_key() {
     );
     assert!(!refused.status.success());
     assert!(!kit_file.exists());
-    assert!(!home.data().join("secret-key.new").exists());
+    assert!(!home.data().join("secret-key-rotation").exists());
     assert_eq!(std::fs::read_to_string(&secret_key_file).unwrap(), before);
     let kit = home.rotated_secret_key(PASSWORD);
     assert_eq!(
         std::fs::read_to_string(&secret_key_file).unwrap().trim(),
         kit["secret_key"].as_str().unwrap()
     );
-    assert!(!home.data().join("secret-key.new").exists());
+    assert!(!home.data().join("secret-key-rotation").exists());
 }
 
 #[test]
@@ -1189,17 +1189,22 @@ fn linked_secret_key_rotation(server: &Server) {
     let d = signed_in(server, &account, PASSWORD, &second_key);
     assert_eq!(titles(&d), titles(&a));
 
-    let staged = b.data().join("secret-key.new");
+    let rotation = b.data().join("secret-key-rotation");
+    std::fs::create_dir_all(&rotation).unwrap();
+    std::fs::set_permissions(&rotation, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let staged = rotation.join("secret-key");
     std::fs::write(&staged, format!("{second_key}\n")).unwrap();
     std::fs::set_permissions(&staged, std::fs::Permissions::from_mode(0o600)).unwrap();
     let finished = b.rotated_secret_key(PASSWORD);
     assert_eq!(finished["secret_key"], second_key.as_str());
-    assert!(!staged.exists());
+    assert!(!rotation.exists());
     let key_file = b.data().join("secret-key");
     assert_eq!(
         std::fs::read_to_string(&key_file).unwrap().trim(),
         second_key
     );
+    std::fs::create_dir_all(&rotation).unwrap();
+    std::fs::set_permissions(&rotation, std::fs::Permissions::from_mode(0o700)).unwrap();
     std::fs::rename(&key_file, &staged).unwrap();
     std::fs::write(&key_file, format!("{first_key}\n")).unwrap();
     std::fs::set_permissions(&key_file, std::fs::Permissions::from_mode(0o600)).unwrap();
@@ -1796,7 +1801,7 @@ fn plaintext_stays_on_the_devices(server: &Server) {
         for directory in [&home.root, &home.runtime] {
             for file in files(directory) {
                 let allowed: &[&str] = match file.file_name().and_then(|name| name.to_str()) {
-                    Some("secret-key" | "secret-key.new") => &["Secret Key"],
+                    Some("secret-key") => &["Secret Key"],
                     _ => &[],
                 };
                 let bytes = std::fs::read(&file).unwrap_or_default();
@@ -2204,7 +2209,14 @@ fn a_failed_linked_import_removes_its_new_vaults_on_sqlite() {
     linked_import_rollback(&Server::start(None));
 }
 
-fn start_pairing(server: &Server) -> (Home, std::process::Child, String, String) {
+struct Pairing {
+    home: Home,
+    child: std::process::Child,
+    request: String,
+    lines: Box<dyn Iterator<Item = String> + Send>,
+}
+
+fn start_pairing(server: &Server) -> Pairing {
     use std::io::BufRead;
     let home = Home::new();
     let mut child = Command::new(env!("CARGO_BIN_EXE_obsidian"))
@@ -2224,23 +2236,74 @@ fn start_pairing(server: &Server) -> (Home, std::process::Child, String, String)
         .unwrap()
         .write_all(format!("{PASSWORD}\n").as_bytes())
         .unwrap();
-    let mut lines = std::io::BufReader::new(child.stderr.take().unwrap()).lines();
-    let line = lines
+    let mut lines = std::io::BufReader::new(child.stderr.take().unwrap())
+        .lines()
+        .map(Result::unwrap);
+    let request = lines
         .find_map(|line| {
-            line.unwrap()
-                .trim()
+            line.trim()
                 .strip_prefix("obsidian device approve ")
                 .map(str::to_owned)
         })
         .unwrap();
-    std::thread::spawn(move || lines.for_each(drop));
-    let (request, code) = line.split_once(" --code ").unwrap();
-    (
+    Pairing {
         home,
         child,
-        request.to_owned(),
-        code.trim_matches('"').to_owned(),
-    )
+        request,
+        lines: Box::new(lines),
+    }
+}
+
+impl Pairing {
+    fn code(&mut self) -> String {
+        self.lines
+            .find_map(|line| {
+                line.trim()
+                    .strip_prefix("Verification code: ")
+                    .map(str::to_owned)
+            })
+            .unwrap()
+    }
+
+    fn drain(&mut self) {
+        let lines = std::mem::replace(&mut self.lines, Box::new(std::iter::empty()));
+        std::thread::spawn(move || lines.for_each(drop));
+    }
+}
+
+fn approve(a: &Home, pairing: &mut Pairing, env: &[(&str, &str)], code: Option<&str>) -> Output {
+    let request = pairing.request.clone();
+    let mut args = vec!["--json", "--password-stdin", "device", "approve", &request];
+    if let Some(code) = code {
+        args.push("--code");
+        args.push(code);
+    }
+    let mut child = Command::new(env!("CARGO_BIN_EXE_obsidian"))
+        .args(&args)
+        .current_dir(&a.root)
+        .env_clear()
+        .env("HOME", &a.root)
+        .env("XDG_RUNTIME_DIR", &a.runtime)
+        .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+        .env(
+            "DBUS_SESSION_BUS_ADDRESS",
+            format!("unix:path={}", a.runtime.join("no-bus").display()),
+        )
+        .envs(a.env.borrow().iter().cloned())
+        .envs(env.iter().copied())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    stdin.write_all(format!("{PASSWORD}\n").as_bytes()).unwrap();
+    if code.is_none() {
+        let typed = pairing.code();
+        stdin.write_all(format!("{typed}\n").as_bytes()).unwrap();
+    }
+    drop(stdin);
+    child.wait_with_output().unwrap()
 }
 
 fn devices(home: &Home) -> Vec<serde_json::Value> {
@@ -2265,31 +2328,29 @@ fn linked_device_lifecycle(server: &Server) {
         "",
     );
 
-    let (b, child, request, code) = start_pairing(server);
-    let wrong = a.run(
-        &[
-            "--password-stdin",
-            "device",
-            "approve",
-            &request,
-            "--code",
-            "000 000",
-        ],
-        &format!("{PASSWORD}\n"),
-    );
+    let mut refused = start_pairing(server);
+    let wrong = approve(&a, &mut refused, &[], Some("000 000"));
     assert!(!wrong.status.success());
-    assert!(String::from_utf8_lossy(&wrong.stderr).contains("do not approve"));
-    let approved = a.json(
-        &[
-            "--password-stdin",
-            "device",
-            "approve",
-            &request,
-            "--code",
-            &code,
-        ],
-        &format!("{PASSWORD}\n"),
+    let refusal = format!(
+        "{}{}",
+        String::from_utf8_lossy(&wrong.stdout),
+        String::from_utf8_lossy(&wrong.stderr)
     );
+    assert!(refusal.contains("do not approve"), "{refusal}");
+    refused.drain();
+    let _ = refused.child.kill();
+
+    let mut pairing = start_pairing(server);
+    let approved: serde_json::Value =
+        serde_json::from_slice(&approve(&a, &mut pairing, &[], None).stdout).unwrap();
+    let Pairing {
+        home: b,
+        child,
+        mut lines,
+        ..
+    } = pairing;
+    let drained = std::mem::replace(&mut lines, Box::new(std::iter::empty()));
+    std::thread::spawn(move || drained.for_each(drop));
     let added = child.wait_with_output().unwrap();
     assert!(added.status.success());
     let joined: serde_json::Value = serde_json::from_slice(&added.stdout).unwrap();
@@ -2371,20 +2432,12 @@ fn interrupted_approval(server: &Server) {
         &["server", "signup", &server.url, "--email", &server.email],
         "",
     );
-    let (b, child, request, code) = start_pairing(server);
-    let approve = [
-        "--password-stdin",
-        "device",
-        "approve",
-        &request,
-        "--code",
-        &code,
-    ];
-    let stopped = a.run_in(
-        &a.root,
-        &approve,
-        &format!("{PASSWORD}\n"),
+    let mut pairing = start_pairing(server);
+    let stopped = approve(
+        &a,
+        &mut pairing,
         &[("OBSIDIAN_TEST_STOP_AFTER_APPEND", "1")],
+        None,
     );
     assert!(!stopped.status.success());
     let left = devices(&a)
@@ -2392,8 +2445,19 @@ fn interrupted_approval(server: &Server) {
         .find(|device| device["joined"] == "pairing")
         .unwrap();
     assert!(left["revoked"].is_null());
-    let approved = a.json(&approve, &format!("{PASSWORD}\n"));
+    let approved = a.json(
+        &["--password-stdin", "device", "approve", &pairing.request],
+        &format!("{PASSWORD}\n"),
+    );
     assert_eq!(approved["approved"], left["device"]);
+    let Pairing {
+        home: b,
+        child,
+        mut lines,
+        ..
+    } = pairing;
+    let drained = std::mem::replace(&mut lines, Box::new(std::iter::empty()));
+    std::thread::spawn(move || drained.for_each(drop));
     let added = child.wait_with_output().unwrap();
     assert!(
         added.status.success(),
@@ -2555,7 +2619,7 @@ fn rotating_the_secret_key_needs_a_terminal_or_a_kit_file() {
         assert!(shown.contains("never as JSON"), "{shown}");
         assert_no_key_material(&refused, &[&first]);
         assert_eq!(std::fs::read_to_string(&secret_key_file).unwrap(), before);
-        assert!(!home.data().join("secret-key.new").exists());
+        assert!(!home.data().join("secret-key-rotation").exists());
         assert!(!kit_file.exists());
     }
     let reply = home.run(
@@ -3713,6 +3777,9 @@ fn the_secret_key_lives_in_a_private_secret_service_when_one_answers() {
     let rotated = home.rotated_secret_key(PASSWORD);
     assert_eq!(rotated["secret_key_storage"], "secret-service");
     assert_ne!(rotated["secret_key"], kit["secret_key"]);
+    assert_eq!(names(&home.data()), ["vault.sqlite"]);
+    let again = home.rotated_secret_key(PASSWORD);
+    assert_ne!(again["secret_key"], rotated["secret_key"]);
     assert_eq!(names(&home.data()), ["vault.sqlite"]);
     assert!(home.with_password(&["item", "list"], "").contains(TITLE));
     drop(keyring);

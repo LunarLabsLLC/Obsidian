@@ -4,6 +4,7 @@ import { FieldError, RevealInput } from '../kit/controls';
 import { announce, openDialog } from '../kit/overlay';
 import { ThemePicker } from '../kit/theme';
 import { Icon, Status } from '../kit/visual';
+import { onWindows } from './model';
 
 export type SettingsTab = 'security' | 'appearance';
 
@@ -136,7 +137,9 @@ export function Settings({
                 Lock after inactivity
               </span>
               <span className="setting__desc">
-                Obsidian also locks when the screen locks or the computer goes to sleep.
+                {onWindows()
+                  ? 'Obsidian also locks when the screen locks or the computer goes to sleep.'
+                  : 'Obsidian also locks when the screen locks or the computer goes to sleep, if your system reports it. Lock the screen once and see if Obsidian locks too.'}
               </span>
             </div>
             <div className="segmented" role="radiogroup" aria-labelledby="auto-lock-label">

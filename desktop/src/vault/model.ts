@@ -305,6 +305,10 @@ export function article(word: string) {
   return `${/^[aeiou.]/i.test(word) && !/^ssh/i.test(word) ? 'an' : 'a'} ${word}`;
 }
 
+export function onWindows() {
+  return /Win/.test(navigator.userAgent);
+}
+
 export function lowerType(label: string) {
   return label.replace(/^[A-Z](?=[a-z])/, letter => letter.toLowerCase());
 }

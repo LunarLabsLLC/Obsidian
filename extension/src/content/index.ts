@@ -327,16 +327,34 @@ function typedPassword(input: HTMLInputElement): boolean {
   return input.type === "password" && input.value !== "" && typedValue(input) !== null && typed.get(input)?.secret === true;
 }
 
-function capture(inputs: Iterable<HTMLInputElement>): void {
+function capture(inputs: Iterable<HTMLInputElement>): boolean {
   const password = [...inputs].find(typedPassword);
-  if (!password) return;
+  if (!password) return false;
   const usernameField = fieldsAround(password).username;
   const username = typedValue(usernameField) ?? "";
   const pasted = typed.get(password)?.pasted === true || (username !== "" && usernameField && typed.get(usernameField)?.pasted === true);
   const key = `${username}\n${password.value}`;
-  if (key === lastSubmitted) return;
+  if (key === lastSubmitted) return true;
   lastSubmitted = key;
   void send({ kind: "page:submitted", username, password: password.value, pasted: Boolean(pasted) });
+  return true;
+}
+
+function reportMissed(): void {
+  const held = [...document.querySelectorAll("input")].some(
+    (input) =>
+      input.value !== "" &&
+      (input.type === "password" || typed.get(input)?.secret === true) &&
+      !lastSubmitted.endsWith(`\n${input.value}`) &&
+      visible(input),
+  );
+  if (held) void send({ kind: "page:missed" });
+}
+
+function reoffer(): void {
+  if (!prompt) return;
+  lastSubmitted = "";
+  capture(document.querySelectorAll("input"));
 }
 
 function showPrompt(token: string): void {
@@ -500,6 +518,7 @@ function start(): void {
         if (token) showPrompt(token);
       });
     else if (message.kind === "prompt:close") closePrompt();
+    else if (message.kind === "prompt:reoffer") reoffer();
     else if (message.kind === "prompt:shown") reply(promptShown(message.token));
     else if (message.kind === "frame:height") resize(message.token, message.height);
   });
@@ -527,10 +546,16 @@ function start(): void {
     "click",
     (event) => {
       if (!event.isTrusted) return;
-      const control = (event.target as Element | null)?.closest?.("button, input");
-      if (!(control instanceof HTMLButtonElement || control instanceof HTMLInputElement) || !control.form) return;
-      if (control.type === "submit" || (control instanceof HTMLInputElement && control.type === "image"))
-        capture(control.form.querySelectorAll("input"));
+      const target = event.target as Element | null;
+      const control = target?.closest?.("button, input");
+      if (
+        (control instanceof HTMLButtonElement || control instanceof HTMLInputElement) &&
+        control.form &&
+        (control.type === "submit" || (control instanceof HTMLInputElement && control.type === "image"))
+      ) {
+        if (capture(control.form.querySelectorAll("input"))) return;
+      } else if (!target?.closest?.("button, input[type=submit], input[type=button], input[type=image], [role=button]")) return;
+      reportMissed();
     },
     true,
   );
@@ -539,7 +564,7 @@ function start(): void {
     (event) => {
       const input = event.target;
       if (!event.isTrusted || event.isComposing || event.key !== "Enter" || !(input instanceof HTMLInputElement)) return;
-      capture(input.form ? input.form.querySelectorAll("input") : [input]);
+      if (!capture(input.form ? input.form.querySelectorAll("input") : [input])) reportMissed();
     },
     true,
   );

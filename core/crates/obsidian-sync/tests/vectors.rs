@@ -807,6 +807,7 @@ fn render_recovery_proof() -> Value {
 #[derive(Serialize)]
 struct RawPairingQr {
     v: u64,
+    commit: ByteArray<32>,
     expiry: u64,
     server: String,
     dek_pub: ByteArray<SEALING_PUBLIC_KEY_LEN>,
@@ -819,6 +820,7 @@ struct RawPairingQr {
 struct UnsortedPairingQr {
     read_secret: ByteArray<32>,
     v: u64,
+    commit: ByteArray<32>,
     expiry: u64,
     server: String,
     dek_pub: ByteArray<SEALING_PUBLIC_KEY_LEN>,
@@ -862,10 +864,10 @@ struct RawSealedPairing {
 fn qr_json(qr: &PairingQr) -> Value {
     let encoded = qr.to_cbor().unwrap();
     let transcript = pairing_transcript_hash(qr).unwrap();
-    let code = pairing_verification_code(qr).unwrap();
+    let code = pairing_verification_code(qr, &[0x91; 32], &[0x92; 32]).unwrap();
     let aad = pairing_aad(qr).unwrap();
     json!({
-        "v": 1,
+        "v": obsidian_sync::PAIRING_VERSION,
         "pairing_id_hex": hex::encode(qr.pairing_id()),
         "read_secret_hex": hex::encode(qr.read_secret()),
         "read_secret_hash_hex": hex::encode(qr.read_secret_hash()),
@@ -895,6 +897,7 @@ fn render_pairing(existing_sealed_hex: Option<&str>) -> Value {
         dsk.verifying_key(),
         SERVER.to_owned(),
         1_700_000_600_000,
+        obsidian_sync::pairing_commitment(&[0x91; 32]),
     )
     .unwrap();
     let offline_qr = PairingQr::new(
@@ -904,6 +907,7 @@ fn render_pairing(existing_sealed_hex: Option<&str>) -> Value {
         dsk.verifying_key(),
         PAIRING_OFFLINE_SERVER.to_owned(),
         1_700_000_600_000,
+        obsidian_sync::pairing_commitment(&[0x91; 32]),
     )
     .unwrap();
 
@@ -943,7 +947,8 @@ fn render_pairing(existing_sealed_hex: Option<&str>) -> Value {
     tampered_sealed.ciphertext[0] ^= 0x01;
 
     let bad_http_qr = cbor::encode(&RawPairingQr {
-        v: 1,
+        v: obsidian_sync::PAIRING_VERSION,
+        commit: ByteArray::new(obsidian_sync::pairing_commitment(&[0x91; 32])),
         expiry: 1_700_000_600_000,
         server: "http://sync.example.com/obsidian".to_owned(),
         dek_pub: ByteArray::new(dek.public_key().to_bytes()),
@@ -952,7 +957,8 @@ fn render_pairing(existing_sealed_hex: Option<&str>) -> Value {
         read_secret: ByteArray::new([0x99; 32]),
     });
     let bad_ver_qr = cbor::encode(&RawPairingQr {
-        v: 2,
+        v: 1,
+        commit: ByteArray::new(obsidian_sync::pairing_commitment(&[0x91; 32])),
         expiry: 1_700_000_600_000,
         server: SERVER.to_owned(),
         dek_pub: ByteArray::new(dek.public_key().to_bytes()),
@@ -962,7 +968,8 @@ fn render_pairing(existing_sealed_hex: Option<&str>) -> Value {
     });
     let unsorted_qr = cbor::encode(&UnsortedPairingQr {
         read_secret: ByteArray::new([0x99; 32]),
-        v: 1,
+        v: obsidian_sync::PAIRING_VERSION,
+        commit: ByteArray::new(obsidian_sync::pairing_commitment(&[0x91; 32])),
         expiry: 1_700_000_600_000,
         server: SERVER.to_owned(),
         dek_pub: ByteArray::new(dek.public_key().to_bytes()),
@@ -970,7 +977,7 @@ fn render_pairing(existing_sealed_hex: Option<&str>) -> Value {
         pairing_id: ByteArray::new([0x88; ID_LEN]),
     });
     let unsorted_payload = cbor::encode(&RawPairingPayload {
-        v: 1,
+        v: obsidian_sync::PAIRING_VERSION,
         epoch: 2,
         vaults: vec![
             RawVaultPin {
@@ -1005,7 +1012,7 @@ fn render_pairing(existing_sealed_hex: Option<&str>) -> Value {
     .unwrap()
     .to_cbor();
     let cross_account_payload = cbor::encode(&RawPairingPayload {
-        v: 1,
+        v: obsidian_sync::PAIRING_VERSION,
         epoch: 2,
         vaults: vec![
             RawVaultPin {
@@ -1028,28 +1035,28 @@ fn render_pairing(existing_sealed_hex: Option<&str>) -> Value {
         user_key: ByteArray::new([0x55; 32]),
     });
     let bad_suite_sealed = cbor::encode(&RawSealedPairing {
-        v: 1,
+        v: obsidian_sync::PAIRING_VERSION,
         ct: ByteBuf::from(sealed.ciphertext.clone()),
         enc: ByteArray::new(sealed.encapped),
         suite: 99,
         pairing_id: ByteArray::new(sealed.pairing_id),
     });
     let classical_sealed = cbor::encode(&RawSealedPairing {
-        v: 1,
+        v: obsidian_sync::PAIRING_VERSION,
         ct: ByteBuf::from(sealed.ciphertext.clone()),
         enc: ByteArray::new(sealed.encapped),
         suite: 1,
         pairing_id: ByteArray::new(sealed.pairing_id),
     });
     let bad_ver_sealed = cbor::encode(&RawSealedPairing {
-        v: 2,
+        v: 1,
         ct: ByteBuf::from(sealed.ciphertext.clone()),
         enc: ByteArray::new(sealed.encapped),
         suite: 2,
         pairing_id: ByteArray::new(sealed.pairing_id),
     });
     let short_ct_sealed = cbor::encode(&RawSealedPairing {
-        v: 1,
+        v: obsidian_sync::PAIRING_VERSION,
         ct: ByteBuf::from(vec![0u8; 15]),
         enc: ByteArray::new(sealed.encapped),
         suite: 2,
@@ -1062,12 +1069,15 @@ fn render_pairing(existing_sealed_hex: Option<&str>) -> Value {
         dsk.verifying_key(),
         SERVER.to_owned(),
         1_700_000_600_000,
+        obsidian_sync::pairing_commitment(&[0x91; 32]),
     )
     .unwrap();
 
     json!({
         "confirmed_by": "Generated by obsidian-sync and independently checked by spec/tools/check_vectors.py and spec/tools/check_signatures.py",
         "description": "Device pairing wire vectors (ADR 0003 A313-A317, ADR 0002): PairingQr canonical CBOR (online and offline), SHA-256 transcript hash and 6-digit verification code (XXX XXX), pairing AAD, PairingPayload canonical CBOR, HPKE base-mode SealedPairingPayload (info = 'obsidian/v1/pairing-blob'), and negative cases.",
+        "nonce_new_hex": hex::encode([0x91u8; 32]),
+        "nonce_approver_hex": hex::encode([0x92u8; 32]),
         "transcript_label": std::str::from_utf8(PAIRING_TRANSCRIPT_LABEL).unwrap(),
         "info": std::str::from_utf8(PAIRING_BLOB_INFO).unwrap(),
         "suite": 2,
@@ -1092,7 +1102,7 @@ fn render_pairing(existing_sealed_hex: Option<&str>) -> Value {
         "qr": qr_json(&qr),
         "offline_qr": qr_json(&offline_qr),
         "payload": {
-            "v": 1,
+            "v": obsidian_sync::PAIRING_VERSION,
             "user_key_hex": hex::encode([0x55u8; 32]),
             "secret_key_hex": hex::encode([0x5cu8; 16]),
             "epoch": 2,
@@ -1409,12 +1419,14 @@ fn render_api() -> Value {
 
     let server_info = ServerInfo {
         versions: vec![1],
+        pairing_commit_reveal: false,
         signup_mode: SignupMode::Invite,
         receipt_key: receipt_key.verifying_key(),
         limits,
     };
     let server_info_open = ServerInfo {
         versions: vec![1, 2],
+        pairing_commit_reveal: true,
         signup_mode: SignupMode::Open,
         receipt_key: receipt_key.verifying_key(),
         limits,
@@ -1602,6 +1614,7 @@ fn render_api() -> Value {
                 "v": 1,
                 "versions": [1, 2],
                 "signup_mode": "open",
+                "pairing_commit_reveal": true,
                 "receipt_key_hex": hex::encode(receipt_key.verifying_key().to_bytes()),
                 "limits": limits_json,
             },
@@ -2450,6 +2463,7 @@ fn write_vectors() {
             .and_then(|raw| serde_json::from_str(&raw).ok());
     let existing_sealed = existing_pairing
         .as_ref()
+        .filter(|value| SealedPairingPayload::from_cbor(&unhex(&value["sealed_hex"])).is_ok())
         .and_then(|value| value["sealed_hex"].as_str());
     write_json("request-proof.json", &render_request_proof());
     write_json("recovery-proof.json", &render_recovery_proof());
@@ -2592,14 +2606,18 @@ fn pairing_vectors_match() {
         unhex_array::<32>(&vectors["qr"]["transcript_hash_hex"])
     );
     assert_eq!(
-        pairing_verification_code(&qr).unwrap().formatted(),
+        pairing_verification_code(&qr, &[0x91; 32], &[0x92; 32])
+            .unwrap()
+            .formatted(),
         vectors["qr"]["verification_code"].as_str().unwrap()
     );
     assert_eq!(pairing_aad(&qr).unwrap(), unhex(&vectors["qr"]["aad_hex"]));
 
     let offline_qr = PairingQr::from_cbor(&unhex(&vectors["offline_qr"]["cbor_hex"])).unwrap();
     assert_eq!(
-        pairing_verification_code(&offline_qr).unwrap().formatted(),
+        pairing_verification_code(&offline_qr, &[0x91; 32], &[0x92; 32])
+            .unwrap()
+            .formatted(),
         vectors["offline_qr"]["verification_code"].as_str().unwrap()
     );
 

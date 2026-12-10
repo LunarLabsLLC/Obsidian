@@ -43,6 +43,7 @@ import {
   savedNotice,
   siteOf,
   tabLabel,
+  unfilledNote,
 } from "./wording.ts";
 
 const root = document.getElementById("popup") as HTMLElement;
@@ -54,6 +55,7 @@ const S: {
   host: string | null;
   scheme: string | null;
   port: string | null;
+  unfilled: Candidate | null;
 } = {
   view: "list",
   query: "",
@@ -62,6 +64,7 @@ const S: {
   host: null,
   scheme: null,
   port: null,
+  unfilled: null,
 };
 
 chrome.runtime.connect({ name: "popup" });
@@ -132,7 +135,21 @@ async function copy(item: Candidate, field: CopyField, row: HTMLElement): Promis
 async function fill(item: Candidate): Promise<boolean> {
   const done = await ask<boolean>({ kind: "popup:fill", vault: item.vault, id: item.id });
   if (done) window.close();
+  else {
+    S.unfilled = item;
+    announce(unfilledNote(item));
+  }
   return done;
+}
+
+function unfilledNotice(item: Candidate, listed: boolean): HTMLElement {
+  document.getElementById("unfilled")?.remove();
+  return h(
+    "div",
+    { id: "unfilled", class: `banner status--warning${listed ? " popup__notice" : ""}`, role: "note" },
+    icon("status.warning"),
+    h("span", { text: unfilledNote(item) }),
+  );
 }
 
 async function show(view: typeof S.view): Promise<void> {
@@ -168,10 +185,12 @@ function rowFor(item: Candidate, suggested: boolean): HTMLElement {
     ),
     h("span", { class: "row__meta" }),
   );
-  const subLine = () => main.querySelector(".row__sub");
   main.addEventListener("click", async () => {
     if (!suggested) return openDetail(item);
-    if (!(await fill(item))) flash(subLine(), "Could not fill on this page");
+    if (await fill(item)) return;
+    const results = document.getElementById("results");
+    results?.prepend(unfilledNotice(item, true));
+    results?.scrollTo(0, 0);
   });
   const act = (glyph: string, label: string, run: () => unknown) =>
     h(
@@ -326,6 +345,7 @@ async function renderList(): Promise<void> {
     shown = [...suggested, ...recent, ...rest];
     list.replaceChildren(
       ...[
+        !S.query && S.unfilled && unfilledNotice(S.unfilled, true),
         !S.query && notice(response),
         !S.query &&
           !suggested.length &&
@@ -334,6 +354,12 @@ async function renderList(): Promise<void> {
             "div",
             { class: "empty" },
             h("p", { class: "empty__title" }, "No saved login for ", h("span", { class: "ident", text: headingLabel(tabAddress()) })),
+            response.missed &&
+              h("p", {
+                id: "missed",
+                class: "c-secondary t-body-sm",
+                text: "Obsidian made no offer to save the password entered here. It offers only a password that was hidden both while you typed or pasted it and when you signed in. On some pages it also needs Enter in the password field, not a click on the sign-in button.",
+              }),
             h(
               "div",
               null,
@@ -766,7 +792,7 @@ function renderDetail(): void {
     h("span", { class: "btn__label", text: `Fill on ${fillTarget(item)}` }),
   );
   fillButton.addEventListener("click", async () => {
-    if (!(await fill(item))) announce("Could not fill on this page");
+    if (!(await fill(item))) fillButton.after(unfilledNotice(item, false));
   });
   const fields = item.fields.filter((field) => field.concealed || field.type === "totp" || field.value);
   const sameSite = Boolean(item.host && S.host && siteOf(item.host) === siteOf(S.host));
@@ -870,6 +896,7 @@ function renderDetail(): void {
             ").",
           ),
         item.fills && fillButton,
+        item.fills && S.unfilled && unfilledNotice(item, false),
       ),
       h(
         "section",

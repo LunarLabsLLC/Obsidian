@@ -44,6 +44,7 @@ const pending = new Map<string, Pending>();
 const tops = new Map<number, string>();
 const ports = new Map<string, Set<chrome.runtime.Port>>();
 const captures = new Map<number, number[]>();
+const missed = new Map<number, { site: string; at: number }>();
 let keepalive: ReturnType<typeof setInterval> | undefined;
 
 function keepWorkerWhileHolding(): void {
@@ -115,9 +116,24 @@ function classify(entry: Pending): void {
   entry.state = same ? "known" : logins.length ? "update" : "save";
 }
 
+export function miss(tabId: number, url: string): void {
+  const site = parseSiteUrl(url);
+  if (!site || [...pending.values()].some((entry) => entry.tabId === tabId)) return;
+  missed.set(tabId, { site: siteKey(site.host), at: Date.now() });
+}
+
+export function missedOn(tabId: number, url: string): boolean {
+  const flag = missed.get(tabId);
+  const site = parseSiteUrl(url);
+  const holds = Boolean(flag && site && flag.site === siteKey(site.host) && Date.now() - flag.at < HOLD_MS);
+  if (!holds) missed.delete(tabId);
+  return holds;
+}
+
 export async function capture(tabId: number, url: string, username: string, password: string, pasted: boolean): Promise<string | null> {
   const site = parseSiteUrl(url);
   if (!site || !password) return null;
+  missed.delete(tabId);
   if (!(await settings()).offer || (await isNever(siteKey(site.host)))) return null;
   if (!withinLimit(tabId)) return null;
   for (const [key, entry] of pending) if (entry.tabId === tabId) drop(key);
@@ -154,12 +170,14 @@ export async function capture(tabId: number, url: string, username: string, pass
   return entry.token;
 }
 
-export function arrived(tabId: number, document: string): void {
+export function arrived(tabId: number, document: string, url: string): void {
   tops.set(tabId, document);
+  missedOn(tabId, url);
 }
 
 export function forTab(tabId: number, url: string, document: string): string | null {
   const page = parseSiteUrl(url);
+  if (!tops.has(tabId)) tops.set(tabId, document);
   if (tops.get(tabId) !== document) return null;
   for (const entry of pending.values()) {
     if (entry.tabId === tabId && page && siteKey(page.host) === siteKey(entry.host)) return handOut(entry, document);
@@ -266,7 +284,7 @@ export async function update(key: string, tabId: number, choice: number | null):
 
 export function asNew(key: string, tabId: number): boolean {
   const entry = owned(key, tabId);
-  if (entry?.state !== "update" || !vault.isUnlocked()) return false;
+  if (entry?.state !== "update" || entry.storing || !vault.isUnlocked()) return false;
   entry.state = "save";
   entry.target = null;
   entry.choices = [];
@@ -276,7 +294,7 @@ export function asNew(key: string, tabId: number): boolean {
 
 export async function undo(key: string, tabId: number): Promise<boolean> {
   const entry = owned(key, tabId);
-  if (!entry?.undo || !vault.isUnlocked()) return false;
+  if (!entry?.undo || entry.storing || !vault.isUnlocked()) return false;
   await entry.undo();
   drop(key);
   return true;
@@ -284,7 +302,7 @@ export async function undo(key: string, tabId: number): Promise<boolean> {
 
 export async function never(key: string, tabId: number): Promise<boolean> {
   const entry = owned(key, tabId);
-  if ((entry?.state !== "save" && entry?.state !== "update") || !vault.isUnlocked()) return false;
+  if ((entry?.state !== "save" && entry?.state !== "update") || entry.storing || !vault.isUnlocked()) return false;
   await addNever(entry.site);
   entry.before = entry.state;
   entry.state = "never";
@@ -327,6 +345,7 @@ export function afterUnlock(tabId: number | undefined): Notice | null {
 
 export function dropTab(tabId: number): void {
   captures.delete(tabId);
+  missed.delete(tabId);
   tops.delete(tabId);
   for (const [key, entry] of pending) if (entry.tabId === tabId) drop(key);
 }
@@ -336,6 +355,7 @@ export function dropLocked(): void {
 }
 
 export function dropAll(): void {
+  missed.clear();
   for (const key of [...pending.keys()]) drop(key);
 }
 

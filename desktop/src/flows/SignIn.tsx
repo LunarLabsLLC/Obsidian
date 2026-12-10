@@ -2,14 +2,14 @@ import { type FormEvent, useEffect, useRef, useState } from 'react';
 import { api, errorCode, errorText, formatAccountId } from '../api';
 import { FieldError, RevealInput, regroup } from '../kit/controls';
 import { Icon, Spinner, Status } from '../kit/visual';
-import { formatDate } from '../vault/model';
+import { formatDate, onWindows } from '../vault/model';
 import { FlowBar } from './Onboarding';
 import { SecretKeyField } from './SecretKeyField';
 
 type Step = 'signin' | 'secret-key' | 'registered';
 
 export function deviceName() {
-  return /Win/.test(navigator.userAgent) ? 'Laptop (Windows)' : 'Laptop (Linux)';
+  return onWindows() ? 'Laptop (Windows)' : 'Laptop (Linux)';
 }
 
 export function SignIn({ onCreate, onDone }: { onCreate: () => void; onDone: () => void }) {

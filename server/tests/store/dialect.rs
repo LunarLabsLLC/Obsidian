@@ -218,6 +218,7 @@ async fn returning_and_upserts_behave_the_same() {
             read_secret_hash: [7; 32],
             blob: vec![1, 2, 3],
             expires_at: 10,
+            kind: "pairing",
         };
         assert!(db::insert_mailbox(&db.pool, &mailbox).await.unwrap());
         assert!(!db::insert_mailbox(&db.pool, &mailbox).await.unwrap());
