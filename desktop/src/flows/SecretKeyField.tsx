@@ -1,5 +1,5 @@
 import type { Ref } from 'react';
-import { FieldError } from '../kit/controls';
+import { FieldError, regroup } from '../kit/controls';
 
 export function formatSecretKey(value: string) {
   let clean = value
@@ -52,7 +52,7 @@ export function SecretKeyField({
           aria-invalid={invalid || undefined}
           autoFocus={autoFocus}
           value={value}
-          onChange={event => onChange(formatSecretKey(event.target.value))}
+          onChange={event => onChange(regroup(event, value, formatSecretKey))}
         />
       </div>
       <div className="cluster cluster--between">
