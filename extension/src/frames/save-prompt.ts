@@ -39,6 +39,7 @@ const openPopup = () => ask({ kind: "frame:open-popup" });
 let savedTitle = "";
 let countdown: ReturnType<typeof setInterval> | undefined;
 let shown: PromptView["state"] | undefined;
+let unlockedWhileAway = false;
 
 function secretRow(text: string, value: string): HTMLElement {
   const id = `secret-${text.replace(/\W+/g, "-").toLowerCase()}`;
@@ -428,7 +429,10 @@ async function render(): Promise<void> {
     body,
   );
   root.setAttribute("aria-labelledby", "title");
-  if (shown && shown !== view.state && (shown !== "locked" || document.hasFocus())) root.querySelector<HTMLElement>("#title")?.focus();
+  if (shown && shown !== view.state) {
+    if (shown !== "locked" || document.hasFocus()) root.querySelector<HTMLElement>("#title")?.focus();
+    else unlockedWhileAway = true;
+  }
   shown = view.state;
 }
 
@@ -438,5 +442,12 @@ port.onMessage.addListener((message: { kind: string }) => {
 });
 window.addEventListener("keydown", (event) => {
   if (event.key === "Escape" && !document.querySelector(":popover-open")) void dismiss();
+});
+window.addEventListener("focus", () => {
+  if (!unlockedWhileAway) return;
+  unlockedWhileAway = false;
+  setTimeout(() => {
+    if (document.activeElement === document.body) root.querySelector<HTMLElement>("#title")?.focus();
+  });
 });
 void render();
