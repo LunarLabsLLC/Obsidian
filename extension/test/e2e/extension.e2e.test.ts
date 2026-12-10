@@ -581,9 +581,15 @@ for (const name of browsers) {
       ).toEqual(TEAM.map((member) => member.username).sort());
       expect(await prompt.evaluate<string>("document.querySelector('legend').textContent")).toBe("Choose the login to update");
       expect(await prompt.evaluate<number>("document.querySelectorAll('input[type=radio]:checked').length")).toBe(0);
-      expect(await prompt.evaluate<boolean>("document.querySelector('button[type=submit]').disabled")).toBe(true);
-      await clickText(prompt, "label.option", TEAM[0].username);
+      expect(await prompt.evaluate<string>("document.querySelector('legend').id")).toBe("choice");
+      expect(await prompt.evaluate<string>("document.querySelector('button[type=submit]').getAttribute('aria-disabled')")).toBe("true");
+      expect(await prompt.evaluate<string>("document.querySelector('button[type=submit]').getAttribute('aria-describedby')")).toBe(
+        "choice",
+      );
       expect(await prompt.evaluate<boolean>("document.querySelector('button[type=submit]').disabled")).toBe(false);
+      await clickText(prompt, "label.option", TEAM[0].username);
+      expect(await prompt.evaluate<boolean>("document.querySelector('button[type=submit]').hasAttribute('aria-disabled')")).toBe(false);
+      expect(await prompt.evaluate<boolean>("document.querySelector('button[type=submit]').hasAttribute('aria-describedby')")).toBe(false);
       await prompt.click("button[type=submit]");
       expect(
         await until(
@@ -591,6 +597,69 @@ for (const name of browsers) {
           (text) => text === "Saved",
         ),
       ).toBe("Saved");
+      await page.close();
+
+      for (const [member, password] of [
+        [TEAM[0], "e2e-Team-new-16!"],
+        [TEAM[1], TEAM[1].password],
+      ] as const) {
+        const again = await driver.open(url("team.example", "/login"));
+        const menu = await openInlineMenu(again, "#u");
+        await menu.evaluate(
+          `[...document.querySelectorAll(".row")].find((row) => row.textContent.includes(${JSON.stringify(member.username)})).id = "pick"`,
+        );
+        await menu.click("#pick");
+        expect(
+          await until(
+            () => values(again),
+            (value) => value.p !== "",
+          ),
+        ).toEqual({ u: member.username, p: password });
+        await again.close();
+      }
+    });
+
+    test("a mouse press on Update with no login chosen draws the focus ring on the first login", async () => {
+      const page = await driver.open(url("team.example", "/login"));
+      await setValue(page, "#u", TEAM[1].username);
+      await page.typeInto("#p", "e2e-Team-new-21!");
+      await page.click("#go");
+      await page.waitForSelector("#welcome");
+      const prompt = await page.frame("save-prompt.html");
+      await prompt.waitForSelector("input[type=radio]");
+      await until(
+        () => prompt.evaluate<boolean>(`document.getElementById("prompt").hasAttribute("data-settling")`),
+        (settling) => !settling,
+      );
+      const box = await prompt.evaluate<{ x: number; y: number; w: number; h: number }>(
+        `(() => { const r = document.querySelector("button[type=submit]").getBoundingClientRect(); return { x: r.x, y: r.y, w: r.width, h: r.height }; })()`,
+      );
+      const left = await page.evaluate<number>("innerWidth - 332");
+      await page.mouseClick(left + box.x + box.w / 2, 12 + box.y + box.h / 2);
+      await sleep(400);
+      expect(await title(prompt)).toBe("Update saved password?");
+      expect(await prompt.evaluate<boolean>("document.activeElement === document.querySelector('input[type=radio]')")).toBe(true);
+      expect(await prompt.evaluate<number>("document.querySelectorAll('input[type=radio]:checked').length")).toBe(0);
+      const ring = await prompt.evaluate<{ style: string; width: string }>(
+        `(() => { const s = getComputedStyle(document.querySelector("input[type=radio]")); return { style: s.outlineStyle, width: s.outlineWidth }; })()`,
+      );
+      expect(ring).toEqual({ style: "solid", width: "2px" });
+      await page.close();
+    });
+
+    test("a press on Update with no login chosen changes nothing and moves focus to the first login", async () => {
+      const page = await driver.open(url("team.example", "/login"));
+      await setValue(page, "#u", TEAM[1].username);
+      await page.typeInto("#p", "e2e-Team-new-19!");
+      await page.click("#go");
+      await page.waitForSelector("#welcome");
+      const prompt = await page.frame("save-prompt.html");
+      await prompt.waitForSelector("input[type=radio]");
+      await prompt.evaluate("document.querySelector('button[type=submit]').click()");
+      await sleep(500);
+      expect(await title(prompt)).toBe("Update saved password?");
+      expect(await prompt.evaluate<boolean>("document.activeElement === document.querySelector('input[type=radio]')")).toBe(true);
+      expect(await prompt.evaluate<number>("document.querySelectorAll('input[type=radio]:checked').length")).toBe(0);
       await page.close();
 
       for (const [member, password] of [
