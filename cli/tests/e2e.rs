@@ -460,6 +460,35 @@ fn the_password_and_the_secret_key_can_be_replaced() {
 }
 
 #[test]
+fn a_wrong_password_stages_no_new_secret_key() {
+    let home = Home::new();
+    home.init();
+    let secret_key_file = home.data().join("secret-key");
+    let before = std::fs::read_to_string(&secret_key_file).unwrap();
+    let kit_file = home.root.join("refused-kit.txt");
+    let refused = home.run(
+        &[
+            "--password-stdin",
+            "account",
+            "rotate-secret-key",
+            "--kit-file",
+            kit_file.to_str().unwrap(),
+        ],
+        "not the demo password\n",
+    );
+    assert!(!refused.status.success());
+    assert!(!kit_file.exists());
+    assert!(!home.data().join("secret-key.new").exists());
+    assert_eq!(std::fs::read_to_string(&secret_key_file).unwrap(), before);
+    let kit = home.rotated_secret_key(PASSWORD);
+    assert_eq!(
+        std::fs::read_to_string(&secret_key_file).unwrap().trim(),
+        kit["secret_key"].as_str().unwrap()
+    );
+    assert!(!home.data().join("secret-key.new").exists());
+}
+
+#[test]
 fn items_are_added_found_shown_masked_and_coded_without_an_agent() {
     let home = Home::new();
     home.init();
@@ -1998,6 +2027,50 @@ fn an_export_opens_only_with_its_password_and_imports_back_through_the_agent() {
     assert_eq!(value("username"), USERNAME);
     assert_eq!(shown["tags"], serde_json::json!([TAG]));
     assert!(other.ok(&["totp", TITLE], "").contains("valid for"));
+}
+
+#[test]
+fn an_export_item_type_cannot_put_control_characters_on_the_terminal() {
+    let login = obsidian_model::Item::new(obsidian_model::ItemKind::Login, "Site")
+        .unwrap()
+        .to_cbor()
+        .unwrap();
+    let at = login
+        .windows(6)
+        .position(|window| window == b"\x65login")
+        .unwrap();
+    let mut bytes = login.to_vec();
+    bytes[at + 1..at + 6].copy_from_slice(b"\x1b[2Jx");
+    let hostile = obsidian_model::Item::from_cbor(&bytes).unwrap();
+    let file = obsidian_import::export(
+        &[obsidian_import::ExportVault {
+            name: "Work",
+            items: vec![obsidian_import::ExportItem {
+                item: &hostile,
+                folder: None,
+                tags: &[],
+            }],
+        }],
+        EXPORT_PASSWORD,
+        1_767_225_600,
+    )
+    .unwrap();
+    let home = Home::new();
+    home.init();
+    let source = home.root.join("hostile.obsidian");
+    std::fs::write(&source, file).unwrap();
+    let report = home.with_password(
+        &["import", source.to_str().unwrap(), "--dry-run"],
+        &format!("{EXPORT_PASSWORD}\n"),
+    );
+    assert!(
+        !report.chars().any(|symbol| symbol == '\u{1b}'),
+        "{report:?}"
+    );
+    assert!(
+        report.contains("item type [2Jx is not supported"),
+        "{report}"
+    );
 }
 
 fn linked_import(server: &Server) {
