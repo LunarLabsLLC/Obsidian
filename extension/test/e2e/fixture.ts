@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { createVault, initSync, Vault } from "obsidian-setup";
+import { createAccountVault, createVault, initSync, Vault } from "obsidian-setup";
 
 export const PASSWORD = "e2e only master password, not a real one";
 export const BANK = { title: "Example Bank", username: "alice@bank.example", password: "e2e-Bank-pw-1!not-real", totp: "JBSWY3DPEHPK3PXP" };
@@ -33,8 +33,34 @@ class Memory {
   }
 }
 
-export function vaultBytes(port: number): Uint8Array {
+function loadSetupModule(): void {
   initSync({ module: readFileSync(join(import.meta.dir, "../../../target/obsidian-wasm/setup/obsidian-setup_bg.wasm")) });
+}
+
+export function accountVaultBytes(port: number): { bytes: Uint8Array; secretKey: string } {
+  loadSetupModule();
+  const storage = new Memory();
+  const secretKey = createAccountVault(storage, PASSWORD, "constrained");
+  const vault = Vault.unlockWithSecretKey(storage, PASSWORD, secretKey);
+  vault.addItem(
+    vault.personalVault(),
+    JSON.stringify({
+      type: "login",
+      title: BANK.title,
+      fields: [
+        { name: "username", type: "text", value: BANK.username },
+        { name: "password", type: "hidden", value: BANK.password },
+        { name: "url", type: "url", value: `http://bank.example:${port}/login` },
+      ],
+    }),
+  );
+  vault.lock();
+  if (!storage.bytes) throw new Error("vault was not written");
+  return { bytes: storage.bytes, secretKey };
+}
+
+export function vaultBytes(port: number): Uint8Array {
+  loadSetupModule();
   const storage = new Memory();
   createVault(storage, PASSWORD, "constrained");
   const vault = Vault.unlock(storage, PASSWORD);

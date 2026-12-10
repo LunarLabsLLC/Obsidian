@@ -13,7 +13,7 @@ import {
   type TabMessage,
 } from "../shared/messages.ts";
 import { parseSiteUrl, siteKey } from "../shared/site/site.ts";
-import { readStore } from "../shared/store.ts";
+import { readSecretKey, readStore } from "../shared/store.ts";
 import { refreshIcon, scheduleClipboardClear, startLifecycle } from "./lifecycle.ts";
 import * as prompts from "./prompts.ts";
 import * as settings from "./settings.ts";
@@ -102,6 +102,7 @@ async function popupState(): Promise<PopupState> {
   return {
     hasVault: vault.isUnlocked() || (await vault.hasVault()),
     unlocked: vault.isUnlocked(),
+    needsSecretKey: !vault.isUnlocked() && (await vault.needsSecretKey()),
     pending: tab?.id ? prompts.lockedFor(tab.id) : null,
     open: vault.isUnlocked() ? openTarget : null,
   };
@@ -370,6 +371,14 @@ async function onFrame(request: FrameRequest, sender: chrome.runtime.MessageSend
   return null;
 }
 
+async function secretKeyRow(bytes: Uint8Array | null): Promise<SettingsState["secretKey"]> {
+  if (!bytes) return null;
+  const shape = await vault.shape().catch(() => null);
+  if (!shape?.needsSecretKey) return null;
+  const stored = await readSecretKey();
+  return { kept: stored !== null, since: stored?.kept ?? null };
+}
+
 async function settingsState(): Promise<SettingsState> {
   const unlocked = vault.isUnlocked();
   await vault.flush();
@@ -383,6 +392,7 @@ async function settingsState(): Promise<SettingsState> {
     sites: unlocked ? sites : null,
     siteCount: sites.length,
     vault: bytes ? { added: typeof added === "number" ? added : null, bytes: bytes.byteLength } : null,
+    secretKey: await secretKeyRow(bytes),
   };
 }
 
@@ -392,6 +402,10 @@ async function onSettingsPage(request: SettingsRequest): Promise<unknown> {
       return settingsState();
     case "settings:flush":
       await vault.flush();
+      return true;
+    case "settings:remove-key":
+      await vault.forgetSecretKey();
+      await refreshIcon();
       return true;
     case "settings:remove":
       await vault.removeVault();
