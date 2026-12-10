@@ -1,6 +1,7 @@
 import type { Settings, SettingsRequest, SettingsState } from "../shared/messages.ts";
 import { readStore } from "../shared/store.ts";
 import { announce, dialog, h, icon, mark } from "../shared/ui/ui.ts";
+import { latestOnly } from "./latest.ts";
 
 const root = document.getElementById("page") as HTMLElement;
 const LOCK: [string, string][] = [
@@ -211,8 +212,9 @@ function vaultRows(state: SettingsState): HTMLElement[] {
   ];
 }
 
-async function render(): Promise<void> {
-  const state = await ask<SettingsState>({ kind: "settings:state" });
+const render = latestOnly(() => ask<SettingsState>({ kind: "settings:state" }), draw);
+
+function draw(state: SettingsState): void {
   const active = document.activeElement?.id;
   const locked = !state.unlocked;
   const { lockMinutes, clearSeconds, offer } = state.settings;

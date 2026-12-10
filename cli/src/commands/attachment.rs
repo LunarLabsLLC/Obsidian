@@ -86,19 +86,21 @@ fn pick<'a>(
 ) -> Result<&'a Attachment, CliError> {
     let wanted_lower = wanted.to_lowercase();
     let record = store.item(vault, item)?;
-    let by_id: Vec<_> = record
+    let by_name: Vec<_> = record
         .attachments()
         .iter()
-        .filter(|attachment| wanted.len() >= 4 && hex(attachment.id().0).starts_with(&wanted_lower))
+        .filter(|attachment| attachment.name() == wanted)
         .collect();
-    let found = if by_id.is_empty() {
+    let found = if by_name.is_empty() {
         record
             .attachments()
             .iter()
-            .filter(|attachment| attachment.name() == wanted)
+            .filter(|attachment| {
+                wanted.len() >= 4 && hex(attachment.id().0).starts_with(&wanted_lower)
+            })
             .collect()
     } else {
-        by_id
+        by_name
     };
     match found.as_slice() {
         [one] => Ok(one),
