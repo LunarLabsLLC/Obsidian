@@ -47,10 +47,12 @@ fn credential() -> AccountCredential<'static> {
 const CANARY: &str = "canary-7f3a9c1e";
 
 type Tamper<'a> = Box<dyn FnMut(&HttpRequest, HttpResponse) -> HttpResponse + 'a>;
+type Intercept<'a> = Box<dyn FnMut(&HttpRequest) -> Option<HttpResponse> + 'a>;
 
 struct Wire<'a> {
     rt: &'a Runtime,
     app: Router,
+    intercept: Option<Intercept<'a>>,
     tamper: Option<Tamper<'a>>,
     log: Vec<(String, u16)>,
 }
@@ -62,6 +64,13 @@ impl Transport for Wire<'_> {
             .strip_prefix(PUBLIC_URL)
             .ok_or(SessionError::Unreachable)?
             .to_owned();
+        if let Some(answer) = self
+            .intercept
+            .as_mut()
+            .and_then(|intercept| intercept(&request))
+        {
+            return Ok(answer);
+        }
         let mut builder = Request::builder()
             .method(request.method.as_str())
             .uri(&path)
@@ -118,6 +127,7 @@ impl Harness {
         Session::new(Wire {
             rt: &self.rt,
             app: self.server.app.clone(),
+            intercept: None,
             tamper: None,
             log: Vec::new(),
         })

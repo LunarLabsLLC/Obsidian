@@ -234,6 +234,14 @@ impl EpochRotation {
             return Err(SyncError::StaleResponse);
         }
         store.prepare_linked_epoch(client.state(), rotation, sign_in, revoke)?;
+        Self::resume(client, store, stamp)
+    }
+
+    pub fn resume(
+        client: &Client,
+        store: &VaultStore,
+        stamp: RequestStamp,
+    ) -> Result<Self, SyncError> {
         let pending = store
             .pending_linked_epoch()?
             .ok_or(SyncError::InvalidField)?;
