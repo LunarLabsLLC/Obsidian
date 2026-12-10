@@ -232,13 +232,60 @@ fn stamp() -> obsidian_sync::RequestStamp {
     obsidian_sync::session::stamp().unwrap()
 }
 
+fn bearer(method: HttpMethod, read: &obsidian_sync::PairingRead<'_>, body: Vec<u8>) -> HttpRequest {
+    HttpRequest {
+        method,
+        url: read.url.clone(),
+        headers: vec![(
+            "authorization",
+            format!(
+                "Bearer {}",
+                data_encoding::BASE64URL_NOPAD.encode(read.secret)
+            ),
+        )],
+        body,
+    }
+}
+
 fn verified_pairing(session: &mut Session<Wire<'_>>, a: &mut Device) -> VerifiedPairing {
     let now = now_ms();
-    let offer = PairingOffer::new(PUBLIC_URL.to_owned(), now).unwrap();
-    let code = offer.code().unwrap();
+    let info = ServerInfo::from_cbor(
+        &session
+            .send(HttpRequest {
+                method: HttpMethod::Get,
+                url: format!("{PUBLIC_URL}/v1/info"),
+                headers: Vec::new(),
+                body: Vec::new(),
+            })
+            .unwrap()
+            .body,
+    )
+    .unwrap();
+    assert!(info.pairing_commit_reveal);
+    let mut offer = PairingOffer::new(PUBLIC_URL.to_owned(), now, &info).unwrap();
     let qr = offer.qr().to_cbor().unwrap();
-    let append = PairingScan::new(&a.client, &qr, now)
-        .unwrap()
+    let mut scan = PairingScan::new(&a.client, &qr, now, &info).unwrap();
+    let challenge = scan.challenge(&a.client, &a.store, stamp()).unwrap();
+    let created = session.send(HttpRequest::from_client(&challenge)).unwrap();
+    assert_eq!(created.status, 201);
+    scan.accept_challenge(&created.body, now).unwrap();
+    let challenge_read = offer.challenge_read(now).unwrap();
+    let answered = session
+        .send(bearer(HttpMethod::Get, &challenge_read, Vec::new()))
+        .unwrap();
+    assert_eq!(answered.status, 200);
+    let (target, reveal, code) = offer.reveal(&answered.body, now).unwrap();
+    let posted = session
+        .send(bearer(HttpMethod::Post, &target, reveal))
+        .unwrap();
+    assert_eq!(posted.status, 204);
+    offer.accept_reveal(posted.status, code).unwrap();
+    let revealed = scan.reveal_read(&a.client, &a.store, now, stamp()).unwrap();
+    let revealed = session.send(HttpRequest::from_client(&revealed)).unwrap();
+    assert_eq!(revealed.status, 200);
+    scan.accept_reveal(&revealed.body, now).unwrap();
+    assert_eq!(scan.code().unwrap(), code);
+    let append = scan
         .confirm(
             &a.client,
             &a.store,

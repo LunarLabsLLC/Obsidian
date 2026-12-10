@@ -21,6 +21,7 @@ use crate::store::sync::{self as db, NewSyncAccount};
 pub async fn info(State(state): State<AppState>) -> Result<Response, SyncFailure> {
     let body = ServerInfo {
         versions: vec![WIRE_VERSION],
+        pairing_commit_reveal: true,
         signup_mode: match state.signup {
             config::SignupMode::Open => SignupMode::Open,
             config::SignupMode::Closed => SignupMode::Closed,

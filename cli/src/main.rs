@@ -135,7 +135,13 @@ fn run(cli: &Cli) -> Result<Reply, CliError> {
             initialised(&paths)?;
             lock_agent(&paths)?;
             let password = master_password(cli)?;
-            commands::device::approve(&paths, &password, request, code)
+            commands::device::approve(
+                &paths,
+                &password,
+                request,
+                code.as_deref(),
+                cli.password_stdin,
+            )
         }
         Command::Device(DeviceCommand::Revoke { device }) => {
             initialised(&paths)?;

@@ -331,6 +331,10 @@ impl SyncSigner<'_> {
         Ok(commits)
     }
 
+    pub fn verifying_key(&self) -> VerifyingKey {
+        self.key.verifying_key()
+    }
+
     pub fn sign_proof(
         &self,
         server: &str,
@@ -375,6 +379,7 @@ impl SyncState {
         pin: (u64, Hash),
         account: AccountId,
         identity: (DeviceId, VerifyingKey, SealingPublicKey),
+        approver: VerifyingKey,
         epoch: u64,
         user_key: &SymmetricKey,
     ) -> Result<Self, VaultError> {
@@ -385,7 +390,7 @@ impl SyncState {
             identity,
             epoch,
             user_key,
-            Via::Pairing,
+            Some(approver),
         )
     }
 
@@ -397,15 +402,7 @@ impl SyncState {
         epoch: u64,
         user_key: &SymmetricKey,
     ) -> Result<Self, VaultError> {
-        Self::verify_joined_registry(
-            entries,
-            pin,
-            account,
-            identity,
-            epoch,
-            user_key,
-            Via::PasswordCredential,
-        )
+        Self::verify_joined_registry(entries, pin, account, identity, epoch, user_key, None)
     }
 
     fn verify_joined_registry(
@@ -415,9 +412,14 @@ impl SyncState {
         identity: (DeviceId, VerifyingKey, SealingPublicKey),
         epoch: u64,
         user_key: &SymmetricKey,
-        via: Via,
+        approver: Option<VerifyingKey>,
     ) -> Result<Self, VaultError> {
         let (device, dsk, dek) = identity;
+        let via = if approver.is_some() {
+            Via::Pairing
+        } else {
+            Via::PasswordCredential
+        };
         let registry = Registry::from_entries(entries.iter().map(Vec::as_slice))?;
         let last = RegistryEntry::from_cbor(entries.last().ok_or(VaultError::NotFound)?)?;
         if registry.head().0 < pin.0 {
@@ -438,6 +440,9 @@ impl SyncState {
                     encryption: Some(dek),
                     via,
                 })
+            || approver.is_some_and(|approver| {
+                !matches!(last.signer, Signer::Device(signer) if registry.active(signer) == Some(approver))
+            })
             || registry
                 .vaults()
                 .values()

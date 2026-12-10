@@ -533,6 +533,101 @@ fn pairing_detects_a_conflicting_signed_registry_branch() {
     exercise_pairing(true);
 }
 
+fn pairing_info() -> obsidian_sync::ServerInfo {
+    obsidian_sync::ServerInfo {
+        versions: vec![1],
+        pairing_commit_reveal: true,
+        signup_mode: obsidian_sync::SignupMode::Open,
+        receipt_key: SigningKey::generate().unwrap().verifying_key(),
+        limits: obsidian_sync::ServerLimits::default(),
+    }
+}
+
+fn exchange_pairing_nonces(
+    offer: &mut obsidian_sync::PairingOffer,
+    client: &Client,
+    store: &VaultStore,
+    now: u64,
+    stamp: RequestStamp,
+) -> (obsidian_sync::PairingScan, Vec<u8>) {
+    use obsidian_sync::{MailboxCreateRequest, MailboxReadResponse, PairingScan};
+    let qr = offer.qr().to_cbor().unwrap();
+    let mut scan = PairingScan::new(client, &qr, now, &pairing_info()).unwrap();
+    assert!(scan.code().is_err());
+    assert!(offer.code().is_err());
+    let request = scan.challenge(client, store, stamp).unwrap();
+    let challenge = MailboxCreateRequest::from_cbor(request.body()).unwrap();
+    let body = MailboxReadResponse {
+        blob: challenge.blob,
+    }
+    .to_cbor()
+    .unwrap();
+    let (_, reveal, code) = offer.reveal(&body, now).unwrap();
+    scan.accept_reveal(&reveal, now).unwrap();
+    offer.accept_reveal(204, code).unwrap();
+    assert_eq!(scan.code().unwrap(), offer.code().unwrap());
+    (scan, reveal)
+}
+
+fn scan_with_reveal(
+    client: &Client,
+    store: &VaultStore,
+    qr: &[u8],
+    reveal: &[u8],
+    now: u64,
+    stamp: RequestStamp,
+) -> obsidian_sync::PairingScan {
+    let mut scan = obsidian_sync::PairingScan::new(client, qr, now, &pairing_info()).unwrap();
+    scan.challenge(client, store, stamp).unwrap();
+    scan.accept_reveal(reveal, now).unwrap();
+    scan
+}
+
+#[test]
+fn pairing_rejects_a_missing_capability_and_an_invalid_or_repeated_reveal() {
+    use obsidian_sync::{MailboxCreateRequest, MailboxReadResponse, PairingOffer, PairingScan};
+
+    let (_dir, store, client, mut server, _) = fixture();
+    let now = 101_000;
+    let mut offer = PairingOffer::new(SERVER.to_owned(), now, &pairing_info()).unwrap();
+    let qr = offer.qr().to_cbor().unwrap();
+    let mut without = pairing_info();
+    without.pairing_commit_reveal = false;
+    let without = obsidian_sync::ServerInfo::from_cbor(&without.to_cbor().unwrap()).unwrap();
+    assert!(matches!(
+        PairingOffer::new(SERVER.to_owned(), now, &without),
+        Err(SyncError::UnsupportedVersion)
+    ));
+    assert!(matches!(
+        PairingScan::new(&client, &qr, now, &without),
+        Err(SyncError::UnsupportedVersion)
+    ));
+
+    let mut scan = PairingScan::new(&client, &qr, now, &pairing_info()).unwrap();
+    let request = scan.challenge(&client, &store, server.stamp()).unwrap();
+    let challenge = MailboxCreateRequest::from_cbor(request.body()).unwrap();
+    assert!(matches!(
+        challenge.kind,
+        obsidian_sync::MailboxKind::PairingChallenge { .. }
+    ));
+    let body = MailboxReadResponse {
+        blob: challenge.blob,
+    }
+    .to_cbor()
+    .unwrap();
+    let (_, reveal, code) = offer.reveal(&body, now).unwrap();
+    let mut wrong = reveal.clone();
+    *wrong.last_mut().unwrap() ^= 1;
+    assert_eq!(scan.accept_reveal(&wrong, now), Err(SyncError::Tampered));
+    assert!(scan.code().is_err());
+    assert!(offer.accept_reveal(409, code).is_err());
+    assert!(offer.code().is_err());
+    scan.accept_reveal(&reveal, now).unwrap();
+    assert!(scan.accept_reveal(&reveal, now).is_err());
+    offer.accept_reveal(204, code).unwrap();
+    assert!(offer.accept_reveal(204, code).is_err());
+}
+
 fn exercise_pairing(forked: bool) {
     use obsidian_sync::{
         MailboxCreateRequest, MailboxCreateResponse, MailboxKind, MailboxReadResponse,
@@ -547,54 +642,48 @@ fn exercise_pairing(forked: bool) {
 
     let (_dir, mut store, mut client, mut server, vault) = fixture();
     let now = 101_000;
-    let offer = PairingOffer::new(SERVER.to_owned(), now).unwrap();
+    let mut offer = PairingOffer::new(SERVER.to_owned(), now, &pairing_info()).unwrap();
     let qr = offer.qr().to_cbor().unwrap();
-    let code = offer.code().unwrap();
     let id = *offer.qr().pairing_id();
     assert!(matches!(
-        PairingScan::new(&client, &qr, now + PAIRING_TTL_MS),
+        PairingScan::new(&client, &qr, now + PAIRING_TTL_MS, &pairing_info()),
         Err(SyncError::Expired)
     ));
 
-    let alternative = loop {
-        let other = PairingOffer::new(SERVER.to_owned(), now).unwrap();
+    let (scan, reveal) = exchange_pairing_nonces(&mut offer, &client, &store, now, server.stamp());
+    let code = offer.code().unwrap();
+    let (alternative, fork_scan) = loop {
+        let mut other = PairingOffer::new(SERVER.to_owned(), now, &pairing_info()).unwrap();
+        let (other_scan, _) =
+            exchange_pairing_nonces(&mut other, &client, &store, now, server.stamp());
         if other.code().unwrap() != code {
-            break other;
+            break (other, other_scan);
         }
     };
-    let scan = PairingScan::new(&client, &qr, now).unwrap();
-    assert_eq!(scan.code().unwrap(), code);
-    assert!(matches!(
+    let Err((scan, SyncError::Tampered)) = Box::new(scan).try_confirm(
+        &client,
+        &store,
+        Unlock::Password(b"correct horse battery"),
+        alternative.code().unwrap(),
+        now,
+        server.stamp(),
+    ) else {
+        panic!("a mismatched code was accepted")
+    };
+
+    let append = |scan: PairingScan, code, stamp| {
         scan.confirm(
             &client,
             &store,
             Unlock::Password(b"correct horse battery"),
-            alternative.code().unwrap(),
+            code,
             now,
-            server.stamp(),
-        ),
-        Err(SyncError::Tampered)
-    ));
-
-    let append = |qr: &[u8], code, stamp| {
-        PairingScan::new(&client, qr, now)
-            .unwrap()
-            .confirm(
-                &client,
-                &store,
-                Unlock::Password(b"correct horse battery"),
-                code,
-                now,
-                stamp,
-            )
-            .unwrap()
+            stamp,
+        )
+        .unwrap()
     };
-    let fork = append(
-        &alternative.qr().to_cbor().unwrap(),
-        alternative.code().unwrap(),
-        server.stamp(),
-    );
-    let pairing = append(&qr, code, server.stamp());
+    let fork = append(fork_scan, alternative.code().unwrap(), server.stamp());
+    let pairing = append(*scan, code, server.stamp());
     let mut fork_entries = client.state().registry_entries().to_vec();
     fork_entries.extend(
         RegistryAppendRequest::from_cbor(fork.request().body())
@@ -625,37 +714,59 @@ fn exercise_pairing(forked: bool) {
         )
         .unwrap();
     assert_eq!(Client::open(&store).unwrap().state().registry_head(), pin);
+    let again = scan_with_reveal(&client, &store, &qr, &reveal, now, server.stamp());
+    let again_code = again.code().unwrap();
     assert!(
-        PairingScan::new(&client, &qr, now)
-            .unwrap()
+        again
             .confirm(
                 &client,
                 &store,
                 Unlock::Password(b"correct horse battery"),
-                code,
+                again_code,
                 now,
                 server.stamp(),
             )
             .is_err()
     );
-    let mut resume = |qr: &[u8], code, at| {
-        PairingScan::new(&client, qr, now).unwrap().resume(
+    let resume = |scan: PairingScan, code, at, stamp| {
+        scan.resume(
             &client,
             &store,
             Unlock::Password(b"correct horse battery"),
             code,
             at,
-            server.stamp(),
+            stamp,
         )
     };
+    use obsidian_sync::PairingRevealRequest;
+    let unknown_nonce = [0x31; 32];
+    let unknown = obsidian_sync::PairingQr::new(
+        random_bytes().unwrap(),
+        zeroize::Zeroizing::new(random_bytes().unwrap()),
+        alternative.qr().dek_pub(),
+        offer.qr().dsk_pub(),
+        SERVER.to_owned(),
+        now + PAIRING_TTL_MS - 1,
+        obsidian_sync::pairing_commitment(&unknown_nonce),
+    )
+    .unwrap();
+    let unknown_scan = scan_with_reveal(
+        &client,
+        &store,
+        &unknown.to_cbor().unwrap(),
+        &PairingRevealRequest {
+            nonce: unknown_nonce,
+        }
+        .to_cbor(),
+        now,
+        server.stamp(),
+    );
+    let unknown_code = unknown_scan.code().unwrap();
     assert!(matches!(
-        resume(
-            &alternative.qr().to_cbor().unwrap(),
-            alternative.code().unwrap(),
-            now
-        ),
+        resume(unknown_scan, Some(unknown_code), now, server.stamp()),
         Err(SyncError::Vault(VaultError::NotFound))
     ));
+    let swapped_nonce = [0x32; 32];
     let swapped = obsidian_sync::PairingQr::new(
         id,
         zeroize::Zeroizing::new(random_bytes().unwrap()),
@@ -663,21 +774,41 @@ fn exercise_pairing(forked: bool) {
         offer.qr().dsk_pub(),
         SERVER.to_owned(),
         now + PAIRING_TTL_MS - 1,
+        obsidian_sync::pairing_commitment(&swapped_nonce),
     )
     .unwrap();
+    let swapped_scan = scan_with_reveal(
+        &client,
+        &store,
+        &swapped.to_cbor().unwrap(),
+        &PairingRevealRequest {
+            nonce: swapped_nonce,
+        }
+        .to_cbor(),
+        now,
+        server.stamp(),
+    );
+    let swapped_code = swapped_scan.code().unwrap();
     assert!(matches!(
-        resume(
-            &swapped.to_cbor().unwrap(),
-            obsidian_sync::pairing_verification_code(&swapped).unwrap(),
-            now
-        ),
+        resume(swapped_scan, Some(swapped_code), now, server.stamp()),
         Err(SyncError::Vault(VaultError::NotFound))
     ));
+    let expired_scan = scan_with_reveal(&client, &store, &qr, &reveal, now, server.stamp());
+    let expired_code = expired_scan.code().unwrap();
     assert!(matches!(
-        resume(&qr, code, now + PAIRING_TTL_MS),
+        resume(
+            expired_scan,
+            Some(expired_code),
+            now + PAIRING_TTL_MS,
+            server.stamp()
+        ),
         Err(SyncError::Expired)
     ));
-    let resumed = resume(&qr, code, now).unwrap();
+    let unconfirmed = scan_with_reveal(&client, &store, &qr, &reveal, now, server.stamp());
+    assert!(resume(unconfirmed, None, now, server.stamp()).is_ok());
+    let resume_scan = scan_with_reveal(&client, &store, &qr, &reveal, now, server.stamp());
+    let resume_code = resume_scan.code().unwrap();
+    let resumed = resume(resume_scan, Some(resume_code), now, server.stamp()).unwrap();
     assert_eq!(
         MailboxCreateRequest::from_cbor(resumed.request(now).unwrap().body())
             .unwrap()
@@ -835,7 +966,9 @@ fn pairing_rejects_ciphertext_for_a_substituted_dek_even_with_the_same_mailbox_i
     use zeroize::Zeroizing;
 
     let now = 101_000;
-    let offer = PairingOffer::new(SERVER.to_owned(), now).unwrap();
+    let (_dir, store, client, mut server, _) = fixture();
+    let mut offer = PairingOffer::new(SERVER.to_owned(), now, &pairing_info()).unwrap();
+    exchange_pairing_nonces(&mut offer, &client, &store, now, server.stamp());
     let code = offer.code().unwrap();
     let alternate = SealingKey::from_seed(&SymmetricKey::from_bytes([0x81; 32])).unwrap();
     let qr = offer.qr();
@@ -846,6 +979,7 @@ fn pairing_rejects_ciphertext_for_a_substituted_dek_even_with_the_same_mailbox_i
         qr.dsk_pub(),
         qr.server().to_owned(),
         qr.expiry(),
+        qr.commit(),
     )
     .unwrap();
     let payload = PairingPayload::new(
@@ -871,8 +1005,65 @@ fn pairing_rejects_ciphertext_for_a_substituted_dek_even_with_the_same_mailbox_i
 }
 
 #[test]
+fn pairing_refuses_a_payload_from_an_account_other_than_the_verified_approver() {
+    use obsidian_sync::{MailboxReadResponse, PairingOffer, PairingPayload, SealedPairingPayload};
+    use obsidian_vault::DeviceId;
+
+    let now = 101_000;
+    let (_dir, store, client, mut server, _) = fixture();
+    let mut offer = PairingOffer::new(SERVER.to_owned(), now, &pairing_info()).unwrap();
+    let (scan, _) = exchange_pairing_nonces(&mut offer, &client, &store, now, server.stamp());
+    let code = offer.code().unwrap();
+    assert_eq!(scan.code().unwrap(), code);
+
+    let (_other_dir, other_store, other_client, _, _) = fixture();
+    assert_ne!(other_client.state().account(), client.state().account());
+    let qr = offer.qr();
+    let mut candidate = other_client.state().clone();
+    let mut receipts = vec![candidate.registry_receipt().unwrap().to_cbor()];
+    let mut vaults = Vec::new();
+    for vault in candidate.vault_ids() {
+        let (seq, hash, _) = candidate.vault_head(vault).unwrap();
+        let receipt = candidate.receipt(vault).unwrap().to_cbor();
+        if !receipts.contains(&receipt) {
+            receipts.push(receipt);
+        }
+        vaults.push(obsidian_sync::VaultPin { vault, seq, hash });
+    }
+    let key = other_store
+        .prepare_pairing(
+            &mut candidate,
+            DeviceId(*qr.pairing_id()),
+            qr.dsk_pub(),
+            qr.dek_pub(),
+            Unlock::Password(b"correct horse battery"),
+        )
+        .unwrap();
+    let (seq, hash) = candidate.registry_head();
+    let payload = PairingPayload::new(
+        key.into_zeroizing(),
+        candidate.epoch(),
+        candidate.account(),
+        HeadRef { seq, hash },
+        vaults,
+        receipts,
+    )
+    .unwrap();
+    let blob = SealedPairingPayload::seal(qr, &payload).unwrap().to_cbor();
+    let response = MailboxReadResponse { blob }.to_cbor().unwrap();
+
+    let pending = offer.accept(code, &response, now).unwrap();
+    assert_eq!(
+        pending
+            .verify_registry(candidate.registry_entries().to_vec(), now)
+            .err(),
+        Some(SyncError::Vault(VaultError::Tampered))
+    );
+}
+
+#[test]
 fn a_pull_can_restart_on_authenticated_registry_movement_without_dropping_the_observation() {
-    use obsidian_sync::{PairingOffer, PairingScan, RegistryAppendRequest};
+    use obsidian_sync::{PairingOffer, RegistryAppendRequest};
 
     #[derive(serde::Deserialize)]
     struct SignedEntry {
@@ -883,9 +1074,9 @@ fn a_pull_can_restart_on_authenticated_registry_movement_without_dropping_the_ob
     let (_dir, mut store, mut client, mut server, vault) = fixture();
     let now = 100_000;
     let previous = client.state().registry_head();
-    let offer = PairingOffer::new(SERVER.to_owned(), now).unwrap();
-    let append = PairingScan::new(&client, &offer.qr().to_cbor().unwrap(), now)
-        .unwrap()
+    let mut offer = PairingOffer::new(SERVER.to_owned(), now, &pairing_info()).unwrap();
+    let (scan, _) = exchange_pairing_nonces(&mut offer, &client, &store, now, server.stamp());
+    let append = scan
         .confirm(
             &client,
             &store,

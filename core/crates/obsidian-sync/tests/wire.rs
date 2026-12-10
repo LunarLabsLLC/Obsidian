@@ -401,6 +401,7 @@ fn api_messages_round_trip_and_enforce_caps() {
 
     let info = ServerInfo {
         versions: vec![1],
+        pairing_commit_reveal: true,
         signup_mode: SignupMode::Invite,
         receipt_key: receipt_key.verifying_key(),
         limits: ServerLimits::default(),
@@ -683,6 +684,7 @@ fn pairing_qr_code_and_hpke_seal_round_trip_and_bind_transcript() {
         dsk.verifying_key(),
         SERVER.to_owned(),
         1_700_000_600_000,
+        obsidian_sync::pairing_commitment(&[0x91; 32]),
     )
     .unwrap();
     let encoded_qr = qr.to_cbor().unwrap();
@@ -698,7 +700,25 @@ fn pairing_qr_code_and_hpke_seal_round_trip_and_bind_transcript() {
         encoded_qr.as_slice()
     );
 
-    let code = pairing_verification_code(&qr).unwrap();
+    assert_eq!(decoded_qr.commit(), qr.commit());
+    assert_eq!(qr.commit(), obsidian_sync::pairing_commitment(&[0x91; 32]));
+    assert_eq!(
+        pairing_verification_code(&qr, &[0x90; 32], &[0x92; 32]).err(),
+        Some(SyncError::Tampered)
+    );
+    assert_eq!(
+        pairing_verification_code(&qr, &[0x91; 32], &[]).err(),
+        Some(SyncError::InvalidField)
+    );
+    assert_eq!(
+        pairing_verification_code(&qr, &[0x91; 32], &[0x92; 257]).err(),
+        Some(SyncError::TooLarge)
+    );
+    assert_ne!(
+        pairing_verification_code(&qr, &[0x91; 32], &[0x92; 32]).unwrap(),
+        pairing_verification_code(&qr, &[0x91; 32], &[0x93; 32]).unwrap()
+    );
+    let code = pairing_verification_code(&qr, &[0x91; 32], &[0x92; 32]).unwrap();
     assert!(code.as_u32() < 1_000_000);
     assert_eq!(code.formatted().len(), 7);
     assert_eq!(code.to_string(), code.formatted());
@@ -710,11 +730,12 @@ fn pairing_qr_code_and_hpke_seal_round_trip_and_bind_transcript() {
         dsk.verifying_key(),
         PAIRING_OFFLINE_SERVER.to_owned(),
         1_700_000_600_000,
+        obsidian_sync::pairing_commitment(&[0x91; 32]),
     )
     .unwrap();
     assert_ne!(
-        pairing_verification_code(&offline).unwrap(),
-        pairing_verification_code(&qr).unwrap()
+        pairing_verification_code(&offline, &[0x91; 32], &[0x92; 32]).unwrap(),
+        pairing_verification_code(&qr, &[0x91; 32], &[0x92; 32]).unwrap()
     );
 
     let payload = PairingPayload::new(
@@ -765,6 +786,7 @@ fn pairing_qr_code_and_hpke_seal_round_trip_and_bind_transcript() {
         dsk.verifying_key(),
         SERVER.to_owned(),
         1_700_000_600_000,
+        obsidian_sync::pairing_commitment(&[0x91; 32]),
     )
     .unwrap();
     assert_eq!(
@@ -942,7 +964,7 @@ fn pairing_payload_rejects_cross_account_receipt() {
     assert_eq!(created.err(), Some(SyncError::InvalidField));
 
     let raw = cbor::encode(&ProbePairingPayload {
-        v: 1,
+        v: obsidian_sync::PAIRING_VERSION,
         epoch: 2,
         vaults: vec![ProbeVaultPin {
             seq: 4,

@@ -31,6 +31,7 @@ pub struct RequestStamp {
 pub(crate) enum Operation {
     PairingAppend,
     PairingMailbox,
+    PairingReveal,
     SignInIdentity,
     Register,
     Heads,

@@ -7,7 +7,7 @@ use axum::response::{IntoResponse, Response};
 use obsidian_crypto::sha256;
 use obsidian_sync::{
     MailboxCreateRequest, MailboxCreateResponse, MailboxKind, MailboxReadResponse, PAIRING_TTL_MS,
-    READ_SECRET_LEN,
+    PairingRevealRequest, READ_SECRET_LEN,
 };
 
 use super::error::SyncFailure;
@@ -31,12 +31,16 @@ pub async fn create(
     }
     require_cbor(&headers)?;
     let request = MailboxCreateRequest::from_cbor(&body)?;
-    let MailboxKind::Pairing {
-        id,
-        read_secret_hash,
-    } = request.kind
-    else {
-        return Err(SyncFailure::unsupported());
+    let (id, read_secret_hash, kind) = match request.kind {
+        MailboxKind::Pairing {
+            id,
+            read_secret_hash,
+        } => (id, read_secret_hash, "pairing"),
+        MailboxKind::PairingChallenge {
+            id,
+            read_secret_hash,
+        } => (id, read_secret_hash, "pairing-challenge"),
+        MailboxKind::Rotation { .. } => return Err(SyncFailure::unsupported()),
     };
     let now = now_ms();
     let mailbox = NewMailbox {
@@ -46,10 +50,14 @@ pub async fn create(
         read_secret_hash,
         blob: request.blob,
         expires_at: now.saturating_add(PAIRING_TTL_MS),
+        kind,
     };
     let mut tx = begin_write(&state.db).await?;
     if db::insert_mailbox(&mut *tx, &mailbox).await? {
-        if !state.pairing_limiter.allow(principal.account.to_vec()) {
+        if !state
+            .pairing_limiter
+            .allow([principal.account.as_slice(), kind.as_bytes()].concat())
+        {
             return Err(SyncFailure::rate_limited());
         }
         tx.commit().await?;
@@ -68,6 +76,7 @@ pub async fn create(
     if existing.account != principal.account
         || existing.device != principal.device
         || existing.expires_at <= now
+        || existing.kind != kind
         || existing.read_secret_hash != read_secret_hash
         || existing.blob.as_deref() != Some(mailbox.blob.as_slice())
     {
@@ -80,6 +89,63 @@ pub async fn create(
             expires_at: Some(existing.expires_at),
         }
         .to_cbor(),
+    ))
+}
+
+pub async fn post_reveal(
+    State(state): State<AppState>,
+    ClientIp(ip): ClientIp,
+    Path(id): Path<String>,
+    RawQuery(query): RawQuery,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Response, SyncFailure> {
+    if !state.mailbox_limiter.allow(ip.to_string().into_bytes()) {
+        return Err(SyncFailure::rate_limited());
+    }
+    if query.is_some() {
+        return Err(SyncFailure::invalid());
+    }
+    let id = route_id(&id)?;
+    let secret = read_secret(&headers)?;
+    let reveal = PairingRevealRequest::from_cbor(&body)?;
+    let now = now_ms();
+    let mut tx = begin_write(&state.db).await?;
+    db::mailbox(&mut *tx, id)
+        .await?
+        .filter(|mailbox| {
+            mailbox.kind == "pairing-challenge"
+                && mailbox.expires_at > now
+                && mailbox.read_secret_hash == sha256(&secret)
+        })
+        .ok_or_else(SyncFailure::not_found)?;
+    if !db::post_pairing_reveal(&mut *tx, id, reveal.nonce, now).await? {
+        return Err(SyncFailure::conflict());
+    }
+    tx.commit().await?;
+    Ok(StatusCode::NO_CONTENT.into_response())
+}
+
+pub async fn read_reveal(
+    State(state): State<AppState>,
+    Extension(principal): Extension<SyncPrincipal>,
+    Path(id): Path<String>,
+    RawQuery(query): RawQuery,
+    body: Bytes,
+) -> Result<Response, SyncFailure> {
+    if query.is_some() {
+        return Err(SyncFailure::invalid());
+    }
+    require_empty(&body)?;
+    let id = route_id(&id)?;
+    let mut tx = begin_write(&state.db).await?;
+    let nonce = db::pairing_reveal(&mut *tx, id, principal.account, principal.device, now_ms())
+        .await?
+        .ok_or_else(SyncFailure::not_found)?;
+    let nonce = <[u8; 32]>::try_from(nonce.as_slice()).map_err(|_| SyncFailure::not_found())?;
+    Ok(cbor(
+        StatusCode::OK,
+        PairingRevealRequest { nonce }.to_cbor(),
     ))
 }
 
@@ -99,13 +165,7 @@ pub async fn read(
     }
     require_empty(&body)?;
     let id = route_id(&id)?;
-    let secret = headers
-        .get(AUTHORIZATION)
-        .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.strip_prefix("Bearer "))
-        .and_then(|token| data_encoding::BASE64URL_NOPAD.decode(token.as_bytes()).ok())
-        .filter(|secret| secret.len() == READ_SECRET_LEN)
-        .ok_or_else(SyncFailure::not_found)?;
+    let secret = read_secret(&headers)?;
     let now = now_ms();
     let mut tx = begin_write(&state.db).await?;
     let mailbox = db::mailbox(&mut *tx, id)
@@ -147,4 +207,14 @@ pub async fn delete(
     }
     tx.commit().await?;
     Ok(StatusCode::NO_CONTENT.into_response())
+}
+
+fn read_secret(headers: &HeaderMap) -> Result<Vec<u8>, SyncFailure> {
+    headers
+        .get(AUTHORIZATION)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.strip_prefix("Bearer "))
+        .and_then(|token| data_encoding::BASE64URL_NOPAD.decode(token.as_bytes()).ok())
+        .filter(|secret| secret.len() == READ_SECRET_LEN)
+        .ok_or_else(SyncFailure::not_found)
 }

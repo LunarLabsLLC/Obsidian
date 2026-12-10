@@ -4,7 +4,7 @@ use data_encoding::{BASE64URL_NOPAD, HEXLOWER};
 use obsidian_account::{AccountId, SecretKey};
 use obsidian_sync::HttpMethod;
 use obsidian_sync::session::{HttpRequest, Session, stamp};
-use obsidian_sync::{PairingOffer, PairingQr, PairingScan, SyncError};
+use obsidian_sync::{PairingOffer, PairingQr, PairingScan, ServerInfo, SyncError};
 use obsidian_vault::{AccountCredential, DeviceId, Unlock, VaultStore};
 use serde_json::json;
 
@@ -15,6 +15,7 @@ use crate::error::CliError;
 use crate::net::auth;
 use crate::net::http::{Http, refusal};
 use crate::paths::Paths;
+use crate::secret::prompt;
 
 const POLL: Duration = Duration::from_secs(2);
 
@@ -79,11 +80,37 @@ pub fn add(paths: &Paths, url: &str, password: &str) -> Result<Reply, CliError> 
         return Err(CliError::AlreadyInitialised);
     }
     let http = Http::new(url)?;
-    let offer = PairingOffer::new(http.server.clone(), now_ms())?;
-    let code = offer.code()?;
+    let info = ServerInfo::from_cbor(&expect_ok(http.get("/v1/info")?)?)?;
+    let mut offer = PairingOffer::new(http.server.clone(), now_ms(), &info).map_err(unsupported)?;
     eprintln!(
-        "On a device that is already signed in, run:\n\n  obsidian device approve {} --code \"{}\"\n\nCheck that it shows the same code. Waiting for approval...",
-        BASE64URL_NOPAD.encode(&offer.qr().to_cbor()?),
+        "On a device that is already signed in, run:\n\n  obsidian device approve {}\n\nWaiting for that device...",
+        BASE64URL_NOPAD.encode(&offer.qr().to_cbor()?)
+    );
+    let challenge = loop {
+        let read = offer.challenge_read(now_ms()).map_err(expired)?;
+        let response = http.exchange(bearer(HttpMethod::Get, read, Vec::new()))?;
+        match response.status {
+            200 => break response.body,
+            404 => std::thread::sleep(POLL),
+            _ => return Err(refusal(&response)),
+        }
+    };
+    let code = {
+        let (target, body, code) = offer.reveal(&challenge, now_ms()).map_err(expired)?;
+        let response = http.exchange(bearer(HttpMethod::Post, target, body))?;
+        if response.status == 409 {
+            return Err(CliError::Invalid(
+                "another device already answered this pairing request; run `obsidian device add` again".to_owned(),
+            ));
+        }
+        if response.status != 204 {
+            return Err(refusal(&response));
+        }
+        offer.accept_reveal(response.status, code)?;
+        code
+    };
+    eprintln!(
+        "Verification code: {}\n\nApprove the device only if it shows this code. Waiting for approval...",
         code.formatted()
     );
     let body = loop {
@@ -125,6 +152,28 @@ pub fn add(paths: &Paths, url: &str, password: &str) -> Result<Reply, CliError> 
     .with_secret_key_storage(paths.secret_keys().location(), &paths.secret_key()))
 }
 
+fn bearer(method: HttpMethod, read: obsidian_sync::PairingRead<'_>, body: Vec<u8>) -> HttpRequest {
+    HttpRequest {
+        method,
+        url: read.url,
+        headers: vec![(
+            "authorization",
+            format!("Bearer {}", BASE64URL_NOPAD.encode(read.secret)),
+        )],
+        body,
+    }
+}
+
+fn unsupported(error: SyncError) -> CliError {
+    match error {
+        SyncError::UnsupportedVersion => CliError::Server(
+            "this server does not support pairing commit-reveal; update it before pairing devices"
+                .to_owned(),
+        ),
+        error => error.into(),
+    }
+}
+
 fn expired(error: SyncError) -> CliError {
     match error {
         SyncError::Expired => CliError::Invalid(
@@ -138,7 +187,8 @@ pub fn approve(
     paths: &Paths,
     password: &str,
     request: &str,
-    typed_code: &str,
+    typed_code: Option<&str>,
+    code_from_stdin: bool,
 ) -> Result<Reply, CliError> {
     let secret_key = read_secret_key(paths)?;
     let credential = AccountCredential {
@@ -165,28 +215,62 @@ pub fn approve(
         )),
         error => expired(error),
     };
-    let scan = PairingScan::new(&client, &qr, now)
-        .map_err(lapsed)?
+    let info = ServerInfo::from_cbor(&expect_ok(http.get("/v1/info")?)?)?;
+    let mut scan = PairingScan::new(&client, &qr, now, &info)
+        .map_err(|error| match error {
+            SyncError::UnsupportedVersion => unsupported(error),
+            error => lapsed(error),
+        })?
         .with_secret_key(secret_key.to_bytes());
-    let code = scan.code()?;
-    let digits = |text: &str| -> String { text.chars().filter(char::is_ascii_digit).collect() };
-    if digits(typed_code) != digits(&code.formatted()) {
-        return Err(CliError::Invalid(format!(
-            "this request has code {}, not {typed_code}; do not approve a device you cannot see",
-            code.formatted()
-        )));
-    }
     let mailbox = if resuming {
         scan.resume(
             &client,
             &store,
             Unlock::Account(credential),
-            code,
+            None,
             now,
             stamp()?,
         )
         .map_err(lapsed)?
     } else {
+        let challenge = scan.challenge(&client, &store, stamp()?).map_err(lapsed)?;
+        let created = expect_ok(session.send(HttpRequest::from_client(&challenge))?)?;
+        scan.accept_challenge(&created, now_ms()).map_err(lapsed)?;
+        loop {
+            let read = scan
+                .reveal_read(&client, &store, now_ms(), stamp()?)
+                .map_err(lapsed)?;
+            let response = session.send(HttpRequest::from_client(&read))?;
+            match response.status {
+                200 => {
+                    scan.accept_reveal(&response.body, now_ms())
+                        .map_err(lapsed)?;
+                    break;
+                }
+                404 => std::thread::sleep(POLL),
+                _ => return Err(refusal(&response)),
+            }
+        }
+        let code = scan.code()?;
+        let digits = |text: &str| -> String { text.chars().filter(char::is_ascii_digit).collect() };
+        let typed = match typed_code {
+            Some(typed) => typed.to_owned(),
+            None => {
+                eprintln!("Device {added} is waiting for approval.");
+                let prompt = "Type the verification code it shows: ";
+                if code_from_stdin {
+                    prompt::stdin_line()?.to_string()
+                } else {
+                    prompt::visible(prompt)?.to_string()
+                }
+            }
+        };
+        if digits(&typed) != digits(&code.formatted()) {
+            return Err(CliError::Invalid(format!(
+                "this request has code {}, not {typed}; do not approve a device you cannot see",
+                code.formatted()
+            )));
+        }
         let append = scan
             .confirm(
                 &client,

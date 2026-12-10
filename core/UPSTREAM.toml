@@ -16,7 +16,7 @@ last-sync = "ae4611fb38087d52a2f387c21d7e27c0751621b8"
 name = "obsidian-vault"
 from = "core/crates/astra-vault"
 copied-at = "ae4611fb38087d52a2f387c21d7e27c0751621b8"
-last-sync = "ae4611fb38087d52a2f387c21d7e27c0751621b8"
+last-sync = "106d830caae15480124f85c96ca5a722c0c4ba1a"
 
 [[crate]]
 name = "obsidian-otp"
@@ -28,7 +28,7 @@ last-sync = "ae4611fb38087d52a2f387c21d7e27c0751621b8"
 name = "obsidian-sync"
 from = "core/crates/astra-sync"
 copied-at = "ae4611fb38087d52a2f387c21d7e27c0751621b8"
-last-sync = "ae4611fb38087d52a2f387c21d7e27c0751621b8"
+last-sync = "106d830caae15480124f85c96ca5a722c0c4ba1a"
 
 [[crate]]
 name = "obsidian-import"
@@ -40,12 +40,13 @@ last-sync = "ae4611fb38087d52a2f387c21d7e27c0751621b8"
 name = "obsidian-ffi"
 from = "core/crates/astra-ffi"
 copied-at = "ae4611fb38087d52a2f387c21d7e27c0751621b8"
-last-sync = "ae4611fb38087d52a2f387c21d7e27c0751621b8"
+last-sync = "106d830caae15480124f85c96ca5a722c0c4ba1a"
 
 [[files]]
 path = "spec/vectors"
 from = "spec/vectors"
 copied-at = "ae4611fb38087d52a2f387c21d7e27c0751621b8"
+last-sync = "106d830caae15480124f85c96ca5a722c0c4ba1a"
 
 [[files]]
 path = "spec/tools"
@@ -261,6 +262,13 @@ crates = ["obsidian-vault", "obsidian-sync", "obsidian-ffi", "obsidian-account"]
 change = "the new obsidian-sync recovery module holds the recovery hold wire types (RecoveryStartRequest, RecoveryClaims, RecoveryRelease) and signed claims and cancel requests, HttpRequest::from_recovery sends a RecoveryProof, and obsidian-account SessionKey::from_bytes lets a server-issued recovery session drive the existing credential change; the sealed pairing payload carries an optional secret_key that PairingScan::with_secret_key sets and PendingPairing::secret_key returns, so a paired device keeps password and Secret Key sign-in (ADR 0002 section 3); device revocation and Recovery Key replacement go over sync: prepare_linked_epoch takes a device to revoke (refused with NotFound for this device or an inactive one) and accepts RotationRecovery::Replace, staging set-recovery and keyring entries in the same epoch batch; a new sign-in identity is made only when the old one is revoked; receivers and the completing device take the recovery public key from the new keyring; PendingEpoch carries an obsidian-account recovery RootKeySlot sealed to the epoch's Recovery Key for the server; RelayRegistry::rotate accepts set-recovery and keyring entries and gained recovery and recovered_devices; receive_registry accepts set-recovery, keyring and add-device of any path; received_registry accepts a set-recovery signed by another device only when an epoch entry follows it in the same batch, where Astra refused every set-recovery this store did not write; Via and the new ListedDevice are public and DeviceRecord keeps the path each device joined by; prepare_identity_rotation, IdentityRotation::prepare and Session::rotate_identity_then take the enrolment path instead of assuming password-credential, and Unlock::enrolment_via names it; EpochWriteRequest gained account_recovery; require_confirmed_recovery_key is public so a client can refuse the first sync until the kit is confirmed (ADR 0002 section 8); obsidian-ffi passes the enrolment path"
 vectors = ["sync/api.json: epoch write request with account_recovery, checked by spec/tools/check_vectors.py", "sync/pairing.json: pairing payload with secret_key, checked by spec/tools/check_vectors.py", "sync/api.json: recovery start request, recovery claims and recovery release, checked by spec/tools/check_vectors.py"]
 reason = "issues #29 and #91; ADR 0003 section 4 and ADR 0008 ruling 8"
+
+[[diverged]]
+date = "2026-12-10"
+crates = ["obsidian-vault", "obsidian-sync", "obsidian-ffi"]
+change = "pairing is a commit-reveal exchange bound to the approver, ported from Astra PR 100 and PR 160 at once because neither was in the copied baseline: PAIRING_VERSION goes from 1 to 3, PairingQr carries a commit over the new device nonce, the approver answers in a pairing-challenge mailbox whose id is derived from the pairing id, the challenge blob is the approver nonce followed by the approver device verifying key, the new device reveals its nonce through POST /v1/pairing/reveals/{id} with the mailbox read secret, and the six-digit code covers the QR, both nonces and the approver key; SyncState::verify_pairing_registry takes the approver key and refuses a registry whose last add-device entry is not signed by that active device, so another signed-in account can no longer answer the mailbox first and enrol the device into itself; obsidian-sync gained MAX_PAIRING_CHALLENGE_LEN, MAX_PAIRING_REVEAL_LEN, PairingRevealRequest, Operation::PairingReveal, ServerInfo.pairing_commit_reveal, which clients require with no fallback, MailboxKind::PairingChallenge and the challenge, reveal and accept_reveal steps on PairingOffer and PairingScan; PairingScan::resume takes an optional code because a resumed approval has no second exchange; sign-in keeps the unbound path through PairingOffer::for_sign_in and verify_sign_in_join; obsidian-ffi gained ReceiverPairing::Revealing, PairingOffer::pairing_code and ObsidianStore::pairing_scan_code; the server side (challenge mailbox kind, the two reveal routes, the capability flag, migration 0008 and a per-kind pairing rate limit) is Obsidian's own, since Astra's lives in Scala Cloud"
+vectors = ["sync/pairing.json: QR, transcript and sealed payload regenerated at v3 with the commit and both nonces, checked by spec/tools/check_vectors.py", "sync/api.json: pairing-challenge mailbox create, pairing reveal request and server info with pairing_commit_reveal, checked by spec/tools/check_vectors.py"]
+reason = "issues #319 and #148; ScalaStudios/Astra PR 160 (re-audit 141) and PR 100"
 
 [fuzz]
 ported = [

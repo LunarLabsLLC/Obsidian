@@ -130,48 +130,101 @@ pub struct VaultSyncStatus {
 #[derive(uniffi::Object)]
 pub struct PairingOffer {
     state: Mutex<Option<ReceiverPairing>>,
-    code: String,
 }
 
 enum ReceiverPairing {
     Offered(obsidian_sync::PairingOffer),
-    Pending(PendingPairing),
+    Revealing(
+        obsidian_sync::PairingOffer,
+        Vec<u8>,
+        obsidian_sync::VerificationCode,
+    ),
+    Pending(Box<PendingPairing>, String),
 }
 
 #[uniffi::export]
 impl PairingOffer {
     pub fn qr(&self) -> Result<SecretBytes, ObsidianError> {
         let state = self.state.lock().map_err(|_| ObsidianError::Internal)?;
-        let Some(ReceiverPairing::Offered(offer)) = state.as_ref() else {
-            return Err(ObsidianError::PairingUsed);
+        let offer = match state.as_ref() {
+            Some(ReceiverPairing::Offered(offer) | ReceiverPairing::Revealing(offer, _, _)) => {
+                offer
+            }
+            _ => return Err(ObsidianError::PairingUsed),
         };
         let qr = offer.qr();
         Ok(SecretBytes::from(qr.to_cbor()?.to_vec()))
     }
 
-    pub fn verification_code(&self) -> Result<String, ObsidianError> {
-        let state = self.state.lock().map_err(|_| ObsidianError::Internal)?;
-        state.as_ref().ok_or(ObsidianError::PairingUsed)?;
-        Ok(self.code.clone())
+    pub fn pairing_code(
+        &self,
+        transport: Arc<dyn SyncTransport>,
+    ) -> Result<Option<String>, ObsidianError> {
+        let mut state = self.state.lock().map_err(|_| ObsidianError::Internal)?;
+        let (mut offer, body, code) = match state.as_ref() {
+            Some(ReceiverPairing::Offered(offer)) => {
+                if let Ok(code) = offer.code() {
+                    return Ok(Some(code.formatted()));
+                }
+                let read = offer.challenge_read(now_ms()?)?;
+                let response = send(
+                    transport.as_ref(),
+                    pairing_bearer(read, SyncMethod::Get, Vec::new()),
+                )?;
+                if response.status == 404 {
+                    return Ok(None);
+                }
+                let challenge = response.body_for(&[200])?;
+                let Some(ReceiverPairing::Offered(mut offer)) = state.take() else {
+                    return Err(ObsidianError::Internal);
+                };
+                let (_, body, code) = offer.reveal(challenge, now_ms()?)?;
+                (offer, body, code)
+            }
+            Some(ReceiverPairing::Revealing(_, _, _)) => {
+                let Some(ReceiverPairing::Revealing(offer, body, code)) = state.take() else {
+                    return Err(ObsidianError::Internal);
+                };
+                (offer, body, code)
+            }
+            _ => return Err(ObsidianError::PairingUsed),
+        };
+        let reveal = offer.reveal_target(now_ms()?)?;
+        let response = match send(
+            transport.as_ref(),
+            pairing_bearer(reveal, SyncMethod::Post, body.clone()),
+        ) {
+            Ok(response) => response,
+            Err(error) => {
+                if transient_sync(error) {
+                    *state = Some(ReceiverPairing::Revealing(offer, body, code));
+                }
+                return Err(error);
+            }
+        };
+        if response.status == 409 {
+            return Err(ObsidianError::PairingUsed);
+        }
+        if let Err(error) = response.body_for(&[204]) {
+            if transient_sync(error) {
+                *state = Some(ReceiverPairing::Revealing(offer, body, code));
+            }
+            return Err(error);
+        }
+        offer.accept_reveal(response.status, code)?;
+        *state = Some(ReceiverPairing::Offered(offer));
+        Ok(Some(code.formatted()))
     }
 }
 
 #[derive(uniffi::Object)]
 pub struct PairingScan {
     state: Mutex<Option<SenderPairing>>,
-    code: String,
 }
 
 enum SenderPairing {
     Scanned(Box<obsidian_sync::PairingScan>),
-    Confirmed(Box<obsidian_sync::PairingMailbox>),
-}
-
-#[uniffi::export]
-impl PairingScan {
-    pub fn verification_code(&self) -> String {
-        self.code.clone()
-    }
+    Confirmed(Box<obsidian_sync::PairingMailbox>, String),
 }
 
 #[uniffi::export]
@@ -191,10 +244,14 @@ pub fn sync_server_info(
 }
 
 #[uniffi::export]
-pub fn pairing_offer(server_url: String) -> Result<Arc<PairingOffer>, ObsidianError> {
-    let offer = obsidian_sync::PairingOffer::new(server_url, now_ms()?)?;
+pub fn pairing_offer(
+    server_url: String,
+    transport: Arc<dyn SyncTransport>,
+) -> Result<Arc<PairingOffer>, ObsidianError> {
+    validate_server_url(&server_url)?;
+    let info = fetch_server_info(&server_url, |request| send(transport.as_ref(), request))?;
+    let offer = obsidian_sync::PairingOffer::new(server_url, now_ms()?, &info)?;
     Ok(Arc::new(PairingOffer {
-        code: offer.code()?.formatted(),
         state: Mutex::new(Some(ReceiverPairing::Offered(offer))),
     }))
 }
@@ -241,23 +298,21 @@ fn verify_pairing(
 ) -> Result<VerifiedPairing, ObsidianError> {
     let state = {
         let mut state = offer.state.lock().map_err(|_| ObsidianError::Internal)?;
-        state.as_ref().ok_or(ObsidianError::PairingUsed)?;
-        check_code(confirmed_code, &offer.code)?;
+        let expected = match state.as_ref().ok_or(ObsidianError::PairingUsed)? {
+            ReceiverPairing::Offered(offer) => offer.code()?.formatted(),
+            ReceiverPairing::Revealing(_, _, _) => return Err(ObsidianError::InvalidInput),
+            ReceiverPairing::Pending(_, code) => code.clone(),
+        };
+        check_code(confirmed_code, &expected)?;
         state.take().ok_or(ObsidianError::PairingUsed)?
     };
     let pending = match state {
-        ReceiverPairing::Pending(pending) => pending,
+        ReceiverPairing::Pending(pending, _) => *pending,
+        ReceiverPairing::Revealing(_, _, _) => return Err(ObsidianError::InvalidInput),
         ReceiverPairing::Offered(session) => {
             let code = session.code()?;
             let read = session.read(code, now_ms()?)?;
-            let request = SyncRequest {
-                method: SyncMethod::Get,
-                url: read.url,
-                body: Vec::new(),
-                proof: None,
-                mailbox_read_secret: Some(SecretBytes::from(read.secret.to_vec())),
-            };
-            let response = send(transport, request);
+            let response = send(transport, pairing_bearer(read, SyncMethod::Get, Vec::new()));
             match response
                 .as_ref()
                 .map_err(|error| *error)
@@ -278,8 +333,9 @@ fn verify_pairing(
         Ok(entries) => entries,
         Err(error) => {
             if transient_sync(error) {
-                *offer.state.lock().map_err(|_| ObsidianError::Internal)? =
-                    Some(ReceiverPairing::Pending(pending));
+                *offer.state.lock().map_err(|_| ObsidianError::Internal)? = Some(
+                    ReceiverPairing::Pending(Box::new(pending), confirmed_code.to_owned()),
+                );
             }
             return Err(error);
         }
@@ -288,7 +344,10 @@ fn verify_pairing(
     if let Err(error) = pairing_snapshots(&mut bootstrap, transport) {
         if transient_sync(error) || error == ObsidianError::SyncHeadMoved {
             *offer.state.lock().map_err(|_| ObsidianError::Internal)? =
-                Some(ReceiverPairing::Pending(bootstrap.into_pending()));
+                Some(ReceiverPairing::Pending(
+                    Box::new(bootstrap.into_pending()),
+                    confirmed_code.to_owned(),
+                ));
         }
         return Err(error);
     }
@@ -465,14 +524,55 @@ impl ObsidianStore {
         })
     }
 
-    pub fn pairing_scan(&self, qr: SecretBytes) -> Result<Arc<PairingScan>, ObsidianError> {
-        self.with(|session| {
+    pub fn pairing_scan(
+        &self,
+        qr: SecretBytes,
+        transport: Arc<dyn SyncTransport>,
+    ) -> Result<Arc<PairingScan>, ObsidianError> {
+        self.with_released_write(|session| {
             let client = Client::open(&session.store)?;
-            let scan = obsidian_sync::PairingScan::new(&client, qr.bytes(), now_ms()?)?;
+            let (server, _) = client
+                .state()
+                .server_pin()
+                .ok_or(ObsidianError::NotAllowed)?;
+            let info = fetch_server_info(server, |request| {
+                self.send_sync(transport.as_ref(), request)
+            })?;
+            let mut scan = obsidian_sync::PairingScan::new(&client, qr.bytes(), now_ms()?, &info)?;
+            let request = scan.challenge(&client, &session.store, stamp()?)?;
+            let response = self.send_sync(transport.as_ref(), (&request).into())?;
+            scan.accept_challenge(response.body_for(&[200, 201])?, now_ms()?)?;
             Ok(Arc::new(PairingScan {
-                code: scan.code()?.formatted(),
                 state: Mutex::new(Some(SenderPairing::Scanned(Box::new(scan)))),
             }))
+        })
+    }
+
+    pub fn pairing_scan_code(
+        &self,
+        scan: Arc<PairingScan>,
+        transport: Arc<dyn SyncTransport>,
+    ) -> Result<Option<String>, ObsidianError> {
+        self.with_released_write(|session| {
+            let client = Client::open(&session.store)?;
+            let mut state = scan.state.lock().map_err(|_| ObsidianError::Internal)?;
+            let Some(SenderPairing::Scanned(scanned)) = state.as_mut() else {
+                return Err(ObsidianError::PairingUsed);
+            };
+            if let Ok(code) = scanned.code() {
+                return Ok(Some(code.formatted()));
+            }
+            let request = scanned.reveal_read(&client, &session.store, now_ms()?, stamp()?)?;
+            let response = self.send_sync(transport.as_ref(), (&request).into())?;
+            if response.status == 404 {
+                return Ok(None);
+            }
+            let body = response.body_for(&[200])?;
+            if let Err(error) = scanned.accept_reveal(body, now_ms()?) {
+                *state = None;
+                return Err(error.into());
+            }
+            Ok(Some(scanned.code()?.formatted()))
         })
     }
 
@@ -483,23 +583,25 @@ impl ObsidianStore {
         credential: Credential,
         transport: Arc<dyn SyncTransport>,
     ) -> Result<(), ObsidianError> {
-        check_code(&confirmed_code, &scan.code)?;
         self.with_released_write(|session| {
             let store = &mut session.store;
             let mut client = Client::open(store)?;
-            let state = scan
-                .state
-                .lock()
-                .map_err(|_| ObsidianError::Internal)?
-                .take()
-                .ok_or(ObsidianError::PairingUsed)?;
+            let state = {
+                let mut state = scan.state.lock().map_err(|_| ObsidianError::Internal)?;
+                let expected = match state.as_ref().ok_or(ObsidianError::PairingUsed)? {
+                    SenderPairing::Scanned(scan) => scan.code()?.formatted(),
+                    SenderPairing::Confirmed(_, code) => code.clone(),
+                };
+                check_code(&confirmed_code, &expected)?;
+                state.take().ok_or(ObsidianError::PairingUsed)?
+            };
             let mailbox = match state {
-                SenderPairing::Confirmed(mut mailbox) => {
+                SenderPairing::Confirmed(mut mailbox, _) => {
                     if let Err(error) = mailbox.refresh_request(&client, store, now_ms()?, stamp()?)
                     {
                         if error != obsidian_sync::SyncError::Expired {
                             *scan.state.lock().map_err(|_| ObsidianError::Internal)? =
-                                Some(SenderPairing::Confirmed(mailbox));
+                                Some(SenderPairing::Confirmed(mailbox, confirmed_code.clone()));
                         }
                         return Err(ObsidianError::from(error));
                     }
@@ -568,7 +670,7 @@ impl ObsidianStore {
                 Err(error) => {
                     if transient_sync(error) || error == ObsidianError::Locked {
                         *scan.state.lock().map_err(|_| ObsidianError::Internal)? =
-                            Some(SenderPairing::Confirmed(mailbox));
+                            Some(SenderPairing::Confirmed(mailbox, confirmed_code.clone()));
                     }
                     Err(ObsidianError::PairingIncomplete)
                 }
@@ -774,6 +876,20 @@ fn transient_sync(error: ObsidianError) -> bool {
     )
 }
 
+fn pairing_bearer(
+    read: obsidian_sync::PairingRead<'_>,
+    method: SyncMethod,
+    body: Vec<u8>,
+) -> SyncRequest {
+    SyncRequest {
+        method,
+        url: read.url,
+        body,
+        proof: None,
+        mailbox_read_secret: Some(SecretBytes::from(read.secret.to_vec())),
+    }
+}
+
 fn fetch_server_info(
     server_url: &str,
     send_request: impl FnOnce(SyncRequest) -> Result<SyncResponse, ObsidianError>,
@@ -828,7 +944,8 @@ fn stamp() -> Result<RequestStamp, ObsidianError> {
 #[test]
 fn pairing_retries_registry_without_consuming_the_mailbox_again() {
     use obsidian_sync::{
-        HeadRef, MailboxReadResponse, PairingPayload, PairingQr, RequestProof, SealedPairingPayload,
+        HeadRef, MailboxReadResponse, PairingPayload, PairingQr, RequestProof,
+        SealedPairingPayload, ServerInfo, ServerLimits, SignupMode,
     };
     use zeroize::Zeroizing;
 
@@ -844,8 +961,33 @@ fn pairing_retries_registry_without_consuming_the_mailbox_again() {
     }
 
     const SYNC_SERVER: &str = "https://sync.example/obsidian";
-    let offer = pairing_offer(SYNC_SERVER.to_owned()).unwrap();
-    let code = offer.verification_code().unwrap();
+    let server_info = ServerInfo {
+        pairing_commit_reveal: true,
+        versions: vec![WIRE_VERSION],
+        signup_mode: SignupMode::Open,
+        receipt_key: obsidian_crypto::SigningKey::generate()
+            .unwrap()
+            .verifying_key(),
+        limits: ServerLimits::default(),
+    };
+    let now = now_ms().unwrap();
+    let mut session =
+        obsidian_sync::PairingOffer::new(SYNC_SERVER.to_owned(), now, &server_info).unwrap();
+    let approver = obsidian_crypto::SigningKey::generate()
+        .unwrap()
+        .verifying_key()
+        .to_bytes();
+    let challenge = MailboxReadResponse {
+        blob: [[7; 32], approver].concat(),
+    }
+    .to_cbor()
+    .unwrap();
+    let (_, _, code) = session.reveal(&challenge, now).unwrap();
+    session.accept_reveal(204, code).unwrap();
+    let offer = PairingOffer {
+        state: Mutex::new(Some(ReceiverPairing::Offered(session))),
+    };
+    let code = code.formatted();
     let qr = PairingQr::from_cbor(offer.qr().unwrap().bytes()).unwrap();
     let payload = PairingPayload::new(
         Zeroizing::new([0x44; 32]),

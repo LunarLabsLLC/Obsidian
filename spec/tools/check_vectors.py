@@ -9,6 +9,7 @@ from pathlib import Path
 SPEC = Path(__file__).resolve().parents[1] / "vectors"
 VECTORS = SPEC / "vault"
 SYNC_VECTORS = SPEC / "sync"
+PAIRING_VERSION = 3
 ACCOUNT_VECTORS = SPEC / "account"
 
 
@@ -801,13 +802,17 @@ def check_sync_pairing():
     vectors = load_sync("pairing.json")
     expect("sync pairing: transcript_label", vectors["transcript_label"], "obsidian/v1/pairing-transcript")
     expect("sync pairing: info", vectors["info"], "obsidian/v1/pairing-blob")
+    nonce_new = unhex(vectors["nonce_new_hex"])
+    nonce_approver = unhex(vectors["nonce_approver_hex"])
+    commit = sha256(b"obsidian/v1/pairing-commit" + nonce_new)
     for slot_name in ("qr", "offline_qr"):
         qr = vectors[slot_name]
         label = f"sync pairing: {slot_name}"
         read_secret = unhex(qr["read_secret_hex"])
         expect(f"{label}: read_secret_hash", sha256(read_secret), unhex(qr["read_secret_hash_hex"]))
         qr_cbor = encode({
-            "v": qr["v"],
+            "v": PAIRING_VERSION,
+            "commit": commit,
             "expiry": qr["expiry"],
             "server": qr["server"],
             "dek_pub": unhex(qr["dek_pub_hex"]),
@@ -819,11 +824,12 @@ def check_sync_pairing():
         canonical(f"{label}: canonical", qr_cbor)
         transcript = sha256(b"obsidian/v1/pairing-transcript" + qr_cbor)
         expect(f"{label}: transcript", transcript, unhex(qr["transcript_hash_hex"]))
-        code = int.from_bytes(transcript[:4], "big") % 1_000_000
+        code_hash = sha256(b"obsidian/v1/pairing-transcript" + qr_cbor + nonce_new + nonce_approver)
+        code = int.from_bytes(code_hash[:4], "big") % 1_000_000
         expect(f"{label}: code u32", code, qr["verification_code_u32"])
         expect(f"{label}: code formatted", f"{code // 1000:03d} {code % 1000:03d}", qr["verification_code"])
         aad = encode({
-            "v": qr["v"],
+            "v": PAIRING_VERSION,
             "server": qr["server"],
             "dek_pub": unhex(qr["dek_pub_hex"]),
             "dsk_pub": unhex(qr["dsk_pub_hex"]),
@@ -833,7 +839,7 @@ def check_sync_pairing():
         expect(f"{label}: aad", aad, unhex(qr["aad_hex"]))
     payload = vectors["payload"]
     payload_cbor = encode({
-        "v": payload["v"],
+        "v": PAIRING_VERSION,
         "epoch": payload["epoch"],
         "vaults": [
             {"seq": vault["seq"], "hash": unhex(vault["hash_hex"]), "vault": unhex(vault["vault_hex"])}
@@ -852,7 +858,7 @@ def check_sync_pairing():
     fields = decode(sealed)
     expect("sync pairing: sealed fields", sorted(fields), ["ct", "enc", "pairing_id", "suite", "v"])
     expect("sync pairing: sealed header", (fields["v"], fields["suite"], fields["pairing_id"]),
-           (1, 1, unhex(vectors["qr"]["pairing_id_hex"])))
+           (PAIRING_VERSION, 1, unhex(vectors["qr"]["pairing_id_hex"])))
     expect("sync pairing: sealed lengths", (len(fields["enc"]), len(fields["ct"])), (32, len(payload_cbor) + 16))
     for failure in vectors["failures"]:
         name = f"sync pairing failure: {failure['name']}"
@@ -892,6 +898,8 @@ def rebuild_api_message(kind, fields):
             "receipt_key": unhex(fields["receipt_key_hex"]),
             "signup_mode": fields["signup_mode"],
         }
+        if fields.get("pairing_commit_reveal"):
+            obj["pairing_commit_reveal"] = True
         return encode(obj)
     if kind == "account_create_request":
         obj = {"v": fields["v"], "entries": [unhex(item) for item in fields["entries_hex"]]}
