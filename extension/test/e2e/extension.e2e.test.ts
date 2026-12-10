@@ -1365,6 +1365,31 @@ for (const name of browsers) {
       await page.close();
     });
 
+    test("stopping the background worker keeps a login waiting on a page that does not navigate", async () => {
+      if (!driver.stopWorker) return;
+      await lockNow();
+      const page = await driver.open(url("new.example", "/stay"));
+      await driver.stopWorker();
+      await page.typeInto("#u", "stay@new.example");
+      await page.typeInto("#p", "e2e-Stay-pw-30!");
+      await page.click("#go");
+      const text = () =>
+        page
+          .frame("save-prompt.html", 2000)
+          .then((frame) => title(frame))
+          .catch(() => "");
+      expect(await until(text, (shown) => shown === "Unlock to save this login", 20000)).toBe("Unlock to save this login");
+      await driver.stopWorker();
+      expect(await until(text, (shown) => shown === "Unlock to save this login", 20000)).toBe("Unlock to save this login");
+      await unlock(page);
+      expect(await until(text, (shown) => shown === "Update saved password?", 20000)).toBe("Update saved password?");
+      const prompt = await page.frame("save-prompt.html");
+      const shown = await prompt.evaluate<string>("document.body.innerText");
+      expect(shown).toContain("new.example");
+      expect(shown).not.toContain("e2e-Stay-pw-30!");
+      await page.close();
+    });
+
     test("a saved login without a password still gets a save prompt, and unlock works with it waiting", async () => {
       const unlocked = await submitLogin("sso.example", SSO.username, "e2e-Sso-pw-14!");
       expect(await title(unlocked.prompt)).toBe("Save this login?");

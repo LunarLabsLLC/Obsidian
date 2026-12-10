@@ -339,6 +339,12 @@ function capture(inputs: Iterable<HTMLInputElement>): void {
   void send({ kind: "page:submitted", username, password: password.value, pasted: Boolean(pasted) });
 }
 
+function reoffer(): void {
+  if (!prompt) return;
+  lastSubmitted = "";
+  capture(document.querySelectorAll("input"));
+}
+
 function showPrompt(token: string): void {
   if (window !== top || prompt?.token === token) return;
   closePrompt();
@@ -500,6 +506,7 @@ function start(): void {
         if (token) showPrompt(token);
       });
     else if (message.kind === "prompt:close") closePrompt();
+    else if (message.kind === "prompt:reoffer") reoffer();
     else if (message.kind === "prompt:shown") reply(promptShown(message.token));
     else if (message.kind === "frame:height") resize(message.token, message.height);
   });

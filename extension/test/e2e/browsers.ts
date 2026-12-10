@@ -59,6 +59,7 @@ export interface Driver {
   base: string;
   open(url: string): Promise<Tab>;
   extension(page: string): Promise<Tab>;
+  stopWorker?(): Promise<void>;
   close(): Promise<void>;
 }
 
@@ -316,6 +317,13 @@ export async function chromiumDriver(dir: string, extension: string): Promise<Dr
       const tab = await bounded(context.newPage(), "new page");
       await bounded(tab.goto(`${base}/${page}`), `goto ${page}`);
       return pwTab(tab);
+    },
+    async stopWorker() {
+      const page = context.pages()[0] ?? (await context.newPage());
+      const session = await context.newCDPSession(page);
+      await session.send("ServiceWorker.enable");
+      await session.send("ServiceWorker.stopAllWorkers");
+      await session.detach();
     },
     close: () => bounded(context.close(), "close browser").catch(() => undefined),
   };
