@@ -28,6 +28,9 @@ pub enum Format {
     ProtonPassZip,
     ProtonPassJson,
     ProtonPassCsv,
+    ChromiumCsv,
+    FirefoxCsv,
+    ApplePasswordsCsv,
     GenericCsv,
     ObsidianExport,
 }
@@ -36,6 +39,8 @@ pub enum Format {
 pub enum Source {
     Bitwarden,
     Proton,
+    Browser,
+    Apple,
     Csv,
     Obsidian,
 }
@@ -59,6 +64,8 @@ impl Format {
             | Self::ProtonAuthenticatorEncryptedJson
             | Self::ProtonPassZip
             | Self::ProtonPassJson => Source::Proton,
+            Self::ChromiumCsv | Self::FirefoxCsv => Source::Browser,
+            Self::ApplePasswordsCsv => Source::Apple,
             Self::BitwardenCsv
             | Self::BitwardenAuthenticatorCsv
             | Self::ProtonPassCsv
@@ -79,6 +86,9 @@ impl Format {
             Self::ProtonPassZip => "Proton Pass ZIP",
             Self::ProtonPassJson => "Proton Pass JSON",
             Self::ProtonPassCsv => "Proton Pass CSV",
+            Self::ChromiumCsv => "Chrome or Edge CSV",
+            Self::FirefoxCsv => "Firefox CSV",
+            Self::ApplePasswordsCsv => "Apple Passwords CSV",
             Self::GenericCsv => "CSV",
             Self::ObsidianExport => "Obsidian encrypted export",
         }

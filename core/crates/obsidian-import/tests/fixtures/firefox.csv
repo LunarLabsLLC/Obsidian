@@ -1,0 +1,3 @@
+"url","username","password","httpRealm","formActionOrigin","guid","timeCreated","timeLastUsed","timePasswordChanged"
+"https://example.com","alice@example.com","synthetic-firefox-1","","https://example.com","{00000000-0000-4000-8000-000000000001}","1700000000000","1700000000000","1700000000000"
+"https://intranet.example.com","admin","synthetic-firefox-2","Intranet","","{00000000-0000-4000-8000-000000000002}","1700000000000","0","1700000000000"

@@ -1,0 +1,5 @@
+name,url,username,password,note
+Example,https://example.com/login,alice@example.com,synthetic-chromium-1,
+Shop,https://shop.example.com/,alice,synthetic-chromium-2,"two
+lines"
+,https://untitled.example.com/,frank,synthetic-chromium-3,

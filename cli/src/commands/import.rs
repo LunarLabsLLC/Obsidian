@@ -162,6 +162,8 @@ fn check_format(wanted: SourceFormat, found: Format) -> Result<(), CliError> {
         SourceFormat::Auto => true,
         SourceFormat::Bitwarden => found.source() == Source::Bitwarden,
         SourceFormat::Proton => found.source() == Source::Proton,
+        SourceFormat::Browser => found.source() == Source::Browser,
+        SourceFormat::Apple => found.source() == Source::Apple,
         SourceFormat::Csv => found.source() == Source::Csv,
         SourceFormat::Obsidian => found.source() == Source::Obsidian,
     };

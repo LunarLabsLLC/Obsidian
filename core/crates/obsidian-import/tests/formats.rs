@@ -507,6 +507,132 @@ fn generic_csv_maps_known_headers_and_reports_the_rest() {
 }
 
 #[test]
+fn chromium_csv() {
+    let import = parse(&fixture("chromium.csv"), None).unwrap();
+    assert_eq!(import.format, Format::ChromiumCsv);
+    assert_eq!(import.format.name(), "Chrome or Edge CSV");
+    assert_eq!(
+        summary(&import),
+        [
+            ("login", "Example", "alice@example.com"),
+            ("login", "Shop", "alice"),
+            ("login", "frank", "frank"),
+        ]
+    );
+    assert_eq!(
+        text(&import.items[0], "url"),
+        Some("https://example.com/login")
+    );
+    assert_eq!(kind(&import.items[0], "password"), Some(FieldKind::Hidden));
+    assert_eq!(text(&import.items[1], "note"), Some("two\nlines"));
+    assert!(import.ignored_columns.is_empty());
+    assert!(import.skipped.is_empty());
+
+    let without_notes = b"name,url,username,password\nSite,https://example.com,pat,pw\n";
+    let edge = parse(without_notes, None).unwrap();
+    assert_eq!(edge.format, Format::ChromiumCsv);
+    assert_eq!(edge.items.len(), 1);
+}
+
+#[test]
+fn firefox_csv() {
+    let import = parse(&fixture("firefox.csv"), None).unwrap();
+    assert_eq!(import.format, Format::FirefoxCsv);
+    assert_eq!(
+        summary(&import),
+        [
+            ("login", "https://example.com", "alice@example.com"),
+            ("login", "https://intranet.example.com", "admin"),
+        ]
+    );
+    assert_eq!(text(&import.items[0], "url"), Some("https://example.com"));
+    assert_eq!(kind(&import.items[1], "password"), Some(FieldKind::Hidden));
+    assert!(import.ignored_columns.is_empty());
+}
+
+#[test]
+fn apple_passwords_csv() {
+    let import = parse(&fixture("apple-passwords.csv"), None).unwrap();
+    assert_eq!(import.format, Format::ApplePasswordsCsv);
+    assert_eq!(
+        summary(&import),
+        [
+            ("login", "example.com", "alice@example.com"),
+            ("login", "Shop", "alice"),
+            ("note", "Recovery codes", ""),
+        ]
+    );
+    let otp = otp(&import.items[0]);
+    assert_eq!(otp.secret().expose(), RFC);
+    assert_eq!(otp.account(), "alice@example.com");
+    assert_eq!(otp.issuer(), Some("example.com"));
+    assert_eq!(text(&import.items[1], "note"), Some("a note\nsecond line"));
+    assert_eq!(
+        text(&import.items[2], "note"),
+        Some("synthetic recovery text")
+    );
+    assert!(import.ignored_columns.is_empty());
+    assert!(import.skipped.is_empty());
+
+    let safari = b"Title,Url,Username,Password,Notes,OTPAuth\nSite,https://example.com,pat,pw,,\n";
+    let import = parse(safari, None).unwrap();
+    assert_eq!(import.format, Format::ApplePasswordsCsv);
+    assert_eq!(summary(&import), [("login", "Site", "pat")]);
+}
+
+#[test]
+fn a_browser_csv_with_unknown_columns_falls_back_to_the_generic_reader() {
+    let extra =
+        b"name,url,username,password,note,extra column\nSite,https://example.com,pat,pw,,x\n";
+    let import = parse(extra, None).unwrap();
+    assert_eq!(import.format, Format::GenericCsv);
+    assert_eq!(import.ignored_columns, ["extra column"]);
+}
+
+#[test]
+fn every_fixture_round_trips_through_an_obsidian_export() {
+    let mut names = std::fs::read_dir(format!("{}/tests/fixtures", env!("CARGO_MANIFEST_DIR")))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect::<Vec<_>>();
+    names.sort();
+    let mut checked = 0;
+    for name in &names {
+        let Ok(import) = parse(&fixture(name), Some(PASSWORD)) else {
+            continue;
+        };
+        let tags: Vec<String> = Vec::new();
+        let vaults = [obsidian_import::ExportVault {
+            name: "Corpus",
+            items: import
+                .items
+                .iter()
+                .map(|imported| obsidian_import::ExportItem {
+                    item: &imported.item,
+                    folder: imported.folder.as_deref(),
+                    tags: &tags,
+                })
+                .collect(),
+        }];
+        let file = obsidian_import::export(&vaults, "corpus round trip password", 0).unwrap();
+        let back = parse(&file, Some(b"corpus round trip password")).unwrap();
+        assert_eq!(back.format, Format::ObsidianExport, "{name}");
+        assert_eq!(back.items.len(), import.items.len(), "{name}");
+        for (before, after) in import.items.iter().zip(&back.items) {
+            assert_eq!(
+                before.item.to_cbor().unwrap().as_slice(),
+                after.item.to_cbor().unwrap().as_slice(),
+                "{name}"
+            );
+            assert_eq!(after.folder, before.folder, "{name}");
+            assert_eq!(after.vault.as_deref(), Some("Corpus"), "{name}");
+        }
+        checked += 1;
+    }
+    assert_eq!(checked, names.len() - 2);
+}
+
+#[test]
 fn a_zip_bomb_is_cut_off_at_the_data_limit() {
     let mut buffer = std::io::Cursor::new(Vec::new());
     let mut writer = zip::ZipWriter::new(&mut buffer);
