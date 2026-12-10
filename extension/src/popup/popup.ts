@@ -10,6 +10,7 @@ import type {
   PopupState,
 } from "../shared/messages.ts";
 import { DEFAULT_GENERATOR } from "../shared/messages.ts";
+import { CHOICE_NOTICE_TAIL, DIFFERENT_FROM_EACH_LOGIN, PASSWORD_USED_ON } from "../shared/notice.ts";
 import { isIpAddress, parseSiteUrl } from "../shared/site/site.ts";
 import { announce, confirmButton, dialog, flash, h, icon, mark, menu, roving, setSecret, strength, tile } from "../shared/ui/ui.ts";
 import { SECRET_KEY_LEAD, SECRET_KEY_TEXT, type UnlockResult, WRONG_PASSWORD_TEXT } from "../shared/unlock.ts";
@@ -203,6 +204,13 @@ function notice(response: ListResponse): HTMLElement | null {
       { class: "banner status--info popup__notice", role: "status" },
       icon("status.info"),
       h("span", null, h("strong", { text: shown.title }), " is already saved. Nothing was changed."),
+    );
+  if (shown?.kind === "update-choice")
+    return h(
+      "div",
+      { class: "banner status--info popup__notice", role: "status" },
+      icon("status.info"),
+      h("span", null, PASSWORD_USED_ON, h("strong", { class: "ident", text: shown.host }), DIFFERENT_FROM_EACH_LOGIN, CHOICE_NOTICE_TAIL),
     );
   if (shown?.kind === "update")
     return h(

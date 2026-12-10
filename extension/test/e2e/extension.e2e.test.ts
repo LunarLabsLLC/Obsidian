@@ -1173,6 +1173,52 @@ for (const name of browsers) {
       await again.close();
     });
 
+    async function unlockFromPopupWith(page: Tab): Promise<{ text: string; strong: string[]; classes: string; role: string }> {
+      const popup = await driver.extension("popup.html");
+      await popup.waitForSelector("#pw");
+      await page.front();
+      await popup.typeInto("#pw", PASSWORD);
+      await popup.press("Enter");
+      await popup.waitForSelector(".popup__notice", 20000);
+      const notice = {
+        text: await popup.evaluate<string>("document.querySelector('.popup__notice').textContent"),
+        strong: await popup.evaluate<string[]>(
+          "[...document.querySelectorAll('.popup__notice strong')].map((el) => el.className + ':' + el.textContent)",
+        ),
+        classes: await popup.evaluate<string>("document.querySelector('.popup__notice').className"),
+        role: await popup.evaluate<string>("document.querySelector('.popup__notice').getAttribute('role')"),
+      };
+      await popup.close();
+      return notice;
+    }
+
+    test("unlocking with a changed password and several saved logins names the site, not a login", async () => {
+      await lockNow();
+      const waiting = await submitLogin("team.example", TEAM[1].username, "e2e-Team-waiting-21!");
+      expect(await title(waiting.prompt)).toBe("Unlock to save this login");
+      const notice = await unlockFromPopupWith(waiting.page);
+      expect(notice.classes).toBe("banner status--info popup__notice");
+      expect(notice.role).toBe("status");
+      expect(notice.strong).toEqual(["ident:team.example"]);
+      expect(notice.text).toBe(
+        "The password you just used on team.example is different from each saved login. Nothing was changed. The page now asks which one to update.",
+      );
+      await waiting.page.close();
+    });
+
+    test("unlocking with a changed password and one saved login still names that login", async () => {
+      await lockNow();
+      const waiting = await submitLogin("mail.example", MAIL.username, "e2e-Mail-waiting-22!");
+      expect(await title(waiting.prompt)).toBe("Unlock to save this login");
+      const notice = await unlockFromPopupWith(waiting.page);
+      expect(notice.classes).toBe("banner status--info popup__notice");
+      expect(notice.role).toBe("status");
+      expect(notice.text).toBe(
+        "Example Mail is already saved with a different password. Nothing was changed. The page now asks whether to update it.",
+      );
+      await waiting.page.close();
+    });
+
     test("going back to the login page shows the waiting prompt again, never an empty frame", async () => {
       const { page, prompt } = await submitLogin("sso.example", "back@sso.example", "e2e-Back-pw-20!");
       expect(await title(prompt)).toBe("Save this login?");
