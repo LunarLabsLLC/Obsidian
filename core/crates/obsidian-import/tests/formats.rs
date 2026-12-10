@@ -688,7 +688,6 @@ fn every_fixture_round_trips_through_an_obsidian_export() {
         let Ok(import) = parse(&fixture(name), Some(PASSWORD)) else {
             continue;
         };
-        let tags: Vec<String> = Vec::new();
         let vaults = [obsidian_import::ExportVault {
             name: "Corpus",
             items: import
@@ -697,7 +696,7 @@ fn every_fixture_round_trips_through_an_obsidian_export() {
                 .map(|imported| obsidian_import::ExportItem {
                     item: &imported.item,
                     folder: imported.folder.as_deref(),
-                    tags: &tags,
+                    tags: &imported.tags,
                 })
                 .collect(),
         }];
@@ -712,6 +711,7 @@ fn every_fixture_round_trips_through_an_obsidian_export() {
                 "{name}"
             );
             assert_eq!(after.folder, before.folder, "{name}");
+            assert_eq!(after.tags, before.tags, "{name}");
             assert_eq!(after.vault.as_deref(), Some("Corpus"), "{name}");
         }
         checked += 1;
@@ -880,4 +880,85 @@ fn proton_pass_keeps_custom_sections_and_identity_extras() {
         Some("Key details")
     );
     assert!(ssh.warnings.is_empty());
+}
+
+#[test]
+fn onepassword_1pux() {
+    let import = parse(&fixture("1password.1pux"), None).unwrap();
+    assert_eq!(import.format, Format::OnePuxZip);
+    assert_eq!(
+        summary(&import),
+        [
+            ("login", "Example", "alice@example.com"),
+            ("note", "Recovery codes", ""),
+            ("card", "Debit", ""),
+            ("identity", "Alice Example", "alice@example.com"),
+            ("ssh-key", "Build key", ""),
+            ("password", "Spare password", ""),
+            ("custom", "Mystery", ""),
+        ]
+    );
+    assert_eq!(
+        reasons(&import),
+        [(Some("Retired login"), SkipReason::InTrash)]
+    );
+    let items = &import.items;
+    let login = &items[0];
+    assert_eq!(login.vault.as_deref(), Some("Private"));
+    assert_eq!(login.tags, ["Work", "Shared logins"]);
+    let code = OtpUri::parse(text(login, "one-time password").unwrap()).unwrap();
+    assert_eq!(code.secret().expose(), RFC);
+    assert_eq!(code.account(), "Example");
+    assert_eq!(kind(login, "one-time password"), Some(FieldKind::Totp));
+    assert_eq!(kind(login, "password"), Some(FieldKind::Hidden));
+    assert_eq!(kind(login, "form-token"), Some(FieldKind::Hidden));
+    assert_eq!(text(login, "note"), Some("account note\nsecond line"));
+    assert_eq!(
+        login
+            .item
+            .fields()
+            .iter()
+            .filter(|field| field.name() == "url")
+            .count(),
+        2
+    );
+    assert_eq!(
+        login.item.field("recovery key").unwrap().section(),
+        Some("Extras")
+    );
+    assert_eq!(kind(login, "support"), Some(FieldKind::Url));
+    assert!(login.item.field("empty").is_none());
+    assert_eq!(
+        login.warnings,
+        [
+            Warning::NotCarried(Lost::Attachments),
+            Warning::NotCarried(Lost::PasswordHistory),
+            Warning::NotCarried(Lost::Favourite),
+        ]
+    );
+    let card = &items[2];
+    assert_eq!(card.vault.as_deref(), Some("Shared"));
+    assert_eq!(kind(card, "number"), Some(FieldKind::Hidden));
+    assert_eq!(kind(card, "verification number"), Some(FieldKind::Hidden));
+    assert_eq!(text(card, "expiry date"), Some("2030-01"));
+    assert_eq!(text(card, "type"), Some("visa"));
+    let identity = &items[3];
+    assert_eq!(text(identity, "birth date"), Some("2000-02-29"));
+    assert_eq!(kind(identity, "birth date"), Some(FieldKind::Date));
+    assert_eq!(
+        text(identity, "address"),
+        Some("2 Example Road\n00001 Sampleville\nCA\nus")
+    );
+    assert_eq!(kind(identity, "default phone"), Some(FieldKind::Phone));
+    assert_eq!(text(identity, "email provider"), Some("Example Mail"));
+    assert_eq!(
+        identity.item.field("address").unwrap().section(),
+        Some("Address")
+    );
+    let ssh = &items[4];
+    assert_eq!(kind(ssh, "private key"), Some(FieldKind::Hidden));
+    assert_eq!(text(ssh, "fingerprint"), Some("SHA256:synthetic"));
+    assert_eq!(text(&items[5], "password"), Some("spare-pass-phrase"));
+    assert_eq!(text(&items[6], "code"), Some("ABC-123"));
+    assert!(import.ignored_columns.is_empty());
 }

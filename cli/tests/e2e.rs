@@ -2042,6 +2042,58 @@ fn a_lastpass_or_dashlane_import_names_its_format_and_lands_every_row() {
 }
 
 #[test]
+fn a_1password_1pux_import_names_its_format_and_lands_every_vault() {
+    let home = Home::new();
+    home.init();
+    let export = fixture("1password.1pux");
+    let report = home.json(
+        &[
+            "--password-stdin",
+            "import",
+            &export,
+            "--format",
+            "1password",
+        ],
+        &format!("{PASSWORD}\n"),
+    );
+    assert_eq!(report["format"], "1Password 1PUX");
+    assert_eq!(report["imported"], 7);
+    assert_eq!(report["skipped"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        report["by_type"],
+        serde_json::json!({
+            "card": 1,
+            "custom": 1,
+            "identity": 1,
+            "login": 1,
+            "note": 1,
+            "password": 1,
+            "ssh-key": 1
+        })
+    );
+    let vaults: Vec<&str> = report["vaults"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|vault| vault["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(vaults, ["Private", "Shared"]);
+    assert_eq!(titles(&home).len(), 7);
+    let wrong = home.run(
+        &[
+            "--password-stdin",
+            "import",
+            &export,
+            "--format",
+            "lastpass",
+        ],
+        &format!("{PASSWORD}\n"),
+    );
+    assert!(!wrong.status.success());
+    assert!(String::from_utf8_lossy(&wrong.stderr).contains("1Password 1PUX"));
+}
+
+#[test]
 fn a_browser_or_apple_csv_import_names_its_format_and_lands_every_row() {
     let home = Home::new();
     home.init();
