@@ -45,6 +45,14 @@ impl Paths {
         SecretKeyStore::platform(&self.staged_dir(), obsidian_keystore::wanted())
     }
 
+    pub fn rotation_dir(&self) -> PathBuf {
+        self.data.join("secret-key-rotation")
+    }
+
+    pub fn rotating_secret_keys(&self) -> SecretKeyStore {
+        SecretKeyStore::platform(&self.rotation_dir(), obsidian_keystore::wanted())
+    }
+
     pub fn socket(&self) -> PathBuf {
         self.runtime.join("agent.sock")
     }

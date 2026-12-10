@@ -6,13 +6,12 @@ use obsidian_vault::{
     VaultStore, sign_in_identity_device,
 };
 use serde_json::json;
-use zeroize::Zeroizing;
 
 use super::Reply;
 use super::init::{kit, read_secret_key};
 use crate::error::CliError;
 use crate::net::auth::{self, PROFILE};
-use crate::paths::{Paths, write_private};
+use crate::paths::{Paths, private_dir};
 
 fn unlock(paths: &Paths, credential: AccountCredential<'_>) -> Result<VaultStore, VaultError> {
     VaultStore::unlock(&paths.store(), Unlock::Account(credential))
@@ -115,11 +114,6 @@ pub fn change_password(paths: &Paths, current: &str, new: &str) -> Result<Reply,
     ))
 }
 
-fn staged_secret_key(path: &std::path::Path, account: AccountId) -> Option<SecretKey> {
-    let text = Zeroizing::new(std::fs::read_to_string(path).ok()?);
-    SecretKey::parse(text.trim(), account).ok()
-}
-
 pub fn rotate_secret_key(
     paths: &Paths,
     password: &str,
@@ -137,8 +131,10 @@ pub fn rotate_secret_key(
     super::init::require_terminal_or_kit_file(kit_file, json)?;
     let current = read_secret_key(paths)?;
     let account = VaultStore::account_id(&paths.store())?.ok_or(CliError::NotInitialised)?;
-    let staged = paths.secret_key().with_extension("new");
-    let staged_key = staged_secret_key(&staged, account)
+    let rotating = paths.rotating_secret_keys();
+    let staged_key = rotating
+        .load()
+        .and_then(|(text, _)| SecretKey::parse(text.trim(), account).ok())
         .filter(|staged| staged.encode(account) != current.encode(account));
     let resumed = staged_key.is_some();
     let new = match staged_key {
@@ -157,17 +153,16 @@ pub fn rotate_secret_key(
     let synced = match unlock(paths, current) {
         Ok(mut store) => {
             if !resumed {
-                let mut file = Zeroizing::new(encoded.as_bytes().to_vec());
-                file.push(b'\n');
-                let _ = std::fs::remove_file(&staged);
-                write_private(&staged, &file)?;
+                private_dir(&paths.rotation_dir())?;
+                rotating.save(&encoded)?;
             }
             let linked = store.linked_server().is_some();
             match change(&mut store, account, current, next) {
                 Ok(synced) => synced,
                 Err(error) => {
                     if !linked && !resumed {
-                        let _ = std::fs::remove_file(&staged);
+                        let _ = rotating.forget();
+                        let _ = std::fs::remove_dir(paths.rotation_dir());
                     }
                     return Err(error);
                 }
@@ -183,7 +178,8 @@ pub fn rotate_secret_key(
         Err(error) => return Err(error.into()),
     };
     paths.secret_keys().save(&encoded)?;
-    std::fs::remove_file(&staged)?;
+    rotating.forget()?;
+    let _ = std::fs::remove_dir(paths.rotation_dir());
     let done = match synced.reason() {
         Some(reason) => {
             format!("Replaced the Secret Key, but the sync after it failed: {reason}; {SYNC_LATER}")

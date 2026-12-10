@@ -3,12 +3,23 @@ use std::io::Write;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 
-use obsidian_import::{ExportItem, ExportVault};
+use obsidian_import::{ExportItem, ExportVault, ImportError, MAX_DATA_LEN, MAX_ITEMS};
 use obsidian_vault::{PasswordStrength, VaultKind, VaultStore, password_strength};
 use serde_json::json;
 
 use super::{Reply, Secrets, count, unix_now, vault};
 use crate::error::CliError;
+
+fn refused(error: ImportError) -> CliError {
+    let limit = match error {
+        ImportError::TooManyItems => format!("{MAX_ITEMS} items"),
+        ImportError::TooLarge => format!("{} MiB of item data", MAX_DATA_LEN / (1 << 20)),
+        other => return other.into(),
+    };
+    CliError::Invalid(format!(
+        "an export file holds at most {limit}, so that an import can read it back; export one vault at a time with --vault"
+    ))
+}
 
 pub fn export(
     store: &VaultStore,
@@ -64,7 +75,7 @@ pub fn export(
         });
     }
     let items: usize = exported.iter().map(|vault| vault.items.len()).sum();
-    let bytes = obsidian_import::export(&exported, &password, unix_now())?;
+    let bytes = obsidian_import::export(&exported, &password, unix_now()).map_err(refused)?;
     let mut file = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
