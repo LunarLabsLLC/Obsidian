@@ -14,10 +14,10 @@ pub struct NewAccount<'a> {
 pub async fn insert<'e>(
     db: impl Executor<'e, Database = Any>,
     account: &NewAccount<'_>,
-) -> Result<(), sqlx::Error> {
+) -> Result<bool, sqlx::Error> {
     sqlx::query(
         "INSERT INTO accounts (id, opaque_record, stretching_profile, server_slot, recovery_slot, email, created_at) \
-         VALUES ($1, $2, $3, $4, $5, $6, $7)",
+         VALUES ($1, $2, $3, $4, $5, $6, $7) ON CONFLICT (id) DO NOTHING",
     )
     .bind(account.id.0.to_vec())
     .bind(account.opaque_record.to_vec())
@@ -28,7 +28,7 @@ pub async fn insert<'e>(
     .bind(account.created_at)
     .execute(db)
     .await
-    .map(drop)
+    .map(|done| done.rows_affected() > 0)
 }
 
 pub async fn login_record<'e>(
@@ -39,31 +39,6 @@ pub async fn login_record<'e>(
         .bind(id.0.to_vec())
         .fetch_optional(db)
         .await
-}
-
-pub async fn taken<'e>(
-    db: impl Executor<'e, Database = Any>,
-    id: AccountId,
-    email: Option<&str>,
-) -> Result<bool, sqlx::Error> {
-    let count: i64 =
-        sqlx::query_scalar("SELECT COUNT(*) FROM accounts WHERE id = $1 OR email = $2")
-            .bind(id.0.to_vec())
-            .bind(email.map(str::to_owned))
-            .fetch_one(db)
-            .await?;
-    Ok(count > 0)
-}
-
-pub async fn by_email<'e>(
-    db: impl Executor<'e, Database = Any>,
-    email: &str,
-) -> Result<Option<AccountId>, sqlx::Error> {
-    let id: Option<Vec<u8>> = sqlx::query_scalar("SELECT id FROM accounts WHERE email = $1")
-        .bind(email.to_owned())
-        .fetch_optional(db)
-        .await?;
-    Ok(id.and_then(|id| id.try_into().ok()).map(AccountId))
 }
 
 pub async fn email<'e>(

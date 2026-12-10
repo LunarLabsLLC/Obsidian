@@ -1,4 +1,4 @@
-import { api, errorText } from '../api';
+import { api, errorText, groupAccountId } from '../api';
 import { announce, openDialog } from '../kit/overlay';
 
 export function unsyncedLine(pending: number | null) {
@@ -13,15 +13,24 @@ export function unsyncedLine(pending: number | null) {
 export async function confirmSignOut(onSignedOut: () => void) {
   const pending = await api.unsyncedChanges().catch(() => null);
   const unsynced = unsyncedLine(pending);
+  const account = await api
+    .status()
+    .then(status => status.account)
+    .catch(() => null);
   openDialog({
     title: 'Sign out of this device?',
     body: () => (
       <div className="stack stack--8">
         <p>Your vault and your Secret Key are removed from this device.</p>
         {unsynced && <p>{unsynced}</p>}
+        {account && (
+          <p className="c-secondary">
+            Account ID <span className="t-code">{groupAccountId(account).join(' ')}</span>
+          </p>
+        )}
         <p className="c-secondary">
-          Signing in here again needs your email, your master password and the Secret Key from your recovery kit. Your
-          account and your other devices are not affected.
+          Signing in here again needs your Account ID and Secret Key from your recovery kit, and your master password.
+          Your account and your other devices are not affected.
         </p>
       </div>
     ),

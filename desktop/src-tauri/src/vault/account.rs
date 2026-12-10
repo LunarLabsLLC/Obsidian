@@ -21,6 +21,7 @@ pub struct Profile {
 pub struct Status {
     pub exists: bool,
     pub unlocked: bool,
+    pub account: Option<String>,
     pub email: Option<String>,
     pub server: Option<String>,
     pub protection: &'static str,
@@ -67,6 +68,7 @@ impl Session {
         Status {
             exists: self.store_path().exists(),
             unlocked: self.is_unlocked(),
+            account: self.account().ok().map(|account| hex(account.0)),
             email: profile.email,
             server: profile.server,
             protection: match self.secret_keys().location() {
@@ -111,9 +113,9 @@ impl Session {
                 "a vault already exists on this device".to_owned(),
             ));
         }
-        if server.is_some() != email.is_some() {
+        if email.is_some() && server.is_none() {
             return Err(AppError::Invalid(
-                "enter both a server address and an email, or neither".to_owned(),
+                "a contact email needs a server address".to_owned(),
             ));
         }
         MASTER_PASSWORD_POLICY
@@ -186,11 +188,11 @@ impl Session {
         };
         self.with(|open| {
             open.store.mark_recovery_key_displayed()?;
-            let (Some(server), Some(email), false) = (&server, &email, local) else {
+            let (Some(server), false) = (&server, local) else {
                 return Ok(());
             };
             let secret_key = parse_secret_key(&secret_key, self.account()?, false)?;
-            self.link(open, server, email, &password, &secret_key)
+            self.link(open, server, email.as_deref(), &password, &secret_key)
         })?;
         self.kit.lock().map_err(|_| AppError::Locked)?.take();
         Ok(())
@@ -207,7 +209,12 @@ impl Session {
         self.forget_device()
     }
 
-    pub fn connect_server(&self, server: &str, email: &str, password: &str) -> AppResult<()> {
+    pub fn connect_server(
+        &self,
+        server: &str,
+        email: Option<&str>,
+        password: &str,
+    ) -> AppResult<()> {
         if self.profile().server.is_some() {
             return Err(AppError::Invalid(
                 "this vault is already connected to a server".to_owned(),
@@ -248,7 +255,7 @@ impl Session {
         &self,
         open: &mut Open,
         server: &str,
-        email: &str,
+        email: Option<&str>,
         password: &str,
         secret_key: &SecretKey,
     ) -> AppResult<()> {
@@ -266,7 +273,7 @@ impl Session {
             credential,
         )?;
         self.save_profile(&Profile {
-            email: Some(email),
+            email,
             server: Some(server),
         })
     }
@@ -274,9 +281,14 @@ impl Session {
     pub fn kit_text(&self) -> AppResult<Zeroizing<String>> {
         let kit = self.kit.lock().map_err(|_| AppError::Locked)?;
         let kit = kit.as_ref().ok_or(AppError::Locked)?;
+        let contact = kit
+            .email
+            .as_deref()
+            .map(|email| format!("Contact email  {email}\n"))
+            .unwrap_or_default();
         Ok(Zeroizing::new(format!(
-            "Obsidian recovery kit\n\nAccount       {}\nServer        {}\nSecret Key    {}\nRecovery Key  {}\n\n{}\n",
-            kit.email.as_deref().unwrap_or(&kit.account),
+            "Obsidian recovery kit\n\nAccount ID     {}\nServer         {}\n{contact}Secret Key     {}\nRecovery Key   {}\n\n{}\n",
+            kit.account,
             kit.server.as_deref().unwrap_or("this device only"),
             kit.secret_key.as_str(),
             kit.recovery_key.as_str(),
@@ -504,6 +516,31 @@ mod tests {
         let status = session.status();
         assert_eq!((status.server, status.email), (None, None));
         assert!(session.is_unlocked());
+    }
+
+    #[test]
+    fn a_server_account_needs_no_email_and_an_email_needs_a_server() {
+        let scratch = Scratch::new("email-optional");
+        let session = &scratch.session;
+        assert!(matches!(
+            session.create_account(PASSWORD, None, Some("mara.demo@example.com")),
+            Err(AppError::Invalid(_))
+        ));
+        let kit = session
+            .create_account(PASSWORD, Some("https://vault.example.org"), None)
+            .unwrap();
+        assert_eq!(kit.email, None);
+        assert_eq!(
+            session.status().account.as_deref(),
+            Some(kit.account.as_str())
+        );
+        let text = session.kit_text().unwrap();
+        let text = text.as_str();
+        assert!(
+            text.contains(&format!("Account ID     {}", kit.account)),
+            "{text}"
+        );
+        assert!(!text.contains("Contact email"), "{text}");
     }
 
     #[test]

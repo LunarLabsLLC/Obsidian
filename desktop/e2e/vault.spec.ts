@@ -1,5 +1,5 @@
 import { expect, type Page, test } from '@playwright/test';
-import { installFakeBackend, MASTER_PASSWORD } from './fake-backend';
+import { FAKE_KIT, installFakeBackend, MASTER_PASSWORD } from './fake-backend';
 
 const SECRET = 'Tidal-Gravel-Orbit-52';
 
@@ -13,7 +13,7 @@ const calls = (page: Page, cmd: string) =>
   );
 
 test('unlock, add a login, copy its password and lock', async ({ page }) => {
-  await page.addInitScript(installFakeBackend, { password: MASTER_PASSWORD });
+  await page.addInitScript(installFakeBackend, { password: MASTER_PASSWORD, ...FAKE_KIT });
   await page.goto('/');
 
   await expect(page.getByRole('heading', { name: 'Unlock Obsidian' })).toBeVisible();

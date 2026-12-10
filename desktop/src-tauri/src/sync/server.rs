@@ -1,5 +1,4 @@
 use obsidian_account::SecretKey;
-use obsidian_cli::error::CliError;
 use obsidian_cli::net::auth::{self, PROFILE, Registration};
 use obsidian_cli::net::http::{Http, refusal};
 use obsidian_sync::auth::normalize_email;
@@ -43,6 +42,11 @@ fn email(raw: &str) -> AppResult<String> {
     normalize_email(raw).ok_or_else(|| AppError::Invalid(format!("{raw} is not an email address")))
 }
 
+fn account_id(raw: &str) -> AppResult<obsidian_account::AccountId> {
+    obsidian_account::AccountId::parse(raw)
+        .ok_or_else(|| AppError::Invalid(obsidian_account::ACCOUNT_ID_REFUSED.to_owned()))
+}
+
 fn now_ms() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -76,19 +80,19 @@ pub fn signup(
     live: Live<'_>,
     account_id: obsidian_account::AccountId,
     url: &str,
-    email_address: &str,
+    email_address: Option<&str>,
     credential: AccountCredential<'_>,
-) -> AppResult<(String, String)> {
+) -> AppResult<(String, Option<String>)> {
     let http = Http::new(url)?;
-    let email = email(email_address)?;
+    let email = email_address.map(email).transpose()?;
     let (root_key, epoch) = store.account_root_key(credential)?;
     let recovery = store.recovery_target().ok_or_else(|| {
         AppError::Invalid("this vault has no recovery key; it cannot be linked".to_owned())
     })?;
-    let registered = auth::register(
+    auth::register(
         &http,
         &Registration {
-            email: &email,
+            email: email.as_deref(),
             account: account_id,
             epoch,
             root_key: &root_key,
@@ -103,13 +107,7 @@ pub fn signup(
         account_id,
         credential.secret_key,
         credential.password,
-    )
-    .map_err(|error| match (registered, error) {
-        (false, CliError::WrongCredentials) => {
-            AppError::Invalid("that email or account is already registered there".to_owned())
-        }
-        (_, error) => error.into(),
-    })?;
+    )?;
     live.check()?;
     let mut session = SyncSession::new(LiveTransport::new(&http, live));
     let info = ServerInfo::from_cbor(&expect_ok(http.get("/v1/info")?)?).map_err(sync_error)?;
@@ -224,7 +222,7 @@ impl Session {
     pub fn sign_in(
         &self,
         url: &str,
-        email_address: &str,
+        account: &str,
         password: &str,
         typed_key: &str,
     ) -> AppResult<()> {
@@ -234,11 +232,7 @@ impl Session {
             ));
         }
         let http = Http::new(url)?;
-        let email = email(email_address)?;
-        let account = auth::lookup(&http, &email).map_err(|error| match error {
-            CliError::Unreachable(why) => AppError::Unreachable(why),
-            _ => AppError::Refused,
-        })?;
+        let account = account_id(account)?;
         let secret_key: SecretKey = parse_secret_key(typed_key, account, true)?;
         let login = auth::login(&http, account, &secret_key, password)?;
         let root_key = login.root_key()?;
@@ -295,7 +289,7 @@ impl Session {
             .and_then(|store| {
                 self.keep_secret_key(&secret_key.encode(account))?;
                 self.save_profile(&Profile {
-                    email: Some(email.clone()),
+                    email: None,
                     server: Some(http.server.clone()),
                 })?;
                 Ok(store)
@@ -527,11 +521,13 @@ mod tests {
             .unwrap()
             .port();
         let device = Scratch::new("unreachable");
+        let account = obsidian_account::AccountId(obsidian_crypto::random_bytes::<16>().unwrap());
+        let secret_key = obsidian_account::SecretKey::generate().unwrap();
         let result = device.session.sign_in(
             &format!("http://127.0.0.1:{port}"),
-            "demo@example.com",
+            &crate::vault::hex(account.0),
             PASSWORD,
-            "",
+            &secret_key.encode(account),
         );
         assert!(
             matches!(result, Err(crate::error::AppError::Unreachable(_))),
@@ -574,7 +570,7 @@ mod tests {
         assert_eq!(
             second.session.sign_in(
                 &server.url,
-                &email,
+                &kit.account,
                 "a wrong password entirely",
                 &kit.secret_key
             ),
@@ -582,7 +578,7 @@ mod tests {
         );
         second
             .session
-            .sign_in(&server.url, &email, PASSWORD, &kit.secret_key)
+            .sign_in(&server.url, &kit.account, PASSWORD, &kit.secret_key)
             .unwrap();
         let titles: Vec<String> = second
             .session
@@ -615,12 +611,12 @@ mod tests {
         session.confirm_kit(false).unwrap();
         add_login(session, "Example Travel");
         assert_eq!(
-            session.connect_server(&server.url, &email, "a wrong password entirely"),
+            session.connect_server(&server.url, Some(&email), "a wrong password entirely"),
             Err(crate::error::AppError::WrongPassword)
         );
         assert_eq!(session.status().server, None);
         session
-            .connect_server(&server.url, &email, PASSWORD)
+            .connect_server(&server.url, Some(&email), PASSWORD)
             .unwrap();
         assert_eq!(
             session.status().server.as_deref(),

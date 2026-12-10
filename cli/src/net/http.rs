@@ -141,7 +141,7 @@ pub fn refusal(response: &HttpResponse) -> CliError {
         .unwrap_or_default();
     let why = match code.as_str() {
         "unauthorized" => return CliError::WrongCredentials,
-        "conflict" => "that email or account is already registered there",
+        "conflict" => "the request conflicts with what the server already has",
         "signup-closed" => "it does not accept new accounts",
         "rate-limited" => "too many attempts; wait a minute and try again",
         "quota-exceeded" => "the account storage quota is used up",

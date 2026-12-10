@@ -50,7 +50,7 @@ impl std::fmt::Display for CliError {
             Self::Undelivered(why, _) => write!(formatter, "{why}"),
             Self::NotLinked => write!(
                 formatter,
-                "this vault is not linked to a server; run `obsidian server signup <url> --email <email>`"
+                "this vault is not linked to a server; run `obsidian server signup <url>`"
             ),
             Self::Vault(error) => write!(formatter, "{error}"),
             Self::Io(error) => write!(formatter, "{error}"),

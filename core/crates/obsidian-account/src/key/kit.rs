@@ -106,7 +106,7 @@ impl RecoveryKit {
                 .and_then(|field| field.strip_prefix('='))
                 .ok_or(RecoveryKitError::Malformed)
         };
-        let account = parse_account(field("account")?)?;
+        let account = AccountId::parse(field("account")?).ok_or(RecoveryKitError::Malformed)?;
         let server = field("server")?;
         let secret_key = SecretKey::parse(field("sk")?, account)?;
         let recovery_key = RecoveryKey::parse(field("rk")?)?;
@@ -119,15 +119,6 @@ impl RecoveryKit {
         }
         Ok(kit)
     }
-}
-
-fn parse_account(text: &str) -> Result<AccountId, RecoveryKitError> {
-    HEXLOWER
-        .decode(text.as_bytes())
-        .ok()
-        .and_then(|bytes| bytes.try_into().ok())
-        .map(AccountId)
-        .ok_or(RecoveryKitError::Malformed)
 }
 
 fn validate_server(server: &str) -> Result<(), RecoveryKitError> {

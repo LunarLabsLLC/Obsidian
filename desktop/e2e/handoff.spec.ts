@@ -1,5 +1,12 @@
 import { expect, type Page, test } from '@playwright/test';
-import { type FakeOptions, installFakeBackend, MASTER_PASSWORD } from './fake-backend';
+import {
+  ACCOUNT_ID,
+  FAKE_KIT,
+  type FakeOptions,
+  installFakeBackend,
+  MASTER_PASSWORD,
+  SECRET_KEY
+} from './fake-backend';
 
 const GOOD = 'tidal-gravel-orbit-ember-52';
 
@@ -12,8 +19,8 @@ const calls = (page: Page, cmd: string) =>
     cmd
   );
 
-async function start(page: Page, options: Omit<FakeOptions, 'password'>) {
-  await page.addInitScript(installFakeBackend, { password: MASTER_PASSWORD, ...options });
+async function start(page: Page, options: Omit<FakeOptions, 'password' | 'accountId' | 'secretKey'>) {
+  await page.addInitScript(installFakeBackend, { password: MASTER_PASSWORD, ...FAKE_KIT, ...options });
   await page.goto('/');
 }
 
@@ -21,24 +28,28 @@ test('sign-up shows every error, prints the kit, confirms going back and can sta
   await start(page, { exists: false, register: 'unreachable' });
   await expect(page.getByRole('heading', { name: 'Create your account' })).toBeVisible();
 
-  await page.getByRole('textbox', { name: 'Server address' }).fill('https://vault.example.org');
+  await page.getByRole('textbox', { name: 'Contact email (optional)' }).fill('mara.demo@example.com');
   await page.getByRole('textbox', { name: 'Master password', exact: true }).fill('short');
   await page.getByRole('textbox', { name: 'Repeat master password' }).fill('other');
   await page.getByRole('button', { name: 'Continue' }).click();
-  await expect(page.getByText('Enter both a server address and an email')).toBeVisible();
+  await expect(page.getByText('A contact email needs a server address. Add one, or clear the email.')).toBeVisible();
   await expect(page.getByText('Use at least 12 characters.')).toBeVisible();
   await expect(page.getByText('The two passwords are different.')).toBeVisible();
-  await expect(page.getByRole('textbox', { name: 'Email' })).toBeFocused();
+  await expect(page.getByRole('textbox', { name: 'Server address' })).toBeFocused();
 
   const account = async () => {
     await page.getByRole('textbox', { name: 'Server address' }).fill('https://vault.example.org');
-    await page.getByRole('textbox', { name: 'Email' }).fill('mara.demo@example.com');
+    await page.getByRole('textbox', { name: 'Contact email (optional)' }).fill('mara.demo@example.com');
     await page.getByRole('textbox', { name: 'Master password', exact: true }).fill(GOOD);
     await page.getByRole('textbox', { name: 'Repeat master password' }).fill(GOOD);
     await page.getByRole('button', { name: 'Continue' }).click();
     await expect(page.getByRole('heading', { name: 'Save your recovery kit' })).toBeVisible();
   };
   await account();
+  const sheet = page.getByRole('figure', { name: 'Recovery kit preview' });
+  await expect(sheet).toContainText('Account ID');
+  await expect(sheet.locator('.key--id')).toHaveText(ACCOUNT_ID);
+  await expect(sheet).toContainText('Contact email');
 
   await page.getByRole('button', { name: 'I saved it, continue' }).click();
   await expect(page.getByText('Save or print the kit before you continue.')).toBeVisible();
@@ -81,6 +92,10 @@ test('the lock screen drops the password-only notice and signs out linked accoun
   const dialog = page.getByRole('dialog', { name: 'Sign out of this device?' });
   await expect(dialog).toContainText('Your vault and your Secret Key are removed from this device.');
   await expect(dialog).toContainText('Unlock and sync first to keep them.');
+  await expect(dialog).toContainText('3f9a 1c0e 5b7d 42a8 961e 0c4d 7fb2 5a13');
+  await expect(dialog).toContainText(
+    'Signing in here again needs your Account ID and Secret Key from your recovery kit, and your master password.'
+  );
   await expect(dialog.getByRole('button', { name: 'Cancel' })).toBeFocused();
   await dialog.getByRole('button', { name: 'Sign out' }).click();
   await expect(page.getByRole('heading', { name: 'Sign in' })).toBeVisible();
@@ -103,7 +118,6 @@ test('a local vault connects to a server, then offers sign out with its unsynced
   await page.getByRole('menuitem', { name: 'Connect to a server' }).click();
   const dialog = page.getByRole('dialog', { name: 'Connect to a server' });
   await dialog.getByRole('textbox', { name: 'Server address' }).fill('https://vault.example.org');
-  await dialog.getByRole('textbox', { name: 'Email' }).fill('mara@example.com');
   await dialog.getByRole('textbox', { name: 'Master password' }).fill('not the password');
   await dialog.getByRole('button', { name: 'Connect' }).click();
   await expect(dialog).toContainText('That password did not unlock this vault.');
@@ -112,7 +126,7 @@ test('a local vault connects to a server, then offers sign out with its unsynced
   await expect(dialog).toHaveCount(0);
   expect((await calls(page, 'connect_server')).at(-1)?.args).toEqual({
     server: 'https://vault.example.org',
-    email: 'mara@example.com',
+    email: null,
     password: MASTER_PASSWORD
   });
 
@@ -189,4 +203,49 @@ test('item detail shows strength, opens the website, lists history and names the
   await expect(page.getByRole('menuitem', { name: /Copy username/ })).toHaveCount(0);
   await page.getByRole('menuitem', { name: 'Open website' }).click();
   expect((await calls(page, 'open_website')).at(-1)?.args).toEqual({ handle: 1, field: null });
+});
+
+test('sign-in refuses a short Account ID on step 1, then registers the device with the kit values', async ({
+  page
+}) => {
+  await start(page, { exists: false });
+  await page.getByRole('button', { name: 'I already have an account' }).click();
+  await expect(page.getByRole('heading', { name: 'Sign in' })).toBeVisible();
+
+  const id = page.getByRole('textbox', { name: 'Account ID' });
+  await page.getByRole('button', { name: 'Continue' }).click();
+  await expect(page.getByRole('textbox', { name: 'Server address' })).toBeFocused();
+  await page.getByRole('textbox', { name: 'Server address' }).fill('https://vault.example.org');
+  await id.fill('abc123');
+  await page.getByRole('button', { name: 'Continue' }).click();
+  await expect(
+    page.getByText('An Account ID has 32 characters. Copy it from the Account ID line of your recovery kit.')
+  ).toBeVisible();
+  await expect(id).toBeFocused();
+  await expect(page.getByRole('heading', { name: 'Sign in' })).toBeVisible();
+
+  await id.fill(`  ${ACCOUNT_ID.toUpperCase().replace(/(.{4})(?=.)/g, '$1-')}  `);
+  await expect(id).toHaveValue('3f9a 1c0e 5b7d 42a8 961e 0c4d 7fb2 5a13');
+  await expect(page.getByText('32 / 32')).toBeVisible();
+  await page.getByRole('button', { name: 'Continue' }).click();
+  await expect(page.getByRole('textbox', { name: 'Master password' })).toBeFocused();
+  await page.getByRole('textbox', { name: 'Master password' }).fill(MASTER_PASSWORD);
+  await page.getByRole('button', { name: 'Continue' }).click();
+
+  await expect(page.getByRole('heading', { name: 'Enter your Secret Key' })).toBeVisible();
+  await expect(page.getByText('Account ID 3f9a 1c0e 5b7d 42a8 961e 0c4d 7fb2 5a13')).toBeVisible();
+  const key = page.getByRole('textbox', { name: 'Secret Key' });
+  await key.fill('DEM0-N0TR-EA1K-EYEX-AMP1-E000-0000-0008');
+  await page.getByRole('button', { name: 'Register this device' }).click();
+  await expect(page.getByText('This Account ID and Secret Key do not belong together.')).toBeVisible();
+
+  await key.fill(SECRET_KEY);
+  await page.getByRole('button', { name: 'Register this device' }).click();
+  await expect(page.getByRole('heading', { name: 'This device is registered' })).toBeVisible();
+  expect((await calls(page, 'sign_in')).at(-1)?.args).toEqual({
+    server: 'https://vault.example.org',
+    account: ACCOUNT_ID,
+    password: MASTER_PASSWORD,
+    secretKey: `S1-${SECRET_KEY}`
+  });
 });

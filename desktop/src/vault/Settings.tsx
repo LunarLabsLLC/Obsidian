@@ -1,5 +1,5 @@
 import { type FormEvent, useState } from 'react';
-import { api, errorText, type Status as VaultStatus } from '../api';
+import { accountName, api, errorText, groupAccountId, serverHost, type Status as VaultStatus } from '../api';
 import { FieldError, RevealInput } from '../kit/controls';
 import { announce, openDialog } from '../kit/overlay';
 import { ThemePicker } from '../kit/theme';
@@ -167,10 +167,10 @@ export function Settings({
           <div className="setting">
             <Icon name={status.server ? 'state.synced' : 'device.laptop'} size={20} />
             <div className="setting__body">
-              <span className="setting__title">{status.email ?? 'This device only'}</span>
+              <span className="setting__title">{accountName(status) ?? 'This device only'}</span>
               <span className="setting__desc">
                 {status.server
-                  ? `${status.server.replace(/^https?:\/\//, '')} · ${syncLabel}`
+                  ? [status.email && serverHost(status.server), syncLabel].filter(Boolean).join(' · ')
                   : 'Items stay on this device and are not synced.'}
               </span>
             </div>
@@ -189,6 +189,28 @@ export function Settings({
               </button>
             )}
           </div>
+          {status.account && (
+            <div className="setting">
+              <Icon name="field.username" size={20} />
+              <div className="setting__body">
+                <span className="setting__title">Account ID</span>
+                <span className="setting__desc t-code">{groupAccountId(status.account).join(' ')}</span>
+                <span className="setting__desc">
+                  Needed with your master password and your Secret Key to sign in on another device.
+                </span>
+              </div>
+              <button
+                type="button"
+                className="btn"
+                onClick={async () => {
+                  await api.copyText(status.account ?? '');
+                  announce('Account ID copied');
+                }}
+              >
+                Copy
+              </button>
+            </div>
+          )}
           <h2 className="section-head">Import and export</h2>
           <div className="setting">
             <Icon name="action.import" size={20} />

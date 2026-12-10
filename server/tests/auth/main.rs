@@ -8,7 +8,7 @@ use std::time::Duration;
 use axum::http::{Method, StatusCode};
 use common::{
     Account, CLIENT_IP, TestServer, config, enrol, enrolment_request, log_in, now_secs, proof,
-    sign_up, sqlite_server, sqlite_url, start,
+    sign_up, sign_up_as, sign_up_with_email, sqlite_server, sqlite_url, start,
 };
 use obsidian_account::{
     AccountId, CredentialChange, CredentialSetup, DeviceKind, LoginClient, RegistrationClient,
@@ -231,6 +231,92 @@ async fn an_unknown_account_gets_the_same_login_responses_as_a_real_one() {
         (1.0 / 3.0..3.0).contains(&ratio),
         "median login start time ratio known/unknown was {ratio:.2}"
     );
+}
+
+async fn register_start_for(
+    server: &TestServer,
+    client_ip: &str,
+    email: Option<&str>,
+    account: Option<AccountId>,
+) -> common::Reply {
+    let (_, request) = CredentialSetup::with_new_secret_key(common::PASSWORD).unwrap();
+    server
+        .post(
+            "/v1/auth/opaque/register/start",
+            client_ip,
+            &RegisterStartRequest {
+                email: email.map(str::to_owned),
+                account: account.map(|id| ByteArray::new(id.0)),
+                request: ByteBuf::from(request),
+            },
+        )
+        .await
+}
+
+#[tokio::test]
+async fn register_start_answers_the_same_for_known_and_unknown_emails() {
+    let server = sqlite_server().await;
+    let known = sign_up_with_email(&server, CLIENT_IP, "owner@example.com").await;
+    let taken_id = register_start_for(&server, "198.51.102.1", None, Some(known.id)).await;
+    let free_id = register_start_for(
+        &server,
+        "198.51.103.1",
+        None,
+        Some(AccountId(random_bytes().unwrap())),
+    )
+    .await;
+    assert_eq!(taken_id.status, StatusCode::OK);
+    assert_eq!(free_id.status, StatusCode::OK);
+    assert_eq!(taken_id.body.len(), free_id.body.len());
+
+    let mut known_times = Vec::new();
+    let mut unknown_times = Vec::new();
+    for round in 0..15u8 {
+        let taken = register_start_for(
+            &server,
+            &format!("198.51.100.{round}"),
+            Some("owner@example.com"),
+            None,
+        )
+        .await;
+        let free = register_start_for(
+            &server,
+            &format!("198.51.101.{round}"),
+            Some(&format!("nobody-{round}@example.com")),
+            None,
+        )
+        .await;
+        assert_eq!(taken.status, StatusCode::OK);
+        assert_eq!(free.status, StatusCode::OK);
+        assert_eq!(taken.body.len(), free.body.len());
+        known_times.push(taken.elapsed);
+        unknown_times.push(free.elapsed);
+    }
+    let ratio = median(known_times).as_secs_f64() / median(unknown_times).as_secs_f64();
+    assert!(
+        (1.0 / 3.0..3.0).contains(&ratio),
+        "median register start time ratio known/unknown was {ratio:.2}"
+    );
+}
+
+#[tokio::test]
+async fn a_second_sign_up_with_an_unverified_email_is_not_blocked() {
+    let server = sqlite_server().await;
+    let first = sign_up_with_email(&server, CLIENT_IP, "shared@example.com").await;
+    let second = sign_up_with_email(&server, "203.0.113.7", "shared@example.com").await;
+    assert_ne!(first.id, second.id);
+    assert!(logs_in_with(&server, &first, common::PASSWORD).await);
+    assert!(logs_in_with(&server, &second, common::PASSWORD).await);
+}
+
+#[tokio::test]
+async fn a_sign_up_that_reuses_an_account_id_keeps_the_first_credential() {
+    let server = sqlite_server().await;
+    let first = sign_up(&server, CLIENT_IP).await;
+    let second = sign_up_as(&server, "203.0.113.8", Some(first.id)).await;
+    assert_eq!(second.id, first.id);
+    assert!(logs_in_with(&server, &first, common::PASSWORD).await);
+    assert!(!logs_in_with(&server, &second, common::PASSWORD).await);
 }
 
 #[tokio::test]

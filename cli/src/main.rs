@@ -101,7 +101,7 @@ fn run(cli: &Cli) -> Result<Reply, CliError> {
         Command::Generate { copy, kind } => commands::generate::generate(kind, *copy, cli.json),
         Command::Server(ServerCommand::Signin {
             url,
-            email,
+            account,
             kit_file,
         }) => {
             let password = master_password(cli)?;
@@ -109,18 +109,18 @@ fn run(cli: &Cli) -> Result<Reply, CliError> {
                 Some(kit_file) => kit_secret_key(kit_file)?,
                 None => prompt::secret("Secret Key: ", cli.password_stdin)?,
             };
-            commands::server::signin(&paths, url, email, &password, &secret_key)
+            commands::server::signin(&paths, url, account, &password, &secret_key)
         }
         Command::Server(ServerCommand::Recover {
             url,
-            email,
+            account,
             kit_file,
         }) => {
             let recovery = prompt::secret("Recovery Key: ", cli.password_stdin)?;
             commands::recovery::recover(
                 &paths,
                 url,
-                email,
+                account,
                 &recovery,
                 || new_password(cli),
                 kit_file.as_deref(),
@@ -131,7 +131,7 @@ fn run(cli: &Cli) -> Result<Reply, CliError> {
             initialised(&paths)?;
             lock_agent(&paths)?;
             let password = master_password(cli)?;
-            commands::server::signup(&paths, url, email, &password)
+            commands::server::signup(&paths, url, email.as_deref(), &password)
         }
         Command::Device(DeviceCommand::Add { url }) => {
             let password = master_password(cli)?;

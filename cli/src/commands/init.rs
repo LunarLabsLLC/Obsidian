@@ -109,7 +109,7 @@ pub fn kit(
     rerun: Option<&str>,
 ) -> Result<Reply, CliError> {
     let text = Zeroizing::new(format!(
-        "Obsidian recovery kit\n\nAccount       {}\nSecret Key    {secret_key}\nRecovery Key  {}\n\n{KIT_WARNING}\n",
+        "Obsidian recovery kit\n\nAccount ID    {}\nSecret Key    {secret_key}\nRecovery Key  {}\n\n{KIT_WARNING}\n",
         hex(account.0),
         recovery_key.unwrap_or(RECOVERY_KEY_UNCHANGED),
     ));

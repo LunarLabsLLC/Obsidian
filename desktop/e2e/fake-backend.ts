@@ -1,9 +1,18 @@
 export const MASTER_PASSWORD = ['lantern', 'quartz', 'meadow', 'otter', '41'].join('-');
 
+export const ACCOUNT_ID = '3f9a1c0e5b7d42a8961e0c4d7fb25a13';
+
+export const SECRET_KEY = 'DEM0-N0TR-EA1K-EYEX-AMP1-E000-0000-0007';
+
+export const FAKE_KIT = { accountId: ACCOUNT_ID, secretKey: SECRET_KEY };
+
 export interface FakeOptions {
   password: string;
+  accountId: string;
+  secretKey: string;
   exists?: boolean;
   server?: string | null;
+  account?: string | null;
   email?: string | null;
   protection?: 'password-only' | 'keystore';
   unlocked?: boolean;
@@ -14,6 +23,8 @@ export interface FakeOptions {
 
 export function installFakeBackend(options: FakeOptions) {
   const masterPassword = options.password;
+  const accountId = options.accountId;
+  const key = options.secretKey;
   type Field = { name: string; kind: string; value: string };
   type Item = {
     handle: number;
@@ -38,6 +49,7 @@ export function installFakeBackend(options: FakeOptions) {
   let exists = options.exists ?? true;
   let server = options.server ?? null;
   let email = options.email ?? null;
+  let account = options.account ?? (options.exists === false ? null : accountId);
   let pendingKit: { server: string | null; email: string | null } | null = null;
   let next = 1;
   for (const seed of options.items ?? []) {
@@ -86,6 +98,7 @@ export function installFakeBackend(options: FakeOptions) {
     status: () => ({
       exists,
       unlocked,
+      account,
       email,
       server,
       protection: options.protection ?? 'keystore',
@@ -94,10 +107,11 @@ export function installFakeBackend(options: FakeOptions) {
     create_account: args => {
       exists = true;
       unlocked = true;
+      account = accountId;
       pendingKit = { server: (args.server as string | null) ?? null, email: (args.email as string | null) ?? null };
       return {
-        account: 'demo',
-        secretKey: 'S1-DEM0-N0TR-EA1K-EYEX-AMP1-E000-0000-0007',
+        account: accountId,
+        secretKey: `S1-${key}`,
         recoveryKey: 'DEM0-REC0-VERY-KEY0-N0TR-EA1E-XAMP-1E00-0000-0000-0000-0000-0007',
         email: pendingKit.email,
         server: pendingKit.server
@@ -107,6 +121,7 @@ export function installFakeBackend(options: FakeOptions) {
     discard_account: () => {
       exists = false;
       unlocked = false;
+      account = null;
       pendingKit = null;
       return null;
     },
@@ -123,7 +138,26 @@ export function installFakeBackend(options: FakeOptions) {
     connect_server: args => {
       if (args.password !== masterPassword) return fail('wrong-password');
       server = String(args.server);
-      email = String(args.email);
+      email = (args.email as string | null) ?? null;
+      return null;
+    },
+    sign_in: args => {
+      const typed = String(args.account ?? '');
+      if (!/^[0-9a-f]{32}$/.test(typed)) {
+        return fail(
+          'invalid',
+          'that is not an Account ID; it has 32 characters, 0-9 and a-f, and is on the Account ID line of the recovery kit'
+        );
+      }
+      if (String(args.secretKey ?? '').replace(/^S1-/, '') !== key || typed !== accountId) {
+        return fail('bad-secret-key');
+      }
+      if (args.password !== masterPassword) return fail('refused');
+      exists = true;
+      unlocked = false;
+      account = typed;
+      server = String(args.server);
+      email = null;
       return null;
     },
     unsynced_changes: () => (unlocked ? (options.unsynced ?? 0) : null),
@@ -131,6 +165,7 @@ export function installFakeBackend(options: FakeOptions) {
       if (!server) return fail('invalid', 'this vault is kept on this device only');
       exists = false;
       unlocked = false;
+      account = null;
       server = null;
       email = null;
       items.length = 0;
