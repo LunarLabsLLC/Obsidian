@@ -4243,7 +4243,7 @@ mod tests {
     }
 
     #[test]
-    fn imported_outbox_budget_preserves_the_last_reopenable_batch() {
+    fn an_import_past_the_item_limit_preserves_the_last_reopenable_batch() {
         let fixture = fixture();
         let mut store = VaultStore::create(&fixture.path, password()).unwrap();
         let vault = store.personal_vault();
@@ -4254,7 +4254,7 @@ mod tests {
                 .map(|index| {
                     let issuer = "i".repeat(obsidian_otp::MAX_TEXT_LEN);
                     let account =
-                        format!("{index:04}{}", "a".repeat(obsidian_otp::MAX_TEXT_LEN - 4));
+                        format!("{index:05}{}", "a".repeat(obsidian_otp::MAX_TEXT_LEN - 5));
                     Record::new(
                         otp(&format!(
                             "otpauth://totp/{issuer}:{account}?secret={secret}"
@@ -4274,7 +4274,7 @@ mod tests {
         let head = store.vaults[&vault].head.hash();
         assert_eq!(
             store
-                .import_items(vault, batch(32, 9_900), None, &mut |_, _| {})
+                .import_items(vault, batch(32, 10_100), None, &mut |_, _| {})
                 .err(),
             Some(VaultError::TooLarge)
         );
@@ -4285,6 +4285,47 @@ mod tests {
         assert_eq!(store.vaults[&vault].head.hash(), head);
         assert_eq!(store.items(vault).unwrap().len(), 32);
         assert_eq!(store.outbox[&vault].items.len(), 32);
+    }
+
+    #[test]
+    fn a_large_import_on_a_synced_store_fits_the_outbox() {
+        let fixture = fixture();
+        let mut store = VaultStore::create(&fixture.path, password()).unwrap();
+        let vault = store.personal_vault();
+        synced(&mut store);
+        let logins = (0..4_000)
+            .map(|index| {
+                let mut item = obsidian_model::Item::new(
+                    obsidian_model::ItemKind::Login,
+                    &format!("Login {index:04}"),
+                )
+                .unwrap();
+                item.push(
+                    obsidian_model::Field::text(
+                        "Notes",
+                        obsidian_model::FieldKind::Multiline,
+                        &"n".repeat(2_500),
+                    )
+                    .unwrap(),
+                )
+                .unwrap();
+                Record::new(item, 1)
+            })
+            .collect();
+        let items = store
+            .import_items(vault, logins, None, &mut |_, _| {})
+            .unwrap();
+        assert_eq!(items.len(), 4_000);
+        assert_eq!(store.outbox[&vault].items.len(), 4_000);
+        assert!(store.outbox[&vault].items[&items[0]].base.is_none());
+        store
+            .edit_item(vault, items[0], RecordEdit::Tags(vec!["Local".to_owned()]))
+            .unwrap();
+        assert!(store.outbox[&vault].items[&items[0]].base.is_some());
+        drop(store);
+        let store = VaultStore::unlock(&fixture.path, password_unlock()).unwrap();
+        assert_eq!(store.items(vault).unwrap().len(), 4_000);
+        assert_eq!(store.outbox[&vault].items.len(), 4_000);
     }
 
     #[test]

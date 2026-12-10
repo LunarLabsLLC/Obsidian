@@ -34,6 +34,7 @@ export interface VaultInfo {
 
 export interface TabAddress {
   host: string | null;
+  scheme: string | null;
   port: string | null;
 }
 

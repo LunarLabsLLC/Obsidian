@@ -116,7 +116,8 @@ pub fn signup(
         account_id,
         credential.secret_key,
         credential.password,
-    )?;
+    )
+    .map_err(auth::registered_elsewhere)?;
     live.check()?;
     let mut session = SyncSession::new(LiveTransport::new(&http, live));
     let mut client = match pinned {

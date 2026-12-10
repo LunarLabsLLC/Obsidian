@@ -1061,6 +1061,44 @@ fn signed_in(server: &Server, account: &str, password: &str, secret_key: &str) -
     home
 }
 
+fn copied_vault(home: &Home) -> Home {
+    let copy = Home::new();
+    std::fs::create_dir_all(copy.data()).unwrap();
+    std::fs::set_permissions(copy.data(), std::fs::Permissions::from_mode(0o700)).unwrap();
+    for entry in std::fs::read_dir(home.data()).unwrap() {
+        let entry = entry.unwrap();
+        std::fs::copy(entry.path(), copy.data().join(entry.file_name())).unwrap();
+    }
+    copy
+}
+
+#[test]
+fn a_sign_up_for_an_account_id_held_with_other_credentials_names_the_cause() {
+    let server = Server::start(None);
+    let owner = Home::new();
+    let account = owner.init()["account"].as_str().unwrap().to_owned();
+    let squatter = copied_vault(&owner);
+    let rotated = squatter.rotated_secret_key(PASSWORD);
+    assert_eq!(rotated["account"], account.as_str());
+    owner.with_password(&["server", "signup", &server.url], "");
+    let refused = squatter.run(
+        &["--password-stdin", "server", "signup", &server.url],
+        &format!("{PASSWORD}\n"),
+    );
+    assert!(!refused.status.success());
+    let shown = String::from_utf8_lossy(&refused.stderr);
+    assert!(
+        shown.contains("already registered on this server with different credentials"),
+        "{shown}"
+    );
+    assert!(!shown.contains("wrong password or Secret Key"), "{shown}");
+    let still_owner = owner.json(
+        &["--password-stdin", "server", "status"],
+        &format!("{PASSWORD}\n"),
+    );
+    assert_eq!(still_owner["account"], account.as_str());
+}
+
 fn linked_pair(server: &Server) -> (Home, Home, String, String) {
     let a = Home::new();
     let kit = a.init();
@@ -2722,9 +2760,14 @@ fn stdout_json(output: &Output) -> serde_json::Value {
 }
 
 fn refused_with(output: &Output, reason: &str) {
-    assert!(!output.status.success());
     let shown = String::from_utf8_lossy(&output.stdout);
-    assert!(shown.contains(reason), "{shown}");
+    assert!(!output.status.success(), "{shown}");
+    assert!(
+        shown.contains(reason),
+        "{} {shown}{}",
+        output.status,
+        String::from_utf8_lossy(&output.stderr)
+    );
 }
 
 fn attach(home: &Home, file: &Path, env: &[(&str, &str)]) -> Output {
@@ -3263,7 +3306,7 @@ fn a_recovery_cut_off_after_the_credential_reset_resumes_with_the_staged_secret_
     let (a, r, old_secret_key, recovery_key, account) = held_recovery(&server);
     r.set_env("OBSIDIAN_TEST_FAIL_AFTER_CREDENTIAL_RESET", Some("1"));
     let cut_off = recover(&r, &server, &account, &recovery_key, NEW_PASSWORD);
-    assert!(!cut_off.status.success());
+    refused_with(&cut_off, "the new Secret Key is kept on this computer");
     let staged = staged_secret_key(&r);
     assert_eq!(mode(&staged), 0o600);
     let staged_text = std::fs::read_to_string(&staged).unwrap();
@@ -3302,7 +3345,7 @@ fn a_refused_credential_reset_leaves_no_staged_secret_key_and_the_old_credential
     let (a, r, old_secret_key, recovery_key, account) = held_recovery(&server);
     r.set_env("OBSIDIAN_TEST_REFUSE_CREDENTIAL_RESET", Some("1"));
     let refused = recover(&r, &server, &account, &recovery_key, NEW_PASSWORD);
-    assert!(!refused.status.success());
+    refused_with(&refused, "stopped for the test");
     assert!(!staged_secret_key(&r).exists());
     assert!(!r.data().join("vault.sqlite").exists());
     assert!(r.data().join("recovery-claim").exists());

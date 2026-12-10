@@ -657,7 +657,7 @@ select.input {
 
 .menu {
   min-width: 208px;
-  max-width: 320px;
+  max-width: min(320px, calc(100vw - var(--space-16)));
   max-height: min(520px, calc(100vh - 16px));
   padding: var(--space-4);
   overflow-y: auto;
@@ -682,7 +682,7 @@ select.input {
 .menu__item[aria-disabled="true"] > .icon { color: inherit; }
 .menu__item--danger,
 .menu__item--danger > .icon { color: var(--color-status-danger-fg); }
-.menu__text { display: flex; flex-direction: column; flex: 1; min-width: 0; }
+.menu__text { display: flex; flex-direction: column; flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .menu__hint { font: var(--type-label); font-weight: var(--font-weight-regular); color: var(--color-text-secondary); white-space: normal; }
 .menu__check { visibility: hidden; color: var(--color-text-primary); }
 .menu__item[aria-checked="true"] .menu__check { visibility: visible; }
