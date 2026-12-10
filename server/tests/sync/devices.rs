@@ -592,6 +592,33 @@ fn a_revocation_whose_place_another_device_took_is_dropped_and_redone() {
 }
 
 #[test]
+fn a_discarded_revocation_drops_the_device_from_the_reseal_list() {
+    let h = Harness::sqlite();
+    let (mut session, mut a, b, c) = three_devices(&h);
+    let revoked = c.store.device_id();
+    drop(
+        EpochRotation::prepare(
+            &a.client,
+            &mut a.store,
+            rotation(),
+            None,
+            Some(revoked),
+            stamp(),
+        )
+        .unwrap(),
+    );
+    assert_eq!(
+        a.store.reseal_plan().err(),
+        Some(VaultError::RevocationUnfinished)
+    );
+    a.store.discard_linked_epoch().unwrap();
+    assert!(a.store.active_devices().contains(&revoked));
+    assert!(a.store.reseal_plan().unwrap().is_none());
+    revoke(&mut session, &mut a, b.store.device_id());
+    assert!(a.store.reseal_plan().unwrap().is_some());
+}
+
+#[test]
 fn a_forged_entry_in_the_revocation_place_does_not_drop_it() {
     let h = Harness::sqlite();
     let (mut session, mut a, mut b, mut c) = three_devices(&h);
