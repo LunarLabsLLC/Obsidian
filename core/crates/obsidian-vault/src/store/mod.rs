@@ -1417,11 +1417,16 @@ impl VaultStore {
         self.confirm_pending_recovery_key()
     }
 
-    pub fn confirm_recovery_key_with(&mut self, password: Unlock<'_>) -> Result<(), VaultError> {
-        if !matches!(password, Unlock::Password(_) | Unlock::Account(_)) {
+    pub fn confirm_recovery_key_with(&mut self, credential: Unlock<'_>) -> Result<(), VaultError> {
+        let confirms = match credential {
+            Unlock::Password(_) | Unlock::Account(_) => true,
+            Unlock::RecoveryKey(_) => !self.has_master_password()? && !self.is_account_store()?,
+            Unlock::Device(_) => false,
+        };
+        if !confirms {
             return Err(VaultError::CredentialRequired);
         }
-        self.reauthenticate(password)?;
+        self.reauthenticate(credential)?;
         self.confirm_pending_recovery_key()
     }
 

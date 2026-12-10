@@ -1756,6 +1756,66 @@ mod tests {
     }
 
     #[test]
+    fn a_store_with_only_a_device_key_confirms_a_revocation_key_by_typing_it_back() {
+        let key = FixedKey::fixed();
+        let fixture = fixture();
+        let (mut store, recovery_key) = seeded(&fixture.path, Kind::Device, &key);
+        let paired = add_devices(&mut store, 2);
+        let first = store
+            .revoke_device(
+                paired[0],
+                Unlock::Device(&key),
+                rotation(Kind::Device, &key, &recovery_key),
+            )
+            .unwrap();
+        assert_eq!(
+            store.confirm_recovery_key(),
+            Err(VaultError::CredentialRequired)
+        );
+        assert_eq!(
+            store.confirm_recovery_key_with(Unlock::Device(&key)),
+            Err(VaultError::CredentialRequired)
+        );
+        assert!(
+            store
+                .confirm_recovery_key_with(Unlock::RecoveryKey(&recovery_key))
+                .is_err()
+        );
+        assert!(
+            store
+                .confirm_recovery_key_with(Unlock::RecoveryKey(&RecoveryKey::generate().unwrap()))
+                .is_err()
+        );
+        assert!(store.pending_recovery_key().unwrap().unwrap().encode() == first.encode());
+        assert!(!store.recovery_key_displayed());
+        store
+            .confirm_recovery_key_with(Unlock::RecoveryKey(&first))
+            .unwrap();
+        assert!(store.recovery_key_displayed());
+        assert!(store.pending_recovery_key().unwrap().is_none());
+
+        store
+            .set_master_password(PASSWORD, Argon2Profile::Constrained, Some(&key))
+            .unwrap();
+        let second = store
+            .revoke_device(
+                paired[1],
+                Unlock::Device(&key),
+                rotation(Kind::Both, &key, &first),
+            )
+            .unwrap();
+        assert_eq!(
+            store.confirm_recovery_key_with(Unlock::RecoveryKey(&second)),
+            Err(VaultError::CredentialRequired)
+        );
+        assert!(store.pending_recovery_key().unwrap().unwrap().encode() == second.encode());
+        store
+            .confirm_recovery_key_with(Unlock::Password(PASSWORD))
+            .unwrap();
+        assert!(store.pending_recovery_key().unwrap().is_none());
+    }
+
+    #[test]
     fn revoking_a_device_replaces_the_recovery_key_and_holds_it_until_confirmed() {
         let key = FixedKey::fixed();
         let fixture = fixture();
