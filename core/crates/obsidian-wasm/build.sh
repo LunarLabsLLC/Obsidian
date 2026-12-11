@@ -19,11 +19,12 @@ key=$(
 )
 echo "$module key=$key cache=${cache:-off} entries=$(ls -1 "$cache" 2>/dev/null | wc -l)" >&2
 
-if [ -n "$cache" ] && [ -f "$cache/$key/report" ]; then
+entry="${cache:+$cache/$key}"
+if [ -n "$entry" ] && [ -f "$entry/report" ] && [ -f "$entry/module/obsidian-${module}_bg.wasm" ]; then
   rm -rf "$out"
   mkdir -p "$(dirname "$out")"
-  cp -a "$cache/$key/module" "$out"
-  cat "$cache/$key/report"
+  cp -a "$entry/module" "$out"
+  cat "$entry/report"
   exit 0
 fi
 
@@ -41,9 +42,13 @@ if command -v brotli >/dev/null; then brotli=$(brotli -q 11 -c "$wasm" | wc -c);
 report="$module raw=$raw gzip9=$gzip brotli11=$brotli"
 echo "$report"
 
-if [ -n "$cache" ]; then
-  staged=$(mktemp -d "$cache/.staged.XXXXXX")
-  cp -a "$out" "$staged/module"
-  printf '%s\n' "$report" > "$staged/report"
-  mv -T "$staged" "$cache/$key" || rm -rf "$staged"
+if [ -n "$entry" ]; then
+  staged="$cache/.staged.$$.$module"
+  if ! reason=$({ mkdir "$staged" \
+    && cp -a "$out" "$staged/module" \
+    && printf '%s\n' "$report" > "$staged/report" \
+    && mv -T "$staged" "$entry"; } 2>&1); then
+    echo "wasm cache: store failed: ${reason:-unknown}" >&2
+    rm -rf "$staged" 2>/dev/null || true
+  fi
 fi

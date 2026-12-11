@@ -66,7 +66,7 @@ jobs:
       labels:
         - linux
     env:
-      CONTAINER_CACHES: "registry:/usr/local/cargo/registry target:/w/target wasm:/var/cache/obsidian-wasm"
+      CONTAINER_CACHES: "registry:/usr/local/cargo/registry target:/w/target"
       CONTAINER_TIMEOUT: "30m"
     steps:
       - uses: shipyard/checkout@v1
@@ -82,7 +82,7 @@ jobs:
       labels:
         - linux
     env:
-      CONTAINER_CACHES: "registry:/usr/local/cargo/registry target:/w/target wasm:/var/cache/obsidian-wasm"
+      CONTAINER_CACHES: "registry:/usr/local/cargo/registry target:/w/target"
       CONTAINER_TIMEOUT: "30m"
     steps:
       - uses: shipyard/checkout@v1
