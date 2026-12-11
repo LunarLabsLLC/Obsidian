@@ -1,5 +1,10 @@
+mod security;
 mod sync;
 
+pub use security::{
+    BreachFindingView, BreachHeader, BreachRequestView, SecurityCheck, SecurityEntryView,
+    SecurityFindingView, SecurityReportView,
+};
 pub use sync::{
     PairingOffer, PairingScan, SyncBreachSource, SyncMethod, SyncRequest, SyncResponse,
     SyncServerInfo, SyncSignupMode, SyncStatus, SyncTransport, SyncTransportError, VaultSyncStatus,

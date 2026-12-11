@@ -62,6 +62,8 @@ pub enum VaultError {
     Damaged,
     #[error("the vault store changed after the restore preview")]
     PreviewOutdated,
+    #[error("the security checks could not run")]
+    Security,
     #[error("this action needs a verified credential")]
     CredentialRequired,
     #[error(

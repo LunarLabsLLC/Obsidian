@@ -104,6 +104,28 @@ impl BreachSource {
             }
         }
     }
+
+    pub fn resolve(
+        pinned: Option<&Self>,
+        asked: Option<&str>,
+        default: &str,
+    ) -> Result<Option<String>, SyncError> {
+        let Some(pinned) = pinned else {
+            return Ok(Some(asked.unwrap_or(default).to_owned()));
+        };
+        if matches!(pinned, Self::Off) {
+            return Ok(None);
+        }
+        if let Some(asked) = asked
+            && asked.trim_end_matches('/') != pinned.as_str()
+        {
+            return Err(SyncError::InvalidField);
+        }
+        Ok(Some(match pinned {
+            Self::Mirror(mirror) => mirror.clone(),
+            _ => default.to_owned(),
+        }))
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

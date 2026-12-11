@@ -1118,3 +1118,46 @@ fn normalize_email_keeps_a_plain_address_and_refuses_a_display_name() {
         assert_eq!(normalize_email(refused), None, "accepted {refused}");
     }
 }
+
+#[test]
+fn a_pinned_breach_source_decides_which_source_the_client_may_query() {
+    let default = "https://default.example.com";
+    assert_eq!(
+        BreachSource::resolve(None, None, default).unwrap(),
+        Some(default.to_owned())
+    );
+    assert_eq!(
+        BreachSource::resolve(None, Some("https://asked.example.com"), default).unwrap(),
+        Some("https://asked.example.com".to_owned())
+    );
+    assert_eq!(
+        BreachSource::resolve(Some(&BreachSource::HaveIBeenPwned), None, default).unwrap(),
+        Some(default.to_owned())
+    );
+    let mirror = BreachSource::Mirror("https://mirror.example.com".to_owned());
+    assert_eq!(
+        BreachSource::resolve(Some(&mirror), None, default).unwrap(),
+        Some("https://mirror.example.com".to_owned())
+    );
+    assert_eq!(
+        BreachSource::resolve(Some(&mirror), Some("https://mirror.example.com/"), default).unwrap(),
+        Some("https://mirror.example.com".to_owned())
+    );
+    assert_eq!(
+        BreachSource::resolve(Some(&mirror), Some("https://elsewhere.example"), default).err(),
+        Some(SyncError::InvalidField)
+    );
+    assert_eq!(
+        BreachSource::resolve(Some(&BreachSource::Off), None, default).unwrap(),
+        None
+    );
+    assert_eq!(
+        BreachSource::resolve(
+            Some(&BreachSource::Off),
+            Some("https://elsewhere.example"),
+            default
+        )
+        .unwrap(),
+        None
+    );
+}

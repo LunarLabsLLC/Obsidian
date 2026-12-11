@@ -3904,6 +3904,67 @@ fn a_server_that_pins_the_breach_check_off_sends_nothing() {
     assert!(range.requests.lock().unwrap().is_empty());
 }
 
+#[test]
+fn a_dismissed_finding_is_hidden_until_the_item_password_changes() {
+    let home = Home::new();
+    home.init();
+    let shop = add_login(&home, "Shop", WEAK_PASSWORD);
+    let router = add_login(&home, "Router", SHARED_PASSWORD);
+    add_login(&home, "Television", SHARED_PASSWORD);
+    home.with_password(&["unlock"], "");
+
+    let before = home.json(&["security", "report"], "");
+    assert_eq!(ids(&before["weak"]), [shop.as_str()]);
+    assert_eq!(before["dismissed"], 0);
+
+    let dismissed = home.json(&["security", "dismiss", "Shop", "weak"], "");
+    assert_eq!(dismissed["dismissed"], "weak");
+    let after = home.json(&["security", "report"], "");
+    assert!(after["weak"].as_array().unwrap().is_empty());
+    assert_eq!(after["dismissed"], 1);
+    assert_eq!(after["checked"], 3);
+    assert!(
+        home.ok(&["security", "report"], "")
+            .contains("1 finding dismissed")
+    );
+
+    let range = range_server();
+    let breached = home.json(
+        &["security", "breaches", "--check", "--source", &range.url],
+        "",
+    );
+    assert_eq!(ids(&breached["breached"]), [shop.as_str()]);
+    home.json(&["security", "dismiss", "Shop", "breached"], "");
+    let hidden = home.json(
+        &["security", "breaches", "--check", "--source", &range.url],
+        "",
+    );
+    assert!(hidden["breached"].as_array().unwrap().is_empty());
+    assert_eq!(hidden["dismissed"], 1);
+
+    home.ok(&["item", "edit", &shop, "--password"], "qwerty123\n");
+    let changed = home.json(&["security", "report"], "");
+    assert_eq!(ids(&changed["weak"]), [shop.as_str()]);
+    assert_eq!(changed["dismissed"], 0);
+
+    home.json(&["security", "dismiss", "Router", "reused"], "");
+    let group_gone = home.json(&["security", "report"], "");
+    assert!(
+        group_gone["reused"].as_array().unwrap().is_empty(),
+        "a group of one is not a reuse finding"
+    );
+    assert_eq!(group_gone["dismissed"], 1);
+    let shown = home.json(&["security", "show", &router, "reused"], "");
+    assert_eq!(shown["shown"], "reused");
+    assert_eq!(
+        home.json(&["security", "report"], "")["reused"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+}
+
 fn on_path(name: &str) -> Option<PathBuf> {
     std::env::split_paths(&std::env::var_os("PATH")?)
         .map(|dir| dir.join(name))
