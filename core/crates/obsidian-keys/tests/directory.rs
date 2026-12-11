@@ -1,6 +1,6 @@
 mod support;
 
-use obsidian_crypto::CryptoError;
+use obsidian_crypto::{CryptoError, Suite};
 use obsidian_keys::{DirectoryEntry, IdentityKeys, KeyError, Pin, Trust};
 use support::Person;
 
@@ -14,7 +14,10 @@ fn first_use_pins_the_entry_and_the_same_entry_is_then_trusted() {
     let (pin, identity, trust) = Pin::trust_on_first_use(&reloaded(&bob.entry)).unwrap();
     assert_eq!(trust, Trust::FirstUse);
     assert!(!pin.out_of_band());
-    assert_eq!(identity.fingerprint(), bob.keys.public().fingerprint());
+    assert_eq!(
+        identity.fingerprint(),
+        bob.keys.public_at(Suite::Two.id()).fingerprint()
+    );
     let pin = Pin::from_cbor(&pin.to_cbor()).unwrap();
     let (again, _, trust) = pin.check(&[reloaded(&bob.entry)]).unwrap();
     assert_eq!(trust, Trust::Pinned);
@@ -32,12 +35,12 @@ fn a_rotated_key_with_a_continuity_signature_is_accepted_with_a_warning() {
     let (next, identity, trust) = pin.check(&[reloaded(&second)]).unwrap();
     assert_eq!(trust, Trust::Rotated);
     assert_eq!(next.seq(), 2);
-    assert_eq!(identity.keys(), &second_keys.public());
+    assert_eq!(identity.keys(), &second_keys.public_at(Suite::Two.id()));
     let (latest, identity, trust) = pin
         .check(&[reloaded(&bob.entry), reloaded(&second), reloaded(&third)])
         .unwrap();
     assert_eq!((trust, latest.seq()), (Trust::Rotated, 3));
-    assert_eq!(identity.keys(), &third_keys.public());
+    assert_eq!(identity.keys(), &third_keys.public_at(Suite::Two.id()));
     assert_eq!(
         pin.check(&[reloaded(&third)]).err(),
         Some(KeyError::KeyChanged)
@@ -62,7 +65,10 @@ fn a_key_substituted_by_the_server_is_refused() {
         .rotate(&mallory, &IdentityKeys::generate().unwrap())
         .unwrap();
     assert_eq!(forged.seq(), 2);
-    assert_eq!(forged.previous(), Some(mallory.public().fingerprint()));
+    assert_eq!(
+        forged.previous(),
+        Some(mallory.public_at(Suite::Two.id()).fingerprint())
+    );
     assert_eq!(pin.check(&[forged]).err(), Some(KeyError::KeyChanged));
 }
 
@@ -143,11 +149,11 @@ fn a_directory_entry_must_name_suite_two() {
 #[test]
 fn out_of_band_verification_needs_the_compared_fingerprint() {
     let bob = Person::new(2);
-    let fingerprint = bob.keys.public().fingerprint();
+    let fingerprint = bob.keys.public_at(Suite::Two.id()).fingerprint();
     let (pin, _, trust) = Pin::verified_out_of_band(&bob.entry, &fingerprint).unwrap();
     assert_eq!(trust, Trust::VerifiedOutOfBand);
     assert!(pin.out_of_band());
-    let other = Person::new(3).keys.public().fingerprint();
+    let other = Person::new(3).keys.public_at(Suite::Two.id()).fingerprint();
     assert_eq!(
         Pin::verified_out_of_band(&bob.entry, &other).err(),
         Some(KeyError::KeyChanged)
@@ -161,7 +167,11 @@ fn out_of_band_verification_needs_the_compared_fingerprint() {
 
 #[test]
 fn safety_numbers_are_six_groups_of_five_digits() {
-    let number = Person::new(2).keys.public().fingerprint().safety_number();
+    let number = Person::new(2)
+        .keys
+        .public_at(Suite::Two.id())
+        .fingerprint()
+        .safety_number();
     let groups: Vec<_> = number.split(' ').collect();
     assert_eq!(groups.len(), 6);
     assert!(
@@ -171,6 +181,10 @@ fn safety_numbers_are_six_groups_of_five_digits() {
     );
     assert_ne!(
         number,
-        Person::new(3).keys.public().fingerprint().safety_number()
+        Person::new(3)
+            .keys
+            .public_at(Suite::Two.id())
+            .fingerprint()
+            .safety_number()
     );
 }

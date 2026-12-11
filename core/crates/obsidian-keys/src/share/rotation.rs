@@ -24,8 +24,7 @@ impl Rotation {
         current: &VaultKey,
         removed: &[AccountId],
         remaining: &[(VerifiedIdentity, Role)],
-        sender_account: AccountId,
-        sender: &IdentityKeys,
+        sender: (&IdentityKeys, &VerifiedIdentity),
         items: impl IntoIterator<Item = ItemId>,
     ) -> Result<Self, KeyError> {
         if removed.is_empty()
@@ -42,7 +41,7 @@ impl Rotation {
         let key = VaultKey::generate(current.vault(), epoch)?;
         let grants = remaining
             .iter()
-            .map(|(member, role)| ShareGrant::seal(&key, *role, sender_account, sender, member))
+            .map(|(member, role)| ShareGrant::seal(&key, *role, sender, member))
             .collect::<Result<_, _>>()?;
         Ok(Self {
             job: RekeyJob::new(current.vault(), current.epoch(), epoch, items),

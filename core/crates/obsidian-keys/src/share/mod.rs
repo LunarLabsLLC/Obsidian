@@ -75,16 +75,19 @@ impl ShareGrant {
     pub fn seal(
         key: &VaultKey,
         role: Role,
-        sender_account: AccountId,
-        sender: &IdentityKeys,
+        sender: (&IdentityKeys, &VerifiedIdentity),
         recipient: &VerifiedIdentity,
     ) -> Result<Self, KeyError> {
+        let (sender_keys, sender_identity) = sender;
+        if sender_keys.public_at(sender_identity.keys().suite()) != *sender_identity.keys() {
+            return Err(KeyError::WrongSender);
+        }
         let mut grant = Self {
             vault: key.vault(),
             epoch: key.epoch(),
             role,
-            sender: sender_account,
-            sender_fp: sender.public().fingerprint(),
+            sender: sender_identity.account(),
+            sender_fp: sender_identity.fingerprint(),
             recipient: recipient.account(),
             recipient_fp: recipient.fingerprint(),
             sealed: SealedKey {
@@ -99,7 +102,7 @@ impl ShareGrant {
             &grant.aad(),
             key.key(),
         )?;
-        grant.signature = sender
+        grant.signature = sender_keys
             .signing()
             .sign(&labelled(SHARE_LABEL, &encode(&grant.wire(false))));
         Ok(grant)
@@ -118,18 +121,20 @@ impl ShareGrant {
 
     pub fn open(
         &self,
-        recipient_account: AccountId,
-        recipient: &IdentityKeys,
+        recipient: (&IdentityKeys, &VerifiedIdentity),
         sender: &VerifiedIdentity,
     ) -> Result<(VaultKey, Role), KeyError> {
-        if recipient_account != self.recipient
-            || recipient.public().fingerprint() != self.recipient_fp
+        let (recipient_keys, recipient_identity) = recipient;
+        if recipient_identity.account() != self.recipient
+            || recipient_identity.fingerprint() != self.recipient_fp
+            || recipient_keys.public_at(recipient_identity.keys().suite())
+                != *recipient_identity.keys()
         {
             return Err(KeyError::WrongRecipient);
         }
         self.verify(sender)?;
         let key =
-            recipient
+            recipient_keys
                 .sealing()
                 .open_key(SHARE_LABEL.as_bytes(), &self.aad(), &self.sealed)?;
         Ok((VaultKey::from_key(self.vault, self.epoch, key), self.role))
@@ -243,4 +248,64 @@ pub(crate) struct WireGrant {
     recipient: ByteArray<ACCOUNT_ID_LEN>,
     sender_fp: ByteArray<FINGERPRINT_LEN>,
     recipient_fp: ByteArray<FINGERPRINT_LEN>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cbor::TEST_SUITE;
+    use crate::{DirectoryEntry, Pin};
+    #[cfg(target_arch = "wasm32")]
+    use wasm_bindgen_test::wasm_bindgen_test as test;
+
+    fn raised(byte: u8) -> (IdentityKeys, VerifiedIdentity) {
+        let account = AccountId([byte; ACCOUNT_ID_LEN]);
+        let old = IdentityKeys::generate().unwrap();
+        let new = IdentityKeys::generate().unwrap();
+        let entry = DirectoryEntry::first(account, &old)
+            .rotate_at(&old, &new, TEST_SUITE)
+            .unwrap();
+        let entry = DirectoryEntry::from_cbor(&entry.to_cbor()).unwrap();
+        let (_, identity, _) = Pin::trust_on_first_use(&entry).unwrap();
+        (new, identity)
+    }
+
+    #[test]
+    fn a_grant_binds_each_side_at_its_own_directory_suite() {
+        let (sender, sender_identity) = raised(1);
+        let (recipient, recipient_identity) = raised(2);
+        assert_eq!(sender_identity.keys().suite(), TEST_SUITE);
+        let key = VaultKey::generate(VaultId([0x51; ID_LEN]), 1).unwrap();
+        let grant = ShareGrant::seal(
+            &key,
+            Role::Edit,
+            (&sender, &sender_identity),
+            &recipient_identity,
+        )
+        .unwrap();
+        assert_eq!(grant.sender_fp, sender_identity.fingerprint());
+        grant.verify(&sender_identity).unwrap();
+        let (opened, role) = ShareGrant::from_cbor(&grant.to_cbor())
+            .unwrap()
+            .open((&recipient, &recipient_identity), &sender_identity)
+            .unwrap();
+        assert_eq!((opened.epoch(), role), (1, Role::Edit));
+        let (other, other_identity) = raised(3);
+        assert_eq!(
+            grant
+                .open((&other, &other_identity), &sender_identity)
+                .err(),
+            Some(KeyError::WrongRecipient)
+        );
+        assert_eq!(
+            ShareGrant::seal(
+                &key,
+                Role::Edit,
+                (&other, &sender_identity),
+                &recipient_identity
+            )
+            .err(),
+            Some(KeyError::WrongSender)
+        );
+    }
 }

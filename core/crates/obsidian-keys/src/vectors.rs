@@ -1,5 +1,5 @@
 use obsidian_account::AccountId;
-use obsidian_crypto::{KEY_LEN, Nonce, SymmetricKey};
+use obsidian_crypto::{KEY_LEN, Nonce, Suite, SymmetricKey};
 use obsidian_model::{ItemId, VaultId};
 use serde_json::{Value, json};
 
@@ -51,7 +51,7 @@ fn path(name: &str) -> std::path::PathBuf {
 }
 
 fn identity_json(owner: u8, account: AccountId) -> Value {
-    let keys = identity(owner).public();
+    let keys = identity(owner).public_at(Suite::Two.id());
     json!({
         "account_id_hex": hex::encode(account.0),
         "uek_seed_hex": hex::encode([owner; KEY_LEN]),
@@ -117,7 +117,16 @@ fn build() -> [(&'static str, Value); 5] {
     let bob_verified = Pin::trust_on_first_use(&DirectoryEntry::first(BOB, &bob))
         .unwrap()
         .1;
-    let grant = ShareGrant::seal(&vault_key(), Role::Edit, ALICE, &alice, &bob_verified).unwrap();
+    let alice_verified = Pin::trust_on_first_use(&DirectoryEntry::first(ALICE, &alice))
+        .unwrap()
+        .1;
+    let grant = ShareGrant::seal(
+        &vault_key(),
+        Role::Edit,
+        (&alice, &alice_verified),
+        &bob_verified,
+    )
+    .unwrap();
     let share = json!({
         "description": "Share grant from alice to bob. HPKE base mode (X-Wing KEM 0x647a, HKDF-SHA256, ChaCha20-Poly1305) seals the vault key to bob's UEK with info = label and the canonical CBOR aad. sig is Ed25519 by alice's ASK over label || body, where body is the grant without sig. HPKE output is randomised, so this file pins one sealed grant.",
         "label": SHARE_LABEL,
@@ -213,7 +222,11 @@ fn shared_files_decode_and_open() {
     let alice = Pin::trust_on_first_use(&DirectoryEntry::first(ALICE, &identity(0x21)))
         .unwrap()
         .1;
-    let (key, role) = grant.open(BOB, &identity(0x31), &alice).unwrap();
+    let bob_keys = identity(0x31);
+    let bob = Pin::trust_on_first_use(&DirectoryEntry::first(BOB, &bob_keys))
+        .unwrap()
+        .1;
+    let (key, role) = grant.open((&bob_keys, &bob), &alice).unwrap();
     assert_eq!(role, Role::Edit);
     let probe = ItemKey::from_bytes([0x01; KEY_LEN]);
     let wrapped_probe = vault_key().wrap_item_key(ITEM, &probe).unwrap();
