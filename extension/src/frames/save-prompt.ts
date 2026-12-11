@@ -463,6 +463,15 @@ port.onDisconnect.addListener(() => {
   clearInterval(countdown);
   void render();
 });
+let reported = 0;
+function reportActive(): void {
+  if (shown !== "saved" && shown !== "updated") return;
+  const now = Date.now();
+  if (now - reported < 1000) return;
+  reported = now;
+  void ask({ kind: "prompt:active", token });
+}
+for (const kind of ["pointerdown", "pointermove", "keydown"]) window.addEventListener(kind, reportActive, true);
 window.addEventListener("keydown", (event) => {
   if (event.key === "Escape" && !document.querySelector(":popover-open")) void dismiss();
 });

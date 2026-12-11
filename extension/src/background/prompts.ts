@@ -5,6 +5,7 @@ import { addNever, isNever, removeNever, settings } from "./settings.ts";
 import * as vault from "./vault.ts";
 
 const HOLD_MS = 5 * 60 * 1000;
+const SAVED_MS = 8 * 1000;
 const KEEPALIVE_MS = 20_000;
 const CAPTURE_WINDOW_MS = 60 * 1000;
 const CAPTURES_PER_WINDOW = 5;
@@ -37,7 +38,9 @@ interface Pending {
   choices: Target[];
   undo: (() => Promise<void>) | null;
   storing: boolean;
+  closed: boolean;
   timer: ReturnType<typeof setTimeout>;
+  closer: ReturnType<typeof setTimeout> | undefined;
 }
 
 const pending = new Map<string, Pending>();
@@ -77,18 +80,51 @@ function forget(entry: Pending): void {
   entry.username = "";
   entry.password = "";
   clearTimeout(entry.timer);
+  clearTimeout(entry.closer);
 }
 
-function expire(entry: Pending): void {
-  if (entry.state === "saved" || entry.state === "updated" || entry.state === "never") {
-    drop(entry.token);
-    return;
+function holdForRest(entry: Pending): void {
+  entry.timer = setTimeout(() => drop(entry.token), Math.max(0, entry.createdAt + HOLD_MS - Date.now()));
+}
+
+function closeFrame(entry: Pending): void {
+  entry.closed = true;
+  void chrome.tabs.sendMessage(entry.tabId, { kind: "prompt:close" }, { frameId: 0 }).catch(() => undefined);
+}
+
+export function touch(key: string, tabId: number): boolean {
+  const entry = owned(key, tabId);
+  if (!entry || entry.closed || (entry.state !== "saved" && entry.state !== "updated")) return false;
+  clearTimeout(entry.closer);
+  entry.closer = setTimeout(() => closeFrame(entry), SAVED_MS);
+  return true;
+}
+
+export function dismiss(key: string, tabId: number): boolean {
+  const entry = owned(key, tabId);
+  if (!entry) return false;
+  if (entry.state === "saved" || entry.state === "updated") closeFrame(entry);
+  else drop(key);
+  return true;
+}
+
+export function noticeFor(tabId: number): { notice: Notice; key: string } | null {
+  for (const entry of pending.values()) {
+    if (entry.tabId !== tabId || !entry.undo) continue;
+    if (entry.state === "updated") return { notice: { kind: "updated", title: entry.target?.title ?? entry.host }, key: entry.token };
+    if (entry.state === "saved")
+      return {
+        notice: {
+          kind: "saved",
+          host: entry.host,
+          port: parseSiteUrl(entry.url)?.port || null,
+          address: true,
+          vault: vault.vaults().find((info) => info.id === entry.saved?.vault)?.name ?? "",
+        },
+        key: entry.token,
+      };
   }
-  forget(entry);
-  if (entry.state === "known") return;
-  entry.state = "expired";
-  keepWorkerWhileHolding();
-  refresh(entry);
+  return null;
 }
 
 export function drop(key: string): void {
@@ -158,12 +194,15 @@ export async function capture(tabId: number, url: string, username: string, pass
     choices: [],
     undo: null,
     storing: false,
-    timer: setTimeout(() => expire(entry), HOLD_MS),
+    closed: false,
+    timer: setTimeout(() => drop(entry.token), HOLD_MS),
+    closer: undefined,
   };
   classify(entry);
   if (entry.state === "known") {
     forget(entry);
     if (!pasted) return null;
+    holdForRest(entry);
   }
   pending.set(entry.token, entry);
   keepWorkerWhileHolding();
@@ -180,6 +219,7 @@ export function forTab(tabId: number, url: string, document: string): string | n
   if (!tops.has(tabId)) tops.set(tabId, document);
   if (tops.get(tabId) !== document) return null;
   for (const entry of pending.values()) {
+    if (entry.closed) continue;
     if (entry.tabId === tabId && page && siteKey(page.host) === siteKey(entry.host)) return handOut(entry, document);
   }
   return null;
@@ -246,6 +286,7 @@ async function store(entry: Pending, title: string, vaultId: string): Promise<vo
   }
   forget(entry);
   entry.timer = setTimeout(() => drop(entry.token), HOLD_MS);
+  entry.closer = setTimeout(() => closeFrame(entry), SAVED_MS);
   refresh(entry);
 }
 
@@ -333,6 +374,7 @@ export function afterUnlock(tabId: number | undefined): Notice | null {
     if (state === "known") {
       if (active && entry.target) result = { kind: "already-saved", title: entry.target.title };
       forget(entry);
+      holdForRest(entry);
     }
     refresh(entry);
     if (!active) continue;

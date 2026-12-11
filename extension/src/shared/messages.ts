@@ -59,6 +59,7 @@ export interface PopupState {
 export type Notice =
   | { kind: "saved"; host: string; port: string | null; address: boolean; vault: string }
   | { kind: "update"; title: string }
+  | { kind: "updated"; title: string }
   | { kind: "update-choice"; host: string }
   | { kind: "save-waiting"; host: string }
   | { kind: "already-saved"; title: string };
@@ -172,6 +173,7 @@ export type FrameRequest =
   | { kind: "prompt:as-new"; token: string }
   | { kind: "prompt:undo"; token: string }
   | { kind: "prompt:dismiss"; token: string }
+  | { kind: "prompt:active"; token: string }
   | { kind: "prompt:never"; token: string }
   | { kind: "prompt:ask-again"; token: string }
   | { kind: "prompt:open"; token: string }
