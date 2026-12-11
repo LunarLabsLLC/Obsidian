@@ -6,6 +6,7 @@ use obsidian_vault::{ItemId, VaultId, VaultStore};
 use serde_json::{Value, json};
 
 use super::{Reply, count, find_item, hex};
+use crate::args::CheckName;
 use crate::error::CliError;
 use crate::net::http::Http;
 
@@ -129,7 +130,16 @@ pub fn breaches(store: &VaultStore, check: bool, source: Option<&str>) -> Result
     ))
 }
 
-pub fn dismiss(store: &mut VaultStore, wanted: &str, check: Check) -> Result<Reply, CliError> {
+fn check_of(name: CheckName) -> Check {
+    match name {
+        CheckName::Breached => Check::Breached,
+        CheckName::Reused => Check::Reused,
+        CheckName::Weak => Check::Weak,
+    }
+}
+
+pub fn dismiss(store: &mut VaultStore, wanted: &str, name: CheckName) -> Result<Reply, CliError> {
+    let check = check_of(name);
     let (vault, id) = find_item(store, wanted)?;
     store.dismiss_finding(vault, id, check)?;
     let (line, row) = row(store, (vault, id))?;
@@ -142,7 +152,8 @@ pub fn dismiss(store: &mut VaultStore, wanted: &str, check: Check) -> Result<Rep
     ))
 }
 
-pub fn show(store: &mut VaultStore, wanted: &str, check: Check) -> Result<Reply, CliError> {
+pub fn show(store: &mut VaultStore, wanted: &str, name: CheckName) -> Result<Reply, CliError> {
+    let check = check_of(name);
     let (vault, id) = find_item(store, wanted)?;
     store.show_finding(vault, id, check)?;
     let (line, row) = row(store, (vault, id))?;

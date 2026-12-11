@@ -210,16 +210,6 @@ pub enum CheckName {
     Weak,
 }
 
-impl CheckName {
-    pub fn check(self) -> obsidian_security::Check {
-        match self {
-            Self::Breached => obsidian_security::Check::Breached,
-            Self::Reused => obsidian_security::Check::Reused,
-            Self::Weak => obsidian_security::Check::Weak,
-        }
-    }
-}
-
 #[derive(Subcommand)]
 pub enum AccountCommand {
     #[command(about = "Set a new account password")]
