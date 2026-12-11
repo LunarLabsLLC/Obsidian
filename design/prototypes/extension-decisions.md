@@ -320,6 +320,8 @@ Left for later:
 
 Not reviewed in a running build: Firefox, a screen reader, more than one vault, the real toolbar popup over the page.
 
+A screen reader was run later, for #193, Orca 48.1 in Chromium 156 in a headed session with a real keyboard: entering the list reads "Choose the login to update panel" and "Team Ivy ivy@team.example not selected radio button."; "Update" with nothing chosen reads "Update button grayed." and "Choose the login to update."; after a choice it reads "Update button." alone. Enter in the list with the first login focused and none chosen moved nothing and read nothing, so in that one case the prompt now says "Choose the login to update" through a polite region: #193.
+
 ## Secret Key entry and unlock
 
 Designed in the prototypes for #310. Nothing in this section is built: the extension cannot unlock a vault that needs a Secret Key until the wasm module has the calls listed under "What the build needs" (#162). Until then the build keeps the stop-gap from #212.
