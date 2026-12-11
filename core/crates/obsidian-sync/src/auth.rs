@@ -1,7 +1,12 @@
 use obsidian_account::{ACCOUNT_ID_LEN, ENROLMENT_MAC_LEN, LOGIN_ID_LEN};
 use obsidian_crypto::{PUBLIC_KEY_LEN, SIGNATURE_LEN};
+use obsidian_vault::VaultStore;
 use serde::{Deserialize, Serialize};
 use serde_bytes::{ByteArray, ByteBuf};
+
+use crate::cbor::encode;
+use crate::client::Operation;
+use crate::{Client, ClientRequest, RequestStamp, SyncError};
 
 pub const DEVICE_ID_LEN: usize = 16;
 pub const MAX_EMAIL_LEN: usize = 254;
@@ -107,6 +112,31 @@ pub struct CredentialChangeFinishRequest {
     pub upload: ByteBuf,
     pub profile: String,
     pub server_slot: ByteBuf,
+}
+
+pub fn account_email_request(
+    client: &Client,
+    store: &VaultStore,
+    email: Option<&str>,
+    stamp: RequestStamp,
+) -> Result<ClientRequest, SyncError> {
+    let email = email
+        .map(|raw| normalize_email(raw).ok_or(SyncError::InvalidField))
+        .transpose()?;
+    client.request(
+        Some(&store.sync_signer()?),
+        Operation::AccountEmail,
+        "/account/email",
+        stamp,
+        encode(&AccountEmailRequest { email }),
+    )
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AccountEmailRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub email: Option<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]

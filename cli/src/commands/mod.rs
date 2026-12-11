@@ -115,6 +115,9 @@ pub fn execute(
         Command::Totp { item, copy } => item::totp(store, item, *copy),
         Command::Server(ServerCommand::Status) => server::status(store),
         Command::Sync => server::sync(store),
+        Command::Server(ServerCommand::Email { address, .. }) => {
+            server::set_email(store, address.as_deref())
+        }
         Command::Server(ServerCommand::Recovery { cancel }) => recovery::claims(store, *cancel),
         Command::Device(DeviceCommand::List) => device::list(store),
         Command::Security(SecurityCommand::Report) => security::report(store),
