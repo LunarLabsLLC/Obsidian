@@ -35,3 +35,56 @@ test('the lockout countdown is said once and is in no live region', async ({ pag
   await expect(banner).toHaveCount(0);
   await expect(password).toBeEnabled();
 });
+
+test('a dialog body that overflows is focusable and scrolls from the keyboard', async ({ page }) => {
+  await page.setViewportSize({ width: 960, height: 600 });
+  await page.addInitScript(installFakeBackend, {
+    password: MASTER_PASSWORD,
+    ...FAKE_KIT,
+    items: [
+      {
+        kind: 'login',
+        title: 'Shop Example',
+        fields: [
+          { name: 'username', kind: 'text', value: 'mara@example.com' },
+          { name: 'password', kind: 'hidden', value: 'shop-password-01' }
+        ]
+      }
+    ]
+  });
+  await page.goto('/');
+  await page.getByRole('textbox', { name: 'Master password' }).fill(MASTER_PASSWORD);
+  await page.getByRole('button', { name: 'Unlock' }).click();
+  await page.getByRole('button', { name: 'Security Center' }).click();
+  await page.getByRole('button', { name: 'How it works' }).first().click();
+
+  const dialog = page.getByRole('dialog', { name: 'How the breach check works' });
+  await expect(dialog).toBeVisible();
+  const body = dialog.getByRole('region', { name: 'How the breach check works, scrollable content' });
+  const reach = () => body.evaluate(el => el.scrollHeight - el.clientHeight);
+  expect(await reach()).toBeGreaterThan(0);
+
+  await dialog.locator('.dialog__head .icon-btn').focus();
+  await page.keyboard.press('Tab');
+  await expect(body).toBeFocused();
+
+  const top = () => body.evaluate(el => Math.round(el.scrollTop));
+  expect(await top()).toBe(0);
+  await page.keyboard.press('PageDown');
+  const paged = await top();
+  expect(paged).toBeGreaterThan(0);
+  await page.keyboard.press('ArrowUp');
+  expect(await top()).toBeLessThan(paged);
+  await page.keyboard.press('ArrowDown');
+  expect(await top()).toBe(paged);
+  await page.keyboard.press('End');
+  expect(await top()).toBe(await reach());
+  await page.keyboard.press('PageUp');
+  expect(await top()).toBeLessThan(await reach());
+  await page.keyboard.press('Home');
+  expect(await top()).toBe(0);
+
+  await page.setViewportSize({ width: 1280, height: 1400 });
+  await expect(dialog.getByRole('region')).toHaveCount(0);
+  await expect(dialog.locator('.dialog__body')).not.toHaveAttribute('tabindex', '0');
+});
