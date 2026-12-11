@@ -2,7 +2,7 @@ mod directory;
 
 use obsidian_crypto::{
     KEY_LEN, PUBLIC_KEY_LEN, SEALING_PUBLIC_KEY_LEN, SealingKey, SealingPublicKey,
-    SignatureAlgorithm, SigningKey, Suite, SymmetricKey, VerifyingKey, sha256,
+    SignatureAlgorithm, SigningKey, SymmetricKey, VerifyingKey, sha256,
 };
 use serde::Serialize;
 use serde_bytes::ByteArray;
@@ -34,11 +34,7 @@ impl IdentityKeys {
         })
     }
 
-    pub fn public(&self) -> IdentityPublic {
-        self.public_at(Suite::Two.id())
-    }
-
-    pub(crate) fn public_at(&self, suite: u64) -> IdentityPublic {
+    pub fn public_at(&self, suite: u64) -> IdentityPublic {
         IdentityPublic {
             uek: self.uek.public_key(),
             ask: self.ask.verifying_key(),
@@ -86,7 +82,7 @@ impl IdentityPublic {
         self.ask
     }
 
-    pub(crate) fn suite(&self) -> u64 {
+    pub fn suite(&self) -> u64 {
         self.suite
     }
 
@@ -140,6 +136,7 @@ const _: () = assert!(SAFETY_NUMBER_GROUPS * 5 <= FINGERPRINT_LEN && KEY_LEN == 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use obsidian_crypto::Suite;
 
     #[test]
     fn the_fingerprint_covers_the_suite_and_signature_algorithm() {
@@ -148,7 +145,7 @@ mod tests {
             SymmetricKey::from_bytes([2; KEY_LEN]),
         )
         .unwrap()
-        .public();
+        .public_at(Suite::Two.id());
         let tagged = |tags| {
             IdentityPublic::from_bytes(public.uek.to_bytes(), &public.ask.to_bytes(), tags)
                 .unwrap()

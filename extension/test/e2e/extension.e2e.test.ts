@@ -174,6 +174,11 @@ for (const name of browsers) {
       await setup.upload("#file", join(dir, "vault.obsidian"));
       await setup.waitForSelector(".status--success");
       expect(await setup.evaluate<string>("document.querySelector('h1').textContent")).toBe("Vault added");
+      expect(await setup.evaluate<string>("document.getElementById('own-offer').textContent.replace(/ +/g, ' ')")).toContain(
+        driver.name === "firefox"
+          ? 'Open about:preferences#passwordsAutofill in a new tab and clear "Ask to save passwords".'
+          : 'open the password settings and turn off "Offer to save passwords and passkeys".',
+      );
       expect(
         await setup.evaluate<string>(
           "(() => { const style = getComputedStyle(document.querySelector('.ext-page__icon')); return style.outlineStyle + ' ' + style.outlineWidth; })()",
@@ -973,7 +978,7 @@ for (const name of browsers) {
       await page.close();
     });
 
-    test("a press on Update with no login chosen changes nothing and moves focus to the first login", async () => {
+    test("a press or Enter on Update with no login chosen changes nothing, and Enter in the list says why", async () => {
       const page = await driver.open(url("team.example", "/login"));
       await setValue(page, "#u", TEAM[1].username);
       await page.typeInto("#p", "e2e-Team-new-19!");
@@ -981,11 +986,32 @@ for (const name of browsers) {
       await page.waitForSelector("#welcome");
       const prompt = await page.frame("save-prompt.html");
       await prompt.waitForSelector("input[type=radio]");
+      const onFirst = () => prompt.evaluate<boolean>("document.activeElement === document.querySelector('input[type=radio]')");
+      const said = () => prompt.evaluate<string>("document.getElementById('live')?.textContent ?? ''");
+      const unchanged = async () => {
+        expect(await title(prompt)).toBe("Update saved password?");
+        expect(await prompt.evaluate<number>("document.querySelectorAll('input[type=radio]:checked').length")).toBe(0);
+      };
       await prompt.evaluate("document.querySelector('button[type=submit]').click()");
       await sleep(500);
-      expect(await title(prompt)).toBe("Update saved password?");
-      expect(await prompt.evaluate<boolean>("document.activeElement === document.querySelector('input[type=radio]')")).toBe(true);
-      expect(await prompt.evaluate<number>("document.querySelectorAll('input[type=radio]:checked').length")).toBe(0);
+      expect(await onFirst()).toBe(true);
+      await unchanged();
+
+      const heading = await prompt.evaluate<{ x: number; y: number }>(
+        `(() => { const r = document.getElementById("title").getBoundingClientRect(); return { x: r.x + 8, y: r.y + r.height / 2 }; })()`,
+      );
+      await page.mouseClick((await page.evaluate<number>("innerWidth - 332")) + heading.x, 12 + heading.y);
+      await prompt.evaluate("document.querySelector('button[type=submit]').focus()");
+      await page.press("Enter");
+      expect(await until(onFirst, (there) => there)).toBe(true);
+      await unchanged();
+      expect(await said()).toBe("");
+
+      await page.press("Enter");
+      expect(await until(said, (text) => text !== "")).toBe("Choose the login to update");
+      expect(await onFirst()).toBe(true);
+      await unchanged();
+      expect(await prompt.evaluate<number>("document.documentElement.scrollHeight - innerHeight")).toBe(0);
       await page.close();
 
       for (const [member, password] of [
@@ -1292,6 +1318,27 @@ for (const name of browsers) {
       );
       await sleep(300);
       await again.close();
+    });
+
+    test("settings lead to the browser's own offer to save passwords", async () => {
+      const settings = await driver.extension("settings.html");
+      await settings.waitForSelector("#own-offer");
+      const tabs = () => settings.evaluate<number[]>("chrome.tabs.query({}).then((tabs) => tabs.map((tab) => tab.id))");
+      const label = () => settings.evaluate<string>("document.getElementById('own-offer').textContent");
+      const before = await tabs();
+      if (driver.name === "firefox") {
+        expect(await label()).toBe("Copy the address");
+        await settings.click("#own-offer");
+        expect(await until(label, (text) => text === "Address copied")).toBe("Address copied");
+        expect(await tabs()).toEqual(before);
+      } else {
+        expect(await label()).toBe("Open password settings");
+        await settings.click("#own-offer");
+        const opened = (await until(tabs, (now) => now.length > before.length)).filter((id) => !before.includes(id));
+        expect(opened).toHaveLength(1);
+        await settings.evaluate(`chrome.tabs.remove(${opened[0]})`);
+      }
+      await settings.close();
     });
 
     test("the vault stays unlocked past the background idle timeout", async () => {

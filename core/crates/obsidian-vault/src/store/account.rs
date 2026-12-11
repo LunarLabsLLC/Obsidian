@@ -410,6 +410,8 @@ struct WireKeyring {
 mod tests {
     use super::*;
     use obsidian_crypto::{Purpose, RecoveryKey};
+    #[cfg(target_arch = "wasm32")]
+    use wasm_bindgen_test::wasm_bindgen_test as test;
 
     #[test]
     fn a_registry_below_the_persisted_suite_floor_is_refused() {

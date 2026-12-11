@@ -206,7 +206,7 @@ Where the build and this file differ:
 4. `src/content/index.ts` (`fill`): a refused pick closed the menu with no note and no focus. Changed in #141: the note is shown when the page hid the menu, and focus goes back to the field when the menu had just moved.
 5. `src/frames/save-prompt.ts`: when the popup had closed after unlock, focus inside the prompt was on its body, not on the title. Changed in #143: focus goes to the title when the prompt's frame has the window's focus again. A repeated Enter cannot confirm in either case.
 
-Also seen, and not caused by PR #130: in a headed Chromium with a new profile the browser's own "Save password?" bubble opens over the top right of the page and covers all but about 130 pixels of the Obsidian prompt. What to do about it is a maintainer's decision, #144.
+Also seen, and not caused by PR #130: in a headed Chromium with a new profile the browser's own "Save password?" bubble opens over the top right of the page and covers all but about 130 pixels of the Obsidian prompt. What the build does about it is under "The browser's own offer to save passwords" below, #144.
 
 Not reviewed in a running build: Firefox, a screen reader, more than one vault, a note for a field at the bottom edge of the window.
 
@@ -319,6 +319,8 @@ Left for later:
 - How long "Saved" stays at 320 by 400, which is engineering's ruling because the page sees when the frame goes: #194. The login row in "Saved" and "Already saved" is in the build; see "Save prompt, the login it is about".
 
 Not reviewed in a running build: Firefox, a screen reader, more than one vault, the real toolbar popup over the page.
+
+A screen reader was run later, for #193, Orca 48.1 in Chromium 156 in a headed session with a real keyboard: entering the list reads "Choose the login to update panel" and "Team Ivy ivy@team.example not selected radio button."; "Update" with nothing chosen reads "Update button grayed." and "Choose the login to update."; after a choice it reads "Update button." alone. Enter in the list with the first login focused and none chosen moved nothing and read nothing, so in that one case the prompt now says "Choose the login to update" through a polite region: #193.
 
 ## Secret Key entry and unlock
 
@@ -459,3 +461,22 @@ Open for engineering:
 Reviewed in the build of this change, in Chromium 157 under a virtual display with a scratch profile and a review vault cut to half its length: the popup opened as a tab at 360 by 600 and at 360 by 300, the setup page and Settings at 1280 by 800 and at 390 by 844, in light and dark. Of 26 captures (13 views, two themes) none scrolls sideways and axe-core 4.10.2 reports nothing, run against WCAG 2.0 to 2.2 A and AA in both themes. The new prototype states were captured the same way, 18 captures, with no error logged. In the build, focus is on "Open settings" when the popup opens and after an unlock that finds the copy damaged, on "Keep the vault" in the dialog and on the page title after the vault is removed. The link in the Settings banner scrolls the group into view. Every kind of damage tried on a real vault file (cut short, a page of zeros, a page of noise, the header alone) was already reported when the file was read, so the view after an unlock was reached by damaging the stored copy while the password form was open.
 
 Not reviewed: a screen reader, the real toolbar popup over a page, and Firefox by eye. Firefox ran the browser tests only.
+
+## The browser's own offer to save passwords
+
+Designed and built for #144, the first of its three options. The switch that would turn the browser's offer off for the person needs the `privacy` permission and waits for engineering and a maintainer. No prototype state was added: the two pages are reviewed in the build.
+
+Seen in headed runs under a virtual display, new profiles, 1280 pixels wide: Chromium 157 opens its "Save password?" bubble, 448 pixels wide, over the top right of the page and leaves about 126 pixels of the Obsidian prompt uncovered. Firefox 160 opens its doorhanger under the key icon at the left of the address bar, clear of the prompt, so there the person gets two questions and nothing is covered.
+
+| Topic | Decision | Reason |
+| --- | --- | --- |
+| Setup, "Vault added" | A third step, shown only right after a vault was added. Chromium: "Turn off the browser's own offer to save passwords, or it asks about every sign-in too and covers most of Obsidian's prompt. In Chrome and Chromium, open the password settings and turn off "Offer to save passwords and passkeys"." Firefox: "Turn off Firefox's own offer to save passwords, or it asks about every sign-in too, next to Obsidian's prompt. Open `about:preferences#passwordsAutofill` in a new tab and clear "Ask to save passwords"." | The person has just chosen Obsidian for their passwords, and this is the one moment the extension has their attention on a full page. The reason is the one each browser was seen to give, no more. |
+| Settings, saving logins | A row under "Offer to save and update logins", titled "The browser's own offer to save passwords" or "Firefox's own offer to save passwords": "Obsidian cannot see or change this setting. While it is on, the browser asks about every sign-in too and covers most of Obsidian's prompt." and the same instruction. It is there with no vault and while locked, and its button works in both. | The step in setup is seen once. The row is not a vault setting, so a lock does not disable it. |
+| One press where the browser allows it | Chromium: "open the password settings" in the step is a link button, and the row has "Open password settings"; both open `chrome://password-manager/settings` in a new tab. Firefox: a copy button after the address in the step, and "Copy the address" in the row, both answering "Address copied". | Run in the builds: Chromium opens that page for an extension and refuses a plain link to it; Firefox refuses to open an `about:` page for an extension ("Illegal URL"). |
+| What it never says | That the browser's offer is on, or that Enter saves the password in the browser. | Without the permission Obsidian cannot read the setting. The second does happen, on one path: in Chromium 156 with a window manager and real keys, after a sign-in while locked and an unlock through the toolbar popup, focus is on Save in the browser's bubble when the popup closes, and Enter put the login in the browser's own store. It was seen on one platform and where focus goes is the window system's choice, so it is not in a sentence every person reads. After a sign-in while unlocked the bubble does not have focus. |
+| Other Chromium browsers | The instruction names Chrome and Chromium. | The address and the label were checked there only. |
+| The inline copy button | `.ext-page__inline` has a block margin of -4 pixels. | The 24 pixel button made its line 3 pixels taller than the lines around it once the text ran to more than one line. |
+
+Reviewed in the build of this change with scratch profiles: Chromium 157 at 1280 by 800 and 390 by 844, light and dark; Firefox 160 at 1280 wide in light and at 500 wide in dark, the narrowest window it opens. Nothing scrolls sideways. axe-core 4.10.2 reports nothing on either page in Chromium, run against WCAG 2.0 to 2.2 A and AA in both themes. In Chromium a press on the link in setup and on the button in Settings each open the browser's page, the button also while locked; with no vault the row is there and its button is enabled. In Firefox both copy buttons answer "Address copied" and the clipboard then holds the address.
+
+Not reviewed: a screen reader, and Chromium browsers other than Chromium itself.

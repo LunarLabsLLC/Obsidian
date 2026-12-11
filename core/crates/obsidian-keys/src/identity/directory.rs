@@ -30,7 +30,7 @@ impl DirectoryEntry {
         self.rotate_at(current, next, self.suite())
     }
 
-    fn rotate_at(
+    pub(crate) fn rotate_at(
         &self,
         current: &IdentityKeys,
         next: &IdentityKeys,

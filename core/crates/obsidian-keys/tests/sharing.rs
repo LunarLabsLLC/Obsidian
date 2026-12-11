@@ -15,8 +15,7 @@ fn a_shared_vault_key_opens_for_the_recipient_and_its_items_decrypt() {
     let grant = ShareGrant::seal(
         &vault_key,
         Role::Edit,
-        alice.account,
-        &alice.keys,
+        (&alice.keys, &alice.verified()),
         &bob.verified(),
     )
     .unwrap();
@@ -28,7 +27,7 @@ fn a_shared_vault_key_opens_for_the_recipient_and_its_items_decrypt() {
         (alice.account, bob.account)
     );
     let (opened, role) = received
-        .open(bob.account, &bob.keys, &alice.verified())
+        .open((&bob.keys, &bob.verified()), &alice.verified())
         .unwrap();
     assert_eq!(role, Role::Edit);
     let bob_item_key = opened.open_item_key(&wrapped, item_id(1)).unwrap();
@@ -47,20 +46,19 @@ fn a_grant_does_not_open_for_another_recipient() {
     let grant = ShareGrant::seal(
         &vault_key,
         Role::View,
-        alice.account,
-        &alice.keys,
+        (&alice.keys, &alice.verified()),
         &bob.verified(),
     )
     .unwrap();
     assert_eq!(
         grant
-            .open(carol.account, &carol.keys, &alice.verified())
+            .open((&carol.keys, &carol.verified()), &alice.verified())
             .err(),
         Some(KeyError::WrongRecipient)
     );
     assert_eq!(
         grant
-            .open(bob.account, &carol.keys, &alice.verified())
+            .open((&carol.keys, &bob.verified()), &alice.verified())
             .err(),
         Some(KeyError::WrongRecipient)
     );
@@ -73,8 +71,7 @@ fn a_grant_with_a_tampered_signature_or_body_is_refused() {
     let bytes = ShareGrant::seal(
         &vault_key,
         Role::View,
-        alice.account,
-        &alice.keys,
+        (&alice.keys, &alice.verified()),
         &bob.verified(),
     )
     .unwrap()
@@ -88,7 +85,7 @@ fn a_grant_with_a_tampered_signature_or_body_is_refused() {
     assert_eq!(
         ShareGrant::from_cbor(&signature)
             .unwrap()
-            .open(bob.account, &bob.keys, &alice.verified())
+            .open((&bob.keys, &bob.verified()), &alice.verified())
             .err(),
         Some(KeyError::Crypto(CryptoError::Signature))
     );
@@ -102,7 +99,7 @@ fn a_grant_with_a_tampered_signature_or_body_is_refused() {
     assert_eq!(upgraded.role(), Role::Edit);
     assert_eq!(
         upgraded
-            .open(bob.account, &bob.keys, &alice.verified())
+            .open((&bob.keys, &bob.verified()), &alice.verified())
             .err(),
         Some(KeyError::Crypto(CryptoError::Signature))
     );
@@ -115,13 +112,14 @@ fn a_grant_checked_against_another_sender_identity_is_refused() {
     let forged = ShareGrant::seal(
         &vault_key,
         Role::Manage,
-        mallory.account,
-        &mallory.keys,
+        (&mallory.keys, &mallory.verified()),
         &bob.verified(),
     )
     .unwrap();
     assert_eq!(
-        forged.open(bob.account, &bob.keys, &alice.verified()).err(),
+        forged
+            .open((&bob.keys, &bob.verified()), &alice.verified())
+            .err(),
         Some(KeyError::WrongSender)
     );
     assert!(forged.verify(&mallory.verified()).is_ok());
@@ -152,13 +150,12 @@ fn read_only_cannot_prevent_copying_because_a_view_member_decrypts_every_item() 
     let grant = ShareGrant::seal(
         &vault_key,
         Role::View,
-        alice.account,
-        &alice.keys,
+        (&alice.keys, &alice.verified()),
         &viewer.verified(),
     )
     .unwrap();
     let (key, role) = grant
-        .open(viewer.account, &viewer.keys, &alice.verified())
+        .open((&viewer.keys, &viewer.verified()), &alice.verified())
         .unwrap();
     assert!(!role.allows(Permission::WriteItems));
     let copy = key

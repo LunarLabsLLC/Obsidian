@@ -3208,6 +3208,8 @@ version = "0.0.0"
 dependencies = [
  "ciborium",
  "data-encoding",
+ "getrandom 0.2.17",
+ "getrandom 0.4.3",
  "hex",
  "obsidian-account",
  "obsidian-crypto",
@@ -3220,9 +3222,11 @@ dependencies = [
  "serde",
  "serde_bytes",
  "serde_json",
+ "sqlite-wasm-rs",
  "static_assertions",
  "subtle",
  "thiserror",
+ "wasm-bindgen-test",
  "zeroize",
 ]
 

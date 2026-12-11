@@ -128,7 +128,7 @@ html:has(body[data-autoheight]), body[data-autoheight] { height: auto; max-width
   color: var(--color-text-secondary);
   opacity: 1;
 }
-.ext-page__inline { display: inline-grid; vertical-align: middle; }
+.ext-page__inline { display: inline-grid; margin-block: -4px; vertical-align: middle; }
 .ext-page > section > .section-head, .ext-page section:first-child > .section-head { padding-top: 0; }
 .ext-page .setting > select { flex: none; width: auto; }
 .ext-sites__title { padding: var(--space-12) 0 var(--space-4); font: var(--type-body); font-weight: var(--font-weight-medium); }
