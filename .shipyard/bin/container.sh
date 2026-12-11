@@ -51,7 +51,11 @@ for cache in downloads:/var/cache/obsidian-ci ${CONTAINER_CACHES:-}; do
     docker volume create "${labels[@]}" "$volume" >/dev/null
     docker run --rm "${labels[@]}" -v "$seed:/seed:ro" -v "$volume:/target" --entrypoint flock "$image" -s /seed cp -a /seed/. /target/
   fi
-  args+=(-v "$volume:${cache#*:}")
+  if [ "${cache%%:*}" = wasm ] && [ "$SHIPYARD_EVENT" != push ]; then
+    args+=(-v "$volume:${cache#*:}:ro")
+  else
+    args+=(-v "$volume:${cache#*:}")
+  fi
 done
 if [ "${CONTAINER_DOCKER:-}" = 1 ]; then
   args+=(-v /var/run/docker.sock:/var/run/docker.sock)
