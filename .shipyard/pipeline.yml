@@ -52,6 +52,7 @@ jobs:
       CONTAINER_DOCKER: "1"
       CONTAINER_POSTGRES: "1"
       CONTAINER_TIMEOUT: "60m"
+      CONTAINER_WEIGHT: "256"
     steps:
       - uses: shipyard/checkout@v1
         with:
@@ -68,6 +69,7 @@ jobs:
     env:
       CONTAINER_CACHES: "registry:/usr/local/cargo/registry target:/w/target"
       CONTAINER_TIMEOUT: "30m"
+      CONTAINER_WEIGHT: "256"
     steps:
       - uses: shipyard/checkout@v1
         with:
@@ -76,13 +78,14 @@ jobs:
         run: .shipyard/bin/container.sh wasm RUST_IMAGE .shipyard/jobs/wasm.sh
 
   extension:
-    timeout_minutes: 35
+    timeout_minutes: 70
     runner:
       os: linux
       labels:
         - linux
     env:
       CONTAINER_CACHES: "registry:/usr/local/cargo/registry target:/w/target"
+      CONTAINER_SLOT: "browsers:2"
       CONTAINER_TIMEOUT: "30m"
     steps:
       - uses: shipyard/checkout@v1
@@ -101,6 +104,7 @@ jobs:
       CONTAINER_CACHES: "trivy:/root/.cache/trivy"
       CONTAINER_DOCKER: "1"
       CONTAINER_TIMEOUT: "30m"
+      CONTAINER_WEIGHT: "256"
     steps:
       - uses: shipyard/checkout@v1
         with:
@@ -134,6 +138,7 @@ jobs:
       CONTAINER_CACHES: "trivy:/root/.cache/trivy"
       CONTAINER_OUTPUTS: "sbom.cdx.json sbom.spdx.json"
       CONTAINER_TIMEOUT: "15m"
+      CONTAINER_WEIGHT: "256"
     steps:
       - uses: shipyard/checkout@v1
         with:
@@ -163,6 +168,7 @@ jobs:
     env:
       CONTAINER_CACHES: "registry:/usr/local/cargo/registry"
       CONTAINER_TIMEOUT: "20m"
+      CONTAINER_WEIGHT: "256"
     steps:
       - uses: shipyard/checkout@v1
       - name: cargo deny advisories and bun audit against today's databases
@@ -184,6 +190,7 @@ jobs:
       CONTAINER_ENV: "FUZZ_SECONDS FUZZ_LONG_SECONDS"
       CONTAINER_OUTPUTS: "core/fuzz/artifacts"
       CONTAINER_TIMEOUT: "150m"
+      CONTAINER_WEIGHT: "256"
       FUZZ_LONG_SECONDS: "300"
       FUZZ_SECONDS: "60"
     steps:
