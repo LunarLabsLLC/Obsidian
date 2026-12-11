@@ -1,11 +1,11 @@
 use obsidian_crypto::{RecoveryId, RecoveryKey, SealingKey, SigningKey, SymmetricKey, sha256};
 use obsidian_sync::{
-    AccountCreateRequest, AccountCreateResponse, CommitWriteRequest, CommitWriteResponse,
-    CommitsReadResponse, CounterDrift, HeadRef, HeadsResponse, HttpMethod, JTI_LEN,
-    MAX_ENVELOPE_WIRE_LEN, MAX_INVITE_LEN, MAX_MAILBOX_BLOB_LEN, MAX_URL_LEN, MailboxCreateRequest,
-    MailboxCreateResponse, MailboxKind, MailboxReadResponse, PAIRING_OFFLINE_SERVER,
-    PROOF_CLOCK_WINDOW_SECS, PairingPayload, PairingQr, ReceiptVault, RecoveryProof,
-    RegistryAppendRequest, RegistryAppendResponse, RegistryResponse, RequestProof,
+    AccountCreateRequest, AccountCreateResponse, BreachSource, CommitWriteRequest,
+    CommitWriteResponse, CommitsReadResponse, CounterDrift, HeadRef, HeadsResponse, HttpMethod,
+    JTI_LEN, MAX_ENVELOPE_WIRE_LEN, MAX_INVITE_LEN, MAX_MAILBOX_BLOB_LEN, MAX_URL_LEN,
+    MailboxCreateRequest, MailboxCreateResponse, MailboxKind, MailboxReadResponse,
+    PAIRING_OFFLINE_SERVER, PROOF_CLOCK_WINDOW_SECS, PairingPayload, PairingQr, ReceiptVault,
+    RecoveryProof, RegistryAppendRequest, RegistryAppendResponse, RegistryResponse, RequestProof,
     SealedPairingPayload, ServerInfo, ServerLimits, ServerReceipt, SignupMode,
     SnapshotPageResponse, SyncError, SyncErrorBody, SyncErrorCode, VaultHead, VaultPin, WireRecord,
     WireRecordState, cbor, check_proof_window, counter_drift, pairing_verification_code,
@@ -405,10 +405,34 @@ fn api_messages_round_trip_and_enforce_caps() {
         signup_mode: SignupMode::Invite,
         receipt_key: receipt_key.verifying_key(),
         limits: ServerLimits::default(),
+        breach_source: None,
     };
     assert_eq!(
         ServerInfo::from_cbor(&info.to_cbor().unwrap()).unwrap(),
         info
+    );
+    for pinned in [
+        BreachSource::Off,
+        BreachSource::HaveIBeenPwned,
+        BreachSource::Mirror("https://breach.example.com".to_owned()),
+    ] {
+        let mut pinned_info = info.clone();
+        pinned_info.breach_source = Some(pinned.clone());
+        let bytes = pinned_info.to_cbor().unwrap();
+        assert_eq!(ServerInfo::from_cbor(&bytes).unwrap(), pinned_info);
+        assert_eq!(
+            BreachSource::parse(pinned.as_str()).unwrap(),
+            pinned,
+            "{}",
+            pinned.as_str()
+        );
+    }
+    let mut unusable = info.clone();
+    unusable.breach_source = Some(BreachSource::Mirror("breach.example.com".to_owned()));
+    assert_eq!(unusable.to_cbor().err(), Some(SyncError::InvalidField));
+    assert_eq!(
+        BreachSource::parse("http://breach.example.com").err(),
+        Some(SyncError::InvalidField)
     );
 
     let create = AccountCreateRequest {
@@ -1093,4 +1117,47 @@ fn normalize_email_keeps_a_plain_address_and_refuses_a_display_name() {
     ] {
         assert_eq!(normalize_email(refused), None, "accepted {refused}");
     }
+}
+
+#[test]
+fn a_pinned_breach_source_decides_which_source_the_client_may_query() {
+    let default = "https://default.example.com";
+    assert_eq!(
+        BreachSource::resolve(None, None, default).unwrap(),
+        Some(default.to_owned())
+    );
+    assert_eq!(
+        BreachSource::resolve(None, Some("https://asked.example.com"), default).unwrap(),
+        Some("https://asked.example.com".to_owned())
+    );
+    assert_eq!(
+        BreachSource::resolve(Some(&BreachSource::HaveIBeenPwned), None, default).unwrap(),
+        Some(default.to_owned())
+    );
+    let mirror = BreachSource::Mirror("https://mirror.example.com".to_owned());
+    assert_eq!(
+        BreachSource::resolve(Some(&mirror), None, default).unwrap(),
+        Some("https://mirror.example.com".to_owned())
+    );
+    assert_eq!(
+        BreachSource::resolve(Some(&mirror), Some("https://mirror.example.com/"), default).unwrap(),
+        Some("https://mirror.example.com".to_owned())
+    );
+    assert_eq!(
+        BreachSource::resolve(Some(&mirror), Some("https://elsewhere.example"), default).err(),
+        Some(SyncError::InvalidField)
+    );
+    assert_eq!(
+        BreachSource::resolve(Some(&BreachSource::Off), None, default).unwrap(),
+        None
+    );
+    assert_eq!(
+        BreachSource::resolve(
+            Some(&BreachSource::Off),
+            Some("https://elsewhere.example"),
+            default
+        )
+        .unwrap(),
+        None
+    );
 }

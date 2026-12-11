@@ -1,12 +1,12 @@
 use obsidian_cli::net::http::Http;
 use obsidian_security::{HIBP_RANGE_SOURCE, PADDING_HEADER};
-use obsidian_sync::HttpMethod;
 use obsidian_sync::session::HttpRequest;
-use obsidian_vault::Check;
+use obsidian_sync::{BreachSource, HttpMethod, ServerInfo};
+use obsidian_vault::{Check, VaultStore};
 use serde::{Deserialize, Serialize};
 
 use super::{Session, hex};
-use crate::error::AppResult;
+use crate::error::{AppError, AppResult};
 
 #[derive(Clone, Copy, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -58,7 +58,8 @@ pub struct SecurityReport {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BreachPlan {
-    pub source: String,
+    pub source: Option<String>,
+    pub pinned: Option<String>,
     pub passwords: usize,
     pub lookups: usize,
 }
@@ -73,17 +74,56 @@ pub struct BreachFindingView {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BreachResult {
-    pub source: String,
+    pub source: Option<String>,
+    pub pinned: Option<String>,
     pub lookups: usize,
     pub answered: usize,
     pub finished: bool,
     pub findings: Vec<BreachFindingView>,
 }
 
-fn source_of(source: Option<String>) -> String {
-    source
-        .filter(|source| !source.is_empty())
-        .unwrap_or_else(|| HIBP_RANGE_SOURCE.to_owned())
+fn pinned_source(store: &VaultStore, sending: bool) -> AppResult<Option<BreachSource>> {
+    let Some(server) = store.linked_server() else {
+        return Ok(None);
+    };
+    let read = || -> AppResult<Option<BreachSource>> {
+        let http = Http::new(server)?;
+        let response = http.get("/v1/info")?;
+        if !(200..300).contains(&response.status) {
+            return Err(AppError::Refused);
+        }
+        Ok(ServerInfo::from_cbor(&response.body)
+            .map_err(|error| AppError::Invalid(error.to_string()))?
+            .breach_source)
+    };
+    match read() {
+        Ok(pinned) => Ok(pinned),
+        Err(error) if sending => Err(error),
+        Err(_) => Ok(None),
+    }
+}
+
+fn source_of(
+    store: &VaultStore,
+    asked: Option<String>,
+    sending: bool,
+) -> AppResult<(Option<String>, Option<String>)> {
+    let pinned = pinned_source(store, sending)?;
+    let asked = asked.filter(|asked| !asked.is_empty());
+    let source = BreachSource::resolve(pinned.as_ref(), asked.as_deref(), HIBP_RANGE_SOURCE)
+        .map_err(|_| {
+            AppError::Invalid(format!(
+                "this server pins the breach source to {}; it cannot be changed",
+                pinned
+                    .as_ref()
+                    .map(BreachSource::as_str)
+                    .unwrap_or_default()
+            ))
+        })?;
+    Ok((
+        source,
+        pinned.as_ref().map(|pinned| pinned.as_str().to_owned()),
+    ))
 }
 
 impl Session {
@@ -124,19 +164,33 @@ impl Session {
         })
     }
 
-    pub fn breach_plan(&self, source: Option<String>) -> AppResult<BreachPlan> {
-        let source = source_of(source);
+    pub fn breach_plan(&self, asked: Option<String>) -> AppResult<BreachPlan> {
+        let (source, pinned) = self.with(|open| source_of(&open.store, asked, false))?;
         self.with(|open| {
             Ok(BreachPlan {
                 passwords: open.store.security_breach_passwords()?,
-                lookups: open.store.security_breach_requests(&source)?.len(),
+                lookups: match &source {
+                    Some(source) => open.store.security_breach_requests(source)?.len(),
+                    None => 0,
+                },
                 source,
+                pinned,
             })
         })
     }
 
-    pub fn breach_check(&self, source: Option<String>) -> AppResult<BreachResult> {
-        let source = source_of(source);
+    pub fn breach_check(&self, asked: Option<String>) -> AppResult<BreachResult> {
+        let (source, pinned) = self.with(|open| source_of(&open.store, asked, true))?;
+        let Some(source) = source else {
+            return Ok(BreachResult {
+                source: None,
+                pinned,
+                lookups: 0,
+                answered: 0,
+                finished: true,
+                findings: Vec::new(),
+            });
+        };
         let (requests, live) = self.with(|open| {
             Ok((
                 open.store.security_breach_requests(&source)?,
@@ -176,7 +230,8 @@ impl Session {
                 }
             }
             Ok(BreachResult {
-                source: source.clone(),
+                source: Some(source.clone()),
+                pinned: pinned.clone(),
                 lookups: requests.len(),
                 answered,
                 finished,
@@ -197,5 +252,80 @@ impl Session {
             let (vault, item) = open.resolve(handle)?;
             Ok(open.store.show_finding(vault, item, check.check())?)
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::error::AppError;
+    use crate::sync::server::tests::server_with;
+    use crate::vault::items::tests::add_login;
+    use crate::vault::testing::{PASSWORD, Scratch};
+
+    #[test]
+    fn the_breach_check_uses_the_source_the_server_pins_and_refuses_another() {
+        let Some(server) = server_with(&[("OBSIDIAN_BREACH_SOURCE", "https://breach.example.com")])
+        else {
+            return;
+        };
+        let scratch = Scratch::new("breach-pin");
+        let session = &scratch.session;
+        session
+            .create_account(PASSWORD, Some(&server.url), Some("pin.breach@example.com"))
+            .unwrap();
+        session.confirm_kit(false).unwrap();
+        add_login(session, "Shop");
+
+        let plan = session.breach_plan(None).unwrap();
+        assert_eq!(plan.pinned.as_deref(), Some("https://breach.example.com"));
+        assert_eq!(plan.source.as_deref(), Some("https://breach.example.com"));
+        assert!(plan.lookups > 0);
+        assert_eq!(
+            session
+                .breach_plan(Some("https://elsewhere.example".to_owned()))
+                .err(),
+            Some(AppError::Invalid(
+                "this server pins the breach source to https://breach.example.com; it cannot be changed"
+                    .to_owned()
+            ))
+        );
+        assert_eq!(
+            session
+                .breach_check(Some("https://elsewhere.example".to_owned()))
+                .err(),
+            Some(AppError::Invalid(
+                "this server pins the breach source to https://breach.example.com; it cannot be changed"
+                    .to_owned()
+            ))
+        );
+    }
+
+    #[test]
+    fn a_server_that_pins_the_breach_check_off_sends_nothing() {
+        let Some(server) = server_with(&[("OBSIDIAN_BREACH_SOURCE", "off")]) else {
+            return;
+        };
+        let scratch = Scratch::new("breach-off");
+        let session = &scratch.session;
+        session
+            .create_account(PASSWORD, Some(&server.url), Some("off.breach@example.com"))
+            .unwrap();
+        session.confirm_kit(false).unwrap();
+        add_login(session, "Shop");
+
+        let plan = session.breach_plan(None).unwrap();
+        assert_eq!(plan.pinned.as_deref(), Some("off"));
+        assert_eq!(plan.source, None);
+        assert_eq!(plan.lookups, 0);
+
+        let checked = session
+            .breach_check(Some("https://elsewhere.example".to_owned()))
+            .unwrap();
+        assert_eq!(checked.source, None);
+        assert_eq!(checked.pinned.as_deref(), Some("off"));
+        assert_eq!(checked.lookups, 0);
+        assert_eq!(checked.answered, 0);
+        assert!(checked.finished);
+        assert!(checked.findings.is_empty());
     }
 }
