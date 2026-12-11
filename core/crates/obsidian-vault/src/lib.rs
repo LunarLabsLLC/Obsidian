@@ -1,3 +1,5 @@
+#![cfg_attr(all(test, target_arch = "wasm32"), allow(dead_code))]
+
 mod backup;
 mod cbor;
 mod commit;

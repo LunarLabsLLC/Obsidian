@@ -689,6 +689,8 @@ mod tests {
     use crate::tests::error_name;
     use obsidian_crypto::SymmetricKey;
     use serde_json::{Value, json};
+    #[cfg(target_arch = "wasm32")]
+    use wasm_bindgen_test::wasm_bindgen_test as test;
 
     const VAULT: VaultId = VaultId([0xa0; ID_LEN]);
     const ACCOUNT: obsidian_account::AccountId = obsidian_account::AccountId([0x0a; ID_LEN]);

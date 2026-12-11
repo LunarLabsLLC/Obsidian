@@ -16,6 +16,7 @@ cargo clippy --locked --target wasm32-unknown-unknown -p obsidian-wasm --no-defa
 cargo test --locked --target wasm32-unknown-unknown -p obsidian-wasm --features setup
 cargo test --locked --target wasm32-unknown-unknown -p obsidian-crypto --test post_quantum
 cargo test --locked --target wasm32-unknown-unknown -p obsidian-keys --lib
+cargo test --locked --target wasm32-unknown-unknown -p obsidian-vault --lib
 core/crates/obsidian-wasm/build.sh vault
 core/crates/obsidian-wasm/build.sh setup
 core/crates/obsidian-wasm/build.sh strength

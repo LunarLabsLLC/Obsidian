@@ -96,7 +96,7 @@ impl VaultStore {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use obsidian_crypto::Argon2Profile;
     use obsidian_model::ItemKind;
