@@ -198,6 +198,35 @@ describe.skipIf(!(process.env.BROWSERS ?? "chromium").includes("chromium"))("the
     still.close();
     await page.close();
   });
+
+  test("#377: with a login waiting, the popup says its sentence once and the countdown is outside every live region", async () => {
+    await lock();
+    const { page, prompt } = await lockedPrompt(driver, "sso.example");
+    await prompt.click(".btn--primary");
+    const target = await until(popupTarget, Boolean);
+    if (!target) throw new Error("the toolbar popup did not open");
+    const popup = await attach(target);
+    const read = () =>
+      popup.read<{ time: string; said: string; live: boolean; banner: string } | null>(
+        `(() => { const timer = document.querySelector("[role=timer]"); return timer ? { time: timer.textContent, said: document.getElementById("live")?.textContent ?? "", live: Boolean(timer.closest("[role=status], [role=alert], [role=log], [aria-live]")), banner: timer.closest(".banner").textContent } : null; })()`,
+      );
+    const first = await until(read, (view) => Boolean(view?.said));
+    if (!first) throw new Error("the popup shows no countdown");
+    expect(first.live).toBe(false);
+    expect(first.banner).toBe(
+      `A login for sso.example is waiting. Nothing is saved until you confirm it on the page. It is held in memory for ${first.time} more and dropped if you close this popup.`,
+    );
+    expect(first.said).toMatch(
+      /^A login for sso\.example is waiting\. Nothing is saved until you confirm it on the page\. It is held in memory for 4 minutes \d+ seconds? more and dropped if you close this popup\.$/,
+    );
+    await sleep(2500);
+    const later = await read();
+    expect(later?.time).not.toBe(first.time);
+    expect(later?.said).toBe(first.said);
+    await popup.read("window.close()").catch(() => undefined);
+    popup.close();
+    await page.close();
+  });
 });
 
 describe.skipIf(!(process.env.BROWSERS ?? "firefox").includes("firefox"))("the prompt after an unlock in another tab (firefox)", () => {
