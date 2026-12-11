@@ -9,6 +9,7 @@ channel="$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)"
 rustup toolchain install "$channel" --profile minimal --component clippy --target wasm32-unknown-unknown
 rustc --version
 .shipyard/bin/install.sh node wasm-bindgen wasm-opt
+export OBSIDIAN_WASM_CACHE=/var/cache/obsidian-wasm
 
 cargo clippy --locked --target wasm32-unknown-unknown -p obsidian-vault -p obsidian-wasm --lib -- -D warnings
 cargo clippy --locked --target wasm32-unknown-unknown -p obsidian-wasm --all-targets --features setup -- -D warnings

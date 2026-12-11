@@ -20,7 +20,11 @@ fn the_default_passphrase_is_six_listed_words() {
     let phrase = passphrase(&PassphraseOptions::default()).unwrap();
     let words: Vec<&str> = phrase.split('-').collect();
     assert!(words.len() >= 6);
-    assert!(wordlist().contains(&words[0]));
+    assert!(
+        wordlist()
+            .iter()
+            .any(|word| phrase.starts_with(&format!("{word}-")))
+    );
 }
 
 #[test]

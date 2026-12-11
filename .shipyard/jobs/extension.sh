@@ -11,6 +11,7 @@ apt-get install -y -qq --no-install-recommends clang-18 llvm-18 unzip zip xz-uti
 channel="$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)"
 rustup toolchain install "$channel" --profile minimal --target wasm32-unknown-unknown
 .shipyard/bin/install.sh wasm-bindgen wasm-opt bun chrome firefox
+export OBSIDIAN_WASM_CACHE=/var/cache/obsidian-wasm
 
 core/crates/obsidian-wasm/build.sh vault
 core/crates/obsidian-wasm/build.sh setup
