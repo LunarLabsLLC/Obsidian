@@ -33,8 +33,11 @@ import {
 import {
   addressLabel,
   asText,
+  clock,
   copyNote,
+  droppedNote,
   headingLabel,
+  heldSpoken,
   ipAddressLine,
   offNote,
   type Part,
@@ -44,6 +47,10 @@ import {
   siteOf,
   tabLabel,
   unfilledNote,
+  WAITING_HEAD,
+  WAITING_MIDDLE,
+  WAITING_TAIL,
+  waitingSpoken,
 } from "./wording.ts";
 
 const root = document.getElementById("popup") as HTMLElement;
@@ -607,14 +614,29 @@ function renderLocked(state: PopupState): void {
   );
   const submit = h("button", { type: "submit", class: "btn btn--primary btn--block", text: "Unlock" });
   const timer = h("span", { class: "tnum", role: "timer" });
-  if (state.pending) {
-    let left = state.pending.secondsLeft;
-    const tick = () => {
-      timer.textContent = `${Math.floor(left / 60)}:${String(left % 60).padStart(2, "0")}`;
+  const { pending } = state;
+  const waiting =
+    pending &&
+    h(
+      "div",
+      { class: "banner status--info" },
+      icon("state.pending"),
+      h("span", null, WAITING_HEAD, h("strong", { class: "ident", text: pending.host }), WAITING_MIDDLE, timer, WAITING_TAIL),
+    );
+  if (pending && waiting) {
+    let left = pending.secondsLeft;
+    timer.textContent = clock(left);
+    announce(waitingSpoken(pending.host, left));
+    const ticking = setInterval(() => {
+      if (!timer.isConnected) return clearInterval(ticking);
       left = Math.max(0, left - 1);
-    };
-    tick();
-    setInterval(tick, 1000);
+      timer.textContent = clock(left);
+      const spoken = heldSpoken(pending.host, left);
+      if (spoken) announce(spoken);
+      if (left > 0) return;
+      clearInterval(ticking);
+      waiting.replaceChildren(icon("status.info"), h("span", null, parts(droppedNote(pending.host), "strong")));
+    }, 1000);
   }
   root.replaceChildren(
     h(
@@ -650,21 +672,7 @@ function renderLocked(state: PopupState): void {
       },
       mark(32),
       h("div", { class: "stack stack--4" }, h("h1", { class: "t-heading", tabindex: -1, text: "Obsidian is locked" })),
-      state.pending &&
-        h(
-          "div",
-          { class: "banner status--info", role: "status" },
-          icon("state.pending"),
-          h(
-            "span",
-            null,
-            "A login for ",
-            h("strong", { class: "ident", text: state.pending.host }),
-            " is waiting. Nothing is saved until you confirm it on the page. It is held in memory for ",
-            timer,
-            " more and dropped if you close this popup.",
-          ),
-        ),
+      waiting,
       h(
         "div",
         { class: "field" },

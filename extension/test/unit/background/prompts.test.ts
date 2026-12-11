@@ -255,6 +255,9 @@ test("a capture, another site, a closed tab, a lock and five minutes each drop a
 function fakeTimers(): { fire: (ms: number) => void; pending: (ms: number) => number; restore: () => void } {
   const realSetTimeout = globalThis.setTimeout;
   const realClearTimeout = globalThis.clearTimeout;
+  const realNow = Date.now;
+  const frozen = realNow();
+  Date.now = () => frozen;
   const timers = new Map<number, { ms: number; run: () => void }>();
   let next = 1;
   globalThis.setTimeout = ((handler: () => void, ms: number) => {
@@ -277,6 +280,7 @@ function fakeTimers(): { fire: (ms: number) => void; pending: (ms: number) => nu
     restore() {
       globalThis.setTimeout = realSetTimeout;
       globalThis.clearTimeout = realClearTimeout;
+      Date.now = realNow;
     },
   };
 }

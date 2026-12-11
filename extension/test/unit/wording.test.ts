@@ -2,16 +2,22 @@ import { describe, expect, test } from "bun:test";
 import {
   addressLabel,
   asText,
+  clock,
   copyNote,
+  droppedNote,
+  HELD_MARKS,
   headingLabel,
+  heldSpoken,
   ipAddressLine,
   offNote,
   portDecides,
   reach,
   savedNotice,
   schemeAlone,
+  spokenTime,
   tabLabel,
   unfilledNote,
+  waitingSpoken,
 } from "../../src/popup/wording.ts";
 import { fillsOn, parseSiteUrl } from "../../src/shared/site/site.ts";
 
@@ -240,5 +246,47 @@ describe("saved notice", () => {
     expect(asText(parts)).toBe("Saved No Site Login to Personal. ");
     expect(parts).toContainEqual({ name: "No Site Login" });
     expect(parts.some((part) => typeof part === "object" && "ident" in part)).toBe(false);
+  });
+});
+
+describe("waiting login countdown (#377)", () => {
+  test("the visible time is minutes and two-digit seconds", () => {
+    expect(clock(295)).toBe("4:55");
+    expect(clock(60)).toBe("1:00");
+    expect(clock(5)).toBe("0:05");
+    expect(clock(0)).toBe("0:00");
+  });
+
+  test("the spoken time names its units and leaves out a zero part", () => {
+    expect(spokenTime(295)).toBe("4 minutes 55 seconds");
+    expect(spokenTime(240)).toBe("4 minutes");
+    expect(spokenTime(61)).toBe("1 minute 1 second");
+    expect(spokenTime(60)).toBe("1 minute");
+    expect(spokenTime(30)).toBe("30 seconds");
+    expect(spokenTime(1)).toBe("1 second");
+    expect(spokenTime(0)).toBe("0 seconds");
+  });
+
+  test("the sentence said when the popup opens carries the time it had then", () => {
+    expect(waitingSpoken("new.example", 295)).toBe(
+      "A login for new.example is waiting. Nothing is saved until you confirm it on the page. It is held in memory for 4 minutes 55 seconds more and dropped if you close this popup.",
+    );
+  });
+
+  test("of the 299 seconds that follow, only the six marks are said", () => {
+    const said = Array.from({ length: 299 }, (_, index) => 299 - index).filter((left) => heldSpoken("new.example", left) !== null);
+    expect(said).toEqual(HELD_MARKS);
+    expect(said).toEqual([240, 180, 120, 60, 30, 10]);
+    expect(heldSpoken("new.example", 240)).toBe("The login for new.example is held for 4 minutes more.");
+    expect(heldSpoken("new.example", 60)).toBe("The login for new.example is held for 1 minute more.");
+    expect(heldSpoken("new.example", 10)).toBe("The login for new.example is held for 10 seconds more.");
+  });
+
+  test("the end says the login was dropped, in the words the banner then shows", () => {
+    expect(heldSpoken("new.example", 0)).toBe(
+      "The login for new.example was dropped. Nothing was saved. To save it, sign in on the page again.",
+    );
+    expect(heldSpoken("new.example", 0)).toBe(asText(droppedNote("new.example")));
+    expect(droppedNote("new.example")).toContainEqual({ ident: "new.example" });
   });
 });
