@@ -273,6 +273,20 @@ function notice(response: ListResponse): HTMLElement | null {
       icon("status.info"),
       h("span", null, PASSWORD_USED_ON, h("strong", { class: "ident", text: shown.host }), DIFFERENT_FROM_EACH_LOGIN, CHOICE_NOTICE_TAIL),
     );
+  if (shown?.kind === "updated")
+    return h(
+      "div",
+      { class: "banner status--success popup__notice", role: "status" },
+      icon("status.success"),
+      h(
+        "span",
+        null,
+        "Password updated in ",
+        h("strong", { text: shown.title }),
+        ". ",
+        linkButton("Undo", () => void ask<boolean>({ kind: "popup:undo" }).then(() => close("Put the saved password back"))),
+      ),
+    );
   if (shown?.kind === "update")
     return h(
       "div",

@@ -251,3 +251,155 @@ test("a capture, another site, a closed tab, a lock and five minutes each drop a
   expect(late).toBe(false);
   expect(held()).toBe(false);
 });
+
+function fakeTimers(): { fire: (ms: number) => void; pending: (ms: number) => number; restore: () => void } {
+  const realSetTimeout = globalThis.setTimeout;
+  const realClearTimeout = globalThis.clearTimeout;
+  const timers = new Map<number, { ms: number; run: () => void }>();
+  let next = 1;
+  globalThis.setTimeout = ((handler: () => void, ms: number) => {
+    const handle = next++;
+    timers.set(handle, { ms, run: handler });
+    return handle;
+  }) as unknown as typeof setTimeout;
+  globalThis.clearTimeout = ((handle: number) => {
+    timers.delete(handle);
+  }) as unknown as typeof clearTimeout;
+  return {
+    fire(ms: number) {
+      for (const [handle, timer] of [...timers])
+        if (timer.ms === ms) {
+          timers.delete(handle);
+          timer.run();
+        }
+    },
+    pending: (ms: number) => [...timers.values()].filter((timer) => timer.ms === ms).length,
+    restore() {
+      globalThis.setTimeout = realSetTimeout;
+      globalThis.clearTimeout = realClearTimeout;
+    },
+  };
+}
+
+const SAVED_MS = 8 * 1000;
+const HOLD_MS = 5 * 60 * 1000;
+const url = "https://example.com/login";
+
+test("saved closes its frame after eight seconds, is not shown again, and the login waits for undo", async () => {
+  const tab = 20;
+  const timers = fakeTimers();
+  try {
+    await prompts.capture(tab, url, "ada", "pw-saved", false);
+    const key = claimed(tab);
+    const saving = prompts.save(key, tab, "Example", "ada", "v1");
+    await flushWrites();
+    expect(await saving).toBe(true);
+    expect(prompts.view(key, tab)?.state).toBe("saved");
+    expect(prompts.forTab(tab, url, "doc")).not.toBeNull();
+    expect(timers.pending(SAVED_MS)).toBe(1);
+
+    timers.fire(SAVED_MS);
+    expect(prompts.forTab(tab, url, "doc")).toBeNull();
+    expect(prompts.view(key, tab)?.state).toBe("saved");
+    expect(prompts.noticeFor(tab)?.notice).toEqual({ kind: "saved", host: "example.com", port: null, address: true, vault: "Personal" });
+
+    timers.fire(HOLD_MS);
+    expect(prompts.view(key, tab)).toBeNull();
+    expect(prompts.noticeFor(tab)).toBeNull();
+  } finally {
+    timers.restore();
+  }
+});
+
+test("an interaction inside the prompt starts the eight seconds again, and a closed prompt takes none", async () => {
+  const tab = 21;
+  const timers = fakeTimers();
+  try {
+    await prompts.capture(tab, url, "ada", "pw-active", false);
+    const key = claimed(tab);
+    expect(prompts.touch(key, tab)).toBe(false);
+    const saving = prompts.save(key, tab, "Example", "ada", "v1");
+    await flushWrites();
+    await saving;
+    expect(prompts.touch(key, tab)).toBe(true);
+    expect(timers.pending(SAVED_MS)).toBe(1);
+    timers.fire(SAVED_MS);
+    expect(prompts.touch(key, tab)).toBe(false);
+    expect(prompts.forTab(tab, url, "doc")).toBeNull();
+  } finally {
+    timers.restore();
+  }
+});
+
+test("an update leaves the popup a notice with undo once its frame has closed", async () => {
+  const tab = 22;
+  logins.push({ vault: "v1", id: "item-u", title: "Example Mail", username: "ada", fills: true, hasPassword: true, password: "old" });
+  const timers = fakeTimers();
+  try {
+    await prompts.capture(tab, url, "ada", "pw-new", false);
+    const key = claimed(tab);
+    const updating = prompts.update(key, tab, null);
+    await flushWrites();
+    await updating;
+    timers.fire(SAVED_MS);
+    expect(prompts.noticeFor(tab)?.notice).toEqual({ kind: "updated", title: "Example Mail" });
+    const held = prompts.noticeFor(tab);
+    const undoing = prompts.undo(held?.key ?? "", tab);
+    await flushWrites();
+    expect(await undoing).toBe(true);
+    expect(writes).toEqual(["set:item-u:pw-new", "set:item-u:old"]);
+    expect(prompts.noticeFor(tab)).toBeNull();
+  } finally {
+    timers.restore();
+  }
+});
+
+test("a save prompt, Already saved and a locked login all close at the five-minute mark", async () => {
+  const timers = fakeTimers();
+  try {
+    await prompts.capture(30, url, "ada", "pw-untouched", false);
+    const waiting = claimed(30);
+    expect(prompts.view(waiting, 30)?.state).toBe("save");
+    timers.fire(HOLD_MS);
+    expect(prompts.view(waiting, 30)).toBeNull();
+
+    logins.push({ vault: "v1", id: "item-k", title: "Example", username: "ada", fills: true, hasPassword: true, password: "pw-known" });
+    await prompts.capture(31, url, "ada", "pw-known", true);
+    const known = claimed(31);
+    expect(prompts.view(known, 31)?.state).toBe("known");
+    timers.fire(HOLD_MS);
+    expect(prompts.view(known, 31)).toBeNull();
+
+    unlockedState.value = false;
+    await prompts.capture(32, url, "ada", "pw-locked", false);
+    const locked = claimed(32);
+    expect(prompts.view(locked, 32)?.state).toBe("locked");
+    timers.fire(HOLD_MS);
+    expect(prompts.view(locked, 32)).toBeNull();
+    expect(prompts.lockedFor(32)).toBeNull();
+  } finally {
+    timers.restore();
+  }
+});
+
+test("Close on a saved prompt keeps the login for undo, and on a waiting prompt drops it", async () => {
+  const timers = fakeTimers();
+  try {
+    await prompts.capture(40, url, "ada", "pw-close", false);
+    const waiting = claimed(40);
+    expect(prompts.dismiss(waiting, 40)).toBe(true);
+    expect(prompts.view(waiting, 40)).toBeNull();
+
+    await prompts.capture(41, url, "ada", "pw-close-2", false);
+    const key = claimed(41);
+    const saving = prompts.save(key, 41, "Example", "ada", "v1");
+    await flushWrites();
+    await saving;
+    expect(prompts.dismiss(key, 41)).toBe(true);
+    expect(prompts.view(key, 41)?.state).toBe("saved");
+    expect(prompts.forTab(41, url, "doc")).toBeNull();
+    expect(prompts.noticeFor(41)).not.toBeNull();
+  } finally {
+    timers.restore();
+  }
+});

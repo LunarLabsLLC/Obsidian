@@ -187,7 +187,7 @@ async function onPopup(request: PopupRequest): Promise<unknown> {
         items,
         vaults: vault.vaults(),
         recent: vault.recent(),
-        notice: notice?.notice ?? null,
+        notice: notice?.notice ?? (tab?.id !== undefined ? prompts.noticeFor(tab.id)?.notice : null) ?? null,
         never,
         missed: Boolean(tab?.id && pageUrl && !never && (await settings.settings()).offer && prompts.missedOn(tab.id, pageUrl)),
       } satisfies ListResponse;
@@ -212,7 +212,10 @@ async function onPopup(request: PopupRequest): Promise<unknown> {
     case "popup:undo": {
       const undo = notice?.undo;
       notice = null;
-      return undo ? undo() : false;
+      if (undo) return undo();
+      const tabId = tab?.id;
+      const held = tabId === undefined ? null : prompts.noticeFor(tabId);
+      return held && tabId !== undefined ? prompts.undo(held.key, tabId) : false;
     }
     case "popup:ask-again": {
       const site = await neverSite(pageUrl);
@@ -341,7 +344,7 @@ async function onFrame(request: FrameRequest, sender: chrome.runtime.MessageSend
   const key =
     isExtensionPage(sender, "save-prompt.html") && "token" in request ? prompts.claim(request.token, tabId, frameOf(sender)) : null;
   if (key) {
-    if (!["prompt:init", "prompt:dismiss"].includes(request.kind) && !(await promptShown(tabId, key))) return COVERED;
+    if (!["prompt:init", "prompt:dismiss", "prompt:active"].includes(request.kind) && !(await promptShown(tabId, key))) return COVERED;
     switch (request.kind) {
       case "prompt:init":
         return prompts.view(key, tabId);
@@ -360,8 +363,9 @@ async function onFrame(request: FrameRequest, sender: chrome.runtime.MessageSend
       case "prompt:undo":
         return prompts.undo(key, tabId);
       case "prompt:dismiss":
-        if (prompts.view(key, tabId)) prompts.drop(key);
-        return true;
+        return prompts.dismiss(key, tabId);
+      case "prompt:active":
+        return prompts.touch(key, tabId);
       case "prompt:never":
         return prompts.never(key, tabId);
       case "prompt:ask-again":
