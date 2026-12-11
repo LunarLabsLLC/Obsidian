@@ -124,6 +124,12 @@ pub fn execute(
         Command::Security(SecurityCommand::Breaches { check, source }) => {
             security::breaches(store, *check, source.as_deref())
         }
+        Command::Security(SecurityCommand::Dismiss { item, check }) => {
+            security::dismiss(store, item, check.check())
+        }
+        Command::Security(SecurityCommand::Show { item, check }) => {
+            security::show(store, item, check.check())
+        }
         _ => Err(CliError::Invalid(
             "this command does not use the store".to_owned(),
         )),

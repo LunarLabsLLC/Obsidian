@@ -167,6 +167,7 @@ impl From<VaultError> for ObsidianError {
             VaultError::AlreadyExists => Self::AlreadyExists,
             VaultError::Storage | VaultError::InsecurePermissions => Self::Storage,
             VaultError::Stale => Self::Stale,
+            VaultError::Security => Self::Internal,
             VaultError::Crypto(error) => error.into(),
         }
     }

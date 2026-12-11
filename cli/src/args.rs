@@ -187,6 +187,37 @@ pub enum SecurityCommand {
         )]
         source: Option<String>,
     },
+    #[command(about = "Hide one finding on one item until that item's password changes")]
+    Dismiss {
+        #[arg(help = "Item id or title")]
+        item: String,
+        #[arg(value_enum, help = "Which finding to hide")]
+        check: CheckName,
+    },
+    #[command(about = "Show a dismissed finding again")]
+    Show {
+        #[arg(help = "Item id or title")]
+        item: String,
+        #[arg(value_enum, help = "Which finding to show again")]
+        check: CheckName,
+    },
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+pub enum CheckName {
+    Breached,
+    Reused,
+    Weak,
+}
+
+impl CheckName {
+    pub fn check(self) -> obsidian_security::Check {
+        match self {
+            Self::Breached => obsidian_security::Check::Breached,
+            Self::Reused => obsidian_security::Check::Reused,
+            Self::Weak => obsidian_security::Check::Weak,
+        }
+    }
 }
 
 #[derive(Subcommand)]

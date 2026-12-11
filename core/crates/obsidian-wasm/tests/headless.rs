@@ -51,6 +51,61 @@ fn parse(json: Result<String, JsError>) -> Value {
     serde_json::from_str(&json.ok().unwrap()).unwrap()
 }
 
+fn weak_login(title: &str, password: &str) -> String {
+    serde_json::json!({
+        "type": "login",
+        "title": title,
+        "fields": [
+            {"name": "username", "type": "text", "value": "mira"},
+            {"name": "password", "type": "hidden", "value": password},
+            {"name": "website", "type": "url", "value": "https://Shop.Example.net/in"},
+        ],
+    })
+    .to_string()
+}
+
+#[wasm_bindgen_test]
+fn the_security_report_and_dismissals_cross_the_wasm_boundary() {
+    let storage = memory_storage();
+    assert!(create_vault(&storage, PASSWORD, "constrained").is_ok());
+    let mut vault = Vault::unlock(storage, PASSWORD).ok().unwrap();
+    let personal = vault.personal_vault();
+    let weak = vault
+        .add_item(&personal, &weak_login("Shop", "1234"))
+        .ok()
+        .unwrap();
+
+    let report = parse(vault.security_report());
+    assert_eq!(report["checked"], 1);
+    let entry = &report["entries"][0];
+    assert_eq!(entry["id"], weak.as_str());
+    assert_eq!(entry["title"], "Shop");
+    assert_eq!(entry["subtitle"], "mira");
+    assert_eq!(entry["host"], "shop.example.net");
+    assert_eq!(entry["findings"][0]["check"], "weak");
+    assert_eq!(entry["findings"][0]["score"], 0);
+    assert_eq!(entry["findings"][0]["dismissed"], false);
+
+    let lookups = parse(vault.breach_lookups("https://breach.example.com"));
+    assert_eq!(lookups.as_array().unwrap().len(), 1);
+    assert_eq!(lookups[0]["prefix"], "7110E");
+    assert_eq!(lookups[0]["url"], "https://breach.example.com/range/7110E");
+    assert_eq!(lookups[0]["headers"][0]["name"], "add-padding");
+    let found = parse(vault.breach_answer("7110E", b"DA4D09E062AA5E4A390B0A572AC0D2C0220:5\r\n"));
+    assert_eq!(found[0]["id"], weak.as_str());
+
+    assert!(vault.dismiss_finding(&personal, &weak, "nonsense").is_err());
+    vault
+        .dismiss_finding(&personal, &weak, "weak")
+        .ok()
+        .unwrap();
+    let dismissed = parse(vault.security_report());
+    assert_eq!(dismissed["entries"][0]["findings"][0]["dismissed"], true);
+    vault.show_finding(&personal, &weak, "weak").ok().unwrap();
+    let shown = parse(vault.security_report());
+    assert_eq!(shown["entries"][0]["findings"][0]["dismissed"], false);
+}
+
 #[wasm_bindgen_test]
 fn a_vault_keeps_an_item_across_lock_and_unlock() {
     let storage = memory_storage();

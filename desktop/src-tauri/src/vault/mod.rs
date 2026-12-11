@@ -1,5 +1,6 @@
 pub mod account;
 pub mod items;
+pub mod security;
 pub mod settings;
 
 use std::collections::HashMap;

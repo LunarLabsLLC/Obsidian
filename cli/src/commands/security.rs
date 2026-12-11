@@ -1,11 +1,11 @@
 use obsidian_model::Item;
-use obsidian_security::{BreachCheck, HIBP_RANGE_SOURCE, PADDING_HEADER, audit, range_url};
+use obsidian_security::{BreachCheck, Check, HIBP_RANGE_SOURCE, PADDING_HEADER, audit, range_url};
 use obsidian_sync::HttpMethod;
 use obsidian_sync::session::HttpRequest;
 use obsidian_vault::{ItemId, VaultId, VaultStore};
 use serde_json::{Value, json};
 
-use super::{Reply, count, hex};
+use super::{Reply, count, find_item, hex};
 use crate::error::CliError;
 use crate::net::http::Http;
 
@@ -19,33 +19,51 @@ pub fn report(store: &VaultStore) -> Result<Reply, CliError> {
         "Checked {} on this device.\n",
         count(report.checked, "password")
     );
-    text.push_str(&format!("\nWeak ({})\n", report.weak.len()));
+    let mut hidden = 0;
     let mut weak = Vec::new();
+    let mut weak_text = String::new();
     for finding in &report.weak {
+        if store.finding_dismissed(finding.key.0, finding.key.1, Check::Weak)? {
+            hidden += 1;
+            continue;
+        }
         let (line, mut row) = row(store, finding.key)?;
-        text.push_str(&format!("  {line}  score {} of 4\n", finding.score));
+        weak_text.push_str(&format!("  {line}  score {} of 4\n", finding.score));
         row["score"] = json!(finding.score);
         weak.push(row);
     }
-    text.push_str(&format!(
-        "\nReused ({})\n",
-        count(report.reused.len(), "group")
-    ));
+    text.push_str(&format!("\nWeak ({})\n", weak.len()));
+    text.push_str(&weak_text);
     let mut reused = Vec::new();
+    let mut reused_text = String::new();
     for group in &report.reused {
         let mut rows = Vec::new();
-        for (index, key) in group.iter().enumerate() {
+        let mut lines = String::new();
+        for key in group {
+            if store.finding_dismissed(key.0, key.1, Check::Reused)? {
+                hidden += 1;
+                continue;
+            }
             let (line, row) = row(store, *key)?;
-            text.push_str(if index == 0 { "  - " } else { "    " });
-            text.push_str(&line);
-            text.push('\n');
+            lines.push_str(if rows.is_empty() { "  - " } else { "    " });
+            lines.push_str(&line);
+            lines.push('\n');
             rows.push(row);
         }
+        if rows.len() < 2 {
+            continue;
+        }
+        reused_text.push_str(&lines);
         reused.push(Value::Array(rows));
+    }
+    text.push_str(&format!("\nReused ({})\n", count(reused.len(), "group")));
+    text.push_str(&reused_text);
+    if hidden > 0 {
+        text.push_str(&format!("\n{} dismissed.\n", count(hidden, "finding")));
     }
     Ok(Reply::new(
         text,
-        json!({"checked": report.checked, "weak": weak, "reused": reused}),
+        json!({"checked": report.checked, "weak": weak, "reused": reused, "dismissed": hidden}),
     ))
 }
 
@@ -91,15 +109,46 @@ pub fn breaches(store: &VaultStore, check: bool, source: Option<&str>) -> Result
         found.len()
     );
     let mut rows = Vec::new();
+    let mut hidden = 0;
     for finding in &found {
+        if store.finding_dismissed(finding.key.0, finding.key.1, Check::Breached)? {
+            hidden += 1;
+            continue;
+        }
         let (line, mut row) = row(store, finding.key)?;
         text.push_str(&format!("  {line}  seen {} times\n", finding.count));
         row["count"] = json!(finding.count);
         rows.push(row);
     }
+    if hidden > 0 {
+        text.push_str(&format!("{} dismissed.\n", count(hidden, "finding")));
+    }
     Ok(Reply::new(
         text,
-        json!({"sent": true, "source": source, "passwords": breach.passwords(), "prefixes": prefixes, "breached": rows}),
+        json!({"sent": true, "source": source, "passwords": breach.passwords(), "prefixes": prefixes, "breached": rows, "dismissed": hidden}),
+    ))
+}
+
+pub fn dismiss(store: &mut VaultStore, wanted: &str, check: Check) -> Result<Reply, CliError> {
+    let (vault, id) = find_item(store, wanted)?;
+    store.dismiss_finding(vault, id, check)?;
+    let (line, row) = row(store, (vault, id))?;
+    Ok(Reply::new(
+        format!(
+            "Dismissed {} on {line}. It comes back when this item's password changes.\n",
+            check.as_str()
+        ),
+        json!({"dismissed": check.as_str(), "item": row}),
+    ))
+}
+
+pub fn show(store: &mut VaultStore, wanted: &str, check: Check) -> Result<Reply, CliError> {
+    let (vault, id) = find_item(store, wanted)?;
+    store.show_finding(vault, id, check)?;
+    let (line, row) = row(store, (vault, id))?;
+    Ok(Reply::new(
+        format!("Showing {} again on {line}.\n", check.as_str()),
+        json!({"shown": check.as_str(), "item": row}),
     ))
 }
 
@@ -107,7 +156,9 @@ fn items(store: &VaultStore) -> Result<Vec<(Key, &Item)>, CliError> {
     let mut items = Vec::new();
     for (vault, _) in store.vaults() {
         for (id, record) in store.items(vault)? {
-            items.push(((vault, id), record.item()));
+            if record.trashed().is_none() {
+                items.push(((vault, id), record.item()));
+            }
         }
     }
     Ok(items)

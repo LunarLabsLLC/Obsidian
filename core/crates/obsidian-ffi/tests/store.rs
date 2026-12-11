@@ -306,6 +306,87 @@ fn protection_is_only_what_the_platform_reported() {
 }
 
 #[test]
+fn the_security_report_and_dismissals_cross_the_binding() {
+    use obsidian_ffi::SecurityCheck;
+    use obsidian_model::{Field, FieldKind, Item, ItemKind};
+
+    let password = b"correct horse battery".to_vec();
+    let directory = TempDir::new();
+    let path = directory.0.join("security.sqlite");
+    let (vault_id, item_id) = {
+        let mut seeded = obsidian_vault::VaultStore::create(
+            &path,
+            obsidian_vault::Protection::Password(
+                &password,
+                obsidian_crypto::Argon2Profile::Constrained,
+            ),
+        )
+        .unwrap();
+        let vault = seeded.personal_vault();
+        let mut item = Item::new(ItemKind::Login, "NAS admin").unwrap();
+        item.push(Field::text("password", FieldKind::Hidden, "1234").unwrap())
+            .unwrap();
+        let id = seeded.add_item(vault, item).unwrap();
+        (
+            data_encoding::HEXLOWER.encode(&vault.0),
+            data_encoding::HEXLOWER.encode(&id.0),
+        )
+    };
+
+    let store = directory.store("security.sqlite");
+    store
+        .unlock(Credential::Password {
+            password: password.clone().into(),
+        })
+        .unwrap();
+
+    let report = store.security_report().unwrap();
+    assert_eq!(report.checked, 1);
+    assert_eq!(report.entries.len(), 1);
+    let entry = &report.entries[0];
+    assert_eq!(entry.item_id, item_id);
+    assert_eq!(entry.vault_id, vault_id);
+    assert_eq!(entry.title, "NAS admin");
+    assert_eq!(entry.findings.len(), 1);
+    assert_eq!(entry.findings[0].check, SecurityCheck::Weak);
+    assert_eq!(entry.findings[0].score, Some(0));
+    assert!(!entry.findings[0].dismissed);
+
+    let lookups = store
+        .breach_lookups("https://breach.example.com".to_owned())
+        .unwrap();
+    assert_eq!(lookups.len(), 1);
+    assert_eq!(lookups[0].prefix, "7110E");
+    assert_eq!(lookups[0].url, "https://breach.example.com/range/7110E");
+    assert_eq!(lookups[0].headers[0].name, "add-padding");
+    assert_eq!(lookups[0].headers[0].value, "true");
+    let found = store
+        .breach_answer(
+            "7110E".to_owned(),
+            b"DA4D09E062AA5E4A390B0A572AC0D2C0220:5\r\n".to_vec(),
+        )
+        .unwrap();
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].item_id, item_id);
+    assert!(!found[0].dismissed);
+
+    store
+        .dismiss_finding(vault_id.clone(), item_id.clone(), SecurityCheck::Weak)
+        .unwrap();
+    let dismissed = store.security_report().unwrap();
+    assert!(dismissed.entries[0].findings[0].dismissed);
+    store
+        .show_finding(vault_id.clone(), item_id.clone(), SecurityCheck::Weak)
+        .unwrap();
+    assert!(!store.security_report().unwrap().entries[0].findings[0].dismissed);
+
+    assert_eq!(
+        store.dismiss_finding(vault_id, "00".repeat(16), SecurityCheck::Weak),
+        Err(ObsidianError::NotFound)
+    );
+}
+
+#[test]
 fn keystore_failures_keep_their_reason() {
     let directory = TempDir::new();
     let store = directory.store("vault.sqlite");

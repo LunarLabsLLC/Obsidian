@@ -11,6 +11,7 @@ use crate::transfer::import::Preview;
 use crate::vault::Session;
 use crate::vault::account::{KitView, Status};
 use crate::vault::items::{Code, Detail, ItemInput, Snapshot, Version};
+use crate::vault::security::{BreachPlan, BreachResult, CheckName, SecurityReport};
 
 fn file_dialog(app: &AppHandle) -> FileDialogBuilder<tauri::Wry> {
     let start = app.path().document_dir().or_else(|_| app.path().home_dir());
@@ -151,6 +152,34 @@ pub async fn snapshot(app: AppHandle) -> AppResult<Snapshot> {
 #[tauri::command]
 pub async fn item_detail(app: AppHandle, handle: u32) -> AppResult<Detail> {
     observe(app, move |_, session| session.detail(handle)).await
+}
+
+#[tauri::command]
+pub async fn security_report(app: AppHandle) -> AppResult<SecurityReport> {
+    observe(app, |_, session| session.security_report()).await
+}
+
+#[tauri::command]
+pub async fn breach_plan(app: AppHandle, source: Option<String>) -> AppResult<BreachPlan> {
+    run(app, move |_, session| session.breach_plan(source)).await
+}
+
+#[tauri::command]
+pub async fn breach_check(app: AppHandle, source: Option<String>) -> AppResult<BreachResult> {
+    run(app, move |_, session| session.breach_check(source)).await
+}
+
+#[tauri::command]
+pub async fn dismiss_finding(app: AppHandle, handle: u32, check: CheckName) -> AppResult<()> {
+    run(app, move |_, session| {
+        session.dismiss_finding(handle, check)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn show_finding(app: AppHandle, handle: u32, check: CheckName) -> AppResult<()> {
+    run(app, move |_, session| session.show_finding(handle, check)).await
 }
 
 #[tauri::command]
