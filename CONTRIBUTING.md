@@ -28,7 +28,7 @@ Installed from the Scala Studios toolkit on 2026-12-02. Run `lefthook install` o
 
 | Tool | Where | Role |
 | --- | --- | --- |
-| lefthook | `lefthook.yml` | `pre-commit`: gitleaks on staged files, sensitive-file check, `cargo fmt --check`. `commit-msg`: commitlint. `pre-push`: clippy and tests |
+| lefthook | `lefthook.yml`, `.lefthook/` | `pre-commit`: gitleaks on staged files, sensitive-file check, `cargo fmt --check`. `commit-msg`: commitlint. `pre-push`: the scripts in `.lefthook/pre-push/`, which run clippy and tests whatever the pushed range contains |
 | commitlint | `.commitlintrc.json` | Commit messages and pull request titles |
 | Gitleaks | `.gitleaks.toml` | Staged files in pre-commit, full history in CI |
 | Trivy | `trivy.yaml`, `.trivyignore.yaml` | Filesystem and configuration scan in CI |
