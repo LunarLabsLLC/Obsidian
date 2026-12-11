@@ -4433,3 +4433,275 @@ fn a_damaged_attachment_is_given_up_and_reported_on_every_sync() {
     assert_eq!(sync_attachments(&a)["failed"], 1);
     assert_eq!(attachment_ids(&a), before);
 }
+
+const ENV_ITEM: &str = "canary-env-item-7f3b";
+const ENV_ITEM_VALUE: &str = "canary-env-value-2a6c";
+
+fn reference(field: &str) -> String {
+    format!("obsidian://personal/{TITLE}/{field}")
+}
+
+fn with_demo() -> Home {
+    let home = Home::new();
+    home.init();
+    add_demo(&home);
+    home
+}
+
+fn shown(output: &Output) -> String {
+    format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    )
+}
+
+#[test]
+fn run_resolves_a_reference_into_the_child_and_prints_nothing_of_its_own() {
+    let home = with_demo();
+    let password = reference("password");
+    let canary = [("CANARY", password.as_str())];
+    let printed = home.run_in(
+        &home.root,
+        &[
+            "--password-stdin",
+            "run",
+            "--",
+            "sh",
+            "-c",
+            r#"printf %s "$CANARY""#,
+        ],
+        &format!("{PASSWORD}\n"),
+        &canary,
+    );
+    assert!(printed.status.success(), "{}", shown(&printed));
+    assert_eq!(String::from_utf8_lossy(&printed.stdout), ITEM_PASSWORD);
+    assert_eq!(String::from_utf8_lossy(&printed.stderr), "");
+
+    let target = home.root.join("seen-by-the-child");
+    let quiet = home.run_in(
+        &home.root,
+        &[
+            "--password-stdin",
+            "run",
+            "--",
+            "sh",
+            "-c",
+            &format!(r#"printf %s "$CANARY" > {}"#, target.display()),
+        ],
+        &format!("{PASSWORD}\n"),
+        &canary,
+    );
+    assert!(quiet.status.success(), "{}", shown(&quiet));
+    assert_eq!(shown(&quiet), "");
+    assert_eq!(std::fs::read_to_string(&target).unwrap(), ITEM_PASSWORD);
+}
+
+#[test]
+fn run_leaves_the_child_exit_code_and_a_plain_environment_alone() {
+    let home = with_demo();
+    for code in ["0", "7", "42"] {
+        let output = home.run_in(
+            &home.root,
+            &[
+                "--password-stdin",
+                "run",
+                "--",
+                "sh",
+                "-c",
+                &format!(
+                    r#"test "$CANARY" = {ITEM_PASSWORD} && test "$PLAIN" = kept; exit {code}"#
+                ),
+            ],
+            &format!("{PASSWORD}\n"),
+            &[
+                ("CANARY", reference("password").as_str()),
+                ("PLAIN", "kept"),
+            ],
+        );
+        assert_eq!(output.status.code(), Some(code.parse().unwrap()));
+        assert_eq!(shown(&output), "");
+    }
+    let unlocked = home.run_in(
+        &home.root,
+        &["run", "--", "sh", "-c", "exit 3"],
+        "",
+        &[("PLAIN", "kept")],
+    );
+    assert_eq!(unlocked.status.code(), Some(3));
+}
+
+#[test]
+fn run_takes_an_env_file_and_an_env_file_item() {
+    let home = with_demo();
+    let file = home.root.join("app.env");
+    std::fs::write(
+        &file,
+        format!(
+            "# a note\n\nexport PLAIN='two words'  # kept out\nSECRET={}\nDUP=first\nDUP=last\n",
+            reference("password")
+        ),
+    )
+    .unwrap();
+    let stored = home.root.join("stored.env");
+    std::fs::write(&stored, format!("FROM_ITEM={ENV_ITEM_VALUE}\nDUP=item\n")).unwrap();
+    home.with_password(
+        &[
+            "item",
+            "add",
+            "--kind",
+            "env-file",
+            "--title",
+            ENV_ITEM,
+            "--env-file",
+            stored.to_str().unwrap(),
+        ],
+        "",
+    );
+    let masked = home.with_password(&["item", "get", ENV_ITEM], "");
+    assert!(!masked.contains(ENV_ITEM_VALUE), "{masked}");
+
+    let output = home.run_in(
+        &home.root,
+        &[
+            "--password-stdin",
+            "run",
+            "--env-file",
+            file.to_str().unwrap(),
+            "--item",
+            &format!("obsidian://personal/{ENV_ITEM}"),
+            "--",
+            "sh",
+            "-c",
+            r#"printf '%s|%s|%s|%s' "$PLAIN" "$SECRET" "$DUP" "$FROM_ITEM""#,
+        ],
+        &format!("{PASSWORD}\n"),
+        &[],
+    );
+    assert!(output.status.success(), "{}", shown(&output));
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        format!("two words|{ITEM_PASSWORD}|item|{ENV_ITEM_VALUE}")
+    );
+    assert_eq!(String::from_utf8_lossy(&output.stderr), "");
+}
+
+#[test]
+fn run_refuses_a_reference_it_cannot_resolve_without_showing_a_value() {
+    let home = with_demo();
+    let other = "0f".repeat(16);
+    for (value, expected) in [
+        (reference("missing"), "field missing of item"),
+        (
+            format!("obsidian://nowhere/{TITLE}/password"),
+            "vault nowhere not found",
+        ),
+        (
+            format!("obsidian://personal/{TITLE}/password?account={other}"),
+            "belongs to another account",
+        ),
+        ("obsidian://personal".to_owned(), "a secret reference reads"),
+    ] {
+        let output = home.run_in(
+            &home.root,
+            &["--password-stdin", "run", "--", "sh", "-c", "exit 0"],
+            &format!("{PASSWORD}\n"),
+            &[("CANARY", value.as_str())],
+        );
+        let message = shown(&output);
+        assert!(!output.status.success(), "{message}");
+        assert!(message.contains(expected), "{message}");
+        assert!(!message.contains(ITEM_PASSWORD), "{message}");
+    }
+}
+
+#[test]
+fn read_prints_one_value_only_when_it_is_not_bound_for_a_terminal() {
+    let home = with_demo();
+    assert_eq!(
+        home.with_password(&["read", &reference("password")], ""),
+        ITEM_PASSWORD
+    );
+    let refused = home.on_a_terminal(
+        &["--password-stdin", "read", &reference("password")],
+        &format!("{PASSWORD}\n"),
+    );
+    let message = shown(&refused);
+    assert!(!refused.status.success(), "{message}");
+    assert!(message.contains("pass --reveal"), "{message}");
+    assert!(!message.contains(ITEM_PASSWORD), "{message}");
+
+    let revealed = home.on_a_terminal(
+        &[
+            "--password-stdin",
+            "read",
+            "--reveal",
+            &reference("password"),
+        ],
+        &format!("{PASSWORD}\n"),
+    );
+    assert!(revealed.status.success(), "{}", shown(&revealed));
+    assert!(shown(&revealed).contains(ITEM_PASSWORD));
+
+    let whole = home.run(
+        &[
+            "--password-stdin",
+            "read",
+            &format!("obsidian://personal/{TITLE}"),
+        ],
+        &format!("{PASSWORD}\n"),
+    );
+    assert!(!whole.status.success());
+    assert!(shown(&whole).contains("needs a field"), "{}", shown(&whole));
+}
+
+#[test]
+fn a_reference_reaches_the_item_of_the_vault_it_names() {
+    let home = with_demo();
+    home.with_password(&["vault", "create", "Work"], "");
+    home.with_password(
+        &[
+            "item",
+            "add",
+            "--vault",
+            "Work",
+            "--title",
+            TITLE,
+            "--password",
+        ],
+        "canary-work-pass-6d2a\n",
+    );
+    assert_eq!(
+        home.with_password(&["read", &format!("obsidian://Work/{TITLE}/password")], ""),
+        "canary-work-pass-6d2a"
+    );
+    assert_eq!(
+        home.with_password(&["read", &reference("password")], ""),
+        ITEM_PASSWORD
+    );
+    let ambiguous = home.run(
+        &["--password-stdin", "item", "get", TITLE],
+        &format!("{PASSWORD}\n"),
+    );
+    assert!(!ambiguous.status.success());
+}
+
+#[test]
+fn run_resolves_through_the_unlocked_agent() {
+    let home = with_demo();
+    assert!(
+        home.run(&["unlock", "--password-stdin"], &format!("{PASSWORD}\n"))
+            .status
+            .success()
+    );
+    let output = home.run_in(
+        &home.root,
+        &["run", "--", "sh", "-c", r#"printf %s "$CANARY""#],
+        "",
+        &[("CANARY", reference("password").as_str())],
+    );
+    assert!(output.status.success(), "{}", shown(&output));
+    assert_eq!(String::from_utf8_lossy(&output.stdout), ITEM_PASSWORD);
+    assert_eq!(String::from_utf8_lossy(&output.stderr), "");
+    home.run(&["lock"], "");
+}

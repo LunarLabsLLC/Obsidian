@@ -78,6 +78,19 @@ pub enum Command {
     },
     #[command(subcommand, about = "Find weak, reused and breached passwords")]
     Security(SecurityCommand),
+    #[command(about = "Print one field of an item, for a pipe or a command substitution")]
+    Read {
+        #[arg(help = "A secret reference, obsidian://<vault>/<item>/<field>")]
+        reference: String,
+        #[arg(long, help = "Print the value even when it would land on the terminal")]
+        reveal: bool,
+    },
+    #[command(
+        about = "Run a command with the secret references in its environment resolved to values"
+    )]
+    Run(RunArgs),
+    #[command(name = "__resolve", hide = true)]
+    Resolve { references: Vec<String> },
     #[command(name = "__agent", hide = true)]
     Agent {
         #[arg(long)]
@@ -88,6 +101,29 @@ pub enum Command {
         #[arg(long)]
         after: u64,
     },
+}
+
+#[derive(Args)]
+pub struct RunArgs {
+    #[arg(
+        long,
+        value_name = "FILE",
+        help = "Also read NAME=VALUE lines from this file; they win over the environment"
+    )]
+    pub env_file: Option<PathBuf>,
+    #[arg(
+        long = "item",
+        value_name = "REFERENCE",
+        help = "Also inject every key of an env-file item; its own values are taken literally"
+    )]
+    pub items: Vec<String>,
+    #[arg(
+        last = true,
+        required = true,
+        value_name = "COMMAND",
+        help = "The command to run, after --"
+    )]
+    pub command: Vec<String>,
 }
 
 #[derive(Args)]
@@ -358,6 +394,12 @@ pub struct ItemFields {
         help = "A custom field; TYPE is text (default), url, email, phone, date, number or multiline"
     )]
     pub custom: Vec<String>,
+    #[arg(
+        long,
+        value_name = "FILE",
+        help = "Store this .env file as the hidden contents field of an env-file item"
+    )]
+    pub env_file: Option<PathBuf>,
 }
 
 #[derive(Subcommand)]
@@ -433,6 +475,24 @@ impl Command {
             Command::Export { out, .. }
             | Command::Item(ItemCommand::Attach { file: out, .. })
             | Command::Item(ItemCommand::Download { out, .. }) => *out = directory.join(&*out),
+            Command::Item(
+                ItemCommand::Add {
+                    fields:
+                        ItemFields {
+                            env_file: Some(file),
+                            ..
+                        },
+                    ..
+                }
+                | ItemCommand::Edit {
+                    fields:
+                        ItemFields {
+                            env_file: Some(file),
+                            ..
+                        },
+                    ..
+                },
+            ) => *file = directory.join(&*file),
             _ => {}
         }
     }

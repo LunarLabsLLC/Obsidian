@@ -32,6 +32,12 @@ fn main() -> ExitCode {
         }
         _ => {}
     }
+    if let Command::Run(args) = &cli.command {
+        return match commands::run::exec(&cli, args) {
+            Ok(never) => match never {},
+            Err(error) => report(&cli, &error),
+        };
+    }
     match run(&cli) {
         Ok(reply) => {
             if cli.json {
@@ -49,20 +55,22 @@ fn main() -> ExitCode {
             }
             ExitCode::SUCCESS
         }
-        Err(error) => {
-            if cli.json {
-                let mut body = match &error {
-                    CliError::Undelivered(_, details) => details.clone(),
-                    _ => json!({}),
-                };
-                body["error"] = json!(error.to_string());
-                println!("{body}");
-            } else {
-                eprintln!("obsidian: {error}");
-            }
-            ExitCode::FAILURE
-        }
+        Err(error) => report(&cli, &error),
     }
+}
+
+fn report(cli: &Cli, error: &CliError) -> ExitCode {
+    if cli.json {
+        let mut body = match error {
+            CliError::Undelivered(_, details) => details.clone(),
+            _ => json!({}),
+        };
+        body["error"] = json!(error.to_string());
+        println!("{body}");
+    } else {
+        eprintln!("obsidian: {error}");
+    }
+    ExitCode::FAILURE
 }
 
 fn run(cli: &Cli) -> Result<Reply, CliError> {
@@ -101,6 +109,11 @@ fn run(cli: &Cli) -> Result<Reply, CliError> {
                 .with_secret_key_storage(location, &paths.secret_key()))
         }
         Command::Generate { copy, kind } => commands::generate::generate(kind, *copy, cli.json),
+        Command::Read { reveal, .. } if !reveal && std::io::stdout().is_terminal() => {
+            Err(CliError::Invalid(
+                "this would show the value on the terminal; pipe it or pass --reveal".to_owned(),
+            ))
+        }
         Command::Server(ServerCommand::Signin {
             url,
             account,
