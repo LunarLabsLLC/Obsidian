@@ -85,7 +85,7 @@ jobs:
         - linux
     env:
       CONTAINER_CACHES: "registry:/usr/local/cargo/registry target:/w/target"
-      CONTAINER_SLOT: "browsers:2"
+      CONTAINER_SLOT: "browsers:1"
       CONTAINER_TIMEOUT: "45m"
     steps:
       - uses: shipyard/checkout@v1
