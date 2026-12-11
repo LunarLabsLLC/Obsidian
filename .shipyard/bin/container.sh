@@ -77,10 +77,10 @@ if [ -n "${CONTAINER_SLOT:-}" ]; then
   slots=${CONTAINER_SLOT#*:}
   held=
   waited=0
-  until [ -n "$held" ]; do
+  while [ -z "$held" ] && [ "$waited" -lt "${SLOT_WAIT_SECONDS:-1800}" ]; do
     for slot in $(seq "$slots"); do
       name="obsidian-ci-slot-$group-$slot"
-      if refusal=$(docker run -d --rm --name "$name" "${labels[@]}" --entrypoint sleep "$image" "${SLOT_SECONDS:-5400}" 2>&1 >/dev/null); then
+      if refusal=$(docker run -d --rm --name "$name" "${labels[@]}" --entrypoint sleep "$image" "${SLOT_SECONDS:-2400}" 2>&1 >/dev/null); then
         held=$name
         break
       fi
@@ -93,7 +93,11 @@ if [ -n "${CONTAINER_SLOT:-}" ]; then
       sleep 15
     fi
   done
-  echo "holding $held after ${waited}s"
+  if [ -n "$held" ]; then
+    echo "holding $held after ${waited}s"
+  else
+    echo "no $group slot came free in ${waited}s, running without one"
+  fi
 fi
 
 status=0
