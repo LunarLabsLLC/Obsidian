@@ -1,0 +1,18 @@
+[project]
+name = "obsidian"
+
+[tasks]
+fmt = { info = "Format Rust code", script = "cargo fmt --all && cargo fmt --all --manifest-path core/fuzz/Cargo.toml" }
+fmt-check = { info = "Check Rust formatting", script = "cargo fmt --all --check && cargo fmt --all --check --manifest-path core/fuzz/Cargo.toml" }
+lint = { info = "Run clippy with warnings as errors", script = "cargo clippy --workspace --all-targets --locked -- -D warnings" }
+test = { info = "Run the Rust test suite", script = "cargo test --workspace --locked" }
+deny = { info = "Check licenses, advisories and sources", script = "cargo deny --locked check && cargo deny --locked --features obsidian-ffi/bindgen --config deny-bindgen.toml check" }
+server = { info = "Run the sync server", script = "cargo run -p obsidian-server" }
+extension = { info = "Lint and test the browser extension", script = "cd extension && bun install --frozen-lockfile --ignore-scripts && bun run lint && bun run test" }
+desktop = { info = "Lint and test the desktop frontend", script = "cd desktop && bun install --frozen-lockfile --ignore-scripts && bun run lint && bun run test" }
+hooks = { info = "Install the git hooks", script = "lefthook install" }
+
+[tasks.ci]
+info = "Run the checks CI runs on Rust code and the frontends"
+depends = { stdout = true, tasks = ["fmt-check", "lint", "test", "deny", "extension", "desktop"] }
+script = "echo all checks passed"
