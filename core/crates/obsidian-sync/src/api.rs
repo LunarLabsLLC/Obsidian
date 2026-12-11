@@ -236,6 +236,9 @@ impl ServerInfo {
         }
         if let Some(BreachSource::Mirror(mirror)) = &self.breach_source {
             crate::validate_server_url(mirror)?;
+            if !mirror.starts_with("https://") {
+                return Err(SyncError::InvalidField);
+            }
         }
         self.limits.validate()
     }

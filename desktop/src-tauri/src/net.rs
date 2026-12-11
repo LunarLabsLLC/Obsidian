@@ -22,30 +22,46 @@ mod tests {
     use crate::error::AppResult;
     use obsidian_cli::net::http::Http;
 
-    fn agent_seen(make: fn(&str) -> AppResult<Http>) -> String {
+    fn headers_seen(make: fn(&str) -> AppResult<Http>) -> Vec<(String, String)> {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
         let reading = std::thread::spawn(move || {
             let (stream, _) = listener.accept().unwrap();
             let mut reader = BufReader::new(stream);
-            let mut agent = String::new();
+            let mut headers = Vec::new();
+            let mut first = true;
             loop {
                 let mut line = String::new();
                 if reader.read_line(&mut line).unwrap() == 0 || line == "\r\n" {
                     break;
                 }
-                if let Some(value) = line.to_ascii_lowercase().strip_prefix("user-agent:") {
-                    agent = value.trim().to_owned();
+                if first {
+                    first = false;
+                    continue;
+                }
+                let line = line.trim_end().to_ascii_lowercase();
+                if let Some((name, value)) = line.split_once(':') {
+                    headers.push((name.trim().to_owned(), value.trim().to_owned()));
                 }
             }
             reader
                 .into_inner()
                 .write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 0\r\n\r\n")
                 .unwrap();
-            agent
+            headers
         });
         make(&url).unwrap().get("/range/5BAA6").unwrap();
-        reading.join().unwrap()
+        let mut headers = reading.join().unwrap();
+        headers.sort();
+        headers
+    }
+
+    fn agent_seen(make: fn(&str) -> AppResult<Http>) -> String {
+        headers_seen(make)
+            .into_iter()
+            .find(|(name, _)| name == "user-agent")
+            .map(|(_, value)| value)
+            .unwrap_or_default()
     }
 
     #[test]
@@ -53,6 +69,26 @@ mod tests {
         let agent = agent_seen(breach_http);
         assert_eq!(agent, BREACH_USER_AGENT);
         assert_eq!(agent, "obsidian-desktop");
+    }
+
+    #[test]
+    fn a_lookup_carries_no_header_that_says_anything_about_this_computer() {
+        let headers = headers_seen(breach_http);
+        let names: Vec<&str> = headers.iter().map(|(name, _)| name.as_str()).collect();
+        assert_eq!(names, ["accept-encoding", "host", "user-agent"]);
+        for (name, value) in &headers {
+            assert!(
+                !value.contains(std::env::consts::OS),
+                "{name} says {value}"
+            );
+        }
+        assert_eq!(
+            headers
+                .iter()
+                .find(|(name, _)| name == "user-agent")
+                .map(|(_, value)| value.as_str()),
+            Some("obsidian-desktop")
+        );
     }
 
     #[test]

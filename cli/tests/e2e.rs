@@ -3856,7 +3856,7 @@ fn the_security_report_and_breach_check_keep_passwords_on_the_device() {
 }
 
 #[test]
-fn the_breach_check_uses_the_source_the_server_pins_and_refuses_another() {
+fn a_server_that_pins_a_plaintext_mirror_publishes_no_policy_and_the_check_stops() {
     let range = range_server();
     let server = Server::launch(
         None,
@@ -3865,16 +3865,13 @@ fn the_breach_check_uses_the_source_the_server_pins_and_refuses_another() {
     );
     let home = Home::new();
     home.init();
-    let shop = add_login(&home, "Shop", WEAK_PASSWORD);
+    add_login(&home, "Shop", WEAK_PASSWORD);
     home.with_password(&["server", "signup", &server.url], "");
     home.with_password(&["unlock"], "");
 
-    let checked = home.json(&["security", "breaches", "--check"], "");
-    assert_eq!(checked["sent"], true);
-    assert_eq!(checked["pinned"], range.url.as_str());
-    assert_eq!(checked["source"], range.url.as_str());
-    assert_eq!(ids(&checked["breached"]), [shop.as_str()]);
-    assert_eq!(range.requests.lock().unwrap().len(), 1);
+    let stopped = home.run(&["security", "breaches", "--check"], "");
+    assert!(!stopped.status.success());
+    assert!(range.requests.lock().unwrap().is_empty());
 
     let refused = home.run(
         &[
@@ -3887,12 +3884,7 @@ fn the_breach_check_uses_the_source_the_server_pins_and_refuses_another() {
         "",
     );
     assert!(!refused.status.success());
-    assert!(
-        String::from_utf8_lossy(&refused.stderr).contains("pins the breach source"),
-        "{}",
-        String::from_utf8_lossy(&refused.stderr)
-    );
-    assert_eq!(range.requests.lock().unwrap().len(), 1);
+    assert!(range.requests.lock().unwrap().is_empty());
 }
 
 #[test]

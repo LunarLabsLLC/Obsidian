@@ -53,6 +53,7 @@ pub struct SecurityReport {
     pub checked: usize,
     pub entries: Vec<EntryView>,
     pub breached: Vec<u32>,
+    pub unchecked: usize,
 }
 
 #[derive(Serialize)]
@@ -60,6 +61,7 @@ pub struct SecurityReport {
 pub struct BreachPlan {
     pub source: Option<String>,
     pub pinned: Option<String>,
+    pub unknown: bool,
     pub passwords: usize,
     pub lookups: usize,
 }
@@ -82,9 +84,9 @@ pub struct BreachResult {
     pub findings: Vec<BreachFindingView>,
 }
 
-fn pinned_source(store: &VaultStore, sending: bool) -> AppResult<Option<BreachSource>> {
+fn pinned_source(store: &VaultStore, sending: bool) -> AppResult<Pinned> {
     let Some(server) = store.linked_server() else {
-        return Ok(None);
+        return Ok(Pinned::Read(None));
     };
     let read = || -> AppResult<Option<BreachSource>> {
         let http = crate::net::http(server)?;
@@ -97,18 +99,26 @@ fn pinned_source(store: &VaultStore, sending: bool) -> AppResult<Option<BreachSo
             .breach_source)
     };
     match read() {
-        Ok(pinned) => Ok(pinned),
+        Ok(pinned) => Ok(Pinned::Read(pinned)),
         Err(error) if sending => Err(error),
-        Err(_) => Ok(None),
+        Err(_) => Ok(Pinned::Unknown),
     }
+}
+
+enum Pinned {
+    Read(Option<BreachSource>),
+    Unknown,
 }
 
 fn source_of(
     store: &VaultStore,
     asked: Option<String>,
     sending: bool,
-) -> AppResult<(Option<String>, Option<String>)> {
-    let pinned = pinned_source(store, sending)?;
+) -> AppResult<(Option<String>, Option<String>, bool)> {
+    let pinned = match pinned_source(store, sending)? {
+        Pinned::Read(pinned) => pinned,
+        Pinned::Unknown => return Ok((None, None, true)),
+    };
     let asked = asked.filter(|asked| !asked.is_empty());
     let source = BreachSource::resolve(pinned.as_ref(), asked.as_deref(), HIBP_RANGE_SOURCE)
         .map_err(|_| {
@@ -123,6 +133,7 @@ fn source_of(
     Ok((
         source,
         pinned.as_ref().map(|pinned| pinned.as_str().to_owned()),
+        false,
     ))
 }
 
@@ -175,16 +186,28 @@ impl Session {
                         .collect(),
                 })
                 .collect();
+            let live: Vec<String> = open
+                .store
+                .security_breach_requests(HIBP_RANGE_SOURCE)?
+                .into_iter()
+                .map(|request| request.prefix)
+                .collect();
+            open.answered.retain(|prefix| live.contains(prefix));
+            let unchecked = live
+                .iter()
+                .filter(|prefix| !open.answered.contains(prefix))
+                .count();
             Ok(SecurityReport {
                 checked: report.checked,
                 entries,
                 breached,
+                unchecked,
             })
         })
     }
 
     pub fn breach_plan(&self, asked: Option<String>) -> AppResult<BreachPlan> {
-        let (source, pinned) = self.with(|open| source_of(&open.store, asked, false))?;
+        let (source, pinned, unknown) = self.with(|open| source_of(&open.store, asked, false))?;
         self.with(|open| {
             Ok(BreachPlan {
                 passwords: open.store.security_breach_passwords()?,
@@ -194,12 +217,13 @@ impl Session {
                 },
                 source,
                 pinned,
+                unknown,
             })
         })
     }
 
     pub fn breach_check(&self, asked: Option<String>) -> AppResult<BreachResult> {
-        let (source, pinned) = self.with(|open| source_of(&open.store, asked, true))?;
+        let (source, pinned, _) = self.with(|open| source_of(&open.store, asked, true))?;
         let Some(source) = source else {
             return Ok(BreachResult {
                 source: None,
@@ -237,13 +261,19 @@ impl Session {
                 }
             }
         }
-        let answered = answers.len();
         self.with(|open| {
             let mut findings = Vec::new();
-            open.breach
-                .retain(|(prefix, _)| !answers.iter().any(|(asked, _)| asked == prefix));
+            let mut answered = 0;
             for (prefix, body) in &answers {
-                let found = open.store.security_breach_answer(prefix, body)?;
+                let Ok(found) = open.store.security_breach_answer(prefix, body) else {
+                    finished = false;
+                    continue;
+                };
+                answered += 1;
+                open.breach.retain(|(kept, _)| kept != prefix);
+                if !open.answered.contains(prefix) {
+                    open.answered.push(prefix.clone());
+                }
                 if !found.is_empty() {
                     open.breach.push((prefix.clone(), body.clone()));
                 }
@@ -295,6 +325,127 @@ mod tests {
             hash[..5].to_owned(),
             format!("{}:271\r\n{}:0\r\n", &hash[5..], "0".repeat(35)).into_bytes(),
         )
+    }
+
+    fn range_server(bodies: Vec<&'static str>) -> String {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for (index, stream) in listener.incoming().enumerate() {
+                let mut stream = stream.unwrap();
+                let mut raw = Vec::new();
+                let mut chunk = [0; 1024];
+                while !raw.windows(4).any(|window| window == b"\r\n\r\n") {
+                    match stream.read(&mut chunk) {
+                        Ok(0) | Err(_) => break,
+                        Ok(read) => raw.extend_from_slice(&chunk[..read]),
+                    }
+                }
+                let body = bodies[index.min(bodies.len() - 1)];
+                let _ = stream.write_all(
+                    format!(
+                        "HTTP/1.1 200 OK\r\ncontent-type: text/plain\r\ncontent-length: {}\r\n\r\n{body}",
+                        body.len()
+                    )
+                    .as_bytes(),
+                );
+            }
+        });
+        url
+    }
+
+    fn one_login(name: &str) -> (Scratch, u32) {
+        let scratch = Scratch::new(name);
+        scratch.session.create_account(PASSWORD, None, None).unwrap();
+        scratch.session.confirm_kit(true).unwrap();
+        let handle = add_login(&scratch.session, "Shop");
+        (scratch, handle)
+    }
+
+    const GOOD_RANGE: &str = "B9BC1D7D24711256C2C5EB4543B1C26DAC4:271\r\n00000000000000000000000000000000000:0\r\n";
+
+    #[test]
+    fn a_malformed_answer_leaves_the_run_unfinished_and_keeps_what_was_found() {
+        let (scratch, handle) = one_login("breach-malformed");
+        let session = &scratch.session;
+        let good = session
+            .breach_check(Some(range_server(vec![GOOD_RANGE])))
+            .unwrap();
+        assert!(good.finished);
+        assert_eq!(good.answered, 1);
+        assert_eq!(
+            good.findings
+                .iter()
+                .map(|one| one.handle)
+                .collect::<Vec<_>>(),
+            [handle]
+        );
+        assert_eq!(session.security_report().unwrap().breached, [handle]);
+
+        let spoiled = session
+            .breach_check(Some(range_server(vec!["not a range answer\r\n"])))
+            .unwrap();
+        assert!(!spoiled.finished);
+        assert_eq!(spoiled.answered, 0);
+        assert!(spoiled.findings.is_empty());
+        assert_eq!(session.security_report().unwrap().breached, [handle]);
+    }
+
+    #[test]
+    fn the_report_counts_the_passwords_no_answer_covers() {
+        let (scratch, _) = one_login("breach-coverage");
+        let session = &scratch.session;
+        assert_eq!(session.security_report().unwrap().unchecked, 1);
+        session
+            .breach_check(Some(range_server(vec![GOOD_RANGE])))
+            .unwrap();
+        assert_eq!(session.security_report().unwrap().unchecked, 0);
+
+        let vault = session.snapshot().unwrap().vaults[0].id.clone();
+        session
+            .save_item(&ItemInput {
+                handle: None,
+                vault,
+                kind: "login".to_owned(),
+                title: "Mail".to_owned(),
+                fields: vec![field(
+                    "password",
+                    "hidden",
+                    Some("tidal-gravel-orbit-ember-52"),
+                )],
+                opened: None,
+            })
+            .unwrap();
+        assert_eq!(session.security_report().unwrap().unchecked, 1);
+    }
+
+    #[test]
+    fn a_pin_that_cannot_be_read_is_reported_as_unknown_instead_of_the_default() {
+        let Some(server) = server_with(&[("OBSIDIAN_BREACH_SOURCE", "https://breach.example.com")])
+        else {
+            return;
+        };
+        let scratch = Scratch::new("breach-unknown");
+        let session = &scratch.session;
+        session
+            .create_account(
+                PASSWORD,
+                Some(&server.url),
+                Some("unknown.breach@example.com"),
+            )
+            .unwrap();
+        session.confirm_kit(false).unwrap();
+        add_login(session, "Shop");
+        assert!(!session.breach_plan(None).unwrap().unknown);
+
+        drop(server);
+        let plan = session.breach_plan(None).unwrap();
+        assert!(plan.unknown);
+        assert_eq!(plan.source, None);
+        assert_eq!(plan.pinned, None);
+        assert_eq!(plan.lookups, 0);
+        assert!(session.breach_check(None).is_err());
     }
 
     #[test]

@@ -434,6 +434,16 @@ fn api_messages_round_trip_and_enforce_caps() {
         BreachSource::parse("http://breach.example.com").err(),
         Some(SyncError::InvalidField)
     );
+    for plaintext in ["http://127.0.0.1:8080", "http://localhost:8080"] {
+        let mirror = BreachSource::parse(plaintext).unwrap();
+        let mut plain = info.clone();
+        plain.breach_source = Some(mirror);
+        assert_eq!(
+            plain.to_cbor().err(),
+            Some(SyncError::InvalidField),
+            "{plaintext}"
+        );
+    }
 
     let create = AccountCreateRequest {
         entries: vec![vec![0xa1, 0x61, 0x61, 0x01]],
