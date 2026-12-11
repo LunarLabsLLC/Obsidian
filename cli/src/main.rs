@@ -1,5 +1,6 @@
 mod args;
 mod commands;
+mod crash;
 mod paths;
 mod secret;
 mod session;
@@ -21,6 +22,7 @@ use secret::{clipboard, prompt};
 use session::{client, protocol::Request};
 
 fn main() -> ExitCode {
+    crash::install();
     let cli = Cli::parse();
     match cli.command {
         Command::Agent { timeout } => return session::agent::run(timeout),
