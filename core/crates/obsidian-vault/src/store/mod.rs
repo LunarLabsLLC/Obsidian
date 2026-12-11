@@ -2180,7 +2180,7 @@ impl VaultStore {
         }
     }
 
-    fn live_item(&self, vault: VaultId, item: ItemId) -> Result<&Record, VaultError> {
+    pub(crate) fn live_item(&self, vault: VaultId, item: ItemId) -> Result<&Record, VaultError> {
         self.personal_state(vault)?;
         let entry = self.item(vault, item)?;
         match entry.trashed() {
@@ -2198,7 +2198,7 @@ impl VaultStore {
         }
     }
 
-    fn update_item(
+    pub(crate) fn update_item(
         &mut self,
         vault: VaultId,
         item: ItemId,

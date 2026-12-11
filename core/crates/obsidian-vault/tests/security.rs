@@ -1,0 +1,290 @@
+mod support;
+
+use obsidian_account::SecretKey;
+use obsidian_crypto::Argon2Profile;
+use obsidian_model::{Field, FieldKind, Item, ItemKind};
+use obsidian_vault::{
+    AccountCredential, Check, ItemId, Protection, RecordEdit, Unlock, VaultError, VaultId,
+    VaultStore,
+};
+use support::TempDir;
+
+const PASSWORD: &str = "correct horse battery staple";
+const WEAK: &str = "1234";
+const SHARED: &str = "letmein-everywhere";
+const STRONG: &str = "T7!qvNz2-Rb9#Lw4XeJm";
+
+fn secret_key() -> SecretKey {
+    SecretKey::from_bytes([0x24; 16])
+}
+
+fn credential(secret_key: &SecretKey) -> AccountCredential<'_> {
+    AccountCredential {
+        secret_key,
+        password: PASSWORD,
+    }
+}
+
+fn create(path: &std::path::Path, secret_key: &SecretKey) -> VaultStore {
+    VaultStore::create(
+        path,
+        Protection::Account(credential(secret_key), Argon2Profile::Constrained),
+    )
+    .unwrap()
+}
+
+fn login(title: &str, password: &str) -> Item {
+    let mut item = Item::new(ItemKind::Login, title).unwrap();
+    for (name, kind, value) in [
+        ("username", FieldKind::Text, "someone@example.net"),
+        ("password", FieldKind::Hidden, password),
+        (
+            "website",
+            FieldKind::Url,
+            "https://Shop.Example.net/sign-in",
+        ),
+    ] {
+        item.push(Field::text(name, kind, value).unwrap()).unwrap();
+    }
+    item
+}
+
+fn add(store: &mut VaultStore, vault: VaultId, title: &str, password: &str) -> ItemId {
+    store.add_item(vault, login(title, password)).unwrap()
+}
+
+fn findings(store: &VaultStore, item: ItemId) -> Vec<(Check, bool)> {
+    store
+        .security_report()
+        .unwrap()
+        .entries
+        .into_iter()
+        .filter(|entry| entry.item == item)
+        .flat_map(|entry| entry.findings)
+        .map(|finding| (finding.check, finding.dismissed))
+        .collect()
+}
+
+#[test]
+fn the_report_lists_weak_and_reused_passwords_with_what_the_screen_needs() {
+    let directory = TempDir::new();
+    let key = secret_key();
+    let mut store = create(&directory.path("vault.sqlite"), &key);
+    let vault = store.personal_vault();
+    let weak = add(&mut store, vault, "Shop", WEAK);
+    let router = add(&mut store, vault, "Router", SHARED);
+    let television = add(&mut store, vault, "Television", SHARED);
+    add(&mut store, vault, "Bank", STRONG);
+
+    let report = store.security_report().unwrap();
+    assert_eq!(report.checked, 4);
+    let entry = report
+        .entries
+        .iter()
+        .find(|entry| entry.item == weak)
+        .unwrap();
+    assert_eq!(entry.title, "Shop");
+    assert_eq!(entry.subtitle, "someone@example.net");
+    assert_eq!(entry.host.as_deref(), Some("shop.example.net"));
+    assert_eq!(entry.vault_name, store.vault(vault).unwrap().name());
+    assert!(entry.editable);
+    assert_eq!(
+        entry.findings.iter().map(|f| f.check).collect::<Vec<_>>(),
+        vec![Check::Weak]
+    );
+    assert_eq!(entry.findings[0].score, Some(0));
+    assert!(entry.shares_password_with.is_empty());
+
+    let shared = report
+        .entries
+        .iter()
+        .find(|entry| entry.item == router)
+        .unwrap();
+    assert_eq!(shared.shares_password_with, vec![television]);
+    assert!(
+        report.entries.iter().all(|entry| entry.title != "Bank"),
+        "a strong, unique password is not a finding"
+    );
+}
+
+#[test]
+fn a_dismissed_finding_stays_in_the_report_marked_until_it_is_shown_again() {
+    let directory = TempDir::new();
+    let key = secret_key();
+    let mut store = create(&directory.path("vault.sqlite"), &key);
+    let vault = store.personal_vault();
+    let item = add(&mut store, vault, "NAS admin", WEAK);
+
+    assert_eq!(findings(&store, item), vec![(Check::Weak, false)]);
+    store.dismiss_finding(vault, item, Check::Weak).unwrap();
+    assert_eq!(findings(&store, item), vec![(Check::Weak, true)]);
+    assert!(store.finding_dismissed(vault, item, Check::Weak).unwrap());
+    assert!(!store.finding_dismissed(vault, item, Check::Reused).unwrap());
+    store.show_finding(vault, item, Check::Weak).unwrap();
+    assert_eq!(findings(&store, item), vec![(Check::Weak, false)]);
+}
+
+#[test]
+fn a_dismissal_survives_a_lock_and_unlock() {
+    let directory = TempDir::new();
+    let path = directory.path("vault.sqlite");
+    let key = secret_key();
+    let vault;
+    let item;
+    {
+        let mut store = create(&path, &key);
+        vault = store.personal_vault();
+        item = add(&mut store, vault, "NAS admin", WEAK);
+        store.dismiss_finding(vault, item, Check::Weak).unwrap();
+    }
+    let store = VaultStore::unlock(&path, Unlock::Account(credential(&key))).unwrap();
+    assert!(store.finding_dismissed(vault, item, Check::Weak).unwrap());
+}
+
+#[test]
+fn a_dismissal_stops_applying_when_the_password_changes() {
+    let directory = TempDir::new();
+    let key = secret_key();
+    let mut store = create(&directory.path("vault.sqlite"), &key);
+    let vault = store.personal_vault();
+    let item = add(&mut store, vault, "NAS admin", WEAK);
+    store.dismiss_finding(vault, item, Check::Weak).unwrap();
+
+    store
+        .edit_item(vault, item, RecordEdit::Item(login("NAS admin", "0000")))
+        .unwrap();
+    assert!(!store.finding_dismissed(vault, item, Check::Weak).unwrap());
+    assert_eq!(findings(&store, item), vec![(Check::Weak, false)]);
+
+    store
+        .edit_item(vault, item, RecordEdit::Item(login("NAS admin", WEAK)))
+        .unwrap();
+    assert!(
+        store.finding_dismissed(vault, item, Check::Weak).unwrap(),
+        "the same password again is the one that was dismissed"
+    );
+}
+
+#[test]
+fn renaming_an_item_keeps_its_dismissal() {
+    let directory = TempDir::new();
+    let key = secret_key();
+    let mut store = create(&directory.path("vault.sqlite"), &key);
+    let vault = store.personal_vault();
+    let item = add(&mut store, vault, "NAS admin", WEAK);
+    store.dismiss_finding(vault, item, Check::Weak).unwrap();
+    store
+        .edit_item(vault, item, RecordEdit::Item(login("Storage box", WEAK)))
+        .unwrap();
+    assert!(store.finding_dismissed(vault, item, Check::Weak).unwrap());
+}
+
+#[test]
+fn each_check_is_dismissed_separately_on_the_same_item() {
+    let directory = TempDir::new();
+    let key = secret_key();
+    let mut store = create(&directory.path("vault.sqlite"), &key);
+    let vault = store.personal_vault();
+    let one = add(&mut store, vault, "Router", WEAK);
+    add(&mut store, vault, "Television", WEAK);
+
+    assert_eq!(
+        findings(&store, one),
+        vec![(Check::Reused, false), (Check::Weak, false)]
+    );
+    store.dismiss_finding(vault, one, Check::Weak).unwrap();
+    assert_eq!(
+        findings(&store, one),
+        vec![(Check::Reused, false), (Check::Weak, true)]
+    );
+}
+
+#[test]
+fn a_breach_dismissal_is_listed_even_though_the_breach_check_has_not_run() {
+    let directory = TempDir::new();
+    let key = secret_key();
+    let mut store = create(&directory.path("vault.sqlite"), &key);
+    let vault = store.personal_vault();
+    let item = add(&mut store, vault, "Forum", STRONG);
+
+    assert!(findings(&store, item).is_empty());
+    store.dismiss_finding(vault, item, Check::Breached).unwrap();
+    assert_eq!(findings(&store, item), vec![(Check::Breached, true)]);
+}
+
+#[test]
+fn an_item_without_a_password_cannot_hold_a_dismissal() {
+    let directory = TempDir::new();
+    let key = secret_key();
+    let mut store = create(&directory.path("vault.sqlite"), &key);
+    let vault = store.personal_vault();
+    let note = store
+        .add_item(vault, Item::new(ItemKind::Note, "Shopping").unwrap())
+        .unwrap();
+    assert_eq!(
+        store.dismiss_finding(vault, note, Check::Weak),
+        Err(VaultError::NotFound)
+    );
+}
+
+#[test]
+fn trashed_items_are_not_checked() {
+    let directory = TempDir::new();
+    let key = secret_key();
+    let mut store = create(&directory.path("vault.sqlite"), &key);
+    let vault = store.personal_vault();
+    let item = add(&mut store, vault, "Shop", WEAK);
+    assert_eq!(store.security_report().unwrap().checked, 1);
+    store.trash_item(vault, item).unwrap();
+    let report = store.security_report().unwrap();
+    assert_eq!(report.checked, 0);
+    assert!(report.entries.is_empty());
+}
+
+#[test]
+fn the_breach_lookups_carry_only_hash_prefixes_and_the_padding_header() {
+    let directory = TempDir::new();
+    let key = secret_key();
+    let mut store = create(&directory.path("vault.sqlite"), &key);
+    let vault = store.personal_vault();
+    let item = add(&mut store, vault, "Shop", WEAK);
+
+    let requests = store
+        .security_breach_requests("https://breach.example.com")
+        .unwrap();
+    assert_eq!(store.security_breach_passwords().unwrap(), 1);
+    assert_eq!(requests.len(), 1);
+    let request = &requests[0];
+    assert_eq!(request.prefix, "7110E");
+    assert_eq!(
+        request.url,
+        "https://breach.example.com/range/7110E".to_owned()
+    );
+    assert_eq!(
+        request.headers,
+        vec![("add-padding".to_owned(), "true".to_owned())]
+    );
+    for probe in [WEAK, "DA4D09E062AA5E4A390B0A572AC0D2C0220"] {
+        assert!(
+            !request.url.contains(probe),
+            "the lookup must not carry {probe}"
+        );
+    }
+
+    let found = store
+        .security_breach_answer(
+            "7110E",
+            b"DA4D09E062AA5E4A390B0A572AC0D2C0220:5\r\nAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA:0\r\n",
+        )
+        .unwrap();
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].item, item);
+    assert_eq!(found[0].count, 5);
+    assert!(!found[0].dismissed);
+
+    store.dismiss_finding(vault, item, Check::Breached).unwrap();
+    let dismissed = store
+        .security_breach_answer("7110E", b"DA4D09E062AA5E4A390B0A572AC0D2C0220:5\r\n")
+        .unwrap();
+    assert!(dismissed[0].dismissed);
+}
