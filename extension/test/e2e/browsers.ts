@@ -69,6 +69,7 @@ const LAUNCH_MS = 90000;
 const STEP_MS = 20000;
 const LAYOUT_MS = 15000;
 const OPEN_MS = 60000;
+const READ_MS = 5000;
 
 export function bounded<T>(work: Promise<T>, what: string, ms = STEP_MS): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -124,10 +125,28 @@ function isolatedEnv(dir: string): Record<string, string> {
 
 type AnyFrame = {
   url(): string;
+  detached?: boolean;
+  isDetached?(): boolean;
   evaluate(expression: string): Promise<unknown>;
   click(selector: string): Promise<void>;
   waitForSelector(selector: string, options?: object): Promise<unknown>;
 };
+
+const gone = (frame: AnyFrame) => Boolean(frame.detached ?? frame.isDetached?.());
+
+function reads<T>(frame: AnyFrame, expression: string, what: string, fallback: T): Promise<T> {
+  if (gone(frame)) return Promise.resolve(fallback);
+  try {
+    return bounded(frame.evaluate(expression) as Promise<T>, what, READ_MS).catch(() => fallback);
+  } catch {
+    return Promise.resolve(fallback);
+  }
+}
+
+function landed(error: unknown): boolean {
+  const text = String(error);
+  return text.includes("did not finish") || (text.includes("Timeout") && text.includes("performing click action"));
+}
 
 function wrapFrame(frame: AnyFrame): Frame {
   return {
@@ -135,7 +154,14 @@ function wrapFrame(frame: AnyFrame): Frame {
     evaluate: <T>(expression: string) => bounded(frame.evaluate(expression) as Promise<T>, `evaluate ${expression.slice(0, 60)}`),
     async click(selector) {
       await laidOut(frame, selector);
-      await bounded(frame.click(selector), `click ${selector}`);
+      try {
+        await bounded(frame.click(selector), `click ${selector}`);
+      } catch (error) {
+        if (!landed(error)) throw error;
+        const here = `Boolean(document.querySelector(${JSON.stringify(selector)}))`;
+        if (!gone(frame) && (await reads(frame, here, `look for ${selector}`, true))) throw error;
+        console.log(`click ${selector} got no answer and its frame or target is gone, so the press landed`);
+      }
     },
     async waitForSelector(selector, timeout = 10000) {
       await bounded(frame.waitForSelector(selector, { timeout }), `wait for ${selector}`, timeout + 5000);
@@ -145,30 +171,50 @@ function wrapFrame(frame: AnyFrame): Frame {
 
 async function hrefIn(frame: AnyFrame): Promise<string> {
   const url = frame.url();
-  return url === "about:blank" ? String(await bounded(frame.evaluate("location.href"), "frame href", 5000).catch(() => url)) : url;
+  return url === "about:blank" ? await reads(frame, "location.href", "frame href", url) : url;
 }
 
-const hidden = (frame: AnyFrame) =>
-  bounded(frame.evaluate("document.hidden"), "frame hidden", 5000)
-    .then(Boolean)
-    .catch(() => true);
+const hidden = (frame: AnyFrame) => reads(frame, "document.hidden", "frame hidden", true).then(Boolean);
 
-async function findFrame(frames: () => AnyFrame[], part: string, timeout: number): Promise<Frame> {
+type Hit = { frame: AnyFrame; href: string };
+
+async function pickFrame(frames: () => AnyFrame[], part: string, timeout: number): Promise<Hit> {
   const deadline = Date.now() + timeout;
   let firstSeen = 0;
   while (Date.now() < deadline) {
-    const hits: { frame: AnyFrame; href: string }[] = [];
+    const hits: Hit[] = [];
     for (const frame of frames()) {
+      if (gone(frame)) continue;
       const href = await hrefIn(frame);
       if (href.includes(part)) hits.push({ frame, href });
     }
-    for (const hit of hits) if (!(await hidden(hit.frame))) return { ...wrapFrame(hit.frame), url: () => hit.href };
+    for (const hit of hits) if (!(await hidden(hit.frame))) return hit;
     const last = hits.at(-1);
     if (last && !firstSeen) firstSeen = Date.now();
-    if (last && Date.now() - firstSeen > 2000) return { ...wrapFrame(last.frame), url: () => last.href };
+    if (last && Date.now() - firstSeen > 2000) return last;
     await sleep(100);
   }
   throw new Error(`no frame matching ${part}: ${frames().map((frame) => frame.url())}`);
+}
+
+async function findFrame(frames: () => AnyFrame[], part: string, timeout: number): Promise<Frame> {
+  let hit = await pickFrame(frames, part, timeout);
+  const on = async <T>(run: (frame: Frame) => Promise<T>): Promise<T> => {
+    if (gone(hit.frame)) hit = await pickFrame(frames, part, STEP_MS);
+    try {
+      return await run(wrapFrame(hit.frame));
+    } catch (error) {
+      if (!String(error).includes("detached")) throw error;
+      hit = await pickFrame(frames, part, STEP_MS);
+      return run(wrapFrame(hit.frame));
+    }
+  };
+  return {
+    url: () => hit.href,
+    evaluate: <T>(expression: string) => on((frame) => frame.evaluate<T>(expression)),
+    click: (selector) => on((frame) => frame.click(selector)),
+    waitForSelector: (selector, timeout) => on((frame) => frame.waitForSelector(selector, timeout)),
+  };
 }
 
 async function shadowRect(page: PwPage, host: string, selector: string): Promise<ShadowRect | null> {
