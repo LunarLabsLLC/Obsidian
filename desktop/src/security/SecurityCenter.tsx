@@ -182,18 +182,21 @@ export function SecurityCenter({
 
   const check = async () => {
     setRun({ state: 'running' });
-    announce(`Breach check started. ${plural(plan?.lookups ?? 0, 'lookup')} to make.`);
     requestAnimationFrame(focusPane);
     try {
+      const fresh = await api.breachPlan();
+      setPlan(fresh);
+      announce(`Breach check started. ${plural(fresh.lookups, 'lookup')} to make.`);
       const result = await api.breachCheck();
+      setPlan(await api.breachPlan());
       if (!result.source) {
         setRun(null);
         setAnswer('pending');
-        setPlan(null);
         announce('Nothing was sent. This server turns the breach check off for every account on it.');
         requestAnimationFrame(focusPane);
         return;
       }
+      setAnswer('on');
       setRun({
         state: result.finished ? 'done' : 'failed',
         answered: result.answered,
@@ -201,14 +204,17 @@ export function SecurityCenter({
       });
       announce(
         result.finished
-          ? `Breach check finished. ${plural(result.findings.length, 'password')} found in the breach list.`
+          ? `Breach check finished. ${plural(result.findings.filter(finding => !finding.dismissed).length, 'password')} found in the breach list.`
           : `Breach check did not finish. ${result.answered} of ${plural(result.lookups, 'lookup')} answered.`
       );
       await load();
     } catch (error) {
       if (errorCode(error) === 'locked') return onLock();
       setRun({ state: 'blocked' });
-      setPlan(null);
+      await api
+        .breachPlan()
+        .then(setPlan)
+        .catch(() => {});
       announce('Breach check stopped. Nothing was sent.');
     }
   };
@@ -255,7 +261,11 @@ export function SecurityCenter({
       await api.showFinding(handle, check);
       setLast(null);
       await load();
-      announce(`${title}: ${word} is shown again`);
+      announce(
+        check === 'breached' && !checking
+          ? `${title}: ${word} comes back when the breach check runs`
+          : `${title}: ${word} is shown again`
+      );
       requestAnimationFrame(focusPane);
     } catch (error) {
       if (errorCode(error) === 'locked') return onLock();
@@ -350,13 +360,26 @@ export function SecurityCenter({
     </ul>
   );
 
+  const allDismissed = (id: SecurityCheck) => {
+    const hidden = dismissed.filter(finding => finding.check === id);
+    return hidden.length ? (
+      <Empty
+        title="Nothing left to do here"
+        text={`Everything Obsidian found here is dismissed: ${plural(hidden.length, 'finding')}.`}
+        action={
+          <button type="button" className="btn" onClick={() => go('hidden')}>
+            Show dismissed
+          </button>
+        }
+      />
+    ) : null;
+  };
+
   const checkPane = (id: SecurityCheck, empty: string) => {
     const findings = worstFirst(inCheck(id));
-    return findings.length ? (
-      rows(findings.map(finding => [finding]))
-    ) : (
-      <Empty title="Nothing to do here" text={checked ? empty : 'There are no passwords to check yet.'} />
-    );
+    if (findings.length) return rows(findings.map(finding => [finding]));
+    if (!checked) return <Empty title="Nothing to do here" text="There are no passwords to check yet." />;
+    return allDismissed(id) ?? <Empty title="Nothing to do here" text={empty} />;
   };
 
   const reusedPane = () => {
@@ -365,11 +388,9 @@ export function SecurityCenter({
       dismissed.filter(finding => finding.check === 'reused')
     );
     if (!groups.length) {
+      if (!checked) return <Empty title="Nothing to do here" text="There are no passwords to check yet." />;
       return (
-        <Empty
-          title="Nothing to do here"
-          text={checked ? 'No password is used in more than one item.' : 'There are no passwords to check yet.'}
-        />
+        allDismissed('reused') ?? <Empty title="Nothing to do here" text="No password is used in more than one item." />
       );
     }
     return groups.map(group => (
@@ -412,7 +433,7 @@ export function SecurityCenter({
             </span>
             <div className="finding__actions">
               {finding.check === 'breached' && !report?.breached.includes(finding.subject.handle) ? (
-                <span className="c-secondary">Shown again after the next breach check</span>
+                <span className="c-secondary">Run the breach check to show this again.</span>
               ) : (
                 <button
                   type="button"
@@ -457,14 +478,21 @@ export function SecurityCenter({
     if (!checking) return null;
     const findings = worstFirst(inCheck('breached'));
     if (findings.length) return rows(findings.map(finding => [finding]));
+    const hidden = allDismissed('breached');
+    if (hidden) return hidden;
     if (run?.state !== 'done' || !covered) return null;
     return <Empty title="Nothing to do here" text="None of your passwords is in the breach list." />;
   };
 
   const category = CATEGORIES.find(entry => entry.id === cat) as (typeof CATEGORIES)[number];
   const attention = count('attention');
-  const unrun =
-    checking && run?.state === 'blocked' ? 'did not run' : checking && run?.state === 'failed' ? 'did not finish' : '';
+  const unrun = !checking
+    ? ''
+    : unknownPolicy || run?.state === 'blocked'
+      ? 'did not run'
+      : run?.state === 'failed'
+        ? 'did not finish'
+        : '';
 
   return (
     <div className="sc" ref={root}>
@@ -490,14 +518,19 @@ export function SecurityCenter({
                 : `${plural(checked, 'password')} checked on this device.` +
                   (off
                     ? ' This server turns the breach check off.'
-                    : answer === 'pending'
-                      ? ' The breach check has not run.'
-                      : run?.state === 'blocked'
-                        ? ' The breach check did not run.'
-                        : run?.state === 'failed'
-                          ? ' The breach check did not finish.'
+                    : unrun
+                      ? ` The breach check ${unrun}.`
+                      : answer === 'pending'
+                        ? ' The breach check has not run.'
+                        : run?.state === 'done' && !covered
+                          ? ' Passwords changed since the last breach check.'
                           : '')}
           </span>
+          {!loading && checked > 0 && !off && (unrun || (run?.state === 'done' && !covered)) && (
+            <button type="button" className="link-btn" onClick={() => go('breached')}>
+              Go to Found in a breach
+            </button>
+          )}
           {dismissed.length > 0 && (
             <button type="button" className="link-btn" onClick={() => go('hidden')}>
               {dismissed.length} dismissed
@@ -525,11 +558,14 @@ export function SecurityCenter({
                 <span className="sc-cat__label">{entry.label}</span>
                 {count(entry.id) > 0 && <span className="count">{count(entry.id)}</span>}
                 {entry.id === 'breached' &&
-                  answer === 'pending' &&
                   !off &&
-                  !unknownPolicy &&
                   !loading &&
-                  checked > 0 && <span className="sc-cat__state">Not run</span>}
+                  checked > 0 &&
+                  (unrun || (answer === 'pending' && !unknownPolicy)) && (
+                    <span className="sc-cat__state">
+                      {unrun === 'did not run' ? 'Did not run' : unrun ? 'Did not finish' : 'Not run'}
+                    </span>
+                  )}
               </button>
             </li>
           ))}
@@ -540,14 +576,14 @@ export function SecurityCenter({
           {category.label}
         </h2>
         {category.why && <p className="sc__why">{category.why}</p>}
-        {cat === 'attention' && answer === 'pending' && !off && !unknownPolicy && !loading && checked > 0 && (
+        {cat === 'attention' && answer === 'pending' && !off && !unknownPolicy && !loading && checked > 0 && plan && (
           <FirstRunNotice plan={plan} server={server} onStart={start} onLeaveOff={leaveOff} />
         )}
         {cat === 'breached' &&
           !loading &&
           checked > 0 &&
           (answer === 'pending' && !off && !unknownPolicy ? (
-            <FirstRunNotice plan={plan} server={server} onStart={start} onLeaveOff={leaveOff} />
+            plan && <FirstRunNotice plan={plan} server={server} onStart={start} onLeaveOff={leaveOff} />
           ) : (
             <BreachNote
               plan={plan}
@@ -555,6 +591,7 @@ export function SecurityCenter({
               answer={answer}
               run={run}
               covered={covered}
+              kept={inCheck('breached').length > 0 || dismissed.some(finding => finding.check === 'breached')}
               onRun={() => void check()}
               onTurnOff={turnOff}
               onTurnOn={start}

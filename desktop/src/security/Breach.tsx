@@ -25,12 +25,12 @@ export function sourceName(plan: BreachPlan | null) {
 }
 
 export function explainBreach(plan: BreachPlan | null, server: string | null) {
-  const service = sourceName(plan);
+  const service = plan?.unknown ? 'the list your server chooses' : sourceName(plan);
   const mirror = mirrorName(plan);
   const steps = [
     'On this device, Obsidian turns each password into a SHA-1 hash, a fixed-length fingerprint of 40 characters.',
     `It sends only the first 5 characters of that hash, for example 5BAA6, to ${service}.`,
-    'The service answers with the remaining 35 characters of every leaked hash in that range. Obsidian asks for a padded answer, so its size gives less away.',
+    'The service answers with the remaining 35 characters of every leaked hash that starts with those 5 characters. Obsidian asks for a padded answer, so its size gives less away.',
     'Obsidian looks for the rest of your hash in that answer, here on this device. The service never learns which one was yours, or whether any matched.'
   ];
   openDialog({
@@ -64,8 +64,8 @@ export function explainBreach(plan: BreachPlan | null, server: string | null) {
             for each lookup, those 5 characters, the time and this device's network address. It also sees how many
             lookups there are, about one for each different password, and could tell when the same set is checked again.
             It sees that the request comes from Obsidian: the user agent is the bare name obsidian-desktop, with no
-            version and nothing about this computer. It never gets a password, a full hash, a site, a username or your
-            account.
+            version and nothing about this computer. Obsidian never sends it a password, a full hash, a site, a username
+            or your account.
           </span>
         </div>
         {!mirror && !serverOff(plan) && (
@@ -138,6 +138,7 @@ export function BreachNote({
   answer,
   run,
   covered,
+  kept,
   onRun,
   onTurnOff,
   onTurnOn
@@ -147,6 +148,7 @@ export function BreachNote({
   answer: Answer;
   run: Run;
   covered: boolean;
+  kept: boolean;
   onRun: () => void;
   onTurnOff: () => void;
   onTurnOn: () => void;
@@ -177,7 +179,7 @@ export function BreachNote({
         : blocked
           ? `Obsidian could not read the breach setting of ${server ?? 'your server'}, so it cannot tell which list to use. Nothing about your passwords has been sent.`
           : run?.state === 'failed' && run.answered === 0
-            ? `${service} did not answer. None of your passwords was checked.`
+            ? `${service} did not answer. None of your passwords was checked${kept ? ' in this run' : ''}.`
             : run?.state === 'failed'
               ? `${service} stopped answering after ${run.answered} of ${plural(run.lookups, 'lookup')}. ${
                   run.lookups - run.answered === 1

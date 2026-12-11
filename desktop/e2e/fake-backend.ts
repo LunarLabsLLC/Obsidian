@@ -24,6 +24,7 @@ export interface FakeOptions {
   exportFails?: boolean;
   breachPinned?: string;
   breachPolicyUnreadable?: boolean;
+  slowPlan?: number;
   items?: { kind: string; title: string; fields: { name: string; kind: string; value: string }[] }[];
 }
 
@@ -108,6 +109,14 @@ export function installFakeBackend(options: FakeOptions) {
       : pinned && pinned !== 'hibp'
         ? pinned.replace(/\/$/, '')
         : 'https://api.pwnedpasswords.com';
+  const onThisMachine = (url: string | null) =>
+    Boolean(url) && /^https?:\/\/(127\.0\.0\.1|localhost|\[::1\])(?::|\/|$)/.test(url ?? '');
+  const blockedSource = onThisMachine(breachSource) && !onThisMachine(options.server ?? null);
+  let policyFixed = false;
+  (globalThis as unknown as { fixBreachPolicy: () => void }).fixBreachPolicy = () => {
+    policyFixed = true;
+  };
+  const policyUnreadable = () => !policyFixed && (Boolean(options.breachPolicyUnreadable) || blockedSource);
   type Dismissal = { check: string; password: string };
   const dismissals = new Map<number, Dismissal[]>();
   const passwordOf = (item: Item) => item.fields.find(field => field.name === 'password')?.value ?? '';
@@ -341,7 +350,8 @@ export function installFakeBackend(options: FakeOptions) {
     security_report: () => (unlocked ? report() : fail('locked')),
     breach_plan: async () => {
       if (!unlocked) return fail('locked');
-      if (options.breachPolicyUnreadable) {
+      if (options.slowPlan) await new Promise(resolve => setTimeout(resolve, options.slowPlan));
+      if (policyUnreadable()) {
         return { source: null, pinned: null, unknown: true, passwords: audited().length, lookups: 0 };
       }
       return {
@@ -354,7 +364,7 @@ export function installFakeBackend(options: FakeOptions) {
     },
     breach_check: async () => {
       if (!unlocked) return fail('locked');
-      if (options.breachPolicyUnreadable) return fail('unreachable', 'the server did not answer');
+      if (policyUnreadable()) return fail('unreachable', 'the server did not answer');
       if (!breachSource) {
         return { source: null, pinned, lookups: 0, answered: 0, finished: true, findings: [] };
       }
