@@ -26,6 +26,7 @@ obsidian-sync = { version = "0.0.0", path = "../core/crates/obsidian-sync" }
 obsidian-vault = { version = "0.0.0", path = "../core/crates/obsidian-vault" }
 clap = { version = "4.6.10", features = ["derive"] }
 data-encoding = "2.11.1"
+panic = "0.4.0"
 rustix = { version = "1.1.6", features = ["net", "process", "termios"] }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_bytes = "0.11.19"

@@ -26,6 +26,8 @@ No license has been chosen (deferred by the owner), and no `LICENSE` file exists
 
 Installed from the Scala Studios toolkit on 2026-12-02. Run `lefthook install` once after cloning; it needs `lefthook`, `gitleaks` and the Rust toolchain pinned in `rust-toolchain.toml`.
 
+Common tasks live in `maidfile` and run with [Maid](https://github.com/theMackabu/maid) (`cargo install maid --locked`). `maid --list` shows them; `maid ci` runs formatting, clippy, tests, cargo-deny and the extension and desktop checks.
+
 | Tool | Where | Role |
 | --- | --- | --- |
 | lefthook | `lefthook.yml`, `.lefthook/` | `pre-commit`: gitleaks on staged files, sensitive-file check, `cargo fmt --check`. `commit-msg`: commitlint. `pre-push`: the scripts in `.lefthook/pre-push/`, which run clippy and tests whatever the pushed range contains |

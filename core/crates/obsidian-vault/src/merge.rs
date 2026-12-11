@@ -9,6 +9,7 @@ use crate::hlc::Hlc;
 use crate::model::attachment::{Attachment, WireAttachment};
 use crate::model::record::{MAX_HISTORY, Record, Revision};
 use crate::{ID_LEN, ItemId, VaultError};
+use obsidian_security::{Check, Dismissal, FINGERPRINT_LEN};
 
 pub(crate) const REMOTE_HLC_LIMIT_MS: u64 = 24 * 60 * 60 * 1000;
 
@@ -31,6 +32,7 @@ pub(crate) struct Fields {
     pub(crate) created: u64,
     pub(crate) updated: u64,
     pub(crate) attachments: Vec<Attachment>,
+    pub(crate) dismissed: Vec<Dismissal>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -345,6 +347,8 @@ fn merge_live(
         &local.fields.attachments,
         &remote.fields.attachments,
     );
+    fields.dismissed =
+        obsidian_security::dismiss::merge(&local.fields.dismissed, &remote.fields.dismissed);
     fields.created = base.map_or(local.fields.created, |entry| entry.fields.created);
     fields.updated = local.fields.updated.max(remote.fields.updated);
 
@@ -542,6 +546,7 @@ pub(crate) fn live_from_record(
             created: record.created(),
             updated: record.updated(),
             attachments: record.attachments().to_vec(),
+            dismissed: record.dismissed().to_vec(),
         },
         clock,
         version,
@@ -627,6 +632,16 @@ struct WireLive {
     version: u64,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     attachments: Vec<WireAttachment>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    dismissed: Vec<WireDismissal>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct WireDismissal {
+    at: u64,
+    check: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    password: Option<ByteArray<FINGERPRINT_LEN>>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -767,6 +782,16 @@ impl WireLive {
                 .iter()
                 .map(Attachment::to_wire)
                 .collect(),
+            dismissed: entry
+                .fields
+                .dismissed
+                .iter()
+                .map(|dismissal| WireDismissal {
+                    at: dismissal.at,
+                    check: dismissal.check.as_str().to_owned(),
+                    password: dismissal.password.map(ByteArray::new),
+                })
+                .collect(),
         }
     }
 
@@ -799,6 +824,17 @@ impl WireLive {
                     .into_iter()
                     .map(Attachment::from_wire)
                     .collect::<Result<_, _>>()?,
+                dismissed: self
+                    .dismissed
+                    .iter()
+                    .map(|wire| {
+                        Ok(Dismissal {
+                            check: Check::parse(&wire.check).ok_or(VaultError::InvalidField)?,
+                            at: wire.at,
+                            password: wire.password.map(|password| password.into_array()),
+                        })
+                    })
+                    .collect::<Result<_, VaultError>>()?,
             },
             clock: FieldClock {
                 item,
@@ -897,6 +933,7 @@ mod tests {
                 created: 10,
                 updated: 10,
                 attachments: Vec::new(),
+                dismissed: Vec::new(),
             },
             clock: FieldClock::at(stamp),
             version: 1,
@@ -1179,6 +1216,94 @@ mod tests {
                 .iter()
                 .any(|flag| flag.kind == FlagKind::Revived)
         );
+    }
+
+    fn dismissal(check: Check, at: u64, password: Option<u8>) -> Dismissal {
+        Dismissal {
+            check,
+            at,
+            password: password.map(|byte| [byte; FINGERPRINT_LEN]),
+        }
+    }
+
+    #[test]
+    fn a_dismissal_merges_as_a_register_per_check_without_a_clock_of_its_own() {
+        let base = entry("GitHub", hlc(10, 1));
+        let mut local = base.clone();
+        local.fields.dismissed = vec![
+            dismissal(Check::Breached, 5, Some(1)),
+            dismissal(Check::Weak, 30, Some(1)),
+        ];
+        let mut remote = base.clone();
+        remote.fields.dismissed = vec![
+            dismissal(Check::Reused, 7, Some(1)),
+            dismissal(Check::Weak, 40, None),
+        ];
+        let forward = merge_one(
+            Some(&base),
+            &Presence::Live(Box::new(local.clone())),
+            Some(&Presence::Live(Box::new(remote.clone()))),
+            None,
+        );
+        let expected = vec![
+            dismissal(Check::Breached, 5, Some(1)),
+            dismissal(Check::Reused, 7, Some(1)),
+            dismissal(Check::Weak, 40, None),
+        ];
+        assert_eq!(merged(&forward).fields.dismissed, expected);
+        let backward = merge_one(
+            Some(&base),
+            &Presence::Live(Box::new(remote)),
+            Some(&Presence::Live(Box::new(local))),
+            None,
+        );
+        assert_eq!(merged(&backward).fields.dismissed, expected);
+        assert!(forward.flags.is_empty() && backward.flags.is_empty());
+    }
+
+    #[test]
+    fn a_dismissal_alone_never_revives_an_item_deleted_on_the_other_side() {
+        let base = entry("GitHub", hlc(10, 1));
+        let mut dismissed = base.clone();
+        dismissed.fields.dismissed = vec![dismissal(Check::Weak, 50, Some(1))];
+        let gone = merge_one(
+            Some(&base),
+            &Presence::Deleted,
+            Some(&Presence::Live(Box::new(dismissed.clone()))),
+            None,
+        );
+        assert_eq!(gone.entries[&FIRST], Presence::Deleted);
+        assert!(gone.flags.is_empty());
+        let also_gone = merge_one(
+            Some(&base),
+            &Presence::Live(Box::new(dismissed)),
+            Some(&Presence::Deleted),
+            None,
+        );
+        assert_eq!(also_gone.entries[&FIRST], Presence::Deleted);
+    }
+
+    #[test]
+    fn a_dismissal_survives_the_outbox_round_trip() {
+        let mut local = entry("GitHub", hlc(10, 1));
+        local.fields.dismissed = vec![
+            dismissal(Check::Breached, 5, None),
+            dismissal(Check::Weak, 30, Some(9)),
+        ];
+        let outbox = VaultOutbox {
+            items: BTreeMap::from([(
+                FIRST,
+                OutboxItem {
+                    base: Some(local.clone()),
+                    local: Presence::Live(Box::new(local.clone())),
+                },
+            )]),
+            meta: None,
+            delete_vault: false,
+        };
+        let bytes = vault_outbox_to_cbor(&outbox).unwrap();
+        let read = vault_outbox_from_cbor(&bytes).unwrap();
+        assert_eq!(read, outbox);
     }
 
     #[test]

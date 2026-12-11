@@ -1,5 +1,6 @@
 mod item;
 mod secret;
+mod security;
 
 pub use secret::check_secret_key;
 
@@ -183,6 +184,35 @@ impl Vault {
             None => edited.push(flag).map_err(js_error)?,
         }
         self.write(|store| store.edit_item(vault, id, RecordEdit::Item(edited)))
+    }
+
+    #[wasm_bindgen(js_name = securityReport)]
+    pub fn security_report(&self) -> Result<String, JsError> {
+        Ok(security::report(&self.store)?.to_string())
+    }
+
+    #[wasm_bindgen(js_name = breachLookups)]
+    pub fn breach_lookups(&self, source: &str) -> Result<String, JsError> {
+        Ok(security::lookups(&self.store, source)?.to_string())
+    }
+
+    #[wasm_bindgen(js_name = breachAnswer)]
+    pub fn breach_answer(&self, prefix: &str, body: &[u8]) -> Result<String, JsError> {
+        Ok(security::answer(&self.store, prefix, body)?.to_string())
+    }
+
+    #[wasm_bindgen(js_name = dismissFinding)]
+    pub fn dismiss_finding(&mut self, vault: &str, id: &str, check: &str) -> Result<(), JsError> {
+        let (vault, id) = ids(vault, id)?;
+        let check = security::check(check)?;
+        self.write(|store| store.dismiss_finding(vault, id, check))
+    }
+
+    #[wasm_bindgen(js_name = showFinding)]
+    pub fn show_finding(&mut self, vault: &str, id: &str, check: &str) -> Result<(), JsError> {
+        let (vault, id) = ids(vault, id)?;
+        let check = security::check(check)?;
+        self.write(|store| store.show_finding(vault, id, check))
     }
 
     #[wasm_bindgen(js_name = trashItem)]
