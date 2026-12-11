@@ -32,6 +32,7 @@ import {
 } from '../kit/overlay';
 import { useSplitter } from '../kit/splitter';
 import { Icon, Tile } from '../kit/visual';
+import { SecurityCenter } from '../security/SecurityCenter';
 import { connectServer } from './ConnectServer';
 import { DetailView, showHistory } from './Detail';
 import { type FormMode, ItemForm } from './ItemForm';
@@ -51,7 +52,7 @@ type Scope =
   | { kind: 'tag'; id: string };
 
 type View = { kind: 'item' } | { kind: 'form'; mode: FormMode } | { kind: 'bulk' };
-type Page = null | { kind: 'settings'; tab: SettingsTab } | { kind: 'import'; back: Page };
+type Page = null | { kind: 'security' } | { kind: 'settings'; tab: SettingsTab } | { kind: 'import'; back: Page };
 type Sync = 'local' | 'syncing' | 'synced' | 'offline' | 'failed';
 type Sort = 'recent' | 'title' | 'created';
 
@@ -108,6 +109,7 @@ export function Vault({
   const [checked, setChecked] = useState<Set<number>>(new Set());
   const [view, setView] = useState<View>({ kind: 'item' });
   const [page, setPage] = useState<Page>(null);
+  const [securityOpened, setSecurityOpened] = useState(false);
   const [detail, setDetail] = useState<Detail | null>(null);
   const [collapsed, setCollapsed] = useState(false);
   const [typesOpen, setTypesOpen] = useState(false);
@@ -122,6 +124,8 @@ export function Vault({
   const detailEl = useRef<HTMLElement>(null);
   const newButton = useRef<HTMLButtonElement>(null);
   const sidebarSplit = useRef<HTMLDivElement>(null);
+  const pageEl = useRef<HTMLElement>(null);
+  const securityScroll = useRef(0);
   const listSplit = useRef<HTMLDivElement>(null);
   const syncTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
 
@@ -175,6 +179,15 @@ export function Vault({
       clearTimeout(syncTimer.current);
     };
   }, [linked, runSync]);
+
+  useEffect(() => {
+    const el = pageEl.current;
+    if (!el || page?.kind !== 'security') return;
+    el.scrollTop = securityScroll.current;
+    return () => {
+      securityScroll.current = el.scrollTop;
+    };
+  }, [page]);
 
   useEffect(() => {
     const el = root.current;
@@ -616,6 +629,24 @@ export function Vault({
       setView({ kind: 'item' });
     });
 
+  const showSecurity = () =>
+    guard(() => {
+      setSecurityOpened(true);
+      setPage({ kind: 'security' });
+      setView({ kind: 'item' });
+    });
+
+  const openFinding = (handle: number) => {
+    setPage(null);
+    setScope({ kind: 'all' });
+    setTypeFilter(null);
+    setChecked(new Set());
+    setView({ kind: 'item' });
+    setActive(handle);
+    setCursor(handle);
+    requestAnimationFrame(() => detailEl.current?.focus());
+  };
+
   const toggleCheck = (handle: number) => {
     const next = new Set(checked);
     if (!next.size && active !== null && active !== handle) next.add(active);
@@ -1039,6 +1070,18 @@ export function Vault({
           )}
         </div>
         <div className="sidebar__foot">
+          <button
+            type="button"
+            className="nav-row"
+            data-tip="right"
+            data-label="Security Center"
+            aria-label="Security Center"
+            aria-current={page?.kind === 'security' ? 'true' : undefined}
+            onClick={showSecurity}
+          >
+            <Icon name="nav.security" />
+            <span className="nav-row__label">Security Center</span>
+          </button>
           {navRow('Trash', <Icon name="nav.trash" />, { kind: 'trash' }, count({ kind: 'trash' }))}
           <button
             type="button"
@@ -1046,7 +1089,7 @@ export function Vault({
             data-tip="right"
             data-label="Settings"
             aria-label="Settings"
-            aria-current={page ? 'true' : undefined}
+            aria-current={page && page.kind !== 'security' ? 'true' : undefined}
             onClick={() => showSettings('security')}
           >
             <Icon name="nav.settings" />
@@ -1292,11 +1335,23 @@ export function Vault({
           {detailPane()}
         </section>
         <section
+          ref={pageEl}
           className="vault__page"
           tabIndex={-1}
-          aria-label={page?.kind === 'import' ? 'Import' : 'Settings'}
+          aria-label={page?.kind === 'security' ? 'Security Center' : page?.kind === 'import' ? 'Import' : 'Settings'}
           hidden={!page}
         >
+          {securityOpened && snapshot && (
+            <div hidden={page?.kind !== 'security'}>
+              <SecurityCenter
+                snapshot={snapshot}
+                visible={page?.kind === 'security'}
+                onOpenItem={openFinding}
+                onOpenWebsite={handle => void openWebsite(handle)}
+                onLock={onLock}
+              />
+            </div>
+          )}
           {page?.kind === 'settings' && (
             <Settings
               tab={page.tab}

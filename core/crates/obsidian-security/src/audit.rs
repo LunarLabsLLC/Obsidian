@@ -8,6 +8,7 @@ use zeroize::Zeroizing;
 use crate::SecurityError;
 
 pub const WEAK_BELOW_SCORE: u8 = 3;
+pub const SCORED_FIELDS: [&str; 2] = ["username", "email"];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Weak<K> {
@@ -73,8 +74,8 @@ pub fn audit<'a, K: Clone>(
     })
 }
 
-fn user_inputs(item: &Item) -> Vec<&str> {
-    ["username", "email"]
+pub fn user_inputs(item: &Item) -> Vec<&str> {
+    SCORED_FIELDS
         .into_iter()
         .filter_map(|name| item.field(name).and_then(Field::as_text))
         .chain([item.title()])

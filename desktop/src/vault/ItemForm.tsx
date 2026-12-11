@@ -158,6 +158,13 @@ export function ItemForm({
     titleRef.current?.focus();
   }, []);
 
+  const scored = JSON.stringify({
+    title,
+    fields: Object.entries(values)
+      .filter(([name, field]) => name !== 'password' && !field.concealed && field.value)
+      .map(([name, field]) => ({ name, value: field.value as string }))
+  });
+
   useEffect(() => {
     let alive = true;
     if (kind !== 'login' || !password) {
@@ -165,13 +172,13 @@ export function ItemForm({
       return;
     }
     api
-      .strength(password)
+      .strength(password, JSON.parse(scored))
       .then(result => alive && setScore(result.score))
       .catch(() => {});
     return () => {
       alive = false;
     };
-  }, [kind, password]);
+  }, [kind, password, scored]);
 
   const set = (name: string, value: string) => {
     setValues(current => ({ ...current, [name]: { ...current[name], value } }));
