@@ -2,6 +2,7 @@
 
 mod commands;
 mod error;
+mod net;
 mod platform;
 mod sync;
 mod transfer;

@@ -15,6 +15,8 @@ const MAX_RESPONSE_LEN: u64 = 8 * 1024 * 1024;
 const MAX_AUTH_RESPONSE_LEN: usize = 64 * 1024;
 const CBOR: &str = "application/cbor";
 
+pub const CLI_USER_AGENT: &str = "obsidian-cli";
+
 pub struct Http {
     agent: ureq::Agent,
     pub server: String,
@@ -22,6 +24,10 @@ pub struct Http {
 
 impl Http {
     pub fn new(server: &str) -> Result<Self, CliError> {
+        Self::named(server, CLI_USER_AGENT)
+    }
+
+    pub fn named(server: &str, user_agent: &str) -> Result<Self, CliError> {
         let server = server.trim_end_matches('/').to_owned();
         obsidian_sync::validate_server_url(&server).map_err(|_| {
             CliError::Invalid(
@@ -33,7 +39,7 @@ impl Http {
             .http_status_as_error(false)
             .max_redirects(0)
             .timeout_global(Some(Duration::from_secs(60)))
-            .user_agent("obsidian-cli")
+            .user_agent(user_agent)
             .build()
             .into();
         Ok(Self { agent, server })

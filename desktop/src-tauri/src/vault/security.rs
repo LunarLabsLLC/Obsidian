@@ -1,4 +1,3 @@
-use obsidian_cli::net::http::Http;
 use obsidian_security::{HIBP_RANGE_SOURCE, PADDING_HEADER};
 use obsidian_sync::HttpMethod;
 use obsidian_sync::session::HttpRequest;
@@ -143,7 +142,7 @@ impl Session {
                 self.live(open),
             ))
         })?;
-        let http = Http::new(&source)?;
+        let http = crate::net::http(&source)?;
         let mut answers = Vec::new();
         let mut finished = true;
         for request in &requests {

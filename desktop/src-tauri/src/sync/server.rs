@@ -71,7 +71,7 @@ pub fn linked(store: &VaultStore) -> AppResult<(Client, Http)> {
         .state()
         .server_pin()
         .ok_or_else(|| AppError::Invalid("not linked".to_owned()))?;
-    let http = Http::new(server)?;
+    let http = crate::net::http(server)?;
     Ok((client, http))
 }
 
@@ -83,7 +83,7 @@ pub fn signup(
     email_address: Option<&str>,
     credential: AccountCredential<'_>,
 ) -> AppResult<(String, Option<String>)> {
-    let http = Http::new(url)?;
+    let http = crate::net::http(url)?;
     let email = email_address.map(email).transpose()?;
     let pinned = store.linked_server().map(str::to_owned);
     if let Some(pinned) = pinned.as_deref() {
@@ -248,7 +248,7 @@ impl Session {
                 "a vault already exists on this device".to_owned(),
             ));
         }
-        let http = Http::new(url)?;
+        let http = crate::net::http(url)?;
         let account = account_id(account)?;
         let secret_key: SecretKey = parse_secret_key(typed_key, account, true)?;
         let login = auth::login(&http, account, &secret_key, password)?;
