@@ -98,6 +98,20 @@ pub struct LoginServer {
 }
 
 impl LoginServer {
+    pub fn to_bytes(&self) -> Zeroizing<Vec<u8>> {
+        let mut serialized = self.state.serialize();
+        let bytes = Zeroizing::new(serialized.to_vec());
+        zeroize::Zeroize::zeroize(serialized.as_mut_slice());
+        bytes
+    }
+
+    pub fn from_bytes(account: AccountId, bytes: &[u8]) -> Result<Self, AccountError> {
+        Ok(Self {
+            state: deserialize_exact!(ServerLogin<AccountSuite>, bytes),
+            account,
+        })
+    }
+
     pub fn finish(self, finalization: &[u8]) -> Result<SessionKey, AccountError> {
         let finalization = deserialize_exact!(CredentialFinalization<AccountSuite>, finalization);
         let finished = self

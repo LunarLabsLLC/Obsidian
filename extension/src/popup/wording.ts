@@ -97,3 +97,31 @@ export function unfilledNote(item: { username: string | null; hasPassword: boole
 
 export const asText = (parts: Part[]) =>
   parts.map((part) => (typeof part === "string" ? part : "ident" in part ? part.ident : part.name)).join("");
+
+export const WAITING_HEAD = "A login for ";
+export const WAITING_MIDDLE = " is waiting. Nothing is saved until you confirm it on the page. It is held in memory for ";
+export const WAITING_TAIL = " more and dropped if you close this popup.";
+export const HELD_MARKS = [240, 180, 120, 60, 30, 10];
+
+export const clock = (seconds: number) => `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
+
+export function spokenTime(seconds: number): string {
+  const count = (n: number, unit: string) => `${n} ${unit}${n === 1 ? "" : "s"}`;
+  const minutes = Math.floor(seconds / 60);
+  const rest = seconds % 60;
+  return [minutes > 0 && count(minutes, "minute"), (rest > 0 || minutes === 0) && count(rest, "second")].filter(Boolean).join(" ");
+}
+
+export const waitingSpoken = (host: string, seconds: number) =>
+  `${WAITING_HEAD}${host}${WAITING_MIDDLE}${spokenTime(seconds)}${WAITING_TAIL}`;
+
+export const droppedNote = (host: string): Part[] => [
+  "The login for ",
+  { ident: host },
+  " was dropped. Nothing was saved. To save it, sign in on the page again.",
+];
+
+export function heldSpoken(host: string, seconds: number): string | null {
+  if (seconds <= 0) return asText(droppedNote(host));
+  return HELD_MARKS.includes(seconds) ? `The login for ${host} is held for ${spokenTime(seconds)} more.` : null;
+}

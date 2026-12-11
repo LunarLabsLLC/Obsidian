@@ -42,13 +42,35 @@ pub struct TestServer {
     pub app: Router,
     pub state: AppState,
     pub config: Config,
+    process: Option<std::process::Child>,
 }
 
 impl Drop for TestServer {
     fn drop(&mut self) {
+        if let Some(child) = &mut self.process {
+            let _ = child.kill();
+            let _ = child.wait();
+            return;
+        }
         if let Some(dir) = self.config.opaque_setup_file.ancestors().nth(2) {
             let _ = std::fs::remove_dir_all(dir);
         }
+    }
+}
+
+fn dechunk(body: &[u8]) -> Option<Vec<u8>> {
+    let mut rest = body;
+    let mut out = Vec::new();
+    loop {
+        let end = rest.windows(2).position(|window| window == b"\r\n")?;
+        let size =
+            usize::from_str_radix(std::str::from_utf8(&rest[..end]).ok()?.trim(), 16).ok()?;
+        rest = rest.get(end + 2..)?;
+        if size == 0 {
+            return Some(out);
+        }
+        out.extend_from_slice(rest.get(..size)?);
+        rest = rest.get(size + 2..)?;
     }
 }
 
@@ -109,7 +131,53 @@ pub async fn start(config: Config) -> TestServer {
         app: router(state.clone()).layer(MockConnectInfo(PROXY)),
         state,
         config,
+        process: None,
     }
+}
+
+pub fn free_port() -> u16 {
+    std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port()
+}
+
+pub async fn start_process(config: Config) -> TestServer {
+    let binary = PathBuf::from(env!("CARGO_BIN_EXE_obsidian-server"));
+    let state = AppState::open(&config).await.unwrap();
+    let mut command = std::process::Command::new(&binary);
+    command
+        .env_clear()
+        .env("OBSIDIAN_PUBLIC_URL", &config.public_url)
+        .env("OBSIDIAN_LISTEN", config.listen.to_string())
+        .env("OBSIDIAN_DATABASE_URL", &config.database_url)
+        .env("OBSIDIAN_OPAQUE_SETUP_FILE", &config.opaque_setup_file)
+        .env("OBSIDIAN_RECEIPT_KEY_FILE", &config.receipt_key_file)
+        .env("OBSIDIAN_TRUSTED_PROXIES", "127.0.0.1/32")
+        .env("OBSIDIAN_SIGNUP_MODE", "open")
+        .env("OBSIDIAN_LOG_LEVEL", "warn")
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::inherit());
+    if let BlobBackend::Fs(root) = &config.blobs {
+        command.env("OBSIDIAN_BLOB_PATH", root);
+    }
+    let child = command.spawn().unwrap();
+    let server = TestServer {
+        app: router(state.clone()).layer(MockConnectInfo(PROXY)),
+        state,
+        config,
+        process: Some(child),
+    };
+    let started = Instant::now();
+    while !server.healthy().await {
+        assert!(
+            started.elapsed() < Duration::from_secs(30),
+            "obsidian-server did not start"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    server
 }
 
 pub async fn sqlite_server() -> TestServer {
@@ -134,6 +202,50 @@ impl Reply {
 }
 
 impl TestServer {
+    async fn healthy(&self) -> bool {
+        self.over_tcp(Method::GET, "/healthz", &[], Vec::new())
+            .await
+            .is_some_and(|(status, _)| status == StatusCode::OK)
+    }
+
+    async fn over_tcp(
+        &self,
+        method: Method,
+        path: &str,
+        headers: &[(&str, String)],
+        body: Vec<u8>,
+    ) -> Option<(StatusCode, Vec<u8>)> {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let mut request = format!(
+            "{method} {path} HTTP/1.1\r\nhost: {}\r\nconnection: close\r\ncontent-length: {}\r\n",
+            self.config.listen,
+            body.len()
+        );
+        for (name, value) in headers {
+            request.push_str(&format!("{name}: {value}\r\n"));
+        }
+        request.push_str("\r\n");
+        let mut stream = tokio::net::TcpStream::connect(self.config.listen)
+            .await
+            .ok()?;
+        stream.write_all(request.as_bytes()).await.ok()?;
+        stream.write_all(&body).await.ok()?;
+        let mut response = Vec::new();
+        stream.read_to_end(&mut response).await.ok()?;
+        let split = response
+            .windows(4)
+            .position(|window| window == b"\r\n\r\n")?;
+        let head = String::from_utf8_lossy(&response[..split]).to_lowercase();
+        let code: u16 = head.split_whitespace().nth(1)?.parse().ok()?;
+        let body = response[split + 4..].to_vec();
+        let body = if head.contains("transfer-encoding: chunked") {
+            dechunk(&body)?
+        } else {
+            body
+        };
+        Some((StatusCode::from_u16(code).ok()?, body))
+    }
+
     pub async fn send(
         &self,
         method: Method,
@@ -142,6 +254,20 @@ impl TestServer {
         headers: &[(&str, String)],
         body: Vec<u8>,
     ) -> Reply {
+        if self.process.is_some() {
+            let mut headers = headers.to_vec();
+            headers.push(("x-forwarded-for", client_ip.to_owned()));
+            let started = Instant::now();
+            let (status, body) = self
+                .over_tcp(method, path, &headers, body)
+                .await
+                .expect("the server answered");
+            return Reply {
+                status,
+                body,
+                elapsed: started.elapsed(),
+            };
+        }
         let mut request = Request::builder()
             .method(method)
             .uri(path)
