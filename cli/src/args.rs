@@ -273,6 +273,20 @@ pub enum ServerCommand {
         )]
         kit_file: Option<std::path::PathBuf>,
     },
+    #[command(about = "Set or clear the contact address for recovery notices")]
+    Email {
+        #[arg(
+            required_unless_present = "clear",
+            help = "Contact address for recovery notices; not verified and never used to sign in"
+        )]
+        address: Option<String>,
+        #[arg(
+            long,
+            conflicts_with = "address",
+            help = "Clear the stored address instead of setting one"
+        )]
+        clear: bool,
+    },
     #[command(about = "Show account recoveries on hold, or cancel them")]
     Recovery {
         #[arg(long, help = "Cancel every recovery on hold")]

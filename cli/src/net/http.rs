@@ -104,6 +104,7 @@ impl Http {
             method => {
                 let mut call = match method {
                     HttpMethod::Delete => self.agent.delete(&request.url).force_send_body(),
+                    HttpMethod::Put => self.agent.put(&request.url),
                     _ => self.agent.post(&request.url),
                 };
                 for (name, value) in &request.headers {

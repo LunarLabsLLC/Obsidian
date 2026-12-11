@@ -68,7 +68,7 @@ const LAUNCH_MS = 90000;
 const STEP_MS = 20000;
 const LAYOUT_MS = 15000;
 
-function bounded<T>(work: Promise<T>, what: string, ms = STEP_MS): Promise<T> {
+export function bounded<T>(work: Promise<T>, what: string, ms = STEP_MS): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const limit = new Promise<never>((_, reject) => {
     timer = setTimeout(() => reject(new Error(`${what} did not finish within ${ms} ms`)), ms);
@@ -282,7 +282,7 @@ function ppTab(page: PpPage): Tab {
   };
 }
 
-export async function chromiumDriver(dir: string, extension: string): Promise<Driver> {
+export async function chromiumDriver(dir: string, extension: string, args: string[] = []): Promise<Driver> {
   const context: BrowserContext = await chromium.launchPersistentContext(`${dir}/profile`, {
     executablePath: process.env.CHROMIUM_PATH ?? "/usr/bin/chromium",
     headless: false,
@@ -296,6 +296,7 @@ export async function chromiumDriver(dir: string, extension: string): Promise<Dr
       `--host-resolver-rules=${HOSTS.map((host) => `MAP ${host} 127.0.0.1`).join(",")}`,
       `--disable-extensions-except=${extension}`,
       `--load-extension=${extension}`,
+      ...args,
     ],
     ignoreDefaultArgs: ["--disable-extensions", "--headless"],
     env: isolatedEnv(dir),

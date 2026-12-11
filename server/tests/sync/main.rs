@@ -21,6 +21,7 @@ use obsidian_crypto::{Argon2Profile, SigningKey, SymmetricKey};
 use obsidian_otp::OtpUri;
 use obsidian_server::SignupMode;
 use obsidian_server::audit::verify_chain;
+use obsidian_sync::auth::{AccountEmailRequest, account_email_request};
 use obsidian_sync::session::{HttpRequest, HttpResponse, Session, SessionError, Transport};
 use obsidian_sync::{
     Client, CommitsReadResponse, HeadsResponse, HttpMethod, MailboxReadResponse, PairingOffer,
@@ -1045,4 +1046,137 @@ fn malformed_routes_and_queries_are_refused() {
         )))
         .unwrap();
     assert_eq!(response.status, 200);
+}
+
+fn email_request(device: &Device, body: Vec<u8>, signed: bool) -> HttpRequest {
+    let url = format!("{PUBLIC_URL}/v1/account/email");
+    let mut headers = vec![("content-type", "application/cbor".to_owned())];
+    if signed {
+        let signer = device.store.sync_signer().unwrap();
+        let account = device.client.state().account();
+        let id = device.client.state().device();
+        let stamp = stamp();
+        let proof = RequestProof::sign_with(
+            HttpMethod::Put,
+            &url,
+            stamp.now_secs,
+            stamp.jti,
+            &body,
+            account,
+            id,
+            |bytes| Ok(signer.sign_proof(PUBLIC_URL, account, id, bytes)?),
+        )
+        .unwrap();
+        headers.push(("obsidian-proof", proof.to_header()));
+    }
+    HttpRequest {
+        method: HttpMethod::Put,
+        url,
+        headers,
+        body,
+    }
+}
+
+fn wanted_email(email: Option<&str>) -> Vec<u8> {
+    obsidian_sync::cbor::encode(&AccountEmailRequest {
+        email: email.map(str::to_owned),
+    })
+}
+
+fn contact_address(h: &Harness) {
+    let mut session = h.session();
+    let owner = h.owner();
+    let device = first_device(h, &mut session, &owner);
+    let stored = || {
+        h.rt.block_on(obsidian_server::store::accounts::email(
+            &h.server.state.db,
+            owner.account.id,
+        ))
+        .unwrap()
+    };
+    let set = |session: &mut Session<Wire<'_>>, address: Option<&str>| {
+        let request =
+            account_email_request(&device.client, &device.store, address, stamp()).unwrap();
+        session.send(HttpRequest::from_client(&request)).unwrap()
+    };
+    assert_eq!(stored(), None);
+
+    assert_eq!(set(&mut session, Some("  Owner@Example.COM ")).status, 204);
+    assert_eq!(stored().as_deref(), Some("owner@example.com"));
+
+    assert_eq!(set(&mut session, Some("second@example.com")).status, 204);
+    assert_eq!(stored().as_deref(), Some("second@example.com"));
+
+    let refused = session
+        .send(email_request(
+            &device,
+            wanted_email(Some("owner@exa mple.com")),
+            true,
+        ))
+        .unwrap();
+    assert_eq!(refused.status, 400);
+    assert_eq!(
+        SyncErrorBody::from_cbor(&refused.body).unwrap().error,
+        SyncErrorCode::InvalidRequest
+    );
+    assert_eq!(stored().as_deref(), Some("second@example.com"));
+
+    let unsigned = session
+        .send(email_request(
+            &device,
+            wanted_email(Some("intruder@example.com")),
+            false,
+        ))
+        .unwrap();
+    assert_eq!(unsigned.status, 401);
+    assert_eq!(stored().as_deref(), Some("second@example.com"));
+
+    assert_eq!(set(&mut session, None).status, 204);
+    assert_eq!(stored(), None);
+
+    assert_eq!(set(&mut session, Some("third@example.com")).status, 204);
+    assert_eq!(stored().as_deref(), Some("third@example.com"));
+
+    assert!(
+        account_email_request(
+            &device.client,
+            &device.store,
+            Some("not an address"),
+            stamp()
+        )
+        .is_err()
+    );
+
+    let events: Vec<String> =
+        h.rt.block_on(
+            sqlx::query_scalar("SELECT event FROM audit_log ORDER BY seq")
+                .fetch_all(&h.server.state.db),
+        )
+        .unwrap();
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| *event == "account.contact-email.changed")
+            .count(),
+        4
+    );
+    for event in &events {
+        assert!(!event.contains('@'), "{event} names an address");
+    }
+    assert_eq!(
+        h.rt.block_on(verify_chain(&h.server.state.db)).unwrap(),
+        events.len() as u64
+    );
+}
+
+#[test]
+fn a_contact_address_is_set_corrected_and_cleared_on_sqlite() {
+    contact_address(&Harness::sqlite());
+}
+
+#[test]
+fn a_contact_address_is_set_corrected_and_cleared_on_postgres() {
+    if let Some(h) = Harness::postgres() {
+        contact_address(&h);
+    }
 }

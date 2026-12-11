@@ -72,6 +72,8 @@ html:has(body[data-autoheight]), body[data-autoheight] { height: auto; max-width
 .inpage .row { width: 100%; --hover-bg: var(--color-bg-selected); }
 .inpage .row:hover,
 .inpage .row:focus-visible { background: var(--color-bg-selected); }
+.inpage div.row { padding: 0; }
+.inpage div.row:hover { background: none; }
 .inpage[data-settling] :is(.row, .btn--primary) { pointer-events: none; }
 .inpage[tabindex="-1"]:focus-visible { outline: 0; }
 .inpage .row__title { font: var(--type-body-sm); font-weight: var(--font-weight-medium); }

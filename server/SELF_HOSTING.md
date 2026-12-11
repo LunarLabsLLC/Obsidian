@@ -65,7 +65,7 @@ target/release/obsidian server signup http://127.0.0.1:8080
 target/release/obsidian sync
 ```
 
-`init` shows your recovery kit once, including the Account ID and the Secret Key. Store it somewhere safe; a new device needs the Account ID, the master password and the Secret Key to sign in. `--email <address>` is optional: it is an unverified contact hint for recovery notices, it is never an account name, and the server neither checks nor reserves it.
+`init` shows your recovery kit once, including the Account ID and the Secret Key. Store it somewhere safe; a new device needs the Account ID, the master password and the Secret Key to sign in. `--email <address>` is optional: it is an unverified contact hint for recovery notices, it is never an account name, and the server neither checks nor reserves it. Correct it later with `obsidian server email <address>`, or remove it with `obsidian server email --clear`; both need a signed-in device.
 
 ```sh
 target/release/obsidian server signin https://vault.example.com --account <Account ID>
