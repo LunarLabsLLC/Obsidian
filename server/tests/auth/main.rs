@@ -535,10 +535,8 @@ async fn an_abandoned_login_is_recorded_once_it_expires() {
         &server.state,
         std::time::Instant::now() + Duration::from_secs(61),
     );
-    for _ in 0..50 {
-        if count("login.abandoned").await == 1 {
-            break;
-        }
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while count("login.abandoned").await == 0 && std::time::Instant::now() < deadline {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     assert_eq!(count("login.abandoned").await, 1);
@@ -751,7 +749,7 @@ fn fill_sign_ups(server: &TestServer, sources: impl IntoIterator<Item = String>)
         server
             .state
             .registrations
-            .insert(account, None, &quotas)
+            .insert(account, (), &quotas)
             .unwrap();
     }
 }

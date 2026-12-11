@@ -2,6 +2,7 @@ pub mod accounts;
 pub mod blobs;
 pub mod devices;
 pub mod epochs;
+pub mod pending;
 pub mod recovery;
 pub mod sync;
 

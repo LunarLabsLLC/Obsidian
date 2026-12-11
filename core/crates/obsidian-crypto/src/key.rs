@@ -25,10 +25,11 @@ pub enum Purpose {
     BackupAuth,
     Export,
     Attachment,
+    PendingAuth,
 }
 
 impl Purpose {
-    pub const ALL: [Self; 13] = [
+    pub const ALL: [Self; 14] = [
         Self::Item,
         Self::VaultManifest,
         Self::Backup,
@@ -42,6 +43,7 @@ impl Purpose {
         Self::BackupAuth,
         Self::Export,
         Self::Attachment,
+        Self::PendingAuth,
     ];
 
     pub const fn label(self) -> &'static str {
@@ -59,6 +61,7 @@ impl Purpose {
             Self::BackupAuth => "obsidian/v1/backup-auth",
             Self::Export => "obsidian/v1/export",
             Self::Attachment => "obsidian/v1/attachment",
+            Self::PendingAuth => "obsidian/v1/pending-auth",
         }
     }
 
@@ -78,6 +81,7 @@ impl Purpose {
                 | Self::PasswordIdentity
                 | Self::Export
                 | Self::Attachment
+                | Self::PendingAuth
         )
     }
 }
