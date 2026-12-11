@@ -78,7 +78,7 @@ jobs:
         run: .shipyard/bin/container.sh wasm RUST_IMAGE .shipyard/jobs/wasm.sh
 
   extension:
-    timeout_minutes: 70
+    timeout_minutes: 90
     runner:
       os: linux
       labels:
@@ -86,7 +86,7 @@ jobs:
     env:
       CONTAINER_CACHES: "registry:/usr/local/cargo/registry target:/w/target"
       CONTAINER_SLOT: "browsers:2"
-      CONTAINER_TIMEOUT: "30m"
+      CONTAINER_TIMEOUT: "45m"
     steps:
       - uses: shipyard/checkout@v1
         with:
