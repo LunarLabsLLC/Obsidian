@@ -517,6 +517,8 @@
     });
     document.body.append(el);
     el.showModal();
+    const scroller = el.querySelector('.dialog__body');
+    if (scroller.scrollHeight > scroller.clientHeight) scroller.tabIndex = 0;
     (el.querySelector('[autofocus]') || el.querySelector(`.dialog__body :is(${FOCUSABLE})`) || el.querySelector('.dialog__foot .btn--primary'))?.focus();
     return el;
   }
