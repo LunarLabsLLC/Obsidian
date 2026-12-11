@@ -1,10 +1,11 @@
 use obsidian_model::Item;
 use obsidian_security::{BreachCheck, Check, HIBP_RANGE_SOURCE, PADDING_HEADER, audit, range_url};
-use obsidian_sync::HttpMethod;
 use obsidian_sync::session::HttpRequest;
+use obsidian_sync::{BreachSource, HttpMethod, ServerInfo};
 use obsidian_vault::{ItemId, VaultId, VaultStore};
 use serde_json::{Value, json};
 
+use super::server::expect_ok;
 use super::{Reply, count, find_item, hex};
 use crate::args::CheckName;
 use crate::error::CliError;
@@ -69,7 +70,25 @@ pub fn report(store: &VaultStore) -> Result<Reply, CliError> {
 }
 
 pub fn breaches(store: &VaultStore, check: bool, source: Option<&str>) -> Result<Reply, CliError> {
-    let source = source.unwrap_or(HIBP_RANGE_SOURCE);
+    let pinned = pinned_source(store, check)?;
+    let pinned_name = pinned.as_ref().map(BreachSource::as_str);
+    let source = match BreachSource::resolve(pinned.as_ref(), source, HIBP_RANGE_SOURCE) {
+        Ok(Some(source)) => source,
+        Ok(None) => {
+            return Ok(Reply::new(
+                "Nothing was sent. This server turns the breach check off for every account on it.\n"
+                    .to_owned(),
+                json!({"sent": false, "pinned": "off"}),
+            ));
+        }
+        Err(_) => {
+            return Err(CliError::Invalid(format!(
+                "this server pins the breach source to {}; --source cannot change it",
+                pinned_name.unwrap_or_default()
+            )));
+        }
+    };
+    let source = source.as_str();
     let items = items(store)?;
     let breach = BreachCheck::new(items.iter().map(|(key, item)| (*key, *item)));
     let prefixes = breach.prefixes().count();
@@ -80,7 +99,7 @@ pub fn breaches(store: &VaultStore, check: bool, source: Option<&str>) -> Result
                 count(prefixes, "request"),
                 count(breach.passwords(), "password"),
             ),
-            json!({"sent": false, "source": source, "passwords": breach.passwords(), "prefixes": prefixes}),
+            json!({"sent": false, "source": source, "pinned": pinned_name, "passwords": breach.passwords(), "prefixes": prefixes}),
         ));
     }
     let http = Http::new(source)?;
@@ -105,8 +124,13 @@ pub fn breaches(store: &VaultStore, check: bool, source: Option<&str>) -> Result
         );
     }
     let mut text = format!(
-        "Checked {} with {source}: {} in a breach list.\n",
+        "Checked {} with {source}{}: {} in a breach list.\n",
         count(breach.passwords(), "password"),
+        if pinned_name.is_some() {
+            ", the source your server pins"
+        } else {
+            ""
+        },
         found.len()
     );
     let mut rows = Vec::new();
@@ -126,7 +150,7 @@ pub fn breaches(store: &VaultStore, check: bool, source: Option<&str>) -> Result
     }
     Ok(Reply::new(
         text,
-        json!({"sent": true, "source": source, "passwords": breach.passwords(), "prefixes": prefixes, "breached": rows, "dismissed": hidden}),
+        json!({"sent": true, "source": source, "pinned": pinned_name, "passwords": breach.passwords(), "prefixes": prefixes, "breached": rows, "dismissed": hidden}),
     ))
 }
 
@@ -161,6 +185,21 @@ pub fn show(store: &mut VaultStore, wanted: &str, name: CheckName) -> Result<Rep
         format!("Showing {} again on {line}.\n", check.as_str()),
         json!({"shown": check.as_str(), "item": row}),
     ))
+}
+
+fn pinned_source(store: &VaultStore, check: bool) -> Result<Option<BreachSource>, CliError> {
+    let Some(server) = store.linked_server() else {
+        return Ok(None);
+    };
+    let read = || -> Result<Option<BreachSource>, CliError> {
+        let http = Http::new(server)?;
+        Ok(ServerInfo::from_cbor(&expect_ok(http.get("/v1/info")?)?)?.breach_source)
+    };
+    match read() {
+        Ok(pinned) => Ok(pinned),
+        Err(error) if check => Err(error),
+        Err(_) => Ok(None),
+    }
 }
 
 fn items(store: &VaultStore) -> Result<Vec<(Key, &Item)>, CliError> {

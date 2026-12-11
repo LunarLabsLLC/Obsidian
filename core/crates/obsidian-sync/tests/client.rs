@@ -548,6 +548,7 @@ fn pairing_info() -> obsidian_sync::ServerInfo {
         signup_mode: obsidian_sync::SignupMode::Open,
         receipt_key: SigningKey::generate().unwrap().verifying_key(),
         limits: obsidian_sync::ServerLimits::default(),
+        breach_source: None,
     }
 }
 

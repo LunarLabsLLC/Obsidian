@@ -31,6 +31,7 @@ pub async fn info(State(state): State<AppState>) -> Result<Response, SyncFailure
             max_storage: state.default_quota_bytes,
             ..ServerLimits::default()
         },
+        breach_source: state.pinned_breach_source.clone(),
     }
     .to_cbor()?;
     Ok(cbor(StatusCode::OK, body))

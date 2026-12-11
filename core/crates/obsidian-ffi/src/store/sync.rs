@@ -5,11 +5,11 @@ use obsidian_sync::session::{
     HttpRequest, HttpResponse, PROOF_HEADER, Session as SyncSession, SessionError, Transport,
 };
 use obsidian_sync::{
-    Client, ClientRequest, CommitsReadResponse, HttpMethod, MAX_COMMIT_REQUEST_LEN, MAX_INVITE_LEN,
-    MAX_RECORDS_PER_VAULT, PairingBootstrap, PendingPairing, PushOutcome, RegistryResponse,
-    RequestProof, RequestStamp, ServerInfo, SignupMode, SnapshotPageResponse, SyncErrorBody,
-    SyncErrorCode, VerifiedPairing, WIRE_VERSION, buffer_history, ensure_history_span,
-    ensure_snapshot_capacity, validate_server_url,
+    BreachSource, Client, ClientRequest, CommitsReadResponse, HttpMethod, MAX_COMMIT_REQUEST_LEN,
+    MAX_INVITE_LEN, MAX_RECORDS_PER_VAULT, PairingBootstrap, PendingPairing, PushOutcome,
+    RegistryResponse, RequestProof, RequestStamp, ServerInfo, SignupMode, SnapshotPageResponse,
+    SyncErrorBody, SyncErrorCode, VerifiedPairing, WIRE_VERSION, buffer_history,
+    ensure_history_span, ensure_snapshot_capacity, validate_server_url,
 };
 use obsidian_vault::DeviceId;
 
@@ -110,9 +110,17 @@ pub enum SyncSignupMode {
     Closed,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+pub enum SyncBreachSource {
+    HaveIBeenPwned,
+    Mirror { url: String },
+    Off,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct SyncServerInfo {
     pub signup_mode: SyncSignupMode,
+    pub breach_source: Option<SyncBreachSource>,
 }
 
 pub(super) fn sync_status_of(session: &Session) -> Result<SyncStatus, ObsidianError> {
@@ -260,6 +268,11 @@ pub fn sync_server_info(
             SignupMode::Open => SyncSignupMode::Open,
             SignupMode::Closed => SyncSignupMode::Closed,
         },
+        breach_source: info.breach_source.map(|source| match source {
+            BreachSource::HaveIBeenPwned => SyncBreachSource::HaveIBeenPwned,
+            BreachSource::Mirror(url) => SyncBreachSource::Mirror { url },
+            BreachSource::Off => SyncBreachSource::Off,
+        }),
     })
 }
 
@@ -1055,6 +1068,7 @@ fn pairing_retries_registry_without_consuming_the_mailbox_again() {
             .unwrap()
             .verifying_key(),
         limits: ServerLimits::default(),
+        breach_source: None,
     };
     let now = now_ms().unwrap();
     let mut session =
@@ -1243,6 +1257,7 @@ fn pair_snapshot_with_registry(
             .unwrap()
             .verifying_key(),
         limits: obsidian_sync::ServerLimits::default(),
+        breach_source: None,
     };
     let mut offer = obsidian_sync::PairingOffer::new(SERVER.to_owned(), now, &info).unwrap();
     let mut scan = PairingScan::new(&client, &offer.qr().to_cbor().unwrap(), now, &info).unwrap();

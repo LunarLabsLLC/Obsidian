@@ -24,10 +24,10 @@ use obsidian_server::audit::verify_chain;
 use obsidian_sync::auth::{AccountEmailRequest, account_email_request};
 use obsidian_sync::session::{HttpRequest, HttpResponse, Session, SessionError, Transport};
 use obsidian_sync::{
-    Client, CommitsReadResponse, HeadsResponse, HttpMethod, MailboxReadResponse, PairingOffer,
-    PairingScan, ReceiptVault, RegistryResponse, RequestProof, ServerInfo, ServerReceipt,
-    SnapshotPageResponse, SyncError, SyncErrorBody, SyncErrorCode, VaultHead, VerifiedPairing,
-    WireRecordState,
+    BreachSource, Client, CommitsReadResponse, HeadsResponse, HttpMethod, MailboxReadResponse,
+    PairingOffer, PairingScan, ReceiptVault, RegistryResponse, RequestProof, ServerInfo,
+    ServerReceipt, SnapshotPageResponse, SyncError, SyncErrorBody, SyncErrorCode, VaultHead,
+    VerifiedPairing, WireRecordState,
 };
 use obsidian_vault::{
     AccountCredential, ItemId, Protection, RecordEdit, Unlock, VaultError, VaultId, VaultStore,
@@ -1178,5 +1178,41 @@ fn a_contact_address_is_set_corrected_and_cleared_on_sqlite() {
 fn a_contact_address_is_set_corrected_and_cleared_on_postgres() {
     if let Some(h) = Harness::postgres() {
         contact_address(&h);
+    }
+}
+
+#[test]
+fn server_info_carries_the_pinned_breach_source_only_when_the_environment_pins_one() {
+    for pinned in [
+        None,
+        Some(BreachSource::Off),
+        Some(BreachSource::HaveIBeenPwned),
+        Some(BreachSource::Mirror(
+            "https://breach.example.com".to_owned(),
+        )),
+    ] {
+        let rt = Runtime::new().unwrap();
+        let dir = temp_dir();
+        let mut settings = config(&dir, sqlite_url(&dir), SignupMode::Open);
+        settings.pinned_breach_source = pinned.clone();
+        let server = rt.block_on(start(settings));
+        let mut session = Session::new(Wire {
+            rt: &rt,
+            app: server.app.clone(),
+            intercept: None,
+            tamper: None,
+            log: Vec::new(),
+        });
+        let response = session
+            .send(HttpRequest {
+                method: HttpMethod::Get,
+                url: format!("{PUBLIC_URL}/v1/info"),
+                headers: Vec::new(),
+                body: Vec::new(),
+            })
+            .unwrap();
+        assert_eq!(response.status, 200);
+        let info = ServerInfo::from_cbor(&response.body).unwrap();
+        assert_eq!(info.breach_source, pinned);
     }
 }

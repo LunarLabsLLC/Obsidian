@@ -6,9 +6,9 @@ pub use security::{
     SecurityFindingView, SecurityReportView,
 };
 pub use sync::{
-    PairingOffer, PairingScan, SyncMethod, SyncRequest, SyncResponse, SyncServerInfo,
-    SyncSignupMode, SyncStatus, SyncTransport, SyncTransportError, VaultSyncStatus, pairing_accept,
-    pairing_offer, sync_server_info,
+    PairingOffer, PairingScan, SyncBreachSource, SyncMethod, SyncRequest, SyncResponse,
+    SyncServerInfo, SyncSignupMode, SyncStatus, SyncTransport, SyncTransportError, VaultSyncStatus,
+    pairing_accept, pairing_offer, sync_server_info,
 };
 
 use std::collections::BTreeMap;

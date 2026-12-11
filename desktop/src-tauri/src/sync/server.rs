@@ -336,7 +336,7 @@ impl Session {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use std::process::{Child, Command, Stdio};
     use std::sync::mpsc;
     use std::time::Duration;
@@ -349,9 +349,9 @@ mod tests {
     use crate::vault::items::tests::add_login;
     use crate::vault::testing::{PASSWORD, Scratch};
 
-    struct Server {
+    pub struct Server {
         child: Child,
-        url: String,
+        pub url: String,
         _scratch: Scratch,
     }
 
@@ -363,7 +363,15 @@ mod tests {
     }
 
     fn server() -> Option<Server> {
+        server_with(&[])
+    }
+
+    pub fn server_with(extra: &[(&str, &str)]) -> Option<Server> {
         let Some(binary) = std::env::var_os("OBSIDIAN_TEST_SERVER_BIN") else {
+            assert!(
+                std::env::var_os("CI_ID").is_none(),
+                "OBSIDIAN_TEST_SERVER_BIN is not set; the server round trips would skip in CI"
+            );
             eprintln!("OBSIDIAN_TEST_SERVER_BIN is not set; the server round trip is not run");
             return None;
         };
@@ -375,16 +383,19 @@ mod tests {
             .unwrap()
             .port();
         let url = format!("http://127.0.0.1:{port}");
-        let child = Command::new(binary)
+        let mut command = Command::new(binary);
+        command
             .env_clear()
             .env("OBSIDIAN_PUBLIC_URL", &url)
             .env("OBSIDIAN_LISTEN", format!("127.0.0.1:{port}"))
             .env("OBSIDIAN_DATA_DIR", &scratch.session.dir)
             .env("OBSIDIAN_SIGNUP_MODE", "open")
             .env("OBSIDIAN_LOG_LEVEL", "warn")
-            .stdout(Stdio::null())
-            .spawn()
-            .unwrap();
+            .stdout(Stdio::null());
+        for (name, value) in extra {
+            command.env(name, value);
+        }
+        let child = command.spawn().unwrap();
         let started = std::time::Instant::now();
         while std::net::TcpStream::connect(("127.0.0.1", port)).is_err() {
             assert!(
