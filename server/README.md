@@ -32,7 +32,5 @@ Run `obsidian-server healthcheck` with the same environment to check that a runn
 
 ## Database
 
-Run exactly one server process per database, with either dialect.
-
 - **SQLite is single-instance only**: one server process, on one host, with the database file on a local disk. Never point a second process or a network file system at the same file. Writes are serialised; a write that waits longer than five seconds for the database is refused with `503 busy`, a temporary refusal the client can retry.
-- **PostgreSQL**: audit log appends and vault head updates are safe across processes sharing one database, but sign-in state, the request replay cache and rate limits live in each process's memory. More than one replica is not supported yet ([#65](https://github.com/ScalaStudios/Obsidian/issues/65)).
+- **PostgreSQL** supports more than one replica on one database. Audit log appends and vault head updates are serialised in the database, and sign-in state, the request replay cache and the rate limit windows are stored there too, so a sign-in started on one replica finishes on another, a replayed request proof is refused everywhere, and a rate limit counts the requests of every replica. Every replica needs the same `OBSIDIAN_OPAQUE_SETUP_FILE` and `OBSIDIAN_RECEIPT_KEY_FILE` and the same `OBSIDIAN_PUBLIC_URL`, and attachments need a shared backend (`OBSIDIAN_BLOB_BACKEND=s3`) rather than a local path.

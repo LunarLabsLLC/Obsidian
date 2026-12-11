@@ -12,28 +12,28 @@ use crate::api::error::ApiError;
 use crate::api::wire::{DeviceEntry, DeviceList, EnrolDeviceRequest, EnrolDeviceResponse};
 use crate::audit::Event;
 use crate::state::timestamp;
-use crate::store::devices;
+use crate::store::{devices, pending};
 
 pub async fn enrol(
     State(state): State<AppState>,
     Cbor(body): Cbor<EnrolDeviceRequest>,
 ) -> Result<(StatusCode, Cbor<EnrolDeviceResponse>), ApiError> {
     let login = body.login.into_array();
-    let pending = state
-        .enrolments
-        .take(&login)
+    let enrolment = crate::auth::sealed::take_enrolment(&state, pending::ENROLMENT, login)
+        .await?
         .ok_or(ApiError::Unauthorized)?;
+    state.enrolments.take(&login);
     let kind = DeviceKind::from_name(&body.kind).ok_or(ApiError::InvalidRequest)?;
     let signing_key = VerifyingKey::from_bytes(&body.signing_key.into_array())
         .map_err(|_| ApiError::InvalidRequest)?;
     DeviceEnrolment {
-        account: pending.account,
+        account: enrolment.account,
         login,
         signing_key,
         kind,
     }
     .verify(
-        &pending.session,
+        &enrolment.session,
         &body.mac.into_array(),
         &Signature::from_bytes(body.signature.into_array()),
     )
@@ -43,7 +43,7 @@ pub async fn enrol(
     devices::insert(
         &mut *ledger.tx,
         device,
-        pending.account,
+        enrolment.account,
         signing_key.to_bytes(),
         kind.name(),
         timestamp(),
@@ -60,7 +60,11 @@ pub async fn enrol(
         }
     })?;
     ledger
-        .append(Event::DeviceRegistered, Some(pending.account), Some(device))
+        .append(
+            Event::DeviceRegistered,
+            Some(enrolment.account),
+            Some(device),
+        )
         .await?;
     ledger.commit().await?;
     Ok((

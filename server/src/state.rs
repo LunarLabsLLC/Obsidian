@@ -2,25 +2,30 @@ use std::ops::Deref;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use obsidian_account::{AccountId, LOGIN_ID_LEN, LoginServer, OpaqueServer, SessionKey};
+use obsidian_account::{AccountId, LOGIN_ID_LEN, OpaqueServer, SessionKey};
 use obsidian_crypto::SigningKey;
 use obsidian_sync::{JTI_LEN, PROOF_CLOCK_WINDOW_SECS};
 use sqlx::AnyPool;
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, MutexGuard};
 
 use crate::api::client_ip::TrustedProxies;
 use crate::api::wire::DEVICE_ID_LEN;
-use crate::auth::pending::{Expiring, RateLimiter};
+use crate::auth::pending::Expiring;
+use crate::auth::sealed::Sealer;
 use crate::auth::setup_key;
 use crate::config::{BlobBackend, BreachSource, Config, SignupMode, TwoStepMinimum};
 use crate::mail::{MailError, Mailer};
 use crate::store;
 use crate::store::blobs::{BlobError, Blobs, FsBlobs};
+use crate::store::pending::RateLimit;
 use crate::sync::cache::RegistryCache;
 
 pub const PENDING_CAPACITY: usize = 10_000;
 const REPLAY_CAPACITY: usize = 100_000;
-const LIMITER_CAPACITY: usize = 100_000;
+pub const REGISTRATION_TTL_SECS: u64 = 300;
+pub const LOGIN_TTL_SECS: u64 = 60;
+pub const ENROLMENT_TTL_SECS: u64 = 120;
+pub const REPLAY_TTL_SECS: u64 = 2 * PROOF_CLOCK_WINDOW_SECS + 1;
 pub const LOGIN_ATTEMPTS_PER_MINUTE: u32 = 10;
 pub const LOGIN_STARTS_PER_SOURCE_PER_MINUTE: u32 = 60;
 pub const PENDING_LOGINS_PER_ADDRESS: usize = 64;
@@ -51,7 +56,7 @@ pub fn snapshot_reads_per_minute(quota_bytes: u64) -> u32 {
 }
 
 pub struct PendingLogin {
-    pub server: LoginServer,
+    pub login: [u8; LOGIN_ID_LEN],
     pub account: AccountId,
     pub known: bool,
 }
@@ -69,22 +74,24 @@ pub struct Inner {
     pub public_url: String,
     pub signup: SignupMode,
     pub proxies: TrustedProxies,
-    pub registrations: Expiring<AccountId, Option<String>>,
+    pub registrations: Expiring<AccountId, ()>,
     pub logins: Expiring<[u8; LOGIN_ID_LEN], PendingLogin>,
-    pub enrolments: Expiring<[u8; LOGIN_ID_LEN], PendingEnrolment>,
-    pub credential_changes: Expiring<[u8; LOGIN_ID_LEN], PendingEnrolment>,
+    pub enrolments: Expiring<[u8; LOGIN_ID_LEN], ()>,
+    pub credential_changes: Expiring<[u8; LOGIN_ID_LEN], ()>,
     pub replays: Expiring<ReplayKey, ()>,
-    pub login_limiter: RateLimiter,
-    pub login_source_limiter: RateLimiter,
-    pub signup_limiter: RateLimiter,
-    pub commit_limiter: RateLimiter,
-    pub pairing_limiter: RateLimiter,
-    pub recovery_source_limiter: RateLimiter,
-    pub mailbox_limiter: RateLimiter,
-    pub attachment_limiter: RateLimiter,
-    pub snapshot_limiter: RateLimiter,
+    pub sealer: Sealer,
+    pub login_limiter: RateLimit,
+    pub login_source_limiter: RateLimit,
+    pub signup_limiter: RateLimit,
+    pub commit_limiter: RateLimit,
+    pub pairing_limiter: RateLimit,
+    pub recovery_source_limiter: RateLimit,
+    pub mailbox_limiter: RateLimit,
+    pub attachment_limiter: RateLimit,
+    pub snapshot_limiter: RateLimit,
     pub receipt_key: SigningKey,
     pub ledger: Mutex<()>,
+    pub writes: Option<Mutex<()>>,
     pub registry_cache: RegistryCache,
     pub blobs: Blobs,
     pub max_attachment_bytes: u64,
@@ -126,6 +133,7 @@ impl AppState {
         let db = store::connect(&config.database_url).await?;
         crate::sync::cache::backfill_recovery(&db).await?;
         let opaque = setup_key::load_or_create(&config.opaque_setup_file)?;
+        let sealer = Sealer::from_setup(&opaque);
         let receipt_key = setup_key::load_or_create_receipt_key(&config.receipt_key_file)?;
         let minute = Duration::from_secs(60);
         let blobs = match &config.blobs {
@@ -143,46 +151,59 @@ impl AppState {
             public_url: config.public_url.clone(),
             signup: config.signup,
             proxies: config.trusted_proxies.clone(),
-            registrations: Expiring::evicting_heaviest(Duration::from_secs(300), pending),
-            logins: Expiring::reporting_expired(minute, pending),
-            enrolments: Expiring::evicting_heaviest(Duration::from_secs(120), pending),
-            credential_changes: Expiring::evicting_heaviest(Duration::from_secs(120), pending),
+            registrations: Expiring::evicting_heaviest(
+                Duration::from_secs(REGISTRATION_TTL_SECS),
+                pending,
+            ),
+            logins: Expiring::reporting_expired(Duration::from_secs(LOGIN_TTL_SECS), pending),
+            enrolments: Expiring::evicting_heaviest(
+                Duration::from_secs(ENROLMENT_TTL_SECS),
+                pending,
+            ),
+            credential_changes: Expiring::evicting_heaviest(
+                Duration::from_secs(ENROLMENT_TTL_SECS),
+                pending,
+            ),
             replays: Expiring::admitting_light_sources(
-                Duration::from_secs(2 * PROOF_CLOCK_WINDOW_SECS + 1),
+                Duration::from_secs(REPLAY_TTL_SECS),
                 REPLAY_CAPACITY,
                 REPLAYS_PER_SOURCE_WHEN_CROWDED,
             ),
-            login_limiter: RateLimiter::new(LOGIN_ATTEMPTS_PER_MINUTE, minute, LIMITER_CAPACITY),
-            login_source_limiter: RateLimiter::new(
+            sealer,
+            login_limiter: RateLimit::new("login", LOGIN_ATTEMPTS_PER_MINUTE, minute),
+            login_source_limiter: RateLimit::new(
+                "login-source",
                 LOGIN_STARTS_PER_SOURCE_PER_MINUTE,
                 minute,
-                LIMITER_CAPACITY,
             ),
-            signup_limiter: RateLimiter::new(SIGNUPS_PER_MINUTE, minute, LIMITER_CAPACITY),
-            commit_limiter: RateLimiter::new(COMMITS_PER_MINUTE, minute, LIMITER_CAPACITY),
-            pairing_limiter: RateLimiter::new(
+            signup_limiter: RateLimit::new("signup", SIGNUPS_PER_MINUTE, minute),
+            commit_limiter: RateLimit::new("commit", COMMITS_PER_MINUTE, minute),
+            pairing_limiter: RateLimit::new(
+                "pairing",
                 PAIRINGS_PER_TEN_MINUTES,
                 Duration::from_secs(600),
-                LIMITER_CAPACITY,
             ),
-            recovery_source_limiter: RateLimiter::new(
+            recovery_source_limiter: RateLimit::new(
+                "recovery-source",
                 RECOVERY_CLAIMS_PER_SOURCE_PER_MINUTE,
                 minute,
-                LIMITER_CAPACITY,
             ),
-            mailbox_limiter: RateLimiter::new(MAILBOX_READS_PER_MINUTE, minute, LIMITER_CAPACITY),
-            attachment_limiter: RateLimiter::new(
+            mailbox_limiter: RateLimit::new("mailbox", MAILBOX_READS_PER_MINUTE, minute),
+            attachment_limiter: RateLimit::new(
+                "attachment",
                 ATTACHMENT_REQUESTS_PER_MINUTE,
                 minute,
-                LIMITER_CAPACITY,
             ),
-            snapshot_limiter: RateLimiter::new(
+            snapshot_limiter: RateLimit::new(
+                "snapshot",
                 snapshot_reads_per_minute(config.default_quota_bytes),
                 minute,
-                LIMITER_CAPACITY,
             ),
             receipt_key,
             ledger: Mutex::new(()),
+            writes: (store::Dialect::from_url(&config.database_url)
+                == Some(store::Dialect::Sqlite))
+            .then(|| Mutex::new(())),
             registry_cache: RegistryCache::new(),
             blobs,
             max_attachment_bytes: config.max_attachment_bytes,
@@ -191,6 +212,22 @@ impl AppState {
             pinned_breach_source: config.pinned_breach_source.clone(),
             pinned_two_step_minimum: config.pinned_two_step_minimum,
         })))
+    }
+}
+
+impl Inner {
+    pub async fn writing(&self) -> Option<MutexGuard<'_, ()>> {
+        match &self.writes {
+            Some(writes) => Some(writes.lock().await),
+            None => None,
+        }
+    }
+}
+
+impl RateLimit {
+    pub async fn allow_for(&self, state: &AppState, key: Vec<u8>) -> Result<bool, sqlx::Error> {
+        let _writing = state.writing().await;
+        self.allow(&state.db, key).await
     }
 }
 

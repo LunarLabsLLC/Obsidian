@@ -34,7 +34,7 @@ pub async fn write(
     require_cbor(&headers)?;
     let mut limiter_key = principal.account.to_vec();
     limiter_key.extend_from_slice(&principal.device);
-    if !state.commit_limiter.allow(limiter_key) {
+    if !state.commit_limiter.allow_for(&state, limiter_key).await? {
         return Err(SyncFailure::rate_limited());
     }
     let request = EpochWriteRequest::from_cbor(&body)?;
