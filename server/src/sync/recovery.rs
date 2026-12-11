@@ -39,11 +39,17 @@ const RESUME_WINDOW_MS: u64 = 60 * 60 * 1000;
 fn hold_clock_ms() -> u64 {
     let now = now_ms();
     #[cfg(debug_assertions)]
-    if let Some(offset) = std::env::var_os("OBSIDIAN_TEST_CLOCK_FILE")
-        .and_then(|path| std::fs::read_to_string(path).ok())
-        .and_then(|text| text.trim().parse::<u64>().ok())
-    {
-        return now.saturating_add(offset);
+    if let Some(path) = std::env::var_os("OBSIDIAN_TEST_CLOCK_FILE") {
+        for _ in 0..3 {
+            match std::fs::read_to_string(&path) {
+                Ok(text) => match text.trim().parse::<u64>() {
+                    Ok(offset) => return now.saturating_add(offset),
+                    Err(_) => break,
+                },
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => break,
+                Err(_) => {}
+            }
+        }
     }
     now
 }
