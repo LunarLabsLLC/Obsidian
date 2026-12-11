@@ -160,13 +160,13 @@ pub async fn security_report(app: AppHandle) -> AppResult<SecurityReport> {
 }
 
 #[tauri::command]
-pub async fn breach_plan(app: AppHandle, source: Option<String>) -> AppResult<BreachPlan> {
-    run(app, move |_, session| session.breach_plan(source)).await
+pub async fn breach_plan(app: AppHandle) -> AppResult<BreachPlan> {
+    run(app, |_, session| session.breach_plan(None)).await
 }
 
 #[tauri::command]
-pub async fn breach_check(app: AppHandle, source: Option<String>) -> AppResult<BreachResult> {
-    run(app, move |_, session| session.breach_check(source)).await
+pub async fn breach_check(app: AppHandle) -> AppResult<BreachResult> {
+    run(app, |_, session| session.breach_check(None)).await
 }
 
 #[tauri::command]
@@ -470,7 +470,9 @@ mod tests {
             ],
         };
         assert_eq!(typed.inputs(), obsidian_security::user_inputs(&item));
-        assert!(super::meter("mara.lindqvist1", &typed.inputs()) < super::meter("mara.lindqvist1", &[]));
+        assert!(
+            super::meter("mara.lindqvist1", &typed.inputs()) < super::meter("mara.lindqvist1", &[])
+        );
     }
 
     #[test]

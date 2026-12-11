@@ -52,6 +52,7 @@ pub struct EntryView {
 pub struct SecurityReport {
     pub checked: usize,
     pub entries: Vec<EntryView>,
+    pub breached: Vec<u32>,
 }
 
 #[derive(Serialize)]
@@ -86,7 +87,7 @@ fn pinned_source(store: &VaultStore, sending: bool) -> AppResult<Option<BreachSo
         return Ok(None);
     };
     let read = || -> AppResult<Option<BreachSource>> {
-        let http = Http::new(server)?;
+        let http = crate::net::http(server)?;
         let response = http.get("/v1/info")?;
         if !(200..300).contains(&response.status) {
             return Err(AppError::Refused);
@@ -129,6 +130,24 @@ impl Session {
     pub fn security_report(&self) -> AppResult<SecurityReport> {
         self.with(|open| {
             let report = open.store.security_report()?;
+            let mut breached = Vec::new();
+            let kept = open.breach.clone();
+            open.breach.clear();
+            for (prefix, body) in kept {
+                let Ok(found) = open.store.security_breach_answer(&prefix, &body) else {
+                    continue;
+                };
+                if found.is_empty() {
+                    continue;
+                }
+                for finding in found {
+                    let handle = open.handles.mint(finding.vault, finding.item);
+                    if !breached.contains(&handle) {
+                        breached.push(handle);
+                    }
+                }
+                open.breach.push((prefix, body));
+            }
             let entries = report
                 .entries
                 .into_iter()
@@ -159,6 +178,7 @@ impl Session {
             Ok(SecurityReport {
                 checked: report.checked,
                 entries,
+                breached,
             })
         })
     }
@@ -196,7 +216,7 @@ impl Session {
                 self.live(open),
             ))
         })?;
-        let http = crate::net::http(&source)?;
+        let http = crate::net::breach_http(&source)?;
         let mut answers = Vec::new();
         let mut finished = true;
         for request in &requests {
@@ -220,8 +240,14 @@ impl Session {
         let answered = answers.len();
         self.with(|open| {
             let mut findings = Vec::new();
+            open.breach
+                .retain(|(prefix, _)| !answers.iter().any(|(asked, _)| asked == prefix));
             for (prefix, body) in &answers {
-                for finding in open.store.security_breach_answer(prefix, body)? {
+                let found = open.store.security_breach_answer(prefix, body)?;
+                if !found.is_empty() {
+                    open.breach.push((prefix.clone(), body.clone()));
+                }
+                for finding in found {
                     findings.push(BreachFindingView {
                         handle: open.handles.mint(finding.vault, finding.item),
                         dismissed: finding.dismissed,
@@ -258,8 +284,56 @@ impl Session {
 mod tests {
     use crate::error::AppError;
     use crate::sync::server::tests::server_with;
-    use crate::vault::items::tests::add_login;
+    use crate::vault::items::ItemInput;
+    use crate::vault::items::tests::{add_login, field};
     use crate::vault::testing::{PASSWORD, Scratch};
+
+    const ADDED_PASSWORD_SHA1: &str = "22480B9BC1D7D24711256C2C5EB4543B1C26DAC4";
+
+    fn range_body(hash: &str) -> (String, Vec<u8>) {
+        (
+            hash[..5].to_owned(),
+            format!("{}:271\r\n{}:0\r\n", &hash[5..], "0".repeat(35)).into_bytes(),
+        )
+    }
+
+    #[test]
+    fn a_breach_finding_lasts_until_that_password_changes() {
+        let scratch = Scratch::new("breach-kept");
+        let session = &scratch.session;
+        session.create_account(PASSWORD, None, None).unwrap();
+        session.confirm_kit(true).unwrap();
+        let handle = add_login(session, "Shop");
+        let vault = session.snapshot().unwrap().vaults[0].id.clone();
+
+        let (prefix, body) = range_body(ADDED_PASSWORD_SHA1);
+        session
+            .with(|open| {
+                open.breach.push((prefix, body));
+                Ok(())
+            })
+            .unwrap();
+
+        let breached = |session: &crate::vault::Session| {
+            session.security_report().unwrap().breached == [handle]
+        };
+        assert!(breached(session));
+
+        session
+            .save_item(&ItemInput {
+                handle: Some(handle),
+                vault,
+                kind: "login".to_owned(),
+                title: "Shop".to_owned(),
+                fields: vec![
+                    field("username", "text", Some("mara.demo@example.com")),
+                    field("password", "hidden", Some("tidal-gravel-orbit-ember-52")),
+                ],
+                opened: None,
+            })
+            .unwrap();
+        assert!(!breached(session));
+    }
 
     #[test]
     fn the_breach_check_uses_the_source_the_server_pins_and_refuses_another() {

@@ -92,14 +92,14 @@ describe('sentence', () => {
 });
 
 describe('findingsOf', () => {
-  test('keeps dismissed findings apart and adds the breach findings of a run', () => {
+  test('keeps dismissed findings apart and adds the breach findings the report carries', () => {
     const { active, dismissed } = findingsOf(
       [
         entry(1, [{ check: 'weak', score: 1, dismissed: false }]),
         entry(2, [{ check: 'weak', score: 0, dismissed: true }])
       ],
       FOUND,
-      new Set([1, 3])
+      [1, 3]
     );
     expect(active.map(finding => [finding.subject.handle, finding.check])).toEqual([
       [1, 'weak'],
@@ -113,14 +113,14 @@ describe('findingsOf', () => {
     const { active, dismissed } = findingsOf(
       [entry(1, [{ check: 'breached', score: null, dismissed: true }])],
       FOUND,
-      new Set([1])
+      [1]
     );
     expect(active).toEqual([]);
     expect(dismissed.map(finding => finding.check)).toEqual(['breached']);
   });
 
   test('leaves out an item that is no longer in the vault list', () => {
-    const { active } = findingsOf([entry(99, [{ check: 'weak', score: 0, dismissed: false }])], FOUND, new Set());
+    const { active } = findingsOf([entry(99, [{ check: 'weak', score: 0, dismissed: false }])], FOUND, []);
     expect(active).toEqual([]);
   });
 });
@@ -143,7 +143,7 @@ describe('byItem', () => {
         entry(5, [{ check: 'weak', score: 0, dismissed: false }])
       ],
       FOUND,
-      new Set()
+      []
     );
     const grouped = byItem(active);
     expect(grouped.map(group => group[0].subject.title)).toEqual([
@@ -168,7 +168,7 @@ describe('reuseGroups', () => {
         entry(2, [{ check: 'reused', score: null, dismissed: true }], [3, 4])
       ],
       FOUND,
-      new Set()
+      []
     );
     const groups = reuseGroups(
       active,

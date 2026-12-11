@@ -98,7 +98,7 @@ export function aside(finding: Finding) {
 function order(finding: Finding): [number, number] {
   if (finding.check === 'breached') return [0, 0];
   if (finding.check === 'reused') return [1, -(finding.peers.length + 1)];
-  return [2, finding.score ?? 0];
+  return [2, Math.max(finding.score ?? 0, 1)];
 }
 
 export function worstFirst(findings: Finding[]) {
@@ -140,7 +140,7 @@ export function reuseGroups(findings: Finding[], dismissed: Finding[]) {
 export function findingsOf(
   entries: SecurityEntry[],
   found: Map<number, Subject>,
-  breached: Set<number>
+  breached: number[]
 ): { active: Finding[]; dismissed: Finding[] } {
   const active: Finding[] = [];
   const dismissed: Finding[] = [];

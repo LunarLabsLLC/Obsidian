@@ -163,6 +163,8 @@ export interface Scored {
   fields: { name: string; value: string }[];
 }
 
+export const SCORED_FIELDS = ['username', 'email'];
+
 export type SecurityCheck = 'breached' | 'reused' | 'weak';
 
 export interface FindingView {
@@ -186,16 +188,19 @@ export interface SecurityEntry {
 export interface SecurityReport {
   checked: number;
   entries: SecurityEntry[];
+  breached: number[];
 }
 
 export interface BreachPlan {
-  source: string;
+  source: string | null;
+  pinned: string | null;
   passwords: number;
   lookups: number;
 }
 
 export interface BreachResult {
-  source: string;
+  source: string | null;
+  pinned: string | null;
   lookups: number;
   answered: number;
   finished: boolean;
@@ -265,8 +270,8 @@ export const api = {
   generate: (options: GeneratorOptions) => invoke<Generated>('generate', { options }),
   strength: (password: string, item: Scored | null = null) => invoke<Strength>('strength', { password, item }),
   securityReport: () => invoke<SecurityReport>('security_report'),
-  breachPlan: (source: string | null = null) => invoke<BreachPlan>('breach_plan', { source }),
-  breachCheck: (source: string | null = null) => invoke<BreachResult>('breach_check', { source }),
+  breachPlan: () => invoke<BreachPlan>('breach_plan'),
+  breachCheck: () => invoke<BreachResult>('breach_check'),
   dismissFinding: (handle: number, check: SecurityCheck) => invoke<void>('dismiss_finding', { handle, check }),
   showFinding: (handle: number, check: SecurityCheck) => invoke<void>('show_finding', { handle, check }),
   signIn: (server: string, account: string, password: string, secretKey: string) =>

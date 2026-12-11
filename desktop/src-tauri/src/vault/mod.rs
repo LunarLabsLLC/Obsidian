@@ -18,6 +18,7 @@ use crate::transfer::import::PendingImport;
 pub struct Open {
     pub store: VaultStore,
     pub handles: Handles,
+    pub breach: Vec<(String, Vec<u8>)>,
     generation: u64,
 }
 
@@ -26,6 +27,7 @@ impl Open {
         Self {
             store,
             handles: Handles::default(),
+            breach: Vec::new(),
             generation: 0,
         }
     }

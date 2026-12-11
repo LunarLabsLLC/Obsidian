@@ -184,9 +184,11 @@ export function Vault({
     const el = pageEl.current;
     if (!el || page?.kind !== 'security') return;
     el.scrollTop = securityScroll.current;
-    return () => {
+    const record = () => {
       securityScroll.current = el.scrollTop;
     };
+    el.addEventListener('scroll', record, { passive: true });
+    return () => el.removeEventListener('scroll', record);
   }, [page]);
 
   useEffect(() => {
@@ -1345,6 +1347,7 @@ export function Vault({
             <div hidden={page?.kind !== 'security'}>
               <SecurityCenter
                 snapshot={snapshot}
+                server={status.server ? serverHost(status.server) : null}
                 visible={page?.kind === 'security'}
                 onOpenItem={openFinding}
                 onOpenWebsite={handle => void openWebsite(handle)}

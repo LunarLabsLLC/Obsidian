@@ -1,5 +1,5 @@
 import { type FormEvent, type ReactNode, useEffect, useId, useRef, useState } from 'react';
-import { api, type Detail, errorText, type FieldInput, type VaultView } from '../api';
+import { api, type Detail, errorText, type FieldInput, SCORED_FIELDS, type VaultView } from '../api';
 import { Field, FieldError, Generator, RevealInput } from '../kit/controls';
 import { announce, openMenu, openPopover } from '../kit/overlay';
 import { Icon, MASK, Strength, Tile } from '../kit/visual';
@@ -160,9 +160,10 @@ export function ItemForm({
 
   const scored = JSON.stringify({
     title,
-    fields: Object.entries(values)
-      .filter(([name, field]) => name !== 'password' && !field.concealed && field.value)
-      .map(([name, field]) => ({ name, value: field.value as string }))
+    fields: SCORED_FIELDS.filter(name => values[name]?.value).map(name => ({
+      name,
+      value: values[name].value as string
+    }))
   });
 
   useEffect(() => {

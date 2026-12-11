@@ -22,7 +22,8 @@ export interface FakeOptions {
   importPreview?: unknown;
   stuckSignOuts?: number;
   exportFails?: boolean;
-  breachSource?: string;
+  breachPinned?: string;
+  breachPolicyUnreadable?: boolean;
   items?: { kind: string; title: string; fields: { name: string; kind: string; value: string }[] }[];
 }
 
@@ -100,7 +101,13 @@ export function installFakeBackend(options: FakeOptions) {
     updated: item.updated,
     trashed: item.trashed
   });
-  const breachSource = options.breachSource ?? 'https://api.pwnedpasswords.com';
+  const pinned = options.breachPinned ?? null;
+  const breachSource =
+    pinned === 'off'
+      ? null
+      : pinned && pinned !== 'hibp'
+        ? pinned.replace(/\/$/, '')
+        : 'https://api.pwnedpasswords.com';
   type Dismissal = { check: string; password: string };
   const dismissals = new Map<number, Dismissal[]>();
   const passwordOf = (item: Item) => item.fields.find(field => field.name === 'password')?.value ?? '';
@@ -119,7 +126,26 @@ export function installFakeBackend(options: FakeOptions) {
       .filter(other => other.handle !== item.handle && passwordOf(other) === passwordOf(item))
       .map(other => other.handle);
   const weakScore = (item: Item) => (passwordOf(item).length >= 16 ? null : passwordOf(item).length >= 12 ? 2 : 1);
-  const report = () => {
+  const kept = new Map<string, string>();
+  const breachedNow = async () => {
+    const found = new Set<number>();
+    for (const [prefix, entries] of await prefixes()) {
+      const body = kept.get(prefix);
+      if (!body) continue;
+      const leaked = new Set(
+        body
+          .split('\n')
+          .map(line => line.trim().split(':'))
+          .filter(([suffix, count]) => suffix && Number(count) > 0)
+          .map(([suffix]) => suffix.toUpperCase())
+      );
+      for (const entry of entries) if (leaked.has(entry.suffix)) found.add(entry.handle);
+    }
+    return found;
+  };
+
+  const report = async () => {
+    const live = await breachedNow();
     const entries = [];
     for (const item of audited()) {
       const findings: { check: string; score: number | null; dismissed: boolean }[] = [];
@@ -142,7 +168,7 @@ export function installFakeBackend(options: FakeOptions) {
         sharesPasswordWith: reusedWith(item)
       });
     }
-    return { checked: audited().length, entries };
+    return { checked: audited().length, entries, breached: [...live] };
   };
   const prefixes = async () => {
     const groups = new Map<string, { handle: number; suffix: string }[]>();
@@ -307,12 +333,29 @@ export function installFakeBackend(options: FakeOptions) {
       };
     },
     security_report: () => (unlocked ? report() : fail('locked')),
-    breach_plan: async () =>
-      unlocked
-        ? { source: breachSource, passwords: audited().length, lookups: (await prefixes()).size }
-        : fail('locked'),
+    breach_plan: async () => {
+      if (!unlocked) return fail('locked');
+      if (options.breachPolicyUnreadable) {
+        return {
+          source: 'https://api.pwnedpasswords.com',
+          pinned: null,
+          passwords: audited().length,
+          lookups: (await prefixes()).size
+        };
+      }
+      return {
+        source: breachSource,
+        pinned,
+        passwords: audited().length,
+        lookups: breachSource ? (await prefixes()).size : 0
+      };
+    },
     breach_check: async () => {
       if (!unlocked) return fail('locked');
+      if (options.breachPolicyUnreadable) return fail('unreachable', 'the server did not answer');
+      if (!breachSource) {
+        return { source: null, pinned, lookups: 0, answered: 0, finished: true, findings: [] };
+      }
       const groups = await prefixes();
       const findings: { handle: number; dismissed: boolean }[] = [];
       let answered = 0;
@@ -325,8 +368,10 @@ export function installFakeBackend(options: FakeOptions) {
           break;
         }
         answered += 1;
+        kept.delete(prefix);
+        const body = await response.text();
         const leaked = new Map(
-          (await response.text())
+          body
             .split('\n')
             .map(line => line.trim().split(':'))
             .filter(([suffix, count]) => suffix && Number(count) > 0)
@@ -334,11 +379,12 @@ export function installFakeBackend(options: FakeOptions) {
         );
         for (const entry of entries) {
           if (!leaked.has(entry.suffix)) continue;
+          kept.set(prefix, body);
           const item = find(entry.handle) as Item;
           findings.push({ handle: entry.handle, dismissed: isDismissed(item, 'breached') });
         }
       }
-      return { source: breachSource, lookups: groups.size, answered, finished, findings };
+      return { source: breachSource, pinned, lookups: groups.size, answered, finished, findings };
     },
     dismiss_finding: args => {
       const item = find(args.handle);
