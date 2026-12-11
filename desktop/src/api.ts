@@ -189,11 +189,13 @@ export interface SecurityReport {
   checked: number;
   entries: SecurityEntry[];
   breached: number[];
+  unchecked: number;
 }
 
 export interface BreachPlan {
   source: string | null;
   pinned: string | null;
+  unknown: boolean;
   passwords: number;
   lookups: number;
 }

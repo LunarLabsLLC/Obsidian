@@ -30,14 +30,23 @@ export function explainBreach(plan: BreachPlan | null, server: string | null) {
   const steps = [
     'On this device, Obsidian turns each password into a SHA-1 hash, a fixed-length fingerprint of 40 characters.',
     `It sends only the first 5 characters of that hash, for example 5BAA6, to ${service}.`,
-    'The service answers with every leaked hash that starts with those 5 characters. Obsidian asks for a padded answer, so its size gives less away.',
-    'Obsidian looks for the full hash in that answer, here on this device. The service never learns which one was yours, or whether any matched.'
+    'The service answers with the remaining 35 characters of every leaked hash in that range. Obsidian asks for a padded answer, so its size gives less away.',
+    'Obsidian looks for the rest of your hash in that answer, here on this device. The service never learns which one was yours, or whether any matched.'
   ];
   openDialog({
     title: 'How the breach check works',
     wide: true,
     body: () => (
       <div className="stack stack--16">
+        {(mirror || serverOff(plan)) && (
+          <p className="c-secondary t-body-sm">
+            {mirror && server
+              ? `The admin of ${server} pointed this check at ${mirror}, their own copy of the list. Have I Been Pwned is not contacted. Whoever runs ${mirror} may also run ${server}, so unlike a lookup to a service that does not know you, these lookups can be tied to your account by their address and their time.`
+              : mirror
+                ? `This check is pointed at ${mirror}, a copy of the list. Have I Been Pwned is not contacted.`
+                : `The admin of ${server ?? 'this server'} turned this check off for everyone on that server, so none of this happens.`}
+          </p>
+        )}
         <ol className="facts">
           {steps.map((text, index) => (
             <li key={text}>
@@ -59,15 +68,12 @@ export function explainBreach(plan: BreachPlan | null, server: string | null) {
             account.
           </span>
         </div>
-        <p className="c-secondary t-body-sm">
-          {mirror && server
-            ? `The admin of ${server} pointed this check at ${mirror}, their own copy of the list. Have I Been Pwned is not contacted.`
-            : mirror
-              ? `This check is pointed at ${mirror}, a copy of the list. Have I Been Pwned is not contacted.`
-              : serverOff(plan) && server
-                ? `The admin of ${server} turned this check off for everyone on that server, so none of this happens.`
-                : 'On a self-hosted server, the admin can point this check at their own copy of the list or turn it off for everyone.'}
-        </p>
+        {!mirror && !serverOff(plan) && (
+          <p className="c-secondary t-body-sm">
+            On a self-hosted server, the admin can point this check at their own copy of the list or turn it off for
+            everyone.
+          </p>
+        )}
         <p className="c-secondary t-body-sm">
           Each lookup is one GET request to {service}, with the header add-padding: true, sent by Obsidian on this
           device.
@@ -107,8 +113,8 @@ export function FirstRunNotice({
         <span>
           <strong>The breach check has not run yet.</strong> It compares your passwords with {list}. Only the first 5
           characters of each password's SHA-1 hash leave this device, in{' '}
-          {plan ? plural(plan.lookups, 'lookup') : 'about one lookup for each different password'}. Nothing is sent
-          until you choose here.
+          {plan ? plural(plan.lookups, 'lookup') : 'about one lookup for each different password'}. Nothing about your
+          passwords is sent until you choose here.
         </span>
         <span className="cluster cluster--wrap">
           <button type="button" className="btn btn--primary" onClick={onStart}>
@@ -131,6 +137,7 @@ export function BreachNote({
   server,
   answer,
   run,
+  covered,
   onRun,
   onTurnOff,
   onTurnOn
@@ -139,6 +146,7 @@ export function BreachNote({
   server: string | null;
   answer: Answer;
   run: Run;
+  covered: boolean;
   onRun: () => void;
   onTurnOff: () => void;
   onTurnOn: () => void;
@@ -146,10 +154,10 @@ export function BreachNote({
   const service = sourceName(plan);
   const mirror = mirrorName(plan);
   const off = serverOff(plan);
-  const on = answer === 'on' && !off;
+  const on = (answer === 'on' || Boolean(plan?.unknown)) && !off;
   const running = on && run?.state === 'running';
   const failed = on && run?.state === 'failed';
-  const blocked = on && run?.state === 'blocked';
+  const blocked = (on && run?.state === 'blocked') || Boolean(plan?.unknown);
   const where = mirror && server ? `${mirror}, set by the admin of ${server}` : service;
   const badge = !on
     ? { kind: 'neutral' as const, label: 'Breach check off' }
@@ -167,16 +175,20 @@ export function BreachNote({
       : running
         ? `${service} is answering ${plural(plan?.lookups ?? 0, 'lookup')}. You can keep working. The check stops if Obsidian locks.`
         : blocked
-          ? `Obsidian could not read the breach setting of ${server ?? 'your server'}, so the check stopped before sending anything. Nothing in your vault changed.`
-          : run?.state === 'failed'
-            ? `${service} stopped answering after ${run.answered} of ${plural(run.lookups, 'lookup')}. ${
-                run.lookups - run.answered === 1
-                  ? 'The password behind the last lookup was not checked.'
-                  : `The passwords behind the other ${run.lookups - run.answered} were not checked.`
-              } Nothing in your vault changed.`
-            : run?.state === 'done'
-              ? `This run sent ${plural(run.lookups, 'lookup')} to ${where}. Only the first 5 characters of each password's SHA-1 hash leave this device.`
-              : `Checking against ${where}. Only the first 5 characters of each password's SHA-1 hash leave this device.`;
+          ? `Obsidian could not read the breach setting of ${server ?? 'your server'}, so it cannot tell which list to use. Nothing about your passwords has been sent.`
+          : run?.state === 'failed' && run.answered === 0
+            ? `${service} did not answer. None of your passwords was checked.`
+            : run?.state === 'failed'
+              ? `${service} stopped answering after ${run.answered} of ${plural(run.lookups, 'lookup')}. ${
+                  run.lookups - run.answered === 1
+                    ? 'The password behind the last lookup was not checked.'
+                    : `The passwords behind the other ${run.lookups - run.answered} were not checked.`
+                } Nothing in your vault changed.`
+              : run?.state === 'done' && !covered
+                ? 'Passwords changed since the last check. Check now to cover them.'
+                : run?.state === 'done'
+                  ? `This run sent ${plural(run.lookups, 'lookup')} to ${where}. Only the first 5 characters of each password's SHA-1 hash leave this device.`
+                  : `Checking against ${where}. Only the first 5 characters of each password's SHA-1 hash leave this device.`;
   return (
     <div className="sc__note">
       <Status kind={badge.kind} label={badge.label} />
@@ -190,7 +202,7 @@ export function BreachNote({
             {failed || blocked ? 'Try again' : 'Check now'}
           </button>
         )}
-        {!off && !running && (
+        {!off && !running && !plan?.unknown && (
           <button type="button" className="btn" onClick={on ? onTurnOff : onTurnOn}>
             {on ? 'Turn off' : 'Turn on'}
           </button>
