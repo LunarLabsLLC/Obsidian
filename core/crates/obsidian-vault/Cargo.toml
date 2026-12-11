@@ -13,6 +13,7 @@ obsidian-crypto = { version = "0.0.0", path = "../obsidian-crypto" }
 obsidian-generator = { version = "0.0.0", path = "../obsidian-generator" }
 obsidian-model = { version = "0.0.0", path = "../obsidian-model" }
 obsidian-otp = { version = "0.0.0", path = "../obsidian-otp" }
+obsidian-security = { version = "0.0.0", path = "../obsidian-security" }
 obsidian-account = { version = "0.0.0", path = "../obsidian-account" }
 obsidian-keys = { version = "0.0.0", path = "../obsidian-keys" }
 ciborium = "0.2.2"

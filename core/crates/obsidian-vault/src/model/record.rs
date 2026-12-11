@@ -1,5 +1,6 @@
 use obsidian_model::{Field, FieldKind, Item, ItemKind, is_valid_display_text};
 use obsidian_otp::OtpUri;
+use obsidian_security::{Check, Dismissal, FINGERPRINT_LEN};
 use serde::{Deserialize, Serialize};
 use serde_bytes::ByteArray;
 use zeroize::Zeroizing;
@@ -26,6 +27,7 @@ pub struct Record {
     trashed: Option<u64>,
     history: Vec<Revision>,
     attachments: Vec<Attachment>,
+    dismissed: Vec<Dismissal>,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -98,6 +100,7 @@ impl Record {
             trashed: None,
             history: Vec::new(),
             attachments: Vec::new(),
+            dismissed: Vec::new(),
         }
     }
 
@@ -113,6 +116,7 @@ impl Record {
             trashed: fields.trashed,
             history: fields.history,
             attachments: fields.attachments,
+            dismissed: fields.dismissed,
         };
         record.fit_history()?;
         record.validate()?;
@@ -155,6 +159,10 @@ impl Record {
         &self.history
     }
 
+    pub fn dismissed(&self) -> &[Dismissal] {
+        &self.dismissed
+    }
+
     pub fn attachments(&self) -> &[Attachment] {
         &self.attachments
     }
@@ -194,6 +202,11 @@ impl Record {
 
     pub(crate) fn set_trashed(&mut self, trashed: Option<u64>) {
         self.trashed = trashed;
+    }
+
+    pub(crate) fn set_dismissed(&mut self, dismissed: Vec<Dismissal>) -> Result<(), VaultError> {
+        self.dismissed = dismissed;
+        self.validate()
     }
 
     pub(crate) fn touch(&mut self, now: u64) {
@@ -279,6 +292,7 @@ impl Record {
             trashed: self.trashed,
             history: self.history.clone(),
             attachments: self.attachments.clone(),
+            dismissed: self.dismissed.clone(),
         })
     }
 
@@ -305,6 +319,7 @@ impl Record {
             && self.history.len() <= MAX_HISTORY
             && self.history.iter().all(|revision| revision.item().is_ok())
             && valid_set(&self.attachments)
+            && valid_dismissals(&self.dismissed)
             && self.created <= self.updated;
         if valid {
             Ok(())
@@ -331,6 +346,7 @@ impl Record {
                 .collect(),
             trashed: self.trashed,
             updated: self.updated,
+            dismissed: self.dismissed.iter().map(WireDismissal::new).collect(),
             favourite: self.favourite,
             attachments: self.attachments.iter().map(Attachment::to_wire).collect(),
         };
@@ -369,6 +385,11 @@ impl Record {
                 .into_iter()
                 .map(Attachment::from_wire)
                 .collect::<Result<_, _>>()?,
+            dismissed: wire
+                .dismissed
+                .iter()
+                .map(WireDismissal::dismissal)
+                .collect::<Result<_, _>>()?,
         };
         if !record.history.is_sorted_by_key(Revision::saved) {
             return Err(VaultError::InvalidField);
@@ -392,6 +413,8 @@ struct WireRecord {
     #[serde(skip_serializing_if = "Option::is_none")]
     trashed: Option<u64>,
     updated: u64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    dismissed: Vec<WireDismissal>,
     #[serde(skip_serializing_if = "Option::is_none")]
     favourite: Option<u64>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -402,4 +425,36 @@ struct WireRecord {
 struct WireRevision {
     item: SecretBytes,
     saved: u64,
+}
+
+#[derive(Serialize, Deserialize)]
+struct WireDismissal {
+    at: u64,
+    check: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    password: Option<ByteArray<FINGERPRINT_LEN>>,
+}
+
+impl WireDismissal {
+    fn new(dismissal: &Dismissal) -> Self {
+        Self {
+            at: dismissal.at,
+            check: dismissal.check.as_str().to_owned(),
+            password: dismissal.password.map(ByteArray::new),
+        }
+    }
+
+    fn dismissal(&self) -> Result<Dismissal, VaultError> {
+        Ok(Dismissal {
+            check: Check::parse(&self.check).ok_or(VaultError::InvalidField)?,
+            at: self.at,
+            password: self.password.map(|password| password.into_array()),
+        })
+    }
+}
+
+fn valid_dismissals(dismissed: &[Dismissal]) -> bool {
+    dismissed
+        .windows(2)
+        .all(|pair| pair[0].check < pair[1].check)
 }

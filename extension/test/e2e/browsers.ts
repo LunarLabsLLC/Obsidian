@@ -32,6 +32,7 @@ export interface ShadowRect {
   top: number;
   bottom: number;
   left: number;
+  right: number;
   text: string;
 }
 
@@ -67,6 +68,7 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 const LAUNCH_MS = 90000;
 const STEP_MS = 20000;
 const LAYOUT_MS = 15000;
+const OPEN_MS = 60000;
 
 export function bounded<T>(work: Promise<T>, what: string, ms = STEP_MS): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -74,6 +76,16 @@ export function bounded<T>(work: Promise<T>, what: string, ms = STEP_MS): Promis
     timer = setTimeout(() => reject(new Error(`${what} did not finish within ${ms} ms`)), ms);
   });
   return Promise.race([work, limit]).finally(() => clearTimeout(timer));
+}
+
+async function reached<T, U extends T>(read: () => Promise<T>, ok: (value: T) => value is U, ms: number, what: () => string): Promise<U> {
+  const deadline = Date.now() + ms;
+  for (;;) {
+    const value = await read();
+    if (ok(value)) return value;
+    if (Date.now() >= deadline) throw new Error(`${what()} within ${ms} ms`);
+    await sleep(100);
+  }
 }
 
 async function laidOut(frame: AnyFrame, selector: string): Promise<void> {
@@ -89,6 +101,10 @@ export function scratch(name: string): string {
   rmSync(dir, { recursive: true, force: true });
   mkdirSync(join(dir, "home/run"), { recursive: true, mode: 0o700 });
   return dir;
+}
+
+function profileDir(dir: string, attempt: number): string {
+  return attempt === 1 ? `${dir}/profile` : `${dir}/profile-${attempt}`;
 }
 
 function isolatedEnv(dir: string): Record<string, string> {
@@ -117,11 +133,10 @@ function wrapFrame(frame: AnyFrame): Frame {
   return {
     url: () => frame.url(),
     evaluate: <T>(expression: string) => bounded(frame.evaluate(expression) as Promise<T>, `evaluate ${expression.slice(0, 60)}`),
-    click: (selector) =>
-      bounded(
-        laidOut(frame, selector).then(() => frame.click(selector)),
-        `click ${selector}`,
-      ),
+    async click(selector) {
+      await laidOut(frame, selector);
+      await bounded(frame.click(selector), `click ${selector}`);
+    },
     async waitForSelector(selector, timeout = 10000) {
       await bounded(frame.waitForSelector(selector, { timeout }), `wait for ${selector}`, timeout + 5000);
     },
@@ -167,7 +182,7 @@ async function shadowRect(page: PwPage, host: string, selector: string): Promise
     const { result } = await session.send("Runtime.callFunctionOn", {
       objectId: object.objectId,
       functionDeclaration:
-        "function (selector) { const el = this.querySelector(selector); if (!el) return null; const r = el.getBoundingClientRect(); return { top: r.top, bottom: r.bottom, left: r.left, text: el.textContent }; }",
+        "function (selector) { const el = this.querySelector(selector); if (!el) return null; const r = el.getBoundingClientRect(); return { top: r.top, bottom: r.bottom, left: r.left, right: r.right, text: el.textContent }; }",
       arguments: [{ value: selector }],
       returnByValue: true,
     });
@@ -282,8 +297,8 @@ function ppTab(page: PpPage): Tab {
   };
 }
 
-export async function chromiumDriver(dir: string, extension: string, args: string[] = []): Promise<Driver> {
-  const context: BrowserContext = await chromium.launchPersistentContext(`${dir}/profile`, {
+function launchChromium(dir: string, attempt: number, extension: string, args: string[]): Promise<BrowserContext> {
+  return chromium.launchPersistentContext(profileDir(dir, attempt), {
     executablePath: process.env.CHROMIUM_PATH ?? "/usr/bin/chromium",
     headless: false,
     args: [
@@ -301,6 +316,13 @@ export async function chromiumDriver(dir: string, extension: string, args: strin
     ignoreDefaultArgs: ["--disable-extensions", "--headless"],
     env: isolatedEnv(dir),
     timeout: LAUNCH_MS,
+  });
+}
+
+export async function chromiumDriver(dir: string, extension: string, args: string[] = []): Promise<Driver> {
+  const context: BrowserContext = await launchChromium(dir, 1, extension, args).catch((error) => {
+    console.error(`chromium did not start, retrying on a fresh profile: ${error}`);
+    return launchChromium(dir, 2, extension, args);
   });
   const worker = context.serviceWorkers()[0] ?? (await context.waitForEvent("serviceworker"));
   const base = `chrome-extension://${new URL(worker.url()).host}`;
@@ -331,17 +353,18 @@ export async function chromiumDriver(dir: string, extension: string, args: strin
 }
 
 async function hrefOf(page: PpPage): Promise<string> {
-  return (await page.evaluate("location.href").catch(() => "")) as string;
+  const read = (await bounded(page.evaluate("location.href"), "page href", 5000).catch(() => "")) as string;
+  return read || page.url();
 }
 
-function launchFirefox(dir: string): Promise<PpBrowser> {
-  mkdirSync(`${dir}/profile`, { recursive: true });
+function launchFirefox(dir: string, attempt: number): Promise<PpBrowser> {
+  mkdirSync(profileDir(dir, attempt), { recursive: true });
   return puppeteer.launch({
     browser: "firefox",
     executablePath: process.env.FIREFOX_PATH ?? "/usr/bin/firefox",
     headless: true,
     timeout: LAUNCH_MS,
-    userDataDir: `${dir}/profile`,
+    userDataDir: profileDir(dir, attempt),
     env: { ...isolatedEnv(dir), MOZ_REMOTE_ALLOW_SYSTEM_ACCESS: "1" },
     extraPrefsFirefox: {
       "extensions.webextensions.uuids": JSON.stringify({ [FIREFOX_ID]: FIREFOX_UUID }),
@@ -355,19 +378,28 @@ function launchFirefox(dir: string): Promise<PpBrowser> {
 }
 
 export async function firefoxDriver(dir: string, extension: string): Promise<Driver> {
-  const browser = await launchFirefox(dir).catch(() => {
-    rmSync(`${dir}/profile`, { recursive: true, force: true });
-    return launchFirefox(dir);
+  const browser = await launchFirefox(dir, 1).catch((error) => {
+    console.error(`firefox did not start, retrying on a fresh profile: ${error}`);
+    return launchFirefox(dir, 2);
   });
   await browser.installExtension(extension);
   const base = `moz-extension://${FIREFOX_UUID}`;
-  let setup: PpPage | undefined;
-  for (let i = 0; i < 100 && !setup; i++) {
-    for (const page of await browser.pages()) if ((await hrefOf(page)).startsWith(`${base}/setup.html`)) setup = page;
-    if (!setup) await sleep(100);
-  }
-  if (!setup) throw new Error("the extension did not open its setup page");
-  const opener = setup;
+  let seen: string[] = [];
+  const opener = await reached(
+    async () => {
+      seen = [];
+      let found: PpPage | undefined;
+      for (const page of await browser.pages()) {
+        const href = await hrefOf(page);
+        seen.push(href);
+        if (href.startsWith(`${base}/setup.html`)) found = page;
+      }
+      return found;
+    },
+    (page): page is PpPage => page !== undefined,
+    OPEN_MS,
+    () => `the extension did not open its setup page, tabs: ${seen.join(", ")}`,
+  );
   return {
     name: "firefox",
     version: await browser.version(),
@@ -385,7 +417,14 @@ export async function firefoxDriver(dir: string, extension: string): Promise<Dri
       await opener.evaluate(
         `chrome.tabs.query({}).then((tabs) => chrome.tabs.update(tabs.find((entry) => entry.url === ${JSON.stringify(marker)}).id, { url: ${target} }))`,
       );
-      for (let i = 0; i < 100 && !(await hrefOf(tab)).startsWith(`${base}/${page.split("?")[0]}`); i++) await sleep(100);
+      const wanted = `${base}/${page.split("?")[0]}`;
+      let href = "";
+      await reached(
+        async () => (href = await hrefOf(tab)),
+        (at): at is string => at.startsWith(wanted),
+        OPEN_MS,
+        () => `the ${page} tab stayed on ${href} instead of ${wanted}`,
+      );
       return ppTab(tab);
     },
     async close() {
