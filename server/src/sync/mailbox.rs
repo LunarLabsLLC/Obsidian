@@ -56,7 +56,11 @@ pub async fn create(
     if db::insert_mailbox(&mut *tx, &mailbox).await? {
         if !state
             .pairing_limiter
-            .allow([principal.account.as_slice(), kind.as_bytes()].concat())
+            .allow(
+                &mut *tx,
+                [principal.account.as_slice(), kind.as_bytes()].concat(),
+            )
+            .await?
         {
             return Err(SyncFailure::rate_limited());
         }
@@ -100,7 +104,11 @@ pub async fn post_reveal(
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Response, SyncFailure> {
-    if !state.mailbox_limiter.allow(ip.to_string().into_bytes()) {
+    if !state
+        .mailbox_limiter
+        .allow(&state.db, ip.to_string().into_bytes())
+        .await?
+    {
         return Err(SyncFailure::rate_limited());
     }
     if query.is_some() {
@@ -157,7 +165,11 @@ pub async fn read(
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Response, SyncFailure> {
-    if !state.mailbox_limiter.allow(ip.to_string().into_bytes()) {
+    if !state
+        .mailbox_limiter
+        .allow(&state.db, ip.to_string().into_bytes())
+        .await?
+    {
         return Err(SyncFailure::rate_limited());
     }
     if query.is_some() {

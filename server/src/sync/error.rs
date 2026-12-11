@@ -110,6 +110,16 @@ impl From<sqlx::Error> for SyncFailure {
     }
 }
 
+impl From<ApiError> for SyncFailure {
+    fn from(error: ApiError) -> Self {
+        match error {
+            ApiError::Busy => Self::busy(),
+            ApiError::RateLimited => Self::rate_limited(),
+            _ => Self::internal(),
+        }
+    }
+}
+
 impl From<obsidian_crypto::CryptoError> for SyncFailure {
     fn from(error: obsidian_crypto::CryptoError) -> Self {
         let _ = ApiError::from(error);

@@ -751,7 +751,7 @@ fn fill_sign_ups(server: &TestServer, sources: impl IntoIterator<Item = String>)
         server
             .state
             .registrations
-            .insert(account, None, &quotas)
+            .insert(account, (), &quotas)
             .unwrap();
     }
 }

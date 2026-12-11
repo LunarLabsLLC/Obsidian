@@ -31,7 +31,7 @@ impl From<AttachmentError> for SyncFailure {
     }
 }
 
-fn admit(
+async fn admit(
     state: &AppState,
     principal: &SyncPrincipal,
     query: Option<String>,
@@ -39,7 +39,11 @@ fn admit(
     if query.is_some() {
         return Err(SyncFailure::invalid());
     }
-    if !state.attachment_limiter.allow(principal.account.to_vec()) {
+    if !state
+        .attachment_limiter
+        .allow(&state.db, principal.account.to_vec())
+        .await?
+    {
         return Err(SyncFailure::rate_limited());
     }
     Ok(())
@@ -87,7 +91,7 @@ pub async fn create(
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Response, SyncFailure> {
-    admit(&state, &principal, query)?;
+    admit(&state, &principal, query).await?;
     require_cbor(&headers)?;
     let request = AttachmentCreateRequest::from_cbor(&body)?;
     if request.size > sealed_len(state.max_attachment_bytes) {
@@ -109,7 +113,7 @@ pub async fn list(
     RawQuery(query): RawQuery,
     body: Bytes,
 ) -> Result<Response, SyncFailure> {
-    admit(&state, &principal, query)?;
+    admit(&state, &principal, query).await?;
     require_empty(&body)?;
     let body = AttachmentList {
         attachments: blobs::list(&state.db, principal.account).await?,
@@ -125,7 +129,7 @@ pub async fn read(
     RawQuery(query): RawQuery,
     body: Bytes,
 ) -> Result<Response, SyncFailure> {
-    admit(&state, &principal, query)?;
+    admit(&state, &principal, query).await?;
     require_empty(&body)?;
     let status = status(&state, &principal, AttachmentId(route_id(&id)?)).await?;
     Ok(cbor(StatusCode::OK, status.to_cbor()?))
@@ -138,7 +142,7 @@ pub async fn delete(
     RawQuery(query): RawQuery,
     body: Bytes,
 ) -> Result<StatusCode, SyncFailure> {
-    admit(&state, &principal, query)?;
+    admit(&state, &principal, query).await?;
     require_empty(&body)?;
     let id = AttachmentId(route_id(&id)?);
     blobs::remove(&state.db, &state.blobs, principal.account, id).await?;
@@ -154,7 +158,7 @@ pub async fn upload(
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Response, SyncFailure> {
-    admit(&state, &principal, query)?;
+    admit(&state, &principal, query).await?;
     require_cbor(&headers)?;
     let id = AttachmentId(route_id(&id)?);
     let part = part_number(&part)?;
@@ -175,7 +179,7 @@ pub async fn download(
     RawQuery(query): RawQuery,
     body: Bytes,
 ) -> Result<Response, SyncFailure> {
-    admit(&state, &principal, query)?;
+    admit(&state, &principal, query).await?;
     require_empty(&body)?;
     let id = AttachmentId(route_id(&id)?);
     let bytes = blobs::read_part(

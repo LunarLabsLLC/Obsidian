@@ -80,6 +80,27 @@ async fn run(config: &Config) -> Result<(), Box<dyn std::error::Error>> {
                 &sweeper,
                 std::time::Instant::now(),
             );
+            let now = obsidian_server::state::now_secs();
+            for (name, swept) in [
+                (
+                    "pending_auth",
+                    obsidian_server::store::pending::delete_expired(&sweeper.db, now).await,
+                ),
+                (
+                    "proof_replays",
+                    obsidian_server::store::pending::delete_expired_proofs(&sweeper.db, now).await,
+                ),
+                (
+                    "rate_windows",
+                    obsidian_server::store::pending::delete_expired_windows(&sweeper.db, now).await,
+                ),
+            ] {
+                match swept {
+                    Ok(0) => {}
+                    Ok(removed) => tracing::debug!(removed, table = name, "expired rows removed"),
+                    Err(error) => tracing::warn!(%error, table = name, "expiry sweep failed"),
+                }
+            }
         }
     });
     let collector = state.clone();
