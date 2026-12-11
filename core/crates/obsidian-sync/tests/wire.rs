@@ -1161,3 +1161,38 @@ fn a_pinned_breach_source_decides_which_source_the_client_may_query() {
         None
     );
 }
+
+#[test]
+fn a_breach_source_on_this_machine_is_only_for_a_server_on_this_machine() {
+    use obsidian_sync::breach_source_matches_server;
+
+    for server in [
+        Some("https://vault.example.org"),
+        Some("https://127.0.0.1.example.org"),
+    ] {
+        assert!(!breach_source_matches_server(
+            "http://127.0.0.1:9001",
+            server
+        ));
+        assert!(!breach_source_matches_server(
+            "http://localhost:9001",
+            server
+        ));
+        assert!(!breach_source_matches_server("http://[::1]:9001", server));
+        assert!(breach_source_matches_server(
+            "https://breach.example.com",
+            server
+        ));
+    }
+    for server in [
+        Some("http://127.0.0.1:8080"),
+        Some("http://localhost:8080"),
+        Some("https://localhost"),
+        None,
+    ] {
+        assert!(breach_source_matches_server(
+            "http://127.0.0.1:9001",
+            server
+        ));
+    }
+}

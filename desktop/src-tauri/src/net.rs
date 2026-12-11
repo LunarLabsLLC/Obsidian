@@ -18,9 +18,13 @@ mod tests {
     use std::io::{BufRead, BufReader, Write};
     use std::net::TcpListener;
 
+    use obsidian_cli::net::http::Http;
+    use obsidian_security::PADDING_HEADER;
+    use obsidian_sync::HttpMethod;
+    use obsidian_sync::session::HttpRequest;
+
     use super::{BREACH_USER_AGENT, USER_AGENT, breach_http, http};
     use crate::error::AppResult;
-    use obsidian_cli::net::http::Http;
 
     fn headers_seen(make: fn(&str) -> AppResult<Http>) -> Vec<(String, String)> {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -50,7 +54,14 @@ mod tests {
                 .unwrap();
             headers
         });
-        make(&url).unwrap().get("/range/5BAA6").unwrap();
+        let http = make(&url).unwrap();
+        http.exchange(HttpRequest {
+            method: HttpMethod::Get,
+            url: format!("{url}/range/5BAA6"),
+            headers: vec![(PADDING_HEADER.0, PADDING_HEADER.1.to_owned())],
+            body: Vec::new(),
+        })
+        .unwrap();
         let mut headers = reading.join().unwrap();
         headers.sort();
         headers
@@ -75,7 +86,7 @@ mod tests {
     fn a_lookup_carries_no_header_that_says_anything_about_this_computer() {
         let headers = headers_seen(breach_http);
         let names: Vec<&str> = headers.iter().map(|(name, _)| name.as_str()).collect();
-        assert_eq!(names, ["accept", "host", "user-agent"]);
+        assert_eq!(names, ["accept", "add-padding", "host", "user-agent"]);
         for (name, value) in &headers {
             assert!(!value.contains(std::env::consts::OS), "{name} says {value}");
         }

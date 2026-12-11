@@ -2,7 +2,7 @@ use std::net::SocketAddr;
 use std::path::PathBuf;
 
 pub use obsidian_sync::BreachSource;
-use obsidian_sync::validate_server_url;
+use obsidian_sync::{breach_source_matches_server, validate_server_url};
 
 use crate::api::client_ip::TrustedProxies;
 use crate::state::PENDING_CAPACITY;
@@ -212,6 +212,11 @@ impl Config {
         let default_quota_bytes = megabytes(&var, "OBSIDIAN_DEFAULT_QUOTA_MB", 1024)?;
         let smtp = smtp(&var)?;
         let pinned_breach_source = breach_source(&var)?;
+        if let Some(BreachSource::Mirror(mirror)) = &pinned_breach_source
+            && !breach_source_matches_server(mirror, Some(&public_url))
+        {
+            return Err(ConfigError::Invalid(BREACH_SOURCE_VAR));
+        }
         let pinned_two_step_minimum = match var(TWO_STEP_MINIMUM_VAR).as_deref() {
             None => None,
             Some("none") => Some(TwoStepMinimum::NotRequired),

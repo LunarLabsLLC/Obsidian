@@ -1,6 +1,6 @@
 use obsidian_security::{HIBP_RANGE_SOURCE, PADDING_HEADER};
 use obsidian_sync::session::HttpRequest;
-use obsidian_sync::{BreachSource, HttpMethod, ServerInfo};
+use obsidian_sync::{BreachSource, HttpMethod, ServerInfo, breach_source_matches_server};
 use obsidian_vault::{Check, VaultStore};
 use serde::{Deserialize, Serialize};
 
@@ -130,6 +130,11 @@ fn source_of(
                     .unwrap_or_default()
             ))
         })?;
+    if let Some(source) = &source
+        && !breach_source_matches_server(source, store.linked_server())
+    {
+        return Ok((None, None, true));
+    }
     Ok((
         source,
         pinned.as_ref().map(|pinned| pinned.as_str().to_owned()),
@@ -526,6 +531,35 @@ mod tests {
                     .to_owned()
             ))
         );
+    }
+
+    #[test]
+    fn a_server_on_this_machine_may_pin_a_mirror_on_this_machine() {
+        let range = range_server(vec![GOOD_RANGE]);
+        let Some(server) = server_with(&[("OBSIDIAN_BREACH_SOURCE", range.as_str())]) else {
+            return;
+        };
+        let scratch = Scratch::new("breach-local-mirror");
+        let session = &scratch.session;
+        session
+            .create_account(
+                PASSWORD,
+                Some(&server.url),
+                Some("local.breach@example.com"),
+            )
+            .unwrap();
+        session.confirm_kit(false).unwrap();
+        add_login(session, "Shop");
+
+        let plan = session.breach_plan(None).unwrap();
+        assert!(!plan.unknown);
+        assert_eq!(plan.source.as_deref(), Some(range.as_str()));
+        assert!(plan.lookups > 0);
+
+        let checked = session.breach_check(None).unwrap();
+        assert_eq!(checked.source.as_deref(), Some(range.as_str()));
+        assert_eq!(checked.answered, checked.lookups);
+        assert!(checked.finished);
     }
 
     #[test]

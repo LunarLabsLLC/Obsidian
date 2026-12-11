@@ -1,3 +1,4 @@
+use obsidian_sync::breach_source_matches_server;
 use obsidian_vault::Check;
 
 use super::{ObsidianStore, count, hex, item, vault};
@@ -114,6 +115,9 @@ impl ObsidianStore {
 
     pub fn breach_lookups(&self, source: String) -> Result<Vec<BreachRequestView>, ObsidianError> {
         self.with(|session| {
+            if !breach_source_matches_server(&source, session.store.linked_server()) {
+                return Err(ObsidianError::InvalidInput);
+            }
             Ok(session
                 .store
                 .security_breach_requests(&source)?
