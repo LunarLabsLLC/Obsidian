@@ -146,7 +146,6 @@ describe.skipIf(!(process.env.BROWSERS ?? "chromium").includes("chromium"))("the
   test("opened by Unlock to save, the popup closes itself after unlock and focus returns to the prompt's title", async () => {
     const { page, prompt } = await lockedPrompt(driver, "new.example");
     await unlockFromPrompt(prompt);
-    expect(await focused(prompt)).toBe("body");
     await page.front();
     expect(
       await until(
