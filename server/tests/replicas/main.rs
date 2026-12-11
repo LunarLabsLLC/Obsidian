@@ -205,6 +205,24 @@ async fn a_rate_limit_counts_the_requests_of_every_replica() {
     }
 }
 
+async fn abandoned_logins(db: &sqlx::AnyPool) -> i64 {
+    sqlx::query_scalar("SELECT COUNT(*) FROM audit_log WHERE event = 'login.abandoned'")
+        .fetch_one(db)
+        .await
+        .unwrap()
+}
+
+async fn abandoned_logins_reaching(db: &sqlx::AnyPool, target: i64) -> i64 {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let recorded = abandoned_logins(db).await;
+        if recorded >= target || Instant::now() >= deadline {
+            return recorded;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
 #[tokio::test]
 async fn a_login_finished_on_another_replica_is_never_recorded_as_abandoned() {
     for pair in replicas().await {
@@ -218,12 +236,7 @@ async fn a_login_finished_on_another_replica_is_never_recorded_as_abandoned() {
             );
         }
         tokio::time::sleep(Duration::from_millis(400)).await;
-        let abandoned: i64 =
-            sqlx::query_scalar("SELECT COUNT(*) FROM audit_log WHERE event = 'login.abandoned'")
-                .fetch_one(&pair.first.state.db)
-                .await
-                .unwrap();
-        assert_eq!(abandoned, 0, "{name}");
+        assert_eq!(abandoned_logins(&pair.first.state.db).await, 0, "{name}");
         obsidian_server::audit::verify_chain(&pair.first.state.db)
             .await
             .unwrap();
@@ -248,19 +261,23 @@ async fn an_abandoned_login_is_recorded_once_by_the_replica_that_started_it() {
             )
             .await;
         assert_eq!(started.status, StatusCode::OK, "{name}");
-        for replica in [&pair.first, &pair.second, &pair.first] {
+        obsidian_server::auth::opaque::record_abandoned_logins(
+            &pair.first.state,
+            Instant::now() + Duration::from_secs(61),
+        );
+        assert_eq!(
+            abandoned_logins_reaching(&pair.first.state.db, 1).await,
+            1,
+            "{name}"
+        );
+        for replica in [&pair.second, &pair.first] {
             obsidian_server::auth::opaque::record_abandoned_logins(
                 &replica.state,
                 Instant::now() + Duration::from_secs(61),
             );
             tokio::time::sleep(Duration::from_millis(200)).await;
         }
-        let abandoned: i64 =
-            sqlx::query_scalar("SELECT COUNT(*) FROM audit_log WHERE event = 'login.abandoned'")
-                .fetch_one(&pair.first.state.db)
-                .await
-                .unwrap();
-        assert_eq!(abandoned, 1, "{name}");
+        assert_eq!(abandoned_logins(&pair.first.state.db).await, 1, "{name}");
     }
 }
 
