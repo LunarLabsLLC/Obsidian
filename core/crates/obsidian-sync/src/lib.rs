@@ -53,4 +53,6 @@ pub use proof::{
     REQUEST_PROOF_LABEL, RecoveryProof, RequestProof, check_proof_window,
 };
 pub use sign_in::{SignIn, SignInAppend, SignInSetup};
-pub use url::{MAX_URL_LEN, validate_htu, validate_server_url};
+pub use url::{
+    MAX_URL_LEN, breach_source_matches_server, is_loopback_url, validate_htu, validate_server_url,
+};

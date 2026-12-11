@@ -46,14 +46,16 @@ fn the_environment_pins_the_breach_source_and_the_two_step_minimum() {
             "https://breach.example.com/",
             BreachSource::Mirror("https://breach.example.com".to_owned()),
         ),
-        (
-            "http://127.0.0.1:9100",
-            BreachSource::Mirror("http://127.0.0.1:9100".to_owned()),
-        ),
     ] {
         let config = load(&[url, ("OBSIDIAN_BREACH_SOURCE", value)]).unwrap();
         assert_eq!(config.pinned_breach_source, Some(expected), "{value}");
     }
+    let local = ("OBSIDIAN_PUBLIC_URL", "http://127.0.0.1:8080");
+    let config = load(&[local, ("OBSIDIAN_BREACH_SOURCE", "http://127.0.0.1:9100")]).unwrap();
+    assert_eq!(
+        config.pinned_breach_source,
+        Some(BreachSource::Mirror("http://127.0.0.1:9100".to_owned()))
+    );
     for (value, expected) in [
         ("none", TwoStepMinimum::NotRequired),
         ("required", TwoStepMinimum::Required),
@@ -128,6 +130,14 @@ fn invalid_or_unimplemented_settings_stop_the_start() {
         ),
         (
             ("OBSIDIAN_BREACH_SOURCE", "https://user@breach.example.com"),
+            "OBSIDIAN_BREACH_SOURCE",
+        ),
+        (
+            ("OBSIDIAN_BREACH_SOURCE", "http://127.0.0.1:9100"),
+            "OBSIDIAN_BREACH_SOURCE",
+        ),
+        (
+            ("OBSIDIAN_BREACH_SOURCE", "http://localhost:9100"),
             "OBSIDIAN_BREACH_SOURCE",
         ),
         (

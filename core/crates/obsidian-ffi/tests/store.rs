@@ -360,6 +360,23 @@ fn the_security_report_and_dismissals_cross_the_binding() {
     assert_eq!(lookups[0].url, "https://breach.example.com/range/7110E");
     assert_eq!(lookups[0].headers[0].name, "add-padding");
     assert_eq!(lookups[0].headers[0].value, "true");
+    for refused in [
+        "http://127.0.0.2",
+        "http://localhost.",
+        "http://[::ffff:127.0.0.1]",
+        "HTTP://127.0.0.1:9001",
+        "http://breach.example.com",
+        "not a url",
+    ] {
+        assert!(
+            matches!(
+                store.breach_lookups(refused.to_owned()),
+                Err(ObsidianError::InvalidInput)
+            ),
+            "{refused}"
+        );
+    }
+
     let found = store
         .breach_answer(
             "7110E".to_owned(),

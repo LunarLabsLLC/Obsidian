@@ -22,6 +22,9 @@ export interface FakeOptions {
   importPreview?: unknown;
   stuckSignOuts?: number;
   exportFails?: boolean;
+  breachPinned?: string;
+  breachPolicyUnreadable?: boolean;
+  slowPlan?: number;
   items?: { kind: string; title: string; fields: { name: string; kind: string; value: string }[] }[];
 }
 
@@ -99,6 +102,105 @@ export function installFakeBackend(options: FakeOptions) {
     updated: item.updated,
     trashed: item.trashed
   });
+  const pinned = options.breachPinned ?? null;
+  const breachSource =
+    pinned === 'off'
+      ? null
+      : pinned && pinned !== 'hibp'
+        ? pinned.replace(/\/$/, '')
+        : 'https://api.pwnedpasswords.com';
+  const onThisMachine = (url: string | null) =>
+    Boolean(url) && /^https?:\/\/(127\.0\.0\.1|localhost|\[::1\])(?::|\/|$)/.test(url ?? '');
+  const blockedSource = onThisMachine(breachSource) && !onThisMachine(options.server ?? null);
+  let policyFixed = false;
+  let policyBroken = false;
+  const fake = globalThis as unknown as { fixBreachPolicy: () => void; breakBreachPolicy: () => void };
+  fake.fixBreachPolicy = () => {
+    policyFixed = true;
+  };
+  fake.breakBreachPolicy = () => {
+    policyBroken = true;
+  };
+  const policyUnreadable = () =>
+    policyBroken || (!policyFixed && (Boolean(options.breachPolicyUnreadable) || blockedSource));
+  const refusedSource = () => !policyFixed && blockedSource;
+  type Dismissal = { check: string; password: string };
+  const dismissals = new Map<number, Dismissal[]>();
+  const passwordOf = (item: Item) => item.fields.find(field => field.name === 'password')?.value ?? '';
+  const audited = () => items.filter(item => !item.trashed && passwordOf(item));
+  const isDismissed = (item: Item, check: string) =>
+    (dismissals.get(item.handle) ?? []).some(one => one.check === check && one.password === passwordOf(item));
+  const sha1 = async (text: string) => {
+    const digest = await crypto.subtle.digest('SHA-1', new TextEncoder().encode(text));
+    return [...new Uint8Array(digest)]
+      .map(byte => byte.toString(16).padStart(2, '0'))
+      .join('')
+      .toUpperCase();
+  };
+  const reusedWith = (item: Item) =>
+    audited()
+      .filter(other => other.handle !== item.handle && passwordOf(other) === passwordOf(item))
+      .map(other => other.handle);
+  const weakScore = (item: Item) => (passwordOf(item).length >= 16 ? null : passwordOf(item).length >= 12 ? 2 : 1);
+  const kept = new Map<string, string>();
+  const answeredPrefixes = new Set<string>();
+  const breachedNow = async () => {
+    const found = new Set<number>();
+    for (const [prefix, entries] of await prefixes()) {
+      const body = kept.get(prefix);
+      if (!body) continue;
+      const leaked = new Set(
+        body
+          .split('\n')
+          .map(line => line.trim().split(':'))
+          .filter(([suffix, count]) => suffix && Number(count) > 0)
+          .map(([suffix]) => suffix.toUpperCase())
+      );
+      for (const entry of entries) if (leaked.has(entry.suffix)) found.add(entry.handle);
+    }
+    return found;
+  };
+
+  const report = async () => {
+    const live = await breachedNow();
+    const groups = await prefixes();
+    for (const prefix of [...answeredPrefixes]) if (!groups.has(prefix)) answeredPrefixes.delete(prefix);
+    const unchecked = [...groups.keys()].filter(prefix => !answeredPrefixes.has(prefix)).length;
+    const entries = [];
+    for (const item of audited()) {
+      const findings: { check: string; score: number | null; dismissed: boolean }[] = [];
+      if (isDismissed(item, 'breached')) findings.push({ check: 'breached', score: null, dismissed: true });
+      if (reusedWith(item).length) {
+        findings.push({ check: 'reused', score: null, dismissed: isDismissed(item, 'reused') });
+      }
+      const score = weakScore(item);
+      if (score !== null) findings.push({ check: 'weak', score, dismissed: isDismissed(item, 'weak') });
+      if (!findings.length) continue;
+      entries.push({
+        handle: item.handle,
+        vault: item.vault,
+        vaultName: 'Personal',
+        title: item.title,
+        sub: summary(item).sub,
+        host: host(item),
+        editable: true,
+        findings,
+        sharesPasswordWith: reusedWith(item)
+      });
+    }
+    return { checked: audited().length, entries, breached: [...live], unchecked };
+  };
+  const prefixes = async () => {
+    const groups = new Map<string, { handle: number; suffix: string }[]>();
+    for (const item of audited()) {
+      const hash = await sha1(passwordOf(item));
+      const prefix = hash.slice(0, 5);
+      const kept = groups.get(prefix) ?? [];
+      kept.push({ handle: item.handle, suffix: hash.slice(5) });
+      groups.set(prefix, kept);
+    }
+    return groups;
+  };
   const emit = (event: string) => {
     for (const id of listeners.get(event) ?? []) callbacks.get(id)?.({ event, id, payload: null });
   };
@@ -222,6 +324,8 @@ export function installFakeBackend(options: FakeOptions) {
     },
     lock: () => {
       unlocked = false;
+      kept.clear();
+      answeredPrefixes.clear();
       emit('locked');
       return null;
     },
@@ -249,6 +353,82 @@ export function installFakeBackend(options: FakeOptions) {
           strength: field.name === 'password' ? 4 : null
         }))
       };
+    },
+    security_report: () => (unlocked ? report() : fail('locked')),
+    breach_plan: async () => {
+      if (!unlocked) return fail('locked');
+      if (options.slowPlan) await new Promise(resolve => setTimeout(resolve, options.slowPlan));
+      if (policyUnreadable()) {
+        return { source: null, pinned: null, unknown: true, passwords: audited().length, lookups: 0 };
+      }
+      return {
+        source: breachSource,
+        pinned,
+        unknown: false,
+        passwords: audited().length,
+        lookups: breachSource ? (await prefixes()).size : 0
+      };
+    },
+    breach_check: async () => {
+      if (!unlocked) return fail('locked');
+      if (refusedSource()) {
+        return { source: null, pinned: null, lookups: 0, answered: 0, finished: true, findings: [] };
+      }
+      if (policyUnreadable()) return fail('unreachable', 'the server did not answer');
+      if (!breachSource) {
+        return { source: null, pinned, lookups: 0, answered: 0, finished: true, findings: [] };
+      }
+      const groups = await prefixes();
+      const findings: { handle: number; dismissed: boolean }[] = [];
+      let answered = 0;
+      let finished = true;
+      for (const [prefix, entries] of groups) {
+        if (!unlocked) return fail('locked');
+        const response = await fetch(`${breachSource}/range/${prefix}`, { headers: { 'add-padding': 'true' } });
+        if (!response.ok) {
+          finished = false;
+          break;
+        }
+        const body = await response.text();
+        if (!body.split('\n').every(line => !line.trim() || /^[0-9A-F]{35}:\d+$/i.test(line.trim()))) {
+          finished = false;
+          continue;
+        }
+        answered += 1;
+        answeredPrefixes.add(prefix);
+        kept.delete(prefix);
+        const leaked = new Map(
+          body
+            .split('\n')
+            .map(line => line.trim().split(':'))
+            .filter(([suffix, count]) => suffix && Number(count) > 0)
+            .map(([suffix]) => [suffix.toUpperCase(), true])
+        );
+        for (const entry of entries) {
+          if (!leaked.has(entry.suffix)) continue;
+          kept.set(prefix, body);
+          const item = find(entry.handle) as Item;
+          findings.push({ handle: entry.handle, dismissed: isDismissed(item, 'breached') });
+        }
+      }
+      return { source: breachSource, pinned, lookups: groups.size, answered, finished, findings };
+    },
+    dismiss_finding: args => {
+      const item = find(args.handle);
+      if (!item) return fail('failed', 'item not found');
+      const kept = (dismissals.get(item.handle) ?? []).filter(one => one.check !== args.check);
+      kept.push({ check: String(args.check), password: passwordOf(item) });
+      dismissals.set(item.handle, kept);
+      return null;
+    },
+    show_finding: args => {
+      const item = find(args.handle);
+      if (!item) return fail('failed', 'item not found');
+      dismissals.set(
+        item.handle,
+        (dismissals.get(item.handle) ?? []).filter(one => one.check !== args.check)
+      );
+      return null;
     },
     reveal: args => find(args.handle)?.fields.find(field => field.name === args.field)?.value ?? fail('failed'),
     copy_field: () => 30,

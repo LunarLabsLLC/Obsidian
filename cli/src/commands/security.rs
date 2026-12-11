@@ -1,7 +1,7 @@
 use obsidian_model::Item;
 use obsidian_security::{BreachCheck, Check, HIBP_RANGE_SOURCE, PADDING_HEADER, audit, range_url};
 use obsidian_sync::session::HttpRequest;
-use obsidian_sync::{BreachSource, HttpMethod, ServerInfo};
+use obsidian_sync::{BreachSource, HttpMethod, ServerInfo, breach_source_matches_server};
 use obsidian_vault::{ItemId, VaultId, VaultStore};
 use serde_json::{Value, json};
 
@@ -89,6 +89,12 @@ pub fn breaches(store: &VaultStore, check: bool, source: Option<&str>) -> Result
         }
     };
     let source = source.as_str();
+    if !breach_source_matches_server(source, store.linked_server()) {
+        return Err(CliError::Invalid(format!(
+            "{source} is on this machine, but this vault is linked to {}; nothing was sent",
+            store.linked_server().unwrap_or_default()
+        )));
+    }
     let items = items(store)?;
     let breach = BreachCheck::new(items.iter().map(|(key, item)| (*key, *item)));
     let prefixes = breach.prefixes().count();

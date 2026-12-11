@@ -158,6 +158,57 @@ export interface Strength {
   meetsPolicy: boolean;
 }
 
+export interface Scored {
+  title: string;
+  fields: { name: string; value: string }[];
+}
+
+export const SCORED_FIELDS = ['username', 'email'];
+
+export type SecurityCheck = 'breached' | 'reused' | 'weak';
+
+export interface FindingView {
+  check: SecurityCheck;
+  score: number | null;
+  dismissed: boolean;
+}
+
+export interface SecurityEntry {
+  handle: number;
+  vault: string;
+  vaultName: string;
+  title: string;
+  sub: string;
+  host: string | null;
+  editable: boolean;
+  findings: FindingView[];
+  sharesPasswordWith: number[];
+}
+
+export interface SecurityReport {
+  checked: number;
+  entries: SecurityEntry[];
+  breached: number[];
+  unchecked: number;
+}
+
+export interface BreachPlan {
+  source: string | null;
+  pinned: string | null;
+  unknown: boolean;
+  passwords: number;
+  lookups: number;
+}
+
+export interface BreachResult {
+  source: string | null;
+  pinned: string | null;
+  lookups: number;
+  answered: number;
+  finished: boolean;
+  findings: { handle: number; dismissed: boolean }[];
+}
+
 export interface Synced {
   server: string;
   items: number;
@@ -219,7 +270,12 @@ export const api = {
   setFavourite: (handle: number, favourite: boolean) => invoke<void>('set_favourite', { handle, favourite }),
   createVault: (name: string) => invoke<string>('create_vault', { name }),
   generate: (options: GeneratorOptions) => invoke<Generated>('generate', { options }),
-  strength: (password: string) => invoke<Strength>('strength', { password }),
+  strength: (password: string, item: Scored | null = null) => invoke<Strength>('strength', { password, item }),
+  securityReport: () => invoke<SecurityReport>('security_report'),
+  breachPlan: () => invoke<BreachPlan>('breach_plan'),
+  breachCheck: () => invoke<BreachResult>('breach_check'),
+  dismissFinding: (handle: number, check: SecurityCheck) => invoke<void>('dismiss_finding', { handle, check }),
+  showFinding: (handle: number, check: SecurityCheck) => invoke<void>('show_finding', { handle, check }),
   signIn: (server: string, account: string, password: string, secretKey: string) =>
     invoke<void>('sign_in', { server, account, password, secretKey }),
   syncNow: () => invoke<Synced | null>('sync_now'),

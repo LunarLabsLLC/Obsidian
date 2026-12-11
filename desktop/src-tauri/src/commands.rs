@@ -160,13 +160,13 @@ pub async fn security_report(app: AppHandle) -> AppResult<SecurityReport> {
 }
 
 #[tauri::command]
-pub async fn breach_plan(app: AppHandle, source: Option<String>) -> AppResult<BreachPlan> {
-    run(app, move |_, session| session.breach_plan(source)).await
+pub async fn breach_plan(app: AppHandle) -> AppResult<BreachPlan> {
+    run(app, |_, session| session.breach_plan(None)).await
 }
 
 #[tauri::command]
-pub async fn breach_check(app: AppHandle, source: Option<String>) -> AppResult<BreachResult> {
-    run(app, move |_, session| session.breach_check(source)).await
+pub async fn breach_check(app: AppHandle) -> AppResult<BreachResult> {
+    run(app, |_, session| session.breach_check(None)).await
 }
 
 #[tauri::command]
@@ -281,8 +281,38 @@ pub struct Generated {
     score: u8,
 }
 
-pub fn meter(password: &str) -> u8 {
-    obsidian_generator::score(password, &[]).max(1)
+pub fn meter(password: &str, inputs: &[&str]) -> u8 {
+    obsidian_generator::score(password, inputs).max(1)
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Scored {
+    title: String,
+    fields: Vec<ScoredField>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScoredField {
+    name: String,
+    value: String,
+}
+
+impl Scored {
+    fn inputs(&self) -> Vec<&str> {
+        obsidian_security::SCORED_FIELDS
+            .into_iter()
+            .filter_map(|name| {
+                self.fields
+                    .iter()
+                    .find(|field| field.name == name)
+                    .map(|field| field.value.as_str())
+            })
+            .chain([self.title.as_str()])
+            .filter(|input| !input.is_empty())
+            .collect()
+    }
 }
 
 pub fn generate_value(options: &GeneratorOptions) -> AppResult<Generated> {
@@ -314,7 +344,7 @@ pub fn generate_value(options: &GeneratorOptions) -> AppResult<Generated> {
         }),
     }
     .map_err(|error| AppError::Invalid(error.to_string()))?;
-    let score = meter(&value);
+    let score = meter(&value, &[]);
     Ok(Generated { value, score })
 }
 
@@ -332,10 +362,11 @@ pub struct Strength {
 }
 
 #[tauri::command]
-pub async fn strength(password: Zeroizing<String>) -> AppResult<Strength> {
-    let checked = MASTER_PASSWORD_POLICY.check(&password, &[]);
+pub async fn strength(password: Zeroizing<String>, item: Option<Scored>) -> AppResult<Strength> {
+    let inputs = item.as_ref().map(Scored::inputs).unwrap_or_default();
+    let checked = MASTER_PASSWORD_POLICY.check(&password, &inputs);
     Ok(Strength {
-        score: meter(&password),
+        score: meter(&password, &inputs),
         too_short: matches!(
             checked,
             Err(obsidian_generator::PolicyViolation::TooShort { .. })
@@ -414,7 +445,35 @@ pub async fn set_auto_lock(app: AppHandle, minutes: u32) -> AppResult<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::GeneratorOptions;
+    use obsidian_model::{Field, FieldKind, Item, ItemKind};
+
+    use super::{GeneratorOptions, Scored, ScoredField};
+
+    #[test]
+    fn the_form_scores_a_password_against_the_same_inputs_as_the_report() {
+        let mut item = Item::new(ItemKind::Login, "Example Works SSO").unwrap();
+        item.push(Field::text("username", FieldKind::Text, "mara.lindqvist").unwrap())
+            .unwrap();
+        item.push(Field::text("password", FieldKind::Hidden, "mara.lindqvist1").unwrap())
+            .unwrap();
+        let typed = Scored {
+            title: "Example Works SSO".to_owned(),
+            fields: vec![
+                ScoredField {
+                    name: "username".to_owned(),
+                    value: "mara.lindqvist".to_owned(),
+                },
+                ScoredField {
+                    name: "password".to_owned(),
+                    value: "mara.lindqvist1".to_owned(),
+                },
+            ],
+        };
+        assert_eq!(typed.inputs(), obsidian_security::user_inputs(&item));
+        assert!(
+            super::meter("mara.lindqvist1", &typed.inputs()) < super::meter("mara.lindqvist1", &[])
+        );
+    }
 
     #[test]
     fn generated_values_follow_the_chosen_options() {

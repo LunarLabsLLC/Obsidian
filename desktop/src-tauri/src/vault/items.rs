@@ -337,6 +337,7 @@ impl Session {
         self.with(|open| {
             let (vault, id) = open.resolve(handle)?;
             let record = open.store.item(vault, id)?;
+            let inputs = obsidian_security::user_inputs(record.item());
             let fields = record
                 .item()
                 .fields()
@@ -360,7 +361,7 @@ impl Session {
                             .then(|| field.as_text())
                             .flatten()
                             .filter(|text| !text.is_empty())
-                            .map(crate::commands::meter),
+                            .map(|text| crate::commands::meter(text, &inputs)),
                     }
                 })
                 .collect();

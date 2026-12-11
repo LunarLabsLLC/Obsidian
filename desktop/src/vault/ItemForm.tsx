@@ -1,5 +1,5 @@
 import { type FormEvent, type ReactNode, useEffect, useId, useRef, useState } from 'react';
-import { api, type Detail, errorText, type FieldInput, type VaultView } from '../api';
+import { api, type Detail, errorText, type FieldInput, SCORED_FIELDS, type VaultView } from '../api';
 import { Field, FieldError, Generator, RevealInput } from '../kit/controls';
 import { announce, openMenu, openPopover } from '../kit/overlay';
 import { Icon, MASK, Strength, Tile } from '../kit/visual';
@@ -158,6 +158,14 @@ export function ItemForm({
     titleRef.current?.focus();
   }, []);
 
+  const scored = JSON.stringify({
+    title,
+    fields: SCORED_FIELDS.filter(name => values[name]?.value).map(name => ({
+      name,
+      value: values[name].value as string
+    }))
+  });
+
   useEffect(() => {
     let alive = true;
     if (kind !== 'login' || !password) {
@@ -165,13 +173,13 @@ export function ItemForm({
       return;
     }
     api
-      .strength(password)
+      .strength(password, JSON.parse(scored))
       .then(result => alive && setScore(result.score))
       .catch(() => {});
     return () => {
       alive = false;
     };
-  }, [kind, password]);
+  }, [kind, password, scored]);
 
   const set = (name: string, value: string) => {
     setValues(current => ({ ...current, [name]: { ...current[name], value } }));

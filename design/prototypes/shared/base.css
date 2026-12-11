@@ -704,6 +704,8 @@ select.input {
   --hover-bg: var(--color-bg-selected);
 }
 
+.dialog--wide { width: min(640px, calc(100vw - 32px)); }
+
 .dialog[open] { display: flex; flex-direction: column; animation: rise var(--duration-base) var(--easing-enter); }
 .dialog::backdrop { background: var(--scrim); }
 .dialog__head { display: flex; align-items: center; justify-content: space-between; gap: var(--space-12); padding: var(--space-16) var(--space-16) var(--space-8) var(--space-20); }

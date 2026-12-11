@@ -51,15 +51,32 @@ fn split_scheme(url: &str) -> Result<(&str, bool), SyncError> {
 }
 
 fn require_tls_or_loopback(authority: &str, secure: bool) -> Result<(), SyncError> {
-    let host = match authority.split_once(']') {
-        Some((host, _)) => &authority[..=host.len()],
-        None => authority.split(':').next().unwrap_or(authority),
-    };
-    if secure || LOOPBACK_HOSTS.contains(&host) {
+    if secure || LOOPBACK_HOSTS.contains(&host_of(authority)) {
         Ok(())
     } else {
         Err(SyncError::InvalidField)
     }
+}
+
+fn host_of(authority: &str) -> &str {
+    match authority.split_once(']') {
+        Some((host, _)) => &authority[..=host.len()],
+        None => authority.split(':').next().unwrap_or(authority),
+    }
+}
+
+pub fn is_loopback_url(url: &str) -> bool {
+    let Ok((rest, _)) = split_scheme(url) else {
+        return false;
+    };
+    rest.split('/')
+        .next()
+        .filter(|authority| !authority.is_empty())
+        .is_some_and(|authority| LOOPBACK_HOSTS.contains(&host_of(authority)))
+}
+
+pub fn breach_source_matches_server(source: &str, server: Option<&str>) -> bool {
+    !is_loopback_url(source) || server.is_none_or(is_loopback_url)
 }
 
 fn has_only_url_ascii(value: &str) -> bool {
