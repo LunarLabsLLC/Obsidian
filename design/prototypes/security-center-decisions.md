@@ -1,6 +1,6 @@
 # Security Center: design decisions for the first desktop build
 
-Issue #52. The core crate `obsidian-security` and the CLI already work out weak and reused passwords and run the breach check. This file decides what the desktop app shows for them. It describes `security-center.html` in this folder. Nothing here is implemented by this file, and a row marked "security review" stands only once engineering accepts it.
+Issue #52. The core crate `obsidian-security` and the CLI already work out weak and reused passwords and run the breach check. This file decides what the desktop app shows for them. It describes `security-center.html` in this folder. Nothing here is implemented by this file, and the section on the breach check stands only once engineering accepts it.
 
 The component contract in the design docs (components, section 11) still holds. Where a row below differs from it, this file is right and the contract is updated with it.
 
@@ -18,7 +18,7 @@ Prototype: `security-center.html?state=<state>&mode=light|dark`. States: `overvi
 | "Check now" | Removed from the summary line. Weak and reused are worked out again whenever the page opens and whenever an item changes while it is open. "Check now" belongs to the breach check, which is the only one that takes a decision to run. | A button that re-runs something already current does nothing the person can see. |
 | Sidebar | No count on the "Security Center" row. | The sidebar counts are item counts. A findings count beside them would read as one more item count and would be on screen all day. |
 | In the vault itself | An item with a finding keeps the marker the vault list already draws and the badge in the item header, both naming the most serious finding. Under the header the item shows one notice: "This password is in a breach list and is easy to guess. Change it on shop.example.net, then save the new one here with Edit." State `item-finding`. | The fix happens on the item, and most people will meet a finding there before they open Security Center. The sentence says what was found and the two steps, in order. |
-| Browser extension popup | Security Center does not go in the popup. The popup shows nothing about findings in the first build. | The popup is a small surface for the page in front of the person. The checks read every password in the vault, and the breach check makes requests to another service, which the extension has no reason to be allowed to do (#132, #165). |
+| Browser extension popup | Security Center does not go in the popup, and the extension runs none of the checks. The popup shows nothing about findings in the first build. | The popup is a small surface that closes when the person clicks away, made for the page in front of them. Working through a list needs a window that stays open. Running the checks there would also have the extension read every password in the vault and send the breach lookups, which is work for the app the person opened to look after the vault. |
 
 ## Finding rows and severity
 
