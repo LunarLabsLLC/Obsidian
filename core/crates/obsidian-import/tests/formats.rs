@@ -507,6 +507,93 @@ fn generic_csv_maps_known_headers_and_reports_the_rest() {
 }
 
 #[test]
+fn lastpass_csv() {
+    let import = parse(&fixture("lastpass.csv"), None).unwrap();
+    assert_eq!(import.format, Format::LastPassCsv);
+    assert_eq!(
+        summary(&import),
+        [
+            ("login", "Example", "alice@example.com"),
+            ("login", "Shop", "alice"),
+            ("note", "Recovery codes", ""),
+        ]
+    );
+    let items = &import.items;
+    assert_eq!(items[0].folder.as_deref(), Some("Work"));
+    assert_eq!(otp(&items[0]).secret().expose(), RFC);
+    assert_eq!(otp(&items[1]).account(), "alice");
+    assert_eq!(text(&items[0], "note"), Some("account note"));
+    assert_eq!(items[0].warnings, [Warning::NotCarried(Lost::Favourite)]);
+    assert_eq!(items[2].item.field("url").map(|_| ()), None);
+    assert_eq!(items[2].folder.as_deref(), Some("Work"));
+    assert!(text(&items[2], "note").is_some_and(|note| note.contains("synthetic secure note")));
+    assert!(import.ignored_columns.is_empty());
+    assert!(import.skipped.is_empty());
+}
+
+#[test]
+fn dashlane_zip_and_csv() {
+    let import = parse(&fixture("dashlane.zip"), None).unwrap();
+    assert_eq!(import.format, Format::DashlaneZip);
+    assert_eq!(
+        summary(&import),
+        [
+            ("login", "Example", "alice@example.com"),
+            ("login", "Shop", "bob"),
+            ("identity", "Alice Example", ""),
+            ("card", "Debit", ""),
+            ("custom", "Savings", ""),
+            ("identity", "Alice Example", "alice"),
+            ("note", "Recovery codes", ""),
+        ]
+    );
+    let items = &import.items;
+    assert_eq!(items[0].folder.as_deref(), Some("Work"));
+    assert_eq!(otp(&items[0]).secret().expose(), RFC);
+    assert_eq!(otp(&items[0]).account(), "alice@example.com");
+    assert_eq!(text(&items[0], "username-2"), Some("alice"));
+    assert_eq!(text(&items[0], "note"), Some("account note"));
+    assert_eq!(kind(&items[0], "password"), Some(FieldKind::Hidden));
+    let passport = &items[2];
+    assert_eq!(text(passport, "number"), Some("X1234567"));
+    assert_eq!(kind(passport, "number"), Some(FieldKind::Hidden));
+    assert_eq!(kind(passport, "issue-date"), Some(FieldKind::Date));
+    let card = &items[3];
+    assert_eq!(text(card, "expiry"), Some("2030-01"));
+    assert_eq!(kind(card, "security-code"), Some(FieldKind::Hidden));
+    assert_eq!(text(card, "bank"), Some("Example Bank"));
+    let account = &items[4];
+    assert_eq!(kind(account, "account-number"), Some(FieldKind::Hidden));
+    let identity = &items[5];
+    assert_eq!(text(identity, "first-name"), Some("Alice"));
+    assert_eq!(kind(identity, "birth-date"), Some(FieldKind::Date));
+    assert_eq!(
+        text(identity, "address"),
+        Some("2 Example Road\n4B\n2\nSampleville\nCA\nUS")
+    );
+    assert_eq!(
+        text(&items[6], "note"),
+        Some("synthetic secure note\nsecond line")
+    );
+    assert!(import.ignored_columns.is_empty());
+
+    let single = parse(&fixture("dashlane-credentials.csv"), None).unwrap();
+    assert_eq!(single.format, Format::DashlaneCsv);
+    assert_eq!(
+        summary(&single),
+        [("login", "Example", "alice@example.com")]
+    );
+}
+
+#[test]
+fn a_dashlane_column_the_importer_does_not_carry_is_reported() {
+    let file = b"username,username2,username3,title,password,note,url,category,otpSecret,loyalty\nbob,,,Shop,pw,,https://example.com,,,42\n";
+    let import = parse(file, None).unwrap();
+    assert_eq!(import.format, Format::DashlaneCsv);
+    assert_eq!(import.ignored_columns, ["credentials.csv: loyalty"]);
+}
+
+#[test]
 fn chromium_csv() {
     let import = parse(&fixture("chromium.csv"), None).unwrap();
     assert_eq!(import.format, Format::ChromiumCsv);
