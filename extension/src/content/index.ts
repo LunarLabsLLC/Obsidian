@@ -27,6 +27,25 @@ function send<T>(message: PageRequest): Promise<T | null> {
   return chrome.runtime.sendMessage(message).catch(() => null);
 }
 
+const DOCUMENT_TOKEN = [...crypto.getRandomValues(new Uint8Array(16))].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+
+function sameOriginChain(): boolean {
+  try {
+    for (let frame: Window = self; frame !== top; ) {
+      const parent: Window = frame.parent;
+      if (parent === frame || parent.origin !== self.origin) return false;
+      frame = parent;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function visiblePassword(): boolean {
+  return [...document.querySelectorAll("input")].some((input) => input.type === "password" && visible(input));
+}
+
 function host(tag: string): { element: HTMLElement; root: ShadowRoot } {
   const element = document.createElement(tag);
   const root = element.attachShadow({ mode: "closed" });
@@ -231,6 +250,11 @@ async function openMenu(target: HTMLInputElement): Promise<void> {
   placeMenu();
 }
 
+function askMenu(target: HTMLInputElement): void {
+  if (window === top) void openMenu(target);
+  else showNote(target);
+}
+
 function hideMarker(): void {
   hideNote();
   marker?.element.remove();
@@ -250,7 +274,7 @@ function showMarker(target: HTMLInputElement): void {
     if (!event.isTrusted) return;
     if (note) hideNote();
     else if (menu) closeMenu(true);
-    else void openMenu(target);
+    else askMenu(target);
   });
   root.append(button);
   target.after(element);
@@ -273,7 +297,7 @@ function onKeydown(event: KeyboardEvent): void {
   if (event.key === "ArrowDown" && !event.altKey && !event.ctrlKey && !event.metaKey) {
     event.preventDefault();
     if (menu) menu.iframe.focus();
-    else void openMenu(field);
+    else askMenu(field);
   } else if (event.key === "Escape") {
     hideNote();
     if (menu) closeMenu(false);
@@ -281,7 +305,7 @@ function onKeydown(event: KeyboardEvent): void {
 }
 
 function fill(message: Extract<TabMessage, { kind: "fill" }>): boolean {
-  if (self.origin !== message.origin) return false;
+  if (self.origin !== message.origin || (message.doc !== null && message.doc !== DOCUMENT_TOKEN)) return false;
   trackMenu();
   if (message.fromMenu) {
     const target = menu?.field;
@@ -521,6 +545,8 @@ function start(): void {
     else if (message.kind === "prompt:reoffer") reoffer();
     else if (message.kind === "prompt:shown") reply(promptShown(message.token));
     else if (message.kind === "frame:height") resize(message.token, message.height);
+    else if (message.kind === "probe")
+      reply({ doc: DOCUMENT_TOKEN, origin: self.origin, chain: sameOriginChain(), password: visiblePassword() });
   });
   document.addEventListener("focusin", onFocus, true);
   document.addEventListener(
@@ -584,8 +610,9 @@ function start(): void {
 }
 
 function greet(restored: boolean): void {
-  void send<{ menus: boolean; prompt: string | null }>({ kind: "page:hello" }).then((hello) => {
-    menusAllowed = Boolean(hello?.menus) && window === top;
+  const chain = sameOriginChain();
+  void send<{ menus: boolean; prompt: string | null }>({ kind: "page:hello", chain }).then((hello) => {
+    menusAllowed = Boolean(hello?.menus) && (window === top || chain);
     if (hello?.prompt) showPrompt(hello.prompt);
     else if (restored) closePrompt();
     const active = document.activeElement;

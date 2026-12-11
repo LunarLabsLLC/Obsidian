@@ -150,7 +150,7 @@ export type PopupRequest =
   | { kind: "generate"; options: GeneratorOptions };
 
 export type PageRequest =
-  | { kind: "page:hello" }
+  | { kind: "page:hello"; chain: boolean }
   | { kind: "page:prompt" }
   | { kind: "page:menu"; newPassword: boolean }
   | { kind: "page:submitted"; username: string; password: string; pasted: boolean }
@@ -187,7 +187,8 @@ export type SettingsRequest =
   | { kind: "settings:remove-key" };
 
 export type TabMessage =
-  | { kind: "fill"; origin: string; username: string | null; password: string | null; fromMenu: boolean }
+  | { kind: "fill"; origin: string; doc: string | null; username: string | null; password: string | null; fromMenu: boolean }
+  | { kind: "probe" }
   | { kind: "menu:close"; refocus: boolean }
   | { kind: "prompt:show" }
   | { kind: "prompt:close" }

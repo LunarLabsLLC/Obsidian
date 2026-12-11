@@ -14,6 +14,7 @@ import {
 } from "../shared/messages.ts";
 import { parseSiteUrl, siteKey } from "../shared/site/site.ts";
 import { readSecretKey, readStore } from "../shared/store.ts";
+import { chooseFillFrame, type FrameProbe } from "./frames.ts";
 import { refreshIcon, scheduleClipboardClear, startLifecycle } from "./lifecycle.ts";
 import * as prompts from "./prompts.ts";
 import * as settings from "./settings.ts";
@@ -28,7 +29,9 @@ interface MenuSession {
 
 type Reply = (response?: unknown) => void;
 
+const FRAME_LIMIT = 50;
 const menus = new Map<string, MenuSession>();
+const subframes = new Map<number, Set<number>>();
 const menuPorts = new Map<string, chrome.runtime.Port>();
 let notice: { notice: Notice; undo: (() => Promise<boolean>) | null } | null = null;
 let openTarget: { vault: string; id: string } | null = null;
@@ -82,15 +85,45 @@ async function sendFill(tabId: number, frameId: number, message: TabMessage): Pr
   }
 }
 
+function trackFrame(tabId: number, frameId: number): void {
+  if (frameId === 0) return;
+  const known = subframes.get(tabId) ?? new Set<number>();
+  if (known.size >= FRAME_LIMIT) known.clear();
+  known.add(frameId);
+  subframes.set(tabId, known);
+}
+
+async function probeFrame(tabId: number, frameId: number): Promise<FrameProbe | null> {
+  const reply = (await chrome.tabs
+    .sendMessage(tabId, { kind: "probe" } satisfies TabMessage, { frameId })
+    .catch(() => null)) as Partial<FrameProbe> | null;
+  if (!reply || typeof reply.doc !== "string" || typeof reply.origin !== "string") return null;
+  return { frameId, doc: reply.doc, origin: reply.origin, chain: reply.chain === true, password: reply.password === true };
+}
+
+async function frameTarget(tabId: number, origin: string): Promise<FrameProbe | null> {
+  const known = [...(subframes.get(tabId) ?? [])];
+  if (!known.length) return null;
+  const [top, ...frames] = await Promise.all([0, ...known].map((frameId) => probeFrame(tabId, frameId)));
+  return chooseFillFrame(
+    origin,
+    top,
+    frames.filter((frame): frame is FrameProbe => frame !== null),
+  );
+}
+
 async function fillFromPopup(vaultId: string, id: string): Promise<boolean> {
   const tab = await activeTab();
   if (!tab?.id || !tab.url) return false;
   const entry = vault.find(vaultId, id, tab.url);
   if (!entry?.fills) return false;
+  const origin = new URL(tab.url).origin;
+  const target = await frameTarget(tab.id, origin);
   vault.touch(vaultId, id);
-  return sendFill(tab.id, 0, {
+  return sendFill(tab.id, target?.frameId ?? 0, {
     kind: "fill",
-    origin: new URL(tab.url).origin,
+    origin,
+    doc: target?.doc ?? null,
     username: entry.username,
     password: entry.hasPassword ? vault.reveal(vaultId, id, "password") : null,
     fromMenu: false,
@@ -226,6 +259,7 @@ async function onPage(request: PageRequest, frame: NonNullable<ReturnType<typeof
   const trusted = frame.frameId === 0 || sameSite(frame.url, frame.topUrl);
   switch (request.kind) {
     case "page:hello":
+      if (request.chain === true) trackFrame(frame.tabId, frame.frameId);
       if (frame.frameId === 0) prompts.arrived(frame.tabId, frame.document, frame.url);
       return { menus: trusted, prompt: frame.frameId === 0 ? prompts.forTab(frame.tabId, frame.url, frame.document) : null };
     case "page:prompt":
@@ -320,6 +354,7 @@ async function onFrame(request: FrameRequest, sender: chrome.runtime.MessageSend
         return sendFill(tabId, session.frameId, {
           kind: "fill",
           origin: new URL(session.url).origin,
+          doc: null,
           username: entry.username,
           password: entry.hasPassword ? vault.reveal(vaultId, id, "password") : null,
           fromMenu: true,
@@ -331,6 +366,7 @@ async function onFrame(request: FrameRequest, sender: chrome.runtime.MessageSend
         return sendFill(tabId, session.frameId, {
           kind: "fill",
           origin: new URL(session.url).origin,
+          doc: null,
           username: null,
           password: request.password,
           fromMenu: true,
@@ -486,6 +522,7 @@ chrome.runtime.onConnect.addListener((port) => {
 
 chrome.tabs.onRemoved.addListener((tabId) => {
   prompts.dropTab(tabId);
+  subframes.delete(tabId);
   for (const [key, session] of menus) if (session.tabId === tabId) menus.delete(key);
 });
 
