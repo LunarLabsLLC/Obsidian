@@ -115,6 +115,7 @@ impl ObsidianStore {
 
     pub fn breach_lookups(&self, source: String) -> Result<Vec<BreachRequestView>, ObsidianError> {
         self.with(|session| {
+            obsidian_sync::validate_server_url(&source).map_err(|_| ObsidianError::InvalidInput)?;
             if !breach_source_matches_server(&source, session.store.linked_server()) {
                 return Err(ObsidianError::InvalidInput);
             }
