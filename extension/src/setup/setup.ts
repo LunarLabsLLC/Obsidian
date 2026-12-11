@@ -1,5 +1,6 @@
 import { checkSecretKey, Vault } from "obsidian-vault";
 import { loadModule } from "../shared/module.ts";
+import { followOwnOffer, thisBrowsersOffer } from "../shared/own-offer.ts";
 import {
   formatSecretKey,
   KEY_UNCHANGED,
@@ -314,6 +315,35 @@ function banner(state: State): HTMLElement {
     : h("span", null, name, " was added to this browser.");
 }
 
+function ownOfferStep(): HTMLElement {
+  const offer = thisBrowsersOffer();
+  const act: HTMLButtonElement = offer.opens
+    ? h("button", { type: "button", class: "link-btn", text: offer.shown, onclick: () => followOwnOffer(offer, act) })
+    : h(
+        "button",
+        {
+          type: "button",
+          class: "icon-btn icon-btn--sm ext-page__inline",
+          "aria-label": offer.action,
+          "data-tip": "top-end",
+          onclick: () => followOwnOffer(offer, act),
+        },
+        icon("action.copy", 14),
+      );
+  return h(
+    "li",
+    { id: "own-offer" },
+    h("span", { class: "count", "aria-hidden": "true", text: "3" }),
+    h(
+      "span",
+      null,
+      `${offer.step} ${offer.before}`,
+      ...(offer.opens ? [act] : [h("span", { class: "t-code", text: offer.shown }), " ", act]),
+      offer.after,
+    ),
+  );
+}
+
 function added(state: State): HTMLElement {
   return h(
     "div",
@@ -341,6 +371,7 @@ function added(state: State): HTMLElement {
         h("span", { class: "count", "aria-hidden": "true", text: "2" }),
         h("span", { text: "Enter your master password in the popup that opens. This page never asks for it." }),
       ),
+      state === "added" && ownOfferStep(),
     ),
     h("p", { class: "c-secondary", text: "You can close this tab." }),
   );

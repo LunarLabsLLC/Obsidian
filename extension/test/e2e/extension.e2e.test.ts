@@ -174,6 +174,11 @@ for (const name of browsers) {
       await setup.upload("#file", join(dir, "vault.obsidian"));
       await setup.waitForSelector(".status--success");
       expect(await setup.evaluate<string>("document.querySelector('h1').textContent")).toBe("Vault added");
+      expect(await setup.evaluate<string>("document.getElementById('own-offer').textContent.replace(/ +/g, ' ')")).toContain(
+        driver.name === "firefox"
+          ? 'Open about:preferences#passwordsAutofill in a new tab and clear "Ask to save passwords".'
+          : 'open the password settings and turn off "Offer to save passwords and passkeys".',
+      );
       expect(
         await setup.evaluate<string>(
           "(() => { const style = getComputedStyle(document.querySelector('.ext-page__icon')); return style.outlineStyle + ' ' + style.outlineWidth; })()",
@@ -1292,6 +1297,27 @@ for (const name of browsers) {
       );
       await sleep(300);
       await again.close();
+    });
+
+    test("settings lead to the browser's own offer to save passwords", async () => {
+      const settings = await driver.extension("settings.html");
+      await settings.waitForSelector("#own-offer");
+      const tabs = () => settings.evaluate<number[]>("chrome.tabs.query({}).then((tabs) => tabs.map((tab) => tab.id))");
+      const label = () => settings.evaluate<string>("document.getElementById('own-offer').textContent");
+      const before = await tabs();
+      if (driver.name === "firefox") {
+        expect(await label()).toBe("Copy the address");
+        await settings.click("#own-offer");
+        expect(await until(label, (text) => text === "Address copied")).toBe("Address copied");
+        expect(await tabs()).toEqual(before);
+      } else {
+        expect(await label()).toBe("Open password settings");
+        await settings.click("#own-offer");
+        const opened = (await until(tabs, (now) => now.length > before.length)).filter((id) => !before.includes(id));
+        expect(opened).toHaveLength(1);
+        await settings.evaluate(`chrome.tabs.remove(${opened[0]})`);
+      }
+      await settings.close();
     });
 
     test("the vault stays unlocked past the background idle timeout", async () => {
