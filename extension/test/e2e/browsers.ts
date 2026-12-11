@@ -32,6 +32,7 @@ export interface ShadowRect {
   top: number;
   bottom: number;
   left: number;
+  right: number;
   text: string;
 }
 
@@ -181,7 +182,7 @@ async function shadowRect(page: PwPage, host: string, selector: string): Promise
     const { result } = await session.send("Runtime.callFunctionOn", {
       objectId: object.objectId,
       functionDeclaration:
-        "function (selector) { const el = this.querySelector(selector); if (!el) return null; const r = el.getBoundingClientRect(); return { top: r.top, bottom: r.bottom, left: r.left, text: el.textContent }; }",
+        "function (selector) { const el = this.querySelector(selector); if (!el) return null; const r = el.getBoundingClientRect(); return { top: r.top, bottom: r.bottom, left: r.left, right: r.right, text: el.textContent }; }",
       arguments: [{ value: selector }],
       returnByValue: true,
     });
