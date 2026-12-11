@@ -357,13 +357,17 @@ mod tests {
 
     fn one_login(name: &str) -> (Scratch, u32) {
         let scratch = Scratch::new(name);
-        scratch.session.create_account(PASSWORD, None, None).unwrap();
+        scratch
+            .session
+            .create_account(PASSWORD, None, None)
+            .unwrap();
         scratch.session.confirm_kit(true).unwrap();
         let handle = add_login(&scratch.session, "Shop");
         (scratch, handle)
     }
 
-    const GOOD_RANGE: &str = "B9BC1D7D24711256C2C5EB4543B1C26DAC4:271\r\n00000000000000000000000000000000000:0\r\n";
+    const GOOD_RANGE: &str =
+        "B9BC1D7D24711256C2C5EB4543B1C26DAC4:271\r\n00000000000000000000000000000000000:0\r\n";
 
     #[test]
     fn a_malformed_answer_leaves_the_run_unfinished_and_keeps_what_was_found() {

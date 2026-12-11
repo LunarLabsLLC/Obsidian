@@ -75,12 +75,9 @@ mod tests {
     fn a_lookup_carries_no_header_that_says_anything_about_this_computer() {
         let headers = headers_seen(breach_http);
         let names: Vec<&str> = headers.iter().map(|(name, _)| name.as_str()).collect();
-        assert_eq!(names, ["accept-encoding", "host", "user-agent"]);
+        assert_eq!(names, ["accept", "host", "user-agent"]);
         for (name, value) in &headers {
-            assert!(
-                !value.contains(std::env::consts::OS),
-                "{name} says {value}"
-            );
+            assert!(!value.contains(std::env::consts::OS), "{name} says {value}");
         }
         assert_eq!(
             headers
