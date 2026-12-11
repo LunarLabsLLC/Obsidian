@@ -642,8 +642,8 @@ for (const name of browsers) {
     });
 
     test("a pick that fills nothing leaves a notice above the list, the row as it was and copying at hand", async () => {
-      const page = await driver.open(url("bank.example", `/frame?src=${encodeURIComponent(url("bank.example", "/login"))}`));
-      const child = await page.frame(`bank.example:${server.port}/login`);
+      const page = await driver.open(url("bank.example", `/frame?src=${encodeURIComponent(url("evil.test", "/login"))}`));
+      const child = await page.frame(`evil.test:${server.port}/login`);
       await child.waitForSelector("#u");
       const popup = await popupOn(page);
       const row = `[...document.querySelectorAll(".popup-row")].find((el) => el.querySelector(".row__title").textContent === ${JSON.stringify(BANK.title)}).querySelector(".row")`;
