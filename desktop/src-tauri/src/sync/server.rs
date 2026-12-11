@@ -368,6 +368,10 @@ pub mod tests {
 
     pub fn server_with(extra: &[(&str, &str)]) -> Option<Server> {
         let Some(binary) = std::env::var_os("OBSIDIAN_TEST_SERVER_BIN") else {
+            assert!(
+                std::env::var_os("CI_ID").is_none(),
+                "OBSIDIAN_TEST_SERVER_BIN is not set; the server round trips would skip in CI"
+            );
             eprintln!("OBSIDIAN_TEST_SERVER_BIN is not set; the server round trip is not run");
             return None;
         };
