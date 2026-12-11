@@ -2,6 +2,7 @@ mod bitwarden;
 pub(crate) mod bounded;
 mod dashlane;
 mod lenient;
+mod onepux;
 mod proton_authenticator;
 mod proton_pass;
 mod table;
@@ -37,7 +38,10 @@ pub fn parse(file: &[u8], password: Option<&[u8]>) -> Result<Import, ImportError
     }
     if file.starts_with(ZIP_MAGIC) {
         return match proton_pass::parse_zip(file) {
-            Err(ImportError::UnknownFormat) => dashlane::parse_zip(file),
+            Err(ImportError::UnknownFormat) => match onepux::parse_zip(file) {
+                Err(ImportError::UnknownFormat) => dashlane::parse_zip(file),
+                parsed => parsed,
+            },
             parsed => parsed,
         };
     }
