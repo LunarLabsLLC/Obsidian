@@ -1,6 +1,7 @@
 use std::net::SocketAddr;
 use std::path::PathBuf;
 
+pub use obsidian_sync::BreachSource;
 use obsidian_sync::validate_server_url;
 
 use crate::api::client_ip::TrustedProxies;
@@ -16,13 +17,6 @@ pub const TWO_STEP_MINIMUM_VAR: &str = "OBSIDIAN_TWO_STEP_MINIMUM";
 pub enum SignupMode {
     Open,
     Closed,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum BreachSource {
-    HaveIBeenPwned,
-    Mirror(String),
-    Off,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -130,14 +124,9 @@ fn breach_source(
     let Some(value) = var(BREACH_SOURCE_VAR) else {
         return Ok(None);
     };
-    match value.as_str() {
-        "hibp" => Ok(Some(BreachSource::HaveIBeenPwned)),
-        "off" => Ok(Some(BreachSource::Off)),
-        mirror if validate_server_url(mirror).is_ok() => Ok(Some(BreachSource::Mirror(
-            mirror.trim_end_matches('/').to_owned(),
-        ))),
-        _ => Err(ConfigError::Invalid(BREACH_SOURCE_VAR)),
-    }
+    BreachSource::parse(&value)
+        .map(Some)
+        .map_err(|_| ConfigError::Invalid(BREACH_SOURCE_VAR))
 }
 
 fn smtp(var: &impl Fn(&str) -> Option<String>) -> Result<Option<SmtpConfig>, ConfigError> {

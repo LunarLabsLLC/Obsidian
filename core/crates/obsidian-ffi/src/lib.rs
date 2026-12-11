@@ -16,8 +16,8 @@ pub use model::{
 };
 pub use store::{
     BreachFindingView, BreachHeader, BreachRequestView, ObsidianStore, PairingOffer, PairingScan,
-    SecurityCheck, SecurityEntryView, SecurityFindingView, SecurityReportView, SyncMethod,
-    SyncRequest, SyncResponse, SyncServerInfo, SyncSignupMode, SyncStatus, SyncTransport,
-    SyncTransportError, VaultSyncStatus, inspect_backup, pairing_accept, pairing_offer,
-    password_strength, sync_server_info,
+    SecurityCheck, SecurityEntryView, SecurityFindingView, SecurityReportView, SyncBreachSource,
+    SyncMethod, SyncRequest, SyncResponse, SyncServerInfo, SyncSignupMode, SyncStatus,
+    SyncTransport, SyncTransportError, VaultSyncStatus, inspect_backup, pairing_accept,
+    pairing_offer, password_strength, sync_server_info,
 };
