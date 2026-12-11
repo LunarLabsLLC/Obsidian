@@ -6,14 +6,16 @@ import { bestLoginFields, fieldsAround, isLoginField, type LoginFields, setValue
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 const MENU_WIDTH = 320;
+const MARKER = 28;
+const MARKER_INSET = 6;
 const PROMPT_HEIGHT = 400;
 const REFUSED =
   "Obsidian is not showing its menu because this page could hide or alter it. To fill, use the Obsidian button in your browser toolbar.";
 const STYLE = `
 :host { all: initial !important; display: contents !important; }
-button { position: fixed; z-index: 2147483647; display: grid; place-items: center; box-sizing: border-box; width: 28px; height: 28px; margin: 0; padding: 0; border: 1px solid #c9c4b8; border-radius: 6px; background: #0d0e10; color: #edece8; cursor: pointer; }
+button { position: fixed; top: 0; left: 0; z-index: 2147483647; display: grid; place-items: center; box-sizing: border-box; width: ${MARKER}px; height: ${MARKER}px; margin: 0; padding: 0; border: 1px solid #c9c4b8; border-radius: 6px; background: #0d0e10; color: #edece8; cursor: pointer; }
 button:focus-visible { outline: 2px solid #1d4ed8; outline-offset: 2px; }
-p { position: fixed; z-index: 2147483647; box-sizing: border-box; max-width: 320px; margin: 0; padding: 8px 12px; border: 1px solid #c9c4b8; border-radius: 6px; background: #0d0e10; color: #edece8; font: 500 12px/16px system-ui, sans-serif; text-align: start; pointer-events: none; }
+p { position: fixed; top: 0; left: 0; z-index: 2147483647; box-sizing: border-box; max-width: 320px; margin: 0; padding: 8px 12px; border: 1px solid #c9c4b8; border-radius: 6px; background: #0d0e10; color: #edece8; font: 500 12px/16px system-ui, sans-serif; text-align: start; pointer-events: none; }
 :host(:popover-open) { all: initial !important; display: block !important; position: fixed !important; top: 0 !important; left: 0 !important; width: 0 !important; height: 0 !important; margin: 0 !important; padding: 0 !important; border: 0 !important; overflow: visible !important; background: transparent !important; }
 iframe { position: fixed; z-index: 2147483647; display: block; width: ${MENU_WIDTH}px; height: 0; margin: 0; padding: 0; border: 0; border-radius: 8px; box-shadow: 0 8px 24px rgb(0 0 0 / 0.5); color-scheme: normal; background: transparent; }
 `;
@@ -178,15 +180,22 @@ let expected: {
   text: string | null;
 } | null = null;
 
+function drawAt(element: HTMLElement, drawn: DOMRect, button: DOMRect, left: number, top: number): void {
+  const moved = (current: string, by: number, size: number) => `${(Number.parseFloat(current) || 0) + by / (size / MARKER || 1)}px`;
+  element.style.left = moved(element.style.left, left - drawn.left, button.width);
+  element.style.top = moved(element.style.top, top - drawn.top, button.height);
+}
+
 function placeMarker(): void {
   if (!marker) return;
   const rect = marker.field.getBoundingClientRect();
-  marker.button.style.top = `${rect.top + Math.max(0, (rect.height - 28) / 2)}px`;
-  marker.button.style.left = `${rect.right - 34}px`;
+  const drawn = marker.button.getBoundingClientRect();
+  const left = rect.right - (drawn.width * (MARKER + MARKER_INSET)) / MARKER;
+  drawAt(marker.button, drawn, drawn, left, rect.top + Math.max(0, (rect.height - drawn.height) / 2));
 }
 
-function menuLeft(rect: DOMRect): string {
-  return `${Math.max(8, Math.min(rect.left, innerWidth - MENU_WIDTH - 8))}px`;
+function menuLeft(rect: DOMRect): number {
+  return Math.max(8, Math.min(rect.left, innerWidth - MENU_WIDTH - 8));
 }
 
 function hideNote(): void {
@@ -198,8 +207,8 @@ function hideNote(): void {
 function placeNote(): void {
   if (!note || !marker) return;
   const rect = marker.field.getBoundingClientRect();
-  note.style.top = `${menuTop(rect, note.getBoundingClientRect().height, innerHeight)}px`;
-  note.style.left = menuLeft(rect);
+  const drawn = note.getBoundingClientRect();
+  drawAt(note, drawn, marker.button.getBoundingClientRect(), menuLeft(rect), menuTop(rect, drawn.height, innerHeight));
 }
 
 function showNote(target: HTMLInputElement): void {
@@ -224,7 +233,7 @@ function placeMenu(): void {
   if (!menu) return;
   const rect = menu.field.getBoundingClientRect();
   menu.iframe.style.top = `${menuTop(rect, menu.iframe.getBoundingClientRect().height, innerHeight)}px`;
-  menu.iframe.style.left = menuLeft(rect);
+  menu.iframe.style.left = `${menuLeft(rect)}px`;
   trackMenu();
 }
 
