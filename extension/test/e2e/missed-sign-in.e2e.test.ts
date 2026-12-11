@@ -8,7 +8,7 @@ const browsers = (process.env.BROWSERS ?? "chromium,firefox").split(",") as ("ch
 const dist = join(import.meta.dir, "../../dist");
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 const MISSED =
-  "Obsidian made no offer to save the password entered here. It offers only a password that was hidden both while you typed or pasted it and when you signed in. On some pages it also needs Enter in the password field, not a click on the sign-in button.";
+  "Obsidian made no offer to save the password entered here. It offers only a password that was hidden both while you typed or pasted it and when you signed in.";
 
 const doc = (body: string) =>
   new Response(
