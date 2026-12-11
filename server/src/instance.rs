@@ -31,11 +31,7 @@ fn setting(variable: &str, value: Option<String>) -> InstanceSetting {
 }
 
 fn breach_source(pinned: Option<&BreachSource>) -> Option<String> {
-    pinned.map(|source| match source {
-        BreachSource::HaveIBeenPwned => "hibp".to_owned(),
-        BreachSource::Off => "off".to_owned(),
-        BreachSource::Mirror(address) => address.clone(),
-    })
+    pinned.map(|source| source.as_str().to_owned())
 }
 
 fn two_step_minimum(pinned: Option<TwoStepMinimum>) -> Option<String> {

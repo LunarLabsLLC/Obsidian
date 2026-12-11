@@ -907,6 +907,8 @@ def rebuild_api_message(kind, fields):
             "receipt_key": unhex(fields["receipt_key_hex"]),
             "signup_mode": fields["signup_mode"],
         }
+        if fields.get("breach_source"):
+            obj["breach_source"] = fields["breach_source"]
         if fields.get("pairing_commit_reveal"):
             obj["pairing_commit_reveal"] = True
         return encode(obj)

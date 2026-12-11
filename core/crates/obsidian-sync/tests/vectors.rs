@@ -7,13 +7,14 @@ use obsidian_crypto::{
     SignatureAlgorithm, SigningKey, SymmetricKey, VerifyingKey, sha256,
 };
 use obsidian_sync::{
-    AccountCreateRequest, AccountCreateResponse, CommitWriteRequest, CommitWriteResponse,
-    CommitsReadResponse, EpochBlobResponse, EpochVault, EpochWriteRequest, HeadRef, HeadsResponse,
-    HttpMethod, JTI_LEN, MAX_INVITE_LEN, MailboxCreateRequest, MailboxCreateResponse, MailboxKind,
-    MailboxReadResponse, PAIRING_BLOB_INFO, PAIRING_OFFLINE_SERVER, PAIRING_TRANSCRIPT_LABEL,
-    PROOF_CLOCK_WINDOW_SECS, PairingPayload, PairingQr, RECOVERY_PROOF_LABEL, REQUEST_PROOF_LABEL,
-    ReceiptVault, RecoveryProof, RegistryAppendRequest, RegistryAppendResponse, RegistryResponse,
-    RequestProof, SealedPairingPayload, ServerInfo, ServerLimits, ServerReceipt, SignupMode,
+    AccountCreateRequest, AccountCreateResponse, BreachSource, CommitWriteRequest,
+    CommitWriteResponse, CommitsReadResponse, EpochBlobResponse, EpochVault, EpochWriteRequest,
+    HeadRef, HeadsResponse, HttpMethod, JTI_LEN, MAX_INVITE_LEN, MailboxCreateRequest,
+    MailboxCreateResponse, MailboxKind, MailboxReadResponse, PAIRING_BLOB_INFO,
+    PAIRING_OFFLINE_SERVER, PAIRING_TRANSCRIPT_LABEL, PROOF_CLOCK_WINDOW_SECS, PairingPayload,
+    PairingQr, RECOVERY_PROOF_LABEL, REQUEST_PROOF_LABEL, ReceiptVault, RecoveryProof,
+    RegistryAppendRequest, RegistryAppendResponse, RegistryResponse, RequestProof,
+    SealedPairingPayload, ServerInfo, ServerLimits, ServerReceipt, SignupMode,
     SnapshotPageResponse, SyncError, SyncErrorBody, SyncErrorCode, UploadChunkRequest,
     UploadCreateResponse, VaultHead, VaultPin, WIRE_VERSION, WireRecord, WireRecordState, cbor,
     pairing_aad, pairing_transcript_hash, pairing_verification_code,
@@ -1444,6 +1445,7 @@ fn render_api() -> Value {
         signup_mode: SignupMode::Invite,
         receipt_key: receipt_key.verifying_key(),
         limits,
+        breach_source: None,
     };
     let server_info_open = ServerInfo {
         versions: vec![1, 2],
@@ -1451,6 +1453,9 @@ fn render_api() -> Value {
         signup_mode: SignupMode::Open,
         receipt_key: receipt_key.verifying_key(),
         limits,
+        breach_source: Some(BreachSource::Mirror(
+            "https://breach.example.com".to_owned(),
+        )),
     };
     let account_create = AccountCreateRequest {
         entries: vec![entry_bytes.clone()],
@@ -1635,6 +1640,7 @@ fn render_api() -> Value {
                 "v": 1,
                 "versions": [1, 2],
                 "signup_mode": "open",
+                "breach_source": "https://breach.example.com",
                 "pairing_commit_reveal": true,
                 "receipt_key_hex": hex::encode(receipt_key.verifying_key().to_bytes()),
                 "limits": limits_json,
