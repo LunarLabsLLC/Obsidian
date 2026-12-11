@@ -37,6 +37,7 @@ async function act(request: FrameRequest): Promise<void> {
 const dismiss = () => ask({ kind: "prompt:dismiss", token });
 const openPopup = () => ask({ kind: "frame:open-popup" });
 let savedTitle = "";
+let savedUsername = "";
 let countdown: ReturnType<typeof setInterval> | undefined;
 let shown: PromptView["state"] | undefined;
 let unlockedWhileAway = false;
@@ -77,6 +78,19 @@ function secretRow(text: string, value: string): HTMLElement {
 
 const plainRow = (text: string, value: string) =>
   h("div", { class: "field-row" }, h("dt", { class: "field-row__label", text }), h("dd", { class: "field-row__value ident", text: value }));
+
+const loginRow = (title: string, username: string | null) =>
+  h(
+    "div",
+    { class: "row row--two" },
+    tile(title),
+    h(
+      "span",
+      { class: "row__body" },
+      h("span", { class: "row__title", text: title }),
+      h("span", { class: "row__sub ident", text: username ?? "" }),
+    ),
+  );
 
 const actions = (primary: HTMLElement | null, secondary = "Not now") =>
   h("div", { class: "inpage__actions" }, h("button", { type: "button", class: "btn", text: secondary, onclick: dismiss }), primary);
@@ -120,6 +134,7 @@ function saveBody(view: PromptView): HTMLElement {
       onsubmit: async (event: SubmitEvent) => {
         event.preventDefault();
         savedTitle = name.value.trim() || view.host;
+        savedUsername = username.value;
         await act({ kind: "prompt:save", token, title: savedTitle, username: username.value, vault: vault?.id ?? "" });
       },
     },
@@ -214,18 +229,7 @@ function updateBody(view: PromptView): HTMLElement {
         view.choices.length ? DIFFERENT_FROM_EACH_LOGIN : " is different from the saved one.",
       ),
       picker,
-      view.item &&
-        h(
-          "div",
-          { class: "row row--two" },
-          tile(view.item.title),
-          h(
-            "span",
-            { class: "row__body" },
-            h("span", { class: "row__title", text: view.item.title }),
-            h("span", { class: "row__sub ident", text: view.item.username ?? "" }),
-          ),
-        ),
+      view.item && loginRow(view.item.title, view.item.username),
       h(
         "p",
         { class: "t-label" },
@@ -246,6 +250,7 @@ function updateBody(view: PromptView): HTMLElement {
 }
 
 function savedBody(view: PromptView): HTMLElement {
+  const stored = view.state === "updated" ? view.item : savedTitle ? { title: savedTitle, username: savedUsername } : null;
   const text =
     view.state === "updated"
       ? ["Password updated in ", h("strong", { text: view.item?.title ?? view.host }), "."]
@@ -257,6 +262,7 @@ function savedBody(view: PromptView): HTMLElement {
       "div",
       { class: "inpage__body" },
       h("p", { role: "status" }, text),
+      stored && loginRow(stored.title, stored.username),
       view.canOpen &&
         h(
           "p",
@@ -281,6 +287,7 @@ function knownBody(view: PromptView): HTMLElement {
       "div",
       { class: "inpage__body", role: "status" },
       h("p", null, h("strong", { text: view.item?.title ?? view.host }), " is already saved with this password. Nothing was changed."),
+      view.item && loginRow(view.item.title, view.item.username),
     ),
     actions(null, "Close"),
   );

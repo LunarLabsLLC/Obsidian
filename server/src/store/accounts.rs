@@ -135,3 +135,16 @@ pub async fn recovery_slot<'e>(
             .await?;
     Ok(row.map(|(slot,)| slot))
 }
+
+pub async fn set_email<'e>(
+    db: impl Executor<'e, Database = Any>,
+    id: AccountId,
+    email: Option<&str>,
+) -> Result<bool, sqlx::Error> {
+    sqlx::query("UPDATE accounts SET email = $1 WHERE id = $2")
+        .bind(email.map(str::to_owned))
+        .bind(id.0.to_vec())
+        .execute(db)
+        .await
+        .map(|done| done.rows_affected() == 1)
+}
