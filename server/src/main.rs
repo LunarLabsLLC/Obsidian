@@ -81,6 +81,7 @@ async fn run(config: &Config) -> Result<(), Box<dyn std::error::Error>> {
                 std::time::Instant::now(),
             );
             let now = obsidian_server::state::now_secs();
+            let _writing = sweeper.writing().await;
             for (name, swept) in [
                 (
                     "pending_auth",

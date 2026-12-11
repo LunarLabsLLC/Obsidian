@@ -192,7 +192,7 @@ pub async fn snapshot(
     let page = page_token(query.as_deref())?;
     if !state
         .snapshot_limiter
-        .allow(&state.db, principal.account.to_vec())
+        .allow_for(&state, principal.account.to_vec())
         .await?
     {
         return Err(SyncFailure::rate_limited());
@@ -254,7 +254,7 @@ pub async fn write(
     let vault = vault_id(&vault)?;
     let mut limiter_key = principal.account.to_vec();
     limiter_key.extend_from_slice(&principal.device);
-    if !state.commit_limiter.allow(&state.db, limiter_key).await? {
+    if !state.commit_limiter.allow_for(&state, limiter_key).await? {
         return Err(SyncFailure::rate_limited());
     }
     let request = CommitWriteRequest::from_cbor(&body)?;

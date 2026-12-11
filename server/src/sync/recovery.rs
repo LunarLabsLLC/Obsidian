@@ -101,10 +101,7 @@ async fn proven(
         .map_err(|_| SyncFailure::proof())?;
     if !state
         .recovery_source_limiter
-        .allow(
-            &state.db,
-            [b"recovery".as_slice(), &source_key(ip)].concat(),
-        )
+        .allow_for(state, [b"recovery".as_slice(), &source_key(ip)].concat())
         .await?
     {
         return Err(SyncFailure::rate_limited());
@@ -130,14 +127,17 @@ async fn proven(
             Rejected::OverQuota | Rejected::Crowded => SyncFailure::rate_limited(),
             Rejected::Full => SyncFailure::busy(),
         })?;
-    let fresh = pending::remember_proof(
-        &state.db,
-        request.account,
-        RECOVERY_REPLAY_DEVICE,
-        proof.jti(),
-        now_secs().saturating_add(REPLAY_TTL_SECS),
-    )
-    .await?;
+    let fresh = {
+        let _writing = state.writing().await;
+        pending::remember_proof(
+            &state.db,
+            request.account,
+            RECOVERY_REPLAY_DEVICE,
+            proof.jti(),
+            now_secs().saturating_add(REPLAY_TTL_SECS),
+        )
+        .await?
+    };
     if !fresh {
         return Err(SyncFailure::proof());
     }
@@ -159,7 +159,7 @@ pub async fn start(
         proven(&state, ip, &method, "/v1/recovery/claims", &headers, &body).await?;
     if !state
         .pairing_limiter
-        .allow(&state.db, [b"recovery".as_slice(), &account].concat())
+        .allow_for(&state, [b"recovery".as_slice(), &account].concat())
         .await?
     {
         return Err(SyncFailure::rate_limited());

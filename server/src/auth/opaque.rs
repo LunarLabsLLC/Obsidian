@@ -51,7 +51,7 @@ pub async fn register_start(
     }
     if !state
         .signup_limiter
-        .allow(&state.db, limiter_key(b"signup", &[], ip))
+        .allow_for(&state, limiter_key(b"signup", &[], ip))
         .await?
     {
         return Err(ApiError::RateLimited);
@@ -166,11 +166,11 @@ pub async fn login_start(
     let account = AccountId(body.account.into_array());
     if !state
         .login_source_limiter
-        .allow(&state.db, source_key(ip))
+        .allow_for(&state, source_key(ip))
         .await?
         || !state
             .login_limiter
-            .allow(&state.db, limiter_key(b"login", &account.0, ip))
+            .allow_for(&state, limiter_key(b"login", &account.0, ip))
             .await?
     {
         return Err(ApiError::RateLimited);
@@ -396,7 +396,11 @@ pub fn record_abandoned_logins(state: &AppState, now: Instant) {
     tokio::spawn(async move {
         let mut abandoned = Vec::new();
         for login in expired {
-            match pending::take(&state.db, pending::LOGIN, &login.login, 0).await {
+            let claimed = {
+                let _writing = state.writing().await;
+                pending::take(&state.db, pending::LOGIN, &login.login, 0).await
+            };
+            match claimed {
                 Ok(Some(_)) => abandoned.push(login.account),
                 Ok(None) => {}
                 Err(error) => {

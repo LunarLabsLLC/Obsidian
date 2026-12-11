@@ -6,7 +6,7 @@ use obsidian_account::{AccountId, LOGIN_ID_LEN, OpaqueServer, SessionKey};
 use obsidian_crypto::SigningKey;
 use obsidian_sync::{JTI_LEN, PROOF_CLOCK_WINDOW_SECS};
 use sqlx::AnyPool;
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, MutexGuard};
 
 use crate::api::client_ip::TrustedProxies;
 use crate::api::wire::DEVICE_ID_LEN;
@@ -91,6 +91,7 @@ pub struct Inner {
     pub snapshot_limiter: RateLimit,
     pub receipt_key: SigningKey,
     pub ledger: Mutex<()>,
+    pub writes: Option<Mutex<()>>,
     pub registry_cache: RegistryCache,
     pub blobs: Blobs,
     pub max_attachment_bytes: u64,
@@ -200,6 +201,9 @@ impl AppState {
             ),
             receipt_key,
             ledger: Mutex::new(()),
+            writes: (store::Dialect::from_url(&config.database_url)
+                == Some(store::Dialect::Sqlite))
+            .then(|| Mutex::new(())),
             registry_cache: RegistryCache::new(),
             blobs,
             max_attachment_bytes: config.max_attachment_bytes,
@@ -208,6 +212,22 @@ impl AppState {
             pinned_breach_source: config.pinned_breach_source.clone(),
             pinned_two_step_minimum: config.pinned_two_step_minimum,
         })))
+    }
+}
+
+impl Inner {
+    pub async fn writing(&self) -> Option<MutexGuard<'_, ()>> {
+        match &self.writes {
+            Some(writes) => Some(writes.lock().await),
+            None => None,
+        }
+    }
+}
+
+impl RateLimit {
+    pub async fn allow_for(&self, state: &AppState, key: Vec<u8>) -> Result<bool, sqlx::Error> {
+        let _writing = state.writing().await;
+        self.allow(&state.db, key).await
     }
 }
 

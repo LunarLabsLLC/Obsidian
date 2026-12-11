@@ -153,12 +153,17 @@ async fn put(
         .sealer
         .seal(kind.as_bytes(), payload)
         .map_err(|_| ApiError::Internal)?;
+    let _writing = state.writing().await;
     pending::put(&state.db, kind, id, sealed, now_secs().saturating_add(ttl)).await?;
     Ok(())
 }
 
 async fn take(state: &AppState, kind: &str, id: &[u8]) -> Result<Option<Plaintext>, ApiError> {
-    let Some(sealed) = pending::take(&state.db, kind, id, now_secs()).await? else {
+    let taken = {
+        let _writing = state.writing().await;
+        pending::take(&state.db, kind, id, now_secs()).await?
+    };
+    let Some(sealed) = taken else {
         return Ok(None);
     };
     state

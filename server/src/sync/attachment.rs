@@ -41,7 +41,7 @@ async fn admit(
     }
     if !state
         .attachment_limiter
-        .allow(&state.db, principal.account.to_vec())
+        .allow_for(state, principal.account.to_vec())
         .await?
     {
         return Err(SyncFailure::rate_limited());

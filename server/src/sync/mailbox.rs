@@ -106,7 +106,7 @@ pub async fn post_reveal(
 ) -> Result<Response, SyncFailure> {
     if !state
         .mailbox_limiter
-        .allow(&state.db, ip.to_string().into_bytes())
+        .allow_for(&state, ip.to_string().into_bytes())
         .await?
     {
         return Err(SyncFailure::rate_limited());
@@ -167,7 +167,7 @@ pub async fn read(
 ) -> Result<Response, SyncFailure> {
     if !state
         .mailbox_limiter
-        .allow(&state.db, ip.to_string().into_bytes())
+        .allow_for(&state, ip.to_string().into_bytes())
         .await?
     {
         return Err(SyncFailure::rate_limited());

@@ -129,6 +129,7 @@ where
         Err(Rejected::OverQuota | Rejected::Crowded) => return Err(ProofRejected::RateLimited),
         Err(Rejected::Full) => return Err(ProofRejected::Busy),
     }
+    let _writing = state.writing().await;
     let fresh = pending::remember_proof(
         &state.db,
         account,
