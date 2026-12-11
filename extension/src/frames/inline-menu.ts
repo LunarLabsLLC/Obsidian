@@ -169,7 +169,9 @@ async function render(): Promise<void> {
 }
 
 window.addEventListener("keydown", (event) => {
-  if (event.key === "Escape") void close(true);
+  if (event.key !== "Escape") return;
+  event.preventDefault();
+  void close(true);
 });
 reportHeight(token);
 void render();

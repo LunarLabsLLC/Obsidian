@@ -14,6 +14,7 @@ const STYLE = `
 button { position: fixed; z-index: 2147483647; display: grid; place-items: center; box-sizing: border-box; width: 28px; height: 28px; margin: 0; padding: 0; border: 1px solid #c9c4b8; border-radius: 6px; background: #0d0e10; color: #edece8; cursor: pointer; }
 button:focus-visible { outline: 2px solid #1d4ed8; outline-offset: 2px; }
 p { position: fixed; z-index: 2147483647; box-sizing: border-box; max-width: 320px; margin: 0; padding: 8px 12px; border: 1px solid #c9c4b8; border-radius: 6px; background: #0d0e10; color: #edece8; font: 500 12px/16px system-ui, sans-serif; text-align: start; pointer-events: none; }
+:host(:popover-open) { all: initial !important; display: block !important; position: fixed !important; top: 0 !important; left: 0 !important; width: 0 !important; height: 0 !important; margin: 0 !important; padding: 0 !important; border: 0 !important; overflow: visible !important; background: transparent !important; }
 iframe { position: fixed; z-index: 2147483647; display: block; width: ${MENU_WIDTH}px; height: 0; margin: 0; padding: 0; border: 0; border-radius: 8px; box-shadow: 0 8px 24px rgb(0 0 0 / 0.5); color-scheme: normal; background: transparent; }
 `;
 
@@ -77,13 +78,24 @@ function shadowOf(element: Element): ShadowRoot | null {
   return chrome.dom?.openOrClosedShadowRoot?.(element) ?? element.shadowRoot;
 }
 
-function topLayerIn(root: Document | ShadowRoot): boolean {
-  if (root.querySelector(TOP_LAYER)) return true;
+function topLayerIn(root: Document | ShadowRoot, allowed: Element[]): boolean {
+  for (const element of root.querySelectorAll(TOP_LAYER)) if (!allowed.includes(element)) return true;
   for (const element of root.querySelectorAll("*")) {
     const inner = shadowOf(element);
-    if (inner && topLayerIn(inner)) return true;
+    if (inner && topLayerIn(inner, allowed)) return true;
   }
   return false;
+}
+
+function modalDialogOf(field: Element): HTMLDialogElement | null {
+  const dialog = field.closest("dialog");
+  return dialog instanceof HTMLDialogElement && dialog.matches(":modal") ? dialog : null;
+}
+
+function dialogChain(dialog: HTMLDialogElement | null): HTMLDialogElement[] {
+  const chain: HTMLDialogElement[] = [];
+  for (let next = dialog; next; next = next.parentElement?.closest("dialog") ?? null) chain.push(next);
+  return chain;
 }
 
 function pseudoContent(pseudo: string, element: Element = document.documentElement): boolean {
@@ -94,19 +106,21 @@ function concealed(element: Element): boolean {
   return concealedStyle(getComputedStyle(element));
 }
 
-function hiddenByPage(host: HTMLElement, iframe: HTMLIFrameElement): boolean {
-  if (document.fullscreenElement || host.parentNode !== document.documentElement) return true;
+function hiddenByPage(host: HTMLElement, iframe: HTMLIFrameElement, dialog: HTMLDialogElement | null = null): boolean {
+  const chain = dialogChain(dialog);
+  if (document.fullscreenElement || host.parentNode !== (dialog ?? document.documentElement)) return true;
+  if (chain.some((element) => !element.isConnected || !element.matches(":modal"))) return true;
   const own = [host, prompt?.element, menu?.element];
   for (let next = host.nextElementSibling; next; next = next.nextElementSibling) if (!own.includes(next as HTMLElement)) return true;
   for (const element of own) if (element && (pseudoContent("::before", element) || pseudoContent("::after", element))) return true;
+  for (let next = host.parentElement; next; next = next.parentElement) if (concealed(next)) return true;
   return (
-    concealed(document.documentElement) ||
     concealed(host) ||
     concealed(iframe) ||
     pseudoContent("::before") ||
     pseudoContent("::after") ||
     viewTransitionActive() ||
-    topLayerIn(document)
+    topLayerIn(document, [host, ...chain])
   );
 }
 
@@ -118,6 +132,7 @@ let menu: {
   element: HTMLElement;
   iframe: HTMLIFrameElement;
   field: HTMLInputElement;
+  dialog: HTMLDialogElement | null;
   token: string;
   watch: ReturnType<typeof setInterval>;
   settle: Settle;
@@ -212,8 +227,19 @@ async function openMenu(target: HTMLInputElement): Promise<void> {
   const iframe = frame("inline-menu.html", token, "Obsidian autofill menu");
   iframe.style.maxHeight = "calc(100vh - 8px)";
   root.append(iframe);
-  document.documentElement.append(element);
-  if (hiddenByPage(element, iframe)) {
+  const dialog = modalDialogOf(target);
+  if (dialog) {
+    element.setAttribute("popover", "manual");
+    dialog.append(element);
+    try {
+      element.showPopover();
+    } catch {
+      element.remove();
+      showNote(target);
+      return;
+    }
+  } else document.documentElement.append(element);
+  if (hiddenByPage(element, iframe, dialog)) {
     element.remove();
     showNote(target);
     return;
@@ -222,11 +248,11 @@ async function openMenu(target: HTMLInputElement): Promise<void> {
   const watch = setInterval(() => {
     if (menu?.element !== element) return;
     trackMenu();
-    if (!hiddenByPage(element, iframe)) return;
+    if (!hiddenByPage(element, iframe, dialog)) return;
     closeMenu(false);
-    showNote(target);
+    if (visible(target)) showNote(target);
   }, 100);
-  menu = { element, iframe, field: target, token, watch, settle: new Settle(performance.now()) };
+  menu = { element, iframe, field: target, dialog, token, watch, settle: new Settle(performance.now()) };
   marker?.button.setAttribute("aria-expanded", "true");
   placeMenu();
 }
@@ -276,7 +302,9 @@ function onKeydown(event: KeyboardEvent): void {
     else void openMenu(field);
   } else if (event.key === "Escape") {
     hideNote();
-    if (menu) closeMenu(false);
+    if (!menu) return;
+    if (menu.dialog) event.preventDefault();
+    closeMenu(false);
   }
 }
 
@@ -285,7 +313,7 @@ function fill(message: Extract<TabMessage, { kind: "fill" }>): boolean {
   trackMenu();
   if (message.fromMenu) {
     const target = menu?.field;
-    const hidden = Boolean(menu && hiddenByPage(menu.element, menu.iframe));
+    const hidden = Boolean(menu && hiddenByPage(menu.element, menu.iframe, menu.dialog));
     if (
       !menu?.settle.settled(performance.now()) ||
       !insideViewport(menu.iframe.getBoundingClientRect(), innerWidth, innerHeight) ||
