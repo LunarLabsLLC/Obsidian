@@ -30,9 +30,10 @@
 .sc-cat:hover { background: var(--color-bg-hover); color: var(--color-text-primary); }
 .sc-cat[aria-current="true"] { background: var(--color-bg-selected); color: var(--color-text-primary); font-weight: var(--font-weight-medium); }
 .sc-cat:focus-visible { outline-offset: -2px; }
-.sc-cat__label { flex: 1; min-width: 0; }
+.sc-cat__label { flex: 1; min-width: 0; white-space: nowrap; }
 .sc-cat > .icon { flex: none; }
 .sc-cat__state { flex: none; color: var(--color-text-secondary); font: var(--type-body-sm); font-weight: var(--font-weight-regular); }
+.sc-cat__state--warning { display: inline-flex; color: var(--color-status-warning-fg); }
 
 .sc__pane { display: flex; flex-direction: column; gap: var(--space-12); min-width: 0; max-width: 760px; }
 .sc__pane > :is(h1, h2) { font: var(--type-title); }

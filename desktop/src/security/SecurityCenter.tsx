@@ -138,6 +138,7 @@ export function SecurityCenter({
   const [plan, setPlan] = useState<BreachPlan | null>(null);
   const [answer, setAnswer] = useState<Answer>('pending');
   const [run, setRun] = useState<Run>(null);
+  const [busy, setBusy] = useState(false);
   const [last, setLast] = useState<{ handle: number; check: SecurityCheck; title: string; label: string } | null>(null);
   const root = useRef<HTMLDivElement>(null);
 
@@ -180,19 +181,51 @@ export function SecurityCenter({
     requestAnimationFrame(focusPane);
   };
 
-  const check = async () => {
+  const check = async (consented = false) => {
+    if (!consented && answer !== 'on') return;
+    setBusy(true);
+    let fresh: BreachPlan;
+    try {
+      fresh = await api.breachPlan();
+      setPlan(fresh);
+    } catch (error) {
+      setBusy(false);
+      if (errorCode(error) === 'locked') return onLock();
+      setRun({ state: 'blocked' });
+      announce('Breach check stopped. Nothing was sent.');
+      requestAnimationFrame(focusPane);
+      return;
+    }
+    setBusy(false);
+    if (fresh.unknown) {
+      setRun({ state: 'blocked' });
+      announce('Breach check stopped. Nothing was sent.');
+      requestAnimationFrame(focusPane);
+      return;
+    }
+    if (serverOff(fresh)) {
+      setRun(null);
+      setAnswer('pending');
+      announce('Nothing was sent. This server turns the breach check off for every account on it.');
+      requestAnimationFrame(focusPane);
+      return;
+    }
     setRun({ state: 'running' });
+    announce(`Breach check started. ${plural(fresh.lookups, 'lookup')} to make.`);
     requestAnimationFrame(focusPane);
     try {
-      const fresh = await api.breachPlan();
-      setPlan(fresh);
-      announce(`Breach check started. ${plural(fresh.lookups, 'lookup')} to make.`);
       const result = await api.breachCheck();
-      setPlan(await api.breachPlan());
+      const after = await api.breachPlan().catch(() => null);
+      if (after && !after.unknown) setPlan(after);
       if (!result.source) {
-        setRun(null);
-        setAnswer('pending');
-        announce('Nothing was sent. This server turns the breach check off for every account on it.');
+        if (result.pinned === 'off') {
+          setRun(null);
+          setAnswer('pending');
+          announce('Nothing was sent. This server turns the breach check off for every account on it.');
+        } else {
+          setRun({ state: 'blocked' });
+          announce('Breach check stopped. Nothing was sent.');
+        }
         requestAnimationFrame(focusPane);
         return;
       }
@@ -202,9 +235,12 @@ export function SecurityCenter({
         answered: result.answered,
         lookups: result.lookups
       });
+      const hidden = result.findings.filter(finding => finding.dismissed).length;
       announce(
         result.finished
-          ? `Breach check finished. ${plural(result.findings.filter(finding => !finding.dismissed).length, 'password')} found in the breach list.`
+          ? `Breach check finished. ${plural(result.findings.length - hidden, 'password')} found in the breach list${
+              hidden ? `, ${hidden} dismissed` : ''
+            }.`
           : `Breach check did not finish. ${result.answered} of ${plural(result.lookups, 'lookup')} answered.`
       );
       await load();
@@ -219,9 +255,31 @@ export function SecurityCenter({
     }
   };
 
+  const retry = async () => {
+    if (answer === 'on') return check();
+    setBusy(true);
+    const fresh = await api.breachPlan().catch(error => {
+      if (errorCode(error) === 'locked') onLock();
+      return null;
+    });
+    setBusy(false);
+    if (fresh) setPlan(fresh);
+    if (!fresh || fresh.unknown) {
+      setRun({ state: 'blocked' });
+      announce('Breach check stopped. Nothing was sent.');
+    } else if (serverOff(fresh)) {
+      setRun(null);
+      announce('Nothing was sent. This server turns the breach check off for every account on it.');
+    } else {
+      setRun(null);
+      announce('Nothing was sent. Choose whether to start the breach check.');
+    }
+    requestAnimationFrame(focusPane);
+  };
+
   const start = () => {
     setAnswer('on');
-    void check();
+    void check(true);
   };
 
   const turnOff = () => {
@@ -557,15 +615,19 @@ export function SecurityCenter({
                 <Icon name={entry.icon} />
                 <span className="sc-cat__label">{entry.label}</span>
                 {count(entry.id) > 0 && <span className="count">{count(entry.id)}</span>}
+                {entry.id === 'breached' && !off && !loading && checked > 0 && unrun && (
+                  <span className="sc-cat__state sc-cat__state--warning">
+                    <Icon name="status.warning" size={14} />
+                    <span className="sr-only">{unrun === 'did not run' ? 'Did not run' : 'Did not finish'}</span>
+                  </span>
+                )}
                 {entry.id === 'breached' &&
                   !off &&
                   !loading &&
                   checked > 0 &&
-                  (unrun || (answer === 'pending' && !unknownPolicy)) && (
-                    <span className="sc-cat__state">
-                      {unrun === 'did not run' ? 'Did not run' : unrun ? 'Did not finish' : 'Not run'}
-                    </span>
-                  )}
+                  !unrun &&
+                  answer === 'pending' &&
+                  !unknownPolicy && <span className="sc-cat__state">Not run</span>}
               </button>
             </li>
           ))}
@@ -577,13 +639,13 @@ export function SecurityCenter({
         </h2>
         {category.why && <p className="sc__why">{category.why}</p>}
         {cat === 'attention' && answer === 'pending' && !off && !unknownPolicy && !loading && checked > 0 && plan && (
-          <FirstRunNotice plan={plan} server={server} onStart={start} onLeaveOff={leaveOff} />
+          <FirstRunNotice plan={plan} server={server} busy={busy} onStart={start} onLeaveOff={leaveOff} />
         )}
         {cat === 'breached' &&
           !loading &&
           checked > 0 &&
           (answer === 'pending' && !off && !unknownPolicy ? (
-            plan && <FirstRunNotice plan={plan} server={server} onStart={start} onLeaveOff={leaveOff} />
+            plan && <FirstRunNotice plan={plan} server={server} busy={busy} onStart={start} onLeaveOff={leaveOff} />
           ) : (
             <BreachNote
               plan={plan}
@@ -592,7 +654,8 @@ export function SecurityCenter({
               run={run}
               covered={covered}
               kept={inCheck('breached').length > 0 || dismissed.some(finding => finding.check === 'breached')}
-              onRun={() => void check()}
+              busy={busy}
+              onRun={() => void retry()}
               onTurnOff={turnOff}
               onTurnOn={start}
             />

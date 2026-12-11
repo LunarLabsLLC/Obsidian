@@ -91,11 +91,13 @@ export function explainBreach(plan: BreachPlan | null, server: string | null) {
 export function FirstRunNotice({
   plan,
   server,
+  busy,
   onStart,
   onLeaveOff
 }: {
-  plan: BreachPlan | null;
+  plan: BreachPlan;
   server: string | null;
+  busy: boolean;
   onStart: () => void;
   onLeaveOff: () => void;
 }) {
@@ -112,15 +114,14 @@ export function FirstRunNotice({
       <div className="stack stack--8">
         <span>
           <strong>The breach check has not run yet.</strong> It compares your passwords with {list}. Only the first 5
-          characters of each password's SHA-1 hash leave this device, in{' '}
-          {plan ? plural(plan.lookups, 'lookup') : 'about one lookup for each different password'}. Nothing about your
-          passwords is sent until you choose here.
+          characters of each password's SHA-1 hash leave this device, in {plural(plan.lookups, 'lookup')}. Nothing about
+          your passwords is sent until you choose here.
         </span>
         <span className="cluster cluster--wrap">
-          <button type="button" className="btn btn--primary" onClick={onStart}>
+          <button type="button" className="btn btn--primary" disabled={busy} onClick={onStart}>
             Start checking
           </button>
-          <button type="button" className="btn" onClick={onLeaveOff}>
+          <button type="button" className="btn" disabled={busy} onClick={onLeaveOff}>
             Leave it off
           </button>
           <button type="button" className="btn btn--quiet" onClick={() => explainBreach(plan, server)}>
@@ -139,6 +140,7 @@ export function BreachNote({
   run,
   covered,
   kept,
+  busy,
   onRun,
   onTurnOff,
   onTurnOn
@@ -149,6 +151,7 @@ export function BreachNote({
   run: Run;
   covered: boolean;
   kept: boolean;
+  busy: boolean;
   onRun: () => void;
   onTurnOff: () => void;
   onTurnOn: () => void;
@@ -200,12 +203,12 @@ export function BreachNote({
           How it works
         </button>
         {on && !running && (
-          <button type="button" className="btn" onClick={onRun}>
+          <button type="button" className="btn" disabled={busy} onClick={onRun}>
             {failed || blocked ? 'Try again' : 'Check now'}
           </button>
         )}
         {!off && !running && !plan?.unknown && (
-          <button type="button" className="btn" onClick={on ? onTurnOff : onTurnOn}>
+          <button type="button" className="btn" disabled={busy} onClick={on ? onTurnOff : onTurnOn}>
             {on ? 'Turn off' : 'Turn on'}
           </button>
         )}

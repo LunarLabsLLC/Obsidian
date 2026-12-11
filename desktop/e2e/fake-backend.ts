@@ -113,10 +113,17 @@ export function installFakeBackend(options: FakeOptions) {
     Boolean(url) && /^https?:\/\/(127\.0\.0\.1|localhost|\[::1\])(?::|\/|$)/.test(url ?? '');
   const blockedSource = onThisMachine(breachSource) && !onThisMachine(options.server ?? null);
   let policyFixed = false;
-  (globalThis as unknown as { fixBreachPolicy: () => void }).fixBreachPolicy = () => {
+  let policyBroken = false;
+  const fake = globalThis as unknown as { fixBreachPolicy: () => void; breakBreachPolicy: () => void };
+  fake.fixBreachPolicy = () => {
     policyFixed = true;
   };
-  const policyUnreadable = () => !policyFixed && (Boolean(options.breachPolicyUnreadable) || blockedSource);
+  fake.breakBreachPolicy = () => {
+    policyBroken = true;
+  };
+  const policyUnreadable = () =>
+    policyBroken || (!policyFixed && (Boolean(options.breachPolicyUnreadable) || blockedSource));
+  const refusedSource = () => !policyFixed && blockedSource;
   type Dismissal = { check: string; password: string };
   const dismissals = new Map<number, Dismissal[]>();
   const passwordOf = (item: Item) => item.fields.find(field => field.name === 'password')?.value ?? '';
@@ -364,6 +371,9 @@ export function installFakeBackend(options: FakeOptions) {
     },
     breach_check: async () => {
       if (!unlocked) return fail('locked');
+      if (refusedSource()) {
+        return { source: null, pinned: null, lookups: 0, answered: 0, finished: true, findings: [] };
+      }
       if (policyUnreadable()) return fail('unreachable', 'the server did not answer');
       if (!breachSource) {
         return { source: null, pinned, lookups: 0, answered: 0, finished: true, findings: [] };
