@@ -84,12 +84,21 @@ fi
 if [ -n "${CONTAINER_SLOT:-}" ]; then
   group=${CONTAINER_SLOT%%:*}
   slots=${CONTAINER_SLOT#*:}
+  budget=${CONTAINER_TIMEOUT:-30m}
+  case $budget in
+    *[0-9]h) lifetime=$(( ${budget%h} * 3600 )) ;;
+    *[0-9]m) lifetime=$(( ${budget%m} * 60 )) ;;
+    *[0-9]s) lifetime=${budget%s} ;;
+    *[0-9]) lifetime=$budget ;;
+    *) lifetime=3600 ;;
+  esac
+  lifetime=${SLOT_SECONDS:-$((lifetime + 600))}
   held=
   waited=0
   while [ -z "$held" ] && [ "$waited" -lt "${SLOT_WAIT_SECONDS:-1800}" ]; do
     for slot in $(seq "$slots"); do
       name="obsidian-ci-slot-$group-$slot"
-      if refusal=$(docker run -d --rm --name "$name" "${labels[@]}" --entrypoint sleep "$image" "${SLOT_SECONDS:-2400}" 2>&1 >/dev/null); then
+      if refusal=$(docker run -d --rm --name "$name" "${labels[@]}" --entrypoint sleep "$image" "$lifetime" 2>&1 >/dev/null); then
         held=$name
         break
       fi
@@ -103,7 +112,7 @@ if [ -n "${CONTAINER_SLOT:-}" ]; then
     fi
   done
   if [ -n "$held" ]; then
-    echo "holding $held after ${waited}s"
+    echo "holding $held for ${lifetime}s after ${waited}s"
   else
     echo "no $group slot came free in ${waited}s, running without one"
   fi
