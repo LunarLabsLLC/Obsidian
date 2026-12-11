@@ -22,12 +22,14 @@ use crate::audit::Event;
 use crate::auth::opaque::session_quotas;
 use crate::auth::pending::{Quota, Rejected};
 use crate::auth::proof::PROOF_HEADER;
+use crate::auth::sealed::store_enrolment;
 use crate::state::{
-    PENDING_ENROLMENTS_PER_ACCOUNT, PendingEnrolment, REPLAYS_PER_ADDRESS, REPLAYS_PER_DEVICE,
-    REPLAYS_PER_NETWORK, now_ms, now_secs,
+    PENDING_ENROLMENTS_PER_ACCOUNT, PendingEnrolment, REPLAY_TTL_SECS, REPLAYS_PER_ADDRESS,
+    REPLAYS_PER_DEVICE, REPLAYS_PER_NETWORK, now_ms, now_secs,
 };
 use crate::store::accounts;
 use crate::store::begin_read;
+use crate::store::pending;
 use crate::store::recovery::{self as db, StoredClaim};
 use crate::store::sync::{self as sync_db, SyncAccountId};
 
@@ -37,11 +39,17 @@ const RESUME_WINDOW_MS: u64 = 60 * 60 * 1000;
 fn hold_clock_ms() -> u64 {
     let now = now_ms();
     #[cfg(debug_assertions)]
-    if let Some(offset) = std::env::var_os("OBSIDIAN_TEST_CLOCK_FILE")
-        .and_then(|path| std::fs::read_to_string(path).ok())
-        .and_then(|text| text.trim().parse::<u64>().ok())
-    {
-        return now.saturating_add(offset);
+    if let Some(path) = std::env::var_os("OBSIDIAN_TEST_CLOCK_FILE") {
+        for _ in 0..3 {
+            match std::fs::read_to_string(&path) {
+                Ok(text) => match text.trim().parse::<u64>() {
+                    Ok(offset) => return now.saturating_add(offset),
+                    Err(_) => break,
+                },
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => break,
+                Err(_) => {}
+            }
+        }
     }
     now
 }
@@ -93,7 +101,8 @@ async fn proven(
         .map_err(|_| SyncFailure::proof())?;
     if !state
         .recovery_source_limiter
-        .allow([b"recovery".as_slice(), &source_key(ip)].concat())
+        .allow_for(state, [b"recovery".as_slice(), &source_key(ip)].concat())
+        .await?
     {
         return Err(SyncFailure::rate_limited());
     }
@@ -118,6 +127,20 @@ async fn proven(
             Rejected::OverQuota | Rejected::Crowded => SyncFailure::rate_limited(),
             Rejected::Full => SyncFailure::busy(),
         })?;
+    let fresh = {
+        let _writing = state.writing().await;
+        pending::remember_proof(
+            &state.db,
+            request.account,
+            RECOVERY_REPLAY_DEVICE,
+            proof.jti(),
+            now_secs().saturating_add(REPLAY_TTL_SECS),
+        )
+        .await?
+    };
+    if !fresh {
+        return Err(SyncFailure::proof());
+    }
     Ok((request.account, recovery_id))
 }
 
@@ -136,7 +159,8 @@ pub async fn start(
         proven(&state, ip, &method, "/v1/recovery/claims", &headers, &body).await?;
     if !state
         .pairing_limiter
-        .allow([b"recovery".as_slice(), &account].concat())
+        .allow_for(&state, [b"recovery".as_slice(), &account].concat())
+        .await?
     {
         return Err(SyncFailure::rate_limited());
     }
@@ -312,16 +336,23 @@ pub async fn release(
         .enrolments
         .insert(
             login,
-            PendingEnrolment {
-                session: SessionKey::from_bytes(*session),
-                account: owner,
-            },
+            (),
             &session_quotas(b"enrolment", owner, PENDING_ENROLMENTS_PER_ACCOUNT, ip),
         )
         .map_err(|rejected| match rejected {
             Rejected::OverQuota | Rejected::Crowded => SyncFailure::rate_limited(),
             Rejected::Duplicate | Rejected::Full => SyncFailure::busy(),
         })?;
+    store_enrolment(
+        &state,
+        pending::ENROLMENT,
+        login,
+        &PendingEnrolment {
+            session: SessionKey::from_bytes(*session),
+            account: owner,
+        },
+    )
+    .await?;
     let body = RecoveryRelease {
         login,
         session,

@@ -286,65 +286,6 @@ fn release(held: &mut HashMap<Vec<u8>, usize>, owners: &[Vec<u8>]) {
     }
 }
 
-struct Windows {
-    counts: HashMap<Vec<u8>, (Instant, u32)>,
-    order: VecDeque<(Instant, Vec<u8>)>,
-}
-
-impl Windows {
-    fn drop_front(&mut self) -> bool {
-        let Some((ends, key)) = self.order.pop_front() else {
-            return false;
-        };
-        if self
-            .counts
-            .get(&key)
-            .is_some_and(|(current, _)| *current == ends)
-        {
-            self.counts.remove(&key);
-        }
-        true
-    }
-}
-
-pub struct RateLimiter {
-    windows: Mutex<Windows>,
-    limit: u32,
-    window: Duration,
-    capacity: usize,
-}
-
-impl RateLimiter {
-    pub fn new(limit: u32, window: Duration, capacity: usize) -> Self {
-        Self {
-            windows: Mutex::new(Windows {
-                counts: HashMap::new(),
-                order: VecDeque::new(),
-            }),
-            limit,
-            window,
-            capacity,
-        }
-    }
-
-    pub fn allow(&self, key: Vec<u8>) -> bool {
-        let now = Instant::now();
-        let mut windows = lock(&self.windows);
-        while windows.order.front().is_some_and(|(ends, _)| *ends <= now) {
-            windows.drop_front();
-        }
-        if let Some((_, count)) = windows.counts.get_mut(&key) {
-            *count = count.saturating_add(1);
-            return *count <= self.limit;
-        }
-        while windows.counts.len() >= self.capacity && windows.drop_front() {}
-        let ends = now + self.window;
-        windows.order.push_back((ends, key.clone()));
-        windows.counts.insert(key, (ends, 1));
-        self.limit >= 1
-    }
-}
-
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
@@ -403,17 +344,6 @@ mod tests {
         assert_eq!(table.insert(2u8, "second", &quota(b"owner", 1)), Ok(()));
         assert_eq!(table.take_expired(Instant::now()), ["first", "second"]);
         assert_eq!(table.take(&2), None);
-    }
-
-    #[test]
-    fn a_full_limiter_forgets_the_oldest_window_instead_of_refusing_everyone() {
-        let limiter = RateLimiter::new(1, Duration::from_secs(60), 2);
-        assert!(limiter.allow(b"a".to_vec()));
-        assert!(limiter.allow(b"b".to_vec()));
-        assert!(!limiter.allow(b"b".to_vec()));
-        assert!(limiter.allow(b"c".to_vec()));
-        assert!(!limiter.allow(b"c".to_vec()));
-        assert!(!limiter.allow(b"b".to_vec()));
     }
 
     fn source(owner: &[u8], limit: usize) -> Vec<Quota> {

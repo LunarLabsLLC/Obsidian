@@ -36,7 +36,7 @@ cleanup() {
 trap cleanup EXIT
 { tail --pid=$$ -f /dev/null && cleanup; } </dev/null >/dev/null 2>&1 &
 
-args=(-i --init --name "$id" "${labels[@]}" --env-file "$here/../versions"
+args=(-i --init --name "$id" "${labels[@]}" --env-file "$here/../versions" --cpu-shares "${CONTAINER_WEIGHT:-1024}"
   -e CI -e SHIPYARD_EVENT -e SHIPYARD_GIT_REF -e SHIPYARD_GIT_SHA -e SHIPYARD_PR_BASE_SHA -e SHIPYARD_PR_TITLE -e "CI_ID=$id" -e "CI_LABELS=obsidian-ci.id=$id $extra_label")
 for var in ${CONTAINER_ENV:-}; do
   args+=(-e "$var")
@@ -82,6 +82,34 @@ if [ "${CONTAINER_POSTGRES:-}" = 1 ]; then
   args+=(--network "$id"
     -e OBSIDIAN_TEST_POSTGRES_URL=postgres://postgres@postgres:5432/obsidian_test
     -e "OBSIDIAN_TEST_PG_DUMP=docker exec $id-postgres pg_dump -U postgres obsidian_test")
+fi
+
+if [ -n "${CONTAINER_SLOT:-}" ]; then
+  group=${CONTAINER_SLOT%%:*}
+  slots=${CONTAINER_SLOT#*:}
+  held=
+  waited=0
+  while [ -z "$held" ] && [ "$waited" -lt "${SLOT_WAIT_SECONDS:-1800}" ]; do
+    for slot in $(seq "$slots"); do
+      name="obsidian-ci-slot-$group-$slot"
+      if refusal=$(docker run -d --rm --name "$name" "${labels[@]}" --entrypoint sleep "$image" "${SLOT_SECONDS:-2400}" 2>&1 >/dev/null); then
+        held=$name
+        break
+      fi
+    done
+    if [ -z "$held" ]; then
+      if [ "$waited" = 0 ]; then
+        echo "waiting for one of the $slots $group slots on this host: $refusal"
+      fi
+      waited=$((waited + 15))
+      sleep 15
+    fi
+  done
+  if [ -n "$held" ]; then
+    echo "holding $held after ${waited}s"
+  else
+    echo "no $group slot came free in ${waited}s, running without one"
+  fi
 fi
 
 status=0

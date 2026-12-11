@@ -111,7 +111,7 @@ POSTGRES_PASSWORD=<the output>
 OBSIDIAN_DATABASE_URL=postgres://obsidian:<the output>@postgres:5432/obsidian
 ```
 
-Then `docker compose up -d`. With TLS as well, use `COMPOSE_PROFILES=postgres,tls`. Run one server process per database; see [`README.md`](README.md#database).
+Then `docker compose up -d`. With TLS as well, use `COMPOSE_PROFILES=postgres,tls`. For more than one replica on one PostgreSQL database, see [`README.md`](README.md#database).
 
 ## Attachments and mail
 

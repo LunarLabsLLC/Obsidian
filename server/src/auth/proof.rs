@@ -15,8 +15,11 @@ use crate::AppState;
 use crate::api::cbor::MAX_BODY_LEN;
 use crate::api::client_ip::{ClientIp, source_quotas};
 use crate::api::error::ApiError;
-use crate::state::{REPLAYS_PER_ADDRESS, REPLAYS_PER_DEVICE, REPLAYS_PER_NETWORK, now_secs};
+use crate::state::{
+    REPLAY_TTL_SECS, REPLAYS_PER_ADDRESS, REPLAYS_PER_DEVICE, REPLAYS_PER_NETWORK, now_secs,
+};
 use crate::store::devices::{self, DeviceId};
+use crate::store::pending;
 
 pub const PROOF_HEADER: &str = "obsidian-proof";
 
@@ -125,6 +128,19 @@ where
         Err(Rejected::Duplicate) => return Err(ProofRejected::Unauthorized),
         Err(Rejected::OverQuota | Rejected::Crowded) => return Err(ProofRejected::RateLimited),
         Err(Rejected::Full) => return Err(ProofRejected::Busy),
+    }
+    let _writing = state.writing().await;
+    let fresh = pending::remember_proof(
+        &state.db,
+        account,
+        device,
+        &jti,
+        now.saturating_add(REPLAY_TTL_SECS),
+    )
+    .await
+    .map_err(ProofRejected::Database)?;
+    if !fresh {
+        return Err(ProofRejected::Unauthorized);
     }
     Ok(Verified {
         parts,
