@@ -17,6 +17,7 @@ pub(crate) struct Builder {
     vault: Option<String>,
     folder: Option<String>,
     section: Option<String>,
+    tags: Vec<String>,
 }
 
 impl Builder {
@@ -29,6 +30,7 @@ impl Builder {
             vault: None,
             folder: None,
             section: None,
+            tags: Vec::new(),
         }
     }
 
@@ -39,6 +41,10 @@ impl Builder {
     pub fn place(&mut self, vault: Option<&str>, folder: Option<&str>) {
         self.vault = vault.and_then(display);
         self.folder = folder.and_then(display);
+    }
+
+    pub fn tag(&mut self, tags: &[String]) {
+        self.tags = tags.iter().filter_map(|tag| display(tag)).collect();
     }
 
     pub fn in_section(&mut self, section: Option<&str>) {
@@ -134,7 +140,7 @@ impl Builder {
             item,
             vault: self.vault,
             folder: self.folder,
-            tags: Vec::new(),
+            tags: self.tags,
             warnings: self.warnings,
         })
     }

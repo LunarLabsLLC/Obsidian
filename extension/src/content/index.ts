@@ -351,10 +351,10 @@ function typedPassword(input: HTMLInputElement): boolean {
   return input.type === "password" && input.value !== "" && typedValue(input) !== null && typed.get(input)?.secret === true;
 }
 
-function capture(inputs: Iterable<HTMLInputElement>): boolean {
+function capture(inputs: Iterable<HTMLInputElement>, known?: HTMLInputElement | null): boolean {
   const password = [...inputs].find(typedPassword);
   if (!password) return false;
-  const usernameField = fieldsAround(password).username;
+  const usernameField = known === undefined ? fieldsAround(password).username : known;
   const username = typedValue(usernameField) ?? "";
   const pasted = typed.get(password)?.pasted === true || (username !== "" && usernameField && typed.get(usernameField)?.pasted === true);
   const key = `${username}\n${password.value}`;
@@ -373,6 +373,43 @@ function reportMissed(): void {
       visible(input),
   );
   if (held) void send({ kind: "page:missed" });
+}
+
+const BUTTONS = "button, input[type=submit], input[type=button], input[type=image], [role=button]";
+const SUBMIT_CONTROLS = "button:not([type]), button[type=submit], input[type=submit], input[type=image]";
+const CANDIDATE_MS = 5000;
+let candidate: { field: HTMLInputElement; username: HTMLInputElement | null; watch: ReturnType<typeof setInterval> } | null = null;
+
+function dropCandidate(): void {
+  if (candidate) clearInterval(candidate.watch);
+  candidate = null;
+}
+
+function candidateField(): HTMLInputElement | null {
+  const passwords = [...document.querySelectorAll("input")].filter((input) => input.type === "password" && visible(input));
+  if (passwords.length !== 1) return null;
+  const password = passwords[0];
+  if (!typedPassword(password) || password.form?.querySelector(SUBMIT_CONTROLS)) return null;
+  return lastSubmitted.endsWith(`\n${password.value}`) ? null : password;
+}
+
+function sendCandidate(): void {
+  const entry = candidate;
+  dropCandidate();
+  if (entry) capture([entry.field], entry.username);
+}
+
+function markCandidate(): void {
+  dropCandidate();
+  const target = candidateField();
+  if (!target) return;
+  const deadline = performance.now() + CANDIDATE_MS;
+  const watch = setInterval(() => {
+    if (candidate?.field !== target) return;
+    if (performance.now() >= deadline) dropCandidate();
+    else if (!target.isConnected || !visible(target)) sendCandidate();
+  }, 100);
+  candidate = { field: target, username: fieldsAround(target).username, watch };
 }
 
 function reoffer(): void {
@@ -580,7 +617,9 @@ function start(): void {
         (control.type === "submit" || (control instanceof HTMLInputElement && control.type === "image"))
       ) {
         if (capture(control.form.querySelectorAll("input"))) return;
-      } else if (!target?.closest?.("button, input[type=submit], input[type=button], input[type=image], [role=button]")) return;
+      }
+      if (!target?.closest?.(BUTTONS)) return;
+      markCandidate();
       reportMissed();
     },
     true,
@@ -602,7 +641,10 @@ function start(): void {
   };
   addEventListener("scroll", place, { capture: true, passive: true });
   addEventListener("resize", place, { passive: true });
-  addEventListener("pagehide", closePrompt);
+  addEventListener("pagehide", () => {
+    sendCandidate();
+    closePrompt();
+  });
   greet(false);
   addEventListener("pageshow", (event: PageTransitionEvent) => {
     if (event.persisted) greet(true);
