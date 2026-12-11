@@ -41,10 +41,7 @@ args=(-i --init --name "$id" "${labels[@]}" --env-file "$here/../versions" --cpu
 for var in ${CONTAINER_ENV:-}; do
   args+=(-e "$var")
 done
-caches="${CONTAINER_CACHES:-}"
-case "$area" in
-  wasm | extension) caches="$caches wasm:/var/cache/obsidian-wasm" ;;
-esac
+caches="${CONTAINER_CACHES:-} wasm:/var/cache/obsidian-wasm"
 echo "caches:$caches"
 for cache in downloads:/var/cache/obsidian-ci $caches; do
   volume="obsidian-ci-${SHIPYARD_JOB_NAME:?}-${cache%%:*}"
