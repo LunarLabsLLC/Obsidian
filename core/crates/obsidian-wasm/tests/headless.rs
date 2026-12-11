@@ -206,10 +206,10 @@ fn generators_and_strength_run() {
         24
     );
     assert_eq!(
-        generate_passphrase(5, "-", false, false)
+        generate_passphrase(5, ".", false, false)
             .ok()
             .unwrap()
-            .split('-')
+            .split('.')
             .count(),
         5
     );

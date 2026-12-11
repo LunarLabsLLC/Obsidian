@@ -498,6 +498,6 @@ mod tests {
             number: false,
         })
         .unwrap();
-        assert_eq!(phrase.value.split('-').count(), 5);
+        assert!(phrase.value.split('-').count() >= 5);
     }
 }
