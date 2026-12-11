@@ -44,6 +44,13 @@ done
 for cache in downloads:/var/cache/obsidian-ci ${CONTAINER_CACHES:-}; do
   volume="obsidian-ci-${SHIPYARD_JOB_NAME:?}-${cache%%:*}"
   [ "${cache%%:*}" = downloads ] && volume=obsidian-ci-downloads
+  if [ "${cache%%:*}" = wasm ]; then
+    if [ "$SHIPYARD_EVENT" = push ]; then
+      volume="$volume-push"
+    else
+      volume="$volume-$(printf '%s' "${SHIPYARD_GIT_REF:?}" | tr -c 'A-Za-z0-9_.-' '-')"
+    fi
+  fi
   docker volume create --label "$extra_label" "$volume" >/dev/null
   if [ "${cache%%:*}" = target ]; then
     seed=$volume
@@ -51,11 +58,7 @@ for cache in downloads:/var/cache/obsidian-ci ${CONTAINER_CACHES:-}; do
     docker volume create "${labels[@]}" "$volume" >/dev/null
     docker run --rm "${labels[@]}" -v "$seed:/seed:ro" -v "$volume:/target" --entrypoint flock "$image" -s /seed cp -a /seed/. /target/
   fi
-  if [ "${cache%%:*}" = wasm ] && [ "$SHIPYARD_EVENT" != push ]; then
-    args+=(-v "$volume:${cache#*:}:ro")
-  else
-    args+=(-v "$volume:${cache#*:}")
-  fi
+  args+=(-v "$volume:${cache#*:}")
 done
 if [ "${CONTAINER_DOCKER:-}" = 1 ]; then
   args+=(-v /var/run/docker.sock:/var/run/docker.sock)
