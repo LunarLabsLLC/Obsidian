@@ -1007,9 +1007,34 @@ fn two_devices_sync_through_the_server_on_sqlite() {
     two_devices_sync(&Server::start(None));
 }
 
+fn postgres_url() -> Option<String> {
+    let base = std::env::var("OBSIDIAN_TEST_POSTGRES_URL").ok()?;
+    let schema = format!(
+        "obsidian_e2e_{}",
+        data_encoding::HEXLOWER.encode(&obsidian_crypto::random_bytes::<8>().unwrap())
+    );
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(async {
+            sqlx::any::install_default_drivers();
+            let pool = sqlx::AnyPool::connect(&base).await.unwrap();
+            sqlx::query(sqlx::AssertSqlSafe(format!("CREATE SCHEMA {schema}")))
+                .execute(&pool)
+                .await
+                .unwrap();
+            pool.close().await;
+        });
+    let separator = if base.contains('?') { '&' } else { '?' };
+    Some(format!(
+        "{base}{separator}options=-c%20search_path%3D{schema}"
+    ))
+}
+
 fn on_postgres(scenario: fn(&Server)) {
-    if let Ok(base) = std::env::var("OBSIDIAN_TEST_POSTGRES_URL") {
-        scenario(&Server::start(Some(base)));
+    if let Some(url) = postgres_url() {
+        scenario(&Server::start(Some(url)));
     }
 }
 
@@ -3342,8 +3367,8 @@ fn attachments_are_encrypted_shared_resumed_and_collected_on_every_s3_server() {
 
 #[test]
 fn attachments_are_encrypted_shared_resumed_and_collected_on_postgres() {
-    if let Ok(base) = std::env::var("OBSIDIAN_TEST_POSTGRES_URL") {
-        linked_attachments(&attachment_server(Some(base), &[]));
+    if let Some(url) = postgres_url() {
+        linked_attachments(&attachment_server(Some(url), &[]));
     }
 }
 
@@ -3454,11 +3479,7 @@ fn linked_recovery_hold(server: &Server) {
     assert!(!a.with_password(&["sync"], "").contains("warning"));
 
     stdout_json(&recover(&r, server, &account, &recovery_key, NEW_PASSWORD));
-    std::fs::write(
-        server.dir.join("clock"),
-        (7 * 24 * 3600 * 1000 + 60_000).to_string(),
-    )
-    .unwrap();
+    set_clock(server, 7 * 24 * 3600 * 1000 + 60_000);
     let saved_claim = std::fs::read_to_string(r.data().join("recovery-claim")).unwrap();
     refused_with(
         &recover(&r, server, &account, "not a recovery key", NEW_PASSWORD),
@@ -3495,11 +3516,7 @@ fn linked_recovery_hold(server: &Server) {
     a.with_password(&["sync"], "");
     b.with_password(&["sync"], "");
     assert_eq!(titles(&a), titles(&b));
-    std::fs::write(
-        server.dir.join("clock"),
-        (7 * 24 * 3600 * 1000 + 2 * 3600 * 1000).to_string(),
-    )
-    .unwrap();
+    set_clock(server, 7 * 24 * 3600 * 1000 + 2 * 3600 * 1000);
     std::fs::rename(r.data(), r.root.join("recovered")).unwrap();
     std::fs::create_dir_all(r.data()).unwrap();
     std::fs::set_permissions(r.data(), std::fs::Permissions::from_mode(0o700)).unwrap();
@@ -3532,11 +3549,7 @@ fn a_recovery_with_a_leftover_secret_key_file_is_refused_and_keeps_its_claim() {
     let r = Home::new();
     let started = stdout_json(&recover(&r, &server, &account, &recovery_key, NEW_PASSWORD));
     assert_eq!(started["held"], true);
-    std::fs::write(
-        server.dir.join("clock"),
-        (7 * 24 * 3600 * 1000 + 60_000).to_string(),
-    )
-    .unwrap();
+    set_clock(&server, 7 * 24 * 3600 * 1000 + 60_000);
     let leftover = r.data().join("secret-key");
     std::fs::write(&leftover, "leftover\n").unwrap();
     refused_with(
@@ -3588,6 +3601,12 @@ fn a_recovery_the_server_refuses_names_the_account_id_and_the_recovery_key() {
     stdout_json(&recover(&r, &server, &account, &recovery_key, NEW_PASSWORD));
 }
 
+fn set_clock(server: &Server, offset_ms: u64) {
+    let staged = server.dir.join("clock.staged");
+    std::fs::write(&staged, offset_ms.to_string()).unwrap();
+    std::fs::rename(staged, server.dir.join("clock")).unwrap();
+}
+
 fn held_recovery(server: &Server) -> (Home, Home, String, String, String) {
     let (a, b, secret_key, account) = linked_pair(server);
     let recovery_key = {
@@ -3598,11 +3617,7 @@ fn held_recovery(server: &Server) -> (Home, Home, String, String, String) {
     let r = Home::new();
     let started = stdout_json(&recover(&r, server, &account, &recovery_key, NEW_PASSWORD));
     assert_eq!(started["held"], true);
-    std::fs::write(
-        server.dir.join("clock"),
-        (7 * 24 * 3600 * 1000 + 60_000).to_string(),
-    )
-    .unwrap();
+    set_clock(server, 7 * 24 * 3600 * 1000 + 60_000);
     (a, r, secret_key, recovery_key, account)
 }
 
