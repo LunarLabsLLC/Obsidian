@@ -2111,6 +2111,39 @@ fn a_1password_1pux_import_names_its_format_and_lands_every_vault() {
 }
 
 #[test]
+fn a_keepass_kdbx_import_names_its_format_and_asks_for_the_export_password() {
+    let home = Home::new();
+    home.init();
+    let export = fixture("keepass.kdbx");
+    let wrong = home.run(
+        &["--password-stdin", "import", &export, "--format", "keepass"],
+        &format!("{PASSWORD}\nnot the export password\n"),
+    );
+    assert!(!wrong.status.success());
+    assert!(
+        String::from_utf8_lossy(&wrong.stderr).contains("password does not open"),
+        "{}",
+        String::from_utf8_lossy(&wrong.stderr)
+    );
+    let report = home.json(
+        &["--password-stdin", "import", &export, "--format", "keepass"],
+        &format!("{PASSWORD}\ncorrect horse battery staple\n"),
+    );
+    assert_eq!(report["format"], "KeePass KDBX 4");
+    assert_eq!(report["imported"], 4);
+    assert_eq!(report["skipped"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        report["by_type"],
+        serde_json::json!({"login": 3, "note": 1})
+    );
+    assert_eq!(
+        report["vaults"][0]["new_folders"],
+        serde_json::json!(["Work", "Work/Build"])
+    );
+    assert_eq!(titles(&home).len(), 4);
+}
+
+#[test]
 fn a_browser_or_apple_csv_import_names_its_format_and_lands_every_row() {
     let home = Home::new();
     home.init();

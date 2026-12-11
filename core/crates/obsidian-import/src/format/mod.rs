@@ -1,6 +1,7 @@
 mod bitwarden;
 pub(crate) mod bounded;
 mod dashlane;
+mod kdbx;
 mod lenient;
 mod onepux;
 mod proton_authenticator;
@@ -36,6 +37,9 @@ pub fn parse(file: &[u8], password: Option<&[u8]>) -> Result<Import, ImportError
     if file.first().is_some_and(|byte| CBOR_MAPS.contains(byte)) {
         return export::open(file, password);
     }
+    if kdbx::detects(file) {
+        return kdbx::parse(file, password);
+    }
     if file.starts_with(ZIP_MAGIC) {
         return match proton_pass::parse_zip(file) {
             Err(ImportError::UnknownFormat) => match onepux::parse_zip(file) {
@@ -65,6 +69,9 @@ pub fn needs_password(file: &[u8]) -> bool {
     }
     if file.first().is_some_and(|byte| CBOR_MAPS.contains(byte)) {
         return export::decode_envelope(file).is_ok();
+    }
+    if kdbx::detects(file) {
+        return true;
     }
     let Ok(text) = text(file) else {
         return false;
