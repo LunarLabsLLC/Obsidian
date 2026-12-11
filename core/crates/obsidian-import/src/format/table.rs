@@ -53,6 +53,73 @@ const PROTON: &[(&str, Role)] = &[
 
 const PROTON_KNOWN: &[&str] = &["autofillUrls", "createTime", "modifyTime"];
 
+const CHROMIUM: &[(&str, Role)] = &[
+    ("name", Role::Title),
+    ("url", Role::Url),
+    ("username", Role::Username),
+    ("password", Role::Password),
+    ("note", Role::Note),
+];
+
+const FIREFOX: &[(&str, Role)] = &[
+    ("url", Role::Url),
+    ("username", Role::Username),
+    ("password", Role::Password),
+];
+
+const FIREFOX_KNOWN: &[&str] = &[
+    "httpRealm",
+    "formActionOrigin",
+    "guid",
+    "timeCreated",
+    "timeLastUsed",
+    "timePasswordChanged",
+];
+
+const APPLE: &[(&str, Role)] = &[
+    ("Title", Role::Title),
+    ("URL", Role::Url),
+    ("Url", Role::Url),
+    ("Username", Role::Username),
+    ("Password", Role::Password),
+    ("Notes", Role::Note),
+    ("OTPAuth", Role::Totp),
+];
+
+struct Shape {
+    format: Format,
+    required: &'static [&'static str],
+    table: &'static [(&'static str, Role)],
+    known: &'static [&'static str],
+}
+
+const SHAPES: &[Shape] = &[
+    Shape {
+        format: Format::ApplePasswordsCsv,
+        required: &["Title", "URL", "Username", "Password"],
+        table: APPLE,
+        known: &[],
+    },
+    Shape {
+        format: Format::ApplePasswordsCsv,
+        required: &["Title", "Url", "Username", "Password"],
+        table: APPLE,
+        known: &[],
+    },
+    Shape {
+        format: Format::FirefoxCsv,
+        required: &["url", "username", "password", "guid"],
+        table: FIREFOX,
+        known: FIREFOX_KNOWN,
+    },
+    Shape {
+        format: Format::ChromiumCsv,
+        required: &["name", "url", "username", "password"],
+        table: CHROMIUM,
+        known: &[],
+    },
+];
+
 const GENERIC: &[(&str, Role)] = &[
     ("title", Role::Title),
     ("name", Role::Title),
@@ -75,6 +142,14 @@ const GENERIC: &[(&str, Role)] = &[
     ("vault", Role::Vault),
     ("type", Role::Kind),
 ];
+
+impl Shape {
+    fn covers(&self, name: &str) -> bool {
+        name.is_empty()
+            || self.known.contains(&name)
+            || self.table.iter().any(|(column, _)| *column == name)
+    }
+}
 
 struct Columns {
     format: Format,
@@ -102,6 +177,19 @@ impl Columns {
                 PROTON_KNOWN,
                 false,
             ));
+        }
+        for shape in SHAPES {
+            if shape.required.iter().all(|name| names.contains(name))
+                && names.iter().all(|name| shape.covers(name))
+            {
+                return Some(Self::map(
+                    shape.format,
+                    &names,
+                    shape.table,
+                    shape.known,
+                    false,
+                ));
+            }
         }
         let columns = Self::map(Format::GenericCsv, &names, GENERIC, &[], true);
         let useful = columns
@@ -184,7 +272,10 @@ fn add_row(
     record: &StringRecord,
 ) -> Result<(), ImportError> {
     let get = |role| columns.get(record, role);
-    let title = get(Role::Title);
+    let title = match columns.format {
+        Format::FirefoxCsv => get(Role::Url),
+        _ => get(Role::Title),
+    };
     let kind = match get(Role::Kind).map(str::trim) {
         Some("login" | "1") => ItemKind::Login,
         Some("note" | "2") => ItemKind::Note,

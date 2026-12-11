@@ -43,6 +43,10 @@ async function rect(tab: Frame, selector: string) {
 }
 
 const title = (tab: Frame) => tab.evaluate<string>("document.getElementById('title')?.textContent ?? ''");
+const loginRow = (prompt: Frame) =>
+  prompt.evaluate<string[]>(
+    "[...document.querySelectorAll('.inpage__body div.row :is(.row__title, .row__sub)')].map((el) => el.textContent)",
+  );
 const tooltip = (tab: Frame) => tab.evaluate<string>("chrome.action.getTitle({})");
 const clickText = (tab: Frame, selector: string, text: string) =>
   tab.evaluate<void>(
@@ -794,6 +798,7 @@ for (const name of browsers) {
         () => prompt.evaluate<string>("document.getElementById('title')?.textContent ?? ''"),
         (title) => title === "Saved",
       );
+      expect(await loginRow(prompt)).toEqual(["new.example", "nina@new.example"]);
       await page.close();
 
       const again = await driver.open(url("new.example", "/login"));
@@ -841,6 +846,7 @@ for (const name of browsers) {
         () => prompt.evaluate<string>("document.getElementById('title')?.textContent ?? ''"),
         (title) => title === "Saved",
       );
+      expect(await loginRow(prompt)).toEqual([MAIL.title, MAIL.username]);
       await page.close();
 
       const again = await driver.open(url("mail.example", "/login"));
@@ -1523,6 +1529,7 @@ for (const name of browsers) {
       expect(await waiting.prompt.evaluate<string>("document.querySelector('.inpage__body p').textContent")).toBe(
         "save.example is already saved with this password. Nothing was changed.",
       );
+      expect(await loginRow(waiting.prompt)).toEqual(["save.example", "sam@save.example"]);
       expect(await waiting.prompt.evaluate<string>("document.body.innerText")).not.toContain("e2e-Save-pw-17!");
       await waiting.page.close();
     });
