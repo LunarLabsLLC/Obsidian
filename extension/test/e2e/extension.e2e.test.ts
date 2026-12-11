@@ -978,7 +978,7 @@ for (const name of browsers) {
       await page.close();
     });
 
-    test("a press on Update with no login chosen changes nothing and moves focus to the first login", async () => {
+    test("a press or Enter on Update with no login chosen changes nothing, and Enter in the list says why", async () => {
       const page = await driver.open(url("team.example", "/login"));
       await setValue(page, "#u", TEAM[1].username);
       await page.typeInto("#p", "e2e-Team-new-19!");
@@ -986,11 +986,32 @@ for (const name of browsers) {
       await page.waitForSelector("#welcome");
       const prompt = await page.frame("save-prompt.html");
       await prompt.waitForSelector("input[type=radio]");
+      const onFirst = () => prompt.evaluate<boolean>("document.activeElement === document.querySelector('input[type=radio]')");
+      const said = () => prompt.evaluate<string>("document.getElementById('live')?.textContent ?? ''");
+      const unchanged = async () => {
+        expect(await title(prompt)).toBe("Update saved password?");
+        expect(await prompt.evaluate<number>("document.querySelectorAll('input[type=radio]:checked').length")).toBe(0);
+      };
       await prompt.evaluate("document.querySelector('button[type=submit]').click()");
       await sleep(500);
-      expect(await title(prompt)).toBe("Update saved password?");
-      expect(await prompt.evaluate<boolean>("document.activeElement === document.querySelector('input[type=radio]')")).toBe(true);
-      expect(await prompt.evaluate<number>("document.querySelectorAll('input[type=radio]:checked').length")).toBe(0);
+      expect(await onFirst()).toBe(true);
+      await unchanged();
+
+      const heading = await prompt.evaluate<{ x: number; y: number }>(
+        `(() => { const r = document.getElementById("title").getBoundingClientRect(); return { x: r.x + 8, y: r.y + r.height / 2 }; })()`,
+      );
+      await page.mouseClick((await page.evaluate<number>("innerWidth - 332")) + heading.x, 12 + heading.y);
+      await prompt.evaluate("document.querySelector('button[type=submit]').focus()");
+      await page.press("Enter");
+      expect(await until(onFirst, (there) => there)).toBe(true);
+      await unchanged();
+      expect(await said()).toBe("");
+
+      await page.press("Enter");
+      expect(await until(said, (text) => text !== "")).toBe("Choose the login to update");
+      expect(await onFirst()).toBe(true);
+      await unchanged();
+      expect(await prompt.evaluate<number>("document.documentElement.scrollHeight - innerHeight")).toBe(0);
       await page.close();
 
       for (const [member, password] of [

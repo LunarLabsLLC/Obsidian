@@ -53,7 +53,7 @@ pub enum Command {
     #[command(about = "Search titles, usernames, URLs and tags")]
     Search { query: String },
     #[command(
-        about = "Import items from a Bitwarden, Proton Pass, browser, Apple Passwords, CSV or Obsidian export"
+        about = "Import items from a Bitwarden, Proton Pass, LastPass, Dashlane, browser, Apple Passwords, CSV or Obsidian export"
     )]
     Import(ImportArgs),
     #[command(about = "Write the vaults to a password-encrypted Obsidian export file")]
@@ -111,6 +111,8 @@ pub enum SourceFormat {
     Auto,
     Bitwarden,
     Proton,
+    Lastpass,
+    Dashlane,
     Browser,
     Apple,
     Csv,

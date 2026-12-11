@@ -53,6 +53,19 @@ const PROTON: &[(&str, Role)] = &[
 
 const PROTON_KNOWN: &[&str] = &["autofillUrls", "createTime", "modifyTime"];
 
+const LASTPASS: &[(&str, Role)] = &[
+    ("name", Role::Title),
+    ("url", Role::Url),
+    ("username", Role::Username),
+    ("password", Role::Password),
+    ("totp", Role::Totp),
+    ("extra", Role::Note),
+    ("grouping", Role::Folder),
+    ("fav", Role::Favourite),
+];
+
+const LASTPASS_SECURE_NOTE: &str = "http://sn";
+
 const CHROMIUM: &[(&str, Role)] = &[
     ("name", Role::Title),
     ("url", Role::Url),
@@ -94,6 +107,12 @@ struct Shape {
 }
 
 const SHAPES: &[Shape] = &[
+    Shape {
+        format: Format::LastPassCsv,
+        required: &["url", "username", "password", "extra", "name", "grouping"],
+        table: LASTPASS,
+        known: &[],
+    },
     Shape {
         format: Format::ApplePasswordsCsv,
         required: &["Title", "URL", "Username", "Password"],
@@ -242,14 +261,25 @@ impl Columns {
 }
 
 pub(super) fn parse(text: &str) -> Result<Import, ImportError> {
+    let mut collector = Collector::default();
+    let mut ignored = Vec::new();
+    let format = add_rows(text, &mut collector, &mut ignored)?;
+    collector.ignore_columns(ignored);
+    Ok(collector.finish(format))
+}
+
+pub(crate) fn add_rows(
+    text: &str,
+    collector: &mut Collector,
+    ignored: &mut Vec<String>,
+) -> Result<Format, ImportError> {
     let mut reader = ReaderBuilder::new()
         .flexible(true)
         .has_headers(true)
         .from_reader(text.as_bytes());
     let header = reader.headers().map_err(|_| ImportError::UnknownFormat)?;
     let columns = Columns::detect(header).ok_or(ImportError::UnknownFormat)?;
-    let mut collector = Collector::default();
-    collector.ignore_columns(columns.ignored.clone());
+    ignored.extend(columns.ignored.iter().cloned());
     let mut record = StringRecord::new();
     for row in 0.. {
         if !reader
@@ -261,9 +291,9 @@ pub(super) fn parse(text: &str) -> Result<Import, ImportError> {
         if row >= MAX_ITEMS {
             return Err(ImportError::TooManyItems);
         }
-        add_row(&mut collector, &columns, &record)?;
+        add_row(collector, &columns, &record)?;
     }
-    Ok(collector.finish(columns.format))
+    Ok(columns.format)
 }
 
 fn add_row(
@@ -276,7 +306,10 @@ fn add_row(
         Format::FirefoxCsv => get(Role::Url),
         _ => get(Role::Title),
     };
+    let secure_note = columns.format == Format::LastPassCsv
+        && get(Role::Url).is_some_and(|url| url.trim() == LASTPASS_SECURE_NOTE);
     let kind = match get(Role::Kind).map(str::trim) {
+        _ if secure_note => ItemKind::Note,
         Some("login" | "1") => ItemKind::Login,
         Some("note" | "2") => ItemKind::Note,
         Some(other) if columns.format != Format::GenericCsv => {
@@ -297,7 +330,8 @@ fn add_row(
     builder.text("email", FieldKind::Email, get(Role::Email));
     builder.text("username", FieldKind::Text, get(Role::Username));
     builder.text("password", FieldKind::Hidden, get(Role::Password));
-    for url in get(Role::Url).into_iter().flat_map(|urls| urls.split(',')) {
+    let urls = if secure_note { None } else { get(Role::Url) };
+    for url in urls.into_iter().flat_map(|urls| urls.split(',')) {
         builder.text("url", FieldKind::Url, Some(url));
     }
     let account = get(Role::Username).or(get(Role::Email));
