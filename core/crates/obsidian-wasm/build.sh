@@ -17,7 +17,7 @@ key=$(
       -type f -exec sha256sum {} + | sort
   } | sha256sum | cut -d' ' -f1
 )
-echo "$module key=$key" >&2
+echo "$module key=$key cache=${cache:-off} entries=$(ls -1 "$cache" 2>/dev/null | wc -l)" >&2
 
 if [ -n "$cache" ] && [ -f "$cache/$key/report" ]; then
   rm -rf "$out"
@@ -41,8 +41,9 @@ if command -v brotli >/dev/null; then brotli=$(brotli -q 11 -c "$wasm" | wc -c);
 report="$module raw=$raw gzip9=$gzip brotli11=$brotli"
 echo "$report"
 
-if [ -n "$cache" ] && staged=$(mktemp -d "$cache/.staged.XXXXXX" 2>/dev/null); then
+if [ -n "$cache" ]; then
+  staged=$(mktemp -d "$cache/.staged.XXXXXX")
   cp -a "$out" "$staged/module"
   printf '%s\n' "$report" > "$staged/report"
-  mv "$staged" "$cache/$key" 2>/dev/null || rm -rf "$staged"
+  mv -T "$staged" "$cache/$key" || rm -rf "$staged"
 fi
