@@ -358,7 +358,7 @@ async function renderList(): Promise<void> {
               h("p", {
                 id: "missed",
                 class: "c-secondary t-body-sm",
-                text: "Obsidian made no offer to save the password entered here. It offers only a password that was hidden both while you typed or pasted it and when you signed in. On some pages it also needs Enter in the password field, not a click on the sign-in button.",
+                text: "Obsidian made no offer to save the password entered here. It offers only a password that was hidden both while you typed or pasted it and when you signed in.",
               }),
             h(
               "div",
