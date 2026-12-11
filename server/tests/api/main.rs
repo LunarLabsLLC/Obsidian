@@ -4,8 +4,16 @@ mod common;
 use std::net::IpAddr;
 
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode};
-use common::{CLIENT_IP, sqlite_server};
+use common::{
+    CLIENT_IP, TestServer, config, enrol, log_in, now_secs, proof, sign_up, sqlite_server,
+    sqlite_url, start,
+};
+use obsidian_crypto::SigningKey;
 use obsidian_server::api::client_ip::TrustedProxies;
+use obsidian_server::config::{BreachSource, TwoStepMinimum};
+use obsidian_server::instance::InstanceSettings;
+use obsidian_server::{Config, SignupMode};
+use obsidian_sync::HttpMethod;
 
 fn forwarded(values: &[&str]) -> HeaderMap {
     let mut headers = HeaderMap::new();
@@ -110,4 +118,154 @@ async fn probes_and_errors_have_fixed_shapes() {
         .await;
     assert_eq!(not_canonical.status, StatusCode::BAD_REQUEST);
     assert_eq!(not_canonical.error(), "malformed");
+}
+
+async fn read_settings(server: &TestServer, header: Option<String>) -> common::Reply {
+    let headers: Vec<(&str, String)> = header
+        .into_iter()
+        .map(|header| ("obsidian-proof", header))
+        .collect();
+    server
+        .send(
+            Method::GET,
+            "/v1/instance/settings",
+            CLIENT_IP,
+            &headers,
+            Vec::new(),
+        )
+        .await
+}
+
+async fn signed_device(server: &TestServer) -> (common::Account, SigningKey, [u8; 16]) {
+    let account = sign_up(server, CLIENT_IP).await;
+    let session = log_in(server, &account, CLIENT_IP).await;
+    let key = SigningKey::generate().unwrap();
+    let device = enrol(server, &account, &session, &key).await;
+    (account, key, device)
+}
+
+async fn settings_name_the_variable_and_say_whether_it_is_pinned(server: &TestServer) {
+    let (account, key, device) = signed_device(server).await;
+    let header = proof(
+        &key,
+        account.id,
+        device,
+        HttpMethod::Get,
+        "/v1/instance/settings",
+        b"",
+        now_secs(),
+    );
+    let reply = read_settings(server, Some(header)).await;
+    assert_eq!(reply.status, StatusCode::OK);
+    let settings: InstanceSettings = reply.decode();
+    assert_eq!(settings.breach_source.variable, "OBSIDIAN_BREACH_SOURCE");
+    assert_eq!(
+        settings.two_step_minimum.variable,
+        "OBSIDIAN_TWO_STEP_MINIMUM"
+    );
+    assert!(!settings.breach_source.pinned);
+    assert!(!settings.two_step_minimum.pinned);
+    assert_eq!(settings.breach_source.value, None);
+    assert_eq!(settings.two_step_minimum.value, None);
+
+    assert_eq!(
+        read_settings(server, None).await.status,
+        StatusCode::UNAUTHORIZED
+    );
+}
+
+#[tokio::test]
+async fn unpinned_settings_name_their_variable_on_sqlite() {
+    settings_name_the_variable_and_say_whether_it_is_pinned(&sqlite_server().await).await;
+}
+
+#[tokio::test]
+async fn unpinned_settings_name_their_variable_on_postgres() {
+    let Some(url) = common::postgres_url().await else {
+        eprintln!("skipped: OBSIDIAN_TEST_POSTGRES_URL is not set");
+        return;
+    };
+    settings_name_the_variable_and_say_whether_it_is_pinned(
+        &start(config(&common::temp_dir(), url, SignupMode::Open)).await,
+    )
+    .await;
+}
+
+async fn pinned_settings(server: &TestServer, source: &str, minimum: &str) {
+    let (account, key, device) = signed_device(server).await;
+    let header = proof(
+        &key,
+        account.id,
+        device,
+        HttpMethod::Get,
+        "/v1/instance/settings",
+        b"",
+        now_secs(),
+    );
+    let settings: InstanceSettings = read_settings(server, Some(header)).await.decode();
+    assert!(settings.breach_source.pinned);
+    assert!(settings.two_step_minimum.pinned);
+    assert_eq!(settings.breach_source.value.as_deref(), Some(source));
+    assert_eq!(settings.two_step_minimum.value.as_deref(), Some(minimum));
+    assert_eq!(settings.breach_source.variable, "OBSIDIAN_BREACH_SOURCE");
+    assert_eq!(
+        settings.two_step_minimum.variable,
+        "OBSIDIAN_TWO_STEP_MINIMUM"
+    );
+}
+
+fn pinned_config(
+    dir: &std::path::Path,
+    url: String,
+    source: &BreachSource,
+    minimum: TwoStepMinimum,
+) -> Config {
+    let mut config = config(dir, url, SignupMode::Open);
+    config.pinned_breach_source = Some(source.clone());
+    config.pinned_two_step_minimum = Some(minimum);
+    config
+}
+
+#[tokio::test]
+async fn pinned_settings_are_reported_read_only_on_sqlite() {
+    for (source, value, minimum, wanted) in [
+        (
+            BreachSource::HaveIBeenPwned,
+            "hibp",
+            TwoStepMinimum::Required,
+            "required",
+        ),
+        (
+            BreachSource::Off,
+            "off",
+            TwoStepMinimum::NotRequired,
+            "none",
+        ),
+        (
+            BreachSource::Mirror("https://breach.example.com".to_owned()),
+            "https://breach.example.com",
+            TwoStepMinimum::Required,
+            "required",
+        ),
+    ] {
+        let dir = common::temp_dir();
+        let server = start(pinned_config(&dir, sqlite_url(&dir), &source, minimum)).await;
+        pinned_settings(&server, value, wanted).await;
+    }
+}
+
+#[tokio::test]
+async fn pinned_settings_are_reported_read_only_on_postgres() {
+    let Some(url) = common::postgres_url().await else {
+        eprintln!("skipped: OBSIDIAN_TEST_POSTGRES_URL is not set");
+        return;
+    };
+    let server = start(pinned_config(
+        &common::temp_dir(),
+        url,
+        &BreachSource::Mirror("https://breach.example.com".to_owned()),
+        TwoStepMinimum::Required,
+    ))
+    .await;
+    pinned_settings(&server, "https://breach.example.com", "required").await;
 }

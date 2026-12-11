@@ -11,10 +11,12 @@ use axum::routing::{get, post};
 
 use crate::AppState;
 use crate::auth::{device, opaque, proof};
+use crate::instance;
 
 pub fn router(state: AppState) -> Router {
     let signed = Router::new()
         .route("/v1/devices", get(device::list))
+        .route("/v1/instance/settings", get(instance::settings))
         .route_layer(from_fn_with_state(state.clone(), proof::require_proof));
     let router = Router::new()
         .route("/healthz", get(observe::healthz))
