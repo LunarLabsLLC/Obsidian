@@ -3843,6 +3843,70 @@ fn the_security_report_and_breach_check_keep_passwords_on_the_device() {
     }
 }
 
+#[test]
+fn the_breach_check_uses_the_source_the_server_pins_and_refuses_another() {
+    let range = range_server();
+    let server = Server::launch(
+        None,
+        false,
+        &[("OBSIDIAN_BREACH_SOURCE", range.url.clone())],
+    );
+    let home = Home::new();
+    home.init();
+    let shop = add_login(&home, "Shop", WEAK_PASSWORD);
+    home.with_password(&["server", "signup", &server.url], "");
+    home.with_password(&["unlock"], "");
+
+    let checked = home.json(&["security", "breaches", "--check"], "");
+    assert_eq!(checked["sent"], true);
+    assert_eq!(checked["pinned"], range.url.as_str());
+    assert_eq!(checked["source"], range.url.as_str());
+    assert_eq!(ids(&checked["breached"]), [shop.as_str()]);
+    assert_eq!(range.requests.lock().unwrap().len(), 1);
+
+    let refused = home.run(
+        &[
+            "security",
+            "breaches",
+            "--check",
+            "--source",
+            "https://breach.example",
+        ],
+        "",
+    );
+    assert!(!refused.status.success());
+    assert!(
+        String::from_utf8_lossy(&refused.stderr).contains("pins the breach source"),
+        "{}",
+        String::from_utf8_lossy(&refused.stderr)
+    );
+    assert_eq!(range.requests.lock().unwrap().len(), 1);
+}
+
+#[test]
+fn a_server_that_pins_the_breach_check_off_sends_nothing() {
+    let range = range_server();
+    let server = Server::launch(None, false, &[("OBSIDIAN_BREACH_SOURCE", "off".to_owned())]);
+    let home = Home::new();
+    home.init();
+    add_login(&home, "Shop", WEAK_PASSWORD);
+    home.with_password(&["server", "signup", &server.url], "");
+    home.with_password(&["unlock"], "");
+
+    let off = home.json(
+        &["security", "breaches", "--check", "--source", &range.url],
+        "",
+    );
+    assert_eq!(off["sent"], false);
+    assert_eq!(off["pinned"], "off");
+    assert!(range.requests.lock().unwrap().is_empty());
+    assert!(
+        home.ok(&["security", "breaches", "--check"], "")
+            .contains("turns the breach check off")
+    );
+    assert!(range.requests.lock().unwrap().is_empty());
+}
+
 fn on_path(name: &str) -> Option<PathBuf> {
     std::env::split_paths(&std::env::var_os("PATH")?)
         .map(|dir| dir.join(name))

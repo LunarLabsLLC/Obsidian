@@ -77,6 +77,35 @@ impl SignupMode {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BreachSource {
+    HaveIBeenPwned,
+    Mirror(String),
+    Off,
+}
+
+impl BreachSource {
+    pub fn as_str(&self) -> &str {
+        match self {
+            Self::HaveIBeenPwned => "hibp",
+            Self::Mirror(url) => url,
+            Self::Off => "off",
+        }
+    }
+
+    pub fn parse(value: &str) -> Result<Self, SyncError> {
+        match value {
+            "hibp" => Ok(Self::HaveIBeenPwned),
+            "off" => Ok(Self::Off),
+            mirror => {
+                let mirror = mirror.trim_end_matches('/');
+                crate::validate_server_url(mirror)?;
+                Ok(Self::Mirror(mirror.to_owned()))
+            }
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ServerLimits {
     pub max_envelope: u64,
@@ -125,6 +154,7 @@ pub struct ServerInfo {
     pub signup_mode: SignupMode,
     pub receipt_key: VerifyingKey,
     pub limits: ServerLimits,
+    pub breach_source: Option<BreachSource>,
 }
 
 impl ServerInfo {
@@ -137,6 +167,10 @@ impl ServerInfo {
             receipt_key: ByteArray::new(self.receipt_key.to_bytes()),
             signup_mode: self.signup_mode.as_str().to_owned(),
             pairing_commit_reveal: self.pairing_commit_reveal.then_some(true),
+            breach_source: self
+                .breach_source
+                .as_ref()
+                .map(|source| source.as_str().to_owned()),
         });
         if bytes.len() > MAX_SERVER_INFO_LEN {
             return Err(SyncError::TooLarge);
@@ -155,6 +189,11 @@ impl ServerInfo {
             signup_mode: SignupMode::parse(&wire.signup_mode)?,
             receipt_key: VerifyingKey::from_bytes(&wire.receipt_key.into_array())?,
             limits: wire.limits.into_limits(),
+            breach_source: wire
+                .breach_source
+                .as_deref()
+                .map(BreachSource::parse)
+                .transpose()?,
         };
         info.validate()?;
         Ok(info)
@@ -172,6 +211,9 @@ impl ServerInfo {
         }
         if !self.versions.windows(2).all(|pair| pair[0] < pair[1]) {
             return Err(SyncError::NonCanonical);
+        }
+        if let Some(BreachSource::Mirror(mirror)) = &self.breach_source {
+            crate::validate_server_url(mirror)?;
         }
         self.limits.validate()
     }
@@ -1403,6 +1445,8 @@ struct WireServerInfo {
     versions: Vec<u64>,
     receipt_key: ByteArray<PUBLIC_KEY_LEN>,
     signup_mode: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    breach_source: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pairing_commit_reveal: Option<bool>,
 }

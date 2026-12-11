@@ -15,7 +15,8 @@ pub use model::{
     RestorePreview, RestoreSummary, SecretBytes, UnlockMethods, VaultView,
 };
 pub use store::{
-    ObsidianStore, PairingOffer, PairingScan, SyncMethod, SyncRequest, SyncResponse,
-    SyncServerInfo, SyncSignupMode, SyncStatus, SyncTransport, SyncTransportError, VaultSyncStatus,
-    inspect_backup, pairing_accept, pairing_offer, password_strength, sync_server_info,
+    ObsidianStore, PairingOffer, PairingScan, SyncBreachSource, SyncMethod, SyncRequest,
+    SyncResponse, SyncServerInfo, SyncSignupMode, SyncStatus, SyncTransport, SyncTransportError,
+    VaultSyncStatus, inspect_backup, pairing_accept, pairing_offer, password_strength,
+    sync_server_info,
 };

@@ -6,8 +6,8 @@ use obsidian_crypto::{NONCE_LEN, Nonce, Purpose, SubKey, SymmetricKey};
 use obsidian_ffi::{
     AgreementKey, AnchorError, AnchorPoint, AnchorWarning, BackupProtection, Credential, DeviceKey,
     DeviceKeyError, FreshnessAnchor, NewProtection, ObsidianError, ObsidianStore, PasswordProfile,
-    PasswordStrength, ProtectionLevel, RecoveryKeyDisplay, SecretBytes, WrappingKey,
-    password_strength,
+    PasswordStrength, ProtectionLevel, RecoveryKeyDisplay, SecretBytes, SyncBreachSource,
+    SyncServerInfo, SyncSignupMode, WrappingKey, password_strength, sync_server_info,
 };
 use p256::elliptic_curve::Generate;
 use p256::elliptic_curve::sec1::ToSec1Point;
@@ -1357,6 +1357,7 @@ fn sync_pins_once_and_rejects_unsigned_registration() {
                         signup_mode: SignupMode::Invite,
                         receipt_key,
                         limits: ServerLimits::default(),
+                        breach_source: None,
                     }
                     .to_cbor()
                     .unwrap(),
@@ -1462,6 +1463,7 @@ fn sync_verification_failures_map_to_sync_integrity_and_keep_wrong_credential_di
                     signup_mode: SignupMode::Invite,
                     receipt_key: advertised.verifying_key(),
                     limits: ServerLimits::default(),
+                    breach_source: None,
                 }
                 .to_cbor()
                 .unwrap(),
@@ -1555,6 +1557,7 @@ fn sync_retries_after_http_413_and_pairing_preserves_scan_after_wrong_credential
                     signup_mode: SignupMode::Open,
                     receipt_key: server_key.verifying_key(),
                     limits: ServerLimits::default(),
+                    breach_source: None,
                 }
                 .to_cbor()
                 .unwrap(),
@@ -1758,6 +1761,7 @@ fn pairing_transport(reveal_status: u16) -> Arc<dyn obsidian_ffi::SyncTransport>
                     .unwrap()
                     .verifying_key(),
                 limits: ServerLimits::default(),
+                breach_source: None,
             };
             (200, info.to_cbor().unwrap())
         } else if request.url.ends_with("/v1/mailboxes") {
@@ -1838,6 +1842,7 @@ fn pairing_refuses_a_server_without_commit_reveal() {
                 .unwrap()
                 .verifying_key(),
             limits: ServerLimits::default(),
+            breach_source: None,
         };
         Ok(SyncResponse {
             status: 200,
@@ -2066,6 +2071,7 @@ impl Relay {
                     signup_mode: SignupMode::Open,
                     receipt_key: self.key.verifying_key(),
                     limits: ServerLimits::default(),
+                    breach_source: None,
                 }
                 .to_cbor()
                 .unwrap(),
@@ -2883,4 +2889,53 @@ fn reads_during_a_released_write_are_served_from_the_snapshot() {
 
 fn hex_id(byte: u8) -> String {
     data_encoding::HEXLOWER.encode(&[byte; 16])
+}
+
+#[test]
+fn server_info_reports_the_breach_source_the_instance_pins() {
+    use obsidian_sync::{BreachSource, ServerInfo, ServerLimits, SignupMode};
+
+    let receipt_key = obsidian_crypto::SigningKey::generate()
+        .unwrap()
+        .verifying_key();
+    for (pinned, expected) in [
+        (None, None),
+        (Some(BreachSource::Off), Some(SyncBreachSource::Off)),
+        (
+            Some(BreachSource::HaveIBeenPwned),
+            Some(SyncBreachSource::HaveIBeenPwned),
+        ),
+        (
+            Some(BreachSource::Mirror(
+                "https://breach.example.com".to_owned(),
+            )),
+            Some(SyncBreachSource::Mirror {
+                url: "https://breach.example.com".to_owned(),
+            }),
+        ),
+    ] {
+        let transport: Arc<dyn obsidian_ffi::SyncTransport> =
+            Arc::new(SyncCallback(move |_: obsidian_ffi::SyncRequest| {
+                Ok(obsidian_ffi::SyncResponse {
+                    status: 200,
+                    body: ServerInfo {
+                        pairing_commit_reveal: false,
+                        versions: vec![1],
+                        signup_mode: SignupMode::Open,
+                        receipt_key,
+                        limits: ServerLimits::default(),
+                        breach_source: pinned.clone(),
+                    }
+                    .to_cbor()
+                    .unwrap(),
+                })
+            }));
+        assert_eq!(
+            sync_server_info(SYNC_SERVER.to_owned(), transport).unwrap(),
+            SyncServerInfo {
+                signup_mode: SyncSignupMode::Open,
+                breach_source: expected,
+            }
+        );
+    }
 }
