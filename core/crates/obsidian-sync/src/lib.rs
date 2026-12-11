@@ -54,5 +54,6 @@ pub use proof::{
 };
 pub use sign_in::{SignIn, SignInAppend, SignInSetup};
 pub use url::{
-    MAX_URL_LEN, breach_source_matches_server, is_loopback_url, validate_htu, validate_server_url,
+    MAX_URL_LEN, breach_source_matches_server, is_loopback_url, loopback_breach_source_allowed,
+    validate_htu, validate_server_url,
 };

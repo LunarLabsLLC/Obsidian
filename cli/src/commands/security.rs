@@ -1,7 +1,10 @@
 use obsidian_model::Item;
 use obsidian_security::{BreachCheck, Check, HIBP_RANGE_SOURCE, PADDING_HEADER, audit, range_url};
 use obsidian_sync::session::HttpRequest;
-use obsidian_sync::{BreachSource, HttpMethod, ServerInfo, breach_source_matches_server};
+use obsidian_sync::{
+    BreachSource, HttpMethod, ServerInfo, breach_source_matches_server,
+    loopback_breach_source_allowed,
+};
 use obsidian_vault::{ItemId, VaultId, VaultStore};
 use serde_json::{Value, json};
 
@@ -9,7 +12,7 @@ use super::server::expect_ok;
 use super::{Reply, count, find_item, hex};
 use crate::args::CheckName;
 use crate::error::CliError;
-use crate::net::http::Http;
+use crate::net::http::{CLI_USER_AGENT, Http};
 
 type Key = (VaultId, ItemId);
 
@@ -108,7 +111,11 @@ pub fn breaches(store: &VaultStore, check: bool, source: Option<&str>) -> Result
             json!({"sent": false, "source": source, "pinned": pinned_name, "passwords": breach.passwords(), "prefixes": prefixes}),
         ));
     }
-    let http = Http::new(source)?;
+    let http = Http::breach(
+        source,
+        CLI_USER_AGENT,
+        loopback_breach_source_allowed(store.linked_server()),
+    )?;
     let mut found = Vec::new();
     for prefix in breach.prefixes() {
         let response = http.exchange(HttpRequest {

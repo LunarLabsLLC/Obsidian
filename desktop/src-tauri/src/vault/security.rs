@@ -1,6 +1,9 @@
 use obsidian_security::{HIBP_RANGE_SOURCE, PADDING_HEADER};
 use obsidian_sync::session::HttpRequest;
-use obsidian_sync::{BreachSource, HttpMethod, ServerInfo, breach_source_matches_server};
+use obsidian_sync::{
+    BreachSource, HttpMethod, ServerInfo, breach_source_matches_server,
+    loopback_breach_source_allowed,
+};
 use obsidian_vault::{Check, VaultStore};
 use serde::{Deserialize, Serialize};
 
@@ -239,13 +242,14 @@ impl Session {
                 findings: Vec::new(),
             });
         };
-        let (requests, live) = self.with(|open| {
+        let (requests, live, loopback_allowed) = self.with(|open| {
             Ok((
                 open.store.security_breach_requests(&source)?,
                 self.live(open),
+                loopback_breach_source_allowed(open.store.linked_server()),
             ))
         })?;
-        let http = crate::net::breach_http(&source)?;
+        let http = crate::net::breach_http(&source, loopback_allowed)?;
         let mut answers = Vec::new();
         let mut finished = true;
         for request in &requests {

@@ -1,11 +1,19 @@
+use std::error::Error as StdError;
+use std::fmt;
+use std::net::IpAddr;
 use std::time::Duration;
 
+use obsidian_security::MAX_RANGE_RESPONSE_LEN;
 use obsidian_sync::HttpMethod;
 use obsidian_sync::auth::ErrorBody;
 use obsidian_sync::cbor::{decode_canonical, encode};
 use obsidian_sync::session::{HttpRequest, HttpResponse, SessionError, Transport};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
+use ureq::config::Config;
+use ureq::http::Uri;
+use ureq::unversioned::resolver::{DefaultResolver, ResolvedSocketAddrs, Resolver};
+use ureq::unversioned::transport::{DefaultConnector, NextTimeout};
 
 use crate::error::CliError;
 
@@ -20,6 +28,7 @@ pub const CLI_USER_AGENT: &str = "obsidian-cli";
 pub struct Http {
     agent: ureq::Agent,
     pub server: String,
+    max_response_len: u64,
 }
 
 impl Http {
@@ -28,21 +37,34 @@ impl Http {
     }
 
     pub fn named(server: &str, user_agent: &str) -> Result<Self, CliError> {
-        let server = server.trim_end_matches('/').to_owned();
-        obsidian_sync::validate_server_url(&server).map_err(|_| {
-            CliError::Invalid(
-                "the server address must start with https:// (http:// only for 127.0.0.1 or localhost)"
-                    .to_owned(),
+        Ok(Self {
+            agent: ureq::Agent::new_with_config(config(user_agent)),
+            server: checked_server(server)?,
+            max_response_len: MAX_RESPONSE_LEN,
+        })
+    }
+
+    pub fn breach(
+        server: &str,
+        user_agent: &str,
+        loopback_allowed: bool,
+    ) -> Result<Self, CliError> {
+        let server = checked_server(server)?;
+        let config = config(user_agent);
+        let agent = if loopback_allowed {
+            ureq::Agent::new_with_config(config)
+        } else {
+            ureq::Agent::with_parts(
+                config,
+                DefaultConnector::default(),
+                RefuseLoopback::default(),
             )
-        })?;
-        let agent = ureq::Agent::config_builder()
-            .http_status_as_error(false)
-            .max_redirects(0)
-            .timeout_global(Some(Duration::from_secs(60)))
-            .user_agent(user_agent)
-            .build()
-            .into();
-        Ok(Self { agent, server })
+        };
+        Ok(Self {
+            agent,
+            server,
+            max_response_len: MAX_RANGE_RESPONSE_LEN as u64,
+        })
     }
 
     pub fn url(&self, path: &str) -> String {
@@ -96,8 +118,12 @@ impl Http {
     }
 
     pub fn exchange(&self, request: HttpRequest) -> Result<HttpResponse, CliError> {
-        let unreachable = |error: ureq::Error| {
-            CliError::Unreachable(format!("cannot reach {}: {error}", self.server))
+        let unreachable = |error: ureq::Error| match &error {
+            ureq::Error::Other(cause) if cause.is::<LoopbackPeer>() => CliError::Invalid(format!(
+                "{} resolves to an address on this computer; nothing was sent",
+                self.server
+            )),
+            _ => CliError::Unreachable(format!("cannot reach {}: {error}", self.server)),
         };
         let response = match request.method {
             HttpMethod::Get => {
@@ -124,10 +150,68 @@ impl Http {
         let body = response
             .into_body()
             .with_config()
-            .limit(MAX_RESPONSE_LEN)
+            .limit(self.max_response_len)
             .read_to_vec()
             .map_err(unreachable)?;
         Ok(HttpResponse { status, body })
+    }
+}
+
+fn checked_server(server: &str) -> Result<String, CliError> {
+    let server = server.trim_end_matches('/').to_owned();
+    obsidian_sync::validate_server_url(&server).map_err(|_| {
+        CliError::Invalid(
+            "the server address must start with https:// (http:// only for 127.0.0.1 or localhost)"
+                .to_owned(),
+        )
+    })?;
+    Ok(server)
+}
+
+fn config(user_agent: &str) -> Config {
+    ureq::Agent::config_builder()
+        .http_status_as_error(false)
+        .max_redirects(0)
+        .timeout_global(Some(Duration::from_secs(60)))
+        .user_agent(user_agent)
+        .build()
+}
+
+fn is_loopback(address: IpAddr) -> bool {
+    match address {
+        IpAddr::V4(address) => address.is_loopback(),
+        IpAddr::V6(address) => {
+            address.is_loopback() || address.to_ipv4().is_some_and(|mapped| mapped.is_loopback())
+        }
+    }
+}
+
+#[derive(Debug)]
+struct LoopbackPeer;
+
+impl fmt::Display for LoopbackPeer {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("it resolves to an address on this computer")
+    }
+}
+
+impl StdError for LoopbackPeer {}
+
+#[derive(Debug, Default)]
+struct RefuseLoopback(DefaultResolver);
+
+impl Resolver for RefuseLoopback {
+    fn resolve(
+        &self,
+        uri: &Uri,
+        config: &Config,
+        timeout: NextTimeout,
+    ) -> Result<ResolvedSocketAddrs, ureq::Error> {
+        let resolved = self.0.resolve(uri, config, timeout)?;
+        if resolved.iter().any(|address| is_loopback(address.ip())) {
+            return Err(ureq::Error::Other(Box::new(LoopbackPeer)));
+        }
+        Ok(resolved)
     }
 }
 
@@ -179,7 +263,123 @@ pub fn refusal(response: &HttpResponse) -> CliError {
 
 #[cfg(test)]
 mod tests {
+    use std::io::{Read, Write};
+    use std::net::{TcpListener, ToSocketAddrs};
+
     use super::*;
+
+    fn streaming(length: usize) -> (String, std::thread::JoinHandle<()>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let serving = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut sink = [0; 1024];
+            let _ = stream.read(&mut sink);
+            let _ = stream.write_all(
+                format!("HTTP/1.1 200 OK\r\ncontent-length: {length}\r\n\r\n").as_bytes(),
+            );
+            let chunk = vec![b'0'; 64 * 1024];
+            let mut sent = 0;
+            while sent < length {
+                let want = chunk.len().min(length - sent);
+                if stream.write_all(&chunk[..want]).is_err() {
+                    break;
+                }
+                sent += want;
+            }
+        });
+        (url, serving)
+    }
+
+    fn read_from(http: &Http, url: &str) -> Result<HttpResponse, CliError> {
+        http.exchange(HttpRequest {
+            method: HttpMethod::Get,
+            url: format!("{url}/range/5BAA6"),
+            headers: Vec::new(),
+            body: Vec::new(),
+        })
+    }
+
+    fn loopback_source(url: &str, loopback_allowed: bool) -> Result<HttpResponse, CliError> {
+        read_from(
+            &Http::breach(url, CLI_USER_AGENT, loopback_allowed).unwrap(),
+            url,
+        )
+    }
+
+    fn named_localhost() -> (String, TcpListener) {
+        let first = "localhost:0".to_socket_addrs().unwrap().next().unwrap();
+        let listener = TcpListener::bind(first).unwrap();
+        let url = format!("http://localhost:{}", listener.local_addr().unwrap().port());
+        (url, listener)
+    }
+
+    #[test]
+    fn a_range_lookup_stops_reading_at_the_range_limit() {
+        let oversized = MAX_RANGE_RESPONSE_LEN + 1;
+        let (url, sent) = streaming(oversized);
+        let refused =
+            read_from(&Http::breach(&url, CLI_USER_AGENT, true).unwrap(), &url).unwrap_err();
+        assert!(
+            refused.to_string().contains("larger than request limit"),
+            "{refused}"
+        );
+        sent.join().unwrap();
+
+        let (url, sent) = streaming(oversized);
+        let allowed = read_from(&Http::new(&url).unwrap(), &url).unwrap();
+        assert_eq!(allowed.body.len(), oversized);
+        sent.join().unwrap();
+    }
+
+    #[test]
+    fn every_loopback_address_form_is_refused() {
+        for form in [
+            "127.0.0.1",
+            "127.1.2.3",
+            "::1",
+            "::ffff:127.0.0.1",
+            "::ffff:7f00:1",
+            "::7f00:1",
+        ] {
+            assert!(is_loopback(form.parse().unwrap()), "{form}");
+        }
+        for form in ["10.0.0.1", "203.0.113.7", "::ffff:10.0.0.1", "2001:db8::1"] {
+            assert!(!is_loopback(form.parse().unwrap()), "{form}");
+        }
+    }
+
+    #[test]
+    fn a_range_source_whose_name_points_here_is_refused_and_nothing_is_sent() {
+        let (url, listener) = named_localhost();
+        listener.set_nonblocking(true).unwrap();
+        let refused = loopback_source(&url, false).unwrap_err();
+        assert_eq!(
+            refused.to_string(),
+            format!("{url} resolves to an address on this computer; nothing was sent")
+        );
+        assert_eq!(
+            listener.accept().unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+    }
+
+    #[test]
+    fn a_range_source_whose_name_points_here_is_reached_when_the_server_is_here_too() {
+        let (url, listener) = named_localhost();
+        let serving = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut sink = [0; 1024];
+            let _ = stream.read(&mut sink);
+            stream
+                .write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\nhi")
+                .unwrap();
+        });
+        let answer = loopback_source(&url, true).unwrap();
+        assert_eq!(answer.status, 200);
+        assert_eq!(answer.body, b"hi");
+        serving.join().unwrap();
+    }
 
     fn refused_with(error: &str) -> String {
         let body = encode(&ErrorBody {

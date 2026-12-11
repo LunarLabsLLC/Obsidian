@@ -9,8 +9,8 @@ pub fn http(url: &str) -> AppResult<Http> {
     Ok(Http::named(url, USER_AGENT)?)
 }
 
-pub fn breach_http(url: &str) -> AppResult<Http> {
-    Ok(Http::named(url, BREACH_USER_AGENT)?)
+pub fn breach_http(url: &str, loopback_allowed: bool) -> AppResult<Http> {
+    Ok(Http::breach(url, BREACH_USER_AGENT, loopback_allowed)?)
 }
 
 #[cfg(test)]
@@ -25,6 +25,10 @@ mod tests {
 
     use super::{BREACH_USER_AGENT, USER_AGENT, breach_http, http};
     use crate::error::AppResult;
+
+    fn breach_here(url: &str) -> AppResult<Http> {
+        breach_http(url, true)
+    }
 
     fn headers_seen(make: fn(&str) -> AppResult<Http>) -> Vec<(String, String)> {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -77,14 +81,14 @@ mod tests {
 
     #[test]
     fn the_breach_source_is_told_the_app_name_and_nothing_else() {
-        let agent = agent_seen(breach_http);
+        let agent = agent_seen(breach_here);
         assert_eq!(agent, BREACH_USER_AGENT);
         assert_eq!(agent, "obsidian-desktop");
     }
 
     #[test]
     fn a_lookup_carries_no_header_that_says_anything_about_this_computer() {
-        let headers = headers_seen(breach_http);
+        let headers = headers_seen(breach_here);
         let names: Vec<&str> = headers.iter().map(|(name, _)| name.as_str()).collect();
         assert_eq!(names, ["accept", "add-padding", "host", "user-agent"]);
         for (name, value) in &headers {
@@ -104,5 +108,29 @@ mod tests {
         let agent = agent_seen(http);
         assert_eq!(agent, USER_AGENT.to_ascii_lowercase());
         assert!(agent.starts_with("obsidian-desktop/"));
+    }
+
+    #[test]
+    fn a_breach_source_on_this_computer_is_refused_unless_the_server_is_here_too() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let refused = breach_http(&url, false)
+            .unwrap()
+            .exchange(HttpRequest {
+                method: HttpMethod::Get,
+                url: format!("{url}/range/5BAA6"),
+                headers: Vec::new(),
+                body: Vec::new(),
+            })
+            .unwrap_err();
+        assert!(
+            format!("{refused}").contains("resolves to an address on this computer"),
+            "{refused}"
+        );
+        assert_eq!(
+            listener.accept().unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
     }
 }
