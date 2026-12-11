@@ -75,6 +75,12 @@ const hostStyles = (tab: Frame) =>
     `[...document.querySelectorAll("obsidian-menu, obsidian-prompt")].map((host) => { const style = getComputedStyle(host); return { opacity: style.opacity, visibility: style.visibility, filter: style.filter, transform: style.transform, clipPath: style.clipPath, maskImage: style.maskImage, contentVisibility: style.contentVisibility }; })`,
   );
 const maybeFrame = (tab: Tab, part: string, timeout: number) => tab.frame(part, timeout).catch(() => null);
+const armed = (menu: Frame, timeout = 5000) =>
+  until(
+    () => menu.evaluate<boolean>(`!document.getElementById("menu")?.hasAttribute("data-settling")`).catch(() => false),
+    (ready) => ready,
+    timeout,
+  );
 
 for (const name of browsers) {
   describe(`redress (${name})`, () => {
@@ -98,14 +104,15 @@ for (const name of browsers) {
       await tab.mouseClick(field.x + field.w - 20, field.y + field.h / 2);
       const menu = await tab.frame("inline-menu.html");
       await menu.waitForSelector(".row");
-      await sleep(1500);
+      await armed(menu);
       await menu.click(".row");
       const filled = await until(
         () => values(tab),
         (v) => v.p !== "",
-        5000,
+        20000,
       );
       await tab.close();
+      if (!filled.p) throw new Error("the pick filled no password within 20000 ms");
       return filled.p;
     }
 
@@ -116,7 +123,8 @@ for (const name of browsers) {
       const menu = await maybeFrame(tab, "inline-menu.html", 3000);
       if (menu) await menu.waitForSelector(".row", 3000).catch(() => undefined);
       await onShown?.();
-      await sleep(1200);
+      if (menu) await armed(menu);
+      else await sleep(1200);
       await tab.press("ArrowDown");
       await sleep(300);
       await tab.press("Enter");
