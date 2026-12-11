@@ -12,6 +12,7 @@ mod model;
 mod receipt;
 mod registry;
 pub mod relay;
+mod security;
 mod store;
 
 pub use backup::{
@@ -32,6 +33,7 @@ pub use model::{
     SEALED_CHUNK_LEN, Vault, VaultKind, chunk_count, otp_item, sealed_len,
 };
 pub use obsidian_model::AttachmentId;
+pub use obsidian_security::{Check, Dismissal};
 pub use receipt::{
     CounterDrift, JTI_LEN, MAX_RECEIPT_LEN, RECEIPT_LABEL, Receipt, Receipt as ServerReceipt,
     ReceiptVault, counter_drift,
@@ -40,6 +42,7 @@ pub use registry::{
     Hash, ListedDevice, MAX_ACTIVE_DEVICES, MAX_ENTRY_LEN, MAX_REGISTRY_BYTES,
     MAX_REGISTRY_ENTRIES, MAX_VAULTS, Via,
 };
+pub use security::{BreachFinding, BreachRequest, SecurityEntry, SecurityFinding, SecurityReport};
 pub use store::{
     AccountCredential, AnchorStamp, AnchorWarning, ByteStore, Clock, FreshnessAnchor, ImportEntry,
     ImportTarget, MAX_RESEAL_ATTEMPTS, Monotonic, PendingEpoch, PendingIdentity, PreparedVault,

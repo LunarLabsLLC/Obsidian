@@ -153,7 +153,6 @@ for (const name of browsers) {
       const filled = await until(
         () => values(tab),
         (v) => v.p !== "",
-        3000,
       );
       console.log(name, "control keyboard", JSON.stringify({ shown, filled: filled.p === BANK.password }));
       await tab.close();
@@ -171,7 +170,6 @@ for (const name of browsers) {
         const filled = await until(
           () => values(tab),
           (v) => v.p !== "",
-          3000,
         );
         console.log(name, `#159 keys ${cover}`, JSON.stringify({ shown, styles }));
         await tab.close();
@@ -202,7 +200,6 @@ for (const name of browsers) {
         await until(
           () => tab.evaluate<number>("document.querySelectorAll('obsidian-marker').length"),
           (n) => n > 0,
-          3000,
         );
         const field = await box(tab, "#p");
         await tab.mouseClick(field.x + field.w - 20, field.y + field.h / 2);
