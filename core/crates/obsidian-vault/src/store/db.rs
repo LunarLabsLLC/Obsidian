@@ -696,7 +696,7 @@ pub(crate) fn clear_outbox(connection: &Connection, vault: VaultId) -> Result<()
     Ok(())
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use super::*;
 
