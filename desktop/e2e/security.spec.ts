@@ -587,6 +587,14 @@ test('a server that stops answering after a run does not take the result back', 
 
   await expect(note(page).getByText('Breach check on', { exact: true })).toBeVisible();
   await expect(row(page, 'Shop Example')).toContainText('In a breach list');
+
+  await page.getByRole('button', { name: 'All items' }).click();
+  await openCentre(page);
+  await nav(page)
+    .getByRole('button', { name: /^Found in a breach/ })
+    .click();
+  await expect(note(page).getByText('Breach check on', { exact: true })).toBeVisible();
+  await expect(row(page, 'Shop Example')).toContainText('In a breach list');
   await expect(centre(page).getByText(/has been sent/)).toHaveCount(0);
   await expect(centre(page).getByText(/Nothing was sent/)).toHaveCount(0);
   await expect(centre(page).getByText('Breach check did not run')).toHaveCount(0);

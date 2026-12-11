@@ -141,6 +141,7 @@ export function SecurityCenter({
   const [busy, setBusy] = useState(false);
   const [last, setLast] = useState<{ handle: number; check: SecurityCheck; title: string; label: string } | null>(null);
   const root = useRef<HTMLDivElement>(null);
+  const ran = useRef(false);
 
   const load = useCallback(async () => {
     try {
@@ -167,7 +168,7 @@ export function SecurityCenter({
     if (!visible) return;
     api
       .breachPlan()
-      .then(setPlan)
+      .then(fresh => setPlan(current => (fresh.unknown && ran.current && current ? current : fresh)))
       .catch(error => {
         if (errorCode(error) === 'locked') onLock();
       });
@@ -204,6 +205,7 @@ export function SecurityCenter({
       return;
     }
     if (serverOff(fresh)) {
+      ran.current = false;
       setRun(null);
       setAnswer('pending');
       announce('Nothing was sent. This server turns the breach check off for every account on it.');
@@ -219,6 +221,7 @@ export function SecurityCenter({
       if (after && !after.unknown) setPlan(after);
       if (!result.source) {
         if (result.pinned === 'off') {
+          ran.current = false;
           setRun(null);
           setAnswer('pending');
           announce('Nothing was sent. This server turns the breach check off for every account on it.');
@@ -229,6 +232,7 @@ export function SecurityCenter({
         requestAnimationFrame(focusPane);
         return;
       }
+      ran.current = true;
       setAnswer('on');
       setRun({
         state: result.finished ? 'done' : 'failed',
@@ -272,7 +276,11 @@ export function SecurityCenter({
       announce('Nothing was sent. This server turns the breach check off for every account on it.');
     } else {
       setRun(null);
-      announce('Nothing was sent. Choose whether to start the breach check.');
+      announce(
+        answer === 'off'
+          ? 'Nothing was sent. The breach check is off.'
+          : 'Nothing was sent. Choose whether to start the breach check.'
+      );
     }
     requestAnimationFrame(focusPane);
   };
@@ -283,6 +291,7 @@ export function SecurityCenter({
   };
 
   const turnOff = () => {
+    ran.current = false;
     setAnswer('off');
     setRun(null);
     announce('Breach check off.');
@@ -290,6 +299,7 @@ export function SecurityCenter({
   };
 
   const leaveOff = () => {
+    ran.current = false;
     setAnswer('off');
     setRun(null);
     announce('Breach check off. Nothing was sent.');
