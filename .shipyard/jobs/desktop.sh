@@ -23,7 +23,7 @@ OBSIDIAN_E2E_CHROME=/opt/chrome-linux64/chrome ../.shipyard/bin/unprivileged.sh 
 cd src-tauri
 cargo fmt --check
 cargo clippy --all-targets --locked -- -D warnings
-cargo deny --locked --config ../../deny.toml check
+cargo deny --locked --config ../../deny.toml check --hide-inclusion-graph
 cargo build --locked --manifest-path ../../Cargo.toml -p obsidian-server --target-dir target
 export OBSIDIAN_TEST_SERVER_BIN="$PWD/target/debug/obsidian-server"
 cargo test --locked

@@ -6,12 +6,17 @@ apt-get update -qq
 apt-get install -y -qq --no-install-recommends docker-cli docker-buildx
 .shipyard/bin/install.sh trivy
 
+decision=$(.shipyard/bin/changed.sh shipyard)
+if [ "$decision" = run ]; then
+  .shipyard/tests/caches.sh
+fi
+
 label_args=()
 for label in $CI_LABELS; do
   label_args+=(--label "$label")
 done
 tag="obsidian-server:$CI_ID"
-docker build "${label_args[@]}" -f deploy/docker/Dockerfile -t "$tag" .
+docker build "${label_args[@]}" --build-arg "CACHE_SCOPE=${CI_CACHE_SCOPE:?}" -f deploy/docker/Dockerfile -t "$tag" .
 docker run -d --name "$CI_ID-health" "${label_args[@]}" --read-only --cap-drop ALL --security-opt no-new-privileges:true \
   --tmpfs /tmp -e OBSIDIAN_PUBLIC_URL=http://127.0.0.1:8080 --health-interval 2s "$tag" >/dev/null
 healthy=0
