@@ -313,6 +313,23 @@ final class ObsidianUITests: XCTestCase {
         #endif
     }
 
+    private func keyboardShot(_ tour: Tour, _ name: String, into label: String, keeping button: String) {
+        let field = app.secureTextFields[label].firstMatch.exists
+            ? app.secureTextFields[label].firstMatch
+            : app.textFields[label].firstMatch
+        XCTAssertTrue(field.waitForExistence(timeout: 10), "no field \(label)")
+        if !field.isHittable { app.swipeUp() }
+        field.tap()
+        let keyboard = app.keyboards.element.waitForExistence(timeout: 5)
+        tour.shot(name)
+        if keyboard {
+            XCTAssertTrue(
+                app.buttons[button].firstMatch.isHittable,
+                "\(button) sits under the software keyboard"
+            )
+        }
+    }
+
     func testScreenshotTour() {
         let appearance = ProcessInfo.processInfo.environment["OBSIDIAN_APPEARANCE"] ?? "light"
         let tour = Tour(app: app, scheme: appearance)
@@ -325,10 +342,17 @@ final class ObsidianUITests: XCTestCase {
         type(" and a longer passphrase", intoSecure: "Master password")
         type("short and a longer passphrase", intoSecure: "Repeat master password")
         tour.shot("03-create")
+        keyboardShot(tour, "03b-create-keyboard", into: "Master password", keeping: "create")
         tap("create")
         let key = app.descendants(matching: .any)["recovery-key"].firstMatch
         XCTAssertTrue(key.waitForExistence(timeout: 60))
         tour.shot("04-recovery-key")
+        keyboardShot(
+            tour,
+            "04b-recovery-keyboard",
+            into: "Last four characters of the Recovery Key",
+            keeping: "confirm-key"
+        )
         type(
             String(key.label.replacingOccurrences(of: "-", with: "").suffix(4)),
             into: "Last four characters of the Recovery Key"
@@ -373,6 +397,30 @@ final class ObsidianUITests: XCTestCase {
         app.launch()
         XCTAssertTrue(app.buttons["unlock"].waitForExistence(timeout: 20))
         tour.shot("10-locked")
+        keyboardShot(tour, "11-unlock-keyboard", into: "Master password", keeping: "unlock")
+        type("not the master password", intoSecure: "Master password")
+        tap("unlock")
+        XCTAssertTrue(app.staticTexts["unlock-error"].waitForExistence(timeout: 30), "no unlock error")
+        tour.shot("12-unlock-error")
+
+        app.terminate()
+        app.launch()
+        XCTAssertTrue(app.buttons["unlock"].waitForExistence(timeout: 20))
+        type("short and a longer passphrase", intoSecure: "Master password")
+        tap("unlock")
+        XCTAssertTrue(app.buttons["new-login"].waitForExistence(timeout: 60))
+        if app.buttons["item-Example Mail"].firstMatch.exists {
+            app.buttons["item-Example Mail"].firstMatch.tap()
+        }
+        if app.buttons["edit-login"].firstMatch.waitForExistence(timeout: 10) {
+            app.buttons["edit-login"].firstMatch.tap()
+            XCTAssertTrue(app.textFields["Title"].firstMatch.waitForExistence(timeout: 10))
+            tour.shot("13-edit-login")
+            #if os(iOS)
+            XCUIDevice.shared.press(.home)
+            tour.screen("14-editor-cover")
+            #endif
+        }
     }
 }
 
@@ -382,7 +430,14 @@ private struct Tour {
 
     func shot(_ name: String) {
         Thread.sleep(forTimeInterval: 0.8)
-        let attachment = XCTAttachment(screenshot: app.screenshot())
+        keep(name, XCTAttachment(screenshot: app.screenshot()))
+    }
+
+    func screen(_ name: String) {
+        keep(name, XCTAttachment(screenshot: XCUIScreen.main.screenshot()))
+    }
+
+    private func keep(_ name: String, _ attachment: XCTAttachment) {
         attachment.name = "\(name)-\(scheme)"
         attachment.lifetime = .keepAlways
         XCTContext.runActivity(named: attachment.name ?? name) { $0.add(attachment) }
