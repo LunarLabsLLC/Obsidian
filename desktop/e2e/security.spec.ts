@@ -60,6 +60,7 @@ async function openCentre(page: Page) {
 
 const rows = (page: Page) => centre(page).locator('.sc__list > li');
 const note = (page: Page) => centre(page).locator('.sc__note');
+const live = (page: Page) => page.locator('#kit-live');
 const nav = (page: Page) => centre(page).locator('.sc__nav');
 const row = (page: Page, title: string) =>
   rows(page).filter({ has: page.locator('.finding__title > span', { hasText: new RegExp(`^${title}$`) }) });
@@ -409,10 +410,63 @@ test('a server somewhere else cannot point the lookups at this machine', async (
     .click();
 
   await expect(note(page).getByText('Breach check did not run', { exact: true })).toBeVisible();
+  await expect(
+    centre(page).getByText(
+      '127.0.0.1:9001, set by the admin of vault.example.org, leads to this device, so Obsidian did not connect to it. No part of any password was sent this time. Ask the admin to change that setting, then try again.'
+    )
+  ).toBeVisible();
+  await expect(centre(page).getByText(/could not read the breach setting/)).toHaveCount(0);
   await expect(centre(page).getByRole('button', { name: 'Start checking' })).toHaveCount(0);
+  for (const name of ['How it works', 'Try again', 'Turn off']) {
+    await expect(centre(page).getByRole('button', { name, exact: true })).toBeVisible();
+  }
   await centre(page).getByRole('button', { name: 'Try again' }).click();
+  await expect(live(page)).toHaveText(
+    'Breach check stopped before connecting. The list set by your server leads to this device. No part of any password was sent.'
+  );
   await expect(note(page).getByText('Breach check did not run', { exact: true })).toBeVisible();
+
+  await centre(page).getByRole('button', { name: 'Turn off' }).click();
+  await expect(note(page).getByText('Breach check off', { exact: true })).toBeVisible();
+  await expect(
+    note(page).getByText(
+      'No part of any password leaves this device, and Obsidian cannot tell you whether one of yours has leaked.'
+    )
+  ).toBeVisible();
+  await expect(centre(page).getByText(/leads to this device/)).toHaveCount(0);
+  await expect(centre(page).getByText('Breach check did not run')).toHaveCount(0);
+  await expect(centre(page).getByText('Did not run', { exact: true })).toHaveCount(0);
+  await expect(centre(page).getByRole('button', { name: 'Turn on' })).toBeVisible();
+
+  await centre(page).getByRole('button', { name: 'Turn on' }).click();
+  await expect(note(page).getByText('Breach check did not run', { exact: true })).toBeVisible();
+  await expect(centre(page).getByText(/leads to this device/)).toBeVisible();
   expect(local).toBe(0);
+  expect(lookups).toBe(0);
+});
+
+test('a source that resolves to this machine is named with the host to allow', async ({ page }) => {
+  let lookups = 0;
+  await page.route(RANGE, route => {
+    lookups += 1;
+    return route.fulfill({ status: 200, contentType: 'text/plain', body: PADDING });
+  });
+  await unlock(page, { server: 'https://vault.example.org', breachLeadsHere: true });
+  await openCentre(page);
+  await nav(page)
+    .getByRole('button', { name: /^Found in a breach/ })
+    .click();
+
+  await expect(note(page).getByText('Breach check did not run', { exact: true })).toBeVisible();
+  await expect(
+    centre(page).getByText(
+      'The address for Have I Been Pwned leads to this device, so Obsidian did not connect to it. No part of any password was sent this time. A network filter or DNS blocker can cause this. Allow api.pwnedpasswords.com there, then try again.'
+    )
+  ).toBeVisible();
+  await centre(page).getByRole('button', { name: 'Try again' }).click();
+  await expect(live(page)).toHaveText(
+    'Breach check stopped before connecting. The address for Have I Been Pwned leads to this device. No part of any password was sent.'
+  );
   expect(lookups).toBe(0);
 });
 

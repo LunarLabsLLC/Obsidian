@@ -1,9 +1,9 @@
 use obsidian_cli::error::CliError;
 use obsidian_cli::net::http::VaultLink;
 use obsidian_security::{HIBP_RANGE_SOURCE, PADDING_HEADER};
-use obsidian_sync::session::HttpRequest;
+use obsidian_sync::session::{HttpRequest, HttpResponse};
 use obsidian_sync::{BreachSource, HttpMethod, ServerInfo, breach_source_matches_server};
-use obsidian_vault::{Check, VaultStore};
+use obsidian_vault::{BreachRequest, Check, VaultStore};
 use serde::{Deserialize, Serialize};
 
 use super::{Session, hex};
@@ -64,6 +64,7 @@ pub struct BreachPlan {
     pub source: Option<String>,
     pub pinned: Option<String>,
     pub unknown: bool,
+    pub refused: bool,
     pub passwords: usize,
     pub lookups: usize,
 }
@@ -113,14 +114,28 @@ enum Pinned {
     Unknown,
 }
 
-fn source_of(
-    store: &VaultStore,
-    asked: Option<String>,
-    sending: bool,
-) -> AppResult<(Option<String>, Option<String>, bool)> {
+struct Chosen {
+    source: Option<String>,
+    pinned: Option<String>,
+    unknown: bool,
+    refused: bool,
+}
+
+impl Chosen {
+    fn unreadable() -> Self {
+        Self {
+            source: None,
+            pinned: None,
+            unknown: true,
+            refused: false,
+        }
+    }
+}
+
+fn source_of(store: &VaultStore, asked: Option<String>, sending: bool) -> AppResult<Chosen> {
     let pinned = match pinned_source(store, sending)? {
         Pinned::Read(pinned) => pinned,
-        Pinned::Unknown => return Ok((None, None, true)),
+        Pinned::Unknown => return Ok(Chosen::unreadable()),
     };
     let asked = asked.filter(|asked| !asked.is_empty());
     let source = BreachSource::resolve(pinned.as_ref(), asked.as_deref(), HIBP_RANGE_SOURCE)
@@ -133,16 +148,45 @@ fn source_of(
                     .unwrap_or_default()
             ))
         })?;
-    if let Some(source) = &source
-        && !breach_source_matches_server(source, store.linked_server())
-    {
-        return Ok((None, None, true));
-    }
-    Ok((
+    Ok(chosen(
         source,
         pinned.as_ref().map(|pinned| pinned.as_str().to_owned()),
-        false,
+        store.linked_server(),
     ))
+}
+
+fn chosen(source: Option<String>, pinned: Option<String>, server: Option<&str>) -> Chosen {
+    let refused = source
+        .as_deref()
+        .is_some_and(|source| !breach_source_matches_server(source, server));
+    Chosen {
+        source,
+        pinned,
+        unknown: false,
+        refused,
+    }
+}
+
+type Answers = (Vec<(String, Vec<u8>)>, bool, bool);
+
+fn collect(
+    requests: &[BreachRequest],
+    mut send: impl FnMut(&BreachRequest) -> AppResult<Result<HttpResponse, CliError>>,
+) -> AppResult<Answers> {
+    let mut answers = Vec::new();
+    for request in requests {
+        match send(request)? {
+            Ok(response) if response.status == 200 => {
+                answers.push((request.prefix.clone(), response.body));
+            }
+            Err(CliError::AddressHere(_)) => {
+                let nothing = answers.is_empty();
+                return Ok((answers, false, nothing));
+            }
+            _ => return Ok((answers, false, false)),
+        }
+    }
+    Ok((answers, true, false))
 }
 
 impl Session {
@@ -215,27 +259,28 @@ impl Session {
     }
 
     pub fn breach_plan(&self, asked: Option<String>) -> AppResult<BreachPlan> {
-        let (source, pinned, unknown) = self.with(|open| source_of(&open.store, asked, false))?;
+        let chosen = self.with(|open| source_of(&open.store, asked, false))?;
         self.with(|open| {
             Ok(BreachPlan {
                 passwords: open.store.security_breach_passwords()?,
-                lookups: match &source {
+                lookups: match &chosen.source {
                     Some(source) => open.store.security_breach_requests(source)?.len(),
                     None => 0,
                 },
-                source,
-                pinned,
-                unknown,
+                source: chosen.source,
+                pinned: chosen.pinned,
+                unknown: chosen.unknown,
+                refused: chosen.refused,
             })
         })
     }
 
     pub fn breach_check(&self, asked: Option<String>) -> AppResult<BreachResult> {
-        let (source, pinned, _) = self.with(|open| source_of(&open.store, asked, true))?;
-        let Some(source) = source else {
+        let chosen = self.with(|open| source_of(&open.store, asked, true))?;
+        let Some(source) = chosen.source else {
             return Ok(BreachResult {
                 source: None,
-                pinned,
+                pinned: chosen.pinned,
                 lookups: 0,
                 answered: 0,
                 finished: true,
@@ -243,6 +288,19 @@ impl Session {
                 findings: Vec::new(),
             });
         };
+        if chosen.refused {
+            let lookups =
+                self.with(|open| Ok(open.store.security_breach_requests(&source)?.len()))?;
+            return Ok(BreachResult {
+                source: Some(source),
+                pinned: chosen.pinned,
+                lookups,
+                answered: 0,
+                finished: false,
+                refused: true,
+                findings: Vec::new(),
+            });
+        }
         let (requests, live, http) = self.with(|open| {
             Ok((
                 open.store.security_breach_requests(&source)?,
@@ -250,32 +308,15 @@ impl Session {
                 crate::net::breach_http(&source, VaultLink::of(&open.store))?,
             ))
         })?;
-        let mut answers = Vec::new();
-        let mut finished = true;
-        let mut refused = false;
-        for request in &requests {
+        let (answers, mut finished, refused) = collect(&requests, |request| {
             live.check()?;
-            let response = http.exchange(HttpRequest {
+            Ok(http.exchange(HttpRequest {
                 method: HttpMethod::Get,
                 url: request.url.clone(),
                 headers: vec![(PADDING_HEADER.0, PADDING_HEADER.1.to_owned())],
                 body: Vec::new(),
-            });
-            match response {
-                Ok(response) if response.status == 200 => {
-                    answers.push((request.prefix.clone(), response.body));
-                }
-                Err(CliError::AddressHere(_)) => {
-                    finished = false;
-                    refused = true;
-                    break;
-                }
-                _ => {
-                    finished = false;
-                    break;
-                }
-            }
-        }
+            }))
+        })?;
         self.with(|open| {
             let mut findings = Vec::new();
             let mut answered = 0;
@@ -301,7 +342,7 @@ impl Session {
             }
             Ok(BreachResult {
                 source: Some(source.clone()),
-                pinned: pinned.clone(),
+                pinned: chosen.pinned.clone(),
                 lookups: requests.len(),
                 answered,
                 finished,
@@ -328,6 +369,7 @@ impl Session {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
     use crate::error::AppError;
     use crate::sync::server::tests::server_with;
     use crate::vault::items::ItemInput;
@@ -384,6 +426,107 @@ mod tests {
 
     const GOOD_RANGE: &str =
         "B9BC1D7D24711256C2C5EB4543B1C26DAC4:271\r\n00000000000000000000000000000000000:0\r\n";
+
+    fn answer(status: u16, body: &str) -> AppResult<Result<HttpResponse, CliError>> {
+        Ok(Ok(HttpResponse {
+            status,
+            body: body.as_bytes().to_vec(),
+        }))
+    }
+
+    fn asking(count: usize) -> Vec<BreachRequest> {
+        (0..count)
+            .map(|index| BreachRequest {
+                prefix: format!("ABCD{index}"),
+                url: format!("https://breach.example/range/ABCD{index}"),
+                headers: Vec::new(),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_refusal_on_the_first_lookup_is_a_run_that_never_started() {
+        let requests = asking(2);
+        let (answers, finished, refused) = collect(&requests, |request| {
+            assert_eq!(request.prefix, "ABCD0");
+            Ok(Err(CliError::AddressHere(
+                "https://breach.example".to_owned(),
+            )))
+        })
+        .unwrap();
+        assert!(answers.is_empty());
+        assert!(!finished);
+        assert!(refused);
+    }
+
+    #[test]
+    fn a_refusal_after_a_lookup_went_out_is_an_ordinary_unfinished_run() {
+        let requests = asking(3);
+        let mut asked = 0;
+        let (answers, finished, refused) = collect(&requests, |_| {
+            asked += 1;
+            if asked == 1 {
+                answer(200, GOOD_RANGE)
+            } else {
+                Ok(Err(CliError::AddressHere(
+                    "https://breach.example".to_owned(),
+                )))
+            }
+        })
+        .unwrap();
+        assert_eq!(answers.len(), 1);
+        assert!(!finished);
+        assert!(!refused);
+    }
+
+    #[test]
+    fn a_refusal_after_an_answer_that_will_not_parse_is_not_a_refused_run() {
+        let requests = asking(2);
+        let mut asked = 0;
+        let (answers, finished, refused) = collect(&requests, |_| {
+            asked += 1;
+            if asked == 1 {
+                answer(200, "not a range answer\r\n")
+            } else {
+                Ok(Err(CliError::AddressHere(
+                    "https://breach.example".to_owned(),
+                )))
+            }
+        })
+        .unwrap();
+        assert_eq!(answers.len(), 1);
+        assert!(!finished);
+        assert!(!refused);
+    }
+
+    #[test]
+    fn only_an_address_on_this_computer_refuses_and_it_keeps_the_mirror_it_names() {
+        let mirror = "http://127.0.0.1:9";
+        let here = chosen(
+            Some(mirror.to_owned()),
+            Some(mirror.to_owned()),
+            Some("https://vault.example"),
+        );
+        assert!(here.refused);
+        assert!(!here.unknown);
+        assert_eq!(here.source.as_deref(), Some(mirror));
+        assert_eq!(here.pinned.as_deref(), Some(mirror));
+
+        let server_here = chosen(
+            Some(mirror.to_owned()),
+            Some(mirror.to_owned()),
+            Some("http://127.0.0.1:8808"),
+        );
+        assert!(!server_here.refused);
+
+        let away = chosen(
+            Some("https://breach.example".to_owned()),
+            None,
+            Some("https://vault.example"),
+        );
+        assert!(!away.refused);
+        assert_eq!(away.source.as_deref(), Some("https://breach.example"));
+    }
 
     #[test]
     fn a_malformed_answer_leaves_the_run_unfinished_and_keeps_what_was_found() {
