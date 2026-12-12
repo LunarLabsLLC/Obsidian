@@ -6,7 +6,8 @@ use ::windows::Storage::Streams::{DataReader, IBuffer};
 
 use crate::protected::Protector;
 
-const TIMEOUT: Duration = Duration::from_secs(30);
+const SEAL_TIMEOUT: Duration = Duration::from_secs(30);
+const OPEN_TIMEOUT: Duration = Duration::from_secs(5);
 
 pub(crate) fn protector() -> Box<dyn Protector> {
     Box::new(dpapi::Dpapi)
@@ -89,10 +90,15 @@ mod tests {
         let scratch = Scratch::new("flipped");
         let store = scratch.store();
         store.save(KEY).unwrap();
-        let mut sealed = std::fs::read(scratch.sealed()).unwrap();
-        let last = sealed.len() - 1;
-        sealed[last] ^= 1;
+        let sealed = std::fs::read(scratch.sealed()).unwrap();
+        let header = sealed.iter().position(|byte| *byte == b'\n').unwrap() + 1;
+        for at in [header + (sealed.len() - header) / 2, sealed.len() - 1] {
+            let mut damaged = sealed.clone();
+            damaged[at] ^= 1;
+            std::fs::write(scratch.sealed(), &damaged).unwrap();
+            assert!(store.load().is_none(), "byte {at}");
+        }
         std::fs::write(scratch.sealed(), &sealed).unwrap();
-        assert!(store.load().is_none());
+        assert_eq!(store.load().unwrap().0.trim(), KEY);
     }
 }

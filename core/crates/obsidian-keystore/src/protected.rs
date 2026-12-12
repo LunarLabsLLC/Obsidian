@@ -63,6 +63,10 @@ impl Keystore for Protected {
     fn required(&self) -> bool {
         true
     }
+
+    fn verifies(&self) -> bool {
+        true
+    }
 }
 
 #[cfg(test)]
@@ -148,9 +152,13 @@ mod tests {
     #[test]
     fn a_protection_this_device_does_not_have_opens_nothing() {
         let scratch = Scratch::new("gone");
-        std::fs::write(scratch.file(), b"windows-hello\nsealed elsewhere").unwrap();
+        for named in ["secret-service", "tpm-of-the-future"] {
+            std::fs::write(scratch.file(), format!("{named}\nsealed elsewhere")).unwrap();
+            let store = scratch.store(Fake::default());
+            assert!(store.get().is_none(), "{named}");
+            assert_eq!(store.location(), Location::Dpapi);
+        }
         let store = scratch.store(Fake::default());
-        assert!(store.get().is_none());
         assert!(store.put(KEY));
         assert_eq!(store.get().unwrap().as_str(), KEY);
     }

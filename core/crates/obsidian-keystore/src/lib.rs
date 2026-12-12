@@ -48,8 +48,18 @@ pub trait Keystore {
     fn required(&self) -> bool {
         false
     }
+
+    fn verifies(&self) -> bool {
+        false
+    }
 }
 
+#[cfg(windows)]
+pub fn wanted() -> bool {
+    true
+}
+
+#[cfg(not(windows))]
 pub fn wanted() -> bool {
     std::env::var_os("OBSIDIAN_KEYSTORE").is_none_or(|value| value != "off")
 }
@@ -128,9 +138,12 @@ impl SecretKeyStore {
 
     fn copy_to_keystore(&self, text: &str) -> Option<Location> {
         let keystore = self.keystore.as_ref()?;
-        let copied =
-            keystore.put(text) && keystore.get().is_some_and(|stored| stored.as_str() == text);
-        copied.then(|| keystore.location())
+        if !keystore.put(text) {
+            return None;
+        }
+        let kept =
+            keystore.verifies() || keystore.get().is_some_and(|stored| stored.as_str() == text);
+        kept.then(|| keystore.location())
     }
 
     fn migrate(&self, text: &str) -> Location {
@@ -159,30 +172,18 @@ fn platform(_dir: &Path) -> Option<Box<dyn Keystore>> {
     None
 }
 
-pub fn scope(dir: &Path) -> String {
+#[cfg(target_os = "linux")]
+pub(crate) fn scope(dir: &Path) -> String {
     let absolute = if dir.is_absolute() {
         dir.to_path_buf()
     } else {
         std::env::current_dir().unwrap_or_default().join(dir)
     };
-    normalize(&absolute.components().collect::<PathBuf>())
-}
-
-#[cfg(not(windows))]
-fn normalize(path: &Path) -> String {
-    path.to_string_lossy().into_owned()
-}
-
-#[cfg(windows)]
-fn normalize(path: &Path) -> String {
-    let spelled = match std::fs::canonicalize(path) {
-        Ok(canonical) => canonical.to_string_lossy().into_owned(),
-        Err(_) => path.to_string_lossy().into_owned(),
-    };
-    spelled
-        .strip_prefix(r"\\?\")
-        .unwrap_or(&spelled)
-        .to_lowercase()
+    absolute
+        .components()
+        .collect::<PathBuf>()
+        .to_string_lossy()
+        .into_owned()
 }
 
 fn sync_parent(path: &Path) -> std::io::Result<()> {
@@ -476,6 +477,7 @@ mod tests {
         assert!(store.load().is_none());
     }
 
+    #[cfg(not(windows))]
     #[test]
     fn keystore_off_means_file_only() {
         let scratch = Scratch::new("off");
@@ -483,40 +485,5 @@ mod tests {
         assert_eq!(store.location(), Location::File);
         store.save(KEY).unwrap();
         assert_eq!(scratch.names(), ["secret-key"]);
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn one_directory_keeps_one_scope_however_it_is_spelled() {
-        let scratch = Scratch::new("spelling");
-        let dir = scratch.0.join("Obsidian Vault Data");
-        std::fs::create_dir_all(&dir).unwrap();
-        let spelled = dir.to_string_lossy().into_owned();
-        let expected = scope(&dir);
-        assert!(!expected.contains(r"\\?\"));
-        for variant in [spelled.to_uppercase(), spelled.to_lowercase()] {
-            assert_eq!(scope(Path::new(&variant)), expected, "{variant}");
-        }
-        let short = short_name(&spelled);
-        assert!(!short.is_empty(), "no 8.3 name came back for {spelled}");
-        if short == spelled {
-            println!("this volume keeps no 8.3 name for {spelled}");
-        } else {
-            assert_eq!(scope(Path::new(&short)), expected, "{short}");
-        }
-    }
-
-    #[cfg(windows)]
-    fn short_name(path: &str) -> String {
-        let shell = std::process::Command::new("powershell")
-            .args([
-                "-NoProfile",
-                "-Command",
-                "(New-Object -ComObject Scripting.FileSystemObject).GetFolder($env:SCOPEDIR).ShortPath",
-            ])
-            .env("SCOPEDIR", path)
-            .output()
-            .unwrap();
-        String::from_utf8(shell.stdout).unwrap().trim().to_owned()
     }
 }
