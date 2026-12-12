@@ -1872,8 +1872,7 @@ fn fixture(name: &str) -> String {
     format!("{FIXTURES}/{name}")
 }
 
-#[test]
-fn the_agent_returns_replies_larger_than_one_mebibyte() {
+fn home_with_bulk_items() -> Home {
     let home = Home::new();
     home.init();
     let items = (0..6000)
@@ -1892,20 +1891,52 @@ fn the_agent_returns_replies_larger_than_one_mebibyte() {
     )
     .unwrap();
     home.with_password(&["import", source.to_str().unwrap()], "");
+    home
+}
+
+#[test]
+fn the_agent_returns_replies_larger_than_one_mebibyte() {
+    let home = home_with_bulk_items();
     let direct = home.with_password(&["--json", "item", "list"], "");
     assert!(direct.len() > 1024 * 1024);
     home.with_password(&["unlock", "--timeout", "60"], "");
     assert_eq!(home.ok(&["--json", "item", "list"], ""), direct);
 }
 
-fn raw_agent_reply(home: &Home, argv: &[&str]) -> serde_json::Value {
-    use std::io::{BufRead, Write};
+fn gone_within_a_minute(socket: &Path) -> bool {
+    (0..600).any(|_| {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        !socket.exists()
+    })
+}
+
+#[test]
+fn a_client_that_never_reads_its_reply_does_not_keep_the_agent_unlocked() {
+    use std::io::Read;
+    let home = home_with_bulk_items();
+    let socket = home.runtime.join("obsidian/agent.sock");
+    for (timeout, lock) in [("600", true), ("1", false)] {
+        home.with_password(&["unlock", "--timeout", timeout], "");
+        let mut stuck = raw_agent_request(&home, &["obsidian", "--json", "item", "list"]);
+        stuck.read_exact(&mut [0]).unwrap();
+        let locking = lock.then(|| raw_agent_request(&home, &["obsidian", "lock"]));
+        assert!(gone_within_a_minute(&socket), "timeout {timeout}");
+        drop((stuck, locking));
+    }
+}
+
+fn raw_agent_request(home: &Home, argv: &[&str]) -> std::os::unix::net::UnixStream {
     let mut stream =
         std::os::unix::net::UnixStream::connect(home.runtime.join("obsidian/agent.sock")).unwrap();
     let request = serde_json::json!({"argv": argv, "secrets": [], "cwd": null});
     writeln!(stream, "{request}").unwrap();
+    stream
+}
+
+fn raw_agent_reply(home: &Home, argv: &[&str]) -> serde_json::Value {
+    use std::io::BufRead;
     let mut line = String::new();
-    std::io::BufReader::new(stream)
+    std::io::BufReader::new(raw_agent_request(home, argv))
         .read_line(&mut line)
         .unwrap();
     serde_json::from_str(&line).unwrap()
