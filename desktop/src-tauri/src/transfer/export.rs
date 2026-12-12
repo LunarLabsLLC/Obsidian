@@ -1,5 +1,4 @@
 use std::collections::HashMap;
-use std::io::Write;
 use std::path::Path;
 
 use obsidian_import::{ExportItem, ExportVault};
@@ -63,16 +62,7 @@ impl Session {
                 .map_err(|error| AppError::Failed(error.to_string()))
         })?;
         let (bytes, count) = bytes;
-        let mut file = files::open_private(path, true).map_err(|_| AppError::FileNotWritten)?;
-        if file
-            .write_all(&bytes)
-            .and_then(|()| file.sync_all())
-            .is_err()
-        {
-            drop(file);
-            let _ = std::fs::remove_file(path);
-            return Err(AppError::FileNotWritten);
-        }
+        files::write_private(path, &bytes).map_err(|_| AppError::FileNotWritten)?;
         Ok(count)
     }
 }
@@ -105,6 +95,19 @@ mod tests {
         assert!(again.needs_password);
         let preview = target.session.import_unlock(PASSWORD).unwrap();
         assert_eq!((preview.total, preview.duplicates), (0, 1));
+    }
+
+    #[test]
+    fn an_export_never_writes_into_the_previous_file() {
+        let source = Scratch::new("export-again");
+        source.session.create_account(PASSWORD, None, None).unwrap();
+        let file = source.session.dir.join("export.json");
+        let previous = source.session.dir.join("previous.json");
+        std::fs::write(&file, b"previous export").unwrap();
+        std::fs::hard_link(&file, &previous).unwrap();
+        source.session.export_to(&file, PASSWORD).unwrap();
+        assert_eq!(std::fs::read(&previous).unwrap(), b"previous export");
+        assert_ne!(std::fs::read(&file).unwrap(), b"previous export");
     }
 
     #[cfg(unix)]

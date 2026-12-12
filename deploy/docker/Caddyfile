@@ -1,5 +1,5 @@
 {$OBSIDIAN_DOMAIN} {
-	reverse_proxy obsidian:8080 {
+	reverse_proxy 172.30.90.20:8080 {
 		transport http {
 			keepalive 20s
 		}
