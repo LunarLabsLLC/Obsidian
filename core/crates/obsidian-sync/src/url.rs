@@ -75,8 +75,12 @@ pub fn is_loopback_url(url: &str) -> bool {
         .is_some_and(|authority| LOOPBACK_HOSTS.contains(&host_of(authority)))
 }
 
+pub fn loopback_breach_source_allowed(server: Option<&str>) -> bool {
+    server.is_none_or(is_loopback_url)
+}
+
 pub fn breach_source_matches_server(source: &str, server: Option<&str>) -> bool {
-    !is_loopback_url(source) || server.is_none_or(is_loopback_url)
+    !is_loopback_url(source) || loopback_breach_source_allowed(server)
 }
 
 fn has_only_url_ascii(value: &str) -> bool {

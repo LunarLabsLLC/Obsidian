@@ -52,6 +52,13 @@ const clickText = (tab: Frame, selector: string, text: string) =>
   tab.evaluate<void>(
     `[...document.querySelectorAll(${JSON.stringify(selector)})].find((el) => el.textContent.includes(${JSON.stringify(text)})).click()`,
   );
+async function notNow(page: Tab, prompt: Frame): Promise<void> {
+  try {
+    await clickText(prompt, ".inpage__actions .btn", "Not now");
+  } catch (error) {
+    if ((await page.evaluate<number>("document.querySelectorAll('obsidian-prompt').length")) !== 0) throw error;
+  }
+}
 
 async function submitLogin(host: string, username: string, password: string): Promise<{ page: Tab; prompt: Frame }> {
   const page = await driver().open(url(host, "/login"));
@@ -809,10 +816,10 @@ for (const name of browsers) {
       await prompt.click(".link-btn");
       await prompt.waitForSelector("#refused[role=alert]", 5000);
       expect(await title(prompt)).toBe("Update saved password?");
-      await page.evaluate(`document.documentElement.style.willChange = ""`);
       await prompt.click(".link-btn");
       await sleep(300);
       expect(await title(prompt)).toBe("Update saved password?");
+      await page.evaluate(`document.documentElement.style.willChange = ""`);
       await promptSettled();
       await prompt.click(".link-btn");
       expect(
@@ -821,7 +828,7 @@ for (const name of browsers) {
           (text) => text === "Save this login?",
         ),
       ).toBe("Save this login?");
-      await clickText(prompt, ".inpage__actions .btn", "Not now");
+      await notNow(page, prompt);
       await page.close();
     });
 
@@ -1131,7 +1138,7 @@ for (const name of browsers) {
       expect(await prompt.evaluate<string>("document.getElementById('secret-password').textContent")).toBe("e2e-Cond-pw-18!");
       expect(await asNew(prompt, token)).not.toBe(true);
       expect(await title(prompt)).toBe("Save this login?");
-      await clickText(prompt, ".inpage__actions .btn", "Not now");
+      await notNow(page, prompt);
       await page.close();
 
       const next = await driver.open(url("save.example", "/login"));
