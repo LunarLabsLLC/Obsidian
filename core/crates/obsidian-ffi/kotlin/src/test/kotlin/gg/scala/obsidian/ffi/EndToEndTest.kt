@@ -175,6 +175,72 @@ class EndToEndTest {
     }
 
     @Test
+    fun loginsAreSavedListedAndRevealedOverTheBinding() {
+        val store = ObsidianStore(directory.resolve("items.sqlite").toString())
+        store.create(NewProtection.Device(DeviceKey.Wrapping(SoftwareDeviceKey())))
+        val personal = store.vaults().first { it.personal }.id
+
+        val id = store.saveLogin(
+            LoginInput(
+                vaultId = personal,
+                itemId = null,
+                title = "Example Mail",
+                username = "mara@example.com",
+                password = "first-password".toByteArray(),
+                website = "https://mail.example.com/inbox",
+                note = "",
+            ),
+        )
+
+        val listed = store.items(null).single()
+        assertEquals("login", listed.kind)
+        assertEquals("Example Mail", listed.title)
+        assertEquals("mara@example.com", listed.subtitle)
+        assertEquals("mail.example.com", listed.host)
+        assertEquals(1, store.items("mail.example").size)
+        assertTrue(store.items("no such item").isEmpty())
+
+        val view = store.item(personal, id)
+        val password = view.fields.single { it.name == "password" }
+        assertTrue(password.concealed)
+        assertEquals(null, password.value)
+        assertEquals("https://mail.example.com/inbox", view.fields.single { it.name == "url" }.value)
+        assertEquals("first-password", String(store.revealField(personal, id, "password")))
+
+        store.saveLogin(
+            LoginInput(
+                vaultId = personal,
+                itemId = id,
+                title = "Example Mail",
+                username = "mara@example.com",
+                password = null,
+                website = "https://mail.example.com/inbox",
+                note = "",
+            ),
+        )
+        assertEquals("first-password", String(store.revealField(personal, id, "password")))
+
+        store.saveLogin(
+            LoginInput(
+                vaultId = personal,
+                itemId = id,
+                title = "Example Mail",
+                username = "mara@example.com",
+                password = "second-password".toByteArray(),
+                website = "https://mail.example.com/inbox",
+                note = "",
+            ),
+        )
+        assertEquals("second-password", String(store.revealField(personal, id, "password")))
+        assertFailsWith<ObsidianException.InvalidInput> {
+            store.saveLogin(
+                LoginInput(personal, null, "  ", "mara", "password".toByteArray(), "", ""),
+            )
+        }
+        store.close()
+    }
+
+    @Test
     fun previewARestoreThenApplyItWithItsTicket() {
         assertEquals(PasswordStrength.WEAK, passwordStrength("7 chars".toByteArray()))
         assertEquals(PasswordStrength.WEAK, passwordStrength("8 letter".toByteArray()))

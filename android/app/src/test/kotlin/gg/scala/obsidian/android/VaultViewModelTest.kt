@@ -1,0 +1,187 @@
+package gg.scala.obsidian.android
+
+import gg.scala.obsidian.ffi.ObsidianException
+import gg.scala.obsidian.ffi.PasswordStrength
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.test.setMain
+import kotlin.test.AfterTest
+import kotlin.test.BeforeTest
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class VaultViewModelTest {
+    private val dispatcher = StandardTestDispatcher()
+    private val copied = mutableListOf<Pair<String, String>>()
+
+    @BeforeTest
+    fun useTestDispatcher() = Dispatchers.setMain(dispatcher)
+
+    @AfterTest
+    fun releaseDispatcher() = Dispatchers.resetMain()
+
+    private fun model(vault: FakeVault, biometrics: Boolean = false) = VaultViewModel(
+        session = vault,
+        biometricsReady = { biometrics },
+        copyToClipboard = { label, value -> copied += label to String(value) },
+        worker = dispatcher,
+    )
+
+    @Test
+    fun anEmptyDeviceStartsOnCreateAndAnExistingVaultOnUnlock() = runTest(dispatcher) {
+        val fresh = model(FakeVault(created = false))
+        fresh.start()
+        advanceUntilIdle()
+        assertEquals(Route.CREATE, fresh.ui.value.route)
+
+        val returning = model(FakeVault(created = true).also { it.enrolled = true }, biometrics = true)
+        returning.start()
+        advanceUntilIdle()
+        assertEquals(Route.UNLOCK, returning.ui.value.route)
+        assertTrue(returning.ui.value.biometricOffered)
+    }
+
+    @Test
+    fun creationRefusesMismatchedAndWeakPasswords() = runTest(dispatcher) {
+        val vault = FakeVault()
+        val model = model(vault)
+        model.start()
+        advanceUntilIdle()
+        model.password("correct horse")
+        model.repeat("correct hors")
+        model.createVault()
+        advanceUntilIdle()
+        assertEquals("The two passwords are different.", model.ui.value.error)
+        assertNull(vault.createdWith)
+
+        val weak = FakeVault(strength = PasswordStrength.WEAK)
+        val weakModel = model(weak)
+        weakModel.start()
+        advanceUntilIdle()
+        weakModel.password("12345678")
+        weakModel.repeat("12345678")
+        weakModel.createVault()
+        advanceUntilIdle()
+        assertEquals("This password is too weak to protect a vault.", weakModel.ui.value.error)
+        assertNull(weak.createdWith)
+    }
+
+    @Test
+    fun creatingAVaultShowsTheRecoveryKeyBeforeTheList() = runTest(dispatcher) {
+        val vault = FakeVault()
+        val model = model(vault)
+        model.start()
+        advanceUntilIdle()
+        model.password("correct horse battery")
+        model.repeat("correct horse battery")
+        model.createVault()
+        advanceUntilIdle()
+        assertEquals(Route.RECOVERY_KEY, model.ui.value.route)
+        assertEquals("aaaa bbbb cccc dddd", model.ui.value.recoveryKey)
+        assertEquals("", model.ui.value.password)
+
+        model.recoveryKeySaved()
+        advanceUntilIdle()
+        assertEquals(Route.LIST, model.ui.value.route)
+        assertEquals("", model.ui.value.recoveryKey)
+    }
+
+    @Test
+    fun aSavedLoginIsListedSearchableAndKeepsItsPasswordOnEdit() = runTest(dispatcher) {
+        val vault = FakeVault(created = true)
+        val model = model(vault)
+        model.start()
+        advanceUntilIdle()
+        model.unlockWithPassword()
+        advanceUntilIdle()
+        assertEquals(Route.LIST, model.ui.value.route)
+
+        model.newLogin()
+        model.draft { it.copy(title = "Fastmail", username = "luna", password = "first", website = "https://mail.example") }
+        model.saveDraft()
+        advanceUntilIdle()
+        assertEquals(Route.LIST, model.ui.value.route)
+        assertEquals("Login saved", model.ui.value.notice)
+        assertEquals(listOf("Fastmail"), model.ui.value.items.map { it.title })
+
+        model.search("fast")
+        advanceUntilIdle()
+        assertEquals(listOf("Fastmail"), model.ui.value.items.map { it.title })
+        model.search("nothing")
+        advanceUntilIdle()
+        assertTrue(model.ui.value.items.isEmpty())
+
+        model.search("")
+        advanceUntilIdle()
+        model.open(model.ui.value.items.single())
+        advanceUntilIdle()
+        model.editDetail()
+        assertTrue(model.ui.value.draft!!.keepPassword)
+        model.draft { it.copy(username = "luna@mail.example") }
+        model.saveDraft()
+        advanceUntilIdle()
+        assertEquals("Changes saved", model.ui.value.notice)
+        assertEquals("luna@mail.example", model.ui.value.detail!!.summary.subtitle)
+        assertTrue(model.ui.value.detail!!.fields.any { it.name == "password" })
+    }
+
+    @Test
+    fun revealTogglesAndCopyGoesThroughTheSensitiveClipboard() = runTest(dispatcher) {
+        val model = model(FakeVault(created = true))
+        model.start()
+        advanceUntilIdle()
+        model.unlockWithPassword()
+        advanceUntilIdle()
+        model.newLogin()
+        model.draft { it.copy(title = "Fastmail", password = "first") }
+        model.saveDraft()
+        advanceUntilIdle()
+
+        model.reveal("password")
+        advanceUntilIdle()
+        assertEquals("password", model.ui.value.revealedField)
+        assertEquals("revealed-password", model.ui.value.revealedValue)
+        model.reveal("password")
+        assertNull(model.ui.value.revealedField)
+
+        model.copy("password", "Password")
+        advanceUntilIdle()
+        assertEquals(listOf("Password" to "revealed-password"), copied)
+        assertTrue(model.ui.value.notice!!.startsWith("Password copied."))
+    }
+
+    @Test
+    fun aWrongPasswordReadsAsAdviceAndLockingClearsTheState() = runTest(dispatcher) {
+        val vault = FakeVault(created = true)
+        val model = model(vault)
+        model.start()
+        advanceUntilIdle()
+        vault.failUnlockWith = ObsidianException.WrongCredential()
+        model.unlockWithPassword()
+        advanceUntilIdle()
+        assertEquals(Route.UNLOCK, model.ui.value.route)
+        assertTrue(model.ui.value.error!!.startsWith("That password did not unlock this vault."))
+
+        vault.failUnlockWith = null
+        model.unlockWithPassword()
+        advanceUntilIdle()
+        model.newLogin()
+        model.draft { it.copy(title = "Fastmail") }
+        model.saveDraft()
+        advanceUntilIdle()
+        assertEquals(1, model.ui.value.items.size)
+
+        model.lock()
+        assertEquals(Route.UNLOCK, model.ui.value.route)
+        assertTrue(model.ui.value.items.isEmpty())
+        assertNull(model.ui.value.detail)
+        assertTrue(vault.locked)
+    }
+}

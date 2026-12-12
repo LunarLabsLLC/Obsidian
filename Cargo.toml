@@ -29,6 +29,13 @@ opt-level = 3
 [profile.dev.package.rsa]
 opt-level = 3
 
+[profile.android-release]
+inherits = "release"
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = "debuginfo"
+
 [profile.wasm-release]
 inherits = "release"
 opt-level = "s"
