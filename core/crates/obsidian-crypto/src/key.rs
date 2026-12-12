@@ -4,11 +4,14 @@ use hmac::{Hmac, KeyInit, Mac};
 use sha2::Sha256;
 use zeroize::Zeroizing;
 
-use crate::CryptoError;
+use crate::{Argon2Profile, CryptoError, SALT_LEN, derive_password_key, normalize_password};
 
 pub const KEY_LEN: usize = 32;
 pub const RECOVERY_ID_LABEL: &str = "obsidian/v1/recovery-id";
 pub const USER_KEY_ID_LABEL: &str = "obsidian/v1/user-key-id";
+pub const SHARE_STATUS_LABEL: &str = "obsidian/v1/share-link-status";
+pub const SHARE_OPEN_LABEL: &str = "obsidian/v1/share-link-open";
+pub const SHARE_PASSCODE_LABEL: &str = "obsidian/v1/share-link-passcode";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Purpose {
@@ -26,10 +29,11 @@ pub enum Purpose {
     Export,
     Attachment,
     PendingAuth,
+    ShareLink,
 }
 
 impl Purpose {
-    pub const ALL: [Self; 14] = [
+    pub const ALL: [Self; 15] = [
         Self::Item,
         Self::VaultManifest,
         Self::Backup,
@@ -44,6 +48,7 @@ impl Purpose {
         Self::Export,
         Self::Attachment,
         Self::PendingAuth,
+        Self::ShareLink,
     ];
 
     pub const fn label(self) -> &'static str {
@@ -62,6 +67,7 @@ impl Purpose {
             Self::Export => "obsidian/v1/export",
             Self::Attachment => "obsidian/v1/attachment",
             Self::PendingAuth => "obsidian/v1/pending-auth",
+            Self::ShareLink => "obsidian/v1/share-link",
         }
     }
 
@@ -82,6 +88,7 @@ impl Purpose {
                 | Self::Export
                 | Self::Attachment
                 | Self::PendingAuth
+                | Self::ShareLink
         )
     }
 }
@@ -159,11 +166,42 @@ impl SymmetricKey {
         bytes
     }
 
-    fn expand(&self, label: &str, output: &mut [u8; KEY_LEN]) {
-        Hkdf::<Sha256>::new(None, self.0.as_slice())
-            .expand(label.as_bytes(), output)
-            .expect("32 bytes is a valid HKDF-SHA-256 output length");
+    pub fn share_status_token(&self) -> Zeroizing<[u8; KEY_LEN]> {
+        let mut bytes = Zeroizing::new([0u8; KEY_LEN]);
+        self.expand(SHARE_STATUS_LABEL, &mut bytes);
+        bytes
     }
+
+    pub fn share_open_token(&self) -> Zeroizing<[u8; KEY_LEN]> {
+        let mut bytes = Zeroizing::new([0u8; KEY_LEN]);
+        self.expand(SHARE_OPEN_LABEL, &mut bytes);
+        bytes
+    }
+
+    pub fn with_share_passcode(
+        &self,
+        passcode: &str,
+        salt: &[u8; SALT_LEN],
+    ) -> Result<Self, CryptoError> {
+        let stretched =
+            derive_password_key(&normalize_password(passcode), salt, Argon2Profile::Standard)?;
+        let mut both = Zeroizing::new([0u8; 2 * KEY_LEN]);
+        both[..KEY_LEN].copy_from_slice(self.expose());
+        both[KEY_LEN..].copy_from_slice(stretched.expose());
+        let mut key = Self::zeroed();
+        expand(both.as_slice(), SHARE_PASSCODE_LABEL, key.expose_mut());
+        Ok(key)
+    }
+
+    fn expand(&self, label: &str, output: &mut [u8; KEY_LEN]) {
+        expand(self.0.as_slice(), label, output);
+    }
+}
+
+fn expand(ikm: &[u8], label: &str, output: &mut [u8; KEY_LEN]) {
+    Hkdf::<Sha256>::new(None, ikm)
+        .expand(label.as_bytes(), output)
+        .expect("32 bytes is a valid HKDF-SHA-256 output length");
 }
 
 pub struct SubKey {
@@ -283,7 +321,7 @@ mod tests {
         .unwrap();
         let root =
             SymmetricKey::from_bytes(hex::decode(&vectors.ikm_hex).unwrap().try_into().unwrap());
-        assert_eq!(vectors.cases.len(), Purpose::ALL.len() + 2);
+        assert_eq!(vectors.cases.len(), Purpose::ALL.len() + 4);
         for case in &vectors.cases {
             let output = match Purpose::ALL
                 .into_iter()
@@ -295,6 +333,8 @@ mod tests {
                     *subkey.expose()
                 }
                 None if case.label == USER_KEY_ID_LABEL => root.user_key_id(),
+                None if case.label == SHARE_STATUS_LABEL => *root.share_status_token(),
+                None if case.label == SHARE_OPEN_LABEL => *root.share_open_token(),
                 None => {
                     assert_eq!(case.label, RECOVERY_ID_LABEL);
                     *root.recovery_id().as_bytes()
