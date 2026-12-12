@@ -89,9 +89,23 @@ The `tls` profile adds Caddy, which gets and renews a certificate for your domai
 
 3. `docker compose up -d`
 
-`OBSIDIAN_TRUSTED_PROXIES` names the address Caddy has on the Compose network (fixed in `compose.yaml`), so the server takes the client address from Caddy's `X-Forwarded-For` header for rate limits. Leave it at `none` when no proxy sits in front. Settle on the final `OBSIDIAN_PUBLIC_URL` before you link the devices you keep.
+`OBSIDIAN_TRUSTED_PROXIES` names the address Caddy has on the Compose network (fixed in `compose.yaml`), so the server takes the client address from Caddy's `X-Forwarded-For` header for rate limits. The Compose network carries IPv6 too, so a client that uses your `AAAA` record also keeps its own address. Leave `OBSIDIAN_TRUSTED_PROXIES` at `none` when no proxy sits in front. Settle on the final `OBSIDIAN_PUBLIC_URL` before you link the devices you keep.
 
-To use a reverse proxy you already run instead, leave `COMPOSE_PROFILES` empty, forward your HTTPS site to `127.0.0.1:${OBSIDIAN_PORT}` and set `OBSIDIAN_TRUSTED_PROXIES` to the address the proxy connects from. If the proxy keeps idle connections to the server open, set it to close them after less than 30 seconds, because the server closes them then.
+To use a reverse proxy you already run on the host instead, leave `COMPOSE_PROFILES` empty, forward your HTTPS site to `127.0.0.1:${OBSIDIAN_PORT}` and set this in `.env`:
+
+```sh
+OBSIDIAN_TRUSTED_PROXIES=172.30.90.1
+```
+
+That is the gateway of the Compose network. Docker passes connections to the published port on from there, so the server never sees the proxy as `127.0.0.1`. With `none` or `127.0.0.1`, everyone behind the proxy shares one rate limit and one connection limit, and one person can lock out the rest. The server logs a warning the first time a proxy that is not listed forwards a request to it.
+
+The proxy has to add the address of the client to `X-Forwarded-For`, or set the header to it. Otherwise clients can choose the address the server sees. In nginx that is `proxy_set_header X-Forwarded-For $remote_addr;`. If the proxy keeps idle connections to the server open, set it to close them after less than 30 seconds, because the server closes them then.
+
+The server keeps at most 256 open connections from one IPv4 address or IPv6 `/64` network, and 1024 from one IPv6 `/48` network. It does not apply this limit to an address in `OBSIDIAN_TRUSTED_PROXIES`, because then everyone behind the proxy would count as one user. A proxy that is not listed there does count as one address, so list it.
+
+The proxy therefore has to limit its own clients: how many connections one address may hold open, and how long a client may take to send its headers and body. In nginx these are `limit_conn`, `client_header_timeout` and `client_body_timeout`. The bundled Caddy has no setting for connections per address; use the firewall of the host for that.
+
+The server also limits all connections together: to its open file limit, minus 128 files it keeps for the database and attachments. `compose.yaml` sets that limit to 16384. When the server is full, it still answers the container's own health check and logs `refusing connections over the limit`. If the proxy runs on the same machine without a container and connects from `127.0.0.1`, the server cannot tell it from a health check, so the proxy's limits matter more there.
 
 Put volumetric flood protection at the reverse proxy: the server's own limits are per source and per account, so one client cannot crowd the others out, but they do not absorb a large distributed flood.
 
@@ -138,7 +152,11 @@ A signed-in device can read which of the two the environment pins, and the name 
 
 ## Back up and restore
 
-Stop the server, then archive the data volume. The archive holds the database, the encrypted attachments and the server key files.
+Run these commands in `deploy/docker`. A backup holds the keys of the server, so keep it private. Keep a copy of `.env` with it.
+
+### With SQLite
+
+The archive holds the database, the encrypted attachments and the server key files. Back up:
 
 ```sh
 docker compose stop obsidian
@@ -146,15 +164,47 @@ docker run --rm -v obsidian_obsidian-data:/data:ro -v "$PWD":/backup busybox tar
 docker compose start obsidian
 ```
 
-To restore, stop the server, empty the volume and unpack the archive into it:
+Restore, on the same machine or on a new one that has your `.env`. This replaces everything the server holds now:
+
+```sh
+docker compose create
+docker compose stop obsidian
+docker run --rm -v obsidian_obsidian-data:/data -v "$PWD":/backup busybox sh -c 'rm -rf /data/* && tar xzf /backup/obsidian-backup.tar.gz -C /data'
+docker compose up -d
+```
+
+### With PostgreSQL
+
+You need two files from the same moment: the archive with the attachments and the server key files, and a dump of the database. Back up:
 
 ```sh
 docker compose stop obsidian
-docker run --rm -v obsidian_obsidian-data:/data -v "$PWD":/backup busybox sh -c 'rm -rf /data/* && tar xzf /backup/obsidian-backup.tar.gz -C /data'
+docker run --rm -v obsidian_obsidian-data:/data:ro -v "$PWD":/backup busybox tar czf /backup/obsidian-backup.tar.gz -C /data .
+docker compose exec -T postgres pg_dump -U obsidian -Fc obsidian > obsidian.pgdump
 docker compose start obsidian
 ```
 
-With PostgreSQL, also dump the database: `docker compose exec -T postgres pg_dump -U obsidian -Fc obsidian > obsidian.pgdump`.
+Restore both. `pg_restore` drops the `obsidian` database and creates it again from the dump:
+
+```sh
+docker compose create
+docker compose stop obsidian
+docker run --rm -v obsidian_obsidian-data:/data -v "$PWD":/backup busybox sh -c 'rm -rf /data/* && tar xzf /backup/obsidian-backup.tar.gz -C /data'
+docker compose up -d --wait postgres
+docker compose exec -T postgres pg_restore -U obsidian -d postgres --clean --if-exists --create --exit-on-error < obsidian.pgdump
+docker compose up -d
+```
+
+### Devices after a restore
+
+Devices that did not sync after the backup go on as before. A device that did sync later refuses the restored server, because it has seen newer data and cannot tell a restore from an attack. It keeps its own copy. To bring it back with the command line client:
+
+1. `obsidian export --out vault.export`
+2. Move `~/.local/share/obsidian` to another place.
+3. `obsidian server signin` with the server address, `--account` and your Secret Key.
+4. `obsidian import vault.export` adds the items that the server lost. An item whose password changed after the backup then appears twice, with the old and the new password.
+
+Files you attached after the backup are not in the export, so attach them again. Keep the old folder until you have checked the result.
 
 Database migrations only move forward. Take a backup before every update; going back to an older version means restoring the backup taken before the update.
 

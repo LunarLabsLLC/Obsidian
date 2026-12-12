@@ -8,6 +8,7 @@ import {
   SHOWN_FRACTION,
   SHOWN_THRESHOLDS,
   shownFraction,
+  shownSince,
 } from "../../../src/shared/settle.ts";
 
 const box = (left: number, top: number, width: number, height: number): Box => ({
@@ -126,5 +127,31 @@ describe("shown fraction", () => {
     expect(SHOWN_THRESHOLDS).toContain(SHOWN_FRACTION);
     expect(SHOWN_THRESHOLDS).toContain(0);
     expect(SHOWN_THRESHOLDS).toContain(1);
+  });
+});
+
+describe("shown since", () => {
+  const sighting = (height: number, isVisible?: boolean) => ({
+    boundingClientRect: box(0, 0, 320, 87),
+    intersectionRect: box(0, 0, 320, height),
+    isVisible,
+  });
+  const since = (before: number, ...sightings: ReturnType<typeof sighting>[]) => shownSince(before, sightings, 900, 320, 87);
+
+  test("a frame that grew into view while its sightings were queued counts as shown from now", () => {
+    expect(since(0, sighting(2), sighting(87))).toBe(900);
+  });
+
+  test("a frame that left view while its sightings were queued does not count", () => {
+    expect(since(0, sighting(87), sighting(2))).toBe(0);
+    expect(since(100, sighting(87), sighting(87, false))).toBe(0);
+  });
+
+  test("a frame hidden between two full sightings starts over", () => {
+    expect(since(100, sighting(87), sighting(2), sighting(87))).toBe(900);
+  });
+
+  test("a frame that stays in view keeps its first time", () => {
+    expect(since(100, sighting(87), sighting(87, true))).toBe(100);
   });
 });

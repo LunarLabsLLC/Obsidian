@@ -17,7 +17,12 @@ use common::{CLIENT_IP, enrol, log_in, proof, sign_up, sqlite_server};
 use http_body::Frame;
 use http_body_util::{BodyExt, Empty};
 use obsidian_crypto::SigningKey;
+use obsidian_server::api::client_ip::TrustedProxies;
 use obsidian_server::api::wire::ErrorBody;
+use obsidian_server::auth::pending::Rejected;
+use obsidian_server::serve::connections::{
+    Admitted, CONNECTIONS_PER_ADDRESS, CONNECTIONS_PER_NETWORK, Connections,
+};
 use obsidian_server::serve::slow_body::{
     IDLE_LIMIT, MIN_BYTES_PER_SEC, RATE_GRACE, refuse_slow_bodies,
 };
@@ -188,11 +193,18 @@ async fn every_route_that_reads_a_body_refuses_one_that_stalls() {
     }
 }
 
-async fn listen(router: Router) -> (SocketAddr, oneshot::Sender<()>, impl Future<Output = ()>) {
+fn untrusting() -> Connections {
+    Connections::new(TrustedProxies::default(), 10)
+}
+
+async fn listen(
+    router: Router,
+    connections: Connections,
+) -> (SocketAddr, oneshot::Sender<()>, impl Future<Output = ()>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let (stop, stopped) = oneshot::channel();
-    let server = tokio::spawn(serve(listener, router, async {
+    let server = tokio::spawn(serve(listener, router, connections, async {
         stopped.await.unwrap();
     }));
     (address, stop, async { server.await.unwrap() })
@@ -200,7 +212,8 @@ async fn listen(router: Router) -> (SocketAddr, oneshot::Sender<()>, impl Future
 
 #[tokio::test(start_paused = true)]
 async fn a_connection_that_never_finishes_its_headers_is_closed() {
-    let (address, _stop, _server) = listen(Router::new().route("/", get(|| async {}))).await;
+    let (address, _stop, _server) =
+        listen(Router::new().route("/", get(|| async {})), untrusting()).await;
     for sent in [
         "",
         "GET / HTTP/1.1\r\nhost:",
@@ -237,7 +250,7 @@ async fn a_request_in_progress_is_answered_before_the_server_stops() {
             peer.to_string()
         }),
     );
-    let (address, stop, server) = listen(router).await;
+    let (address, stop, server) = listen(router, untrusting()).await;
     let mut client = TcpStream::connect(address).await.unwrap();
     client
         .write_all(b"GET / HTTP/1.1\r\nhost: x\r\n\r\n")
@@ -251,4 +264,94 @@ async fn a_request_in_progress_is_answered_before_the_server_stops() {
     assert!(answer.ends_with(&client.local_addr().unwrap().to_string()));
     server.await;
     assert!(TcpStream::connect(address).await.is_err());
+}
+
+fn hold(connections: &Connections, peer: &str, count: usize) -> Vec<Option<Admitted>> {
+    let peer = peer.parse().unwrap();
+    (0..count)
+        .map(|_| connections.admit(peer).unwrap())
+        .collect()
+}
+
+fn refusal(connections: &Connections, peer: &str) -> Option<Rejected> {
+    connections.admit(peer.parse().unwrap()).err()
+}
+
+#[test]
+fn one_address_cannot_take_the_connections_of_another() {
+    let connections = Connections::new(TrustedProxies::default(), 10_000);
+    let mut held = hold(&connections, "198.51.100.7", CONNECTIONS_PER_ADDRESS);
+    let over = Some(Rejected::OverQuota);
+    assert_eq!(refusal(&connections, "198.51.100.7"), over);
+    assert_eq!(refusal(&connections, "::ffff:198.51.100.7"), over);
+    assert_eq!(refusal(&connections, "198.51.100.8"), None);
+    held.pop();
+    assert_eq!(refusal(&connections, "198.51.100.7"), None);
+}
+
+#[test]
+fn addresses_of_one_ipv6_network_share_a_limit() {
+    let connections = Connections::new(TrustedProxies::default(), 10_000);
+    let held: Vec<_> = (0..CONNECTIONS_PER_NETWORK / CONNECTIONS_PER_ADDRESS)
+        .map(|subnet| {
+            let peer = format!("2001:db8:1:{subnet:x}::1");
+            let held = hold(&connections, &peer, CONNECTIONS_PER_ADDRESS);
+            assert_eq!(
+                refusal(&connections, &format!("2001:db8:1:{subnet:x}::2")),
+                Some(Rejected::OverQuota)
+            );
+            held
+        })
+        .collect();
+    assert_eq!(
+        refusal(&connections, "2001:db8:1:ffff::1"),
+        Some(Rejected::OverQuota)
+    );
+    assert_eq!(refusal(&connections, "2001:db8:2::1"), None);
+    drop(held);
+    assert_eq!(refusal(&connections, "2001:db8:1:ffff::1"), None);
+}
+
+#[test]
+fn the_users_of_a_trusted_proxy_are_not_counted_as_one_address() {
+    let proxies = TrustedProxies::parse("172.30.90.10").unwrap();
+    let connections = Connections::new(proxies, 2 * CONNECTIONS_PER_NETWORK);
+    let _held = hold(&connections, "172.30.90.10", 2 * CONNECTIONS_PER_NETWORK);
+    assert_eq!(refusal(&connections, "172.30.90.10"), Some(Rejected::Full));
+}
+
+#[test]
+fn a_full_server_still_takes_local_health_checks() {
+    let connections = Connections::new(TrustedProxies::default(), 2);
+    let _held = hold(&connections, "198.51.100.7", 2);
+    assert_eq!(refusal(&connections, "203.0.113.9"), Some(Rejected::Full));
+    for local in ["127.0.0.1", "::1", "::ffff:127.0.0.1"] {
+        assert_eq!(refusal(&connections, local), None);
+    }
+}
+
+#[tokio::test]
+async fn a_closed_connection_makes_room_for_the_next() {
+    let proxies = TrustedProxies::parse("127.0.0.1").unwrap();
+    let router = Router::new().route("/", get(|| async {}));
+    let (address, _stop, _server) = listen(router, Connections::new(proxies, 1)).await;
+    let request = async |client: &mut TcpStream| {
+        let mut status = [0; 12];
+        let _ = client.write_all(b"GET / HTTP/1.1\r\nhost: x\r\n\r\n").await;
+        client.read_exact(&mut status).await.map(|_| status)
+    };
+    let mut first = TcpStream::connect(address).await.unwrap();
+    assert_eq!(&request(&mut first).await.unwrap(), b"HTTP/1.1 200");
+    let mut refused = TcpStream::connect(address).await.unwrap();
+    assert!(request(&mut refused).await.is_err());
+    drop(first);
+    let reconnected = async {
+        loop {
+            let mut next = TcpStream::connect(address).await.unwrap();
+            if request(&mut next).await.is_ok() {
+                break;
+            }
+        }
+    };
+    timeout(Duration::from_secs(10), reconnected).await.unwrap();
 }

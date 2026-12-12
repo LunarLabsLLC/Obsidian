@@ -48,6 +48,33 @@ test('unlock, add a login, copy its password and lock', async ({ page }) => {
   await expect(page.getByText('Example Mail')).toHaveCount(0);
 });
 
+test('a field renamed and changed in one edit says which field it was', async ({ page }) => {
+  await page.addInitScript(installFakeBackend, {
+    password: MASTER_PASSWORD,
+    ...FAKE_KIT,
+    unlocked: true,
+    items: [
+      { kind: 'login', title: 'Example Bank', fields: [{ name: 'branch', kind: 'text', value: 'Harbour Street' }] }
+    ]
+  });
+  await page.goto('/');
+
+  await page.getByText('Example Bank').first().click();
+  await page.getByRole('button', { name: 'Edit', exact: true }).click();
+  await page.getByRole('textbox', { name: 'Label' }).fill('office');
+  await page.getByRole('textbox', { name: 'Text', exact: true }).fill('Mill Lane');
+  await page.getByRole('button', { name: 'Save' }).click();
+  await expect(page.getByRole('region', { name: 'Item details' }).getByText('Mill Lane')).toBeVisible();
+
+  const [saved] = await calls(page, 'save_item');
+  expect((saved.args.item as { fields: unknown[] }).fields).toContainEqual({
+    name: 'office',
+    kind: 'text',
+    value: 'Mill Lane',
+    previousName: 'branch'
+  });
+});
+
 test('the import review screen names the entries and columns that are left out', async ({ page }) => {
   await page.addInitScript(installFakeBackend, {
     password: MASTER_PASSWORD,

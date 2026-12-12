@@ -1,4 +1,4 @@
-use std::io::Write;
+use std::io::{ErrorKind, Read, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::sync::{Arc, Mutex};
@@ -16,6 +16,46 @@ use crate::error::CliError;
 use crate::paths::{Paths, private_dir};
 use crate::secret::SecretJson;
 use crate::secret::prompt::stdin_line;
+
+const CLIENT_WAIT: Duration = Duration::from_secs(10);
+
+struct Patience<'a> {
+    stream: &'a UnixStream,
+    left: Duration,
+}
+
+impl Patience<'_> {
+    fn spend<T>(
+        &mut self,
+        step: impl FnOnce(&mut &UnixStream) -> std::io::Result<T>,
+    ) -> std::io::Result<T> {
+        if self.left.is_zero() {
+            return Err(ErrorKind::TimedOut.into());
+        }
+        self.stream.set_read_timeout(Some(self.left))?;
+        self.stream.set_write_timeout(Some(self.left))?;
+        let started = Instant::now();
+        let result = step(&mut self.stream);
+        self.left = self.left.saturating_sub(started.elapsed());
+        result
+    }
+}
+
+impl Read for Patience<'_> {
+    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+        self.spend(|stream| stream.read(buffer))
+    }
+}
+
+impl Write for Patience<'_> {
+    fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+        self.spend(|stream| stream.write(data))
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
 
 pub fn run(timeout: u64) -> std::process::ExitCode {
     let _ = rustix::process::set_dumpable_behavior(rustix::process::DumpableBehavior::NotDumpable);
@@ -66,11 +106,11 @@ fn serve(paths: &Paths, listener: &UnixListener, store: VaultStore, timeout: Dur
         std::thread::spawn(move || {
             loop {
                 std::thread::sleep(Duration::from_secs(1));
+                let mut held = store
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
                 let idle = last_used.lock().map(|at| at.elapsed()).unwrap_or(timeout);
                 if idle >= timeout {
-                    let mut held = store
-                        .lock()
-                        .unwrap_or_else(|poisoned| poisoned.into_inner());
                     held.take();
                     let _ = std::fs::remove_file(&socket);
                     std::process::exit(0);
@@ -80,7 +120,7 @@ fn serve(paths: &Paths, listener: &UnixListener, store: VaultStore, timeout: Dur
     }
     let own_uid = rustix::process::getuid();
     for stream in listener.incoming() {
-        let Ok(mut stream) = stream else {
+        let Ok(stream) = stream else {
             continue;
         };
         let same_user =
@@ -88,8 +128,11 @@ fn serve(paths: &Paths, listener: &UnixListener, store: VaultStore, timeout: Dur
         if !same_user {
             continue;
         }
-        let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
-        let Ok(request) = receive::<Request>(&stream) else {
+        let mut client = Patience {
+            stream: &stream,
+            left: CLIENT_WAIT,
+        };
+        let Ok(request) = receive::<Request>(&mut client) else {
             continue;
         };
         let Request { argv, secrets, cwd } = request;
@@ -100,26 +143,29 @@ fn serve(paths: &Paths, listener: &UnixListener, store: VaultStore, timeout: Dur
             return;
         };
         let (response, stop) = handle(&argv, cwd.as_deref(), vault, secrets);
-        let _ = send(&mut stream, &response);
         if let Ok(mut at) = last_used.lock() {
             *at = Instant::now();
         }
         if stop {
             held.take();
             let _ = std::fs::remove_file(paths.socket());
+        }
+        drop(held);
+        let _ = send(&mut client, &response);
+        if stop {
             return;
         }
     }
 }
 
 fn handle(
-    argv: &[String],
+    argv: &[Zeroizing<String>],
     cwd: Option<&std::path::Path>,
     store: &mut VaultStore,
     secrets: Vec<Zeroizing<String>>,
 ) -> (Response, bool) {
     let mut secrets: Secrets = secrets.into();
-    let mut cli = match Cli::try_parse_from(argv) {
+    let mut cli = match Cli::try_parse_from(argv.iter().map(|word| word.as_str())) {
         Ok(cli) => cli,
         Err(error) => return (failure(error.to_string()), false),
     };
@@ -160,5 +206,37 @@ fn failure(error: String) -> Response {
         json: SecretJson::default(),
         error: Some(error),
         copy: None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_client_that_trickles_its_request_runs_out_of_time() {
+        const BYTES: usize = 500;
+        let (agent, mut client) = UnixStream::pair().unwrap();
+        let (wanted, next) = std::sync::mpsc::channel();
+        let trickle = std::thread::spawn(move || {
+            for () in next {
+                std::thread::sleep(Duration::from_millis(20));
+                client.write_all(b"x").unwrap();
+            }
+        });
+        let mut patience = Patience {
+            stream: &agent,
+            left: Duration::from_millis(200),
+        };
+        let stopped = (0..BYTES).find_map(|_| {
+            wanted.send(()).unwrap();
+            patience.read(&mut [0]).err()
+        });
+        drop(wanted);
+        trickle.join().unwrap();
+        assert!(matches!(
+            stopped.map(|error| error.kind()),
+            Some(ErrorKind::TimedOut | ErrorKind::WouldBlock)
+        ));
     }
 }

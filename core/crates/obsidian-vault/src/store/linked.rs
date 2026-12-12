@@ -251,6 +251,9 @@ impl VaultStore {
         if db::slot(&self.connection, PENDING_IDENTITY_SLOT)?.is_some() {
             return Err(VaultError::RotationRequired);
         }
+        if via == Via::DeviceCredential && self.password_carried()? {
+            return Err(VaultError::CredentialRequired);
+        }
         let mut registry = self.registry.clone();
         let (fresh, changes) = self.fresh_identity(&mut registry, via)?;
         let fresh = fresh.ok_or(VaultError::InvalidField)?;
@@ -302,7 +305,7 @@ impl VaultStore {
         let sealed =
             db::slot(&self.connection, PENDING_IDENTITY_SLOT)?.ok_or(VaultError::NotFound)?;
         let (fresh, entries) = self.open_pending(&sealed)?;
-        let opened = self.reauthenticated(&credential)?;
+        let opened = self.reauthenticated_current(&credential)?;
         if db::slot(&self.connection, DEVICE_SLOT)?.is_some() {
             self.check_device_key(device_key.ok_or(VaultError::CredentialRequired)?)?;
         }
