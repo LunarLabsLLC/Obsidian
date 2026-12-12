@@ -1,0 +1,104 @@
+package gg.scala.obsidian.android
+
+import gg.scala.obsidian.android.vault.Vault
+import gg.scala.obsidian.ffi.ItemFieldView
+import gg.scala.obsidian.ffi.ItemSummary
+import gg.scala.obsidian.ffi.ItemView
+import gg.scala.obsidian.ffi.LoginInput
+import gg.scala.obsidian.ffi.PasswordStrength
+import gg.scala.obsidian.ffi.ProtectionLevel
+
+class FakeVault(
+    private var created: Boolean = false,
+    private val strength: PasswordStrength = PasswordStrength.STRONG,
+) : Vault {
+    private val stored = linkedMapOf<String, Pair<LoginInput, Long>>()
+    private var next = 1
+    var enrolled = false
+    var locked = true
+    var queries = mutableListOf<String?>()
+    var failUnlockWith: Exception? = null
+    var createdWith: String? = null
+
+    override fun exists(): Boolean = created
+
+    override fun deviceKeyEnrolled(): Boolean = enrolled
+
+    override fun strength(password: ByteArray): PasswordStrength = strength
+
+    override fun create(password: ByteArray): String {
+        created = true
+        locked = false
+        createdWith = String(password)
+        return "aaaa bbbb cccc dddd"
+    }
+
+    override fun unlockWithPassword(password: ByteArray) {
+        failUnlockWith?.let { throw it }
+        locked = false
+    }
+
+    override fun unlockWithDeviceKey() {
+        failUnlockWith?.let { throw it }
+        locked = false
+    }
+
+    override fun enrolDeviceKey(): ProtectionLevel {
+        enrolled = true
+        return ProtectionLevel.STRONG_BOX
+    }
+
+    override fun forgetDeviceKey() {
+        enrolled = false
+    }
+
+    override fun lock() {
+        locked = true
+    }
+
+    override fun personalVault(): String = VAULT
+
+    override fun items(query: String?): List<ItemSummary> {
+        queries += query
+        val wanted = query.orEmpty().trim().lowercase()
+        return stored.entries
+            .filter { (_, held) -> wanted.isEmpty() || held.first.title.lowercase().contains(wanted) }
+            .map { (id, held) -> summary(id, held.first, held.second) }
+    }
+
+    override fun item(vaultId: String, itemId: String): ItemView {
+        val held = stored.getValue(itemId)
+        return ItemView(
+            summary = summary(itemId, held.first, held.second),
+            fields = buildList {
+                add(ItemFieldView("username", "text", false, held.first.username))
+                if (held.first.password != null) add(ItemFieldView("password", "password", true, null))
+                add(ItemFieldView("url", "url", false, held.first.website))
+            },
+        )
+    }
+
+    override fun reveal(vaultId: String, itemId: String, field: String): ByteArray =
+        "revealed-$field".toByteArray()
+
+    override fun saveLogin(input: LoginInput): String {
+        val id = input.itemId ?: "item-${next++}"
+        val carried = input.password ?: stored[id]?.first?.password
+        stored[id] = input.copy(itemId = id, password = carried) to 1_765_000_000L
+        return id
+    }
+
+    private fun summary(id: String, input: LoginInput, updated: Long) = ItemSummary(
+        vaultId = VAULT,
+        itemId = id,
+        kind = "login",
+        title = input.title,
+        subtitle = input.username,
+        host = input.website.takeIf(String::isNotEmpty),
+        updatedUnixSeconds = updated.toULong(),
+    )
+
+    private companion object {
+        const val VAULT = "vault-1"
+    }
+}

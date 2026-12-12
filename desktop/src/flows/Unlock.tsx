@@ -1,6 +1,7 @@
 import { type FormEvent, useEffect, useRef, useState } from 'react';
 import { api, errorCode, errorText, serverHost, type Status as VaultStatus } from '../api';
 import { FieldError, RevealInput } from '../kit/controls';
+import { announce } from '../kit/overlay';
 import { Icon, Spinner } from '../kit/visual';
 import { SecretKeyField } from './SecretKeyField';
 import { confirmSignOut } from './SignOut';
@@ -8,6 +9,8 @@ import { confirmSignOut } from './SignOut';
 type State = 'locked' | 'unlocking' | 'wrong' | 'limited' | 'key' | 'bad-key' | 'failed';
 
 const PAUSE = 30;
+const LOCKED_OUT = `Five passwords in a row did not match. You can try again in ${PAUSE} seconds. Check Caps Lock and your keyboard layout while you wait.`;
+const WAIT_OVER = 'The wait is over. The master password field is ready.';
 
 export function Unlock({
   status,
@@ -30,18 +33,17 @@ export function Unlock({
   useEffect(() => {
     if (state !== 'limited') return;
     setWait(PAUSE);
-    const timer = setInterval(() => {
-      setWait(left => {
-        if (left <= 1) {
-          clearInterval(timer);
-          setState('locked');
-          return PAUSE;
-        }
-        return left - 1;
-      });
-    }, 1000);
+    announce(LOCKED_OUT);
+    const timer = setInterval(() => setWait(left => Math.max(0, left - 1)), 1000);
     return () => clearInterval(timer);
   }, [state]);
+
+  useEffect(() => {
+    if (state !== 'limited' || wait > 0) return;
+    setWait(PAUSE);
+    setState('locked');
+    announce(WAIT_OVER);
+  }, [state, wait]);
 
   useEffect(() => {
     if (state === 'wrong') input.current?.select();
@@ -104,14 +106,12 @@ export function Unlock({
           </div>
 
           {limited && (
-            <div className="banner status--neutral" role="alert">
+            <div className="banner status--neutral">
               <Icon name="state.pending" />
               <span>
                 <strong>Five passwords in a row did not match.</strong> You can try again in{' '}
-                <span className="tnum" role="timer">
-                  0:{String(wait).padStart(2, '0')}
-                </span>
-                . Check Caps Lock and your keyboard layout while you wait.
+                <span className="tnum">0:{String(wait).padStart(2, '0')}</span>. Check Caps Lock and your keyboard
+                layout while you wait.
               </span>
             </div>
           )}
