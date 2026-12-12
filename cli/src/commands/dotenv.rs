@@ -12,9 +12,22 @@ pub fn read(path: &Path) -> Result<Zeroizing<String>, CliError> {
         .map_err(|_| CliError::Invalid(format!("cannot read {}", path.display())))
 }
 
+pub const SHAPE: &str = "NAME=VALUE on one line, a plain, 'single quoted' or \"double quoted\" value; a value spanning lines is not read yet";
+
 pub fn parse(text: &str, label: &str) -> Result<Entries, CliError> {
     let mut entries: Entries = Vec::new();
-    for (index, line) in text.lines().enumerate() {
+    for (index, line) in text
+        .strip_prefix('\u{feff}')
+        .unwrap_or(text)
+        .lines()
+        .enumerate()
+    {
+        if line.contains('\r') {
+            return Err(CliError::Invalid(format!(
+                "line {} of {label} has a carriage return that does not end the line",
+                index + 1
+            )));
+        }
         let line = line.trim_start();
         if line.is_empty() || line.starts_with('#') {
             continue;
@@ -23,12 +36,7 @@ pub fn parse(text: &str, label: &str) -> Result<Entries, CliError> {
             Some(rest) if rest.starts_with(char::is_whitespace) => rest.trim_start(),
             _ => line,
         };
-        let refused = || {
-            CliError::Invalid(format!(
-                "line {} of {label} is not NAME=VALUE with a plain, 'single quoted' or \"double quoted\" value",
-                index + 1
-            ))
-        };
+        let refused = || CliError::Invalid(format!("line {} of {label} is not {SHAPE}", index + 1));
         let (name, raw) = line.split_once('=').ok_or_else(refused)?;
         let name = name.trim_end();
         if !is_name(name) {
@@ -181,6 +189,34 @@ mod tests {
     #[test]
     fn a_value_may_hold_an_equals_sign() {
         assert_eq!(parsed("A=b=c\n"), [("A".to_owned(), "b=c".to_owned())]);
+    }
+
+    #[test]
+    fn a_leading_byte_order_mark_is_accepted() {
+        assert_eq!(
+            parsed("\u{feff}A=1\nB=2\n"),
+            [
+                ("A".to_owned(), "1".to_owned()),
+                ("B".to_owned(), "2".to_owned()),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_lone_carriage_return_is_refused_and_crlf_is_not() {
+        assert_eq!(
+            parsed("A=1\r\nB=2\r\n"),
+            [
+                ("A".to_owned(), "1".to_owned()),
+                ("B".to_owned(), "2".to_owned()),
+            ]
+        );
+        for (text, line) in [("A=1\rB=secret-canary\n", 1), ("A=1\nB=2\rC=3\n", 2)] {
+            let error = parse(text, ".env").unwrap_err().to_string();
+            assert!(error.contains(&format!("line {line} of .env")), "{error}");
+            assert!(error.contains("carriage return"), "{error}");
+            assert!(!error.contains("canary"), "{error}");
+        }
     }
 
     #[test]

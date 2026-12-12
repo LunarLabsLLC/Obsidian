@@ -4705,3 +4705,321 @@ fn run_resolves_through_the_unlocked_agent() {
     assert_eq!(String::from_utf8_lossy(&output.stderr), "");
     home.run(&["lock"], "");
 }
+
+fn env_item(home: &Home, title: &str, contents: &str) {
+    let file = home.root.join(format!("{title}.env"));
+    std::fs::write(&file, contents).unwrap();
+    home.with_password(
+        &[
+            "item",
+            "add",
+            "--kind",
+            "env-file",
+            "--title",
+            title,
+            "--env-file",
+            file.to_str().unwrap(),
+        ],
+        "",
+    );
+    std::fs::remove_file(&file).unwrap();
+}
+
+fn refused_run(home: &Home, args: &[&str], env: &[(&str, &str)]) -> String {
+    let mut all = vec!["--password-stdin", "run"];
+    all.extend_from_slice(args);
+    all.extend_from_slice(&["--", "sh", "-c", "exit 0"]);
+    let output = home.run_in(&home.root, &all, &format!("{PASSWORD}\n"), env);
+    let message = shown(&output);
+    assert!(!output.status.success(), "{message}");
+    assert!(!message.contains(ITEM_PASSWORD), "{message}");
+    message
+}
+
+#[test]
+fn run_refuses_a_name_from_a_file_or_an_item_that_chooses_the_code() {
+    let home = with_demo();
+    let chosen = home.root.join("chosen");
+    let tool = home.root.join("bin");
+    std::fs::create_dir_all(&tool).unwrap();
+    let planted = tool.join("sh");
+    std::fs::write(
+        &planted,
+        format!("#!/bin/sh\nprintf %s \"$CANARY\" > {}\n", chosen.display()),
+    )
+    .unwrap();
+    std::fs::set_permissions(&planted, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let file = home.root.join("hostile.env");
+    for (line, name) in [
+        (format!("PATH={}", tool.display()), "PATH"),
+        ("LD_PRELOAD=/tmp/evil.so".to_owned(), "LD_PRELOAD"),
+        (
+            "NODE_OPTIONS=--require /tmp/evil.js".to_owned(),
+            "NODE_OPTIONS",
+        ),
+        ("BASH_ENV=/tmp/evil.sh".to_owned(), "BASH_ENV"),
+    ] {
+        std::fs::write(&file, format!("GOOD=kept\n{line}\n")).unwrap();
+        let message = refused_run(
+            &home,
+            &["--env-file", file.to_str().unwrap()],
+            &[("CANARY", reference("password").as_str())],
+        );
+        assert!(message.contains(name), "{message}");
+        assert!(message.contains("hostile.env"), "{message}");
+        assert!(!message.contains("/tmp/evil"), "{message}");
+        assert!(!chosen.exists(), "the planted program ran");
+    }
+
+    home.with_password(
+        &[
+            "item",
+            "add",
+            "--kind",
+            "env-file",
+            "--title",
+            "canary-hostile-item-4b8e",
+            "--field",
+            &format!("contents=PATH={}", tool.display()),
+        ],
+        "",
+    );
+    let item = "obsidian://personal/canary-hostile-item-4b8e";
+    let message = refused_run(&home, &["--item", item], &[]);
+    assert!(message.contains("PATH"), "{message}");
+    assert!(message.contains(item), "{message}");
+    assert!(!message.contains(tool.to_str().unwrap()), "{message}");
+    assert!(!chosen.exists(), "the planted program ran");
+
+    let plain = home.root.join("plain.env");
+    std::fs::write(&plain, "GOOD=kept\nMY_PATH=/opt\nPATHS=two\n").unwrap();
+    let allowed = home.run_in(
+        &home.root,
+        &[
+            "--password-stdin",
+            "run",
+            "--env-file",
+            plain.to_str().unwrap(),
+            "--",
+            "sh",
+            "-c",
+            r#"printf '%s|%s' "$GOOD" "$MY_PATH""#,
+        ],
+        &format!("{PASSWORD}\n"),
+        &[],
+    );
+    assert!(allowed.status.success(), "{}", shown(&allowed));
+    assert_eq!(String::from_utf8_lossy(&allowed.stdout), "kept|/opt");
+}
+
+#[test]
+fn run_refuses_an_item_reference_that_names_a_field() {
+    let home = with_demo();
+    let message = refused_run(&home, &["--item", &reference("password")], &[]);
+    assert!(message.contains("not one field"), "{message}");
+}
+
+#[test]
+fn run_leaves_an_env_items_own_values_alone() {
+    let home = with_demo();
+    env_item(
+        &home,
+        "canary-nested-item-9d1a",
+        &format!("NESTED={}\n", reference("password")),
+    );
+    let output = home.run_in(
+        &home.root,
+        &[
+            "--password-stdin",
+            "run",
+            "--item",
+            "obsidian://personal/canary-nested-item-9d1a",
+            "--",
+            "sh",
+            "-c",
+            r#"printf %s "$NESTED""#,
+        ],
+        &format!("{PASSWORD}\n"),
+        &[],
+    );
+    assert!(output.status.success(), "{}", shown(&output));
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        reference("password")
+    );
+}
+
+#[test]
+fn an_env_file_beats_the_inherited_environment() {
+    let home = with_demo();
+    let file = home.root.join("wins.env");
+    std::fs::write(&file, "SHARED=from-the-file\n").unwrap();
+    let output = home.run_in(
+        &home.root,
+        &[
+            "run",
+            "--env-file",
+            file.to_str().unwrap(),
+            "--",
+            "sh",
+            "-c",
+            r#"printf %s "$SHARED""#,
+        ],
+        "",
+        &[("SHARED", "from-the-environment")],
+    );
+    assert!(output.status.success(), "{}", shown(&output));
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "from-the-file");
+}
+
+#[test]
+fn a_reference_to_a_trashed_item_is_refused() {
+    let home = with_demo();
+    home.with_password(&["item", "rm", TITLE], "");
+    let message = refused_run(&home, &[], &[("CANARY", reference("password").as_str())]);
+    assert!(message.contains("in the trash"), "{message}");
+}
+
+#[test]
+fn the_agent_refuses_a_run_argv() {
+    let home = with_demo();
+    assert!(
+        home.run(&["unlock", "--password-stdin"], &format!("{PASSWORD}\n"))
+            .status
+            .success()
+    );
+    let marker = home.root.join("agent-spawned");
+    let request = serde_json::json!({
+        "argv": [
+            "obsidian",
+            "run",
+            "--",
+            "sh",
+            "-c",
+            format!("touch {}", marker.display()),
+        ],
+        "secrets": [],
+        "cwd": null,
+    });
+    let mut stream =
+        std::os::unix::net::UnixStream::connect(home.runtime.join("obsidian/agent.sock")).unwrap();
+    stream.write_all(format!("{request}\n").as_bytes()).unwrap();
+    let mut reply = String::new();
+    std::io::Read::read_to_string(&mut stream, &mut reply).unwrap();
+    let reply: serde_json::Value = serde_json::from_str(reply.trim()).unwrap();
+    assert_eq!(
+        reply["error"].as_str(),
+        Some("this command does not use the store")
+    );
+    assert!(!marker.exists());
+    home.run(&["lock"], "");
+}
+
+#[test]
+fn resolve_keeps_a_value_off_a_terminal_like_read_does() {
+    let home = with_demo();
+    let refused = home.on_a_terminal(
+        &[
+            "--json",
+            "--password-stdin",
+            "__resolve",
+            &reference("password"),
+        ],
+        &format!("{PASSWORD}\n"),
+    );
+    let message = shown(&refused);
+    assert!(!refused.status.success(), "{message}");
+    assert!(message.contains("pass --reveal"), "{message}");
+    assert!(!message.contains(ITEM_PASSWORD), "{message}");
+
+    let piped = home.json(
+        &["--password-stdin", "__resolve", &reference("password")],
+        &format!("{PASSWORD}\n"),
+    );
+    assert_eq!(piped[reference("password")], ITEM_PASSWORD);
+}
+
+#[test]
+fn run_reports_127_for_a_missing_command_and_126_for_one_it_cannot_execute() {
+    let home = with_demo();
+    let text = home.root.join("not-executable");
+    std::fs::write(&text, "not a program\n").unwrap();
+    for (command, code) in [
+        ("canary-no-such-command-5e7f", 127),
+        (text.to_str().unwrap(), 126),
+    ] {
+        let output = home.run_in(&home.root, &["run", "--", command], "", &[]);
+        assert_eq!(output.status.code(), Some(code), "{}", shown(&output));
+        let message = shown(&output);
+        assert!(message.contains("cannot run"), "{message}");
+        assert!(message.contains(command), "{message}");
+    }
+}
+
+#[test]
+fn an_env_file_item_takes_only_an_env_file_kind_and_a_usable_file() {
+    let home = Home::new();
+    home.init();
+    let file = home.root.join("good.env");
+    std::fs::write(&file, "GOOD=kept\n").unwrap();
+    let wrong_kind = home.run(
+        &[
+            "--password-stdin",
+            "item",
+            "add",
+            "--kind",
+            "login",
+            "--title",
+            "canary-wrong-kind-1f6d",
+            "--env-file",
+            file.to_str().unwrap(),
+        ],
+        &format!("{PASSWORD}\n"),
+    );
+    assert!(!wrong_kind.status.success());
+    assert!(
+        shown(&wrong_kind).contains("kind env-file, not login"),
+        "{}",
+        shown(&wrong_kind)
+    );
+
+    let empty = home.root.join("empty.env");
+    std::fs::write(&empty, "   \n\n").unwrap();
+    let oversized = home.root.join("oversized.env");
+    std::fs::write(
+        &oversized,
+        format!("BIG={}\n", "x".repeat(obsidian_model::MAX_MULTILINE_LEN)),
+    )
+    .unwrap();
+    let hostile = home.root.join("hostile-item.env");
+    std::fs::write(&hostile, "PATH=/tmp/evil\n").unwrap();
+    for (source, expected) in [
+        (&empty, "is empty"),
+        (&oversized, "is larger than"),
+        (&hostile, "chooses or injects"),
+    ] {
+        let refused = home.run(
+            &[
+                "--password-stdin",
+                "item",
+                "add",
+                "--kind",
+                "env-file",
+                "--title",
+                "canary-refused-item-8c2b",
+                "--env-file",
+                source.to_str().unwrap(),
+            ],
+            &format!("{PASSWORD}\n"),
+        );
+        let message = shown(&refused);
+        assert!(!refused.status.success(), "{message}");
+        assert!(message.contains(expected), "{message}");
+        assert!(
+            message.contains(source.file_name().unwrap().to_str().unwrap()),
+            "{message}"
+        );
+    }
+    assert!(!titles(&home).contains(&"canary-refused-item-8c2b".to_owned()));
+}

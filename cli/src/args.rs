@@ -90,7 +90,11 @@ pub enum Command {
     )]
     Run(RunArgs),
     #[command(name = "__resolve", hide = true)]
-    Resolve { references: Vec<String> },
+    Resolve {
+        references: Vec<String>,
+        #[arg(long)]
+        reveal: bool,
+    },
     #[command(name = "__agent", hide = true)]
     Agent {
         #[arg(long)]
@@ -108,13 +112,13 @@ pub struct RunArgs {
     #[arg(
         long,
         value_name = "FILE",
-        help = "Also read NAME=VALUE lines from this file; they win over the environment"
+        help = "Also read NAME=VALUE lines from this file, one line each; they win over the environment, and a name that chooses or injects code (PATH, LD_*, NODE_OPTIONS and more) is refused, so the file still has to be trusted"
     )]
     pub env_file: Option<PathBuf>,
     #[arg(
         long = "item",
         value_name = "REFERENCE",
-        help = "Also inject every key of an env-file item; its own values are taken literally"
+        help = "Also inject every key of a whole env-file item, under the same rules as --env-file; its own values are taken literally"
     )]
     pub items: Vec<String>,
     #[arg(
@@ -397,7 +401,7 @@ pub struct ItemFields {
     #[arg(
         long,
         value_name = "FILE",
-        help = "Store this .env file as the hidden contents field of an env-file item"
+        help = "Store this .env file, NAME=VALUE one line each, as the hidden contents field of an env-file item"
     )]
     pub env_file: Option<PathBuf>,
 }

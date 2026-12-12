@@ -116,7 +116,7 @@ pub fn execute(
         Command::Export { out, vaults } => export::export(store, out, vaults, secrets),
         Command::Search { query } => item::search(store, query),
         Command::Read { reference, .. } => reference::read(store, reference),
-        Command::Resolve { references } => reference::resolve_all(store, references),
+        Command::Resolve { references, .. } => reference::resolve_all(store, references),
         Command::Totp { item, copy } => item::totp(store, item, *copy),
         Command::Server(ServerCommand::Status) => server::status(store),
         Command::Sync => server::sync(store),
