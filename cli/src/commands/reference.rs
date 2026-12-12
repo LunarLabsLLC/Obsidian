@@ -1,4 +1,4 @@
-use obsidian_model::Field;
+use obsidian_model::{Field, ItemKind};
 use obsidian_vault::VaultStore;
 use serde_json::{Map, Value, json};
 use zeroize::Zeroizing;
@@ -86,6 +86,12 @@ pub fn resolve(store: &VaultStore, reference: &Reference) -> Result<Zeroizing<St
     if record.trashed().is_some() {
         return Err(CliError::Invalid(format!(
             "item {} is in the trash",
+            reference.item
+        )));
+    }
+    if reference.field().is_none() && *record.item().kind() != ItemKind::EnvFile {
+        return Err(CliError::Invalid(format!(
+            "item {} is not an env-file item, so it has no whole-item value",
             reference.item
         )));
     }

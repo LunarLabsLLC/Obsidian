@@ -5023,3 +5023,90 @@ fn an_env_file_item_takes_only_an_env_file_kind_and_a_usable_file() {
     }
     assert!(!titles(&home).contains(&"canary-refused-item-8c2b".to_owned()));
 }
+
+#[test]
+fn run_refuses_a_reference_in_a_code_choosing_name_from_the_environment() {
+    let home = with_demo();
+    for name in ["LD_PRELOAD", "LD_AUDIT", "PATH", "GIT_CONFIG_COUNT"] {
+        let output = home.run_in(
+            &home.root,
+            &["--password-stdin", "run", "--", "/bin/sh", "-c", "exit 0"],
+            &format!("{PASSWORD}\n"),
+            &[(name, reference("password").as_str())],
+        );
+        let message = shown(&output);
+        assert!(!output.status.success(), "{message}");
+        assert!(message.contains(name), "{message}");
+        assert!(message.contains("the environment"), "{message}");
+        assert!(!message.contains(ITEM_PASSWORD), "{message}");
+        assert!(!message.contains(&reference("password")), "{message}");
+    }
+    let literal = home.run_in(
+        &home.root,
+        &["run", "--", "/bin/sh", "-c", r#"printf %s "$PATH""#],
+        "",
+        &[("PATH", "/opt/bin")],
+    );
+    assert!(literal.status.success(), "{}", shown(&literal));
+    assert_eq!(String::from_utf8_lossy(&literal.stdout), "/opt/bin");
+    assert_eq!(String::from_utf8_lossy(&literal.stderr), "");
+}
+
+#[test]
+fn an_env_file_override_keeps_an_inherited_reference_from_being_resolved() {
+    let home = with_demo();
+    let file = home.root.join("override.env");
+    std::fs::write(&file, "SHARED=from-the-file\n").unwrap();
+    let output = home.run_in(
+        &home.root,
+        &[
+            "run",
+            "--env-file",
+            file.to_str().unwrap(),
+            "--",
+            "sh",
+            "-c",
+            r#"printf %s "$SHARED""#,
+        ],
+        "",
+        &[(
+            "SHARED",
+            "obsidian://personal/canary-no-such-item-3a9f/password",
+        )],
+    );
+    assert!(output.status.success(), "{}", shown(&output));
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "from-the-file");
+    assert_eq!(String::from_utf8_lossy(&output.stderr), "");
+}
+
+#[test]
+fn run_refuses_an_item_that_is_not_an_env_file_item() {
+    let home = with_demo();
+    let message = refused_run(
+        &home,
+        &["--item", &format!("obsidian://personal/{TITLE}")],
+        &[],
+    );
+    assert!(message.contains("not an env-file item"), "{message}");
+}
+
+#[test]
+fn an_env_file_is_refused_when_it_is_too_large_or_holds_a_nul() {
+    let home = with_demo();
+    let oversized = home.root.join("oversized-run.env");
+    std::fs::write(
+        &oversized,
+        format!("BIG={}\n", "x".repeat(obsidian_model::MAX_MULTILINE_LEN)),
+    )
+    .unwrap();
+    let message = refused_run(&home, &["--env-file", oversized.to_str().unwrap()], &[]);
+    assert!(message.contains("is larger than"), "{message}");
+    assert!(message.contains("oversized-run.env"), "{message}");
+
+    let nul = home.root.join("nul.env");
+    std::fs::write(&nul, "GOOD=kept\nBAD=secret\0canary\n").unwrap();
+    let message = refused_run(&home, &["--env-file", nul.to_str().unwrap()], &[]);
+    assert!(message.contains("line 2 of"), "{message}");
+    assert!(message.contains("NUL"), "{message}");
+    assert!(!message.contains("canary"), "{message}");
+}

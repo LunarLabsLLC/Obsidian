@@ -112,13 +112,13 @@ pub struct RunArgs {
     #[arg(
         long,
         value_name = "FILE",
-        help = "Also read NAME=VALUE lines from this file, one line each; they win over the environment, and a name that chooses or injects code (PATH, LD_*, NODE_OPTIONS and more) is refused, so the file still has to be trusted"
+        help = "Also read NAME=VALUE lines from this file, one line each; they win over the environment, and a name that chooses or injects code (PATH, LD_*, NODE_OPTIONS and more) is refused; that list is not exhaustive, so the file still has to be trusted"
     )]
     pub env_file: Option<PathBuf>,
     #[arg(
         long = "item",
         value_name = "REFERENCE",
-        help = "Also inject every key of a whole env-file item, under the same rules as --env-file; its own values are taken literally"
+        help = "Also inject every key of a whole env-file item, under the same rules as --env-file, whose refused-name list is not exhaustive; its own values are taken literally"
     )]
     pub items: Vec<String>,
     #[arg(

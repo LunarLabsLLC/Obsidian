@@ -1,5 +1,7 @@
+use std::io::Read;
 use std::path::Path;
 
+use obsidian_model::MAX_MULTILINE_LEN as LIMIT;
 use zeroize::Zeroizing;
 
 use crate::error::CliError;
@@ -7,9 +9,24 @@ use crate::error::CliError;
 pub type Entries = Vec<(String, Zeroizing<String>)>;
 
 pub fn read(path: &Path) -> Result<Zeroizing<String>, CliError> {
-    std::fs::read_to_string(path)
+    let unreadable = || CliError::Invalid(format!("cannot read {}", path.display()));
+    let file = std::fs::File::open(path).map_err(|_| unreadable())?;
+    let mut bytes = Zeroizing::new(Vec::new());
+    std::io::Read::take(file, LIMIT as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| unreadable())?;
+    if bytes.len() > LIMIT {
+        return Err(CliError::Invalid(format!(
+            "{} is larger than the {LIMIT} bytes a .env file may hold",
+            path.display()
+        )));
+    }
+    String::from_utf8(std::mem::take(&mut *bytes))
         .map(Zeroizing::new)
-        .map_err(|_| CliError::Invalid(format!("cannot read {}", path.display())))
+        .map_err(|error| {
+            drop(Zeroizing::new(error.into_bytes()));
+            CliError::Invalid(format!("{} is not UTF-8 text", path.display()))
+        })
 }
 
 pub const SHAPE: &str = "NAME=VALUE on one line, a plain, 'single quoted' or \"double quoted\" value; a value spanning lines is not read yet";
@@ -25,6 +42,12 @@ pub fn parse(text: &str, label: &str) -> Result<Entries, CliError> {
         if line.contains('\r') {
             return Err(CliError::Invalid(format!(
                 "line {} of {label} has a carriage return that does not end the line",
+                index + 1
+            )));
+        }
+        if line.contains('\0') {
+            return Err(CliError::Invalid(format!(
+                "line {} of {label} has a NUL byte",
                 index + 1
             )));
         }
@@ -189,6 +212,38 @@ mod tests {
     #[test]
     fn a_value_may_hold_an_equals_sign() {
         assert_eq!(parsed("A=b=c\n"), [("A".to_owned(), "b=c".to_owned())]);
+    }
+
+    #[test]
+    fn a_nul_in_a_value_is_refused_without_showing_it() {
+        let error = parse("A=1\nB=secret\0canary\n", ".env")
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("line 2 of .env"), "{error}");
+        assert!(error.contains("NUL"), "{error}");
+        assert!(!error.contains("canary"), "{error}");
+    }
+
+    #[test]
+    fn a_file_over_the_limit_is_refused_by_name_and_a_file_at_it_is_read() {
+        let dir = std::env::temp_dir().join(format!(
+            "obsidian-dotenv-{}",
+            data_encoding::HEXLOWER.encode(&obsidian_crypto::random_bytes::<6>().unwrap())
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let fits = dir.join("fits.env");
+        let line = format!("A={}\n", "x".repeat(LIMIT - 3));
+        assert_eq!(line.len(), LIMIT);
+        std::fs::write(&fits, &line).unwrap();
+        assert_eq!(read(&fits).unwrap().len(), LIMIT);
+
+        let over = dir.join("over.env");
+        std::fs::write(&over, format!("{line}B=secret-canary\n")).unwrap();
+        let error = read(&over).unwrap_err().to_string();
+        assert!(error.contains("over.env"), "{error}");
+        assert!(error.contains("is larger than"), "{error}");
+        assert!(!error.contains("canary"), "{error}");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

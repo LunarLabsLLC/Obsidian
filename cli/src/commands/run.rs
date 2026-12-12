@@ -15,9 +15,11 @@ use crate::secret::SecretJson;
 use crate::session::client;
 use crate::session::protocol::Request;
 
-const CODE_CHOOSING_PREFIXES: [&str; 3] = ["LD_", "DYLD_", "BASH_FUNC_"];
+const THE_ENVIRONMENT: &str = "the environment";
 
-const CODE_CHOOSING_NAMES: [&str; 48] = [
+const CODE_CHOOSING_PREFIXES: [&str; 4] = ["LD_", "DYLD_", "BASH_FUNC_", "GIT_CONFIG"];
+
+const CODE_CHOOSING_NAMES: [&str; 61] = [
     "PATH",
     "CDPATH",
     "IFS",
@@ -35,6 +37,7 @@ const CODE_CHOOSING_NAMES: [&str; 48] = [
     "PYTHONSTARTUP",
     "PYTHONHOME",
     "PYTHONEXECUTABLE",
+    "PYTHONUSERBASE",
     "PERL5OPT",
     "PERL5LIB",
     "PERLLIB",
@@ -45,6 +48,7 @@ const CODE_CHOOSING_NAMES: [&str; 48] = [
     "JDK_JAVA_OPTIONS",
     "_JAVA_OPTIONS",
     "CLASSPATH",
+    "JAVA_HOME",
     "GCONV_PATH",
     "GETCONF_DIR",
     "HOSTALIASES",
@@ -54,14 +58,25 @@ const CODE_CHOOSING_NAMES: [&str; 48] = [
     "MALLOC_TRACE",
     "RESOLV_HOST_CONF",
     "RES_OPTIONS",
+    "GLIBC_TUNABLES",
     "GIT_SSH",
     "GIT_SSH_COMMAND",
     "GIT_EXTERNAL_DIFF",
     "GIT_PAGER",
     "GIT_EDITOR",
-    "GIT_CONFIG",
-    "GIT_CONFIG_GLOBAL",
-    "GIT_CONFIG_SYSTEM",
+    "GIT_EXEC_PATH",
+    "GIT_ASKPASS",
+    "GIT_PROXY_COMMAND",
+    "GIT_SEQUENCE_EDITOR",
+    "GIT_TEMPLATE_DIR",
+    "SSH_ASKPASS",
+    "SUDO_ASKPASS",
+    "SHELL",
+    "MAKEFLAGS",
+    "RUSTC_WRAPPER",
+    "CC",
+    "CXX",
+    "BROWSER",
     "PAGER",
     "MANPAGER",
     "EDITOR",
@@ -116,10 +131,12 @@ fn start(cli: &Cli, args: &RunArgs) -> Result<std::io::Error, CliError> {
         .filter(|(_, value)| reference::looks_like_one(value))
         .map(|(name, value)| (name, Zeroizing::new(value)))
         .collect();
+    refuse_code_choosing(&named, THE_ENVIRONMENT)?;
     if let Some(file) = &args.env_file {
         let source = file.display().to_string();
         let entries = dotenv::parse(&dotenv::read(file)?, &source)?;
         refuse_code_choosing(&entries, &source)?;
+        named.retain(|(name, _)| !entries.iter().any(|(set, _)| set == name));
         named.extend(entries);
     }
     let mut wanted: Vec<String> = args.items.clone();
@@ -209,20 +226,40 @@ mod tests {
         for name in [
             "PATH",
             "LD_PRELOAD",
+            "LD_AUDIT",
             "LD_LIBRARY_PATH",
             "DYLD_INSERT_LIBRARIES",
             "BASH_FUNC_ls%%",
             "BASH_ENV",
             "ENV",
             "IFS",
+            "SHELL",
+            "GLIBC_TUNABLES",
             "NODE_OPTIONS",
             "PYTHONPATH",
             "PYTHONSTARTUP",
+            "PYTHONUSERBASE",
             "PERL5OPT",
             "RUBYOPT",
             "JAVA_TOOL_OPTIONS",
+            "JAVA_HOME",
             "GCONV_PATH",
+            "GIT_CONFIG",
+            "GIT_CONFIG_COUNT",
+            "GIT_CONFIG_KEY_0",
+            "GIT_CONFIG_VALUE_0",
+            "GIT_CONFIG_GLOBAL",
             "GIT_SSH_COMMAND",
+            "GIT_EXEC_PATH",
+            "GIT_ASKPASS",
+            "GIT_TEMPLATE_DIR",
+            "SSH_ASKPASS",
+            "SUDO_ASKPASS",
+            "MAKEFLAGS",
+            "RUSTC_WRAPPER",
+            "CC",
+            "CXX",
+            "BROWSER",
             "PAGER",
         ] {
             let error = refuse_code_choosing(&entries(name), ".env")
@@ -244,6 +281,10 @@ mod tests {
             "NODE_ENV",
             "EDITOR_THEME",
             "OLD_PATH",
+            "GITHUB_TOKEN",
+            "CCACHE_DIR",
+            "SHELL_KIND",
+            "CCS",
         ] {
             assert!(
                 refuse_code_choosing(&entries(name), ".env").is_ok(),

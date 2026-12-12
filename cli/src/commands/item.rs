@@ -358,12 +358,6 @@ fn apply_fields(
         if contents.trim().is_empty() {
             return Err(CliError::Invalid(format!("{source} is empty")));
         }
-        if contents.len() > obsidian_model::MAX_MULTILINE_LEN {
-            return Err(CliError::Invalid(format!(
-                "{source} is larger than the {} bytes an item field holds",
-                obsidian_model::MAX_MULTILINE_LEN
-            )));
-        }
         let entries = dotenv::parse(&contents, &source)?;
         run::refuse_code_choosing(&entries, &source)?;
         set(item, "contents", FieldKind::Hidden, &contents)?;
