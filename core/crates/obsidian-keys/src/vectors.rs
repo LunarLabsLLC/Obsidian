@@ -3,10 +3,10 @@ use obsidian_crypto::{KEY_LEN, Nonce, Suite, SymmetricKey};
 use obsidian_model::{ItemId, VaultId};
 use serde_json::{Value, json};
 
-use crate::cbor::encode;
+use crate::cbor::{TEST_SUITE, encode};
 use crate::{
     DIRECTORY_CONTINUITY_LABEL, DIRECTORY_LABEL, DirectoryEntry, ITEM_KEY_LABEL, ITEM_RECORD_LABEL,
-    IdentityKeys, ItemKey, ItemRecord, Pin, RekeyJob, Role, SHARE_LABEL, ShareGrant,
+    IdentityKeys, ItemKey, ItemRecord, KeyError, Pin, RekeyJob, Role, SHARE_LABEL, ShareGrant,
     VAULT_KEY_LABEL, VaultKey, WrappedItemKey, WrappedVaultKey,
 };
 
@@ -51,7 +51,47 @@ fn path(name: &str) -> std::path::PathBuf {
 }
 
 fn identity_json(owner: u8, account: AccountId) -> Value {
-    let keys = identity(owner).public_at(Suite::Two.id());
+    identity_json_at(owner, account, Suite::Two.id())
+}
+
+fn entry_json(owner: u8, entry: &DirectoryEntry) -> Value {
+    json!({
+        "keys": identity_json_at(owner, entry.account(), entry.suite()),
+        "suite": entry.suite(),
+        "body_hex": hex::encode(entry.body()),
+        "entry_hex": hex::encode(entry.to_cbor()),
+    })
+}
+
+fn suite_pin(first: &DirectoryEntry) -> Value {
+    let (alice, second, third) = (identity(0x21), identity(0x23), identity(0x25));
+    let raised = first.rotate_at(&alice, &second, TEST_SUITE).unwrap();
+    let kept = raised.rotate_at(&second, &third, TEST_SUITE).unwrap();
+    let lowered = raised.rotate_at(&second, &third, Suite::Two.id()).unwrap();
+    let pin = Pin::trust_on_first_use(first).unwrap().0;
+    let raised_pin = pin.check(std::slice::from_ref(&raised)).unwrap().0;
+    json!({
+        "description": "Suite pin cases. No second real suite exists, so test_suite is a reserved id that only tests accept; every other decoder refuses it as unsupported. A contact is pinned at the first entry of this file and rotates to raised, then to kept or to lowered. A chain names the entries served after the pin.",
+        "test_suite": TEST_SUITE,
+        "raised": entry_json(0x23, &raised),
+        "kept": entry_json(0x25, &kept),
+        "lowered": entry_json(0x25, &lowered),
+        "first_pin_hex": hex::encode(pin.to_cbor()),
+        "raised_pin_hex": hex::encode(raised_pin.to_cbor()),
+        "accepted": [
+            {"pin": "first_pin_hex", "chain": ["raised"], "suite": TEST_SUITE},
+            {"pin": "first_pin_hex", "chain": ["raised", "kept"], "suite": TEST_SUITE},
+            {"pin": "raised_pin_hex", "chain": ["kept"], "suite": TEST_SUITE},
+        ],
+        "refused": [
+            {"pin": "raised_pin_hex", "chain": ["lowered"], "error": "downgrade"},
+            {"pin": "first_pin_hex", "chain": ["raised", "lowered"], "error": "downgrade"},
+        ],
+    })
+}
+
+fn identity_json_at(owner: u8, account: AccountId, suite: u64) -> Value {
+    let keys = identity(owner).public_at(suite);
     json!({
         "account_id_hex": hex::encode(account.0),
         "uek_seed_hex": hex::encode([owner; KEY_LEN]),
@@ -75,6 +115,7 @@ fn build() -> [(&'static str, Value); 5] {
         "first": {"keys": identity_json(0x21, ALICE), "body_hex": hex::encode(first.body()), "entry_hex": hex::encode(first.to_cbor())},
         "rotated": {"keys": identity_json(0x23, ALICE), "body_hex": hex::encode(rotated.body()), "entry_hex": hex::encode(rotated.to_cbor())},
         "pin_after_rotation_hex": hex::encode(Pin::trust_on_first_use(&first).unwrap().0.check(std::slice::from_ref(&rotated)).unwrap().0.to_cbor()),
+        "suite_pin": suite_pin(&first),
     });
     let identities = json!({
         "description": "Identity keys: UEK is the 1216-byte X-Wing public key from its 32-byte seed, ASK is Ed25519 from its 32-byte seed. Fingerprint = SHA-256 of canonical CBOR {v, ask, uek, suite, sig_alg} with v 1, suite 2 and sig_alg 1 (Ed25519). The safety number reads the first 30 fingerprint bytes as six big-endian 40-bit integers, each modulo 100000, printed as five digits and joined by spaces.",
@@ -189,6 +230,33 @@ fn deterministic_vectors_match_the_shared_files() {
             continue;
         }
         assert_eq!(load(name), built, "{name}");
+    }
+}
+
+#[test]
+fn the_shared_suite_pin_cases_are_decided_as_stored() {
+    let vectors = load("directory.json");
+    let cases = &vectors["suite_pin"];
+    assert_eq!(cases["test_suite"], TEST_SUITE);
+    let check = |case: &Value| {
+        let pin = Pin::from_cbor(&bytes(&cases[case["pin"].as_str().unwrap()])).unwrap();
+        let chain: Vec<_> = case["chain"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|name| &cases[name.as_str().unwrap()]["entry_hex"])
+            .map(|entry| DirectoryEntry::from_cbor(&bytes(entry)).unwrap())
+            .collect();
+        pin.check(&chain).map(|(pin, _, _)| pin)
+    };
+    let list = |name: &str| cases[name].as_array().unwrap().clone();
+    assert_eq!((list("accepted").len(), list("refused").len()), (3, 2));
+    for case in list("accepted") {
+        assert_eq!(case["suite"], check(&case).unwrap().suite());
+    }
+    for case in list("refused") {
+        assert_eq!(case["error"], "downgrade");
+        assert_eq!(check(&case).err(), Some(KeyError::Downgrade), "{case}");
     }
 }
 

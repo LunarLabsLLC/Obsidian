@@ -8,6 +8,7 @@ import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
 import androidx.lifecycle.Lifecycle
 import androidx.test.core.app.ApplicationProvider
@@ -31,7 +32,7 @@ class RecoveryKeyResumeTest {
         compose.waitUntil(WAIT) { shown("Create your vault") }
         compose.onAllNodes(hasSetTextAction())[0].performTextInput(PASSWORD)
         compose.onAllNodes(hasSetTextAction())[1].performTextInput(PASSWORD)
-        compose.onNodeWithText("Create vault").performClick()
+        compose.onNodeWithText("Create vault").performScrollTo().performClick()
         compose.waitUntil(WAIT) { shown("I saved it") }
         val shownOnce = recoveryKey()
 
@@ -40,7 +41,7 @@ class RecoveryKeyResumeTest {
         compose.waitUntil(WAIT) { shown("I saved it") }
         assertEquals("a different recovery key came back", shownOnce, recoveryKey())
 
-        compose.onNodeWithText("I saved it").performClick()
+        compose.onNodeWithText("I saved it").performScrollTo().performClick()
         compose.waitUntil(WAIT) { shown("Search") }
 
         leaveAndReturn()
@@ -56,7 +57,7 @@ class RecoveryKeyResumeTest {
 
     private fun unlock() {
         compose.onNode(hasSetTextAction()).performTextInput(PASSWORD)
-        compose.onNodeWithText("Unlock").performClick()
+        compose.onNodeWithText("Unlock").performScrollTo().performClick()
     }
 
     private fun recoveryKey(): String = compose.onNode(IS_RECOVERY_KEY)
@@ -65,6 +66,7 @@ class RecoveryKeyResumeTest {
         .getOrNull(SemanticsProperties.Text)
         .orEmpty()
         .joinToString("") { it.text }
+        .replace("\u200B", "")
 
     private fun shown(text: String) =
         compose.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty()
@@ -76,6 +78,7 @@ class RecoveryKeyResumeTest {
         private val IS_RECOVERY_KEY = SemanticsMatcher("is a grouped recovery key") { node ->
             node.config.getOrNull(SemanticsProperties.Text)
                 ?.joinToString("") { it.text }
+                ?.replace("\u200B", "")
                 ?.matches(GROUPED) == true
         }
 

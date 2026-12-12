@@ -20,6 +20,7 @@ import gg.scala.obsidian.android.ui.component.Heading
 import gg.scala.obsidian.android.ui.component.Label
 import gg.scala.obsidian.android.ui.component.PrimaryButton
 import gg.scala.obsidian.android.ui.component.SecondaryButton
+import gg.scala.obsidian.android.ui.component.breakingAfterHyphens
 import gg.scala.obsidian.android.ui.theme.Radius
 import gg.scala.obsidian.android.ui.theme.Space
 import gg.scala.obsidian.android.ui.theme.colors
@@ -49,7 +50,7 @@ fun RecoveryKeyScreen(
         )
     }
     Label(
-        value = recoveryKey,
+        value = breakingAfterHyphens(recoveryKey),
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(Radius.medium))
@@ -60,8 +61,8 @@ fun RecoveryKeyScreen(
     )
     Banner(
         icon = R.drawable.ic_status_info,
-        value = "This version cannot open a vault with a Recovery Key yet, so remember your " +
-            "master password too.",
+        value = "The Recovery Key alone opens this vault. It is how you get back in if you forget " +
+            "your master password.",
         foreground = colors.statusInfoFg,
         background = colors.statusInfoBg,
         border = colors.statusInfoBorder,

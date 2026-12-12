@@ -415,40 +415,34 @@ mod tests {
 
     #[test]
     fn a_registry_below_the_persisted_suite_floor_is_refused() {
-        use crate::registry::{EntryKind, Signer, TEST_SUITE};
-        use crate::{VaultKind, store::check_account};
+        use crate::registry::TEST_SUITE;
+        use crate::store::check_account;
         let vectors: serde_json::Value = serde_json::from_str(include_str!(
             "../../../../../spec/vectors/vault/registry.json"
         ))
         .unwrap();
-        let chain: Vec<Vec<u8>> = vectors["entries"].as_array().unwrap()[..3]
-            .iter()
-            .map(|entry| hex::decode(entry["entry_hex"].as_str().unwrap()).unwrap())
-            .collect();
-        let rebuilt = |chain: &[Vec<u8>]| Registry::from_entries(chain.iter().map(Vec::as_slice));
-        let first = SigningKey::from_seed(SymmetricKey::from_bytes([1; KEY_LEN]));
-        let vault_add = |registry: &Registry, suites| {
-            registry.signed_at(
-                suites,
-                EntryKind::VaultAdd {
-                    vault: VaultId([0xc1; ID_LEN]),
-                    kind: VaultKind::Personal,
-                },
-                Signer::Device(DeviceId([0x11; ID_LEN])),
-                &[&first],
-            )
+        let cases = &vectors["suite_floor"];
+        let entries = |list: &serde_json::Value| -> Vec<Vec<u8>> {
+            list.as_array()
+                .unwrap()
+                .iter()
+                .map(|entry| hex::decode(entry["entry_hex"].as_str().unwrap()).unwrap())
+                .collect()
+        };
+        let prefix = cases["prefix"].as_u64().unwrap() as usize;
+        let chain = |extra: &[Vec<u8>]| {
+            let chain = [&entries(&vectors["entries"])[..prefix], extra].concat();
+            Registry::from_entries(chain.iter().map(Vec::as_slice)).unwrap()
         };
         let two = Suite::Two.id();
-        let base = rebuilt(&chain).unwrap();
-        let raised = rebuilt(
-            &[
-                chain.clone(),
-                vec![vault_add(&base, (TEST_SUITE, TEST_SUITE))],
-            ]
-            .concat(),
-        )
-        .unwrap();
-        let rewritten = rebuilt(&[chain, vec![vault_add(&base, (two, two))]].concat()).unwrap();
+        let raised = chain(&entries(&cases["entries"])[..1]);
+        let stale: Vec<_> = cases["stale"]["chains"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|case| chain(&entries(&case["entries"])))
+            .collect();
+        assert_eq!(stale.len(), 2);
         let mut state = AccountState {
             account: raised.account(),
             generation: 1,
@@ -464,17 +458,20 @@ mod tests {
             receipt_key: raised.receipt_key(),
         };
         state.pin_registry(&raised);
-        assert_eq!(state.suite_floor, TEST_SUITE);
+        assert_eq!(
+            state.suite_floor,
+            cases["stale"]["pinned_floor"].as_u64().unwrap()
+        );
         assert!(check_account(&raised, &state).is_ok());
-        assert_eq!(
-            check_account(&base, &state).err(),
-            Some(VaultError::Downgrade)
-        );
-        assert_eq!(
-            check_account(&rewritten, &state).err(),
-            Some(VaultError::Downgrade)
-        );
-        state.pin_registry(&base);
+        for served in &stale {
+            assert_eq!(
+                check_account(served, &state)
+                    .err()
+                    .map(crate::tests::error_name),
+                cases["stale"]["error"].as_str()
+            );
+        }
+        state.pin_registry(&stale[0]);
         assert_eq!(state.suite_floor, TEST_SUITE);
         let user_key = SymmetricKey::from_bytes([0x55; KEY_LEN]);
         let store = StoreId([0x5a; ID_LEN]);

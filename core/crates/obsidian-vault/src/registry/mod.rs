@@ -2237,10 +2237,50 @@ mod tests {
         rows
     }
 
+    fn suite_floor(base: &[(&str, Entry)], listed: impl Fn(&[(&str, Entry)]) -> Value) -> Value {
+        const PREFIX: usize = 3;
+        let two = Suite::Two.id();
+        let mut chain: Vec<_> = base[..PREFIX]
+            .iter()
+            .map(|(_, entry)| entry.to_cbor())
+            .collect();
+        let add = |chain: &[Vec<u8>], byte, suites| {
+            Entry::from_cbor(&vault_add(&rebuilt(chain).unwrap(), byte, suites)).unwrap()
+        };
+        let rewritten = add(&chain, 0xc1, (two, two));
+        let raise = add(&chain, 0xc1, (TEST_SUITE, TEST_SUITE));
+        chain.push(raise.to_cbor());
+        json!({
+            "description": "Suite floor cases. No second real suite exists, so test_suite is a reserved id that only tests accept; every other decoder refuses it as unsupported. entries continue the first prefix entries of this file. Each refused entry follows the first after entries of this section. Each stale case is a valid chain, prefix entries plus its own, served to a device that already accepted entries[0] and kept pinned_floor.",
+            "test_suite": TEST_SUITE,
+            "prefix": PREFIX,
+            "entries": listed(&[
+                ("vault-add that raises the floor", raise),
+                ("vault-add at the raised floor", add(&chain, 0xc2, (TEST_SUITE, TEST_SUITE))),
+            ]),
+            "refused": {
+                "after": 1,
+                "error": "downgrade",
+                "entries": listed(&[
+                    ("an entry made with the older suite", add(&chain, 0xc2, (two, two))),
+                    ("an entry that only lowers min_suite", add(&chain, 0xc2, (TEST_SUITE, two))),
+                ]),
+            },
+            "stale": {
+                "pinned_floor": TEST_SUITE,
+                "error": "downgrade",
+                "chains": [
+                    {"name": "the chain from before the raise", "entries": []},
+                    {"name": "the raise replaced by an older suite entry", "entries": listed(&[("vault-add at the old floor", rewritten)])},
+                ],
+            },
+        })
+    }
+
     fn render(keys: &Keys) -> Value {
         let entries = chain(keys);
         let key = |key: &SigningKey| hex::encode(key.verifying_key().to_bytes());
-        let listed = |entries: &[(&str, Entry)]| {
+        let listed = |entries: &[(&str, Entry)]| -> Value {
             entries
                 .iter()
                 .map(|(name, entry)| {
@@ -2253,7 +2293,7 @@ mod tests {
                         "signatures_hex": entry.signatures.iter().map(|signature| hex::encode(signature.to_bytes())).collect::<Vec<_>>(),
                     })
                 })
-                .collect::<Vec<_>>()
+                .collect()
         };
         json!({
             "description": "Account registry entries, version 3: deterministic CBOR {body: bstr(entry_body), sigs: [ed25519]}; entry_body is {v, seq, body, prev, type, epoch, signer, account}; prev is SHA-256 of the previous entry_body; each signature covers \"obsidian/v1/registry-entry\" || entry_body. Genesis and add-device carry dek_pub (X-Wing, 1216 bytes) and are never self-signed. replace-device is always co-signed by the device it retires. An epoch entry carries uk_id, uek_pub (X-Wing, 1216 bytes), ask_pub (Ed25519), keyring and sealed, the blob hash for every device active after the entry other than its signer, sorted by device id. set-recovery always names a key, and vault-add only adds personal vaults. A server entry, signed by an active device, pins {url, receipt_key} once",
@@ -2270,6 +2310,7 @@ mod tests {
                 "receipt": {"seed_hex": hex::encode([0x71u8; KEY_LEN]), "public_hex": hex::encode(receipt_signing_key().to_bytes())},
             },
             "entries": listed(&entries),
+            "suite_floor": suite_floor(&entries, listed),
             "failures": failures(keys, &entries).into_iter().map(|(name, prefix, entry, error)| json!({
                 "name": name,
                 "prefix": prefix,
@@ -2354,6 +2395,30 @@ mod tests {
             Entry::from_cbor(&vault_add(&base, 0xc3, (two, TEST_SUITE))).err(),
             Some(VaultError::InvalidField)
         );
+    }
+
+    #[test]
+    fn the_shared_suite_floor_cases_are_decided_as_stored() {
+        let vectors = vectors();
+        let cases = &vectors["suite_floor"];
+        assert_eq!(cases["test_suite"], TEST_SUITE);
+        let prefix = cases["prefix"].as_u64().unwrap() as usize;
+        let base = &stored(&vectors, "entries")[..prefix];
+        let entries = stored(cases, "entries");
+        let accepted = rebuilt(&[base, &entries].concat()).unwrap();
+        assert_eq!(accepted.suite_floor(), TEST_SUITE);
+        let refused = &cases["refused"];
+        let after = refused["after"].as_u64().unwrap() as usize;
+        let refusals = stored(refused, "entries");
+        assert_eq!(refusals.len(), 2);
+        for entry in refusals {
+            assert_eq!(
+                rebuilt(&[base, &entries[..after], &[entry]].concat())
+                    .err()
+                    .map(error_name),
+                refused["error"].as_str()
+            );
+        }
     }
 
     #[test]

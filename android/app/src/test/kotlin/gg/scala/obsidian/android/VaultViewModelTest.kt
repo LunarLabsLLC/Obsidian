@@ -646,7 +646,8 @@ class VaultViewModelTest {
         advanceUntilIdle()
         assertTrue(!vault.enrolled)
         assertTrue(!model.ui.value.biometricOffered)
-        assertTrue(model.ui.value.error!!.startsWith("Device unlock was turned off"))
+        assertTrue(model.ui.value.deviceUnlockOff!!.contains("lock or biometrics changed"))
+        assertNull(model.ui.value.error)
 
         vault.failUnlockWith = null
         model.password(PASSWORD)
@@ -657,14 +658,68 @@ class VaultViewModelTest {
 
     @Test
     fun aDeviceKeyAndroidDroppedIsReportedBeforeItIsOffered() = runTest(dispatcher) {
+        for ((screenLock, reason) in mapOf(
+            true to "lock or biometrics changed",
+            false to "lock was removed",
+        )) {
+            val vault = FakeVault(created = true).also { it.keyLost = true }
+            val model = model(vault, biometrics = screenLock)
+            model.start()
+            advanceUntilIdle()
+            assertTrue(!model.ui.value.biometricOffered)
+            assertTrue(model.ui.value.deviceUnlockOff!!.contains(reason))
+        }
+    }
+
+    @Test
+    fun theDeviceUnlockOffNoticeStaysUntilItIsDismissed() = runTest(dispatcher) {
         val vault = FakeVault(created = true).also { it.keyLost = true }
         val model = model(vault, biometrics = true)
         model.start()
         advanceUntilIdle()
-        assertTrue(!model.ui.value.biometricOffered)
-        assertTrue(model.ui.value.error!!.startsWith("Device unlock was turned off"))
+        val shown = model.ui.value.deviceUnlockOff
+        assertTrue(shown != null)
+
+        model.password(PASSWORD)
+        model.unlockWithPassword()
+        advanceUntilIdle()
+        assertEquals(Route.LIST, model.ui.value.route)
+        assertEquals(shown, model.ui.value.deviceUnlockOff)
+        vault.keyLost = false
         model.lock()
-        assertTrue(model.ui.value.error!!.startsWith("Device unlock was turned off"))
+        assertEquals(shown, model.ui.value.deviceUnlockOff)
+
+        vault.keyLost = true
+        model.dismissDeviceUnlockOff()
+        assertNull(model.ui.value.deviceUnlockOff)
+        model.lock()
+        assertNull(model.ui.value.deviceUnlockOff)
+    }
+
+    @Test
+    fun turningDeviceUnlockOnAgainEndsTheNoticeAndReportsTheNextLoss() = runTest(dispatcher) {
+        for (dismissed in listOf(false, true)) {
+            val vault = FakeVault(created = true).also { it.keyLost = true }
+            val model = model(vault, biometrics = true)
+            model.start()
+            advanceUntilIdle()
+            if (dismissed) model.dismissDeviceUnlockOff()
+            model.password(PASSWORD)
+            model.unlockWithPassword()
+            advanceUntilIdle()
+            model.openSettings()
+            advanceUntilIdle()
+            model.askToChangeDeviceUnlock()
+            model.password(PASSWORD)
+            model.turnOnDeviceUnlock(confirmed = true)
+            advanceUntilIdle()
+            assertEquals("Device unlock is on", model.ui.value.notice)
+            assertNull(model.ui.value.deviceUnlockOff)
+
+            vault.forgetDeviceKey()
+            model.lock()
+            assertTrue(model.ui.value.deviceUnlockOff != null, "dismissed before: $dismissed")
+        }
     }
 
     @Test
@@ -753,6 +808,45 @@ class VaultViewModelTest {
         assertNull(model.ui.value.error)
     }
 
+    @Test
+    fun settingsTurnDeviceUnlockOffWithTheMasterPassword() = runTest(dispatcher) {
+        val vault = FakeVault(created = true).also { it.enrolled = true }
+        val model = onTheDeviceUnlockStep(vault)
+        model.password(PASSWORD)
+        for ((refusal, words) in listOf(
+            ObsidianException.WrongCredential() to "That is not the master password",
+            ObsidianException.Storage() to "Device unlock was not turned off. Try again.",
+        )) {
+            vault.failRemoveWith = refusal
+            model.turnOffDeviceUnlock()
+            advanceUntilIdle()
+            assertEquals(Route.DEVICE_UNLOCK, model.ui.value.route)
+            assertTrue(model.ui.value.error!!.contains(words), "$refusal: ${model.ui.value.error}")
+            assertEquals(ProtectionLevel.TEE, model.ui.value.protection)
+        }
+
+        vault.failRemoveWith = null
+        model.turnOffDeviceUnlock()
+        advanceUntilIdle()
+        assertTrue(!vault.enrolled)
+        assertEquals(Route.SETTINGS, model.ui.value.route)
+        assertNull(model.ui.value.protection)
+        assertEquals("Device unlock is off", model.ui.value.notice)
+        assertEquals("", model.ui.value.password)
+        assertWiped(vault)
+    }
+
+    @Test
+    fun aLockWhileDeviceUnlockIsTurnedOffLeavesTheVaultLocked() = runTest(dispatcher) {
+        val vault = FakeVault(created = true).also { it.enrolled = true }
+        val model = onTheDeviceUnlockStep(vault)
+        model.password(PASSWORD)
+        vault.during = { model.lock() }
+        model.turnOffDeviceUnlock()
+        advanceUntilIdle()
+        assertStaysLocked(vault, model)
+    }
+
     private fun TestScope.onTheDeviceUnlockStep(vault: FakeVault): VaultViewModel {
         val model = model(vault, biometrics = true)
         model.start()
@@ -763,8 +857,7 @@ class VaultViewModelTest {
         model.openSettings()
         advanceUntilIdle()
         assertEquals(Route.SETTINGS, model.ui.value.route)
-        assertNull(model.ui.value.protection)
-        model.askToTurnOnDeviceUnlock()
+        model.askToChangeDeviceUnlock()
         assertEquals(Route.DEVICE_UNLOCK, model.ui.value.route)
         assertEquals("", model.ui.value.password)
         return model
