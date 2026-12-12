@@ -1,4 +1,5 @@
 use std::net::{IpAddr, SocketAddr};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use axum::extract::{ConnectInfo, FromRequestParts};
 use axum::http::HeaderMap;
@@ -36,6 +37,9 @@ impl TrustedProxies {
     pub fn client_ip(&self, peer: IpAddr, headers: &HeaderMap) -> IpAddr {
         let mut client = peer.to_canonical();
         if !self.contains(client) {
+            if is_private(client) && headers.contains_key(FORWARDED_FOR) {
+                warn_unlisted_proxy(client);
+            }
             return client;
         }
         let hops: Vec<&str> = headers
@@ -54,6 +58,23 @@ impl TrustedProxies {
             }
         }
         client
+    }
+}
+
+fn is_private(address: IpAddr) -> bool {
+    match address {
+        IpAddr::V4(address) => address.is_private() || address.is_loopback(),
+        IpAddr::V6(address) => address.is_unique_local() || address.is_loopback(),
+    }
+}
+
+fn warn_unlisted_proxy(peer: IpAddr) {
+    static WARNED: AtomicBool = AtomicBool::new(false);
+    if !WARNED.swap(true, Ordering::Relaxed) {
+        tracing::warn!(
+            %peer,
+            "a proxy outside OBSIDIAN_TRUSTED_PROXIES forwards requests, so everyone behind it shares one rate limit and one connection limit"
+        );
     }
 }
 
