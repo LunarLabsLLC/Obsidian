@@ -12,7 +12,7 @@ use std::path::PathBuf;
 
 use axum::Router;
 use axum::body::Body;
-use axum::http::Request;
+use axum::http::{Method, Request};
 use common::{
     Account, CLIENT_IP, PUBLIC_URL, TestServer, config, enrol, log_in, postgres_url, sign_up_as,
     sqlite_url, start, temp_dir,
