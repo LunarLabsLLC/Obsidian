@@ -2,7 +2,7 @@ use super::*;
 use obsidian_sync::EpochRotation;
 use obsidian_vault::{DeviceId, Rotation, RotationPassword, RotationRecovery};
 
-fn rotation() -> Rotation<'static> {
+pub fn rotation() -> Rotation<'static> {
     Rotation {
         recovery: RotationRecovery::None,
         device_key: None,
@@ -10,7 +10,7 @@ fn rotation() -> Rotation<'static> {
     }
 }
 
-fn revoke(session: &mut Session<Wire<'_>>, device: &mut Device, target: DeviceId) {
+pub fn revoke(session: &mut Session<Wire<'_>>, device: &mut Device, target: DeviceId) {
     session
         .rotate_keys(
             &mut device.client,
@@ -53,7 +53,7 @@ fn set_active(h: &Harness, device: DeviceId) {
     });
 }
 
-fn three_devices(h: &Harness) -> (Session<Wire<'_>>, Device, Device, Device) {
+pub fn three_devices(h: &Harness) -> (Session<Wire<'_>>, Device, Device, Device) {
     let mut session = h.session();
     let dir = Dir(temp_dir());
     let mut store = VaultStore::create(

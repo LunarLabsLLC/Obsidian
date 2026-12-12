@@ -17,16 +17,13 @@ use super::error::SyncFailure;
 use super::proof::SyncPrincipal;
 use super::receipt::{cbor, require_cbor, require_empty, route_id};
 use crate::AppState;
-use crate::api::client_ip::{ClientIp, source_key, source_quotas};
+use crate::api::client_ip::{ClientIp, source_key};
 use crate::audit::Event;
 use crate::auth::opaque::session_quotas;
-use crate::auth::pending::{Quota, Rejected};
-use crate::auth::proof::PROOF_HEADER;
+use crate::auth::pending::Rejected;
+use crate::auth::proof::{PROOF_HEADER, accept_once};
 use crate::auth::sealed::store_enrolment;
-use crate::state::{
-    PENDING_ENROLMENTS_PER_ACCOUNT, PendingEnrolment, REPLAY_TTL_SECS, REPLAYS_PER_ADDRESS,
-    REPLAYS_PER_DEVICE, REPLAYS_PER_NETWORK, now_ms, now_secs,
-};
+use crate::state::{PENDING_ENROLMENTS_PER_ACCOUNT, PendingEnrolment, now_ms, now_secs};
 use crate::store::accounts;
 use crate::store::begin_read;
 use crate::store::pending;
@@ -71,16 +68,6 @@ async fn current_recovery(
         .ok_or_else(SyncFailure::not_found)
 }
 
-fn replay_quotas(account: SyncAccountId, ip: IpAddr) -> Vec<Quota> {
-    let mut quotas = source_quotas(b"replay", ip, REPLAYS_PER_ADDRESS, REPLAYS_PER_NETWORK);
-    quotas.push(Quota {
-        owner: [account.as_slice(), RECOVERY_REPLAY_DEVICE.as_slice()].concat(),
-        limit: REPLAYS_PER_DEVICE,
-        source: false,
-    });
-    quotas
-}
-
 async fn proven(
     state: &AppState,
     ip: IpAddr,
@@ -118,29 +105,13 @@ async fn proven(
             now_secs(),
         )
         .map_err(|_| SyncFailure::proof())?;
-    let replay = (request.account, RECOVERY_REPLAY_DEVICE, *proof.jti());
-    state
-        .replays
-        .insert(replay, (), &replay_quotas(request.account, ip))
-        .map_err(|rejected| match rejected {
-            Rejected::Duplicate => SyncFailure::proof(),
-            Rejected::OverQuota | Rejected::Crowded => SyncFailure::rate_limited(),
-            Rejected::Full => SyncFailure::busy(),
-        })?;
-    let fresh = {
-        let _writing = state.writing().await;
-        pending::remember_proof(
-            &state.db,
-            request.account,
-            RECOVERY_REPLAY_DEVICE,
-            proof.jti(),
-            now_secs().saturating_add(REPLAY_TTL_SECS),
-        )
-        .await?
-    };
-    if !fresh {
-        return Err(SyncFailure::proof());
-    }
+    accept_once(
+        state,
+        (request.account, RECOVERY_REPLAY_DEVICE, *proof.jti()),
+        proof.iat(),
+        ip,
+    )
+    .await?;
     Ok((request.account, recovery_id))
 }
 
@@ -370,7 +341,8 @@ mod tests {
 
     use super::*;
     use crate::auth::pending::Expiring;
-    use crate::state::ReplayKey;
+    use crate::auth::proof::replay_quotas;
+    use crate::state::{REPLAYS_PER_ADDRESS, REPLAYS_PER_DEVICE, ReplayKey};
 
     fn insert(
         replays: &Expiring<ReplayKey, ()>,
@@ -383,7 +355,7 @@ mod tests {
         replays.insert(
             (account, RECOVERY_REPLAY_DEVICE, id),
             (),
-            &replay_quotas(account, ip.parse().unwrap()),
+            &replay_quotas(account, RECOVERY_REPLAY_DEVICE, ip.parse().unwrap()),
         )
     }
 

@@ -40,9 +40,8 @@ async fn verified(
     next: Next,
     limit: usize,
 ) -> Result<Response, SyncFailure> {
-    let db = state.db.clone();
-    let verified = verify(&state, request, limit, |account, device| async move {
-        sync::device_key(&db, account, device).await
+    let verified = verify(&state, request, limit, |account, device| {
+        sync::device_key(&state.db, account, device)
     })
     .await?;
     let mut parts = verified.parts;
