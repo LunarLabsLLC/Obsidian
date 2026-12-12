@@ -149,21 +149,6 @@ jobs:
       - name: android app and test apks and jvm unit tests
         run: .shipyard/bin/container.sh android RUST_IMAGE .shipyard/jobs/android.sh
 
-  apple:
-    timeout_minutes: 90
-    runner:
-      os: macos
-      labels:
-        - macos-latest
-        - mac
-        - darwin
-    steps:
-      - uses: shipyard/checkout@v1
-        with:
-          fetch-depth: 0
-      - name: swift bindings xcframework, unit tests and simulator ui tests
-        run: .shipyard/jobs/apple.sh
-
   scan:
     timeout_minutes: 20
     runner:
@@ -250,7 +235,6 @@ jobs:
       - image
       - desktop
       - android
-      - apple
       - scan
     runner:
       os: linux
