@@ -59,7 +59,7 @@ fn main() {
             commands::set_auto_lock,
         ])
         .setup(|app| {
-            let dir = app.path().app_data_dir()?;
+            let dir = app.path().app_local_data_dir()?;
             app.manage(vault::Session::new(dir, obsidian_keystore::wanted()));
             let handle = app.handle().clone();
             platform::tray::install(&handle, commands::lock_now);
