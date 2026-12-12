@@ -90,7 +90,9 @@ if [ "${1:-}" = "--screenshots" ]; then
   mkdir -p "$build/screenshots/phone-large-text"
   OBSIDIAN_APPEARANCE=light TEST_RUNNER_OBSIDIAN_APPEARANCE=light \
     run -destination "id=$phone_udid" -resultBundlePath "$build/tour-phone-large.xcresult" \
-    -only-testing:ObsidianUITests/ObsidianUITests/testScreenshotTour ||
+    -only-testing:ObsidianUITests/ObsidianUITests/testScreenshotTour \
+    -only-testing:ObsidianUITests/ObsidianUITests/testANewPasswordOnABiometricVaultAsksForFaceID \
+    -only-testing:ObsidianUITests/ObsidianUITests/testANewPasswordAfterFaceIDWasResetTurnsItOff ||
     note tour-phone-large-text
   xcrun xcresulttool export attachments \
     --path "$build/tour-phone-large.xcresult" \

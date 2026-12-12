@@ -15,6 +15,7 @@ struct ItemDetailScreen: View {
                         Text(detail.summary.title)
                             .textStyle(.heading)
                             .foregroundStyle(palette.textPrimary)
+                            .accessibilityAddTraits(.isHeader)
                         Text("Personal · Login")
                             .textStyle(.bodySmall)
                             .foregroundStyle(palette.textSecondary)
@@ -55,8 +56,10 @@ struct ItemDetailScreen: View {
             .frame(maxWidth: .infinity)
         }
         .background(palette.surface)
+        #if os(macOS)
         .navigationTitle(detail.summary.title)
-        #if os(iOS)
+        #else
+        .navigationTitle("")
         .navigationBarTitleDisplayMode(.inline)
         #endif
         .toolbar {

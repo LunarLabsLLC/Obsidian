@@ -2,7 +2,7 @@ import SwiftUI
 
 struct NewPasswordScreen: View {
     @EnvironmentObject private var model: AppModel
-    @Environment(\.palette) private var palette
+    @Environment(\.dynamicTypeSize) private var typeSize
     @State private var password = ""
     @State private var repeated = ""
 
@@ -10,8 +10,12 @@ struct NewPasswordScreen: View {
         model.accepts(password) && password == repeated && !model.busy
     }
 
+    private var inlineFailure: String? {
+        typeSize.isAccessibilitySize ? model.failure : nil
+    }
+
     var body: some View {
-        ScrollView {
+        FlowScroll(error: NewPasswordFields.mismatch(password, repeated) ?? inlineFailure) {
             VStack(spacing: Space.x20) {
                 FlowHeading(
                     title: "Set a new master password",
@@ -30,16 +34,20 @@ struct NewPasswordScreen: View {
                     you will need it again whenever you cannot remember your master password.
                     """
                 )
+                if typeSize.isAccessibilitySize {
+                    failureBanner
+                }
             }
             .padding(.horizontal, Space.x24)
             .padding(.vertical, Space.x32)
             .frame(maxWidth: Size.flowColumnWide)
             .frame(maxWidth: .infinity)
         }
+        .scrollIndicatorsFlash(onAppear: true)
         .safeAreaInset(edge: .bottom) {
             ActionBar {
-                if let failure = model.failure {
-                    Banner(text: failure, failure: true) { model.failure = nil }
+                if !typeSize.isAccessibilitySize {
+                    failureBanner
                 }
                 Button {
                     save()
@@ -57,6 +65,15 @@ struct NewPasswordScreen: View {
                 .disabled(model.busy)
                 .accessibilityIdentifier("skip-password")
             }
+        }
+    }
+
+    @ViewBuilder
+    private var failureBanner: some View {
+        if let failure = model.failure {
+            Banner(text: failure, failure: true) { model.failure = nil }
+                .accessibilityIdentifier("save-failure")
+                .id(FieldError.anchor)
         }
     }
 

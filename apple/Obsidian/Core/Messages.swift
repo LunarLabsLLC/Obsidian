@@ -30,11 +30,19 @@ enum Messages {
         "This Recovery Key has a mistyped character. Compare each group with the copy you saved."
     static let recoveryKeyOfAnotherVault =
         "This looks like a valid Recovery Key, but it does not open this vault. Use the one you saved for the vault on this device."
+    static let recoveryKeyTailWrong =
+        "That does not match your Recovery Key. Check the last group in the copy you saved."
     static let recoveryUnlockFailed = "Obsidian could not open this vault. Try again."
     static let passwordChanged = "Master password changed."
 
-    static func biometricsOff(_ biometry: Biometry?) -> String {
-        "\(biometry?.name ?? "Biometric") unlock is now off."
+    static func biometricsOff(_ biometry: Biometry?, enrolled: Bool) -> String {
+        let name = biometry?.name ?? "Biometric"
+        let changed = "\(biometry?.name ?? "biometrics") or the passcode on this device"
+        guard enrolled else { return "\(name) unlock was turned off because \(changed) changed." }
+        return """
+        \(name) unlock was turned off because its key is no longer on this device. \
+        That happens when \(changed) changes.
+        """
     }
 
     static func wrongPassword(recoveryKey: Bool) -> String {

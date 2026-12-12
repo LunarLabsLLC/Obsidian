@@ -108,7 +108,29 @@ final class RecoveryUnlockTests: XCTestCase {
         XCTAssertEqual(fake.passwords, ["another long password"])
         XCTAssertFalse(model.biometricUnlockReady, "biometric unlock is still offered")
         XCTAssertEqual(model.phase, .open)
-        XCTAssertEqual(model.toast?.text, "Master password changed. Face ID unlock is now off.")
+        XCTAssertEqual(model.toast?.text, """
+            Master password changed. Face ID unlock was turned off because its key is no longer on this device. \
+            That happens when Face ID or the passcode on this device changes.
+            """)
+    }
+
+    func testOnlyAMissingEnrolmentIsNamedAsTheReason() async {
+        fake.enrolled = true
+        fake.biometricsEnrolled = false
+        fake.deviceKeyError = .Invalidated
+        await model.unlock(recoveryKey: FakeVault.recoveryKey)
+        await model.setMasterPassword("another long password")
+        XCTAssertEqual(
+            model.toast?.text,
+            """
+            Master password changed. Face ID unlock was turned off because Face ID or the passcode on this device \
+            changed.
+            """
+        )
+        XCTAssertEqual(model.toast?.stays, true, "the notice would leave on its own")
+
+        model.show("Username copied.")
+        XCTAssertEqual(model.toast?.stays, false)
     }
 
     func testARefusedRemovalChangesNothingAndAFailedSaveSaysWhatChanged() async {
@@ -126,7 +148,11 @@ final class RecoveryUnlockTests: XCTestCase {
         await model.setMasterPassword("another long password")
         XCTAssertEqual(
             model.failure,
-            "Your master password was not changed. Try again. Face ID unlock is now off."
+            """
+            Your master password was not changed. Try again. \
+            Face ID unlock was turned off because its key is no longer on this device. \
+            That happens when Face ID or the passcode on this device changes.
+            """
         )
         XCTAssertFalse(model.biometricUnlockReady)
         XCTAssertEqual(model.phase, .newPassword)
@@ -134,7 +160,10 @@ final class RecoveryUnlockTests: XCTestCase {
         fake.failure = nil
         await model.setMasterPassword("another long password")
         XCTAssertEqual(fake.passwords, ["another long password"])
-        XCTAssertEqual(model.toast?.text, "Master password changed. Face ID unlock is now off.")
+        XCTAssertEqual(model.toast?.text, """
+            Master password changed. Face ID unlock was turned off because its key is no longer on this device. \
+            That happens when Face ID or the passcode on this device changes.
+            """)
     }
 
     func testEditsKeepTheCaretAndNeverPushACharacterOut() {

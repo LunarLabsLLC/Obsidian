@@ -13,7 +13,7 @@ struct CreateVaultScreen: View {
     }
 
     var body: some View {
-        ScrollView {
+        FlowScroll(error: NewPasswordFields.mismatch(password, repeated)) {
             VStack(alignment: .leading, spacing: Space.x20) {
                 VStack(alignment: .leading, spacing: Space.x4) {
                     Text("Create your vault")

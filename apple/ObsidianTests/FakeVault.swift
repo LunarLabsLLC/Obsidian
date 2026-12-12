@@ -47,6 +47,7 @@ final class FakeVault: Vault, @unchecked Sendable {
     var exists: Bool { created }
     var isLocked: Bool { locked }
     var biometricUnlockReady: Bool { enrolled }
+    var biometricsEnrolled = true
     var recoveryUnlockReady: Bool { created }
 
     func create(password: String) throws -> String {

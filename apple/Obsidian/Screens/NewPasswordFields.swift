@@ -13,8 +13,8 @@ struct NewPasswordFields: View {
         "Repeat \(label.lowercased())"
     }
 
-    private var mismatched: Bool {
-        !repeated.isEmpty && password != repeated
+    static func mismatch(_ password: String, _ repeated: String) -> String? {
+        repeated.isEmpty || password == repeated ? nil : "The two passwords are different."
     }
 
     var body: some View {
@@ -44,9 +44,11 @@ struct NewPasswordFields: View {
 
         VStack(alignment: .leading, spacing: Space.x4) {
             FieldLabel(text: repeatLabel)
-            SecretField(label: repeatLabel, text: $repeated, invalid: mismatched, submit: submit)
-            if mismatched {
-                FieldError(text: "The two passwords are different.")
+            let mismatch = Self.mismatch(password, repeated)
+            SecretField(label: repeatLabel, text: $repeated, invalid: mismatch != nil, submit: submit)
+            if let mismatch {
+                FieldError(text: mismatch)
+                    .accessibilityIdentifier("password-mismatch")
             }
         }
     }

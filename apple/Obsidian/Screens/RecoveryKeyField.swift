@@ -3,7 +3,7 @@ import SwiftUI
 struct RecoveryKeyField: View {
     @Binding var text: String
     @Binding var focused: Bool
-    var invalid = false
+    var error: String?
     let submit: () -> Void
     @ScaledMetric(relativeTo: TypeStyle.secret.spec.relative) private var size = TypeStyle.secret.spec.size
     @Environment(\.palette) private var palette
@@ -26,15 +26,24 @@ struct RecoveryKeyField: View {
     var body: some View {
         VStack(alignment: .leading, spacing: Space.x4) {
             FieldLabel(text: "Recovery Key")
-            InputBox(invalid: invalid) {
+            InputBox(invalid: error != nil) {
                 input.padding(.trailing, Space.x12)
+            }
+            if let error {
+                FieldError(text: error)
+                    .accessibilityIdentifier("unlock-error")
             }
             hintLayout {
                 Text(Messages.recoveryKeyHint)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                Text("\(count) / \(RecoveryKeyText.length)")
-                    .monospacedDigit()
+                Text("\(RecoveryKeyText.length) / \(RecoveryKeyText.length)")
                     .fixedSize()
+                    .hidden()
+                    .overlay(alignment: typeSize.isAccessibilitySize ? .leading : .trailing) {
+                        Text("\(count) / \(RecoveryKeyText.length)")
+                            .fixedSize()
+                    }
+                    .monospacedDigit()
             }
             .textStyle(.bodySmall)
             .foregroundStyle(palette.textSecondary)
