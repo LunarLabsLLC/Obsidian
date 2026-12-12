@@ -1280,6 +1280,7 @@ impl SyncState {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(not(target_arch = "wasm32"))]
     use crate::store::tests::{FixedKey, fixture};
     use serde_json::{Value, json};
 
@@ -1387,6 +1388,7 @@ mod tests {
         assert!(open_pending_rotation(&next, (ACCOUNT, STORE), &tampered, device).is_err());
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn the_recovery_key_never_removes_the_device_slot_of_a_locked_out_password() {
         let password = || Unlock::Password(b"correct horse battery");
