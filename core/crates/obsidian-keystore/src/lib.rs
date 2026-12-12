@@ -106,7 +106,7 @@ impl SecretKeyStore {
             .is_some_and(|keystore| keystore.required())
         {
             return Err(std::io::Error::other(
-                "the Secret Key could not be sealed for this device, so it was not saved",
+                "the keystore could not seal the Secret Key, so it was not saved",
             ));
         }
         write_private(&self.file, &[text.as_bytes(), b"\n"])
