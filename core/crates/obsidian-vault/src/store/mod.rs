@@ -134,6 +134,15 @@ impl Unlock<'_> {
             Some(Self::Device(_) | Self::RecoveryKey(_)) | None => Via::DeviceCredential,
         }
     }
+
+    fn carried_slot(&self) -> Option<&'static str> {
+        match self {
+            Self::Device(_) => Some(DEVICE_SLOT),
+            Self::Password(_) => Some(PASSWORD_SLOT),
+            Self::Account(_) => Some(ROOT_KEY_SLOT),
+            Self::RecoveryKey(_) => None,
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -679,6 +688,12 @@ impl VaultStore {
             .map(|identity| identity.device);
         let moved = sealed != Some(parts.0);
         let mut changes = Vec::new();
+        if moved {
+            if seals.password.is_none() && self.password_carried()? {
+                return Err(VaultError::CredentialRequired);
+            }
+            changes.push(Change::DeleteSlot(CARRIED_EPOCH_SLOT));
+        }
         match seals.device {
             Some(device_key) => {
                 changes.push(device_slot(device_key, self.store, parts, &self.user_key)?)
@@ -1005,11 +1020,17 @@ impl VaultStore {
     }
 
     fn reauthenticated_current(&mut self, unlock: &Unlock<'_>) -> Result<Opened, VaultError> {
-        let opened = self.reauthenticated(unlock)?;
-        let Some(name) = opened.carried else {
-            return Ok(opened);
-        };
-        self.reseal_carried(name, unlock)?;
+        if let Some(name) = unlock.carried_slot()
+            && db::slot(&self.connection, CARRIED_EPOCH_SLOT)?.is_some()
+        {
+            let opened = open_credential_slot(&self.connection, self.store, unlock)?;
+            if Self::carries_old_key(&self.connection, opened.user_key.user_key_id())? {
+                if !bound_state_matches(&self.connection, &self.account)? {
+                    return Err(VaultError::Tampered);
+                }
+                self.reseal_carried(name, unlock)?;
+            }
+        }
         self.reauthenticated(unlock)
     }
 
@@ -1201,7 +1222,7 @@ impl VaultStore {
         let allowance = self.enrolment_until;
         let via = Unlock::enrolment_via(credential.as_ref());
         let opened = match credential {
-            Some(credential) => Some(self.reauthenticated(&credential)?),
+            Some(credential) => Some(self.reauthenticated_current(&credential)?),
             None if enrolled
                 || allowance.is_none_or(|(until, wall)| {
                     self.time.monotonic() >= until || self.unix_now() >= wall
@@ -3547,12 +3568,7 @@ fn open_user_key(
         VaultStore::carried_user_key(connection, &opened.user_key, opened.session.as_ref())?
     {
         opened.user_key = user_key;
-        opened.carried = match unlock {
-            Unlock::Device(_) => Some(DEVICE_SLOT),
-            Unlock::Password(_) => Some(PASSWORD_SLOT),
-            Unlock::Account(_) => Some(ROOT_KEY_SLOT),
-            Unlock::RecoveryKey(_) => None,
-        };
+        opened.carried = unlock.carried_slot();
     }
     Ok(opened)
 }
