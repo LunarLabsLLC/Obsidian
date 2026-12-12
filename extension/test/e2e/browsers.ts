@@ -104,6 +104,10 @@ export function scratch(name: string): string {
   return dir;
 }
 
+export function vaultAdded(tab: Tab): Promise<void> {
+  return tab.waitForSelector(".status--success", STEP_MS);
+}
+
 function profileDir(dir: string, attempt: number): string {
   return attempt === 1 ? `${dir}/profile` : `${dir}/profile-${attempt}`;
 }

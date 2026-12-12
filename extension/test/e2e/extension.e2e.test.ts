@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { chromiumDriver, type Driver, type Frame, firefoxDriver, LONG_HOST, scratch, type Tab } from "./browsers.ts";
+import { chromiumDriver, type Driver, type Frame, firefoxDriver, LONG_HOST, scratch, type Tab, vaultAdded } from "./browsers.ts";
 import { BANK, CANARY, CROWD, MAIL, PASSWORD, SSO, TEAM, vaultBytes } from "./fixture.ts";
 import { serve } from "./server.ts";
 
@@ -172,7 +172,7 @@ for (const name of browsers) {
         "not-a-vault.txt is not an Obsidian vault file",
       );
       await setup.upload("#file", join(dir, "vault.obsidian"));
-      await setup.waitForSelector(".status--success");
+      await vaultAdded(setup);
       expect(await setup.evaluate<string>("document.querySelector('h1').textContent")).toBe("Vault added");
       expect(await setup.evaluate<string>("document.getElementById('own-offer').textContent.replace(/ +/g, ' ')")).toContain(
         driver.name === "firefox"
