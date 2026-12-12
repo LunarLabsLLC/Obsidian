@@ -1138,6 +1138,16 @@ impl VaultStore {
         })
     }
 
+    pub(super) fn password_carried(&self) -> Result<bool, VaultError> {
+        Ok(match db::slot(&self.connection, CARRIED_EPOCH_SLOT)? {
+            Some(bytes) => decode_carried(&bytes)?
+                .stale
+                .iter()
+                .any(|name| name != DEVICE_SLOT),
+            None => false,
+        })
+    }
+
     pub(super) fn reseal_carried(
         &mut self,
         name: &'static str,
@@ -1270,6 +1280,7 @@ impl SyncState {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::store::tests::{FixedKey, fixture};
     use serde_json::{Value, json};
 
     const DEVICE: DeviceId = DeviceId([0xd6; ID_LEN]);
@@ -1374,5 +1385,192 @@ mod tests {
         ct[0] ^= 1;
         tampered.ct = ByteArray::new(ct);
         assert!(open_pending_rotation(&next, (ACCOUNT, STORE), &tampered, device).is_err());
+    }
+
+    const PASSWORD: &[u8] = b"correct horse battery";
+
+    fn left_behind(
+        path: &std::path::Path,
+        key: &FixedKey,
+        secret_key: Option<&obsidian_account::SecretKey>,
+        keep_identity: bool,
+    ) {
+        let account = secret_key.map(account_credential);
+        let (protection, password, name) = match account {
+            Some(credential) => (
+                Protection::Account(credential, Argon2Profile::Constrained),
+                RotationPassword::Account(credential),
+                ROOT_KEY_SLOT,
+            ),
+            None => (
+                Protection::Password(PASSWORD, Argon2Profile::Constrained),
+                RotationPassword::Current(PASSWORD),
+                PASSWORD_SLOT,
+            ),
+        };
+        let mut store = VaultStore::create(path, protection).unwrap();
+        store.set_device_key(key, Some(typed(secret_key))).unwrap();
+        let old = store.user_key.user_key_id();
+        let slot = db::slot(&store.connection, name).unwrap().unwrap();
+        let identity_key = open_credential_slot(&store.connection, store.store, &typed(secret_key))
+            .unwrap()
+            .password_identity
+            .unwrap();
+        store
+            .rotate_keys(Rotation {
+                recovery: RotationRecovery::None,
+                device_key: Some(key),
+                password: Some(password),
+            })
+            .unwrap();
+        let carried = WireCarriedEpoch {
+            v: CARRIED_EPOCH_VERSION,
+            old: vec![ByteArray::new(old)],
+            blob: ByteBuf::new(),
+            epoch: store.epoch(),
+            stale: vec![name.to_owned()],
+        };
+        let identity = if keep_identity {
+            password_identity_slot(&identity_key, store.store, store.parts()).unwrap()
+        } else {
+            Change::DeleteSlot(PASSWORD_IDENTITY_SLOT)
+        };
+        store
+            .apply(vec![
+                Change::Slot(name, slot),
+                Change::Slot(CARRIED_EPOCH_SLOT, encode(&carried)),
+                identity,
+            ])
+            .unwrap();
+    }
+
+    fn account_credential(secret_key: &obsidian_account::SecretKey) -> AccountCredential<'_> {
+        AccountCredential {
+            secret_key,
+            password: "correct horse battery",
+        }
+    }
+
+    fn typed(secret_key: Option<&obsidian_account::SecretKey>) -> Unlock<'_> {
+        match secret_key {
+            Some(secret_key) => Unlock::Account(account_credential(secret_key)),
+            None => Unlock::Password(PASSWORD),
+        }
+    }
+
+    fn other_key() -> FixedKey {
+        FixedKey {
+            key: SymmetricKey::from_bytes([8; KEY_LEN]).derive(Purpose::KeyWrap),
+        }
+    }
+
+    #[test]
+    fn a_password_locked_out_by_an_identity_rotation_is_repaired_from_a_device_key_session() {
+        let secret_key = obsidian_account::SecretKey::from_bytes([0x31; 16]);
+        for (secret_key, keep_identity) in [
+            (None, true),
+            (None, false),
+            (Some(&secret_key), true),
+            (Some(&secret_key), false),
+        ] {
+            let fixture = fixture();
+            std::fs::create_dir_all(&fixture.directory).unwrap();
+            let (key, next) = (FixedKey::fixed(), other_key());
+            left_behind(&fixture.path, &key, secret_key, keep_identity);
+            assert_eq!(
+                VaultStore::unlock(&fixture.path, typed(secret_key)).err(),
+                Some(if keep_identity {
+                    VaultError::Tampered
+                } else {
+                    VaultError::NotEnrolled
+                })
+            );
+
+            let mut store = VaultStore::unlock(&fixture.path, Unlock::Device(&key)).unwrap();
+            assert_eq!(
+                store
+                    .set_device_key(&next, Some(Unlock::Device(&key)))
+                    .err(),
+                Some(VaultError::CredentialRequired)
+            );
+            assert!(
+                store
+                    .set_device_key(&next, Some(Unlock::Password(b"wrong horse battery")))
+                    .is_err()
+            );
+            store
+                .set_device_key(&next, Some(typed(secret_key)))
+                .unwrap();
+            let device = store.device_id();
+            assert!(!store.password_carried().unwrap());
+            drop(store);
+
+            for unlock in [typed(secret_key), Unlock::Device(&next)] {
+                let store = VaultStore::unlock(&fixture.path, unlock).unwrap();
+                assert!(!store.is_read_only());
+                assert!(!store.needs_device_enrolment());
+                assert_eq!(store.device_id(), device);
+            }
+        }
+    }
+
+    #[test]
+    fn a_new_master_password_replaces_one_locked_out_by_an_identity_rotation() {
+        let fixture = fixture();
+        std::fs::create_dir_all(&fixture.directory).unwrap();
+        let key = FixedKey::fixed();
+        left_behind(&fixture.path, &key, None, false);
+        let replacement = b"another horse battery";
+        let mut store = VaultStore::unlock(&fixture.path, Unlock::Device(&key)).unwrap();
+        store
+            .set_master_password(replacement, Argon2Profile::Constrained, Some(&key))
+            .unwrap();
+        store
+            .set_device_key(&other_key(), Some(Unlock::Device(&key)))
+            .unwrap();
+        drop(store);
+        assert!(VaultStore::unlock(&fixture.path, Unlock::Password(PASSWORD)).is_err());
+        VaultStore::unlock(&fixture.path, Unlock::Password(replacement)).unwrap();
+    }
+
+    #[test]
+    fn a_slot_swapped_into_the_file_is_never_taken_for_a_carried_one() {
+        let fixture = fixture();
+        std::fs::create_dir_all(&fixture.directory).unwrap();
+        let key = FixedKey::fixed();
+        left_behind(&fixture.path, &key, None, false);
+        let mut store = VaultStore::unlock(&fixture.path, Unlock::Device(&key)).unwrap();
+        let foreign = SymmetricKey::generate().unwrap();
+        let chosen = b"a password of the attacker";
+        let (slot, _) = PasswordSlot::seal_deriving(
+            chosen,
+            Argon2Profile::Constrained,
+            PasswordTarget::UserKey,
+            &foreign,
+        )
+        .unwrap();
+        db::put_slot(&store.connection, PASSWORD_SLOT, &slot.to_cbor()).unwrap();
+        db::put_slot(
+            &store.connection,
+            CARRIED_EPOCH_SLOT,
+            &encode(&WireCarriedEpoch {
+                v: CARRIED_EPOCH_VERSION,
+                old: vec![ByteArray::new(foreign.user_key_id())],
+                blob: ByteBuf::new(),
+                epoch: store.epoch(),
+                stale: vec![PASSWORD_SLOT.to_owned()],
+            }),
+        )
+        .unwrap();
+        assert_eq!(
+            store
+                .set_device_key(&other_key(), Some(Unlock::Password(chosen)))
+                .err(),
+            Some(VaultError::Tampered)
+        );
+        assert_eq!(
+            db::slot(&store.connection, PASSWORD_SLOT).unwrap(),
+            Some(slot.to_cbor())
+        );
     }
 }

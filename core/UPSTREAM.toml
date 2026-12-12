@@ -276,6 +276,12 @@ change = "pairing is a commit-reveal exchange bound to the approver, ported from
 vectors = ["sync/pairing.json: QR, transcript and sealed payload regenerated at v3 with the commit and both nonces, checked by spec/tools/check_vectors.py", "sync/api.json: pairing-challenge mailbox create, pairing reveal request and server info with pairing_commit_reveal, checked by spec/tools/check_vectors.py"]
 reason = "issues #319 and #148; ScalaStudios/Astra PR 160 (re-audit 141) and PR 100"
 
+[[diverged]]
+date = "2026-12-12"
+crates = ["obsidian-vault"]
+change = "set_device_key and complete_identity_rotation reseal a credential slot carried over a received epoch before the identity is replaced, also when an earlier replacement already left its epoch blob unusable, as long as the slots still match the account state. Replacing the identity without the master password or account credential is refused with CredentialRequired while their slot is carried, in prepare_identity_rotation before anything is sent, and a replaced identity drops the carried epoch slot"
+reason = "issue #476; the carried epoch blob is sealed to the identity that received it, so a replaced identity locked the password out"
+
 [fuzz]
 ported = [
   "backup_decode",

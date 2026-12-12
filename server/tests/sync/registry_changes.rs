@@ -481,6 +481,130 @@ fn an_enrolment_the_server_accepted_is_finished_after_a_crash() {
     assert_eq!(a.store.device_id(), fresh);
 }
 
+fn pulled_key_rotation(h: &Harness) -> (Session<Wire<'_>>, Device, Device, MemoryKey) {
+    let (mut session, mut a, mut b) = two_devices(h);
+    let key = MemoryKey::new();
+    enrol(&mut session, &mut a, &key).unwrap();
+    session
+        .rotate_keys(
+            &mut b.client,
+            &mut b.store,
+            Rotation {
+                recovery: RotationRecovery::None,
+                device_key: None,
+                password: Some(RotationPassword::Account(credential())),
+            },
+            None,
+            None,
+        )
+        .unwrap();
+    reopen(&mut a, Unlock::Device(&key));
+    sync(&mut session, &mut a).unwrap();
+    assert_eq!(a.store.epoch(), b.store.epoch());
+    (session, a, b, key)
+}
+
+fn enrol(
+    session: &mut Session<Wire<'_>>,
+    device: &mut Device,
+    key: &MemoryKey,
+) -> Result<(), SessionError> {
+    session.rotate_identity_then(
+        &mut device.client,
+        &mut device.store,
+        Via::PasswordCredential,
+        |store| {
+            store.with_landed_identity(|store| {
+                store.set_device_key(key, Some(Unlock::Account(credential())))
+            })
+        },
+    )
+}
+
+fn assert_opens_and_syncs(
+    session: &mut Session<Wire<'_>>,
+    device: &mut Device,
+    peer: &mut Device,
+    unlock: Unlock<'_>,
+) {
+    reopen(device, unlock);
+    assert!(!device.store.is_read_only());
+    let id = add_entry(device, "after-rotation@example.com", "JBSWY3DPEHPK3PXP");
+    sync(session, device).unwrap();
+    sync(session, peer).unwrap();
+    assert!(peer.store.item(peer.vault, id).is_ok());
+}
+
+#[test]
+fn a_device_key_enrolled_again_after_a_synced_key_rotation_keeps_the_account_credential() {
+    for stopped_first in [false, true] {
+        let h = Harness::sqlite();
+        let (mut session, mut a, mut b, key) = pulled_key_rotation(&h);
+        let next = MemoryKey::new();
+        if stopped_first {
+            assert_eq!(
+                a.store
+                    .set_device_key(&next, Some(Unlock::Account(credential())))
+                    .err(),
+                Some(VaultError::RotationRequired)
+            );
+            for unlock in [Unlock::Account(credential()), Unlock::Device(&key)] {
+                assert_opens_and_syncs(&mut session, &mut a, &mut b, unlock);
+            }
+        }
+        enrol(&mut session, &mut a, &next).unwrap();
+        for unlock in [Unlock::Account(credential()), Unlock::Device(&next)] {
+            assert_opens_and_syncs(&mut session, &mut a, &mut b, unlock);
+        }
+        let path = a._dir.0.join("vault.sqlite");
+        assert!(VaultStore::unlock(&path, Unlock::Device(&key)).is_err());
+    }
+}
+
+#[test]
+fn an_identity_rotation_after_a_synced_key_rotation_keeps_the_account_credential() {
+    let h = Harness::sqlite();
+    let (mut session, mut a, mut b, key) = pulled_key_rotation(&h);
+    session
+        .rotate_identity(&mut a.client, &mut a.store, credential(), Some(&key))
+        .unwrap();
+    for unlock in [Unlock::Account(credential()), Unlock::Device(&key)] {
+        assert_opens_and_syncs(&mut session, &mut a, &mut b, unlock);
+    }
+}
+
+#[test]
+fn a_device_key_alone_never_locks_out_a_carried_account_credential() {
+    let h = Harness::sqlite();
+    let (mut session, mut a, mut b, key) = pulled_key_rotation(&h);
+    let next = MemoryKey::new();
+    let before = a.store.device_id();
+    for (via, sent) in [
+        (Via::DeviceCredential, false),
+        (Via::PasswordCredential, true),
+    ] {
+        assert!(matches!(
+            session.rotate_identity_then(&mut a.client, &mut a.store, via, |store| {
+                store.with_landed_identity(|store| {
+                    store.set_device_key(&next, Some(Unlock::Device(&key)))
+                })
+            }),
+            Err(SessionError::Sync(SyncError::Vault(
+                VaultError::CredentialRequired
+            )))
+        ));
+        assert_eq!(a.store.device_id(), before);
+        assert_eq!(a.store.pending_identity_rotation().unwrap().is_some(), sent);
+    }
+    let path = a._dir.0.join("vault.sqlite");
+    VaultStore::unlock(&path, Unlock::Account(credential())).unwrap();
+    reopen(&mut a, Unlock::Device(&key));
+    enrol(&mut session, &mut a, &next).unwrap();
+    for unlock in [Unlock::Account(credential()), Unlock::Device(&next)] {
+        assert_opens_and_syncs(&mut session, &mut a, &mut b, unlock);
+    }
+}
+
 fn scalar(h: &Harness, query: &'static str) -> i64 {
     h.rt.block_on(sqlx::query_scalar(query).fetch_one(&h.server.state.db))
         .unwrap()
