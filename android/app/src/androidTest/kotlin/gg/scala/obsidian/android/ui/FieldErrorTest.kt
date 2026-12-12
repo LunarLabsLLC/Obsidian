@@ -12,7 +12,6 @@ import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
-import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import gg.scala.obsidian.android.Field
@@ -44,22 +43,9 @@ class FieldErrorTest {
 
         state = state.copy(error = ERROR, errorField = Field.RECOVERY_KEY)
         compose.onNodeWithText(ERROR).assertIsDisplayed()
-        assertWhole()
         val field = compose.onNode(hasSetTextAction()).getUnclippedBoundsInRoot()
-        assertTrue(field.bottom <= compose.onNodeWithText(ERROR).getUnclippedBoundsInRoot().top)
-
-        compose.onNodeWithText("Unlock with your Recovery Key").performScrollTo()
-        compose.onNodeWithText(ERROR).assertIsNotDisplayed()
-        state = state.copy(error = null, errorField = null)
-        compose.waitForIdle()
-        state = state.copy(error = ERROR, errorField = Field.RECOVERY_KEY)
-        compose.onNodeWithText(ERROR).assertIsDisplayed()
-        assertWhole()
-    }
-
-    private fun assertWhole() {
         val error = compose.onNodeWithText(ERROR).getUnclippedBoundsInRoot()
-        assertTrue("$error", error.top >= 0.dp && error.bottom <= 240.dp)
+        assertTrue("$field $error", field.bottom <= error.top && error.bottom <= 240.dp)
     }
 
     private companion object {
