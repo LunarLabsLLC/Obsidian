@@ -33,9 +33,9 @@
         <i data-icon="status.danger"></i>
         <span><strong>Sign-in was refused.</strong> The email, master password or Secret Key is incorrect. Obsidian does not say which one.</span>
       </div>
-      <div class="banner status--warning" data-when="limited" role="alert">
+      <div class="banner status--warning" data-when="limited">
         <i data-icon="status.warning"></i>
-        <span><strong>Too many sign-in attempts.</strong> The server is refusing new attempts for this account for <span class="tnum" role="timer">4:32</span>.</span>
+        <span><strong>Too many sign-in attempts.</strong> The server is refusing new attempts for this account for <span class="tnum">4:32</span>.</span>
       </div>
       <div class="field" data-surface="app">
         <label class="field__label" for="server">Server address</label>
@@ -324,6 +324,7 @@ document.addEventListener('DOMContentLoaded', () => {
     }
     $('signin-submit').disabled = state === 'limited';
     $('password').toggleAttribute('disabled', state === 'limited');
+    if (state === 'limited') Kit.announce('Too many sign-in attempts. The server is refusing new attempts for this account for 4 minutes 32 seconds.');
     $('done-status').replaceChildren(Kit.status('success', 'Signed in'));
     count();
   });

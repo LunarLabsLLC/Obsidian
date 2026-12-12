@@ -32,9 +32,9 @@
         <span>Offline. This device unlocks without a connection, and changes sync when you reconnect.</span>
       </div>
 
-      <div class="banner status--neutral" data-when="limited" role="alert">
+      <div class="banner status--neutral" data-when="limited">
         <i data-icon="state.pending"></i>
-        <span><strong>Five passwords in a row did not match.</strong> You can try again in <span class="tnum" id="wait" role="timer">0:30</span>. Check Caps Lock and your keyboard layout while you wait.</span>
+        <span><strong>Five passwords in a row did not match.</strong> You can try again in <span class="tnum" id="wait">0:30</span>. Check Caps Lock and your keyboard layout while you wait.</span>
       </div>
 
       <div class="banner status--neutral" data-when="key key-invalid" role="status">
@@ -136,10 +136,14 @@ document.addEventListener('DOMContentLoaded', () => {
     if (limited) {
       let left = 30;
       wait.textContent = '0:30';
+      Kit.announce('Five passwords in a row did not match. You can try again in 30 seconds. Check Caps Lock and your keyboard layout while you wait.');
       if (!Kit.frozen) timer = setInterval(() => {
         left -= 1;
         wait.textContent = '0:' + String(left).padStart(2, '0');
-        if (left <= 0) Kit.setState('locked');
+        if (left <= 0) {
+          Kit.announce('The wait is over. The master password field is ready.');
+          Kit.setState('locked');
+        }
       }, 1000);
     }
     if (state === 'wrong') password.select();
