@@ -12,8 +12,10 @@ final class FakeVault: Vault, @unchecked Sendable {
     var during: (() -> Void)?
     var duringBiometrics: (() async -> Void)?
     var duringDeviceKey: (() async -> Void)?
+    var duringRemoval: (() -> Void)?
     var deviceKeyError: DeviceKeyError?
     var failure: ObsidianError?
+    var removalFailure: ObsidianError?
     var passwords: [String] = []
     var queries: [String] = []
 
@@ -81,8 +83,15 @@ final class FakeVault: Vault, @unchecked Sendable {
             duringDeviceKey = nil
             await hook()
         }
+        guard enrolled else { return nil }
         if let deviceKeyError { throw deviceKeyError }
         return nil
+    }
+
+    func removeBiometrics(recoveryKey: Data) throws {
+        duringRemoval?()
+        if let removalFailure { throw removalFailure }
+        enrolled = false
     }
 
     func setMasterPassword(_ password: String, recoveryKey: Data, deviceKey: DeviceKey?) throws {

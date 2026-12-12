@@ -65,6 +65,7 @@ final class AppModel: ObservableObject {
     @Published private(set) var generation = 0
     private(set) var recoveryKey: SymmetricKey?
     private var holder = -1
+    private var biometricsRemoved = false
     private var authenticating = false
     private var offered = false
     private var locking: AnyCancellable?
@@ -170,9 +171,12 @@ final class AppModel: ObservableObject {
         clearFailures()
         busy = true
         let era = generation
-        let deviceKey: DeviceKey?
+        var deviceKey: DeviceKey?
+        var keyGone = false
         do {
             deviceKey = try await session.deviceKey(reason: "Save your new master password")
+        } catch DeviceKeyError.Invalidated {
+            keyGone = true
         } catch {
             guard era == generation else { return }
             busy = false
@@ -183,6 +187,24 @@ final class AppModel: ObservableObject {
             release()
             return
         }
+        guard keyGone else {
+            await save(password, with: recoveryKey, deviceKey: deviceKey)
+            return
+        }
+        await work(era) { [session] in
+            try recoveryKey.withUnsafeBytes { try session.removeBiometrics(recoveryKey: Data($0)) }
+        } then: { [weak self] _ in
+            guard let self, era == generation else { return }
+            biometricsRemoved = true
+            await save(password, with: recoveryKey, deviceKey: nil)
+        } failed: { [weak self] error in
+            self?.failure = Messages.passwordNotChanged(error, biometry: self?.biometry)
+        }
+    }
+
+    private func save(_ password: String, with recoveryKey: SymmetricKey, deviceKey: DeviceKey?) async {
+        let era = generation
+        let removed = biometricsRemoved ? " \(Messages.biometricsOff(biometry))" : ""
         await work(era) { [session] in
             try recoveryKey.withUnsafeBytes {
                 try session.setMasterPassword(password, recoveryKey: Data($0), deviceKey: deviceKey)
@@ -190,9 +212,9 @@ final class AppModel: ObservableObject {
         } then: { [weak self] _ in
             await self?.leaveNewPassword()
             guard let self, era == generation else { return }
-            show(Messages.passwordChanged)
+            show(Messages.passwordChanged + removed)
         } failed: { [weak self] error in
-            self?.failure = Messages.passwordNotChanged(error, biometry: self?.biometry)
+            self?.failure = Messages.passwordNotChanged(error, biometry: self?.biometry) + removed
         }
     }
 
@@ -203,6 +225,7 @@ final class AppModel: ObservableObject {
 
     private func leaveNewPassword() async {
         recoveryKey = nil
+        biometricsRemoved = false
         clearFailures()
         phase = .open
         await refresh()
@@ -273,6 +296,7 @@ final class AppModel: ObservableObject {
         revealed = [:]
         loaded = false
         recoveryKey = nil
+        biometricsRemoved = false
         enteringKey = false
         clearFailures()
         toast = nil

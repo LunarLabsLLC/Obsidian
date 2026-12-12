@@ -33,6 +33,10 @@ enum Messages {
     static let recoveryUnlockFailed = "Obsidian could not open this vault. Try again."
     static let passwordChanged = "Master password changed."
 
+    static func biometricsOff(_ biometry: Biometry?) -> String {
+        "\(biometry?.name ?? "Biometric") unlock is now off."
+    }
+
     static func wrongPassword(recoveryKey: Bool) -> String {
         var text = "That password did not unlock this vault."
         #if os(macOS)
@@ -49,10 +53,12 @@ enum Messages {
         switch error {
         case DeviceKeyError.Cancelled:
             return "Your master password was not changed. Confirm with \(name) to save it."
-        case DeviceKeyError.Invalidated:
+        case DeviceKeyError.Unavailable:
+            return "Your master password was not changed. Saving it needs \(name), which is unavailable right now."
+        case ObsidianError.NoMasterPassword, ObsidianError.NotEnrolled:
             return """
-            Your master password was not changed. This vault still expects \(name), which was reset on this device, \
-            and this version cannot remove it. Your Recovery Key still opens this vault.
+            Your master password was not changed, because this vault does not allow it after a Recovery Key unlock. \
+            Your Recovery Key still opens it.
             """
         default:
             return "Your master password was not changed. Try again."

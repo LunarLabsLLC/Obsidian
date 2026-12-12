@@ -1,12 +1,29 @@
 import LocalAuthentication
-import ObsidianVault
 import XCTest
+
+@testable import ObsidianVault
 
 final class UnlockKeyTests: XCTestCase {
     private let keys = UnlockKeyStore(service: "gg.scala.obsidian.tests.keys")
 
     override func tearDown() {
         keys.remove()
+    }
+
+    func testOnlyALostKeyCountsAsInvalidated() {
+        XCTAssertEqual(UnlockKeyStore.reason(forStatus: errSecItemNotFound), .Invalidated)
+        XCTAssertEqual(UnlockKeyStore.reason(for: LAError(.biometryNotEnrolled)), .Invalidated)
+        XCTAssertEqual(UnlockKeyStore.reason(for: LAError(.passcodeNotSet)), .Invalidated)
+        for code in [LAError.Code.biometryNotAvailable, .biometryLockout, .notInteractive] {
+            XCTAssertEqual(UnlockKeyStore.reason(for: LAError(code)), .Unavailable)
+        }
+        for code in [LAError.Code.userCancel, .systemCancel, .appCancel, .userFallback] {
+            XCTAssertEqual(UnlockKeyStore.reason(for: LAError(code)), .Cancelled)
+        }
+        XCTAssertEqual(UnlockKeyStore.reason(for: LAError(.authenticationFailed)), .Failed)
+        for status in [errSecInteractionNotAllowed, errSecAuthFailed, errSecUserCanceled, errSecIO] {
+            XCTAssertNotEqual(UnlockKeyStore.reason(forStatus: status), .Invalidated)
+        }
     }
 
     func testABiometricUnlockKeyIsKeptInTheKeychain() throws {

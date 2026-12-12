@@ -93,6 +93,11 @@ public final class VaultSession: Vault, @unchecked Sendable {
         return try await keys.load(reason: reason)
     }
 
+    public func removeBiometrics(recoveryKey: Data) throws {
+        try store.removeDevice(credential: .recoveryKey(recoveryKey: recoveryKey), transport: nil)
+        keys.remove()
+    }
+
     public func setMasterPassword(_ password: String, recoveryKey: Data, deviceKey: DeviceKey?) throws {
         try store.setMasterPassword(
             credential: .recoveryKey(recoveryKey: recoveryKey),

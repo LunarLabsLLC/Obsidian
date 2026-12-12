@@ -58,6 +58,12 @@ the generated bindings make ordinary copies that the app cannot wipe. A forgotte
 treated as a leaked one, and the Recovery Key stays valid. Opening a vault with a key that was never
 confirmed as saved confirms it.
 
+Where biometric unlock is on, saving the new password asks for it. If that key is gone, for example
+after the biometrics on the device changed, the app uses the Recovery Key to remove biometric unlock
+from the vault, then saves the password, and says that biometric unlock is now off. A cancelled
+prompt or biometrics that are only unavailable for the moment remove nothing. A copy of the vault
+file made before the removal still holds the old entry.
+
 ## Locking
 
 The vault locks when the app goes to the background on iOS, and when the device or screen locks
@@ -71,9 +77,6 @@ derivation; there is no capture of the app-switcher snapshot yet (#449).
 
 ## Limitations in this version
 
-- Where biometric unlock is on, saving a new master password asks for it. If that key is gone, for
-  example after the biometrics on the device changed, the password cannot be changed until the core
-  can remove a device key (#474); the screen says so, and the Recovery Key still opens the vault.
 - Biometric unlock can only be turned on while the vault is created; there is no setting for it
   afterwards.
 - These tests run by hand. The Apple job was removed from the Shipyard pipeline, because the

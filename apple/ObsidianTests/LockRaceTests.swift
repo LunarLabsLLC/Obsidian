@@ -175,6 +175,38 @@ final class LockRaceTests: XCTestCase {
         XCTAssertTrue(fake.locked)
     }
 
+    func testALockDuringTheBiometricRemovalNeverSavesThePassword() async {
+        let fake = FakeVault(created: true)
+        fake.enrolled = true
+        fake.deviceKeyError = .Invalidated
+        let model = model(fake)
+        await model.unlock(recoveryKey: FakeVault.recoveryKey)
+        fake.duringRemoval = lockWhileWorking(model)
+
+        await model.setMasterPassword("another long password")
+
+        XCTAssertTrue(fake.passwords.isEmpty, "the password was saved after the lock")
+        XCTAssertEqual(model.phase, .locked)
+        XCTAssertTrue(fake.locked)
+        XCTAssertNil(model.toast)
+        XCTAssertNil(model.recoveryKey)
+    }
+
+    func testALockDuringTheLostKeyPromptRemovesNothing() async {
+        let fake = FakeVault(created: true)
+        fake.enrolled = true
+        fake.deviceKeyError = .Invalidated
+        let model = model(fake)
+        await model.unlock(recoveryKey: FakeVault.recoveryKey)
+        fake.duringDeviceKey = { @MainActor in model.lock() }
+
+        await model.setMasterPassword("another long password")
+
+        XCTAssertTrue(fake.enrolled, "biometric unlock was removed after the lock")
+        XCTAssertTrue(fake.passwords.isEmpty)
+        XCTAssertTrue(fake.locked)
+    }
+
     func testAnUnlockDuringTheBiometricPromptIsLeftAloneByTheOldSave() async {
         let fake = FakeVault(created: true)
         fake.enrolled = true

@@ -15,10 +15,22 @@ final class ObsidianUITests: XCTestCase {
         app = XCUIApplication()
     }
 
+    private func notify<Call>(_ symbol: String, as type: Call.Type) -> Call {
+        unsafeBitCast(dlsym(UnsafeMutableRawPointer(bitPattern: -2), symbol), to: type)
+    }
+
     private func post(_ name: String) {
-        typealias Post = @convention(c) (UnsafePointer<CChar>) -> UInt32
-        guard let symbol = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "notify_post") else { return }
-        _ = unsafeBitCast(symbol, to: Post.self)(name)
+        _ = notify("notify_post", as: (@convention(c) (UnsafePointer<CChar>) -> UInt32).self)(name)
+    }
+
+    private func enrolFace(_ enrolled: Bool) {
+        typealias Register = @convention(c) (UnsafePointer<CChar>, UnsafeMutablePointer<Int32>) -> UInt32
+        let name = "com.apple.BiometricKit.enrollmentChanged"
+        var token: Int32 = 0
+        XCTAssertEqual(notify("notify_register_check", as: Register.self)(name, &token), 0)
+        let set = notify("notify_set_state", as: (@convention(c) (Int32, UInt64) -> UInt32).self)
+        XCTAssertEqual(set(token, enrolled ? 1 : 0), 0)
+        post(name)
     }
 
     private func diagnosis() -> String {
@@ -341,6 +353,40 @@ final class ObsidianUITests: XCTestCase {
             _ = app.buttons["new-login"].waitForExistence(timeout: 2)
         }
         XCTAssertTrue(app.buttons["new-login"].exists, "the new password was not saved: \(diagnosis())")
+        #endif
+    }
+
+    func testANewPasswordAfterFaceIDWasResetTurnsItOff() throws {
+        #if !os(iOS)
+        throw XCTSkip("the biometric flow is driven by the iOS Simulator only")
+        #else
+        let key = createVault(biometrics: true)
+        app.buttons["lock"].firstMatch.tap()
+        guard app.buttons["unlock-biometry"].waitForExistence(timeout: 10) else {
+            throw XCTSkip("this simulator did not enrol a biometric unlock key")
+        }
+        addTeardownBlock { self.enrolFace(true) }
+        enrolFace(false)
+        tap("use-recovery-key")
+        write(symbols(key), into: keyField, named: "Recovery Key")
+        tap("unlock-key")
+        type("another long password", intoSecure: "New master password")
+        type("another long password", intoSecure: "Repeat new master password")
+        tap("set-password")
+        XCTAssertTrue(
+            app.staticTexts["Master password changed. Face ID unlock is now off."].waitForExistence(timeout: 60),
+            "nothing said that Face ID is off: \(diagnosis())"
+        )
+        Tour(app: app, scheme: "light").shot("26-biometry-off")
+
+        enrolFace(true)
+        app.terminate()
+        app.launchArguments = []
+        app.launch()
+        type("another long password", intoSecure: "Master password")
+        XCTAssertFalse(app.buttons["unlock-biometry"].exists, "Face ID unlock is still offered")
+        tap("unlock")
+        XCTAssertTrue(app.buttons["new-login"].waitForExistence(timeout: 60), "the new password was refused")
         #endif
     }
 

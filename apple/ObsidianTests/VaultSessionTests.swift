@@ -236,7 +236,7 @@ final class VaultSessionTests: XCTestCase {
         XCTAssertTrue(session.isLocked)
     }
 
-    func testAVaultThatLostItsBiometricKeyKeepsItsPassword() throws {
+    func testAVaultThatLostItsBiometricKeyTakesANewPasswordOnceTheSlotIsRemoved() throws {
         guard Biometry.available() != nil else {
             throw XCTSkip("this device has no enrolled biometrics")
         }
@@ -249,8 +249,19 @@ final class VaultSessionTests: XCTestCase {
         XCTAssertThrowsError(
             try session.setMasterPassword("another long password", recoveryKey: typed, deviceKey: nil)
         )
+        XCTAssertTrue(session.biometricUnlockReady)
+        try session.removeBiometrics(recoveryKey: typed)
+        XCTAssertFalse(session.biometricUnlockReady, "the vault still offers biometric unlock")
         session.lock()
         try session.unlock(password: "long master password")
+        session.lock()
+
+        try session.unlock(recoveryKey: typed)
+        try session.removeBiometrics(recoveryKey: typed)
+        try session.setMasterPassword("another long password", recoveryKey: typed, deviceKey: nil)
+        session.lock()
+        XCTAssertTrue(refuses("long master password"))
+        try session.unlock(password: "another long password")
         XCTAssertFalse(session.isLocked)
     }
 }

@@ -80,9 +80,13 @@ final class RecoveryUnlockTests: XCTestCase {
             "Your master password was not changed. Confirm with Face ID to save it."
         )
 
-        fake.deviceKeyError = .Invalidated
+        fake.deviceKeyError = .Unavailable
         await model.setMasterPassword("another long password")
-        XCTAssertTrue(model.failure?.contains("which was reset on this device") == true)
+        XCTAssertEqual(
+            model.failure,
+            "Your master password was not changed. Saving it needs Face ID, which is unavailable right now."
+        )
+        XCTAssertTrue(fake.enrolled, "a refused prompt turned biometric unlock off")
 
         fake.deviceKeyError = nil
         fake.failure = .Storage
@@ -93,6 +97,44 @@ final class RecoveryUnlockTests: XCTestCase {
         XCTAssertEqual(model.phase, .newPassword)
         XCTAssertFalse(model.busy)
         XCTAssertNotNil(model.recoveryKey, "a retry needs the key")
+    }
+
+    func testALostBiometricKeyIsRemovedBeforeThePasswordIsSet() async {
+        fake.enrolled = true
+        fake.deviceKeyError = .Invalidated
+        await model.unlock(recoveryKey: FakeVault.recoveryKey)
+        await model.setMasterPassword("another long password")
+
+        XCTAssertEqual(fake.passwords, ["another long password"])
+        XCTAssertFalse(model.biometricUnlockReady, "biometric unlock is still offered")
+        XCTAssertEqual(model.phase, .open)
+        XCTAssertEqual(model.toast?.text, "Master password changed. Face ID unlock is now off.")
+    }
+
+    func testARefusedRemovalChangesNothingAndAFailedSaveSaysWhatChanged() async {
+        fake.enrolled = true
+        fake.deviceKeyError = .Invalidated
+        fake.removalFailure = .NoMasterPassword
+        await model.unlock(recoveryKey: FakeVault.recoveryKey)
+        await model.setMasterPassword("another long password")
+        XCTAssertEqual(model.failure, Messages.passwordNotChanged(ObsidianError.NoMasterPassword, biometry: .faceID))
+        XCTAssertTrue(model.biometricUnlockReady)
+        XCTAssertTrue(fake.passwords.isEmpty)
+
+        fake.removalFailure = nil
+        fake.failure = .Storage
+        await model.setMasterPassword("another long password")
+        XCTAssertEqual(
+            model.failure,
+            "Your master password was not changed. Try again. Face ID unlock is now off."
+        )
+        XCTAssertFalse(model.biometricUnlockReady)
+        XCTAssertEqual(model.phase, .newPassword)
+
+        fake.failure = nil
+        await model.setMasterPassword("another long password")
+        XCTAssertEqual(fake.passwords, ["another long password"])
+        XCTAssertEqual(model.toast?.text, "Master password changed. Face ID unlock is now off.")
     }
 
     func testTypedKeysAreNormalisedAndGrouped() {

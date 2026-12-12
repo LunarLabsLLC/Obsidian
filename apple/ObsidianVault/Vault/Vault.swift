@@ -13,6 +13,7 @@ public protocol Vault: Sendable {
     func unlock(recoveryKey: Data) throws
     func unlockWithBiometrics(reason: String) async throws
     func deviceKey(reason: String) async throws -> DeviceKey?
+    func removeBiometrics(recoveryKey: Data) throws
     func setMasterPassword(_ password: String, recoveryKey: Data, deviceKey: DeviceKey?) throws
     func enrolBiometrics(password: String) throws -> ProtectionLevel?
     func forgetBiometrics()

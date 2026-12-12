@@ -48,6 +48,7 @@ run -destination "id=$phone_udid" -resultBundlePath "$build/phone.xcresult" \
   -only-testing:ObsidianUITests/ObsidianUITests/testTheRecoveryKeyOpensTheVaultAndSetsANewPassword \
   -only-testing:ObsidianUITests/ObsidianUITests/testBackgroundingClearsATypedRecoveryKey \
   -only-testing:ObsidianUITests/ObsidianUITests/testANewPasswordOnABiometricVaultAsksForFaceID \
+  -only-testing:ObsidianUITests/ObsidianUITests/testANewPasswordAfterFaceIDWasResetTurnsItOff \
   -only-testing:ObsidianUITests/ObsidianUITests/testAToastStaysAboveTheEditor \
   -only-testing:ObsidianUITests/ObsidianUITests/testTheClipboardExpiresWithTheAppInTheBackground ||
   note phone
