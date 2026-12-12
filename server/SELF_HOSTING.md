@@ -93,6 +93,12 @@ The `tls` profile adds Caddy, which gets and renews a certificate for your domai
 
 To use a reverse proxy you already run instead, leave `COMPOSE_PROFILES` empty, forward your HTTPS site to `127.0.0.1:${OBSIDIAN_PORT}` and set `OBSIDIAN_TRUSTED_PROXIES` to the address the proxy connects from. If the proxy keeps idle connections to the server open, set it to close them after less than 30 seconds, because the server closes them then.
 
+The server keeps at most 256 open connections from one IPv4 address or IPv6 `/64` network, and 1024 from one IPv6 `/48` network. It does not apply this limit to an address in `OBSIDIAN_TRUSTED_PROXIES`, because then everyone behind the proxy would count as one user. A proxy that is not listed there does count as one address, so list it.
+
+The proxy therefore has to limit its own clients: how many connections one address may hold open, and how long a client may take to send its headers and body. In nginx these are `limit_conn`, `client_header_timeout` and `client_body_timeout`. The bundled Caddy has no setting for connections per address; use the firewall of the host for that.
+
+The server also limits all connections together: to its open file limit, minus 128 files it keeps for the database and attachments. `compose.yaml` sets that limit to 16384. When the server is full, it still answers the container's own health check and logs `refusing connections over the limit`. If the proxy runs on the same machine without a container and connects from `127.0.0.1`, the server cannot tell it from a health check, so the proxy's limits matter more there.
+
 Put volumetric flood protection at the reverse proxy: the server's own limits are per source and per account, so one client cannot crowd the others out, but they do not absorb a large distributed flood.
 
 ## Use PostgreSQL instead of SQLite
