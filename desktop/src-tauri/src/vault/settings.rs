@@ -33,7 +33,7 @@ pub fn load(dir: &Path) -> Settings {
 pub fn save(dir: &Path, settings: Settings) -> std::io::Result<()> {
     crate::platform::files::private_dir(dir)?;
     let bytes = serde_json::to_vec(&settings).map_err(std::io::Error::other)?;
-    crate::platform::files::write_private(&file(dir), &bytes, true)
+    crate::platform::files::write_private(&file(dir), &bytes)
 }
 
 #[cfg(test)]

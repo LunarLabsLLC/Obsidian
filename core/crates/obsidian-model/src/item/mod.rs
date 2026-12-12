@@ -71,6 +71,10 @@ impl Item {
         Ok(())
     }
 
+    pub fn take_fields(&mut self) -> Vec<Field> {
+        std::mem::take(&mut self.fields)
+    }
+
     pub fn set_fields(&mut self, fields: Vec<Field>) -> Result<(), ModelError> {
         if fields.len() > MAX_FIELDS {
             return Err(ModelError::TooLarge);

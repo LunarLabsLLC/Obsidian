@@ -223,13 +223,11 @@ export function ItemForm({
     }));
     for (const row of custom) {
       if (row.name.trim()) {
-        const name = row.name.trim();
-        const value = sent(row);
         fields.push({
-          name,
+          name: row.name.trim(),
           kind: row.kind,
-          value,
-          previousName: value === null && row.previousName !== name ? row.previousName : null
+          value: sent(row),
+          previousName: row.previousName
         });
       }
     }

@@ -82,7 +82,7 @@ impl Session {
 
     pub fn save_profile(&self, profile: &Profile) -> AppResult<()> {
         let bytes = serde_json::to_vec(profile).map_err(|e| AppError::Failed(e.to_string()))?;
-        Ok(files::write_private(&self.profile_path(), &bytes, true)?)
+        Ok(files::write_private(&self.profile_path(), &bytes)?)
     }
 
     pub fn status(&self) -> Status {

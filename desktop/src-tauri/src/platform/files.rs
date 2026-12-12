@@ -1,4 +1,5 @@
-use std::io::Write;
+use std::fs::File;
+use std::io::{ErrorKind, Write};
 use std::path::Path;
 
 pub fn private_dir(path: &Path) -> std::io::Result<()> {
@@ -12,42 +13,78 @@ pub fn private_dir(path: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-pub fn write_private(path: &Path, contents: &[u8], replace: bool) -> std::io::Result<()> {
-    let mut file = open_private(path, replace)?;
-    file.write_all(contents)?;
-    file.sync_all()
+pub fn write_private(path: &Path, contents: &[u8]) -> std::io::Result<()> {
+    replace(path, |file| file.write_all(contents))
 }
 
-pub fn open_private(path: &Path, replace: bool) -> std::io::Result<std::fs::File> {
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true);
-    if replace {
-        options.create(true).truncate(true);
-    } else {
-        options.create_new(true);
+fn replace(
+    path: &Path,
+    write: impl FnOnce(&mut File) -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    let path = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_owned());
+    match std::fs::OpenOptions::new().write(true).open(&path) {
+        Err(error) if error.kind() != ErrorKind::NotFound => return Err(error),
+        _ => {}
     }
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    options.open(path)
+    let dir = path.parent().ok_or(ErrorKind::InvalidInput)?;
+    let mut staging = tempfile::Builder::new()
+        .prefix(".obsidian-")
+        .tempfile_in(dir)?;
+    write(staging.as_file_mut())?;
+    staging.as_file().sync_all()?;
+    staging.persist(&path)?;
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
+    use std::io::{ErrorKind, Write};
+
+    #[test]
+    fn a_write_that_fails_part_way_keeps_the_previous_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("kept.json");
+        super::write_private(&file, b"previous").unwrap();
+        let failed = super::replace(&file, |staging| {
+            staging.write_all(b"next, cut")?;
+            Err(ErrorKind::StorageFull.into())
+        });
+        assert_eq!(failed.unwrap_err().kind(), ErrorKind::StorageFull);
+        assert_eq!(std::fs::read(&file).unwrap(), b"previous");
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+        super::write_private(&file, b"next").unwrap();
+        assert_eq!(std::fs::read(&file).unwrap(), b"next");
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_linked_file_is_replaced_where_it_lives() {
+        let dir = tempfile::tempdir().unwrap();
+        let (target, link) = (dir.path().join("target"), dir.path().join("link"));
+        std::fs::write(&target, b"previous").unwrap();
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        super::write_private(&link, b"next").unwrap();
+        assert!(std::fs::symlink_metadata(&link).unwrap().is_symlink());
+        assert_eq!(std::fs::read(&target).unwrap(), b"next");
+    }
+
     #[cfg(unix)]
     #[test]
     fn private_files_are_owner_only() {
         use std::os::unix::fs::PermissionsExt;
-        let dir = std::env::temp_dir().join(format!("obsidian-files-{}", std::process::id()));
+        let scratch = tempfile::tempdir().unwrap();
+        let dir = scratch.path().join("data");
         std::fs::create_dir(&dir).unwrap();
         std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
         super::private_dir(&dir).unwrap();
         let dir_mode = std::fs::metadata(&dir).unwrap().permissions().mode();
         assert_eq!(dir_mode & 0o777, 0o700);
         let file = dir.join("secret");
-        super::write_private(&file, b"value", false).unwrap();
-        assert!(super::write_private(&file, b"again", false).is_err());
+        std::fs::write(&file, b"open to others").unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
+        super::write_private(&file, b"value").unwrap();
         let mode = std::fs::metadata(&file).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o600);
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 }
