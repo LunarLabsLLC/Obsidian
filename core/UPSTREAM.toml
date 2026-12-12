@@ -276,6 +276,12 @@ change = "pairing is a commit-reveal exchange bound to the approver, ported from
 vectors = ["sync/pairing.json: QR, transcript and sealed payload regenerated at v3 with the commit and both nonces, checked by spec/tools/check_vectors.py", "sync/api.json: pairing-challenge mailbox create, pairing reveal request and server info with pairing_commit_reveal, checked by spec/tools/check_vectors.py"]
 reason = "issues #319 and #148; ScalaStudios/Astra PR 160 (re-audit 141) and PR 100"
 
+[[diverged]]
+date = "2026-12-12"
+crates = ["obsidian-vault", "obsidian-ffi"]
+change = "VaultStore gained remove_device_key and obsidian-ffi remove_device: the master password or account credential deletes the device slot, reseals the identity under that credential and rotates it as set_device_key does, over sync on a linked store; the Recovery Key deletes the slot only. The device key alone is refused, and the new NoMasterPassword error refuses a store without a password slot and a Recovery Key removal that would drop the only seal of the identity in use or the only slot that still opens the current user key"
+reason = "issue #474; turning device unlock off has to remove the sealed slot, and a lost device key blocked a new master password"
+
 [fuzz]
 ported = [
   "backup_decode",

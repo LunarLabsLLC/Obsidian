@@ -131,7 +131,7 @@ impl VaultStore {
         &self,
         credential: AccountCredential<'_>,
     ) -> Result<(SymmetricKey, u64), VaultError> {
-        let opened = self.reauthenticated(Unlock::Account(credential))?;
+        let opened = self.reauthenticated(&Unlock::Account(credential))?;
         Ok((opened.user_key, self.registry.epoch()))
     }
 
@@ -156,7 +156,7 @@ impl VaultStore {
         {
             return Err(VaultError::Stale);
         }
-        let opened = self.reauthenticated(credential)?;
+        let opened = self.reauthenticated(&credential)?;
         let identity = Identity::generate()?;
         let mut registry = state.registry.clone();
         let entry = registry.append(

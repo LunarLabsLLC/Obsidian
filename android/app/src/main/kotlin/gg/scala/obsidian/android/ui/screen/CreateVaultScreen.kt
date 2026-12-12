@@ -46,6 +46,7 @@ fun CreateVaultScreen(
     onPassword: (String) -> Unit,
     onRepeat: (String) -> Unit,
     onToggleReveal: () -> Unit,
+    onDeviceUnlock: (Boolean) -> Unit,
     onCreate: () -> Unit,
 ) = Column(
     modifier = Modifier
@@ -102,6 +103,14 @@ fun CreateVaultScreen(
             error = repeatError(state),
             imeAction = ImeAction.Go,
             onSubmit = onCreate,
+        )
+    }
+    if (state.screenLockReady) {
+        DeviceUnlockSwitch(
+            state = state,
+            checked = state.deviceUnlock,
+            onChange = onDeviceUnlock,
+            enabled = !state.busy,
         )
     }
     Banner(

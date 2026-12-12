@@ -271,6 +271,38 @@ impl ObsidianStore {
         })
     }
 
+    pub fn remove_device(
+        &self,
+        credential: Credential,
+        transport: Option<Arc<dyn SyncTransport>>,
+    ) -> Result<(), ObsidianError> {
+        self.with_released_write(|session| {
+            let store = &mut session.store;
+            with_credential(credential, |unlock| {
+                match (store.remove_device_key(&unlock), transport.as_deref()) {
+                    (Err(VaultError::RotationRequired), Some(transport)) => {
+                        self.over_sync(store, transport, |sync, client, store| {
+                            sync.rotate_identity_then(
+                                client,
+                                store,
+                                Via::PasswordCredential,
+                                |store| {
+                                    store.with_landed_identity(|store| {
+                                        store.remove_device_key(&unlock)
+                                    })
+                                },
+                            )
+                        })
+                    }
+                    (Err(VaultError::RotationRequired), None) => Err(ObsidianError::SyncRequired),
+                    (removed, _) => Ok(removed?),
+                }
+            })?;
+            session.protection = None;
+            Ok(())
+        })
+    }
+
     pub fn replace_recovery_key(
         &self,
         credential: Credential,

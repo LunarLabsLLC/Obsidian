@@ -48,7 +48,7 @@ pub enum ObsidianError {
     NoRecoveryKey,
     #[error("no replacement Recovery Key is waiting for confirmation")]
     NoPendingRecoveryKey,
-    #[error("this vault store has no master password to confirm the new Recovery Key with")]
+    #[error("this vault store has no master password this action can rely on; set one first")]
     NoMasterPassword,
     #[error("the master password may have leaked; set a new one to finish the key rotation")]
     NewPasswordRequired,
@@ -176,6 +176,7 @@ impl From<VaultError> for ObsidianError {
             VaultError::PasswordChangeRequired => Self::NewPasswordRequired,
             VaultError::Damaged => Self::Damaged,
             VaultError::PreviewOutdated => Self::RestoreOutdated,
+            VaultError::NoMasterPassword => Self::NoMasterPassword,
             VaultError::NoRecoveryKey => Self::NoRecoveryKey,
             VaultError::AlreadyExists => Self::AlreadyExists,
             VaultError::Storage | VaultError::InsecurePermissions => Self::Storage,

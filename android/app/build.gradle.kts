@@ -13,8 +13,8 @@ val iconNames = listOf(
     "action.add", "action.close", "action.conceal", "action.confirm", "action.copy",
     "action.delete",
     "action.edit", "action.generate", "action.lock", "action.open", "action.reveal",
-    "action.search", "chevron.down", "chevron.left", "field.note", "field.password",
-    "field.url", "field.username", "item.login", "nav.all-items", "state.biometric",
+    "action.search", "action.settings", "chevron.down", "chevron.left", "field.note",
+    "field.password", "field.url", "field.username", "item.login", "nav.all-items", "state.biometric",
     "status.danger", "status.info",
 )
 

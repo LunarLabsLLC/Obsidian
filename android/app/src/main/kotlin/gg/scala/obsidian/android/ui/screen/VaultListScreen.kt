@@ -37,11 +37,13 @@ fun VaultListScreen(
     onSearch: (String) -> Unit,
     onOpen: (ItemSummary) -> Unit,
     onNewLogin: () -> Unit,
+    onSettings: () -> Unit,
     onLock: () -> Unit,
     modifier: Modifier = Modifier,
 ) = Column(modifier = modifier.fillMaxSize().background(colors.bgSurface)) {
     TopBar(title = "All items") {
         GlyphButton(R.drawable.ic_action_add, "New login", onNewLogin)
+        GlyphButton(R.drawable.ic_action_settings, "Settings", onSettings)
         GlyphButton(R.drawable.ic_action_lock, "Lock", onLock)
     }
     TextInput(

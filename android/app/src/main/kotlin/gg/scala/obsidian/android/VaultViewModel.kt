@@ -2,6 +2,7 @@ package gg.scala.obsidian.android
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import gg.scala.obsidian.android.vault.UnacceptedProtection
 import gg.scala.obsidian.android.vault.Vault
 import gg.scala.obsidian.ffi.DeviceKeyException
 import gg.scala.obsidian.ffi.ItemSummary
@@ -36,15 +37,8 @@ class VaultViewModel(
     val ui: StateFlow<VaultUiState> = state.asStateFlow()
 
     fun start() = work {
-        val exists = session.exists()
-        val offered = exists && session.deviceKeyEnrolled() && biometricsReady()
-        update {
-            it.copy(
-                route = if (exists) Route.UNLOCK else Route.CREATE,
-                biometricOffered = offered,
-                biometricStrong = strongBiometrics(),
-            )
-        }
+        val closed = closed()
+        update { closed }
     }
 
     fun password(value: String) {
@@ -61,15 +55,17 @@ class VaultViewModel(
     fun repeat(value: String) =
         state.update { it.copy(repeat = value, error = null, errorField = null) }
 
+    fun deviceUnlock(chosen: Boolean) = state.update { it.copy(deviceUnlock = chosen) }
+
     fun toggleReveal() = state.update { it.copy(revealPassword = !it.revealPassword) }
 
-    fun createVault() {
+    fun newPasswordAccepted(): Boolean {
         val typed = state.value
         if (typed.password != typed.repeat) {
             state.update {
                 it.copy(error = "The two passwords are different.", errorField = Field.REPEAT)
             }
-            return
+            return false
         }
         if (typed.strength == PasswordStrength.WEAK) {
             state.update {
@@ -78,7 +74,7 @@ class VaultViewModel(
                     errorField = Field.PASSWORD,
                 )
             }
-            return
+            return false
         }
         if (typed.strength == PasswordStrength.FAIR) {
             state.update {
@@ -88,12 +84,22 @@ class VaultViewModel(
                     errorField = Field.PASSWORD,
                 )
             }
-            return
+            return false
         }
+        return true
+    }
+
+    fun createVault(confirmed: Boolean = true) {
+        if (!newPasswordAccepted()) return
+        val typed = state.value
         work {
-            val grouped = typed.password.toByteArray().consumed(session::create)
-            claim()
-            enrol()
+            var enrolled = false
+            val grouped = typed.password.toByteArray().consumed { password ->
+                session.create(password).also {
+                    enrolled = claim() && typed.deviceUnlock && confirmed &&
+                        enrol(password) == null
+                }
+            }
             update {
                 it.copy(
                     route = Route.RECOVERY_KEY,
@@ -101,6 +107,7 @@ class VaultViewModel(
                     password = "",
                     repeat = "",
                     strength = null,
+                    error = CREATED_WITHOUT_DEVICE_UNLOCK.takeIf { typed.deviceUnlock && !enrolled },
                 )
             }
         }
@@ -117,7 +124,6 @@ class VaultViewModel(
         work {
             typed.toByteArray().consumed(session::unlockWithPassword)
             claim()
-            enrol()
             opened()
         }
     }
@@ -131,15 +137,67 @@ class VaultViewModel(
     fun lock() {
         synchronized(gate) { generation++ }
         session.lock()
-        val exists = session.exists()
-        val offered = exists && session.deviceKeyEnrolled() && biometricsReady()
-        synchronized(gate) {
-            state.value = VaultUiState(
-                route = if (exists) Route.UNLOCK else Route.CREATE,
-                biometricOffered = offered,
-                biometricStrong = strongBiometrics(),
+        val closed = closed()
+        synchronized(gate) { state.value = closed }
+    }
+
+    fun openSettings() = work {
+        val ready = biometricsReady()
+        val strong = strongBiometrics()
+        val protection = session.deviceProtection()
+        update {
+            it.copy(
+                route = Route.SETTINGS,
+                screenLockReady = ready,
+                biometricStrong = strong,
+                protection = protection,
+                notice = null,
             )
         }
+    }
+
+    fun closeSettings() = state.update { it.copy(route = Route.LIST, notice = null) }
+
+    fun askToTurnOnDeviceUnlock() = state.update {
+        it.copy(route = Route.DEVICE_UNLOCK, revealPassword = false, notice = null)
+    }
+
+    fun leaveDeviceUnlock() = state.update {
+        it.copy(route = Route.SETTINGS, password = "", error = null, errorField = null)
+    }
+
+    fun turnOnDeviceUnlock(confirmed: Boolean) {
+        if (!confirmed) {
+            state.update { it.copy(error = NOT_CONFIRMED, errorField = null) }
+            return
+        }
+        val typed = state.value.password
+        work {
+            val refused = typed.toByteArray().consumed(::enrol)
+            val protection = session.deviceProtection()
+            update {
+                when {
+                    it.route != Route.DEVICE_UNLOCK -> it.copy(protection = protection)
+                    refused == null -> it.copy(
+                        route = Route.SETTINGS,
+                        password = "",
+                        protection = protection,
+                        notice = "Device unlock is on",
+                    )
+                    else -> it.copy(
+                        error = enrolmentMessage(refused),
+                        errorField = Field.PASSWORD.takeIf {
+                            refused is ObsidianException.WrongCredential
+                        },
+                    )
+                }
+            }
+        }
+    }
+
+    fun <T> untilLocked(step: (T) -> Unit): (T) -> Unit {
+        val era = synchronized(gate) { generation }
+        return { if (synchronized(gate) { era == generation }) step(it) }
     }
 
     fun systemAuthStarted() {
@@ -320,15 +378,23 @@ class VaultViewModel(
         update { it.copy(password = "", route = Route.LIST, items = items) }
     }
 
-    private fun Work.enrol() {
-        if (session.deviceKeyEnrolled() || !biometricsReady()) return
-        try {
-            session.enrolDeviceKey()
-            update { it.copy(biometricOffered = true) }
-        } catch (refused: Exception) {
-            session.forgetDeviceKey()
-            update { it.copy(biometricOffered = false) }
-        }
+    private fun enrol(password: ByteArray): Exception? = try {
+        session.enrolDeviceKey(password)
+        null
+    } catch (refused: Exception) {
+        refused
+    }
+
+    private fun closed(): VaultUiState {
+        val exists = session.exists()
+        val ready = biometricsReady()
+        return VaultUiState(
+            route = if (exists) Route.UNLOCK else Route.CREATE,
+            biometricOffered = ready && session.deviceKeyEnrolled(),
+            biometricStrong = strongBiometrics(),
+            screenLockReady = ready,
+            error = DEVICE_UNLOCK_LOST.takeIf { session.deviceKeyLost() },
+        )
     }
 
     public override fun onCleared() = session.close()
@@ -351,8 +417,9 @@ class VaultViewModel(
                 if (failure is ObsidianException.DeviceKey &&
                     failure.reason is DeviceKeyException.Invalidated
                 ) {
-                    session.forgetDeviceKey()
-                    work.update { it.copy(biometricOffered = false) }
+                    if (work.update { it.copy(biometricOffered = false) }) {
+                        session.forgetDeviceKey()
+                    }
                 }
                 work.update { it.copy(error = message(failure), errorField = null) }
             } catch (failure: DeviceKeyException) {
@@ -370,8 +437,10 @@ class VaultViewModel(
             true
         }
 
-        fun claim() = synchronized(gate) {
-            if (era == generation) holder = era
+        fun claim(): Boolean = synchronized(gate) {
+            if (era != generation) return false
+            holder = era
+            true
         }
 
         fun release() = synchronized(gate) {
@@ -391,9 +460,29 @@ class VaultViewModel(
 
     private fun deviceKeyMessage(reason: DeviceKeyException): String = when (reason) {
         is DeviceKeyException.Cancelled -> "Unlock with your master password, or try again."
-        is DeviceKeyException.Invalidated ->
-            "Biometric unlock was reset on this device. Unlock with your master password."
+        is DeviceKeyException.Invalidated -> DEVICE_UNLOCK_LOST
         is DeviceKeyException.Unavailable -> "This device's keystore is unavailable."
         else -> "This device's keystore refused the operation."
+    }
+
+    private fun enrolmentMessage(refused: Exception): String =
+        when (val reason = (refused as? ObsidianException.DeviceKey)?.reason ?: refused) {
+            is UnacceptedProtection -> "Device unlock is not available on this device."
+            is ObsidianException.WrongCredential -> "That is not the master password for this vault."
+            is ObsidianException -> message(reason)
+            is DeviceKeyException.Cancelled -> NOT_CONFIRMED
+            is DeviceKeyException.Unavailable ->
+                "Device unlock was not turned on. This device's keystore is unavailable."
+            else -> "Device unlock was not turned on. This device's keystore refused the key."
+        }
+
+    private companion object {
+        const val NOT_CONFIRMED = "Device unlock was not turned on. Android did not confirm your " +
+            "fingerprint, face or screen lock."
+        const val CREATED_WITHOUT_DEVICE_UNLOCK = "Device unlock was not turned on. Your vault was " +
+            "created and your master password unlocks it. You can turn it on later in Settings."
+        const val DEVICE_UNLOCK_LOST = "Device unlock was turned off because this device's screen " +
+            "lock or biometrics changed. Unlock with your master password, then turn it on again " +
+            "in Settings."
     }
 }

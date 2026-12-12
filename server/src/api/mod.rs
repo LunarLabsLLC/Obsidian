@@ -12,6 +12,7 @@ use axum::routing::{get, post};
 use crate::AppState;
 use crate::auth::{device, opaque, proof};
 use crate::instance;
+use crate::serve::slow_body::refuse_slow_bodies;
 
 pub fn router(state: AppState) -> Router {
     let signed = Router::new()
@@ -46,6 +47,7 @@ pub fn router(state: AppState) -> Router {
     #[cfg(debug_assertions)]
     let router = router.layer(from_fn(observe::debug_panic));
     router
+        .layer(from_fn(refuse_slow_bodies))
         .layer(from_fn(observe::log_request))
         .layer(DefaultBodyLimit::max(cbor::MAX_BODY_LEN))
         .with_state(state)

@@ -5,6 +5,7 @@ pub mod auth;
 pub mod config;
 pub mod instance;
 pub mod mail;
+pub mod serve;
 pub mod state;
 pub mod store;
 pub mod sync;

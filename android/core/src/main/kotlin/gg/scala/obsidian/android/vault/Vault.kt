@@ -15,6 +15,10 @@ interface Vault {
 
     fun deviceKeyEnrolled(): Boolean
 
+    fun deviceKeyLost(): Boolean
+
+    fun deviceProtection(): ProtectionLevel?
+
     fun strength(password: ByteArray): PasswordStrength
 
     fun create(password: ByteArray): String
@@ -27,7 +31,7 @@ interface Vault {
 
     fun unlockWithDeviceKey()
 
-    fun enrolDeviceKey(): ProtectionLevel
+    fun enrolDeviceKey(password: ByteArray)
 
     fun forgetDeviceKey()
 

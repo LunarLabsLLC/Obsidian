@@ -5,6 +5,7 @@ import gg.scala.obsidian.ffi.ItemFieldView
 import gg.scala.obsidian.ffi.ItemSummary
 import gg.scala.obsidian.ffi.ItemView
 import gg.scala.obsidian.ffi.LoginInput
+import gg.scala.obsidian.ffi.ObsidianException
 import gg.scala.obsidian.ffi.PasswordStrength
 import gg.scala.obsidian.ffi.ProtectionLevel
 
@@ -15,14 +16,18 @@ class FakeVault(
     private val stored = linkedMapOf<String, Pair<LoginInput, Long>>()
     private var next = 1
     var enrolled = false
+    var keyLost = false
     var locked = true
     var queries = mutableListOf<String?>()
     var failUnlockWith: Exception? = null
+    var failEnrolWith: Exception? = null
+    val enrolledWith = mutableListOf<String>()
     var createdWith: String? = null
     var closed = false
     var pending = ""
     var during: (() -> Unit)? = null
     var whileLocking: (() -> Unit)? = null
+    var whileEnrolling: (() -> Unit)? = null
     val handed = mutableListOf<ByteArray>()
 
     override fun exists(): Boolean {
@@ -33,6 +38,10 @@ class FakeVault(
     override fun isLocked(): Boolean = locked
 
     override fun deviceKeyEnrolled(): Boolean = enrolled
+
+    override fun deviceKeyLost(): Boolean = keyLost
+
+    override fun deviceProtection(): ProtectionLevel? = ProtectionLevel.TEE.takeIf { enrolled }
 
     override fun strength(password: ByteArray): PasswordStrength {
         handed += password
@@ -68,12 +77,18 @@ class FakeVault(
         locked = false
     }
 
-    override fun enrolDeviceKey(): ProtectionLevel {
+    override fun enrolDeviceKey(password: ByteArray) {
+        handed += password
+        enrolledWith += String(password)
+        failEnrolWith?.let { throw it }
+        whileEnrolling?.also { whileEnrolling = null }?.invoke()
+        if (locked) throw ObsidianException.Locked()
         enrolled = true
-        return ProtectionLevel.STRONG_BOX
+        keyLost = false
     }
 
     override fun forgetDeviceKey() {
+        keyLost = enrolled
         enrolled = false
     }
 
