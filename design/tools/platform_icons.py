@@ -3,6 +3,7 @@ import json, os, shutil, struct, subprocess, sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 BRAND = os.path.join(HERE, "..", "..", "assets", "brand")
 OUT = os.path.join(BRAND, "platform")
+APPLE = os.path.join(HERE, "..", "..", "apple", "Obsidian", "Resources", "Assets.xcassets")
 APP_ID = "gg.scala.obsidian"
 SMALL, ROUNDED, FULL = "favicon.svg", "app-icon-rounded.svg", "app-icon.svg"
 UNLOCKED = ("toolbar-unlocked.svg", "toolbar-unlocked-rounded.svg")
@@ -10,6 +11,8 @@ ICNS = [("icp4", 16), ("icp5", 32), ("ic07", 128), ("ic08", 256), ("ic09", 512),
 ICO = [16, 20, 24, 32, 40, 48, 64, 128, 256]
 HICOLOR = [16, 22, 24, 32, 48, 64, 128, 256, 512]
 EXTENSION = [16, 19, 32, 38, 48, 128]
+IOS_APPEARANCES = {"light": "app-icon-ios.svg", "dark": "app-icon-ios-dark.svg", "tinted": "app-icon-ios-tinted.svg"}
+MAC_POINTS = [16, 32, 128, 256, 512]
 DENSITIES = {"mdpi": 1, "hdpi": 1.5, "xhdpi": 2, "xxhdpi": 3, "xxxhdpi": 4}
 ADAPTIVE = """<?xml version="1.0" encoding="utf-8"?>
 <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
@@ -33,6 +36,9 @@ def render(source, size, target, opaque=False):
 def tile(size, small=SMALL, rounded=ROUNDED):
     return small if size <= 48 else rounded
 
+def mac_tile(size):
+    return "app-icon-macos-small.svg" if size <= 64 else "app-icon-macos.svg"
+
 def write_json(path, data):
     with open(path, "w", encoding="utf-8") as f:
         json.dump(data, f, indent=2)
@@ -41,8 +47,7 @@ def write_json(path, data):
 def macos():
     entries = []
     for kind, size in ICNS:
-        source = "app-icon-macos-small.svg" if size <= 64 else "app-icon-macos.svg"
-        with open(render(source, size, out("macos", "Obsidian.iconset", f"{kind}-{size}.png")), "rb") as f:
+        with open(render(mac_tile(size), size, out("macos", "Obsidian.iconset", f"{kind}-{size}.png")), "rb") as f:
             data = f.read()
         entries.append(kind.encode() + struct.pack(">I", len(data) + 8) + data)
     body = b"".join(entries)
@@ -56,12 +61,28 @@ def windows():
     for frame in frames:
         os.remove(frame)
 
-def ios():
-    render("app-icon-ios.svg", 1024, out("ios", "AppIcon.appiconset", "AppIcon-1024.png"), opaque=True)
-    write_json(out("ios", "AppIcon.appiconset", "Contents.json"), {
-        "images": [{"filename": "AppIcon-1024.png", "idiom": "universal", "platform": "ios", "size": "1024x1024"}],
-        "info": {"author": "xcode", "version": 1},
-    })
+def apple():
+    info = {"author": "xcode", "version": 1}
+    icon = os.path.join(APPLE, "AppIcon.appiconset")
+    shutil.rmtree(icon, ignore_errors=True)
+    os.makedirs(icon)
+    images = []
+    for look, source in IOS_APPEARANCES.items():
+        name = f"ios-{look}.png"
+        render(source, 1024, os.path.join(icon, name), opaque=look == "light")
+        images.append({"filename": name, "idiom": "universal", "platform": "ios", "size": "1024x1024"})
+        if look != "light":
+            images[-1]["appearances"] = [{"appearance": "luminosity", "value": look}]
+    tinted = os.path.join(icon, "ios-tinted.png")
+    subprocess.run(["magick", tinted, "-colorspace", "Gray", tinted], check=True)
+    for points in MAC_POINTS:
+        for scale in (1, 2):
+            name = f"mac-{points * scale}.png"
+            render(mac_tile(points * scale), points * scale, os.path.join(icon, name))
+            images.append({"filename": name, "idiom": "mac", "scale": f"{scale}x", "size": f"{points}x{points}"})
+    subprocess.run(["magick", "mogrify", "-strip", "-define", "png:exclude-chunks=date,time", os.path.join(icon, "*.png")], check=True)
+    write_json(os.path.join(icon, "Contents.json"), {"images": images, "info": info})
+    write_json(os.path.join(APPLE, "Contents.json"), {"info": info})
 
 def android():
     with open(out("android", "res", "mipmap-anydpi-v26", "ic_launcher.xml"), "w", encoding="utf-8") as f:
@@ -95,7 +116,7 @@ if __name__ == "__main__":
     for tool in ("rsvg-convert", "magick"):
         if not shutil.which(tool):
             sys.exit(f"{tool} is required")
-    for build in (macos, windows, ios, android, linux, web, extension):
+    for build in (macos, windows, apple, android, linux, web, extension):
         if sys.argv[1:] and build.__name__ not in sys.argv[1:]:
             continue
         build()
