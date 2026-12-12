@@ -63,6 +63,20 @@ for tool in "$@"; do
       archive=$("$fetch" "$repository/$ANDROID_PLATFORM_ZIP" "$ANDROID_PLATFORM_SHA256")
       rm -rf "$sdk/platforms/$ANDROID_PLATFORM"
       unzip -q -o "$archive" -d "$sdk/platforms"
+      cat > "$sdk/platforms/$ANDROID_PLATFORM/package.xml" <<XML
+<?xml version="1.0" encoding="UTF-8"?>
+<repo:repository xmlns:repo="http://schemas.android.com/repository/android/common/02" xmlns:sdk="http://schemas.android.com/sdk/android/repo/repository2/04">
+  <localPackage path="platforms;$ANDROID_PLATFORM" obsolete="false">
+    <type-details xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:type="sdk:platformDetailsType">
+      <api-level>${ANDROID_PLATFORM#android-}</api-level>
+      <codename></codename>
+      <layoutlib api="15"/>
+    </type-details>
+    <revision><major>2</major></revision>
+    <display-name>Android SDK Platform ${ANDROID_PLATFORM#android-}</display-name>
+  </localPackage>
+</repo:repository>
+XML
       archive=$("$fetch" "$repository/$ANDROID_BUILD_TOOLS_ZIP" "$ANDROID_BUILD_TOOLS_SHA256")
       unzip -q -o "$archive" -d "$scratch/build-tools"
       rm -rf "$sdk/build-tools/$ANDROID_BUILD_TOOLS_VERSION"

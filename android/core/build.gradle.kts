@@ -18,6 +18,7 @@ android {
     namespace = "gg.scala.obsidian.android.core"
     compileSdk = 37
     compileSdkMinor = 2
+    buildToolsVersion = "37.0.0"
     ndkVersion = ndkVersionPinned
 
     defaultConfig {
