@@ -127,11 +127,13 @@ fn a_removed_device_slot_opens_nothing_and_retires_the_identity_it_held() {
     let sealed = store.device_id();
     std::fs::copy(&path, &copy).unwrap();
 
-    store.remove_device_key(Unlock::Password(PASSWORD)).unwrap();
+    store
+        .remove_device_key(&Unlock::Password(PASSWORD))
+        .unwrap();
     assert_ne!(store.device_id(), sealed);
     assert!(!store.needs_device_enrolment());
     store
-        .remove_device_key(Unlock::RecoveryKey(&recovery_key))
+        .remove_device_key(&Unlock::RecoveryKey(&recovery_key))
         .unwrap();
     drop(store);
 
@@ -159,14 +161,14 @@ fn a_refused_removal_changes_nothing() {
     let other = RecoveryKey::generate().unwrap();
     let before = slots(&path);
     assert_eq!(
-        store.remove_device_key(Unlock::Device(&device_key)).err(),
+        store.remove_device_key(&Unlock::Device(&device_key)).err(),
         Some(VaultError::CredentialRequired)
     );
     for wrong in [
         Unlock::Password(b"wrong horse battery"),
         Unlock::RecoveryKey(&other),
     ] {
-        assert!(store.remove_device_key(wrong).is_err());
+        assert!(store.remove_device_key(&wrong).is_err());
     }
     assert_eq!(slots(&path), before);
     drop(store);
@@ -192,7 +194,7 @@ fn a_store_without_a_master_password_keeps_its_device_slot() {
             Unlock::Password(PASSWORD),
         ] {
             assert_eq!(
-                store.remove_device_key(credential).err(),
+                store.remove_device_key(&credential).err(),
                 Some(VaultError::NoMasterPassword)
             );
         }
@@ -220,12 +222,14 @@ fn the_recovery_key_never_drops_the_only_seal_of_the_identity_in_use() {
     let before = slots(&path);
     assert_eq!(
         store
-            .remove_device_key(Unlock::RecoveryKey(&recovery_key))
+            .remove_device_key(&Unlock::RecoveryKey(&recovery_key))
             .err(),
         Some(VaultError::NoMasterPassword)
     );
     assert_eq!(slots(&path), before);
-    store.remove_device_key(Unlock::Password(PASSWORD)).unwrap();
+    store
+        .remove_device_key(&Unlock::Password(PASSWORD))
+        .unwrap();
     drop(store);
     assert_opens_enrolled(&path, Unlock::Password(PASSWORD));
 }
@@ -246,7 +250,7 @@ fn a_forgotten_password_is_replaced_once_the_lost_device_key_is_removed() {
         Some(VaultError::CredentialRequired)
     );
     store
-        .remove_device_key(Unlock::RecoveryKey(&recovery_key))
+        .remove_device_key(&Unlock::RecoveryKey(&recovery_key))
         .unwrap();
     let removed = directory.path("removed.sqlite");
     std::fs::copy(&path, &removed).unwrap();
@@ -282,30 +286,29 @@ fn a_password_set_after_a_recovery_key_unlock_replaces_the_forgotten_one() {
 #[test]
 fn an_account_store_loses_its_device_slot_with_either_credential() {
     let secret_key = SecretKey::generate().unwrap();
-    let account = Unlock::Account(AccountCredential {
+    let credential = AccountCredential {
         secret_key: &secret_key,
         password: "correct horse battery",
-    });
+    };
     for by_recovery in [false, true] {
         let directory = TempDir::new();
         let path = directory.path("vault.sqlite");
         let device_key = MemoryDeviceKey::new();
-        let Unlock::Account(credential) = account else {
-            unreachable!()
-        };
         let protection = Protection::Account(credential, Argon2Profile::Constrained);
         let mut store = VaultStore::create(&path, protection).unwrap();
         let recovery_key = store.create_recovery_key().unwrap();
-        store.set_device_key(&device_key, Some(account)).unwrap();
         store
-            .remove_device_key(if by_recovery {
+            .set_device_key(&device_key, Some(Unlock::Account(credential)))
+            .unwrap();
+        store
+            .remove_device_key(&if by_recovery {
                 Unlock::RecoveryKey(&recovery_key)
             } else {
-                account
+                Unlock::Account(credential)
             })
             .unwrap();
         drop(store);
         assert!(VaultStore::unlock(&path, Unlock::Device(&device_key)).is_err());
-        assert_opens_enrolled(&path, account);
+        assert_opens_enrolled(&path, Unlock::Account(credential));
     }
 }

@@ -120,7 +120,6 @@ pub enum Protection<'a> {
     Account(AccountCredential<'a>, Argon2Profile),
 }
 
-#[derive(Clone, Copy)]
 pub enum Unlock<'a> {
     Device(&'a dyn DeviceWrappingKey),
     RecoveryKey(&'a RecoveryKey),
@@ -972,10 +971,10 @@ impl VaultStore {
     }
 
     pub fn reauthenticate(&self, unlock: Unlock<'_>) -> Result<(), VaultError> {
-        self.reauthenticated(unlock).map(|_| ())
+        self.reauthenticated(&unlock).map(|_| ())
     }
 
-    fn reauthenticated(&self, unlock: Unlock<'_>) -> Result<Opened, VaultError> {
+    fn reauthenticated(&self, unlock: &Unlock<'_>) -> Result<Opened, VaultError> {
         let device = matches!(unlock, Unlock::Device(_));
         let recovery_auth = match unlock {
             Unlock::RecoveryKey(recovery_key) => {
@@ -983,7 +982,7 @@ impl VaultStore {
             }
             _ => None,
         };
-        let opened = open_user_key(&self.connection, self.store, &unlock)?;
+        let opened = open_user_key(&self.connection, self.store, unlock)?;
         if opened.user_key.user_key_id() != self.user_key.user_key_id() {
             return Err(VaultError::Crypto(CryptoError::Decrypt));
         }
@@ -1005,12 +1004,12 @@ impl VaultStore {
         Ok(opened)
     }
 
-    fn reauthenticated_current(&mut self, unlock: Unlock<'_>) -> Result<Opened, VaultError> {
+    fn reauthenticated_current(&mut self, unlock: &Unlock<'_>) -> Result<Opened, VaultError> {
         let opened = self.reauthenticated(unlock)?;
         let Some(name) = opened.carried else {
             return Ok(opened);
         };
-        self.reseal_carried(name, &unlock)?;
+        self.reseal_carried(name, unlock)?;
         self.reauthenticated(unlock)
     }
 
@@ -1202,7 +1201,7 @@ impl VaultStore {
         let allowance = self.enrolment_until;
         let via = Unlock::enrolment_via(credential.as_ref());
         let opened = match credential {
-            Some(credential) => Some(self.reauthenticated(credential)?),
+            Some(credential) => Some(self.reauthenticated(&credential)?),
             None if enrolled
                 || allowance.is_none_or(|(until, wall)| {
                     self.time.monotonic() >= until || self.unix_now() >= wall
@@ -1225,7 +1224,7 @@ impl VaultStore {
         enrolment
     }
 
-    pub fn remove_device_key(&mut self, credential: Unlock<'_>) -> Result<(), VaultError> {
+    pub fn remove_device_key(&mut self, credential: &Unlock<'_>) -> Result<(), VaultError> {
         if matches!(credential, Unlock::Device(_)) {
             return Err(VaultError::CredentialRequired);
         }
@@ -1275,7 +1274,7 @@ impl VaultStore {
     }
 
     pub fn keep_password_identity(&mut self, password: &[u8]) -> Result<(), VaultError> {
-        let opened = self.reauthenticated(Unlock::Password(password))?;
+        let opened = self.reauthenticated(&Unlock::Password(password))?;
         let current = opened
             .session
             .as_ref()
@@ -1365,7 +1364,7 @@ impl VaultStore {
         device_key: Option<&dyn DeviceWrappingKey>,
     ) -> Result<(), VaultError> {
         self.check_account_credential(new, profile)?;
-        self.reauthenticated(Unlock::Account(current))?;
+        self.reauthenticated(&Unlock::Account(current))?;
         if db::slot(&self.connection, DEVICE_SLOT)?.is_some() {
             self.check_device_key(device_key.ok_or(VaultError::CredentialRequired)?)?;
         }
@@ -5670,25 +5669,28 @@ mod tests {
             .set_device_key(&device_key, Some(password_unlock()))
             .unwrap();
         let device = store.device_id();
-        let credentials = [password_unlock(), Unlock::RecoveryKey(&recovery_key)];
+        let credentials = || [password_unlock(), Unlock::RecoveryKey(&recovery_key)];
         anchor.fail_writes(true);
-        for credential in credentials {
+        for credential in credentials() {
             assert_eq!(
-                store.remove_device_key(credential).err(),
+                store.remove_device_key(&credential).err(),
                 Some(VaultError::Storage)
             );
             assert_eq!(store.device_id(), device);
         }
         drop(store);
         anchor.fail_writes(false);
-        for unlock in credentials.into_iter().chain([Unlock::Device(&device_key)]) {
+        for unlock in credentials()
+            .into_iter()
+            .chain([Unlock::Device(&device_key)])
+        {
             VaultStore::unlock_anchored(&fixture.path, unlock, anchor.clone()).unwrap();
         }
         let mut store =
             VaultStore::unlock_anchored(&fixture.path, Unlock::Device(&device_key), anchor)
                 .unwrap();
         assert_eq!(store.device_id(), device);
-        store.remove_device_key(password_unlock()).unwrap();
+        store.remove_device_key(&password_unlock()).unwrap();
     }
 
     #[test]

@@ -279,7 +279,7 @@ impl ObsidianStore {
         self.with_released_write(|session| {
             let store = &mut session.store;
             with_credential(credential, |unlock| {
-                match (store.remove_device_key(unlock), transport.as_deref()) {
+                match (store.remove_device_key(&unlock), transport.as_deref()) {
                     (Err(VaultError::RotationRequired), Some(transport)) => {
                         self.over_sync(store, transport, |sync, client, store| {
                             sync.rotate_identity_then(
@@ -288,7 +288,7 @@ impl ObsidianStore {
                                 Via::PasswordCredential,
                                 |store| {
                                     store.with_landed_identity(|store| {
-                                        store.remove_device_key(unlock)
+                                        store.remove_device_key(&unlock)
                                     })
                                 },
                             )

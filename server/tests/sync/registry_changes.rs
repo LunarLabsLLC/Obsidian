@@ -486,17 +486,17 @@ fn removing_a_device_key_on_a_linked_store_rotates_the_identity_over_sync() {
     let h = Harness::sqlite();
     let (mut session, mut a, mut b) = two_devices(&h);
     let key = MemoryKey::new();
-    let account = Unlock::Account(credential());
+    let account = || Unlock::Account(credential());
     session
         .rotate_identity_then(
             &mut a.client,
             &mut a.store,
             Via::DeviceCredential,
-            |store| store.with_landed_identity(|store| store.set_device_key(&key, Some(account))),
+            |store| store.with_landed_identity(|store| store.set_device_key(&key, Some(account()))),
         )
         .unwrap();
     assert_eq!(
-        a.store.remove_device_key(account).err(),
+        a.store.remove_device_key(&account()).err(),
         Some(VaultError::RotationRequired)
     );
     session
@@ -522,12 +522,12 @@ fn removing_a_device_key_on_a_linked_store_rotates_the_identity_over_sync() {
             &mut a.client,
             &mut a.store,
             Via::PasswordCredential,
-            |store| store.with_landed_identity(|store| store.remove_device_key(account)),
+            |store| store.with_landed_identity(|store| store.remove_device_key(&account())),
         )
         .unwrap();
     let path = a._dir.0.join("vault.sqlite");
     assert!(VaultStore::unlock(&path, Unlock::Device(&key)).is_err());
-    reopen(&mut a, account);
+    reopen(&mut a, account());
     let id = add_entry(&mut a, "after-removal@example.com", "JBSWY3DPEHPK3PXP");
     sync(&mut session, &mut a).unwrap();
     sync(&mut session, &mut b).unwrap();
@@ -540,13 +540,13 @@ fn the_recovery_key_removes_a_device_key_after_a_synced_key_rotation() {
     let h = Harness::sqlite();
     let (mut session, mut a, mut b, c) = devices::three_devices(&h);
     let key = MemoryKey::new();
-    let account = Unlock::Account(credential());
+    let account = || Unlock::Account(credential());
     session
         .rotate_identity_then(
             &mut a.client,
             &mut a.store,
             Via::DeviceCredential,
-            |store| store.with_landed_identity(|store| store.set_device_key(&key, Some(account))),
+            |store| store.with_landed_identity(|store| store.set_device_key(&key, Some(account()))),
         )
         .unwrap();
     session
@@ -567,9 +567,9 @@ fn the_recovery_key_removes_a_device_key_after_a_synced_key_rotation() {
     sync(&mut session, &mut a).unwrap();
     assert_eq!(a.store.epoch(), b.store.epoch());
     a.store
-        .remove_device_key(Unlock::RecoveryKey(&recovery_key))
+        .remove_device_key(&Unlock::RecoveryKey(&recovery_key))
         .unwrap();
-    reopen(&mut a, account);
+    reopen(&mut a, account());
     assert!(!a.store.needs_device_enrolment());
     add_entry(&mut a, "after-removal@example.com", "JBSWY3DPEHPK3PXP");
     sync(&mut session, &mut a).unwrap();
@@ -580,22 +580,22 @@ fn a_device_key_is_removed_right_after_a_finished_identity_rotation() {
     let h = Harness::sqlite();
     let (mut session, mut a, _) = two_devices(&h);
     let key = MemoryKey::new();
-    let account = Unlock::Account(credential());
+    let account = || Unlock::Account(credential());
     session
         .rotate_identity_then(
             &mut a.client,
             &mut a.store,
             Via::DeviceCredential,
-            |store| store.with_landed_identity(|store| store.set_device_key(&key, Some(account))),
+            |store| store.with_landed_identity(|store| store.set_device_key(&key, Some(account()))),
         )
         .unwrap();
     session
         .rotate_identity(&mut a.client, &mut a.store, credential(), Some(&key))
         .unwrap();
-    a.store.remove_device_key(account).unwrap();
+    a.store.remove_device_key(&account()).unwrap();
     let path = a._dir.0.join("vault.sqlite");
     assert!(VaultStore::unlock(&path, Unlock::Device(&key)).is_err());
-    reopen(&mut a, account);
+    reopen(&mut a, account());
     sync(&mut session, &mut a).unwrap();
 }
 
