@@ -56,6 +56,21 @@ for tool in "$@"; do
     gradle)
       archive=$("$fetch" "https://services.gradle.org/distributions/gradle-${GRADLE_VERSION}-bin.zip" "$GRADLE_SHA256")
       unzip -q -o "$archive" -d /opt ;;
+    android-sdk)
+      repository=https://dl.google.com/android/repository
+      sdk=/opt/android-sdk
+      mkdir -p "$sdk/platforms" "$sdk/build-tools" "$sdk/ndk"
+      archive=$("$fetch" "$repository/$ANDROID_PLATFORM_ZIP" "$ANDROID_PLATFORM_SHA256")
+      rm -rf "$sdk/platforms/$ANDROID_PLATFORM"
+      unzip -q -o "$archive" -d "$sdk/platforms"
+      archive=$("$fetch" "$repository/$ANDROID_BUILD_TOOLS_ZIP" "$ANDROID_BUILD_TOOLS_SHA256")
+      unzip -q -o "$archive" -d "$scratch/build-tools"
+      rm -rf "$sdk/build-tools/$ANDROID_BUILD_TOOLS_VERSION"
+      mv "$scratch"/build-tools/android-* "$sdk/build-tools/$ANDROID_BUILD_TOOLS_VERSION"
+      archive=$("$fetch" "$repository/$ANDROID_NDK_ZIP" "$ANDROID_NDK_SHA256")
+      unzip -q -o "$archive" -d "$scratch/ndk"
+      rm -rf "$sdk/ndk/$ANDROID_NDK_VERSION"
+      mv "$scratch"/ndk/android-ndk-* "$sdk/ndk/$ANDROID_NDK_VERSION" ;;
     *) echo "unknown tool: $tool" >&2; exit 2 ;;
   esac
 done

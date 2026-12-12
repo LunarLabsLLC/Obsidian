@@ -206,6 +206,7 @@ export interface BreachResult {
   lookups: number;
   answered: number;
   finished: boolean;
+  refused: boolean;
   findings: { handle: number; dismissed: boolean }[];
 }
 
