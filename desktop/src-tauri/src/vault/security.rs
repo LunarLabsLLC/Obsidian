@@ -1,3 +1,5 @@
+use obsidian_cli::error::CliError;
+use obsidian_cli::net::http::VaultLink;
 use obsidian_security::{HIBP_RANGE_SOURCE, PADDING_HEADER};
 use obsidian_sync::session::HttpRequest;
 use obsidian_sync::{BreachSource, HttpMethod, ServerInfo, breach_source_matches_server};
@@ -81,6 +83,7 @@ pub struct BreachResult {
     pub lookups: usize,
     pub answered: usize,
     pub finished: bool,
+    pub refused: bool,
     pub findings: Vec<BreachFindingView>,
 }
 
@@ -236,18 +239,20 @@ impl Session {
                 lookups: 0,
                 answered: 0,
                 finished: true,
+                refused: false,
                 findings: Vec::new(),
             });
         };
-        let (requests, live) = self.with(|open| {
+        let (requests, live, http) = self.with(|open| {
             Ok((
                 open.store.security_breach_requests(&source)?,
                 self.live(open),
+                crate::net::breach_http(&source, VaultLink::of(&open.store))?,
             ))
         })?;
-        let http = crate::net::breach_http(&source)?;
         let mut answers = Vec::new();
         let mut finished = true;
+        let mut refused = false;
         for request in &requests {
             live.check()?;
             let response = http.exchange(HttpRequest {
@@ -259,6 +264,11 @@ impl Session {
             match response {
                 Ok(response) if response.status == 200 => {
                     answers.push((request.prefix.clone(), response.body));
+                }
+                Err(CliError::AddressHere(_)) => {
+                    finished = false;
+                    refused = true;
+                    break;
                 }
                 _ => {
                     finished = false;
@@ -295,6 +305,7 @@ impl Session {
                 lookups: requests.len(),
                 answered,
                 finished,
+                refused,
                 findings,
             })
         })
