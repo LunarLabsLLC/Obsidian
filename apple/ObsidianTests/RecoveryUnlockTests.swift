@@ -137,6 +137,29 @@ final class RecoveryUnlockTests: XCTestCase {
         XCTAssertEqual(model.toast?.text, "Master password changed. Face ID unlock is now off.")
     }
 
+    func testEditsKeepTheCaretAndNeverPushACharacterOut() {
+        var text = ""
+        var caret = 0
+        func edit(_ range: NSRange, _ replacement: String) {
+            (text, caret) = RecoveryKeyText.replacing(range, of: text, with: replacement)
+        }
+        for character in "abcdefghj" { edit(NSRange(location: caret, length: 0), String(character)) }
+        XCTAssertEqual(text, RecoveryKeyText.grouped("ABCDEFGHJ"))
+        XCTAssertEqual(caret, (text as NSString).length)
+
+        edit(NSRange(location: 4, length: 0), "x")
+        XCTAssertEqual(text, RecoveryKeyText.grouped("ABCDXEFGHJ"))
+        XCTAssertEqual(caret, 7)
+        edit(NSRange(location: 5, length: 1), "")
+        XCTAssertEqual(text, RecoveryKeyText.grouped("ABCXEFGHJ"), "deleting a hyphen did nothing")
+        XCTAssertEqual(caret, 3)
+
+        text = RecoveryKeyText.grouped(String(repeating: "7", count: 55) + "9")
+        let full = text
+        edit(NSRange(location: 2, length: 0), "x")
+        XCTAssertEqual(text, full, "a full key lost its last character")
+    }
+
     func testTypedKeysAreNormalisedAndGrouped() {
         XCTAssertEqual(RecoveryKeyText.symbols(" ab-cd\n oil u!\u{200B}9"), "ABCD0119")
         XCTAssertEqual(RecoveryKeyText.grouped("abcd"), "ABCD")

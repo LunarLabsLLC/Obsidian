@@ -2,9 +2,10 @@ import SwiftUI
 
 struct RecoveryKeyField: View {
     @Binding var text: String
+    @Binding var focused: Bool
     var invalid = false
     let submit: () -> Void
-    @FocusState private var focused: Bool
+    @ScaledMetric(relativeTo: TypeStyle.secret.spec.relative) private var size = TypeStyle.secret.spec.size
     @Environment(\.palette) private var palette
     @Environment(\.dynamicTypeSize) private var typeSize
 
@@ -26,45 +27,7 @@ struct RecoveryKeyField: View {
         VStack(alignment: .leading, spacing: Space.x4) {
             FieldLabel(text: "Recovery Key")
             InputBox(invalid: invalid) {
-                TextField(
-                    "",
-                    text: $text,
-                    prompt: Text(Messages.recoveryKeyPrompt),
-                    axis: .vertical
-                )
-                .lineLimit(3...)
-                .textStyle(.secret)
-                .textFieldStyle(.plain)
-                .labelsHidden()
-                .padding(.trailing, Space.x12)
-                .accessibilityLabel("Recovery Key")
-                .accessibilityHint("\(Messages.recoveryKeyHint) \(spokenCount)")
-                .accessibilityIdentifier("recovery-key-field")
-                #if os(iOS)
-                .textInputAutocapitalization(.characters)
-                .keyboardType(.asciiCapable)
-                .textContentType(nil)
-                .onReceive(NotificationCenter.default.publisher(for: UITextView.textDidBeginEditingNotification)) {
-                    guard let view = $0.object as? UITextView else { return }
-                    DispatchQueue.main.async {
-                        guard view.selectedRange == NSRange(location: 0, length: 0) else { return }
-                        view.selectedRange = NSRange(location: view.text.utf16.count, length: 0)
-                    }
-                }
-                #endif
-                .autocorrectionDisabled()
-                .writingToolsBehavior(.disabled)
-                .focused($focused)
-                .onChange(of: focused) { _, focused in
-                    if !focused, count <= RecoveryKeyText.length { text = RecoveryKeyText.grouped(text) }
-                }
-                .onSubmit(submit)
-                .onChange(of: text) { old, new in
-                    let returned = new.count == old.count + 1 && new.contains("\n")
-                    guard returned || !RecoveryKeyText.correcting(old, to: new) else { return }
-                    text = RecoveryKeyText.grouped(new)
-                    if returned { submit() }
-                }
+                input.padding(.trailing, Space.x12)
             }
             hintLayout {
                 Text(Messages.recoveryKeyHint)
@@ -82,4 +45,52 @@ struct RecoveryKeyField: View {
             Task { await announce(spokenCount) }
         }
     }
+
+    #if os(iOS)
+    private var input: some View {
+        RecoveryKeyTextView(
+            text: $text,
+            focused: $focused,
+            size: size,
+            color: palette.textPrimary,
+            hint: "\(Messages.recoveryKeyHint) \(spokenCount)",
+            submit: submit
+        )
+        .overlay(alignment: .topLeading) {
+            if text.isEmpty {
+                Text(Messages.recoveryKeyPrompt)
+                    .textStyle(.secret)
+                    .foregroundStyle(palette.textTertiary)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
+        }
+    }
+    #else
+    @FocusState private var editing: Bool
+
+    private var input: some View {
+        TextField("", text: $text, prompt: Text(Messages.recoveryKeyPrompt), axis: .vertical)
+            .lineLimit(3...)
+            .textStyle(.secret)
+            .textFieldStyle(.plain)
+            .labelsHidden()
+            .accessibilityLabel("Recovery Key")
+            .accessibilityHint("\(Messages.recoveryKeyHint) \(spokenCount)")
+            .accessibilityIdentifier("recovery-key-field")
+            .autocorrectionDisabled()
+            .writingToolsBehavior(.disabled)
+            .focused($editing)
+            .onChange(of: focused) { editing = focused }
+            .onChange(of: editing) {
+                focused = editing
+                if !editing, count <= RecoveryKeyText.length { text = RecoveryKeyText.grouped(text) }
+            }
+            .onSubmit(submit)
+            .onChange(of: text) { old, new in
+                guard !RecoveryKeyText.correcting(old, to: new) else { return }
+                text = RecoveryKeyText.grouped(new)
+            }
+    }
+    #endif
 }

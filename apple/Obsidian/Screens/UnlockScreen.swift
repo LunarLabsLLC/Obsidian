@@ -6,11 +6,8 @@ struct UnlockScreen: View {
     @Environment(\.dynamicTypeSize) private var typeSize
     @State private var password = ""
     @State private var recoveryKey = ""
-    @FocusState private var focus: Field?
-
-    private enum Field {
-        case password, recoveryKey
-    }
+    @State private var keyFocused = false
+    @FocusState private var passwordFocused: Bool
 
     private var inlineError: String? {
         model.fieldFailure ?? (model.enteringKey ? nil : model.failure)
@@ -40,10 +37,18 @@ struct UnlockScreen: View {
             .onChange(of: inlineError) { _, error in
                 guard error != nil else { return }
                 if typeSize.isAccessibilitySize {
-                    focus = nil
+                    keyFocused = false
+                    passwordFocused = false
                 } else if model.fieldFailure != nil {
-                    focus = model.enteringKey ? .recoveryKey : .password
+                    keyFocused = model.enteringKey
+                    passwordFocused = !model.enteringKey
                 }
+                scroll.scrollTo("inline-error", anchor: .bottom)
+            }
+            .onScrollGeometryChange(for: CGFloat.self) { geometry in
+                geometry.contentInsets.bottom
+            } action: { _, _ in
+                guard inlineError != nil else { return }
                 scroll.scrollTo("inline-error", anchor: .bottom)
             }
         }
@@ -67,7 +72,7 @@ struct UnlockScreen: View {
             SecretField(label: "Master password", text: $password, invalid: model.fieldFailure != nil) {
                 unlock()
             }
-            .focused($focus, equals: .password)
+            .focused($passwordFocused)
             errorLine
         }
 
@@ -85,10 +90,9 @@ struct UnlockScreen: View {
         )
 
         VStack(alignment: .leading, spacing: Space.x4) {
-            RecoveryKeyField(text: $recoveryKey, invalid: model.fieldFailure != nil) {
+            RecoveryKeyField(text: $recoveryKey, focused: $keyFocused, invalid: model.fieldFailure != nil) {
                 unlockWithKey()
             }
-            .focused($focus, equals: .recoveryKey)
             .disabled(model.busy)
             .onChange(of: recoveryKey) {
                 model.fieldFailure = nil
@@ -153,7 +157,7 @@ struct UnlockScreen: View {
 
         Button("Use master password") {
             model.useRecoveryKey(false)
-            focus = .password
+            passwordFocused = true
         }
         .buttonStyle(TextButtonStyle())
         .keyboardShortcut(.cancelAction)

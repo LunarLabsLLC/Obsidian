@@ -23,6 +23,20 @@ enum RecoveryKeyText {
             .joined(separator: separator)
     }
 
+    static func replacing(
+        _ range: NSRange,
+        of text: String,
+        with replacement: String
+    ) -> (text: String, caret: Int) {
+        let text = text as NSString
+        var before = symbols(text.substring(to: range.location))
+        let after = symbols(text.substring(from: range.upperBound))
+        if replacement.isEmpty, symbols(text.substring(with: range)).isEmpty { before = String(before.dropLast()) }
+        before += symbols(replacement).prefix(max(0, length - before.count - after.count))
+        let count = before.count
+        return (grouped(before + after), count + max(0, count - 1) / group * separator.count)
+    }
+
     static func correcting(_ old: String, to new: String) -> Bool {
         abs(new.count - old.count) == 1 && new.last == old.last && !new.hasPrefix(old) && !old.hasPrefix(new)
     }
