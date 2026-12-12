@@ -5006,6 +5006,30 @@ fn run_leaves_an_env_items_own_values_alone() {
 }
 
 #[test]
+fn run_hands_a_value_that_spans_lines_to_the_child_unchanged() {
+    let home = with_demo();
+    let key = "-----BEGIN PRIVATE KEY-----\nMC4CAQAw\n\n-----END PRIVATE KEY-----\n";
+    let contents = format!("KEY='{key}'\nAFTER=kept\n");
+    let file = home.root.join("spans.env");
+    std::fs::write(&file, &contents).unwrap();
+    env_item(&home, "canary-spans-item-6c2f", &contents);
+    for source in [
+        ["--env-file", file.to_str().unwrap()],
+        ["--item", "obsidian://personal/canary-spans-item-6c2f"],
+    ] {
+        let mut args = vec!["--password-stdin", "run"];
+        args.extend(source);
+        args.extend(["--", "sh", "-c", r#"printf '%s|%s' "$KEY" "$AFTER""#]);
+        let output = home.run_in(&home.root, &args, &format!("{PASSWORD}\n"), &[]);
+        assert!(output.status.success(), "{}", shown(&output));
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout),
+            format!("{key}|kept")
+        );
+    }
+}
+
+#[test]
 fn an_env_file_beats_the_inherited_environment() {
     let home = with_demo();
     let file = home.root.join("wins.env");
