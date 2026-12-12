@@ -215,6 +215,15 @@ fn summaries(store: &VaultStore, ids: &[(VaultId, ItemId)]) -> Result<Reply, Cli
     Ok(Reply::new(text, Value::Array(rows)))
 }
 
+pub fn field_value(field: &Field) -> Option<String> {
+    field.as_text().map(str::to_owned).or_else(|| {
+        field
+            .as_bool()
+            .map(|value| value.to_string())
+            .or_else(|| field.reference_id().map(|id| hex(id.0)))
+    })
+}
+
 fn show(store: &VaultStore, vault: VaultId, id: ItemId, record: &Record, reveal: bool) -> Reply {
     let item = record.item();
     let vault_name = store
@@ -235,12 +244,7 @@ fn show(store: &VaultStore, vault: VaultId, id: ItemId, record: &Record, reveal:
     let mut fields = Vec::new();
     for field in item.fields() {
         let concealed = field.kind().is_concealed();
-        let value = field.as_text().map(str::to_owned).or_else(|| {
-            field
-                .as_bool()
-                .map(|value| value.to_string())
-                .or_else(|| field.reference_id().map(|id| hex(id.0)))
-        });
+        let value = field_value(field);
         let shown = match (&value, concealed && !reveal) {
             (_, true) => MASK.to_owned(),
             (Some(value), false) => value.clone(),
