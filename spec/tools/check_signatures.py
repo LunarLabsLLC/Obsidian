@@ -1,18 +1,25 @@
+import base64
 import hashlib
 import hmac
 import importlib.util
 import json
+import re
 import sys
 import unicodedata
 from pathlib import Path
 
 from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
 from cryptography.hazmat.primitives.asymmetric.mlkem import MLKEM768PrivateKey, MLKEM768PublicKey
 from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey, X25519PublicKey
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms
 from cryptography.hazmat.primitives.ciphers.aead import ChaCha20Poly1305
 from cryptography.hazmat.primitives.kdf.argon2 import Argon2id
+from fido2.cose import ES256
+from fido2.rpid import verify_rp_id
+from fido2.server import Fido2Server
+from fido2.webauthn import AuthenticatorData, PublicKeyCredentialRpEntity
 
 TOOLS = Path(__file__).resolve().parent
 VECTORS = TOOLS.parent / "vectors" / "vault"
@@ -325,7 +332,6 @@ SYNC_VECTORS = TOOLS.parent / "vectors" / "sync"
 
 
 def b64url_decode(part):
-    import base64
     padded = part + "=" * ((4 - len(part) % 4) % 4)
     return base64.urlsafe_b64decode(padded.encode("ascii"))
 
@@ -671,6 +677,92 @@ def check_attachment_stream():
                    {**decode(aad), "chunks": chunks + 1})) is None)
 
 
+def b64url_encode(data):
+    return base64.urlsafe_b64encode(data).rstrip(b"=").decode()
+
+
+def refuses(call, *arguments):
+    try:
+        call(*arguments)
+        return False
+    except ValueError:
+        return True
+
+
+def check_passkeys():
+    vectors = json.loads((VECTORS.parent / "passkey" / "webauthn.json").read_text())
+    unhex = lambda name: bytes.fromhex(vectors[name])
+    credential_id, handle = unhex("credential_id_hex"), unhex("user_handle_hex")
+    challenges = {"webauthn.create": unhex("create_challenge_hex"), "webauthn.get": unhex("get_challenge_hex")}
+    android = "android:apk-key-hash:" + b64url_encode(unhex("android_certificate_sha256_hex"))
+    private = ec.derive_private_key(int.from_bytes(unhex("private_key_scalar_hex"), "big"), ec.SECP256R1())
+    public_der = private.public_key().public_bytes(
+        serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo)
+    for case in vectors["ceremonies"]:
+        name, verified = f"passkey {case['name']}", case["user_verified"]
+        registration, assertion = case["registration"], case["assertion"]
+        origin = android if "android" in name else "https://login.example.com:8443"
+        for kind, text in (("webauthn.create", registration["client_data_json"]),
+                           ("webauthn.get", assertion["client_data_json"])):
+            expected = {"type": kind, "challenge": b64url_encode(challenges[kind]), "origin": origin,
+                        "crossOrigin": "cross-origin" in name}
+            if expected["crossOrigin"]:
+                expected["topOrigin"] = "https://shop.example.net"
+            expect(f"{name}: {kind} client data", text == json.dumps(expected, separators=(",", ":")))
+        server = Fido2Server(PublicKeyCredentialRpEntity(id=vectors["rp_id"], name="Example"),
+                             verify_origin=lambda seen, origin=origin: seen == origin)
+        required = "required" if verified else "discouraged"
+        _, create_state = server.register_begin({"id": handle, "name": "mara"}, user_verification=required,
+                                                challenge=challenges["webauthn.create"])
+        attestation = bytes.fromhex(registration["attestation_object_hex"])
+        registered = server.register_complete(create_state, {
+            "id": b64url_encode(credential_id), "rawId": b64url_encode(credential_id), "type": "public-key",
+            "response": {"clientDataJSON": b64url_encode(registration["client_data_json"].encode()),
+                         "attestationObject": b64url_encode(attestation)}})
+        credential = registered.credential_data
+        flags = AuthenticatorData.FLAG
+        person = flags.UP | (flags.UV if verified else 0)
+        expect(f"{name}: attestation is none", b"\x63fmt\x64none\x67attStmt\xa0" in attestation)
+        expect(f"{name}: registration flags", registered.flags == person | flags.BE | flags.AT)
+        expect(f"{name}: registration authenticator data",
+               bytes(registered).hex() == registration["authenticator_data_hex"])
+        expect(f"{name}: AAGUID", bytes(credential.aaguid).hex() == vectors["aaguid_hex"])
+        expect(f"{name}: credential id", credential.credential_id == credential_id)
+        expect(f"{name}: public key", credential.public_key == ES256.from_cryptography_key(private.public_key())
+               and registration["public_key_der_hex"] == public_der.hex())
+        stored = {field["name"]: field["value"] for field in decode(bytes.fromhex(case["item_hex"]))["fields"]}
+        key = serialization.load_der_private_key(b64url_decode(stored.pop("private-key")), None)
+        expect(f"{name}: stored private key", key.private_numbers() == private.private_numbers())
+        expect(f"{name}: stored fields", stored == {
+            "relying-party": vectors["rp_id"], "username": "mara@example.com",
+            "user-handle": b64url_encode(handle), "credential-id": b64url_encode(credential_id)})
+        _, get_state = server.authenticate_begin([credential], user_verification=required,
+                                                 challenge=challenges["webauthn.get"])
+        data, signature = (bytes.fromhex(assertion[part]) for part in ("authenticator_data_hex", "signature_hex"))
+
+        def authenticate(state, signed):
+            server.authenticate_complete(state, [credential], {
+                "id": b64url_encode(credential_id), "rawId": b64url_encode(credential_id), "type": "public-key",
+                "response": {"clientDataJSON": b64url_encode(assertion["client_data_json"].encode()),
+                             "authenticatorData": b64url_encode(signed), "signature": b64url_encode(signature)}})
+
+        authenticate(get_state, data)
+        opened = AuthenticatorData(data)
+        expect(f"{name}: assertion flags",
+               opened.flags == person | flags.BE | (flags.BS if case["backed_up"] else 0))
+        expect(f"{name}: no counter", registered.counter == 0 and opened.counter == 0)
+        expect(f"{name}: changed flags refused",
+               refuses(authenticate, get_state, data[:32] + bytes([data[32] ^ 0x10]) + data[33:]))
+        expect(f"{name}: another challenge refused", refuses(authenticate, create_state, data))
+    compared = 0
+    for case in vectors["origins"]:
+        origin, rp_id = case["origin"], case["rp_id"]
+        if case["registrable_domain"] and rp_id.islower() and re.fullmatch(r"https://[a-z.-]+[a-z](:[1-9]\d*)?", origin):
+            compared += 1
+            expect(f"passkey origin {origin} for {rp_id}", verify_rp_id(rp_id, origin) == case["allowed"])
+    expect("passkey origins compared", compared == 10)
+
+
 def chunk_parts(manifest, index, count):
     fields = decode(manifest)
     key = subkey(fields["key"], b"obsidian/v1/attachment")
@@ -774,8 +866,9 @@ check_attachment_stream()
 check_backup_chunked()
 check_export_chunked()
 check_share_links()
+check_passkeys()
 for failure in failures:
     print(f"mismatch: {failure}", file=sys.stderr)
 if failures:
     sys.exit(1)
-print("X-Wing, HPKE and ML-KEM-768 seals and key generation, vault, sync, keys and export signatures, public keys, Argon2id keys, HPKE and XChaCha20-Poly1305 blobs, attachment streams, share links, chunked backups and exports and Ed25519 edge cases verify independently")
+print("X-Wing, HPKE and ML-KEM-768 seals and key generation, vault, sync, keys and export signatures, public keys, Argon2id keys, HPKE and XChaCha20-Poly1305 blobs, attachment streams, share links, chunked backups and exports, passkey registrations and assertions and Ed25519 edge cases verify independently")
