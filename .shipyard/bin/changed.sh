@@ -6,6 +6,7 @@ case "$1" in
   wasm) pattern='^(\.cargo/config\.toml$|core/|Cargo\.(toml|lock)$|rust-toolchain\.toml$)' ;;
   extension) pattern='^(\.cargo/config\.toml$|extension/|core/|design/|assets/brand/|Cargo\.lock$|rust-toolchain\.toml$)' ;;
   image) pattern='^(\.cargo/config\.toml$|core/crates/|server/|deploy/docker/|cli/Cargo\.toml$|Cargo\.(toml|lock)$|trivy\.yaml$|\.trivyignore\.yaml$)' ;;
+  android) pattern='^(\.cargo/config\.toml$|android/|core/crates/|design/(tokens|icons|prototypes/shared)/|assets/brand/platform/android/|Cargo\.(toml|lock)$|rust-toolchain\.toml$)' ;;
   desktop) pattern='^(\.cargo/config\.toml$|desktop/|core/crates/|cli/|design/(tokens|icons|prototypes/shared)/|rust-toolchain\.toml$|deny\.toml$)' ;;
   *) echo "unknown area: $1" >&2; exit 2 ;;
 esac

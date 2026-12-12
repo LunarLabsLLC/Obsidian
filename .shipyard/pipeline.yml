@@ -128,6 +128,23 @@ jobs:
       - name: desktop frontend, playwright e2e and tauri command layer
         run: .shipyard/bin/container.sh desktop RUST_IMAGE .shipyard/jobs/desktop.sh
 
+  android:
+    timeout_minutes: 60
+    runner:
+      os: linux
+      labels:
+        - linux
+    env:
+      CONTAINER_CACHES: "registry:/usr/local/cargo/registry target:/w/target gradle:/root/.gradle"
+      CONTAINER_TIMEOUT: "55m"
+      CONTAINER_WEIGHT: "256"
+    steps:
+      - uses: shipyard/checkout@v1
+        with:
+          fetch-depth: 0
+      - name: android app and test apks and jvm unit tests
+        run: .shipyard/bin/container.sh android RUST_IMAGE .shipyard/jobs/android.sh
+
   scan:
     timeout_minutes: 20
     runner:
@@ -213,6 +230,7 @@ jobs:
       - extension
       - image
       - desktop
+      - android
       - scan
     runner:
       os: linux
