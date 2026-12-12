@@ -706,6 +706,84 @@ fn password_stdin_reads_the_same_lines_with_and_without_the_agent() {
 }
 
 #[test]
+fn notes_and_custom_values_come_from_stdin_with_and_without_the_agent() {
+    const PIN: &str = "canary-pin-6c2d";
+    const NOTE: &str = "canary-note-1\n\ncanary-note-3";
+    let home = Home::new();
+    home.init();
+    for agent in [false, true] {
+        if agent {
+            home.with_password(&["unlock", "--timeout", "60"], "");
+        }
+        let added = home.json(
+            &[
+                "--password-stdin",
+                "item",
+                "add",
+                "--title",
+                TITLE,
+                "--note",
+                "--field",
+                "pin",
+                "--field",
+                "since:date=2026-12-01",
+                "--field",
+                "branch:text",
+                "--password",
+            ],
+            &format!("{PASSWORD}\n{ITEM_PASSWORD}\n{PIN}\nHarbour Street\n{NOTE}\n"),
+        );
+        let id = added["id"].as_str().unwrap();
+        let shown = home.json(
+            &["--password-stdin", "item", "get", id, "--reveal"],
+            &format!("{PASSWORD}\n"),
+        );
+        let fields: Vec<_> = shown["fields"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|field| {
+                (
+                    field["name"].as_str().unwrap(),
+                    field["value"].as_str().unwrap(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            fields,
+            [
+                ("password", ITEM_PASSWORD),
+                ("note", NOTE),
+                ("pin", PIN),
+                ("since", "2026-12-01"),
+                ("branch", "Harbour Street"),
+            ],
+            "agent {agent}"
+        );
+    }
+}
+
+#[test]
+fn stdin_values_that_would_be_cut_or_empty_are_refused() {
+    let home = Home::new();
+    home.init();
+    let refused = |fields: &[&str], stdin: &str| {
+        let mut args = vec!["--password-stdin", "item", "add", "--title", TITLE];
+        args.extend(fields);
+        let output = home.run(&args, &format!("{PASSWORD}\n{stdin}"));
+        assert!(!output.status.success(), "{fields:?}");
+        String::from_utf8(output.stderr).unwrap()
+    };
+    let two = refused(&["--field", "memo:multiline", "--note"], "one\ntwo\n");
+    assert!(two.contains("one note or multiline field"), "{two}");
+    let empty = refused(&["--field", "pin"], "\n");
+    assert!(empty.contains("no value given for pin"), "{empty}");
+    let unknown = refused(&["--field", "pin:secret"], "value\n");
+    assert!(unknown.contains("--field takes NAME"), "{unknown}");
+    assert!(home.with_password(&["--json", "item", "list"], "").trim() == "[]");
+}
+
+#[test]
 fn an_idle_agent_locks_itself() {
     let home = Home::new();
     home.init();
@@ -760,8 +838,41 @@ impl Server {
         self.dir.with_extension("panic")
     }
 
+    fn binary() -> PathBuf {
+        Path::new(env!("CARGO_BIN_EXE_obsidian")).with_file_name("obsidian-server")
+    }
+
+    fn address(&self) -> &str {
+        self.url.strip_prefix("http://").unwrap()
+    }
+
+    fn healthy(&self) -> bool {
+        Command::new(Self::binary())
+            .arg("healthcheck")
+            .env_clear()
+            .env("OBSIDIAN_PUBLIC_URL", &self.url)
+            .env("OBSIDIAN_LISTEN", self.address())
+            .stderr(Stdio::null())
+            .status()
+            .unwrap()
+            .success()
+    }
+
     fn launch(database_url: Option<String>, traced: bool, env: &[(&str, String)]) -> Self {
-        let binary = Path::new(env!("CARGO_BIN_EXE_obsidian")).with_file_name("obsidian-server");
+        let free = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap();
+        Self::launch_on(&free.to_string(), database_url, traced, env)
+    }
+
+    fn launch_on(
+        address: &str,
+        database_url: Option<String>,
+        traced: bool,
+        env: &[(&str, String)],
+    ) -> Self {
+        let binary = Self::binary();
         assert!(
             binary.exists(),
             "{} is missing; run `cargo build -p obsidian-server` or `cargo test --workspace`",
@@ -769,23 +880,18 @@ impl Server {
         );
         let dir = Home::new().root.clone();
         std::fs::create_dir_all(&dir).unwrap();
-        let port = std::net::TcpListener::bind("127.0.0.1:0")
-            .unwrap()
-            .local_addr()
-            .unwrap()
-            .port();
-        let url = format!("http://127.0.0.1:{port}");
+        let url = format!("http://{address}");
         let mut command = Command::new(binary);
         command
             .env_clear()
             .env("OBSIDIAN_PUBLIC_URL", &url)
-            .env("OBSIDIAN_LISTEN", format!("127.0.0.1:{port}"))
+            .env("OBSIDIAN_LISTEN", address)
             .env("OBSIDIAN_DATA_DIR", &dir)
             .env("OBSIDIAN_SIGNUP_MODE", "open")
             .env("OBSIDIAN_TEST_CLOCK_FILE", dir.join("clock"))
             .envs(env.iter().map(|(name, value)| (name, value)));
+        let log = std::fs::File::create(dir.with_extension("log")).unwrap();
         if traced {
-            let log = std::fs::File::create(dir.with_extension("log")).unwrap();
             command
                 .env("OBSIDIAN_LOG_LEVEL", "trace")
                 .env("RUST_LOG", "trace")
@@ -795,53 +901,43 @@ impl Server {
                 .stderr(log);
         } else {
             command
-                .env("OBSIDIAN_LOG_LEVEL", "warn")
-                .stdout(Stdio::null())
+                .env("OBSIDIAN_LOG_LEVEL", "info")
+                .stdout(log)
                 .stderr(Stdio::inherit());
         }
         if let Some(database_url) = &database_url {
             command.env("OBSIDIAN_DATABASE_URL", database_url);
         }
-        let program = command.get_program().to_owned();
-        let envs: Vec<_> = command
-            .get_envs()
-            .filter_map(|(key, value)| Some((key.to_owned(), value?.to_owned())))
-            .collect();
-        let healthy = || {
-            Command::new(&program)
-                .arg("healthcheck")
-                .env_clear()
-                .envs(envs.iter().cloned())
-                .stderr(Stdio::null())
-                .status()
-                .unwrap()
-                .success()
+        let child = command.spawn().unwrap();
+        let email = format!(
+            "demo-{}@example.com",
+            data_encoding::HEXLOWER.encode(&obsidian_crypto::random_bytes::<4>().unwrap())
+        );
+        let mut server = Self {
+            child,
+            dir,
+            url,
+            email,
+            database_url,
         };
-        assert!(!healthy());
-        let mut child = command.spawn().unwrap();
         let started = std::time::Instant::now();
-        while !healthy() {
-            assert!(
-                child.try_wait().unwrap().is_none(),
-                "obsidian-server exited"
-            );
+        loop {
+            let exited = server.child.try_wait().unwrap().is_some();
+            let log = std::fs::read_to_string(server.log()).unwrap();
+            if log.contains("obsidian-server ready") && server.healthy() {
+                break;
+            }
+            if exited && log.contains("Address already in use") {
+                return Self::launch(server.database_url.take(), traced, env);
+            }
+            assert!(!exited, "obsidian-server exited: {log}");
             assert!(
                 started.elapsed().as_secs() < 30,
                 "obsidian-server did not start"
             );
             std::thread::sleep(std::time::Duration::from_millis(50));
         }
-        let email = format!(
-            "demo-{}@example.com",
-            data_encoding::HEXLOWER.encode(&obsidian_crypto::random_bytes::<4>().unwrap())
-        );
-        Self {
-            child,
-            dir,
-            url,
-            email,
-            database_url,
-        }
+        server
     }
 }
 
@@ -853,6 +949,23 @@ impl Drop for Server {
         let _ = std::fs::remove_file(self.log());
         let _ = std::fs::remove_file(self.panic_trigger());
     }
+}
+
+#[test]
+fn a_server_whose_port_is_taken_moves_to_its_own() {
+    let mut first = Server::start(None);
+    let second = Server::launch_on(first.address(), None, false, &[]);
+    assert_ne!(second.url, first.url);
+    first.child.kill().unwrap();
+    first.child.wait().unwrap();
+    assert!(!first.healthy());
+    assert!(second.healthy());
+}
+
+#[test]
+#[should_panic(expected = "obsidian-server exited")]
+fn a_server_that_exits_for_another_reason_fails_the_launch() {
+    Server::launch(None, false, &[("OBSIDIAN_SIGNUP_MODE", "unknown".into())]);
 }
 
 fn titles(home: &Home) -> Vec<String> {

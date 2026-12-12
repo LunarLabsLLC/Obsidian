@@ -27,6 +27,7 @@ struct PrimaryButtonStyle: ButtonStyle {
         configuration.label
             .textStyle(.bodyLarge)
             .fontWeight(.medium)
+            .multilineTextAlignment(.center)
             .padding(.horizontal, Space.x16)
             .padding(.vertical, Space.x8)
             .frame(maxWidth: .infinity, minHeight: Size.touch)
@@ -62,6 +63,24 @@ struct QuietButtonStyle: ButtonStyle {
     }
 }
 
+struct TextButtonStyle: ButtonStyle {
+    @Environment(\.palette) private var palette
+    @Environment(\.isEnabled) private var isEnabled
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .textStyle(.body)
+            .fontWeight(.medium)
+            .multilineTextAlignment(.center)
+            .padding(.horizontal, Space.x16)
+            .padding(.vertical, Space.x8)
+            .frame(maxWidth: .infinity, minHeight: Size.touch)
+            .background(configuration.isPressed ? palette.selected : .clear, in: .rect(cornerRadius: Radius.md))
+            .foregroundStyle(isEnabled ? palette.textSecondary : palette.textDisabled)
+            .contentShape(.rect)
+    }
+}
+
 struct IconButtonStyle: ButtonStyle {
     @Environment(\.palette) private var palette
 
@@ -92,6 +111,45 @@ struct ActionBar<Content: View>: View {
                 .fill(palette.borderSubtle)
                 .frame(height: 1)
         }
+    }
+}
+
+struct BusyLabel: View {
+    let text: String
+    let busyText: String
+    let busy: Bool
+
+    var body: some View {
+        if busy {
+            ProgressView()
+                .accessibilityLabel(busyText)
+                .task { await announce(busyText) }
+        } else {
+            Text(text)
+        }
+    }
+}
+
+struct FlowHeading: View {
+    let title: String
+    let text: String
+    var takesFocus = false
+    @AccessibilityFocusState private var focused: Bool
+    @Environment(\.palette) private var palette
+
+    var body: some View {
+        VStack(spacing: Space.x4) {
+            Text(title)
+                .textStyle(.display)
+                .foregroundStyle(palette.textPrimary)
+                .accessibilityAddTraits(.isHeader)
+                .accessibilityFocused($focused)
+            Text(text)
+                .textStyle(.body)
+                .foregroundStyle(palette.textSecondary)
+        }
+        .multilineTextAlignment(.center)
+        .onAppear { focused = takesFocus }
     }
 }
 
@@ -147,7 +205,25 @@ struct FieldLabel: View {
     }
 }
 
+struct FieldError: View {
+    let text: String
+    @Environment(\.palette) private var palette
+
+    var body: some View {
+        Text(text)
+            .textStyle(.bodySmall)
+            .foregroundStyle(palette.danger)
+            .task(id: text) { await announce(text) }
+    }
+}
+
+func announce(_ text: String) async {
+    try? await Task.sleep(for: .milliseconds(120))
+    AccessibilityNotification.Announcement(text).post()
+}
+
 struct InputBox<Content: View>: View {
+    var invalid = false
     @ViewBuilder var content: Content
     @Environment(\.palette) private var palette
 
@@ -162,7 +238,7 @@ struct InputBox<Content: View>: View {
         .background(palette.inset, in: .rect(cornerRadius: Radius.md))
         .overlay {
             RoundedRectangle(cornerRadius: Radius.md)
-                .stroke(palette.borderStrong, lineWidth: 1)
+                .stroke(invalid ? palette.danger : palette.borderStrong, lineWidth: 1)
         }
     }
 }
@@ -170,13 +246,14 @@ struct InputBox<Content: View>: View {
 struct SecretField: View {
     let label: String
     @Binding var text: String
+    var invalid = false
     var submit: (() -> Void)?
     @State private var revealed = false
     @Environment(\.palette) private var palette
     @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
-        InputBox {
+        InputBox(invalid: invalid) {
             Group {
                 if revealed {
                     TextField("", text: $text)
@@ -387,8 +464,7 @@ struct Banner: View {
         .accessibilityAddTraits(failure ? .isHeader : [])
         .task(id: text) {
             guard failure else { return }
-            try? await Task.sleep(for: .milliseconds(120))
-            AccessibilityNotification.Announcement(text).post()
+            await announce(text)
         }
     }
 }
@@ -428,10 +504,7 @@ struct Toast: View {
         .shadow(color: .black.opacity(0.24), radius: 12, y: 6)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("toast")
-        .task {
-            try? await Task.sleep(for: .milliseconds(120))
-            AccessibilityNotification.Announcement(text).post()
-        }
+        .task { await announce(text) }
     }
 }
 
