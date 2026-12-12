@@ -89,9 +89,17 @@ The `tls` profile adds Caddy, which gets and renews a certificate for your domai
 
 3. `docker compose up -d`
 
-`OBSIDIAN_TRUSTED_PROXIES` names the address Caddy has on the Compose network (fixed in `compose.yaml`), so the server takes the client address from Caddy's `X-Forwarded-For` header for rate limits. Leave it at `none` when no proxy sits in front. Settle on the final `OBSIDIAN_PUBLIC_URL` before you link the devices you keep.
+`OBSIDIAN_TRUSTED_PROXIES` names the address Caddy has on the Compose network (fixed in `compose.yaml`), so the server takes the client address from Caddy's `X-Forwarded-For` header for rate limits. The Compose network carries IPv6 too, so a client that uses your `AAAA` record also keeps its own address. Leave `OBSIDIAN_TRUSTED_PROXIES` at `none` when no proxy sits in front. Settle on the final `OBSIDIAN_PUBLIC_URL` before you link the devices you keep.
 
-To use a reverse proxy you already run instead, leave `COMPOSE_PROFILES` empty, forward your HTTPS site to `127.0.0.1:${OBSIDIAN_PORT}` and set `OBSIDIAN_TRUSTED_PROXIES` to the address the proxy connects from. If the proxy keeps idle connections to the server open, set it to close them after less than 30 seconds, because the server closes them then.
+To use a reverse proxy you already run on the host instead, leave `COMPOSE_PROFILES` empty, forward your HTTPS site to `127.0.0.1:${OBSIDIAN_PORT}` and set this in `.env`:
+
+```sh
+OBSIDIAN_TRUSTED_PROXIES=172.30.90.1
+```
+
+That is the gateway of the Compose network. Docker passes connections to the published port on from there, so the server never sees the proxy as `127.0.0.1`. With `none` or `127.0.0.1`, everyone behind the proxy shares one rate limit and one connection limit, and one person can lock out the rest. The server logs a warning the first time a proxy that is not listed forwards a request to it.
+
+The proxy has to add the address of the client to `X-Forwarded-For`, or set the header to it. Otherwise clients can choose the address the server sees. In nginx that is `proxy_set_header X-Forwarded-For $remote_addr;`. If the proxy keeps idle connections to the server open, set it to close them after less than 30 seconds, because the server closes them then.
 
 The server keeps at most 256 open connections from one IPv4 address or IPv6 `/64` network, and 1024 from one IPv6 `/48` network. It does not apply this limit to an address in `OBSIDIAN_TRUSTED_PROXIES`, because then everyone behind the proxy would count as one user. A proxy that is not listed there does count as one address, so list it.
 

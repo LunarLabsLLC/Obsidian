@@ -27,4 +27,5 @@ if [ "$healthy" != 1 ]; then
   exit 1
 fi
 docker rm -f "$CI_ID-health" >/dev/null
+deploy/docker/tests/client-addresses.sh "$tag" "$CI_ID" "${label_args[@]}"
 trivy image --config trivy.yaml "$tag"
