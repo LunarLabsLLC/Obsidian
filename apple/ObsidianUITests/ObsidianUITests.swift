@@ -58,7 +58,7 @@ final class ObsidianUITests: XCTestCase {
     private func write(_ text: String, into field: XCUIElement, named label: String) {
         XCTAssertTrue(field.waitForExistence(timeout: 10), "no field \(label)")
         for attempt in 0..<3 {
-            if !field.isHittable { app.swipeUp() }
+            if !field.isHittable || attempt > 0 { app.swipeUp() }
             field.tap()
             if field.value(forKey: "hasKeyboardFocus") as? Bool == true { break }
             XCTAssertNotEqual(attempt, 2, "\(label) never took keyboard focus")
@@ -73,7 +73,8 @@ final class ObsidianUITests: XCTestCase {
         XCTAssertTrue(app.buttons["lock"].firstMatch.waitForExistence(timeout: 10), "did not return to the vault list")
     }
 
-    private func createVault(biometrics: Bool) {
+    @discardableResult
+    private func createVault(biometrics: Bool) -> String {
         app.launchArguments = ["-obsidian-reset"]
         app.launch()
         tap("create-vault")
@@ -84,8 +85,45 @@ final class ObsidianUITests: XCTestCase {
             toggle.tap()
         }
         tap("create")
-        confirmRecoveryKey()
+        let key = confirmRecoveryKey()
         XCTAssertTrue(app.buttons["new-login"].waitForExistence(timeout: 20), "vault list did not open")
+        return key
+    }
+
+    private var keyField: XCUIElement {
+        app.descendants(matching: .any)["recovery-key-field"].firstMatch
+    }
+
+    private func eraseKey() {
+        if keyField.value(forKey: "hasKeyboardFocus") as? Bool != true {
+            app.swipeDown()
+            keyField.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.1)).tap()
+        }
+        keyField.typeKey("a", modifierFlags: .command)
+        keyField.typeText(XCUIKeyboardKey.delete.rawValue)
+        XCTAssertEqual(symbols(keyField.value as? String ?? ""), "", "the key was not erased")
+    }
+
+    private func symbols(_ key: String) -> String {
+        key.filter { $0.isLetter || $0.isNumber }
+    }
+
+    private func altered(_ key: String, at offset: Int) -> String {
+        var symbols = Array(symbols(key))
+        symbols[offset] = symbols[offset] == "7" ? "8" : "7"
+        return String(symbols)
+    }
+
+    private func assertReadable(_ text: String, above button: String) {
+        let error = app.staticTexts["unlock-error"].firstMatch
+        XCTAssertTrue(error.waitForExistence(timeout: 30), "no unlock error")
+        XCTAssertTrue(error.label.contains(text), "wrong error: \(error.label)")
+        Thread.sleep(forTimeInterval: 0.8)
+        XCTAssertLessThanOrEqual(
+            error.frame.maxY,
+            app.buttons[button].firstMatch.frame.minY,
+            "the action bar covers the error"
+        )
     }
 
     @discardableResult
@@ -222,6 +260,90 @@ final class ObsidianUITests: XCTestCase {
         #endif
     }
 
+    func testTheRecoveryKeyOpensTheVaultAndSetsANewPassword() {
+        let key = createVault(biometrics: false)
+        app.buttons["lock"].firstMatch.tap()
+        tap("use-recovery-key")
+        XCTAssertFalse(app.secureTextFields["Master password"].exists)
+        write("abcd", into: keyField, named: "Recovery Key")
+        tap("use-password")
+        let passwordField = app.secureTextFields["Master password"].firstMatch
+        XCTAssertTrue(passwordField.waitForExistence(timeout: 10))
+        XCTAssertEqual(passwordField.value(forKey: "hasKeyboardFocus") as? Bool, true, "no focus on the way back")
+        tap("use-recovery-key")
+        XCTAssertEqual(keyField.value as? String, "ABCD", "going back dropped the typed key")
+
+        let erase = XCUIKeyboardKey.delete.rawValue
+        write(String(repeating: erase, count: 4), into: keyField, named: "Recovery Key")
+        XCTAssertEqual(symbols(keyField.value as? String ?? ""), "", "a tap below the key put the caret before it")
+        keyField.typeText(altered(key, at: 52).lowercased())
+        tap("unlock-key")
+        assertReadable("mistyped character", above: "unlock-key")
+
+        for _ in 0..<3 { keyField.typeKey(.leftArrow, modifierFlags: []) }
+        keyField.typeText(erase)
+        keyField.typeText(String(Array(symbols(key))[52]))
+        XCTAssertEqual(symbols(keyField.value as? String ?? ""), symbols(key), "the caret moved while correcting")
+        tap("unlock-key")
+
+        type("another long password", intoSecure: "New master password")
+        type("another long password", intoSecure: "Repeat new master password")
+        tap("set-password")
+        XCTAssertTrue(app.buttons["new-login"].waitForExistence(timeout: 60), "the vault did not open")
+
+        app.buttons["lock"].firstMatch.tap()
+        type(password, intoSecure: "Master password")
+        tap("unlock")
+        assertReadable("use your Recovery Key", above: "unlock")
+        app.terminate()
+        app.launchArguments = []
+        app.launch()
+        type("another long password", intoSecure: "Master password")
+        tap("unlock")
+        XCTAssertTrue(app.buttons["new-login"].waitForExistence(timeout: 60), "the new password was refused")
+    }
+
+    func testBackgroundingClearsATypedRecoveryKey() throws {
+        #if !os(iOS)
+        throw XCTSkip("scene backgrounding is driven by the iOS Simulator only")
+        #else
+        createVault(biometrics: false)
+        app.buttons["lock"].firstMatch.tap()
+        tap("use-recovery-key")
+        write("abcdefgh", into: keyField, named: "Recovery Key")
+        XCUIDevice.shared.press(.home)
+        app.activate()
+        XCTAssertTrue(app.buttons["unlock"].waitForExistence(timeout: 20), "the key screen outlived the foreground")
+        tap("use-recovery-key")
+        XCTAssertEqual(symbols(keyField.value as? String ?? "ABCD"), "", "the typed key outlived the foreground")
+        #endif
+    }
+
+    func testANewPasswordOnABiometricVaultAsksForFaceID() throws {
+        #if !os(iOS)
+        throw XCTSkip("the biometric flow is driven by the iOS Simulator only")
+        #else
+        let key = createVault(biometrics: true)
+        app.buttons["lock"].firstMatch.tap()
+        guard app.buttons["unlock-biometry"].waitForExistence(timeout: 10) else {
+            throw XCTSkip("this simulator did not enrol a biometric unlock key")
+        }
+        Tour(app: app, scheme: "light").shot("25-unlock-biometry")
+        tap("use-recovery-key")
+        write(symbols(key), into: keyField, named: "Recovery Key")
+        keyField.typeText("\n")
+        type("another long password", intoSecure: "New master password")
+        type("another long password", intoSecure: "Repeat new master password")
+        tap("set-password")
+        XCTAssertFalse(app.buttons["new-login"].waitForExistence(timeout: 3), "the password was saved unasked")
+        for _ in 0..<10 where !app.buttons["new-login"].exists {
+            matchFace()
+            _ = app.buttons["new-login"].waitForExistence(timeout: 2)
+        }
+        XCTAssertTrue(app.buttons["new-login"].exists, "the new password was not saved: \(diagnosis())")
+        #endif
+    }
+
     func testAToastStaysAboveTheEditor() {
         createVault(biometrics: false)
         addLogin(
@@ -355,6 +477,8 @@ final class ObsidianUITests: XCTestCase {
     func testScreenshotTour() {
         let appearance = ProcessInfo.processInfo.environment["OBSIDIAN_APPEARANCE"] ?? "light"
         let tour = Tour(app: app, scheme: appearance)
+        let foreignKey = createVault(biometrics: false)
+        app.terminate()
         app.launchArguments = ["-obsidian-appearance", appearance, "-obsidian-reset"]
         app.launch()
         tour.shot("01-welcome")
@@ -369,6 +493,7 @@ final class ObsidianUITests: XCTestCase {
         let key = app.descendants(matching: .any)["recovery-key"].firstMatch
         XCTAssertTrue(key.waitForExistence(timeout: 60))
         tour.shot("04-recovery-key")
+        let savedKey = key.label
         keyboardShot(
             tour,
             "04b-recovery-keyboard",
@@ -422,13 +547,43 @@ final class ObsidianUITests: XCTestCase {
         keyboardShot(tour, "11-unlock-keyboard", into: "Master password", keeping: "unlock")
         type("not the master password", intoSecure: "Master password")
         tap("unlock")
-        XCTAssertTrue(app.staticTexts["unlock-error"].waitForExistence(timeout: 30), "no unlock error")
+        assertReadable("use your Recovery Key", above: "unlock")
         tour.shot("12-unlock-error")
+
+        tap("use-recovery-key")
+        tour.shot("15-key-empty")
+        write(String(symbols(savedKey).prefix(22)), into: keyField, named: "Recovery Key")
+        tour.screen("16-key-partial")
+        keyField.typeText(String(symbols(savedKey).dropFirst(22)))
+        tour.screen("17-key-complete")
+        keyField.typeText(XCUIKeyboardKey.delete.rawValue)
+        keyField.typeText(String(altered(savedKey, at: 55).suffix(1)))
+        tap("unlock-key")
+        assertReadable("mistyped character", above: "unlock-key")
+        tour.screen("18-key-mistyped")
+        eraseKey()
+        keyField.typeText(symbols(foreignKey))
+        tap("unlock-key")
+        assertReadable("does not open this vault", above: "unlock-key")
+        tour.screen("19-key-foreign")
+        eraseKey()
+        keyField.typeText(symbols(savedKey))
+        tap("unlock-key")
+        XCTAssertTrue(app.buttons["set-password"].waitForExistence(timeout: 30), "the Recovery Key was refused")
+        tour.shot("20-new-password")
+        type("another pass", intoSecure: "New master password")
+        tour.shot("21-new-password-weak")
+        app.secureTextFields["New master password"].firstMatch.typeText(" of unrelated words")
+        type("another pass of unrelated words", intoSecure: "Repeat new master password")
+        tour.screen("22-new-password-ready")
+        tap("set-password")
+        XCTAssertTrue(app.buttons["new-login"].waitForExistence(timeout: 60))
+        tour.shot("23-password-changed")
 
         app.terminate()
         app.launch()
         XCTAssertTrue(app.buttons["unlock"].waitForExistence(timeout: 20))
-        type("short and a longer passphrase", intoSecure: "Master password")
+        type("another pass of unrelated words", intoSecure: "Master password")
         tap("unlock")
         XCTAssertTrue(app.buttons["new-login"].waitForExistence(timeout: 60))
         if app.buttons["item-Example Mail"].firstMatch.exists {

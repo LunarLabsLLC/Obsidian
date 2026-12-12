@@ -101,13 +101,16 @@ struct RootView: View {
                 RecoveryKeyScreen(recoveryKey: key)
             case .locked:
                 UnlockScreen()
+                    .id(model.generation)
+            case .newPassword:
+                NewPasswordScreen()
             case .open:
                 VaultScreen()
             }
         }
         .modifier(ToastLayer(active: model.editing == nil))
         .overlay {
-            if PrivacyCoverRule.covers(phase: model.phase, scene: scenePhase) {
+            if PrivacyCoverRule.covers(phase: model.phase, enteringKey: model.enteringKey, scene: scenePhase) {
                 PrivacyCover()
             }
         }

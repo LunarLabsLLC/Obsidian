@@ -1,4 +1,5 @@
 import Combine
+import CryptoKit
 import Foundation
 import ObsidianVault
 import SwiftUI
@@ -40,6 +41,7 @@ final class AppModel: ObservableObject {
         case creating
         case recoveryKey(String)
         case locked
+        case newPassword
         case open
     }
 
@@ -51,6 +53,8 @@ final class AppModel: ObservableObject {
     @Published var editing: LoginDraft?
     @Published var toast: ToastMessage?
     @Published var failure: String?
+    @Published var fieldFailure: String?
+    @Published var enteringKey = false
     @Published var busy = false
     @Published var revealed: [String: String] = [:]
     @Published var loaded = false
@@ -58,7 +62,8 @@ final class AppModel: ObservableObject {
     let session: any Vault
     let biometry: Biometry?
 
-    private var generation = 0
+    @Published private(set) var generation = 0
+    private(set) var recoveryKey: SymmetricKey?
     private var holder = -1
     private var authenticating = false
     private var offered = false
@@ -78,6 +83,10 @@ final class AppModel: ObservableObject {
 
     var biometricUnlockReady: Bool {
         biometry != nil && session.biometricUnlockReady
+    }
+
+    var recoveryUnlockReady: Bool {
+        session.recoveryUnlockReady
     }
 
     func createVault(password: String, withBiometrics: Bool) async {
@@ -108,7 +117,7 @@ final class AppModel: ObservableObject {
     }
 
     func unlock(password: String) async {
-        failure = nil
+        clearFailures()
         let era = generation
         await work(era) { [session] in
             try session.unlock(password: password)
@@ -116,7 +125,92 @@ final class AppModel: ObservableObject {
             guard let self else { return }
             claim(era)
             await opened(era)
+        } failed: { [weak self] error in
+            guard let self else { return }
+            if case ObsidianError.WrongCredential = error {
+                fieldFailure = Messages.wrongPassword(recoveryKey: recoveryUnlockReady)
+            } else {
+                failure = Messages.describe(error, biometry: biometry)
+            }
         }
+    }
+
+    func useRecoveryKey(_ entering: Bool) {
+        clearFailures()
+        enteringKey = entering
+    }
+
+    func unlock(recoveryKey typed: String) async {
+        guard !busy else { return }
+        clearFailures()
+        let key = SymmetricKey(data: Data(typed.utf8))
+        let era = generation
+        await work(era) { [session] in
+            try key.withUnsafeBytes { try session.unlock(recoveryKey: Data($0)) }
+        } then: { [weak self] _ in
+            guard let self else { return }
+            claim(era)
+            recoveryKey = key
+            enteringKey = false
+            phase = .newPassword
+        } failed: { [weak self] error in
+            switch error {
+            case ObsidianError.RecoveryKeyMistyped, ObsidianError.InvalidInput:
+                self?.fieldFailure = Messages.recoveryKeyMistyped
+            case ObsidianError.WrongCredential:
+                self?.fieldFailure = Messages.recoveryKeyOfAnotherVault
+            default:
+                self?.failure = Messages.recoveryUnlockFailed
+            }
+        }
+    }
+
+    func setMasterPassword(_ password: String) async {
+        guard phase == .newPassword, !busy, let recoveryKey else { return }
+        clearFailures()
+        busy = true
+        let era = generation
+        let deviceKey: DeviceKey?
+        do {
+            deviceKey = try await session.deviceKey(reason: "Save your new master password")
+        } catch {
+            guard era == generation else { return }
+            busy = false
+            failure = Messages.passwordNotChanged(error, biometry: biometry)
+            return
+        }
+        guard era == generation else {
+            release()
+            return
+        }
+        await work(era) { [session] in
+            try recoveryKey.withUnsafeBytes {
+                try session.setMasterPassword(password, recoveryKey: Data($0), deviceKey: deviceKey)
+            }
+        } then: { [weak self] _ in
+            await self?.leaveNewPassword()
+            guard let self, era == generation else { return }
+            show(Messages.passwordChanged)
+        } failed: { [weak self] error in
+            self?.failure = Messages.passwordNotChanged(error, biometry: self?.biometry)
+        }
+    }
+
+    func skipNewPassword() async {
+        guard phase == .newPassword, !busy else { return }
+        await leaveNewPassword()
+    }
+
+    private func leaveNewPassword() async {
+        recoveryKey = nil
+        clearFailures()
+        phase = .open
+        await refresh()
+    }
+
+    private func clearFailures() {
+        failure = nil
+        fieldFailure = nil
     }
 
     func offerBiometrics() async {
@@ -127,7 +221,7 @@ final class AppModel: ObservableObject {
 
     func unlockWithBiometrics() async {
         guard let biometry else { return }
-        failure = nil
+        clearFailures()
         let era = generation
         authenticating = true
         defer { authenticating = false }
@@ -178,7 +272,9 @@ final class AppModel: ObservableObject {
         editing = nil
         revealed = [:]
         loaded = false
-        failure = nil
+        recoveryKey = nil
+        enteringKey = false
+        clearFailures()
         toast = nil
         busy = false
         phase = session.exists ? .locked : .welcome
@@ -317,7 +413,8 @@ final class AppModel: ObservableObject {
     private func work<Value: Sendable>(
         _ era: Int,
         _ run: @escaping @Sendable () throws -> Value,
-        then finish: @escaping (Value) async -> Void
+        then finish: @escaping (Value) async -> Void,
+        failed: ((Error) -> Void)? = nil
     ) async {
         busy = true
         let biometry = biometry
@@ -331,6 +428,10 @@ final class AppModel: ObservableObject {
         case .success(let value):
             await finish(value)
         case .failure(let error):
+            if let failed {
+                failed(error)
+                return
+            }
             let text = Messages.describe(error, biometry: biometry)
             if phase == .open {
                 show(text, failure: true)

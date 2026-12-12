@@ -11,6 +11,10 @@ final class FakeVault: Vault, @unchecked Sendable {
     var rated: PasswordStrength = .veryStrong
     var during: (() -> Void)?
     var duringBiometrics: (() async -> Void)?
+    var duringDeviceKey: (() async -> Void)?
+    var deviceKeyError: DeviceKeyError?
+    var failure: ObsidianError?
+    var passwords: [String] = []
     var queries: [String] = []
 
     private let vault = "vault-1"
@@ -41,6 +45,7 @@ final class FakeVault: Vault, @unchecked Sendable {
     var exists: Bool { created }
     var isLocked: Bool { locked }
     var biometricUnlockReady: Bool { enrolled }
+    var recoveryUnlockReady: Bool { created }
 
     func create(password: String) throws -> String {
         created = true
@@ -60,7 +65,30 @@ final class FakeVault: Vault, @unchecked Sendable {
 
     func unlock(password: String) throws {
         interrupted()
+        if let failure { throw failure }
         locked = false
+    }
+
+    func unlock(recoveryKey: Data) throws {
+        interrupted()
+        if let failure { throw failure }
+        locked = false
+        pending = nil
+    }
+
+    func deviceKey(reason: String) async throws -> DeviceKey? {
+        if let hook = duringDeviceKey {
+            duringDeviceKey = nil
+            await hook()
+        }
+        if let deviceKeyError { throw deviceKeyError }
+        return nil
+    }
+
+    func setMasterPassword(_ password: String, recoveryKey: Data, deviceKey: DeviceKey?) throws {
+        interrupted()
+        if let failure { throw failure }
+        passwords.append(password)
     }
 
     func unlockWithBiometrics(reason: String) async throws {
@@ -89,6 +117,7 @@ final class FakeVault: Vault, @unchecked Sendable {
     }
 
     func items(query: String) throws -> [ItemSummary] {
+        interrupted()
         queries.append(query)
         let wanted = query.trimmingCharacters(in: .whitespaces).lowercased()
         return order.compactMap { id in

@@ -49,6 +49,11 @@ public final class VaultSession: Vault, @unchecked Sendable {
         return methods.deviceKey
     }
 
+    public var recoveryUnlockReady: Bool {
+        guard let methods = try? store.unlockMethods() else { return false }
+        return methods.recoveryKey
+    }
+
     public var protection: ProtectionLevel? {
         try? store.deviceProtection()
     }
@@ -73,9 +78,31 @@ public final class VaultSession: Vault, @unchecked Sendable {
         try store.unlock(credential: .password(password: Data(password.utf8)))
     }
 
+    public func unlock(recoveryKey: Data) throws {
+        try store.unlock(credential: .recoveryKey(recoveryKey: recoveryKey))
+        try? confirmRecoveryKey()
+    }
+
     public func unlockWithBiometrics(reason: String) async throws {
         let key = try await keys.load(reason: reason)
         try store.unlock(credential: .device(key: key))
+    }
+
+    public func deviceKey(reason: String) async throws -> DeviceKey? {
+        guard biometricUnlockReady else { return nil }
+        return try await keys.load(reason: reason)
+    }
+
+    public func setMasterPassword(_ password: String, recoveryKey: Data, deviceKey: DeviceKey?) throws {
+        try store.setMasterPassword(
+            credential: .recoveryKey(recoveryKey: recoveryKey),
+            password: Data(password.utf8),
+            profile: .standard,
+            mayHaveLeaked: false,
+            recoveryKey: nil,
+            key: deviceKey,
+            transport: nil
+        )
     }
 
     public func enrolBiometrics(password: String) throws -> ProtectionLevel? {

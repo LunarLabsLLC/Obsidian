@@ -133,4 +133,76 @@ final class LockRaceTests: XCTestCase {
 
         XCTAssertNil(model.detail, "item A's detail landed while item B was selected")
     }
+
+    func testALockDuringARecoveryKeyUnlockLeavesTheVaultLocked() async {
+        let fake = FakeVault(created: true)
+        let model = model(fake)
+        fake.during = lockWhileWorking(model)
+
+        await model.unlock(recoveryKey: FakeVault.recoveryKey)
+
+        XCTAssertEqual(model.phase, .locked)
+        XCTAssertTrue(fake.locked, "the stale Recovery Key unlock left the core unlocked")
+        XCTAssertNil(model.recoveryKey, "the Recovery Key was kept after the lock")
+    }
+
+    func testALockWhileTheNewPasswordIsSavedOpensNothing() async {
+        let fake = FakeVault(created: true)
+        let model = model(fake)
+        await model.unlock(recoveryKey: FakeVault.recoveryKey)
+        XCTAssertEqual(model.phase, .newPassword)
+        fake.during = lockWhileWorking(model)
+
+        await model.setMasterPassword("another long password")
+
+        XCTAssertEqual(model.phase, .locked)
+        XCTAssertTrue(fake.locked)
+        XCTAssertNil(model.toast, "a save the lock overtook was announced")
+        XCTAssertNil(model.recoveryKey)
+    }
+
+    func testALockDuringTheBiometricPromptNeverSavesThePassword() async {
+        let fake = FakeVault(created: true)
+        fake.enrolled = true
+        let model = model(fake)
+        await model.unlock(recoveryKey: FakeVault.recoveryKey)
+        fake.duringDeviceKey = { @MainActor in model.lock() }
+
+        await model.setMasterPassword("another long password")
+
+        XCTAssertTrue(fake.passwords.isEmpty, "the password was saved after the lock")
+        XCTAssertEqual(model.phase, .locked)
+        XCTAssertTrue(fake.locked)
+    }
+
+    func testAnUnlockDuringTheBiometricPromptIsLeftAloneByTheOldSave() async {
+        let fake = FakeVault(created: true)
+        fake.enrolled = true
+        let model = model(fake)
+        await model.unlock(recoveryKey: FakeVault.recoveryKey)
+        fake.duringDeviceKey = { @MainActor in
+            model.lock()
+            await model.unlock(password: "long master password")
+        }
+
+        await model.setMasterPassword("another long password")
+
+        XCTAssertTrue(fake.passwords.isEmpty, "the old step changed the password of the new session")
+        XCTAssertEqual(model.phase, .open)
+        XCTAssertFalse(fake.locked, "the old step locked the new session")
+    }
+
+    func testALockWhileTheListLoadsAfterASkipLeavesTheVaultLocked() async {
+        let fake = FakeVault(created: true)
+        fake.seed(["Example Mail"])
+        let model = model(fake)
+        await model.unlock(recoveryKey: FakeVault.recoveryKey)
+        fake.during = lockWhileWorking(model)
+
+        await model.skipNewPassword()
+
+        XCTAssertEqual(model.phase, .locked)
+        XCTAssertTrue(fake.locked)
+        XCTAssertTrue(model.items.isEmpty, "the skip listed items after the lock")
+    }
 }

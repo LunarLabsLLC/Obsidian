@@ -4,12 +4,16 @@ public protocol Vault: Sendable {
     var exists: Bool { get }
     var isLocked: Bool { get }
     var biometricUnlockReady: Bool { get }
+    var recoveryUnlockReady: Bool { get }
 
     func create(password: String) throws -> String
     func pendingRecoveryKey() throws -> String?
     func confirmRecoveryKey() throws
     func unlock(password: String) throws
+    func unlock(recoveryKey: Data) throws
     func unlockWithBiometrics(reason: String) async throws
+    func deviceKey(reason: String) async throws -> DeviceKey?
+    func setMasterPassword(_ password: String, recoveryKey: Data, deviceKey: DeviceKey?) throws
     func enrolBiometrics(password: String) throws -> ProtectionLevel?
     func forgetBiometrics()
     func lock()

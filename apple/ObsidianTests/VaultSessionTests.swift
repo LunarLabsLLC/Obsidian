@@ -1,6 +1,8 @@
 import ObsidianVault
 import XCTest
 
+@testable import Obsidian
+
 final class VaultSessionTests: XCTestCase {
     private var directory: URL!
     private var session: VaultSession!
@@ -186,5 +188,69 @@ final class VaultSessionTests: XCTestCase {
             }
         }
         XCTAssertFalse(session.exists)
+    }
+
+    private func refuses(_ password: String) -> Bool {
+        do {
+            try session.unlock(password: password)
+            return false
+        } catch {
+            return error as? ObsidianError == .WrongCredential
+        }
+    }
+
+    func testAForgottenPasswordIsReplacedWithTheRecoveryKey() throws {
+        let typed = RecoveryKeyText.symbols(try create().lowercased())
+        _ = try saveLogin(title: "Example Mail", username: "mara", password: "secret", url: "")
+        session.lock()
+        XCTAssertTrue(session.recoveryUnlockReady)
+
+        try session.unlock(recoveryKey: Data(typed.utf8))
+        XCTAssertNil(try session.pendingRecoveryKey(), "a key that just opened the vault was not confirmed")
+        try session.setMasterPassword("another long password", recoveryKey: Data(typed.utf8), deviceKey: nil)
+        session.lock()
+
+        XCTAssertTrue(refuses("long master password"), "the old password still opens the vault")
+        try session.unlock(password: "another long password")
+        XCTAssertEqual(try session.items().map(\.title), ["Example Mail"])
+        session.lock()
+        try session.unlock(recoveryKey: Data(typed.utf8))
+        XCTAssertFalse(session.isLocked, "the Recovery Key stopped opening the vault")
+    }
+
+    func testAMistypedRecoveryKeyAndAnotherVaultsKeyAreToldApart() throws {
+        let typed = RecoveryKeyText.symbols(try create())
+        session.lock()
+        let mistyped = (typed.first == "A" ? "B" : "A") + typed.dropFirst()
+        XCTAssertThrowsError(try session.unlock(recoveryKey: Data(mistyped.utf8))) { error in
+            XCTAssertEqual(error as? ObsidianError, .RecoveryKeyMistyped)
+        }
+
+        let elsewhere = directory.appendingPathExtension("other")
+        defer { try? FileManager.default.removeItem(at: elsewhere) }
+        let other = try VaultSession(directory: elsewhere, service: "gg.scala.obsidian.tests.other")
+        let foreign = RecoveryKeyText.symbols(try other.create(password: "long master password"))
+        XCTAssertThrowsError(try session.unlock(recoveryKey: Data(foreign.utf8))) { error in
+            XCTAssertEqual(error as? ObsidianError, .WrongCredential)
+        }
+        XCTAssertTrue(session.isLocked)
+    }
+
+    func testAVaultThatLostItsBiometricKeyKeepsItsPassword() throws {
+        guard Biometry.available() != nil else {
+            throw XCTSkip("this device has no enrolled biometrics")
+        }
+        let typed = Data(RecoveryKeyText.symbols(try create()).utf8)
+        _ = try session.enrolBiometrics(password: "long master password")
+        session.forgetBiometrics()
+        session.lock()
+
+        try session.unlock(recoveryKey: typed)
+        XCTAssertThrowsError(
+            try session.setMasterPassword("another long password", recoveryKey: typed, deviceKey: nil)
+        )
+        session.lock()
+        try session.unlock(password: "long master password")
+        XCTAssertFalse(session.isLocked)
     }
 }
