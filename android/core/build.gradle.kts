@@ -7,6 +7,12 @@ val workspace = layout.projectDirectory.dir("../..")
 val rustLibs = layout.buildDirectory.dir("rustJniLibs")
 val bindings = layout.buildDirectory.dir("generated/uniffi")
 val abis = listOf("arm64-v8a", "x86_64")
+val cargoFiles = listOf("Cargo.toml", "Cargo.lock", "rust-toolchain.toml", ".cargo/config.toml")
+    .map(workspace::file)
+val rustSources = workspace.dir("core/crates").asFileTree.matching {
+    include("**/*.rs", "**/Cargo.toml", "**/*.udl")
+    exclude("**/build/**", "**/target/**", "**/.gradle/**")
+}
 
 android {
     namespace = "gg.scala.obsidian.android.core"
@@ -32,6 +38,9 @@ dependencies {
 
 val buildRust = tasks.register<Exec>("buildRust") {
     workingDir = workspace.asFile
+    inputs.files(cargoFiles).withPropertyName("cargoFiles")
+    inputs.files(rustSources).withPropertyName("rustSources")
+    inputs.property("abis", abis)
     environment("ANDROID_NDK_HOME", "${System.getenv("ANDROID_HOME")}/ndk/$ndkVersionPinned")
     outputs.dir(rustLibs)
     commandLine(
@@ -50,8 +59,10 @@ val buildRust = tasks.register<Exec>("buildRust") {
 }
 
 val generateBindings = tasks.register<Exec>("generateBindings") {
-    dependsOn(buildRust)
     workingDir = workspace.asFile
+    inputs.files(buildRust).withPropertyName("rustLibs")
+    inputs.files(cargoFiles).withPropertyName("cargoFiles")
+    inputs.files(rustSources).withPropertyName("rustSources")
     outputs.dir(bindings)
     commandLine(
         "cargo", "run", "--locked", "-q", "-p", "obsidian-ffi", "--features", "bindgen",
