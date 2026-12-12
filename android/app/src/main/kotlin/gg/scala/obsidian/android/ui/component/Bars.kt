@@ -1,11 +1,13 @@
 package gg.scala.obsidian.android.ui.component
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
@@ -14,9 +16,15 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
 import gg.scala.obsidian.android.R
 import gg.scala.obsidian.android.ui.theme.Radius
 import gg.scala.obsidian.android.ui.theme.Sizes
@@ -26,7 +34,7 @@ import gg.scala.obsidian.android.ui.theme.text
 
 @Composable
 fun TopBar(
-    title: String,
+    title: String = "",
     modifier: Modifier = Modifier,
     back: String? = null,
     onBack: (() -> Unit)? = null,
@@ -42,7 +50,6 @@ fun TopBar(
     if (back != null && onBack != null) {
         Row(
             modifier = Modifier
-                .weight(1f)
                 .heightIn(min = Sizes.touchTarget)
                 .clip(RoundedCornerShape(Radius.medium))
                 .clickable(onClickLabel = back, role = Role.Button) { onBack() }
@@ -53,13 +60,13 @@ fun TopBar(
             Glyph(R.drawable.ic_chevron_left, null, size = Sizes.iconLarge)
             Label(back, style = text.bodyLarge, maxLines = 1)
         }
+    }
+    if (title.isEmpty()) {
+        Spacer(modifier = Modifier.weight(1f))
     } else {
-        Label(
+        Heading(
             value = title,
-            modifier = Modifier
-                .weight(1f)
-                .padding(horizontal = Space.snug)
-                .semantics { heading() },
+            modifier = Modifier.weight(1f).padding(horizontal = Space.snug),
             style = text.heading,
             maxLines = 1,
         )
@@ -74,27 +81,34 @@ fun ItemRow(
     selected: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
-) = Row(
-    modifier = modifier
-        .fillMaxWidth()
-        .heightIn(min = Sizes.row)
-        .background(if (selected) colors.bgSelected else colors.bgSurface)
-        .clickable(onClickLabel = title, role = Role.Button) { onClick() }
-        .padding(horizontal = Space.medium, vertical = Space.small),
-    horizontalArrangement = Arrangement.spacedBy(Space.snug),
-    verticalAlignment = Alignment.CenterVertically,
 ) {
-    Tile(title)
-    Column(modifier = Modifier.weight(1f)) {
-        Label(
-            value = title,
-            style = text.body.copy(
-                fontWeight = androidx.compose.ui.text.font.FontWeight.Medium,
-            ),
-            maxLines = 1,
-        )
-        if (subtitle.isNotEmpty()) {
-            Label(subtitle, style = text.label, color = colors.textSecondary, maxLines = 1)
+    val marker = colors.borderSelected
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .heightIn(min = Sizes.row)
+            .background(if (selected) colors.bgSelected else colors.bgSurface)
+            .drawBehind {
+                if (selected) drawRect(marker, size = Size(Space.hair.toPx(), size.height))
+            }
+            .semantics { this.selected = selected }
+            .clickable(onClickLabel = "Open", role = Role.Button) { onClick() }
+            .padding(horizontal = Space.medium, vertical = Space.small),
+        horizontalArrangement = Arrangement.spacedBy(Space.snug),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Tile(title)
+        Column(modifier = Modifier.weight(1f)) {
+            Label(
+                value = title,
+                style = text.body.copy(
+                    fontWeight = androidx.compose.ui.text.font.FontWeight.Medium,
+                ),
+                maxLines = 1,
+            )
+            if (subtitle.isNotEmpty()) {
+                Label(subtitle, style = text.label, color = colors.textSecondary, maxLines = 1)
+            }
         }
     }
 }
@@ -103,13 +117,14 @@ fun ItemRow(
 fun FieldRow(
     label: String,
     modifier: Modifier = Modifier,
+    height: Dp = Sizes.fieldRow,
     actions: @Composable () -> Unit = {},
     value: @Composable () -> Unit,
 ) = Column(modifier = modifier.fillMaxWidth()) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .heightIn(min = Sizes.fieldRow)
+            .heightIn(min = height)
             .padding(vertical = Space.small),
         horizontalArrangement = Arrangement.spacedBy(Space.snug),
         verticalAlignment = Alignment.CenterVertically,
@@ -143,10 +158,12 @@ fun Toast(message: String?, modifier: Modifier = Modifier) {
             modifier = Modifier
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(Radius.medium))
-                .background(colors.statusNeutralBg)
-                .padding(horizontal = Space.snug, vertical = Space.small),
+                .background(colors.bgOverlay)
+                .border(1.dp, colors.borderStrong, RoundedCornerShape(Radius.medium))
+                .padding(horizontal = Space.snug, vertical = Space.small)
+                .semantics { liveRegion = LiveRegionMode.Polite },
             style = text.bodySmall,
-            color = colors.statusNeutralFg,
+            color = colors.textPrimary,
         )
     }
 }

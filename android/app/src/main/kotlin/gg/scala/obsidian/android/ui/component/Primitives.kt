@@ -24,7 +24,11 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -50,6 +54,21 @@ fun Label(
     style = style.copy(color = color, textAlign = align),
     maxLines = maxLines,
     overflow = TextOverflow.Ellipsis,
+)
+
+@Composable
+fun Heading(
+    value: String,
+    modifier: Modifier = Modifier,
+    style: TextStyle = text.display,
+    color: Color = colors.textPrimary,
+    maxLines: Int = Int.MAX_VALUE,
+) = Label(
+    value = value,
+    modifier = modifier.semantics { heading() },
+    style = style,
+    color = color,
+    maxLines = maxLines,
 )
 
 @Composable
@@ -91,11 +110,18 @@ fun PrimaryButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
+    danger: Boolean = false,
 ) = Box(
     modifier = modifier
         .heightIn(min = Sizes.touchTarget)
         .clip(RoundedCornerShape(Radius.medium))
-        .background(if (enabled) colors.accentDefault else colors.bgSelected)
+        .background(
+            when {
+                !enabled -> colors.bgSelected
+                danger -> colors.statusDangerSolid
+                else -> colors.accentDefault
+            },
+        )
         .clickable(enabled = enabled, role = Role.Button) { onClick() }
         .padding(horizontal = Space.medium, vertical = Space.snug),
     contentAlignment = Alignment.Center,
@@ -103,7 +129,11 @@ fun PrimaryButton(
     Label(
         value = value,
         style = text.bodyLarge.copy(fontWeight = androidx.compose.ui.text.font.FontWeight.Medium),
-        color = if (enabled) colors.textOnAccent else colors.textDisabled,
+        color = when {
+            !enabled -> colors.textDisabled
+            danger -> colors.statusDangerOnSolid
+            else -> colors.textOnAccent
+        },
         maxLines = 1,
     )
 }
@@ -150,7 +180,7 @@ fun QuietButton(value: String, onClick: () -> Unit, modifier: Modifier = Modifie
 fun Tile(
     initial: String,
     modifier: Modifier = Modifier,
-    size: Dp = 40.dp,
+    size: Dp = Sizes.tile,
     style: TextStyle = text.title,
 ) = Box(
     modifier = modifier
@@ -181,12 +211,12 @@ fun Banner(
     horizontalArrangement = Arrangement.spacedBy(Space.small),
 ) {
     Glyph(icon, null, modifier = Modifier.padding(top = Space.hair), tint = foreground)
-    Label(value, style = text.bodySmall, color = foreground)
+    Label(value, style = text.bodySmall, color = colors.textPrimary)
 }
 
 @Composable
-fun GroupHead(value: String, modifier: Modifier = Modifier) = Label(
-    value = value.uppercase(),
+fun GroupHead(value: String, modifier: Modifier = Modifier) = Heading(
+    value = value,
     modifier = modifier
         .fillMaxWidth()
         .background(colors.bgSurface)
@@ -222,15 +252,20 @@ fun FormField(
     modifier: Modifier = Modifier,
     hint: String? = null,
     error: String? = null,
-    field: @Composable () -> Unit,
+    field: @Composable (String) -> Unit,
 ) = Column(
     modifier = modifier.fillMaxWidth(),
     verticalArrangement = Arrangement.spacedBy(Space.tiny),
 ) {
     Label(label, style = text.label, color = colors.textSecondary)
-    field()
+    field(label)
     if (error != null) {
-        Label(error, style = text.bodySmall, color = colors.statusDangerFg)
+        Label(
+            value = error,
+            modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+            style = text.bodySmall,
+            color = colors.statusDangerFg,
+        )
     } else if (hint != null) {
         Label(hint, style = text.bodySmall, color = colors.textSecondary)
     }

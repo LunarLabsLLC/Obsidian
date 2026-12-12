@@ -19,6 +19,7 @@ import gg.scala.obsidian.android.ui.component.Glyph
 import gg.scala.obsidian.android.ui.component.GlyphButton
 import gg.scala.obsidian.android.ui.component.GroupHead
 import gg.scala.obsidian.android.ui.component.ItemRow
+import gg.scala.obsidian.android.ui.component.PrimaryButton
 import gg.scala.obsidian.android.ui.component.SecondaryButton
 import gg.scala.obsidian.android.ui.component.TextInput
 import gg.scala.obsidian.android.ui.component.TopBar
@@ -52,6 +53,7 @@ fun VaultListScreen(
             top = Space.tiny,
             bottom = Space.small,
         ),
+        label = "Search",
         placeholder = "Search",
         imeAction = ImeAction.Search,
         leading = { Glyph(R.drawable.ic_action_search, null, tint = colors.textTertiary) },
@@ -64,13 +66,9 @@ fun VaultListScreen(
         } else {
             EmptyState(
                 title = "This vault is empty",
-                body = "Logins you add on this phone are listed here.",
+                body = "Logins you add on this device are listed here.",
             ) {
-                SecondaryButton(
-                    value = "New login",
-                    onClick = onNewLogin,
-                    icon = R.drawable.ic_action_add,
-                )
+                PrimaryButton(value = "New login", onClick = onNewLogin)
             }
         }
         return@Column
@@ -85,7 +83,7 @@ fun VaultListScreen(
             items(members, key = { it.itemId }) { summary ->
                 ItemRow(
                     title = summary.title,
-                    subtitle = summary.host ?: summary.subtitle,
+                    subtitle = summary.subtitle,
                     selected = state.detail?.summary?.itemId == summary.itemId,
                     onClick = { onOpen(summary) },
                 )

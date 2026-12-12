@@ -9,7 +9,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
@@ -18,6 +17,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.error as invalidField
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
@@ -35,10 +37,11 @@ fun TextInput(
     value: String,
     onValue: (String) -> Unit,
     modifier: Modifier = Modifier,
+    label: String? = null,
     placeholder: String? = null,
     secret: Boolean = false,
     revealed: Boolean = false,
-    invalid: Boolean = false,
+    error: String? = null,
     singleLine: Boolean = true,
     keyboard: KeyboardType = KeyboardType.Text,
     imeAction: ImeAction = ImeAction.Next,
@@ -47,6 +50,7 @@ fun TextInput(
     trailing: @Composable (() -> Unit)? = null,
 ) {
     val style: TextStyle = if (secret) text.secret else text.bodyLarge
+    val message = error
     Row(
         modifier = modifier
             .fillMaxWidth()
@@ -55,7 +59,7 @@ fun TextInput(
             .background(colors.bgInset)
             .border(
                 width = 1.dp,
-                color = if (invalid) colors.statusDangerFg else colors.borderStrong,
+                color = if (message != null) colors.statusDangerFg else colors.borderStrong,
                 shape = RoundedCornerShape(Radius.medium),
             )
             .padding(start = Space.snug, end = Space.tiny),
@@ -70,7 +74,12 @@ fun TextInput(
             BasicTextField(
                 value = value,
                 onValueChange = onValue,
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .semantics {
+                        if (label != null) contentDescription = label
+                        if (message != null) invalidField(message)
+                    },
                 textStyle = style.copy(color = colors.textPrimary),
                 cursorBrush = SolidColor(colors.textPrimary),
                 singleLine = singleLine,
@@ -101,10 +110,9 @@ fun RevealToggle(
     @DrawableRes revealIcon: Int,
     @DrawableRes concealIcon: Int,
     modifier: Modifier = Modifier,
-) = Box(modifier = modifier.size(Sizes.control), contentAlignment = Alignment.Center) {
-    GlyphButton(
-        icon = if (revealed) concealIcon else revealIcon,
-        description = if (revealed) "Hide $noun" else "Show $noun",
-        onClick = onToggle,
-    )
-}
+) = GlyphButton(
+    icon = if (revealed) concealIcon else revealIcon,
+    description = if (revealed) "Hide $noun" else "Show $noun",
+    onClick = onToggle,
+    modifier = modifier,
+)

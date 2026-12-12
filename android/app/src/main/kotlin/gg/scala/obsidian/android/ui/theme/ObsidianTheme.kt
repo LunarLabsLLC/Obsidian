@@ -33,6 +33,7 @@ object Space {
  * @date 2026-12-11
  */
 object Radius {
+    val tiny: Dp = 2.dp
     val small: Dp = 4.dp
     val medium: Dp = 6.dp
     val large: Dp = 8.dp
@@ -45,14 +46,20 @@ object Radius {
  */
 object Sizes {
     val bar: Dp = 52.dp
-    val touchTarget: Dp = 44.dp
-    val control: Dp = 40.dp
+    val touchTarget: Dp = 48.dp
     val row: Dp = 60.dp
     val fieldRow: Dp = 60.dp
+    val fieldRowWide: Dp = 64.dp
     val icon: Dp = 20.dp
     val iconLarge: Dp = 24.dp
-    val twoPaneFrom: Dp = 720.dp
+    val tile: Dp = 40.dp
+    val tileLarge: Dp = 56.dp
+    val twoPaneFrom: Dp = 800.dp
     val listPane: Dp = 380.dp
+    val formPane: Dp = 360.dp
+    val keyPane: Dp = 440.dp
+    val editPane: Dp = 560.dp
+    val detailPane: Dp = 720.dp
 }
 
 /**

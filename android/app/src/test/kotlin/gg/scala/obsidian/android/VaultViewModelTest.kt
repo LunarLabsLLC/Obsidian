@@ -61,6 +61,7 @@ class VaultViewModelTest {
         model.createVault()
         advanceUntilIdle()
         assertEquals("The two passwords are different.", model.ui.value.error)
+        assertEquals(Field.REPEAT, model.ui.value.errorField)
         assertNull(vault.createdWith)
 
         val weak = FakeVault(strength = PasswordStrength.WEAK)
@@ -72,7 +73,24 @@ class VaultViewModelTest {
         weakModel.createVault()
         advanceUntilIdle()
         assertEquals("This password is too weak to protect a vault.", weakModel.ui.value.error)
+        assertEquals(Field.PASSWORD, weakModel.ui.value.errorField)
         assertNull(weak.createdWith)
+
+        val fair = FakeVault(strength = PasswordStrength.FAIR)
+        val fairModel = model(fair)
+        fairModel.start()
+        advanceUntilIdle()
+        fairModel.password("Tr0ub4dour&3")
+        fairModel.repeat("Tr0ub4dour&3")
+        fairModel.createVault()
+        advanceUntilIdle()
+        assertEquals(
+            "This password is rated Fair. Make it longer or add another unrelated word " +
+                "until it is rated Good.",
+            fairModel.ui.value.error,
+        )
+        assertEquals(Field.PASSWORD, fairModel.ui.value.errorField)
+        assertNull(fair.createdWith)
     }
 
     @Test
@@ -433,6 +451,25 @@ class VaultViewModelTest {
 
         assertTrue(vault.locked)
         assertEquals(Route.UNLOCK, model.ui.value.route)
+    }
+
+    @Test
+    fun aDraftCountsAsChangedOnlyWhenAFieldIsEdited() = runTest(dispatcher) {
+        val vault = FakeVault(created = true)
+        val model = model(vault)
+        model.start()
+        advanceUntilIdle()
+        model.unlockWithPassword()
+        advanceUntilIdle()
+
+        model.newLogin()
+        assertTrue(!model.ui.value.draftDirty)
+        model.draft { it.copy(revealPassword = true) }
+        assertTrue(!model.ui.value.draftDirty)
+        model.draft { it.copy(title = "Fastmail") }
+        assertTrue(model.ui.value.draftDirty)
+        model.cancelDraft()
+        assertTrue(!model.ui.value.draftDirty)
     }
 
     @Test
