@@ -60,6 +60,9 @@ pub(crate) enum Operation {
     UploadPart,
     DownloadPart,
     DeleteAttachment,
+    CreateLink,
+    ListLinks,
+    RevokeLink,
 }
 
 pub struct ClientRequest {
@@ -576,9 +579,12 @@ impl Client {
             | Operation::PairingMailbox
             | Operation::SignInIdentity
             | Operation::CreateAttachment
-            | Operation::UploadPart => HttpMethod::Post,
+            | Operation::UploadPart
+            | Operation::CreateLink => HttpMethod::Post,
             Operation::AccountEmail => HttpMethod::Put,
-            Operation::CancelRecovery | Operation::DeleteAttachment => HttpMethod::Delete,
+            Operation::CancelRecovery | Operation::DeleteAttachment | Operation::RevokeLink => {
+                HttpMethod::Delete
+            }
             _ => HttpMethod::Get,
         };
         let proof = signer

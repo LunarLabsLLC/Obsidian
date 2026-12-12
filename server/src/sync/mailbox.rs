@@ -221,7 +221,7 @@ pub async fn delete(
     Ok(StatusCode::NO_CONTENT.into_response())
 }
 
-fn read_secret(headers: &HeaderMap) -> Result<Vec<u8>, SyncFailure> {
+pub(super) fn read_secret(headers: &HeaderMap) -> Result<Vec<u8>, SyncFailure> {
     headers
         .get(AUTHORIZATION)
         .and_then(|value| value.to_str().ok())

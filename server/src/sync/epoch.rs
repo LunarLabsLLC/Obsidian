@@ -16,7 +16,7 @@ use super::proof::SyncPrincipal;
 use super::receipt::{cbor, cursor, require_cbor, require_empty, sign_for};
 use crate::AppState;
 use crate::audit::Event;
-use crate::state::now_ms;
+use crate::state::{now_ms, timestamp};
 use crate::store::accounts;
 use crate::store::epochs;
 use crate::store::sync::{self as db, int};
@@ -160,9 +160,7 @@ pub async fn write(
         registry.recovery(),
     )
     .await?;
-    for device in registry.devices() {
-        db::upsert_device(&mut *ledger.tx, principal.account, &device).await?;
-    }
+    db::store_devices(&mut ledger.tx, principal.account, &registry, timestamp()).await?;
     for ((staged, head), write) in request.vaults.iter().zip(&heads).zip(&accepted) {
         let commit = write.commits.first().ok_or_else(SyncFailure::internal)?;
         if !db::move_head(

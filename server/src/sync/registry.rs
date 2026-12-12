@@ -137,9 +137,7 @@ pub async fn append(
         registry.recovery(),
     )
     .await?;
-    for device in registry.devices() {
-        db::upsert_device(&mut *ledger.tx, principal.account, &device).await?;
-    }
+    db::store_devices(&mut ledger.tx, principal.account, &registry, timestamp()).await?;
     let heads = db::vault_heads(&mut ledger.tx, principal.account).await?;
     ledger
         .append(

@@ -135,6 +135,19 @@ async fn run(config: &Config) -> Result<(), Box<dyn std::error::Error>> {
             }
         }
     });
+    let links = state.clone();
+    tokio::spawn(async move {
+        let mut interval = tokio::time::interval(std::time::Duration::from_secs(60));
+        loop {
+            interval.tick().await;
+            let now = obsidian_server::state::now_secs();
+            match obsidian_server::store::links::sweep(&links.db, &links.blobs, now).await {
+                Ok(0) => {}
+                Ok(cleared) => tracing::info!(cleared, "ended share links cleared"),
+                Err(error) => tracing::warn!(%error, "share link sweep failed"),
+            }
+        }
+    });
     let listener = TcpListener::bind(config.listen).await?;
     tracing::info!(
         listen = %config.listen,

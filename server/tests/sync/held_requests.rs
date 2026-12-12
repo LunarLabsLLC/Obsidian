@@ -42,7 +42,7 @@ fn finish(h: &Harness, held: Held) -> (String, u16) {
     (held.name, h.rt.block_on(held.status).unwrap())
 }
 
-fn signed(device: &Device, method: HttpMethod, path: &str, body: Vec<u8>) -> HttpRequest {
+pub fn signed(device: &Device, method: HttpMethod, path: &str, body: Vec<u8>) -> HttpRequest {
     let proof = signed_proof(device, method, path, &body);
     HttpRequest {
         method,
@@ -138,6 +138,14 @@ fn requests(session: &mut Session<Wire<'_>>, device: &Device) -> Vec<HttpRequest
             Vec::new(),
         ),
         signed(device, HttpMethod::Delete, &removed, Vec::new()),
+        signed(device, HttpMethod::Get, "/v1/links", Vec::new()),
+        signed(device, HttpMethod::Post, "/v1/links", vec![0xa0]),
+        signed(
+            device,
+            HttpMethod::Delete,
+            &format!("/v1/links/{}", "01".repeat(16)),
+            Vec::new(),
+        ),
         signed(device, HttpMethod::Get, "/v1/recovery/claims", Vec::new()),
         signed(
             device,

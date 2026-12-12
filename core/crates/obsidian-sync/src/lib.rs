@@ -4,6 +4,7 @@ pub mod auth;
 pub mod cbor;
 mod client;
 mod error;
+pub mod link;
 mod linked;
 pub mod pairing;
 mod pairing_session;

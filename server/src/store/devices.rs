@@ -52,3 +52,34 @@ pub async fn list<'e>(
     .fetch_all(db)
     .await
 }
+
+pub async fn set_sync_device<'e>(
+    db: impl Executor<'e, Database = Any>,
+    id: DeviceId,
+    sync_device: [u8; 16],
+) -> Result<(), sqlx::Error> {
+    sqlx::query("UPDATE devices SET sync_device = $1 WHERE id = $2")
+        .bind(sync_device.to_vec())
+        .bind(id.to_vec())
+        .execute(db)
+        .await
+        .map(drop)
+}
+
+pub async fn revoke_with_sync_device<'e>(
+    db: impl Executor<'e, Database = Any>,
+    account: AccountId,
+    sync_device: [u8; 16],
+    revoked_at: i64,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "UPDATE devices SET status = 'revoked', revoked_at = $1 \
+         WHERE account_id = $2 AND status = 'active' AND (sync_device = $3 OR sync_device IS NULL)",
+    )
+    .bind(revoked_at)
+    .bind(account.0.to_vec())
+    .bind(sync_device.to_vec())
+    .execute(db)
+    .await
+    .map(drop)
+}

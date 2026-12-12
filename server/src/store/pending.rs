@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use sqlx::{Any, AnyPool, Executor};
 
-use super::sync::int;
+use super::sync::{int, uint};
 
 pub const REGISTRATION: &str = "registration";
 pub const LOGIN: &str = "login";
@@ -120,6 +120,25 @@ impl RateLimit {
         .fetch_one(db)
         .await?;
         Ok(hits <= i64::from(self.limit))
+    }
+
+    pub async fn wait_secs<'e>(
+        &self,
+        db: impl Executor<'e, Database = Any>,
+        key: Vec<u8>,
+    ) -> Result<Option<u64>, sqlx::Error> {
+        let now = crate::state::now_secs();
+        let ends: Option<i64> = sqlx::query_scalar(
+            "SELECT expires_at FROM rate_windows \
+             WHERE scope = $1 AND limit_key = $2 AND expires_at > $3 AND hits >= $4",
+        )
+        .bind(self.scope.to_owned())
+        .bind(key)
+        .bind(int(now))
+        .bind(i64::from(self.limit))
+        .fetch_optional(db)
+        .await?;
+        Ok(ends.map(|ends| uint(ends).saturating_sub(now)))
     }
 }
 
