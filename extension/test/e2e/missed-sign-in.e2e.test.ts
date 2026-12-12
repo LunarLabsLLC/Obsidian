@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { chromiumDriver, type Driver, firefoxDriver, scratch, type Tab, vaultAdded } from "./browsers.ts";
+import { chromiumDriver, type Driver, firefoxDriver, scratch, type Tab, until, vaultAdded } from "./browsers.ts";
 import { PASSWORD, vaultBytes } from "./fixture.ts";
 
 const browsers = (process.env.BROWSERS ?? "chromium,firefox").split(",") as ("chromium" | "firefox")[];
@@ -39,16 +39,6 @@ const at = (host: string, path: string) => `http://${host}:${server.port}${path}
 afterAll(() => {
   server.stop(true);
 });
-
-async function until<T>(read: () => Promise<T>, ok: (value: T) => boolean, timeout = 10000): Promise<T> {
-  const deadline = Date.now() + timeout;
-  let value = await read();
-  while (!ok(value) && Date.now() < deadline) {
-    await sleep(100);
-    value = await read();
-  }
-  return value;
-}
 
 for (const name of browsers) {
   describe(`missed sign-in (${name})`, () => {

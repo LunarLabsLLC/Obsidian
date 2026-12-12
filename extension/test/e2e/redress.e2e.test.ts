@@ -1,7 +1,18 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { chromiumDriver, type Driver, type Frame, firefoxDriver, pickFills, scratch, type Tab, vaultAdded } from "./browsers.ts";
+import {
+  chromiumDriver,
+  type Driver,
+  type Frame,
+  filled,
+  firefoxDriver,
+  pickFills,
+  scratch,
+  type Tab,
+  until,
+  vaultAdded,
+} from "./browsers.ts";
 import { BANK, PASSWORD, vaultBytes } from "./fixture.ts";
 
 const browsers = (process.env.BROWSERS ?? "chromium,firefox").split(",") as ("chromium" | "firefox")[];
@@ -53,16 +64,6 @@ const at = (host: string) => `http://${host}:${server.port}/login`;
 afterAll(() => {
   server.stop(true);
 });
-
-async function until<T>(read: () => Promise<T>, ok: (value: T) => boolean, timeout = 10000): Promise<T> {
-  const deadline = Date.now() + timeout;
-  let value = await read();
-  while (!ok(value) && Date.now() < deadline) {
-    await sleep(100);
-    value = await read();
-  }
-  return value;
-}
 
 const values = (tab: Frame) =>
   tab.evaluate<{ u: string; p: string }>(`({ u: document.getElementById("u").value, p: document.getElementById("p").value })`);
@@ -129,8 +130,8 @@ for (const name of browsers) {
       const menu = await maybeFrame(tab, "inline-menu.html", 3000);
       if (menu) await menu.waitForSelector(".row", 3000).catch(() => undefined);
       await onShown?.();
-      if (menu) await armed(menu);
-      else await sleep(1200);
+      if (!menu) await sleep(1200);
+      else if (!(await armed(menu))) console.log(name, "the menu never stopped settling");
       await tab.press("ArrowDown");
       await sleep(300);
       await tab.press("Enter");
@@ -164,13 +165,9 @@ for (const name of browsers) {
     test("control: Down, Down, Enter on an uncovered same-site menu fills", async () => {
       const tab = await driver.open(at("login.bank.example"));
       const shown = await keyboardPick(tab);
-      const filled = await until(
-        () => values(tab),
-        (v) => v.p !== "",
-      );
-      console.log(name, "control keyboard", JSON.stringify({ shown, filled: filled.p === BANK.password }));
+      console.log(name, "control keyboard", JSON.stringify({ shown }));
+      expect((await filled(() => values(tab))).p).toBe(BANK.password);
       await tab.close();
-      expect(filled.p).toBe(BANK.password);
     }, 60000);
 
     for (const cover of (Object.keys(COVERS) as Cover[]).filter((cover) => !SHOWN_OVER.includes(cover))) {
@@ -181,15 +178,11 @@ for (const name of browsers) {
         const shown = await keyboardPick(tab, async () => {
           styles = await hostStyles(tab);
         });
-        const filled = await until(
-          () => values(tab),
-          (v) => v.p !== "",
-        );
         console.log(name, `#159 keys ${cover}`, JSON.stringify({ shown, styles }));
-        await tab.close();
         expect(styles.length).toBeGreaterThan(0);
         for (const style of styles) expect(style).toEqual(UNCHANGED);
-        expect(filled.p).toBe(BANK.password);
+        expect((await filled(() => values(tab))).p).toBe(BANK.password);
+        await tab.close();
       }, 60000);
     }
 
