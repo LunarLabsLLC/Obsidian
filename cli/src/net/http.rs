@@ -4,14 +4,15 @@ use std::net::IpAddr;
 use std::time::Duration;
 
 use obsidian_security::MAX_RANGE_RESPONSE_LEN;
-use obsidian_sync::HttpMethod;
 use obsidian_sync::auth::ErrorBody;
 use obsidian_sync::cbor::{decode_canonical, encode};
 use obsidian_sync::session::{HttpRequest, HttpResponse, SessionError, Transport};
+use obsidian_sync::{HttpMethod, loopback_breach_source_allowed};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use ureq::config::Config;
 use ureq::http::Uri;
+use ureq::http::uri::Authority;
 use ureq::unversioned::resolver::{DefaultResolver, ResolvedSocketAddrs, Resolver};
 use ureq::unversioned::transport::{DefaultConnector, NextTimeout};
 
@@ -47,17 +48,31 @@ impl Http {
     pub fn breach(
         server: &str,
         user_agent: &str,
-        loopback_allowed: bool,
+        linked_server: Option<&str>,
+    ) -> Result<Self, CliError> {
+        Self::breach_with(
+            server,
+            user_agent,
+            linked_server,
+            ureq::Proxy::try_from_env(),
+        )
+    }
+
+    fn breach_with(
+        server: &str,
+        user_agent: &str,
+        linked_server: Option<&str>,
+        proxy: Option<ureq::Proxy>,
     ) -> Result<Self, CliError> {
         let server = checked_server(server)?;
-        let config = config(user_agent);
-        let agent = if loopback_allowed {
+        let config = config_with(user_agent, proxy);
+        let agent = if loopback_breach_source_allowed(linked_server) {
             ureq::Agent::new_with_config(config)
         } else {
             ureq::Agent::with_parts(
                 config,
                 DefaultConnector::default(),
-                RefuseLoopback::default(),
+                RefuseHere::aimed_at(&server),
             )
         };
         Ok(Self {
@@ -119,10 +134,9 @@ impl Http {
 
     pub fn exchange(&self, request: HttpRequest) -> Result<HttpResponse, CliError> {
         let unreachable = |error: ureq::Error| match &error {
-            ureq::Error::Other(cause) if cause.is::<LoopbackPeer>() => CliError::Invalid(format!(
-                "{} resolves to an address on this computer; nothing was sent",
-                self.server
-            )),
+            ureq::Error::Other(cause) if cause.is::<ResolvedHere>() => {
+                CliError::AddressHere(self.server.clone())
+            }
             _ => CliError::Unreachable(format!("cannot reach {}: {error}", self.server)),
         };
         let response = match request.method {
@@ -169,47 +183,79 @@ fn checked_server(server: &str) -> Result<String, CliError> {
 }
 
 fn config(user_agent: &str) -> Config {
+    config_with(user_agent, ureq::Proxy::try_from_env())
+}
+
+fn config_with(user_agent: &str, proxy: Option<ureq::Proxy>) -> Config {
     ureq::Agent::config_builder()
         .http_status_as_error(false)
         .max_redirects(0)
         .timeout_global(Some(Duration::from_secs(60)))
         .user_agent(user_agent)
+        .proxy(proxy)
         .build()
 }
 
-fn is_loopback(address: IpAddr) -> bool {
+fn reaches_this_computer(address: IpAddr) -> bool {
     match address {
-        IpAddr::V4(address) => address.is_loopback(),
+        IpAddr::V4(address) => address.is_loopback() || address.is_unspecified(),
         IpAddr::V6(address) => {
-            address.is_loopback() || address.to_ipv4().is_some_and(|mapped| mapped.is_loopback())
+            address.is_loopback()
+                || address.is_unspecified()
+                || address
+                    .to_ipv4()
+                    .is_some_and(|mapped| mapped.is_loopback() || mapped.is_unspecified())
         }
     }
 }
 
 #[derive(Debug)]
-struct LoopbackPeer;
+struct ResolvedHere;
 
-impl fmt::Display for LoopbackPeer {
+impl fmt::Display for ResolvedHere {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str("it resolves to an address on this computer")
     }
 }
 
-impl StdError for LoopbackPeer {}
+impl StdError for ResolvedHere {}
 
-#[derive(Debug, Default)]
-struct RefuseLoopback(DefaultResolver);
+#[derive(Debug)]
+struct RefuseHere {
+    resolver: DefaultResolver,
+    source: Option<Authority>,
+}
 
-impl Resolver for RefuseLoopback {
+impl RefuseHere {
+    fn aimed_at(server: &str) -> Self {
+        Self {
+            resolver: DefaultResolver::default(),
+            source: server
+                .parse::<Uri>()
+                .ok()
+                .and_then(|uri| uri.authority().cloned()),
+        }
+    }
+}
+
+impl Resolver for RefuseHere {
     fn resolve(
         &self,
         uri: &Uri,
         config: &Config,
         timeout: NextTimeout,
     ) -> Result<ResolvedSocketAddrs, ureq::Error> {
-        let resolved = self.0.resolve(uri, config, timeout)?;
-        if resolved.iter().any(|address| is_loopback(address.ip())) {
-            return Err(ureq::Error::Other(Box::new(LoopbackPeer)));
+        let resolved = self.resolver.resolve(uri, config, timeout)?;
+        let is_source = self
+            .source
+            .as_ref()
+            .is_none_or(|source| uri.authority() == Some(source));
+        if is_source
+            && resolved
+                .iter()
+                .any(|address| reaches_this_computer(address.ip()))
+        {
+            return Err(ureq::Error::Other(Box::new(ResolvedHere)));
         }
         Ok(resolved)
     }
@@ -300,9 +346,9 @@ mod tests {
         })
     }
 
-    fn loopback_source(url: &str, loopback_allowed: bool) -> Result<HttpResponse, CliError> {
+    fn breach_to(url: &str, linked_server: Option<&str>) -> Result<HttpResponse, CliError> {
         read_from(
-            &Http::breach(url, CLI_USER_AGENT, loopback_allowed).unwrap(),
+            &Http::breach(url, CLI_USER_AGENT, linked_server).unwrap(),
             url,
         )
     }
@@ -319,7 +365,7 @@ mod tests {
         let oversized = MAX_RANGE_RESPONSE_LEN + 1;
         let (url, sent) = streaming(oversized);
         let refused =
-            read_from(&Http::breach(&url, CLI_USER_AGENT, true).unwrap(), &url).unwrap_err();
+            read_from(&Http::breach(&url, CLI_USER_AGENT, None).unwrap(), &url).unwrap_err();
         assert!(
             refused.to_string().contains("larger than request limit"),
             "{refused}"
@@ -333,30 +379,34 @@ mod tests {
     }
 
     #[test]
-    fn every_loopback_address_form_is_refused() {
+    fn every_address_form_that_reaches_this_computer_is_refused() {
         for form in [
             "127.0.0.1",
             "127.1.2.3",
+            "0.0.0.0",
             "::1",
+            "::",
             "::ffff:127.0.0.1",
             "::ffff:7f00:1",
             "::7f00:1",
+            "::ffff:0.0.0.0",
+            "::ffff:0:0",
         ] {
-            assert!(is_loopback(form.parse().unwrap()), "{form}");
+            assert!(reaches_this_computer(form.parse().unwrap()), "{form}");
         }
         for form in ["10.0.0.1", "203.0.113.7", "::ffff:10.0.0.1", "2001:db8::1"] {
-            assert!(!is_loopback(form.parse().unwrap()), "{form}");
+            assert!(!reaches_this_computer(form.parse().unwrap()), "{form}");
         }
     }
 
     #[test]
-    fn a_range_source_whose_name_points_here_is_refused_and_nothing_is_sent() {
+    fn a_range_source_whose_name_points_here_is_refused_and_no_request_is_sent() {
         let (url, listener) = named_localhost();
         listener.set_nonblocking(true).unwrap();
-        let refused = loopback_source(&url, false).unwrap_err();
+        let refused = breach_to(&url, Some("https://vault.example")).unwrap_err();
         assert_eq!(
             refused.to_string(),
-            format!("{url} resolves to an address on this computer; nothing was sent")
+            format!("{url} resolves to an address on this computer; no request was sent to it")
         );
         assert_eq!(
             listener.accept().unwrap_err().kind(),
@@ -366,19 +416,52 @@ mod tests {
 
     #[test]
     fn a_range_source_whose_name_points_here_is_reached_when_the_server_is_here_too() {
-        let (url, listener) = named_localhost();
-        let serving = std::thread::spawn(move || {
-            let (mut stream, _) = listener.accept().unwrap();
-            let mut sink = [0; 1024];
-            let _ = stream.read(&mut sink);
-            stream
-                .write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\nhi")
-                .unwrap();
-        });
-        let answer = loopback_source(&url, true).unwrap();
-        assert_eq!(answer.status, 200);
-        assert_eq!(answer.body, b"hi");
-        serving.join().unwrap();
+        for linked in [None, Some("http://127.0.0.1:9"), Some("http://localhost:9")] {
+            let (url, listener) = named_localhost();
+            let serving = std::thread::spawn(move || {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut sink = [0; 1024];
+                let _ = stream.read(&mut sink);
+                stream
+                    .write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\nhi")
+                    .unwrap();
+            });
+            let answer = breach_to(&url, linked).unwrap();
+            assert_eq!(answer.status, 200);
+            assert_eq!(answer.body, b"hi");
+            serving.join().unwrap();
+        }
+    }
+
+    #[test]
+    fn a_proxy_on_this_computer_is_reached_and_is_not_taken_for_the_source() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let proxy = format!("http://{}", listener.local_addr().unwrap());
+        let reached = std::thread::spawn(move || listener.accept().is_ok());
+        let http = Http::breach_with(
+            "https://breach.example",
+            CLI_USER_AGENT,
+            Some("https://vault.example"),
+            Some(ureq::Proxy::new(&proxy).unwrap()),
+        )
+        .unwrap();
+        let error = read_from(&http, "https://breach.example").unwrap_err();
+        assert!(
+            !error
+                .to_string()
+                .contains("resolves to an address on this computer"),
+            "{error}"
+        );
+        assert!(reached.join().unwrap());
+    }
+
+    #[test]
+    fn the_breach_client_keeps_the_proxy_it_is_given() {
+        let config = config_with(
+            CLI_USER_AGENT,
+            Some(ureq::Proxy::new("http://127.0.0.1:8080").unwrap()),
+        );
+        assert!(config.proxy().is_some());
     }
 
     fn refused_with(error: &str) -> String {

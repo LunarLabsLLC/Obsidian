@@ -9,8 +9,8 @@ pub fn http(url: &str) -> AppResult<Http> {
     Ok(Http::named(url, USER_AGENT)?)
 }
 
-pub fn breach_http(url: &str, loopback_allowed: bool) -> AppResult<Http> {
-    Ok(Http::breach(url, BREACH_USER_AGENT, loopback_allowed)?)
+pub fn breach_http(url: &str, linked_server: Option<&str>) -> AppResult<Http> {
+    Ok(Http::breach(url, BREACH_USER_AGENT, linked_server)?)
 }
 
 #[cfg(test)]
@@ -27,7 +27,7 @@ mod tests {
     use crate::error::AppResult;
 
     fn breach_here(url: &str) -> AppResult<Http> {
-        breach_http(url, true)
+        breach_http(url, None)
     }
 
     fn headers_seen(make: fn(&str) -> AppResult<Http>) -> Vec<(String, String)> {
@@ -115,7 +115,7 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         listener.set_nonblocking(true).unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
-        let refused = breach_http(&url, false)
+        let refused = breach_http(&url, Some("https://vault.example"))
             .unwrap()
             .exchange(HttpRequest {
                 method: HttpMethod::Get,

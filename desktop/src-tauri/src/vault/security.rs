@@ -1,9 +1,7 @@
+use obsidian_cli::error::CliError;
 use obsidian_security::{HIBP_RANGE_SOURCE, PADDING_HEADER};
 use obsidian_sync::session::HttpRequest;
-use obsidian_sync::{
-    BreachSource, HttpMethod, ServerInfo, breach_source_matches_server,
-    loopback_breach_source_allowed,
-};
+use obsidian_sync::{BreachSource, HttpMethod, ServerInfo, breach_source_matches_server};
 use obsidian_vault::{Check, VaultStore};
 use serde::{Deserialize, Serialize};
 
@@ -84,6 +82,7 @@ pub struct BreachResult {
     pub lookups: usize,
     pub answered: usize,
     pub finished: bool,
+    pub refused: bool,
     pub findings: Vec<BreachFindingView>,
 }
 
@@ -239,19 +238,21 @@ impl Session {
                 lookups: 0,
                 answered: 0,
                 finished: true,
+                refused: false,
                 findings: Vec::new(),
             });
         };
-        let (requests, live, loopback_allowed) = self.with(|open| {
+        let (requests, live, linked) = self.with(|open| {
             Ok((
                 open.store.security_breach_requests(&source)?,
                 self.live(open),
-                loopback_breach_source_allowed(open.store.linked_server()),
+                open.store.linked_server().map(str::to_owned),
             ))
         })?;
-        let http = crate::net::breach_http(&source, loopback_allowed)?;
+        let http = crate::net::breach_http(&source, linked.as_deref())?;
         let mut answers = Vec::new();
         let mut finished = true;
+        let mut refused = false;
         for request in &requests {
             live.check()?;
             let response = http.exchange(HttpRequest {
@@ -263,6 +264,11 @@ impl Session {
             match response {
                 Ok(response) if response.status == 200 => {
                     answers.push((request.prefix.clone(), response.body));
+                }
+                Err(CliError::AddressHere(_)) => {
+                    finished = false;
+                    refused = true;
+                    break;
                 }
                 _ => {
                     finished = false;
@@ -299,6 +305,7 @@ impl Session {
                 lookups: requests.len(),
                 answered,
                 finished,
+                refused,
                 findings,
             })
         })
