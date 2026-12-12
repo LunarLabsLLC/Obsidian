@@ -459,6 +459,37 @@ class VaultViewModelTest {
     }
 
     @Test
+    fun aRevealThatLandsAfterAnotherItemIsOpenedIsDropped() = runTest(dispatcher) {
+        val vault = FakeVault(created = true)
+        val model = model(vault)
+        model.start()
+        advanceUntilIdle()
+        model.unlockWithPassword()
+        advanceUntilIdle()
+        for (title in listOf("Fastmail", "Git Forge")) {
+            model.newLogin()
+            model.draft { it.copy(title = title, password = "secret-$title") }
+            model.saveDraft()
+            advanceUntilIdle()
+        }
+        val items = model.ui.value.items
+        val other = items.first { it.title == "Git Forge" }
+        model.open(items.first { it.title == "Fastmail" })
+        advanceUntilIdle()
+
+        vault.during = {
+            model.open(other)
+            testScheduler.runCurrent()
+        }
+        model.reveal("password")
+        advanceUntilIdle()
+
+        assertEquals("Git Forge", model.ui.value.detail?.summary?.title)
+        assertNull(model.ui.value.revealedField)
+        assertNull(model.ui.value.revealedValue)
+    }
+
+    @Test
     fun aDraftCountsAsChangedOnlyWhenAFieldIsEdited() = runTest(dispatcher) {
         val vault = FakeVault(created = true)
         val model = model(vault)

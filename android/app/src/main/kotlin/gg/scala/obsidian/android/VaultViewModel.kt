@@ -267,7 +267,13 @@ class VaultViewModel(
         work {
             val value = session.reveal(view.summary.vaultId, view.summary.itemId, name)
                 .consumed { String(it, Charsets.UTF_8) }
-            update { it.copy(revealedField = name, revealedValue = value) }
+            update {
+                if (it.detail?.summary?.itemId != view.summary.itemId) {
+                    it
+                } else {
+                    it.copy(revealedField = name, revealedValue = value)
+                }
+            }
         }
     }
 
