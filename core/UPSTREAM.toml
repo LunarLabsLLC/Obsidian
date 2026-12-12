@@ -290,6 +290,13 @@ reason = "issue #474; turning device unlock off has to remove the sealed slot, a
 
 [[diverged]]
 date = "2026-12-12"
+crates = ["obsidian-vault", "obsidian-import"]
+change = "backup and encrypted export files are written in format version 2: the version 1 CBOR map with v = 2, whose ct seals an attachment manifest with the version in its AAD, followed by the contents as that attachment's sealed chunks. The new obsidian_vault::chunked module holds the shared part and obsidian-import depends on obsidian-vault for it. A file holds at most 64 MiB of contents and 100,000 items; version 1 files still open under their old limits. BackupFile borrows the chunks of the file it reads, and decode_canonical compares the encoding while writing it instead of building a second copy"
+vectors = ["vault/backup-chunked.json and import/obsidian-export-chunked.json: version 2 files, rebuilt and opened by spec/tools/check_vectors.py and spec/tools/check_signatures.py", "vault/backup.json: the version 2 decode failure is now malformed and version 3 is the unsupported one"]
+reason = "issue #486; a store over 16 MiB had no backup and an export held at most 10,000 items"
+
+[[diverged]]
+date = "2026-12-12"
 crates = ["obsidian-crypto", "obsidian-vault"]
 change = "share links: obsidian-crypto gained Purpose::ShareLink and the share link status, open and passcode derivations on SymmetricKey; obsidian-vault gained the share_link module with ShareLink, ShareKey, ShareContent and shared_copy, and data-encoding became a normal dependency"
 vectors = ["vault/share-link.json: new, checked by spec/tools/check_vectors.py and spec/tools/check_signatures.py", "crypto/hkdf-subkeys.json: three share link cases added", "fuzz target contents_decode also decodes share link contents"]
@@ -301,6 +308,13 @@ crates = ["obsidian-sync"]
 change = "share links: obsidian-sync gained the link module with the messages for creating, listing, checking and opening a link and the matching request builders, and the CreateLink, ListLinks and RevokeLink operations"
 vectors = ["fuzz target sync_message_decode also decodes the link messages", "fuzz target share_decode opens sealed copies and parses links"]
 reason = "issue #42; ADR 0003 section 9.1; the server side is Obsidian's own"
+
+[[diverged]]
+date = "2026-12-12"
+crates = ["obsidian-vault"]
+change = "passkeys: obsidian-vault gained passkeys, passkeys_for, register_passkey and sign_in_with_passkey on VaultStore and VaultError::Passkey, built on Obsidian's own obsidian-passkey crate"
+vectors = ["passkey/webauthn.json: new, checked by spec/tools/check_signatures.py with python-fido2", "fuzz target passkey_ceremony registers with site input and signs in with stored items"]
+reason = "issue #37; Astra has no passkeys"
 
 [fuzz]
 ported = [
@@ -331,6 +345,7 @@ added = [
   "keys_wrapped_decode",
   "cli_agent_request",
   "share_decode",
+  "passkey_ceremony",
 ]
 relabel = "package astra-fuzz to obsidian-fuzz, dependencies and Rust paths astra_<name> to obsidian_<name>; the targets hold no domain labels; the proprietary license field was dropped because Obsidian has no license yet"
 seeds = "the 135 Astra seed files are copied unchanged; none contains the string astra. Seeds for the added targets come from spec/vectors and from a real OPAQUE registration and login; relay_request seeds are request bodies captured from the in-process sync tests"

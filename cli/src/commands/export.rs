@@ -3,7 +3,7 @@ use std::io::Write;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 
-use obsidian_import::{ExportItem, ExportVault, ImportError, MAX_DATA_LEN, MAX_ITEMS};
+use obsidian_import::{ExportItem, ExportVault, ImportError, MAX_EXPORT_ITEMS, MAX_EXPORT_LEN};
 use obsidian_vault::{PasswordStrength, VaultKind, VaultStore, password_strength};
 use serde_json::json;
 
@@ -12,8 +12,8 @@ use crate::error::CliError;
 
 fn refused(error: ImportError) -> CliError {
     let limit = match error {
-        ImportError::TooManyItems => format!("{MAX_ITEMS} items"),
-        ImportError::TooLarge => format!("{} MiB of item data", MAX_DATA_LEN / (1 << 20)),
+        ImportError::TooManyItems => format!("{MAX_EXPORT_ITEMS} items"),
+        ImportError::TooLarge => format!("{} MiB of item data", MAX_EXPORT_LEN / (1 << 20)),
         other => return other.into(),
     };
     CliError::Invalid(format!(

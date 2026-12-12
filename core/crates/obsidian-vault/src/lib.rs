@@ -2,6 +2,7 @@
 
 mod backup;
 mod cbor;
+pub mod chunked;
 mod commit;
 mod error;
 mod hlc;
@@ -9,6 +10,7 @@ mod id;
 mod keys;
 mod merge;
 mod model;
+mod passkey;
 mod receipt;
 mod registry;
 pub mod relay;
@@ -35,6 +37,7 @@ pub use model::{
 };
 pub use obsidian_model::AttachmentId;
 pub use obsidian_security::{Check, Dismissal};
+pub use passkey::PasskeyEntry;
 pub use receipt::{
     CounterDrift, JTI_LEN, MAX_RECEIPT_LEN, RECEIPT_LABEL, Receipt, Receipt as ServerReceipt,
     ReceiptVault, counter_drift,

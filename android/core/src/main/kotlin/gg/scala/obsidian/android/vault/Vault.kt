@@ -17,6 +17,8 @@ interface Vault {
 
     fun deviceKeyLost(): Boolean
 
+    fun hasRecoveryKey(): Boolean
+
     fun deviceProtection(): ProtectionLevel?
 
     fun strength(password: ByteArray): PasswordStrength
@@ -31,7 +33,13 @@ interface Vault {
 
     fun unlockWithDeviceKey()
 
+    fun unlockWithRecoveryKey(recoveryKey: ByteArray)
+
+    fun setMasterPassword(recoveryKey: ByteArray, password: ByteArray)
+
     fun enrolDeviceKey(password: ByteArray)
+
+    fun removeDeviceKey(password: ByteArray)
 
     fun forgetDeviceKey()
 

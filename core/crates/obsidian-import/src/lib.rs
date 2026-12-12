@@ -7,14 +7,18 @@ mod text;
 
 use obsidian_model::Item;
 use obsidian_otp::UriError;
+use obsidian_vault::chunked::{MAX_CHUNKED_LEN, MAX_CONTENTS_ITEMS, MAX_CONTENTS_LEN};
 
 pub use duplicate::{DuplicateKey, duplicate_key};
-pub use export::{EXPORT_LABEL, EXPORT_VERSION, ExportItem, ExportVault, export};
+pub use export::{EXPORT_LABEL, ExportItem, ExportVault, export};
 pub use format::{needs_password, parse};
 
-pub const MAX_FILE_LEN: usize = 32 * 1024 * 1024;
+pub const MAX_FILE_LEN: usize = MAX_CHUNKED_LEN;
+const MAX_FOREIGN_LEN: usize = 32 * 1024 * 1024;
 pub const MAX_DATA_LEN: usize = 16 * 1024 * 1024;
 pub const MAX_ITEMS: usize = 10_000;
+pub const MAX_EXPORT_LEN: usize = MAX_CONTENTS_LEN;
+pub const MAX_EXPORT_ITEMS: usize = MAX_CONTENTS_ITEMS;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Format {
@@ -236,7 +240,7 @@ pub mod fuzzing {
 
     pub fn read_export_payload(bytes: &[u8]) -> Option<usize> {
         crate::export::read_payload(bytes).ok().map(|import| {
-            assert!(import.items.len() <= crate::MAX_ITEMS);
+            assert!(import.items.len() <= crate::MAX_EXPORT_ITEMS);
             import.items.len()
         })
     }

@@ -5,6 +5,7 @@ import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
 import androidx.lifecycle.Lifecycle
 import androidx.test.core.app.ApplicationProvider
@@ -27,9 +28,9 @@ class AutoLockTest {
         compose.waitUntil(WAIT) { shown("Create your vault") }
         compose.onAllNodes(hasSetTextAction())[0].performTextInput(PASSWORD)
         compose.onAllNodes(hasSetTextAction())[1].performTextInput(PASSWORD)
-        compose.onNodeWithText("Create vault").performClick()
+        compose.onNodeWithText("Create vault").performScrollTo().performClick()
         compose.waitUntil(WAIT) { shown("I saved it") }
-        compose.onNodeWithText("I saved it").performClick()
+        compose.onNodeWithText("I saved it").performScrollTo().performClick()
         compose.waitUntil(WAIT) { shown("Search") }
 
         compose.activityRule.scenario.moveToState(Lifecycle.State.CREATED)

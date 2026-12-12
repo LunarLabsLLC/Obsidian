@@ -14,9 +14,13 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -34,6 +38,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import gg.scala.obsidian.android.R
 import gg.scala.obsidian.android.ui.theme.Radius
 import gg.scala.obsidian.android.ui.theme.Sizes
 import gg.scala.obsidian.android.ui.theme.Space
@@ -160,20 +165,32 @@ fun SecondaryButton(
         value = value,
         style = text.bodyLarge.copy(fontWeight = androidx.compose.ui.text.font.FontWeight.Medium),
         color = if (enabled) colors.textPrimary else colors.textDisabled,
-        maxLines = 1,
+        maxLines = 2,
+        align = TextAlign.Center,
     )
 }
 
 @Composable
-fun QuietButton(value: String, onClick: () -> Unit, modifier: Modifier = Modifier) = Box(
+fun QuietButton(
+    value: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+) = Box(
     modifier = modifier
         .heightIn(min = Sizes.touchTarget)
         .clip(RoundedCornerShape(Radius.medium))
-        .clickable(role = Role.Button) { onClick() }
+        .clickable(enabled = enabled, role = Role.Button) { onClick() }
         .padding(horizontal = Space.snug, vertical = Space.snug),
     contentAlignment = Alignment.Center,
 ) {
-    Label(value, style = text.body, color = colors.textSecondary, maxLines = 1)
+    Label(
+        value = value,
+        style = text.body,
+        color = if (enabled) colors.textSecondary else colors.textDisabled,
+        maxLines = 2,
+        align = TextAlign.Center,
+    )
 }
 
 @Composable
@@ -201,6 +218,7 @@ fun Banner(
     background: Color,
     border: Color,
     modifier: Modifier = Modifier,
+    onDismiss: (() -> Unit)? = null,
 ) = Row(
     modifier = modifier
         .fillMaxWidth()
@@ -211,7 +229,8 @@ fun Banner(
     horizontalArrangement = Arrangement.spacedBy(Space.small),
 ) {
     Glyph(icon, null, modifier = Modifier.padding(top = Space.hair), tint = foreground)
-    Label(value, style = text.bodySmall, color = colors.textPrimary)
+    Label(value, Modifier.weight(1f), style = text.bodySmall)
+    if (onDismiss != null) GlyphButton(R.drawable.ic_action_close, "Dismiss", onDismiss)
 }
 
 @Composable
@@ -253,24 +272,32 @@ fun FormField(
     hint: String? = null,
     error: String? = null,
     urgent: Boolean = false,
+    count: (@Composable () -> Unit)? = null,
     field: @Composable (String) -> Unit,
 ) = Column(
     modifier = modifier.fillMaxWidth(),
     verticalArrangement = Arrangement.spacedBy(Space.tiny),
 ) {
+    val shown = remember { BringIntoViewRequester() }
+    LaunchedEffect(error) { if (error != null) shown.bringIntoView() }
     Label(label, style = text.label, color = colors.textSecondary)
     field(label)
-    if (error != null) {
-        Label(
-            value = error,
-            modifier = Modifier.semantics {
-                liveRegion = if (urgent) LiveRegionMode.Assertive else LiveRegionMode.Polite
-            },
-            style = text.bodySmall,
-            color = colors.statusDangerFg,
-        )
-    } else if (hint != null) {
-        Label(hint, style = text.bodySmall, color = colors.textSecondary)
+    Row(horizontalArrangement = Arrangement.spacedBy(Space.small)) {
+        Box(modifier = Modifier.weight(1f)) {
+            if (error != null) {
+                Label(
+                    value = error,
+                    modifier = Modifier.bringIntoViewRequester(shown).semantics {
+                        liveRegion = if (urgent) LiveRegionMode.Assertive else LiveRegionMode.Polite
+                    },
+                    style = text.bodySmall,
+                    color = colors.statusDangerFg,
+                )
+            } else if (hint != null) {
+                Label(hint, style = text.bodySmall, color = colors.textSecondary)
+            }
+        }
+        count?.invoke()
     }
 }
 

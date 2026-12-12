@@ -9,6 +9,7 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Before
@@ -129,12 +130,29 @@ class DeviceUnlockTest {
         }
         session.unlockWithPassword(password())
         assertFalse(session.isLocked())
+        assertFalse(session.deviceKeyLost())
 
         enrol()
-        assertFalse(session.deviceKeyLost())
         session.lock()
         screenLock.authenticate()
         session.unlockWithDeviceKey()
+        assertFalse(session.isLocked())
+    }
+
+    @Test
+    fun turningItOffNeedsThePasswordAndDropsTheKey() {
+        enrol()
+        assertThrows(ObsidianException.WrongCredential::class.java) {
+            session.removeDeviceKey("not the master password".toByteArray())
+        }
+        assertTrue(session.deviceKeyEnrolled())
+
+        session.removeDeviceKey(password())
+        assertFalse(session.deviceKeyEnrolled())
+        assertFalse(session.deviceKeyLost())
+        assertFalse(VaultKey(ALIAS).exists())
+        session.lock()
+        session.unlockWithPassword(password())
         assertFalse(session.isLocked())
     }
 

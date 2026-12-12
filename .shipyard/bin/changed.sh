@@ -8,6 +8,7 @@ case "$1" in
   image) pattern='^(\.cargo/config\.toml$|core/crates/|server/|deploy/docker/|cli/Cargo\.toml$|Cargo\.(toml|lock)$|trivy\.yaml$|\.trivyignore\.yaml$)' ;;
   android) pattern='^(\.cargo/config\.toml$|android/|core/crates/|design/(tokens|icons|prototypes/shared)/|assets/brand/platform/android/|Cargo\.(toml|lock)$|rust-toolchain\.toml$)' ;;
   desktop) pattern='^(\.cargo/config\.toml$|desktop/|core/crates/|cli/|design/(tokens|icons|prototypes/shared)/|rust-toolchain\.toml$|deny\.toml$)' ;;
+  shipyard) pattern='^$' ;;
   *) echo "unknown area: $1" >&2; exit 2 ;;
 esac
 

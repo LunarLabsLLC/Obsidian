@@ -9,8 +9,8 @@ use crate::Receipt;
 const PASSWORD: &[u8] = b"correct horse battery";
 const URL: &str = "https://example.test";
 
-struct Synced {
-    store: VaultStore,
+pub(super) struct Synced {
+    pub(super) store: VaultStore,
 }
 
 fn receipt(key: &SigningKey, state: &SyncState, time: u64, vaults: &[VaultId]) -> Vec<u8> {
@@ -39,7 +39,7 @@ fn receipt(key: &SigningKey, state: &SyncState, time: u64, vaults: &[VaultId]) -
     .to_cbor()
 }
 
-fn synced(path: &std::path::Path, setup: impl FnOnce(&mut VaultStore)) -> Synced {
+pub(super) fn synced(path: &std::path::Path, setup: impl FnOnce(&mut VaultStore)) -> Synced {
     let mut store = VaultStore::create(
         path,
         Protection::Password(PASSWORD, Argon2Profile::Constrained),

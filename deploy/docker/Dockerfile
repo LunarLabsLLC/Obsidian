@@ -1,9 +1,10 @@
 FROM rust:1.99.1-slim-trixie@sha256:f6c4a35d21dbb3c89d7a8d056c193e94fc09037f2b58dd858b09c39a47dd02d7 AS build
 ENV CARGO_PROFILE_RELEASE_STRIP=symbols
 WORKDIR /src
+ARG CACHE_SCOPE=local
 COPY . .
-RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
-    --mount=type=cache,target=/src/target,sharing=locked \
+RUN --mount=type=cache,id=obsidian-${CACHE_SCOPE}-registry,target=/usr/local/cargo/registry,sharing=locked \
+    --mount=type=cache,id=obsidian-${CACHE_SCOPE}-target,target=/src/target,sharing=locked \
     cargo build --release --locked -p obsidian-server \
     && install -D -m 0755 target/release/obsidian-server /out/obsidian-server \
     && install -d -m 0700 -o 65532 -g 65532 /out/data \

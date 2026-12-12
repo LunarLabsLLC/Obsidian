@@ -1,18 +1,25 @@
+import base64
 import hashlib
 import hmac
 import importlib.util
 import json
+import re
 import sys
 import unicodedata
 from pathlib import Path
 
 from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
 from cryptography.hazmat.primitives.asymmetric.mlkem import MLKEM768PrivateKey, MLKEM768PublicKey
 from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey, X25519PublicKey
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms
 from cryptography.hazmat.primitives.ciphers.aead import ChaCha20Poly1305
 from cryptography.hazmat.primitives.kdf.argon2 import Argon2id
+from fido2.cose import ES256
+from fido2.rpid import verify_rp_id
+from fido2.server import Fido2Server
+from fido2.webauthn import AuthenticatorData, PublicKeyCredentialRpEntity
 
 TOOLS = Path(__file__).resolve().parent
 VECTORS = TOOLS.parent / "vectors" / "vault"
@@ -69,7 +76,11 @@ def check_registry():
     expect("registry: ask public key", raw(ask.public_key()).hex() == keys["ask"]["public_hex"])
     receipt = Ed25519PrivateKey.from_private_bytes(bytes.fromhex(keys["receipt"]["seed_hex"]))
     expect("registry: receipt public key", raw(receipt.public_key()).hex() == keys["receipt"]["public_hex"])
-    for entry in vectors["entries"]:
+    floor = vectors["suite_floor"]
+    floor_entries = [*floor["entries"], *floor["refused"]["entries"],
+                     *(entry for chain in floor["stale"]["chains"] for entry in chain["entries"])]
+    expect("registry: suite floor entries", len(floor_entries) == 5)
+    for entry in [*vectors["entries"], *floor_entries]:
         body = bytes.fromhex(entry["body_hex"])
         expect(f"registry: {entry['name']}: hash", hashlib.sha256(body).hexdigest() == entry["hash_hex"])
         fields = decode(body)
@@ -321,7 +332,6 @@ SYNC_VECTORS = TOOLS.parent / "vectors" / "sync"
 
 
 def b64url_decode(part):
-    import base64
     padded = part + "=" * ((4 - len(part) % 4) % 4)
     return base64.urlsafe_b64decode(padded.encode("ascii"))
 
@@ -559,7 +569,9 @@ def check_keys():
         expect(f"keys identity: {name}: ask", raw(ask.public_key()).hex() == keys["ask_pub_hex"])
     directory = load_keys("directory.json")
     first, rotated = directory["first"], directory["rotated"]
-    for name, case in (("first", first), ("rotated", rotated)):
+    pins = directory["suite_pin"]
+    for name, case in (("first", first), ("rotated", rotated),
+                       *((name, pins[name]) for name in ("raised", "kept", "lowered"))):
         entry = decode(bytes.fromhex(case["entry_hex"]))
         body = bytes.fromhex(case["body_hex"])
         expect(f"keys directory: {name}: signature",
@@ -569,6 +581,11 @@ def check_keys():
            verifies(bytes.fromhex(first["keys"]["ask_pub_hex"]),
                     decode(bytes.fromhex(rotated["entry_hex"]))["cont"],
                     directory["continuity_label"].encode() + bytes.fromhex(rotated["body_hex"])))
+    for name, signer in (("raised", first), ("kept", pins["raised"]), ("lowered", pins["raised"])):
+        expect(f"keys directory: {name}: continuity signed by the previous key",
+               verifies(bytes.fromhex(signer["keys"]["ask_pub_hex"]),
+                        decode(bytes.fromhex(pins[name]["entry_hex"]))["cont"],
+                        directory["continuity_label"].encode() + bytes.fromhex(pins[name]["body_hex"])))
     share = load_keys("share.json")
     grant = decode(bytes.fromhex(share["grant_hex"]))
     expect("keys share: signature by the sender",
@@ -660,6 +677,176 @@ def check_attachment_stream():
                    {**decode(aad), "chunks": chunks + 1})) is None)
 
 
+def b64url_encode(data):
+    return base64.urlsafe_b64encode(data).rstrip(b"=").decode()
+
+
+def refuses(call, *arguments):
+    try:
+        call(*arguments)
+        return False
+    except ValueError:
+        return True
+
+
+def check_passkeys():
+    vectors = json.loads((VECTORS.parent / "passkey" / "webauthn.json").read_text())
+    unhex = lambda name: bytes.fromhex(vectors[name])
+    credential_id, handle = unhex("credential_id_hex"), unhex("user_handle_hex")
+    challenges = {"webauthn.create": unhex("create_challenge_hex"), "webauthn.get": unhex("get_challenge_hex")}
+    android = "android:apk-key-hash:" + b64url_encode(unhex("android_certificate_sha256_hex"))
+    private = ec.derive_private_key(int.from_bytes(unhex("private_key_scalar_hex"), "big"), ec.SECP256R1())
+    public_der = private.public_key().public_bytes(
+        serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo)
+    for case in vectors["ceremonies"]:
+        name, verified = f"passkey {case['name']}", case["user_verified"]
+        registration, assertion = case["registration"], case["assertion"]
+        origin = android if "android" in name else "https://login.example.com:8443"
+        for kind, text in (("webauthn.create", registration["client_data_json"]),
+                           ("webauthn.get", assertion["client_data_json"])):
+            expected = {"type": kind, "challenge": b64url_encode(challenges[kind]), "origin": origin,
+                        "crossOrigin": "cross-origin" in name}
+            if expected["crossOrigin"]:
+                expected["topOrigin"] = "https://shop.example.net"
+            expect(f"{name}: {kind} client data", text == json.dumps(expected, separators=(",", ":")))
+        server = Fido2Server(PublicKeyCredentialRpEntity(id=vectors["rp_id"], name="Example"),
+                             verify_origin=lambda seen, origin=origin: seen == origin)
+        required = "required" if verified else "discouraged"
+        _, create_state = server.register_begin({"id": handle, "name": "mara"}, user_verification=required,
+                                                challenge=challenges["webauthn.create"])
+        attestation = bytes.fromhex(registration["attestation_object_hex"])
+        registered = server.register_complete(create_state, {
+            "id": b64url_encode(credential_id), "rawId": b64url_encode(credential_id), "type": "public-key",
+            "response": {"clientDataJSON": b64url_encode(registration["client_data_json"].encode()),
+                         "attestationObject": b64url_encode(attestation)}})
+        credential = registered.credential_data
+        flags = AuthenticatorData.FLAG
+        person = flags.UP | (flags.UV if verified else 0)
+        expect(f"{name}: attestation is none", b"\x63fmt\x64none\x67attStmt\xa0" in attestation)
+        expect(f"{name}: registration flags", registered.flags == person | flags.BE | flags.AT)
+        expect(f"{name}: registration authenticator data",
+               bytes(registered).hex() == registration["authenticator_data_hex"])
+        expect(f"{name}: AAGUID", bytes(credential.aaguid).hex() == vectors["aaguid_hex"])
+        expect(f"{name}: credential id", credential.credential_id == credential_id)
+        expect(f"{name}: public key", credential.public_key == ES256.from_cryptography_key(private.public_key())
+               and registration["public_key_der_hex"] == public_der.hex())
+        stored = {field["name"]: field["value"] for field in decode(bytes.fromhex(case["item_hex"]))["fields"]}
+        key = serialization.load_der_private_key(b64url_decode(stored.pop("private-key")), None)
+        expect(f"{name}: stored private key", key.private_numbers() == private.private_numbers())
+        expect(f"{name}: stored fields", stored == {
+            "relying-party": vectors["rp_id"], "username": "mara@example.com",
+            "user-handle": b64url_encode(handle), "credential-id": b64url_encode(credential_id)})
+        _, get_state = server.authenticate_begin([credential], user_verification=required,
+                                                 challenge=challenges["webauthn.get"])
+        data, signature = (bytes.fromhex(assertion[part]) for part in ("authenticator_data_hex", "signature_hex"))
+
+        def authenticate(state, signed):
+            server.authenticate_complete(state, [credential], {
+                "id": b64url_encode(credential_id), "rawId": b64url_encode(credential_id), "type": "public-key",
+                "response": {"clientDataJSON": b64url_encode(assertion["client_data_json"].encode()),
+                             "authenticatorData": b64url_encode(signed), "signature": b64url_encode(signature)}})
+
+        authenticate(get_state, data)
+        opened = AuthenticatorData(data)
+        expect(f"{name}: assertion flags",
+               opened.flags == person | flags.BE | (flags.BS if case["backed_up"] else 0))
+        expect(f"{name}: no counter", registered.counter == 0 and opened.counter == 0)
+        expect(f"{name}: changed flags refused",
+               refuses(authenticate, get_state, data[:32] + bytes([data[32] ^ 0x10]) + data[33:]))
+        expect(f"{name}: another challenge refused", refuses(authenticate, create_state, data))
+    compared = 0
+    for case in vectors["origins"]:
+        origin, rp_id = case["origin"], case["rp_id"]
+        if case["registrable_domain"] and rp_id.islower() and re.fullmatch(r"https://[a-z.-]+[a-z](:[1-9]\d*)?", origin):
+            compared += 1
+            expect(f"passkey origin {origin} for {rp_id}", verify_rp_id(rp_id, origin) == case["allowed"])
+    expect("passkey origins compared", compared == 10)
+
+
+def chunk_parts(manifest, index, count):
+    fields = decode(manifest)
+    key = subkey(fields["key"], b"obsidian/v1/attachment")
+    nonce = fields["nonce"] + index.to_bytes(4, "big") + bytes([index == count - 1])
+    return key, nonce, check_vectors.chunk_aad(fields, count)
+
+
+def seal_chunks(manifest, contents):
+    count = len(contents) // 65536 + 1
+    padded = contents + b"\x80"
+    padded += bytes(count * 65536 - len(padded))
+    sealed = []
+    for index in range(count):
+        key, nonce, aad = chunk_parts(manifest, index, count)
+        sealed.append(xchacha_seal(key, nonce, padded[index * 65536:(index + 1) * 65536], aad))
+    return sealed
+
+
+def open_chunks(manifest, body):
+    size = decode(manifest)["size"]
+    count = size // 65536 + 1
+    if len(body) != count * 65552:
+        return None
+    padded = b""
+    for index in range(count):
+        key, nonce, aad = chunk_parts(manifest, index, count)
+        opened = xchacha_open(key, nonce, body[index * 65552:(index + 1) * 65552], aad)
+        if opened is None:
+            return None
+        padded += opened
+    contents = padded[:size]
+    if padded[size:] != b"\x80" + bytes(len(padded) - size - 1):
+        return None
+    return contents if hashlib.sha256(contents).digest() == decode(manifest)["sha256"] else None
+
+
+def check_chunked(name, vectors, key, contents):
+    header = bytes.fromhex(vectors["header_hex"])
+    fields = decode(header)
+    manifest = bytes.fromhex(vectors["manifest_hex"])
+    aad = bytes.fromhex(vectors["aad_hex"])
+    expect(f"{name}: header opens to the manifest", xchacha_open(key, fields["nonce"], fields["ct"], aad) == manifest)
+    sealed = seal_chunks(manifest, contents)
+    expect(f"{name}: chunks", [hashlib.sha256(chunk).hexdigest() for chunk in sealed] == vectors["chunk_sha256_hex"])
+    body = b"".join(sealed)
+    expect(f"{name}: file", hashlib.sha256(header + body).hexdigest() == vectors["file_sha256_hex"])
+    expect(f"{name}: chunks open", open_chunks(manifest, body) == contents)
+    foreign = seal_chunks(check_vectors.encode({**decode(manifest), "id": bytes(16)}), contents)
+    refused = {
+        "last chunk dropped": sealed[:-1],
+        "last chunk repeated": sealed + sealed[-1:],
+        "trailing byte": sealed + [b"\x00"],
+        "cut inside a chunk": [body[:-1]],
+        "chunk of another file": foreign[:1] + sealed[1:],
+    }
+    if len(sealed) > 1:
+        refused["chunks swapped"] = [sealed[1], sealed[0], *sealed[2:]]
+        refused["chunk in place of another"] = [sealed[0], sealed[0], *sealed[2:]]
+    for case, chunks in refused.items():
+        expect(f"{name}: {case} refused", open_chunks(manifest, b"".join(chunks)) is None)
+    for size in (len(contents) - 1, max(len(contents) - 65536, 0), len(contents) + 65536):
+        changed = check_vectors.encode({**decode(manifest), "size": size})
+        for chunks in (body, body[:(size // 65536 + 1) * 65552]):
+            expect(f"{name}: a manifest of {size} bytes refused", open_chunks(changed, chunks) is None)
+
+
+def check_backup_chunked():
+    vectors = json.loads((VECTORS / "backup-chunked.json").read_text())
+    backup_key = bytes.fromhex(vectors["backup_key_hex"])
+    slot = decode(bytes.fromhex(vectors["header_hex"]))["recovery"]
+    seal = XWing(subkey(check_vectors.decode_recovery_key(vectors["recovery_key"]), b"obsidian/v1/recovery-seal"))
+    expect("chunked backup: recovery slot opens to the backup key",
+           hpke_open_sealed(seal, slot["enc"], slot["ct"], b"obsidian/v1/backup-recovery-seal",
+                            bytes.fromhex(vectors["aad_hex"])) == vectors["backup_key_hex"])
+    check_chunked("chunked backup", vectors, subkey(backup_key, b"obsidian/v1/backup"),
+                  check_vectors.joined(vectors["contents_parts"]))
+
+
+def check_export_chunked():
+    vectors = json.loads((TOOLS.parent / "vectors" / "import" / "obsidian-export-chunked.json").read_text())
+    check_chunked("chunked export", vectors, bytes.fromhex(vectors["export_key_hex"]),
+                  bytes.fromhex(vectors["payload_hex"]))
+
+
 check_post_quantum()
 check_registry()
 check_receipts()
@@ -676,9 +863,12 @@ check_ed25519_edge_cases()
 check_keys()
 check_import_export()
 check_attachment_stream()
+check_backup_chunked()
+check_export_chunked()
 check_share_links()
+check_passkeys()
 for failure in failures:
     print(f"mismatch: {failure}", file=sys.stderr)
 if failures:
     sys.exit(1)
-print("X-Wing, HPKE and ML-KEM-768 seals and key generation, vault, sync, keys and export signatures, public keys, Argon2id keys, HPKE and XChaCha20-Poly1305 blobs, attachment streams, share links and Ed25519 edge cases verify independently")
+print("X-Wing, HPKE and ML-KEM-768 seals and key generation, vault, sync, keys and export signatures, public keys, Argon2id keys, HPKE and XChaCha20-Poly1305 blobs, attachment streams, share links, chunked backups and exports, passkey registrations and assertions and Ed25519 edge cases verify independently")

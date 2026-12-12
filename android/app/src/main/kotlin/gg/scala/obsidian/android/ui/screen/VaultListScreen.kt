@@ -39,12 +39,20 @@ fun VaultListScreen(
     onNewLogin: () -> Unit,
     onSettings: () -> Unit,
     onLock: () -> Unit,
+    onDismissDeviceUnlockOff: () -> Unit,
     modifier: Modifier = Modifier,
 ) = Column(modifier = modifier.fillMaxSize().background(colors.bgSurface)) {
     TopBar(title = "All items") {
         GlyphButton(R.drawable.ic_action_add, "New login", onNewLogin)
         GlyphButton(R.drawable.ic_action_settings, "Settings", onSettings)
         GlyphButton(R.drawable.ic_action_lock, "Lock", onLock)
+    }
+    state.deviceUnlockOff?.let {
+        DeviceUnlockOff(
+            reason = it,
+            onDismiss = onDismissDeviceUnlockOff,
+            modifier = Modifier.padding(horizontal = Space.medium, vertical = Space.tiny),
+        )
     }
     TextInput(
         value = state.query,

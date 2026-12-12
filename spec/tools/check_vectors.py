@@ -244,6 +244,57 @@ def check_registry():
     for failure in vectors["failures"]:
         if failure["error"] != "non_canonical":
             canonical(f"registry failure: {failure['name']}: entry", unhex(failure["entry_hex"]))
+    check_suite_floor(vectors["suite_floor"], stored, account, first)
+
+
+def suite_floor(bodies):
+    floor = 2
+    for body in bodies:
+        if body["suite"] < floor or body["min_suite"] < floor:
+            return None
+        floor = max(floor, body["min_suite"])
+    return floor
+
+
+def check_suite_floor(cases, stored, account, device):
+    raised = cases["test_suite"]
+    prefix = [unhex(entry["body_hex"]) for entry in stored[: cases["prefix"]]]
+
+    def rebuilt(chain, entry, vault, suite, min_suite):
+        body = encode({"v": 3, "seq": len(chain), "body": {"vault": bytes([vault] * 16), "kind": "personal"},
+                       "prev": sha256(chain[-1]), "type": "vault-add", "epoch": 0, "suite": suite,
+                       "signer": {"device": device}, "account": account, "sig_alg": 1, "min_suite": min_suite})
+        name = f"suite floor: {entry['name']}"
+        sigs = [unhex(signature) for signature in entry["signatures_hex"]]
+        expect(f"{name}: signature count", len(sigs), 1)
+        expect(f"{name}: body", body, unhex(entry["body_hex"]))
+        expect(f"{name}: hash", sha256(body), unhex(entry["hash_hex"]))
+        expect(f"{name}: entry", encode({"body": body, "sigs": sigs}), unhex(entry["entry_hex"]))
+        return [*chain, body]
+
+    def floor(chain):
+        return suite_floor([decode(body) for body in chain])
+
+    expect("suite floor: test suite is no real suite", raised > 2, True)
+    expect("suite floor: before the raise", floor(prefix), 2)
+    raise_entry, kept = cases["entries"]
+    after_raise = rebuilt(prefix, raise_entry, 0xC1, raised, raised)
+    expect("suite floor: after the raise", floor(after_raise), raised)
+    expect("suite floor: kept", floor(rebuilt(after_raise, kept, 0xC2, raised, raised)), raised)
+    refused = cases["refused"]
+    expect("suite floor: refused after the raise", (refused["after"], refused["error"]), (1, "downgrade"))
+    older, lowers = refused["entries"]
+    for entry, suites in ((older, (2, 2)), (lowers, (raised, 2))):
+        expect(f"suite floor: {entry['name']} refused", floor(rebuilt(after_raise, entry, 0xC2, *suites)), None)
+    stale = cases["stale"]
+    expect("stale registry: pinned floor", (stale["pinned_floor"], stale["error"]), (raised, "downgrade"))
+    before, replaced = stale["chains"]
+    expect("stale registry: the chain from before the raise adds nothing", before["entries"], [])
+    for name, chain in ((before["name"], prefix),
+                        (replaced["name"], rebuilt(prefix, replaced["entries"][0], 0xC1, 2, 2))):
+        served = floor(chain)
+        expect(f"stale registry: {name} is valid by itself", served, 2)
+        expect(f"stale registry: {name} is below the pinned floor", served < stale["pinned_floor"], True)
 
 
 def check_device_slots():
@@ -593,6 +644,62 @@ def check_backup():
                 {k: v for k, v in fields.items() if k != "mac"},
                 {k: v for k, v in dual.items() if k != "mac"},
             )
+
+
+def chunk_aad(manifest, count):
+    return encode({"v": 1, "kind": "attachment-chunk", "label": "obsidian/v1/attachment", "suite": 2,
+                   "chunks": count, "attachment": manifest["id"]})
+
+
+def check_chunked(name, vectors, contents, header):
+    raw_manifest = unhex(vectors["manifest_hex"])
+    canonical(f"{name}: canonical manifest", raw_manifest)
+    manifest = decode(raw_manifest)
+    expect(f"{name}: manifest fields", sorted(manifest), sorted(["id", "key", "name", "size", "added", "nonce", "sha256"]))
+    expect(f"{name}: manifest name", manifest["name"], "contents")
+    expect(f"{name}: manifest size", manifest["size"], len(contents))
+    expect(f"{name}: manifest hash", manifest["sha256"], sha256(contents))
+    expect(f"{name}: manifest time", manifest["added"], vectors["created"])
+    expect(f"{name}: manifest key lengths", [len(manifest[key]) for key in ("id", "key", "nonce")], [16, 32, 19])
+    count = len(contents) // 65536 + 1
+    expect(f"{name}: chunks", len(vectors["chunk_sha256_hex"]), count)
+    raw_header = unhex(vectors["header_hex"])
+    expect(f"{name}: header", encode(header), raw_header)
+    expect(f"{name}: header bound", len(raw_header) <= 4096, True)
+    expect(f"{name}: sealed manifest length", len(header["ct"]), len(raw_manifest) + 16)
+    expect(f"{name}: file length", vectors["file_len"], len(raw_header) + count * (65536 + 16))
+
+
+def joined(parts):
+    return b"".join(unhex(part["hex"]) * part["times"] for part in parts)
+
+
+def check_backup_chunked():
+    vectors = load("backup-chunked.json")
+    contents = joined(vectors["contents_parts"])
+    canonical("chunked backup: contents", contents)
+    auth = subkey(decode_recovery_key(vectors["recovery_key"]), "obsidian/v1/backup-auth")
+    mac = hmac.new(auth, contents, hashlib.sha256).digest()
+    expect("chunked backup: mac", mac, unhex(vectors["mac_hex"]))
+    expect("chunked backup: aad", encode(["obsidian/v1/backup", 2, 2, vectors["created"]]), unhex(vectors["aad_hex"]))
+    fields = decode(unhex(vectors["header_hex"]))
+    check_chunked("chunked backup", vectors, contents, {
+        "v": 2, "ct": fields["ct"], "mac": mac, "nonce": fields["nonce"], "suite": 2,
+        "created": vectors["created"], "password": fields["password"], "recovery": fields["recovery"]})
+
+
+def check_export_chunked():
+    vectors = json.loads((SPEC / "import" / "obsidian-export-chunked.json").read_text())
+    single = json.loads((SPEC / "import" / "obsidian-export.json").read_text())
+    for field in ("password", "salt_hex", "password_key_hex", "export_key_hex", "payload_hex"):
+        expect(f"chunked export: {field} as in version 1", vectors[field], single[field])
+    salt = unhex(vectors["salt_hex"])
+    expect("chunked export: aad",
+           encode({"v": 2, "salt": salt, "label": vectors["label"], "suite": 2,
+                   "argon2": vectors["argon2"], "created": vectors["created"]}), unhex(vectors["aad_hex"]))
+    check_chunked("chunked export", vectors, unhex(vectors["payload_hex"]), {
+        "v": 2, "ct": unhex(vectors["ct_hex"]), "salt": salt, "nonce": unhex(vectors["nonce_hex"]), "suite": 2,
+        "argon2": vectors["argon2"], "created": vectors["created"]})
 
 
 def check_restored_ids():
@@ -1233,9 +1340,9 @@ def safety_number(fingerprint):
     return " ".join(f"{int.from_bytes(fingerprint[at:at + 5], 'big') % 100000:05}" for at in range(0, 30, 5))
 
 
-def identity_fingerprint(keys):
+def identity_fingerprint(keys, suite=2):
     return sha256(encode({"v": 1, "ask": unhex(keys["ask_pub_hex"]), "uek": unhex(keys["uek_pub_hex"]),
-                          "suite": 2, "sig_alg": 1}))
+                          "suite": suite, "sig_alg": 1}))
 
 
 def check_keys_identity():
@@ -1274,6 +1381,51 @@ def check_keys_directory():
     pin = {"v": 1, "ask": unhex(rotated["ask_pub_hex"]), "seq": 2, "suite": 2, "account": unhex(rotated["account_id_hex"]),
            "fingerprint": previous, "out_of_band": False}
     expect("keys directory: pin after rotation", encode(pin), unhex(vectors["pin_after_rotation_hex"]))
+    check_suite_pin(vectors["suite_pin"], vectors["first"]["keys"])
+
+
+def check_suite_pin(cases, first):
+    raised = cases["test_suite"]
+    expect("suite pin: test suite is no real suite", raised > 2, True)
+
+    def pin(keys, seq, suite):
+        return {"v": 1, "ask": unhex(keys["ask_pub_hex"]), "seq": seq, "suite": suite,
+                "account": unhex(keys["account_id_hex"]), "fingerprint": identity_fingerprint(keys, suite),
+                "out_of_band": False}
+
+    for name, seq, suite, previous in (("raised", 2, raised, identity_fingerprint(first)),
+                                       ("kept", 3, raised, identity_fingerprint(cases["raised"]["keys"], raised)),
+                                       ("lowered", 3, 2, identity_fingerprint(cases["raised"]["keys"], raised))):
+        case = cases[name]
+        keys = case["keys"]
+        fingerprint = identity_fingerprint(keys, suite)
+        expect(f"suite pin: {name}: suite", case["suite"], suite)
+        expect(f"suite pin: {name}: fingerprint", fingerprint, unhex(keys["fingerprint_hex"]))
+        expect(f"suite pin: {name}: safety number", safety_number(fingerprint), keys["safety_number"])
+        body = {"v": 1, "ask": unhex(keys["ask_pub_hex"]), "seq": seq, "uek": unhex(keys["uek_pub_hex"]),
+                "suite": suite, "account": unhex(keys["account_id_hex"]), "sig_alg": 1, "previous": previous}
+        expect(f"suite pin: {name}: body", encode(body), unhex(case["body_hex"]))
+        fields = decode(unhex(case["entry_hex"]))
+        expect(f"suite pin: {name}: signature lengths", [len(fields[key]) for key in ("sig", "cont")], [64, 64])
+        expect(f"suite pin: {name}: layout", encode({**body, "sig": fields["sig"], "cont": fields["cont"]}),
+               unhex(case["entry_hex"]))
+    expect("suite pin: first pin", encode(pin(first, 1, 2)), unhex(cases["first_pin_hex"]))
+    expect("suite pin: raised pin", encode(pin(cases["raised"]["keys"], 2, raised)), unhex(cases["raised_pin_hex"]))
+
+    def checked(case):
+        suite = decode(unhex(cases[case["pin"]]))["suite"]
+        for name in case["chain"]:
+            served = decode(unhex(cases[name]["entry_hex"]))["suite"]
+            if served < suite:
+                return None
+            suite = served
+        return suite
+
+    expect("suite pin: case counts", (len(cases["accepted"]), len(cases["refused"])), (3, 2))
+    for case in cases["accepted"]:
+        expect(f"suite pin: {case['chain']} accepted", checked(case), case["suite"])
+    for case in cases["refused"]:
+        expect(f"suite pin: {case['chain']} refused", (checked(case), case["error"]), (None, "downgrade"))
 
 
 def check_keys_vault():
@@ -1422,6 +1574,7 @@ def main():
     check_key_wrap()
     check_subkeys()
     check_backup()
+    check_backup_chunked()
     check_restored_ids()
     check_recovery_blob()
     check_plans()
@@ -1441,6 +1594,7 @@ def main():
     check_keys_share()
     check_keys_rekey_job()
     check_import_export()
+    check_export_chunked()
     check_attachment_stream()
     check_share_links()
     for failure in failures:
