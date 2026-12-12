@@ -152,7 +152,11 @@ A signed-in device can read which of the two the environment pins, and the name 
 
 ## Back up and restore
 
-Stop the server, then archive the data volume. The archive holds the database, the encrypted attachments and the server key files.
+Run these commands in `deploy/docker`. A backup holds the keys of the server, so keep it private. Keep a copy of `.env` with it.
+
+### With SQLite
+
+The archive holds the database, the encrypted attachments and the server key files. Back up:
 
 ```sh
 docker compose stop obsidian
@@ -160,15 +164,47 @@ docker run --rm -v obsidian_obsidian-data:/data:ro -v "$PWD":/backup busybox tar
 docker compose start obsidian
 ```
 
-To restore, stop the server, empty the volume and unpack the archive into it:
+Restore, on the same machine or on a new one that has your `.env`. This replaces everything the server holds now:
+
+```sh
+docker compose create
+docker compose stop obsidian
+docker run --rm -v obsidian_obsidian-data:/data -v "$PWD":/backup busybox sh -c 'rm -rf /data/* && tar xzf /backup/obsidian-backup.tar.gz -C /data'
+docker compose up -d
+```
+
+### With PostgreSQL
+
+You need two files from the same moment: the archive with the attachments and the server key files, and a dump of the database. Back up:
 
 ```sh
 docker compose stop obsidian
-docker run --rm -v obsidian_obsidian-data:/data -v "$PWD":/backup busybox sh -c 'rm -rf /data/* && tar xzf /backup/obsidian-backup.tar.gz -C /data'
+docker run --rm -v obsidian_obsidian-data:/data:ro -v "$PWD":/backup busybox tar czf /backup/obsidian-backup.tar.gz -C /data .
+docker compose exec -T postgres pg_dump -U obsidian -Fc obsidian > obsidian.pgdump
 docker compose start obsidian
 ```
 
-With PostgreSQL, also dump the database: `docker compose exec -T postgres pg_dump -U obsidian -Fc obsidian > obsidian.pgdump`.
+Restore both. `pg_restore` drops the `obsidian` database and creates it again from the dump:
+
+```sh
+docker compose create
+docker compose stop obsidian
+docker run --rm -v obsidian_obsidian-data:/data -v "$PWD":/backup busybox sh -c 'rm -rf /data/* && tar xzf /backup/obsidian-backup.tar.gz -C /data'
+docker compose up -d --wait postgres
+docker compose exec -T postgres pg_restore -U obsidian -d postgres --clean --if-exists --create --exit-on-error < obsidian.pgdump
+docker compose up -d
+```
+
+### Devices after a restore
+
+Devices that did not sync after the backup go on as before. A device that did sync later refuses the restored server, because it has seen newer data and cannot tell a restore from an attack. It keeps its own copy. To bring it back with the command line client:
+
+1. `obsidian export --out vault.export`
+2. Move `~/.local/share/obsidian` to another place.
+3. `obsidian server signin` with the server address, `--account` and your Secret Key.
+4. `obsidian import vault.export` adds the items that the server lost. An item whose password changed after the backup then appears twice, with the old and the new password.
+
+Files you attached after the backup are not in the export, so attach them again. Keep the old folder until you have checked the result.
 
 Database migrations only move forward. Take a backup before every update; going back to an older version means restoring the backup taken before the update.
 
