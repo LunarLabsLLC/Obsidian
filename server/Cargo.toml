@@ -17,7 +17,7 @@ obsidian-account = { version = "0.0.0", path = "../core/crates/obsidian-account"
 obsidian-crypto = { version = "0.0.0", path = "../core/crates/obsidian-crypto" }
 obsidian-sync = { version = "0.0.0", path = "../core/crates/obsidian-sync" }
 obsidian-vault = { version = "0.0.0", path = "../core/crates/obsidian-vault" }
-rustix = { version = "1.1.6", features = ["process"] }
+rustix = { version = "1.1.6", features = ["net", "process"] }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_bytes = "0.11.19"
 sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "any", "sqlite", "postgres", "migrate", "macros"] }

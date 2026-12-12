@@ -278,6 +278,12 @@ reason = "issues #319 and #148; ScalaStudios/Astra PR 160 (re-audit 141) and PR 
 
 [[diverged]]
 date = "2026-12-12"
+crates = ["obsidian-vault"]
+change = "set_device_key and complete_identity_rotation reseal a credential slot carried over a received epoch before the identity is replaced, also when an earlier replacement already left its epoch blob unusable, as long as the slots still match the account state. Replacing the identity without the master password or account credential is refused with CredentialRequired while their slot is carried, in prepare_identity_rotation before anything is sent, and a replaced identity drops the carried epoch slot"
+reason = "issue #476; the carried epoch blob is sealed to the identity that received it, so a replaced identity locked the password out"
+
+[[diverged]]
+date = "2026-12-12"
 crates = ["obsidian-vault", "obsidian-ffi"]
 change = "VaultStore gained remove_device_key and obsidian-ffi remove_device: the master password or account credential deletes the device slot, reseals the identity under that credential and rotates it as set_device_key does, over sync on a linked store; the Recovery Key deletes the slot only. The device key alone is refused, and the new NoMasterPassword error refuses a store without a password slot and a Recovery Key removal that would drop the only seal of the identity in use or the only slot that still opens the current user key"
 reason = "issue #474; turning device unlock off has to remove the sealed slot, and a lost device key blocked a new master password"
