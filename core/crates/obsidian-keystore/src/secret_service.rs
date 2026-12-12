@@ -1,10 +1,10 @@
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::Duration;
 
 use zeroize::Zeroizing;
 
-use crate::{Keystore, Location};
+use crate::{Keystore, Location, scope};
 
 const STORE_TIMEOUT: Duration = Duration::from_secs(30);
 const LOAD_TIMEOUT: Duration = Duration::from_secs(5);
@@ -90,19 +90,6 @@ async fn read_migrating(
 fn legacy_scope(dir: &Path, store: &str) -> Option<String> {
     let raw = dir.to_string_lossy().into_owned();
     (dir.is_absolute() && raw != store).then_some(raw)
-}
-
-fn scope(dir: &Path) -> String {
-    let absolute = if dir.is_absolute() {
-        dir.to_path_buf()
-    } else {
-        std::env::current_dir().unwrap_or_default().join(dir)
-    };
-    absolute
-        .components()
-        .collect::<PathBuf>()
-        .to_string_lossy()
-        .into_owned()
 }
 
 fn within<T: Send>(limit: Duration, work: impl Future<Output = Option<T>> + Send) -> Option<T> {
