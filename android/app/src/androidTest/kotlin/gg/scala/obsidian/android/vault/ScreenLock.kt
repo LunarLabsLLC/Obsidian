@@ -28,6 +28,8 @@ class ScreenLock : ExternalResource() {
         if (ours) remove()
     }
 
+    fun isSet(): Boolean = keyguard.isDeviceSecure
+
     fun set() {
         shell("locksettings set-pin $pin")
         assertTrue("the test could not set a screen lock", keyguard.isDeviceSecure)

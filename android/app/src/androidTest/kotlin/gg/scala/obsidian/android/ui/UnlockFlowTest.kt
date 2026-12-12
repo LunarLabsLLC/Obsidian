@@ -4,6 +4,7 @@ import android.app.Activity
 import android.app.Application
 import android.os.Bundle
 import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.assertIsOn
@@ -65,7 +66,7 @@ class UnlockFlowTest {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T = VaultViewModel(
             session = VaultSession(File(directory, "vault.sqlite").path, ALIAS, accepts = { true }),
-            biometricsReady = { true },
+            biometricsReady = { screenLock.isSet() },
             copyToClipboard = { _, _ -> },
         ) as T
     }
@@ -146,6 +147,38 @@ class UnlockFlowTest {
         compose.onNode(hasSetTextAction()).performTextInput(NEW_PASSWORD)
         compose.onNodeWithText("Unlock").performClick()
         await("Search")
+    }
+
+    @Test
+    fun aRemovedScreenLockIsReportedUntilTheNoticeIsDismissed() = fromTheTurnOnStep {
+        val lost = "Device unlock was turned off because this device's screen lock was removed. " +
+            "You can turn it on again in Settings."
+        compose.onNodeWithText("Turn on").performClick()
+        screenLock.answerPrompt()
+        await("Device unlock is on")
+        compose.onNodeWithText("All items").performClick()
+        await("Search")
+        compose.onNodeWithText(lost).assertDoesNotExist()
+        screenLock.remove()
+        compose.onNodeWithContentDescription("Lock").performClick()
+        await("Unlock Obsidian")
+        compose.onNodeWithText(lost).assertExists()
+        compose.onNodeWithText("Unlock with screen lock").assertDoesNotExist()
+
+        compose.onNode(hasSetTextAction()).performTextInput(PASSWORD)
+        compose.onNodeWithText(lost).assertExists()
+        compose.onNodeWithText("Unlock").performScrollTo().performClick()
+        await("Search")
+        compose.onNodeWithText(lost).assertIsDisplayed()
+        compose.onNodeWithContentDescription("Lock").performClick()
+        await("Unlock Obsidian")
+        compose.onNodeWithText(lost).assertExists()
+        compose.onNodeWithContentDescription("Dismiss").performScrollTo().performClick()
+        compose.onNodeWithText(lost).assertDoesNotExist()
+        compose.onNode(hasSetTextAction()).performTextInput(PASSWORD)
+        compose.onNodeWithText("Unlock").performScrollTo().performClick()
+        await("Search")
+        compose.onNodeWithText(lost).assertDoesNotExist()
     }
 
     @Test

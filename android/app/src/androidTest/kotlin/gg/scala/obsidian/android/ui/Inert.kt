@@ -28,6 +28,7 @@ fun inertActions(biometricUnlock: () -> Unit = {}) = VaultActions(
     copy = { _, _ -> },
     clearCopied = {},
     clearNotice = {},
+    dismissDeviceUnlockOff = {},
     openSettings = {},
     closeSettings = {},
     askToChangeDeviceUnlock = {},

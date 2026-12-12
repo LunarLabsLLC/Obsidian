@@ -14,9 +14,13 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -34,6 +38,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import gg.scala.obsidian.android.R
 import gg.scala.obsidian.android.ui.theme.Radius
 import gg.scala.obsidian.android.ui.theme.Sizes
 import gg.scala.obsidian.android.ui.theme.Space
@@ -213,6 +218,7 @@ fun Banner(
     background: Color,
     border: Color,
     modifier: Modifier = Modifier,
+    onDismiss: (() -> Unit)? = null,
 ) = Row(
     modifier = modifier
         .fillMaxWidth()
@@ -223,7 +229,8 @@ fun Banner(
     horizontalArrangement = Arrangement.spacedBy(Space.small),
 ) {
     Glyph(icon, null, modifier = Modifier.padding(top = Space.hair), tint = foreground)
-    Label(value, style = text.bodySmall, color = colors.textPrimary)
+    Label(value, Modifier.weight(1f), style = text.bodySmall)
+    if (onDismiss != null) GlyphButton(R.drawable.ic_action_close, "Dismiss", onDismiss)
 }
 
 @Composable
@@ -271,6 +278,8 @@ fun FormField(
     modifier = modifier.fillMaxWidth(),
     verticalArrangement = Arrangement.spacedBy(Space.tiny),
 ) {
+    val shown = remember { BringIntoViewRequester() }
+    LaunchedEffect(error) { if (error != null) shown.bringIntoView() }
     Label(label, style = text.label, color = colors.textSecondary)
     field(label)
     Row(horizontalArrangement = Arrangement.spacedBy(Space.small)) {
@@ -278,7 +287,7 @@ fun FormField(
             if (error != null) {
                 Label(
                     value = error,
-                    modifier = Modifier.semantics {
+                    modifier = Modifier.bringIntoViewRequester(shown).semantics {
                         liveRegion = if (urgent) LiveRegionMode.Assertive else LiveRegionMode.Polite
                     },
                     style = text.bodySmall,

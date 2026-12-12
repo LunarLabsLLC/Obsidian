@@ -36,6 +36,7 @@ fun UnlockScreen(
     onUnlock: () -> Unit,
     onBiometricUnlock: () -> Unit,
     onUseRecoveryKey: () -> Unit,
+    onDismissDeviceUnlockOff: () -> Unit,
     passwordFocus: FocusRequester = remember { FocusRequester() },
 ) = Column(
     modifier = Modifier
@@ -53,6 +54,7 @@ fun UnlockScreen(
             color = colors.textSecondary,
         )
     }
+    state.deviceUnlockOff?.let { DeviceUnlockOff(it, onDismissDeviceUnlockOff) }
     FormField(label = "Master password", error = state.error) { label ->
         TextInput(
             value = state.password,

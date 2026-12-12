@@ -52,6 +52,7 @@ data class VaultUiState(
     val error: String? = null,
     val errorField: Field? = null,
     val notice: String? = null,
+    val deviceUnlockOff: String? = null,
     val password: String = "",
     val repeat: String = "",
     val revealPassword: Boolean = false,

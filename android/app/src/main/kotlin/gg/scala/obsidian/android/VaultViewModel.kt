@@ -36,6 +36,7 @@ class VaultViewModel(
     private var holder = -1
     private var systemAuthInFlight = false
     private var openedWith: ByteArray? = null
+    private var lossDismissed = false
     val ui: StateFlow<VaultUiState> = state.asStateFlow()
 
     fun start() = work {
@@ -245,7 +246,10 @@ class VaultViewModel(
             state.update { it.copy(error = NOT_CONFIRMED, errorField = null) }
             return
         }
-        changeDeviceUnlock("Device unlock is on", ::enrolmentMessage, session::enrolDeviceKey)
+        changeDeviceUnlock("Device unlock is on", ::enrolmentMessage) {
+            session.enrolDeviceKey(it)
+            lossDismissed = false
+        }
     }
 
     fun turnOffDeviceUnlock() =
@@ -260,16 +264,19 @@ class VaultViewModel(
         work {
             val refused = typed.toByteArray().consumed { refusal { step(it) } }
             val protection = session.deviceProtection()
-            update {
+            update { shown ->
+                val next = shown.copy(
+                    protection = protection,
+                    deviceUnlockOff = shown.deviceUnlockOff.takeIf { protection == null },
+                )
                 when {
-                    it.route != Route.DEVICE_UNLOCK -> it.copy(protection = protection)
-                    refused == null -> it.copy(
+                    next.route != Route.DEVICE_UNLOCK -> next
+                    refused == null -> next.copy(
                         route = Route.SETTINGS,
                         password = "",
-                        protection = protection,
                         notice = done,
                     )
-                    else -> it.copy(
+                    else -> next.copy(
                         error = message(refused),
                         errorField = Field.PASSWORD.takeIf {
                             refused is ObsidianException.WrongCredential
@@ -448,6 +455,11 @@ class VaultViewModel(
 
     fun clearNotice() = state.update { it.copy(notice = null) }
 
+    fun dismissDeviceUnlockOff() {
+        lossDismissed = true
+        state.update { it.copy(deviceUnlockOff = null) }
+    }
+
     fun clearCopied() = state.update { it.copy(copied = null) }
 
     private fun edited(before: LoginDraft?, after: LoginDraft?): Boolean =
@@ -500,9 +512,13 @@ class VaultViewModel(
             biometricStrong = strongBiometrics(),
             screenLockReady = ready,
             recoveryOffered = session.hasRecoveryKey(),
-            error = DEVICE_UNLOCK_LOST.takeIf { session.deviceKeyLost() },
+            deviceUnlockOff = state.value.deviceUnlockOff
+                ?: lossReason(ready).takeIf { !lossDismissed && session.deviceKeyLost() },
         )
     }
+
+    private fun lossReason(screenLockReady: Boolean): String =
+        if (screenLockReady) SCREEN_LOCK_CHANGED else SCREEN_LOCK_REMOVED
 
     public override fun onCleared() {
         synchronized(gate) { forgetRecoveryKey() }
@@ -527,11 +543,13 @@ class VaultViewModel(
                 if (failure is ObsidianException.DeviceKey &&
                     failure.reason is DeviceKeyException.Invalidated
                 ) {
-                    if (work.update { it.copy(biometricOffered = false) }) {
+                    val reason = lossReason(biometricsReady())
+                    if (work.update { it.copy(biometricOffered = false, deviceUnlockOff = reason) }) {
                         session.forgetDeviceKey()
                     }
+                } else {
+                    work.update { it.copy(error = message(failure), errorField = null) }
                 }
-                work.update { it.copy(error = message(failure), errorField = null) }
             } catch (failure: DeviceKeyException) {
                 work.update { it.copy(error = deviceKeyMessage(failure), errorField = null) }
             } finally {
@@ -581,7 +599,6 @@ class VaultViewModel(
 
     private fun deviceKeyMessage(reason: DeviceKeyException): String = when (reason) {
         is DeviceKeyException.Cancelled -> "Unlock with your master password, or try again."
-        is DeviceKeyException.Invalidated -> DEVICE_UNLOCK_LOST
         is DeviceKeyException.Unavailable -> "This device's keystore is unavailable."
         else -> "This device's keystore refused the operation."
     }
@@ -629,8 +646,9 @@ class VaultViewModel(
             "fingerprint, face or screen lock."
         const val CREATED_WITHOUT_DEVICE_UNLOCK = "Device unlock was not turned on. Your vault was " +
             "created and your master password unlocks it. You can turn it on later in Settings."
-        const val DEVICE_UNLOCK_LOST = "Device unlock was turned off because this device's screen " +
-            "lock or biometrics changed. Unlock with your master password, then turn it on again " +
-            "in Settings."
+        const val SCREEN_LOCK_REMOVED = "Device unlock was turned off because this device's screen " +
+            "lock was removed. You can turn it on again in Settings."
+        const val SCREEN_LOCK_CHANGED = "Device unlock was turned off because this device's screen " +
+            "lock or biometrics changed. You can turn it on again in Settings."
     }
 }

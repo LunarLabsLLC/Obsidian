@@ -136,6 +136,7 @@ class ObsidianActivity : FragmentActivity() {
         copy = model::copy,
         clearCopied = model::clearCopied,
         clearNotice = model::clearNotice,
+        dismissDeviceUnlockOff = model::dismissDeviceUnlockOff,
         openSettings = model::openSettings,
         closeSettings = model::closeSettings,
         askToChangeDeviceUnlock = model::askToChangeDeviceUnlock,

@@ -86,6 +86,7 @@ class VaultActions(
     val copy: (String, String) -> Unit,
     val clearCopied: () -> Unit,
     val clearNotice: () -> Unit,
+    val dismissDeviceUnlockOff: () -> Unit,
     val openSettings: () -> Unit,
     val closeSettings: () -> Unit,
     val askToChangeDeviceUnlock: () -> Unit,
@@ -229,6 +230,7 @@ private fun UnlockSteps(state: VaultUiState, actions: VaultActions) {
                 onUnlock = actions.unlock,
                 onBiometricUnlock = actions.biometricUnlock,
                 onUseRecoveryKey = actions.useRecoveryKey,
+                onDismissDeviceUnlockOff = actions.dismissDeviceUnlockOff,
                 passwordFocus = password,
             )
         }
@@ -301,6 +303,7 @@ private fun VaultPanes(
             onNewLogin = actions.newLogin,
             onSettings = actions.openSettings,
             onLock = actions.lock,
+            onDismissDeviceUnlockOff = actions.dismissDeviceUnlockOff,
             modifier = modifier,
         )
     }
