@@ -1,28 +1,17 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { chromiumDriver, type Driver, type Frame, firefoxDriver, scratch, type Tab, vaultAdded } from "./browsers.ts";
+import { chromiumDriver, type Driver, type Frame, firefoxDriver, scratch, type Tab, until, vaultAdded } from "./browsers.ts";
 import { accountVaultBytes, BANK, PASSWORD } from "./fixture.ts";
 import { serve } from "./server.ts";
 
 const browsers = (process.env.BROWSERS ?? "chromium,firefox").split(",") as ("chromium" | "firefox")[];
 const dist = join(import.meta.dir, "../../dist");
 const server = serve();
-const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 afterAll(() => {
   server.stop(true);
 });
-
-async function until<T>(read: () => Promise<T>, ok: (value: T) => boolean, timeout = 10000): Promise<T> {
-  const deadline = Date.now() + timeout;
-  let value = await read();
-  while (!ok(value) && Date.now() < deadline) {
-    await sleep(100);
-    value = await read();
-  }
-  return value;
-}
 
 const heading = (tab: Frame) => tab.evaluate<string>("document.querySelector('h1').textContent");
 const text = (tab: Frame) => tab.evaluate<string>("document.body.innerText");

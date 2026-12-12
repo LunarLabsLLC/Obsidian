@@ -6,6 +6,8 @@ mod generate;
 mod platform;
 #[cfg(feature = "setup")]
 mod setup;
+#[cfg(feature = "share")]
+mod share;
 #[cfg(feature = "strength")]
 mod strength;
 #[cfg(feature = "vault")]
@@ -17,6 +19,8 @@ pub use generate::{generate_passphrase, generate_password, passphrase_entropy, p
 pub use platform::Storage;
 #[cfg(feature = "setup")]
 pub use setup::{create_account_vault, create_vault, password_strength};
+#[cfg(feature = "share")]
+pub use share::{ShareKey, ShareLink, SharedCopy};
 #[cfg(feature = "strength")]
 pub use strength::score;
 #[cfg(feature = "vault")]

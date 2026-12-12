@@ -1427,6 +1427,35 @@ def check_attachment_stream():
     expect("attachment manifest: layout", encode(fields), unhex(manifest["manifest_hex"]))
 
 
+def check_share_links():
+    vectors = load("share-link.json")
+    label, ident, key = vectors["label"], unhex(vectors["id_hex"]), unhex(vectors["key_hex"])
+    expect("share link: label", label, "obsidian/v1/share-link")
+    expect("share link: address", f"{vectors['server']}/s/{b64url_nopad(ident)}#{b64url_nopad(key)}", vectors["url"])
+    expect("share link: lengths", (len(ident), len(key)), (16, 32))
+    expect("share link: status token", subkey(key, label + "-status"), unhex(vectors["status_token_hex"]))
+    expect("share link: open token", subkey(key, label + "-open"), unhex(vectors["open_token_hex"]))
+    expect("share link: sealing key", subkey(key, label), unhex(vectors["sealing_key_hex"]))
+    passcode = vectors["passcode"]
+    expect("share link: passcode nfkc", unicodedata.normalize("NFKC", passcode["passcode"]).encode(),
+           unhex(passcode["normalized_hex"]))
+    root = subkey(key + unhex(passcode["stretched_hex"]), label + "-passcode")
+    expect("share link: passcode root", root, unhex(passcode["root_hex"]))
+    expect("share link: passcode open token", subkey(root, label + "-open"), unhex(passcode["open_token_hex"]))
+    expect("share link: passcode sealing key", subkey(root, label), unhex(passcode["sealing_key_hex"]))
+    expect("share link: aad", encode({"v": 1, "id": ident, "kind": "share-link", "label": label, "suite": 2}),
+           unhex(vectors["aad_hex"]))
+    for case in vectors["cases"]:
+        name, sealed, content = case["name"], unhex(case["sealed_hex"]), unhex(case["content_hex"])
+        canonical(f"share link {name}: sealed", sealed)
+        canonical(f"share link {name}: content", content)
+        fields = decode(sealed)
+        padded = (len(content) // vectors["bucket_len"] + 1) * vectors["bucket_len"]
+        expect(f"share link {name}: header", (fields["v"], fields["suite"], fields["nonce"].hex(), len(fields["ct"])),
+               (1, 2, case["nonce_hex"], padded + 16))
+        expect(f"share link {name}: fields", sorted(fields), ["ct", "nonce", "suite", "v"])
+
+
 def check_sync_non_canonical_cbor():
     vectors = load_sync("non-canonical-cbor.json")
     for item in vectors["valid"]:
@@ -1471,11 +1500,12 @@ def main():
     check_import_export()
     check_export_chunked()
     check_attachment_stream()
+    check_share_links()
     for failure in failures:
         print(f"mismatch: {failure}", file=sys.stderr)
     if failures:
         sys.exit(1)
-    print("vault, sync, account, model, keys, import and attachment vectors match the independent checks")
+    print("vault, sync, account, model, keys, import, attachment and share link vectors match the independent checks")
 
 
 if __name__ == "__main__":

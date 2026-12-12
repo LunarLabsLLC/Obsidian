@@ -295,6 +295,13 @@ change = "backup and encrypted export files are written in format version 2: the
 vectors = ["vault/backup-chunked.json and import/obsidian-export-chunked.json: version 2 files, rebuilt and opened by spec/tools/check_vectors.py and spec/tools/check_signatures.py", "vault/backup.json: the version 2 decode failure is now malformed and version 3 is the unsupported one"]
 reason = "issue #486; a store over 16 MiB had no backup and an export held at most 10,000 items"
 
+[[diverged]]
+date = "2026-12-12"
+crates = ["obsidian-crypto", "obsidian-vault"]
+change = "share links: obsidian-crypto gained Purpose::ShareLink and the share link status, open and passcode derivations on SymmetricKey; obsidian-vault gained the share_link module with ShareLink, ShareKey, ShareContent and shared_copy, and data-encoding became a normal dependency"
+vectors = ["vault/share-link.json: new, checked by spec/tools/check_vectors.py and spec/tools/check_signatures.py", "crypto/hkdf-subkeys.json: three share link cases added", "fuzz target contents_decode also decodes share link contents"]
+reason = "issue #42; ADR 0002 section 5.1"
+
 [fuzz]
 ported = [
   "backup_decode",

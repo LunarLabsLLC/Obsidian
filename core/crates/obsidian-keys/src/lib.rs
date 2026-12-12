@@ -14,7 +14,7 @@ pub use identity::{
 pub use share::{Permission, RekeyJob, RekeyedItem, Role, Rotation, SHARE_LABEL, ShareGrant};
 pub use vault::{
     ITEM_KEY_LABEL, ITEM_RECORD_LABEL, ItemKey, ItemRecord, MAX_SEALED_LEN, VAULT_KEY_LABEL,
-    VaultKey, WrappedItemKey, WrappedVaultKey,
+    VaultKey, WrappedItemKey, WrappedVaultKey, pad, unpad,
 };
 
 pub const FORMAT_VERSION: u64 = 1;

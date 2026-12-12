@@ -14,6 +14,7 @@ mod receipt;
 mod registry;
 pub mod relay;
 mod security;
+mod share_link;
 mod store;
 
 pub use backup::{
@@ -44,6 +45,11 @@ pub use registry::{
     MAX_REGISTRY_ENTRIES, MAX_VAULTS, Via,
 };
 pub use security::{BreachFinding, BreachRequest, SecurityEntry, SecurityFinding, SecurityReport};
+pub use share_link::{
+    LeftOut, MAX_SEALED_SHARE_LEN, MAX_SHARE_CONTENT_LEN, MAX_SHARE_FILES_LEN,
+    MIN_SHARE_PASSCODE_CHARS, SHARE_LINK_LABEL, SealedShare, ShareContent, ShareId, ShareKey,
+    ShareLink, is_shareable, shared_copy,
+};
 pub use store::{
     AccountCredential, AnchorStamp, AnchorWarning, ByteStore, Clock, FreshnessAnchor, ImportEntry,
     ImportTarget, MAX_RESEAL_ATTEMPTS, Monotonic, PendingEpoch, PendingIdentity, PreparedVault,
@@ -77,6 +83,13 @@ pub mod fuzzing {
 
     pub fn decode_backup_contents(bytes: &[u8]) -> bool {
         crate::BackupContents::from_cbor(bytes).is_ok()
+    }
+
+    pub fn decode_share_content(bytes: &[u8]) -> bool {
+        crate::ShareContent::from_bytes(bytes).is_ok_and(|content| {
+            assert_eq!(content.to_cbor().as_deref().map(Vec::as_slice), Ok(bytes));
+            true
+        })
     }
 
     pub fn preview_restore(bytes: &[u8]) -> bool {
