@@ -66,6 +66,18 @@
     {
       "label": "obsidian/v1/pending-auth",
       "okm_hex": "b315f475f863b9480decaac74882dec7662d846d689be88183b2f5a132366d5d"
+    },
+    {
+      "label": "obsidian/v1/share-link",
+      "okm_hex": "b57584e7a4096a308db0d69b85a519c632123aee9c081c85da93e2738fbcea01"
+    },
+    {
+      "label": "obsidian/v1/share-link-status",
+      "okm_hex": "0167d15005f0511b315bc72a1e7d4220f52527cc2921798060ed4d126876648b"
+    },
+    {
+      "label": "obsidian/v1/share-link-open",
+      "okm_hex": "d685d1c7638200f3f616443786f6e09e2605b90b186d5ab53b8f80a74527eeb4"
     }
   ]
 }

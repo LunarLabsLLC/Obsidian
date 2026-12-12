@@ -50,7 +50,7 @@ impl ItemKey {
         if plaintext.len() > MAX_SEALED_LEN {
             return Err(KeyError::TooLarge);
         }
-        let padded = pad(plaintext);
+        let padded = pad(plaintext, BUCKET_LEN);
         let ciphertext = obsidian_crypto::encrypt(
             &self.0.derive(Purpose::Item),
             &nonce,
@@ -251,8 +251,8 @@ pub(crate) fn record_aad(vault: VaultId, item: ItemId, version: u64) -> Vec<u8> 
     })
 }
 
-fn pad(plaintext: &[u8]) -> Zeroizing<Vec<u8>> {
-    let total = (plaintext.len() / BUCKET_LEN + 1) * BUCKET_LEN;
+pub fn pad(plaintext: &[u8], bucket: usize) -> Zeroizing<Vec<u8>> {
+    let total = (plaintext.len() / bucket + 1) * bucket;
     let mut padded = Zeroizing::new(Vec::with_capacity(total));
     padded.extend_from_slice(plaintext);
     padded.push(0x80);
@@ -260,7 +260,7 @@ fn pad(plaintext: &[u8]) -> Zeroizing<Vec<u8>> {
     padded
 }
 
-fn unpad(bytes: &[u8]) -> Result<&[u8], KeyError> {
+pub fn unpad(bytes: &[u8]) -> Result<&[u8], KeyError> {
     let marker = bytes
         .iter()
         .rposition(|byte| *byte != 0)

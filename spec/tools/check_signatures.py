@@ -607,6 +607,28 @@ def xchacha_seal(key, nonce, plaintext, aad):
     return ChaCha20Poly1305(hchacha20(key, nonce[:16])).encrypt(bytes(4) + nonce[16:], plaintext, aad)
 
 
+def check_share_links():
+    vectors = json.loads((VECTORS / "share-link.json").read_text())
+    ident, aad = bytes.fromhex(vectors["id_hex"]), bytes.fromhex(vectors["aad_hex"])
+    passcode = vectors["passcode"]
+    stretched = Argon2id(salt=ident, length=32, iterations=passcode["argon2_iterations"],
+                         lanes=passcode["argon2_parallelism"],
+                         memory_cost=passcode["argon2_memory_kib"]).derive(bytes.fromhex(passcode["normalized_hex"]))
+    expect("share link: stretched passcode", stretched.hex() == passcode["stretched_hex"])
+    plain, protected = (bytes.fromhex(keys["sealing_key_hex"]) for keys in (vectors, passcode))
+    for case in vectors["cases"]:
+        key, other = (protected, plain) if case["passcode"] else (plain, protected)
+        sealed = decode(bytes.fromhex(case["sealed_hex"]))
+        opened = xchacha_open(key, sealed["nonce"], sealed["ct"], aad)
+        expect(f"share link {case['name']}: opens",
+               opened is not None and opened.rstrip(b"\x00") == bytes.fromhex(case["content_hex"]) + b"\x80")
+        expect(f"share link {case['name']}: other key refused",
+               xchacha_open(other, sealed["nonce"], sealed["ct"], aad) is None)
+        moved = check_vectors.encode({**decode(aad), "id": bytes(16)})
+        expect(f"share link {case['name']}: other id refused",
+               xchacha_open(key, sealed["nonce"], sealed["ct"], moved) is None)
+
+
 def check_attachment_stream():
     vectors = json.loads((VECTORS / "attachment.json").read_text())
     chunk = vectors["chunk_len"]
@@ -654,8 +676,9 @@ check_ed25519_edge_cases()
 check_keys()
 check_import_export()
 check_attachment_stream()
+check_share_links()
 for failure in failures:
     print(f"mismatch: {failure}", file=sys.stderr)
 if failures:
     sys.exit(1)
-print("X-Wing, HPKE and ML-KEM-768 seals and key generation, vault, sync, keys and export signatures, public keys, Argon2id keys, HPKE and XChaCha20-Poly1305 blobs, attachment streams and Ed25519 edge cases verify independently")
+print("X-Wing, HPKE and ML-KEM-768 seals and key generation, vault, sync, keys and export signatures, public keys, Argon2id keys, HPKE and XChaCha20-Poly1305 blobs, attachment streams, share links and Ed25519 edge cases verify independently")

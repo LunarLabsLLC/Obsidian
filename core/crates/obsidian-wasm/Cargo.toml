@@ -22,6 +22,14 @@ vault = [
   "dep:serde_json",
   "dep:sqlite-wasm-rs",
 ]
+share = [
+  "dep:data-encoding",
+  "dep:getrandom-02",
+  "dep:obsidian-crypto",
+  "dep:obsidian-model",
+  "dep:obsidian-vault",
+  "dep:serde_json",
+]
 strength = []
 setup = ["vault", "strength"]
 

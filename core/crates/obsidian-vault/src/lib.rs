@@ -13,6 +13,7 @@ mod receipt;
 mod registry;
 pub mod relay;
 mod security;
+mod share_link;
 mod store;
 
 pub use backup::{
@@ -43,6 +44,11 @@ pub use registry::{
     MAX_REGISTRY_ENTRIES, MAX_VAULTS, Via,
 };
 pub use security::{BreachFinding, BreachRequest, SecurityEntry, SecurityFinding, SecurityReport};
+pub use share_link::{
+    LeftOut, MAX_SEALED_SHARE_LEN, MAX_SHARE_CONTENT_LEN, MAX_SHARE_FILES_LEN,
+    MIN_SHARE_PASSCODE_CHARS, SHARE_LINK_LABEL, SealedShare, ShareContent, ShareId, ShareKey,
+    ShareLink, is_shareable, shared_copy,
+};
 pub use store::{
     AccountCredential, AnchorStamp, AnchorWarning, ByteStore, Clock, FreshnessAnchor, ImportEntry,
     ImportTarget, MAX_RESEAL_ATTEMPTS, Monotonic, PendingEpoch, PendingIdentity, PreparedVault,
