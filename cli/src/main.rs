@@ -14,11 +14,10 @@ use obsidian_vault::{AccountCredential, Unlock, VaultStore};
 use serde_json::json;
 use zeroize::Zeroizing;
 
-use args::{AccountCommand, Cli, Command, DeviceCommand, ServerCommand};
+use args::{AccountCommand, Ask, Cli, Command, DeviceCommand, ServerCommand};
 use commands::{Reply, Secrets};
 use error::CliError;
 use paths::Paths;
-use secret::prompt::Ask;
 use secret::{clipboard, prompt};
 use session::{client, protocol::Request};
 

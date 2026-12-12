@@ -5,14 +5,9 @@ use obsidian_model::MAX_MULTILINE_LEN;
 use rustix::termios::{LocalModes, OptionalActions, Termios, tcgetattr, tcsetattr};
 use zeroize::Zeroizing;
 
+use crate::args::Ask;
 use crate::commands::Secrets;
 use crate::error::CliError;
-
-pub enum Ask {
-    Secret(&'static str),
-    Line(String),
-    Text(String),
-}
 
 pub fn answers(asks: &[Ask], from_stdin: bool) -> Result<Secrets, CliError> {
     let spans_lines = |ask: &Ask| matches!(ask, Ask::Text(_));

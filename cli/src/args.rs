@@ -4,9 +4,7 @@ use clap::{Args, Parser, Subcommand, ValueEnum};
 use obsidian_generator::{PassphraseOptions, PasswordOptions, UsernameOptions};
 use obsidian_model::FieldKind;
 
-use crate::commands::item::custom_field;
 use crate::error::CliError;
-use crate::secret::prompt::Ask;
 
 #[derive(Parser)]
 #[command(name = "obsidian", version, about = "Obsidian local vault")]
@@ -544,5 +542,38 @@ impl Command {
             asks.push(Ask::Text("note".to_owned()));
         }
         Ok(asks)
+    }
+}
+
+pub enum Ask {
+    Secret(&'static str),
+    Line(String),
+    Text(String),
+}
+
+pub fn custom_field(input: &str) -> Result<(&str, FieldKind, Option<&str>), CliError> {
+    let invalid = || {
+        CliError::Invalid(
+            "--field takes NAME[:TYPE][=VALUE] with TYPE text, url, email, phone, date, number or multiline"
+                .to_owned(),
+        )
+    };
+    let (name, value) = match input.split_once('=') {
+        Some((name, value)) => (name, Some(value)),
+        None => (input, None),
+    };
+    let (name, kind) = match name.rsplit_once(':') {
+        Some((name, kind)) => (name, FieldKind::from_name(kind)),
+        None => (name, FieldKind::Text),
+    };
+    match kind {
+        FieldKind::Text
+        | FieldKind::Url
+        | FieldKind::Email
+        | FieldKind::Phone
+        | FieldKind::Date
+        | FieldKind::Number
+        | FieldKind::Multiline => Ok((name, kind, value)),
+        _ => Err(invalid()),
     }
 }
