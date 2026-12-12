@@ -67,9 +67,6 @@ struct LoginEditorScreen: View {
                             }
                             .accessibilityLabel("Note")
                     }
-                    if editing {
-                        Banner(text: "Saving keeps the earlier version in this item’s history.")
-                    }
                     if let failure = model.failure {
                         Banner(text: failure, failure: true) { model.failure = nil }
                     }
@@ -79,11 +76,11 @@ struct LoginEditorScreen: View {
                 .frame(maxWidth: .infinity)
             }
             .background(palette.surface)
-            .alert("Discard this login?", isPresented: $askingToDiscard) {
+            .alert("Discard your changes?", isPresented: $askingToDiscard) {
                 Button("Discard changes", role: .destructive) { close() }
                 Button("Keep editing", role: .cancel) {}
             } message: {
-                Text("What you typed here is not saved yet.")
+                Text("What you typed here has not been saved.")
             }
             .navigationTitle(editing ? "Edit login" : "New login")
             #if os(iOS)

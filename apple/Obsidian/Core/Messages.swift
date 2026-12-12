@@ -8,7 +8,7 @@ enum Messages {
         #if os(iOS)
         "\(label) copied. iOS clears it after \(clipboardSeconds) seconds and keeps it off your other devices."
         #else
-        "\(label) copied. Obsidian clears it after \(clipboardSeconds) seconds while it runs, and keeps it off your other devices."
+        "\(label) copied. Obsidian clears it in \(clipboardSeconds) seconds while it runs."
         #endif
     }
 
@@ -56,7 +56,7 @@ enum Messages {
         if let error = error as? DeviceKeyError {
             switch error {
             case .Cancelled: return "\(name) was cancelled. Type your master password to unlock."
-            case .Invalidated: return "\(name) no longer opens this vault. Type your master password, then turn it on again."
+            case .Invalidated: return "\(name) no longer opens this vault. Type your master password to unlock."
             case .Unavailable: return "\(name) is unavailable on this device. Type your master password to unlock."
             case .Failed: return "\(name) failed. Type your master password to unlock."
             }

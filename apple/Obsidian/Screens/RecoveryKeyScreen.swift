@@ -12,19 +12,29 @@ struct RecoveryKeyScreen: View {
         RecoveryKeyCheck.tail(tail, matches: recoveryKey)
     }
 
+    private var shownKey: String {
+        recoveryKey.replacingOccurrences(of: "-", with: "-\u{200B}")
+    }
+
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: Space.x20) {
                 VStack(alignment: .leading, spacing: Space.x4) {
-                    Text("Your Recovery Key")
+                    Text("Save your Recovery Key")
                         .textStyle(.display)
                         .foregroundStyle(palette.textPrimary)
-                    Text("Write it down or keep it in a safe place. It opens this vault without your master password, and Obsidian shows it only once.")
-                        .textStyle(.body)
-                        .foregroundStyle(palette.textSecondary)
+                    Text(
+                        """
+                        Write it down or store it somewhere only you can reach. \
+                        Obsidian shows it each time you unlock until you confirm you saved it, \
+                        and not again after that.
+                        """
+                    )
+                    .textStyle(.body)
+                    .foregroundStyle(palette.textSecondary)
                 }
 
-                Text(recoveryKey)
+                Text(shownKey)
                     .textStyle(.secret)
                     .foregroundStyle(palette.textPrimary)
                     .multilineTextAlignment(.leading)
@@ -35,6 +45,7 @@ struct RecoveryKeyScreen: View {
                         RoundedRectangle(cornerRadius: Radius.lg)
                             .stroke(palette.borderDefault, lineWidth: 1)
                     }
+                    .accessibilityLabel(recoveryKey)
                     .accessibilityIdentifier("recovery-key")
 
                 Button {
@@ -44,6 +55,10 @@ struct RecoveryKeyScreen: View {
                     Text("Copy Recovery Key")
                 }
                 .buttonStyle(QuietButtonStyle())
+
+                Banner(
+                    text: "This version cannot open a vault with a Recovery Key yet, so remember your master password too."
+                )
 
                 VStack(alignment: .leading, spacing: Space.x4) {
                     FieldLabel(text: "Last four characters of the Recovery Key")
@@ -60,7 +75,14 @@ struct RecoveryKeyScreen: View {
                             .accessibilityIdentifier("key-tail-error")
                     }
                 }
-
+            }
+            .padding(.horizontal, Space.x24)
+            .padding(.vertical, Space.x32)
+            .frame(maxWidth: Size.flowColumnWide)
+            .frame(maxWidth: .infinity)
+        }
+        .safeAreaInset(edge: .bottom) {
+            ActionBar {
                 Button("Confirm") {
                     guard matches else {
                         wrong = true
@@ -73,10 +95,6 @@ struct RecoveryKeyScreen: View {
                 .disabled(tail.count < 4 || model.busy)
                 .accessibilityIdentifier("confirm-key")
             }
-            .padding(.horizontal, Space.x24)
-            .padding(.vertical, Space.x32)
-            .frame(maxWidth: Size.flowColumnWide)
-            .frame(maxWidth: .infinity)
         }
     }
 }

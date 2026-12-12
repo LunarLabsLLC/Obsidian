@@ -6,7 +6,7 @@ struct CreateVaultScreen: View {
     @Environment(\.palette) private var palette
     @State private var password = ""
     @State private var repeated = ""
-    @State private var withBiometrics = true
+    @State private var withBiometrics = false
 
     private var mismatched: Bool {
         !repeated.isEmpty && password != repeated
@@ -14,6 +14,13 @@ struct CreateVaultScreen: View {
 
     private var ready: Bool {
         model.accepts(password) && password == repeated && !model.busy
+    }
+
+    private var passwordNotice: String {
+        guard let biometry = model.biometry else {
+            return "Remember this password. This version cannot open your vault without it."
+        }
+        return "Remember this password. This version cannot open your vault without it unless you turn on \(biometry.name)."
     }
 
     var body: some View {
@@ -44,10 +51,12 @@ struct CreateVaultScreen: View {
                                 .foregroundStyle(palette.textSecondary)
                                 .accessibilityIdentifier("password-rule")
                         }
+                    } else {
+                        Text(Messages.passwordRule)
+                            .textStyle(.bodySmall)
+                            .foregroundStyle(palette.textSecondary)
+                            .accessibilityIdentifier("password-rule")
                     }
-                    Text(Messages.passwordRule)
-                        .textStyle(.bodySmall)
-                        .foregroundStyle(palette.textSecondary)
                 }
 
                 VStack(alignment: .leading, spacing: Space.x4) {
@@ -63,18 +72,45 @@ struct CreateVaultScreen: View {
                 }
 
                 if let biometry = model.biometry {
-                    Toggle("Also unlock with \(biometry.name)", isOn: $withBiometrics)
-                        .textStyle(.body)
-                        .foregroundStyle(palette.textPrimary)
+                    VStack(alignment: .leading, spacing: Space.x4) {
+                        Toggle(isOn: $withBiometrics) {
+                            Text("Unlock with \(biometry.name)")
+                                .textStyle(.body)
+                                .foregroundStyle(palette.textPrimary)
+                        }
+                        .toggleStyle(SwitchStyle())
                         .accessibilityIdentifier("use-biometry")
+                        Text("Your master password still unlocks the vault.")
+                            .textStyle(.bodySmall)
+                            .foregroundStyle(palette.textSecondary)
+                    }
                 }
 
-                Banner(text: "Obsidian shows a Recovery Key next. It is the only way back into this vault if you forget your master password.")
-
+                Banner(text: passwordNotice)
+            }
+            .padding(.horizontal, Space.x24)
+            .padding(.vertical, Space.x32)
+            .frame(maxWidth: Size.flowColumnWide)
+            .frame(maxWidth: .infinity)
+        }
+        .safeAreaInset(edge: .top, alignment: .leading) {
+            Button {
+                model.phase = .welcome
+            } label: {
+                Image(systemName: "chevron.left")
+                    .font(.system(size: Size.icon))
+            }
+            .buttonStyle(IconButtonStyle())
+            .disabled(model.busy)
+            .accessibilityLabel("Back")
+            .accessibilityIdentifier("back")
+            .padding(.horizontal, Space.x12)
+        }
+        .safeAreaInset(edge: .bottom) {
+            ActionBar {
                 if let failure = model.failure {
                     Banner(text: failure, failure: true) { model.failure = nil }
                 }
-
                 Button {
                     create()
                 } label: {
@@ -87,17 +123,7 @@ struct CreateVaultScreen: View {
                 .buttonStyle(PrimaryButtonStyle())
                 .disabled(!ready)
                 .accessibilityIdentifier("create")
-
-                Button("Back") {
-                    model.phase = .welcome
-                }
-                .buttonStyle(QuietButtonStyle())
-                .disabled(model.busy)
             }
-            .padding(.horizontal, Space.x24)
-            .padding(.vertical, Space.x32)
-            .frame(maxWidth: Size.flowColumnWide)
-            .frame(maxWidth: .infinity)
         }
     }
 

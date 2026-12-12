@@ -39,7 +39,7 @@ final class VaultSessionTests: XCTestCase {
         )
     }
 
-    func testCreateShowsARecoveryKeyOnlyOnce() throws {
+    func testCreateReturnsARecoveryKeyInFourteenGroups() throws {
         let recoveryKey = try create()
         XCTAssertEqual(recoveryKey.count, 69)
         XCTAssertEqual(recoveryKey.split(separator: "-").count, 14)
