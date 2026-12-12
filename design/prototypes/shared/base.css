@@ -710,6 +710,7 @@ select.input {
 .dialog::backdrop { background: var(--scrim); }
 .dialog__head { display: flex; align-items: center; justify-content: space-between; gap: var(--space-12); padding: var(--space-16) var(--space-16) var(--space-8) var(--space-20); }
 .dialog__body { padding: var(--space-8) var(--space-20) var(--space-20); overflow-y: auto; }
+.dialog__body:focus-visible { outline-offset: -2px; }
 .dialog__foot { display: flex; justify-content: flex-end; gap: var(--space-8); padding: var(--space-12) var(--space-20) var(--space-16); border-top: 1px solid var(--color-border-default); }
 
 .row {
