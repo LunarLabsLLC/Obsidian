@@ -45,11 +45,17 @@ run -destination "id=$phone_udid" -resultBundlePath "$build/phone.xcresult" \
   -only-testing:ObsidianUITests/ObsidianUITests/testAnUnconfirmedRecoveryKeyComesBackAfterARelaunch \
   -only-testing:ObsidianUITests/ObsidianUITests/testCancellingAnEditedDraftAsksFirst \
   -only-testing:ObsidianUITests/ObsidianUITests/testBackgroundingLocksTheVault \
+  -only-testing:ObsidianUITests/ObsidianUITests/testTheRecoveryKeyOpensTheVaultAndSetsANewPassword \
+  -only-testing:ObsidianUITests/ObsidianUITests/testBackgroundingClearsATypedRecoveryKey \
+  -only-testing:ObsidianUITests/ObsidianUITests/testANewPasswordOnABiometricVaultAsksForFaceID \
+  -only-testing:ObsidianUITests/ObsidianUITests/testANewPasswordAfterFaceIDWasResetTurnsItOff \
+  -only-testing:ObsidianUITests/ObsidianUITests/testAToastStaysAboveTheEditor \
   -only-testing:ObsidianUITests/ObsidianUITests/testTheClipboardExpiresWithTheAppInTheBackground ||
   note phone
 run -destination "id=$tablet_udid" -resultBundlePath "$build/tablet.xcresult" \
   -only-testing:ObsidianTests \
   -only-testing:ObsidianUITests/ObsidianUITests/testCreateAddCopyLockAndUnlock \
+  -only-testing:ObsidianUITests/ObsidianUITests/testTheRecoveryKeyOpensTheVaultAndSetsANewPassword \
   -only-testing:ObsidianUITests/ObsidianUITests/testCancellingAnEditedDraftAsksFirst ||
   note tablet
 
@@ -79,7 +85,7 @@ if [ "${1:-}" = "--screenshots" ]; then
     done
   done
   xcrun simctl ui "$phone_udid" appearance light
-  xcrun simctl ui "$phone_udid" content_size accessibility-extra-large
+  xcrun simctl ui "$phone_udid" content_size accessibility-extra-extra-extra-large
   rm -rf "$build/tour-phone-large.xcresult" "$build/screenshots/phone-large-text"
   mkdir -p "$build/screenshots/phone-large-text"
   OBSIDIAN_APPEARANCE=light TEST_RUNNER_OBSIDIAN_APPEARANCE=light \

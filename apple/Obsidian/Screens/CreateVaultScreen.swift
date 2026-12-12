@@ -8,19 +8,8 @@ struct CreateVaultScreen: View {
     @State private var repeated = ""
     @State private var withBiometrics = false
 
-    private var mismatched: Bool {
-        !repeated.isEmpty && password != repeated
-    }
-
     private var ready: Bool {
         model.accepts(password) && password == repeated && !model.busy
-    }
-
-    private var passwordNotice: String {
-        guard let biometry = model.biometry else {
-            return "Remember this password. This version cannot open your vault without it."
-        }
-        return "Remember this password. This version cannot open your vault without it unless you turn on \(biometry.name)."
     }
 
     var body: some View {
@@ -35,40 +24,8 @@ struct CreateVaultScreen: View {
                         .foregroundStyle(palette.textSecondary)
                 }
 
-                VStack(alignment: .leading, spacing: Space.x4) {
-                    FieldLabel(text: "Master password")
-                    SecretField(label: "Master password", text: $password)
-                    if !password.isEmpty {
-                        let strength = model.strength(of: password)
-                        Text(Messages.strength(strength))
-                            .textStyle(.label)
-                            .foregroundStyle(model.accepts(password) ? palette.success : palette.warning)
-                            .accessibilityLabel("Password strength: \(Messages.strength(strength))")
-                            .accessibilityIdentifier("password-strength")
-                        if !model.accepts(password) {
-                            Text(Messages.passwordRefused(strength))
-                                .textStyle(.bodySmall)
-                                .foregroundStyle(palette.textSecondary)
-                                .accessibilityIdentifier("password-rule")
-                        }
-                    } else {
-                        Text(Messages.passwordRule)
-                            .textStyle(.bodySmall)
-                            .foregroundStyle(palette.textSecondary)
-                            .accessibilityIdentifier("password-rule")
-                    }
-                }
-
-                VStack(alignment: .leading, spacing: Space.x4) {
-                    FieldLabel(text: "Repeat master password")
-                    SecretField(label: "Repeat master password", text: $repeated) {
-                        if ready { create() }
-                    }
-                    if mismatched {
-                        Text("The two passwords are different.")
-                            .textStyle(.bodySmall)
-                            .foregroundStyle(palette.danger)
-                    }
+                NewPasswordFields(label: "Master password", password: $password, repeated: $repeated) {
+                    if ready { create() }
                 }
 
                 if let biometry = model.biometry {
@@ -86,7 +43,12 @@ struct CreateVaultScreen: View {
                     }
                 }
 
-                Banner(text: passwordNotice)
+                Banner(
+                    text: """
+                    Obsidian cannot reset a forgotten master password. \
+                    The Recovery Key shown next is the way back in, so save it.
+                    """
+                )
             }
             .padding(.horizontal, Space.x24)
             .padding(.vertical, Space.x32)

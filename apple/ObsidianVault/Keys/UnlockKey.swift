@@ -139,8 +139,8 @@ public struct UnlockKeyStore {
         if let error = error as? LAError {
             switch error.code {
             case .userCancel, .systemCancel, .appCancel, .userFallback: return .Cancelled
-            case .biometryNotEnrolled, .biometryNotAvailable, .passcodeNotSet: return .Invalidated
-            case .notInteractive, .biometryLockout: return .Unavailable
+            case .biometryNotEnrolled, .passcodeNotSet: return .Invalidated
+            case .biometryNotAvailable, .notInteractive, .biometryLockout: return .Unavailable
             default: return .Failed
             }
         }

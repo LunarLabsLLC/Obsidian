@@ -232,27 +232,6 @@ pub fn vault_id(text: &str) -> AppResult<VaultId> {
     Ok(VaultId(bytes))
 }
 
-fn copy_field(field: &Field, name: &str) -> AppResult<Field> {
-    let copied = if let Some(text) = field.as_text() {
-        Field::text(name, field.kind().clone(), text)?
-    } else if let Some(value) = field.as_bool() {
-        Field::boolean(name, value)?
-    } else if let Some(id) = field.reference_id() {
-        Field::reference(name, id)?
-    } else if let Some(id) = field.attachment_id() {
-        Field::attachment(name, id)?
-    } else {
-        return Err(AppError::Invalid(format!(
-            "field {} cannot be edited here",
-            field.name()
-        )));
-    };
-    match field.section() {
-        Some(section) => Ok(copied.with_section(section)?),
-        None => Ok(copied),
-    }
-}
-
 pub fn otp_uri(input: &str, issuer: &str, account: &str) -> AppResult<Zeroizing<String>> {
     let invalid = || AppError::Invalid("not a setup key or otpauth:// link".to_owned());
     let input = input.trim();
@@ -481,15 +460,18 @@ impl Session {
             let previous = existing
                 .map(|(vault, id)| open.store.item(vault, id).map(|record| record.item()))
                 .transpose()?;
-            let kind = previous.as_ref().map_or_else(
-                || ItemKind::from_name(&input.kind),
-                |item| item.kind().clone(),
-            );
             let title = match (&input.opened, &previous) {
                 (Some(opened), Some(current)) if opened.title.trim() == title => current.title(),
                 _ => title,
             };
-            let mut item = Item::new(kind, title)?;
+            let mut item = match previous {
+                Some(current) => {
+                    let mut copy = Item::from_cbor(&current.to_cbor()?)?;
+                    copy.set_title(title)?;
+                    copy
+                }
+                None => Item::new(ItemKind::from_name(&input.kind), title)?,
+            };
             let account = input
                 .fields
                 .iter()
@@ -505,51 +487,56 @@ impl Session {
                 })
                 .filter(|value| !value.is_empty())
                 .unwrap_or_else(|| title.to_owned());
+            let mut stored = item.take_fields();
             let mut fields = Vec::new();
             for wanted in &input.fields {
+                let source = wanted.previous_name.as_deref().unwrap_or(&wanted.name);
+                let field = stored
+                    .iter()
+                    .position(|field| field.name() == source)
+                    .map(|index| stored.remove(index));
                 match &wanted.value {
                     Some(value) if value.trim().is_empty() => {}
                     Some(value) => {
                         let kind = FieldKind::from_name(&wanted.kind);
-                        let stored = if kind == FieldKind::Totp {
+                        let text = if kind == FieldKind::Totp {
                             otp_uri(value, title, &account)?
                         } else {
                             Zeroizing::new(value.clone())
                         };
-                        let mut rebuilt = Field::text(&wanted.name, kind, &stored)?;
-                        let source = wanted.previous_name.as_deref().unwrap_or(&wanted.name);
-                        if let Some(section) = previous
-                            .as_ref()
-                            .and_then(|item| item.field(source))
-                            .and_then(|field| field.section())
-                        {
-                            rebuilt = rebuilt.with_section(section)?;
-                        }
-                        fields.push(rebuilt);
+                        fields.push(match field {
+                            Some(field) if *field.kind() == kind && field.as_text().is_some() => {
+                                let mut field = field.renamed(&wanted.name)?;
+                                field.set_text(&text)?;
+                                field
+                            }
+                            replaced => {
+                                let field = Field::text(&wanted.name, kind, &text)?;
+                                match replaced.as_ref().and_then(Field::section) {
+                                    Some(section) => field.with_section(section)?,
+                                    None => field,
+                                }
+                            }
+                        });
                     }
                     None => {
-                        let source = wanted.previous_name.as_deref().unwrap_or(&wanted.name);
-                        if let Some(field) = previous.as_ref().and_then(|item| item.field(source)) {
-                            fields.push(copy_field(field, &wanted.name)?);
+                        if let Some(field) = field {
+                            fields.push(field.renamed(&wanted.name)?);
                         }
                     }
                 }
             }
-            if let Some(previous) = &previous {
-                for field in previous.fields() {
-                    let named = input.fields.iter().any(|wanted| {
-                        wanted.name == field.name()
-                            || (wanted.value.is_none()
-                                && wanted.previous_name.as_deref() == Some(field.name()))
-                    });
-                    let added_since_opened = input.opened.as_ref().is_some_and(|opened| {
-                        !opened.fields.iter().any(|name| name == field.name())
-                    });
-                    if !named && (field.as_text().is_none() || added_since_opened) {
-                        fields.push(copy_field(field, field.name())?);
-                    }
-                }
-            }
+            fields.extend(stored.into_iter().filter(|field| {
+                let named = input
+                    .fields
+                    .iter()
+                    .any(|wanted| wanted.name == field.name());
+                let added_since_opened = input
+                    .opened
+                    .as_ref()
+                    .is_some_and(|opened| !opened.fields.iter().any(|name| name == field.name()));
+                !named && (field.as_text().is_none() || added_since_opened)
+            }));
             item.set_fields(fields)?;
             let (vault, id) = match existing {
                 Some((vault, id)) => {
@@ -630,6 +617,8 @@ pub mod tests {
     use crate::vault::testing::{PASSWORD, Scratch};
     use obsidian_model::{Field, FieldKind, Item};
     use obsidian_vault::RecordEdit;
+
+    const NEWER_LICENSE: &str = "a66176016474797065676c6963656e7365657469746c6563436172666669656c647382a4646e616d6565706c617465647479706564746578746576616c7565664f425320314466636f6c6f757264626c7565a3646e616d65686c6f636174696f6e64747970656367656f6576616c7565a2636c61746535322e3532636c6f6e6531332e34306670696e6e6564f5687a2d6675747572658201a161614100";
 
     pub fn field(name: &str, kind: &str, value: Option<&str>) -> FieldInput {
         FieldInput {
@@ -786,22 +775,23 @@ pub mod tests {
         let handle = add_login(session, "Example Travel");
         let item = session.with(|open| {
             let (vault_id, id) = open.resolve(handle)?;
-            let current = open.store.item(vault_id, id)?.item();
-            let mut item = obsidian_model::Item::new(current.kind().clone(), current.title())?;
+            let stored = open.store.item(vault_id, id)?.item().to_cbor()?;
+            let mut item = Item::from_cbor(&stored)?;
             let mut fields = Vec::new();
-            for field in current.fields() {
+            for field in item.take_fields() {
                 fields.push(if field.name() == "url" {
-                    super::copy_field(field, "url")?.with_section("Branch details")?
+                    field.with_section("Branch details")?
                 } else {
-                    super::copy_field(field, field.name())?
+                    field
                 });
             }
             item.set_fields(fields)?;
-            open.store
-                .edit_item(vault_id, id, obsidian_vault::RecordEdit::Item(item))?;
+            open.store.edit_item(vault_id, id, RecordEdit::Item(item))?;
             Ok(())
         });
         item.unwrap();
+        let mut link = field("sign-in", "url", Some("https://travel.example.com/login"));
+        link.previous_name = Some("url".to_owned());
         session
             .save_item(&ItemInput {
                 handle: Some(handle),
@@ -810,21 +800,77 @@ pub mod tests {
                 title: "Example Travel Club".to_owned(),
                 fields: vec![
                     field("username", "text", Some("mara.demo@example.com")),
-                    field("url", "url", Some("https://travel.example.com/sign-in")),
+                    link,
                 ],
                 opened: None,
             })
             .unwrap();
+        assert_eq!(text_of(session, handle, "url"), None);
         let sections = session
             .with(|open| {
                 let (vault_id, id) = open.resolve(handle)?;
                 let item = open.store.item(vault_id, id)?.item();
                 Ok(item
-                    .field("url")
+                    .field("sign-in")
                     .and_then(|field| field.section().map(str::to_owned)))
             })
             .unwrap();
         assert_eq!(sections.as_deref(), Some("Branch details"));
+    }
+
+    #[test]
+    fn an_edit_keeps_the_members_a_newer_client_wrote() {
+        let scratch = unlocked("newer-client");
+        let session = &scratch.session;
+        let vault = session.snapshot().unwrap().vaults[0].id.clone();
+        let stored = data_encoding::HEXLOWER
+            .decode(NEWER_LICENSE.as_bytes())
+            .unwrap();
+        let handle = session
+            .with(|open| {
+                let target = super::vault_id(&vault)?;
+                let id = open.store.add_item(target, Item::from_cbor(&stored)?)?;
+                Ok(open.handle(target, id))
+            })
+            .unwrap();
+        let opened = opened(session, handle);
+        let mut plate = field("registration", "text", Some("OBS 2E"));
+        plate.previous_name = Some("plate".to_owned());
+        session
+            .save_item(&ItemInput {
+                handle: Some(handle),
+                vault,
+                kind: "license".to_owned(),
+                title: "Family car".to_owned(),
+                fields: vec![plate],
+                opened: Some(opened),
+            })
+            .unwrap();
+        assert_eq!(text_of(session, handle, "plate"), None);
+        assert_eq!(
+            text_of(session, handle, "registration").as_deref(),
+            Some("OBS 2E")
+        );
+        let encoded = session
+            .with(|open| {
+                let (vault, id) = open.resolve(handle)?;
+                Ok(open.store.item(vault, id)?.item().to_cbor()?)
+            })
+            .unwrap();
+        for kept in [
+            &b"z-future"[..],
+            b"pinned",
+            b"colour",
+            b"blue",
+            b"geo",
+            b"13.40",
+        ] {
+            assert!(
+                encoded.windows(kept.len()).any(|window| window == kept),
+                "{}",
+                String::from_utf8_lossy(kept)
+            );
+        }
     }
 
     #[test]
@@ -1006,23 +1052,14 @@ pub mod tests {
         session
             .with(|open| {
                 let (vault, id) = open.resolve(handle)?;
-                let current = open.store.item(vault, id)?.item();
-                let mut item = Item::new(current.kind().clone(), title)?;
-                let mut fields = Vec::new();
-                for field in current.fields() {
-                    match set.iter().find(|(name, _)| *name == field.name()) {
-                        Some((name, value)) => {
-                            fields.push(Field::text(name, field.kind().clone(), value)?);
-                        }
-                        None => fields.push(super::copy_field(field, field.name())?),
-                    }
-                }
+                let mut item = Item::from_cbor(&open.store.item(vault, id)?.item().to_cbor()?)?;
+                item.set_title(title)?;
                 for (name, value) in set {
-                    if current.field(name).is_none() {
-                        fields.push(Field::text(name, FieldKind::Text, value)?);
+                    match item.field_mut(name) {
+                        Some(field) => field.set_text(value)?,
+                        None => item.push(Field::text(name, FieldKind::Text, value)?)?,
                     }
                 }
-                item.set_fields(fields)?;
                 open.store.edit_item(vault, id, RecordEdit::Item(item))?;
                 Ok(())
             })

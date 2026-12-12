@@ -27,4 +27,7 @@ if [ "$healthy" != 1 ]; then
   exit 1
 fi
 docker rm -f "$CI_ID-health" >/dev/null
+deploy/docker/tests/client-addresses.sh "$tag" "$CI_ID" "${label_args[@]}"
+CARGO_PROFILE_DEV_DEBUG=0 cargo build --locked -p obsidian-cli
+deploy/docker/tests/backup-restore.sh target/debug/obsidian "$tag" "$CI_ID" "${label_args[@]}"
 trivy image --config trivy.yaml "$tag"

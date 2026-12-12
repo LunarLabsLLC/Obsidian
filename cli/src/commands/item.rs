@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 use zeroize::Zeroizing;
 
 use super::{Reply, Secrets, attachment, date_time, dotenv, find_item, hex, run, unix_now, vault};
-use crate::args::{ItemCommand, ItemFields};
+use crate::args::{ItemCommand, ItemFields, custom_field};
 use crate::error::CliError;
 
 const MASK: &str = "••••••••";
@@ -340,11 +340,23 @@ fn apply_fields(
         set(item, "totp", FieldKind::Totp, &uri.to_uri())?;
     }
     if let Some(note) = &fields.note {
-        set(item, "note", FieldKind::Multiline, note)?;
+        match note {
+            Some(text) => set(item, "note", FieldKind::Multiline, text)?,
+            None => {
+                let text = secrets.pop_back().ok_or(CliError::NoPassword)?;
+                set(item, "note", FieldKind::Multiline, &text)?;
+            }
+        }
     }
     for custom in &fields.custom {
         let (name, kind, value) = custom_field(custom)?;
-        set(item, name, kind, value)?;
+        match value {
+            Some(value) => set(item, name, kind, value)?,
+            None => {
+                let value = secrets.pop_front().ok_or(CliError::NoPassword)?;
+                set(item, name, kind, &value)?;
+            }
+        }
     }
     if let Some(file) = &fields.env_file {
         let source = file.display().to_string();
@@ -363,30 +375,6 @@ fn apply_fields(
         set(item, "contents", FieldKind::Hidden, &contents)?;
     }
     Ok(())
-}
-
-fn custom_field(input: &str) -> Result<(&str, FieldKind, &str), CliError> {
-    let invalid = || {
-        CliError::Invalid(
-            "--field takes NAME[:TYPE]=VALUE with TYPE text, url, email, phone, date, number or multiline"
-                .to_owned(),
-        )
-    };
-    let (name, value) = input.split_once('=').ok_or_else(invalid)?;
-    let (name, kind) = match name.rsplit_once(':') {
-        Some((name, kind)) => (name, FieldKind::from_name(kind)),
-        None => (name, FieldKind::Text),
-    };
-    match kind {
-        FieldKind::Text
-        | FieldKind::Url
-        | FieldKind::Email
-        | FieldKind::Phone
-        | FieldKind::Date
-        | FieldKind::Number
-        | FieldKind::Multiline => Ok((name, kind, value)),
-        _ => Err(invalid()),
-    }
 }
 
 fn otp_uri(input: &str, issuer: &str, account: String) -> Result<OtpUri, CliError> {
