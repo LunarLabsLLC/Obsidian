@@ -1,0 +1,4 @@
+-keep class com.sun.jna.** { *; }
+-keep class * implements com.sun.jna.** { *; }
+-keep class gg.scala.obsidian.ffi.** { *; }
+-dontwarn java.awt.**

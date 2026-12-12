@@ -2,7 +2,7 @@ import ObsidianVault
 import SwiftUI
 
 struct ItemDetailScreen: View {
-    let detail: ItemDetailView
+    let detail: ItemView
     @EnvironmentObject private var model: AppModel
     @Environment(\.palette) private var palette
 

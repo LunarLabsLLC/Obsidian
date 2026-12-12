@@ -17,7 +17,7 @@ struct LoginDraft: Equatable, Identifiable {
     var url = ""
     var note = ""
 
-    static func from(_ detail: ItemDetailView) -> LoginDraft {
+    static func from(_ detail: ItemView) -> LoginDraft {
         var draft = LoginDraft(itemId: detail.summary.itemId)
         draft.title = detail.summary.title
         for field in detail.fields where !field.concealed {
@@ -43,10 +43,10 @@ final class AppModel: ObservableObject {
     }
 
     @Published var phase: Phase = .welcome
-    @Published var items: [ItemSummaryView] = []
+    @Published var items: [ItemSummary] = []
     @Published var query = ""
-    @Published var selected: ItemSummaryView?
-    @Published var detail: ItemDetailView?
+    @Published var selected: ItemSummary?
+    @Published var detail: ItemView?
     @Published var editing: LoginDraft?
     @Published var toast: ToastMessage?
     @Published var failure: String?
@@ -152,7 +152,7 @@ final class AppModel: ObservableObject {
         }
     }
 
-    func open(_ item: ItemSummaryView) async {
+    func open(_ item: ItemSummary) async {
         selected = item
         revealed = [:]
         await work { [session] in
@@ -162,7 +162,7 @@ final class AppModel: ObservableObject {
         }
     }
 
-    func copy(field: String, of item: ItemSummaryView, label: String) async {
+    func copy(field: String, of item: ItemSummary, label: String) async {
         await work { [session] in
             try session.value(vaultId: item.vaultId, itemId: item.itemId, field: field)
         } then: { [weak self] value in
@@ -171,7 +171,7 @@ final class AppModel: ObservableObject {
         }
     }
 
-    func toggleReveal(field: String, of item: ItemSummaryView) async {
+    func toggleReveal(field: String, of item: ItemSummary) async {
         if revealed.removeValue(forKey: field) != nil { return }
         let session = session
         let value = await Task.detached {
@@ -202,7 +202,7 @@ final class AppModel: ObservableObject {
                 title: draft.title,
                 username: draft.username,
                 password: draft.password.isEmpty ? nil : Data(draft.password.utf8),
-                url: draft.url,
+                website: draft.url,
                 note: draft.note
             )
             return try session.saveLogin(input)

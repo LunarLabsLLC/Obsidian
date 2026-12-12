@@ -6,7 +6,7 @@ public enum VaultSessionError: Error, Equatable {
     case noValue
 }
 
-extension ItemSummaryView: Identifiable {
+extension ItemSummary: Identifiable {
     public var id: String { itemId }
 }
 
@@ -108,16 +108,16 @@ public final class VaultSession: @unchecked Sendable {
         return personal.id
     }
 
-    public func items(query: String = "") throws -> [ItemSummaryView] {
+    public func items(query: String = "") throws -> [ItemSummary] {
         try store.items(query: query.isEmpty ? nil : query)
     }
 
-    public func item(vaultId: String, itemId: String) throws -> ItemDetailView {
+    public func item(vaultId: String, itemId: String) throws -> ItemView {
         try store.item(vaultId: vaultId, itemId: itemId)
     }
 
     public func value(vaultId: String, itemId: String, field: String) throws -> String {
-        let bytes = try store.fieldValue(vaultId: vaultId, itemId: itemId, name: field)
+        let bytes = try store.revealField(vaultId: vaultId, itemId: itemId, fieldName: field)
         guard let text = String(data: bytes, encoding: .utf8) else { throw VaultSessionError.noValue }
         return text
     }

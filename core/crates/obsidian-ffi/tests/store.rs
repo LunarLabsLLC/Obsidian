@@ -5,9 +5,10 @@ use data_encoding::BASE32_NOPAD;
 use obsidian_crypto::{NONCE_LEN, Nonce, Purpose, SubKey, SymmetricKey};
 use obsidian_ffi::{
     AgreementKey, AnchorError, AnchorPoint, AnchorWarning, BackupProtection, Credential, DeviceKey,
-    DeviceKeyError, FreshnessAnchor, NewProtection, ObsidianError, ObsidianStore, PasswordProfile,
-    PasswordStrength, ProtectionLevel, RecoveryKeyDisplay, SecretBytes, SyncBreachSource,
-    SyncServerInfo, SyncSignupMode, WrappingKey, password_strength, sync_server_info,
+    DeviceKeyError, FreshnessAnchor, LoginInput, NewProtection, ObsidianError, ObsidianStore,
+    PasswordProfile, PasswordStrength, ProtectionLevel, RecoveryKeyDisplay, SecretBytes,
+    SyncBreachSource, SyncServerInfo, SyncSignupMode, WrappingKey, password_strength,
+    sync_server_info,
 };
 use p256::elliptic_curve::Generate;
 use p256::elliptic_curve::sec1::ToSec1Point;
@@ -3036,4 +3037,117 @@ fn server_info_reports_the_breach_source_the_instance_pins() {
             }
         );
     }
+}
+
+fn login(vault_id: &str, title: &str, username: &str, password: &str) -> LoginInput {
+    LoginInput {
+        vault_id: vault_id.to_owned(),
+        item_id: None,
+        title: title.to_owned(),
+        username: username.to_owned(),
+        password: Some(password.as_bytes().to_vec().into()),
+        website: String::new(),
+        note: String::new(),
+    }
+}
+
+#[test]
+fn logins_are_listed_searched_read_and_edited_over_the_binding() {
+    let directory = TempDir::new();
+    let store = directory.store("vault.sqlite");
+    let key = TestKey::new(Ok(ProtectionLevel::StrongBox));
+    create(&store, new_device(&key));
+    let personal = store
+        .vaults()
+        .unwrap()
+        .into_iter()
+        .find(|vault| vault.personal)
+        .unwrap()
+        .id;
+
+    let mail = store
+        .save_login(LoginInput {
+            website: "https://Mail.Example.COM:8443/inbox".to_owned(),
+            note: "shared with the team".to_owned(),
+            ..login(
+                &personal,
+                "Example Mail",
+                "mara@example.com",
+                "first-password",
+            )
+        })
+        .unwrap();
+    store
+        .save_login(login(&personal, "Bank", "mara", "second-password"))
+        .unwrap();
+
+    let all = store.items(None).unwrap();
+    assert_eq!(all.len(), 2);
+    let listed = all.iter().find(|item| item.item_id == mail).unwrap();
+    assert_eq!(listed.kind, "login");
+    assert_eq!(listed.title, "Example Mail");
+    assert_eq!(listed.subtitle, "mara@example.com");
+    assert_eq!(listed.host.as_deref(), Some("mail.example.com"));
+    assert_eq!(listed.vault_id, personal);
+
+    let found = store.items(Some("  MAIL.example  ".to_owned())).unwrap();
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].item_id, mail);
+    assert!(
+        store
+            .items(Some("nothing here".to_owned()))
+            .unwrap()
+            .is_empty()
+    );
+
+    let view = store.item(personal.clone(), mail.clone()).unwrap();
+    let password = view
+        .fields
+        .iter()
+        .find(|field| field.name == "password")
+        .unwrap();
+    assert!(password.concealed);
+    assert_eq!(password.value, None);
+    assert_eq!(password.kind, "hidden");
+    let note = view
+        .fields
+        .iter()
+        .find(|field| field.name == "note")
+        .unwrap();
+    assert!(!note.concealed);
+    assert_eq!(note.value.as_deref(), Some("shared with the team"));
+
+    assert!(
+        store
+            .reveal_field(personal.clone(), mail.clone(), "password".to_owned())
+            .is_ok()
+    );
+    assert_eq!(
+        store
+            .reveal_field(personal.clone(), mail.clone(), "nothing".to_owned())
+            .err(),
+        Some(ObsidianError::NotFound)
+    );
+
+    let same = store
+        .save_login(LoginInput {
+            item_id: Some(mail.clone()),
+            password: None,
+            username: "mara.renamed@example.com".to_owned(),
+            ..login(&personal, "Example Mail", "", "unused")
+        })
+        .unwrap();
+    assert_eq!(same, mail);
+    let edited = store.item(personal.clone(), mail.clone()).unwrap();
+    assert_eq!(edited.summary.subtitle, "mara.renamed@example.com");
+    assert!(!edited.fields.iter().any(|field| field.name == "note"));
+
+    assert_eq!(
+        store
+            .save_login(login(&personal, "   ", "mara", "password"))
+            .err(),
+        Some(ObsidianError::InvalidInput)
+    );
+    store.lock();
+    assert_eq!(store.items(None).err(), Some(ObsidianError::Locked));
 }

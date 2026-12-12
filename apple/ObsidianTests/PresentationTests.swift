@@ -40,17 +40,16 @@ final class PresentationTests: XCTestCase {
     }
 
     func testADraftIsBuiltFromTheVisibleFieldsOnly() {
-        let summary = ItemSummaryView(
+        let summary = ItemSummary(
             vaultId: "v",
             itemId: "i",
             kind: "login",
             title: "Example Mail",
             subtitle: "mara@example.com",
             host: "mail.example.com",
-            favourite: false,
             updatedUnixSeconds: 1
         )
-        let detail = ItemDetailView(
+        let detail = ItemView(
             summary: summary,
             fields: [
                 ItemFieldView(name: "username", kind: "text", concealed: false, value: "mara@example.com"),

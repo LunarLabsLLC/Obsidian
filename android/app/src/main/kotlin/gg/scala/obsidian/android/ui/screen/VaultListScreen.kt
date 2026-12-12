@@ -1,0 +1,95 @@
+package gg.scala.obsidian.android.ui.screen
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.input.ImeAction
+import gg.scala.obsidian.android.R
+import gg.scala.obsidian.android.VaultUiState
+import gg.scala.obsidian.android.recencyOf
+import gg.scala.obsidian.android.ui.component.EmptyState
+import gg.scala.obsidian.android.ui.component.Glyph
+import gg.scala.obsidian.android.ui.component.GlyphButton
+import gg.scala.obsidian.android.ui.component.GroupHead
+import gg.scala.obsidian.android.ui.component.ItemRow
+import gg.scala.obsidian.android.ui.component.SecondaryButton
+import gg.scala.obsidian.android.ui.component.TextInput
+import gg.scala.obsidian.android.ui.component.TopBar
+import gg.scala.obsidian.android.ui.theme.Space
+import gg.scala.obsidian.android.ui.theme.colors
+import gg.scala.obsidian.ffi.ItemSummary
+import java.time.Instant
+import java.time.ZoneId
+
+@Composable
+fun VaultListScreen(
+    state: VaultUiState,
+    now: Instant,
+    zone: ZoneId,
+    onSearch: (String) -> Unit,
+    onOpen: (ItemSummary) -> Unit,
+    onNewLogin: () -> Unit,
+    onLock: () -> Unit,
+    modifier: Modifier = Modifier,
+) = Column(modifier = modifier.fillMaxSize().background(colors.bgSurface)) {
+    TopBar(title = "All items") {
+        GlyphButton(R.drawable.ic_action_add, "New login", onNewLogin)
+        GlyphButton(R.drawable.ic_action_lock, "Lock", onLock)
+    }
+    TextInput(
+        value = state.query,
+        onValue = onSearch,
+        modifier = Modifier.padding(
+            start = Space.medium,
+            end = Space.medium,
+            top = Space.tiny,
+            bottom = Space.small,
+        ),
+        placeholder = "Search",
+        imeAction = ImeAction.Search,
+        leading = { Glyph(R.drawable.ic_action_search, null, tint = colors.textTertiary) },
+    )
+    if (state.items.isEmpty()) {
+        if (state.query.isNotBlank()) {
+            EmptyState(title = "No items match \"${state.query}\".") {
+                SecondaryButton(value = "Clear search", onClick = { onSearch("") })
+            }
+        } else {
+            EmptyState(
+                title = "This vault is empty",
+                body = "Logins you add on this phone are listed here.",
+            ) {
+                SecondaryButton(
+                    value = "New login",
+                    onClick = onNewLogin,
+                    icon = R.drawable.ic_action_add,
+                )
+            }
+        }
+        return@Column
+    }
+    LazyColumn(modifier = Modifier.fillMaxWidth()) {
+        val grouped = state.items.groupBy { recencyOf(it.updatedUnixSeconds, now, zone) }
+        for (recency in grouped.keys.sortedBy { it.ordinal }) {
+            val members = grouped.getValue(recency)
+            if (state.query.isBlank()) {
+                item(key = "head-${recency.name}") { GroupHead(recency.heading) }
+            }
+            items(members, key = { it.itemId }) { summary ->
+                ItemRow(
+                    title = summary.title,
+                    subtitle = summary.host ?: summary.subtitle,
+                    selected = state.detail?.summary?.itemId == summary.itemId,
+                    onClick = { onOpen(summary) },
+                )
+            }
+        }
+    }
+}

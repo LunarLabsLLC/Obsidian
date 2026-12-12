@@ -75,10 +75,10 @@ struct ItemListView: View {
     @EnvironmentObject private var model: AppModel
     @Environment(\.palette) private var palette
 
-    private var groups: [(String, [ItemSummaryView])] {
+    private var groups: [(String, [ItemSummary])] {
         guard model.query.isEmpty else { return [("", model.items)] }
         var order: [String] = []
-        var found: [String: [ItemSummaryView]] = [:]
+        var found: [String: [ItemSummary]] = [:]
         for item in model.items {
             let group = Recency.of(item.updatedUnixSeconds)
             if found[group] == nil { order.append(group) }

@@ -33,7 +33,7 @@ final class VaultSessionTests: XCTestCase {
                 title: title,
                 username: username,
                 password: password.map { Data($0.utf8) },
-                url: url,
+                website: url,
                 note: ""
             )
         )
@@ -108,7 +108,7 @@ final class VaultSessionTests: XCTestCase {
                 title: "Example Mail",
                 username: "mara@example.com",
                 password: Data("rotated".utf8),
-                url: "",
+                website: "",
                 note: "the shared family account"
             )
         )
@@ -129,7 +129,7 @@ final class VaultSessionTests: XCTestCase {
                     title: "   ",
                     username: "mara",
                     password: Data("secret".utf8),
-                    url: "",
+                    website: "",
                     note: ""
                 )
             )

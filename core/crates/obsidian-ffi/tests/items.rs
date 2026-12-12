@@ -51,7 +51,7 @@ fn login(vault_id: &str, title: &str, username: &str, secret: &str, url: &str) -
         title: title.to_owned(),
         username: username.to_owned(),
         password: Some(secret.as_bytes().to_vec().into()),
-        url: url.to_owned(),
+        website: url.to_owned(),
         note: String::new(),
     }
 }
@@ -94,7 +94,6 @@ fn a_saved_login_is_listed_searched_and_read_back() {
     assert_eq!(listed.subtitle, "mara@example.com");
     assert_eq!(listed.host.as_deref(), Some("mail.example.com"));
     assert_eq!(listed.kind, "login");
-    assert!(!listed.favourite);
 
     let found = store.items(Some("calder".to_owned())).unwrap();
     assert_eq!(found.len(), 1);
@@ -141,14 +140,14 @@ fn a_copied_field_comes_back_only_for_a_field_that_exists() {
     assert_eq!(
         password_strength(
             store
-                .field_value(personal.clone(), id.clone(), "password".to_owned())
+                .reveal_field(personal.clone(), id.clone(), "password".to_owned())
                 .unwrap()
         ),
         password_strength(b"mail password".to_vec().into())
     );
     assert_eq!(
         store
-            .field_value(personal.clone(), id.clone(), "url".to_owned())
+            .reveal_field(personal.clone(), id.clone(), "url".to_owned())
             .err(),
         Some(ObsidianError::NotFound)
     );
@@ -175,7 +174,7 @@ fn an_edit_without_a_password_keeps_the_stored_one() {
     assert_eq!(
         password_strength(
             store
-                .field_value(personal.clone(), id.clone(), "password".to_owned())
+                .reveal_field(personal.clone(), id.clone(), "password".to_owned())
                 .unwrap()
         ),
         password_strength(b"mail password".to_vec().into())
@@ -210,7 +209,7 @@ fn an_edited_login_keeps_its_id_and_replaces_its_fields() {
     assert_eq!(
         password_strength(
             store
-                .field_value(personal, id, "password".to_owned())
+                .reveal_field(personal, id, "password".to_owned())
                 .unwrap()
         ),
         password_strength(b"rotated".to_vec().into())

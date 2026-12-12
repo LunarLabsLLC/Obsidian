@@ -1,0 +1,41 @@
+package gg.scala.obsidian.android.vault
+
+import gg.scala.obsidian.ffi.ItemSummary
+import gg.scala.obsidian.ffi.ItemView
+import gg.scala.obsidian.ffi.LoginInput
+import gg.scala.obsidian.ffi.PasswordStrength
+import gg.scala.obsidian.ffi.ProtectionLevel
+
+/**
+ * @author Luna
+ * @date 2026-12-11
+ */
+interface Vault {
+    fun exists(): Boolean
+
+    fun deviceKeyEnrolled(): Boolean
+
+    fun strength(password: ByteArray): PasswordStrength
+
+    fun create(password: ByteArray): String
+
+    fun unlockWithPassword(password: ByteArray)
+
+    fun unlockWithDeviceKey()
+
+    fun enrolDeviceKey(): ProtectionLevel
+
+    fun forgetDeviceKey()
+
+    fun lock()
+
+    fun personalVault(): String
+
+    fun items(query: String?): List<ItemSummary>
+
+    fun item(vaultId: String, itemId: String): ItemView
+
+    fun reveal(vaultId: String, itemId: String, field: String): ByteArray
+
+    fun saveLogin(input: LoginInput): String
+}
