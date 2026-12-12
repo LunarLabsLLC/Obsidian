@@ -234,7 +234,7 @@ impl VaultStore {
         credential: Unlock<'_>,
     ) -> Result<SymmetricKey, VaultError> {
         self.check_pairing_state(state)?;
-        let opened = self.reauthenticated(credential)?;
+        let opened = self.reauthenticated(&credential)?;
         let mut registry = state.registry.clone();
         let entry = registry.append(
             EntryKind::AddDevice {
@@ -269,7 +269,7 @@ impl VaultStore {
         {
             return Err(VaultError::NotFound);
         }
-        let opened = self.reauthenticated(credential)?;
+        let opened = self.reauthenticated(&credential)?;
         self.check_current()?;
         Ok(opened.user_key)
     }

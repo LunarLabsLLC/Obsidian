@@ -307,7 +307,7 @@ impl VaultStore {
             Unlock::RecoveryKey(key) => Some(*key),
             Unlock::Device(_) | Unlock::Password(_) | Unlock::Account(_) => None,
         };
-        self.reauthenticated(credential)?;
+        self.reauthenticated(&credential)?;
         self.rotate_with(&rotation, Some(device), signer, |_| Ok(()))?;
         self.pending_recovery_key()?.ok_or(VaultError::Tampered)
     }
@@ -468,7 +468,7 @@ impl VaultStore {
         let account_store = self.is_account_store()?;
         let (password, new_password, argon2, account) = match rotation.password {
             Some(RotationPassword::Account(credential)) if account_store => {
-                self.reauthenticated(Unlock::Account(credential))?;
+                self.reauthenticated(&Unlock::Account(credential))?;
                 (None, false, self.argon2, Some(credential))
             }
             _ if account_store => return Err(VaultError::CredentialRequired),

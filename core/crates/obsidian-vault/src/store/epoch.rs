@@ -1138,6 +1138,16 @@ impl VaultStore {
         })
     }
 
+    pub(super) fn carried_password_lost(&self) -> Result<bool, VaultError> {
+        let Some(bytes) = db::slot(&self.connection, CARRIED_EPOCH_SLOT)? else {
+            return Ok(false);
+        };
+        let carried = decode_carried(&bytes)?.stale;
+        let entries = db::registry(&self.connection)?;
+        let (_, _, sealed) = last_epoch_entry(&entries)?;
+        Ok(carried.iter().any(|name| name != DEVICE_SLOT) && !sealed.contains_key(&self.device))
+    }
+
     pub(super) fn reseal_carried(
         &mut self,
         name: &'static str,
@@ -1270,6 +1280,8 @@ impl SyncState {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(not(target_arch = "wasm32"))]
+    use crate::store::tests::{FixedKey, fixture};
     use serde_json::{Value, json};
 
     const DEVICE: DeviceId = DeviceId([0xd6; ID_LEN]);
@@ -1374,5 +1386,60 @@ mod tests {
         ct[0] ^= 1;
         tampered.ct = ByteArray::new(ct);
         assert!(open_pending_rotation(&next, (ACCOUNT, STORE), &tampered, device).is_err());
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn the_recovery_key_never_removes_the_device_slot_of_a_locked_out_password() {
+        let password = || Unlock::Password(b"correct horse battery");
+        let fixture = fixture();
+        std::fs::create_dir_all(&fixture.directory).unwrap();
+        let key = FixedKey::fixed();
+        let mut store = VaultStore::create(
+            &fixture.path,
+            Protection::Password(b"correct horse battery", Argon2Profile::Constrained),
+        )
+        .unwrap();
+        let recovery_key = store.create_recovery_key().unwrap();
+        store.mark_recovery_key_displayed().unwrap();
+        store.set_device_key(&key, Some(password())).unwrap();
+        let old = store.user_key.user_key_id();
+        let slot = db::slot(&store.connection, PASSWORD_SLOT).unwrap().unwrap();
+        let identity_key = store
+            .reauthenticated(&password())
+            .unwrap()
+            .password_identity
+            .unwrap();
+        store
+            .rotate_keys(Rotation {
+                recovery: RotationRecovery::Entered(&recovery_key),
+                device_key: Some(&key),
+                password: Some(RotationPassword::Current(b"correct horse battery")),
+            })
+            .unwrap();
+        let carried = WireCarriedEpoch {
+            v: CARRIED_EPOCH_VERSION,
+            old: vec![ByteArray::new(old)],
+            blob: ByteBuf::new(),
+            epoch: store.epoch(),
+            stale: vec![PASSWORD_SLOT.to_owned()],
+        };
+        let identity = password_identity_slot(&identity_key, store.store, store.parts()).unwrap();
+        store
+            .apply(vec![
+                Change::Slot(PASSWORD_SLOT, slot),
+                Change::Slot(CARRIED_EPOCH_SLOT, encode(&carried)),
+                identity,
+            ])
+            .unwrap();
+        assert!(VaultStore::unlock(&fixture.path, password()).is_err());
+        assert_eq!(
+            store
+                .remove_device_key(&Unlock::RecoveryKey(&recovery_key))
+                .err(),
+            Some(VaultError::NoMasterPassword)
+        );
+        drop(store);
+        VaultStore::unlock(&fixture.path, Unlock::Device(&key)).unwrap();
     }
 }

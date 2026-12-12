@@ -302,7 +302,7 @@ impl VaultStore {
         let sealed =
             db::slot(&self.connection, PENDING_IDENTITY_SLOT)?.ok_or(VaultError::NotFound)?;
         let (fresh, entries) = self.open_pending(&sealed)?;
-        let opened = self.reauthenticated(credential)?;
+        let opened = self.reauthenticated(&credential)?;
         if db::slot(&self.connection, DEVICE_SLOT)?.is_some() {
             self.check_device_key(device_key.ok_or(VaultError::CredentialRequired)?)?;
         }
