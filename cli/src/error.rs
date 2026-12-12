@@ -15,6 +15,7 @@ pub enum CliError {
     NotFound(String),
     Ambiguous(String),
     Invalid(String),
+    AddressHere(String),
     Agent(String),
     Server(String),
     Unreachable(String),
@@ -44,6 +45,10 @@ impl std::fmt::Display for CliError {
             Self::NotFound(what) => write!(formatter, "{what} not found"),
             Self::Ambiguous(what) => write!(formatter, "{what} matches more than one item"),
             Self::Invalid(why) => write!(formatter, "{why}"),
+            Self::AddressHere(server) => write!(
+                formatter,
+                "{server} resolves to an address on this computer; no request was sent to it"
+            ),
             Self::Agent(why) => write!(formatter, "agent: {why}"),
             Self::Server(why) | Self::Unreachable(why) => write!(formatter, "server: {why}"),
             Self::Damaged(why) => write!(formatter, "{why}"),
