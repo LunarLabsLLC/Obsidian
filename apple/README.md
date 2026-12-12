@@ -10,7 +10,7 @@ same code without pulling in the app.
 | --- | --- |
 | `project.yml` | XcodeGen project; `Obsidian.xcodeproj` is generated and never committed |
 | `scripts/build-core.sh` | builds the Rust staticlibs, generates the Swift bindings and the XCFramework, then runs `xcodegen` |
-| `scripts/test.sh` | boots an iPhone and an iPad simulator, runs the unit and UI tests and the macOS build and unit tests; `--screenshots` also runs the screenshot tour in light, dark and at an accessibility text size |
+| `scripts/test.sh` | boots an iPhone and an iPad simulator, runs the unit and UI tests and the macOS build and unit tests; `--screenshots` also runs the screenshot tour in light, dark and at the largest text size |
 | `scripts/check-core.sh` | refuses to test against generated bindings older than the Rust core |
 | `scripts/name-shots.sh` | renames the exported tour attachments to `01-welcome.png` and so on |
 | `ObsidianVault/` | vault session, Keychain unlock key, clipboard |
@@ -44,21 +44,39 @@ key in the Keychain under `kSecAttrAccessibleWhenUnlockedThisDeviceOnly` with a
 then wraps the vault key with it through the `DeviceKey` foreign trait. The key never leaves the
 device and the protection level is reported as `keychain`, not Secure Enclave.
 
+## Recovery Key
+
+A vault that has a Recovery Key can be opened with it from the unlock screen. Typed and pasted keys
+are normalised to the key alphabet (`O` as `0`, `I` and `L` as `1`) and grouped in fours. The core
+tells a mistyped key from another vault's key, and the screen says which it was. There is no pause
+after wrong keys.
+
+After such an unlock the app asks for a new master password, which can be skipped. The core wants
+the key again to save it, so the app keeps the key in a CryptoKit `SymmetricKey` for that step and
+drops it on save, skip and lock, which on iOS includes leaving the foreground. The text field and
+the generated bindings make ordinary copies that the app cannot wipe. A forgotten password is not
+treated as a leaked one, and the Recovery Key stays valid. Opening a vault with a key that was never
+confirmed as saved confirms it.
+
+Where biometric unlock is on, saving the new password asks for it. If that key is gone, for example
+after the biometrics on the device changed, the app uses the Recovery Key to remove biometric unlock
+from the vault, then saves the password, and says that biometric unlock is now off. A cancelled
+prompt or biometrics that are only unavailable for the moment remove nothing. A copy of the vault
+file made before the removal still holds the old entry.
+
 ## Locking
 
 The vault locks when the app goes to the background on iOS, and when the device or screen locks
-on either platform. Locking drops the revealed values, the unsaved editor draft, the item list
-and any notice, and an unlock that lands after a lock locks the core again instead of opening
-the vault. On iOS the app is covered by the brand mark whenever an open vault is on screen and
-the scene is not active, and on backgrounding in every phase; on macOS nothing is covered,
-because an inactive window there only means another window has focus. The rule is covered by
-unit tests on the derivation; there is no capture of the app-switcher snapshot yet (#449).
+on either platform. Locking drops the revealed values, the unsaved editor draft, the item list,
+what was typed on the unlock screen, a held Recovery Key and any notice, and an unlock that lands
+after a lock locks the core again instead of opening the vault. On iOS the app is covered by the
+brand mark whenever an open vault or the Recovery Key field is on screen and the scene is not
+active, and on backgrounding in every phase; on macOS nothing is covered, because an inactive
+window there only means another window has focus. The rule is covered by unit tests on the
+derivation; there is no capture of the app-switcher snapshot yet (#449).
 
 ## Limitations in this version
 
-- The Recovery Key cannot open a vault in this version. The core accepts it as a credential, but
-  neither this app nor Android has a screen for it (#454), so the master password, or biometric
-  unlock where it is enrolled, is the only way in. The Recovery Key screen says so.
 - Biometric unlock can only be turned on while the vault is created; there is no setting for it
   afterwards.
 - These tests run by hand. The Apple job was removed from the Shipyard pipeline, because the

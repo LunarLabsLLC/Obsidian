@@ -1,0 +1,1 @@
+{"argv":["obsidian","item","edit","Bank","--field","pin","--field","hint:multiline","--field","site:url=https://bank.example","--note"],"secrets":["4821","first\nsecond","call first"]}
