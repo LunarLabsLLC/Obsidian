@@ -64,3 +64,18 @@ export function shownFraction(target: Box, visible: Pick<Box, "width" | "height"
   if (inFrameWidth <= 0 || inFrameHeight <= 0) return 0;
   return (visible.width * visible.height) / (inFrameWidth * inFrameHeight);
 }
+
+export interface Sighting {
+  readonly boundingClientRect: Box;
+  readonly intersectionRect: Pick<Box, "width" | "height">;
+  readonly isVisible?: boolean;
+}
+
+export function shownSince(since: number, sightings: readonly Sighting[], now: number, width: number, height: number): number {
+  let shownAt = since;
+  for (const { boundingClientRect, intersectionRect, isVisible } of sightings) {
+    const seen = shownFraction(boundingClientRect, intersectionRect, width, height) >= SHOWN_FRACTION && isVisible !== false;
+    shownAt = seen ? shownAt || now : 0;
+  }
+  return shownAt;
+}
