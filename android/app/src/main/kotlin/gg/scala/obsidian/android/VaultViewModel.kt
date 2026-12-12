@@ -130,11 +130,11 @@ class VaultViewModel(
     }
 
     fun lock() {
+        synchronized(gate) { generation++ }
         session.lock()
         val exists = session.exists()
         val offered = exists && session.deviceKeyEnrolled() && biometricsReady()
         synchronized(gate) {
-            generation++
             state.value = VaultUiState(
                 route = if (exists) Route.UNLOCK else Route.CREATE,
                 biometricOffered = offered,

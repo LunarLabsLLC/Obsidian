@@ -445,7 +445,12 @@ class VaultViewModelTest {
         model.unlockWithPassword()
         runCurrent()
 
-        vault.whileLocking = { worker.scheduler.advanceUntilIdle() }
+        vault.whileLocking = {
+            repeat(STEPS) {
+                worker.scheduler.advanceUntilIdle()
+                testScheduler.runCurrent()
+            }
+        }
         model.lock()
         advanceUntilIdle()
 
@@ -478,5 +483,9 @@ class VaultViewModelTest {
         val model = model(vault)
         model.onCleared()
         assertTrue(vault.closed)
+    }
+
+    private companion object {
+        const val STEPS = 4
     }
 }
