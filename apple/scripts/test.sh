@@ -45,6 +45,7 @@ run -destination "id=$phone_udid" -resultBundlePath "$build/phone.xcresult" \
   -only-testing:ObsidianUITests/ObsidianUITests/testAnUnconfirmedRecoveryKeyComesBackAfterARelaunch \
   -only-testing:ObsidianUITests/ObsidianUITests/testCancellingAnEditedDraftAsksFirst \
   -only-testing:ObsidianUITests/ObsidianUITests/testBackgroundingLocksTheVault \
+  -only-testing:ObsidianUITests/ObsidianUITests/testAToastStaysAboveTheEditor \
   -only-testing:ObsidianUITests/ObsidianUITests/testTheClipboardExpiresWithTheAppInTheBackground ||
   note phone
 run -destination "id=$tablet_udid" -resultBundlePath "$build/tablet.xcresult" \

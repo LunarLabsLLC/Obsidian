@@ -222,6 +222,27 @@ final class ObsidianUITests: XCTestCase {
         #endif
     }
 
+    func testAToastStaysAboveTheEditor() {
+        createVault(biometrics: false)
+        addLogin(
+            title: "Example Mail",
+            username: "mara@example.com",
+            secret: "a long mail password",
+            website: "https://mail.example.com"
+        )
+        if !app.buttons["copy-password"].exists {
+            app.buttons["item-Example Mail"].firstMatch.tap()
+        }
+        XCTAssertTrue(app.buttons["copy-password"].waitForExistence(timeout: 20))
+        app.buttons["copy-password"].tap()
+        app.buttons["edit-login"].firstMatch.tap()
+        let dismiss = app.buttons["dismiss-toast"].firstMatch
+        XCTAssertTrue(dismiss.waitForExistence(timeout: 10), "no toast over the editor")
+        XCTAssertTrue(app.buttons["save-login"].exists)
+        dismiss.tap()
+        XCTAssertTrue(dismiss.waitForNonExistence(timeout: 10), "the toast sat behind the editor")
+    }
+
     func testAnUnconfirmedRecoveryKeyComesBackAfterARelaunch() {
         app.launchArguments = ["-obsidian-reset"]
         app.launch()
