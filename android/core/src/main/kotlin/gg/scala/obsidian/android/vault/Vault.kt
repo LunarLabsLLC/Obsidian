@@ -19,6 +19,10 @@ interface Vault {
 
     fun create(password: ByteArray): String
 
+    fun pendingRecoveryKey(): String
+
+    fun confirmRecoveryKey()
+
     fun unlockWithPassword(password: ByteArray)
 
     fun unlockWithDeviceKey()
@@ -28,6 +32,8 @@ interface Vault {
     fun forgetDeviceKey()
 
     fun lock()
+
+    fun isLocked(): Boolean
 
     fun personalVault(): String
 

@@ -268,6 +268,127 @@ class VaultViewModelTest {
     }
 
     @Test
+    fun aLockWhileAFieldIsBeingRevealedKeepsThePlaintextOffTheFreshState() = runTest(dispatcher) {
+        val vault = FakeVault(created = true)
+        val model = model(vault)
+        model.start()
+        advanceUntilIdle()
+        model.unlockWithPassword()
+        advanceUntilIdle()
+        model.newLogin()
+        model.draft { it.copy(title = "Fastmail", password = "first") }
+        model.saveDraft()
+        advanceUntilIdle()
+
+        vault.during = { model.lock() }
+        model.reveal("password")
+        advanceUntilIdle()
+        assertEquals(Route.UNLOCK, model.ui.value.route)
+        assertNull(model.ui.value.revealedValue)
+        assertNull(model.ui.value.revealedField)
+        assertNull(model.ui.value.detail)
+        assertTrue(!model.ui.value.busy)
+        assertTrue(vault.locked)
+    }
+
+    @Test
+    fun anUnlockTheUserLeftDoesNotStayOpenBehindTheUnlockScreen() = runTest(dispatcher) {
+        val vault = FakeVault(created = true)
+        val model = model(vault)
+        model.start()
+        advanceUntilIdle()
+        model.password("correct horse battery")
+
+        vault.during = { model.lock() }
+        model.unlockWithPassword()
+        advanceUntilIdle()
+        assertEquals(Route.UNLOCK, model.ui.value.route)
+        assertEquals("", model.ui.value.password)
+        assertTrue(model.ui.value.items.isEmpty())
+        assertTrue(vault.locked)
+    }
+
+    @Test
+    fun aLockWhileADraftIsBeingSavedLeavesNothingBehind() = runTest(dispatcher) {
+        val vault = FakeVault(created = true)
+        val model = model(vault)
+        model.start()
+        advanceUntilIdle()
+        model.unlockWithPassword()
+        advanceUntilIdle()
+        model.newLogin()
+        model.draft { it.copy(title = "Fastmail", password = "first") }
+
+        vault.during = { model.lock() }
+        model.saveDraft()
+        advanceUntilIdle()
+        assertEquals(Route.UNLOCK, model.ui.value.route)
+        assertNull(model.ui.value.draft)
+        assertNull(model.ui.value.detail)
+        assertNull(model.ui.value.notice)
+        assertTrue(model.ui.value.items.isEmpty())
+        assertTrue(vault.locked)
+    }
+
+    @Test
+    fun aLockWhileAVaultIsBeingCreatedKeepsTheRecoveryKeyForTheNextUnlock() = runTest(dispatcher) {
+        val vault = FakeVault(created = false)
+        val model = model(vault)
+        model.start()
+        advanceUntilIdle()
+        model.password("correct horse battery")
+        model.repeat("correct horse battery")
+
+        vault.during = { model.lock() }
+        model.createVault()
+        advanceUntilIdle()
+        assertEquals(Route.UNLOCK, model.ui.value.route)
+        assertEquals("", model.ui.value.recoveryKey)
+        assertTrue(vault.locked)
+
+        model.password("correct horse battery")
+        model.unlockWithPassword()
+        advanceUntilIdle()
+        assertEquals(Route.RECOVERY_KEY, model.ui.value.route)
+        assertEquals("aaaa bbbb cccc dddd", model.ui.value.recoveryKey)
+    }
+
+    @Test
+    fun theRecoveryKeyComesBackAfterLeavingItAndIsGoneOnceSaved() = runTest(dispatcher) {
+        val vault = FakeVault(created = false)
+        val model = model(vault)
+        model.start()
+        advanceUntilIdle()
+        model.password("correct horse battery")
+        model.repeat("correct horse battery")
+        model.createVault()
+        advanceUntilIdle()
+        assertEquals(Route.RECOVERY_KEY, model.ui.value.route)
+
+        model.leftForeground()
+        assertEquals(Route.UNLOCK, model.ui.value.route)
+        assertEquals("", model.ui.value.recoveryKey)
+
+        model.password("correct horse battery")
+        model.unlockWithPassword()
+        advanceUntilIdle()
+        assertEquals(Route.RECOVERY_KEY, model.ui.value.route)
+        assertEquals("aaaa bbbb cccc dddd", model.ui.value.recoveryKey)
+
+        model.recoveryKeySaved()
+        advanceUntilIdle()
+        assertEquals(Route.LIST, model.ui.value.route)
+        assertEquals("", model.ui.value.recoveryKey)
+
+        model.leftForeground()
+        model.password("correct horse battery")
+        model.unlockWithPassword()
+        advanceUntilIdle()
+        assertEquals(Route.LIST, model.ui.value.route)
+        assertEquals("", model.ui.value.recoveryKey)
+    }
+
+    @Test
     fun clearingTheViewModelClosesTheVault() = runTest(dispatcher) {
         val vault = FakeVault(created = true)
         val model = model(vault)
