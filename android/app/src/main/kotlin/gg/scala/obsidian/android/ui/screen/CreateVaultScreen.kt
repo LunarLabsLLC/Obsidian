@@ -106,8 +106,8 @@ fun CreateVaultScreen(
     }
     Banner(
         icon = R.drawable.ic_status_info,
-        value = "Your master password is never sent anywhere. Remember it: this version " +
-            "cannot open your vault without it unless biometric unlock works.",
+        value = "Your master password is never sent anywhere. If you forget it, " +
+            "this version cannot open your vault.",
         foreground = colors.statusInfoFg,
         background = colors.statusInfoBg,
         border = colors.statusInfoBorder,
