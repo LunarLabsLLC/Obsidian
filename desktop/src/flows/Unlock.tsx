@@ -94,11 +94,14 @@ export function Unlock({
           <div className="unlock__who">
             <div className="unlock__mark" data-open={busy || undefined}>
               <svg viewBox="0 0 512 512" width="64" height="64" aria-hidden="true">
-                <mask id="mirror">
-                  <rect width="512" height="512" fill="#fff" />
-                  <ellipse cx="256" cy="256" rx="223.2" ry="139.2" transform="rotate(-40 256 256)" fill="#000" />
-                </mask>
-                <circle cx="256" cy="256" r="240" fill="currentColor" mask="url(#mirror)" />
+                <path
+                  d="M76 312.08V196A165 165 0 0 1 406 196V230.18A307 307 0 0 1 296 269.35V196A55 55 0 0 0 186 196V281.12L166.62 283.14A233 233 0 0 0 76 312.08Z"
+                  fill="currentColor"
+                />
+                <path
+                  d="M46 376.1A200.5 200.5 0 0 1 169.98 315.46L284.98 303.51A339.5 339.5 0 0 0 466 227.66V406A75 75 0 0 1 391 481H121A75 75 0 0 1 46 406Z"
+                  fill="currentColor"
+                />
               </svg>
             </div>
             <h1 className="t-display">Unlock Obsidian</h1>

@@ -33,8 +33,8 @@
 .steps__bar i.is-current { background: var(--color-text-primary); outline: 1px solid var(--color-text-primary); outline-offset: 1px; }
 
 .unlock__mark { display: grid; place-items: center; width: 72px; height: 72px; margin-bottom: var(--space-8); color: var(--color-text-primary); }
-.unlock__mark ellipse { transition: ry var(--duration-slow) var(--easing-standard); }
-.unlock__mark[data-open] ellipse { ry: 223.2px; }
+.unlock__mark path:first-child { transition: transform var(--duration-slow) var(--easing-standard); }
+.unlock__mark[data-open] path:first-child { transform: translateY(-24px); }
 .unlock__who { display: flex; flex-direction: column; gap: var(--space-4); }
 
 .def-list { display: flex; flex-direction: column; }
