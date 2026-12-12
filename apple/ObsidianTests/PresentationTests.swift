@@ -1,6 +1,10 @@
 import ObsidianVault
 import XCTest
 
+#if os(macOS)
+import AppKit
+#endif
+
 @testable import Obsidian
 
 final class PresentationTests: XCTestCase {
@@ -21,6 +25,19 @@ final class PresentationTests: XCTestCase {
         XCTAssertEqual(Messages.label(for: "url"), "Website")
         XCTAssertEqual(Messages.label(for: "totp"), "One-time code")
         XCTAssertEqual(Messages.label(for: "security-code"), "Security Code")
+    }
+
+    func testTheMacPasteboardTakesTheCopyAndMarksItConcealed() throws {
+        #if !os(macOS)
+        throw XCTSkip("the concealed-type marker and the host scope are macOS only")
+        #else
+        let secret = "a long mail password"
+        let concealed = NSPasteboard.PasteboardType("org.nspasteboard.ConcealedType")
+        Clipboard.copy(secret)
+        XCTAssertEqual(NSPasteboard.general.string(forType: .string), secret)
+        XCTAssertEqual(NSPasteboard.general.string(forType: concealed), secret)
+        NSPasteboard.general.clearContents()
+        #endif
     }
 
     func testCopyMessageNamesTheClipboardDelay() {

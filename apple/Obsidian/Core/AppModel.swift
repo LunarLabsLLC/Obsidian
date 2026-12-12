@@ -1,3 +1,4 @@
+import Combine
 import Foundation
 import ObsidianVault
 import SwiftUI
@@ -52,14 +53,27 @@ final class AppModel: ObservableObject {
     @Published var failure: String?
     @Published var busy = false
     @Published var revealed: [String: String] = [:]
+    @Published var loaded = false
 
-    let session: VaultSession
+    let session: any Vault
     let biometry: Biometry?
 
-    init(session: VaultSession) {
+    private var generation = 0
+    private var holder = -1
+    private var authenticating = false
+    private var offered = false
+    private var locking: AnyCancellable?
+
+    init(session: any Vault, watchDeviceLock: Bool = true, biometry: Biometry? = Biometry.available()) {
         self.session = session
-        biometry = Biometry.available()
+        self.biometry = biometry
         phase = session.exists ? .locked : .welcome
+        guard watchDeviceLock else { return }
+        locking = Locking.deviceLocked
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in
+                MainActor.assumeIsolated { self?.lock() }
+            }
     }
 
     var biometricUnlockReady: Bool {
@@ -68,51 +82,83 @@ final class AppModel: ObservableObject {
 
     func createVault(password: String, withBiometrics: Bool) async {
         failure = nil
-        await work { [session] in
-            let recoveryKey = try session.create(password: password)
-            return recoveryKey
+        let era = generation
+        await work(era) { [session] in
+            try session.create(password: password)
         } then: { [weak self] recoveryKey in
             guard let self else { return }
+            claim(era)
             if withBiometrics {
                 await enrolBiometrics(password: password)
             }
+            guard era == generation else { return }
             phase = .recoveryKey(recoveryKey)
         }
     }
 
     func finishRecoveryKey() async {
-        await work { [session] in
+        let era = generation
+        await work(era) { [session] in
             try session.confirmRecoveryKey()
         } then: { [weak self] _ in
-            self?.phase = .open
-            await self?.refresh()
+            guard let self, era == generation else { return }
+            phase = .open
+            await refresh()
         }
     }
 
     func unlock(password: String) async {
         failure = nil
-        await work { [session] in
+        let era = generation
+        await work(era) { [session] in
             try session.unlock(password: password)
         } then: { [weak self] _ in
-            await self?.opened()
+            guard let self else { return }
+            claim(era)
+            await opened(era)
         }
+    }
+
+    func offerBiometrics() async {
+        guard phase == .locked, !offered, !authenticating, biometricUnlockReady else { return }
+        offered = true
+        await unlockWithBiometrics()
     }
 
     func unlockWithBiometrics() async {
         guard let biometry else { return }
         failure = nil
+        let era = generation
+        authenticating = true
+        defer { authenticating = false }
         do {
             try await session.unlockWithBiometrics(reason: "Unlock your Obsidian vault")
-            await opened()
+            guard era == generation else {
+                release()
+                return
+            }
+            claim(era)
+            await opened(era)
         } catch DeviceKeyError.Cancelled {
             return
         } catch {
+            guard era == generation else { return }
             failure = Messages.describe(error, biometry: biometry)
         }
     }
 
-    private func opened() async {
-        if let pending = (try? session.pendingRecoveryKey()) ?? nil {
+    private func opened(_ era: Int) async {
+        let pending: String?
+        do {
+            pending = try session.pendingRecoveryKey()
+        } catch {
+            let reason = Messages.describe(error, biometry: biometry)
+            lock()
+            failure = reason
+            return
+        }
+        guard era == generation else { return }
+        if let pending {
             phase = .recoveryKey(pending)
             return
         }
@@ -120,33 +166,46 @@ final class AppModel: ObservableObject {
         await refresh()
     }
 
-    func lockIfOpen() {
-        guard phase == .open else { return }
-        lock()
-    }
-
     func lock() {
         session.lock()
+        generation += 1
+        holder = -1
+        offered = false
         items = []
         detail = nil
         selected = nil
         query = ""
         editing = nil
         revealed = [:]
+        loaded = false
         failure = nil
         toast = nil
-        phase = .locked
+        busy = false
+        phase = session.exists ? .locked : .welcome
+    }
+
+    func sceneLeftForeground() {
+        guard !authenticating else { return }
+        lock()
+    }
+
+    func cameBackToForeground() async {
+        await offerBiometrics()
     }
 
     func refresh() async {
+        let era = generation
         let query = query
-        await work { [session] in
+        await work(era) { [session] in
             try session.items(query: query)
         } then: { [weak self] items in
-            self?.items = items
-            if let selected = self?.selected, !items.contains(where: { $0.itemId == selected.itemId }) {
-                self?.selected = nil
-                self?.detail = nil
+            guard let self, era == generation else { return }
+            self.items = items
+            loaded = true
+            if let selected, !items.contains(where: { $0.itemId == selected.itemId }) {
+                self.selected = nil
+                detail = nil
+                revealed = [:]
             }
         }
     }
@@ -154,33 +213,35 @@ final class AppModel: ObservableObject {
     func open(_ item: ItemSummary) async {
         selected = item
         revealed = [:]
-        await work { [session] in
+        let era = generation
+        await work(era) { [session] in
             try session.item(vaultId: item.vaultId, itemId: item.itemId)
         } then: { [weak self] detail in
-            self?.detail = detail
+            guard let self, era == generation, selected?.itemId == item.itemId else { return }
+            self.detail = detail
         }
     }
 
     func copy(field: String, of item: ItemSummary, label: String) async {
-        await work { [session] in
+        let era = generation
+        await work(era) { [session] in
             try session.value(vaultId: item.vaultId, itemId: item.itemId, field: field)
         } then: { [weak self] value in
+            guard let self, era == generation else { return }
             Clipboard.copy(value)
-            self?.show(Messages.copied(label))
+            show(Messages.copied(label))
         }
     }
 
     func toggleReveal(field: String, of item: ItemSummary) async {
         if revealed.removeValue(forKey: field) != nil { return }
-        let session = session
-        let value = await Task.detached {
-            try? session.value(vaultId: item.vaultId, itemId: item.itemId, field: field)
-        }.value
-        guard let value else {
-            show(Messages.revealFailed(field), failure: true)
-            return
+        let era = generation
+        await work(era) { [session] in
+            try session.value(vaultId: item.vaultId, itemId: item.itemId, field: field)
+        } then: { [weak self] value in
+            guard let self, era == generation, selected?.itemId == item.itemId else { return }
+            revealed[field] = value
         }
-        revealed[field] = value
     }
 
     func newLogin() {
@@ -194,7 +255,8 @@ final class AppModel: ObservableObject {
 
     func save(_ draft: LoginDraft) async {
         failure = nil
-        await work { [session] in
+        let era = generation
+        await work(era) { [session] in
             let input = LoginInput(
                 vaultId: try session.personalVaultId(),
                 itemId: draft.itemId,
@@ -206,22 +268,26 @@ final class AppModel: ObservableObject {
             )
             return try session.saveLogin(input)
         } then: { [weak self] itemId in
-            guard let self else { return }
+            guard let self, era == generation else { return }
             editing = nil
             await refresh()
+            guard era == generation else { return }
             if draft.itemId != nil, let saved = items.first(where: { $0.itemId == itemId }) {
                 await open(saved)
             }
+            guard era == generation else { return }
             show(Messages.saved(draft.title))
         }
     }
 
     func enrolBiometrics(password: String) async {
         guard let biometry else { return }
+        let era = generation
         do {
             _ = try session.enrolBiometrics(password: password)
         } catch {
             session.forgetBiometrics()
+            guard era == generation else { return }
             show(Messages.biometryFailed(biometry), failure: true)
         }
     }
@@ -239,19 +305,39 @@ final class AppModel: ObservableObject {
         toast = ToastMessage(text: text, failure: failure)
     }
 
+    private func claim(_ era: Int) {
+        guard era == generation else { return }
+        holder = era
+    }
+
+    private func release() {
+        guard holder != generation, !session.isLocked else { return }
+        session.lock()
+    }
+
     private func work<Value: Sendable>(
+        _ era: Int,
         _ run: @escaping @Sendable () throws -> Value,
         then finish: @escaping (Value) async -> Void
     ) async {
         busy = true
-        defer { busy = false }
         let biometry = biometry
         let result = await Task.detached { Result { try run() } }.value
+        guard era == generation else {
+            release()
+            return
+        }
+        busy = false
         switch result {
         case .success(let value):
             await finish(value)
         case .failure(let error):
-            failure = Messages.describe(error, biometry: biometry)
+            let text = Messages.describe(error, biometry: biometry)
+            if phase == .open {
+                show(text, failure: true)
+            } else {
+                failure = text
+            }
         }
     }
 }

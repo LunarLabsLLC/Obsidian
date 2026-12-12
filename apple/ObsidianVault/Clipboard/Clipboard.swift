@@ -19,7 +19,7 @@ public enum Clipboard {
         #else
         let board = NSPasteboard.general
         let concealed = NSPasteboard.PasteboardType("org.nspasteboard.ConcealedType")
-        board.declareTypes([.string, concealed], owner: nil)
+        board.prepareForNewContents(with: .currentHostOnly)
         board.setString(secret, forType: .string)
         board.setString(secret, forType: concealed)
         let copied = board.changeCount

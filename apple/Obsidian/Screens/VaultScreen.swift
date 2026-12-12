@@ -3,6 +3,7 @@ import SwiftUI
 
 struct VaultScreen: View {
     @EnvironmentObject private var model: AppModel
+    @Environment(\.scenePhase) private var scenePhase
     #if os(iOS)
     @Environment(\.horizontalSizeClass) private var sizeClass
     #endif
@@ -51,6 +52,11 @@ struct VaultScreen: View {
         }
         .sheet(item: $model.editing) { draft in
             LoginEditorScreen(draft: draft)
+                .overlay {
+                    if PrivacyCoverRule.covers(phase: model.phase, scene: scenePhase) {
+                        PrivacyCover()
+                    }
+                }
         }
         .task(id: model.query) {
             await model.refresh()
@@ -64,8 +70,8 @@ private struct DetailPane: View {
     var body: some View {
         if let detail = model.detail {
             ItemDetailScreen(detail: detail)
-        } else {
-            EmptyStateView(title: "Nothing selected", text: "Pick an item to see its details.")
+        } else if model.selected == nil {
+            EmptyStateView(title: "No item selected")
         }
     }
 }
@@ -90,7 +96,7 @@ struct ItemListView: View {
     var body: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 0) {
-                if model.items.isEmpty {
+                if model.items.isEmpty, model.loaded {
                     emptyState
                         .frame(maxWidth: .infinity)
                         .padding(.top, Space.x48)

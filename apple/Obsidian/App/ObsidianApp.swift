@@ -4,23 +4,32 @@ import SwiftUI
 @main
 struct ObsidianApp: App {
     @StateObject private var model: AppModel
+    #if os(iOS)
+    @UIApplicationDelegateAdaptor(AppDelegate.self) private var delegate
+    #endif
 
     init() {
         let directory = VaultSession.defaultDirectory()
         let service = "gg.scala.obsidian"
+        #if DEBUG
         if ProcessInfo.processInfo.arguments.contains("-obsidian-reset") {
             VaultSession.reset(directory: directory, service: service)
         }
+        #endif
         let session = try! VaultSession(directory: directory, service: service)
         _model = StateObject(wrappedValue: AppModel(session: session))
     }
 
     private static var forcedScheme: ColorScheme? {
+        #if DEBUG
         switch UserDefaults.standard.string(forKey: "obsidian-appearance") {
         case "dark": return .dark
         case "light": return .light
         default: return nil
         }
+        #else
+        nil
+        #endif
     }
 
     var body: some Scene {
@@ -54,6 +63,7 @@ struct RootView: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var leftForeground = false
 
     var body: some View {
         let palette = Palette.of(colorScheme)
@@ -72,14 +82,14 @@ struct RootView: View {
                 VaultScreen()
             }
         }
-        .environment(\.palette, palette)
-        .tint(palette.textPrimary)
         .overlay(alignment: .bottom) {
             if let toast = model.toast {
-                Toast(text: toast.text) { model.toast = nil }
+                Toast(text: toast.text, failure: toast.failure) { model.toast = nil }
+                    .padding(.horizontal, Space.x16)
                     .padding(.bottom, Space.x32)
                     .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
                     .task(id: toast.id) {
+                        guard !toast.failure else { return }
                         try? await Task.sleep(for: .seconds(4))
                         if model.toast?.id == toast.id { model.toast = nil }
                     }
@@ -91,15 +101,22 @@ struct RootView: View {
                 PrivacyCover()
             }
         }
+        .environment(\.palette, palette)
+        .tint(palette.textPrimary)
         .onChange(of: scenePhase) { _, phase in
             #if os(iOS)
             if phase == .background {
-                model.lockIfOpen()
+                model.sceneLeftForeground()
+                leftForeground = true
+            }
+            if phase == .active, leftForeground {
+                leftForeground = false
+                Task { await model.cameBackToForeground() }
             }
             #endif
         }
-        .onReceive(Locking.deviceLocked) { _ in
-            model.lockIfOpen()
+        .task {
+            await model.offerBiometrics()
         }
     }
 }

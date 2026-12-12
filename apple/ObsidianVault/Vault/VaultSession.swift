@@ -12,7 +12,7 @@ extension ItemSummary: Identifiable {
 
 extension VaultView: Identifiable {}
 
-public final class VaultSession: @unchecked Sendable {
+public final class VaultSession: Vault, @unchecked Sendable {
     public let directory: URL
     public let service: String
     private let store: ObsidianStore
@@ -33,7 +33,7 @@ public final class VaultSession: @unchecked Sendable {
 
     public static func defaultDirectory() -> URL {
         let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-        return support.appendingPathComponent("Obsidian", isDirectory: true)
+        return support.appendingPathComponent("gg.scala.obsidian", isDirectory: true)
     }
 
     public var exists: Bool {

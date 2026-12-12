@@ -1,0 +1,160 @@
+import Foundation
+import ObsidianVault
+
+final class FakeVault: Vault, @unchecked Sendable {
+    static let recoveryKey = "AAAA-BBBB-CCCC-DDDD"
+
+    var created: Bool
+    var locked = true
+    var enrolled = false
+    var pending: String?
+    var rated: PasswordStrength = .veryStrong
+    var during: (() -> Void)?
+    var duringBiometrics: (() async -> Void)?
+    var queries: [String] = []
+
+    private let vault = "vault-1"
+    private var order: [String] = []
+    private var stored: [String: LoginInput] = [:]
+    private var next = 1
+
+    init(created: Bool = false) {
+        self.created = created
+    }
+
+    func seed(_ titles: [String]) {
+        for title in titles {
+            _ = try? saveLogin(
+                LoginInput(
+                    vaultId: vault,
+                    itemId: nil,
+                    title: title,
+                    username: "\(title.lowercased())@example.com",
+                    password: Data("secret of \(title)".utf8),
+                    website: "https://\(title.lowercased()).example.com",
+                    note: ""
+                )
+            )
+        }
+    }
+
+    var exists: Bool { created }
+    var isLocked: Bool { locked }
+    var biometricUnlockReady: Bool { enrolled }
+
+    func create(password: String) throws -> String {
+        created = true
+        pending = FakeVault.recoveryKey
+        interrupted()
+        locked = false
+        return FakeVault.recoveryKey
+    }
+
+    func pendingRecoveryKey() throws -> String? {
+        pending
+    }
+
+    func confirmRecoveryKey() throws {
+        pending = nil
+    }
+
+    func unlock(password: String) throws {
+        interrupted()
+        locked = false
+    }
+
+    func unlockWithBiometrics(reason: String) async throws {
+        if let hook = duringBiometrics {
+            duringBiometrics = nil
+            await hook()
+        }
+        locked = false
+    }
+
+    func enrolBiometrics(password: String) throws -> ProtectionLevel? {
+        enrolled = true
+        return nil
+    }
+
+    func forgetBiometrics() {
+        enrolled = false
+    }
+
+    func lock() {
+        locked = true
+    }
+
+    func personalVaultId() throws -> String {
+        vault
+    }
+
+    func items(query: String) throws -> [ItemSummary] {
+        queries.append(query)
+        let wanted = query.trimmingCharacters(in: .whitespaces).lowercased()
+        return order.compactMap { id in
+            guard let input = stored[id] else { return nil }
+            guard wanted.isEmpty || input.title.lowercased().contains(wanted) else { return nil }
+            return summary(id: id, input: input)
+        }
+    }
+
+    func item(vaultId: String, itemId: String) throws -> ItemView {
+        interrupted()
+        guard let input = stored[itemId] else { throw VaultSessionError.noValue }
+        return ItemView(
+            summary: summary(id: itemId, input: input),
+            fields: [
+                ItemFieldView(name: "username", kind: "text", concealed: false, value: input.username),
+                ItemFieldView(name: "password", kind: "password", concealed: true, value: nil),
+            ]
+        )
+    }
+
+    func value(vaultId: String, itemId: String, field: String) throws -> String {
+        interrupted()
+        guard stored[itemId] != nil else { throw VaultSessionError.noValue }
+        return "\(field) of \(itemId)"
+    }
+
+    @discardableResult
+    func saveLogin(_ input: LoginInput) throws -> String {
+        interrupted()
+        let id = input.itemId ?? "item-\(next)"
+        if stored[id] == nil {
+            order.append(id)
+            next += 1
+        }
+        stored[id] = LoginInput(
+            vaultId: vault,
+            itemId: id,
+            title: input.title,
+            username: input.username,
+            password: input.password,
+            website: input.website,
+            note: input.note
+        )
+        return id
+    }
+
+    func strength(of password: String) -> PasswordStrength {
+        rated
+    }
+
+    private func interrupted() {
+        guard let hook = during else { return }
+        during = nil
+        hook()
+    }
+
+    private func summary(id: String, input: LoginInput) -> ItemSummary {
+        ItemSummary(
+            vaultId: vault,
+            itemId: id,
+            kind: "login",
+            title: input.title,
+            subtitle: input.username,
+            host: input.website,
+            updatedUnixSeconds: 1_765_000_000
+        )
+    }
+}

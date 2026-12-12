@@ -14,9 +14,11 @@ public enum Locking {
             .publisher(for: UIApplication.protectedDataWillBecomeUnavailableNotification)
             .eraseToAnyPublisher()
         #else
-        DistributedNotificationCenter.default()
+        let workspace = NSWorkspace.shared.notificationCenter
+        return DistributedNotificationCenter.default()
             .publisher(for: Notification.Name("com.apple.screenIsLocked"))
-            .merge(with: NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.screensDidSleepNotification))
+            .merge(with: workspace.publisher(for: NSWorkspace.screensDidSleepNotification))
+            .merge(with: workspace.publisher(for: NSWorkspace.sessionDidResignActiveNotification))
             .eraseToAnyPublisher()
         #endif
     }
