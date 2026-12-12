@@ -48,11 +48,21 @@ device and the protection level is reported as `keychain`, not Secure Enclave.
 
 The vault locks when the app goes to the background on iOS, and when the device or screen locks
 on either platform. Locking drops the revealed values, the unsaved editor draft, the item list
-and any notice. While the app is not active on iOS it is covered, so the app-switcher snapshot
-shows the brand mark instead of a vault.
+and any notice, and an unlock that lands after a lock locks the core again instead of opening
+the vault. On iOS the app is covered by the brand mark whenever an open vault is on screen and
+the scene is not active, and on backgrounding in every phase; on macOS nothing is covered,
+because an inactive window there only means another window has focus. The rule is covered by
+unit tests on the derivation; there is no capture of the app-switcher snapshot yet (#449).
 
 ## Limitations in this version
 
+- The Recovery Key cannot open a vault in this version. The core accepts it as a credential, but
+  neither this app nor Android has a screen for it (#454), so the master password, or biometric
+  unlock where it is enrolled, is the only way in. The Recovery Key screen says so.
+- Biometric unlock can only be turned on while the vault is created; there is no setting for it
+  afterwards.
+- These tests run by hand. The Apple job was removed from the Shipyard pipeline, because the
+  shared Mac runner would run them under the same account as every other job.
 - macOS builds here are unsigned, so Touch ID unlock on the Mac and the macOS UI tests cannot
   run yet (#436); macOS unit tests and the macOS build do run.
 - No AutoFill credential provider, no passkeys, no TOTP, no generator, no trash, no favourites,
