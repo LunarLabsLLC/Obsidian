@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { chromiumDriver, type Driver, type Frame, firefoxDriver, scratch, type Tab } from "./browsers.ts";
+import { chromiumDriver, type Driver, type Frame, firefoxDriver, scratch, type Tab, vaultAdded } from "./browsers.ts";
 import { accountVaultBytes, BANK, PASSWORD } from "./fixture.ts";
 import { serve } from "./server.ts";
 
@@ -93,7 +93,7 @@ for (const name of browsers) {
       await setKey(setup, groups());
       expect(await keyError(setup)).toBe("");
       await setup.click("#key-submit");
-      await setup.waitForSelector(".status--success");
+      await vaultAdded(setup);
       expect(await heading(setup)).toBe("Vault added");
       expect(await text(setup)).toContain("vault.sqlite was added to this browser, with its Secret Key.");
       expect(
@@ -171,7 +171,7 @@ for (const name of browsers) {
       expect(await text(setup)).toContain("Save the Secret Key");
       await setKey(setup, groups());
       await setup.click("#key-submit");
-      await setup.waitForSelector(".status--success");
+      await vaultAdded(setup);
       expect(await heading(setup)).toBe("Secret Key saved");
       await setup.close();
 

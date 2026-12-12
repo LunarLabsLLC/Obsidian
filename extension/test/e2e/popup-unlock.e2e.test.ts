@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { bounded, chromiumDriver, type Driver, type Frame, firefoxDriver, scratch, type Tab } from "./browsers.ts";
+import { bounded, chromiumDriver, type Driver, type Frame, firefoxDriver, scratch, type Tab, vaultAdded } from "./browsers.ts";
 import { PASSWORD, vaultBytes } from "./fixture.ts";
 import { serve } from "./server.ts";
 
@@ -67,7 +67,7 @@ async function addVault(driver: Driver, dir: string): Promise<void> {
   const setup = await driver.extension("setup.html");
   await setup.waitForSelector("#choose");
   await setup.upload("#file", join(dir, "vault.obsidian"));
-  await setup.waitForSelector(".status--success");
+  await vaultAdded(setup);
   await setup.close();
 }
 
