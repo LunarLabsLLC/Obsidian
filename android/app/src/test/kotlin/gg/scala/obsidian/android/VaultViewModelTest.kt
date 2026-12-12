@@ -5,6 +5,7 @@ import gg.scala.obsidian.ffi.PasswordStrength
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.TestCoroutineScheduler
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runCurrent
@@ -407,6 +408,31 @@ class VaultViewModelTest {
 
         assertEquals(Route.LIST, model.ui.value.route)
         assertTrue(!vault.locked)
+    }
+
+    @Test
+    fun anUnlockThatLandsInsideTheLockEndsWithTheCoreLocked() = runTest(dispatcher) {
+        val vault = FakeVault(created = true)
+        val worker = StandardTestDispatcher(TestCoroutineScheduler())
+        val model = VaultViewModel(
+            session = vault,
+            biometricsReady = { false },
+            copyToClipboard = { label, value -> copied += label to String(value) },
+            worker = worker,
+        )
+        model.start()
+        worker.scheduler.advanceUntilIdle()
+        advanceUntilIdle()
+        model.password("correct horse battery")
+        model.unlockWithPassword()
+        runCurrent()
+
+        vault.whileLocking = { worker.scheduler.advanceUntilIdle() }
+        model.lock()
+        advanceUntilIdle()
+
+        assertTrue(vault.locked)
+        assertEquals(Route.UNLOCK, model.ui.value.route)
     }
 
     @Test
