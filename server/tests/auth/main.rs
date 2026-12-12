@@ -1148,6 +1148,28 @@ async fn a_replay_that_holds_its_body_back_until_the_record_expires_is_refused()
 }
 
 #[tokio::test]
+async fn a_device_removed_while_its_request_is_read_is_refused() {
+    let server = sqlite_server().await;
+    let (account, key, device) = enrolled_device(&server).await;
+    let db = server.state.db.clone();
+    let held_back = Empty::<Bytes>::new().with_trailers(async move {
+        sqlx::query("UPDATE devices SET status = 'revoked' WHERE id = $1")
+            .bind(device.to_vec())
+            .execute(&db)
+            .await
+            .unwrap();
+        None
+    });
+    let request = Request::get("/v1/devices")
+        .header("x-forwarded-for", CLIENT_IP)
+        .header("obsidian-proof", devices_proof(&account, &key, device))
+        .body(Body::new(held_back))
+        .unwrap();
+    let finished = server.app.clone().oneshot(request).await.unwrap();
+    assert_eq!(finished.status(), StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
 async fn a_proof_that_expired_before_it_was_recorded_is_refused() {
     let server = sqlite_server().await;
     let accept = async |iat: u64| {
