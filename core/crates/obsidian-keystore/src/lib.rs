@@ -497,16 +497,26 @@ mod tests {
         for variant in [spelled.to_uppercase(), spelled.to_lowercase()] {
             assert_eq!(scope(Path::new(&variant)), expected, "{variant}");
         }
-        let short = std::process::Command::new("cmd")
+        let short = short_name(&spelled);
+        assert!(!short.is_empty(), "no 8.3 name came back for {spelled}");
+        if short == spelled {
+            println!("this volume keeps no 8.3 name for {spelled}");
+        } else {
+            assert_eq!(scope(Path::new(&short)), expected, "{short}");
+        }
+    }
+
+    #[cfg(windows)]
+    fn short_name(path: &str) -> String {
+        let shell = std::process::Command::new("powershell")
             .args([
-                "/d",
-                "/c",
-                &format!("for %I in (\"{spelled}\") do @echo %~sI"),
+                "-NoProfile",
+                "-Command",
+                "(New-Object -ComObject Scripting.FileSystemObject).GetFolder($env:SCOPEDIR).ShortPath",
             ])
+            .env("SCOPEDIR", path)
             .output()
             .unwrap();
-        let short = String::from_utf8(short.stdout).unwrap().trim().to_owned();
-        assert!(!short.is_empty());
-        assert_eq!(scope(Path::new(&short)), expected, "{short}");
+        String::from_utf8(shell.stdout).unwrap().trim().to_owned()
     }
 }
