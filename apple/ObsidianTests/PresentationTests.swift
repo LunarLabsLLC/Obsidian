@@ -82,6 +82,33 @@ final class PresentationTests: XCTestCase {
         XCTAssertFalse(RecoveryKeyCheck.tail("ABCD", matches: key))
     }
 
+    func testThePrivacyCoverHidesVaultContentsButNotThePasswordScreens() throws {
+        #if !os(iOS)
+        throw XCTSkip("macOS is covered by its own test")
+        #else
+        XCTAssertFalse(PrivacyCoverRule.covers(phase: .open, scene: .active))
+        XCTAssertTrue(PrivacyCoverRule.covers(phase: .open, scene: .inactive))
+        XCTAssertTrue(PrivacyCoverRule.covers(phase: .recoveryKey("key"), scene: .inactive))
+        XCTAssertFalse(PrivacyCoverRule.covers(phase: .locked, scene: .inactive))
+        XCTAssertFalse(PrivacyCoverRule.covers(phase: .creating, scene: .inactive))
+        XCTAssertFalse(PrivacyCoverRule.covers(phase: .welcome, scene: .inactive))
+        XCTAssertTrue(PrivacyCoverRule.covers(phase: .locked, scene: .background))
+        XCTAssertTrue(PrivacyCoverRule.covers(phase: .creating, scene: .background))
+        XCTAssertFalse(PrivacyCoverRule.covers(phase: .welcome, scene: .background))
+        #endif
+    }
+
+    func testTheMacNeverCoversAWindowThatLostFocus() throws {
+        #if os(iOS)
+        throw XCTSkip("iOS is covered by its own test")
+        #else
+        XCTAssertFalse(PrivacyCoverRule.covers(phase: .open, scene: .inactive))
+        XCTAssertFalse(PrivacyCoverRule.covers(phase: .open, scene: .background))
+        XCTAssertFalse(PrivacyCoverRule.covers(phase: .recoveryKey("key"), scene: .inactive))
+        XCTAssertFalse(PrivacyCoverRule.covers(phase: .locked, scene: .inactive))
+        #endif
+    }
+
     func testTheCopyMessageOnlyClaimsWhatThePlatformDoes() {
         let text = Messages.copied("Password")
         #if os(iOS)

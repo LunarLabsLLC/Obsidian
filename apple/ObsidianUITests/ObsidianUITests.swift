@@ -26,12 +26,25 @@ final class ObsidianUITests: XCTestCase {
         let error = app.staticTexts["unlock-error"].firstMatch
         return [
             error.exists ? error.label : "no error shown",
+            app.buttons["new-login"].firstMatch.exists ? "vault list open" : "no vault list",
+            app.buttons["unlock"].firstMatch.exists ? "unlock screen up" : "no unlock screen",
             springboard.alerts.firstMatch.exists ? springboard.alerts.firstMatch.label : "no system sheet",
         ].joined(separator: " / ")
     }
 
     private func matchFace() {
         post("com.apple.BiometricKit_Sim.pearl.match")
+    }
+
+    private func tap(_ identifier: String, timeout: TimeInterval = 20) {
+        let button = app.buttons[identifier].firstMatch
+        XCTAssertTrue(button.waitForExistence(timeout: timeout), "no button \(identifier)")
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline, !button.isEnabled {
+            usleep(200_000)
+        }
+        XCTAssertTrue(button.isEnabled, "\(identifier) stayed disabled: \(diagnosis())")
+        button.tap()
     }
 
     private func type(_ text: String, intoSecure label: String) {
@@ -63,14 +76,14 @@ final class ObsidianUITests: XCTestCase {
     private func createVault(biometrics: Bool) {
         app.launchArguments = ["-obsidian-reset"]
         app.launch()
-        app.buttons["create-vault"].tap()
+        tap("create-vault")
         type(password, intoSecure: "Master password")
         type(password, intoSecure: "Repeat master password")
         let toggle = app.switches["use-biometry"].firstMatch
         if toggle.exists, (toggle.value as? String == "1") != biometrics {
             toggle.tap()
         }
-        app.buttons["create"].tap()
+        tap("create")
         confirmRecoveryKey()
         XCTAssertTrue(app.buttons["new-login"].waitForExistence(timeout: 20), "vault list did not open")
     }
@@ -81,7 +94,7 @@ final class ObsidianUITests: XCTestCase {
         XCTAssertTrue(key.waitForExistence(timeout: 60), "no recovery key")
         let shown = key.label
         type("wrong", into: "Last four characters of the Recovery Key")
-        app.buttons["confirm-key"].tap()
+        tap("confirm-key")
         XCTAssertTrue(
             app.staticTexts["key-tail-error"].waitForExistence(timeout: 5),
             "a wrong last four was accepted"
@@ -90,17 +103,17 @@ final class ObsidianUITests: XCTestCase {
         field.tap()
         field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 8))
         type(String(shown.replacingOccurrences(of: "-", with: "").suffix(4)), into: "Last four characters of the Recovery Key")
-        app.buttons["confirm-key"].tap()
+        tap("confirm-key")
         return shown
     }
 
     private func addLogin(title: String, username: String, secret: String, website: String) {
-        app.buttons["new-login"].tap()
+        tap("new-login")
         type(title, into: "Title")
         type(username, into: "Username")
         type(secret, intoSecure: "Password")
         type(website, into: "Website")
-        app.buttons["save-login"].tap()
+        tap("save-login")
         XCTAssertTrue(app.staticTexts[title].firstMatch.waitForExistence(timeout: 20), "\(title) was not saved")
     }
 
@@ -131,7 +144,7 @@ final class ObsidianUITests: XCTestCase {
         XCTAssertFalse(app.buttons["item-Example Mail"].exists)
 
         type(password, intoSecure: "Master password")
-        app.buttons["unlock"].tap()
+        tap("unlock")
         XCTAssertTrue(app.buttons["item-Example Mail"].waitForExistence(timeout: 60), "password unlock failed")
     }
 
@@ -164,7 +177,7 @@ final class ObsidianUITests: XCTestCase {
         XCTAssertTrue(website.waitForExistence(timeout: 10))
         website.tap()
         website.typeText("/sign-in")
-        app.buttons["save-login"].tap()
+        tap("save-login")
 
         XCTAssertTrue(app.buttons["reveal-password"].waitForExistence(timeout: 20))
         app.buttons["reveal-password"].tap()
@@ -212,10 +225,10 @@ final class ObsidianUITests: XCTestCase {
     func testAnUnconfirmedRecoveryKeyComesBackAfterARelaunch() {
         app.launchArguments = ["-obsidian-reset"]
         app.launch()
-        app.buttons["create-vault"].tap()
+        tap("create-vault")
         type(password, intoSecure: "Master password")
         type(password, intoSecure: "Repeat master password")
-        app.buttons["create"].tap()
+        tap("create")
         XCTAssertTrue(
             app.descendants(matching: .any)["recovery-key"].firstMatch.waitForExistence(timeout: 60),
             "no recovery key"
@@ -225,10 +238,10 @@ final class ObsidianUITests: XCTestCase {
         app.launchArguments = []
         app.launch()
         type(password, intoSecure: "Master password")
-        app.buttons["unlock"].tap()
+        tap("unlock")
         XCTAssertTrue(
             app.descendants(matching: .any)["recovery-key"].firstMatch.waitForExistence(timeout: 60),
-            "the unconfirmed recovery key did not come back"
+            "the unconfirmed recovery key did not come back: \(diagnosis())"
         )
         XCTAssertFalse(app.buttons["new-login"].exists)
 
@@ -238,9 +251,9 @@ final class ObsidianUITests: XCTestCase {
 
     func testCancellingAnEditedDraftAsksFirst() {
         createVault(biometrics: false)
-        app.buttons["new-login"].tap()
+        tap("new-login")
         type("Calder Works", into: "Title")
-        app.buttons["cancel-login"].tap()
+        tap("cancel-login")
         let keep = app.buttons["Keep editing"].firstMatch
         XCTAssertTrue(
             keep.waitForExistence(timeout: 10),
@@ -249,7 +262,7 @@ final class ObsidianUITests: XCTestCase {
         keep.tap()
         XCTAssertTrue(app.textFields["Title"].firstMatch.waitForExistence(timeout: 10))
         XCTAssertEqual(app.textFields["Title"].firstMatch.value as? String, "Calder Works")
-        app.buttons["cancel-login"].tap()
+        tap("cancel-login")
         app.buttons["Discard changes"].firstMatch.tap()
         XCTAssertTrue(app.buttons["new-login"].waitForExistence(timeout: 10))
     }
@@ -306,13 +319,13 @@ final class ObsidianUITests: XCTestCase {
         app.launchArguments = ["-obsidian-appearance", appearance, "-obsidian-reset"]
         app.launch()
         tour.shot("01-welcome")
-        app.buttons["create-vault"].tap()
+        tap("create-vault")
         type("short", intoSecure: "Master password")
         tour.shot("02-create-weak")
         type(" and a longer passphrase", intoSecure: "Master password")
         type("short and a longer passphrase", intoSecure: "Repeat master password")
         tour.shot("03-create")
-        app.buttons["create"].tap()
+        tap("create")
         let key = app.descendants(matching: .any)["recovery-key"].firstMatch
         XCTAssertTrue(key.waitForExistence(timeout: 60))
         tour.shot("04-recovery-key")
@@ -320,7 +333,7 @@ final class ObsidianUITests: XCTestCase {
             String(key.label.replacingOccurrences(of: "-", with: "").suffix(4)),
             into: "Last four characters of the Recovery Key"
         )
-        app.buttons["confirm-key"].tap()
+        tap("confirm-key")
         XCTAssertTrue(app.buttons["new-login"].waitForExistence(timeout: 20))
         tour.shot("05-empty-vault")
 
@@ -345,7 +358,7 @@ final class ObsidianUITests: XCTestCase {
             tour.shot("07-copied")
         }
         backToList()
-        app.buttons["new-login"].tap()
+        tap("new-login")
         tour.shot("08-new-login")
         app.buttons["Cancel"].firstMatch.tap()
         let search = app.searchFields.firstMatch

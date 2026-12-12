@@ -87,13 +87,12 @@ struct RootView: View {
         }
         .animation(reduceMotion ? Motion.reduced : Motion.standard, value: model.toast)
         .overlay {
-            if model.obscured {
+            if PrivacyCoverRule.covers(phase: model.phase, scene: scenePhase) {
                 PrivacyCover()
             }
         }
         .onChange(of: scenePhase) { _, phase in
             #if os(iOS)
-            model.obscured = phase != .active && model.phase != .welcome
             if phase == .background {
                 model.lockIfOpen()
             }

@@ -52,7 +52,6 @@ final class AppModel: ObservableObject {
     @Published var failure: String?
     @Published var busy = false
     @Published var revealed: [String: String] = [:]
-    @Published var obscured = false
 
     let session: VaultSession
     let biometry: Biometry?
