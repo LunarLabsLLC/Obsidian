@@ -13,7 +13,7 @@ fi
 if [ "$area" != always ]; then
   decision=$("$here/changed.sh" "$area")
   if [ "$decision" != run ]; then
-    echo "no $area changes in this pull request, skipped"
+    echo "no $area changes, skipped"
     exit 0
   fi
 fi
