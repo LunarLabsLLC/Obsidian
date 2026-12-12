@@ -51,7 +51,7 @@ class VaultSession(path: String, keyAlias: String) : Vault {
 
     override fun lock() = store.lock()
 
-    fun close() = store.close()
+    override fun close() = store.close()
 
     override fun personalVault(): String = store.vaults().first { it.personal }.id
 

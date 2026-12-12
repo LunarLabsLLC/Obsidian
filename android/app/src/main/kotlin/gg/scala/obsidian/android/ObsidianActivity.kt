@@ -1,5 +1,9 @@
 package gg.scala.obsidian.android
 
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.os.Bundle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -11,13 +15,17 @@ import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.core.content.ContextCompat
 import androidx.fragment.app.FragmentActivity
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import gg.scala.obsidian.android.ui.ObsidianApp
@@ -39,12 +47,11 @@ class ObsidianActivity : FragmentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        val session = VaultSession.open(applicationContext)
         val clipboard = SensitiveClipboard.of(applicationContext)
         val factory = object : ViewModelProvider.Factory {
             @Suppress("UNCHECKED_CAST")
             override fun <T : ViewModel> create(modelClass: Class<T>): T = VaultViewModel(
-                session = session,
+                session = VaultSession.open(applicationContext),
                 biometricsReady = { canAuthenticate() },
                 copyToClipboard = clipboard::copy,
             ) as T
@@ -53,6 +60,9 @@ class ObsidianActivity : FragmentActivity() {
             val model: VaultViewModel = viewModel(factory = factory)
             val state by model.ui.collectAsStateWithLifecycle()
             LaunchedEffect(Unit) { model.start() }
+            LifecycleEventEffect(Lifecycle.Event.ON_START) { model.systemAuthFinished() }
+            LifecycleEventEffect(Lifecycle.Event.ON_STOP) { model.leftForeground() }
+            LockOnScreenOff(model)
             ObsidianTheme {
                 ObsidianApp(
                     state = state,
@@ -66,6 +76,20 @@ class ObsidianActivity : FragmentActivity() {
                 )
             }
         }
+    }
+
+    @Composable
+    private fun LockOnScreenOff(model: VaultViewModel) = DisposableEffect(model) {
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(context: Context?, intent: Intent?) = model.leftForeground()
+        }
+        ContextCompat.registerReceiver(
+            this@ObsidianActivity,
+            receiver,
+            IntentFilter(Intent.ACTION_SCREEN_OFF),
+            ContextCompat.RECEIVER_NOT_EXPORTED,
+        )
+        onDispose { unregisterReceiver(receiver) }
     }
 
     private fun canAuthenticate(): Boolean =
@@ -82,7 +106,7 @@ class ObsidianActivity : FragmentActivity() {
         },
         recoveryKeySaved = model::recoveryKeySaved,
         unlock = model::unlockWithPassword,
-        biometricUnlock = { promptThen(model::unlockWithDeviceKey) },
+        biometricUnlock = { promptThen(model, model::unlockWithDeviceKey) },
         search = model::search,
         open = model::open,
         closeDetail = model::closeDetail,
@@ -96,14 +120,21 @@ class ObsidianActivity : FragmentActivity() {
         lock = model::lock,
     )
 
-    private fun promptThen(unlocked: () -> Unit) {
+    private fun promptThen(model: VaultViewModel, unlocked: () -> Unit) {
+        model.systemAuthStarted()
         val prompt = BiometricPrompt(
             this,
             ContextCompat.getMainExecutor(this),
             object : BiometricPrompt.AuthenticationCallback() {
                 override fun onAuthenticationSucceeded(
                     result: BiometricPrompt.AuthenticationResult,
-                ) = unlocked()
+                ) {
+                    model.systemAuthFinished()
+                    unlocked()
+                }
+
+                override fun onAuthenticationError(code: Int, message: CharSequence) =
+                    model.systemAuthFinished()
             },
         )
         prompt.authenticate(

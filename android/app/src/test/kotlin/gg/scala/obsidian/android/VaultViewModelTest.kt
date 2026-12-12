@@ -184,4 +184,94 @@ class VaultViewModelTest {
         assertNull(model.ui.value.detail)
         assertTrue(vault.locked)
     }
+
+    @Test
+    fun leavingTheForegroundLocksAndDropsEverythingOnScreen() = runTest(dispatcher) {
+        val vault = FakeVault(created = true)
+        val model = model(vault)
+        model.start()
+        advanceUntilIdle()
+        model.unlockWithPassword()
+        advanceUntilIdle()
+        model.newLogin()
+        model.draft { it.copy(title = "Fastmail", password = "first") }
+        model.saveDraft()
+        advanceUntilIdle()
+        model.reveal("password")
+        advanceUntilIdle()
+        model.editDetail()
+        model.draft { it.copy(password = "unsaved secret") }
+        assertEquals("revealed-password", model.ui.value.revealedValue)
+
+        model.leftForeground()
+        assertTrue(vault.locked)
+        assertEquals(Route.UNLOCK, model.ui.value.route)
+        assertNull(model.ui.value.revealedValue)
+        assertNull(model.ui.value.revealedField)
+        assertNull(model.ui.value.detail)
+        assertNull(model.ui.value.draft)
+        assertEquals("", model.ui.value.password)
+    }
+
+    @Test
+    fun theSystemAuthenticationPromptDoesNotLockMidFlow() = runTest(dispatcher) {
+        val vault = FakeVault(created = true).also { it.enrolled = true }
+        val model = model(vault, biometrics = true)
+        model.start()
+        advanceUntilIdle()
+        model.unlockWithPassword()
+        advanceUntilIdle()
+
+        model.systemAuthStarted()
+        model.leftForeground()
+        assertEquals(Route.LIST, model.ui.value.route)
+        assertTrue(!vault.locked)
+
+        model.systemAuthFinished()
+        model.leftForeground()
+        assertEquals(Route.UNLOCK, model.ui.value.route)
+        assertTrue(vault.locked)
+    }
+
+    @Test
+    fun leavingTheForegroundBeforeAVaultExistsReturnsToCreate() = runTest(dispatcher) {
+        val vault = FakeVault(created = false)
+        val model = model(vault)
+        model.start()
+        advanceUntilIdle()
+        model.password("correct horse battery")
+        model.leftForeground()
+        assertEquals(Route.CREATE, model.ui.value.route)
+        assertEquals("", model.ui.value.password)
+    }
+
+    @Test
+    fun everyByteArrayHandedToTheCoreIsZeroedAfterUse() = runTest(dispatcher) {
+        val vault = FakeVault(created = true)
+        val model = model(vault)
+        model.start()
+        advanceUntilIdle()
+        model.password("correct horse battery")
+        model.unlockWithPassword()
+        advanceUntilIdle()
+        model.newLogin()
+        model.draft { it.copy(title = "Fastmail", password = "first") }
+        model.saveDraft()
+        advanceUntilIdle()
+        model.reveal("password")
+        advanceUntilIdle()
+        model.copy("password", "Password")
+        advanceUntilIdle()
+
+        assertTrue(vault.handed.size >= 4)
+        assertTrue(vault.handed.all { bytes -> bytes.all { it == 0.toByte() } })
+    }
+
+    @Test
+    fun clearingTheViewModelClosesTheVault() = runTest(dispatcher) {
+        val vault = FakeVault(created = true)
+        val model = model(vault)
+        model.onCleared()
+        assertTrue(vault.closed)
+    }
 }

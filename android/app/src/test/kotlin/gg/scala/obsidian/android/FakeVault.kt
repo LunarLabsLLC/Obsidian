@@ -19,14 +19,20 @@ class FakeVault(
     var queries = mutableListOf<String?>()
     var failUnlockWith: Exception? = null
     var createdWith: String? = null
+    var closed = false
+    val handed = mutableListOf<ByteArray>()
 
     override fun exists(): Boolean = created
 
     override fun deviceKeyEnrolled(): Boolean = enrolled
 
-    override fun strength(password: ByteArray): PasswordStrength = strength
+    override fun strength(password: ByteArray): PasswordStrength {
+        handed += password
+        return strength
+    }
 
     override fun create(password: ByteArray): String {
+        handed += password
         created = true
         locked = false
         createdWith = String(password)
@@ -34,6 +40,7 @@ class FakeVault(
     }
 
     override fun unlockWithPassword(password: ByteArray) {
+        handed += password
         failUnlockWith?.let { throw it }
         locked = false
     }
@@ -79,13 +86,18 @@ class FakeVault(
     }
 
     override fun reveal(vaultId: String, itemId: String, field: String): ByteArray =
-        "revealed-$field".toByteArray()
+        "revealed-$field".toByteArray().also { handed += it }
 
     override fun saveLogin(input: LoginInput): String {
+        input.password?.let { handed += it }
         val id = input.itemId ?: "item-${next++}"
-        val carried = input.password ?: stored[id]?.first?.password
+        val carried = input.password?.copyOf() ?: stored[id]?.first?.password
         stored[id] = input.copy(itemId = id, password = carried) to 1_765_000_000L
         return id
+    }
+
+    override fun close() {
+        closed = true
     }
 
     private fun summary(id: String, input: LoginInput, updated: Long) = ItemSummary(

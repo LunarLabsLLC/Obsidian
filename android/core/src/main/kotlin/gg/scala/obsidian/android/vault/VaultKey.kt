@@ -34,7 +34,7 @@ class VaultKey(private val alias: String) : WrappingKey {
 
     fun create() = translate {
         discard()
-        secret()
+        generate()
         Unit
     }
 
@@ -72,7 +72,7 @@ class VaultKey(private val alias: String) : WrappingKey {
     }
 
     private fun secret(): SecretKey =
-        keyStore.getKey(alias, null) as? SecretKey ?: generate()
+        keyStore.getKey(alias, null) as? SecretKey ?: throw DeviceKeyException.Invalidated()
 
     private fun generate(): SecretKey = try {
         generate(strongBox = true)

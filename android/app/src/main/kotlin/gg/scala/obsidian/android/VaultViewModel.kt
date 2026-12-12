@@ -29,6 +29,7 @@ class VaultViewModel(
     private val worker: CoroutineDispatcher = Dispatchers.IO,
 ) : ViewModel() {
     private val state = MutableStateFlow(VaultUiState())
+    private var systemAuthInFlight = false
     val ui: StateFlow<VaultUiState> = state.asStateFlow()
 
     fun start() = work {
@@ -39,12 +40,13 @@ class VaultViewModel(
         }
     }
 
-    fun password(value: String) = state.update {
-        it.copy(
-            password = value,
-            error = null,
-            strength = if (it.route == Route.CREATE) session.strength(value.toByteArray()) else null,
-        )
+    fun password(value: String) {
+        val strength = if (state.value.route == Route.CREATE) {
+            value.toByteArray().consumed(session::strength)
+        } else {
+            null
+        }
+        state.update { it.copy(password = value, error = null, strength = strength) }
     }
 
     fun repeat(value: String) = state.update { it.copy(repeat = value, error = null) }
@@ -62,7 +64,7 @@ class VaultViewModel(
             return
         }
         work {
-            val grouped = session.create(typed.password.toByteArray())
+            val grouped = typed.password.toByteArray().consumed(session::create)
             state.update {
                 it.copy(
                     route = Route.RECOVERY_KEY,
@@ -84,7 +86,7 @@ class VaultViewModel(
     fun unlockWithPassword() {
         val typed = state.value.password
         work {
-            session.unlockWithPassword(typed.toByteArray())
+            typed.toByteArray().consumed(session::unlockWithPassword)
             state.update { it.copy(password = "", route = Route.LIST) }
             enrol()
             val items = session.items(state.value.query)
@@ -100,12 +102,24 @@ class VaultViewModel(
 
     fun lock() {
         session.lock()
-        state.update {
-            VaultUiState(
-                route = Route.UNLOCK,
-                biometricOffered = session.deviceKeyEnrolled() && biometricsReady(),
-            )
-        }
+        val exists = session.exists()
+        state.value = VaultUiState(
+            route = if (exists) Route.UNLOCK else Route.CREATE,
+            biometricOffered = exists && session.deviceKeyEnrolled() && biometricsReady(),
+        )
+    }
+
+    fun systemAuthStarted() {
+        systemAuthInFlight = true
+    }
+
+    fun systemAuthFinished() {
+        systemAuthInFlight = false
+    }
+
+    fun leftForeground() {
+        if (systemAuthInFlight) return
+        lock()
     }
 
     fun search(query: String) = work {
@@ -159,17 +173,21 @@ class VaultViewModel(
         work {
             val vaultId = session.personalVault()
             val typed = draft.password.takeIf(String::isNotEmpty)?.toByteArray()
-            val saved = session.saveLogin(
-                LoginInput(
-                    vaultId = vaultId,
-                    itemId = draft.itemId,
-                    title = draft.title.trim(),
-                    username = draft.username.trim(),
-                    password = typed,
-                    website = draft.website.trim(),
-                    note = draft.note,
-                ),
-            )
+            val saved = try {
+                session.saveLogin(
+                    LoginInput(
+                        vaultId = vaultId,
+                        itemId = draft.itemId,
+                        title = draft.title.trim(),
+                        username = draft.username.trim(),
+                        password = typed,
+                        website = draft.website.trim(),
+                        note = draft.note,
+                    ),
+                )
+            } finally {
+                typed?.fill(0)
+            }
             val view = session.item(vaultId, saved)
             val items = session.items(state.value.query)
             state.update {
@@ -194,17 +212,19 @@ class VaultViewModel(
         }
         work {
             val value = session.reveal(view.summary.vaultId, view.summary.itemId, name)
-            state.update {
-                it.copy(revealedField = name, revealedValue = String(value, Charsets.UTF_8))
-            }
+                .consumed { String(it, Charsets.UTF_8) }
+            state.update { it.copy(revealedField = name, revealedValue = value) }
         }
     }
 
     fun copy(name: String, label: String) {
         val view = state.value.detail ?: return
         work {
-            copyToClipboard(label, session.reveal(view.summary.vaultId, view.summary.itemId, name))
-            state.update { it.copy(notice = "$label copied. The clipboard clears in $CLEARS.") }
+            session.reveal(view.summary.vaultId, view.summary.itemId, name)
+                .consumed { copyToClipboard(label, it) }
+            state.update {
+                it.copy(notice = "$label copied. Obsidian clears it in $CLEARS while it runs.")
+            }
         }
     }
 
@@ -224,6 +244,14 @@ class VaultViewModel(
             session.forgetDeviceKey()
             state.update { it.copy(biometricOffered = false) }
         }
+    }
+
+    public override fun onCleared() = session.close()
+
+    private inline fun <T> ByteArray.consumed(step: (ByteArray) -> T): T = try {
+        step(this)
+    } finally {
+        fill(0)
     }
 
     private fun work(step: suspend () -> Unit) {
