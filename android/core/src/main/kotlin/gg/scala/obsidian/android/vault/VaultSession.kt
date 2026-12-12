@@ -24,18 +24,22 @@ class VaultSession(path: String, keyAlias: String) : Vault {
 
     override fun exists(): Boolean = store.exists()
 
-    fun isLocked(): Boolean = store.isLocked()
+    override fun isLocked(): Boolean = store.isLocked()
 
     override fun deviceKeyEnrolled(): Boolean = exists() && store.unlockMethods().deviceKey && key.exists()
 
     override fun strength(password: ByteArray): PasswordStrength = passwordStrength(password)
 
     override fun create(password: ByteArray): String {
-        store.create(
+        store.createWithPendingRecoveryKey(
             NewProtection.Password(password, PasswordProfile.STANDARD),
         )
-        return store.takeNewRecoveryKey()?.grouped().orEmpty()
+        return pendingRecoveryKey()
     }
+
+    override fun pendingRecoveryKey(): String = store.pendingNewRecoveryKey()?.grouped().orEmpty()
+
+    override fun confirmRecoveryKey() = store.finishNewRecoveryKey(true)
 
     override fun unlockWithPassword(password: ByteArray) = store.unlock(Credential.Password(password))
 
@@ -51,7 +55,7 @@ class VaultSession(path: String, keyAlias: String) : Vault {
 
     override fun lock() = store.lock()
 
-    fun close() = store.close()
+    override fun close() = store.close()
 
     override fun personalVault(): String = store.vaults().first { it.personal }.id
 
