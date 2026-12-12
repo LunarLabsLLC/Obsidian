@@ -31,6 +31,7 @@ class VaultViewModel(
     private val state = MutableStateFlow(VaultUiState())
     private val gate = Any()
     private var generation = 0
+    private var holder = -1
     private var systemAuthInFlight = false
     val ui: StateFlow<VaultUiState> = state.asStateFlow()
 
@@ -67,6 +68,7 @@ class VaultViewModel(
         }
         work {
             val grouped = typed.password.toByteArray().consumed(session::create)
+            claim()
             enrol()
             update {
                 it.copy(
@@ -90,6 +92,7 @@ class VaultViewModel(
         val typed = state.value.password
         work {
             typed.toByteArray().consumed(session::unlockWithPassword)
+            claim()
             enrol()
             opened()
         }
@@ -97,6 +100,7 @@ class VaultViewModel(
 
     fun unlockWithDeviceKey() = work {
         session.unlockWithDeviceKey()
+        claim()
         opened()
     }
 
@@ -280,7 +284,7 @@ class VaultViewModel(
             } catch (failure: DeviceKeyException) {
                 work.update { it.copy(error = deviceKeyMessage(failure)) }
             } finally {
-                if (!work.update { it.copy(busy = false) } && !session.isLocked()) session.lock()
+                if (!work.update { it.copy(busy = false) }) work.release()
             }
         }
     }
@@ -290,6 +294,15 @@ class VaultViewModel(
             if (era != generation) return false
             state.update(change)
             true
+        }
+
+        fun claim() = synchronized(gate) {
+            if (era == generation) holder = era
+        }
+
+        fun release() = synchronized(gate) {
+            if (holder == generation || session.isLocked()) return
+            session.lock()
         }
     }
 

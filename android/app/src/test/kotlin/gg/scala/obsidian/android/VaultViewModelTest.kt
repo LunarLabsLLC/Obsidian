@@ -7,6 +7,7 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import kotlin.test.AfterTest
@@ -386,6 +387,26 @@ class VaultViewModelTest {
         advanceUntilIdle()
         assertEquals(Route.LIST, model.ui.value.route)
         assertEquals("", model.ui.value.recoveryKey)
+    }
+
+    @Test
+    fun workTheLockLeftBehindDoesNotLockAVaultTheUserHasUnlockedAgain() = runTest(dispatcher) {
+        val vault = FakeVault(created = true)
+        val model = model(vault)
+        model.start()
+        advanceUntilIdle()
+        model.password("correct horse battery")
+        vault.during = {
+            model.lock()
+            model.password("correct horse battery")
+            model.unlockWithPassword()
+            testScheduler.runCurrent()
+        }
+        model.unlockWithPassword()
+        advanceUntilIdle()
+
+        assertEquals(Route.LIST, model.ui.value.route)
+        assertTrue(!vault.locked)
     }
 
     @Test
