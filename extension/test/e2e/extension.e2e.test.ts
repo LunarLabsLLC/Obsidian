@@ -281,6 +281,26 @@ for (const name of browsers) {
       await page.close();
     });
 
+    test("#452: a field clicked while the extension is still busy gets its marker without a second click", async () => {
+      const busy = await driver.extension("popup.html");
+      await busy.waitForSelector(".popup-row");
+      await busy.evaluate<void>(
+        `void chrome.tabs.onUpdated.addListener(function stall(id, change) {
+          if (!change.url?.endsWith("/login")) return;
+          chrome.tabs.onUpdated.removeListener(stall);
+          const end = Date.now() + 3000;
+          while (Date.now() < end);
+        })`,
+      );
+      const page = await driver.open(url("bank.example", "/login"));
+      const field = await rect(page, "#u");
+      await page.mouseClick(field.x, field.y);
+      const markers = () => page.evaluate<number>("document.querySelectorAll('obsidian-marker').length");
+      expect(await until(markers, (count) => count > 0)).toBe(1);
+      await page.close();
+      await busy.close();
+    });
+
     test("a filled login is listed under Recently used", async () => {
       const popup = await driver.extension("popup.html");
       await popup.waitForSelector("#g-Recently-used");

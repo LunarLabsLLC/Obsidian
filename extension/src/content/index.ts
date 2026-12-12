@@ -146,6 +146,7 @@ function hiddenByPage(host: HTMLElement, iframe: HTMLIFrameElement, dialog: HTML
 }
 
 let menusAllowed = false;
+let early: HTMLInputElement | null = null;
 let field: HTMLInputElement | null = null;
 let marker: { element: HTMLElement; root: ShadowRoot; button: HTMLButtonElement; field: HTMLInputElement } | null = null;
 let note: HTMLParagraphElement | null = null;
@@ -318,9 +319,13 @@ function showMarker(target: HTMLInputElement): void {
 }
 
 function onFocus(event: Event): void {
-  if (!menusAllowed || !event.isTrusted) return;
+  if (!event.isTrusted) return;
   const target = event.target;
   if (!(target instanceof HTMLInputElement) || !isLoginField(target)) return;
+  if (!menusAllowed) {
+    early = target;
+    return;
+  }
   field = target;
   showMarker(target);
 }
@@ -695,7 +700,9 @@ function greet(restored: boolean): void {
     if (hello?.prompt) showPrompt(hello.prompt);
     else if (restored) closePrompt();
     const active = document.activeElement;
-    if (menusAllowed && active instanceof HTMLInputElement && isLoginField(active)) field = active;
+    if (!menusAllowed || !(active instanceof HTMLInputElement) || !isLoginField(active)) return;
+    field = active;
+    if (active === early) showMarker(active);
   });
 }
 
