@@ -604,6 +604,7 @@ impl VaultStore {
             fallback,
         )
         .map_err(damage)?;
+        vault_store.check_root_slot(&unlock)?;
         vault_store.anchor = anchor;
         vault_store.reconcile_anchor()?;
         let writable = !vault_store
@@ -998,6 +999,7 @@ impl VaultStore {
             _ => None,
         };
         let opened = open_user_key(&self.connection, self.store, unlock)?;
+        self.check_root_slot(unlock)?;
         if opened.user_key.user_key_id() != self.user_key.user_key_id() {
             return Err(VaultError::Crypto(CryptoError::Decrypt));
         }
@@ -1017,6 +1019,14 @@ impl VaultStore {
             return Err(VaultError::Tampered);
         }
         Ok(opened)
+    }
+
+    fn check_root_slot(&self, unlock: &Unlock<'_>) -> Result<(), VaultError> {
+        let own = account_of(self.registry.account());
+        if matches!(unlock, Unlock::Account(_)) && stored_account(&self.connection)? != Some(own) {
+            return Err(VaultError::Tampered);
+        }
+        Ok(())
     }
 
     fn reauthenticated_current(&mut self, unlock: &Unlock<'_>) -> Result<Opened, VaultError> {
@@ -6238,5 +6248,41 @@ mod tests {
             VaultStore::unlock(&fixture.path, Unlock::Password(b"correct horse battery")).unwrap(),
         );
         println!("unlock of a full vault: {:?}", started.elapsed());
+    }
+
+    #[test]
+    fn a_root_slot_that_names_another_account_is_refused() {
+        let fixture = fixture();
+        std::fs::create_dir_all(&fixture.directory).unwrap();
+        let key = obsidian_account::SecretKey::from_bytes([0x31; 16]);
+        let credential = AccountCredential {
+            secret_key: &key,
+            password: "correct horse battery staple",
+        };
+        let profile = Argon2Profile::Constrained;
+        let mut store =
+            VaultStore::create(&fixture.path, Protection::Account(credential, profile)).unwrap();
+        let named = |store: &VaultStore, account| {
+            let epoch = store.registry.epoch();
+            let (slot, identity_key) =
+                account_root_slot(account, epoch, &store.user_key, credential, profile).unwrap();
+            let identity = password_identity_slot(&identity_key, store.store, store.parts());
+            vec![slot, identity.unwrap()]
+        };
+        let own = named(&store, store.registry.account());
+        let other = named(&store, AccountId([0x5a; 16]));
+        store.apply(own).unwrap();
+        assert_eq!(store.reauthenticate(Unlock::Account(credential)), Ok(()));
+        store.apply(other).unwrap();
+        let refused = Some(VaultError::Tampered);
+        assert_eq!(
+            store.reauthenticate(Unlock::Account(credential)).err(),
+            refused
+        );
+        drop(store);
+        assert_eq!(
+            VaultStore::unlock(&fixture.path, Unlock::Account(credential)).err(),
+            refused
+        );
     }
 }

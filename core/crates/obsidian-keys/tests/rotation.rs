@@ -4,7 +4,7 @@ use obsidian_crypto::CryptoError;
 use obsidian_keys::{
     ItemKey, ItemRecord, KeyError, RekeyJob, Role, Rotation, ShareGrant, VaultKey, WrappedItemKey,
 };
-use obsidian_model::ItemId;
+use obsidian_model::{ItemId, VaultId};
 use support::{Person, VAULT, item_id, login, same};
 
 struct Stored {
@@ -241,4 +241,64 @@ fn the_rekey_job_tracks_progress_until_every_item_is_done() {
     assert!(resumed.is_complete());
     assert_eq!(resumed.progress(), (3, 3));
     assert_eq!(resumed.pending().count(), 0);
+}
+
+#[test]
+fn a_tampered_rekey_job_is_refused_and_moves_no_item() {
+    let current = VaultKey::generate(VAULT, 1).unwrap();
+    let next = VaultKey::generate(VAULT, 2).unwrap();
+    let items = store(&current, 2);
+    let [first, second] = &items[..] else {
+        unreachable!()
+    };
+    let rekey = |job: RekeyJob, stored: &Stored| {
+        let mut job = RekeyJob::from_cbor(&job.to_cbor())?;
+        let before = job.clone();
+        let result = job.rekey(
+            &current,
+            &next,
+            stored.id,
+            stored.version,
+            &stored.wrapped,
+            &stored.record,
+        );
+        if result.is_err() {
+            assert_eq!(job, before);
+        }
+        result.map(|rekeyed| Stored {
+            id: stored.id,
+            version: rekeyed.version,
+            wrapped: rekeyed.wrapped_key,
+            record: rekeyed.record,
+        })
+    };
+    let job = |vault, from, to, item| RekeyJob::new(vault, from, to, [item]);
+    let moved = rekey(job(VAULT, 1, 2, first.id), first).unwrap();
+
+    let wrong = Some(KeyError::WrongKey);
+    for tampered in [
+        job(VaultId([0x52; 16]), 1, 2, first.id),
+        job(VAULT, 0, 2, first.id),
+        job(VAULT, 1, 3, first.id),
+    ] {
+        assert_eq!(rekey(tampered, first).err(), wrong);
+    }
+    assert_eq!(rekey(job(VAULT, 1, 2, moved.id), &moved).err(), wrong);
+    for (from, to) in [(1, 1), (2, 1)] {
+        assert_eq!(
+            rekey(job(VAULT, from, to, first.id), first).err(),
+            Some(KeyError::Malformed)
+        );
+    }
+    assert_eq!(
+        rekey(job(VAULT, 1, 2, second.id), first).err(),
+        Some(KeyError::NotPending)
+    );
+    let swapped = Stored {
+        id: second.id,
+        version: first.version,
+        wrapped: WrappedItemKey::from_cbor(&first.wrapped.to_cbor()).unwrap(),
+        record: ItemRecord::from_cbor(&first.record.to_cbor()).unwrap(),
+    };
+    assert!(rekey(job(VAULT, 1, 2, second.id), &swapped).is_err());
 }

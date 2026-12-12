@@ -455,6 +455,17 @@ fn the_password_and_the_secret_key_can_be_replaced() {
         &format!("{NEW_PASSWORD}\n"),
     );
     assert!(found.contains(TITLE));
+    let said = home.ok(
+        &[
+            "--password-stdin",
+            "account",
+            "rotate-secret-key",
+            "--kit-file",
+            home.root.join("second-kit.txt").to_str().unwrap(),
+        ],
+        &format!("{NEW_PASSWORD}\n"),
+    );
+    assert!(said.ends_with("The key that protects the vault data stays the same.\n"));
 }
 
 #[test]
@@ -4992,6 +5003,30 @@ fn run_leaves_an_env_items_own_values_alone() {
         String::from_utf8_lossy(&output.stdout),
         reference("password")
     );
+}
+
+#[test]
+fn run_hands_a_value_that_spans_lines_to_the_child_unchanged() {
+    let home = with_demo();
+    let key = "-----BEGIN PRIVATE KEY-----\nMC4CAQAw\n\n-----END PRIVATE KEY-----\n";
+    let contents = format!("KEY='{key}'\nAFTER=kept\n");
+    let file = home.root.join("spans.env");
+    std::fs::write(&file, &contents).unwrap();
+    env_item(&home, "canary-spans-item-6c2f", &contents);
+    for source in [
+        ["--env-file", file.to_str().unwrap()],
+        ["--item", "obsidian://personal/canary-spans-item-6c2f"],
+    ] {
+        let mut args = vec!["--password-stdin", "run"];
+        args.extend(source);
+        args.extend(["--", "sh", "-c", r#"printf '%s|%s' "$KEY" "$AFTER""#]);
+        let output = home.run_in(&home.root, &args, &format!("{PASSWORD}\n"), &[]);
+        assert!(output.status.success(), "{}", shown(&output));
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout),
+            format!("{key}|kept")
+        );
+    }
 }
 
 #[test]

@@ -1,5 +1,6 @@
 use std::io::Read;
 use std::path::Path;
+use std::str::Lines;
 
 use obsidian_model::MAX_MULTILINE_LEN as LIMIT;
 use zeroize::Zeroizing;
@@ -29,28 +30,15 @@ pub fn read(path: &Path) -> Result<Zeroizing<String>, CliError> {
         })
 }
 
-pub const SHAPE: &str = "NAME=VALUE on one line, a plain, 'single quoted' or \"double quoted\" value; a value spanning lines is not read yet";
+pub const SHAPE: &str = "NAME=VALUE with a plain, 'single quoted' or \"double quoted\" value; only a quoted value may span lines, up to its closing quote";
 
 pub fn parse(text: &str, label: &str) -> Result<Entries, CliError> {
     let mut entries: Entries = Vec::new();
-    for (index, line) in text
-        .strip_prefix('\u{feff}')
-        .unwrap_or(text)
-        .lines()
-        .enumerate()
-    {
-        if line.contains('\r') {
-            return Err(CliError::Invalid(format!(
-                "line {} of {label} has a carriage return that does not end the line",
-                index + 1
-            )));
-        }
-        if line.contains('\0') {
-            return Err(CliError::Invalid(format!(
-                "line {} of {label} has a NUL byte",
-                index + 1
-            )));
-        }
+    let mut lines = text.strip_prefix('\u{feff}').unwrap_or(text).lines();
+    let mut number = 0;
+    while let Some(line) = lines.next() {
+        number += 1;
+        check_line(line, number, label)?;
         let line = line.trim_start();
         if line.is_empty() || line.starts_with('#') {
             continue;
@@ -59,17 +47,34 @@ pub fn parse(text: &str, label: &str) -> Result<Entries, CliError> {
             Some(rest) if rest.starts_with(char::is_whitespace) => rest.trim_start(),
             _ => line,
         };
-        let refused = || CliError::Invalid(format!("line {} of {label} is not {SHAPE}", index + 1));
+        let refused = || CliError::Invalid(format!("line {number} of {label} is not {SHAPE}"));
         let (name, raw) = line.split_once('=').ok_or_else(refused)?;
         let name = name.trim_end();
         if !is_name(name) {
             return Err(refused());
         }
-        let value = value(raw).ok_or_else(refused)?;
+        let (value, further) = value(raw, lines.clone()).ok_or_else(refused)?;
+        for line in lines.by_ref().take(further) {
+            number += 1;
+            check_line(line, number, label)?;
+        }
         entries.retain(|(seen, _)| seen != name);
         entries.push((name.to_owned(), value));
     }
     Ok(entries)
+}
+
+fn check_line(line: &str, number: usize, label: &str) -> Result<(), CliError> {
+    let found = if line.contains('\r') {
+        "a carriage return that does not end the line"
+    } else if line.contains('\0') {
+        "a NUL byte"
+    } else {
+        return Ok(());
+    };
+    Err(CliError::Invalid(format!(
+        "line {number} of {label} has {found}"
+    )))
 }
 
 fn is_name(name: &str) -> bool {
@@ -80,30 +85,42 @@ fn is_name(name: &str) -> bool {
         && characters.all(|rest| rest.is_ascii_alphanumeric() || rest == '_')
 }
 
-fn value(raw: &str) -> Option<Zeroizing<String>> {
+fn value<'a>(raw: &'a str, following: Lines<'a>) -> Option<(Zeroizing<String>, usize)> {
     let raw = raw.trim_start();
     for quote in ['\'', '"'] {
         let Some(body) = raw.strip_prefix(quote) else {
             continue;
         };
-        let mut value = Zeroizing::new(String::with_capacity(body.len()));
+        let mut value = Zeroizing::new(String::new());
         let mut escaped = false;
-        for (index, symbol) in body.char_indices() {
+        for (further, part) in std::iter::once(body).chain(following).enumerate() {
+            let mut larger = Zeroizing::new(String::with_capacity(value.len() + part.len() + 1));
+            larger.push_str(&value);
+            value = larger;
+            if further > 0 {
+                value.push('\n');
+            }
+            for (index, symbol) in part.char_indices() {
+                if escaped {
+                    unescape(&mut value, symbol);
+                    escaped = false;
+                } else if quote == '"' && symbol == '\\' {
+                    escaped = true;
+                } else if symbol == quote {
+                    let tail = part[index + symbol.len_utf8()..].trim_start();
+                    return (tail.is_empty() || tail.starts_with('#')).then_some((value, further));
+                } else {
+                    value.push(symbol);
+                }
+            }
             if escaped {
-                unescape(&mut value, symbol);
+                value.push('\\');
                 escaped = false;
-            } else if quote == '"' && symbol == '\\' {
-                escaped = true;
-            } else if symbol == quote {
-                let tail = body[index + symbol.len_utf8()..].trim_start();
-                return (tail.is_empty() || tail.starts_with('#')).then_some(value);
-            } else {
-                value.push(symbol);
             }
         }
         return None;
     }
-    Some(Zeroizing::new(raw.trim_end().to_owned()))
+    Some((Zeroizing::new(raw.trim_end().to_owned()), 0))
 }
 
 fn unescape(value: &mut String, symbol: char) {
@@ -222,6 +239,10 @@ mod tests {
         assert!(error.contains("line 2 of .env"), "{error}");
         assert!(error.contains("NUL"), "{error}");
         assert!(!error.contains("canary"), "{error}");
+        let error = parse("A='one\nsecret\0canary'\n", ".env")
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("line 2 of .env has a NUL"), "{error}");
     }
 
     #[test]
@@ -266,11 +287,50 @@ mod tests {
                 ("B".to_owned(), "2".to_owned()),
             ]
         );
-        for (text, line) in [("A=1\rB=secret-canary\n", 1), ("A=1\nB=2\rC=3\n", 2)] {
+        for (text, line) in [
+            ("A=1\rB=secret-canary\n", 1),
+            ("A=1\nB=2\rC=3\n", 2),
+            ("A='one\nsecret\rcanary'\n", 2),
+            ("A='one\nsecret\r\r\ncanary'\n", 2),
+            ("A='one\ntwo'\nB=\"secret\n\ncanary\"\r", 5),
+        ] {
             let error = parse(text, ".env").unwrap_err().to_string();
             assert!(error.contains(&format!("line {line} of .env")), "{error}");
             assert!(error.contains("carriage return"), "{error}");
             assert!(!error.contains("canary"), "{error}");
+        }
+    }
+
+    #[test]
+    fn a_quoted_value_may_span_lines_in_both_quote_styles() {
+        let key = "-----BEGIN PRIVATE KEY-----\nMC4CAQAw\n\n  indented # kept\n-----END PRIVATE KEY-----\n";
+        let blob = "{\n  \"name\": \"demo\",\n  \"tags\": [\"a\", \"b\"]\n}";
+        for end in ["\n", "\r\n"] {
+            let text = format!(
+                "A=1\nexport KEY='{key}' # note\nSAME=\"{key}\"\nBLOB='{blob}'\nESCAPED=\"{}\"\nB=2\n",
+                blob.replace('"', "\\\"")
+            )
+            .replace('\n', end);
+            let expected = [
+                ("A", "1"),
+                ("KEY", key),
+                ("SAME", key),
+                ("BLOB", blob),
+                ("ESCAPED", blob),
+                ("B", "2"),
+            ]
+            .map(|(name, value)| (name.to_owned(), value.to_owned()));
+            assert_eq!(parsed(&text), expected);
+        }
+    }
+
+    #[test]
+    fn a_backslash_before_a_line_break_joins_nothing() {
+        for quote in ['\'', '"'] {
+            assert_eq!(
+                parsed(&format!("A={quote}one\\\ntwo{quote}\n")),
+                [("A".to_owned(), "one\\\ntwo".to_owned())]
+            );
         }
     }
 
@@ -283,6 +343,11 @@ mod tests {
             ("=secret-canary\n", 1),
             ("A='secret-canary\n", 1),
             ("A='secret'canary\n", 1),
+            ("A=1\nB='secret\ncanary\nC=3\n", 2),
+            ("A=1\nB=\"secret\ncanary\\\"\nC=3", 2),
+            ("A='secret\n'canary\n", 1),
+            ("A='one\ntwo'\nB=\"secret-canary", 3),
+            ("A='one\ntwo'\nnot a pair", 3),
         ] {
             let error = parse(text, ".env").unwrap_err().to_string();
             assert!(error.contains(&format!("line {line} of .env")), "{error}");

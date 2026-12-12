@@ -194,7 +194,11 @@ pub fn rotate_secret_key(
         kit_file,
         Some("obsidian account rotate-secret-key"),
     )
-    .map(|reply| reply.with_secret_key_storage(paths.secret_keys().location(), &paths.secret_key()))
+    .map(|reply| {
+        reply
+            .with_secret_key_storage(paths.secret_keys().location(), &paths.secret_key())
+            .with_hint("The key that protects the vault data stays the same.\n")
+    })
 }
 
 const OLD_BACKUPS: &str = "Backups made before this revocation still open only with the old Recovery Key; the revoked device could have written such a file too, so restore one only if you know where it came from.";

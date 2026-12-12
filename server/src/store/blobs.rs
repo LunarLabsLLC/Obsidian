@@ -310,7 +310,9 @@ pub async fn list(
     let rows = sqlx::query(
         "SELECT a.id, a.size, a.created_at, \
          (SELECT COUNT(*) FROM attachment_parts p WHERE p.attachment_id = a.id) \
-         FROM attachments a WHERE a.owner_id = $1 ORDER BY a.id",
+         FROM attachments a WHERE a.owner_id = $1 \
+         AND NOT EXISTS (SELECT 1 FROM share_link_files f WHERE f.attachment_id = a.id) \
+         ORDER BY a.id",
     )
     .bind(account.to_vec())
     .fetch_all(db)
