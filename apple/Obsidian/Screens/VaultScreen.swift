@@ -52,6 +52,7 @@ struct VaultScreen: View {
         }
         .sheet(item: $model.editing) { draft in
             LoginEditorScreen(draft: draft)
+                .modifier(ToastLayer(active: true))
                 .overlay {
                     if PrivacyCoverRule.covers(phase: model.phase, scene: scenePhase) {
                         PrivacyCover()
