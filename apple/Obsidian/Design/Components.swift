@@ -5,16 +5,11 @@ struct BrandMark: View {
     @Environment(\.palette) private var palette
 
     var body: some View {
-        Circle()
-            .fill(palette.textPrimary)
+        Image("BrandMark")
+            .resizable()
+            .scaledToFit()
             .frame(width: size, height: size)
-            .overlay {
-                Ellipse()
-                    .frame(width: size * 0.872, height: size * 0.544)
-                    .rotationEffect(.degrees(-40))
-                    .blendMode(.destinationOut)
-            }
-            .compositingGroup()
+            .foregroundStyle(palette.textPrimary)
             .accessibilityHidden(true)
     }
 }
