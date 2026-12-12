@@ -4,7 +4,7 @@ use obsidian_vault::{ItemId, Record, RecordEdit, VaultId, VaultStore};
 use serde_json::{Value, json};
 use zeroize::Zeroizing;
 
-use super::{Reply, Secrets, attachment, date_time, find_item, hex, unix_now, vault};
+use super::{Reply, Secrets, attachment, date_time, dotenv, find_item, hex, run, unix_now, vault};
 use crate::args::{ItemCommand, ItemFields};
 use crate::error::CliError;
 
@@ -346,6 +346,22 @@ fn apply_fields(
         let (name, kind, value) = custom_field(custom)?;
         set(item, name, kind, value)?;
     }
+    if let Some(file) = &fields.env_file {
+        let source = file.display().to_string();
+        if *item.kind() != ItemKind::EnvFile {
+            return Err(CliError::Invalid(format!(
+                "--env-file needs an item of kind env-file, not {}",
+                item.kind().name()
+            )));
+        }
+        let contents = dotenv::read(file)?;
+        if contents.trim().is_empty() {
+            return Err(CliError::Invalid(format!("{source} is empty")));
+        }
+        let entries = dotenv::parse(&contents, &source)?;
+        run::refuse_code_choosing(&entries, &source)?;
+        set(item, "contents", FieldKind::Hidden, &contents)?;
+    }
     Ok(())
 }
 
@@ -417,6 +433,7 @@ mod tests {
             totp: false,
             note: None,
             custom: vec![custom.to_owned()],
+            env_file: None,
         }
     }
 

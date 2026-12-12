@@ -14,7 +14,7 @@ export interface FakeOptions {
   server?: string | null;
   account?: string | null;
   email?: string | null;
-  protection?: 'password-only' | 'keystore';
+  protection?: 'file' | 'secret-service' | 'secret-portal' | 'dpapi' | 'none';
   unlocked?: boolean;
   kitPending?: boolean;
   unsynced?: number | null;
@@ -24,6 +24,7 @@ export interface FakeOptions {
   exportFails?: boolean;
   breachPinned?: string;
   breachPolicyUnreadable?: boolean;
+  breachLeadsHere?: boolean;
   slowPlan?: number;
   items?: { kind: string; title: string; fields: { name: string; kind: string; value: string }[] }[];
 }
@@ -111,7 +112,9 @@ export function installFakeBackend(options: FakeOptions) {
         : 'https://api.pwnedpasswords.com';
   const onThisMachine = (url: string | null) =>
     Boolean(url) && /^https?:\/\/(127\.0\.0\.1|localhost|\[::1\])(?::|\/|$)/.test(url ?? '');
-  const blockedSource = onThisMachine(breachSource) && !onThisMachine(options.server ?? null);
+  const blockedSource =
+    Boolean(breachSource) &&
+    (Boolean(options.breachLeadsHere) || (onThisMachine(breachSource) && !onThisMachine(options.server ?? null)));
   let policyFixed = false;
   let policyBroken = false;
   const fake = globalThis as unknown as { fixBreachPolicy: () => void; breakBreachPolicy: () => void };
@@ -121,8 +124,7 @@ export function installFakeBackend(options: FakeOptions) {
   fake.breakBreachPolicy = () => {
     policyBroken = true;
   };
-  const policyUnreadable = () =>
-    policyBroken || (!policyFixed && (Boolean(options.breachPolicyUnreadable) || blockedSource));
+  const policyUnreadable = () => policyBroken || (!policyFixed && Boolean(options.breachPolicyUnreadable));
   const refusedSource = () => !policyFixed && blockedSource;
   type Dismissal = { check: string; password: string };
   const dismissals = new Map<number, Dismissal[]>();
@@ -212,7 +214,7 @@ export function installFakeBackend(options: FakeOptions) {
       account,
       email,
       server,
-      protection: options.protection ?? 'keystore',
+      protection: options.protection ?? 'secret-service',
       autoLockMinutes: 5
     }),
     create_account: args => {
@@ -359,12 +361,13 @@ export function installFakeBackend(options: FakeOptions) {
       if (!unlocked) return fail('locked');
       if (options.slowPlan) await new Promise(resolve => setTimeout(resolve, options.slowPlan));
       if (policyUnreadable()) {
-        return { source: null, pinned: null, unknown: true, passwords: audited().length, lookups: 0 };
+        return { source: null, pinned: null, unknown: true, refused: false, passwords: audited().length, lookups: 0 };
       }
       return {
         source: breachSource,
         pinned,
         unknown: false,
+        refused: refusedSource(),
         passwords: audited().length,
         lookups: breachSource ? (await prefixes()).size : 0
       };
@@ -372,11 +375,19 @@ export function installFakeBackend(options: FakeOptions) {
     breach_check: async () => {
       if (!unlocked) return fail('locked');
       if (refusedSource()) {
-        return { source: null, pinned: null, lookups: 0, answered: 0, finished: true, findings: [] };
+        return {
+          source: breachSource,
+          pinned,
+          lookups: (await prefixes()).size,
+          answered: 0,
+          finished: false,
+          refused: true,
+          findings: []
+        };
       }
       if (policyUnreadable()) return fail('unreachable', 'the server did not answer');
       if (!breachSource) {
-        return { source: null, pinned, lookups: 0, answered: 0, finished: true, findings: [] };
+        return { source: null, pinned, lookups: 0, answered: 0, finished: true, refused: false, findings: [] };
       }
       const groups = await prefixes();
       const findings: { handle: number; dismissed: boolean }[] = [];
@@ -411,7 +422,7 @@ export function installFakeBackend(options: FakeOptions) {
           findings.push({ handle: entry.handle, dismissed: isDismissed(item, 'breached') });
         }
       }
-      return { source: breachSource, pinned, lookups: groups.size, answered, finished, findings };
+      return { source: breachSource, pinned, lookups: groups.size, answered, finished, refused: false, findings };
     },
     dismiss_finding: args => {
       const item = find(args.handle);

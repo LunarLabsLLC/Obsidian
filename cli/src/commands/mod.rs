@@ -1,12 +1,15 @@
 pub mod account;
 pub mod attachment;
 pub mod device;
+pub mod dotenv;
 pub mod export;
 pub mod generate;
 pub mod import;
 pub mod init;
 pub mod item;
 pub mod recovery;
+pub mod reference;
+pub mod run;
 pub mod security;
 pub mod server;
 
@@ -112,6 +115,8 @@ pub fn execute(
         Command::Import(args) => import::import(store, args, secrets),
         Command::Export { out, vaults } => export::export(store, out, vaults, secrets),
         Command::Search { query } => item::search(store, query),
+        Command::Read { reference, .. } => reference::read(store, reference),
+        Command::Resolve { references, .. } => reference::resolve_all(store, references),
         Command::Totp { item, copy } => item::totp(store, item, *copy),
         Command::Server(ServerCommand::Status) => server::status(store),
         Command::Sync => server::sync(store),
@@ -166,6 +171,14 @@ pub fn vault(store: &VaultStore, wanted: Option<&str>) -> Result<VaultId, CliErr
 }
 
 pub fn find_item(store: &VaultStore, wanted: &str) -> Result<(VaultId, ItemId), CliError> {
+    find_item_in(store, None, wanted)
+}
+
+pub fn find_item_in(
+    store: &VaultStore,
+    scope: Option<VaultId>,
+    wanted: &str,
+) -> Result<(VaultId, ItemId), CliError> {
     let wanted_lower = wanted.to_lowercase();
     let mut by_id = Vec::new();
     let mut by_title = Vec::new();
@@ -174,6 +187,9 @@ pub fn find_item(store: &VaultStore, wanted: &str) -> Result<(VaultId, ItemId), 
         candidates.extend(store.items(vault)?.into_iter().map(|(id, _)| (vault, id)));
     }
     for (vault, id) in candidates {
+        if scope.is_some_and(|scope| scope != vault) {
+            continue;
+        }
         if store.item(vault, id)?.item().title().to_lowercase() == wanted_lower {
             by_title.push((vault, id));
         } else if wanted.len() >= 4 && hex(id.0).starts_with(&wanted_lower) {
