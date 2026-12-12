@@ -108,7 +108,7 @@ pub async fn verify<T, F, Fut>(
     lookup: F,
 ) -> Result<Verified<T>, ProofRejected>
 where
-    F: FnOnce([u8; 16], DeviceId) -> Fut,
+    F: Fn([u8; 16], DeviceId) -> Fut,
     Fut: Future<Output = Result<Option<(Vec<u8>, T)>, sqlx::Error>>,
 {
     let (mut parts, body) = request.into_parts();
@@ -131,14 +131,18 @@ where
     );
     let account = proof.account().0;
     let device = proof.device().0;
-    let (stored, found) = lookup(account, device)
-        .await
-        .map_err(ProofRejected::Database)?
-        .ok_or(ProofRejected::Unauthorized)?;
-    let key = <[u8; 32]>::try_from(stored.as_slice())
-        .ok()
-        .and_then(|bytes| VerifyingKey::from_bytes(&bytes).ok())
-        .ok_or(ProofRejected::Unauthorized)?;
+    let current_signer = async || {
+        let (stored, found) = lookup(account, device)
+            .await
+            .map_err(ProofRejected::Database)?
+            .ok_or(ProofRejected::Unauthorized)?;
+        let key = <[u8; 32]>::try_from(stored.as_slice())
+            .ok()
+            .and_then(|bytes| VerifyingKey::from_bytes(&bytes).ok())
+            .ok_or(ProofRejected::Unauthorized)?;
+        Ok::<_, ProofRejected>((key, found))
+    };
+    let (key, _) = current_signer().await?;
     proof
         .verify_signature(&key)
         .map_err(|_| ProofRejected::Unauthorized)?;
@@ -150,6 +154,7 @@ where
     let body = to_bytes(body, limit)
         .await
         .map_err(|_| ProofRejected::TooLarge)?;
+    let (key, found) = current_signer().await?;
     proof
         .verify(
             &key,
@@ -193,9 +198,9 @@ async fn principal(
     next: Next,
     limit: usize,
 ) -> Result<Response, ApiError> {
-    let db = state.db.clone();
+    let db = &state.db;
     let verified = verify(&state, request, limit, |account, device| async move {
-        Ok(devices::active_signing_key(&db, AccountId(account), device)
+        Ok(devices::active_signing_key(db, AccountId(account), device)
             .await?
             .map(|key| (key, ())))
     })
