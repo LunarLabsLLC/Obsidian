@@ -185,7 +185,6 @@ final class AppModel: ObservableObject {
     }
 
     func sceneLeftForeground() {
-        guard !authenticating else { return }
         lock()
     }
 

@@ -105,6 +105,8 @@ struct CreateVaultScreen: View {
             .accessibilityLabel("Back")
             .accessibilityIdentifier("back")
             .padding(.horizontal, Space.x12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(palette.surface)
         }
         .safeAreaInset(edge: .bottom) {
             ActionBar {

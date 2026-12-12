@@ -42,6 +42,19 @@ final class LockRaceTests: XCTestCase {
         XCTAssertTrue(model.items.isEmpty)
     }
 
+    func testBackgroundingDuringABiometricUnlockLeavesTheVaultLocked() async {
+        let fake = FakeVault(created: true)
+        fake.enrolled = true
+        let model = model(fake)
+        fake.duringBiometrics = { @MainActor in model.sceneLeftForeground() }
+
+        await model.unlockWithBiometrics()
+
+        XCTAssertEqual(model.phase, .locked)
+        XCTAssertTrue(fake.locked, "the scene left the foreground and the vault stayed unlocked")
+        XCTAssertTrue(model.items.isEmpty)
+    }
+
     func testALockDuringCreateNeverShowsTheRecoveryKey() async {
         let fake = FakeVault()
         let model = model(fake)

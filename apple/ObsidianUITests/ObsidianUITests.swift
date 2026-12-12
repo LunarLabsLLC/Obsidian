@@ -321,7 +321,8 @@ final class ObsidianUITests: XCTestCase {
         if !field.isHittable { app.swipeUp() }
         field.tap()
         let keyboard = app.keyboards.element.waitForExistence(timeout: 5)
-        tour.shot(name)
+        Thread.sleep(forTimeInterval: 0.8)
+        tour.screen(name)
         if keyboard {
             XCTAssertTrue(
                 app.buttons[button].firstMatch.isHittable,
