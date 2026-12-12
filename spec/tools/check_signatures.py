@@ -69,7 +69,11 @@ def check_registry():
     expect("registry: ask public key", raw(ask.public_key()).hex() == keys["ask"]["public_hex"])
     receipt = Ed25519PrivateKey.from_private_bytes(bytes.fromhex(keys["receipt"]["seed_hex"]))
     expect("registry: receipt public key", raw(receipt.public_key()).hex() == keys["receipt"]["public_hex"])
-    for entry in vectors["entries"]:
+    floor = vectors["suite_floor"]
+    floor_entries = [*floor["entries"], *floor["refused"]["entries"],
+                     *(entry for chain in floor["stale"]["chains"] for entry in chain["entries"])]
+    expect("registry: suite floor entries", len(floor_entries) == 5)
+    for entry in [*vectors["entries"], *floor_entries]:
         body = bytes.fromhex(entry["body_hex"])
         expect(f"registry: {entry['name']}: hash", hashlib.sha256(body).hexdigest() == entry["hash_hex"])
         fields = decode(body)
@@ -559,7 +563,9 @@ def check_keys():
         expect(f"keys identity: {name}: ask", raw(ask.public_key()).hex() == keys["ask_pub_hex"])
     directory = load_keys("directory.json")
     first, rotated = directory["first"], directory["rotated"]
-    for name, case in (("first", first), ("rotated", rotated)):
+    pins = directory["suite_pin"]
+    for name, case in (("first", first), ("rotated", rotated),
+                       *((name, pins[name]) for name in ("raised", "kept", "lowered"))):
         entry = decode(bytes.fromhex(case["entry_hex"]))
         body = bytes.fromhex(case["body_hex"])
         expect(f"keys directory: {name}: signature",
@@ -569,6 +575,11 @@ def check_keys():
            verifies(bytes.fromhex(first["keys"]["ask_pub_hex"]),
                     decode(bytes.fromhex(rotated["entry_hex"]))["cont"],
                     directory["continuity_label"].encode() + bytes.fromhex(rotated["body_hex"])))
+    for name, signer in (("raised", first), ("kept", pins["raised"]), ("lowered", pins["raised"])):
+        expect(f"keys directory: {name}: continuity signed by the previous key",
+               verifies(bytes.fromhex(signer["keys"]["ask_pub_hex"]),
+                        decode(bytes.fromhex(pins[name]["entry_hex"]))["cont"],
+                        directory["continuity_label"].encode() + bytes.fromhex(pins[name]["body_hex"])))
     share = load_keys("share.json")
     grant = decode(bytes.fromhex(share["grant_hex"]))
     expect("keys share: signature by the sender",
