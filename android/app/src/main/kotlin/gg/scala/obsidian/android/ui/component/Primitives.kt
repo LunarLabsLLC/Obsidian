@@ -252,6 +252,7 @@ fun FormField(
     modifier: Modifier = Modifier,
     hint: String? = null,
     error: String? = null,
+    urgent: Boolean = false,
     field: @Composable (String) -> Unit,
 ) = Column(
     modifier = modifier.fillMaxWidth(),
@@ -262,7 +263,9 @@ fun FormField(
     if (error != null) {
         Label(
             value = error,
-            modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+            modifier = Modifier.semantics {
+                liveRegion = if (urgent) LiveRegionMode.Assertive else LiveRegionMode.Polite
+            },
             style = text.bodySmall,
             color = colors.statusDangerFg,
         )

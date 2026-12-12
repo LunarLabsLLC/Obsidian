@@ -1,0 +1,135 @@
+package gg.scala.obsidian.android.ui
+
+import android.app.Activity
+import android.app.Application
+import android.os.Bundle
+import androidx.compose.ui.test.assertIsOff
+import androidx.compose.ui.test.assertIsOn
+import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.isToggleable
+import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTextInput
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
+import androidx.test.core.app.ActivityScenario
+import androidx.test.core.app.ApplicationProvider
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import gg.scala.obsidian.android.ObsidianActivity
+import gg.scala.obsidian.android.VaultViewModel
+import gg.scala.obsidian.android.vault.ScreenLock
+import gg.scala.obsidian.android.vault.VaultSession
+import org.junit.After
+import org.junit.Before
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.RuleChain
+import org.junit.runner.RunWith
+import java.io.File
+
+@RunWith(AndroidJUnit4::class)
+class TurnOnDeviceUnlockTest {
+    private val screenLock = ScreenLock()
+    private val compose = createEmptyComposeRule()
+
+    @get:Rule
+    val rules: RuleChain = RuleChain.outerRule(screenLock).around(compose)
+
+    private val app = ApplicationProvider.getApplicationContext<Application>()
+    private val directory = File(app.filesDir, "turn-on")
+    private val withTestSession = object : Application.ActivityLifecycleCallbacks {
+        override fun onActivityPreCreated(activity: Activity, state: Bundle?) {
+            if (activity is ObsidianActivity) {
+                ViewModelProvider(activity, models)[VaultViewModel::class.java]
+            }
+        }
+
+        override fun onActivityCreated(activity: Activity, state: Bundle?) = Unit
+        override fun onActivityStarted(activity: Activity) = Unit
+        override fun onActivityResumed(activity: Activity) = Unit
+        override fun onActivityPaused(activity: Activity) = Unit
+        override fun onActivityStopped(activity: Activity) = Unit
+        override fun onActivitySaveInstanceState(activity: Activity, state: Bundle) = Unit
+        override fun onActivityDestroyed(activity: Activity) = Unit
+    }
+    private val models = object : ViewModelProvider.Factory {
+        @Suppress("UNCHECKED_CAST")
+        override fun <T : ViewModel> create(modelClass: Class<T>): T = VaultViewModel(
+            session = VaultSession(File(directory, "vault.sqlite").path, ALIAS, accepts = { true }),
+            biometricsReady = { true },
+            copyToClipboard = { _, _ -> },
+        ) as T
+    }
+
+    @Before
+    fun startWithoutAVault() {
+        directory.deleteRecursively()
+        directory.mkdirs()
+        app.registerActivityLifecycleCallbacks(withTestSession)
+    }
+
+    @After
+    fun dropVault() {
+        app.unregisterActivityLifecycleCallbacks(withTestSession)
+        directory.deleteRecursively()
+    }
+
+    @Test
+    fun settingsTurnItOnAndTheScreenLockThenOpensTheVault() = fromTheTurnOnStep {
+        compose.onNodeWithText("Turn on").performClick()
+        screenLock.answerPrompt()
+        await("Device unlock is on")
+        compose.onNode(isToggleable()).assertIsOn()
+
+        compose.onNodeWithText("All items").performClick()
+        await("Search")
+        compose.onNodeWithContentDescription("Lock").performClick()
+        await("Unlock Obsidian")
+        compose.onNodeWithText("Unlock with screen lock").performClick()
+        screenLock.answerPrompt()
+        await("Search")
+    }
+
+    @Test
+    fun leavingWhileAndroidAsksLocksTheVaultAndTurnsNothingOn() = fromTheTurnOnStep { scenario ->
+        compose.onNodeWithText("Turn on").performClick()
+        screenLock.awaitPrompt()
+        scenario.moveToState(Lifecycle.State.CREATED)
+        scenario.moveToState(Lifecycle.State.RESUMED)
+        await("Unlock Obsidian")
+        compose.onNodeWithText("Unlock with screen lock").assertDoesNotExist()
+    }
+
+    private fun fromTheTurnOnStep(step: (ActivityScenario<ObsidianActivity>) -> Unit) =
+        ActivityScenario.launch(ObsidianActivity::class.java).use { scenario ->
+            await("Create your vault")
+            compose.onNode(isToggleable()).assertIsOff()
+            compose.onAllNodes(hasSetTextAction())[0].performTextInput(PASSWORD)
+            compose.onAllNodes(hasSetTextAction())[1].performTextInput(PASSWORD)
+            compose.onNodeWithText("Create vault").performScrollTo().performClick()
+            await("I saved it")
+            compose.onNodeWithText("I saved it").performScrollTo().performClick()
+            await("Search")
+            compose.onNodeWithContentDescription("Settings").performClick()
+            await("Unlock with screen lock")
+            compose.onNode(isToggleable()).assertIsOff().performClick()
+            await("Turn on device unlock")
+            compose.onNode(hasSetTextAction()).performTextInput(PASSWORD)
+            step(scenario)
+        }
+
+    private fun await(text: String) = compose.waitUntil(WAIT) {
+        compose.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty()
+    }
+
+    private companion object {
+        const val ALIAS = "gg.scala.obsidian.test.turn-on"
+        const val PASSWORD = "correct horse battery staple"
+        const val WAIT = 60_000L
+    }
+}

@@ -18,7 +18,11 @@ import java.io.File
  * @author Luna
  * @date 2026-12-11
  */
-class VaultSession(path: String, keyAlias: String) : Vault {
+class VaultSession(
+    path: String,
+    keyAlias: String,
+    private val accepts: (ProtectionLevel) -> Boolean = HARDWARE::contains,
+) : Vault {
     private val store = ObsidianStore(path)
     private val key = VaultKey(keyAlias)
 
@@ -26,7 +30,12 @@ class VaultSession(path: String, keyAlias: String) : Vault {
 
     override fun isLocked(): Boolean = store.isLocked()
 
-    override fun deviceKeyEnrolled(): Boolean = exists() && store.unlockMethods().deviceKey && key.exists()
+    override fun deviceKeyEnrolled(): Boolean = deviceSlot() && key.usable()
+
+    override fun deviceKeyLost(): Boolean = deviceSlot() && !key.usable()
+
+    override fun deviceProtection(): ProtectionLevel? =
+        if (deviceKeyEnrolled()) key.protectionLevel() else null
 
     override fun strength(password: ByteArray): PasswordStrength = passwordStrength(password)
 
@@ -45,10 +54,13 @@ class VaultSession(path: String, keyAlias: String) : Vault {
 
     override fun unlockWithDeviceKey() = store.unlock(Credential.Device(DeviceKey.Wrapping(key)))
 
-    override fun enrolDeviceKey(): ProtectionLevel {
+    override fun enrolDeviceKey(password: ByteArray) = try {
         key.create()
-        store.enrolDevice(DeviceKey.Wrapping(key), null, null)
-        return store.deviceProtection() ?: ProtectionLevel.SOFTWARE
+        if (!accepts(key.protectionLevel())) throw UnacceptedProtection()
+        store.enrolDevice(DeviceKey.Wrapping(key), Credential.Password(password), null)
+    } catch (refused: Exception) {
+        key.discard()
+        throw refused
     }
 
     override fun forgetDeviceKey() = key.discard()
@@ -68,9 +80,12 @@ class VaultSession(path: String, keyAlias: String) : Vault {
 
     override fun saveLogin(input: LoginInput): String = store.saveLogin(input)
 
+    private fun deviceSlot(): Boolean = exists() && store.unlockMethods().deviceKey
+
     companion object {
         const val VAULT_FILE = "vault.sqlite"
         const val KEY_ALIAS = "gg.scala.obsidian.device"
+        private val HARDWARE = setOf(ProtectionLevel.STRONG_BOX, ProtectionLevel.TEE)
 
         fun open(context: Context): VaultSession =
             VaultSession(File(context.filesDir, VAULT_FILE).path, KEY_ALIAS)

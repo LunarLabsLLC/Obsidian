@@ -78,11 +78,7 @@ fun UnlockScreen(
         )
         if (state.biometricOffered) {
             SecondaryButton(
-                value = if (state.biometricStrong) {
-                    "Unlock with fingerprint or face"
-                } else {
-                    "Unlock with screen lock"
-                },
+                value = deviceUnlockLabel(state.biometricStrong),
                 onClick = onBiometricUnlock,
                 modifier = Modifier.fillMaxWidth(),
                 icon = R.drawable.ic_state_biometric,
