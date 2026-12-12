@@ -1,6 +1,6 @@
 import type { FrameRequest, Generated, MenuView } from "../shared/messages.ts";
 import { DEFAULT_GENERATOR } from "../shared/messages.ts";
-import { SETTLE_MS, SHOWN_FRACTION, SHOWN_THRESHOLDS, shownFraction } from "../shared/settle.ts";
+import { SETTLE_MS, SHOWN_THRESHOLDS, shownSince } from "../shared/settle.ts";
 import { h, icon, mark, reportHeight, roving, setSecret, tile } from "../shared/ui/ui.ts";
 
 const token = location.hash.slice(1);
@@ -28,11 +28,8 @@ function sync(): void {
 }
 
 new IntersectionObserver(
-  ([entry]) => {
-    const seen =
-      shownFraction(entry.boundingClientRect, entry.intersectionRect, innerWidth, innerHeight) >= SHOWN_FRACTION &&
-      (entry as IntersectionObserverEntry & { isVisible?: boolean }).isVisible !== false;
-    shownAt = seen ? shownAt || performance.now() : 0;
+  (entries) => {
+    shownAt = shownSince(shownAt, entries, performance.now(), innerWidth, innerHeight);
     sync();
   },
   { threshold: SHOWN_THRESHOLDS, trackVisibility: true, delay: 100 } as IntersectionObserverInit,
