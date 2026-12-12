@@ -2,6 +2,7 @@ use std::io::{Read, Write};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream};
 use std::process::ExitCode;
 
+use obsidian_server::serve::connections::{Connections, connection_capacity};
 use obsidian_server::serve::serve;
 use obsidian_server::store::Dialect;
 use obsidian_server::{AppState, Config, router};
@@ -140,7 +141,8 @@ async fn run(config: &Config) -> Result<(), Box<dyn std::error::Error>> {
         database = Dialect::from_url(&config.database_url).map_or("unknown", Dialect::name),
         "obsidian-server ready"
     );
-    serve(listener, router(state), shutdown()).await;
+    let connections = Connections::new(config.trusted_proxies.clone(), connection_capacity());
+    serve(listener, router(state), connections, shutdown()).await;
     Ok(())
 }
 
