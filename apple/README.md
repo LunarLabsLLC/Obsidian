@@ -46,6 +46,9 @@ device and the protection level is reported as `keychain`, not Secure Enclave.
 
 ## Recovery Key
 
+A new vault shows its Recovery Key on one screen and asks for the last four characters on the next,
+where the key is not shown. "Show the key again" goes back to the same key.
+
 A vault that has a Recovery Key can be opened with it from the unlock screen. Typed and pasted keys
 are normalised to the key alphabet (`O` as `0`, `I` and `L` as `1`) and grouped in fours. The core
 tells a mistyped key from another vault's key, and the screen says which it was. There is no pause
@@ -60,9 +63,11 @@ confirmed as saved confirms it.
 
 Where biometric unlock is on, saving the new password asks for it. If that key is gone, for example
 after the biometrics on the device changed, the app uses the Recovery Key to remove biometric unlock
-from the vault, then saves the password, and says that biometric unlock is now off. A cancelled
-prompt or biometrics that are only unavailable for the moment remove nothing. A copy of the vault
-file made before the removal still holds the old entry.
+from the vault, then saves the password, and says why biometric unlock is off; the notice stays until
+it is dismissed or the vault locks. When nothing is enrolled the notice names that as the cause.
+Otherwise the app only knows that the key is missing, and the notice says so. A cancelled prompt or
+biometrics that are only unavailable for the moment remove nothing. A copy of the vault file made
+before the removal still holds the old entry.
 
 ## Locking
 
@@ -87,5 +92,5 @@ derivation; there is no capture of the app-switcher snapshot yet (#449).
   no settings screen and no sync. Those are later PRs.
 - A single local vault only; the iPad and Mac layout is a two-column split view (#439).
 - SF Symbols and the system font stand in for the prototypes' Iconsax icons and Inter (#438).
-- On an iPad simulator the screenshot tour is slow because the app does not go idle after the
-  editor sheet opens (#437).
+- On a busy iPad simulator UI tests can stall: XCTest sometimes waits for a keyboard animation of
+  UIKit that never reports its end (#437).
