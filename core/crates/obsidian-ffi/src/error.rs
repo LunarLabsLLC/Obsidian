@@ -1,5 +1,6 @@
 use obsidian_crypto::{CryptoError, RecoveryKeyError};
 use obsidian_import::ImportError;
+use obsidian_model::ModelError;
 use obsidian_otp::{SecretError, UriError};
 use obsidian_sync::session::SessionError;
 use obsidian_sync::{CounterDrift, SyncError, SyncErrorCode};
@@ -130,6 +131,18 @@ impl From<ImportError> for ObsidianError {
                 ImportError::EncryptedUnsupported => ImportFailure::EncryptedUnsupported,
                 ImportError::AccountEncrypted => ImportFailure::AccountEncrypted,
             },
+        }
+    }
+}
+
+impl From<ModelError> for ObsidianError {
+    fn from(error: ModelError) -> Self {
+        match error {
+            ModelError::TooLarge | ModelError::InvalidField | ModelError::TemplateMismatch => {
+                Self::InvalidInput
+            }
+            ModelError::Malformed | ModelError::NonCanonical => Self::InvalidData,
+            ModelError::UnsupportedVersion => Self::Unsupported,
         }
     }
 }
