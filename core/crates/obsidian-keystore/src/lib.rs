@@ -1,5 +1,8 @@
+pub mod protected;
 #[cfg(target_os = "linux")]
 mod secret_service;
+#[cfg(windows)]
+mod windows;
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -10,16 +13,32 @@ use zeroize::Zeroizing;
 pub enum Location {
     SecretService,
     SecretPortal,
+    WindowsHello,
+    Dpapi,
     File,
 }
 
 impl Location {
+    pub const ALL: [Self; 5] = [
+        Self::SecretService,
+        Self::SecretPortal,
+        Self::WindowsHello,
+        Self::Dpapi,
+        Self::File,
+    ];
+
     pub fn id(self) -> &'static str {
         match self {
             Self::SecretService => "secret-service",
             Self::SecretPortal => "secret-portal",
+            Self::WindowsHello => "windows-hello",
+            Self::Dpapi => "dpapi",
             Self::File => "file",
         }
+    }
+
+    pub fn from_id(id: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|location| location.id() == id)
     }
 }
 
@@ -80,7 +99,7 @@ impl SecretKeyStore {
         if self.copy_to_keystore(text).is_some() {
             return remove(&self.file);
         }
-        write_private(&self.file, text)
+        write_private(&self.file, &[text.as_bytes(), b"\n"])
     }
 
     pub fn forget(&self) -> std::io::Result<()> {
@@ -117,9 +136,31 @@ fn platform(dir: &Path) -> Option<Box<dyn Keystore>> {
     Some(Box::new(secret_service::SecretService::new(dir)))
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(windows)]
+fn platform(dir: &Path) -> Option<Box<dyn Keystore>> {
+    Some(Box::new(protected::Protected::new(
+        dir.join("secret-key-protected"),
+        windows::protectors(dir),
+    )))
+}
+
+#[cfg(not(any(target_os = "linux", windows)))]
 fn platform(_dir: &Path) -> Option<Box<dyn Keystore>> {
     None
+}
+
+#[cfg(any(target_os = "linux", windows))]
+pub(crate) fn scope(dir: &Path) -> String {
+    let absolute = if dir.is_absolute() {
+        dir.to_path_buf()
+    } else {
+        std::env::current_dir().unwrap_or_default().join(dir)
+    };
+    absolute
+        .components()
+        .collect::<PathBuf>()
+        .to_string_lossy()
+        .into_owned()
 }
 
 fn sync_parent(path: &Path) -> std::io::Result<()> {
@@ -127,6 +168,8 @@ fn sync_parent(path: &Path) -> std::io::Result<()> {
     if let Some(parent) = path.parent() {
         std::fs::File::open(parent)?.sync_all()?;
     }
+    #[cfg(not(unix))]
+    let _ = path;
     Ok(())
 }
 
@@ -137,7 +180,7 @@ fn remove(path: &Path) -> std::io::Result<()> {
     }
 }
 
-fn write_private(path: &Path, text: &str) -> std::io::Result<()> {
+fn write_private(path: &Path, parts: &[&[u8]]) -> std::io::Result<()> {
     let staging = path.with_extension("tmp");
     let _ = std::fs::remove_file(&staging);
     let mut options = std::fs::OpenOptions::new();
@@ -145,8 +188,9 @@ fn write_private(path: &Path, text: &str) -> std::io::Result<()> {
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
     let mut file = options.open(&staging)?;
-    file.write_all(text.as_bytes())?;
-    file.write_all(b"\n")?;
+    for part in parts {
+        file.write_all(part)?;
+    }
     file.sync_all()?;
     std::fs::rename(&staging, path)?;
     sync_parent(path)
@@ -247,16 +291,19 @@ mod tests {
     }
 
     #[test]
-    fn without_a_keystore_the_key_is_an_owner_only_file() {
-        use std::os::unix::fs::PermissionsExt;
+    fn without_a_keystore_the_key_is_a_private_file() {
         let scratch = Scratch::new("file");
         let store = scratch.file_only();
         store.save(KEY).unwrap();
-        let mode = std::fs::metadata(store.file())
-            .unwrap()
-            .permissions()
-            .mode();
-        assert_eq!(mode & 0o777, 0o600);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(store.file())
+                .unwrap()
+                .permissions()
+                .mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
         assert_eq!(loaded(&store), (KEY.to_owned(), Location::File));
         assert_eq!(store.location(), Location::File);
         assert_eq!(scratch.names(), ["secret-key"]);

@@ -3615,8 +3615,11 @@ dependencies = [
 name = "obsidian-keystore"
 version = "0.0.0"
 dependencies = [
+ "data-encoding",
+ "obsidian-crypto",
  "oo7",
  "tokio",
+ "windows",
  "zeroize",
 ]
 

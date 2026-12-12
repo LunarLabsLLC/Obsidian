@@ -158,6 +158,10 @@ fn secret_key_place(location: Location, file: &std::path::Path) -> String {
     match location {
         Location::SecretService => "the Secret Service keyring".to_owned(),
         Location::SecretPortal => "the keyring behind the Secret portal".to_owned(),
+        Location::WindowsHello => "a file sealed by Windows Hello on this device".to_owned(),
+        Location::Dpapi => {
+            "a file sealed by Windows data protection for this user account".to_owned()
+        }
         Location::File => file.display().to_string(),
     }
 }
