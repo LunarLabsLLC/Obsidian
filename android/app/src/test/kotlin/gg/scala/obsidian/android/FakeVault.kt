@@ -22,9 +22,13 @@ class FakeVault(
     var closed = false
     var pending = ""
     var during: (() -> Unit)? = null
+    var whileLocking: (() -> Unit)? = null
     val handed = mutableListOf<ByteArray>()
 
-    override fun exists(): Boolean = created
+    override fun exists(): Boolean {
+        whileLocking?.also { whileLocking = null }?.invoke()
+        return created
+    }
 
     override fun isLocked(): Boolean = locked
 
