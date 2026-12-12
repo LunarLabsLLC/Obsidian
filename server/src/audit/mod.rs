@@ -33,6 +33,9 @@ pub enum Event {
     RecoveryReleased,
     AttachmentStored,
     AttachmentDeleted,
+    ShareLinkCreated,
+    ShareLinkViewed,
+    ShareLinkRevoked,
 }
 
 impl Event {
@@ -54,6 +57,9 @@ impl Event {
             Self::RecoveryReleased => "recovery.released",
             Self::AttachmentStored => "attachment.stored",
             Self::AttachmentDeleted => "attachment.deleted",
+            Self::ShareLinkCreated => "share-link.created",
+            Self::ShareLinkViewed => "share-link.viewed",
+            Self::ShareLinkRevoked => "share-link.revoked",
         }
     }
 }
