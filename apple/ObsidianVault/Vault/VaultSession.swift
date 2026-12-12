@@ -1,0 +1,150 @@
+import Foundation
+
+public enum VaultSessionError: Error, Equatable {
+    case noRecoveryKey
+    case noPersonalVault
+    case noValue
+}
+
+extension ItemSummary: Identifiable {
+    public var id: String { itemId }
+}
+
+extension VaultView: Identifiable {}
+
+public final class VaultSession: Vault, @unchecked Sendable {
+    public let directory: URL
+    public let service: String
+    private let store: ObsidianStore
+    private let keys: UnlockKeyStore
+
+    public init(directory: URL, service: String = "gg.scala.obsidian") throws {
+        self.directory = directory
+        self.service = service
+        try VaultSession.prepare(directory)
+        store = ObsidianStore(path: directory.appendingPathComponent("vault.sqlite").path)
+        keys = UnlockKeyStore(service: service)
+    }
+
+    public static func reset(directory: URL, service: String) {
+        UnlockKeyStore(service: service).remove()
+        try? FileManager.default.removeItem(at: directory)
+    }
+
+    public static func defaultDirectory() -> URL {
+        let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        return support.appendingPathComponent("gg.scala.obsidian", isDirectory: true)
+    }
+
+    public var exists: Bool {
+        store.exists()
+    }
+
+    public var isLocked: Bool {
+        store.isLocked()
+    }
+
+    public var biometricUnlockReady: Bool {
+        guard let methods = try? store.unlockMethods() else { return false }
+        return methods.deviceKey
+    }
+
+    public var protection: ProtectionLevel? {
+        try? store.deviceProtection()
+    }
+
+    public func create(password: String) throws -> String {
+        try store.createWithPendingRecoveryKey(
+            protection: .password(password: Data(password.utf8), profile: .standard)
+        )
+        guard let recoveryKey = try pendingRecoveryKey() else { throw VaultSessionError.noRecoveryKey }
+        return recoveryKey
+    }
+
+    public func pendingRecoveryKey() throws -> String? {
+        try store.pendingNewRecoveryKey()?.grouped()
+    }
+
+    public func confirmRecoveryKey() throws {
+        try store.finishNewRecoveryKey(saved: true)
+    }
+
+    public func unlock(password: String) throws {
+        try store.unlock(credential: .password(password: Data(password.utf8)))
+    }
+
+    public func unlockWithBiometrics(reason: String) async throws {
+        let key = try await keys.load(reason: reason)
+        try store.unlock(credential: .device(key: key))
+    }
+
+    public func enrolBiometrics(password: String) throws -> ProtectionLevel? {
+        let key = try keys.create()
+        do {
+            try store.enrolDevice(
+                key: key,
+                credential: .password(password: Data(password.utf8)),
+                transport: nil
+            )
+        } catch {
+            keys.remove()
+            throw error
+        }
+        return try store.deviceProtection()
+    }
+
+    public func forgetBiometrics() {
+        keys.remove()
+    }
+
+    public func lock() {
+        store.lock()
+    }
+
+    public func personalVaultId() throws -> String {
+        guard let personal = try store.vaults().first(where: { $0.personal }) else {
+            throw VaultSessionError.noPersonalVault
+        }
+        return personal.id
+    }
+
+    public func items(query: String = "") throws -> [ItemSummary] {
+        try store.items(query: query.isEmpty ? nil : query)
+    }
+
+    public func item(vaultId: String, itemId: String) throws -> ItemView {
+        try store.item(vaultId: vaultId, itemId: itemId)
+    }
+
+    public func value(vaultId: String, itemId: String, field: String) throws -> String {
+        let bytes = try store.revealField(vaultId: vaultId, itemId: itemId, fieldName: field)
+        guard let text = String(data: bytes, encoding: .utf8) else { throw VaultSessionError.noValue }
+        return text
+    }
+
+    @discardableResult
+    public func saveLogin(_ input: LoginInput) throws -> String {
+        try store.saveLogin(input: input)
+    }
+
+    public func strength(of password: String) -> PasswordStrength {
+        passwordStrength(password: Data(password.utf8))
+    }
+
+    private static func prepare(_ directory: URL) throws {
+        let manager = FileManager.default
+        if !manager.fileExists(atPath: directory.path) {
+            try manager.createDirectory(at: directory, withIntermediateDirectories: true, attributes: nil)
+        }
+        var excluded = URLResourceValues()
+        excluded.isExcludedFromBackup = true
+        var target = directory
+        try? target.setResourceValues(excluded)
+        #if os(iOS)
+        try? manager.setAttributes(
+            [.protectionKey: FileProtectionType.complete],
+            ofItemAtPath: directory.path
+        )
+        #endif
+    }
+}
