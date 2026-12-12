@@ -7,8 +7,12 @@ on:
       - main
   pull_request:
   schedule:
-    - cron: "17 3 * * *"
+    - cron: "17 9 * * *"
       branch: main
+
+concurrency:
+  group: "{event}:{ref}"
+  cancel-in-progress: true
 
 jobs:
   conventional-commits:

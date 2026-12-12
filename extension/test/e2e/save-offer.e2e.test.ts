@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { chromiumDriver, type Driver, type Frame, firefoxDriver, scratch, type Tab } from "./browsers.ts";
+import { chromiumDriver, type Driver, type Frame, firefoxDriver, scratch, type Tab, vaultAdded } from "./browsers.ts";
 import { PASSWORD, vaultBytes } from "./fixture.ts";
 
 const browsers = (process.env.BROWSERS ?? "chromium,firefox").split(",") as ("chromium" | "firefox")[];
@@ -95,7 +95,7 @@ for (const name of browsers) {
       const setup = await driver.extension("setup.html");
       await setup.waitForSelector("#choose");
       await setup.upload("#file", join(dir, "vault.obsidian"));
-      await setup.waitForSelector(".status--success");
+      await vaultAdded(setup);
       await setup.close();
       const popup = await driver.extension("popup.html");
       await popup.waitForSelector("#pw");
