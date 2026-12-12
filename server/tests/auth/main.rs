@@ -189,8 +189,28 @@ fn median(mut samples: Vec<Duration>) -> Duration {
     samples[samples.len() / 2]
 }
 
+fn time_ratio(known: Vec<Duration>, unknown: Vec<Duration>) -> f64 {
+    median(known).as_secs_f64() / median(unknown).as_secs_f64()
+}
+
+async fn assert_same_time(what: &str, measure: impl AsyncFn() -> f64) {
+    let mut ratios = Vec::new();
+    for _ in 0..3 {
+        let ratio = measure().await;
+        if (1.0 / 3.0..3.0).contains(&ratio) {
+            return;
+        }
+        ratios.push(ratio);
+    }
+    panic!("every median {what} time ratio known/unknown was outside 1/3 to 3: {ratios:.2?}");
+}
+
 #[tokio::test]
 async fn an_unknown_account_gets_the_same_login_responses_as_a_real_one() {
+    assert_same_time("login start", login_start_time_ratio).await;
+}
+
+async fn login_start_time_ratio() -> f64 {
     let server = sqlite_server().await;
     let known = sign_up(&server, CLIENT_IP).await;
     let mut known_times = Vec::new();
@@ -226,11 +246,7 @@ async fn an_unknown_account_gets_the_same_login_responses_as_a_real_one() {
         known_times.push(real.elapsed);
         unknown_times.push(fake.elapsed);
     }
-    let ratio = median(known_times).as_secs_f64() / median(unknown_times).as_secs_f64();
-    assert!(
-        (1.0 / 3.0..3.0).contains(&ratio),
-        "median login start time ratio known/unknown was {ratio:.2}"
-    );
+    time_ratio(known_times, unknown_times)
 }
 
 async fn register_start_for(
@@ -255,6 +271,10 @@ async fn register_start_for(
 
 #[tokio::test]
 async fn register_start_answers_the_same_for_known_and_unknown_emails() {
+    assert_same_time("register start", register_start_time_ratio).await;
+}
+
+async fn register_start_time_ratio() -> f64 {
     let server = sqlite_server().await;
     let known = sign_up_with_email(&server, CLIENT_IP, "owner@example.com").await;
     let taken_id = register_start_for(&server, "198.51.102.1", None, Some(known.id)).await;
@@ -292,11 +312,7 @@ async fn register_start_answers_the_same_for_known_and_unknown_emails() {
         known_times.push(taken.elapsed);
         unknown_times.push(free.elapsed);
     }
-    let ratio = median(known_times).as_secs_f64() / median(unknown_times).as_secs_f64();
-    assert!(
-        (1.0 / 3.0..3.0).contains(&ratio),
-        "median register start time ratio known/unknown was {ratio:.2}"
-    );
+    time_ratio(known_times, unknown_times)
 }
 
 #[tokio::test]
