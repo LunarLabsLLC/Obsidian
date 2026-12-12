@@ -1,6 +1,7 @@
 use axum::http::StatusCode;
 use axum::http::header::CONTENT_TYPE;
 use axum::response::{IntoResponse, Response};
+use obsidian_sync::link::LinkEnd;
 use obsidian_sync::{HeadRef, SyncError, SyncErrorBody, SyncErrorCode};
 use obsidian_vault::VaultError;
 use obsidian_vault::relay::RelayError;
@@ -15,6 +16,7 @@ pub struct SyncFailure {
     pub status: StatusCode,
     pub code: SyncErrorCode,
     pub head: Option<HeadRef>,
+    pub retry_after: Option<u64>,
 }
 
 impl SyncFailure {
@@ -23,6 +25,7 @@ impl SyncFailure {
             status,
             code,
             head: None,
+            retry_after: None,
         }
     }
 
@@ -63,6 +66,7 @@ impl SyncFailure {
             status: StatusCode::CONFLICT,
             code: SyncErrorCode::HeadMoved,
             head: Some(HeadRef { seq, hash }),
+            retry_after: None,
         }
     }
 
@@ -80,6 +84,22 @@ impl SyncFailure {
         )
     }
 
+    pub fn gone(end: LinkEnd) -> Self {
+        let code = match end {
+            LinkEnd::Expired => "link-expired",
+            LinkEnd::Revoked => "link-revoked",
+            LinkEnd::UsedUp => "link-used-up",
+        };
+        Self::new(StatusCode::GONE, SyncErrorCode::Other(code.to_owned()))
+    }
+
+    pub fn wrong_passcode() -> Self {
+        Self::new(
+            StatusCode::FORBIDDEN,
+            SyncErrorCode::Other("wrong-passcode".to_owned()),
+        )
+    }
+
     pub fn unsupported_media_type() -> Self {
         Self::new(
             StatusCode::UNSUPPORTED_MEDIA_TYPE,
@@ -93,7 +113,7 @@ impl IntoResponse for SyncFailure {
         let body = SyncErrorBody {
             error: self.code,
             head: self.head,
-            retry_after: None,
+            retry_after: self.retry_after,
         }
         .to_cbor()
         .unwrap_or_default();

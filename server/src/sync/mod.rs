@@ -3,6 +3,7 @@ mod attachment;
 pub mod cache;
 mod epoch;
 pub mod error;
+mod link;
 mod mailbox;
 pub mod proof;
 pub(crate) mod receipt;
@@ -44,6 +45,8 @@ pub fn routes(state: &AppState) -> Router<AppState> {
             "/v1/attachments/{id}/parts/{part}",
             get(attachment::download).post(attachment::upload),
         )
+        .route("/v1/links", get(link::list).post(link::create))
+        .route("/v1/links/{id}", delete(link::revoke))
         .route("/v1/recovery/claims", get(recovery::list))
         .route("/v1/recovery/claims/{id}", delete(recovery::cancel))
         .route(
@@ -68,6 +71,9 @@ pub fn routes(state: &AppState) -> Router<AppState> {
         .route("/v1/info", get(account::info))
         .route("/v1/mailboxes/{id}", get(mailbox::read))
         .route("/v1/pairing/reveals/{id}", post(mailbox::post_reveal))
+        .route("/v1/links/{id}", get(link::status))
+        .route("/v1/links/{id}/views", post(link::view))
+        .route("/v1/links/{id}/files/{file}/parts/{part}", get(link::file))
         .route("/v1/recovery/claims", post(recovery::start))
         .route("/v1/recovery/claims/{id}/release", post(recovery::release))
         .merge(signed)

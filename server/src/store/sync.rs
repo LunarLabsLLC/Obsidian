@@ -17,7 +17,7 @@ pub fn uint(value: i64) -> u64 {
     u64::try_from(value).unwrap_or(0)
 }
 
-fn array<const N: usize>(bytes: &[u8]) -> Result<[u8; N], sqlx::Error> {
+pub(super) fn array<const N: usize>(bytes: &[u8]) -> Result<[u8; N], sqlx::Error> {
     <[u8; N]>::try_from(bytes)
         .map_err(|_| sqlx::Error::Decode("stored id has the wrong length".into()))
 }

@@ -44,6 +44,9 @@ pub const PAIRINGS_PER_TEN_MINUTES: u32 = 5;
 pub const RECOVERY_CLAIMS_PER_SOURCE_PER_MINUTE: u32 = 30;
 pub const MAILBOX_READS_PER_MINUTE: u32 = 60;
 pub const ATTACHMENT_REQUESTS_PER_MINUTE: u32 = 600;
+pub const LINKS_PER_HOUR: u32 = 60;
+pub const LINK_REQUESTS_PER_SOURCE_PER_MINUTE: u32 = 240;
+pub const WRONG_PASSCODES_PER_LINK: u32 = 10;
 pub const SNAPSHOT_PULLS_PER_MINUTE: u32 = 2;
 pub const SNAPSHOT_PAGE_MIN_BYTES: u64 = 1024 * 1024;
 
@@ -88,6 +91,9 @@ pub struct Inner {
     pub recovery_source_limiter: RateLimit,
     pub mailbox_limiter: RateLimit,
     pub attachment_limiter: RateLimit,
+    pub link_limiter: RateLimit,
+    pub link_source_limiter: RateLimit,
+    pub link_passcode_limiter: RateLimit,
     pub snapshot_limiter: RateLimit,
     pub receipt_key: SigningKey,
     pub ledger: Mutex<()>,
@@ -193,6 +199,17 @@ impl AppState {
                 "attachment",
                 ATTACHMENT_REQUESTS_PER_MINUTE,
                 minute,
+            ),
+            link_limiter: RateLimit::new("link", LINKS_PER_HOUR, Duration::from_secs(3600)),
+            link_source_limiter: RateLimit::new(
+                "link-source",
+                LINK_REQUESTS_PER_SOURCE_PER_MINUTE,
+                minute,
+            ),
+            link_passcode_limiter: RateLimit::new(
+                "link-passcode",
+                WRONG_PASSCODES_PER_LINK,
+                Duration::from_secs(15 * 60),
             ),
             snapshot_limiter: RateLimit::new(
                 "snapshot",

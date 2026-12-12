@@ -4,6 +4,7 @@ mod devices;
 mod epochs;
 mod held_requests;
 mod linked;
+mod links;
 mod lost_replies;
 mod registry_changes;
 mod snapshot_limit;
