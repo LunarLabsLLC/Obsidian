@@ -13,16 +13,14 @@ use zeroize::Zeroizing;
 pub enum Location {
     SecretService,
     SecretPortal,
-    WindowsHello,
     Dpapi,
     File,
 }
 
 impl Location {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 4] = [
         Self::SecretService,
         Self::SecretPortal,
-        Self::WindowsHello,
         Self::Dpapi,
         Self::File,
     ];
@@ -31,7 +29,6 @@ impl Location {
         match self {
             Self::SecretService => "secret-service",
             Self::SecretPortal => "secret-portal",
-            Self::WindowsHello => "windows-hello",
             Self::Dpapi => "dpapi",
             Self::File => "file",
         }
@@ -47,6 +44,10 @@ pub trait Keystore {
     fn put(&self, secret: &str) -> bool;
     fn get(&self) -> Option<Zeroizing<String>>;
     fn delete(&self) -> bool;
+
+    fn required(&self) -> bool {
+        false
+    }
 }
 
 pub fn wanted() -> bool {
@@ -99,6 +100,15 @@ impl SecretKeyStore {
         if self.copy_to_keystore(text).is_some() {
             return remove(&self.file);
         }
+        if self
+            .keystore
+            .as_ref()
+            .is_some_and(|keystore| keystore.required())
+        {
+            return Err(std::io::Error::other(
+                "the Secret Key could not be sealed for this device, so it was not saved",
+            ));
+        }
         write_private(&self.file, &[text.as_bytes(), b"\n"])
     }
 
@@ -140,7 +150,7 @@ fn platform(dir: &Path) -> Option<Box<dyn Keystore>> {
 fn platform(dir: &Path) -> Option<Box<dyn Keystore>> {
     Some(Box::new(protected::Protected::new(
         dir.join("secret-key-protected"),
-        windows::protectors(dir),
+        windows::protector(),
     )))
 }
 
@@ -149,18 +159,30 @@ fn platform(_dir: &Path) -> Option<Box<dyn Keystore>> {
     None
 }
 
-#[cfg(any(target_os = "linux", windows))]
-pub(crate) fn scope(dir: &Path) -> String {
+pub fn scope(dir: &Path) -> String {
     let absolute = if dir.is_absolute() {
         dir.to_path_buf()
     } else {
         std::env::current_dir().unwrap_or_default().join(dir)
     };
-    absolute
-        .components()
-        .collect::<PathBuf>()
-        .to_string_lossy()
-        .into_owned()
+    normalize(&absolute.components().collect::<PathBuf>())
+}
+
+#[cfg(not(windows))]
+fn normalize(path: &Path) -> String {
+    path.to_string_lossy().into_owned()
+}
+
+#[cfg(windows)]
+fn normalize(path: &Path) -> String {
+    let spelled = match std::fs::canonicalize(path) {
+        Ok(canonical) => canonical.to_string_lossy().into_owned(),
+        Err(_) => path.to_string_lossy().into_owned(),
+    };
+    spelled
+        .strip_prefix(r"\\?\")
+        .unwrap_or(&spelled)
+        .to_lowercase()
 }
 
 fn sync_parent(path: &Path) -> std::io::Result<()> {
@@ -461,5 +483,30 @@ mod tests {
         assert_eq!(store.location(), Location::File);
         store.save(KEY).unwrap();
         assert_eq!(scratch.names(), ["secret-key"]);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn one_directory_keeps_one_scope_however_it_is_spelled() {
+        let scratch = Scratch::new("spelling");
+        let dir = scratch.0.join("Obsidian Vault Data");
+        std::fs::create_dir_all(&dir).unwrap();
+        let spelled = dir.to_string_lossy().into_owned();
+        let expected = scope(&dir);
+        assert!(!expected.contains(r"\\?\"));
+        for variant in [spelled.to_uppercase(), spelled.to_lowercase()] {
+            assert_eq!(scope(Path::new(&variant)), expected, "{variant}");
+        }
+        let short = std::process::Command::new("cmd")
+            .args([
+                "/d",
+                "/c",
+                &format!("for %I in (\"{spelled}\") do @echo %~sI"),
+            ])
+            .output()
+            .unwrap();
+        let short = String::from_utf8(short.stdout).unwrap().trim().to_owned();
+        assert!(!short.is_empty());
+        assert_eq!(scope(Path::new(&short)), expected, "{short}");
     }
 }

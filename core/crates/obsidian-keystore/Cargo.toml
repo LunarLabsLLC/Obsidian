@@ -9,9 +9,7 @@ publish.workspace = true
 zeroize = "1.9.2"
 
 [target.'cfg(windows)'.dependencies]
-data-encoding = "2.11.1"
-obsidian-crypto = { version = "0.0.0", path = "../obsidian-crypto" }
-windows = { version = "0.62.2", features = ["Security_Credentials", "Security_Cryptography", "Security_Cryptography_DataProtection", "Storage_Streams"] }
+windows = { version = "0.62.2", features = ["Security_Cryptography", "Security_Cryptography_DataProtection", "Storage_Streams"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 oo7 = { version = "0.7.3", default-features = false, features = ["tokio", "native_crypto"] }

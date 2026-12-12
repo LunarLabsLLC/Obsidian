@@ -78,10 +78,7 @@ impl Session {
             server: profile.server,
             protection: match self.secret_keys().location() {
                 Location::File => "password-only",
-                Location::SecretService
-                | Location::SecretPortal
-                | Location::WindowsHello
-                | Location::Dpapi => "keystore",
+                Location::SecretService | Location::SecretPortal | Location::Dpapi => "keystore",
             },
             auto_lock_minutes: super::settings::load(&self.dir).auto_lock_minutes,
         }
