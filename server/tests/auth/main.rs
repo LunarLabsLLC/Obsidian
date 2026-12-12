@@ -25,7 +25,7 @@ use obsidian_server::api::wire::{
     RegisterStartRequest,
 };
 use obsidian_server::audit::verify_chain;
-use obsidian_server::auth::proof::{ProofRejected, accept_once};
+use obsidian_server::auth::proof::{ProofRejected, accept_once, replay_quotas};
 use obsidian_server::state::{
     LOGIN_ATTEMPTS_PER_MINUTE, LOGIN_STARTS_PER_SOURCE_PER_MINUTE, PENDING_CAPACITY,
     PENDING_ENROLMENTS_PER_ACCOUNT, PENDING_LOGINS_PER_ADDRESS, PENDING_SIGNUPS_PER_ADDRESS,
@@ -1081,10 +1081,13 @@ async fn one_device_cannot_fill_the_replay_cache_for_others() {
     let (quiet, quiet_key, quiet_device) = enrolled_device(&server).await;
     let first = devices_proof(&noisy, &noisy_key, noisy_device);
     assert_eq!(list_devices(&server, &first).await.status, StatusCode::OK);
-    for _ in 1..REPLAYS_PER_DEVICE {
-        let header = devices_proof(&noisy, &noisy_key, noisy_device);
-        assert_eq!(list_devices(&server, &header).await.status, StatusCode::OK);
+    let quotas = replay_quotas(noisy.id.0, noisy_device, CLIENT_IP.parse().unwrap());
+    for _ in 2..REPLAYS_PER_DEVICE {
+        let replay = (noisy.id.0, noisy_device, random_bytes().unwrap());
+        assert_eq!(server.state.replays.insert(replay, (), &quotas), Ok(()));
     }
+    let last = devices_proof(&noisy, &noisy_key, noisy_device);
+    assert_eq!(list_devices(&server, &last).await.status, StatusCode::OK);
     let over = list_devices(&server, &devices_proof(&noisy, &noisy_key, noisy_device)).await;
     assert_eq!(over.status, StatusCode::TOO_MANY_REQUESTS);
     assert_eq!(over.error(), "rate-limited");
