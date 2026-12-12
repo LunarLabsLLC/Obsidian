@@ -25,7 +25,7 @@ export interface Status {
   account: string | null;
   email: string | null;
   server: string | null;
-  protection: 'password-only' | 'keystore';
+  protection: 'file' | 'secret-service' | 'secret-portal' | 'dpapi' | 'none';
   autoLockMinutes: number;
 }
 
