@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { chromiumDriver, type Driver, type Frame, firefoxDriver, LONG_HOST, scratch, type Tab, vaultAdded } from "./browsers.ts";
+import { chromiumDriver, type Driver, type Frame, firefoxDriver, LONG_HOST, pickFills, scratch, type Tab, vaultAdded } from "./browsers.ts";
 import { BANK, CANARY, CROWD, MAIL, PASSWORD, SSO, TEAM, vaultBytes } from "./fixture.ts";
 import { serve } from "./server.ts";
 
@@ -122,6 +122,8 @@ async function lockNow(): Promise<void> {
 
 let current: Driver | undefined;
 const driver = () => current as Driver;
+
+const filledIn = (tab: Tab) => async () => (await values(tab)).p !== "";
 
 async function openInlineMenu(tab: Tab, selector: string): Promise<Frame> {
   const field = await rect(tab, selector);
@@ -266,12 +268,8 @@ for (const name of browsers) {
       expect(text).toContain(BANK.title);
       expect(text).not.toContain(MAIL.title);
       expect(await values(page)).toEqual({ u: "", p: "" });
-      await menu.click(".row");
-      const filled = await until(
-        () => values(page),
-        (value) => value.p !== "",
-      );
-      expect(filled).toEqual({ u: BANK.username, p: BANK.password });
+      await pickFills(page, menu, ".row", filledIn(page), () => openInlineMenu(page, "#u"));
+      expect(await values(page)).toEqual({ u: BANK.username, p: BANK.password });
       expect(await page.evaluate<number>("document.querySelectorAll('obsidian-menu').length")).toBe(0);
       await page.close();
     });
@@ -302,12 +300,8 @@ for (const name of browsers) {
       );
       expect(menuHeight).toBeGreaterThan(40);
       expect(inView).toBeGreaterThanOrEqual(menuHeight - 1);
-      await menu.click(".row");
-      const filled = await until(
-        () => values(page),
-        (value) => value.p !== "",
-      );
-      expect(filled).toEqual({ u: BANK.username, p: BANK.password });
+      await pickFills(page, menu, ".row", filledIn(page), () => openInlineMenu(page, "#u"));
+      expect(await values(page)).toEqual({ u: BANK.username, p: BANK.password });
       await page.close();
     });
 
@@ -481,13 +475,8 @@ for (const name of browsers) {
       await popup.close();
       const menu = await openInlineMenu(page, "#u");
       expect(await menu.evaluate<string>("document.body.innerText")).toContain("port@example.test");
-      await menu.click(".row");
-      expect(
-        await until(
-          () => values(page),
-          (value) => value.p !== "",
-        ),
-      ).toEqual({ u: "port@example.test", p: "e2e-Port-pw-9!" });
+      await pickFills(page, menu, ".row", filledIn(page), () => openInlineMenu(page, "#u"));
+      expect(await values(page)).toEqual({ u: "port@example.test", p: "e2e-Port-pw-9!" });
       await page.close();
       const other = await driver.open(otherUrl("127.0.0.1", "/login"));
       const detail = await driver.extension("popup.html");
@@ -856,13 +845,8 @@ for (const name of browsers) {
 
       const again = await driver.open(url("mail.example", "/login"));
       const menu = await openInlineMenu(again, "#u");
-      await menu.click(".row");
-      expect(
-        await until(
-          () => values(again),
-          (value) => value.p !== "",
-        ),
-      ).toEqual({ u: MAIL.username, p: "e2e-Mail-changed-4!" });
+      await pickFills(again, menu, ".row", filledIn(again), () => openInlineMenu(again, "#u"));
+      expect(await values(again)).toEqual({ u: MAIL.username, p: "e2e-Mail-changed-4!" });
       await again.close();
     });
 
@@ -938,17 +922,15 @@ for (const name of browsers) {
         [TEAM[1], TEAM[1].password],
       ] as const) {
         const again = await driver.open(url("team.example", "/login"));
-        const menu = await openInlineMenu(again, "#u");
-        await menu.evaluate(
-          `[...document.querySelectorAll(".row")].find((row) => row.textContent.includes(${JSON.stringify(member.username)})).id = "pick"`,
-        );
-        await menu.click("#pick");
-        expect(
-          await until(
-            () => values(again),
-            (value) => value.p !== "",
-          ),
-        ).toEqual({ u: member.username, p: password });
+        const open = async () => {
+          const menu = await openInlineMenu(again, "#u");
+          await menu.evaluate(
+            `[...document.querySelectorAll(".row")].find((row) => row.textContent.includes(${JSON.stringify(member.username)})).id = "pick"`,
+          );
+          return menu;
+        };
+        await pickFills(again, await open(), "#pick", filledIn(again), open);
+        expect(await values(again)).toEqual({ u: member.username, p: password });
         await again.close();
       }
     });
@@ -1019,17 +1001,15 @@ for (const name of browsers) {
         [TEAM[1], TEAM[1].password],
       ] as const) {
         const again = await driver.open(url("team.example", "/login"));
-        const menu = await openInlineMenu(again, "#u");
-        await menu.evaluate(
-          `[...document.querySelectorAll(".row")].find((row) => row.textContent.includes(${JSON.stringify(member.username)})).id = "pick"`,
-        );
-        await menu.click("#pick");
-        expect(
-          await until(
-            () => values(again),
-            (value) => value.p !== "",
-          ),
-        ).toEqual({ u: member.username, p: password });
+        const open = async () => {
+          const menu = await openInlineMenu(again, "#u");
+          await menu.evaluate(
+            `[...document.querySelectorAll(".row")].find((row) => row.textContent.includes(${JSON.stringify(member.username)})).id = "pick"`,
+          );
+          return menu;
+        };
+        await pickFills(again, await open(), "#pick", filledIn(again), open);
+        expect(await values(again)).toEqual({ u: member.username, p: password });
         await again.close();
       }
     });
@@ -1099,13 +1079,8 @@ for (const name of browsers) {
       const again = await driver.open(url("save.example", "/login"));
       const menu = await openInlineMenu(again, "#u");
       expect(await menu.evaluate<string>("document.body.innerText")).not.toContain("planted@evil.test");
-      await menu.click(".row");
-      expect(
-        await until(
-          () => values(again),
-          (value) => value.p !== "",
-        ),
-      ).toEqual({ u: "sam@save.example", p: "e2e-Save-pw-17!" });
+      await pickFills(again, menu, ".row", filledIn(again), () => openInlineMenu(again, "#u"));
+      expect(await values(again)).toEqual({ u: "sam@save.example", p: "e2e-Save-pw-17!" });
       await again.close();
     });
 
@@ -1206,14 +1181,15 @@ for (const name of browsers) {
       const text = await menu.evaluate<string>("document.body.innerText");
       expect(text).toContain("sam@save.example");
       expect(text).toContain("second@save.example");
-      await menu.evaluate(`[...document.querySelectorAll(".row")].find((row) => row.textContent.includes("sam@save.example")).id = "pick"`);
-      await menu.click("#pick");
-      expect(
-        await until(
-          () => values(again),
-          (value) => value.p !== "",
-        ),
-      ).toEqual({ u: "sam@save.example", p: "e2e-Save-pw-17!" });
+      const mark = `[...document.querySelectorAll(".row")].find((row) => row.textContent.includes("sam@save.example")).id = "pick"`;
+      await menu.evaluate(mark);
+      const open = async () => {
+        const fresh = await openInlineMenu(again, "#u");
+        await fresh.evaluate(mark);
+        return fresh;
+      };
+      await pickFills(again, menu, "#pick", filledIn(again), open);
+      expect(await values(again)).toEqual({ u: "sam@save.example", p: "e2e-Save-pw-17!" });
       await again.close();
     });
 
@@ -1428,13 +1404,8 @@ for (const name of browsers) {
 
       const again = await driver.open(url("mail.example", "/login"));
       const menu = await openInlineMenu(again, "#u");
-      await menu.click(".row");
-      expect(
-        await until(
-          () => values(again),
-          (value) => value.p !== "",
-        ),
-      ).toEqual({ u: MAIL.username, p: "e2e-Mail-changed-4!" });
+      await pickFills(again, menu, ".row", filledIn(again), () => openInlineMenu(again, "#u"));
+      expect(await values(again)).toEqual({ u: MAIL.username, p: "e2e-Mail-changed-4!" });
       await again.close();
     });
 

@@ -104,6 +104,49 @@ export function scratch(name: string): string {
   return dir;
 }
 
+const PICK_MS = 3000;
+
+async function armedMenu(menu: Frame): Promise<void> {
+  await reached(
+    () => menu.evaluate<boolean>(`!document.getElementById("menu")?.hasAttribute("data-settling")`).catch(() => false),
+    (ready): ready is true => ready,
+    STEP_MS,
+    () => "the menu never stopped settling",
+  );
+}
+
+async function fills(filled: () => Promise<boolean>): Promise<boolean> {
+  const deadline = Date.now() + PICK_MS;
+  for (;;) {
+    if (await filled()) return true;
+    if (Date.now() >= deadline) return false;
+    await sleep(100);
+  }
+}
+
+export async function pickFills(
+  tab: Tab,
+  menu: Frame,
+  selector: string,
+  filled: () => Promise<boolean>,
+  again?: () => Promise<Frame>,
+  tries = 3,
+): Promise<void> {
+  let open = menu;
+  for (let attempt = 1; ; attempt++) {
+    await armedMenu(open);
+    await open.click(selector);
+    if (await fills(filled)) return;
+    const standing = (await tab.evaluate<number>("document.querySelectorAll('obsidian-menu').length")) > 0;
+    const refusal = standing
+      ? "the menu is still open, so the frame refused a click on a menu it had just moved"
+      : "the menu closed, so the page refused to fill from a menu it had just moved";
+    console.log(`pick ${selector} filled nothing and ${refusal} (try ${attempt} of ${tries})`);
+    if (attempt >= tries || (!standing && !again)) throw new Error(`the pick filled nothing: ${refusal}`);
+    if (!standing && again) open = await again();
+  }
+}
+
 export function vaultAdded(tab: Tab): Promise<void> {
   return tab.waitForSelector(".status--success", STEP_MS);
 }

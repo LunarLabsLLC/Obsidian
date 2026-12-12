@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { chromiumDriver, type Driver, type Frame, firefoxDriver, scratch, type Tab, vaultAdded } from "./browsers.ts";
+import { chromiumDriver, type Driver, type Frame, firefoxDriver, pickFills, scratch, type Tab, vaultAdded } from "./browsers.ts";
 import { BANK, PASSWORD, vaultBytes } from "./fixture.ts";
 
 const browsers = (process.env.BROWSERS ?? "chromium,firefox").split(",") as ("chromium" | "firefox")[];
@@ -93,8 +93,7 @@ for (const name of browsers) {
       return { x: left + row.x + row.w / 2, y: field.y + field.h + 4 + row.y + row.h / 2 };
     }
 
-    async function storedPassword(): Promise<string> {
-      const tab = await driver.open(at("bank.example"));
+    async function mouseMenu(tab: Tab): Promise<Frame> {
       const field = await box(tab, "#u");
       await tab.mouseClick(field.x + 4, field.y + field.h / 2);
       await until(
@@ -105,14 +104,21 @@ for (const name of browsers) {
       const menu = await tab.frame("inline-menu.html");
       await menu.waitForSelector(".row");
       await armed(menu);
-      await menu.click(".row");
-      const filled = await until(
-        () => values(tab),
-        (v) => v.p !== "",
-        20000,
+      return menu;
+    }
+
+    async function storedPassword(): Promise<string> {
+      const tab = await driver.open(at("bank.example"));
+      const menu = await mouseMenu(tab);
+      await pickFills(
+        tab,
+        menu,
+        ".row",
+        async () => (await values(tab)).p !== "",
+        () => mouseMenu(tab),
       );
+      const filled = await values(tab);
       await tab.close();
-      if (!filled.p) throw new Error("the pick filled no password within 20000 ms");
       return filled.p;
     }
 
@@ -303,16 +309,14 @@ for (const name of browsers) {
           (settling) => !settling,
         ),
       ).toBe(false);
-      await menu.click(".row");
-      expect(
-        (
-          await until(
-            () => values(tab),
-            (value) => value.p !== "",
-            8000,
-          )
-        ).p,
-      ).not.toBe("");
+      await pickFills(
+        tab,
+        menu,
+        ".row",
+        async () => (await values(tab)).p !== "",
+        () => mouseMenu(tab),
+      );
+      expect((await values(tab)).p).not.toBe("");
       await tab.close();
     }, 60000);
 

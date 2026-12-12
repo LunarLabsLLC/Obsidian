@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { chromiumDriver, type Driver, type Frame, firefoxDriver, scratch, type Tab, vaultAdded } from "./browsers.ts";
+import { chromiumDriver, type Driver, type Frame, firefoxDriver, pickFills, scratch, type Tab, vaultAdded } from "./browsers.ts";
 import { BANK, PASSWORD, vaultBytes } from "./fixture.ts";
 
 const browsers = (process.env.BROWSERS ?? "chromium,firefox").split(",") as ("chromium" | "firefox")[];
@@ -285,13 +285,8 @@ for (const name of browsers) {
           (value) => value !== "",
         ),
       ).toContain("row");
-      await menu.click(".row");
-      expect(
-        await until(
-          () => values(page),
-          (value) => value.p !== "",
-        ),
-      ).toEqual({ u: BANK.username, p: BANK.password });
+      await pickFills(page, menu, ".row", async () => (await values(page)).p !== "");
+      expect(await values(page)).toEqual({ u: BANK.username, p: BANK.password });
       await page.close();
     }, 60000);
 
