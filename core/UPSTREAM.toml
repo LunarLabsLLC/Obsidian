@@ -295,6 +295,13 @@ change = "share links: obsidian-crypto gained Purpose::ShareLink and the share l
 vectors = ["vault/share-link.json: new, checked by spec/tools/check_vectors.py and spec/tools/check_signatures.py", "crypto/hkdf-subkeys.json: three share link cases added", "fuzz target contents_decode also decodes share link contents"]
 reason = "issue #42; ADR 0002 section 5.1"
 
+[[diverged]]
+date = "2026-12-12"
+crates = ["obsidian-sync"]
+change = "share links: obsidian-sync gained the link module with the messages for creating, listing, checking and opening a link and the matching request builders, and the CreateLink, ListLinks and RevokeLink operations"
+vectors = ["fuzz target sync_message_decode also decodes the link messages"]
+reason = "issue #42; ADR 0003 section 9.1; the server side is Obsidian's own"
+
 [fuzz]
 ported = [
   "backup_decode",
