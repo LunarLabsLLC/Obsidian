@@ -57,6 +57,12 @@ impl Field {
         Ok(self)
     }
 
+    pub fn renamed(mut self, name: &str) -> Result<Self, ModelError> {
+        self.name = name.to_owned();
+        self.check()?;
+        Ok(self)
+    }
+
     pub fn set_text(&mut self, value: &str) -> Result<(), ModelError> {
         let previous = std::mem::replace(
             &mut self.value,
