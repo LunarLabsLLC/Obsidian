@@ -12,7 +12,7 @@ const CHUNK_LEN: usize = 64 * 1024;
 
 #[derive(Serialize, Deserialize)]
 pub struct Request {
-    pub argv: Vec<String>,
+    pub argv: Vec<Zeroizing<String>>,
     pub secrets: Vec<Zeroizing<String>>,
     #[serde(default)]
     pub cwd: Option<std::path::PathBuf>,

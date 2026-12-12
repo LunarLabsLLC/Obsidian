@@ -17,6 +17,7 @@ obsidian-security = { version = "0.0.0", path = "../obsidian-security" }
 obsidian-account = { version = "0.0.0", path = "../obsidian-account" }
 obsidian-keys = { version = "0.0.0", path = "../obsidian-keys" }
 ciborium = "0.2.2"
+data-encoding = "2.11.1"
 rusqlite = { version = "0.43.0", features = ["bundled", "serialize"] }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_bytes = "0.11.19"
@@ -26,7 +27,6 @@ zeroize = "1.9.2"
 
 [dev-dependencies]
 obsidian-keys = { version = "0.0.0", path = "../obsidian-keys", features = ["vectors"] }
-data-encoding = "2.11.1"
 hex = "0.4.3"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"

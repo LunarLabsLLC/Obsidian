@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { chromiumDriver, type Driver, type Frame, firefoxDriver, scratch, type Tab, vaultAdded } from "./browsers.ts";
+import { chromiumDriver, type Driver, type Frame, filled, firefoxDriver, scratch, type Tab, until, vaultAdded } from "./browsers.ts";
 import { BANK, PASSWORD, vaultBytes } from "./fixture.ts";
 
 const browsers = (process.env.BROWSERS ?? "chromium,firefox").split(",") as ("chromium" | "firefox")[];
@@ -37,16 +37,6 @@ const embeds = (host: string, inner: string) => at(host, `/frame?src=${encodeURI
 afterAll(() => {
   server.stop(true);
 });
-
-async function until<T>(read: () => Promise<T>, ok: (value: T) => boolean, timeout = 10000): Promise<T> {
-  const deadline = Date.now() + timeout;
-  let value = await read();
-  while (!ok(value) && Date.now() < deadline) {
-    await sleep(100);
-    value = await read();
-  }
-  return value;
-}
 
 const values = (frame: Frame) =>
   frame.evaluate<{ u: string; p: string }>(`({ u: document.getElementById("u").value, p: document.getElementById("p").value })`);
@@ -103,12 +93,7 @@ for (const name of browsers) {
           (filled) => filled,
         ),
       ).toBe(true);
-      expect(
-        await until(
-          () => values(frame),
-          (value) => value.p !== "",
-        ),
-      ).toEqual({ u: BANK.username, p: BANK.password });
+      expect(await filled(() => values(frame))).toEqual({ u: BANK.username, p: BANK.password });
       await page.close();
     }, 60000);
 
@@ -147,12 +132,7 @@ for (const name of browsers) {
       const page = await driver.open(at("bank.example", "/both"));
       const frame = await child(page);
       expect(await pick(page)).toBe(true);
-      expect(
-        await until(
-          () => values(page),
-          (value) => value.p !== "",
-        ),
-      ).toEqual({ u: BANK.username, p: BANK.password });
+      expect(await filled(() => values(page))).toEqual({ u: BANK.username, p: BANK.password });
       await sleep(500);
       expect(await values(frame)).toEqual({ u: "", p: "" });
       await page.close();

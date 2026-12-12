@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { chromiumDriver, type Driver, type Frame, firefoxDriver, scratch, type Tab, vaultAdded } from "./browsers.ts";
+import { chromiumDriver, type Driver, type Frame, firefoxDriver, scratch, type Tab, until, vaultAdded } from "./browsers.ts";
 import { MAIL, PASSWORD, vaultBytes } from "./fixture.ts";
 import { serve } from "./server.ts";
 
@@ -15,16 +15,6 @@ const TYPED = "e2e-Timing-pw-23!not-real";
 afterAll(() => {
   server.stop(true);
 });
-
-async function until<T>(read: () => Promise<T>, ok: (value: T) => boolean, timeout = 15000): Promise<T> {
-  const deadline = Date.now() + timeout;
-  let value = await read();
-  while (!ok(value) && Date.now() < deadline) {
-    await sleep(200);
-    value = await read();
-  }
-  return value;
-}
 
 const frames = (page: Tab) => page.evaluate<number>("document.querySelectorAll('obsidian-prompt').length");
 const title = (prompt: Frame) => prompt.evaluate<string>("document.getElementById('title')?.textContent ?? ''");

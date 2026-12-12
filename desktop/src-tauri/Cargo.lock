@@ -3682,6 +3682,7 @@ name = "obsidian-vault"
 version = "0.0.0"
 dependencies = [
  "ciborium",
+ "data-encoding",
  "obsidian-account",
  "obsidian-crypto",
  "obsidian-generator",

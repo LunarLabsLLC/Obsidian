@@ -706,6 +706,84 @@ fn password_stdin_reads_the_same_lines_with_and_without_the_agent() {
 }
 
 #[test]
+fn notes_and_custom_values_come_from_stdin_with_and_without_the_agent() {
+    const PIN: &str = "canary-pin-6c2d";
+    const NOTE: &str = "canary-note-1\n\ncanary-note-3";
+    let home = Home::new();
+    home.init();
+    for agent in [false, true] {
+        if agent {
+            home.with_password(&["unlock", "--timeout", "60"], "");
+        }
+        let added = home.json(
+            &[
+                "--password-stdin",
+                "item",
+                "add",
+                "--title",
+                TITLE,
+                "--note",
+                "--field",
+                "pin",
+                "--field",
+                "since:date=2026-12-01",
+                "--field",
+                "branch:text",
+                "--password",
+            ],
+            &format!("{PASSWORD}\n{ITEM_PASSWORD}\n{PIN}\nHarbour Street\n{NOTE}\n"),
+        );
+        let id = added["id"].as_str().unwrap();
+        let shown = home.json(
+            &["--password-stdin", "item", "get", id, "--reveal"],
+            &format!("{PASSWORD}\n"),
+        );
+        let fields: Vec<_> = shown["fields"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|field| {
+                (
+                    field["name"].as_str().unwrap(),
+                    field["value"].as_str().unwrap(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            fields,
+            [
+                ("password", ITEM_PASSWORD),
+                ("note", NOTE),
+                ("pin", PIN),
+                ("since", "2026-12-01"),
+                ("branch", "Harbour Street"),
+            ],
+            "agent {agent}"
+        );
+    }
+}
+
+#[test]
+fn stdin_values_that_would_be_cut_or_empty_are_refused() {
+    let home = Home::new();
+    home.init();
+    let refused = |fields: &[&str], stdin: &str| {
+        let mut args = vec!["--password-stdin", "item", "add", "--title", TITLE];
+        args.extend(fields);
+        let output = home.run(&args, &format!("{PASSWORD}\n{stdin}"));
+        assert!(!output.status.success(), "{fields:?}");
+        String::from_utf8(output.stderr).unwrap()
+    };
+    let two = refused(&["--field", "memo:multiline", "--note"], "one\ntwo\n");
+    assert!(two.contains("one note or multiline field"), "{two}");
+    let empty = refused(&["--field", "pin"], "\n");
+    assert!(empty.contains("no value given for pin"), "{empty}");
+    let unknown = refused(&["--field", "pin:secret"], "value\n");
+    assert!(unknown.contains("--field takes NAME"), "{unknown}");
+    assert!(home.with_password(&["--json", "item", "list"], "").trim() == "[]");
+}
+
+#[test]
 fn an_idle_agent_locks_itself() {
     let home = Home::new();
     home.init();

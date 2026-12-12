@@ -194,12 +194,11 @@ fn resolved(cli: &Cli, references: &[String]) -> Result<SecretJson, CliError> {
     let paths = Paths::from_env()?;
     crate::initialised(&paths)?;
     if let Some(stream) = client::connect(&paths) {
-        let mut argv = vec![
-            "obsidian".to_owned(),
-            "--json".to_owned(),
-            "__resolve".to_owned(),
-        ];
-        argv.extend(references.iter().cloned());
+        let argv = ["obsidian", "--json", "__resolve"]
+            .into_iter()
+            .chain(references.iter().map(String::as_str))
+            .map(|word| Zeroizing::new(word.to_owned()))
+            .collect();
         let response = client::call(
             stream,
             &Request {

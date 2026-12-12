@@ -70,6 +70,7 @@ const STEP_MS = 20000;
 const LAYOUT_MS = 15000;
 const OPEN_MS = 60000;
 const READ_MS = 5000;
+const WAIT_MS = 10000;
 
 export function bounded<T>(work: Promise<T>, what: string, ms = STEP_MS): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -87,6 +88,25 @@ async function reached<T, U extends T>(read: () => Promise<T>, ok: (value: T) =>
     if (Date.now() >= deadline) throw new Error(`${what()} within ${ms} ms`);
     await sleep(100);
   }
+}
+
+export async function until<T>(read: () => Promise<T>, ok: (value: T) => boolean, timeout = WAIT_MS): Promise<T> {
+  const deadline = Date.now() + timeout;
+  let value = await read();
+  while (!ok(value) && Date.now() < deadline) {
+    await sleep(100);
+    value = await read();
+  }
+  return value;
+}
+
+export function filled<T extends { p: string }>(read: () => Promise<T>): Promise<T> {
+  return reached(
+    read,
+    (value): value is T => value.p !== "",
+    WAIT_MS,
+    () => "nothing was filled",
+  );
 }
 
 async function laidOut(frame: AnyFrame, selector: string): Promise<void> {
