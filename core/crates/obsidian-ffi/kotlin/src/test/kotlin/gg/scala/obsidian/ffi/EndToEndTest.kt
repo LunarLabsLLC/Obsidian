@@ -175,6 +175,28 @@ class EndToEndTest {
     }
 
     @Test
+    fun deviceUnlockIsRemovedOverTheBinding() {
+        val store = ObsidianStore(directory.resolve("removal.sqlite").toString())
+        val key = DeviceKey.Wrapping(SoftwareDeviceKey())
+        val password = { Credential.Password("correct horse battery".toByteArray()) }
+        store.create(
+            NewProtection.Password("correct horse battery".toByteArray(), PasswordProfile.CONSTRAINED),
+        )
+        store.enrolDevice(key, password(), null)
+        assertFailsWith<ObsidianException.WrongCredential> {
+            store.removeDevice(Credential.Password("wrong horse battery".toByteArray()), null)
+        }
+        assertTrue(store.unlockMethods().deviceKey)
+        store.removeDevice(password(), null)
+        assertFalse(store.unlockMethods().deviceKey)
+        assertEquals(null, store.deviceProtection())
+        store.lock()
+        assertFailsWith<ObsidianException> { store.unlock(Credential.Device(key)) }
+        store.unlock(password())
+        store.close()
+    }
+
+    @Test
     fun loginsAreSavedListedAndRevealedOverTheBinding() {
         val store = ObsidianStore(directory.resolve("items.sqlite").toString())
         store.create(NewProtection.Device(DeviceKey.Wrapping(SoftwareDeviceKey())))

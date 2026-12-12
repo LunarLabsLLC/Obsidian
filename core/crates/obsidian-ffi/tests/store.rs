@@ -2901,6 +2901,211 @@ fn an_interrupted_linked_revocation_reports_what_changed_and_resumes() {
         .unwrap();
 }
 
+fn recovery_credential(recovery_key: &str) -> Credential {
+    Credential::RecoveryKey {
+        recovery_key: recovery_key.as_bytes().to_vec().into(),
+    }
+}
+
+#[test]
+fn a_lost_device_key_is_removed_before_a_forgotten_password_is_replaced() {
+    let directory = TempDir::new();
+    let store = directory.store("vault.sqlite");
+    let key = TestKey::new(Ok(ProtectionLevel::Tee));
+    let recovery_key = create(&store, master_protection()).grouped();
+    store
+        .enrol_device(wrapping(&key), Some(password_credential()), None)
+        .unwrap();
+    assert_eq!(
+        store.remove_device(device(&key), None).err(),
+        Some(ObsidianError::CredentialTooWeak)
+    );
+    assert_eq!(
+        store.device_protection().unwrap(),
+        Some(ProtectionLevel::Tee)
+    );
+    store.lock();
+    key.refuse_with(Some(DeviceKeyError::Invalidated));
+    store.unlock(recovery_credential(&recovery_key)).unwrap();
+    let forgotten = || {
+        store.set_master_password(
+            recovery_credential(&recovery_key),
+            b"another long master password".to_vec().into(),
+            PasswordProfile::Constrained,
+            false,
+            None,
+            None,
+            None,
+        )
+    };
+    assert_eq!(forgotten().err(), Some(ObsidianError::CredentialTooWeak));
+    store
+        .remove_device(recovery_credential(&recovery_key), None)
+        .unwrap();
+    assert!(!store.unlock_methods().unwrap().device_key);
+    assert_eq!(store.device_protection().unwrap(), None);
+    forgotten().unwrap();
+    store.lock();
+    assert_eq!(
+        store.unlock(password_credential()).err(),
+        Some(ObsidianError::WrongCredential)
+    );
+    store.unlock(recovery_credential(&recovery_key)).unwrap();
+    store.lock();
+    store
+        .unlock(Credential::Password {
+            password: b"another long master password".to_vec().into(),
+        })
+        .unwrap();
+    store.create_vault("Work".to_owned(), None).unwrap();
+
+    let device_only = directory.store("device.sqlite");
+    let key = TestKey::new(Ok(ProtectionLevel::Tee));
+    let recovery_key = create(&device_only, new_device(&key)).grouped();
+    assert_eq!(
+        device_only
+            .remove_device(recovery_credential(&recovery_key), None)
+            .err(),
+        Some(ObsidianError::NoMasterPassword)
+    );
+}
+
+#[test]
+fn a_linked_store_removes_device_unlock_over_sync_and_survives_a_lost_reply() {
+    let directory = TempDir::new();
+    let relay = Relay::new();
+    let key = TestKey::new(Ok(ProtectionLevel::Tee));
+    let (store, recovery_key) = linked_store(&directory, &relay, master_protection());
+    let enrol = || {
+        store.enrol_device(
+            wrapping(&key),
+            Some(password_credential()),
+            Some(relay.transport()),
+        )
+    };
+    let device_id = || {
+        obsidian_vault::VaultStore::unlock(
+            &directory.0.join("linked.sqlite"),
+            obsidian_vault::Unlock::Password(MASTER_PASSWORD),
+        )
+        .unwrap()
+        .device_id()
+    };
+    enrol().unwrap();
+    let sealed = device_id();
+    assert_eq!(
+        store
+            .remove_device(
+                Credential::Password {
+                    password: b"wrong horse battery".to_vec().into(),
+                },
+                Some(relay.transport()),
+            )
+            .err(),
+        Some(ObsidianError::WrongCredential)
+    );
+    assert_eq!(
+        store.remove_device(password_credential(), None).err(),
+        Some(ObsidianError::SyncRequired)
+    );
+    relay.fail(Fault::After, "/v1/registry");
+    assert_eq!(
+        store
+            .remove_device(password_credential(), Some(relay.transport()))
+            .err(),
+        Some(ObsidianError::SyncTransport)
+    );
+    assert!(store.unlock_methods().unwrap().device_key);
+    store.lock();
+    store.unlock(device(&key)).unwrap();
+    store.lock();
+    store.unlock(password_credential()).unwrap();
+    store
+        .remove_device(password_credential(), Some(relay.transport()))
+        .unwrap();
+    assert!(!store.unlock_methods().unwrap().device_key);
+    assert!(!relay.registry().is_active(sealed));
+    assert!(relay.registry().is_active(device_id()));
+    store.sync_now(relay.transport()).unwrap();
+
+    enrol().unwrap();
+    let kept = device_id();
+    store
+        .remove_device(recovery_credential(&recovery_key), None)
+        .unwrap();
+    assert!(!store.unlock_methods().unwrap().device_key);
+    assert_eq!(store.device_protection().unwrap(), None);
+    assert_eq!(device_id(), kept);
+    store.sync_now(relay.transport()).unwrap();
+
+    enrol().unwrap();
+    store.lock();
+    store.unlock(recovery_credential(&recovery_key)).unwrap();
+    assert_eq!(
+        store
+            .remove_device(recovery_credential(&recovery_key), Some(relay.transport()))
+            .err(),
+        Some(ObsidianError::NotEnrolled)
+    );
+    assert!(store.unlock_methods().unwrap().device_key);
+}
+
+#[test]
+fn device_unlock_stays_until_an_unfinished_linked_rotation_is_resumed() {
+    let directory = TempDir::new();
+    let relay = Relay::new();
+    let key = TestKey::new(Ok(ProtectionLevel::Tee));
+    let (store, _) = linked_store(&directory, &relay, master_protection());
+    let (_, _, revoked_id) = paired_store(
+        &directory,
+        &relay,
+        &store,
+        password_credential(),
+        "revoked.sqlite",
+    );
+    store
+        .enrol_device(
+            wrapping(&key),
+            Some(password_credential()),
+            Some(relay.transport()),
+        )
+        .unwrap();
+    relay.fail(Fault::Before, "/v1/epochs");
+    assert_eq!(
+        store
+            .revoke_device(
+                revoked_id,
+                password_credential(),
+                Some(wrapping(&key)),
+                Some(master_password()),
+                None,
+                Some(relay.transport()),
+            )
+            .err(),
+        Some(ObsidianError::SyncTransport)
+    );
+    assert_eq!(
+        store
+            .remove_device(password_credential(), Some(relay.transport()))
+            .err(),
+        Some(ObsidianError::RotationRequired)
+    );
+    assert!(store.unlock_methods().unwrap().device_key);
+    store
+        .resume_rotation(
+            Some(wrapping(&key)),
+            Some(master_password()),
+            None,
+            Some(relay.transport()),
+        )
+        .unwrap();
+    store.sync_now(relay.transport()).unwrap();
+    store
+        .remove_device(password_credential(), Some(relay.transport()))
+        .unwrap();
+    assert!(!store.unlock_methods().unwrap().device_key);
+}
+
 #[test]
 fn a_device_key_store_cannot_confirm_a_revocation_key_without_a_master_password() {
     let directory = TempDir::new();

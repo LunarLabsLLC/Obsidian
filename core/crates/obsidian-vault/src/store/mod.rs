@@ -120,6 +120,7 @@ pub enum Protection<'a> {
     Account(AccountCredential<'a>, Argon2Profile),
 }
 
+#[derive(Clone, Copy)]
 pub enum Unlock<'a> {
     Device(&'a dyn DeviceWrappingKey),
     RecoveryKey(&'a RecoveryKey),
@@ -1213,6 +1214,39 @@ impl VaultStore {
             self.enrolment_until = allowance;
         }
         enrolment
+    }
+
+    pub fn remove_device_key(&mut self, credential: Unlock<'_>) -> Result<(), VaultError> {
+        if matches!(credential, Unlock::Device(_)) {
+            return Err(VaultError::CredentialRequired);
+        }
+        if !self.has_master_password()? && !self.is_account_store()? {
+            return Err(VaultError::NoMasterPassword);
+        }
+        let opened = self.reauthenticated(credential)?;
+        if db::slot(&self.connection, DEVICE_SLOT)?.is_none() {
+            return Ok(());
+        }
+        let enrolled = !self.needs_device_enrolment();
+        let Some(identity_key) = &opened.password_identity else {
+            if enrolled && db::slot(&self.connection, PASSWORD_IDENTITY_SLOT)?.is_none() {
+                return Err(VaultError::NoMasterPassword);
+            }
+            return self.apply(vec![Change::DeleteSlot(DEVICE_SLOT)]);
+        };
+        if let Some(name) = opened.carried {
+            self.reseal_carried(name, &credential)?;
+        }
+        let seals = Seals {
+            device: None,
+            password: Some(identity_key),
+        };
+        self.reseal(
+            seals,
+            Via::PasswordCredential,
+            enrolled,
+            vec![Change::DeleteSlot(DEVICE_SLOT)],
+        )
     }
 
     pub fn identity_needs_sync(&self, rotate: bool) -> Result<bool, VaultError> {
@@ -5616,6 +5650,39 @@ mod tests {
         assert_eq!(opened.account.generation, owed);
         assert_eq!(anchor.only().generation, owed);
         assert!(opened.anchor_warning().is_none());
+    }
+
+    #[test]
+    fn a_device_slot_removal_stopped_before_its_commit_leaves_every_unlock_method() {
+        let fixture = fixture();
+        let anchor = MemoryAnchor::new();
+        let device_key = FixedKey::fixed();
+        let mut store =
+            VaultStore::create_anchored(&fixture.path, password(), anchor.clone()).unwrap();
+        let recovery_key = store.create_recovery_key().unwrap();
+        store
+            .set_device_key(&device_key, Some(password_unlock()))
+            .unwrap();
+        let device = store.device_id();
+        let credentials = [password_unlock(), Unlock::RecoveryKey(&recovery_key)];
+        anchor.fail_writes(true);
+        for credential in credentials {
+            assert_eq!(
+                store.remove_device_key(credential).err(),
+                Some(VaultError::Storage)
+            );
+            assert_eq!(store.device_id(), device);
+        }
+        drop(store);
+        anchor.fail_writes(false);
+        for unlock in credentials.into_iter().chain([Unlock::Device(&device_key)]) {
+            VaultStore::unlock_anchored(&fixture.path, unlock, anchor.clone()).unwrap();
+        }
+        let mut store =
+            VaultStore::unlock_anchored(&fixture.path, Unlock::Device(&device_key), anchor)
+                .unwrap();
+        assert_eq!(store.device_id(), device);
+        store.remove_device_key(password_unlock()).unwrap();
     }
 
     #[test]
