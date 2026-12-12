@@ -36,31 +36,22 @@ cleanup() {
 trap cleanup EXIT
 { tail --pid=$$ -f /dev/null && cleanup; } </dev/null >/dev/null 2>&1 &
 
+trusted=
+case "$SHIPYARD_EVENT ${SHIPYARD_GIT_REF:?}" in
+  "push refs/heads/main" | "schedule refs/heads/main") trusted=1 ;;
+esac
+if [ -n "$trusted" ]; then
+  scope=main
+elif [ "$SHIPYARD_EVENT" = pull_request ]; then
+  scope="pr-${SHIPYARD_PR_NUMBER:?}"
+else
+  scope="$id"
+fi
+
 args=(-i --init --name "$id" "${labels[@]}" --env-file "$here/../versions" --cpu-shares "${CONTAINER_WEIGHT:-1024}"
-  -e CI -e SHIPYARD_EVENT -e SHIPYARD_GIT_REF -e SHIPYARD_GIT_SHA -e SHIPYARD_PR_BASE_SHA -e SHIPYARD_PR_TITLE -e "CI_ID=$id" -e "CI_LABELS=obsidian-ci.id=$id $extra_label")
+  -e CI -e SHIPYARD_EVENT -e SHIPYARD_GIT_REF -e SHIPYARD_GIT_SHA -e SHIPYARD_PR_BASE_SHA -e SHIPYARD_PR_TITLE -e "CI_ID=$id" -e "CI_LABELS=obsidian-ci.id=$id $extra_label" -e "CI_CACHE_SCOPE=$scope")
 for var in ${CONTAINER_ENV:-}; do
   args+=(-e "$var")
-done
-caches="${CONTAINER_CACHES:-} wasm:/var/cache/obsidian-wasm"
-echo "caches:$caches"
-for cache in downloads:/var/cache/obsidian-ci $caches; do
-  volume="obsidian-ci-${SHIPYARD_JOB_NAME:?}-${cache%%:*}"
-  [ "${cache%%:*}" = downloads ] && volume=obsidian-ci-downloads
-  if [ "${cache%%:*}" = wasm ]; then
-    if [ "$SHIPYARD_EVENT" = push ]; then
-      volume="$volume-push"
-    else
-      volume="$volume-$(printf '%s' "${SHIPYARD_GIT_REF:?}" | tr -c 'A-Za-z0-9_.-' '-')"
-    fi
-  fi
-  docker volume create --label "$extra_label" "$volume" >/dev/null
-  if [ "${cache%%:*}" = target ]; then
-    seed=$volume
-    volume="$id-target"
-    docker volume create "${labels[@]}" "$volume" >/dev/null
-    docker run --rm "${labels[@]}" -v "$seed:/seed:ro" -v "$volume:/target" --entrypoint flock "$image" -s /seed cp -a /seed/. /target/
-  fi
-  args+=(-v "$volume:${cache#*:}")
 done
 if [ "${CONTAINER_DOCKER:-}" = 1 ]; then
   args+=(-v /var/run/docker.sock:/var/run/docker.sock)
@@ -118,12 +109,66 @@ if [ -n "${CONTAINER_SLOT:-}" ]; then
   fi
 fi
 
+seeds="${OBSIDIAN_CI_SEEDS:-obsidian-ci-seeds}"
+layers="$id-layers"
+declare -A paths=() used=()
+for cache in downloads:/var/cache/obsidian-ci ${CONTAINER_CACHES:-} wasm:/var/cache/obsidian-wasm; do
+  paths[${cache%%:*}]=${cache#*:}
+done
+seed_key() {
+  echo "obsidian-ci-${SHIPYARD_JOB_NAME:?}-$1"
+}
+volume_path() {
+  docker volume inspect -f '{{.Mountpoint}}' "$1" 2>/dev/null
+}
+docker volume create --label "$extra_label" "$seeds" >/dev/null
+docker volume create "${labels[@]}" "$layers" >/dev/null
+heads=$(docker run --rm "${labels[@]}" -v "$seeds:/seeds:ro" -v "$layers:/layers" --entrypoint sh "$image" -euc '
+  key=$1
+  shift
+  for name; do
+    mkdir -p "/layers/$name/empty" "/layers/$name/upper" "/layers/$name/work"
+    echo "$name $(cat "/seeds/$key$name" 2>/dev/null || echo none)"
+  done' sh "$(seed_key "")" "${!paths[@]}")
+layers_path=$(volume_path "$layers")
+while read -r name seed; do
+  if lower=$(volume_path "$seed"); then
+    echo "cache $name: $seed"
+    used[$name]=$seed
+    args+=(-v "$seed:/run/obsidian-seeds/$name:ro")
+  else
+    echo "cache $name: cold"
+    lower="$layers_path/$name/empty"
+  fi
+  docker volume create "${labels[@]}" --opt type=overlay --opt device=overlay \
+    --opt "o=lowerdir=$lower,upperdir=$layers_path/$name/upper,workdir=$layers_path/$name/work,metacopy=on" "$id-$name" >/dev/null
+  args+=(-v "$id-$name:${paths[$name]}")
+done <<<"$heads"
+
+refresh() {
+  local name key next
+  for name in $(docker run --rm "${labels[@]}" -v "$layers:/layers:ro" --entrypoint sh "$image" -c 'cd /layers && for name in *; do [ -z "$(ls -A "$name/upper")" ] || echo "$name"; done'); do
+    key=$(seed_key "$name")
+    next="$key-$(date -u +%Y%m%d%H%M%S)-$$"
+    docker volume create --label "$extra_label" --label "obsidian-ci.seed=$key" "$next" >/dev/null
+    if docker run --rm "${labels[@]}" -v "$id-$name:/from:ro" -v "$next:/to" -v "$seeds:/seeds" --entrypoint sh "$image" -euc '
+      cp -a /from/. /to/
+      echo "$2" > "/seeds/$1.next"
+      mv "/seeds/$1.next" "/seeds/$1"' sh "$key" "$next"; then
+      echo "cache $name: refreshed as $next"
+      docker volume ls -q --filter "label=obsidian-ci.seed=$key" | grep -vxF -e "$next" -e "${used[$name]:-$next}" | xargs -r docker volume rm >/dev/null 2>&1 || true
+    else
+      docker volume rm "$next" >/dev/null
+      echo "cache $name: not refreshed" >&2
+    fi
+  done
+}
+
 status=0
 tar -C "${SHIPYARD_WORKSPACE:?}" -cf - . | timeout "${CONTAINER_TIMEOUT:-30m}" docker run "${args[@]}" \
   -w /w --entrypoint sh "$image" -c 'tar --no-same-owner -xf - -C /w && exec bash -euo pipefail "$1"' sh "$script" || status=$?
-if [ "$status" = 0 ] && [ "$SHIPYARD_EVENT" = push ] && [ -n "${seed:-}" ]; then
-  docker run --rm "${labels[@]}" -v "$seed:/seed" -v "$id-target:/target:ro" --entrypoint flock "$image" -x /seed \
-    sh -c 'find /seed -mindepth 1 -delete && cp -a /target/. /seed/' || echo "target cache not refreshed" >&2
+if [ "$status" = 0 ] && [ -n "$trusted" ]; then
+  refresh || echo "caches not refreshed" >&2
 fi
 for output in ${CONTAINER_OUTPUTS:-}; do
   docker cp "$id:/w/$output" "$SHIPYARD_WORKSPACE/$output" || [ "$status" != 0 ] || status=1
