@@ -5,11 +5,13 @@ use std::os::unix::fs::PermissionsExt;
 use std::sync::Arc;
 use std::time::Duration;
 
-use axum::http::{Method, StatusCode};
+use axum::body::{Body, Bytes};
+use axum::http::{Method, Request, StatusCode};
 use common::{
     Account, CLIENT_IP, TestServer, config, enrol, enrolment_request, log_in, now_secs, proof,
     sign_up, sign_up_as, sign_up_with_email, sqlite_server, sqlite_url, start,
 };
+use http_body_util::{BodyExt, Empty};
 use obsidian_account::{
     AccountId, CredentialChange, CredentialSetup, DeviceKind, LoginClient, RegistrationClient,
     RootKeySlot,
@@ -23,13 +25,16 @@ use obsidian_server::api::wire::{
     RegisterStartRequest,
 };
 use obsidian_server::audit::verify_chain;
+use obsidian_server::auth::proof::{ProofRejected, accept_once};
 use obsidian_server::state::{
     LOGIN_ATTEMPTS_PER_MINUTE, LOGIN_STARTS_PER_SOURCE_PER_MINUTE, PENDING_CAPACITY,
     PENDING_ENROLMENTS_PER_ACCOUNT, PENDING_LOGINS_PER_ADDRESS, PENDING_SIGNUPS_PER_ADDRESS,
     PENDING_SIGNUPS_PER_NETWORK, REPLAYS_PER_DEVICE, SIGNUPS_PER_MINUTE,
 };
-use obsidian_sync::HttpMethod;
+use obsidian_server::store::pending::delete_expired_proofs;
+use obsidian_sync::{HttpMethod, PROOF_CLOCK_WINDOW_SECS, RequestProof};
 use serde_bytes::{ByteArray, ByteBuf};
+use tower::ServiceExt;
 
 async fn list_devices(server: &TestServer, header: &str) -> common::Reply {
     server
@@ -1094,6 +1099,47 @@ async fn one_device_cannot_fill_the_replay_cache_for_others() {
         list_devices(&server, &header).await.status,
         StatusCode::UNAUTHORIZED
     );
+}
+
+#[tokio::test]
+async fn a_replay_that_holds_its_body_back_until_the_record_expires_is_refused() {
+    let server = sqlite_server().await;
+    let (account, key, device) = enrolled_device(&server).await;
+    let header = devices_proof(&account, &key, device);
+    assert_eq!(list_devices(&server, &header).await.status, StatusCode::OK);
+
+    let replay = (
+        account.id.0,
+        device,
+        *RequestProof::from_header(&header).unwrap().jti(),
+    );
+    let state = server.state.clone();
+    let held_back = Empty::<Bytes>::new().with_trailers(async move {
+        assert_eq!(state.replays.take(&replay), Some(()));
+        assert_eq!(delete_expired_proofs(&state.db, u64::MAX).await.unwrap(), 1);
+        None
+    });
+    let request = Request::get("/v1/devices")
+        .header("x-forwarded-for", CLIENT_IP)
+        .header("obsidian-proof", header)
+        .body(Body::new(held_back))
+        .unwrap();
+    let replayed = server.app.clone().oneshot(request).await.unwrap();
+    assert_eq!(replayed.status(), StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn a_proof_that_expired_before_it_was_recorded_is_refused() {
+    let server = sqlite_server().await;
+    let accept = async |iat: u64| {
+        let replay = ([1; 16], [2; 16], random_bytes().unwrap());
+        accept_once(&server.state, replay, iat, CLIENT_IP.parse().unwrap()).await
+    };
+    assert!(accept(now_secs()).await.is_ok());
+    assert!(matches!(
+        accept(now_secs() - PROOF_CLOCK_WINDOW_SECS - 1).await,
+        Err(ProofRejected::Unauthorized)
+    ));
 }
 
 #[tokio::test]
