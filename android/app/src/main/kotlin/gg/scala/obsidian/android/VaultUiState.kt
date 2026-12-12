@@ -3,6 +3,7 @@ package gg.scala.obsidian.android
 import gg.scala.obsidian.ffi.ItemSummary
 import gg.scala.obsidian.ffi.ItemView
 import gg.scala.obsidian.ffi.PasswordStrength
+import gg.scala.obsidian.ffi.ProtectionLevel
 
 enum class Field {
     PASSWORD,
@@ -17,6 +18,8 @@ enum class Route {
     UNLOCK,
     LIST,
     EDIT,
+    SETTINGS,
+    DEVICE_UNLOCK,
 }
 
 /**
@@ -53,7 +56,9 @@ data class VaultUiState(
     val recoveryKey: String = "",
     val biometricOffered: Boolean = false,
     val biometricStrong: Boolean = false,
-    val protection: String? = null,
+    val screenLockReady: Boolean = false,
+    val deviceUnlock: Boolean = false,
+    val protection: ProtectionLevel? = null,
     val query: String = "",
     val items: List<ItemSummary> = emptyList(),
     val detail: ItemView? = null,

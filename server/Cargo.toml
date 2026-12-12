@@ -9,6 +9,9 @@ publish.workspace = true
 aws-sdk-s3 = { version = "1.159.0", default-features = false, features = ["rt-tokio", "default-https-client", "behavior-version-latest"], optional = true }
 axum = "0.8.9"
 data-encoding = "2.11.1"
+http-body = "1.1.0"
+hyper = { version = "1.13.0", features = ["http1", "server"] }
+hyper-util = { version = "0.1.21", features = ["server-graceful", "service", "tokio"] }
 lettre = { version = "0.11.26", default-features = false, features = ["smtp-transport", "builder", "tokio1", "tokio1-rustls", "ring", "webpki-roots"] }
 obsidian-account = { version = "0.0.0", path = "../core/crates/obsidian-account" }
 obsidian-crypto = { version = "0.0.0", path = "../core/crates/obsidian-crypto" }
@@ -20,6 +23,7 @@ serde_bytes = "0.11.19"
 sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "any", "sqlite", "postgres", "migrate", "macros"] }
 thiserror = "2.0.21"
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "net", "signal", "sync", "time"] }
+tower = "0.5.3"
 tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", features = ["json", "env-filter"] }
 zeroize = "1.9.2"
@@ -35,4 +39,4 @@ http-body-util = "0.1.5"
 obsidian-server = { path = ".", features = ["s3"] }
 obsidian-model = { version = "0.0.0", path = "../core/crates/obsidian-model" }
 obsidian-otp = { version = "0.0.0", path = "../core/crates/obsidian-otp" }
-tower = "0.5.3"
+tokio = { version = "1.54.1", features = ["test-util"] }

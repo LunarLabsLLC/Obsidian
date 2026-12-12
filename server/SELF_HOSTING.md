@@ -91,7 +91,7 @@ The `tls` profile adds Caddy, which gets and renews a certificate for your domai
 
 `OBSIDIAN_TRUSTED_PROXIES` names the address Caddy has on the Compose network (fixed in `compose.yaml`), so the server takes the client address from Caddy's `X-Forwarded-For` header for rate limits. Leave it at `none` when no proxy sits in front. Settle on the final `OBSIDIAN_PUBLIC_URL` before you link the devices you keep.
 
-To use a reverse proxy you already run instead, leave `COMPOSE_PROFILES` empty, forward your HTTPS site to `127.0.0.1:${OBSIDIAN_PORT}` and set `OBSIDIAN_TRUSTED_PROXIES` to the address the proxy connects from.
+To use a reverse proxy you already run instead, leave `COMPOSE_PROFILES` empty, forward your HTTPS site to `127.0.0.1:${OBSIDIAN_PORT}` and set `OBSIDIAN_TRUSTED_PROXIES` to the address the proxy connects from. If the proxy keeps idle connections to the server open, set it to close them after less than 30 seconds, because the server closes them then.
 
 Put volumetric flood protection at the reverse proxy: the server's own limits are per source and per account, so one client cannot crowd the others out, but they do not absorb a large distributed flood.
 

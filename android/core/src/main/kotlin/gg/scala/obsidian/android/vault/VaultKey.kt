@@ -28,6 +28,13 @@ class VaultKey(private val alias: String) : WrappingKey {
 
     fun exists(): Boolean = keyStore.containsAlias(alias)
 
+    fun usable(): Boolean = try {
+        translate { Cipher.getInstance(TRANSFORMATION).init(Cipher.ENCRYPT_MODE, secret()) }
+        true
+    } catch (refused: DeviceKeyException) {
+        refused !is DeviceKeyException.Invalidated
+    }
+
     fun discard() {
         if (keyStore.containsAlias(alias)) keyStore.deleteEntry(alias)
     }

@@ -47,6 +47,8 @@ object Radius {
 object Sizes {
     val bar: Dp = 52.dp
     val touchTarget: Dp = 48.dp
+    val switchWidth: Dp = 40.dp
+    val switchHeight: Dp = 24.dp
     val row: Dp = 60.dp
     val fieldRow: Dp = 60.dp
     val fieldRowWide: Dp = 64.dp

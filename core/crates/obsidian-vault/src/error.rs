@@ -64,6 +64,8 @@ pub enum VaultError {
     PreviewOutdated,
     #[error("the security checks could not run")]
     Security,
+    #[error("no master password keeps this device enrolled; set one first")]
+    NoMasterPassword,
     #[error("this action needs a verified credential")]
     CredentialRequired,
     #[error(

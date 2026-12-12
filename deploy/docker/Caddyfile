@@ -1,3 +1,7 @@
 {$OBSIDIAN_DOMAIN} {
-	reverse_proxy obsidian:8080
+	reverse_proxy obsidian:8080 {
+		transport http {
+			keepalive 20s
+		}
+	}
 }

@@ -4,6 +4,7 @@ fun inertActions(biometricUnlock: () -> Unit = {}) = VaultActions(
     password = {},
     repeat = {},
     toggleReveal = {},
+    deviceUnlock = {},
     createVault = {},
     copyRecoveryKey = {},
     recoveryKeySaved = {},
@@ -21,5 +22,10 @@ fun inertActions(biometricUnlock: () -> Unit = {}) = VaultActions(
     copy = { _, _ -> },
     clearCopied = {},
     clearNotice = {},
+    openSettings = {},
+    closeSettings = {},
+    askToTurnOnDeviceUnlock = {},
+    leaveDeviceUnlock = {},
+    turnOnDeviceUnlock = {},
     lock = {},
 )

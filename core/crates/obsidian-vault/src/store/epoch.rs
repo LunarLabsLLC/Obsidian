@@ -1148,6 +1148,15 @@ impl VaultStore {
         })
     }
 
+    pub(super) fn carried_password_lost(&self) -> Result<bool, VaultError> {
+        if !self.password_carried()? {
+            return Ok(false);
+        }
+        let entries = db::registry(&self.connection)?;
+        let (_, _, sealed) = last_epoch_entry(&entries)?;
+        Ok(!sealed.contains_key(&self.device))
+    }
+
     pub(super) fn reseal_carried(
         &mut self,
         name: &'static str,
@@ -1399,7 +1408,7 @@ mod carried_tests {
         key: &FixedKey,
         secret_key: Option<&obsidian_account::SecretKey>,
         keep_identity: bool,
-    ) {
+    ) -> RecoveryKey {
         let account = secret_key.map(account_credential);
         let (protection, password, name) = match account {
             Some(credential) => (
@@ -1414,6 +1423,8 @@ mod carried_tests {
             ),
         };
         let mut store = VaultStore::create(path, protection).unwrap();
+        let recovery_key = store.create_recovery_key().unwrap();
+        store.mark_recovery_key_displayed().unwrap();
         store.set_device_key(key, Some(typed(secret_key))).unwrap();
         let old = store.user_key.user_key_id();
         let slot = db::slot(&store.connection, name).unwrap().unwrap();
@@ -1423,7 +1434,7 @@ mod carried_tests {
             .unwrap();
         store
             .rotate_keys(Rotation {
-                recovery: RotationRecovery::None,
+                recovery: RotationRecovery::Entered(&recovery_key),
                 device_key: Some(key),
                 password: Some(password),
             })
@@ -1447,6 +1458,7 @@ mod carried_tests {
                 identity,
             ])
             .unwrap();
+        recovery_key
     }
 
     fn account_credential(secret_key: &obsidian_account::SecretKey) -> AccountCredential<'_> {
@@ -1536,6 +1548,31 @@ mod carried_tests {
         drop(store);
         assert!(VaultStore::unlock(&fixture.path, Unlock::Password(PASSWORD)).is_err());
         VaultStore::unlock(&fixture.path, Unlock::Password(replacement)).unwrap();
+    }
+
+    #[test]
+    fn the_recovery_key_never_removes_the_device_slot_of_a_locked_out_password() {
+        let fixture = fixture();
+        std::fs::create_dir_all(&fixture.directory).unwrap();
+        let (key, next) = (FixedKey::fixed(), other_key());
+        let recovery_key = left_behind(&fixture.path, &key, None, true);
+        let mut store = VaultStore::unlock(&fixture.path, Unlock::Device(&key)).unwrap();
+        assert_eq!(
+            store
+                .remove_device_key(&Unlock::RecoveryKey(&recovery_key))
+                .err(),
+            Some(VaultError::NoMasterPassword)
+        );
+        VaultStore::unlock(&fixture.path, Unlock::Device(&key)).unwrap();
+
+        store.set_device_key(&next, Some(typed(None))).unwrap();
+        store
+            .remove_device_key(&Unlock::RecoveryKey(&recovery_key))
+            .unwrap();
+        drop(store);
+        assert!(VaultStore::unlock(&fixture.path, Unlock::Device(&next)).is_err());
+        let store = VaultStore::unlock(&fixture.path, typed(None)).unwrap();
+        assert!(!store.needs_device_enrolment());
     }
 
     #[test]
