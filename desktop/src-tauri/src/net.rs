@@ -1,4 +1,4 @@
-use obsidian_cli::net::http::Http;
+use obsidian_cli::net::http::{Http, VaultLink};
 
 use crate::error::AppResult;
 
@@ -9,8 +9,8 @@ pub fn http(url: &str) -> AppResult<Http> {
     Ok(Http::named(url, USER_AGENT)?)
 }
 
-pub fn breach_http(url: &str, linked_server: Option<&str>) -> AppResult<Http> {
-    Ok(Http::breach(url, BREACH_USER_AGENT, linked_server)?)
+pub fn breach_http(url: &str, link: VaultLink<'_>) -> AppResult<Http> {
+    Ok(Http::breach(url, BREACH_USER_AGENT, link)?)
 }
 
 #[cfg(test)]
@@ -18,16 +18,48 @@ mod tests {
     use std::io::{BufRead, BufReader, Write};
     use std::net::TcpListener;
 
-    use obsidian_cli::net::http::Http;
+    use obsidian_cli::net::http::{Http, VaultLink};
+    use obsidian_crypto::Argon2Profile;
     use obsidian_security::PADDING_HEADER;
     use obsidian_sync::HttpMethod;
     use obsidian_sync::session::HttpRequest;
+    use obsidian_vault::{Protection, VaultStore};
 
     use super::{BREACH_USER_AGENT, USER_AGENT, breach_http, http};
     use crate::error::AppResult;
 
+    struct Unlinked {
+        dir: std::path::PathBuf,
+        store: VaultStore,
+    }
+
+    impl Drop for Unlinked {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    fn unlinked() -> Unlinked {
+        let dir = std::env::temp_dir().join(format!(
+            "obsidian-net-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = VaultStore::create(
+            &dir.join("vault.obsidian"),
+            Protection::Password(b"net-test-only-password-29", Argon2Profile::Constrained),
+        )
+        .unwrap();
+        Unlinked { dir, store }
+    }
+
     fn breach_here(url: &str) -> AppResult<Http> {
-        breach_http(url, None)
+        let vault = unlinked();
+        breach_http(url, VaultLink::of(&vault.store))
     }
 
     fn headers_seen(make: fn(&str) -> AppResult<Http>) -> Vec<(String, String)> {
@@ -111,11 +143,19 @@ mod tests {
     }
 
     #[test]
-    fn a_breach_source_on_this_computer_is_refused_unless_the_server_is_here_too() {
+    fn a_breach_client_for_an_unlinked_vault_reaches_a_source_on_this_computer() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        listener.set_nonblocking(true).unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
-        let refused = breach_http(&url, Some("https://vault.example"))
+        let serving = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut sink = [0; 1024];
+            let _ = std::io::Read::read(&mut stream, &mut sink);
+            stream
+                .write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 0\r\n\r\n")
+                .unwrap();
+        });
+        let vault = unlinked();
+        let answer = breach_http(&url, VaultLink::of(&vault.store))
             .unwrap()
             .exchange(HttpRequest {
                 method: HttpMethod::Get,
@@ -123,14 +163,8 @@ mod tests {
                 headers: Vec::new(),
                 body: Vec::new(),
             })
-            .unwrap_err();
-        assert!(
-            format!("{refused}").contains("resolves to an address on this computer"),
-            "{refused}"
-        );
-        assert_eq!(
-            listener.accept().unwrap_err().kind(),
-            std::io::ErrorKind::WouldBlock
-        );
+            .unwrap();
+        assert_eq!(answer.status, 200);
+        serving.join().unwrap();
     }
 }

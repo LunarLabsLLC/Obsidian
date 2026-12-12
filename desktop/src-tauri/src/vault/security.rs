@@ -1,4 +1,5 @@
 use obsidian_cli::error::CliError;
+use obsidian_cli::net::http::VaultLink;
 use obsidian_security::{HIBP_RANGE_SOURCE, PADDING_HEADER};
 use obsidian_sync::session::HttpRequest;
 use obsidian_sync::{BreachSource, HttpMethod, ServerInfo, breach_source_matches_server};
@@ -242,14 +243,13 @@ impl Session {
                 findings: Vec::new(),
             });
         };
-        let (requests, live, linked) = self.with(|open| {
+        let (requests, live, http) = self.with(|open| {
             Ok((
                 open.store.security_breach_requests(&source)?,
                 self.live(open),
-                open.store.linked_server().map(str::to_owned),
+                crate::net::breach_http(&source, VaultLink::of(&open.store))?,
             ))
         })?;
-        let http = crate::net::breach_http(&source, linked.as_deref())?;
         let mut answers = Vec::new();
         let mut finished = true;
         let mut refused = false;
