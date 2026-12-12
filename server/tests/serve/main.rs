@@ -1,0 +1,254 @@
+#[path = "../common/mod.rs"]
+mod common;
+
+use std::future::Future;
+use std::net::SocketAddr;
+use std::pin::Pin;
+use std::task::{Context, Poll, ready};
+use std::time::Duration;
+
+use axum::Router;
+use axum::body::{Body, Bytes, HttpBody, to_bytes};
+use axum::extract::ConnectInfo;
+use axum::http::{Request, StatusCode};
+use axum::middleware::from_fn;
+use axum::routing::{get, post};
+use common::{CLIENT_IP, enrol, log_in, proof, sign_up, sqlite_server};
+use http_body::Frame;
+use http_body_util::{BodyExt, Empty};
+use obsidian_crypto::SigningKey;
+use obsidian_server::api::wire::ErrorBody;
+use obsidian_server::serve::slow_body::{
+    IDLE_LIMIT, MIN_BYTES_PER_SEC, RATE_GRACE, refuse_slow_bodies,
+};
+use obsidian_server::serve::{HEADER_TIMEOUT, serve};
+use obsidian_sync::cbor::decode_canonical;
+use obsidian_sync::{HttpMethod, MAX_EPOCH_REQUEST_LEN};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::oneshot;
+use tokio::time::{Instant, Sleep, sleep, timeout};
+use tower::ServiceExt;
+
+const GIVE_UP: Duration = Duration::from_secs(3600);
+
+struct Trickle {
+    chunk: usize,
+    every: Duration,
+    left: usize,
+    next: Pin<Box<Sleep>>,
+}
+
+impl Trickle {
+    fn new(total: usize, chunk: usize, every: Duration) -> Self {
+        Self {
+            chunk,
+            every,
+            left: total,
+            next: Box::pin(sleep(every)),
+        }
+    }
+}
+
+impl HttpBody for Trickle {
+    type Data = Bytes;
+    type Error = std::convert::Infallible;
+
+    fn poll_frame(
+        mut self: Pin<&mut Self>,
+        context: &mut Context<'_>,
+    ) -> Poll<Option<Result<Frame<Bytes>, Self::Error>>> {
+        if self.left == 0 {
+            return Poll::Ready(None);
+        }
+        ready!(self.next.as_mut().poll(context));
+        let sent = self.chunk.min(self.left);
+        self.left -= sent;
+        let next = Instant::now() + self.every;
+        self.next.as_mut().reset(next);
+        Poll::Ready(Some(Ok(Frame::data(Bytes::from(vec![7; sent])))))
+    }
+}
+
+async fn upload(body: Trickle) -> (StatusCode, Duration) {
+    let app = Router::new()
+        .route(
+            "/",
+            post(async |body: Body| match to_bytes(body, usize::MAX).await {
+                Ok(_) => StatusCode::OK,
+                Err(_) => StatusCode::PAYLOAD_TOO_LARGE,
+            }),
+        )
+        .layer(from_fn(refuse_slow_bodies));
+    let began = Instant::now();
+    let request = Request::post("/").body(Body::new(body)).unwrap();
+    let status = app.oneshot(request).await.unwrap().status();
+    (status, began.elapsed())
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_body_that_stops_arriving_is_refused_after_the_idle_limit() {
+    let gap = IDLE_LIMIT + Duration::from_secs(1);
+    let (status, took) = upload(Trickle::new(2, 1, gap)).await;
+    assert_eq!(status, StatusCode::REQUEST_TIMEOUT);
+    assert!(took >= IDLE_LIMIT && took < gap, "{took:?}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_body_that_arrives_byte_by_byte_is_refused_after_the_grace_period() {
+    let (status, took) = upload(Trickle::new(1000, 1, Duration::from_secs(7))).await;
+    assert_eq!(status, StatusCode::REQUEST_TIMEOUT);
+    assert!(
+        took >= RATE_GRACE && took < RATE_GRACE + Duration::from_secs(1),
+        "{took:?}"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_body_at_half_the_minimum_rate_is_refused_after_twice_the_grace_period() {
+    let half = MIN_BYTES_PER_SEC as usize / 2;
+    let body = Trickle::new(MAX_EPOCH_REQUEST_LEN, half, Duration::from_secs(1));
+    let (status, took) = upload(body).await;
+    assert_eq!(status, StatusCode::REQUEST_TIMEOUT);
+    assert!(
+        took.abs_diff(RATE_GRACE * 2) <= Duration::from_secs(2),
+        "{took:?}"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_largest_body_finishes_at_the_minimum_rate() {
+    let rate = MIN_BYTES_PER_SEC as usize;
+    let body = Trickle::new(MAX_EPOCH_REQUEST_LEN, rate, Duration::from_secs(1));
+    let (status, took) = upload(body).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(took > Duration::from_secs(1000), "{took:?}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_upload_with_pauses_shorter_than_the_idle_limit_finishes() {
+    let pause = IDLE_LIMIT - Duration::from_secs(1);
+    let (status, _) = upload(Trickle::new(1 << 20, 1 << 19, pause)).await;
+    assert_eq!(status, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn every_route_that_reads_a_body_refuses_one_that_stalls() {
+    let server = sqlite_server().await;
+    let account = sign_up(&server, CLIENT_IP).await;
+    let session = log_in(&server, &account, CLIENT_IP).await;
+    let key = SigningKey::generate().unwrap();
+    let device = enrol(&server, &account, &session, &key).await;
+    let id = "01".repeat(16);
+    for (method, path, signed) in [
+        ("POST", "/v1/auth/opaque/register/start", None),
+        ("POST", "/v1/auth/opaque/register/finish", None),
+        ("POST", "/v1/auth/opaque/login/start", None),
+        ("POST", "/v1/auth/opaque/login/finish", None),
+        ("POST", "/v1/auth/opaque/change/start", None),
+        ("POST", "/v1/auth/opaque/change/finish", None),
+        ("POST", "/v1/auth/devices", None),
+        ("GET", &format!("/v1/mailboxes/{id}"), None),
+        ("POST", &format!("/v1/pairing/reveals/{id}"), None),
+        ("POST", "/v1/recovery/claims", None),
+        ("POST", &format!("/v1/recovery/claims/{id}/release"), None),
+        ("GET", "/v1/devices", Some(HttpMethod::Get)),
+        ("POST", "/v1/accounts", Some(HttpMethod::Post)),
+    ] {
+        let mut request = Request::builder()
+            .method(method)
+            .uri(path)
+            .header("x-forwarded-for", CLIENT_IP)
+            .header("content-type", "application/cbor");
+        if let Some(method) = signed {
+            let now = common::now_secs();
+            request = request.header(
+                "obsidian-proof",
+                proof(&key, account.id, device, method, path, b"", now),
+            );
+        }
+        let stalled = Empty::<Bytes>::new().with_trailers(async {
+            tokio::time::pause();
+            std::future::pending().await
+        });
+        let request = request.body(Body::new(stalled)).unwrap();
+        let response = timeout(GIVE_UP, server.app.clone().oneshot(request))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            response.status(),
+            StatusCode::REQUEST_TIMEOUT,
+            "{method} {path}"
+        );
+        let body = response.into_body().collect().await.unwrap().to_bytes();
+        let body: ErrorBody = decode_canonical(&body, body.len()).unwrap();
+        assert_eq!(body.error, "request-timeout");
+        tokio::time::resume();
+    }
+}
+
+async fn listen(router: Router) -> (SocketAddr, oneshot::Sender<()>, impl Future<Output = ()>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let (stop, stopped) = oneshot::channel();
+    let server = tokio::spawn(serve(listener, router, async {
+        stopped.await.unwrap();
+    }));
+    (address, stop, async { server.await.unwrap() })
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_connection_that_never_finishes_its_headers_is_closed() {
+    let (address, _stop, _server) = listen(Router::new().route("/", get(|| async {}))).await;
+    for sent in [
+        "",
+        "GET / HTTP/1.1\r\nhost:",
+        "GET / HTTP/1.1\r\nhost: x\r\n\r\n",
+    ] {
+        let mut client = TcpStream::connect(address).await.unwrap();
+        let began = Instant::now();
+        client.write_all(sent.as_bytes()).await.unwrap();
+        let mut answer = Vec::new();
+        timeout(GIVE_UP, client.read_to_end(&mut answer))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(began.elapsed() >= HEADER_TIMEOUT, "{sent:?}");
+        assert!(
+            began.elapsed() < HEADER_TIMEOUT + Duration::from_secs(1),
+            "{sent:?}"
+        );
+        assert_eq!(
+            answer.starts_with(b"HTTP/1.1 200"),
+            sent.ends_with("\r\n\r\n")
+        );
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_request_in_progress_is_answered_before_the_server_stops() {
+    let (entered, mut working) = tokio::sync::mpsc::channel(1);
+    let router = Router::new().route(
+        "/",
+        get(async move |ConnectInfo(peer): ConnectInfo<SocketAddr>| {
+            entered.send(()).await.unwrap();
+            sleep(Duration::from_secs(5)).await;
+            peer.to_string()
+        }),
+    );
+    let (address, stop, server) = listen(router).await;
+    let mut client = TcpStream::connect(address).await.unwrap();
+    client
+        .write_all(b"GET / HTTP/1.1\r\nhost: x\r\n\r\n")
+        .await
+        .unwrap();
+    working.recv().await.unwrap();
+    stop.send(()).unwrap();
+    let mut answer = String::new();
+    client.read_to_string(&mut answer).await.unwrap();
+    assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
+    assert!(answer.ends_with(&client.local_addr().unwrap().to_string()));
+    server.await;
+    assert!(TcpStream::connect(address).await.is_err());
+}
