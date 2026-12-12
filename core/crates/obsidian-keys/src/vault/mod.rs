@@ -14,7 +14,8 @@ use crate::{FORMAT_VERSION, KeyError};
 #[cfg(test)]
 pub(crate) use item::record_aad;
 pub use item::{
-    ITEM_KEY_LABEL, ITEM_RECORD_LABEL, ItemKey, ItemRecord, MAX_SEALED_LEN, WrappedItemKey,
+    ITEM_KEY_LABEL, ITEM_RECORD_LABEL, ItemKey, ItemRecord, MAX_SEALED_LEN, WrappedItemKey, pad,
+    unpad,
 };
 
 pub const VAULT_KEY_LABEL: &str = "obsidian/v1/vault-key";

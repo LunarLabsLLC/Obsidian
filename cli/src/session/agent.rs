@@ -159,13 +159,13 @@ fn serve(paths: &Paths, listener: &UnixListener, store: VaultStore, timeout: Dur
 }
 
 fn handle(
-    argv: &[String],
+    argv: &[Zeroizing<String>],
     cwd: Option<&std::path::Path>,
     store: &mut VaultStore,
     secrets: Vec<Zeroizing<String>>,
 ) -> (Response, bool) {
     let mut secrets: Secrets = secrets.into();
-    let mut cli = match Cli::try_parse_from(argv) {
+    let mut cli = match Cli::try_parse_from(argv.iter().map(|word| word.as_str())) {
         Ok(cli) => cli,
         Err(error) => return (failure(error.to_string()), false),
     };
