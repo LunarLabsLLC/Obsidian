@@ -84,6 +84,13 @@ pub mod fuzzing {
         crate::BackupContents::from_cbor(bytes).is_ok()
     }
 
+    pub fn decode_share_content(bytes: &[u8]) -> bool {
+        crate::ShareContent::from_bytes(bytes).is_ok_and(|content| {
+            assert_eq!(content.to_cbor().as_deref().map(Vec::as_slice), Ok(bytes));
+            true
+        })
+    }
+
     pub fn preview_restore(bytes: &[u8]) -> bool {
         static STORE: std::sync::OnceLock<std::sync::Mutex<crate::VaultStore>> =
             std::sync::OnceLock::new();
