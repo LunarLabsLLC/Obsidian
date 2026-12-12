@@ -1237,7 +1237,10 @@ impl VaultStore {
         }
         let enrolled = !self.needs_device_enrolment();
         let Some(identity_key) = &opened.password_identity else {
-            if enrolled && db::slot(&self.connection, PASSWORD_IDENTITY_SLOT)?.is_none() {
+            if enrolled
+                && (db::slot(&self.connection, PASSWORD_IDENTITY_SLOT)?.is_none()
+                    || self.carried_password_lost()?)
+            {
                 return Err(VaultError::NoMasterPassword);
             }
             return self.apply(vec![Change::DeleteSlot(DEVICE_SLOT)]);
