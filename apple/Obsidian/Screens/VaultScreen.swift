@@ -1,0 +1,186 @@
+import ObsidianVault
+import SwiftUI
+
+struct VaultScreen: View {
+    @EnvironmentObject private var model: AppModel
+    #if os(iOS)
+    @Environment(\.horizontalSizeClass) private var sizeClass
+    #endif
+
+    private var wide: Bool {
+        #if os(iOS)
+        return sizeClass == .regular
+        #else
+        return true
+        #endif
+    }
+
+    private var showingDetail: Binding<Bool> {
+        Binding(
+            get: { model.selected != nil },
+            set: { shown in
+                if !shown {
+                    model.selected = nil
+                    model.detail = nil
+                }
+            }
+        )
+    }
+
+    var body: some View {
+        Group {
+            if wide {
+                NavigationSplitView {
+                    ItemListView(pushes: false)
+                        .navigationSplitViewColumnWidth(
+                            min: 300,
+                            ideal: Size.listColumn,
+                            max: 420
+                        )
+                } detail: {
+                    DetailPane()
+                }
+            } else {
+                NavigationStack {
+                    ItemListView(pushes: true)
+                        .navigationDestination(isPresented: showingDetail) {
+                            DetailPane()
+                        }
+                }
+            }
+        }
+        .sheet(item: $model.editing) { draft in
+            LoginEditorScreen(draft: draft)
+        }
+        .task(id: model.query) {
+            await model.refresh()
+        }
+    }
+}
+
+private struct DetailPane: View {
+    @EnvironmentObject private var model: AppModel
+
+    var body: some View {
+        if let detail = model.detail {
+            ItemDetailScreen(detail: detail)
+        } else {
+            EmptyStateView(title: "Nothing selected", text: "Pick an item to see its details.")
+        }
+    }
+}
+
+struct ItemListView: View {
+    let pushes: Bool
+    @EnvironmentObject private var model: AppModel
+    @Environment(\.palette) private var palette
+
+    private var groups: [(String, [ItemSummaryView])] {
+        guard model.query.isEmpty else { return [("", model.items)] }
+        var order: [String] = []
+        var found: [String: [ItemSummaryView]] = [:]
+        for item in model.items {
+            let group = Recency.of(item.updatedUnixSeconds)
+            if found[group] == nil { order.append(group) }
+            found[group, default: []].append(item)
+        }
+        return order.map { ($0, found[$0] ?? []) }
+    }
+
+    var body: some View {
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 0) {
+                if model.items.isEmpty {
+                    emptyState
+                        .frame(maxWidth: .infinity)
+                        .padding(.top, Space.x48)
+                } else {
+                    ForEach(groups, id: \.0) { group, items in
+                        if !group.isEmpty {
+                            Text(group)
+                                .textStyle(.caption)
+                                .foregroundStyle(palette.textTertiary)
+                                .padding(.horizontal, Space.x16)
+                                .padding(.top, Space.x12)
+                                .padding(.bottom, Space.x4)
+                        }
+                        ForEach(items) { item in
+                            Button {
+                                Task { await model.open(item) }
+                            } label: {
+                                ItemRow(title: item.title, subtitle: item.subtitle)
+                            }
+                            .buttonStyle(.plain)
+                            .background(model.selected?.itemId == item.itemId && !pushes ? palette.selected : .clear)
+                            .accessibilityIdentifier("item-\(item.title)")
+                        }
+                    }
+                }
+            }
+            .padding(.bottom, Space.x24)
+        }
+        .background(palette.surface)
+        .searchable(text: $model.query, prompt: "Search")
+        .navigationTitle("All items")
+        #if os(iOS)
+        .navigationBarTitleDisplayMode(.large)
+        #endif
+        .toolbar {
+            ToolbarItem(placement: .primaryAction) {
+                Button {
+                    model.newLogin()
+                } label: {
+                    Image(systemName: "plus")
+                }
+                .accessibilityLabel("New login")
+                .accessibilityIdentifier("new-login")
+            }
+            ToolbarItem(placement: .primaryAction) {
+                Button {
+                    model.lock()
+                } label: {
+                    Image(systemName: "lock")
+                }
+                .accessibilityLabel("Lock")
+                .accessibilityIdentifier("lock")
+            }
+        }
+    }
+
+    private var emptyState: some View {
+        Group {
+            if model.query.isEmpty {
+                EmptyStateView(
+                    title: "This vault is empty",
+                    text: "Logins you add are listed here, newest first."
+                )
+            } else {
+                EmptyStateView(
+                    title: "No items match “\(model.query)”",
+                    text: "Search looks at titles, usernames and websites."
+                )
+            }
+        }
+    }
+}
+
+enum Recency {
+    static func of(_ unixSeconds: UInt64, now: Date = Date()) -> String {
+        let then = Date(timeIntervalSince1970: TimeInterval(unixSeconds))
+        let calendar = Calendar.current
+        if calendar.isDate(then, inSameDayAs: now) { return "Today" }
+        let days = now.timeIntervalSince(then) / 86400
+        if days < 7 { return "Last 7 days" }
+        if days < 30 { return "Last 30 days" }
+        if calendar.component(.year, from: then) == calendar.component(.year, from: now) {
+            return "Earlier this year"
+        }
+        return "Older"
+    }
+
+    static func changed(_ unixSeconds: UInt64) -> String {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "d MMM yyyy, HH:mm"
+        return formatter.string(from: Date(timeIntervalSince1970: TimeInterval(unixSeconds)))
+    }
+}

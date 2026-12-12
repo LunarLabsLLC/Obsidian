@@ -23,3 +23,6 @@ xcuserdata/
 *.xcuserstate
 .build/
 design/prototypes/screenshots/
+apple/Generated/
+apple/Obsidian.xcodeproj/
+apple/build/
