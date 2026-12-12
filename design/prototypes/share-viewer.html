@@ -88,18 +88,24 @@ document.addEventListener('DOMContentLoaded', () => {
     const wrong = state === 'passcode-wrong';
     const limited = state === 'passcode-limited';
     const minutes = left => left > 60 ? `in ${Math.ceil(left / 60)} minutes` : 'in less than a minute';
-    const wait = h('span', { role: 'timer', text: minutes(900) });
-    if (limited && !Kit.frozen) {
-      let left = 900;
-      timer = setInterval(() => {
-        left -= 1;
-        if (wait.textContent !== minutes(left)) wait.textContent = minutes(left);
-        if (left <= 0) Kit.setState('passcode');
-      }, 1000);
+    const wait = h('span', { text: minutes(900) });
+    if (limited) {
+      announce(`Too many passcodes did not match. You can try again ${minutes(900)}. The link has not been used.`);
+      if (!Kit.frozen) {
+        let left = 900;
+        timer = setInterval(() => {
+          left -= 1;
+          if (wait.textContent !== minutes(left)) wait.textContent = minutes(left);
+          if (left <= 0) {
+            announce('The wait is over. The passcode field is ready.');
+            Kit.setState('passcode');
+          }
+        }, 1000);
+      }
     }
     return h('form', { class: 'stack stack--24', novalidate: true, onsubmit: event => { event.preventDefault(); Kit.setState(event.target.querySelector('input').value === 'correct' ? 'shown' : 'passcode-wrong'); } },
       head('Enter the passcode', 'The person who sent this link set a passcode. They should have given it to you separately from the link.'),
-      limited && h('div', { class: 'banner status--neutral', role: 'alert' }, icon('state.pending'), h('span', null, h('strong', { text: 'Too many passcodes did not match.' }), ' You can try again ', wait, '. The link has not been used.')),
+      limited && h('div', { class: 'banner status--neutral' }, icon('state.pending'), h('span', null, h('strong', { text: 'Too many passcodes did not match.' }), ' You can try again ', wait, '. The link has not been used.')),
       h('div', { class: 'field' },
         h('label', { class: 'field__label', for: 'passcode', text: 'Passcode' }),
         h('div', { class: 'input-box' },
