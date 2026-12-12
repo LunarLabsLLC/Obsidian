@@ -174,7 +174,10 @@ class VaultViewModelTest {
         model.copy("password", "Password")
         advanceUntilIdle()
         assertEquals(listOf("Password" to "revealed-password"), copied)
-        assertTrue(model.ui.value.notice!!.startsWith("Password copied."))
+        assertEquals("password", model.ui.value.copied)
+        assertEquals("Login saved", model.ui.value.notice, "the copy raised a notice of its own")
+        model.clearCopied()
+        assertNull(model.ui.value.copied)
     }
 
     @Test

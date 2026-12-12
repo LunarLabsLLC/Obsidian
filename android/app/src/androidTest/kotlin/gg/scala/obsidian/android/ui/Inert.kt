@@ -19,6 +19,7 @@ fun inertActions(biometricUnlock: () -> Unit = {}) = VaultActions(
     saveDraft = {},
     reveal = {},
     copy = { _, _ -> },
+    clearCopied = {},
     clearNotice = {},
     lock = {},
 )

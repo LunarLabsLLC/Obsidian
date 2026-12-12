@@ -12,10 +12,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.contentDescription
@@ -53,20 +49,21 @@ fun ItemDetailScreen(
     view: ItemView?,
     revealedField: String?,
     revealedValue: String?,
+    copied: String?,
     zone: ZoneId,
     wide: Boolean,
     onBack: (() -> Unit)?,
     onEdit: () -> Unit,
     onReveal: (String) -> Unit,
     onCopy: (String, String) -> Unit,
+    onCopyShown: () -> Unit,
     modifier: Modifier = Modifier,
 ) = Column(modifier = modifier.fillMaxSize().background(colors.bgSurface)) {
     if (view == null) return@Column
-    var copied by remember(view.summary.itemId) { mutableStateOf<String?>(null) }
     LaunchedEffect(copied) {
         if (copied == null) return@LaunchedEffect
         delay(COPIED_MILLIS)
-        copied = null
+        onCopyShown()
     }
     if (onBack != null) {
         TopBar(back = "Items", onBack = onBack)
@@ -106,10 +103,7 @@ fun ItemDetailScreen(
                     copied = copied == field.name,
                     wide = wide,
                     onReveal = onReveal,
-                    onCopy = { name, label ->
-                        copied = name
-                        onCopy(name, label)
-                    },
+                    onCopy = onCopy,
                 )
             }
             Label(

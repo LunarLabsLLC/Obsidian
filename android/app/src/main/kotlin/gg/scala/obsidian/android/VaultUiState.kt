@@ -59,6 +59,7 @@ data class VaultUiState(
     val detail: ItemView? = null,
     val revealedField: String? = null,
     val revealedValue: String? = null,
+    val copied: String? = null,
     val draft: LoginDraft? = null,
     val draftDirty: Boolean = false,
 )

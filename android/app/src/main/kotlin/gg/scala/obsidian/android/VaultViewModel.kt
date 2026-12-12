@@ -2,7 +2,6 @@ package gg.scala.obsidian.android
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import gg.scala.obsidian.android.vault.SensitiveClipboard
 import gg.scala.obsidian.android.vault.Vault
 import gg.scala.obsidian.ffi.DeviceKeyException
 import gg.scala.obsidian.ffi.ItemSummary
@@ -164,12 +163,24 @@ class VaultViewModel(
     fun open(item: ItemSummary) = work {
         val view = session.item(item.vaultId, item.itemId)
         update {
-            it.copy(detail = view, revealedField = null, revealedValue = null, notice = null)
+            it.copy(
+                detail = view,
+                revealedField = null,
+                revealedValue = null,
+                copied = null,
+                notice = null,
+            )
         }
     }
 
     fun closeDetail() = state.update {
-        it.copy(detail = null, revealedField = null, revealedValue = null, notice = null)
+        it.copy(
+            detail = null,
+            revealedField = null,
+            revealedValue = null,
+            copied = null,
+            notice = null,
+        )
     }
 
     fun newLogin() = state.update {
@@ -283,12 +294,18 @@ class VaultViewModel(
             session.reveal(view.summary.vaultId, view.summary.itemId, name)
                 .consumed { copyToClipboard(label, it) }
             update {
-                it.copy(notice = "$label copied. Obsidian clears it in $CLEARS while it runs.")
+                if (it.detail?.summary?.itemId != view.summary.itemId) {
+                    it
+                } else {
+                    it.copy(copied = name)
+                }
             }
         }
     }
 
     fun clearNotice() = state.update { it.copy(notice = null) }
+
+    fun clearCopied() = state.update { it.copy(copied = null) }
 
     private fun edited(before: LoginDraft?, after: LoginDraft?): Boolean =
         after != null && before?.copy(revealPassword = after.revealPassword) != after
@@ -378,9 +395,5 @@ class VaultViewModel(
             "Biometric unlock was reset on this device. Unlock with your master password."
         is DeviceKeyException.Unavailable -> "This device's keystore is unavailable."
         else -> "This device's keystore refused the operation."
-    }
-
-    private companion object {
-        val CLEARS = "${SensitiveClipboard.CLEAR_AFTER_SECONDS} seconds"
     }
 }

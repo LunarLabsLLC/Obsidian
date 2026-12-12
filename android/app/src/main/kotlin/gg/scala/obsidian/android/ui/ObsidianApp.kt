@@ -71,6 +71,7 @@ class VaultActions(
     val saveDraft: () -> Unit,
     val reveal: (String) -> Unit,
     val copy: (String, String) -> Unit,
+    val clearCopied: () -> Unit,
     val clearNotice: () -> Unit,
     val lock: () -> Unit,
 )
@@ -156,7 +157,7 @@ private fun Pane(width: Dp, content: @Composable () -> Unit) = Box(
     modifier = Modifier.fillMaxSize(),
     contentAlignment = Alignment.TopCenter,
 ) {
-    Box(modifier = Modifier.widthIn(max = width).fillMaxSize()) { content() }
+    Box(modifier = Modifier.widthIn(max = width + Space.large * 2).fillMaxSize()) { content() }
 }
 
 @Composable
@@ -190,6 +191,7 @@ private fun EditPane(state: VaultUiState, draft: LoginDraft, actions: VaultActio
     )
     if (guarded) {
         DiscardGuard(
+            isNew = draft.isNew,
             onKeepEditing = { guarded = false },
             onDiscard = {
                 guarded = false
@@ -224,12 +226,14 @@ private fun VaultPanes(
             view = state.detail,
             revealedField = state.revealedField,
             revealedValue = state.revealedValue,
+            copied = state.copied,
             zone = zone,
             wide = twoPane,
             onBack = onBack,
             onEdit = actions.editDetail,
             onReveal = actions.reveal,
             onCopy = actions.copy,
+            onCopyShown = actions.clearCopied,
             modifier = modifier,
         )
     }

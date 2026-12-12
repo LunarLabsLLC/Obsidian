@@ -24,6 +24,7 @@ import gg.scala.obsidian.android.ui.theme.Radius
 import gg.scala.obsidian.android.ui.theme.Space
 import gg.scala.obsidian.android.ui.theme.colors
 import gg.scala.obsidian.android.ui.theme.text
+import gg.scala.obsidian.android.vault.SensitiveClipboard
 
 @Composable
 fun RecoveryKeyScreen(
@@ -65,12 +66,20 @@ fun RecoveryKeyScreen(
         background = colors.statusInfoBg,
         border = colors.statusInfoBorder,
     )
-    SecondaryButton(
-        value = "Copy Recovery Key",
-        onClick = onCopy,
-        modifier = Modifier.fillMaxWidth(),
-        icon = R.drawable.ic_action_copy,
-    )
+    Column(verticalArrangement = Arrangement.spacedBy(Space.small)) {
+        SecondaryButton(
+            value = "Copy Recovery Key",
+            onClick = onCopy,
+            modifier = Modifier.fillMaxWidth(),
+            icon = R.drawable.ic_action_copy,
+        )
+        Label(
+            value = "Obsidian clears the copy after " +
+                "${SensitiveClipboard.CLEAR_AFTER_SECONDS} seconds while it runs.",
+            style = text.bodySmall,
+            color = colors.textSecondary,
+        )
+    }
     PrimaryButton(
         value = "I saved it",
         onClick = onSaved,

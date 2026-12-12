@@ -21,7 +21,7 @@ import gg.scala.obsidian.android.ui.theme.colors
 import gg.scala.obsidian.android.ui.theme.text
 
 @Composable
-fun DiscardGuard(onKeepEditing: () -> Unit, onDiscard: () -> Unit) =
+fun DiscardGuard(isNew: Boolean, onKeepEditing: () -> Unit, onDiscard: () -> Unit) =
     Dialog(onDismissRequest = onKeepEditing) {
         Column(
             modifier = Modifier
@@ -32,7 +32,10 @@ fun DiscardGuard(onKeepEditing: () -> Unit, onDiscard: () -> Unit) =
                 .padding(Space.roomy),
             verticalArrangement = Arrangement.spacedBy(Space.medium),
         ) {
-            Heading("Discard this item?", style = text.title)
+            Heading(
+                value = if (isNew) "Discard this item?" else "Discard changes?",
+                style = text.title,
+            )
             Label(
                 value = "What you entered has not been saved.",
                 style = text.body,

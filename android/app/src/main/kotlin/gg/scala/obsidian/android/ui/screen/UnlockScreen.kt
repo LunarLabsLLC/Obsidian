@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.input.ImeAction
 import gg.scala.obsidian.android.R
@@ -36,7 +37,7 @@ fun UnlockScreen(
         .fillMaxSize()
         .verticalScroll(rememberScrollState())
         .padding(horizontal = Space.large, vertical = Space.large),
-    verticalArrangement = Arrangement.spacedBy(Space.roomy),
+    verticalArrangement = Arrangement.spacedBy(Space.roomy, Alignment.CenterVertically),
 ) {
     Glyph(R.drawable.ic_mark, null, size = Space.huge, tint = colors.textPrimary)
     Column(verticalArrangement = Arrangement.spacedBy(Space.tiny)) {
