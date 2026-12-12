@@ -16,6 +16,7 @@ use crate::audit::Event;
 use crate::auth::proof::Principal;
 use crate::config;
 use crate::state::timestamp;
+use crate::store::devices;
 use crate::store::sync::{self as db, NewSyncAccount};
 
 pub async fn info(State(state): State<AppState>) -> Result<Response, SyncFailure> {
@@ -92,9 +93,7 @@ pub async fn create(
             if !db::charge(&mut *ledger.tx, account, db::int(added)).await? {
                 return Err(SyncFailure::quota_exceeded());
             }
-            for device in registry.devices() {
-                db::upsert_device(&mut *ledger.tx, account, &device).await?;
-            }
+            db::store_devices(&mut ledger.tx, account, &registry, timestamp()).await?;
             ledger
                 .append(
                     Event::SyncAccountCreated,
@@ -105,6 +104,7 @@ pub async fn create(
             true
         }
     };
+    devices::set_sync_device(&mut *ledger.tx, principal.device, signer.0).await?;
     ledger.commit().await?;
     state.registry_cache.store(account, &registry);
     let receipt = sign(&state, account, signer.0, random_bytes()?, head, Vec::new())?;

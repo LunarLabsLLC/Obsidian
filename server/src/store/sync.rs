@@ -1,10 +1,12 @@
 use obsidian_account::AccountId;
 use obsidian_crypto::VerifyingKey;
 use obsidian_sync::{WireRecord, WireRecordState};
-use obsidian_vault::relay::{RelayDevice, RelayLeaf, commit_counters};
+use obsidian_vault::relay::{RelayDevice, RelayLeaf, RelayRegistry, commit_counters};
 use obsidian_vault::{DeviceId, ItemId, VaultId};
 use obsidian_vault::{MAX_REGISTRY_BYTES, MAX_REGISTRY_ENTRIES};
 use sqlx::{Any, Executor};
+
+use super::devices;
 
 pub type SyncAccountId = [u8; 16];
 pub type Hash = [u8; 32];
@@ -232,7 +234,7 @@ pub async fn insert_entry<'e>(
         .map(drop)
 }
 
-pub async fn upsert_device<'e>(
+async fn upsert_device<'e>(
     db: impl Executor<'e, Database = Any>,
     account: SyncAccountId,
     device: &RelayDevice,
@@ -248,6 +250,23 @@ pub async fn upsert_device<'e>(
     .execute(db)
     .await
     .map(drop)
+}
+
+pub async fn store_devices(
+    db: &mut sqlx::AnyConnection,
+    account: SyncAccountId,
+    registry: &RelayRegistry,
+    now: i64,
+) -> Result<(), sqlx::Error> {
+    for device in registry.devices() {
+        if !device.active
+            && let Some((_, owner)) = device_key(&mut *db, account, device.id.0).await?
+        {
+            devices::revoke_with_sync_device(&mut *db, owner, device.id.0, now).await?;
+        }
+        upsert_device(&mut *db, account, &device).await?;
+    }
+    Ok(())
 }
 
 pub async fn device_key<'e>(

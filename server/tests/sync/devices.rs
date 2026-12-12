@@ -54,6 +54,11 @@ fn set_active(h: &Harness, device: DeviceId) {
 }
 
 pub fn three_devices(h: &Harness) -> (Session<Wire<'_>>, Device, Device, Device) {
+    let (_, session, a, b, c) = owned_devices(h);
+    (session, a, b, c)
+}
+
+fn owned_devices(h: &Harness) -> (Owner, Session<Wire<'_>>, Device, Device, Device) {
     let mut session = h.session();
     let dir = Dir(temp_dir());
     let mut store = VaultStore::create(
@@ -77,7 +82,69 @@ pub fn three_devices(h: &Harness) -> (Session<Wire<'_>>, Device, Device, Device)
     for device in [&mut a, &mut b, &mut c] {
         sync(&mut session, device).unwrap();
     }
-    (session, a, b, c)
+    (owner, session, a, b, c)
+}
+
+fn list_status(h: &Harness, account: &Account, key: &SigningKey, device: [u8; 16]) -> u16 {
+    let header = common::proof(
+        key,
+        account.id,
+        device,
+        HttpMethod::Get,
+        "/v1/devices",
+        b"",
+        common::now_secs(),
+    );
+    h.rt.block_on(h.server.send(
+        Method::GET,
+        "/v1/devices",
+        CLIENT_IP,
+        &[("obsidian-proof", header)],
+        Vec::new(),
+    ))
+    .status
+    .as_u16()
+}
+
+fn sign_in_ends_with_sync_access(h: &Harness) {
+    let (owner, mut session, a, mut b, c) = owned_devices(h);
+    let listed = |key: &SigningKey, device| list_status(h, &owner.account, key, device);
+    let sign_in_again = || {
+        let key = SigningKey::from_seed(SymmetricKey::generate().unwrap());
+        let login = h.rt.block_on(log_in(&h.server, &owner.account, CLIENT_IP));
+        let device =
+            h.rt.block_on(enrol(&h.server, &owner.account, &login, &key));
+        (key, device)
+    };
+
+    revoke(&mut session, &mut b, c.store.device_id());
+    assert_eq!(listed(&owner.key, owner.device), 200);
+
+    let (unlinked, unlinked_device) = sign_in_again();
+    assert_eq!(listed(&unlinked, unlinked_device), 200);
+    revoke(&mut session, &mut b, a.store.device_id());
+    assert_eq!(listed(&owner.key, owner.device), 401);
+    assert_eq!(listed(&unlinked, unlinked_device), 401);
+
+    let (key, device) = sign_in_again();
+    let mut again = pair(&mut session, &mut b);
+    add_entry(&mut b, "after-return@example.com", "JBSWY3DPEHPK3PXP");
+    sync(&mut session, &mut b).unwrap();
+    sync(&mut session, &mut again).unwrap();
+    assert_eq!(snapshot(&again), snapshot(&b));
+    assert_eq!(listed(&key, device), 200);
+}
+
+#[test]
+fn a_revoked_device_cannot_sign_in_requests_until_it_signs_in_again_on_sqlite() {
+    sign_in_ends_with_sync_access(&Harness::sqlite());
+}
+
+#[test]
+fn a_revoked_device_cannot_sign_in_requests_until_it_signs_in_again_on_postgres() {
+    if let Some(h) = Harness::postgres() {
+        sign_in_ends_with_sync_access(&h);
+    }
 }
 
 #[test]

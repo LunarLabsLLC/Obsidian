@@ -455,6 +455,17 @@ fn the_password_and_the_secret_key_can_be_replaced() {
         &format!("{NEW_PASSWORD}\n"),
     );
     assert!(found.contains(TITLE));
+    let said = home.ok(
+        &[
+            "--password-stdin",
+            "account",
+            "rotate-secret-key",
+            "--kit-file",
+            home.root.join("second-kit.txt").to_str().unwrap(),
+        ],
+        &format!("{NEW_PASSWORD}\n"),
+    );
+    assert!(said.ends_with("The key that protects the vault data stays the same.\n"));
 }
 
 #[test]
