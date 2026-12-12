@@ -7,6 +7,7 @@ import gg.scala.obsidian.ffi.ItemSummary
 import gg.scala.obsidian.ffi.ItemView
 import gg.scala.obsidian.ffi.LoginInput
 import gg.scala.obsidian.ffi.NewProtection
+import gg.scala.obsidian.ffi.ObsidianException
 import gg.scala.obsidian.ffi.ObsidianStore
 import gg.scala.obsidian.ffi.PasswordProfile
 import gg.scala.obsidian.ffi.PasswordStrength
@@ -34,6 +35,8 @@ class VaultSession(
 
     override fun deviceKeyLost(): Boolean = deviceSlot() && !key.usable()
 
+    override fun hasRecoveryKey(): Boolean = exists() && store.unlockMethods().recoveryKey
+
     override fun deviceProtection(): ProtectionLevel? =
         if (deviceKeyEnrolled()) key.protectionLevel() else null
 
@@ -50,9 +53,31 @@ class VaultSession(
 
     override fun confirmRecoveryKey() = store.finishNewRecoveryKey(true)
 
-    override fun unlockWithPassword(password: ByteArray) = store.unlock(Credential.Password(password))
+    override fun unlockWithPassword(password: ByteArray) {
+        store.unlock(Credential.Password(password))
+        dropLostDeviceKey(Credential.Password(password))
+    }
 
     override fun unlockWithDeviceKey() = store.unlock(Credential.Device(DeviceKey.Wrapping(key)))
+
+    override fun unlockWithRecoveryKey(recoveryKey: ByteArray) {
+        store.unlock(Credential.RecoveryKey(recoveryKey))
+        afterUnlock { if (pendingRecoveryKey().isNotEmpty()) confirmRecoveryKey() }
+        dropLostDeviceKey(Credential.RecoveryKey(recoveryKey))
+    }
+
+    override fun setMasterPassword(recoveryKey: ByteArray, password: ByteArray) {
+        if (deviceKeyLost()) store.removeDevice(Credential.RecoveryKey(recoveryKey), null)
+        store.setMasterPassword(
+            credential = Credential.RecoveryKey(recoveryKey),
+            password = password,
+            profile = PasswordProfile.STANDARD,
+            mayHaveLeaked = false,
+            recoveryKey = null,
+            key = if (deviceKeyEnrolled()) DeviceKey.Wrapping(key) else null,
+            transport = null,
+        )
+    }
 
     override fun enrolDeviceKey(password: ByteArray) = try {
         key.create()
@@ -61,6 +86,11 @@ class VaultSession(
     } catch (refused: Exception) {
         key.discard()
         throw refused
+    }
+
+    override fun removeDeviceKey(password: ByteArray) {
+        store.removeDevice(Credential.Password(password), null)
+        key.discard()
     }
 
     override fun forgetDeviceKey() = key.discard()
@@ -79,6 +109,15 @@ class VaultSession(
         store.revealField(vaultId, itemId, field)
 
     override fun saveLogin(input: LoginInput): String = store.saveLogin(input)
+
+    private fun dropLostDeviceKey(credential: Credential) = afterUnlock {
+        if (deviceKeyLost()) store.removeDevice(credential, null)
+    }
+
+    private fun afterUnlock(step: () -> Unit) = try {
+        step()
+    } catch (_: ObsidianException) {
+    }
 
     private fun deviceSlot(): Boolean = exists() && store.unlockMethods().deviceKey
 

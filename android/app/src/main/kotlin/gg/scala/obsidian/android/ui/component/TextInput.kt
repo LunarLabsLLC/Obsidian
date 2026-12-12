@@ -13,10 +13,18 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.error as invalidField
 import androidx.compose.ui.semantics.semantics
@@ -32,6 +40,8 @@ import gg.scala.obsidian.android.ui.theme.Space
 import gg.scala.obsidian.android.ui.theme.colors
 import gg.scala.obsidian.android.ui.theme.text
 
+private val ENTER = setOf(Key.Enter, Key.NumPadEnter)
+
 @Composable
 fun TextInput(
     value: String,
@@ -43,6 +53,10 @@ fun TextInput(
     revealed: Boolean = false,
     error: String? = null,
     singleLine: Boolean = true,
+    minLines: Int = 1,
+    readOnly: Boolean = false,
+    transformation: VisualTransformation = VisualTransformation.None,
+    focus: FocusRequester = remember { FocusRequester() },
     keyboard: KeyboardType = KeyboardType.Text,
     imeAction: ImeAction = ImeAction.Next,
     onSubmit: (() -> Unit)? = null,
@@ -67,15 +81,26 @@ fun TextInput(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         leading?.invoke()
-        Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .padding(vertical = if (minLines > 1) Space.snug else 0.dp),
+            contentAlignment = if (minLines > 1) Alignment.TopStart else Alignment.CenterStart,
+        ) {
             if (value.isEmpty() && placeholder != null) {
-                Label(placeholder, style = style, color = colors.textTertiary, maxLines = 1)
+                Label(placeholder, style = style, color = colors.textTertiary, maxLines = minLines)
             }
             BasicTextField(
                 value = value,
                 onValueChange = onValue,
                 modifier = Modifier
                     .fillMaxWidth()
+                    .focusRequester(focus)
+                    .onPreviewKeyEvent { event ->
+                        val submits = minLines > 1 && event.key in ENTER && onSubmit != null
+                        if (submits && event.type == KeyEventType.KeyDown) onSubmit?.invoke()
+                        submits
+                    }
                     .semantics {
                         if (label != null) contentDescription = label
                         if (message != null) invalidField(message)
@@ -83,9 +108,11 @@ fun TextInput(
                 textStyle = style.copy(color = colors.textPrimary),
                 cursorBrush = SolidColor(colors.textPrimary),
                 singleLine = singleLine,
+                minLines = minLines,
+                readOnly = readOnly,
                 visualTransformation = when {
                     secret && !revealed -> PasswordVisualTransformation()
-                    else -> VisualTransformation.None
+                    else -> transformation
                 },
                 keyboardOptions = KeyboardOptions(
                     keyboardType = if (secret) KeyboardType.Password else keyboard,

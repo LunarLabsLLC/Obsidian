@@ -1,8 +1,15 @@
 package gg.scala.obsidian.android.ui.screen
 
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
+import gg.scala.obsidian.android.R
 import gg.scala.obsidian.android.VaultUiState
+import gg.scala.obsidian.android.ui.component.Banner
 import gg.scala.obsidian.android.ui.component.SwitchRow
+import gg.scala.obsidian.android.ui.theme.colors
 import gg.scala.obsidian.ffi.ProtectionLevel
 
 fun deviceUnlockLabel(strongBiometric: Boolean): String =
@@ -30,4 +37,15 @@ fun DeviceUnlockSwitch(
         ProtectionLevel.STRONG_BOX -> "The key for this is kept in this device's StrongBox."
         else -> "The key for this is kept in this device's keystore."
     },
+)
+
+@Composable
+fun DeviceUnlockOff(reason: String, onDismiss: () -> Unit, modifier: Modifier = Modifier) = Banner(
+    icon = R.drawable.ic_status_info,
+    value = reason,
+    foreground = colors.statusInfoFg,
+    background = colors.statusInfoBg,
+    border = colors.statusInfoBorder,
+    modifier = modifier.semantics { liveRegion = LiveRegionMode.Assertive },
+    onDismiss = onDismiss,
 )

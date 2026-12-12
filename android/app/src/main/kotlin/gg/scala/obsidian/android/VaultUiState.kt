@@ -8,6 +8,7 @@ import gg.scala.obsidian.ffi.ProtectionLevel
 enum class Field {
     PASSWORD,
     REPEAT,
+    RECOVERY_KEY,
     TITLE,
 }
 
@@ -16,6 +17,8 @@ enum class Route {
     CREATE,
     RECOVERY_KEY,
     UNLOCK,
+    RECOVERY_UNLOCK,
+    NEW_PASSWORD,
     LIST,
     EDIT,
     SETTINGS,
@@ -49,11 +52,13 @@ data class VaultUiState(
     val error: String? = null,
     val errorField: Field? = null,
     val notice: String? = null,
+    val deviceUnlockOff: String? = null,
     val password: String = "",
     val repeat: String = "",
     val revealPassword: Boolean = false,
     val strength: PasswordStrength? = null,
     val recoveryKey: String = "",
+    val recoveryOffered: Boolean = false,
     val biometricOffered: Boolean = false,
     val biometricStrong: Boolean = false,
     val screenLockReady: Boolean = false,

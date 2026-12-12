@@ -25,13 +25,16 @@ import gg.scala.obsidian.android.ui.theme.colors
 import gg.scala.obsidian.android.ui.theme.text
 
 @Composable
-fun TurnOnDeviceUnlockScreen(
+fun ChangeDeviceUnlockScreen(
     state: VaultUiState,
     onBack: () -> Unit,
     onPassword: (String) -> Unit,
     onToggleReveal: () -> Unit,
     onTurnOn: () -> Unit,
+    onTurnOff: () -> Unit,
 ) = Column(modifier = Modifier.fillMaxSize()) {
+    val on = state.protection != null
+    val submit = if (on) onTurnOff else onTurnOn
     val ready = !state.busy && state.password.isNotEmpty()
     TopBar(back = "Settings", onBack = onBack)
     Column(
@@ -42,7 +45,7 @@ fun TurnOnDeviceUnlockScreen(
         verticalArrangement = Arrangement.spacedBy(Space.roomy),
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(Space.tiny)) {
-            Heading("Turn on device unlock")
+            Heading(if (on) "Turn off device unlock" else "Turn on device unlock")
             Label(
                 value = "Enter your master password to confirm.",
                 style = text.body,
@@ -62,7 +65,7 @@ fun TurnOnDeviceUnlockScreen(
                 revealed = state.revealPassword,
                 error = state.error,
                 imeAction = ImeAction.Go,
-                onSubmit = { if (ready) onTurnOn() },
+                onSubmit = { if (ready) submit() },
                 trailing = {
                     RevealToggle(
                         revealed = state.revealPassword,
@@ -75,8 +78,12 @@ fun TurnOnDeviceUnlockScreen(
             )
         }
         PrimaryButton(
-            value = if (state.busy) "Turning on" else "Turn on",
-            onClick = onTurnOn,
+            value = when {
+                on -> if (state.busy) "Turning off" else "Turn off"
+                state.busy -> "Turning on"
+                else -> "Turn on"
+            },
+            onClick = submit,
             modifier = Modifier.fillMaxWidth(),
             enabled = ready,
         )
