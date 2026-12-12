@@ -13,6 +13,8 @@ cargo fetch --locked
 cargo fmt --all --check
 cargo fmt --all --check --manifest-path core/fuzz/Cargo.toml
 cargo clippy --workspace --all-targets --locked -- -D warnings
+rustup target add x86_64-pc-windows-msvc
+cargo clippy -p obsidian-keystore --all-targets --locked --target x86_64-pc-windows-msvc -- -D warnings
 cargo deny --locked check
 cargo deny --locked --features obsidian-ffi/bindgen --config deny-bindgen.toml check
 
