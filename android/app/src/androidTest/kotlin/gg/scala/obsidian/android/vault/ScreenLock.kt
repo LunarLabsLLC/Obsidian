@@ -19,6 +19,7 @@ class ScreenLock : ExternalResource() {
     private var pin = PIN
 
     override fun before() {
+        shell("wm dismiss-keyguard")
         if (keyguard.isDeviceSecure) return
         set()
     }

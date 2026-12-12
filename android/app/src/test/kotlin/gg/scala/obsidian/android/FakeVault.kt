@@ -21,6 +21,10 @@ class FakeVault(
     var queries = mutableListOf<String?>()
     var failUnlockWith: Exception? = null
     var failEnrolWith: Exception? = null
+    var failRemoveWith: Exception? = null
+    var failPasswordWith: Exception? = null
+    var recoverable = true
+    var masterPassword: String? = null
     val enrolledWith = mutableListOf<String>()
     var createdWith: String? = null
     var closed = false
@@ -40,6 +44,8 @@ class FakeVault(
     override fun deviceKeyEnrolled(): Boolean = enrolled
 
     override fun deviceKeyLost(): Boolean = keyLost
+
+    override fun hasRecoveryKey(): Boolean = created && recoverable
 
     override fun deviceProtection(): ProtectionLevel? = ProtectionLevel.TEE.takeIf { enrolled }
 
@@ -75,6 +81,30 @@ class FakeVault(
         failUnlockWith?.let { throw it }
         interrupted()
         locked = false
+    }
+
+    override fun unlockWithRecoveryKey(recoveryKey: ByteArray) {
+        handed += recoveryKey
+        failUnlockWith?.let { throw it }
+        interrupted()
+        locked = false
+    }
+
+    override fun setMasterPassword(recoveryKey: ByteArray, password: ByteArray) {
+        handed += recoveryKey
+        handed += password
+        failPasswordWith?.let { throw it }
+        interrupted()
+        if (locked) throw ObsidianException.Locked()
+        masterPassword = String(password)
+    }
+
+    override fun removeDeviceKey(password: ByteArray) {
+        handed += password
+        failRemoveWith?.let { throw it }
+        interrupted()
+        if (locked) throw ObsidianException.Locked()
+        enrolled = false
     }
 
     override fun enrolDeviceKey(password: ByteArray) {

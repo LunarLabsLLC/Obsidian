@@ -65,6 +65,7 @@ class RecoveryKeyResumeTest {
         .getOrNull(SemanticsProperties.Text)
         .orEmpty()
         .joinToString("") { it.text }
+        .replace("\u200B", "")
 
     private fun shown(text: String) =
         compose.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty()
@@ -76,6 +77,7 @@ class RecoveryKeyResumeTest {
         private val IS_RECOVERY_KEY = SemanticsMatcher("is a grouped recovery key") { node ->
             node.config.getOrNull(SemanticsProperties.Text)
                 ?.joinToString("") { it.text }
+                ?.replace("\u200B", "")
                 ?.matches(GROUPED) == true
         }
 

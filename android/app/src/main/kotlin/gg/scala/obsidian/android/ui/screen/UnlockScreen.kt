@@ -8,8 +8,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.text.input.ImeAction
 import gg.scala.obsidian.android.R
 import gg.scala.obsidian.android.VaultUiState
@@ -18,6 +20,7 @@ import gg.scala.obsidian.android.ui.component.Glyph
 import gg.scala.obsidian.android.ui.component.Heading
 import gg.scala.obsidian.android.ui.component.Label
 import gg.scala.obsidian.android.ui.component.PrimaryButton
+import gg.scala.obsidian.android.ui.component.QuietButton
 import gg.scala.obsidian.android.ui.component.RevealToggle
 import gg.scala.obsidian.android.ui.component.SecondaryButton
 import gg.scala.obsidian.android.ui.component.TextInput
@@ -32,6 +35,8 @@ fun UnlockScreen(
     onToggleReveal: () -> Unit,
     onUnlock: () -> Unit,
     onBiometricUnlock: () -> Unit,
+    onUseRecoveryKey: () -> Unit,
+    passwordFocus: FocusRequester = remember { FocusRequester() },
 ) = Column(
     modifier = Modifier
         .fillMaxSize()
@@ -58,6 +63,7 @@ fun UnlockScreen(
             error = state.error,
             imeAction = ImeAction.Go,
             onSubmit = onUnlock,
+            focus = passwordFocus,
             trailing = {
                 RevealToggle(
                     revealed = state.revealPassword,
@@ -82,6 +88,14 @@ fun UnlockScreen(
                 onClick = onBiometricUnlock,
                 modifier = Modifier.fillMaxWidth(),
                 icon = R.drawable.ic_state_biometric,
+                enabled = !state.busy,
+            )
+        }
+        if (state.recoveryOffered) {
+            QuietButton(
+                value = "Use Recovery Key",
+                onClick = onUseRecoveryKey,
+                modifier = Modifier.fillMaxWidth(),
                 enabled = !state.busy,
             )
         }

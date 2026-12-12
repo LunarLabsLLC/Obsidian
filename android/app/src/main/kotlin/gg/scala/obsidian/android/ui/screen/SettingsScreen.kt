@@ -16,7 +16,7 @@ import gg.scala.obsidian.android.ui.theme.Space
 fun SettingsScreen(
     state: VaultUiState,
     onBack: () -> Unit,
-    onTurnOn: () -> Unit,
+    onChangeDeviceUnlock: () -> Unit,
 ) = Column(modifier = Modifier.fillMaxSize()) {
     TopBar(title = "Settings", back = "All items", onBack = onBack)
     Column(
@@ -29,8 +29,8 @@ fun SettingsScreen(
         DeviceUnlockSwitch(
             state = state,
             checked = state.protection != null,
-            onChange = { onTurnOn() },
-            enabled = state.screenLockReady && state.protection == null,
+            onChange = { onChangeDeviceUnlock() },
+            enabled = state.screenLockReady || state.protection != null,
         )
     }
 }

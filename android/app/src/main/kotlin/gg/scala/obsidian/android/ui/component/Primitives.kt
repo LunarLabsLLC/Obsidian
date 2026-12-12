@@ -160,20 +160,32 @@ fun SecondaryButton(
         value = value,
         style = text.bodyLarge.copy(fontWeight = androidx.compose.ui.text.font.FontWeight.Medium),
         color = if (enabled) colors.textPrimary else colors.textDisabled,
-        maxLines = 1,
+        maxLines = 2,
+        align = TextAlign.Center,
     )
 }
 
 @Composable
-fun QuietButton(value: String, onClick: () -> Unit, modifier: Modifier = Modifier) = Box(
+fun QuietButton(
+    value: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+) = Box(
     modifier = modifier
         .heightIn(min = Sizes.touchTarget)
         .clip(RoundedCornerShape(Radius.medium))
-        .clickable(role = Role.Button) { onClick() }
+        .clickable(enabled = enabled, role = Role.Button) { onClick() }
         .padding(horizontal = Space.snug, vertical = Space.snug),
     contentAlignment = Alignment.Center,
 ) {
-    Label(value, style = text.body, color = colors.textSecondary, maxLines = 1)
+    Label(
+        value = value,
+        style = text.body,
+        color = if (enabled) colors.textSecondary else colors.textDisabled,
+        maxLines = 2,
+        align = TextAlign.Center,
+    )
 }
 
 @Composable
@@ -253,6 +265,7 @@ fun FormField(
     hint: String? = null,
     error: String? = null,
     urgent: Boolean = false,
+    count: (@Composable () -> Unit)? = null,
     field: @Composable (String) -> Unit,
 ) = Column(
     modifier = modifier.fillMaxWidth(),
@@ -260,17 +273,22 @@ fun FormField(
 ) {
     Label(label, style = text.label, color = colors.textSecondary)
     field(label)
-    if (error != null) {
-        Label(
-            value = error,
-            modifier = Modifier.semantics {
-                liveRegion = if (urgent) LiveRegionMode.Assertive else LiveRegionMode.Polite
-            },
-            style = text.bodySmall,
-            color = colors.statusDangerFg,
-        )
-    } else if (hint != null) {
-        Label(hint, style = text.bodySmall, color = colors.textSecondary)
+    Row(horizontalArrangement = Arrangement.spacedBy(Space.small)) {
+        Box(modifier = Modifier.weight(1f)) {
+            if (error != null) {
+                Label(
+                    value = error,
+                    modifier = Modifier.semantics {
+                        liveRegion = if (urgent) LiveRegionMode.Assertive else LiveRegionMode.Polite
+                    },
+                    style = text.bodySmall,
+                    color = colors.statusDangerFg,
+                )
+            } else if (hint != null) {
+                Label(hint, style = text.bodySmall, color = colors.textSecondary)
+            }
+        }
+        count?.invoke()
     }
 }
 

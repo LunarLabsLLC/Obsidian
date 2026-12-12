@@ -3,9 +3,12 @@ package gg.scala.obsidian.android.ui
 import android.app.Activity
 import android.app.Application
 import android.os.Bundle
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isToggleable
 import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
@@ -33,7 +36,7 @@ import org.junit.runner.RunWith
 import java.io.File
 
 @RunWith(AndroidJUnit4::class)
-class TurnOnDeviceUnlockTest {
+class UnlockFlowTest {
     private val screenLock = ScreenLock()
     private val compose = createEmptyComposeRule()
 
@@ -41,7 +44,8 @@ class TurnOnDeviceUnlockTest {
     val rules: RuleChain = RuleChain.outerRule(screenLock).around(compose)
 
     private val app = ApplicationProvider.getApplicationContext<Application>()
-    private val directory = File(app.filesDir, "turn-on")
+    private val directory = File(app.filesDir, "unlock-flow")
+    private var recoveryKey = ""
     private val withTestSession = object : Application.ActivityLifecycleCallbacks {
         override fun onActivityPreCreated(activity: Activity, state: Bundle?) {
             if (activity is ObsidianActivity) {
@@ -93,6 +97,55 @@ class TurnOnDeviceUnlockTest {
         compose.onNodeWithText("Unlock with screen lock").performClick()
         screenLock.answerPrompt()
         await("Search")
+
+        compose.onNodeWithContentDescription("Settings").performClick()
+        await("Unlock with screen lock")
+        compose.onNode(isToggleable()).assertIsOn().performClick()
+        await("Turn off device unlock")
+        compose.onNode(hasSetTextAction()).performTextInput(PASSWORD)
+        compose.onNodeWithText("Turn off").performClick()
+        await("Device unlock is off")
+        compose.onNode(isToggleable()).assertIsOff()
+        compose.onNodeWithText("All items").performClick()
+        await("Search")
+        compose.onNodeWithContentDescription("Lock").performClick()
+        await("Unlock Obsidian")
+        compose.onNodeWithText("Unlock with screen lock").assertDoesNotExist()
+    }
+
+    @Test
+    fun aRecoveryKeyOpensTheVaultAndSetsANewPasswordThatKeepsDeviceUnlock() = fromTheTurnOnStep {
+        compose.onNodeWithText("Turn on").performClick()
+        screenLock.answerPrompt()
+        await("Device unlock is on")
+        compose.onNodeWithText("All items").performClick()
+        await("Search")
+        compose.onNodeWithContentDescription("Lock").performClick()
+        await("Unlock Obsidian")
+
+        compose.onNodeWithText("Use Recovery Key").performScrollTo().performClick()
+        await("Unlock with your Recovery Key")
+        compose.onNodeWithText("Use master password").performScrollTo().performClick()
+        await("Unlock Obsidian")
+        compose.onNode(hasSetTextAction()).assertIsFocused()
+        compose.onNodeWithText("Use Recovery Key").performScrollTo().performClick()
+        await("Unlock with your Recovery Key")
+        compose.onNode(hasSetTextAction()).performTextInput("\n  ${recoveryKey.lowercase()}  ")
+        compose.onNodeWithText("56 / 56").assertExists()
+        compose.onNodeWithText("Unlock").performScrollTo().performClick()
+        await("Set a new master password")
+        compose.onAllNodes(hasSetTextAction())[0].performTextInput(NEW_PASSWORD)
+        compose.onAllNodes(hasSetTextAction())[1].performTextInput(NEW_PASSWORD)
+        compose.onNodeWithText("Set master password").performScrollTo().performClick()
+        screenLock.answerPrompt()
+        await("Master password changed")
+
+        compose.onNodeWithContentDescription("Lock").performClick()
+        await("Unlock Obsidian")
+        compose.onNodeWithText("Unlock with screen lock").assertExists()
+        compose.onNode(hasSetTextAction()).performTextInput(NEW_PASSWORD)
+        compose.onNodeWithText("Unlock").performClick()
+        await("Search")
     }
 
     @Test
@@ -113,6 +166,7 @@ class TurnOnDeviceUnlockTest {
             compose.onAllNodes(hasSetTextAction())[1].performTextInput(PASSWORD)
             compose.onNodeWithText("Create vault").performScrollTo().performClick()
             await("I saved it")
+            recoveryKey = shownRecoveryKey()
             compose.onNodeWithText("I saved it").performScrollTo().performClick()
             await("Search")
             compose.onNodeWithContentDescription("Settings").performClick()
@@ -123,13 +177,20 @@ class TurnOnDeviceUnlockTest {
             step(scenario)
         }
 
+    private fun shownRecoveryKey(): String = compose.onAllNodes(hasText("-", substring = true))
+        .fetchSemanticsNodes()
+        .map { node -> node.config[SemanticsProperties.Text].joinToString("") { it.text } }
+        .map { it.replace("\u200B", "") }
+        .single { it.matches(Regex("[0-9A-Z]{4}(-[0-9A-Z]{4}){13}")) }
+
     private fun await(text: String) = compose.waitUntil(WAIT) {
         compose.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty()
     }
 
     private companion object {
-        const val ALIAS = "gg.scala.obsidian.test.turn-on"
+        const val ALIAS = "gg.scala.obsidian.test.unlock-flow"
         const val PASSWORD = "correct horse battery staple"
+        const val NEW_PASSWORD = "another long master password"
         const val WAIT = 60_000L
     }
 }

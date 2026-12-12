@@ -111,6 +111,12 @@ class ObsidianActivity : FragmentActivity() {
         },
         recoveryKeySaved = model::recoveryKeySaved,
         unlock = model::unlockWithPassword,
+        useRecoveryKey = model::useRecoveryKey,
+        useMasterPassword = model::useMasterPassword,
+        recoveryKey = model::recoveryKey,
+        unlockWithRecoveryKey = model::unlockWithRecoveryKey,
+        setNewPassword = { setNewPassword(model) },
+        skipNewPassword = model::skipNewPassword,
         biometricUnlock = {
             model.systemAuthStarted()
             prompt("Unlock Obsidian", "Uses a key held in this device's keystore.") { confirmed ->
@@ -132,9 +138,10 @@ class ObsidianActivity : FragmentActivity() {
         clearNotice = model::clearNotice,
         openSettings = model::openSettings,
         closeSettings = model::closeSettings,
-        askToTurnOnDeviceUnlock = model::askToTurnOnDeviceUnlock,
+        askToChangeDeviceUnlock = model::askToChangeDeviceUnlock,
         leaveDeviceUnlock = model::leaveDeviceUnlock,
         turnOnDeviceUnlock = { promptToTurnOn(model.untilLocked(model::turnOnDeviceUnlock)) },
+        turnOffDeviceUnlock = model::turnOffDeviceUnlock,
         lock = model::lock,
     )
 
@@ -146,8 +153,18 @@ class ObsidianActivity : FragmentActivity() {
         }
     }
 
-    private fun promptToTurnOn(ended: (Boolean) -> Unit) = prompt(
-        title = "Turn on device unlock",
+    private fun setNewPassword(model: VaultViewModel) {
+        if (model.ui.value.protection == null) {
+            model.setNewPassword()
+        } else if (model.newPasswordAccepted()) {
+            confirm("Set a new master password", model.untilLocked(model::setNewPassword))
+        }
+    }
+
+    private fun promptToTurnOn(ended: (Boolean) -> Unit) = confirm("Turn on device unlock", ended)
+
+    private fun confirm(title: String, ended: (Boolean) -> Unit) = prompt(
+        title = title,
         subtitle = "Confirm with your fingerprint, face or screen lock.",
         ended = ended,
     )

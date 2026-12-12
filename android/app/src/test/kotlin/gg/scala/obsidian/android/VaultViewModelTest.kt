@@ -753,6 +753,45 @@ class VaultViewModelTest {
         assertNull(model.ui.value.error)
     }
 
+    @Test
+    fun settingsTurnDeviceUnlockOffWithTheMasterPassword() = runTest(dispatcher) {
+        val vault = FakeVault(created = true).also { it.enrolled = true }
+        val model = onTheDeviceUnlockStep(vault)
+        model.password(PASSWORD)
+        for ((refusal, words) in listOf(
+            ObsidianException.WrongCredential() to "That is not the master password",
+            ObsidianException.Storage() to "Device unlock was not turned off. Try again.",
+        )) {
+            vault.failRemoveWith = refusal
+            model.turnOffDeviceUnlock()
+            advanceUntilIdle()
+            assertEquals(Route.DEVICE_UNLOCK, model.ui.value.route)
+            assertTrue(model.ui.value.error!!.contains(words), "$refusal: ${model.ui.value.error}")
+            assertEquals(ProtectionLevel.TEE, model.ui.value.protection)
+        }
+
+        vault.failRemoveWith = null
+        model.turnOffDeviceUnlock()
+        advanceUntilIdle()
+        assertTrue(!vault.enrolled)
+        assertEquals(Route.SETTINGS, model.ui.value.route)
+        assertNull(model.ui.value.protection)
+        assertEquals("Device unlock is off", model.ui.value.notice)
+        assertEquals("", model.ui.value.password)
+        assertWiped(vault)
+    }
+
+    @Test
+    fun aLockWhileDeviceUnlockIsTurnedOffLeavesTheVaultLocked() = runTest(dispatcher) {
+        val vault = FakeVault(created = true).also { it.enrolled = true }
+        val model = onTheDeviceUnlockStep(vault)
+        model.password(PASSWORD)
+        vault.during = { model.lock() }
+        model.turnOffDeviceUnlock()
+        advanceUntilIdle()
+        assertStaysLocked(vault, model)
+    }
+
     private fun TestScope.onTheDeviceUnlockStep(vault: FakeVault): VaultViewModel {
         val model = model(vault, biometrics = true)
         model.start()
@@ -763,8 +802,7 @@ class VaultViewModelTest {
         model.openSettings()
         advanceUntilIdle()
         assertEquals(Route.SETTINGS, model.ui.value.route)
-        assertNull(model.ui.value.protection)
-        model.askToTurnOnDeviceUnlock()
+        model.askToChangeDeviceUnlock()
         assertEquals(Route.DEVICE_UNLOCK, model.ui.value.route)
         assertEquals("", model.ui.value.password)
         return model

@@ -20,6 +20,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
@@ -33,12 +34,14 @@ import gg.scala.obsidian.android.ui.component.Banner
 import gg.scala.obsidian.android.ui.component.DiscardGuard
 import gg.scala.obsidian.android.ui.component.Toast
 import gg.scala.obsidian.android.ui.component.VerticalRule
+import gg.scala.obsidian.android.ui.screen.ChangeDeviceUnlockScreen
 import gg.scala.obsidian.android.ui.screen.CreateVaultScreen
 import gg.scala.obsidian.android.ui.screen.EditLoginScreen
 import gg.scala.obsidian.android.ui.screen.ItemDetailScreen
+import gg.scala.obsidian.android.ui.screen.NewPasswordScreen
 import gg.scala.obsidian.android.ui.screen.RecoveryKeyScreen
+import gg.scala.obsidian.android.ui.screen.RecoveryUnlockScreen
 import gg.scala.obsidian.android.ui.screen.SettingsScreen
-import gg.scala.obsidian.android.ui.screen.TurnOnDeviceUnlockScreen
 import gg.scala.obsidian.android.ui.screen.UnlockScreen
 import gg.scala.obsidian.android.ui.screen.VaultListScreen
 import gg.scala.obsidian.android.ui.theme.Sizes
@@ -64,6 +67,12 @@ class VaultActions(
     val copyRecoveryKey: () -> Unit,
     val recoveryKeySaved: () -> Unit,
     val unlock: () -> Unit,
+    val useRecoveryKey: () -> Unit,
+    val useMasterPassword: () -> Unit,
+    val recoveryKey: (String) -> Unit,
+    val unlockWithRecoveryKey: () -> Unit,
+    val setNewPassword: () -> Unit,
+    val skipNewPassword: () -> Unit,
     val biometricUnlock: () -> Unit,
     val search: (String) -> Unit,
     val open: (ItemSummary) -> Unit,
@@ -79,9 +88,10 @@ class VaultActions(
     val clearNotice: () -> Unit,
     val openSettings: () -> Unit,
     val closeSettings: () -> Unit,
-    val askToTurnOnDeviceUnlock: () -> Unit,
+    val askToChangeDeviceUnlock: () -> Unit,
     val leaveDeviceUnlock: () -> Unit,
     val turnOnDeviceUnlock: () -> Unit,
+    val turnOffDeviceUnlock: () -> Unit,
     val lock: () -> Unit,
 )
 
@@ -122,15 +132,21 @@ fun ObsidianApp(
                         )
                     }
                 }
-                Route.UNLOCK -> {
+                Route.UNLOCK, Route.RECOVERY_UNLOCK -> {
                     SecureScreen()
-                    Pane(Sizes.formPane) {
-                        UnlockScreen(
+                    UnlockSteps(state = state, actions = actions)
+                }
+                Route.NEW_PASSWORD -> {
+                    SecureScreen()
+                    BackHandler {}
+                    Pane(Sizes.keyPane) {
+                        NewPasswordScreen(
                             state = state,
                             onPassword = actions.password,
+                            onRepeat = actions.repeat,
                             onToggleReveal = actions.toggleReveal,
-                            onUnlock = actions.unlock,
-                            onBiometricUnlock = actions.biometricUnlock,
+                            onSave = actions.setNewPassword,
+                            onSkip = actions.skipNewPassword,
                         )
                     }
                 }
@@ -147,7 +163,7 @@ fun ObsidianApp(
                         SettingsScreen(
                             state = state,
                             onBack = actions.closeSettings,
-                            onTurnOn = actions.askToTurnOnDeviceUnlock,
+                            onChangeDeviceUnlock = actions.askToChangeDeviceUnlock,
                         )
                     }
                 }
@@ -155,12 +171,13 @@ fun ObsidianApp(
                     SecureScreen()
                     BackHandler { actions.leaveDeviceUnlock() }
                     Pane(Sizes.formPane) {
-                        TurnOnDeviceUnlockScreen(
+                        ChangeDeviceUnlockScreen(
                             state = state,
                             onBack = actions.leaveDeviceUnlock,
                             onPassword = actions.password,
                             onToggleReveal = actions.toggleReveal,
                             onTurnOn = actions.turnOnDeviceUnlock,
+                            onTurnOff = actions.turnOffDeviceUnlock,
                         )
                     }
                 }
@@ -186,7 +203,38 @@ fun ObsidianApp(
 }
 
 private fun inline(route: Route): Boolean =
-    route == Route.CREATE || route == Route.UNLOCK || route == Route.DEVICE_UNLOCK
+    route == Route.UNLOCK || route == Route.DEVICE_UNLOCK
+
+@Composable
+private fun UnlockSteps(state: VaultUiState, actions: VaultActions) {
+    val password = remember { FocusRequester() }
+    var returning by remember { mutableStateOf(false) }
+    if (state.route == Route.RECOVERY_UNLOCK) {
+        BackHandler { if (!state.busy) actions.useMasterPassword() }
+        Pane(Sizes.keyPane) {
+            RecoveryUnlockScreen(
+                state = state,
+                onRecoveryKey = actions.recoveryKey,
+                onUnlock = actions.unlockWithRecoveryKey,
+                onUseMasterPassword = actions.useMasterPassword,
+            )
+        }
+        LaunchedEffect(Unit) { returning = true }
+    } else {
+        Pane(Sizes.formPane) {
+            UnlockScreen(
+                state = state,
+                onPassword = actions.password,
+                onToggleReveal = actions.toggleReveal,
+                onUnlock = actions.unlock,
+                onBiometricUnlock = actions.biometricUnlock,
+                onUseRecoveryKey = actions.useRecoveryKey,
+                passwordFocus = password,
+            )
+        }
+        LaunchedEffect(Unit) { if (returning) password.requestFocus() }
+    }
+}
 
 @Composable
 private fun Pane(width: Dp, content: @Composable () -> Unit) = Box(
