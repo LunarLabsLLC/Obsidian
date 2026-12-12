@@ -58,53 +58,55 @@ fun ObsidianApp(
     now: Instant,
     zone: ZoneId,
     modifier: Modifier = Modifier,
-) = Box(modifier = modifier.fillMaxSize().background(colors.bgSurface)) {
-    when (state.route) {
-        Route.LOADING -> Unit
-        Route.CREATE -> {
-            SecureScreen()
-            CreateVaultScreen(
-                state = state,
-                onPassword = actions.password,
-                onRepeat = actions.repeat,
-                onToggleReveal = actions.toggleReveal,
-                onCreate = actions.createVault,
-            )
-        }
-        Route.RECOVERY_KEY -> {
-            SecureScreen()
-            RecoveryKeyScreen(
-                recoveryKey = state.recoveryKey,
-                onCopy = actions.copyRecoveryKey,
-                onSaved = actions.recoveryKeySaved,
-            )
-        }
-        Route.UNLOCK -> {
-            SecureScreen()
-            UnlockScreen(
-                state = state,
-                onPassword = actions.password,
-                onToggleReveal = actions.toggleReveal,
-                onUnlock = actions.unlock,
-                onBiometricUnlock = actions.biometricUnlock,
-            )
-        }
-        Route.EDIT -> {
-            SecureScreen()
-            state.draft?.let { draft ->
-                EditLoginScreen(
-                    draft = draft,
-                    error = state.error,
-                    busy = state.busy,
-                    onChange = actions.changeDraft,
-                    onCancel = actions.cancelDraft,
-                    onSave = actions.saveDraft,
+) = NoPersonalisedLearning {
+    Box(modifier = modifier.fillMaxSize().background(colors.bgSurface)) {
+        when (state.route) {
+            Route.LOADING -> Unit
+            Route.CREATE -> {
+                SecureScreen()
+                CreateVaultScreen(
+                    state = state,
+                    onPassword = actions.password,
+                    onRepeat = actions.repeat,
+                    onToggleReveal = actions.toggleReveal,
+                    onCreate = actions.createVault,
                 )
             }
-        }
-        Route.LIST -> {
-            SecureScreen()
-            VaultPanes(state = state, actions = actions, now = now, zone = zone)
+            Route.RECOVERY_KEY -> {
+                SecureScreen()
+                RecoveryKeyScreen(
+                    recoveryKey = state.recoveryKey,
+                    onCopy = actions.copyRecoveryKey,
+                    onSaved = actions.recoveryKeySaved,
+                )
+            }
+            Route.UNLOCK -> {
+                SecureScreen()
+                UnlockScreen(
+                    state = state,
+                    onPassword = actions.password,
+                    onToggleReveal = actions.toggleReveal,
+                    onUnlock = actions.unlock,
+                    onBiometricUnlock = actions.biometricUnlock,
+                )
+            }
+            Route.EDIT -> {
+                SecureScreen()
+                state.draft?.let { draft ->
+                    EditLoginScreen(
+                        draft = draft,
+                        error = state.error,
+                        busy = state.busy,
+                        onChange = actions.changeDraft,
+                        onCancel = actions.cancelDraft,
+                        onSave = actions.saveDraft,
+                    )
+                }
+            }
+            Route.LIST -> {
+                SecureScreen()
+                VaultPanes(state = state, actions = actions, now = now, zone = zone)
+            }
         }
     }
 }

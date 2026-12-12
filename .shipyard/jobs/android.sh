@@ -18,4 +18,12 @@ export PATH="$JAVA_HOME/bin:/opt/gradle-${GRADLE_VERSION:?}/bin:$PATH"
 java -version
 
 cd android
-gradle --no-daemon --console=plain :app:testDebugUnitTest :app:assembleDebug :app:assembleDebugAndroidTest
+gradle --no-daemon --console=plain \
+  :app:testDebugUnitTest :app:assembleDebug :app:assembleRelease :app:assembleDebugAndroidTest
+release=app/build/outputs/apk/release/app-release-unsigned.apk
+test -f "$release"
+if unzip -l "$release" | grep -qE 'META-INF/(CERT|.*\.(RSA|DSA|EC))'; then
+  echo "the release apk is signed; it must not be" >&2
+  exit 1
+fi
+echo "release apk is unsigned"

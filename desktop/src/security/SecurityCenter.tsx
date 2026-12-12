@@ -11,7 +11,7 @@ import {
 import { announce, openMenu } from '../kit/overlay';
 import { Icon, Status } from '../kit/visual';
 import { ItemTile } from '../vault/Row';
-import { type Answer, BreachNote, FirstRunNotice, type Run, serverOff } from './Breach';
+import { type Answer, BreachNote, FirstRunNotice, type Run, refusedHere, refusedSaid, serverOff } from './Breach';
 import {
   aside,
   byItem,
@@ -204,6 +204,12 @@ export function SecurityCenter({
       requestAnimationFrame(focusPane);
       return;
     }
+    if (fresh.refused) {
+      setRun({ state: 'blocked', here: true });
+      announce(refusedSaid(fresh));
+      requestAnimationFrame(focusPane);
+      return;
+    }
     if (serverOff(fresh)) {
       ran.current = false;
       setRun(null);
@@ -229,6 +235,13 @@ export function SecurityCenter({
           setRun({ state: 'blocked' });
           announce('Breach check stopped. Nothing was sent.');
         }
+        requestAnimationFrame(focusPane);
+        return;
+      }
+      if (result.refused) {
+        setAnswer('on');
+        setRun({ state: 'blocked', here: true });
+        announce(refusedSaid(after ?? plan));
         requestAnimationFrame(focusPane);
         return;
       }
@@ -271,6 +284,9 @@ export function SecurityCenter({
     if (!fresh || fresh.unknown) {
       setRun({ state: 'blocked' });
       announce('Breach check stopped. Nothing was sent.');
+    } else if (fresh.refused) {
+      setRun({ state: 'blocked', here: true });
+      announce(refusedSaid(fresh));
     } else if (serverOff(fresh)) {
       setRun(null);
       announce('Nothing was sent. This server turns the breach check off for every account on it.');
@@ -347,9 +363,9 @@ export function SecurityCenter({
   );
   const titleOf = (handle: number) => found.get(handle)?.title;
   const off = serverOff(plan);
-  const unknownPolicy = Boolean(plan?.unknown);
+  const cannotRun = Boolean(plan?.unknown) || refusedHere(plan, run, answer);
   const covered = (report?.unchecked ?? 0) === 0;
-  const checking = (answer === 'on' || unknownPolicy) && !off;
+  const checking = (answer === 'on' || cannotRun) && !off;
   const loading = !report;
   const all = report ? findingsOf(report.entries, found, report.breached) : { active: [], dismissed: [] };
   const dismissed = all.dismissed;
@@ -389,7 +405,7 @@ export function SecurityCenter({
     }
     const breach = off
       ? ' The breach check is off for everyone on this server, so Obsidian cannot say whether one has leaked.'
-      : answer === 'pending' && !unknownPolicy
+      : answer === 'pending' && !cannotRun
         ? ' The breach check has not run, so Obsidian cannot say whether one has leaked.'
         : answer === 'off'
           ? ' The breach check is off, so Obsidian cannot say whether one has leaked.'
@@ -556,7 +572,7 @@ export function SecurityCenter({
   const attention = count('attention');
   const unrun = !checking
     ? ''
-    : unknownPolicy || run?.state === 'blocked'
+    : cannotRun || run?.state === 'blocked'
       ? 'did not run'
       : run?.state === 'failed'
         ? 'did not finish'
@@ -637,7 +653,7 @@ export function SecurityCenter({
                   checked > 0 &&
                   !unrun &&
                   answer === 'pending' &&
-                  !unknownPolicy && <span className="sc-cat__state">Not run</span>}
+                  !cannotRun && <span className="sc-cat__state">Not run</span>}
               </button>
             </li>
           ))}
@@ -648,13 +664,13 @@ export function SecurityCenter({
           {category.label}
         </h2>
         {category.why && <p className="sc__why">{category.why}</p>}
-        {cat === 'attention' && answer === 'pending' && !off && !unknownPolicy && !loading && checked > 0 && plan && (
+        {cat === 'attention' && answer === 'pending' && !off && !cannotRun && !loading && checked > 0 && plan && (
           <FirstRunNotice plan={plan} server={server} busy={busy} onStart={start} onLeaveOff={leaveOff} />
         )}
         {cat === 'breached' &&
           !loading &&
           checked > 0 &&
-          (answer === 'pending' && !off && !unknownPolicy ? (
+          (answer === 'pending' && !off && !cannotRun ? (
             plan && <FirstRunNotice plan={plan} server={server} busy={busy} onStart={start} onLeaveOff={leaveOff} />
           ) : (
             <BreachNote

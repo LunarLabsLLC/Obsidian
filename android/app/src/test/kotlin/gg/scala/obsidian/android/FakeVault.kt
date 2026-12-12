@@ -19,27 +19,48 @@ class FakeVault(
     var queries = mutableListOf<String?>()
     var failUnlockWith: Exception? = null
     var createdWith: String? = null
+    var closed = false
+    var pending = ""
+    var during: (() -> Unit)? = null
+    val handed = mutableListOf<ByteArray>()
 
     override fun exists(): Boolean = created
 
+    override fun isLocked(): Boolean = locked
+
     override fun deviceKeyEnrolled(): Boolean = enrolled
 
-    override fun strength(password: ByteArray): PasswordStrength = strength
+    override fun strength(password: ByteArray): PasswordStrength {
+        handed += password
+        return strength
+    }
 
     override fun create(password: ByteArray): String {
+        handed += password
         created = true
         locked = false
         createdWith = String(password)
-        return "aaaa bbbb cccc dddd"
+        pending = RECOVERY_KEY
+        interrupted()
+        return pending
+    }
+
+    override fun pendingRecoveryKey(): String = pending
+
+    override fun confirmRecoveryKey() {
+        pending = ""
     }
 
     override fun unlockWithPassword(password: ByteArray) {
+        handed += password
         failUnlockWith?.let { throw it }
+        interrupted()
         locked = false
     }
 
     override fun unlockWithDeviceKey() {
         failUnlockWith?.let { throw it }
+        interrupted()
         locked = false
     }
 
@@ -78,15 +99,25 @@ class FakeVault(
         )
     }
 
-    override fun reveal(vaultId: String, itemId: String, field: String): ByteArray =
-        "revealed-$field".toByteArray()
+    override fun reveal(vaultId: String, itemId: String, field: String): ByteArray {
+        interrupted()
+        return "revealed-$field".toByteArray().also { handed += it }
+    }
 
     override fun saveLogin(input: LoginInput): String {
+        input.password?.let { handed += it }
+        interrupted()
         val id = input.itemId ?: "item-${next++}"
-        val carried = input.password ?: stored[id]?.first?.password
+        val carried = input.password?.copyOf() ?: stored[id]?.first?.password
         stored[id] = input.copy(itemId = id, password = carried) to 1_765_000_000L
         return id
     }
+
+    override fun close() {
+        closed = true
+    }
+
+    private fun interrupted() = during?.also { during = null }?.invoke()
 
     private fun summary(id: String, input: LoginInput, updated: Long) = ItemSummary(
         vaultId = VAULT,
@@ -100,5 +131,6 @@ class FakeVault(
 
     private companion object {
         const val VAULT = "vault-1"
+        const val RECOVERY_KEY = "aaaa bbbb cccc dddd"
     }
 }

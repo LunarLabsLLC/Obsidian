@@ -17,7 +17,7 @@
 <script src="shared/vault.js"></script>
 <script src="shared/security.js"></script>
 </head>
-<body data-proto="Security Center" data-densities="compact comfortable" data-states="overview:Needs attention,finding-menu:Finding menu,item-finding:Finding on the item,dismissed:Finding dismissed,hidden:Dismissed,breached:Found in a breach,reused:Reused passwords,weak:Weak passwords,breach-explainer:How the breach check works,breach-first-run:Breach check first-run notice,breach-running:Breach check running,breach-failed:Breach check did not finish,breach-off:Breach check off,breach-mirror:Breach check on a mirror,breach-server-off:Breach check off for the whole server,checking:Checking passwords,all-clear:Nothing found,clear-unchecked:Nothing found with the breach check off,all-dismissed:Everything dismissed,no-passwords:No passwords yet,two-step:Later · Two-step available,expiring:Later · Expiring or due,devices:Later · Devices and sign-ins,recovery:Later · Recovery,recovery-hold:Later · Recovery waiting">
+<body data-proto="Security Center" data-densities="compact comfortable" data-states="overview:Needs attention,finding-menu:Finding menu,item-finding:Finding on the item,dismissed:Finding dismissed,hidden:Dismissed,breached:Found in a breach,reused:Reused passwords,weak:Weak passwords,breach-explainer:How the breach check works,breach-first-run:Breach check first-run notice,breach-running:Breach check running,breach-failed:Breach check did not finish,breach-refused:Breach check did not run,breach-off:Breach check off,breach-mirror:Breach check on a mirror,breach-server-off:Breach check off for the whole server,checking:Checking passwords,all-clear:Nothing found,clear-unchecked:Nothing found with the breach check off,all-dismissed:Everything dismissed,no-passwords:No passwords yet,two-step:Later · Two-step available,expiring:Later · Expiring or due,devices:Later · Devices and sign-ins,recovery:Later · Recovery,recovery-hold:Later · Recovery waiting">
 <div class="proto-root" id="app"></div>
 <script>
 document.addEventListener('DOMContentLoaded', () => {
@@ -26,7 +26,7 @@ document.addEventListener('DOMContentLoaded', () => {
   const vault = Vault.mount(document.getElementById('app'), { platform: 'desktop', pages: { 'Security Center': () => view.el }, detailBody: item => [view?.notice(item.id), Items.sections(item)] });
   const open = entry => { vault.setScope({ kind: 'all' }); vault.select(entry.id); };
   const LATER = ['two-step', 'expiring', 'devices', 'recovery', 'recovery-hold'];
-  const CATEGORY = { dismissed: 'weak', hidden: 'hidden', breached: 'breached', reused: 'reused', weak: 'weak', 'breach-explainer': 'breached', 'breach-off': 'breached', 'breach-first-run': 'breached', 'breach-running': 'breached', 'breach-failed': 'breached', 'breach-mirror': 'breached', 'breach-server-off': 'breached', 'two-step': 'two-step', expiring: 'expiring', devices: 'devices', recovery: 'recovery' };
+  const CATEGORY = { dismissed: 'weak', hidden: 'hidden', breached: 'breached', reused: 'reused', weak: 'weak', 'breach-explainer': 'breached', 'breach-off': 'breached', 'breach-first-run': 'breached', 'breach-running': 'breached', 'breach-failed': 'breached', 'breach-refused': 'breached', 'breach-mirror': 'breached', 'breach-server-off': 'breached', 'two-step': 'two-step', expiring: 'expiring', devices: 'devices', recovery: 'recovery' };
 
   Kit.onState(state => {
     document.querySelectorAll('dialog[open]').forEach(el => el.close());
@@ -35,7 +35,7 @@ document.addEventListener('DOMContentLoaded', () => {
     vault.showPage('Security Center', view.el);
     view.set({
       breach: !['breach-off', 'clear-unchecked'].includes(state), notice: state === 'breach-first-run', source: { 'breach-mirror': 'mirror', 'breach-server-off': 'off' }[state] || 'default',
-      run: { 'breach-running': 'running', 'breach-failed': 'failed' }[state] || null, loading: state === 'checking', checked: state === 'no-passwords' ? 0 : 14,
+      run: { 'breach-running': 'running', 'breach-failed': 'failed', 'breach-refused': 'refused' }[state] || null, loading: state === 'checking', checked: state === 'no-passwords' ? 0 : 14,
       hold: state === 'recovery-hold', clear: ['all-clear', 'clear-unchecked'].includes(state)
     });
     if (state === 'hidden') { view.hide('weak-nas'); view.hide('reuse-router'); }

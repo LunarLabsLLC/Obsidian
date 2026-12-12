@@ -5,7 +5,7 @@ pub mod settings;
 
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard, TryLockError};
 use std::time::{Duration, Instant};
 
@@ -91,9 +91,18 @@ impl Live<'_> {
     }
 }
 
+#[derive(Clone, Copy)]
+pub enum Keeping {
+    Platform,
+    None,
+    #[cfg(test)]
+    Unusable,
+}
+
 pub struct Session {
     pub dir: PathBuf,
-    pub keystore: bool,
+    pub keeping: Keeping,
+    pub secret_key_kept: AtomicBool,
     pub auto_lock_minutes: AtomicU32,
     open: Mutex<Option<Open>>,
     locks: AtomicU64,
@@ -104,11 +113,12 @@ pub struct Session {
 }
 
 impl Session {
-    pub fn new(dir: PathBuf, keystore: bool) -> Self {
+    pub fn new(dir: PathBuf, keeping: Keeping) -> Self {
         Self {
             auto_lock_minutes: AtomicU32::new(settings::load(&dir).auto_lock_minutes),
             dir,
-            keystore,
+            keeping,
+            secret_key_kept: AtomicBool::new(true),
             open: Mutex::new(None),
             locks: AtomicU64::new(0),
             opened: AtomicU64::new(u64::MAX),
@@ -276,8 +286,13 @@ pub mod testing {
                 super::hex(obsidian_crypto::random_bytes::<16>().unwrap())
             ));
             Self {
-                session: Session::new(dir, false),
+                session: Session::new(dir, super::Keeping::None),
             }
+        }
+
+        #[cfg(test)]
+        pub fn keystore_that_cannot_seal(&self) -> Session {
+            Session::new(self.session.dir.clone(), super::Keeping::Unusable)
         }
     }
 

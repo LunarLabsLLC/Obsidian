@@ -85,7 +85,7 @@ test('sign-up shows every error, prints the kit, confirms going back and can sta
 });
 
 test('the lock screen drops the password-only notice and signs out linked accounts only', async ({ page }) => {
-  await start(page, { protection: 'password-only', server: 'https://vault.example.org', email: 'mara@example.com' });
+  await start(page, { protection: 'file', server: 'https://vault.example.org', email: 'mara@example.com' });
   await expect(page.getByRole('heading', { name: 'Unlock Obsidian' })).toBeVisible();
   await expect(page.getByText('Password only')).toHaveCount(0);
   await page.getByRole('button', { name: 'Sign out' }).click();
@@ -208,7 +208,7 @@ for (const [system, userAgent, sentence] of [
 }
 
 test('a local vault has no sign out on the lock screen', async ({ page }) => {
-  await start(page, { protection: 'password-only' });
+  await start(page, { protection: 'file' });
   await expect(page.getByRole('heading', { name: 'Unlock Obsidian' })).toBeVisible();
   await expect(page.getByRole('button', { name: 'Sign out' })).toHaveCount(0);
   await expect(page.getByText('Password only')).toHaveCount(0);
@@ -388,4 +388,31 @@ test('a recovery kit that was never saved comes back after unlocking', async ({ 
   await page.getByRole('textbox', { name: 'Last four characters of the Recovery Key' }).fill('0007');
   await page.getByRole('button', { name: 'Confirm' }).click();
   await expect(page.getByRole('heading', { name: 'Choose a theme' })).toBeVisible();
+});
+
+test('a Secret Key that could not be kept warns in the vault and in settings', async ({ page }) => {
+  await start(page, { unlocked: true, protection: 'none' });
+  const banner = page.locator('.banner.status--warning');
+  await expect(banner).toContainText(
+    'Obsidian could not keep your Secret Key on this device. You will need to enter it again the next time you unlock. Keep your recovery kit within reach.'
+  );
+  await banner.getByRole('button', { name: 'Dismiss' }).click();
+  await expect(banner).toHaveCount(0);
+  await page.getByRole('button', { name: 'Settings', exact: true }).click();
+  await expect(
+    page.getByText('Not kept on this device. Enter it from your recovery kit each time you unlock.')
+  ).toBeVisible();
+  await expect(page.getByText('Not kept', { exact: true })).toBeVisible();
+});
+
+test('a Secret Key sealed by Windows says in settings what that protects', async ({ page }) => {
+  await start(page, { unlocked: true, protection: 'dpapi' });
+  await expect(page.locator('.banner.status--warning')).toHaveCount(0);
+  await page.getByRole('button', { name: 'Settings', exact: true }).click();
+  await expect(
+    page.getByText(
+      'Sealed by Windows for your account, so a copy of the file alone does not reveal it. Programs running as you can open it, and so can an administrator of this device or its domain.'
+    )
+  ).toBeVisible();
+  await expect(page.getByText('Not kept', { exact: true })).toHaveCount(0);
 });

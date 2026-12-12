@@ -163,12 +163,17 @@ export function Settings({
             <div className="setting__body">
               <span className="setting__title">Secret Key</span>
               <span className="setting__desc">
-                {status.protection === 'keystore'
-                  ? "Kept in this device's keystore."
-                  : 'No keystore answered, so the Secret Key is kept in a file only you can read. On this device your vault is protected by your master password only.'}
+                {status.protection === 'none'
+                  ? 'Not kept on this device. Enter it from your recovery kit each time you unlock.'
+                  : status.protection === 'file'
+                    ? 'No keystore answered, so the Secret Key is kept in a file only you can read. On this device your vault is protected by your master password only.'
+                    : status.protection === 'dpapi'
+                      ? 'Sealed by Windows for your account, so a copy of the file alone does not reveal it. Programs running as you can open it, and so can an administrator of this device or its domain.'
+                      : "Kept in this device's keystore."}
               </span>
             </div>
-            {status.protection === 'password-only' && <Status kind="neutral" label="Password only" badge />}
+            {status.protection === 'file' && <Status kind="neutral" label="Password only" badge />}
+            {status.protection === 'none' && <Status kind="warning" label="Not kept" badge />}
           </div>
           <h2 className="section-head">Account</h2>
           <div className="setting">

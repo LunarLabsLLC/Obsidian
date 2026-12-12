@@ -78,7 +78,11 @@ fun TextInput(
                     secret && !revealed -> PasswordVisualTransformation()
                     else -> VisualTransformation.None
                 },
-                keyboardOptions = KeyboardOptions(keyboardType = keyboard, imeAction = imeAction),
+                keyboardOptions = KeyboardOptions(
+                    keyboardType = if (secret) KeyboardType.Password else keyboard,
+                    imeAction = imeAction,
+                    autoCorrectEnabled = if (secret) false else null,
+                ),
                 keyboardActions = androidx.compose.foundation.text.KeyboardActions(
                     onDone = { onSubmit?.invoke() },
                     onGo = { onSubmit?.invoke() },

@@ -1,0 +1,40 @@
+import { describe, expect, test } from 'bun:test';
+import type { BreachPlan } from '../api';
+import { refusedHere, refusedSaid } from './Breach';
+
+const plan = (over: Partial<BreachPlan> = {}): BreachPlan => ({
+  source: 'https://api.pwnedpasswords.com',
+  pinned: null,
+  unknown: false,
+  refused: false,
+  passwords: 3,
+  lookups: 3,
+  ...over
+});
+
+describe('a breach source that leads back to this device', () => {
+  test('the announcement names the service when no mirror is set', () => {
+    expect(refusedSaid(plan({ refused: true }))).toBe(
+      'Breach check stopped before connecting. The address for Have I Been Pwned leads to this device. No part of any password was sent.'
+    );
+  });
+
+  test('the announcement blames the setting when a mirror is set', () => {
+    expect(refusedSaid(plan({ refused: true, pinned: 'http://127.0.0.1:8080' }))).toBe(
+      'Breach check stopped before connecting. The list set by your server leads to this device. No part of any password was sent.'
+    );
+  });
+
+  test('the plan alone is enough to show the refusal, and an ordinary blocked run is not it', () => {
+    expect(refusedHere(plan({ refused: true }), null, 'on')).toBe(true);
+    expect(refusedHere(plan({ refused: true }), null, 'pending')).toBe(true);
+    expect(refusedHere(plan(), { state: 'blocked', here: true }, 'on')).toBe(true);
+    expect(refusedHere(plan(), { state: 'blocked' }, 'on')).toBe(false);
+    expect(refusedHere(plan(), { state: 'failed', answered: 1, lookups: 3 }, 'on')).toBe(false);
+  });
+
+  test('turning the check off wins over a source that leads here', () => {
+    expect(refusedHere(plan({ refused: true }), null, 'off')).toBe(false);
+    expect(refusedHere(plan(), { state: 'blocked', here: true }, 'off')).toBe(false);
+  });
+});
