@@ -182,7 +182,7 @@ final class ObsidianUITests: XCTestCase {
         let field = app.textFields["Last four characters of the Recovery Key"].firstMatch
         field.tap()
         field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 8))
-        type(String(shown.replacingOccurrences(of: "-", with: "").suffix(4)), into: "Last four characters of the Recovery Key")
+        field.typeText(String(symbols(shown).suffix(4)))
         tap("confirm-key")
         return shown
     }
@@ -426,8 +426,10 @@ final class ObsidianUITests: XCTestCase {
         )
         Tour(app: app, scheme: "light").shot("26-biometry-off")
         let search = app.searchFields.firstMatch.frame
-        let gap = search.minY - app.descendants(matching: .any)["toast"].firstMatch.frame.maxY
-        XCTAssertEqual(gap - (44 - search.height) / 2, 8, accuracy: 1, "the toast is not just above the search field")
+        let capsule = app.toolbars.otherElements.containing(.searchField, identifier: nil).allElementsBoundByIndex
+            .map(\.frame).filter { $0.width == search.width }.map(\.minY).min() ?? search.minY
+        let toast = app.descendants(matching: .any)["toast"].firstMatch.frame
+        XCTAssertEqual(capsule - toast.maxY, 8, accuracy: 1, "the toast is not just above the search field")
         let dismiss = app.buttons["dismiss-toast"].firstMatch
         XCTAssertFalse(dismiss.waitForNonExistence(timeout: 6), "the reason left on its own")
         dismiss.tap()
@@ -601,17 +603,16 @@ final class ObsidianUITests: XCTestCase {
             into: "Last four characters of the Recovery Key",
             keeping: "confirm-key"
         )
+        let tail = app.textFields["Last four characters of the Recovery Key"].firstMatch
+        let resting = tail.frame.minX
         type("wrong", into: "Last four characters of the Recovery Key")
         tap("confirm-key")
         assertReadable("does not match", error: "key-tail-error", above: "confirm-key")
         tour.screen("04c-recovery-wrong")
-        let tail = app.textFields["Last four characters of the Recovery Key"].firstMatch
+        XCTAssertEqual(tail.frame.minX, resting, accuracy: 1, "the field moved when the error appeared")
         tail.tap()
         tail.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 8))
-        type(
-            String(symbols(savedKey).suffix(4)),
-            into: "Last four characters of the Recovery Key"
-        )
+        tail.typeText(String(symbols(savedKey).suffix(4)))
         tap("confirm-key")
         XCTAssertTrue(app.buttons["new-login"].waitForExistence(timeout: 20))
         tour.shot("05-empty-vault")

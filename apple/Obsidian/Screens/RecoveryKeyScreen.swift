@@ -111,7 +111,7 @@ private struct RecoveryKeyConfirmStep: View {
             }
             .padding(.horizontal, Space.x24)
             .padding(.vertical, Space.x32)
-            .frame(maxWidth: Size.flowColumnWide)
+            .frame(maxWidth: Size.flowColumnWide, alignment: .leading)
             .frame(maxWidth: .infinity)
         }
         .safeAreaInset(edge: .bottom) {
