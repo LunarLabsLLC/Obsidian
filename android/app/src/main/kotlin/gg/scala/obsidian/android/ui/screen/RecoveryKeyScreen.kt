@@ -16,6 +16,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.unit.dp
 import gg.scala.obsidian.android.R
 import gg.scala.obsidian.android.ui.component.Banner
+import gg.scala.obsidian.android.ui.component.Heading
 import gg.scala.obsidian.android.ui.component.Label
 import gg.scala.obsidian.android.ui.component.PrimaryButton
 import gg.scala.obsidian.android.ui.component.SecondaryButton
@@ -23,6 +24,7 @@ import gg.scala.obsidian.android.ui.theme.Radius
 import gg.scala.obsidian.android.ui.theme.Space
 import gg.scala.obsidian.android.ui.theme.colors
 import gg.scala.obsidian.android.ui.theme.text
+import gg.scala.obsidian.android.vault.SensitiveClipboard
 
 @Composable
 fun RecoveryKeyScreen(
@@ -37,10 +39,11 @@ fun RecoveryKeyScreen(
     verticalArrangement = Arrangement.spacedBy(Space.roomy),
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(Space.tiny)) {
-        Label("Save your Recovery Key", style = text.display)
+        Heading("Save your Recovery Key")
         Label(
-            value = "It is the only way back into this vault if you forget your master " +
-                "password. Write it down and keep it somewhere safe. It is shown once.",
+            value = "Write it down or store it somewhere only you can reach. Obsidian shows " +
+                "it each time you unlock until you confirm you saved it, and not again " +
+                "after that.",
             style = text.body,
             color = colors.textSecondary,
         )
@@ -57,17 +60,26 @@ fun RecoveryKeyScreen(
     )
     Banner(
         icon = R.drawable.ic_status_info,
-        value = "Obsidian cannot show this key again and cannot recover it for you.",
+        value = "This version cannot open a vault with a Recovery Key yet, so remember your " +
+            "master password too.",
         foreground = colors.statusInfoFg,
         background = colors.statusInfoBg,
         border = colors.statusInfoBorder,
     )
-    SecondaryButton(
-        value = "Copy Recovery Key",
-        onClick = onCopy,
-        modifier = Modifier.fillMaxWidth(),
-        icon = R.drawable.ic_action_copy,
-    )
+    Column(verticalArrangement = Arrangement.spacedBy(Space.small)) {
+        SecondaryButton(
+            value = "Copy Recovery Key",
+            onClick = onCopy,
+            modifier = Modifier.fillMaxWidth(),
+            icon = R.drawable.ic_action_copy,
+        )
+        Label(
+            value = "Obsidian clears the copy after " +
+                "${SensitiveClipboard.CLEAR_AFTER_SECONDS} seconds while it runs.",
+            style = text.bodySmall,
+            color = colors.textSecondary,
+        )
+    }
     PrimaryButton(
         value = "I saved it",
         onClick = onSaved,

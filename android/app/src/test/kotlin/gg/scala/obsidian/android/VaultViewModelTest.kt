@@ -61,6 +61,7 @@ class VaultViewModelTest {
         model.createVault()
         advanceUntilIdle()
         assertEquals("The two passwords are different.", model.ui.value.error)
+        assertEquals(Field.REPEAT, model.ui.value.errorField)
         assertNull(vault.createdWith)
 
         val weak = FakeVault(strength = PasswordStrength.WEAK)
@@ -72,7 +73,24 @@ class VaultViewModelTest {
         weakModel.createVault()
         advanceUntilIdle()
         assertEquals("This password is too weak to protect a vault.", weakModel.ui.value.error)
+        assertEquals(Field.PASSWORD, weakModel.ui.value.errorField)
         assertNull(weak.createdWith)
+
+        val fair = FakeVault(strength = PasswordStrength.FAIR)
+        val fairModel = model(fair)
+        fairModel.start()
+        advanceUntilIdle()
+        fairModel.password("Tr0ub4dour&3")
+        fairModel.repeat("Tr0ub4dour&3")
+        fairModel.createVault()
+        advanceUntilIdle()
+        assertEquals(
+            "This password is rated Fair. Make it longer or add another unrelated word " +
+                "until it is rated Good.",
+            fairModel.ui.value.error,
+        )
+        assertEquals(Field.PASSWORD, fairModel.ui.value.errorField)
+        assertNull(fair.createdWith)
     }
 
     @Test
@@ -156,7 +174,10 @@ class VaultViewModelTest {
         model.copy("password", "Password")
         advanceUntilIdle()
         assertEquals(listOf("Password" to "revealed-password"), copied)
-        assertTrue(model.ui.value.notice!!.startsWith("Password copied."))
+        assertEquals("password", model.ui.value.copied)
+        assertEquals("Login saved", model.ui.value.notice, "the copy raised a notice of its own")
+        model.clearCopied()
+        assertNull(model.ui.value.copied)
     }
 
     @Test
@@ -427,7 +448,12 @@ class VaultViewModelTest {
         model.unlockWithPassword()
         runCurrent()
 
-        vault.whileLocking = { worker.scheduler.advanceUntilIdle() }
+        vault.whileLocking = {
+            repeat(STEPS) {
+                worker.scheduler.advanceUntilIdle()
+                testScheduler.runCurrent()
+            }
+        }
         model.lock()
         advanceUntilIdle()
 
@@ -436,10 +462,64 @@ class VaultViewModelTest {
     }
 
     @Test
+    fun aRevealThatLandsAfterAnotherItemIsOpenedIsDropped() = runTest(dispatcher) {
+        val vault = FakeVault(created = true)
+        val model = model(vault)
+        model.start()
+        advanceUntilIdle()
+        model.unlockWithPassword()
+        advanceUntilIdle()
+        for (title in listOf("Fastmail", "Git Forge")) {
+            model.newLogin()
+            model.draft { it.copy(title = title, password = "secret-$title") }
+            model.saveDraft()
+            advanceUntilIdle()
+        }
+        val items = model.ui.value.items
+        val other = items.first { it.title == "Git Forge" }
+        model.open(items.first { it.title == "Fastmail" })
+        advanceUntilIdle()
+
+        vault.during = {
+            model.open(other)
+            testScheduler.runCurrent()
+        }
+        model.reveal("password")
+        advanceUntilIdle()
+
+        assertEquals("Git Forge", model.ui.value.detail?.summary?.title)
+        assertNull(model.ui.value.revealedField)
+        assertNull(model.ui.value.revealedValue)
+    }
+
+    @Test
+    fun aDraftCountsAsChangedOnlyWhenAFieldIsEdited() = runTest(dispatcher) {
+        val vault = FakeVault(created = true)
+        val model = model(vault)
+        model.start()
+        advanceUntilIdle()
+        model.unlockWithPassword()
+        advanceUntilIdle()
+
+        model.newLogin()
+        assertTrue(!model.ui.value.draftDirty)
+        model.draft { it.copy(revealPassword = true) }
+        assertTrue(!model.ui.value.draftDirty)
+        model.draft { it.copy(title = "Fastmail") }
+        assertTrue(model.ui.value.draftDirty)
+        model.cancelDraft()
+        assertTrue(!model.ui.value.draftDirty)
+    }
+
+    @Test
     fun clearingTheViewModelClosesTheVault() = runTest(dispatcher) {
         val vault = FakeVault(created = true)
         val model = model(vault)
         model.onCleared()
         assertTrue(vault.closed)
+    }
+
+    private companion object {
+        const val STEPS = 4
     }
 }

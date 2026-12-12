@@ -1,17 +1,36 @@
 package gg.scala.obsidian.android.ui
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.Dp
+import gg.scala.obsidian.android.Field
 import gg.scala.obsidian.android.LoginDraft
+import gg.scala.obsidian.android.R
 import gg.scala.obsidian.android.Route
 import gg.scala.obsidian.android.VaultUiState
+import gg.scala.obsidian.android.ui.component.Banner
+import gg.scala.obsidian.android.ui.component.DiscardGuard
+import gg.scala.obsidian.android.ui.component.Toast
 import gg.scala.obsidian.android.ui.component.VerticalRule
 import gg.scala.obsidian.android.ui.screen.CreateVaultScreen
 import gg.scala.obsidian.android.ui.screen.EditLoginScreen
@@ -20,10 +39,14 @@ import gg.scala.obsidian.android.ui.screen.RecoveryKeyScreen
 import gg.scala.obsidian.android.ui.screen.UnlockScreen
 import gg.scala.obsidian.android.ui.screen.VaultListScreen
 import gg.scala.obsidian.android.ui.theme.Sizes
+import gg.scala.obsidian.android.ui.theme.Space
 import gg.scala.obsidian.android.ui.theme.colors
 import gg.scala.obsidian.ffi.ItemSummary
+import kotlinx.coroutines.delay
 import java.time.Instant
 import java.time.ZoneId
+
+private const val NOTICE_MILLIS = 4_000L
 
 /**
  * @author Luna
@@ -48,6 +71,8 @@ class VaultActions(
     val saveDraft: () -> Unit,
     val reveal: (String) -> Unit,
     val copy: (String, String) -> Unit,
+    val clearCopied: () -> Unit,
+    val clearNotice: () -> Unit,
     val lock: () -> Unit,
 )
 
@@ -64,43 +89,43 @@ fun ObsidianApp(
             Route.LOADING -> Unit
             Route.CREATE -> {
                 SecureScreen()
-                CreateVaultScreen(
-                    state = state,
-                    onPassword = actions.password,
-                    onRepeat = actions.repeat,
-                    onToggleReveal = actions.toggleReveal,
-                    onCreate = actions.createVault,
-                )
+                Pane(Sizes.formPane) {
+                    CreateVaultScreen(
+                        state = state,
+                        onPassword = actions.password,
+                        onRepeat = actions.repeat,
+                        onToggleReveal = actions.toggleReveal,
+                        onCreate = actions.createVault,
+                    )
+                }
             }
             Route.RECOVERY_KEY -> {
                 SecureScreen()
-                RecoveryKeyScreen(
-                    recoveryKey = state.recoveryKey,
-                    onCopy = actions.copyRecoveryKey,
-                    onSaved = actions.recoveryKeySaved,
-                )
+                BackHandler {}
+                Pane(Sizes.keyPane) {
+                    RecoveryKeyScreen(
+                        recoveryKey = state.recoveryKey,
+                        onCopy = actions.copyRecoveryKey,
+                        onSaved = actions.recoveryKeySaved,
+                    )
+                }
             }
             Route.UNLOCK -> {
                 SecureScreen()
-                UnlockScreen(
-                    state = state,
-                    onPassword = actions.password,
-                    onToggleReveal = actions.toggleReveal,
-                    onUnlock = actions.unlock,
-                    onBiometricUnlock = actions.biometricUnlock,
-                )
+                Pane(Sizes.formPane) {
+                    UnlockScreen(
+                        state = state,
+                        onPassword = actions.password,
+                        onToggleReveal = actions.toggleReveal,
+                        onUnlock = actions.unlock,
+                        onBiometricUnlock = actions.biometricUnlock,
+                    )
+                }
             }
             Route.EDIT -> {
                 SecureScreen()
                 state.draft?.let { draft ->
-                    EditLoginScreen(
-                        draft = draft,
-                        error = state.error,
-                        busy = state.busy,
-                        onChange = actions.changeDraft,
-                        onCancel = actions.cancelDraft,
-                        onSave = actions.saveDraft,
-                    )
+                    EditPane(state = state, draft = draft, actions = actions)
                 }
             }
             Route.LIST -> {
@@ -108,6 +133,71 @@ fun ObsidianApp(
                 VaultPanes(state = state, actions = actions, now = now, zone = zone)
             }
         }
+        val alert = state.error.takeIf { state.errorField == null && !inline(state.route) }
+        if (alert != null) {
+            Alert(alert)
+        } else {
+            Toast(
+                message = state.notice,
+                modifier = Modifier.align(Alignment.BottomCenter),
+            )
+        }
+    }
+    LaunchedEffect(state.notice) {
+        if (state.notice == null) return@LaunchedEffect
+        delay(NOTICE_MILLIS)
+        actions.clearNotice()
+    }
+}
+
+private fun inline(route: Route): Boolean = route == Route.CREATE || route == Route.UNLOCK
+
+@Composable
+private fun Pane(width: Dp, content: @Composable () -> Unit) = Box(
+    modifier = Modifier.fillMaxSize(),
+    contentAlignment = Alignment.TopCenter,
+) {
+    Box(modifier = Modifier.widthIn(max = width + Space.large * 2).fillMaxSize()) { content() }
+}
+
+@Composable
+private fun BoxScope.Alert(message: String) = Box(
+    modifier = Modifier
+        .align(Alignment.BottomCenter)
+        .padding(horizontal = Space.medium, vertical = Space.small),
+) {
+    Banner(
+        icon = R.drawable.ic_status_danger,
+        value = message,
+        foreground = colors.statusDangerFg,
+        background = colors.statusDangerBg,
+        border = colors.statusDangerBorder,
+        modifier = Modifier.semantics { liveRegion = LiveRegionMode.Assertive },
+    )
+}
+
+@Composable
+private fun EditPane(state: VaultUiState, draft: LoginDraft, actions: VaultActions) {
+    var guarded by remember { mutableStateOf(false) }
+    val leave = { if (state.draftDirty) guarded = true else actions.cancelDraft() }
+    BackHandler { leave() }
+    EditLoginScreen(
+        draft = draft,
+        titleError = state.error.takeIf { state.errorField == Field.TITLE },
+        busy = state.busy,
+        onChange = actions.changeDraft,
+        onCancel = leave,
+        onSave = actions.saveDraft,
+    )
+    if (guarded) {
+        DiscardGuard(
+            isNew = draft.isNew,
+            onKeepEditing = { guarded = false },
+            onDiscard = {
+                guarded = false
+                actions.cancelDraft()
+            },
+        )
     }
 }
 
@@ -134,24 +224,31 @@ private fun VaultPanes(
     val detail = @Composable { modifier: Modifier, onBack: (() -> Unit)? ->
         ItemDetailScreen(
             view = state.detail,
-            notice = state.notice,
             revealedField = state.revealedField,
             revealedValue = state.revealedValue,
+            copied = state.copied,
             zone = zone,
+            wide = twoPane,
             onBack = onBack,
             onEdit = actions.editDetail,
             onReveal = actions.reveal,
             onCopy = actions.copy,
+            onCopyShown = actions.clearCopied,
             modifier = modifier,
         )
     }
     if (twoPane) {
+        LaunchedEffect(state.items.firstOrNull()?.itemId, state.detail == null) {
+            val first = state.items.firstOrNull()
+            if (state.detail == null && first != null) actions.open(first)
+        }
         Row(modifier = Modifier.fillMaxSize()) {
             list(Modifier.width(Sizes.listPane).fillMaxHeight())
             VerticalRule(modifier = Modifier.fillMaxHeight())
             detail(Modifier.weight(1f).fillMaxHeight(), null)
         }
     } else if (state.detail != null) {
+        BackHandler { actions.closeDetail() }
         detail(Modifier.fillMaxSize(), actions.closeDetail)
     } else {
         list(Modifier.fillMaxSize())

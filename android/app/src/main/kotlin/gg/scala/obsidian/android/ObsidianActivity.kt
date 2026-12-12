@@ -9,6 +9,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.biometric.BiometricManager
 import androidx.biometric.BiometricPrompt
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.consumeWindowInsets
@@ -31,13 +32,14 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import gg.scala.obsidian.android.ui.ObsidianApp
 import gg.scala.obsidian.android.ui.VaultActions
 import gg.scala.obsidian.android.ui.theme.ObsidianTheme
+import gg.scala.obsidian.android.ui.theme.colors
 import gg.scala.obsidian.android.vault.SensitiveClipboard
 import gg.scala.obsidian.android.vault.VaultSession
 import java.time.Instant
 import java.time.ZoneId
 
-private const val AUTHENTICATORS = BiometricManager.Authenticators.BIOMETRIC_STRONG or
-    BiometricManager.Authenticators.DEVICE_CREDENTIAL
+private const val STRONG = BiometricManager.Authenticators.BIOMETRIC_STRONG
+private const val AUTHENTICATORS = STRONG or BiometricManager.Authenticators.DEVICE_CREDENTIAL
 
 /**
  * @author Luna
@@ -54,6 +56,7 @@ class ObsidianActivity : FragmentActivity() {
                 session = VaultSession.open(applicationContext),
                 biometricsReady = { canAuthenticate() },
                 copyToClipboard = clipboard::copy,
+                strongBiometrics = { canAuthenticate(STRONG) },
             ) as T
         }
         setContent {
@@ -71,6 +74,7 @@ class ObsidianActivity : FragmentActivity() {
                     zone = ZoneId.systemDefault(),
                     modifier = Modifier
                         .fillMaxSize()
+                        .background(colors.bgSurface)
                         .padding(WindowInsets.safeDrawing.asPaddingValues())
                         .consumeWindowInsets(WindowInsets.safeDrawing),
                 )
@@ -92,8 +96,8 @@ class ObsidianActivity : FragmentActivity() {
         onDispose { unregisterReceiver(receiver) }
     }
 
-    private fun canAuthenticate(): Boolean =
-        BiometricManager.from(this).canAuthenticate(AUTHENTICATORS) ==
+    private fun canAuthenticate(authenticators: Int = AUTHENTICATORS): Boolean =
+        BiometricManager.from(this).canAuthenticate(authenticators) ==
             BiometricManager.BIOMETRIC_SUCCESS
 
     private fun actions(model: VaultViewModel, clipboard: SensitiveClipboard) = VaultActions(
@@ -117,6 +121,8 @@ class ObsidianActivity : FragmentActivity() {
         saveDraft = model::saveDraft,
         reveal = model::reveal,
         copy = model::copy,
+        clearCopied = model::clearCopied,
+        clearNotice = model::clearNotice,
         lock = model::lock,
     )
 
@@ -140,7 +146,7 @@ class ObsidianActivity : FragmentActivity() {
         prompt.authenticate(
             BiometricPrompt.PromptInfo.Builder()
                 .setTitle("Unlock Obsidian")
-                .setSubtitle("Your vault key is held in this device's keystore.")
+                .setSubtitle("Uses a key held in this device's keystore.")
                 .setAllowedAuthenticators(AUTHENTICATORS)
                 .build(),
         )

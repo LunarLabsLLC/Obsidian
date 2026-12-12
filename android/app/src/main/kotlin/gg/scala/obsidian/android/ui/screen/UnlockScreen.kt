@@ -5,6 +5,8 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -13,6 +15,7 @@ import gg.scala.obsidian.android.R
 import gg.scala.obsidian.android.VaultUiState
 import gg.scala.obsidian.android.ui.component.FormField
 import gg.scala.obsidian.android.ui.component.Glyph
+import gg.scala.obsidian.android.ui.component.Heading
 import gg.scala.obsidian.android.ui.component.Label
 import gg.scala.obsidian.android.ui.component.PrimaryButton
 import gg.scala.obsidian.android.ui.component.RevealToggle
@@ -32,21 +35,27 @@ fun UnlockScreen(
 ) = Column(
     modifier = Modifier
         .fillMaxSize()
+        .verticalScroll(rememberScrollState())
         .padding(horizontal = Space.large, vertical = Space.large),
     verticalArrangement = Arrangement.spacedBy(Space.roomy, Alignment.CenterVertically),
 ) {
     Glyph(R.drawable.ic_mark, null, size = Space.huge, tint = colors.textPrimary)
     Column(verticalArrangement = Arrangement.spacedBy(Space.tiny)) {
-        Label("Unlock Obsidian", style = text.display)
-        Label("This vault is on this phone only.", style = text.body, color = colors.textSecondary)
+        Heading("Unlock Obsidian")
+        Label(
+            value = "This vault is on this device only.",
+            style = text.body,
+            color = colors.textSecondary,
+        )
     }
-    FormField(label = "Master password", error = state.error) {
+    FormField(label = "Master password", error = state.error) { label ->
         TextInput(
             value = state.password,
             onValue = onPassword,
+            label = label,
             secret = true,
             revealed = state.revealPassword,
-            invalid = state.error != null,
+            error = state.error,
             imeAction = ImeAction.Go,
             onSubmit = onUnlock,
             trailing = {
@@ -69,7 +78,11 @@ fun UnlockScreen(
         )
         if (state.biometricOffered) {
             SecondaryButton(
-                value = "Unlock with biometrics",
+                value = if (state.biometricStrong) {
+                    "Unlock with fingerprint or face"
+                } else {
+                    "Unlock with screen lock"
+                },
                 onClick = onBiometricUnlock,
                 modifier = Modifier.fillMaxWidth(),
                 icon = R.drawable.ic_state_biometric,
@@ -77,9 +90,4 @@ fun UnlockScreen(
             )
         }
     }
-    Label(
-        value = "This phone unlocks without a connection.",
-        style = text.bodySmall,
-        color = colors.textSecondary,
-    )
 }

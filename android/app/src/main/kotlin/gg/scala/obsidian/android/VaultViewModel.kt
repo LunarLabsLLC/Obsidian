@@ -2,7 +2,6 @@ package gg.scala.obsidian.android
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import gg.scala.obsidian.android.vault.SensitiveClipboard
 import gg.scala.obsidian.android.vault.Vault
 import gg.scala.obsidian.ffi.DeviceKeyException
 import gg.scala.obsidian.ffi.ItemSummary
@@ -26,6 +25,7 @@ class VaultViewModel(
     private val session: Vault,
     private val biometricsReady: () -> Boolean,
     private val copyToClipboard: (String, ByteArray) -> Unit,
+    private val strongBiometrics: () -> Boolean = { false },
     private val worker: CoroutineDispatcher = Dispatchers.IO,
 ) : ViewModel() {
     private val state = MutableStateFlow(VaultUiState())
@@ -39,7 +39,11 @@ class VaultViewModel(
         val exists = session.exists()
         val offered = exists && session.deviceKeyEnrolled() && biometricsReady()
         update {
-            it.copy(route = if (exists) Route.UNLOCK else Route.CREATE, biometricOffered = offered)
+            it.copy(
+                route = if (exists) Route.UNLOCK else Route.CREATE,
+                biometricOffered = offered,
+                biometricStrong = strongBiometrics(),
+            )
         }
     }
 
@@ -49,21 +53,41 @@ class VaultViewModel(
         } else {
             null
         }
-        state.update { it.copy(password = value, error = null, strength = strength) }
+        state.update {
+            it.copy(password = value, error = null, errorField = null, strength = strength)
+        }
     }
 
-    fun repeat(value: String) = state.update { it.copy(repeat = value, error = null) }
+    fun repeat(value: String) =
+        state.update { it.copy(repeat = value, error = null, errorField = null) }
 
     fun toggleReveal() = state.update { it.copy(revealPassword = !it.revealPassword) }
 
     fun createVault() {
         val typed = state.value
         if (typed.password != typed.repeat) {
-            state.update { it.copy(error = "The two passwords are different.") }
+            state.update {
+                it.copy(error = "The two passwords are different.", errorField = Field.REPEAT)
+            }
             return
         }
         if (typed.strength == PasswordStrength.WEAK) {
-            state.update { it.copy(error = "This password is too weak to protect a vault.") }
+            state.update {
+                it.copy(
+                    error = "This password is too weak to protect a vault.",
+                    errorField = Field.PASSWORD,
+                )
+            }
+            return
+        }
+        if (typed.strength == PasswordStrength.FAIR) {
+            state.update {
+                it.copy(
+                    error = "This password is rated Fair. Make it longer or add another " +
+                        "unrelated word until it is rated Good.",
+                    errorField = Field.PASSWORD,
+                )
+            }
             return
         }
         work {
@@ -105,14 +129,15 @@ class VaultViewModel(
     }
 
     fun lock() {
+        synchronized(gate) { generation++ }
         session.lock()
         val exists = session.exists()
         val offered = exists && session.deviceKeyEnrolled() && biometricsReady()
         synchronized(gate) {
-            generation++
             state.value = VaultUiState(
                 route = if (exists) Route.UNLOCK else Route.CREATE,
                 biometricOffered = offered,
+                biometricStrong = strongBiometrics(),
             )
         }
     }
@@ -138,15 +163,29 @@ class VaultViewModel(
     fun open(item: ItemSummary) = work {
         val view = session.item(item.vaultId, item.itemId)
         update {
-            it.copy(detail = view, revealedField = null, revealedValue = null, notice = null)
+            it.copy(
+                detail = view,
+                revealedField = null,
+                revealedValue = null,
+                copied = null,
+                notice = null,
+            )
         }
     }
 
     fun closeDetail() = state.update {
-        it.copy(detail = null, revealedField = null, revealedValue = null, notice = null)
+        it.copy(
+            detail = null,
+            revealedField = null,
+            revealedValue = null,
+            copied = null,
+            notice = null,
+        )
     }
 
-    fun newLogin() = state.update { it.copy(route = Route.EDIT, draft = LoginDraft()) }
+    fun newLogin() = state.update {
+        it.copy(route = Route.EDIT, draft = LoginDraft(), draftDirty = false)
+    }
 
     fun editDetail() {
         val view = state.value.detail ?: return
@@ -154,6 +193,7 @@ class VaultViewModel(
         state.update {
             it.copy(
                 route = Route.EDIT,
+                draftDirty = false,
                 draft = LoginDraft(
                     itemId = view.summary.itemId,
                     title = view.summary.title,
@@ -167,15 +207,31 @@ class VaultViewModel(
     }
 
     fun draft(change: (LoginDraft) -> LoginDraft) = state.update {
-        it.copy(draft = it.draft?.let(change), error = null)
+        val next = it.draft?.let(change)
+        it.copy(
+            draft = next,
+            error = null,
+            errorField = null,
+            draftDirty = it.draftDirty || edited(it.draft, next),
+        )
     }
 
-    fun cancelDraft() = state.update { it.copy(route = Route.LIST, draft = null, error = null) }
+    fun cancelDraft() = state.update {
+        it.copy(
+            route = Route.LIST,
+            draft = null,
+            draftDirty = false,
+            error = null,
+            errorField = null,
+        )
+    }
 
     fun saveDraft() {
         val draft = state.value.draft ?: return
         if (draft.title.isBlank()) {
-            state.update { it.copy(error = "Give this item a title.") }
+            state.update {
+                it.copy(error = "Give this item a title.", errorField = Field.TITLE)
+            }
             return
         }
         work {
@@ -202,6 +258,7 @@ class VaultViewModel(
                 it.copy(
                     route = Route.LIST,
                     draft = null,
+                    draftDirty = false,
                     detail = view,
                     revealedField = null,
                     revealedValue = null,
@@ -221,7 +278,13 @@ class VaultViewModel(
         work {
             val value = session.reveal(view.summary.vaultId, view.summary.itemId, name)
                 .consumed { String(it, Charsets.UTF_8) }
-            update { it.copy(revealedField = name, revealedValue = value) }
+            update {
+                if (it.detail?.summary?.itemId != view.summary.itemId) {
+                    it
+                } else {
+                    it.copy(revealedField = name, revealedValue = value)
+                }
+            }
         }
     }
 
@@ -231,12 +294,21 @@ class VaultViewModel(
             session.reveal(view.summary.vaultId, view.summary.itemId, name)
                 .consumed { copyToClipboard(label, it) }
             update {
-                it.copy(notice = "$label copied. Obsidian clears it in $CLEARS while it runs.")
+                if (it.detail?.summary?.itemId != view.summary.itemId) {
+                    it
+                } else {
+                    it.copy(copied = name)
+                }
             }
         }
     }
 
     fun clearNotice() = state.update { it.copy(notice = null) }
+
+    fun clearCopied() = state.update { it.copy(copied = null) }
+
+    private fun edited(before: LoginDraft?, after: LoginDraft?): Boolean =
+        after != null && before?.copy(revealPassword = after.revealPassword) != after
 
     private fun Work.opened() {
         val pending = session.pendingRecoveryKey()
@@ -270,7 +342,9 @@ class VaultViewModel(
     private fun work(step: suspend Work.() -> Unit) {
         val work = Work(synchronized(gate) { generation })
         viewModelScope.launch {
-            if (!work.update { it.copy(busy = true, error = null) }) return@launch
+            if (!work.update { it.copy(busy = true, error = null, errorField = null) }) {
+                return@launch
+            }
             try {
                 withContext(worker) { work.step() }
             } catch (failure: ObsidianException) {
@@ -280,9 +354,9 @@ class VaultViewModel(
                     session.forgetDeviceKey()
                     work.update { it.copy(biometricOffered = false) }
                 }
-                work.update { it.copy(error = message(failure)) }
+                work.update { it.copy(error = message(failure), errorField = null) }
             } catch (failure: DeviceKeyException) {
-                work.update { it.copy(error = deviceKeyMessage(failure)) }
+                work.update { it.copy(error = deviceKeyMessage(failure), errorField = null) }
             } finally {
                 if (!work.update { it.copy(busy = false) }) work.release()
             }
@@ -308,8 +382,7 @@ class VaultViewModel(
 
     private fun message(failure: ObsidianException): String = when (failure) {
         is ObsidianException.DeviceKey -> deviceKeyMessage(failure.reason)
-        is ObsidianException.WrongCredential ->
-            "That password did not unlock this vault. Check Caps Lock and your keyboard layout."
+        is ObsidianException.WrongCredential -> "That password did not unlock this vault."
         is ObsidianException.PasswordTooWeak -> "This password is too weak to protect a vault."
         is ObsidianException.InvalidInput -> "Check the values you entered."
         is ObsidianException.Locked -> "This vault is locked."
@@ -322,9 +395,5 @@ class VaultViewModel(
             "Biometric unlock was reset on this device. Unlock with your master password."
         is DeviceKeyException.Unavailable -> "This device's keystore is unavailable."
         else -> "This device's keystore refused the operation."
-    }
-
-    private companion object {
-        val CLEARS = "${SensitiveClipboard.CLEAR_AFTER_SECONDS} seconds"
     }
 }
