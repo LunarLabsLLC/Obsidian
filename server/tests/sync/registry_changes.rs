@@ -495,6 +495,10 @@ fn removing_a_device_key_on_a_linked_store_rotates_the_identity_over_sync() {
             |store| store.with_landed_identity(|store| store.set_device_key(&key, Some(account))),
         )
         .unwrap();
+    assert_eq!(
+        a.store.remove_device_key(account).err(),
+        Some(VaultError::RotationRequired)
+    );
     session
         .rotate_keys(
             &mut b.client,
@@ -513,11 +517,6 @@ fn removing_a_device_key_on_a_linked_store_rotates_the_identity_over_sync() {
     assert_eq!(a.store.epoch(), b.store.epoch());
     let sealed = a.store.device_id();
 
-    assert_eq!(
-        a.store.remove_device_key(account).err(),
-        Some(VaultError::RotationRequired)
-    );
-    reopen(&mut a, Unlock::Device(&key));
     session
         .rotate_identity_then(
             &mut a.client,
@@ -534,6 +533,46 @@ fn removing_a_device_key_on_a_linked_store_rotates_the_identity_over_sync() {
     sync(&mut session, &mut b).unwrap();
     assert!(b.store.item(b.vault, id).is_ok());
     assert!(!b.store.active_devices().contains(&sealed));
+}
+
+#[test]
+fn the_recovery_key_removes_a_device_key_after_a_synced_key_rotation() {
+    let h = Harness::sqlite();
+    let (mut session, mut a, mut b, c) = devices::three_devices(&h);
+    let key = MemoryKey::new();
+    let account = Unlock::Account(credential());
+    session
+        .rotate_identity_then(
+            &mut a.client,
+            &mut a.store,
+            Via::DeviceCredential,
+            |store| store.with_landed_identity(|store| store.set_device_key(&key, Some(account))),
+        )
+        .unwrap();
+    session
+        .rotate_keys(
+            &mut b.client,
+            &mut b.store,
+            Rotation {
+                recovery: RotationRecovery::None,
+                device_key: None,
+                password: Some(RotationPassword::Account(credential())),
+            },
+            None,
+            Some(c.store.device_id()),
+        )
+        .unwrap();
+    let recovery_key = b.store.pending_recovery_key().unwrap().unwrap();
+    reopen(&mut a, Unlock::Device(&key));
+    sync(&mut session, &mut a).unwrap();
+    assert_eq!(a.store.epoch(), b.store.epoch());
+    a.store
+        .remove_device_key(Unlock::RecoveryKey(&recovery_key))
+        .unwrap();
+    reopen(&mut a, account);
+    assert!(!a.store.needs_device_enrolment());
+    add_entry(&mut a, "after-removal@example.com", "JBSWY3DPEHPK3PXP");
+    sync(&mut session, &mut a).unwrap();
 }
 
 #[test]

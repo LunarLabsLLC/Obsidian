@@ -53,7 +53,7 @@ fn set_active(h: &Harness, device: DeviceId) {
     });
 }
 
-fn three_devices(h: &Harness) -> (Session<Wire<'_>>, Device, Device, Device) {
+pub(super) fn three_devices(h: &Harness) -> (Session<Wire<'_>>, Device, Device, Device) {
     let mut session = h.session();
     let dir = Dir(temp_dir());
     let mut store = VaultStore::create(

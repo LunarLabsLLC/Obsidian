@@ -1005,6 +1005,15 @@ impl VaultStore {
         Ok(opened)
     }
 
+    fn reauthenticated_current(&mut self, unlock: Unlock<'_>) -> Result<Opened, VaultError> {
+        let opened = self.reauthenticated(unlock)?;
+        let Some(name) = opened.carried else {
+            return Ok(opened);
+        };
+        self.reseal_carried(name, &unlock)?;
+        self.reauthenticated(unlock)
+    }
+
     pub fn check_current(&self) -> Result<(), VaultError> {
         let tx = rusqlite::Transaction::new_unchecked(
             &self.connection,
@@ -1223,7 +1232,7 @@ impl VaultStore {
         if !self.has_master_password()? && !self.is_account_store()? {
             return Err(VaultError::NoMasterPassword);
         }
-        let opened = self.reauthenticated(credential)?;
+        let opened = self.reauthenticated_current(credential)?;
         if db::slot(&self.connection, DEVICE_SLOT)?.is_none() {
             return Ok(());
         }
@@ -1234,9 +1243,6 @@ impl VaultStore {
             }
             return self.apply(vec![Change::DeleteSlot(DEVICE_SLOT)]);
         };
-        if let Some(name) = opened.carried {
-            self.reseal_carried(name, &credential)?;
-        }
         let seals = Seals {
             device: None,
             password: Some(identity_key),
