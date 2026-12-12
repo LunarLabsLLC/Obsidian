@@ -31,7 +31,7 @@ impl From<AttachmentError> for SyncFailure {
     }
 }
 
-async fn admit(
+pub(super) async fn admit(
     state: &AppState,
     principal: &SyncPrincipal,
     query: Option<String>,
@@ -49,7 +49,7 @@ async fn admit(
     Ok(())
 }
 
-fn part_number(value: &str) -> Result<u64, SyncFailure> {
+pub(super) fn part_number(value: &str) -> Result<u64, SyncFailure> {
     if value.is_empty() || value.len() > 8 || !value.bytes().all(|byte| byte.is_ascii_digit()) {
         return Err(SyncFailure::invalid());
     }

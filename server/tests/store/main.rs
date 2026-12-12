@@ -4,6 +4,7 @@ mod common;
 mod blobs;
 mod cas;
 mod dialect;
+mod links;
 mod mailboxes;
 mod perf;
 mod registry;
