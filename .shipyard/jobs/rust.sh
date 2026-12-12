@@ -5,7 +5,7 @@ export CARGO_TERM_COLOR=always CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=line-
 apt-get update -qq
 apt-get install -y -qq --no-install-recommends docker-cli python3-venv unzip
 channel="$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)"
-rustup toolchain install "$channel" --profile minimal --component rustfmt,clippy
+rustup toolchain install "$channel" --profile minimal --component rustfmt,clippy --target x86_64-pc-windows-msvc
 rustc --version
 .shipyard/bin/install.sh cargo-deny jdk gradle
 
@@ -13,7 +13,6 @@ cargo fetch --locked
 cargo fmt --all --check
 cargo fmt --all --check --manifest-path core/fuzz/Cargo.toml
 cargo clippy --workspace --all-targets --locked -- -D warnings
-rustup target add x86_64-pc-windows-msvc
 cargo clippy -p obsidian-keystore --all-targets --locked --target x86_64-pc-windows-msvc -- -D warnings
 cargo deny --locked check
 cargo deny --locked --features obsidian-ffi/bindgen --config deny-bindgen.toml check
