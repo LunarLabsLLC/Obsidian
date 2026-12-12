@@ -48,6 +48,30 @@ final class ObsidianUITests: XCTestCase {
         post("com.apple.BiometricKit_Sim.pearl.match")
     }
 
+    private func refuseFace() {
+        let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        let cancel = springboard.buttons["Cancel"].firstMatch
+        for _ in 0..<5 where !cancel.exists {
+            post("com.apple.BiometricKit_Sim.pearl.nomatch")
+            _ = cancel.waitForExistence(timeout: 3)
+        }
+        XCTAssertTrue(cancel.exists, "no way to cancel Face ID: \(springboard.debugDescription)")
+        cancel.tap()
+    }
+
+    private func assertButtonsLeaveRoomForTheValue() {
+        #if os(iOS)
+        let value = app.staticTexts["mara@example.com"].firstMatch.frame
+        let button = app.buttons["copy-username"].firstMatch.frame
+        if UIScreen.main.traitCollection.preferredContentSizeCategory.isAccessibilityCategory {
+            XCTAssertGreaterThanOrEqual(button.minY, value.maxY, "the buttons sit beside the value")
+        } else {
+            XCTAssertGreaterThanOrEqual(button.minX, value.maxX, "the buttons left the value's row")
+        }
+        XCTAssertGreaterThanOrEqual(button.height, 44)
+        #endif
+    }
+
     private func tap(_ identifier: String, timeout: TimeInterval = 20) {
         let button = app.buttons[identifier].firstMatch
         XCTAssertTrue(button.waitForExistence(timeout: timeout), "no button \(identifier)")
@@ -126,8 +150,8 @@ final class ObsidianUITests: XCTestCase {
         return String(symbols)
     }
 
-    private func assertReadable(_ text: String, above button: String) {
-        let error = app.staticTexts["unlock-error"].firstMatch
+    private func assertReadable(_ text: String, error identifier: String = "unlock-error", above button: String) {
+        let error = app.staticTexts[identifier].firstMatch
         XCTAssertTrue(error.waitForExistence(timeout: 30), "no unlock error")
         XCTAssertTrue(error.label.contains(text), "wrong error: \(error.label)")
         Thread.sleep(forTimeInterval: 0.8)
@@ -143,6 +167,12 @@ final class ObsidianUITests: XCTestCase {
         let key = app.descendants(matching: .any)["recovery-key"].firstMatch
         XCTAssertTrue(key.waitForExistence(timeout: 60), "no recovery key")
         let shown = key.label
+        tap("key-saved")
+        XCTAssertTrue(key.waitForNonExistence(timeout: 10), "the key stayed on screen while it was checked")
+        tap("show-key")
+        XCTAssertTrue(key.waitForExistence(timeout: 10), "the key could not be shown again")
+        XCTAssertEqual(key.label, shown)
+        tap("key-saved")
         type("wrong", into: "Last four characters of the Recovery Key")
         tap("confirm-key")
         XCTAssertTrue(
@@ -158,7 +188,8 @@ final class ObsidianUITests: XCTestCase {
     }
 
     private func addLogin(title: String, username: String, secret: String, website: String) {
-        tap("new-login")
+        let first = app.buttons["new-login-empty"].firstMatch
+        tap(first.exists ? "new-login-empty" : "new-login")
         type(title, into: "Title")
         type(username, into: "Username")
         type(secret, intoSecure: "Password")
@@ -189,6 +220,12 @@ final class ObsidianUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["a long mail password"].waitForExistence(timeout: 10))
 
         backToList()
+        XCTAssertFalse(app.buttons["new-login-empty"].exists)
+        XCTAssertLessThan(
+            app.buttons["lock"].firstMatch.frame.maxX + 44,
+            app.buttons["new-login"].firstMatch.frame.minX,
+            "Lock sits beside New login"
+        )
         app.buttons["lock"].firstMatch.tap()
         XCTAssertTrue(app.buttons["unlock"].waitForExistence(timeout: 10), "lock did not show the unlock screen")
         XCTAssertFalse(app.buttons["item-Example Mail"].exists)
@@ -348,6 +385,14 @@ final class ObsidianUITests: XCTestCase {
         type("another long password", intoSecure: "Repeat new master password")
         tap("set-password")
         XCTAssertFalse(app.buttons["new-login"].waitForExistence(timeout: 3), "the password was saved unasked")
+        refuseFace()
+        XCTAssertTrue(
+            app.staticTexts["Your master password was not changed. Confirm with Face ID to save it."]
+                .waitForExistence(timeout: 20),
+            "the refused save was not explained: \(diagnosis())"
+        )
+        Tour(app: app, scheme: "light").shot("27-save-failed")
+        tap("set-password")
         for _ in 0..<10 where !app.buttons["new-login"].exists {
             matchFace()
             _ = app.buttons["new-login"].waitForExistence(timeout: 2)
@@ -374,10 +419,19 @@ final class ObsidianUITests: XCTestCase {
         type("another long password", intoSecure: "Repeat new master password")
         tap("set-password")
         XCTAssertTrue(
-            app.staticTexts["Master password changed. Face ID unlock is now off."].waitForExistence(timeout: 60),
-            "nothing said that Face ID is off: \(diagnosis())"
+            app.staticTexts[
+                "Master password changed. Face ID unlock was turned off because Face ID or the passcode on this device changed."
+            ].waitForExistence(timeout: 60),
+            "nothing said why Face ID is off: \(diagnosis())"
         )
         Tour(app: app, scheme: "light").shot("26-biometry-off")
+        let search = app.searchFields.firstMatch.frame
+        let gap = search.minY - app.descendants(matching: .any)["toast"].firstMatch.frame.maxY
+        XCTAssertEqual(gap - (44 - search.height) / 2, 8, accuracy: 1, "the toast is not just above the search field")
+        let dismiss = app.buttons["dismiss-toast"].firstMatch
+        XCTAssertFalse(dismiss.waitForNonExistence(timeout: 6), "the reason left on its own")
+        dismiss.tap()
+        XCTAssertTrue(dismiss.waitForNonExistence(timeout: 10))
 
         enrolFace(true)
         app.terminate()
@@ -540,14 +594,22 @@ final class ObsidianUITests: XCTestCase {
         XCTAssertTrue(key.waitForExistence(timeout: 60))
         tour.shot("04-recovery-key")
         let savedKey = key.label
+        tap("key-saved")
         keyboardShot(
             tour,
             "04b-recovery-keyboard",
             into: "Last four characters of the Recovery Key",
             keeping: "confirm-key"
         )
+        type("wrong", into: "Last four characters of the Recovery Key")
+        tap("confirm-key")
+        assertReadable("does not match", error: "key-tail-error", above: "confirm-key")
+        tour.screen("04c-recovery-wrong")
+        let tail = app.textFields["Last four characters of the Recovery Key"].firstMatch
+        tail.tap()
+        tail.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 8))
         type(
-            String(key.label.replacingOccurrences(of: "-", with: "").suffix(4)),
+            String(symbols(savedKey).suffix(4)),
             into: "Last four characters of the Recovery Key"
         )
         tap("confirm-key")
@@ -569,6 +631,9 @@ final class ObsidianUITests: XCTestCase {
         if app.buttons["item-Example Mail"].exists {
             app.buttons["item-Example Mail"].firstMatch.tap()
         }
+        XCTAssertTrue(app.staticTexts["Example Mail"].firstMatch.exists)
+        XCTAssertFalse(app.navigationBars.staticTexts["Example Mail"].exists, "the title shows twice")
+        assertButtonsLeaveRoomForTheValue()
         tour.shot("06-item-detail")
         if app.buttons["copy-password"].exists {
             app.buttons["copy-password"].tap()
@@ -620,7 +685,10 @@ final class ObsidianUITests: XCTestCase {
         type("another pass", intoSecure: "New master password")
         tour.shot("21-new-password-weak")
         app.secureTextFields["New master password"].firstMatch.typeText(" of unrelated words")
-        type("another pass of unrelated words", intoSecure: "Repeat new master password")
+        type("another pass", intoSecure: "Repeat new master password")
+        assertReadable("are different", error: "password-mismatch", above: "set-password")
+        tour.screen("21b-new-password-differs")
+        app.secureTextFields["Repeat new master password"].firstMatch.typeText(" of unrelated words")
         tour.screen("22-new-password-ready")
         tap("set-password")
         XCTAssertTrue(app.buttons["new-login"].waitForExistence(timeout: 60))
