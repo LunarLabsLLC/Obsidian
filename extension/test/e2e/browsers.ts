@@ -152,6 +152,19 @@ function landed(error: unknown): boolean {
   return text.includes("did not finish") || (text.includes("Timeout") && text.includes("performing click action"));
 }
 
+type Keys = { press(key: string): Promise<void>; up(key: string): Promise<void> };
+
+async function pressing(keys: Keys, key: string, frames: () => AnyFrame[]): Promise<void> {
+  const open = frames().filter((frame) => !gone(frame));
+  try {
+    await bounded(keys.press(key), `press ${key}`);
+  } catch (error) {
+    if (!landed(error) || !open.some(gone)) throw error;
+    await bounded(keys.up(key), `release ${key}`, READ_MS).catch(() => {});
+    console.log(`press ${key} got no answer and a frame that was open is gone, so the key landed`);
+  }
+}
+
 function wrapFrame(frame: AnyFrame): Frame {
   return {
     url: () => frame.url(),
@@ -273,7 +286,7 @@ function pwTab(page: PwPage): Tab {
         `type into ${selector}`,
       );
     },
-    press: (key) => bounded(page.keyboard.press(key), `press ${key}`),
+    press: (key) => pressing(page.keyboard as unknown as Keys, key, () => page.frames() as unknown as AnyFrame[]),
     paste: () => bounded(page.keyboard.press("Control+V"), "paste"),
     selectAll: () => bounded(page.keyboard.press("Control+A"), "select all"),
     upload: (selector, path) => bounded(page.setInputFiles(selector, path), "upload"),
@@ -314,7 +327,7 @@ function ppTab(page: PpPage): Tab {
         `type into ${selector}`,
       );
     },
-    press: (key) => bounded(page.keyboard.press(key as never), `press ${key}`),
+    press: (key) => pressing(page.keyboard as unknown as Keys, key, () => page.frames() as unknown as AnyFrame[]),
     async paste() {
       await bounded(
         (async () => {
