@@ -302,6 +302,13 @@ change = "share links: obsidian-sync gained the link module with the messages fo
 vectors = ["fuzz target sync_message_decode also decodes the link messages", "fuzz target share_decode opens sealed copies and parses links"]
 reason = "issue #42; ADR 0003 section 9.1; the server side is Obsidian's own"
 
+[[diverged]]
+date = "2026-12-12"
+crates = ["obsidian-vault"]
+change = "passkeys: obsidian-vault gained passkeys, passkeys_for, register_passkey and sign_in_with_passkey on VaultStore and VaultError::Passkey, built on Obsidian's own obsidian-passkey crate"
+vectors = ["passkey/webauthn.json: new, checked by spec/tools/check_signatures.py with python-fido2", "fuzz target passkey_ceremony registers with site input and signs in with stored items"]
+reason = "issue #37; Astra has no passkeys"
+
 [fuzz]
 ported = [
   "backup_decode",
@@ -331,6 +338,7 @@ added = [
   "keys_wrapped_decode",
   "cli_agent_request",
   "share_decode",
+  "passkey_ceremony",
 ]
 relabel = "package astra-fuzz to obsidian-fuzz, dependencies and Rust paths astra_<name> to obsidian_<name>; the targets hold no domain labels; the proprietary license field was dropped because Obsidian has no license yet"
 seeds = "the 135 Astra seed files are copied unchanged; none contains the string astra. Seeds for the added targets come from spec/vectors and from a real OPAQUE registration and login; relay_request seeds are request bodies captured from the in-process sync tests"

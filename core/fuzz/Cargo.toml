@@ -15,6 +15,7 @@ obsidian-import = { version = "0.0.0", path = "../crates/obsidian-import", featu
 obsidian-keys = { version = "0.0.0", path = "../crates/obsidian-keys" }
 obsidian-model = { version = "0.0.0", path = "../crates/obsidian-model" }
 obsidian-otp = { version = "0.0.0", path = "../crates/obsidian-otp" }
+obsidian-passkey = { version = "0.0.0", path = "../crates/obsidian-passkey" }
 obsidian-sync = { version = "0.0.0", path = "../crates/obsidian-sync" }
 obsidian-vault = { version = "0.0.0", path = "../crates/obsidian-vault", features = ["fuzzing"] }
 libfuzzer-sys = "0.4.13"
@@ -204,6 +205,13 @@ bench = false
 [[bin]]
 name = "share_decode"
 path = "fuzz_targets/share_decode.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "passkey_ceremony"
+path = "fuzz_targets/passkey_ceremony.rs"
 test = false
 doc = false
 bench = false

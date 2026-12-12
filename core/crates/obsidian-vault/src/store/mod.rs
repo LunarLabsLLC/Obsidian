@@ -1801,6 +1801,17 @@ impl VaultStore {
         self.apply(changes)
     }
 
+    pub(crate) fn is_backed_up(&self, vault: VaultId, item: ItemId) -> bool {
+        let waiting = self
+            .outbox
+            .get(&vault)
+            .is_some_and(|outbox| outbox.items.contains_key(&item));
+        !waiting
+            && self
+                .sync_checkpoint()
+                .is_ok_and(|state| state.receipt(vault).is_some())
+    }
+
     pub(crate) fn holds_unsent(&self, vault: VaultId) -> bool {
         self.outbox.get(&vault).is_some_and(|outbox| {
             outbox
@@ -3717,6 +3728,9 @@ fn password_identity_slot(
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod outbox_binding_tests;
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod passkey_tests;
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod receiver_tests;

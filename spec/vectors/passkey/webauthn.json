@@ -1,0 +1,204 @@
+{
+  "aaguid_hex": "acac74b90fc5477dbcfc99ed4b8c37fe",
+  "android_certificate_sha256_hex": "cececececececececececececececececececececececececececececececece",
+  "ceremonies": [
+    {
+      "assertion": {
+        "authenticator_data_hex": "a379a6f6eeafb9a55e378c118034e2751e682fab9f2d30ab13d2125586ce19471d00000000",
+        "client_data_json": "{\"type\":\"webauthn.get\",\"challenge\":\"IiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiI\",\"origin\":\"https://login.example.com:8443\",\"crossOrigin\":false}",
+        "signature_hex": "304402206825b204c3e2bd0b9aa9b4bac1659e1d7b69dfbd5f5b5c2dcfa3ad6fdf04102f02206dce9adb48d2781f55ba9e0b9b93b0791590fe6d3b4674015f4ed96ae72776e7"
+      },
+      "backed_up": true,
+      "item_hex": "a4617601647479706567706173736b6579657469746c656b6578616d706c652e636f6d666669656c647385a3646e616d656d72656c79696e672d7061727479647479706564746578746576616c75656b6578616d706c652e636f6da3646e616d6568757365726e616d65647479706564746578746576616c7565706d617261406578616d706c652e636f6da3646e616d656b757365722d68616e646c6564747970656668696464656e6576616c75656c64584e6c636930774d444178a3646e616d656d63726564656e7469616c2d6964647479706564746578746576616c75657677634842776348427763484277634842776348427751a3646e616d656b707269766174652d6b657964747970656668696464656e6576616c756578b84d494748416745414d424d4742797147534d34394167454743437147534d343941774548424730776177494241515167576c7061576c7061576c7061576c7061576c7061576c7061576c7061576c7061576c7061576c7061576c716852414e4341415432697833673963356f595a4c3076515f5451574f475079364a30345834765075466c35557a7058724a734538434b7261776c73695f516f424e6a6d6654697a2d49686d6d417a4a415f615033703075464432544a6e",
+      "name": "web, verified",
+      "registration": {
+        "attestation_object_hex": "a363666d74646e6f6e656761747453746d74a06861757468446174615894a379a6f6eeafb9a55e378c118034e2751e682fab9f2d30ab13d2125586ce19474d00000000acac74b90fc5477dbcfc99ed4b8c37fe0010c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1a5010203262001215820f68b1de0f5ce686192f4bd0fd34163863f2e89d385f8bcfb85979533a57ac9b02258204f022ab6b096c8bf42804d8e67d38b3f88866980cc903f68fde9d2e143d93267",
+        "authenticator_data_hex": "a379a6f6eeafb9a55e378c118034e2751e682fab9f2d30ab13d2125586ce19474d00000000acac74b90fc5477dbcfc99ed4b8c37fe0010c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1a5010203262001215820f68b1de0f5ce686192f4bd0fd34163863f2e89d385f8bcfb85979533a57ac9b02258204f022ab6b096c8bf42804d8e67d38b3f88866980cc903f68fde9d2e143d93267",
+        "client_data_json": "{\"type\":\"webauthn.create\",\"challenge\":\"ERERERERERERERERERERERERERERERERERERERERERE\",\"origin\":\"https://login.example.com:8443\",\"crossOrigin\":false}",
+        "public_key_der_hex": "3059301306072a8648ce3d020106082a8648ce3d03010703420004f68b1de0f5ce686192f4bd0fd34163863f2e89d385f8bcfb85979533a57ac9b04f022ab6b096c8bf42804d8e67d38b3f88866980cc903f68fde9d2e143d93267"
+      },
+      "user_verified": true
+    },
+    {
+      "assertion": {
+        "authenticator_data_hex": "a379a6f6eeafb9a55e378c118034e2751e682fab9f2d30ab13d2125586ce19470900000000",
+        "client_data_json": "{\"type\":\"webauthn.get\",\"challenge\":\"IiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiI\",\"origin\":\"https://login.example.com:8443\",\"crossOrigin\":true,\"topOrigin\":\"https://shop.example.net\"}",
+        "signature_hex": "304502203dea308f24a190995319482d2e186049ff6b83b0741949b14b5ce9c73d47bf8a022100c2c02c1ec28eb137ec80222b3457a72d505dc847bf84fdbea91b6557badf1730"
+      },
+      "backed_up": false,
+      "item_hex": "a4617601647479706567706173736b6579657469746c656b6578616d706c652e636f6d666669656c647385a3646e616d656d72656c79696e672d7061727479647479706564746578746576616c75656b6578616d706c652e636f6da3646e616d6568757365726e616d65647479706564746578746576616c7565706d617261406578616d706c652e636f6da3646e616d656b757365722d68616e646c6564747970656668696464656e6576616c75656c64584e6c636930774d444178a3646e616d656d63726564656e7469616c2d6964647479706564746578746576616c75657677634842776348427763484277634842776348427751a3646e616d656b707269766174652d6b657964747970656668696464656e6576616c756578b84d494748416745414d424d4742797147534d34394167454743437147534d343941774548424730776177494241515167576c7061576c7061576c7061576c7061576c7061576c7061576c7061576c7061576c7061576c7061576c716852414e4341415432697833673963356f595a4c3076515f5451574f475079364a30345834765075466c35557a7058724a734538434b7261776c73695f516f424e6a6d6654697a2d49686d6d417a4a415f615033703075464432544a6e",
+      "name": "cross-origin web frame, present only",
+      "registration": {
+        "attestation_object_hex": "a363666d74646e6f6e656761747453746d74a06861757468446174615894a379a6f6eeafb9a55e378c118034e2751e682fab9f2d30ab13d2125586ce19474900000000acac74b90fc5477dbcfc99ed4b8c37fe0010c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1a5010203262001215820f68b1de0f5ce686192f4bd0fd34163863f2e89d385f8bcfb85979533a57ac9b02258204f022ab6b096c8bf42804d8e67d38b3f88866980cc903f68fde9d2e143d93267",
+        "authenticator_data_hex": "a379a6f6eeafb9a55e378c118034e2751e682fab9f2d30ab13d2125586ce19474900000000acac74b90fc5477dbcfc99ed4b8c37fe0010c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1a5010203262001215820f68b1de0f5ce686192f4bd0fd34163863f2e89d385f8bcfb85979533a57ac9b02258204f022ab6b096c8bf42804d8e67d38b3f88866980cc903f68fde9d2e143d93267",
+        "client_data_json": "{\"type\":\"webauthn.create\",\"challenge\":\"ERERERERERERERERERERERERERERERERERERERERERE\",\"origin\":\"https://login.example.com:8443\",\"crossOrigin\":true,\"topOrigin\":\"https://shop.example.net\"}",
+        "public_key_der_hex": "3059301306072a8648ce3d020106082a8648ce3d03010703420004f68b1de0f5ce686192f4bd0fd34163863f2e89d385f8bcfb85979533a57ac9b04f022ab6b096c8bf42804d8e67d38b3f88866980cc903f68fde9d2e143d93267"
+      },
+      "user_verified": false
+    },
+    {
+      "assertion": {
+        "authenticator_data_hex": "a379a6f6eeafb9a55e378c118034e2751e682fab9f2d30ab13d2125586ce19470d00000000",
+        "client_data_json": "{\"type\":\"webauthn.get\",\"challenge\":\"IiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiI\",\"origin\":\"android:apk-key-hash:zs7Ozs7Ozs7Ozs7Ozs7Ozs7Ozs7Ozs7Ozs7Ozs7Ozs4\",\"crossOrigin\":false}",
+        "signature_hex": "3045022100999059ae174844f39af411e9565e4f6eb5e9e6800f0302e042e72d0d23e67d81022076aedcfe4141a1a9e0875cf6e6bc2d07fee73b05a21da8ac3549521bf5014563"
+      },
+      "backed_up": false,
+      "item_hex": "a4617601647479706567706173736b6579657469746c656b6578616d706c652e636f6d666669656c647385a3646e616d656d72656c79696e672d7061727479647479706564746578746576616c75656b6578616d706c652e636f6da3646e616d6568757365726e616d65647479706564746578746576616c7565706d617261406578616d706c652e636f6da3646e616d656b757365722d68616e646c6564747970656668696464656e6576616c75656c64584e6c636930774d444178a3646e616d656d63726564656e7469616c2d6964647479706564746578746576616c75657677634842776348427763484277634842776348427751a3646e616d656b707269766174652d6b657964747970656668696464656e6576616c756578b84d494748416745414d424d4742797147534d34394167454743437147534d343941774548424730776177494241515167576c7061576c7061576c7061576c7061576c7061576c7061576c7061576c7061576c7061576c7061576c716852414e4341415432697833673963356f595a4c3076515f5451574f475079364a30345834765075466c35557a7058724a734538434b7261776c73695f516f424e6a6d6654697a2d49686d6d417a4a415f615033703075464432544a6e",
+      "name": "android app, verified",
+      "registration": {
+        "attestation_object_hex": "a363666d74646e6f6e656761747453746d74a06861757468446174615894a379a6f6eeafb9a55e378c118034e2751e682fab9f2d30ab13d2125586ce19474d00000000acac74b90fc5477dbcfc99ed4b8c37fe0010c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1a5010203262001215820f68b1de0f5ce686192f4bd0fd34163863f2e89d385f8bcfb85979533a57ac9b02258204f022ab6b096c8bf42804d8e67d38b3f88866980cc903f68fde9d2e143d93267",
+        "authenticator_data_hex": "a379a6f6eeafb9a55e378c118034e2751e682fab9f2d30ab13d2125586ce19474d00000000acac74b90fc5477dbcfc99ed4b8c37fe0010c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1a5010203262001215820f68b1de0f5ce686192f4bd0fd34163863f2e89d385f8bcfb85979533a57ac9b02258204f022ab6b096c8bf42804d8e67d38b3f88866980cc903f68fde9d2e143d93267",
+        "client_data_json": "{\"type\":\"webauthn.create\",\"challenge\":\"ERERERERERERERERERERERERERERERERERERERERERE\",\"origin\":\"android:apk-key-hash:zs7Ozs7Ozs7Ozs7Ozs7Ozs7Ozs7Ozs7Ozs7Ozs7Ozs4\",\"crossOrigin\":false}",
+        "public_key_der_hex": "3059301306072a8648ce3d020106082a8648ce3d03010703420004f68b1de0f5ce686192f4bd0fd34163863f2e89d385f8bcfb85979533a57ac9b04f022ab6b096c8bf42804d8e67d38b3f88866980cc903f68fde9d2e143d93267"
+      },
+      "user_verified": true
+    }
+  ],
+  "create_challenge_hex": "1111111111111111111111111111111111111111111111111111111111111111",
+  "credential_id_hex": "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1",
+  "description": "WebAuthn registrations and assertions made with a fixed P-256 key and credential id. Signatures are deterministic (RFC 6979). The origin cases pair a page origin and its registrable domain with a relying party id.",
+  "get_challenge_hex": "2222222222222222222222222222222222222222222222222222222222222222",
+  "origins": [
+    {
+      "allowed": true,
+      "origin": "https://example.com",
+      "registrable_domain": "example.com",
+      "rp_id": "example.com"
+    },
+    {
+      "allowed": true,
+      "origin": "https://login.example.com",
+      "registrable_domain": "example.com",
+      "rp_id": "example.com"
+    },
+    {
+      "allowed": true,
+      "origin": "https://a.login.example.com:8443",
+      "registrable_domain": "example.com",
+      "rp_id": "login.example.com"
+    },
+    {
+      "allowed": true,
+      "origin": "https://login.example.com",
+      "registrable_domain": null,
+      "rp_id": "login.example.com"
+    },
+    {
+      "allowed": true,
+      "origin": "http://localhost:3000",
+      "registrable_domain": null,
+      "rp_id": "localhost"
+    },
+    {
+      "allowed": true,
+      "origin": "https://mara.github.io",
+      "registrable_domain": "mara.github.io",
+      "rp_id": "mara.github.io"
+    },
+    {
+      "allowed": false,
+      "origin": "https://login.example.com",
+      "registrable_domain": null,
+      "rp_id": "example.com"
+    },
+    {
+      "allowed": false,
+      "origin": "https://example.com",
+      "registrable_domain": "example.com",
+      "rp_id": "login.example.com"
+    },
+    {
+      "allowed": false,
+      "origin": "https://example.com",
+      "registrable_domain": "example.com",
+      "rp_id": "com"
+    },
+    {
+      "allowed": false,
+      "origin": "https://shop.example.co.uk",
+      "registrable_domain": "example.co.uk",
+      "rp_id": "co.uk"
+    },
+    {
+      "allowed": false,
+      "origin": "https://mara.github.io",
+      "registrable_domain": "mara.github.io",
+      "rp_id": "github.io"
+    },
+    {
+      "allowed": false,
+      "origin": "https://notexample.com",
+      "registrable_domain": "notexample.com",
+      "rp_id": "example.com"
+    },
+    {
+      "allowed": false,
+      "origin": "https://example.com.evil.net",
+      "registrable_domain": "evil.net",
+      "rp_id": "example.com"
+    },
+    {
+      "allowed": false,
+      "origin": "http://example.com",
+      "registrable_domain": "example.com",
+      "rp_id": "example.com"
+    },
+    {
+      "allowed": false,
+      "origin": "https://192.0.2.1",
+      "registrable_domain": null,
+      "rp_id": "192.0.2.1"
+    },
+    {
+      "allowed": false,
+      "origin": "https://example.com",
+      "registrable_domain": "example.com",
+      "rp_id": "EXAMPLE.com"
+    },
+    {
+      "allowed": false,
+      "origin": "https://example.com/",
+      "registrable_domain": "example.com",
+      "rp_id": "example.com"
+    },
+    {
+      "allowed": false,
+      "origin": "https://example.com:0443",
+      "registrable_domain": "example.com",
+      "rp_id": "example.com"
+    },
+    {
+      "allowed": false,
+      "origin": "https://evil.net@example.com",
+      "registrable_domain": "example.com",
+      "rp_id": "example.com"
+    },
+    {
+      "allowed": false,
+      "origin": "https://example.com.",
+      "registrable_domain": "example.com",
+      "rp_id": "example.com"
+    },
+    {
+      "allowed": false,
+      "origin": "chrome-extension://example.com",
+      "registrable_domain": "example.com",
+      "rp_id": "example.com"
+    },
+    {
+      "allowed": false,
+      "origin": "null",
+      "registrable_domain": null,
+      "rp_id": "example.com"
+    },
+    {
+      "allowed": false,
+      "origin": "https://example.com",
+      "registrable_domain": "example.com",
+      "rp_id": ""
+    }
+  ],
+  "private_key_scalar_hex": "5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a",
+  "rp_id": "example.com",
+  "user_handle_hex": "757365722d30303031"
+}

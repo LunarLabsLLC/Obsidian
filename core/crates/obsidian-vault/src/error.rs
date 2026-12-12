@@ -1,4 +1,5 @@
 use obsidian_crypto::CryptoError;
+use obsidian_passkey::PasskeyError;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum VaultError {
@@ -76,6 +77,8 @@ pub enum VaultError {
     Tampered,
     #[error("other users can write the vault store file or its folder")]
     InsecurePermissions,
+    #[error(transparent)]
+    Passkey(#[from] PasskeyError),
     #[error(transparent)]
     Crypto(#[from] CryptoError),
 }

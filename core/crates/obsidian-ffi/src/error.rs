@@ -182,6 +182,7 @@ impl From<VaultError> for ObsidianError {
             VaultError::Storage | VaultError::InsecurePermissions => Self::Storage,
             VaultError::Stale => Self::Stale,
             VaultError::Security => Self::Internal,
+            VaultError::Passkey(_) => Self::NotAllowed,
             VaultError::Crypto(error) => error.into(),
         }
     }
