@@ -2,6 +2,7 @@
 mod common;
 mod devices;
 mod epochs;
+mod held_requests;
 mod linked;
 mod lost_replies;
 mod registry_changes;
@@ -59,6 +60,21 @@ struct Wire<'a> {
     log: Vec<(String, u16)>,
 }
 
+fn over_http(request: &HttpRequest, body: Body) -> Result<Request<Body>, SessionError> {
+    let path = request
+        .url
+        .strip_prefix(PUBLIC_URL)
+        .ok_or(SessionError::Unreachable)?;
+    let mut builder = Request::builder()
+        .method(request.method.as_str())
+        .uri(path)
+        .header("x-forwarded-for", CLIENT_IP);
+    for (name, value) in &request.headers {
+        builder = builder.header(*name, value);
+    }
+    builder.body(body).map_err(|_| SessionError::Unreachable)
+}
+
 impl Transport for Wire<'_> {
     fn send(&mut self, request: HttpRequest) -> Result<HttpResponse, SessionError> {
         let path = request
@@ -73,16 +89,7 @@ impl Transport for Wire<'_> {
         {
             return Ok(answer);
         }
-        let mut builder = Request::builder()
-            .method(request.method.as_str())
-            .uri(&path)
-            .header("x-forwarded-for", CLIENT_IP);
-        for (name, value) in &request.headers {
-            builder = builder.header(*name, value);
-        }
-        let http = builder
-            .body(Body::from(request.body.clone()))
-            .map_err(|_| SessionError::Unreachable)?;
+        let http = over_http(&request, Body::from(request.body.clone()))?;
         let app = self.app.clone();
         let response = self.rt.block_on(async move {
             let response = app.oneshot(http).await.unwrap();
@@ -988,21 +995,25 @@ fn the_server_refuses_an_item_key_wrapped_for_another_item() {
     assert_eq!(head(&a).0, before + 1);
 }
 
-fn signed_get(device: &Device, path: &str) -> RequestProof {
+fn signed_proof(device: &Device, method: HttpMethod, path: &str, body: &[u8]) -> RequestProof {
     let signer = device.store.sync_signer().unwrap();
     let account = device.client.state().account();
     let id = device.client.state().device();
     RequestProof::sign_with(
-        HttpMethod::Get,
+        method,
         &format!("{PUBLIC_URL}{path}"),
         common::now_secs(),
         stamp().jti,
-        &[],
+        body,
         account,
         id,
         |message| Ok(signer.sign_proof(PUBLIC_URL, account, id, message)?),
     )
     .unwrap()
+}
+
+fn signed_get(device: &Device, path: &str) -> RequestProof {
+    signed_proof(device, HttpMethod::Get, path, &[])
 }
 
 #[test]
@@ -1052,21 +1063,7 @@ fn email_request(device: &Device, body: Vec<u8>, signed: bool) -> HttpRequest {
     let url = format!("{PUBLIC_URL}/v1/account/email");
     let mut headers = vec![("content-type", "application/cbor".to_owned())];
     if signed {
-        let signer = device.store.sync_signer().unwrap();
-        let account = device.client.state().account();
-        let id = device.client.state().device();
-        let stamp = stamp();
-        let proof = RequestProof::sign_with(
-            HttpMethod::Put,
-            &url,
-            stamp.now_secs,
-            stamp.jti,
-            &body,
-            account,
-            id,
-            |bytes| Ok(signer.sign_proof(PUBLIC_URL, account, id, bytes)?),
-        )
-        .unwrap();
+        let proof = signed_proof(device, HttpMethod::Put, "/v1/account/email", &body);
         headers.push(("obsidian-proof", proof.to_header()));
     }
     HttpRequest {
