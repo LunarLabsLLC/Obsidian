@@ -1280,7 +1280,6 @@ impl SyncState {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::store::tests::{FixedKey, fixture};
     use serde_json::{Value, json};
 
     const DEVICE: DeviceId = DeviceId([0xd6; ID_LEN]);
@@ -1386,6 +1385,12 @@ mod tests {
         tampered.ct = ByteArray::new(ct);
         assert!(open_pending_rotation(&next, (ACCOUNT, STORE), &tampered, device).is_err());
     }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod carried_tests {
+    use super::*;
+    use crate::store::tests::{FixedKey, fixture};
 
     const PASSWORD: &[u8] = b"correct horse battery";
 
