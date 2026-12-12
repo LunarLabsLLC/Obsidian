@@ -15,8 +15,6 @@ use crate::secret::SecretJson;
 use crate::session::client;
 use crate::session::protocol::Request;
 
-const THE_ENVIRONMENT: &str = "the environment";
-
 const CODE_CHOOSING_PREFIXES: [&str; 4] = ["LD_", "DYLD_", "BASH_FUNC_", "GIT_CONFIG"];
 
 const CODE_CHOOSING_NAMES: [&str; 61] = [
@@ -100,11 +98,25 @@ pub fn exec(cli: &Cli, args: &RunArgs) -> (CliError, u8) {
 }
 
 pub fn refuse_code_choosing(entries: &Entries, source: &str) -> Result<(), CliError> {
+    refuse(entries, |name| {
+        format!(
+            "{source} sets {name}, which chooses or injects the code that would receive the secrets; take it out of {source} and set it in the environment instead"
+        )
+    })
+}
+
+fn refuse_environment_references(entries: &Entries) -> Result<(), CliError> {
+    refuse(entries, |name| {
+        format!(
+            "the environment sets {name} to a secret reference, and {name} chooses or injects the code that would receive the secrets; unset it or give it a plain value"
+        )
+    })
+}
+
+fn refuse(entries: &Entries, message: impl Fn(&str) -> String) -> Result<(), CliError> {
     for (name, _) in entries {
         if chooses_code(name) {
-            return Err(CliError::Invalid(format!(
-                "{source} sets {name}, which chooses or injects the code that would receive the secrets; take it out of {source} and set it in the environment instead"
-            )));
+            return Err(CliError::Invalid(message(name)));
         }
     }
     Ok(())
@@ -131,7 +143,7 @@ fn start(cli: &Cli, args: &RunArgs) -> Result<std::io::Error, CliError> {
         .filter(|(_, value)| reference::looks_like_one(value))
         .map(|(name, value)| (name, Zeroizing::new(value)))
         .collect();
-    refuse_code_choosing(&named, THE_ENVIRONMENT)?;
+    refuse_environment_references(&named)?;
     if let Some(file) = &args.env_file {
         let source = file.display().to_string();
         let entries = dotenv::parse(&dotenv::read(file)?, &source)?;

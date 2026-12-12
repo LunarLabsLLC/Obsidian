@@ -5036,8 +5036,16 @@ fn run_refuses_a_reference_in_a_code_choosing_name_from_the_environment() {
         );
         let message = shown(&output);
         assert!(!output.status.success(), "{message}");
-        assert!(message.contains(name), "{message}");
-        assert!(message.contains("the environment"), "{message}");
+        assert!(
+            message.contains(&format!(
+                "the environment sets {name} to a secret reference, and {name} chooses or injects the code that would receive the secrets; unset it or give it a plain value"
+            )),
+            "{message}"
+        );
+        assert!(
+            !message.contains("set it in the environment instead"),
+            "{message}"
+        );
         assert!(!message.contains(ITEM_PASSWORD), "{message}");
         assert!(!message.contains(&reference("password")), "{message}");
     }
