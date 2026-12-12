@@ -104,13 +104,20 @@ class ObsidianActivity : FragmentActivity() {
         password = model::password,
         repeat = model::repeat,
         toggleReveal = model::toggleReveal,
-        createVault = model::createVault,
+        deviceUnlock = model::deviceUnlock,
+        createVault = { createVault(model) },
         copyRecoveryKey = {
             clipboard.copy("Recovery Key", model.ui.value.recoveryKey.toByteArray())
         },
         recoveryKeySaved = model::recoveryKeySaved,
         unlock = model::unlockWithPassword,
-        biometricUnlock = { promptThen(model, model::unlockWithDeviceKey) },
+        biometricUnlock = {
+            model.systemAuthStarted()
+            prompt("Unlock Obsidian", "Uses a key held in this device's keystore.") { confirmed ->
+                model.systemAuthFinished()
+                if (confirmed) model.unlockWithDeviceKey()
+            }
+        },
         search = model::search,
         open = model::open,
         closeDetail = model::closeDetail,
@@ -123,32 +130,43 @@ class ObsidianActivity : FragmentActivity() {
         copy = model::copy,
         clearCopied = model::clearCopied,
         clearNotice = model::clearNotice,
+        openSettings = model::openSettings,
+        closeSettings = model::closeSettings,
+        askToTurnOnDeviceUnlock = model::askToTurnOnDeviceUnlock,
+        leaveDeviceUnlock = model::leaveDeviceUnlock,
+        turnOnDeviceUnlock = { promptToTurnOn(model.untilLocked(model::turnOnDeviceUnlock)) },
         lock = model::lock,
     )
 
-    private fun promptThen(model: VaultViewModel, unlocked: () -> Unit) {
-        model.systemAuthStarted()
-        val prompt = BiometricPrompt(
-            this,
-            ContextCompat.getMainExecutor(this),
-            object : BiometricPrompt.AuthenticationCallback() {
-                override fun onAuthenticationSucceeded(
-                    result: BiometricPrompt.AuthenticationResult,
-                ) {
-                    model.systemAuthFinished()
-                    unlocked()
-                }
-
-                override fun onAuthenticationError(code: Int, message: CharSequence) =
-                    model.systemAuthFinished()
-            },
-        )
-        prompt.authenticate(
-            BiometricPrompt.PromptInfo.Builder()
-                .setTitle("Unlock Obsidian")
-                .setSubtitle("Uses a key held in this device's keystore.")
-                .setAllowedAuthenticators(AUTHENTICATORS)
-                .build(),
-        )
+    private fun createVault(model: VaultViewModel) {
+        if (!model.ui.value.deviceUnlock) {
+            model.createVault()
+        } else if (model.newPasswordAccepted()) {
+            promptToTurnOn(model.untilLocked(model::createVault))
+        }
     }
+
+    private fun promptToTurnOn(ended: (Boolean) -> Unit) = prompt(
+        title = "Turn on device unlock",
+        subtitle = "Confirm with your fingerprint, face or screen lock.",
+        ended = ended,
+    )
+
+    private fun prompt(title: String, subtitle: String, ended: (Boolean) -> Unit) = BiometricPrompt(
+        this,
+        ContextCompat.getMainExecutor(this),
+        object : BiometricPrompt.AuthenticationCallback() {
+            override fun onAuthenticationSucceeded(
+                result: BiometricPrompt.AuthenticationResult,
+            ) = ended(true)
+
+            override fun onAuthenticationError(code: Int, message: CharSequence) = ended(false)
+        },
+    ).authenticate(
+        BiometricPrompt.PromptInfo.Builder()
+            .setTitle(title)
+            .setSubtitle(subtitle)
+            .setAllowedAuthenticators(AUTHENTICATORS)
+            .build(),
+    )
 }

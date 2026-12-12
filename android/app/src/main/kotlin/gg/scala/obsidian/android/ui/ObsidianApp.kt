@@ -3,11 +3,12 @@ package gg.scala.obsidian.android.ui
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
@@ -36,6 +37,8 @@ import gg.scala.obsidian.android.ui.screen.CreateVaultScreen
 import gg.scala.obsidian.android.ui.screen.EditLoginScreen
 import gg.scala.obsidian.android.ui.screen.ItemDetailScreen
 import gg.scala.obsidian.android.ui.screen.RecoveryKeyScreen
+import gg.scala.obsidian.android.ui.screen.SettingsScreen
+import gg.scala.obsidian.android.ui.screen.TurnOnDeviceUnlockScreen
 import gg.scala.obsidian.android.ui.screen.UnlockScreen
 import gg.scala.obsidian.android.ui.screen.VaultListScreen
 import gg.scala.obsidian.android.ui.theme.Sizes
@@ -56,6 +59,7 @@ class VaultActions(
     val password: (String) -> Unit,
     val repeat: (String) -> Unit,
     val toggleReveal: () -> Unit,
+    val deviceUnlock: (Boolean) -> Unit,
     val createVault: () -> Unit,
     val copyRecoveryKey: () -> Unit,
     val recoveryKeySaved: () -> Unit,
@@ -73,6 +77,11 @@ class VaultActions(
     val copy: (String, String) -> Unit,
     val clearCopied: () -> Unit,
     val clearNotice: () -> Unit,
+    val openSettings: () -> Unit,
+    val closeSettings: () -> Unit,
+    val askToTurnOnDeviceUnlock: () -> Unit,
+    val leaveDeviceUnlock: () -> Unit,
+    val turnOnDeviceUnlock: () -> Unit,
     val lock: () -> Unit,
 )
 
@@ -84,64 +93,90 @@ fun ObsidianApp(
     zone: ZoneId,
     modifier: Modifier = Modifier,
 ) = NoPersonalisedLearning {
-    Box(modifier = modifier.fillMaxSize().background(colors.bgSurface)) {
-        when (state.route) {
-            Route.LOADING -> Unit
-            Route.CREATE -> {
-                SecureScreen()
-                Pane(Sizes.formPane) {
-                    CreateVaultScreen(
-                        state = state,
-                        onPassword = actions.password,
-                        onRepeat = actions.repeat,
-                        onToggleReveal = actions.toggleReveal,
-                        onCreate = actions.createVault,
-                    )
+    val alert = state.error.takeIf { state.errorField == null && !inline(state.route) }
+    Column(modifier = modifier.fillMaxSize().background(colors.bgSurface)) {
+        Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+            when (state.route) {
+                Route.LOADING -> Unit
+                Route.CREATE -> {
+                    SecureScreen()
+                    Pane(Sizes.formPane) {
+                        CreateVaultScreen(
+                            state = state,
+                            onPassword = actions.password,
+                            onRepeat = actions.repeat,
+                            onToggleReveal = actions.toggleReveal,
+                            onDeviceUnlock = actions.deviceUnlock,
+                            onCreate = actions.createVault,
+                        )
+                    }
+                }
+                Route.RECOVERY_KEY -> {
+                    SecureScreen()
+                    BackHandler {}
+                    Pane(Sizes.keyPane) {
+                        RecoveryKeyScreen(
+                            recoveryKey = state.recoveryKey,
+                            onCopy = actions.copyRecoveryKey,
+                            onSaved = actions.recoveryKeySaved,
+                        )
+                    }
+                }
+                Route.UNLOCK -> {
+                    SecureScreen()
+                    Pane(Sizes.formPane) {
+                        UnlockScreen(
+                            state = state,
+                            onPassword = actions.password,
+                            onToggleReveal = actions.toggleReveal,
+                            onUnlock = actions.unlock,
+                            onBiometricUnlock = actions.biometricUnlock,
+                        )
+                    }
+                }
+                Route.EDIT -> {
+                    SecureScreen()
+                    state.draft?.let { draft ->
+                        EditPane(state = state, draft = draft, actions = actions)
+                    }
+                }
+                Route.SETTINGS -> {
+                    SecureScreen()
+                    BackHandler { actions.closeSettings() }
+                    Pane(Sizes.formPane) {
+                        SettingsScreen(
+                            state = state,
+                            onBack = actions.closeSettings,
+                            onTurnOn = actions.askToTurnOnDeviceUnlock,
+                        )
+                    }
+                }
+                Route.DEVICE_UNLOCK -> {
+                    SecureScreen()
+                    BackHandler { actions.leaveDeviceUnlock() }
+                    Pane(Sizes.formPane) {
+                        TurnOnDeviceUnlockScreen(
+                            state = state,
+                            onBack = actions.leaveDeviceUnlock,
+                            onPassword = actions.password,
+                            onToggleReveal = actions.toggleReveal,
+                            onTurnOn = actions.turnOnDeviceUnlock,
+                        )
+                    }
+                }
+                Route.LIST -> {
+                    SecureScreen()
+                    VaultPanes(state = state, actions = actions, now = now, zone = zone)
                 }
             }
-            Route.RECOVERY_KEY -> {
-                SecureScreen()
-                BackHandler {}
-                Pane(Sizes.keyPane) {
-                    RecoveryKeyScreen(
-                        recoveryKey = state.recoveryKey,
-                        onCopy = actions.copyRecoveryKey,
-                        onSaved = actions.recoveryKeySaved,
-                    )
-                }
-            }
-            Route.UNLOCK -> {
-                SecureScreen()
-                Pane(Sizes.formPane) {
-                    UnlockScreen(
-                        state = state,
-                        onPassword = actions.password,
-                        onToggleReveal = actions.toggleReveal,
-                        onUnlock = actions.unlock,
-                        onBiometricUnlock = actions.biometricUnlock,
-                    )
-                }
-            }
-            Route.EDIT -> {
-                SecureScreen()
-                state.draft?.let { draft ->
-                    EditPane(state = state, draft = draft, actions = actions)
-                }
-            }
-            Route.LIST -> {
-                SecureScreen()
-                VaultPanes(state = state, actions = actions, now = now, zone = zone)
+            if (alert == null) {
+                Toast(
+                    message = state.notice,
+                    modifier = Modifier.align(Alignment.BottomCenter),
+                )
             }
         }
-        val alert = state.error.takeIf { state.errorField == null && !inline(state.route) }
-        if (alert != null) {
-            Alert(alert)
-        } else {
-            Toast(
-                message = state.notice,
-                modifier = Modifier.align(Alignment.BottomCenter),
-            )
-        }
+        if (alert != null) Alert(alert)
     }
     LaunchedEffect(state.notice) {
         if (state.notice == null) return@LaunchedEffect
@@ -150,7 +185,8 @@ fun ObsidianApp(
     }
 }
 
-private fun inline(route: Route): Boolean = route == Route.CREATE || route == Route.UNLOCK
+private fun inline(route: Route): Boolean =
+    route == Route.CREATE || route == Route.UNLOCK || route == Route.DEVICE_UNLOCK
 
 @Composable
 private fun Pane(width: Dp, content: @Composable () -> Unit) = Box(
@@ -161,10 +197,8 @@ private fun Pane(width: Dp, content: @Composable () -> Unit) = Box(
 }
 
 @Composable
-private fun BoxScope.Alert(message: String) = Box(
-    modifier = Modifier
-        .align(Alignment.BottomCenter)
-        .padding(horizontal = Space.medium, vertical = Space.small),
+private fun Alert(message: String) = Box(
+    modifier = Modifier.padding(horizontal = Space.medium, vertical = Space.small),
 ) {
     Banner(
         icon = R.drawable.ic_status_danger,
@@ -217,6 +251,7 @@ private fun VaultPanes(
             onSearch = actions.search,
             onOpen = actions.open,
             onNewLogin = actions.newLogin,
+            onSettings = actions.openSettings,
             onLock = actions.lock,
             modifier = modifier,
         )
