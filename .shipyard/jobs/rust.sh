@@ -13,9 +13,9 @@ cargo fetch --locked
 cargo fmt --all --check
 cargo fmt --all --check --manifest-path core/fuzz/Cargo.toml
 cargo clippy --workspace --all-targets --locked -- -D warnings
-cargo clippy -p obsidian-keystore --all-targets --locked --target x86_64-pc-windows-msvc -- -D warnings
 cargo deny --locked check
 cargo deny --locked --features obsidian-ffi/bindgen --config deny-bindgen.toml check
+cargo clippy -p obsidian-keystore --all-targets --locked --target x86_64-pc-windows-msvc -- -D warnings
 
 s3=spikes/s9-server-data-layer/s3-servers.sh
 export OBSIDIAN_S3_NETWORK="container:$CI_ID" OBSIDIAN_S3_SUFFIX="-$CI_ID" OBSIDIAN_S3_LABELS="$CI_LABELS"
