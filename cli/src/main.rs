@@ -18,6 +18,7 @@ use args::{AccountCommand, Cli, Command, DeviceCommand, ServerCommand};
 use commands::{Reply, Secrets};
 use error::CliError;
 use paths::Paths;
+use secret::prompt::Ask;
 use secret::{clipboard, prompt};
 use session::{client, protocol::Request};
 
@@ -249,7 +250,9 @@ fn lock_agent(paths: &Paths) -> Result<(), CliError> {
         client::call(
             stream,
             &Request {
-                argv: vec!["obsidian".to_owned(), "lock".to_owned()],
+                argv: ["obsidian", "lock"]
+                    .map(|word| Zeroizing::new(word.to_owned()))
+                    .into(),
                 secrets: Vec::new(),
                 cwd: None,
             },
@@ -296,24 +299,21 @@ fn new_password(cli: &Cli) -> Result<Zeroizing<String>, CliError> {
 
 fn item_secrets(command: &Command, skip_account_line: bool) -> Result<Secrets, CliError> {
     let from_stdin = !std::io::stdin().is_terminal();
-    let mut prompts = command.secret_prompts(!from_stdin);
+    let mut asks = command.asks(!from_stdin)?;
     if let Command::Import(args) = command
         && commands::import::needs_password(&args.file)
     {
-        prompts.push("Password of the file to import: ");
+        asks.push(Ask::Secret("Password of the file to import: "));
     }
-    if skip_account_line && !prompts.is_empty() {
+    if skip_account_line && !asks.is_empty() {
         prompt::stdin_line()?;
     }
-    prompts
-        .into_iter()
-        .map(|label| prompt::secret(label, from_stdin))
-        .collect()
+    prompt::answers(&asks, from_stdin)
 }
 
 fn request(secrets: &mut Secrets) -> Request {
     Request {
-        argv: std::env::args().collect(),
+        argv: std::env::args().map(Zeroizing::new).collect(),
         secrets: secrets.drain(..).collect(),
         cwd: std::env::current_dir().ok(),
     }

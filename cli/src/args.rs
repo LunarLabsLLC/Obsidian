@@ -2,6 +2,11 @@ use std::path::{Path, PathBuf};
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use obsidian_generator::{PassphraseOptions, PasswordOptions, UsernameOptions};
+use obsidian_model::FieldKind;
+
+use crate::commands::item::custom_field;
+use crate::error::CliError;
+use crate::secret::prompt::Ask;
 
 #[derive(Parser)]
 #[command(name = "obsidian", version, about = "Obsidian local vault")]
@@ -390,12 +395,16 @@ pub struct ItemFields {
         help = "Ask for an otpauth URI or Base32 secret, or read it from stdin"
     )]
     pub totp: bool,
-    #[arg(long)]
-    pub note: Option<String>,
+    #[arg(
+        long,
+        value_name = "TEXT",
+        help = "A note; without TEXT, ask for it or read the rest of stdin, so it stays out of the shell history"
+    )]
+    pub note: Option<Option<String>>,
     #[arg(
         long = "field",
-        value_name = "NAME[:TYPE]=VALUE",
-        help = "A custom field; TYPE is text (default), url, email, phone, date, number or multiline"
+        value_name = "NAME[:TYPE][=VALUE]",
+        help = "A custom field; TYPE is text (default), url, email, phone, date, number or multiline; without =VALUE, ask for it or read it from stdin"
     )]
     pub custom: Vec<String>,
     #[arg(
@@ -501,27 +510,39 @@ impl Command {
         }
     }
 
-    pub fn secret_prompts(&self, interactive: bool) -> Vec<&'static str> {
+    pub fn asks(&self, interactive: bool) -> Result<Vec<Ask>, CliError> {
+        let mut asks = Vec::new();
         if let Command::Export { .. } = self {
-            return if interactive {
-                vec!["Export password: ", "Repeat the export password: "]
-            } else {
-                vec!["Export password: "]
-            };
+            asks.push(Ask::Secret("Export password: "));
+            if interactive {
+                asks.push(Ask::Secret("Repeat the export password: "));
+            }
+            return Ok(asks);
         }
         let fields = match self {
             Command::Item(ItemCommand::Add { fields, .. } | ItemCommand::Edit { fields, .. }) => {
                 fields
             }
-            _ => return Vec::new(),
+            _ => return Ok(asks),
         };
-        let mut prompts = Vec::new();
         if fields.password {
-            prompts.push("Item password: ");
+            asks.push(Ask::Secret("Item password: "));
         }
         if fields.totp {
-            prompts.push("otpauth URI or Base32 secret: ");
+            asks.push(Ask::Secret("otpauth URI or Base32 secret: "));
         }
-        prompts
+        for custom in &fields.custom {
+            let (name, kind, value) = custom_field(custom)?;
+            if value.is_none() {
+                asks.push(match kind {
+                    FieldKind::Multiline => Ask::Text(name.to_owned()),
+                    _ => Ask::Line(name.to_owned()),
+                });
+            }
+        }
+        if fields.note == Some(None) {
+            asks.push(Ask::Text("note".to_owned()));
+        }
+        Ok(asks)
     }
 }
