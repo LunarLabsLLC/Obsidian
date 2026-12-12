@@ -187,14 +187,17 @@
       const where = S.source === 'mirror' ? `${MIRROR}, set by the admin of ${server}` : service;
       const run = on && S.run;
       return h('div', { class: 'sc__note' },
-        !on ? status('neutral', 'Breach check off') : run === 'running' ? status('info', 'Breach check running') : run === 'failed' ? status('warning', 'Breach check did not finish') : status('success', 'Breach check on'),
+        !on ? status('neutral', 'Breach check off') : run === 'running' ? status('info', 'Breach check running') : run === 'failed' ? status('warning', 'Breach check did not finish') : run === 'refused' ? status('warning', 'Breach check did not run') : status('success', 'Breach check on'),
         h('span', { class: 'c-secondary', text: off ? `Turned off for everyone on ${server} by its admin. No part of any password leaves this device, and Obsidian cannot tell you whether one of yours has leaked.`
           : !S.breach ? 'No part of any password leaves this device, and Obsidian cannot tell you whether one of yours has leaked.'
           : run === 'running' ? `${service} has answered 9 of ${plural(S.checked, 'lookup')}. You can keep working. The check stops if Obsidian locks.`
           : run === 'failed' ? `${service} stopped answering after 9 of ${plural(S.checked, 'lookup')}. The passwords behind the other ${S.checked - 9} were not checked. Nothing in your vault changed.`
+          : run === 'refused' ? (S.source === 'mirror'
+            ? `${MIRROR}, set by the admin of ${server}, leads to this device, so Obsidian did not connect to it. No part of any password was sent this time. Ask the admin to change that setting, then try again.`
+            : `The address for ${service} leads to this device, so Obsidian did not connect to it. No part of any password was sent this time. A network filter or DNS blocker can cause this. Allow api.pwnedpasswords.com there, then try again.`)
           : `Last run today at 15:40 against ${where}. Runs again in 7 days. Only the first 5 characters of each password's SHA-1 hash leave this device.` }),
         h('span', { class: 'cluster' }, btn('How it works', explain),
-          on && run !== 'running' && btn(run === 'failed' ? 'Try again' : 'Check now', () => { S.run = null; render(); announce('Breach check finished. Nothing new.'); }),
+          on && run !== 'running' && btn(run === 'failed' || run === 'refused' ? 'Try again' : 'Check now', () => { S.run = null; render(); announce('Breach check finished. Nothing new.'); }),
           !off && run !== 'running' && btn(S.breach ? 'Turn off' : 'Turn on', () => { S.breach = !S.breach; render(); announce('Breach check ' + (S.breach ? 'on' : 'off')); el.querySelector('.sc__note .btn:last-child')?.focus(); })));
     }
 
@@ -334,7 +337,7 @@
         h('p', { class: 'sc__checked' },
           S.loading ? status('neutral', 'Checking') : !S.checked ? status('neutral', 'Nothing to check yet') : n ? status('warning', plural(n, 'thing') + ' to look at') : status('success', 'Nothing needs attention'),
           h('span', { text: S.loading ? 'Working through your passwords on this device.' : !S.checked ? 'No item in your vaults has a password yet.'
-            : `${plural(S.checked, 'password')} checked on this device.` + (!has('breached') ? '' : S.notice ? ' The breach check has not run.' : S.run === 'failed' ? ' The breach check did not finish.' : '') }),
+            : `${plural(S.checked, 'password')} checked on this device.` + (!has('breached') ? '' : S.notice ? ' The breach check has not run.' : S.run === 'failed' ? ' The breach check did not finish.' : S.run === 'refused' ? ' The breach check did not run.' : '') }),
           S.hidden.size > 0 && h('button', { type: 'button', class: 'link-btn', onclick: () => go('hidden'), text: `${S.hidden.size} dismissed` })));
     }
 

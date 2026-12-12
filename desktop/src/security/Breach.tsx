@@ -8,7 +8,7 @@ export type Answer = 'pending' | 'on' | 'off';
 export type Run =
   | { state: 'running' }
   | { state: 'done' | 'failed'; answered: number; lookups: number }
-  | { state: 'blocked' }
+  | { state: 'blocked'; here?: boolean }
   | null;
 
 export function mirrorName(plan: BreachPlan | null) {
@@ -22,6 +22,17 @@ export function serverOff(plan: BreachPlan | null) {
 
 export function sourceName(plan: BreachPlan | null) {
   return mirrorName(plan) ?? 'Have I Been Pwned';
+}
+
+export function refusedHere(plan: BreachPlan | null, run: Run, answer: Answer) {
+  if (answer === 'off') return false;
+  return Boolean(plan?.refused) || (run?.state === 'blocked' && Boolean(run.here));
+}
+
+export function refusedSaid(plan: BreachPlan | null) {
+  return `Breach check stopped before connecting. ${
+    mirrorName(plan) ? 'The list set by your server' : `The address for ${sourceName(plan)}`
+  } leads to this device. No part of any password was sent.`;
 }
 
 export function explainBreach(plan: BreachPlan | null, server: string | null) {
@@ -159,10 +170,11 @@ export function BreachNote({
   const service = sourceName(plan);
   const mirror = mirrorName(plan);
   const off = serverOff(plan);
-  const on = (answer === 'on' || Boolean(plan?.unknown)) && !off;
+  const here = refusedHere(plan, run, answer);
+  const on = (answer === 'on' || Boolean(plan?.unknown) || here) && !off;
   const running = on && run?.state === 'running';
   const failed = on && run?.state === 'failed';
-  const blocked = (on && run?.state === 'blocked') || Boolean(plan?.unknown);
+  const blocked = (on && run?.state === 'blocked') || Boolean(plan?.unknown) || here;
   const where = mirror && server ? `${mirror}, set by the admin of ${server}` : service;
   const badge = !on
     ? { kind: 'neutral' as const, label: 'Breach check off' }
@@ -179,21 +191,25 @@ export function BreachNote({
       ? 'No part of any password leaves this device, and Obsidian cannot tell you whether one of yours has leaked.'
       : running
         ? `${service} is answering ${plural(plan?.lookups ?? 0, 'lookup')}. You can keep working. The check stops if Obsidian locks.`
-        : blocked
-          ? `Obsidian could not read the breach setting of ${server ?? 'your server'}, so it cannot tell which list to use. Nothing about your passwords has been sent.`
-          : run?.state === 'failed' && run.answered === 0
-            ? `${service} did not answer. None of your passwords was checked${kept ? ' in this run' : ''}.`
-            : run?.state === 'failed'
-              ? `${service} stopped answering after ${run.answered} of ${plural(run.lookups, 'lookup')}. ${
-                  run.lookups - run.answered === 1
-                    ? 'The password behind the last lookup was not checked.'
-                    : `The passwords behind the other ${run.lookups - run.answered} were not checked.`
-                } Nothing in your vault changed.`
-              : run?.state === 'done' && !covered
-                ? 'Passwords changed since the last check. Check now to cover them.'
-                : run?.state === 'done'
-                  ? `This run sent ${plural(run.lookups, 'lookup')} to ${where}. Only the first 5 characters of each password's SHA-1 hash leave this device.`
-                  : `Checking against ${where}. Only the first 5 characters of each password's SHA-1 hash leave this device.`;
+        : here
+          ? mirror
+            ? `${mirror}, set by the admin of ${server ?? 'your server'}, leads to this device, so Obsidian did not connect to it. No part of any password was sent this time. Ask the admin to change that setting, then try again.`
+            : `The address for ${service} leads to this device, so Obsidian did not connect to it. No part of any password was sent this time. A network filter or DNS blocker can cause this. Allow ${serverHost(plan?.source ?? '')} there, then try again.`
+          : blocked
+            ? `Obsidian could not read the breach setting of ${server ?? 'your server'}, so it cannot tell which list to use. Nothing about your passwords has been sent.`
+            : run?.state === 'failed' && run.answered === 0
+              ? `${service} did not answer. None of your passwords was checked${kept ? ' in this run' : ''}.`
+              : run?.state === 'failed'
+                ? `${service} stopped answering after ${run.answered} of ${plural(run.lookups, 'lookup')}. ${
+                    run.lookups - run.answered === 1
+                      ? 'The password behind the last lookup was not checked.'
+                      : `The passwords behind the other ${run.lookups - run.answered} were not checked.`
+                  } Nothing in your vault changed.`
+                : run?.state === 'done' && !covered
+                  ? 'Passwords changed since the last check. Check now to cover them.'
+                  : run?.state === 'done'
+                    ? `This run sent ${plural(run.lookups, 'lookup')} to ${where}. Only the first 5 characters of each password's SHA-1 hash leave this device.`
+                    : `Checking against ${where}. Only the first 5 characters of each password's SHA-1 hash leave this device.`;
   return (
     <div className="sc__note">
       <Status kind={badge.kind} label={badge.label} />

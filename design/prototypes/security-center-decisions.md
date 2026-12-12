@@ -4,7 +4,7 @@ Issue #52. The core crate `obsidian-security` and the CLI already work out weak 
 
 The component contract in the design docs (components, section 11) still holds. Where a row below differs from it, this file is right and the contract is updated with it.
 
-Prototype: `security-center.html?state=<state>&mode=light|dark`. States: `overview`, `finding-menu`, `item-finding`, `dismissed`, `hidden`, `breached`, `reused`, `weak`, `breach-explainer`, `breach-first-run`, `breach-running`, `breach-failed`, `breach-off`, `breach-mirror`, `breach-server-off`, `checking`, `all-clear`, `clear-unchecked`, `all-dismissed`, `no-passwords`. The states named "Later" (`two-step`, `expiring`, `devices`, `recovery`, `recovery-hold`) show checks that have no data yet. The phone layout of the same component is in `mobile-app.html` (`security-*` states).
+Prototype: `security-center.html?state=<state>&mode=light|dark`. States: `overview`, `finding-menu`, `item-finding`, `dismissed`, `hidden`, `breached`, `reused`, `weak`, `breach-explainer`, `breach-first-run`, `breach-running`, `breach-failed`, `breach-refused`, `breach-off`, `breach-mirror`, `breach-server-off`, `checking`, `all-clear`, `clear-unchecked`, `all-dismissed`, `no-passwords`. The states named "Later" (`two-step`, `expiring`, `devices`, `recovery`, `recovery-hold`) show checks that have no data yet. The phone layout of the same component is in `mobile-app.html` (`security-*` states).
 
 ## Information architecture
 
@@ -48,8 +48,9 @@ Prototype: `security-center.html?state=<state>&mode=light|dark`. States: `overvi
 | Checking (`checking`) | Summary "Checking". Five placeholder rows. No counts in the list of checks until the answer is in. Shown only if the checks take longer than a moment. |
 | Breach check running (`breach-running`) | "Breach check running". "Have I Been Pwned has answered 9 of 14 lookups. You can keep working. The check stops if Obsidian locks." Findings appear as they are found. |
 | Breach check did not finish (`breach-failed`) | "Breach check did not finish". "Have I Been Pwned stopped answering after 9 of 14 lookups. The passwords behind the other 5 were not checked. Nothing in your vault changed." with "Try again". Findings from the answered lookups stay. The summary line says the check did not finish. |
+| Breach check did not run, the source leads here (`breach-refused`) | "Breach check did not run". With a mirror set: "mirror.example, set by the admin of vault.example, leads to this device, so Obsidian did not connect to it. No part of any password was sent this time. Ask the admin to change that setting, then try again." Without one: "The address for Have I Been Pwned leads to this device, so Obsidian did not connect to it. No part of any password was sent this time. A network filter or DNS blocker can cause this. Allow api.pwnedpasswords.com there, then try again." All three buttons stay: "How it works", "Try again", "Turn off". Nothing is sent, so no finding changes and none is lost. The summary line and the nav chip say the check did not run, as they do for a setting that cannot be read. |
 
-A screen reader is told when a breach run starts and when it ends, with the result. It is not told each lookup (#377).
+A screen reader is told when a breach run starts and when it ends, with the result. It is not told each lookup (#377). A run that stops before it connects is announced as such: "Breach check stopped before connecting. The list set by your server leads to this device. No part of any password was sent.", or "The address for Have I Been Pwned leads to this device." when no mirror is set.
 
 ## Dismissing
 

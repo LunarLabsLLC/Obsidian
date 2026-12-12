@@ -196,6 +196,7 @@ export interface BreachPlan {
   source: string | null;
   pinned: string | null;
   unknown: boolean;
+  refused: boolean;
   passwords: number;
   lookups: number;
 }
