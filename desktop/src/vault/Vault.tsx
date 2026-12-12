@@ -71,6 +71,9 @@ const SYNC_LABEL: Record<Sync, string> = {
 };
 const MOD = 'Ctrl+';
 
+const NOT_KEPT =
+  'Obsidian could not keep your Secret Key on this device. You will need to enter it again the next time you unlock. Keep your recovery kit within reach.';
+
 const same = (a: Scope, b: Scope) => a.kind === b.kind && ('id' in a ? a.id : '') === ('id' in b ? b.id : '');
 const plural = (count: number, one: string) => `${count} ${count === 1 ? one : `${one}s`}`;
 
@@ -117,6 +120,7 @@ export function Vault({
   const [sync, setSync] = useState<Sync>(status.server ? 'synced' : 'local');
   const [flash, setFlash] = useState<{ handle: number; text: string } | null>(null);
   const [failure, setFailure] = useState('');
+  const [notKept, setNotKept] = useState(status.protection === 'none');
   const dirty = useRef(false);
   const root = useRef<HTMLDivElement>(null);
   const search = useRef<HTMLInputElement>(null);
@@ -166,6 +170,11 @@ export function Vault({
   useEffect(() => {
     void reload();
   }, [reload]);
+
+  useEffect(() => {
+    if (status.protection !== 'none') return;
+    announce(NOT_KEPT);
+  }, [status.protection]);
 
   useEffect(() => {
     if (!linked) {
@@ -1181,6 +1190,23 @@ export function Vault({
               </button>
             </div>
             <div className="list-pane__tools">
+              {notKept && (
+                <div className="banner status--warning" role="status">
+                  <Icon name="status.warning" />
+                  <span className="grow">
+                    <strong>Obsidian could not keep your Secret Key on this device.</strong> You will need to enter it
+                    again the next time you unlock. Keep your recovery kit within reach.
+                  </span>
+                  <button
+                    type="button"
+                    className="icon-btn icon-btn--sm"
+                    aria-label="Dismiss"
+                    onClick={() => setNotKept(false)}
+                  >
+                    <Icon name="action.close" size={14} />
+                  </button>
+                </div>
+              )}
               {sync === 'offline' && (
                 <div className="banner status--neutral" role="status">
                   <Icon name="state.offline" />

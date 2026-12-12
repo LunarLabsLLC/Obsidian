@@ -9,7 +9,7 @@ const status = (email: string | null, server: string | null): Status => ({
   account: ACCOUNT_ID,
   email,
   server,
-  protection: 'keystore',
+  protection: 'secret-service',
   autoLockMinutes: 5
 });
 

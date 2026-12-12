@@ -14,7 +14,7 @@ export interface FakeOptions {
   server?: string | null;
   account?: string | null;
   email?: string | null;
-  protection?: 'password-only' | 'keystore';
+  protection?: 'file' | 'secret-service' | 'secret-portal' | 'dpapi' | 'none';
   unlocked?: boolean;
   kitPending?: boolean;
   unsynced?: number | null;
@@ -212,7 +212,7 @@ export function installFakeBackend(options: FakeOptions) {
       account,
       email,
       server,
-      protection: options.protection ?? 'keystore',
+      protection: options.protection ?? 'secret-service',
       autoLockMinutes: 5
     }),
     create_account: args => {
