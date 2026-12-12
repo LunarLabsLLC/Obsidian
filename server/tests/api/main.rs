@@ -1,7 +1,9 @@
 #[path = "../common/mod.rs"]
 mod common;
 
+use std::io::Write;
 use std::net::IpAddr;
+use std::sync::{Arc, Mutex};
 
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode};
 use common::{
@@ -29,10 +31,6 @@ fn ip(value: &str) -> IpAddr {
 
 #[test]
 fn forwarded_addresses_count_only_from_trusted_proxies() {
-    let none = TrustedProxies::parse("none").unwrap();
-    let headers = forwarded(&["203.0.113.9"]);
-    assert_eq!(none.client_ip(ip("10.0.0.2"), &headers), ip("10.0.0.2"));
-
     let proxies = TrustedProxies::parse("10.0.0.0/8, 127.0.0.1, fd00::/8").unwrap();
     assert_eq!(
         proxies.client_ip(
@@ -61,6 +59,55 @@ fn forwarded_addresses_count_only_from_trusted_proxies() {
         proxies.client_ip(ip("10.0.0.2"), &HeaderMap::new()),
         ip("10.0.0.2")
     );
+}
+
+#[derive(Clone, Default)]
+struct Log(Arc<Mutex<Vec<u8>>>);
+
+impl Write for Log {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().write(bytes)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+#[test]
+fn a_private_proxy_that_is_not_listed_is_reported_once() {
+    let log = Log::default();
+    let writer = log.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .with_ansi(false)
+        .with_writer(move || writer.clone())
+        .finish();
+    let lines = || {
+        String::from_utf8(log.0.lock().unwrap().clone())
+            .unwrap()
+            .lines()
+            .map(str::to_owned)
+            .collect::<Vec<_>>()
+    };
+    let caddy = TrustedProxies::parse("172.30.90.10").unwrap();
+    tracing::subscriber::with_default(subscriber, || {
+        caddy.client_ip(ip("172.30.90.10"), &forwarded(&["203.0.113.9"]));
+        caddy.client_ip(ip("198.51.100.1"), &forwarded(&["203.0.113.9"]));
+        caddy.client_ip(ip("172.30.90.1"), &HeaderMap::new());
+        assert_eq!(lines(), Vec::<String>::new());
+
+        let none = TrustedProxies::parse("none").unwrap();
+        for proxies in [&caddy, &none] {
+            assert_eq!(
+                proxies.client_ip(ip("172.30.90.1"), &forwarded(&["203.0.113.9"])),
+                ip("172.30.90.1")
+            );
+        }
+    });
+    let lines = lines();
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(lines[0].contains("peer=172.30.90.1"), "{lines:?}");
+    assert!(!lines[0].contains("203.0.113.9"), "{lines:?}");
 }
 
 #[test]
