@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { chromiumDriver, type Driver, type Frame, firefoxDriver, scratch, type Tab, vaultAdded } from "./browsers.ts";
+import { chromiumDriver, type Driver, type Frame, filled, firefoxDriver, scratch, type Tab, until, vaultAdded } from "./browsers.ts";
 import { BANK, PASSWORD, vaultBytes } from "./fixture.ts";
 
 const browsers = (process.env.BROWSERS ?? "chromium,firefox").split(",") as ("chromium" | "firefox")[];
@@ -50,16 +50,6 @@ const at = (path: string) => `http://bank.example:${server.port}${path}`;
 afterAll(() => {
   server.stop(true);
 });
-
-async function until<T>(read: () => Promise<T>, ok: (value: T) => boolean, timeout = 10000): Promise<T> {
-  const deadline = Date.now() + timeout;
-  let value = await read();
-  while (!ok(value) && Date.now() < deadline) {
-    await sleep(50);
-    value = await read();
-  }
-  return value;
-}
 
 const values = (tab: Frame) =>
   tab.evaluate<{ u: string; p: string }>(`({ u: document.getElementById("u").value, p: document.getElementById("p").value })`);
@@ -135,12 +125,7 @@ for (const name of browsers) {
         await tab.waitForSelector("#u");
         const menu = await openMenu(tab);
         await pickByMouse(tab, menu);
-        expect(
-          await until(
-            () => values(tab),
-            (value) => value.p !== "",
-          ),
-        ).toEqual({ u: BANK.username, p: BANK.password });
+        expect(await filled(() => values(tab))).toEqual({ u: BANK.username, p: BANK.password });
         expect(await open(tab)).toBe(true);
         expect(await tab.evaluate<string>("document.activeElement.id")).toBe("u");
         await tab.close();
