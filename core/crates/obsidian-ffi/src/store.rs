@@ -1,6 +1,8 @@
+mod items;
 mod security;
 mod sync;
 
+pub use items::{ItemFieldView, ItemSummary, ItemView, LoginInput};
 pub use security::{
     BreachFindingView, BreachHeader, BreachRequestView, SecurityCheck, SecurityEntryView,
     SecurityFindingView, SecurityReportView,
