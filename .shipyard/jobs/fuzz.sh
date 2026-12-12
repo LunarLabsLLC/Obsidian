@@ -6,6 +6,7 @@ if [ "${SHIPYARD_EVENT:?}" = schedule ] && [ "$(date -u +%u)" = 6 ]; then
   seconds="${FUZZ_LONG_SECONDS:?}"
 fi
 export CARGO_TERM_COLOR=always RUSTUP_AUTO_INSTALL=0
+export RUSTFLAGS='--cfg curve25519_dalek_backend="serial"'
 target=x86_64-unknown-linux-gnu
 channel="$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)"
 rustup toolchain install "$channel" --profile minimal
