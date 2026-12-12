@@ -444,7 +444,7 @@ fn an_account_has_a_limit_on_new_and_on_stored_links() {
         assert_eq!(post(&mut session, &device, &wanted).status, 200);
         shared(&mut session, &other, None, None);
 
-        let account = device.client.state().account().to_vec();
+        let account = device.client.state().account().0.to_vec();
         h.rt.block_on(async {
             for _ in obsidian_server::state::LINKS_PER_HOUR as usize..MAX_LINKS_PER_ACCOUNT {
                 sqlx::query(
@@ -488,19 +488,6 @@ fn one_address_cannot_try_links_without_end() {
     assert_eq!(response.status(), 404);
 }
 
-#[derive(Clone, Default)]
-struct Log(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
-
-impl std::io::Write for Log {
-    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-        self.0.lock().unwrap().write(bytes)
-    }
-
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
-}
-
 #[test]
 fn the_database_and_the_log_hold_no_token_and_no_key() {
     let h = Harness::sqlite();
@@ -508,22 +495,23 @@ fn the_database_and_the_log_hold_no_token_and_no_key() {
     let device = device(&h, &mut session);
     let link = ShareLink::generate().unwrap();
     let key = link.unlock(None).unwrap();
-    let log = Log::default();
-    let writer = log.clone();
-    let subscriber = tracing_subscriber::fmt()
-        .with_ansi(false)
-        .with_env_filter("trace,sqlx=warn")
-        .with_writer(move || writer.clone())
-        .finish();
-    tracing::subscriber::with_default(subscriber, || {
-        let wanted = request(&link, None, Some(1));
-        assert_eq!(post(&mut session, &device, &wanted).status, 201);
-        status(&mut session, &link);
-        assert_eq!(open(&mut session, &link, &key, [0x5a; 32]).status, 200);
-        assert_eq!(open(&mut session, &link, &key, [0x5b; 32]).status, 410);
-        assert_eq!(revoke(&mut session, &device, link.id()), 204);
-    });
-    let log = String::from_utf8(log.0.lock().unwrap().clone()).unwrap();
+    let path = common::temp_dir().join("log");
+    let file = std::fs::File::create(&path).unwrap();
+    tracing::subscriber::set_global_default(
+        tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_env_filter("trace,sqlx=warn")
+            .with_writer(std::sync::Arc::new(file))
+            .finish(),
+    )
+    .unwrap();
+    let wanted = request(&link, None, Some(1));
+    assert_eq!(post(&mut session, &device, &wanted).status, 201);
+    status(&mut session, &link);
+    assert_eq!(open(&mut session, &link, &key, [0x5a; 32]).status, 200);
+    assert_eq!(open(&mut session, &link, &key, [0x5b; 32]).status, 410);
+    assert_eq!(revoke(&mut session, &device, link.id()), 204);
+    let log = std::fs::read_to_string(path).unwrap();
     assert!(log.contains("route=/v1/links/{id}/views"), "{log}");
     let url = link.url(PUBLIC_URL);
     let (_, link_key) = url.split_once('#').unwrap();
