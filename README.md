@@ -35,4 +35,4 @@ Phase 1: design and security foundation. The only code is the shared Rust core i
 
 ## License
 
-Not yet chosen; deferred by the maintainers.
+Copyright Scala Studios and contributors. Licensed under the [GNU General Public License, version 3](LICENSE) (`GPL-3.0-only`).
