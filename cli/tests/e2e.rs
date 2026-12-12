@@ -3463,11 +3463,9 @@ fn linked_share(server: &Server) {
     let cut = open_link(&outside, None, &format!("{}\n", &link[..link.len() - 1]));
     refused_with(&cut, "this link is not complete");
     let (address, key) = link.split_once('#').unwrap();
-    let swapped: String = key.chars().rev().collect();
-    if let Ok((_, _)) = obsidian_vault::ShareLink::parse(&format!("{address}#{swapped}")) {
-        let guessed = open_link(&outside, None, &format!("{address}#{swapped}\n"));
-        refused_with(&guessed, "no link opens here");
-    }
+    let first = if key.starts_with('A') { "B" } else { "A" };
+    let guessed = open_link(&outside, None, &format!("{address}#{first}{}\n", &key[1..]));
+    refused_with(&guessed, "no link opens here");
 
     let folder = outside.root.join("received");
     let opened = open_link(&outside, Some(&folder), &format!("{link}\n{passcode}\n"));
