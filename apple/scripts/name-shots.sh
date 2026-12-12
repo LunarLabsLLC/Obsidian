@@ -9,7 +9,7 @@ import sys
 
 folder = pathlib.Path(sys.argv[1])
 manifest = json.loads((folder / "manifest.json").read_text())
-wanted = re.compile(r"^(\d\d-[a-z-]+)-(light|dark)_")
+wanted = re.compile(r"^(\d\d[a-z]?-[a-z-]+)-(light|dark)_")
 kept = set()
 
 
