@@ -50,6 +50,7 @@ struct QuietButtonStyle: ButtonStyle {
         configuration.label
             .textStyle(.bodyLarge)
             .fontWeight(.medium)
+            .multilineTextAlignment(.center)
             .padding(.horizontal, Space.x16)
             .padding(.vertical, Space.x8)
             .frame(maxWidth: .infinity, minHeight: Size.touch)
@@ -134,11 +135,12 @@ struct FlowHeading: View {
     let title: String
     let text: String
     var takesFocus = false
+    var alignment = HorizontalAlignment.center
     @AccessibilityFocusState private var focused: Bool
     @Environment(\.palette) private var palette
 
     var body: some View {
-        VStack(spacing: Space.x4) {
+        VStack(alignment: alignment, spacing: Space.x4) {
             Text(title)
                 .textStyle(.display)
                 .foregroundStyle(palette.textPrimary)
@@ -148,7 +150,7 @@ struct FlowHeading: View {
                 .textStyle(.body)
                 .foregroundStyle(palette.textSecondary)
         }
-        .multilineTextAlignment(.center)
+        .multilineTextAlignment(alignment == .center ? .center : .leading)
         .onAppear { focused = takesFocus }
     }
 }
@@ -206,6 +208,7 @@ struct FieldLabel: View {
 }
 
 struct FieldError: View {
+    static let anchor = "inline-error"
     let text: String
     @Environment(\.palette) private var palette
 
@@ -214,6 +217,31 @@ struct FieldError: View {
             .textStyle(.bodySmall)
             .foregroundStyle(palette.danger)
             .task(id: text) { await announce(text) }
+            .id(Self.anchor)
+    }
+}
+
+struct FlowScroll<Content: View>: View {
+    let error: String?
+    @ViewBuilder var content: Content
+
+    var body: some View {
+        ScrollViewReader { scroll in
+            ScrollView {
+                content
+            }
+            .onChange(of: error) { reveal(scroll) }
+            .onScrollGeometryChange(for: CGFloat.self) { geometry in
+                geometry.contentInsets.bottom
+            } action: { _, _ in
+                reveal(scroll)
+            }
+        }
+    }
+
+    private func reveal(_ scroll: ScrollViewProxy) {
+        guard error != nil else { return }
+        scroll.scrollTo(FieldError.anchor, anchor: .bottom)
     }
 }
 
@@ -294,6 +322,7 @@ struct PlainField: View {
     @Binding var text: String
     var icon: String?
     var keyboard: FieldKeyboard = .text
+    var invalid = false
     @Environment(\.palette) private var palette
 
     enum FieldKeyboard {
@@ -301,7 +330,7 @@ struct PlainField: View {
     }
 
     var body: some View {
-        InputBox {
+        InputBox(invalid: invalid) {
             if let icon {
                 Image(systemName: icon)
                     .font(.system(size: Size.icon))
@@ -383,9 +412,16 @@ struct ValueRow: View {
     var onReveal: (() -> Void)?
     var onCopy: (() -> Void)?
     @Environment(\.palette) private var palette
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    private var layout: AnyLayout {
+        typeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: Space.x4))
+            : AnyLayout(HStackLayout(alignment: .center, spacing: Space.x12))
+    }
 
     var body: some View {
-        HStack(alignment: .center, spacing: Space.x12) {
+        layout {
             VStack(alignment: .leading, spacing: Space.x2) {
                 FieldLabel(text: label)
                 if concealed, let revealed {
@@ -404,24 +440,9 @@ struct ValueRow: View {
                         .foregroundStyle(palette.textPrimary)
                 }
             }
-            Spacer(minLength: Space.x8)
-            if concealed, let onReveal {
-                Button(action: onReveal) {
-                    Image(systemName: revealed == nil ? "eye" : "eye.slash")
-                        .font(.system(size: Size.icon))
-                }
-                .buttonStyle(IconButtonStyle())
-                .accessibilityLabel(revealed == nil ? "Show \(label.lowercased())" : "Hide \(label.lowercased())")
-                .accessibilityIdentifier("reveal-\(label.lowercased())")
-            }
-            if let onCopy {
-                Button(action: onCopy) {
-                    Image(systemName: "doc.on.doc")
-                        .font(.system(size: Size.icon))
-                }
-                .buttonStyle(IconButtonStyle())
-                .accessibilityLabel("Copy \(label.lowercased())")
-                .accessibilityIdentifier("copy-\(label.lowercased())")
+            .frame(maxWidth: .infinity, alignment: .leading)
+            HStack(spacing: Space.x12) {
+                buttons
             }
         }
         .padding(.vertical, Space.x8)
@@ -430,6 +451,28 @@ struct ValueRow: View {
             Rectangle()
                 .fill(palette.borderDefault)
                 .frame(height: 1)
+        }
+    }
+
+    @ViewBuilder
+    private var buttons: some View {
+        if concealed, let onReveal {
+            Button(action: onReveal) {
+                Image(systemName: revealed == nil ? "eye" : "eye.slash")
+                    .font(.system(size: Size.icon))
+            }
+            .buttonStyle(IconButtonStyle())
+            .accessibilityLabel(revealed == nil ? "Show \(label.lowercased())" : "Hide \(label.lowercased())")
+            .accessibilityIdentifier("reveal-\(label.lowercased())")
+        }
+        if let onCopy {
+            Button(action: onCopy) {
+                Image(systemName: "doc.on.doc")
+                    .font(.system(size: Size.icon))
+            }
+            .buttonStyle(IconButtonStyle())
+            .accessibilityLabel("Copy \(label.lowercased())")
+            .accessibilityIdentifier("copy-\(label.lowercased())")
         }
     }
 }
@@ -508,9 +551,10 @@ struct Toast: View {
     }
 }
 
-struct EmptyStateView: View {
+struct EmptyStateView<Action: View>: View {
     let title: String
     var text = ""
+    @ViewBuilder var action: Action
     @Environment(\.palette) private var palette
 
     var body: some View {
@@ -522,10 +566,17 @@ struct EmptyStateView: View {
                 Text(text)
                     .textStyle(.body)
                     .foregroundStyle(palette.textSecondary)
-                    .multilineTextAlignment(.center)
             }
+            action
         }
+        .multilineTextAlignment(.center)
         .frame(maxWidth: 320)
         .padding(Space.x24)
+    }
+}
+
+extension EmptyStateView where Action == EmptyView {
+    init(title: String, text: String = "") {
+        self.init(title: title, text: text) { EmptyView() }
     }
 }

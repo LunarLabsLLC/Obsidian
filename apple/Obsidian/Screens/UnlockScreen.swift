@@ -18,38 +18,29 @@ struct UnlockScreen: View {
     }
 
     var body: some View {
-        ScrollViewReader { scroll in
-            ScrollView {
-                VStack(spacing: Space.x20) {
-                    BrandMark(size: 48)
-                    if model.enteringKey {
-                        keyForm
-                    } else {
-                        passwordForm
-                    }
+        FlowScroll(error: inlineError) {
+            VStack(spacing: Space.x20) {
+                BrandMark(size: 48)
+                if model.enteringKey {
+                    keyForm
+                } else {
+                    passwordForm
                 }
-                .padding(.horizontal, Space.x24)
-                .padding(.top, Space.x48)
-                .padding(.bottom, Space.x32)
-                .frame(maxWidth: model.enteringKey ? Size.flowColumnWide : Size.flowColumn)
-                .frame(maxWidth: .infinity)
             }
-            .onChange(of: inlineError) { _, error in
-                guard error != nil else { return }
-                if typeSize.isAccessibilitySize {
-                    keyFocused = false
-                    passwordFocused = false
-                } else if model.fieldFailure != nil {
-                    keyFocused = model.enteringKey
-                    passwordFocused = !model.enteringKey
-                }
-                scroll.scrollTo("inline-error", anchor: .bottom)
-            }
-            .onScrollGeometryChange(for: CGFloat.self) { geometry in
-                geometry.contentInsets.bottom
-            } action: { _, _ in
-                guard inlineError != nil else { return }
-                scroll.scrollTo("inline-error", anchor: .bottom)
+            .padding(.horizontal, Space.x24)
+            .padding(.top, Space.x48)
+            .padding(.bottom, Space.x32)
+            .frame(maxWidth: Size.flowColumnWide)
+            .frame(maxWidth: .infinity)
+        }
+        .onChange(of: inlineError) { _, error in
+            guard error != nil else { return }
+            if typeSize.isAccessibilitySize {
+                keyFocused = false
+                passwordFocused = false
+            } else if model.fieldFailure != nil {
+                keyFocused = model.enteringKey
+                passwordFocused = !model.enteringKey
             }
         }
         .safeAreaInset(edge: .bottom) {
@@ -73,7 +64,10 @@ struct UnlockScreen: View {
                 unlock()
             }
             .focused($passwordFocused)
-            errorLine
+            if let inlineError {
+                FieldError(text: inlineError)
+                    .accessibilityIdentifier("unlock-error")
+            }
         }
 
         Text("This device unlocks without a connection.")
@@ -89,25 +83,13 @@ struct UnlockScreen: View {
             takesFocus: true
         )
 
-        VStack(alignment: .leading, spacing: Space.x4) {
-            RecoveryKeyField(text: $recoveryKey, focused: $keyFocused, invalid: model.fieldFailure != nil) {
-                unlockWithKey()
-            }
-            .disabled(model.busy)
-            .onChange(of: recoveryKey) {
-                model.fieldFailure = nil
-                model.failure = nil
-            }
-            errorLine
+        RecoveryKeyField(text: $recoveryKey, focused: $keyFocused, error: inlineError) {
+            unlockWithKey()
         }
-    }
-
-    @ViewBuilder
-    private var errorLine: some View {
-        if let inlineError {
-            FieldError(text: inlineError)
-                .accessibilityIdentifier("unlock-error")
-                .id("inline-error")
+        .disabled(model.busy)
+        .onChange(of: recoveryKey) {
+            model.fieldFailure = nil
+            model.failure = nil
         }
     }
 

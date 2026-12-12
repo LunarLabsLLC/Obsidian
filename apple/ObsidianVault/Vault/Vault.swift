@@ -4,6 +4,7 @@ public protocol Vault: Sendable {
     var exists: Bool { get }
     var isLocked: Bool { get }
     var biometricUnlockReady: Bool { get }
+    var biometricsEnrolled: Bool { get }
     var recoveryUnlockReady: Bool { get }
 
     func create(password: String) throws -> String

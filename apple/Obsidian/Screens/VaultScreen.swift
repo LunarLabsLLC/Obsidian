@@ -16,6 +16,12 @@ struct VaultScreen: View {
         #endif
     }
 
+    private var gapAboveSearch: CGFloat {
+        let systemInsetAboveSearch: CGFloat = 10
+        guard #available(iOS 26, *) else { return Space.x32 }
+        return Space.x8 - systemInsetAboveSearch
+    }
+
     private var showingDetail: Binding<Bool> {
         Binding(
             get: { model.selected != nil },
@@ -41,11 +47,14 @@ struct VaultScreen: View {
                 } detail: {
                     DetailPane()
                 }
+                .modifier(ToastLayer(active: model.editing == nil))
             } else {
                 NavigationStack {
                     ItemListView(pushes: true)
+                        .modifier(ToastLayer(active: model.editing == nil && model.selected == nil, gap: gapAboveSearch))
                         .navigationDestination(isPresented: showingDetail) {
                             DetailPane()
+                                .modifier(ToastLayer(active: model.editing == nil))
                         }
                 }
             }
@@ -142,7 +151,7 @@ struct ItemListView: View {
                 .accessibilityLabel("New login")
                 .accessibilityIdentifier("new-login")
             }
-            ToolbarItem(placement: .primaryAction) {
+            ToolbarItem(placement: .navigation) {
                 Button {
                     model.lock()
                 } label: {
@@ -160,7 +169,16 @@ struct ItemListView: View {
                 EmptyStateView(
                     title: "This vault is empty",
                     text: "Logins you add are listed here, newest first."
-                )
+                ) {
+                    Button {
+                        model.newLogin()
+                    } label: {
+                        Label("New login", systemImage: "plus")
+                    }
+                    .buttonStyle(PrimaryButtonStyle())
+                    .padding(.top, Space.x8)
+                    .accessibilityIdentifier("new-login-empty")
+                }
             } else {
                 EmptyStateView(
                     title: "No items match “\(model.query)”",

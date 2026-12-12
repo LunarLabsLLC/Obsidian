@@ -8,6 +8,7 @@ struct ToastMessage: Equatable, Identifiable {
     let id = UUID()
     let text: String
     var failure = false
+    var stays = false
 }
 
 struct LoginDraft: Equatable, Identifiable {
@@ -65,7 +66,7 @@ final class AppModel: ObservableObject {
     @Published private(set) var generation = 0
     private(set) var recoveryKey: SymmetricKey?
     private var holder = -1
-    private var biometricsRemoved = false
+    private var biometricsOff: String?
     private var authenticating = false
     private var offered = false
     private var locking: AnyCancellable?
@@ -191,11 +192,12 @@ final class AppModel: ObservableObject {
             await save(password, with: recoveryKey, deviceKey: deviceKey)
             return
         }
+        let reason = Messages.biometricsOff(biometry, enrolled: session.biometricsEnrolled)
         await work(era) { [session] in
             try recoveryKey.withUnsafeBytes { try session.removeBiometrics(recoveryKey: Data($0)) }
         } then: { [weak self] _ in
             guard let self, era == generation else { return }
-            biometricsRemoved = true
+            biometricsOff = reason
             await save(password, with: recoveryKey, deviceKey: nil)
         } failed: { [weak self] error in
             self?.failure = Messages.passwordNotChanged(error, biometry: self?.biometry)
@@ -204,7 +206,7 @@ final class AppModel: ObservableObject {
 
     private func save(_ password: String, with recoveryKey: SymmetricKey, deviceKey: DeviceKey?) async {
         let era = generation
-        let removed = biometricsRemoved ? " \(Messages.biometricsOff(biometry))" : ""
+        let off = biometricsOff
         await work(era) { [session] in
             try recoveryKey.withUnsafeBytes {
                 try session.setMasterPassword(password, recoveryKey: Data($0), deviceKey: deviceKey)
@@ -212,9 +214,11 @@ final class AppModel: ObservableObject {
         } then: { [weak self] _ in
             await self?.leaveNewPassword()
             guard let self, era == generation else { return }
-            show(Messages.passwordChanged + removed)
+            show([Messages.passwordChanged, off].compactMap { $0 }.joined(separator: " "), stays: off != nil)
         } failed: { [weak self] error in
-            self?.failure = Messages.passwordNotChanged(error, biometry: self?.biometry) + removed
+            self?.failure = [Messages.passwordNotChanged(error, biometry: self?.biometry), off]
+                .compactMap { $0 }
+                .joined(separator: " ")
         }
     }
 
@@ -225,7 +229,7 @@ final class AppModel: ObservableObject {
 
     private func leaveNewPassword() async {
         recoveryKey = nil
-        biometricsRemoved = false
+        biometricsOff = nil
         clearFailures()
         phase = .open
         await refresh()
@@ -296,7 +300,7 @@ final class AppModel: ObservableObject {
         revealed = [:]
         loaded = false
         recoveryKey = nil
-        biometricsRemoved = false
+        biometricsOff = nil
         enteringKey = false
         clearFailures()
         toast = nil
@@ -420,8 +424,8 @@ final class AppModel: ObservableObject {
         return strength == .strong || strength == .veryStrong
     }
 
-    func show(_ text: String, failure: Bool = false) {
-        toast = ToastMessage(text: text, failure: failure)
+    func show(_ text: String, failure: Bool = false, stays: Bool = false) {
+        toast = ToastMessage(text: text, failure: failure, stays: stays)
     }
 
     private func claim(_ era: Int) {

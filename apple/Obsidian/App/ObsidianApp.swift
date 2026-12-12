@@ -60,6 +60,7 @@ struct PrivacyCover: View {
 
 struct ToastLayer: ViewModifier {
     let active: Bool
+    var gap = Space.x32
     @EnvironmentObject private var model: AppModel
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -69,10 +70,10 @@ struct ToastLayer: ViewModifier {
                 if active, let toast = model.toast {
                     Toast(text: toast.text, failure: toast.failure) { model.toast = nil }
                         .padding(.horizontal, Space.x16)
-                        .padding(.bottom, Space.x32)
+                        .padding(.bottom, gap)
                         .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
                         .task(id: toast.id) {
-                            guard !toast.failure else { return }
+                            guard !toast.failure, !toast.stays else { return }
                             try? await Task.sleep(for: .seconds(4))
                             if !Task.isCancelled, model.toast?.id == toast.id { model.toast = nil }
                         }
@@ -108,7 +109,7 @@ struct RootView: View {
                 VaultScreen()
             }
         }
-        .modifier(ToastLayer(active: model.editing == nil))
+        .modifier(ToastLayer(active: model.phase != .open))
         .overlay {
             if PrivacyCoverRule.covers(phase: model.phase, enteringKey: model.enteringKey, scene: scenePhase) {
                 PrivacyCover()

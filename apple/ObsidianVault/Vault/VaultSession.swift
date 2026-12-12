@@ -49,6 +49,10 @@ public final class VaultSession: Vault, @unchecked Sendable {
         return methods.deviceKey
     }
 
+    public var biometricsEnrolled: Bool {
+        Biometry.available() != nil
+    }
+
     public var recoveryUnlockReady: Bool {
         guard let methods = try? store.unlockMethods() else { return false }
         return methods.recoveryKey
