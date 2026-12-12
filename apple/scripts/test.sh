@@ -1,0 +1,100 @@
+#!/bin/sh
+set -eu
+
+apple=$(cd "$(dirname "$0")/.." && pwd)
+build="$apple/build"
+phone="${OBSIDIAN_PHONE:-iPhone 17}"
+tablet="${OBSIDIAN_TABLET:-iPad Pro 11-inch (M4)}"
+mkdir -p "$build"
+sh "$apple/scripts/check-core.sh"
+
+phone_udid=$(xcrun simctl create "Obsidian Phone Tests" "$phone")
+tablet_udid=$(xcrun simctl create "Obsidian Tablet Tests" "$tablet")
+cleanup() {
+  for udid in "$phone_udid" "$tablet_udid"; do
+    xcrun simctl shutdown "$udid" >/dev/null 2>&1 || true
+    xcrun simctl delete "$udid" >/dev/null 2>&1 || true
+  done
+}
+trap cleanup EXIT INT TERM
+
+for udid in "$phone_udid" "$tablet_udid"; do
+  xcrun simctl boot "$udid"
+  xcrun simctl bootstatus "$udid" -b >/dev/null
+  xcrun simctl spawn "$udid" notifyutil -s com.apple.BiometricKit.enrollmentChanged 1
+  xcrun simctl spawn "$udid" notifyutil -p com.apple.BiometricKit.enrollmentChanged
+done
+
+run() {
+  xcodebuild test -project "$apple/Obsidian.xcodeproj" -scheme Obsidian \
+    -derivedDataPath "$build/DerivedData" -parallel-testing-enabled NO "$@"
+}
+
+failed=""
+note() {
+  failed="$failed $1"
+  echo "leg failed: $1" >&2
+}
+
+rm -rf "$build/phone.xcresult" "$build/tablet.xcresult" "$build/mac.xcresult"
+run -destination "id=$phone_udid" -resultBundlePath "$build/phone.xcresult" \
+  -only-testing:ObsidianTests \
+  -only-testing:ObsidianUITests/ObsidianUITests/testCreateAddCopyLockAndUnlock \
+  -only-testing:ObsidianUITests/ObsidianUITests/testSearchAndEditKeepTheSavedPassword \
+  -only-testing:ObsidianUITests/ObsidianUITests/testBiometricUnlockAfterLock \
+  -only-testing:ObsidianUITests/ObsidianUITests/testAnUnconfirmedRecoveryKeyComesBackAfterARelaunch \
+  -only-testing:ObsidianUITests/ObsidianUITests/testCancellingAnEditedDraftAsksFirst \
+  -only-testing:ObsidianUITests/ObsidianUITests/testBackgroundingLocksTheVault \
+  -only-testing:ObsidianUITests/ObsidianUITests/testTheClipboardExpiresWithTheAppInTheBackground ||
+  note phone
+run -destination "id=$tablet_udid" -resultBundlePath "$build/tablet.xcresult" \
+  -only-testing:ObsidianTests \
+  -only-testing:ObsidianUITests/ObsidianUITests/testCreateAddCopyLockAndUnlock \
+  -only-testing:ObsidianUITests/ObsidianUITests/testCancellingAnEditedDraftAsksFirst ||
+  note tablet
+
+xcodebuild build -project "$apple/Obsidian.xcodeproj" -scheme Obsidian \
+  -destination "platform=macOS,arch=arm64" -derivedDataPath "$build/DerivedData" ||
+  note mac-build
+run -destination "platform=macOS,arch=arm64" -resultBundlePath "$build/mac.xcresult" \
+  -only-testing:ObsidianTests ||
+  note mac-tests
+
+if [ "${1:-}" = "--screenshots" ]; then
+  for appearance in light dark; do
+    for device in phone tablet; do
+      udid=$phone_udid
+      [ "$device" = tablet ] && udid=$tablet_udid
+      xcrun simctl ui "$udid" appearance "$appearance"
+      rm -rf "$build/tour-$device-$appearance.xcresult" "$build/screenshots/$device-$appearance"
+      mkdir -p "$build/screenshots/$device-$appearance"
+      OBSIDIAN_APPEARANCE="$appearance" TEST_RUNNER_OBSIDIAN_APPEARANCE="$appearance" \
+        run -destination "id=$udid" -resultBundlePath "$build/tour-$device-$appearance.xcresult" \
+        -only-testing:ObsidianUITests/ObsidianUITests/testScreenshotTour ||
+        note "tour-$device-$appearance"
+      xcrun xcresulttool export attachments \
+        --path "$build/tour-$device-$appearance.xcresult" \
+        --output-path "$build/screenshots/$device-$appearance"
+      sh "$apple/scripts/name-shots.sh" "$build/screenshots/$device-$appearance"
+    done
+  done
+  xcrun simctl ui "$phone_udid" appearance light
+  xcrun simctl ui "$phone_udid" content_size accessibility-extra-large
+  rm -rf "$build/tour-phone-large.xcresult" "$build/screenshots/phone-large-text"
+  mkdir -p "$build/screenshots/phone-large-text"
+  OBSIDIAN_APPEARANCE=light TEST_RUNNER_OBSIDIAN_APPEARANCE=light \
+    run -destination "id=$phone_udid" -resultBundlePath "$build/tour-phone-large.xcresult" \
+    -only-testing:ObsidianUITests/ObsidianUITests/testScreenshotTour ||
+    note tour-phone-large-text
+  xcrun xcresulttool export attachments \
+    --path "$build/tour-phone-large.xcresult" \
+    --output-path "$build/screenshots/phone-large-text"
+  sh "$apple/scripts/name-shots.sh" "$build/screenshots/phone-large-text"
+  xcrun simctl ui "$phone_udid" content_size medium
+fi
+
+if [ -n "$failed" ]; then
+  echo "failed legs:$failed" >&2
+  exit 1
+fi
+echo "every leg passed"
