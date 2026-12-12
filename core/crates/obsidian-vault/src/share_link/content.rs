@@ -125,7 +125,7 @@ impl ShareContent {
         }
     }
 
-    pub(super) fn to_cbor(&self) -> Result<Zeroizing<Vec<u8>>, VaultError> {
+    pub(crate) fn to_cbor(&self) -> Result<Zeroizing<Vec<u8>>, VaultError> {
         self.validate()?;
         let wire = match self {
             Self::Item { item, files } => WireContent {
@@ -152,7 +152,7 @@ impl ShareContent {
         Ok(encoded)
     }
 
-    pub(super) fn from_bytes(bytes: &[u8]) -> Result<Self, VaultError> {
+    pub(crate) fn from_bytes(bytes: &[u8]) -> Result<Self, VaultError> {
         let wire: WireContent = decode_canonical(bytes, MAX_SHARE_CONTENT_LEN)?;
         if wire.v != FORMAT_VERSION {
             return Err(VaultError::UnsupportedVersion);

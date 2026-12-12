@@ -288,6 +288,20 @@ crates = ["obsidian-vault", "obsidian-ffi"]
 change = "VaultStore gained remove_device_key and obsidian-ffi remove_device: the master password or account credential deletes the device slot, reseals the identity under that credential and rotates it as set_device_key does, over sync on a linked store; the Recovery Key deletes the slot only. The device key alone is refused, and the new NoMasterPassword error refuses a store without a password slot and a Recovery Key removal that would drop the only seal of the identity in use or the only slot that still opens the current user key"
 reason = "issue #474; turning device unlock off has to remove the sealed slot, and a lost device key blocked a new master password"
 
+[[diverged]]
+date = "2026-12-12"
+crates = ["obsidian-crypto", "obsidian-vault"]
+change = "share links: obsidian-crypto gained Purpose::ShareLink and the share link status, open and passcode derivations on SymmetricKey; obsidian-vault gained the share_link module with ShareLink, ShareKey, ShareContent and shared_copy, and data-encoding became a normal dependency"
+vectors = ["vault/share-link.json: new, checked by spec/tools/check_vectors.py and spec/tools/check_signatures.py", "crypto/hkdf-subkeys.json: three share link cases added", "fuzz target contents_decode also decodes share link contents"]
+reason = "issue #42; ADR 0002 section 5.1"
+
+[[diverged]]
+date = "2026-12-12"
+crates = ["obsidian-sync"]
+change = "share links: obsidian-sync gained the link module with the messages for creating, listing, checking and opening a link and the matching request builders, and the CreateLink, ListLinks and RevokeLink operations"
+vectors = ["fuzz target sync_message_decode also decodes the link messages"]
+reason = "issue #42; ADR 0003 section 9.1; the server side is Obsidian's own"
+
 [fuzz]
 ported = [
   "backup_decode",

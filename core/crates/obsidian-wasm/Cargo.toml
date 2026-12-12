@@ -29,6 +29,7 @@ share = [
   "dep:obsidian-model",
   "dep:obsidian-vault",
   "dep:serde_json",
+  "dep:sqlite-wasm-rs",
 ]
 strength = []
 setup = ["vault", "strength"]
