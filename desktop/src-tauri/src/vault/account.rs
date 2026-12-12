@@ -1,14 +1,34 @@
 use obsidian_account::{AccountId, SecretKey};
 use obsidian_crypto::{Argon2Profile, RecoveryKey};
 use obsidian_generator::MASTER_PASSWORD_POLICY;
-use obsidian_keystore::{Location, SecretKeyStore};
+use obsidian_keystore::SecretKeyStore;
 use obsidian_vault::{AccountCredential, Protection, Unlock, VaultStore};
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
-use super::{Kit, Open, Session, hex};
+use std::sync::atomic::Ordering;
+
+use super::{Keeping, Kit, Open, Session, hex};
 use crate::error::{AppError, AppResult};
 use crate::platform::files;
+
+#[cfg(test)]
+struct NeverSeals;
+
+#[cfg(test)]
+impl obsidian_keystore::protected::Protector for NeverSeals {
+    fn location(&self) -> obsidian_keystore::Location {
+        obsidian_keystore::Location::Dpapi
+    }
+
+    fn seal(&self, _plaintext: &[u8]) -> Option<Vec<u8>> {
+        None
+    }
+
+    fn open(&self, _sealed: &[u8]) -> Option<Zeroizing<Vec<u8>>> {
+        None
+    }
+}
 
 #[derive(Serialize, Deserialize, Default, Clone, Debug, PartialEq, Eq)]
 pub struct Profile {
@@ -76,20 +96,34 @@ impl Session {
                 .flatten(),
             email: profile.email,
             server: profile.server,
-            protection: match self.secret_keys().location() {
-                Location::File => "password-only",
-                Location::SecretService | Location::SecretPortal | Location::Dpapi => "keystore",
+            protection: if self.secret_key_kept.load(Ordering::Relaxed) {
+                self.secret_keys().location().id()
+            } else {
+                "none"
             },
             auto_lock_minutes: super::settings::load(&self.dir).auto_lock_minutes,
         }
     }
 
     fn secret_keys(&self) -> SecretKeyStore {
-        SecretKeyStore::platform(&self.dir, self.keystore)
+        match self.keeping {
+            Keeping::Platform => SecretKeyStore::platform(&self.dir, true),
+            Keeping::None => SecretKeyStore::platform(&self.dir, false),
+            #[cfg(test)]
+            Keeping::Unusable => SecretKeyStore::new(
+                self.dir.join("secret-key"),
+                Some(Box::new(obsidian_keystore::protected::Protected::new(
+                    self.dir.join("secret-key-protected"),
+                    Box::new(NeverSeals),
+                ))),
+            ),
+        }
     }
 
     pub fn keep_secret_key(&self, encoded: &str) -> AppResult<()> {
-        Ok(self.secret_keys().save(encoded)?)
+        let kept = self.secret_keys().save(encoded);
+        self.secret_key_kept.store(kept.is_ok(), Ordering::Relaxed);
+        Ok(kept?)
     }
 
     fn find_secret_key(&self) -> Option<Zeroizing<String>> {
@@ -378,7 +412,7 @@ impl Session {
         )?;
         let encoded = secret_key.encode(account);
         if typed_key.is_some() {
-            self.keep_secret_key(&encoded)?;
+            let _ = self.keep_secret_key(&encoded);
         }
         self.set_open(Open::new(store));
         self.resume_kit(account, password, &encoded);
@@ -406,6 +440,73 @@ mod tests {
     use crate::error::AppError;
     use crate::vault::testing::{PASSWORD, Scratch, idle_for_minutes};
 
+    #[cfg(windows)]
+    #[test]
+    fn windows_seals_the_secret_key_and_opens_the_vault_again_without_it_being_typed() {
+        use crate::vault::{Keeping, Session};
+
+        let scratch = Scratch::new("sealed");
+        let session = Session::new(scratch.session.dir.clone(), Keeping::Platform);
+        let sealed = session.dir.join("secret-key-protected");
+        let kit = session.create_account(PASSWORD, None, None).unwrap();
+        let typed = kit.secret_key.clone();
+        session.confirm_kit(false).unwrap();
+        assert_eq!(session.status().protection, "dpapi");
+        assert!(sealed.exists());
+        assert!(!session.dir.join("secret-key").exists());
+        assert!(
+            !std::fs::read(&sealed)
+                .unwrap()
+                .windows(typed.len())
+                .any(|at| at == typed.as_bytes())
+        );
+
+        assert!(session.lock());
+        session.unlock(PASSWORD, None).unwrap();
+        assert!(session.is_unlocked());
+
+        assert!(session.lock());
+        let mut damaged = std::fs::read(&sealed).unwrap();
+        let last = damaged.len() - 1;
+        damaged[last] ^= 1;
+        std::fs::write(&sealed, &damaged).unwrap();
+        assert_eq!(
+            session.unlock(PASSWORD, None),
+            Err(AppError::NeedsSecretKey)
+        );
+        session.unlock(PASSWORD, Some(&typed)).unwrap();
+        assert!(session.is_unlocked());
+        assert_eq!(session.status().protection, "dpapi");
+
+        session.forget_device().unwrap();
+        assert!(!sealed.exists());
+        assert!(!session.dir.join("secret-key").exists());
+    }
+
+    #[test]
+    fn a_keystore_that_cannot_seal_still_opens_the_vault_with_a_typed_secret_key() {
+        let scratch = Scratch::new("cannot-seal");
+        let kit = scratch
+            .session
+            .create_account(PASSWORD, None, None)
+            .unwrap();
+        scratch.session.confirm_kit(false).unwrap();
+        let typed = kit.secret_key.clone();
+        std::fs::remove_file(scratch.session.dir.join("secret-key")).unwrap();
+
+        let session = scratch.keystore_that_cannot_seal();
+        assert_eq!(
+            session.unlock(PASSWORD, None),
+            Err(AppError::NeedsSecretKey)
+        );
+        session.unlock(PASSWORD, Some(&typed)).unwrap();
+        assert!(session.is_unlocked());
+        assert_eq!(session.status().protection, "none");
+        assert!(!session.dir.join("secret-key").exists());
+        assert!(!session.dir.join("secret-key-protected").exists());
+        assert!(session.create_account(PASSWORD, None, None).is_err());
+    }
+
     #[test]
     fn a_created_vault_unlocks_with_the_password_and_the_kept_secret_key() {
         let scratch = Scratch::new("create");
@@ -414,7 +515,7 @@ mod tests {
         let kit = session.create_account(PASSWORD, None, None).unwrap();
         assert!(kit.secret_key.starts_with("S1-"));
         assert!(session.status().exists);
-        assert_eq!(session.status().protection, "password-only");
+        assert_eq!(session.status().protection, "file");
         session.confirm_kit(false).unwrap();
         assert!(session.lock());
         assert_eq!(
