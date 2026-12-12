@@ -3,6 +3,8 @@ use obsidian_crypto::{
     derive_password_key, encrypt, normalize_password, random_bytes,
 };
 use obsidian_model::{Item, is_valid_display_text};
+use obsidian_vault::VaultError;
+use obsidian_vault::chunked::{self, CHUNKED_VERSION};
 use serde::de::{DeserializeOwned, Visitor};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_bytes::{ByteArray, ByteBuf, Bytes};
@@ -12,11 +14,14 @@ use crate::builder::Collector;
 use crate::format::bounded;
 use crate::text::{display, printable};
 use crate::{
-    Format, Import, ImportError, ImportedItem, MAX_DATA_LEN, MAX_FILE_LEN, MAX_ITEMS, SkipReason,
+    Format, Import, ImportError, ImportedItem, MAX_EXPORT_ITEMS, MAX_FOREIGN_LEN, MAX_ITEMS,
+    SkipReason,
 };
 
 pub const EXPORT_LABEL: &str = "obsidian/v1/export";
-pub const EXPORT_VERSION: u64 = 1;
+const SINGLE_PIECE_VERSION: u64 = 1;
+const PAYLOAD_VERSION: u64 = 1;
+const MAX_ELEMENTS: usize = 16 * MAX_EXPORT_ITEMS;
 const PROFILE: Argon2Profile = Argon2Profile::Standard;
 
 pub struct ExportVault<'a> {
@@ -83,22 +88,25 @@ pub fn export(
 ) -> Result<Vec<u8>, ImportError> {
     let salt = random_bytes::<SALT_LEN>().map_err(|_| ImportError::Malformed)?;
     let nonce = Nonce::generate().map_err(|_| ImportError::Malformed)?;
-    seal(vaults, password, created, salt, nonce)
+    let payload = payload(vaults)?;
+    let manifest = chunked::manifest(&payload, created).map_err(chunk_error)?;
+    seal(&payload, &manifest, password, created, salt, nonce)
 }
 
-fn seal(
-    vaults: &[ExportVault<'_>],
-    password: &str,
-    created: u64,
-    salt: [u8; SALT_LEN],
-    nonce: Nonce,
-) -> Result<Vec<u8>, ImportError> {
+fn chunk_error(error: VaultError) -> ImportError {
+    match error {
+        VaultError::TooLarge => ImportError::TooLarge,
+        _ => ImportError::Malformed,
+    }
+}
+
+fn payload(vaults: &[ExportVault<'_>]) -> Result<Zeroizing<Vec<u8>>, ImportError> {
     let count: usize = vaults.iter().map(|vault| vault.items.len()).sum();
-    if count > MAX_ITEMS {
+    if count > MAX_EXPORT_ITEMS || vaults.iter().any(|vault| vault.items.len() > MAX_ITEMS) {
         return Err(ImportError::TooManyItems);
     }
-    let payload = Payload {
-        v: EXPORT_VERSION,
+    let payload = encode_secret(&Payload {
+        v: PAYLOAD_VERSION,
         vaults: vaults
             .iter()
             .map(|vault| {
@@ -120,18 +128,26 @@ fn seal(
                 })
             })
             .collect::<Result<_, ImportError>>()?,
-    };
-    let plaintext = encode_secret(&payload);
-    if plaintext.len() > MAX_DATA_LEN {
-        return Err(ImportError::TooLarge);
-    }
+    });
+    check_elements(&payload)?;
+    Ok(payload)
+}
+
+fn seal(
+    payload: &[u8],
+    manifest: &[u8],
+    password: &str,
+    created: u64,
+    salt: [u8; SALT_LEN],
+    nonce: Nonce,
+) -> Result<Vec<u8>, ImportError> {
     let key = derive_password_key(&normalize_password(password), &salt, PROFILE)
         .map_err(|_| ImportError::UnsupportedKdf)?
         .derive(Purpose::Export);
-    let aad = header(&salt, PROFILE.name(), created);
-    let ciphertext = encrypt(&key, &nonce, &aad, &plaintext).map_err(|_| ImportError::Malformed)?;
-    let file = encode(&Envelope {
-        v: EXPORT_VERSION,
+    let aad = header(CHUNKED_VERSION, &salt, PROFILE.name(), created);
+    let ciphertext = encrypt(&key, &nonce, &aad, manifest).map_err(|_| ImportError::Malformed)?;
+    let mut file = encode(&Envelope {
+        v: CHUNKED_VERSION,
         ct: ByteBuf::from(ciphertext),
         salt: ByteArray::new(salt),
         nonce: ByteArray::new(*nonce.as_bytes()),
@@ -139,26 +155,33 @@ fn seal(
         argon2: PROFILE.name().to_owned(),
         created,
     });
-    if file.len() > MAX_FILE_LEN {
-        return Err(ImportError::TooLarge);
-    }
+    file.extend_from_slice(&chunked::seal(manifest, payload).map_err(chunk_error)?);
     Ok(file)
 }
 
-pub(crate) fn decode_envelope(bytes: &[u8]) -> Result<Envelope, ImportError> {
-    let envelope: Envelope = decode_canonical(bytes, MAX_FILE_LEN)?;
-    if envelope.v != EXPORT_VERSION || Suite::from_id(envelope.suite).is_none() {
+pub(crate) fn decode_envelope(bytes: &[u8]) -> Result<(Envelope, Option<&[u8]>), ImportError> {
+    let (envelope, chunks): (Envelope, _) = match chunked::version(bytes) {
+        Some(CHUNKED_VERSION) => {
+            let (envelope, chunks) = chunked::split(bytes).map_err(chunk_error)?;
+            (envelope, Some(chunks))
+        }
+        Some(version) if version != SINGLE_PIECE_VERSION => {
+            return Err(ImportError::UnknownFormat);
+        }
+        _ => (decode_canonical(bytes, MAX_FOREIGN_LEN)?, None),
+    };
+    if Suite::from_id(envelope.suite).is_none() {
         return Err(ImportError::UnknownFormat);
     }
     if envelope.ct.len() < TAG_LEN {
         return Err(ImportError::Malformed);
     }
     Argon2Profile::from_name(&envelope.argon2).ok_or(ImportError::UnsupportedKdf)?;
-    Ok(envelope)
+    Ok((envelope, chunks))
 }
 
 pub(crate) fn open(bytes: &[u8], password: Option<&[u8]>) -> Result<Import, ImportError> {
-    let envelope = decode_envelope(bytes)?;
+    let (envelope, chunks) = decode_envelope(bytes)?;
     let password = password.ok_or(ImportError::PasswordRequired)?;
     let password = std::str::from_utf8(password).map_err(|_| ImportError::WrongPassword)?;
     let profile = Argon2Profile::from_name(&envelope.argon2).ok_or(ImportError::UnsupportedKdf)?;
@@ -169,19 +192,25 @@ pub(crate) fn open(bytes: &[u8], password: Option<&[u8]>) -> Result<Import, Impo
     let plaintext = decrypt(
         &key,
         &Nonce::from_bytes(envelope.nonce.into_array()),
-        &header(&salt, &envelope.argon2, envelope.created),
+        &header(envelope.v, &salt, &envelope.argon2, envelope.created),
         &envelope.ct,
     )
     .map_err(|_| ImportError::WrongPassword)?;
-    read_payload(plaintext.as_bytes())
+    match chunks {
+        Some(chunks) => {
+            read_payload(&chunked::open(plaintext.as_bytes(), chunks).map_err(chunk_error)?)
+        }
+        None => read_payload(plaintext.as_bytes()),
+    }
 }
 
 pub(crate) fn read_payload(bytes: &[u8]) -> Result<Import, ImportError> {
-    let payload: Payload = decode_canonical(bytes, MAX_DATA_LEN)?;
-    if payload.v != EXPORT_VERSION {
+    check_elements(bytes)?;
+    let payload: Payload = chunked::decode_contents(bytes).map_err(chunk_error)?;
+    if payload.v != PAYLOAD_VERSION {
         return Err(ImportError::UnknownFormat);
     }
-    let mut collector = Collector::default();
+    let mut collector = Collector::with_limit(MAX_EXPORT_ITEMS);
     for vault in payload.vaults {
         for entry in vault.items {
             let item = Item::from_cbor(&entry.item.0).map_err(|_| ImportError::Malformed)?;
@@ -205,9 +234,39 @@ pub(crate) fn read_payload(bytes: &[u8]) -> Result<Import, ImportError> {
     Ok(collector.finish(Format::ObsidianExport))
 }
 
-fn header(salt: &[u8], argon2: &str, created: u64) -> Vec<u8> {
+fn check_elements(bytes: &[u8]) -> Result<(), ImportError> {
+    let mut rest = bytes;
+    for _ in 0..MAX_ELEMENTS {
+        let Some((head, tail)) = rest.split_first() else {
+            return Ok(());
+        };
+        let width = match head & 0x1F {
+            0..=0x17 => 0,
+            info @ 0x18..=0x1B => 1 << (info - 0x18),
+            _ => return Err(ImportError::Malformed),
+        };
+        let (argument, tail) = tail.split_at_checked(width).ok_or(ImportError::Malformed)?;
+        let length = match head >> 5 {
+            2 | 3 if width == 0 => usize::from(head & 0x1F),
+            2 | 3 => argument.iter().fold(0, |length: usize, byte| {
+                length
+                    .saturating_mul(256)
+                    .saturating_add(usize::from(*byte))
+            }),
+            _ => 0,
+        };
+        rest = tail.get(length..).ok_or(ImportError::Malformed)?;
+    }
+    if rest.is_empty() {
+        Ok(())
+    } else {
+        Err(ImportError::TooManyItems)
+    }
+}
+
+fn header(v: u64, salt: &[u8], argon2: &str, created: u64) -> Vec<u8> {
     encode(&Header {
-        v: EXPORT_VERSION,
+        v,
         salt: Bytes::new(salt),
         label: EXPORT_LABEL,
         suite: Suite::Two.id(),
@@ -285,7 +344,9 @@ impl<'de> Deserialize<'de> for SecretBytes {
 mod tests {
     use data_encoding::HEXLOWER;
     use hkdf::Hkdf;
+    use obsidian_crypto::sha256;
     use obsidian_model::{AttachmentId, Field, FieldKind, ItemId, ItemKind};
+    use obsidian_vault::{MAX_VAULT_ITEMS, SEALED_CHUNK_LEN};
     use serde_json::{Value, json};
     use sha2::Sha256;
 
@@ -294,6 +355,10 @@ mod tests {
     const VECTOR: &str = concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../../../spec/vectors/import/obsidian-export.json"
+    );
+    const CHUNKED_VECTOR: &str = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../../spec/vectors/import/obsidian-export-chunked.json"
     );
     const PASSWORD: &str = "correct horse battery staple";
     const SALT: [u8; SALT_LEN] = *b"obsidian-salt-16";
@@ -385,26 +450,26 @@ mod tests {
             .into_zeroizing()
     }
 
-    fn render() -> Value {
-        let items = vector_items();
-        let vaults = vector_vaults(&items);
-        let file = seal(&vaults, PASSWORD, CREATED, SALT, Nonce::from_bytes(NONCE)).unwrap();
-        let envelope = decode_envelope(&file).unwrap();
+    fn stored(path: &str) -> Value {
+        serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+    }
+
+    fn vector_payload() -> Zeroizing<Vec<u8>> {
+        payload(&vector_vaults(&vector_items())).unwrap()
+    }
+
+    fn render(manifest: &[u8]) -> Value {
+        let payload = vector_payload();
+        let nonce = Nonce::from_bytes(NONCE);
+        let file = seal(&payload, manifest, PASSWORD, CREATED, SALT, nonce).unwrap();
+        let (envelope, chunks) = decode_envelope(&file).unwrap();
+        let chunks = chunks.unwrap();
         let mut export_key = [0u8; 32];
         Hkdf::<Sha256>::new(None, password_key().as_slice())
             .expand(EXPORT_LABEL.as_bytes(), &mut export_key)
             .unwrap();
-        let payload = decrypt(
-            &derive_password_key(&normalize_password(PASSWORD), &SALT, PROFILE)
-                .unwrap()
-                .derive(Purpose::Export),
-            &Nonce::from_bytes(NONCE),
-            &header(&SALT, PROFILE.name(), CREATED),
-            &envelope.ct,
-        )
-        .unwrap();
         json!({
-            "description": "Obsidian encrypted export v1. key = Argon2id(NFKC(password), salt, profile); export_key = HKDF-SHA-256(no salt, key, label); ct = XChaCha20-Poly1305(export_key, nonce, aad = canonical CBOR {v, salt, label, suite, argon2, created}, payload). The file and the payload are canonical CBOR.",
+            "description": "Obsidian encrypted export, file version 2 (issue #486). A file is one canonical CBOR header, the version 1 map with v = 2, followed by the sealed chunks of one attachment stream and nothing else. The header ct opens under the export key as in version 1, with the version 2 in its AAD, and holds an attachment manifest named \"contents\": a one-off key, nonce prefix and id, the size and the SHA-256 of the payload. The chunks are the attachment stream of vault/attachment.json under that manifest, so their position, the last chunk, the chunk count and the file they belong to are authenticated. The payload is the version 1 payload, unchanged.",
             "label": EXPORT_LABEL,
             "password": PASSWORD,
             "argon2": PROFILE.name(),
@@ -416,39 +481,49 @@ mod tests {
             "created": CREATED,
             "password_key_hex": hex(password_key().as_slice()),
             "export_key_hex": hex(&export_key),
-            "aad_hex": hex(&header(&SALT, PROFILE.name(), CREATED)),
-            "vaults": vaults.iter().map(|vault| json!({
-                "name": vault.name,
-                "items": vault.items.iter().map(|entry| {
-                    let mut item = json!({
-                        "item_hex": hex(&entry.item.to_cbor().unwrap()),
-                        "tags": entry.tags,
-                    });
-                    if let Some(folder) = entry.folder {
-                        item["folder"] = json!(folder);
-                    }
-                    item
-                }).collect::<Vec<_>>(),
-            })).collect::<Vec<_>>(),
-            "payload_hex": hex(payload.as_bytes()),
+            "aad_hex": hex(&header(CHUNKED_VERSION, &SALT, PROFILE.name(), CREATED)),
+            "payload_hex": hex(&payload),
+            "manifest_hex": hex(manifest),
             "ct_hex": hex(&envelope.ct),
-            "file_hex": hex(&file),
+            "header_hex": hex(&file[..file.len() - chunks.len()]),
+            "chunk_sha256_hex": chunks
+                .chunks(SEALED_CHUNK_LEN)
+                .map(|chunk| hex(&sha256(chunk)))
+                .collect::<Vec<_>>(),
+            "file_len": file.len(),
+            "file_sha256_hex": hex(&sha256(&file)),
         })
     }
 
     #[test]
-    #[ignore = "rewrites spec/vectors/import/obsidian-export.json"]
+    #[ignore = "rewrites spec/vectors/import/obsidian-export-chunked.json"]
     fn refresh_vector() {
-        let rendered = serde_json::to_string_pretty(&render()).unwrap();
-        std::fs::write(VECTOR, rendered + "\n").unwrap();
+        let manifest = chunked::manifest(&vector_payload(), CREATED).unwrap();
+        let rendered = serde_json::to_string_pretty(&render(&manifest)).unwrap();
+        std::fs::write(CHUNKED_VECTOR, rendered + "\n").unwrap();
     }
 
     #[test]
-    fn the_shared_vector_is_reproduced_and_opens() {
-        let stored: Value =
-            serde_json::from_str(&std::fs::read_to_string(VECTOR).unwrap()).unwrap();
-        assert_eq!(render(), stored);
-        let import = open(&unhex(&stored["file_hex"]), Some(PASSWORD.as_bytes())).unwrap();
+    fn the_shared_chunked_vector_is_reproduced_and_opens() {
+        let stored = stored(CHUNKED_VECTOR);
+        let manifest = unhex(&stored["manifest_hex"]);
+        assert_eq!(render(&manifest), stored);
+        let payload = unhex(&stored["payload_hex"]);
+        let mut file = unhex(&stored["header_hex"]);
+        file.extend_from_slice(&chunked::seal(&manifest, &payload).unwrap());
+        assert!(crate::needs_password(&file));
+        check_vector_items(&file);
+    }
+
+    #[test]
+    fn the_shared_single_piece_vector_still_opens() {
+        let stored = stored(VECTOR);
+        assert_eq!(*vector_payload(), unhex(&stored["payload_hex"]));
+        check_vector_items(&unhex(&stored["file_hex"]));
+    }
+
+    fn check_vector_items(file: &[u8]) {
+        let import = open(file, Some(PASSWORD.as_bytes())).unwrap();
         assert_eq!(import.format, Format::ObsidianExport);
         let expected = vector_items();
         let opened: Vec<_> = import
@@ -490,8 +565,7 @@ mod tests {
 
     #[test]
     fn a_wrong_password_or_any_changed_byte_fails_closed() {
-        let stored: Value =
-            serde_json::from_str(&std::fs::read_to_string(VECTOR).unwrap()).unwrap();
+        let stored = stored(VECTOR);
         let file = unhex(&stored["file_hex"]);
         assert!(crate::needs_password(&file));
         assert_eq!(open(&file, None).err(), Some(ImportError::PasswordRequired));
@@ -499,9 +573,9 @@ mod tests {
             open(&file, Some(b"Correct horse battery staple")).err(),
             Some(ImportError::WrongPassword)
         );
-        let envelope = decode_envelope(&file).unwrap();
+        let (envelope, _) = decode_envelope(&file).unwrap();
         let resealed = |change: &dyn Fn(&mut Envelope)| {
-            let mut copy = decode_envelope(&file).unwrap();
+            let (mut copy, _) = decode_envelope(&file).unwrap();
             change(&mut copy);
             encode(&copy)
         };
@@ -529,7 +603,7 @@ mod tests {
             Some(ImportError::UnsupportedKdf)
         );
         for unknown in [
-            resealed(&|envelope| envelope.v = 2),
+            resealed(&|envelope| envelope.v = 3),
             resealed(&|envelope| envelope.suite = 9),
         ] {
             assert_eq!(
@@ -548,6 +622,118 @@ mod tests {
         let mut long_form = vec![0xB8, 2];
         long_form.extend_from_slice(&payload[1..]);
         assert_eq!(read_payload(&long_form).err(), Some(ImportError::Malformed));
+    }
+
+    fn large_export() -> Vec<u8> {
+        let page = "n".repeat(25_000);
+        let note = item(
+            ItemKind::Note,
+            "Page",
+            &[
+                ("first", FieldKind::Multiline, &page),
+                ("second", FieldKind::Multiline, &page),
+            ],
+        );
+        let entry = || ExportItem {
+            item: &note,
+            folder: None,
+            tags: &[],
+        };
+        let vaults = [ExportVault {
+            name: "Personal",
+            items: vec![entry(), entry(), entry()],
+        }];
+        export(&vaults, PASSWORD, CREATED).unwrap()
+    }
+
+    #[test]
+    fn a_cut_reordered_or_mixed_export_is_refused() {
+        let file = large_export();
+        let other = large_export();
+        let start = file.len() - 3 * SEALED_CHUNK_LEN;
+        let opened = |bytes: &[u8]| open(bytes, Some(PASSWORD.as_bytes()));
+        assert_eq!(opened(&file).unwrap().items.len(), 3);
+        let chunks: Vec<&[u8]> = file[start..].chunks(SEALED_CHUNK_LEN).collect();
+        let foreign: Vec<&[u8]> = other[other.len() - 3 * SEALED_CHUNK_LEN..]
+            .chunks(SEALED_CHUNK_LEN)
+            .collect();
+        let [first, second, last] = chunks[..] else {
+            panic!("three chunks expected");
+        };
+        for (name, body) in [
+            ("no chunks", vec![]),
+            ("last chunk dropped", vec![first, second]),
+            ("middle chunk dropped", vec![first, last]),
+            ("two chunks swapped", vec![second, first, last]),
+            ("chunk duplicated", vec![first, first, second, last]),
+            ("chunk in place of another", vec![first, first, last]),
+            ("cut inside a chunk", vec![first, second, &last[1..]]),
+            ("trailing byte", vec![first, second, last, &[0]]),
+            (
+                "trailing chunk",
+                vec![first, second, last, &[0; SEALED_CHUNK_LEN]],
+            ),
+            ("chunk of another export", vec![first, foreign[1], last]),
+            ("chunks of another export", foreign.clone()),
+        ] {
+            assert_eq!(
+                opened(&[&file[..start], &body.concat()].concat()).err(),
+                Some(ImportError::Malformed),
+                "{name}"
+            );
+        }
+        let mut newer = file.clone();
+        newer[3] = 3;
+        assert_eq!(opened(&newer).err(), Some(ImportError::UnknownFormat));
+        let mut changed = file.clone();
+        changed[start - 1] ^= 1;
+        assert_eq!(opened(&changed).err(), Some(ImportError::WrongPassword));
+    }
+
+    #[test]
+    fn several_full_vaults_fit_in_one_export_and_come_back() {
+        let note = Item::new(ItemKind::Note, "n").unwrap();
+        let full = |count: usize| ExportVault {
+            name: "Full",
+            items: (0..count)
+                .map(|_| ExportItem {
+                    item: &note,
+                    folder: None,
+                    tags: &[],
+                })
+                .collect(),
+        };
+        let vaults: Vec<_> = (0..MAX_EXPORT_ITEMS / MAX_VAULT_ITEMS)
+            .map(|_| full(MAX_VAULT_ITEMS))
+            .collect();
+        let file = export(&vaults, PASSWORD, CREATED).unwrap();
+        let import = crate::parse(&file, Some(PASSWORD.as_bytes())).unwrap();
+        assert_eq!(import.items.len(), MAX_EXPORT_ITEMS);
+        for refused in [
+            vec![full(MAX_VAULT_ITEMS + 1)],
+            vaults.into_iter().chain([full(1)]).collect(),
+        ] {
+            assert_eq!(
+                export(&refused, PASSWORD, CREATED).err(),
+                Some(ImportError::TooManyItems)
+            );
+        }
+    }
+
+    #[test]
+    fn a_payload_of_many_tiny_values_is_refused_before_it_is_decoded() {
+        let flood = vec![0x60; MAX_ELEMENTS + 1];
+        assert_eq!(read_payload(&flood).err(), Some(ImportError::TooManyItems));
+        assert_eq!(check_elements(&flood[1..]), Ok(()));
+        for broken in [
+            &b"\x5f"[..],
+            b"\x19\x01",
+            b"\x42\x00",
+            b"\x5b\xff\xff\xff\xff\xff\xff\xff\xff",
+        ] {
+            assert_eq!(check_elements(broken), Err(ImportError::Malformed));
+        }
+        assert_eq!(check_elements(&vector_payload()), Ok(()));
     }
 
     #[test]

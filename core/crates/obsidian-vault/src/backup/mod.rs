@@ -7,6 +7,8 @@ use serde_bytes::{ByteArray, ByteBuf};
 use zeroize::Zeroizing;
 
 use crate::cbor::{SecretBytes, decode_canonical, encode, encode_secret};
+use crate::chunked::{self, CHUNKED_VERSION, MAX_CONTENTS_ITEMS};
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use crate::store::{Change, after_last, next_position};
@@ -17,7 +19,7 @@ use crate::{
 
 pub const BACKUP_LABEL: &str = "obsidian/v1/backup";
 pub const BACKUP_SEAL_INFO: &[u8] = b"obsidian/v1/backup-recovery-seal";
-pub const MAX_BACKUP_LEN: usize = 16 * 1024 * 1024;
+const MAX_SINGLE_PIECE_LEN: usize = 16 * 1024 * 1024;
 
 pub(crate) fn derive_backup_auth(recovery_key: &RecoveryKey) -> Zeroizing<[u8; KEY_LEN]> {
     recovery_key
@@ -39,13 +41,14 @@ pub enum BackupUnlock<'a> {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct BackupFile {
+pub struct BackupFile<'a> {
     created: u64,
     recovery: Option<SealedKey>,
     password: Option<PasswordSlot>,
     mac: Option<[u8; KEY_LEN]>,
     nonce: Nonce,
     ciphertext: Vec<u8>,
+    chunks: Option<Cow<'a, [u8]>>,
 }
 
 pub struct BackupContents {
@@ -107,7 +110,7 @@ impl RestorePreview {
     }
 }
 
-impl BackupFile {
+impl<'a> BackupFile<'a> {
     pub(crate) fn seal(
         plaintext: &[u8],
         recovery: Option<&SealingPublicKey>,
@@ -122,7 +125,7 @@ impl BackupFile {
             return Err(VaultError::InvalidField);
         }
         let backup_key = SymmetricKey::generate()?;
-        let aad = header_aad(created);
+        let aad = header_aad(CHUNKED_VERSION, created);
         let recovery = recovery
             .map(|public| seal_key(public, BACKUP_SEAL_INFO, &aad, &backup_key))
             .transpose()?;
@@ -136,9 +139,10 @@ impl BackupFile {
                 )
             })
             .transpose()?;
+        let manifest = chunked::manifest(plaintext, created)?;
         let nonce = Nonce::generate()?;
         let ciphertext =
-            obsidian_crypto::encrypt(&backup_key.derive(Purpose::Backup), &nonce, &aad, plaintext)?;
+            obsidian_crypto::encrypt(&backup_key.derive(Purpose::Backup), &nonce, &aad, &manifest)?;
         let mac = backup_auth
             .map(|auth| {
                 SubKey::from_mac_bytes(Purpose::BackupAuth, auth).and_then(|key| key.mac(plaintext))
@@ -151,7 +155,15 @@ impl BackupFile {
             mac,
             nonce,
             ciphertext,
+            chunks: Some(Cow::Owned(chunked::seal(&manifest, plaintext)?)),
         })
+    }
+
+    fn version(&self) -> u64 {
+        match self.chunks {
+            Some(_) => CHUNKED_VERSION,
+            None => FORMAT_VERSION,
+        }
     }
 
     pub fn created(&self) -> u64 {
@@ -167,8 +179,8 @@ impl BackupFile {
     }
 
     pub fn to_bytes(&self) -> Vec<u8> {
-        encode(&WireBackup {
-            v: FORMAT_VERSION,
+        let mut bytes = encode(&WireBackup {
+            v: self.version(),
             ct: ByteBuf::from(self.ciphertext.clone()),
             mac: self.mac.map(ByteArray::new),
             nonce: ByteArray::new(*self.nonce.as_bytes()),
@@ -179,14 +191,22 @@ impl BackupFile {
                 ct: ByteArray::new(sealed.ciphertext),
                 enc: ByteArray::new(sealed.encapped),
             }),
-        })
+        });
+        bytes.extend_from_slice(self.chunks.as_deref().unwrap_or_default());
+        bytes
     }
 
-    pub fn from_bytes(bytes: &[u8]) -> Result<Self, VaultError> {
-        let wire: WireBackup = decode_canonical(bytes, MAX_BACKUP_LEN)?;
-        if wire.v != FORMAT_VERSION {
-            return Err(VaultError::UnsupportedVersion);
-        }
+    pub fn from_bytes(bytes: &'a [u8]) -> Result<Self, VaultError> {
+        let (wire, chunks): (WireBackup, _) = match chunked::version(bytes) {
+            Some(CHUNKED_VERSION) => {
+                let (wire, chunks) = chunked::split(bytes)?;
+                (wire, Some(Cow::Borrowed(chunks)))
+            }
+            Some(version) if version != FORMAT_VERSION => {
+                return Err(VaultError::UnsupportedVersion);
+            }
+            _ => (decode_canonical(bytes, MAX_SINGLE_PIECE_LEN)?, None),
+        };
         Suite::from_id(wire.suite).ok_or(VaultError::UnsupportedSuite)?;
         if wire.ct.len() < TAG_LEN
             || (wire.password.is_none() && wire.recovery.is_none())
@@ -207,11 +227,12 @@ impl BackupFile {
             mac: wire.mac.map(ByteArray::into_array),
             nonce: Nonce::from_bytes(wire.nonce.into_array()),
             ciphertext: wire.ct.into_vec(),
+            chunks,
         })
     }
 
     pub fn open(&self, unlock: BackupUnlock<'_>) -> Result<BackupContents, VaultError> {
-        let aad = header_aad(self.created);
+        let aad = header_aad(self.version(), self.created);
         let (backup_key, recovery_key) = match unlock {
             BackupUnlock::RecoveryKey(recovery_key) => (
                 recovery_key.sealing_key()?.open_key(
@@ -229,22 +250,31 @@ impl BackupFile {
                 None,
             ),
         };
-        let plaintext = obsidian_crypto::decrypt(
+        let sealed = obsidian_crypto::decrypt(
             &backup_key.derive(Purpose::Backup),
             &self.nonce,
             &aad,
             &self.ciphertext,
         )
         .map_err(|_| VaultError::Damaged)?;
+        let joined;
+        let plaintext = match &self.chunks {
+            Some(chunks) => {
+                joined =
+                    chunked::open(sealed.as_bytes(), chunks).map_err(|_| VaultError::Damaged)?;
+                joined.as_slice()
+            }
+            None => sealed.as_bytes(),
+        };
         if let Some(recovery_key) = recovery_key {
             let tag = self.mac.ok_or(VaultError::Tampered)?;
             recovery_key
                 .key()
                 .derive(Purpose::BackupAuth)
-                .verify(plaintext.as_bytes(), &tag)
+                .verify(plaintext, &tag)
                 .map_err(|_| VaultError::Tampered)?;
         }
-        BackupContents::from_cbor(plaintext.as_bytes()).map_err(|error| match error {
+        BackupContents::from_cbor(plaintext).map_err(|error| match error {
             VaultError::UnsupportedVersion | VaultError::UnsupportedSuite => error,
             _ => VaultError::Damaged,
         })
@@ -257,6 +287,9 @@ impl BackupContents {
     }
 
     pub(crate) fn to_cbor(&self) -> Result<Zeroizing<Vec<u8>>, VaultError> {
+        if count_items(self.vaults.iter().map(|vault| &vault.entries)) > MAX_CONTENTS_ITEMS {
+            return Err(VaultError::TooLarge);
+        }
         let mut capacity = 64;
         let item = |id: &ItemId, record: Zeroizing<Vec<u8>>, capacity: &mut usize| {
             *capacity += record.len() + ID_LEN + 16;
@@ -299,7 +332,12 @@ impl BackupContents {
     }
 
     pub(crate) fn from_cbor(bytes: &[u8]) -> Result<Self, VaultError> {
-        let wire: WireContents = decode_canonical(bytes, MAX_BACKUP_LEN)?;
+        let wire: WireContents = chunked::decode_contents(bytes)?;
+        if bytes.len() > MAX_SINGLE_PIECE_LEN
+            && count_items(wire.vaults.iter().map(|vault| &vault.entries)) > MAX_CONTENTS_ITEMS
+        {
+            return Err(VaultError::TooLarge);
+        }
         let vaults = wire
             .vaults
             .into_iter()
@@ -356,6 +394,10 @@ impl BackupContents {
     }
 }
 
+fn count_items<'a, T: 'a>(vaults: impl Iterator<Item = &'a Vec<T>>) -> usize {
+    vaults.map(Vec::len).sum()
+}
+
 impl BackupVault {
     pub fn id(&self) -> VaultId {
         self.id
@@ -406,19 +448,15 @@ impl VaultStore {
                 return Err(VaultError::CredentialRequired);
             }
         }
-        let contents = self.backup_contents()?;
-        let bytes = BackupFile::seal(
-            &contents.to_cbor()?,
+        let contents = self.backup_contents()?.to_cbor()?;
+        Ok(BackupFile::seal(
+            &contents,
             recovery.as_ref(),
             password,
             self.unix_now(),
             backup_auth.as_deref(),
         )?
-        .to_bytes();
-        if bytes.len() > MAX_BACKUP_LEN {
-            return Err(VaultError::TooLarge);
-        }
-        Ok(bytes)
+        .to_bytes())
     }
 
     fn backup_contents(&self) -> Result<BackupContents, VaultError> {
@@ -668,8 +706,8 @@ pub(crate) fn derive_restored_vault_id(
     }
 }
 
-fn header_aad(created: u64) -> Vec<u8> {
-    encode(&(BACKUP_LABEL, FORMAT_VERSION, Suite::Two.id(), created))
+fn header_aad(version: u64, created: u64) -> Vec<u8> {
+    encode(&(BACKUP_LABEL, version, Suite::Two.id(), created))
 }
 
 #[derive(Serialize, Deserialize)]
@@ -714,6 +752,9 @@ struct WireItem {
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
+mod chunked_tests;
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use super::*;
     use crate::tests::error_name;
@@ -756,8 +797,8 @@ mod tests {
         .unwrap()
     }
 
-    fn file(text: &str) -> BackupFile {
-        BackupFile::from_bytes(&hex::decode(text).unwrap()).unwrap()
+    fn file(text: &str) -> BackupFile<'static> {
+        BackupFile::from_bytes(hex::decode(text).unwrap().leak()).unwrap()
     }
 
     fn check_contents(vectors: &Vectors, contents: &BackupContents) {
@@ -954,7 +995,7 @@ mod tests {
         let sealed = seal_key(
             &recovery_public,
             BACKUP_SEAL_INFO,
-            &header_aad(created),
+            &header_aad(FORMAT_VERSION, created),
             &backup_key,
         )
         .unwrap();
@@ -1015,7 +1056,7 @@ mod tests {
             backup.ciphertext = obsidian_crypto::encrypt(
                 &backup_key.derive(Purpose::Backup),
                 &backup.nonce,
-                &header_aad(original.created),
+                &header_aad(FORMAT_VERSION, original.created),
                 &plaintext,
             )
             .unwrap();
@@ -1700,14 +1741,12 @@ mod review_regressions {
         );
     }
 
-    #[test]
-    fn a_store_too_large_for_one_backup_file_is_refused_when_the_backup_is_made() {
-        let mut fixture = fixture();
+    fn large_notes(numbers: std::ops::RangeInclusive<u64>) -> Vec<(ItemId, Record)> {
         let page = "n".repeat(30 * 1024);
-        let notes = (0..300u64)
+        numbers
             .map(|index| {
                 let mut id = [0; ID_LEN];
-                id[..8].copy_from_slice(&(index + 1).to_be_bytes());
+                id[..8].copy_from_slice(&index.to_be_bytes());
                 let mut note = obsidian_model::Item::new(
                     obsidian_model::ItemKind::Note,
                     &format!("note {index}"),
@@ -1726,16 +1765,30 @@ mod review_regressions {
                 }
                 (ItemId(id), Record::new(note, 1))
             })
-            .collect();
+            .collect()
+    }
+
+    #[test]
+    fn a_backup_holds_more_than_the_old_limit_and_is_refused_above_the_new_one() {
+        let mut fixture = fixture();
+        let protection = || BackupProtection::Password(b"plain test password");
         fixture
             .store
-            .restore_backup(&personal_backup(Vec::new(), notes))
+            .restore_backup(&personal_backup(Vec::new(), large_notes(1..=300)))
+            .unwrap();
+        let file = fixture.store.create_backup(protection(), None).unwrap();
+        assert!(file.len() > MAX_SINGLE_PIECE_LEN);
+        let contents = BackupFile::from_bytes(&file)
+            .unwrap()
+            .open(BackupUnlock::Password(b"plain test password"))
+            .unwrap();
+        assert_eq!(contents.vaults()[0].items().len(), 300);
+        fixture
+            .store
+            .restore_backup(&personal_backup(Vec::new(), large_notes(301..=1150)))
             .unwrap();
         assert_eq!(
-            fixture
-                .store
-                .create_backup(BackupProtection::Password(b"plain test password"), None)
-                .err(),
+            fixture.store.create_backup(protection(), None).err(),
             Some(VaultError::TooLarge)
         );
     }
@@ -1887,6 +1940,7 @@ mod authentication {
         }
         let mut damaged = Vec::new();
         ciborium::into_writer(&wire, &mut damaged).unwrap();
+        damaged.extend_from_slice(&both[damaged.len()..]);
         let damaged = BackupFile::from_bytes(&damaged).unwrap();
         damaged
             .open(BackupUnlock::Password(b"plain test password"))

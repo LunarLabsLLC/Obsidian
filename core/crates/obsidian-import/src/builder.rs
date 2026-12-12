@@ -159,14 +159,29 @@ impl Builder {
     }
 }
 
-#[derive(Default)]
 pub(crate) struct Collector {
+    limit: usize,
     items: Vec<ImportedItem>,
     skipped: Vec<Skipped>,
     ignored_columns: Vec<String>,
 }
 
+impl Default for Collector {
+    fn default() -> Self {
+        Self::with_limit(MAX_ITEMS)
+    }
+}
+
 impl Collector {
+    pub fn with_limit(limit: usize) -> Self {
+        Self {
+            limit,
+            items: Vec::new(),
+            skipped: Vec::new(),
+            ignored_columns: Vec::new(),
+        }
+    }
+
     pub fn add(&mut self, builder: Builder) -> Result<(), ImportError> {
         self.ensure_room()?;
         let source_name = builder.title().map(str::to_owned);
@@ -213,7 +228,7 @@ impl Collector {
     }
 
     fn ensure_room(&self) -> Result<(), ImportError> {
-        if self.items.len() + self.skipped.len() >= MAX_ITEMS {
+        if self.items.len() + self.skipped.len() >= self.limit {
             return Err(ImportError::TooManyItems);
         }
         Ok(())

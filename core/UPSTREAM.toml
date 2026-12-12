@@ -288,6 +288,13 @@ crates = ["obsidian-vault", "obsidian-ffi"]
 change = "VaultStore gained remove_device_key and obsidian-ffi remove_device: the master password or account credential deletes the device slot, reseals the identity under that credential and rotates it as set_device_key does, over sync on a linked store; the Recovery Key deletes the slot only. The device key alone is refused, and the new NoMasterPassword error refuses a store without a password slot and a Recovery Key removal that would drop the only seal of the identity in use or the only slot that still opens the current user key"
 reason = "issue #474; turning device unlock off has to remove the sealed slot, and a lost device key blocked a new master password"
 
+[[diverged]]
+date = "2026-12-12"
+crates = ["obsidian-vault", "obsidian-import"]
+change = "backup and encrypted export files are written in format version 2: the version 1 CBOR map with v = 2, whose ct seals an attachment manifest with the version in its AAD, followed by the contents as that attachment's sealed chunks. The new obsidian_vault::chunked module holds the shared part and obsidian-import depends on obsidian-vault for it. A file holds at most 64 MiB of contents and 100,000 items; version 1 files still open under their old limits. BackupFile borrows the chunks of the file it reads, and decode_canonical compares the encoding while writing it instead of building a second copy"
+vectors = ["vault/backup-chunked.json and import/obsidian-export-chunked.json: version 2 files, rebuilt and opened by spec/tools/check_vectors.py and spec/tools/check_signatures.py", "vault/backup.json: the version 2 decode failure is now malformed and version 3 is the unsupported one"]
+reason = "issue #486; a store over 16 MiB had no backup and an export held at most 10,000 items"
+
 [fuzz]
 ported = [
   "backup_decode",

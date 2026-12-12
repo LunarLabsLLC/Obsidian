@@ -2,6 +2,7 @@
 
 mod backup;
 mod cbor;
+pub mod chunked;
 mod commit;
 mod error;
 mod hlc;

@@ -20,21 +20,55 @@ pub(crate) fn decode_canonical<T: Serialize + DeserializeOwned>(
     bytes: &[u8],
     limit: usize,
 ) -> Result<T, VaultError> {
-    let value: T = decode_prefix(bytes, limit)?;
-    if encode_secret(&value, bytes.len() + 64).as_slice() != bytes {
-        return Err(VaultError::NonCanonical);
+    decode_canonical_strings(bytes, limit, bytes.len())
+}
+
+pub(crate) fn decode_canonical_strings<T: Serialize + DeserializeOwned>(
+    bytes: &[u8],
+    limit: usize,
+    longest: usize,
+) -> Result<T, VaultError> {
+    let value: T = read(bytes, limit, longest)?;
+    match strip_encoding(&value, bytes) {
+        Some([]) => Ok(value),
+        _ => Err(VaultError::NonCanonical),
     }
-    Ok(value)
+}
+
+pub(crate) fn strip_encoding<'a>(value: &impl Serialize, bytes: &'a [u8]) -> Option<&'a [u8]> {
+    let mut rest = Expected(bytes);
+    ciborium::into_writer(value, &mut rest).ok()?;
+    Some(rest.0)
+}
+
+struct Expected<'a>(&'a [u8]);
+
+impl std::io::Write for Expected<'_> {
+    fn write(&mut self, written: &[u8]) -> std::io::Result<usize> {
+        self.0 = self
+            .0
+            .strip_prefix(written)
+            .ok_or(std::io::ErrorKind::InvalidData)?;
+        Ok(written.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
 }
 
 pub(crate) fn decode_prefix<T: DeserializeOwned>(
     bytes: &[u8],
     limit: usize,
 ) -> Result<T, VaultError> {
+    read(bytes, limit, bytes.len())
+}
+
+fn read<T: DeserializeOwned>(bytes: &[u8], limit: usize, longest: usize) -> Result<T, VaultError> {
     if bytes.len() > limit {
         return Err(VaultError::TooLarge);
     }
-    let mut scratch = Zeroizing::new(vec![0u8; bytes.len().max(1)]);
+    let mut scratch = Zeroizing::new(vec![0u8; bytes.len().min(longest).max(1)]);
     ciborium::de::from_reader_with_buffer(bytes, scratch.as_mut_slice())
         .map_err(|_| VaultError::Malformed)
 }
