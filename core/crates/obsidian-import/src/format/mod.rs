@@ -11,7 +11,7 @@ mod table;
 use serde::Deserialize;
 use serde::de::IgnoredAny;
 
-use crate::{Import, ImportError, MAX_DATA_LEN, MAX_FILE_LEN, export};
+use crate::{Import, ImportError, MAX_DATA_LEN, MAX_FOREIGN_LEN, export};
 
 const ZIP_MAGIC: &[u8] = b"PK\x03\x04";
 const PGP_ARMOR: &str = "-----BEGIN PGP MESSAGE-----";
@@ -31,11 +31,11 @@ struct Probe {
 }
 
 pub fn parse(file: &[u8], password: Option<&[u8]>) -> Result<Import, ImportError> {
-    if file.len() > MAX_FILE_LEN {
-        return Err(ImportError::TooLarge);
-    }
     if file.first().is_some_and(|byte| CBOR_MAPS.contains(byte)) {
         return export::open(file, password);
+    }
+    if file.len() > MAX_FOREIGN_LEN {
+        return Err(ImportError::TooLarge);
     }
     if kdbx::detects(file) {
         return kdbx::parse(file, password);
@@ -64,11 +64,11 @@ pub fn parse(file: &[u8], password: Option<&[u8]>) -> Result<Import, ImportError
 }
 
 pub fn needs_password(file: &[u8]) -> bool {
-    if file.len() > MAX_FILE_LEN {
-        return false;
-    }
     if file.first().is_some_and(|byte| CBOR_MAPS.contains(byte)) {
         return export::decode_envelope(file).is_ok();
+    }
+    if file.len() > MAX_FOREIGN_LEN {
+        return false;
     }
     if kdbx::detects(file) {
         return true;
@@ -148,7 +148,7 @@ mod tests {
             Some(ImportError::UnknownFormat)
         );
         assert_eq!(
-            parse(&vec![b' '; MAX_FILE_LEN + 1], None).err(),
+            parse(&vec![b' '; MAX_FOREIGN_LEN + 1], None).err(),
             Some(ImportError::TooLarge)
         );
         assert_eq!(

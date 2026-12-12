@@ -595,6 +595,62 @@ def check_backup():
             )
 
 
+def chunk_aad(manifest, count):
+    return encode({"v": 1, "kind": "attachment-chunk", "label": "obsidian/v1/attachment", "suite": 2,
+                   "chunks": count, "attachment": manifest["id"]})
+
+
+def check_chunked(name, vectors, contents, header):
+    raw_manifest = unhex(vectors["manifest_hex"])
+    canonical(f"{name}: canonical manifest", raw_manifest)
+    manifest = decode(raw_manifest)
+    expect(f"{name}: manifest fields", sorted(manifest), sorted(["id", "key", "name", "size", "added", "nonce", "sha256"]))
+    expect(f"{name}: manifest name", manifest["name"], "contents")
+    expect(f"{name}: manifest size", manifest["size"], len(contents))
+    expect(f"{name}: manifest hash", manifest["sha256"], sha256(contents))
+    expect(f"{name}: manifest time", manifest["added"], vectors["created"])
+    expect(f"{name}: manifest key lengths", [len(manifest[key]) for key in ("id", "key", "nonce")], [16, 32, 19])
+    count = len(contents) // 65536 + 1
+    expect(f"{name}: chunks", len(vectors["chunk_sha256_hex"]), count)
+    raw_header = unhex(vectors["header_hex"])
+    expect(f"{name}: header", encode(header), raw_header)
+    expect(f"{name}: header bound", len(raw_header) <= 4096, True)
+    expect(f"{name}: sealed manifest length", len(header["ct"]), len(raw_manifest) + 16)
+    expect(f"{name}: file length", vectors["file_len"], len(raw_header) + count * (65536 + 16))
+
+
+def joined(parts):
+    return b"".join(unhex(part["hex"]) * part["times"] for part in parts)
+
+
+def check_backup_chunked():
+    vectors = load("backup-chunked.json")
+    contents = joined(vectors["contents_parts"])
+    canonical("chunked backup: contents", contents)
+    auth = subkey(decode_recovery_key(vectors["recovery_key"]), "obsidian/v1/backup-auth")
+    mac = hmac.new(auth, contents, hashlib.sha256).digest()
+    expect("chunked backup: mac", mac, unhex(vectors["mac_hex"]))
+    expect("chunked backup: aad", encode(["obsidian/v1/backup", 2, 2, vectors["created"]]), unhex(vectors["aad_hex"]))
+    fields = decode(unhex(vectors["header_hex"]))
+    check_chunked("chunked backup", vectors, contents, {
+        "v": 2, "ct": fields["ct"], "mac": mac, "nonce": fields["nonce"], "suite": 2,
+        "created": vectors["created"], "password": fields["password"], "recovery": fields["recovery"]})
+
+
+def check_export_chunked():
+    vectors = json.loads((SPEC / "import" / "obsidian-export-chunked.json").read_text())
+    single = json.loads((SPEC / "import" / "obsidian-export.json").read_text())
+    for field in ("password", "salt_hex", "password_key_hex", "export_key_hex", "payload_hex"):
+        expect(f"chunked export: {field} as in version 1", vectors[field], single[field])
+    salt = unhex(vectors["salt_hex"])
+    expect("chunked export: aad",
+           encode({"v": 2, "salt": salt, "label": vectors["label"], "suite": 2,
+                   "argon2": vectors["argon2"], "created": vectors["created"]}), unhex(vectors["aad_hex"]))
+    check_chunked("chunked export", vectors, unhex(vectors["payload_hex"]), {
+        "v": 2, "ct": unhex(vectors["ct_hex"]), "salt": salt, "nonce": unhex(vectors["nonce_hex"]), "suite": 2,
+        "argon2": vectors["argon2"], "created": vectors["created"]})
+
+
 def check_restored_ids():
     vectors = load("restored-vault.json")
     key = subkey(unhex(vectors["user_key_hex"]), "obsidian/v1/restored-vault")
@@ -1422,6 +1478,7 @@ def main():
     check_key_wrap()
     check_subkeys()
     check_backup()
+    check_backup_chunked()
     check_restored_ids()
     check_recovery_blob()
     check_plans()
@@ -1441,6 +1498,7 @@ def main():
     check_keys_share()
     check_keys_rekey_job()
     check_import_export()
+    check_export_chunked()
     check_attachment_stream()
     check_share_links()
     for failure in failures:

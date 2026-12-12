@@ -660,6 +660,90 @@ def check_attachment_stream():
                    {**decode(aad), "chunks": chunks + 1})) is None)
 
 
+def chunk_parts(manifest, index, count):
+    fields = decode(manifest)
+    key = subkey(fields["key"], b"obsidian/v1/attachment")
+    nonce = fields["nonce"] + index.to_bytes(4, "big") + bytes([index == count - 1])
+    return key, nonce, check_vectors.chunk_aad(fields, count)
+
+
+def seal_chunks(manifest, contents):
+    count = len(contents) // 65536 + 1
+    padded = contents + b"\x80"
+    padded += bytes(count * 65536 - len(padded))
+    sealed = []
+    for index in range(count):
+        key, nonce, aad = chunk_parts(manifest, index, count)
+        sealed.append(xchacha_seal(key, nonce, padded[index * 65536:(index + 1) * 65536], aad))
+    return sealed
+
+
+def open_chunks(manifest, body):
+    size = decode(manifest)["size"]
+    count = size // 65536 + 1
+    if len(body) != count * 65552:
+        return None
+    padded = b""
+    for index in range(count):
+        key, nonce, aad = chunk_parts(manifest, index, count)
+        opened = xchacha_open(key, nonce, body[index * 65552:(index + 1) * 65552], aad)
+        if opened is None:
+            return None
+        padded += opened
+    contents = padded[:size]
+    if padded[size:] != b"\x80" + bytes(len(padded) - size - 1):
+        return None
+    return contents if hashlib.sha256(contents).digest() == decode(manifest)["sha256"] else None
+
+
+def check_chunked(name, vectors, key, contents):
+    header = bytes.fromhex(vectors["header_hex"])
+    fields = decode(header)
+    manifest = bytes.fromhex(vectors["manifest_hex"])
+    aad = bytes.fromhex(vectors["aad_hex"])
+    expect(f"{name}: header opens to the manifest", xchacha_open(key, fields["nonce"], fields["ct"], aad) == manifest)
+    sealed = seal_chunks(manifest, contents)
+    expect(f"{name}: chunks", [hashlib.sha256(chunk).hexdigest() for chunk in sealed] == vectors["chunk_sha256_hex"])
+    body = b"".join(sealed)
+    expect(f"{name}: file", hashlib.sha256(header + body).hexdigest() == vectors["file_sha256_hex"])
+    expect(f"{name}: chunks open", open_chunks(manifest, body) == contents)
+    foreign = seal_chunks(check_vectors.encode({**decode(manifest), "id": bytes(16)}), contents)
+    refused = {
+        "last chunk dropped": sealed[:-1],
+        "last chunk repeated": sealed + sealed[-1:],
+        "trailing byte": sealed + [b"\x00"],
+        "cut inside a chunk": [body[:-1]],
+        "chunk of another file": foreign[:1] + sealed[1:],
+    }
+    if len(sealed) > 1:
+        refused["chunks swapped"] = [sealed[1], sealed[0], *sealed[2:]]
+        refused["chunk in place of another"] = [sealed[0], sealed[0], *sealed[2:]]
+    for case, chunks in refused.items():
+        expect(f"{name}: {case} refused", open_chunks(manifest, b"".join(chunks)) is None)
+    for size in (len(contents) - 1, max(len(contents) - 65536, 0), len(contents) + 65536):
+        changed = check_vectors.encode({**decode(manifest), "size": size})
+        for chunks in (body, body[:(size // 65536 + 1) * 65552]):
+            expect(f"{name}: a manifest of {size} bytes refused", open_chunks(changed, chunks) is None)
+
+
+def check_backup_chunked():
+    vectors = json.loads((VECTORS / "backup-chunked.json").read_text())
+    backup_key = bytes.fromhex(vectors["backup_key_hex"])
+    slot = decode(bytes.fromhex(vectors["header_hex"]))["recovery"]
+    seal = XWing(subkey(check_vectors.decode_recovery_key(vectors["recovery_key"]), b"obsidian/v1/recovery-seal"))
+    expect("chunked backup: recovery slot opens to the backup key",
+           hpke_open_sealed(seal, slot["enc"], slot["ct"], b"obsidian/v1/backup-recovery-seal",
+                            bytes.fromhex(vectors["aad_hex"])) == vectors["backup_key_hex"])
+    check_chunked("chunked backup", vectors, subkey(backup_key, b"obsidian/v1/backup"),
+                  check_vectors.joined(vectors["contents_parts"]))
+
+
+def check_export_chunked():
+    vectors = json.loads((TOOLS.parent / "vectors" / "import" / "obsidian-export-chunked.json").read_text())
+    check_chunked("chunked export", vectors, bytes.fromhex(vectors["export_key_hex"]),
+                  bytes.fromhex(vectors["payload_hex"]))
+
+
 check_post_quantum()
 check_registry()
 check_receipts()
@@ -676,9 +760,11 @@ check_ed25519_edge_cases()
 check_keys()
 check_import_export()
 check_attachment_stream()
+check_backup_chunked()
+check_export_chunked()
 check_share_links()
 for failure in failures:
     print(f"mismatch: {failure}", file=sys.stderr)
 if failures:
     sys.exit(1)
-print("X-Wing, HPKE and ML-KEM-768 seals and key generation, vault, sync, keys and export signatures, public keys, Argon2id keys, HPKE and XChaCha20-Poly1305 blobs, attachment streams, share links and Ed25519 edge cases verify independently")
+print("X-Wing, HPKE and ML-KEM-768 seals and key generation, vault, sync, keys and export signatures, public keys, Argon2id keys, HPKE and XChaCha20-Poly1305 blobs, attachment streams, share links, chunked backups and exports and Ed25519 edge cases verify independently")

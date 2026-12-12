@@ -3587,6 +3587,7 @@ dependencies = [
  "obsidian-crypto",
  "obsidian-model",
  "obsidian-otp",
+ "obsidian-vault",
  "pbkdf2",
  "percent-encoding",
  "serde",
