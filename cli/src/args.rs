@@ -2,6 +2,7 @@ use std::path::{Path, PathBuf};
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use obsidian_generator::{PassphraseOptions, PasswordOptions, UsernameOptions};
+use obsidian_sync::link::{MAX_LINK_LIFETIME_SECS, MAX_LINK_VIEWS, MIN_LINK_LIFETIME_SECS};
 
 #[derive(Parser)]
 #[command(name = "obsidian", version, about = "Obsidian local vault")]
@@ -50,6 +51,11 @@ pub enum Command {
     Vault(VaultCommand),
     #[command(subcommand, about = "Add, read, change and delete items")]
     Item(ItemCommand),
+    #[command(
+        subcommand,
+        about = "Share one item or text through a link; opening it needs no account"
+    )]
+    Share(ShareCommand),
     #[command(about = "Search titles, usernames, URLs and tags")]
     Search { query: String },
     #[command(
@@ -472,6 +478,92 @@ pub enum ItemCommand {
     },
 }
 
+#[derive(Args)]
+pub struct LinkSettings {
+    #[arg(
+        long,
+        default_value = "7d",
+        value_parser = lifetime,
+        help = "How long the link opens, in hours or days, such as 12h or 7d; 1 hour to 30 days"
+    )]
+    pub expires: u64,
+    #[arg(
+        long,
+        default_value_t = 5,
+        value_parser = clap::value_parser!(u64).range(1..=MAX_LINK_VIEWS),
+        help = "How many times the link opens"
+    )]
+    pub views: u64,
+    #[arg(long, conflicts_with = "views", help = "Set no limit on views")]
+    pub unlimited: bool,
+    #[arg(
+        long,
+        help = "Also require a generated passcode, shown once, to send separately"
+    )]
+    pub passcode: bool,
+}
+
+impl LinkSettings {
+    pub fn view_limit(&self) -> Option<u64> {
+        (!self.unlimited).then_some(self.views)
+    }
+}
+
+fn lifetime(text: &str) -> Result<u64, String> {
+    let unit = match text.chars().last() {
+        Some('h') => 3600,
+        Some('d') => 24 * 3600,
+        _ => return Err("use hours or days, such as 12h or 7d".to_owned()),
+    };
+    text[..text.len() - 1]
+        .parse::<u64>()
+        .ok()
+        .and_then(|number| number.checked_mul(unit))
+        .filter(|secs| (MIN_LINK_LIFETIME_SECS..=MAX_LINK_LIFETIME_SECS).contains(secs))
+        .ok_or_else(|| "choose 1 hour to 30 days".to_owned())
+}
+
+#[derive(Subcommand)]
+pub enum ShareCommand {
+    #[command(about = "Make a link to a copy of an item as it is now, and print it")]
+    Item {
+        item: String,
+        #[command(flatten)]
+        settings: LinkSettings,
+        #[arg(
+            long,
+            help = "Include the one-time code secret; whoever opens the link can make codes from then on"
+        )]
+        one_time_code: bool,
+        #[arg(long, help = "Leave out the attachments")]
+        without_files: bool,
+    },
+    #[command(about = "Make a link to one line of text, asked for or read from stdin")]
+    Text {
+        #[arg(long, help = "A title to show above the text")]
+        title: Option<String>,
+        #[command(flatten)]
+        settings: LinkSettings,
+    },
+    #[command(about = "List your links, open and ended, with their views")]
+    List,
+    #[command(about = "Stop a link and delete its copy on the server")]
+    Revoke {
+        #[arg(help = "The id that `obsidian share list` shows")]
+        link: String,
+    },
+    #[command(about = "Open a link, asked for or read from stdin; this uses one view")]
+    Open {
+        #[arg(
+            long,
+            short,
+            value_name = "FOLDER",
+            help = "Save the attachments in this folder"
+        )]
+        out: Option<PathBuf>,
+    },
+}
+
 impl Command {
     pub fn rebase(&mut self, directory: &Path) {
         match self {
@@ -508,6 +600,9 @@ impl Command {
             } else {
                 vec!["Export password: "]
             };
+        }
+        if let Command::Share(ShareCommand::Text { .. }) = self {
+            return vec!["Text to share: "];
         }
         let fields = match self {
             Command::Item(ItemCommand::Add { fields, .. } | ItemCommand::Edit { fields, .. }) => {

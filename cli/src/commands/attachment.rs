@@ -12,7 +12,7 @@ use obsidian_sync::attachment::{
 use obsidian_sync::session::{HttpRequest, Session, stamp};
 use obsidian_vault::{
     Attachment, AttachmentId, CHUNK_LEN, ItemId, MAX_ATTACHMENT_LEN, MAX_ATTACHMENTS,
-    MAX_RESEAL_ATTEMPTS, RecordEdit, VaultId, VaultStore,
+    MAX_RESEAL_ATTEMPTS, RecordEdit, SEALED_CHUNK_LEN, VaultId, VaultStore,
 };
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -74,7 +74,7 @@ fn reserve(
     Ok(reserved.id)
 }
 
-fn damaged() -> CliError {
+pub fn damaged() -> CliError {
     CliError::Damaged("the server sent a damaged attachment".to_owned())
 }
 
@@ -252,6 +252,23 @@ pub fn summaries(attachments: &[Attachment]) -> Vec<Value> {
         .collect()
 }
 
+pub fn open_part(
+    attachment: &Attachment,
+    part: u64,
+    sealed: &[u8],
+) -> Result<Vec<Plaintext>, CliError> {
+    let first = part * PART_CHUNKS;
+    let expected = (attachment.chunks() - first).min(PART_CHUNKS) as usize * SEALED_CHUNK_LEN;
+    if sealed.len() != expected {
+        return Err(damaged());
+    }
+    (first..)
+        .zip(sealed.chunks(SEALED_CHUNK_LEN))
+        .map(|(index, chunk)| attachment.open_chunk(index, chunk))
+        .collect::<Result<_, _>>()
+        .map_err(|_| damaged())
+}
+
 fn read_parts(
     client: &Client,
     store: &VaultStore,
@@ -269,20 +286,10 @@ fn read_parts(
     if status.size != attachment.sealed_len() {
         return Err(damaged());
     }
-    let sealed_chunk = obsidian_vault::SEALED_CHUNK_LEN;
     for part in 0..status.parts() {
         let request = download_part_request(client, store, attachment.id(), part, stamp()?)?;
         let sealed = part_from_cbor(&send(http, &request)?)?;
-        let first = part * PART_CHUNKS;
-        let expected = (attachment.chunks() - first).min(PART_CHUNKS) as usize * sealed_chunk;
-        if sealed.len() != expected {
-            return Err(damaged());
-        }
-        let opened = (first..)
-            .zip(sealed.chunks(sealed_chunk))
-            .map(|(index, chunk)| attachment.open_chunk(index, chunk))
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|_| damaged())?;
+        let opened = open_part(attachment, part, &sealed)?;
         for plaintext in &opened {
             hasher.update(plaintext.as_bytes());
         }
@@ -418,13 +425,38 @@ fn copy_resealed(
     read_parts(client, store, http, new, |_, _| Ok(()))
 }
 
-fn discard(client: &Client, store: &VaultStore, http: &Http, id: AttachmentId) {
+pub fn discard(client: &Client, store: &VaultStore, http: &Http, id: AttachmentId) {
     let request = stamp()
         .map_err(CliError::from)
         .and_then(|stamp| Ok(delete_request(client, store, id, stamp)?));
     if let Ok(request) = request {
         let _ = send(http, &request);
     }
+}
+
+pub fn share_copies(
+    client: &Client,
+    store: &VaultStore,
+    http: &Http,
+    attachments: &[Attachment],
+) -> Result<Vec<Attachment>, CliError> {
+    let mut copies: Vec<Attachment> = Vec::new();
+    let mut uploaded = 0;
+    for old in attachments {
+        let copied = reserve(client, store, http, old.sealed_len())
+            .and_then(|id| Ok(old.rekeyed(id)?))
+            .and_then(|new| {
+                copies.push(new.clone());
+                copy_resealed(client, store, http, old, &new, &mut uploaded)
+            });
+        if let Err(error) = copied {
+            for copy in copies {
+                discard(client, store, http, copy.id());
+            }
+            return Err(error);
+        }
+    }
+    Ok(copies)
 }
 
 fn complete_blobs(

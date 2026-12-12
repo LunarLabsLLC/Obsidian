@@ -1706,6 +1706,27 @@ fn plaintext_stays_on_the_devices(server: &Server) {
         attachment_body.as_bytes()
     );
 
+    let shared = stdout_json(&a.run(
+        &[
+            "--json",
+            "--password-stdin",
+            "share",
+            "item",
+            &title,
+            "--passcode",
+            "--one-time-code",
+        ],
+        &format!("{master}\n"),
+    ));
+    let (link_url, passcode) = (text(&shared, "link"), text(&shared, "passcode"));
+    let opened = outside.ok(&["share", "open"], &format!("{link_url}\n{passcode}\n"));
+    for value in [&edited_password, &edited_note, &totp, &attachment_name] {
+        assert!(
+            opened.contains(value.as_str()),
+            "{value} missing in the link"
+        );
+    }
+
     a.ok(
         &["--password-stdin", "vault", "create", &vault_name],
         &format!("{master}\n"),
@@ -1825,6 +1846,19 @@ fn plaintext_stays_on_the_devices(server: &Server) {
         canaries.add("Secret Key", parsed.to_bytes().as_slice());
     }
     canaries.text("recovery key", &recovery_key.replace(['-', ' '], ""));
+
+    canaries.text("share passcode", passcode);
+    let (_, link_key) = link_url.split_once('#').unwrap();
+    canaries.add(
+        "share link key",
+        &data_encoding::BASE64URL_NOPAD
+            .decode(link_key.as_bytes())
+            .unwrap(),
+    );
+    let (_, link) = obsidian_vault::ShareLink::parse(link_url).unwrap();
+    canaries.add("share status token", link.status_token().as_slice());
+    let opening = link.unlock(Some(passcode)).unwrap();
+    canaries.add("share open token", opening.open_token().as_slice());
 
     for (place, bytes) in database_contents(server) {
         canaries.assert_absent(&place, &bytes, &[]);
@@ -3357,6 +3391,169 @@ fn attachment_server(database_url: Option<String>, blobs: &[(&str, String)]) -> 
     ];
     env.extend_from_slice(blobs);
     Server::launch(database_url, false, &env)
+}
+
+fn share(home: &Home, args: &[&str], extra: &str) -> serde_json::Value {
+    let mut all = vec!["--json", "--password-stdin", "share"];
+    all.extend_from_slice(args);
+    stdout_json(&home.run(&all, &format!("{PASSWORD}\n{extra}")))
+}
+
+fn text<'a>(value: &'a serde_json::Value, name: &str) -> &'a str {
+    value[name].as_str().unwrap()
+}
+
+fn open_link(home: &Home, out: Option<&Path>, stdin: &str) -> Output {
+    let mut args = vec!["--json", "share", "open"];
+    if let Some(out) = out {
+        args.extend(["--out", out.to_str().unwrap()]);
+    }
+    home.run(&args, stdin)
+}
+
+fn linked_share(server: &Server) {
+    let (a, b, _, _) = linked_pair(server);
+    let outside = Home::new();
+    let report = file_of(&outside.root, "report.pdf", 1_200_000, 3);
+    assert!(attach(&a, &report, &[]).status.success());
+    b.with_password(&["sync"], "");
+
+    let shared = share(&a, &["item", TITLE, "--views", "2", "--passcode"], "");
+    assert_eq!(shared["left_out"], serde_json::json!(["the one-time code"]));
+    let (link, passcode) = (text(&shared, "link"), text(&shared, "passcode"));
+    assert!(link.starts_with(&format!("{}/s/", server.url)), "{link}");
+
+    let wrong = open_link(&outside, None, &format!("{link}\nnot the passcode\n"));
+    refused_with(&wrong, "that passcode did not open this link");
+    let cut = open_link(&outside, None, &format!("{}\n", &link[..link.len() - 1]));
+    refused_with(&cut, "this link is not complete");
+    let (address, key) = link.split_once('#').unwrap();
+    let swapped: String = key.chars().rev().collect();
+    if let Ok((_, _)) = obsidian_vault::ShareLink::parse(&format!("{address}#{swapped}")) {
+        let guessed = open_link(&outside, None, &format!("{address}#{swapped}\n"));
+        refused_with(&guessed, "no link opens here");
+    }
+
+    let folder = outside.root.join("received");
+    let opened = open_link(&outside, Some(&folder), &format!("{link}\n{passcode}\n"));
+    let opened = stdout_json(&opened);
+    assert_eq!(text(&opened, "title"), TITLE);
+    let shown = opened["fields"].to_string();
+    for value in [USERNAME, ITEM_PASSWORD, URL] {
+        assert!(shown.contains(value), "{value} missing in {shown}");
+    }
+    assert!(!shown.contains(TOTP_SECRET), "{shown}");
+    let received = folder.join("report.pdf");
+    assert_eq!(
+        std::fs::read(&received).unwrap(),
+        std::fs::read(&report).unwrap()
+    );
+    assert_eq!(mode(&received), 0o600);
+
+    b.run_in(
+        &std::env::current_dir().unwrap(),
+        &["--password-stdin", "sync"],
+        &format!("{PASSWORD}\n"),
+        &[("OBSIDIAN_TEST_ATTACHMENT_GRACE_SECS", "0")],
+    );
+    let listed = share(&b, &["list"], "");
+    assert_eq!(listed[0]["id"], shared["id"]);
+    assert_eq!(listed[0]["state"], "open");
+    assert_eq!(
+        (&listed[0]["views"], &listed[0]["view_limit"]),
+        (&1.into(), &2.into())
+    );
+
+    let again = open_link(&outside, Some(&folder), &format!("{link}\n{passcode}\n"));
+    stdout_json(&again);
+    assert_eq!(
+        std::fs::read(folder.join("2-report.pdf")).unwrap(),
+        std::fs::read(&report).unwrap(),
+        "a sync removed the shared file"
+    );
+    let late = open_link(&outside, None, &format!("{link}\n{passcode}\n"));
+    refused_with(&late, "already opened as often as it allows");
+    assert_eq!(share(&a, &["list"], "")[0]["state"], "used up");
+    assert_eq!(attachment_names(&a), ["report.pdf"]);
+
+    a.with_password(&["unlock"], "");
+    let note = a.ok(
+        &["share", "text", "--unlimited", "--expires", "1h"],
+        "canary shared line\n",
+    );
+    let note = note.lines().next().unwrap();
+    let plain = outside.ok(&["share", "open"], &format!("{note}\n"));
+    assert_eq!(plain, "canary shared line\n");
+    let rows: serde_json::Value = a.json(&["share", "list"], "");
+    let id = rows
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["state"] == "open")
+        .map(|row| row["id"].as_str().unwrap().to_owned())
+        .unwrap();
+    let revoked = a.ok(&["share", "revoke", &id[..8]], "");
+    assert!(revoked.contains("It was opened once"), "{revoked}");
+    let gone = open_link(&outside, None, &format!("{note}\n"));
+    refused_with(&gone, "the sender revoked this link");
+    a.ok(&["lock"], "");
+
+    let with_code = share(
+        &a,
+        &["item", TITLE, "--one-time-code", "--without-files"],
+        "",
+    );
+    assert_eq!(
+        with_code["left_out"],
+        serde_json::json!(["the attachments"])
+    );
+    let opened = open_link(&outside, None, &format!("{}\n", text(&with_code, "link")));
+    assert!(
+        stdout_json(&opened)["fields"]
+            .to_string()
+            .contains(TOTP_SECRET)
+    );
+}
+
+#[test]
+fn a_share_link_opens_without_an_account_until_it_ends_on_sqlite() {
+    linked_share(&Server::start(None));
+}
+
+#[test]
+fn a_share_link_opens_without_an_account_until_it_ends_on_postgres() {
+    on_postgres(linked_share);
+}
+
+#[test]
+fn only_the_agreed_item_types_and_limits_reach_a_share_link() {
+    let server = Server::start(None);
+    let home = Home::new();
+    home.init();
+    home.with_password(
+        &["item", "add", "--kind", "ssh-key", "--title", "Server key"],
+        "",
+    );
+    add_demo(&home);
+    let args = ["--json", "--password-stdin", "share", "item", "Server key"];
+    let refused = home.run(&args, &format!("{PASSWORD}\n"));
+    refused_with(&refused, "cannot be shared with a link");
+    let args = ["--json", "--password-stdin", "share", "item", TITLE];
+    refused_with(&home.run(&args, &format!("{PASSWORD}\n")), "not linked");
+    home.with_password(&["server", "signup", &server.url], "");
+    for limit in [
+        ["--expires", "31d"],
+        ["--expires", "30m"],
+        ["--views", "0"],
+        ["--views", "101"],
+    ] {
+        let mut wanted = args.to_vec();
+        wanted.extend(limit);
+        assert!(
+            !home.run(&wanted, &format!("{PASSWORD}\n")).status.success(),
+            "{limit:?}"
+        );
+    }
 }
 
 #[test]

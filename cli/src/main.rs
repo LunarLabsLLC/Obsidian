@@ -14,7 +14,7 @@ use obsidian_vault::{AccountCredential, Unlock, VaultStore};
 use serde_json::json;
 use zeroize::Zeroizing;
 
-use args::{AccountCommand, Cli, Command, DeviceCommand, ServerCommand};
+use args::{AccountCommand, Cli, Command, DeviceCommand, ServerCommand, ShareCommand};
 use commands::{Reply, Secrets};
 use error::CliError;
 use paths::Paths;
@@ -110,6 +110,7 @@ fn run(cli: &Cli) -> Result<Reply, CliError> {
                 .with_secret_key_storage(location, &paths.secret_key()))
         }
         Command::Generate { copy, kind } => commands::generate::generate(kind, *copy, cli.json),
+        Command::Share(ShareCommand::Open { out }) => commands::share::open(out.as_deref()),
         Command::Read { reveal, .. } | Command::Resolve { reveal, .. }
             if !reveal && std::io::stdout().is_terminal() =>
         {

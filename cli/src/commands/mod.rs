@@ -12,6 +12,7 @@ pub mod reference;
 pub mod run;
 pub mod security;
 pub mod server;
+pub mod share;
 
 use std::collections::VecDeque;
 
@@ -112,6 +113,7 @@ pub fn execute(
             Ok(Reply::new(text, Value::Array(json)))
         }
         Command::Item(command) => item::execute(command, store, secrets),
+        Command::Share(command) => share::execute(command, store, secrets),
         Command::Import(args) => import::import(store, args, secrets),
         Command::Export { out, vaults } => export::export(store, out, vaults, secrets),
         Command::Search { query } => item::search(store, query),
