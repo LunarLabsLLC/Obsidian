@@ -115,7 +115,7 @@ pub struct RunArgs {
     #[arg(
         long,
         value_name = "FILE",
-        help = "Also read NAME=VALUE lines from this file, one line each; they win over the environment, and a name that chooses or injects code (PATH, LD_*, NODE_OPTIONS and more) is refused; that list is not exhaustive, so the file still has to be trusted"
+        help = "Also read NAME=VALUE entries from this file; a quoted value may span lines, and a CRLF inside it is read as LF; they win over the environment, and a name that chooses or injects code (PATH, LD_*, NODE_OPTIONS and more) is refused; that list is not exhaustive, so the file still has to be trusted"
     )]
     pub env_file: Option<PathBuf>,
     #[arg(
@@ -408,7 +408,7 @@ pub struct ItemFields {
     #[arg(
         long,
         value_name = "FILE",
-        help = "Store this .env file, NAME=VALUE one line each, as the hidden contents field of an env-file item"
+        help = "Store this .env file of NAME=VALUE entries as the hidden contents field of an env-file item; a quoted value may span lines, and a CRLF inside it is read as LF when the item is used"
     )]
     pub env_file: Option<PathBuf>,
 }
