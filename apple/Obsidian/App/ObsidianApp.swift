@@ -58,11 +58,34 @@ struct PrivacyCover: View {
     }
 }
 
+struct ToastLayer: ViewModifier {
+    let active: Bool
+    @EnvironmentObject private var model: AppModel
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    func body(content: Content) -> some View {
+        content
+            .overlay(alignment: .bottom) {
+                if active, let toast = model.toast {
+                    Toast(text: toast.text, failure: toast.failure) { model.toast = nil }
+                        .padding(.horizontal, Space.x16)
+                        .padding(.bottom, Space.x32)
+                        .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
+                        .task(id: toast.id) {
+                            guard !toast.failure else { return }
+                            try? await Task.sleep(for: .seconds(4))
+                            if !Task.isCancelled, model.toast?.id == toast.id { model.toast = nil }
+                        }
+                }
+            }
+            .animation(reduceMotion ? Motion.reduced : Motion.standard, value: model.toast)
+    }
+}
+
 struct RootView: View {
     @EnvironmentObject private var model: AppModel
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.scenePhase) private var scenePhase
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var leftForeground = false
 
     var body: some View {
@@ -78,26 +101,16 @@ struct RootView: View {
                 RecoveryKeyScreen(recoveryKey: key)
             case .locked:
                 UnlockScreen()
+                    .id(model.generation)
+            case .newPassword:
+                NewPasswordScreen()
             case .open:
                 VaultScreen()
             }
         }
-        .overlay(alignment: .bottom) {
-            if let toast = model.toast {
-                Toast(text: toast.text, failure: toast.failure) { model.toast = nil }
-                    .padding(.horizontal, Space.x16)
-                    .padding(.bottom, Space.x32)
-                    .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
-                    .task(id: toast.id) {
-                        guard !toast.failure else { return }
-                        try? await Task.sleep(for: .seconds(4))
-                        if model.toast?.id == toast.id { model.toast = nil }
-                    }
-            }
-        }
-        .animation(reduceMotion ? Motion.reduced : Motion.standard, value: model.toast)
+        .modifier(ToastLayer(active: model.editing == nil))
         .overlay {
-            if PrivacyCoverRule.covers(phase: model.phase, scene: scenePhase) {
+            if PrivacyCoverRule.covers(phase: model.phase, enteringKey: model.enteringKey, scene: scenePhase) {
                 PrivacyCover()
             }
         }

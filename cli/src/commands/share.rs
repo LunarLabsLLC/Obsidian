@@ -373,10 +373,10 @@ pub fn open(out: Option<&Path>) -> Result<Reply, CliError> {
             if let Some(title) = &title {
                 shown.push_str(&format!("{title}\n"));
             }
-            shown.push_str(&printable(&text));
+            shown.push_str(&text);
             shown.push('\n');
             let mut reply = Reply::new(String::new(), json!({"title": title, "text": *text}));
-            reply.text = shown;
+            reply.text = printable(&shown);
             Ok(reply)
         }
         ShareContent::Item { item, files } => {
@@ -389,11 +389,7 @@ pub fn open(out: Option<&Path>) -> Result<Reply, CliError> {
             let mut fields = Vec::new();
             for field in item.fields() {
                 let value = field_value(field).map(Zeroizing::new).unwrap_or_default();
-                shown.push_str(&format!(
-                    "{:<10}{}\n",
-                    printable(field.name()).as_str(),
-                    printable(&value).as_str()
-                ));
+                shown.push_str(&format!("{:<10}{}\n", field.name(), *value));
                 fields.push(json!({
                     "name": field.name(),
                     "type": field.kind().name(),
@@ -428,7 +424,7 @@ pub fn open(out: Option<&Path>) -> Result<Reply, CliError> {
                     "saved": saved,
                 }),
             );
-            reply.text = shown;
+            reply.text = printable(&shown);
             Ok(reply)
         }
     }

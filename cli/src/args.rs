@@ -2,7 +2,10 @@ use std::path::{Path, PathBuf};
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use obsidian_generator::{PassphraseOptions, PasswordOptions, UsernameOptions};
+use obsidian_model::FieldKind;
 use obsidian_sync::link::{MAX_LINK_LIFETIME_SECS, MAX_LINK_VIEWS, MIN_LINK_LIFETIME_SECS};
+
+use crate::error::CliError;
 
 #[derive(Parser)]
 #[command(name = "obsidian", version, about = "Obsidian local vault")]
@@ -396,12 +399,16 @@ pub struct ItemFields {
         help = "Ask for an otpauth URI or Base32 secret, or read it from stdin"
     )]
     pub totp: bool,
-    #[arg(long)]
-    pub note: Option<String>,
+    #[arg(
+        long,
+        value_name = "TEXT",
+        help = "A note; without TEXT, ask for it or read the rest of stdin, so it stays out of the shell history"
+    )]
+    pub note: Option<Option<String>>,
     #[arg(
         long = "field",
-        value_name = "NAME[:TYPE]=VALUE",
-        help = "A custom field; TYPE is text (default), url, email, phone, date, number or multiline"
+        value_name = "NAME[:TYPE][=VALUE]",
+        help = "A custom field; TYPE is text (default), url, email, phone, date, number or multiline; without =VALUE, ask for it or read it from stdin"
     )]
     pub custom: Vec<String>,
     #[arg(
@@ -538,7 +545,7 @@ pub enum ShareCommand {
         #[arg(long, help = "Leave out the attachments")]
         without_files: bool,
     },
-    #[command(about = "Make a link to one line of text, asked for or read from stdin")]
+    #[command(about = "Make a link to a text, asked for on one line or read from stdin")]
     Text {
         #[arg(long, help = "A title to show above the text")]
         title: Option<String>,
@@ -593,30 +600,79 @@ impl Command {
         }
     }
 
-    pub fn secret_prompts(&self, interactive: bool) -> Vec<&'static str> {
+    pub fn asks(&self, interactive: bool) -> Result<Vec<Ask>, CliError> {
+        let mut asks = Vec::new();
         if let Command::Export { .. } = self {
-            return if interactive {
-                vec!["Export password: ", "Repeat the export password: "]
-            } else {
-                vec!["Export password: "]
-            };
+            asks.push(Ask::Secret("Export password: "));
+            if interactive {
+                asks.push(Ask::Secret("Repeat the export password: "));
+            }
+            return Ok(asks);
         }
         if let Command::Share(ShareCommand::Text { .. }) = self {
-            return vec!["Text to share: "];
+            return Ok(vec![if interactive {
+                Ask::Secret("Text to share: ")
+            } else {
+                Ask::Text("the shared text".to_owned())
+            }]);
         }
         let fields = match self {
             Command::Item(ItemCommand::Add { fields, .. } | ItemCommand::Edit { fields, .. }) => {
                 fields
             }
-            _ => return Vec::new(),
+            _ => return Ok(asks),
         };
-        let mut prompts = Vec::new();
         if fields.password {
-            prompts.push("Item password: ");
+            asks.push(Ask::Secret("Item password: "));
         }
         if fields.totp {
-            prompts.push("otpauth URI or Base32 secret: ");
+            asks.push(Ask::Secret("otpauth URI or Base32 secret: "));
         }
-        prompts
+        for custom in &fields.custom {
+            let (name, kind, value) = custom_field(custom)?;
+            if value.is_none() {
+                asks.push(match kind {
+                    FieldKind::Multiline => Ask::Text(name.to_owned()),
+                    _ => Ask::Line(name.to_owned()),
+                });
+            }
+        }
+        if fields.note == Some(None) {
+            asks.push(Ask::Text("note".to_owned()));
+        }
+        Ok(asks)
+    }
+}
+
+pub enum Ask {
+    Secret(&'static str),
+    Line(String),
+    Text(String),
+}
+
+pub fn custom_field(input: &str) -> Result<(&str, FieldKind, Option<&str>), CliError> {
+    let invalid = || {
+        CliError::Invalid(
+            "--field takes NAME[:TYPE][=VALUE] with TYPE text, url, email, phone, date, number or multiline"
+                .to_owned(),
+        )
+    };
+    let (name, value) = match input.split_once('=') {
+        Some((name, value)) => (name, Some(value)),
+        None => (input, None),
+    };
+    let (name, kind) = match name.rsplit_once(':') {
+        Some((name, kind)) => (name, FieldKind::from_name(kind)),
+        None => (name, FieldKind::Text),
+    };
+    match kind {
+        FieldKind::Text
+        | FieldKind::Url
+        | FieldKind::Email
+        | FieldKind::Phone
+        | FieldKind::Date
+        | FieldKind::Number
+        | FieldKind::Multiline => Ok((name, kind, value)),
+        _ => Err(invalid()),
     }
 }

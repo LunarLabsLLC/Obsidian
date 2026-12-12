@@ -23,7 +23,7 @@ fuzz_target!(|data: &[u8]| {
         protocol::receive(&line[..]).expect("an encoded request decodes");
     assert_eq!(again.argv, request.argv);
     assert_eq!(again.secrets, request.secrets);
-    if let Ok(cli) = args::Cli::try_parse_from(&request.argv) {
-        let _ = cli.command.secret_prompts(true);
+    if let Ok(cli) = args::Cli::try_parse_from(request.argv.iter().map(|word| word.as_str())) {
+        let _ = cli.command.asks(true);
     }
 });

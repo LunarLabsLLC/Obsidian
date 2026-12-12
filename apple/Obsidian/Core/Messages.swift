@@ -24,6 +24,47 @@ enum Messages {
         "Obsidian could not set up \(biometry.name) unlock on this device. Your master password still unlocks the vault."
     }
 
+    static let recoveryKeyPrompt = "14 groups of 4 characters"
+    static let recoveryKeyHint = "56 characters in 14 groups. Hyphens are added for you, and O is read as zero."
+    static let recoveryKeyMistyped =
+        "This Recovery Key has a mistyped character. Compare each group with the copy you saved."
+    static let recoveryKeyOfAnotherVault =
+        "This looks like a valid Recovery Key, but it does not open this vault. Use the one you saved for the vault on this device."
+    static let recoveryUnlockFailed = "Obsidian could not open this vault. Try again."
+    static let passwordChanged = "Master password changed."
+
+    static func biometricsOff(_ biometry: Biometry?) -> String {
+        "\(biometry?.name ?? "Biometric") unlock is now off."
+    }
+
+    static func wrongPassword(recoveryKey: Bool) -> String {
+        var text = "That password did not unlock this vault."
+        #if os(macOS)
+        text += " Check Caps Lock and your keyboard layout."
+        #endif
+        if recoveryKey {
+            text += " If you have forgotten it, use your Recovery Key."
+        }
+        return text
+    }
+
+    static func passwordNotChanged(_ error: Error, biometry: Biometry?) -> String {
+        let name = biometry?.name ?? "Biometric unlock"
+        switch error {
+        case DeviceKeyError.Cancelled:
+            return "Your master password was not changed. Confirm with \(name) to save it."
+        case DeviceKeyError.Unavailable:
+            return "Your master password was not changed. Saving it needs \(name), which is unavailable right now."
+        case ObsidianError.NoMasterPassword, ObsidianError.NotEnrolled:
+            return """
+            Your master password was not changed, because this vault does not allow it after a Recovery Key unlock. \
+            Your Recovery Key still opens it.
+            """
+        default:
+            return "Your master password was not changed. Try again."
+        }
+    }
+
     static func label(for field: String) -> String {
         switch field {
         case "username": return "Username"
@@ -64,7 +105,7 @@ enum Messages {
         if let error = error as? ObsidianError {
             switch error {
             case .WrongCredential:
-                return "That password did not unlock this vault. Check Caps Lock and your keyboard layout."
+                return wrongPassword(recoveryKey: false)
             case .PasswordTooWeak:
                 return "That master password is too weak. Several unrelated words work well."
             case .InvalidInput:

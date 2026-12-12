@@ -13,7 +13,7 @@ struct RecoveryKeyScreen: View {
     }
 
     private var shownKey: String {
-        recoveryKey.replacingOccurrences(of: "-", with: "-\u{200B}")
+        RecoveryKeyText.grouped(recoveryKey)
     }
 
     var body: some View {
@@ -57,7 +57,7 @@ struct RecoveryKeyScreen: View {
                 .buttonStyle(QuietButtonStyle())
 
                 Banner(
-                    text: "This version cannot open a vault with a Recovery Key yet, so remember your master password too."
+                    text: "The Recovery Key alone opens this vault. It is how you get back in if you forget your master password."
                 )
 
                 VStack(alignment: .leading, spacing: Space.x4) {

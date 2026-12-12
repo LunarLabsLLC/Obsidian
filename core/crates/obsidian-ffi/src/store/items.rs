@@ -121,8 +121,16 @@ impl ObsidianStore {
                 .map(|id| session.store.item(target, id))
                 .transpose()?
                 .map(Record::item);
-            let mut built = Item::new(ItemKind::Login, title)?;
-            built.set_fields(login_fields(&input, previous)?)?;
+            let mut built = match previous {
+                Some(current) => {
+                    let mut copy = Item::from_cbor(&current.to_cbor()?)?;
+                    copy.set_title(title)?;
+                    copy
+                }
+                None => Item::new(ItemKind::Login, title)?,
+            };
+            let fields = login_fields(&input, built.take_fields())?;
+            built.set_fields(fields)?;
             match existing {
                 Some(id) => {
                     session
@@ -136,69 +144,33 @@ impl ObsidianStore {
     }
 }
 
-fn login_fields(input: &LoginInput, previous: Option<&Item>) -> Result<Vec<Field>, ObsidianError> {
+fn login_fields(input: &LoginInput, mut stored: Vec<Field>) -> Result<Vec<Field>, ObsidianError> {
+    let password = input.password.as_ref().map(SecretBytes::text).transpose()?;
     let mut fields = Vec::new();
-    push_text(
-        &mut fields,
-        USERNAME,
-        FieldKind::Text,
-        input.username.trim(),
-    )?;
-    match &input.password {
-        Some(password) => push_text(&mut fields, PASSWORD, FieldKind::Hidden, password.text()?)?,
-        None => carry(&mut fields, previous, PASSWORD)?,
-    }
-    push_text(&mut fields, URL, FieldKind::Url, input.website.trim())?;
-    push_text(&mut fields, NOTE, FieldKind::Multiline, input.note.trim())?;
-    if let Some(previous) = previous {
-        for field in previous.fields() {
-            if ![USERNAME, PASSWORD, URL, NOTE].contains(&field.name()) {
-                fields.push(copy_field(field)?);
+    for (name, kind, value) in [
+        (USERNAME, FieldKind::Text, Some(input.username.trim())),
+        (PASSWORD, FieldKind::Hidden, password),
+        (URL, FieldKind::Url, Some(input.website.trim())),
+        (NOTE, FieldKind::Multiline, Some(input.note.trim())),
+    ] {
+        let field = stored
+            .iter()
+            .position(|field| field.name() == name)
+            .map(|index| stored.remove(index));
+        fields.extend(match (value, field) {
+            (None, field) => field,
+            (Some(""), field) => field.filter(|field| field.as_text().is_none()),
+            (Some(text), Some(mut field))
+                if *field.kind() == kind || field.as_text() == Some(text) =>
+            {
+                field.set_text(text)?;
+                Some(field)
             }
-        }
+            (Some(text), _) => Some(Field::text(name, kind, text)?),
+        });
     }
+    fields.extend(stored);
     Ok(fields)
-}
-
-fn push_text(
-    fields: &mut Vec<Field>,
-    name: &str,
-    kind: FieldKind,
-    value: &str,
-) -> Result<(), ObsidianError> {
-    if !value.is_empty() {
-        fields.push(Field::text(name, kind, value)?);
-    }
-    Ok(())
-}
-
-fn carry(
-    fields: &mut Vec<Field>,
-    previous: Option<&Item>,
-    name: &str,
-) -> Result<(), ObsidianError> {
-    if let Some(field) = previous.and_then(|item| item.field(name)) {
-        fields.push(copy_field(field)?);
-    }
-    Ok(())
-}
-
-fn copy_field(field: &Field) -> Result<Field, ObsidianError> {
-    let copied = if let Some(text) = field.as_text() {
-        Field::text(field.name(), field.kind().clone(), text)?
-    } else if let Some(value) = field.as_bool() {
-        Field::boolean(field.name(), value)?
-    } else if let Some(id) = field.reference_id() {
-        Field::reference(field.name(), id)?
-    } else if let Some(id) = field.attachment_id() {
-        Field::attachment(field.name(), id)?
-    } else {
-        return Err(ObsidianError::InvalidInput);
-    };
-    match field.section() {
-        Some(section) => Ok(copied.with_section(section)?),
-        None => Ok(copied),
-    }
 }
 
 fn summary(vault: VaultId, id: ItemId, record: &Record) -> ItemSummary {
@@ -260,6 +232,51 @@ fn host(url: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{NewProtection, PasswordProfile};
+
+    const NEWER_LOGIN: &str = "a66176016474797065656c6f67696e657469746c65644d61696c666669656c647385a5646e616d6568757365726e616d65647479706564746578746576616c7565706d617261406578616d706c652e636f6d66636f6c6f757264626c75656773656374696f6e675369676e2d696ea4646e616d656870617373776f726464747970656668696464656e6576616c75656d6d61696c2070617373776f726467726f746174656419a500a3646e616d656375726c64747970656375726c6576616c7565781868747470733a2f2f6d61696c2e6578616d706c652e636f6da4646e616d65646e6f7465647479706564746578746576616c75656c52656e657720696e204d61796670696e6e6564f5a3646e616d65686c6f636174696f6e64747970656367656f6576616c7565a2636c61746535322e3532636c6f6e6531332e34306670696e6e6564f5687a2d667574757265820102";
+    const EDITED_LOGIN: &str = "a66176016474797065656c6f67696e657469746c656c4578616d706c65204d61696c666669656c647384a5646e616d6568757365726e616d65647479706564746578746576616c7565746d6172612e6e6577406578616d706c652e636f6d66636f6c6f757264626c75656773656374696f6e675369676e2d696ea4646e616d656870617373776f726464747970656668696464656e6576616c75656d6d61696c2070617373776f726467726f746174656419a500a4646e616d65646e6f7465647479706564746578746576616c75656c52656e657720696e204d61796670696e6e6564f5a3646e616d65686c6f636174696f6e64747970656367656f6576616c7565a2636c61746535322e3532636c6f6e6531332e34306670696e6e6564f5687a2d667574757265820102";
+
+    #[test]
+    fn an_edit_keeps_the_members_a_newer_client_wrote() {
+        let name = hex(&obsidian_crypto::random_bytes::<8>().unwrap());
+        let dir = std::env::temp_dir().join(format!("obsidian-ffi-newer-{name}"));
+        std::fs::create_dir(&dir).unwrap();
+        let store = ObsidianStore::new(dir.join("vault.sqlite").to_string_lossy().into_owned());
+        store
+            .create(NewProtection::Password {
+                password: b"long master password".to_vec().into(),
+                profile: PasswordProfile::Standard,
+            })
+            .unwrap();
+        let stored = data_encoding::HEXLOWER
+            .decode(NEWER_LOGIN.as_bytes())
+            .unwrap();
+        let personal = store.vaults().unwrap()[0].id.clone();
+        let target = vault(&personal).unwrap();
+        let id = store
+            .with(|session| Ok(session.store.add_item(target, Item::from_cbor(&stored)?)?))
+            .unwrap();
+        store
+            .save_login(LoginInput {
+                vault_id: personal,
+                item_id: Some(hex(&id.0)),
+                title: "Example Mail".to_owned(),
+                username: "mara.new@example.com".to_owned(),
+                password: None,
+                website: String::new(),
+                note: "Renew in May".to_owned(),
+            })
+            .unwrap();
+        let encoded = store
+            .with(|session| Ok(session.store.item(target, id)?.item().to_cbor()?))
+            .unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        let expected = data_encoding::HEXLOWER
+            .decode(EDITED_LOGIN.as_bytes())
+            .unwrap();
+        assert_eq!(encoded.as_slice(), expected);
+    }
 
     #[test]
     fn host_drops_scheme_port_and_path() {
