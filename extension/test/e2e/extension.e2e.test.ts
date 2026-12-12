@@ -1,7 +1,19 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { chromiumDriver, type Driver, type Frame, firefoxDriver, LONG_HOST, pickFills, scratch, type Tab, vaultAdded } from "./browsers.ts";
+import {
+  chromiumDriver,
+  type Driver,
+  type Frame,
+  filled,
+  firefoxDriver,
+  LONG_HOST,
+  pickFills,
+  scratch,
+  type Tab,
+  until,
+  vaultAdded,
+} from "./browsers.ts";
 import { BANK, CANARY, CROWD, MAIL, PASSWORD, SSO, TEAM, vaultBytes } from "./fixture.ts";
 import { serve } from "./server.ts";
 
@@ -20,16 +32,6 @@ afterAll(() => {
   server.stop(true);
   otherServer.stop(true);
 });
-
-async function until<T>(read: () => Promise<T>, ok: (value: T) => boolean, timeout = 10000): Promise<T> {
-  const deadline = Date.now() + timeout;
-  let value = await read();
-  while (!ok(value) && Date.now() < deadline) {
-    await sleep(100);
-    value = await read();
-  }
-  return value;
-}
 
 const values = (tab: Frame) =>
   tab.evaluate<{ u: string; p: string }>(
@@ -792,12 +794,10 @@ for (const name of browsers) {
       expect(await menu.evaluate<string>("document.activeElement.textContent")).toBe("Use this password");
       expect(await menu.evaluate<string>("document.querySelector('[aria-label=\"Generate another\"]').dataset.tip")).toBe("end");
       await menu.click(".btn--primary");
-      const filled = await until(
-        () =>
-          page.evaluate<{ p: string; p2: string }>(`({ p: document.getElementById("p").value, p2: document.getElementById("p2").value })`),
-        (value) => value.p !== "",
+      const both = await filled(() =>
+        page.evaluate<{ p: string; p2: string }>(`({ p: document.getElementById("p").value, p2: document.getElementById("p2").value })`),
       );
-      expect(filled).toEqual({ p: generated, p2: generated });
+      expect(both).toEqual({ p: generated, p2: generated });
       await page.close();
     });
 
