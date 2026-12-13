@@ -21,3 +21,29 @@ body:has(.popup) {
   flex-direction: column;
   height: 100vh;
 }
+#prompt .inpage__title {
+  display: grid;
+  flex: 1;
+  min-width: 0;
+}
+#prompt .inpage__title > * {
+  grid-area: 1 / 1;
+}
+#prompt .inpage__refusal {
+  visibility: hidden;
+  font: var(--type-title-sm);
+  color: var(--color-status-warning-fg);
+  pointer-events: none;
+}
+#prompt:has(#refused) .inpage__refusal {
+  visibility: visible;
+}
+#prompt:has(#refused) #title > span {
+  opacity: 0;
+}
+#prompt .inpage__body {
+  scrollbar-gutter: stable;
+}
+#prompt .inpage__body > * {
+  flex-shrink: 0;
+}

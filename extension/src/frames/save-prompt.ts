@@ -25,13 +25,22 @@ const REFUSED =
 
 async function act(request: FrameRequest): Promise<void> {
   const reply = await ask<unknown>(request);
-  root.querySelector("#refused")?.remove();
+  const refused = root.querySelector("#refused");
+  if (reply !== COVERED) {
+    refused?.remove();
+    return;
+  }
   const body = root.querySelector<HTMLElement>(".inpage__body");
-  if (reply !== COVERED || !body) return;
-  body.prepend(
-    h("div", { class: "banner status--warning", id: "refused", role: "alert" }, icon("status.warning"), h("span", { text: REFUSED })),
-  );
-  body.scrollTop = 0;
+  if (!body) return;
+  const alert =
+    refused ?? h("div", { class: "banner status--warning", id: "refused", role: "alert", "aria-atomic": "true" }, icon("status.warning"));
+  const message = h("span", { "aria-hidden": "true", text: REFUSED });
+  alert.querySelector("span")?.remove();
+  alert.append(message);
+  if (!refused) body.append(alert);
+  requestAnimationFrame(() => {
+    requestAnimationFrame(() => message.replaceWith(h("span", { text: REFUSED })));
+  });
 }
 
 const dismiss = () => ask({ kind: "prompt:dismiss", token });
@@ -434,7 +443,12 @@ async function render(): Promise<void> {
       "header",
       { class: "inpage__head" },
       mark(16),
-      h("h1", { id: "title", tabindex: -1, text: TITLES[view.state] }),
+      h(
+        "div",
+        { class: "inpage__title" },
+        h("h1", { id: "title", tabindex: -1 }, h("span", { text: TITLES[view.state] })),
+        h("span", { class: "inpage__refusal", "aria-hidden": "true", text: "Press ignored. Try again." }),
+      ),
       (view.state === "save" || view.state === "update") && moreButton(view),
       h(
         "button",
