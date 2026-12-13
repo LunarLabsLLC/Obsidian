@@ -1,6 +1,7 @@
 const COMMANDS: &[&str] = &[
     "status",
     "create_account",
+    "pending_kit",
     "confirm_kit",
     "discard_account",
     "connect_server",
