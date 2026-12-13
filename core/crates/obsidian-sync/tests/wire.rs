@@ -64,6 +64,46 @@ fn sample_receipt(key: &SigningKey) -> ServerReceipt {
 }
 
 #[test]
+fn maintenance_status_rejects_invalid_wire() {
+    use obsidian_sync::MaintenanceStatus;
+
+    for bytes in [
+        b"\xa1genabled\xf4".as_slice(),
+        b"\xa2fbanner\x40genabled\xf4",
+        b"\xa2fbanner`genabled\x00",
+        b"\xa3ax\xf4fbanner`genabled\xf4",
+        b"\xa2fbanner`genabled",
+    ] {
+        assert_eq!(
+            MaintenanceStatus::from_cbor(bytes),
+            Err(SyncError::Malformed)
+        );
+    }
+    for bytes in [
+        b"\xa2genabled\xf4fbanner`".as_slice(),
+        b"\xa3fbanner`fbanner`genabled\xf4",
+        b"\xa2fbanner`genabled\xf4\xf4",
+    ] {
+        assert_eq!(
+            MaintenanceStatus::from_cbor(bytes),
+            Err(SyncError::NonCanonical)
+        );
+    }
+    let mut status = MaintenanceStatus {
+        banner: "a".repeat(4096 - 20),
+        enabled: true,
+    };
+    let bytes = cbor::encode(&status);
+    assert_eq!(bytes.len(), 4096);
+    assert_eq!(MaintenanceStatus::from_cbor(&bytes), Ok(status.clone()));
+    status.banner.push('a');
+    assert_eq!(
+        MaintenanceStatus::from_cbor(&cbor::encode(&status)),
+        Err(SyncError::TooLarge)
+    );
+}
+
+#[test]
 fn server_url_and_htu_validation_rules() {
     for valid in [
         "https://sync.example.com",

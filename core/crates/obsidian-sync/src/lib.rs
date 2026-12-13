@@ -23,10 +23,10 @@ pub use api::{
     MAX_PAIRING_CHALLENGE_LEN, MAX_PAIRING_REVEAL_LEN, MAX_RECORDS_PER_VAULT,
     MAX_REGISTRY_BATCH_ENTRIES, MAX_VAULTS_PER_ACCOUNT, MAX_VERSIONS_LEN, MAX_WRAPPED_KEY_WIRE_LEN,
     MailboxCreateRequest, MailboxCreateResponse, MailboxKind, MailboxReadResponse,
-    PairingRevealRequest, RegistryAppendRequest, RegistryAppendResponse, RegistryResponse,
-    ServerInfo, ServerLimits, SignupMode, SnapshotPageResponse, SyncErrorBody, SyncErrorCode,
-    UploadChunkRequest, UploadCreateResponse, VaultHead, VaultPin, WIRE_VERSION, WireRecord,
-    WireRecordState,
+    MaintenanceStatus, PairingRevealRequest, RegistryAppendRequest, RegistryAppendResponse,
+    RegistryResponse, ServerInfo, ServerLimits, SignupMode, SnapshotPageResponse, SyncErrorBody,
+    SyncErrorCode, UploadChunkRequest, UploadCreateResponse, VaultHead, VaultPin, WIRE_VERSION,
+    WireRecord, WireRecordState,
 };
 pub use client::{
     Client, ClientRequest, Pull, PushOutcome, RequestStamp, VaultPush, buffer_history,

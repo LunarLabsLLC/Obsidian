@@ -416,3 +416,54 @@ test('a Secret Key sealed by Windows says in settings what that protects', async
   ).toBeVisible();
   await expect(page.getByText('Not kept', { exact: true })).toHaveCount(0);
 });
+
+test('maintenance stays visible while local controls work and clears on the next sync result', async ({ page }) => {
+  const banner = `<a href="https://example.com">Operator notice</a>\nتحديث ${'x'.repeat(160)}`;
+  await start(page, {
+    unlocked: true,
+    server: 'https://vault.example.org',
+    protection: 'none',
+    syncResults: [{ maintenance: banner }, { maintenance: null }, 'sync-unavailable', 'unreachable', 'synced']
+  });
+
+  const notice = page.locator('.banner').filter({ hasText: 'Server maintenance' });
+  const account = page.getByRole('button', { name: /^Account:/ });
+  await expect(notice).toContainText('You can still receive updates.');
+  await expect(notice).toContainText('Changes you make stay on this device until they can sync.');
+  await expect(notice.locator('bdi')).toHaveText(banner);
+  await expect(notice.getByRole('link')).toHaveCount(0);
+  await expect(notice.getByRole('button')).toHaveCount(0);
+  await expect(account).toHaveAccessibleName(/maintenance/i);
+  await expect(page.getByLabel('New item', { exact: true })).toBeEnabled();
+  await expect(page.locator('.list-pane__tools > .banner').first()).toContainText('Secret Key');
+
+  await page.getByRole('button', { name: 'Settings', exact: true }).click();
+  await expect(page.getByText('Maintenance', { exact: true }).last()).toBeVisible();
+  const sync = page.getByRole('button', { name: 'Sync now' });
+  await sync.click();
+  await expect(notice.locator('bdi')).toHaveCount(0);
+  await expect(account).toHaveAccessibleName(/maintenance/i);
+  await sync.click();
+  await expect(account).toHaveAccessibleName(/server unavailable/i);
+  await expect(notice).toHaveCount(0);
+  await sync.click();
+  await expect(account).toHaveAccessibleName(/offline/i);
+  await sync.click();
+  await expect(account).toHaveAccessibleName(/synced/i);
+});
+
+test('locking discards a late maintenance reply even after unlocking again', async ({ page }) => {
+  await start(page, {
+    unlocked: true,
+    server: 'https://vault.example.org',
+    syncResults: [{ maintenance: 'Late operator text', delay: 1000 }, 'synced']
+  });
+  await expect.poll(async () => (await calls(page, 'sync_now')).length).toBe(1);
+  await page.getByRole('button', { name: 'Lock', exact: true }).click();
+  await expect(page.getByRole('heading', { name: 'Unlock Obsidian' })).toBeVisible();
+  await page.getByRole('textbox', { name: 'Master password' }).fill(MASTER_PASSWORD);
+  await page.getByRole('button', { name: 'Unlock', exact: true }).click();
+  await expect(page.getByRole('button', { name: /^Account:.*synced/i })).toBeVisible();
+  await page.waitForTimeout(1000);
+  await expect(page.getByText(/Server maintenance|Late operator text/)).toHaveCount(0);
+});

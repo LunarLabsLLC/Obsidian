@@ -494,6 +494,27 @@ impl SyncState {
         self.registry.vaults().keys().copied()
     }
 
+    fn is_first_upload_draft(&self, vault: VaultId) -> bool {
+        self.registry_receipt().is_some_and(|receipt| {
+            receipt.registry == self.registry_head()
+                && !receipt.vaults.iter().any(|head| head.vault == vault)
+        }) && self.registry.vaults().get(&vault) == Some(&VaultKind::Personal)
+            && self.vaults.contains_key(&vault)
+            && self.receipt(vault).is_none()
+    }
+
+    pub fn matches_pull_vaults(&self, verified: &Self, receipt: &Receipt) -> bool {
+        let mut heads = receipt.vaults.iter().peekable();
+        for vault in verified.vault_ids() {
+            if heads.next_if(|head| head.vault == vault).is_none()
+                && !self.is_first_upload_draft(vault)
+            {
+                return false;
+            }
+        }
+        heads.next().is_none()
+    }
+
     pub fn vault_head(&self, vault: VaultId) -> Option<(u64, Hash, u64)> {
         let head = &self.vaults.get(&vault)?.head;
         Some((
@@ -1230,11 +1251,7 @@ impl VaultStore {
                 }
             }
             SyncScope::Pull => {
-                if base.registry_receipt.is_none()
-                    || !state
-                        .vault_ids()
-                        .eq(receipt.vaults.iter().map(|head| head.vault))
-                {
+                if base.registry_receipt.is_none() || !base.matches_pull_vaults(state, &receipt) {
                     return Err(VaultError::InvalidField);
                 }
                 next.receipts
@@ -1258,7 +1275,7 @@ impl VaultStore {
         if let Err(error) = self.write_sync(
             &base,
             &local,
-            state,
+            &next,
             scope,
             &acknowledged,
             (&bytes, receipt.time),
@@ -1398,6 +1415,12 @@ impl VaultStore {
                 let base_head = base.vault_head(id);
                 let local_head = local.vault_head(id);
                 let next_head = next.vault_head(id).ok_or(VaultError::NotFound)?;
+                if next.receipt(id).is_none() {
+                    if local_head != Some(next_head) {
+                        return Err(VaultError::Stale);
+                    }
+                    continue;
+                }
                 let commits = next.received.get(&id).map_or(&[][..], Vec::as_slice);
                 if base_head.is_some()
                     && base.receipt(id).is_none()
@@ -1487,7 +1510,7 @@ impl VaultStore {
         if matches!(scope, SyncScope::Pull)
             && self
                 .pending_vault()?
-                .is_some_and(|pending| next.vaults.contains_key(&pending.vault))
+                .is_some_and(|pending| next.receipt(pending.vault).is_some())
         {
             db::delete_slot(&tx, PENDING_VAULT_SLOT)?;
         }
@@ -1875,6 +1898,11 @@ mod tests {
         store
             .persist_sync(&mut state, &uploaded, SyncScope::Push(id))
             .unwrap();
+        let omitted = receipt(&state, now + 2, false);
+        assert_eq!(
+            store.persist_sync(&mut state, &omitted, SyncScope::Pull),
+            Err(VaultError::InvalidField)
+        );
 
         let peer_path = fixture.path.with_file_name("peer.sqlite");
         std::fs::copy(&fixture.path, &peer_path).unwrap();

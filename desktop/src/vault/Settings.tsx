@@ -73,6 +73,7 @@ export function Settings({
   tab,
   status,
   syncLabel,
+  maintenance,
   onTab,
   onAutoLock,
   onSync,
@@ -83,6 +84,7 @@ export function Settings({
   tab: SettingsTab;
   status: VaultStatus;
   syncLabel: string;
+  maintenance: boolean;
   onTab: (tab: SettingsTab) => void;
   onAutoLock: (minutes: number) => void;
   onSync: () => void;
@@ -177,7 +179,7 @@ export function Settings({
           </div>
           <h2 className="section-head">Account</h2>
           <div className="setting">
-            <Icon name={status.server ? 'state.synced' : 'device.laptop'} size={20} />
+            <Icon name={maintenance ? 'status.warning' : status.server ? 'state.synced' : 'device.laptop'} size={20} />
             <div className="setting__body">
               <span className="setting__title">{accountName(status) ?? 'This device only'}</span>
               <span className="setting__desc">

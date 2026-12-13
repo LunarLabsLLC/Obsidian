@@ -19,19 +19,11 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/devices", get(device::list))
         .route("/v1/instance/settings", get(instance::settings))
         .route_layer(from_fn_with_state(state.clone(), proof::require_proof));
-    let router = Router::new()
-        .route("/healthz", get(observe::healthz))
-        .route("/readyz", get(observe::readyz))
-        .route(
-            "/v1/auth/opaque/register/start",
-            post(opaque::register_start),
-        )
+    let writes = Router::new()
         .route(
             "/v1/auth/opaque/register/finish",
             post(opaque::register_finish),
         )
-        .route("/v1/auth/opaque/login/start", post(opaque::login_start))
-        .route("/v1/auth/opaque/login/finish", post(opaque::login_finish))
         .route(
             "/v1/auth/opaque/change/start",
             post(opaque::credential_change_start),
@@ -41,6 +33,18 @@ pub fn router(state: AppState) -> Router {
             post(opaque::credential_change_finish),
         )
         .route("/v1/auth/devices", post(device::enrol))
+        .route_layer(from_fn_with_state(state.clone(), instance::writable_api));
+    let router = Router::new()
+        .route("/healthz", get(observe::healthz))
+        .route("/readyz", get(observe::readyz))
+        .route("/v1/instance/maintenance", get(instance::maintenance))
+        .route(
+            "/v1/auth/opaque/register/start",
+            post(opaque::register_start),
+        )
+        .route("/v1/auth/opaque/login/start", post(opaque::login_start))
+        .route("/v1/auth/opaque/login/finish", post(opaque::login_finish))
+        .merge(writes)
         .merge(signed)
         .merge(crate::sync::routes(&state))
         .fallback(error::not_found);

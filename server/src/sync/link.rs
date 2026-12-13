@@ -34,6 +34,7 @@ pub async fn create(
     body: Bytes,
 ) -> Result<Response, SyncFailure> {
     admit(&state, &principal, query).await?;
+    crate::instance::require_writable(&state.db).await?;
     require_cbor(&headers)?;
     let request = LinkCreateRequest::from_cbor(&body)?;
     let request_hash = sha256(&body);
@@ -196,6 +197,7 @@ pub async fn view(
             ..SyncFailure::rate_limited()
         });
     }
+    crate::instance::require_writable(&mut *ledger.tx).await?;
     if sha256(&request.open_token) != link.open_hash {
         guesses.allow(&mut *ledger.tx, id.0.to_vec()).await?;
         ledger.commit().await?;

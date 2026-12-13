@@ -4,6 +4,7 @@ import {
   type ReactNode,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState
@@ -53,7 +54,7 @@ type Scope =
 
 type View = { kind: 'item' } | { kind: 'form'; mode: FormMode } | { kind: 'bulk' };
 type Page = null | { kind: 'security' } | { kind: 'settings'; tab: SettingsTab } | { kind: 'import'; back: Page };
-type Sync = 'local' | 'syncing' | 'synced' | 'offline' | 'failed';
+type Sync = 'local' | 'syncing' | 'synced' | 'maintenance' | 'offline' | 'unavailable' | 'failed';
 type Sort = 'recent' | 'title' | 'created';
 
 const SORTS: [Sort, string][] = [
@@ -66,10 +67,13 @@ const SYNC_LABEL: Record<Sync, string> = {
   local: 'This device only',
   syncing: 'Syncing',
   synced: 'Synced',
+  maintenance: 'Maintenance',
   offline: 'Offline',
+  unavailable: 'Server unavailable',
   failed: 'Not synced'
 };
 const MOD = 'Ctrl+';
+const MAINTENANCE_DETAIL = 'You can still receive updates. Changes you make stay on this device until they can sync.';
 
 const NOT_KEPT =
   'Obsidian could not keep your Secret Key on this device. You will need to enter it again the next time you unlock. Keep your recovery kit within reach.';
@@ -117,7 +121,10 @@ export function Vault({
   const [collapsed, setCollapsed] = useState(false);
   const [typesOpen, setTypesOpen] = useState(false);
   const [layout, setLayout] = useState<'wide' | 'medium'>('wide');
-  const [sync, setSync] = useState<Sync>(status.server ? 'synced' : 'local');
+  const [sync, setSync] = useState<Sync>('local');
+  const [signingOut, setSigningOut] = useState(false);
+  const [maintenanceBanner, setMaintenanceBanner] = useState<string | null>(null);
+  const syncScope = useRef<{ latest: number } | null>(null);
   const [flash, setFlash] = useState<{ handle: number; text: string } | null>(null);
   const [failure, setFailure] = useState('');
   const [notKept, setNotKept] = useState(status.protection === 'none');
@@ -135,28 +142,51 @@ export function Vault({
 
   const items = snapshot?.items ?? [];
   const vaults = snapshot?.vaults ?? [];
-  const linked = Boolean(snapshot?.linked);
+  const linked = Boolean(status.server && snapshot?.linked && !signingOut);
   const rail = collapsed || layout === 'medium';
 
-  const reload = useCallback(async () => {
-    try {
-      setSnapshot(await api.snapshot());
-    } catch (error) {
-      if (errorCode(error) === 'locked') onLock();
-      else setFailure(errorText(error));
-    }
-  }, [onLock]);
+  const reload = useCallback(
+    async (isCurrent?: () => boolean) => {
+      try {
+        const next = await api.snapshot();
+        if (!isCurrent || isCurrent()) setSnapshot(next);
+      } catch (error) {
+        if (isCurrent && !isCurrent()) return;
+        if (errorCode(error) === 'locked') onLock();
+        else setFailure(errorText(error));
+      }
+    },
+    [onLock]
+  );
+
+  useLayoutEffect(() => {
+    syncScope.current = linked ? { latest: 0 } : null;
+    setSync(linked ? 'syncing' : 'local');
+    setMaintenanceBanner(null);
+    return () => {
+      syncScope.current = null;
+    };
+  }, [linked, status.server]);
 
   const runSync = useCallback(async () => {
-    setSync('syncing');
+    const scope = syncScope.current;
+    if (!scope) return;
+    const request = ++scope.latest;
+    const isCurrent = () => syncScope.current === scope && scope.latest === request;
+    setSync(previous => (previous === 'maintenance' ? previous : 'syncing'));
     try {
-      const synced = await api.syncNow();
-      setSync(synced ? 'synced' : 'local');
-      if (synced) await reload();
+      const result = await api.syncNow();
+      if (!isCurrent()) return;
+      setSync(result?.state ?? 'local');
+      setMaintenanceBanner(result?.state === 'maintenance' ? result.banner : null);
+      if (result) await reload(isCurrent);
     } catch (error) {
+      if (!isCurrent()) return;
       const code = errorCode(error);
       if (code === 'locked') return onLock();
-      setSync(code === 'unreachable' ? 'offline' : 'failed');
+      setMaintenanceBanner(null);
+      setSync(code === 'unreachable' ? 'offline' : code === 'sync-unavailable' ? 'unavailable' : 'failed');
+      await reload(isCurrent);
     }
   }, [reload, onLock]);
 
@@ -177,17 +207,14 @@ export function Vault({
   }, [status.protection]);
 
   useEffect(() => {
-    if (!linked) {
-      setSync('local');
-      return;
-    }
+    if (!linked) return;
     void runSync();
     const timer = setInterval(() => void runSync(), 5 * 60 * 1000);
     return () => {
       clearInterval(timer);
       clearTimeout(syncTimer.current);
     };
-  }, [linked, runSync]);
+  }, [linked, status.server, runSync]);
 
   useEffect(() => {
     const el = pageEl.current;
@@ -326,6 +353,9 @@ export function Vault({
     item.copyable.includes('username') ? 'username' : item.copyable.includes('email') ? 'email' : null;
 
   const lock = () => {
+    syncScope.current = null;
+    setMaintenanceBanner(null);
+    setSync('local');
     closeOverlays();
     void api.lock();
   };
@@ -620,11 +650,17 @@ export function Vault({
   const connect = () =>
     connectServer(() => {
       onStatus();
-      setSync('synced');
       void reload();
     });
 
-  const signOut = () => guard(() => void confirmSignOut(onSignedOut, onSignOutStuck));
+  const signOut = () =>
+    guard(
+      () =>
+        void confirmSignOut(onSignedOut, onSignOutStuck, pending => {
+          if (pending) syncScope.current = null;
+          setSigningOut(pending);
+        })
+    );
 
   const openWebsite = async (handle: number, field: string | null = null) => {
     try {
@@ -1126,7 +1162,16 @@ export function Vault({
                 <span className="account__name">{who ?? 'Local vault'}</span>
                 <span className="account__sync">
                   {sync !== 'local' && (
-                    <Icon name={sync === 'offline' || sync === 'failed' ? 'state.offline' : 'state.synced'} size={12} />
+                    <Icon
+                      name={
+                        sync === 'maintenance'
+                          ? 'status.warning'
+                          : sync === 'offline' || sync === 'unavailable' || sync === 'failed'
+                            ? 'state.offline'
+                            : 'state.synced'
+                      }
+                      size={12}
+                    />
                   )}
                   {syncLabel}
                 </span>
@@ -1245,6 +1290,38 @@ export function Vault({
                   >
                     <Icon name="action.close" size={14} />
                   </button>
+                </div>
+              )}
+              <span className="sr-only" role="status">
+                {sync === 'maintenance' && `Server maintenance. ${MAINTENANCE_DETAIL}`}
+              </span>
+              {sync === 'maintenance' && (
+                <div className="banner status--warning">
+                  <Icon name="status.warning" />
+                  <div className="maintenance-notice grow">
+                    <strong>Server maintenance</strong>
+                    <div>{MAINTENANCE_DETAIL}</div>
+                    {maintenanceBanner && (
+                      <div
+                        className="maintenance-notice__message"
+                        role="region"
+                        aria-label="Server message"
+                        ref={element => {
+                          if (!element) return;
+                          const updateFocus = () => {
+                            if (element.scrollHeight > element.clientHeight) element.tabIndex = 0;
+                            else element.removeAttribute('tabindex');
+                          };
+                          const observer = new ResizeObserver(updateFocus);
+                          observer.observe(element);
+                          updateFocus();
+                          return () => observer.disconnect();
+                        }}
+                      >
+                        <bdi>{maintenanceBanner}</bdi>
+                      </div>
+                    )}
+                  </div>
                 </div>
               )}
               {sync === 'offline' && (
@@ -1388,6 +1465,7 @@ export function Vault({
               tab={page.tab}
               status={status}
               syncLabel={syncLabel}
+              maintenance={sync === 'maintenance'}
               onTab={tab => setPage({ kind: 'settings', tab })}
               onAutoLock={async minutes => {
                 try {

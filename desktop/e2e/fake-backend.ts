@@ -26,6 +26,7 @@ export interface FakeOptions {
   breachPolicyUnreadable?: boolean;
   breachLeadsHere?: boolean;
   slowPlan?: number;
+  syncResults?: ({ maintenance: string | null; delay?: number } | 'sync-unavailable' | 'unreachable' | 'synced')[];
   items?: { kind: string; title: string; fields: { name: string; kind: string; value: string }[] }[];
 }
 
@@ -50,6 +51,7 @@ export function installFakeBackend(options: FakeOptions) {
   };
   type Fail = { code: string; message?: string };
 
+  const syncResults = [...(options.syncResults ?? [])];
   const concealed = new Set(['hidden', 'totp']);
   const listeners = new Map<string, number[]>();
   const callbacks = new Map<number, (data: unknown) => void>();
@@ -304,7 +306,16 @@ export function installFakeBackend(options: FakeOptions) {
     },
     import_pick: () => options.importPreview ?? null,
     export_vault: () => (options.exportFails ? fail('file-not-written') : items.length),
-    sync_now: () => (server ? { server, items: items.length } : null),
+    sync_now: async () => {
+      if (!unlocked) return fail('locked');
+      if (!server) return null;
+      const next = syncResults.shift() ?? 'synced';
+      if (typeof next === 'object') {
+        if (next.delay) await new Promise(resolve => setTimeout(resolve, next.delay));
+        return { state: 'maintenance', banner: next.maintenance, server, items: items.length };
+      }
+      return next === 'synced' ? { state: 'synced', server, items: items.length } : fail(next);
+    },
     open_website: () => null,
     item_history: args => {
       const item = find(args.handle);

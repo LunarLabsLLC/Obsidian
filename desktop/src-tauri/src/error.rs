@@ -14,6 +14,7 @@ pub enum AppError {
     SignOutUnfinished,
     FileNotWritten,
     Unreachable(String),
+    SyncUnavailable,
     Invalid(String),
     Failed(String),
 }

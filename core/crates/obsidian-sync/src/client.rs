@@ -33,6 +33,7 @@ pub struct RequestStamp {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Operation {
+    MaintenanceStatus,
     PairingAppend,
     PairingMailbox,
     PairingReveal,
@@ -208,6 +209,16 @@ impl Client {
 
     pub fn last_synced(&self, vault: VaultId) -> Option<u64> {
         self.latest_receipt(vault).map(|receipt| receipt.time)
+    }
+
+    pub fn maintenance_status(&self, stamp: RequestStamp) -> Result<ClientRequest, SyncError> {
+        self.request(
+            None,
+            Operation::MaintenanceStatus,
+            "/instance/maintenance",
+            stamp,
+            Vec::new(),
+        )
     }
 
     pub fn register(
@@ -543,7 +554,7 @@ impl Client {
             }
         }
         if self.state.registry_head() == receipt.registry {
-            check_vault_set(&self.state, &receipt)?;
+            check_vault_set(&self.state, &self.state, &receipt)?;
         }
         let candidate = self.state.clone();
         Ok(Pull {
@@ -696,7 +707,7 @@ impl Pull<'_> {
             }
         }
         if head == self.receipt.registry {
-            check_vault_set(&candidate, &self.receipt)?;
+            check_vault_set(&self.client.state, &candidate, &self.receipt)?;
         }
         self.candidate = candidate;
         Ok(())
@@ -744,7 +755,7 @@ impl Pull<'_> {
         stamp: RequestStamp,
     ) -> Result<Option<ClientRequest>, SyncError> {
         exact_head(self.receipt.registry, self.candidate.registry_head())?;
-        check_vault_set(&self.candidate, &self.receipt)?;
+        check_vault_set(&self.client.state, &self.candidate, &self.receipt)?;
         let target = self
             .receipt
             .vaults
@@ -993,7 +1004,7 @@ impl Pull<'_> {
         self.client.verify_receipt(request, &receipt)?;
         let advanced = check_receipt_progress(&self.receipt, &receipt)?;
         if receipt.registry == self.candidate.registry_head() {
-            check_vault_set(&self.candidate, &receipt)?;
+            check_vault_set(&self.client.state, &self.candidate, &receipt)?;
         }
         if advanced {
             if self.client.moving_heads.is_none() {
@@ -1012,7 +1023,7 @@ impl Pull<'_> {
 
     fn check_complete(&self) -> Result<(), SyncError> {
         exact_head(self.receipt.registry, self.candidate.registry_head())?;
-        check_vault_set(&self.candidate, &self.receipt)?;
+        check_vault_set(&self.client.state, &self.candidate, &self.receipt)?;
         for head in &self.receipt.vaults {
             let (seq, hash, counter) = self
                 .candidate
@@ -1149,11 +1160,12 @@ fn check_receipt_progress(
     Ok(advanced)
 }
 
-fn check_vault_set(state: &SyncState, receipt: &ServerReceipt) -> Result<(), SyncError> {
-    if !state
-        .vault_ids()
-        .eq(receipt.vaults.iter().map(|head| head.vault))
-    {
+fn check_vault_set(
+    base: &SyncState,
+    verified: &SyncState,
+    receipt: &ServerReceipt,
+) -> Result<(), SyncError> {
+    if !base.matches_pull_vaults(verified, receipt) {
         return Err(SyncError::MissingVault);
     }
     Ok(())

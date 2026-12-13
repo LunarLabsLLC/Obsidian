@@ -557,3 +557,59 @@ fn the_database_and_the_log_hold_no_token_and_no_key() {
         assert!(!holds(absent));
     }
 }
+
+#[test]
+fn maintenance_preserves_attachments_and_share_view_budget() {
+    both(|h| {
+        let mut session = h.session();
+        let device = device(h, &mut session);
+        let file = uploaded(&mut session, &device, b"keep this");
+        let path = format!("/v1/attachments/{}", common::hex(&file.id().0));
+        let part_path = format!("{path}/parts/0");
+        let download = |session: &mut Session<Wire<'_>>| {
+            session
+                .send(signed(&device, HttpMethod::Get, &part_path, Vec::new()))
+                .unwrap()
+        };
+        let prior = download(&mut session);
+        assert_eq!(prior.status, 200);
+        let link = shared(&mut session, &device, None, Some(1));
+        let key = link.unlock(None).unwrap();
+        let audit = || h.rt.block_on(verify_chain(&h.server.state.db)).unwrap();
+        let before = audit();
+        execute(h, "UPDATE instance_maintenance SET enabled = 1");
+
+        for (method, target, body) in [
+            (
+                HttpMethod::Post,
+                "/v1/attachments",
+                attachment::AttachmentCreateRequest {
+                    size: SEALED_CHUNK_LEN as u64,
+                }
+                .to_cbor(),
+            ),
+            (HttpMethod::Post, part_path.as_str(), prior.body.clone()),
+            (HttpMethod::Delete, path.as_str(), Vec::new()),
+        ] {
+            let reply = session.send(signed(&device, method, target, body)).unwrap();
+            assert_eq!(refusal(&reply), (503, "maintenance".to_owned()));
+        }
+        assert_eq!(revoke(&mut session, &device, link.id()), 503);
+        assert_eq!(
+            refusal(&open(&mut session, &link, &key, [1; 32])),
+            (503, "maintenance".to_owned())
+        );
+        assert_eq!(status(&mut session, &link).views, 0);
+        assert_eq!(own_files(&mut session, &device), 1);
+        let retained = download(&mut session);
+        assert_eq!((retained.status, retained.body), (200, prior.body));
+        assert_eq!(audit(), before);
+
+        execute(h, "UPDATE instance_maintenance SET enabled = 0");
+        assert_eq!(
+            secret(&key, &open(&mut session, &link, &key, [1; 32])),
+            SECRET
+        );
+        assert_eq!(status(&mut session, &link).views, 1);
+    });
+}

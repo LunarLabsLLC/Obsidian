@@ -92,6 +92,7 @@ pub async fn create(
     body: Bytes,
 ) -> Result<Response, SyncFailure> {
     admit(&state, &principal, query).await?;
+    crate::instance::require_writable(&state.db).await?;
     require_cbor(&headers)?;
     let request = AttachmentCreateRequest::from_cbor(&body)?;
     if request.size > sealed_len(state.max_attachment_bytes) {
@@ -143,6 +144,7 @@ pub async fn delete(
     body: Bytes,
 ) -> Result<StatusCode, SyncFailure> {
     admit(&state, &principal, query).await?;
+    crate::instance::require_writable(&state.db).await?;
     require_empty(&body)?;
     let id = AttachmentId(route_id(&id)?);
     blobs::remove(&state.db, &state.blobs, principal.account, id).await?;
@@ -159,6 +161,7 @@ pub async fn upload(
     body: Bytes,
 ) -> Result<Response, SyncFailure> {
     admit(&state, &principal, query).await?;
+    crate::instance::require_writable(&state.db).await?;
     require_cbor(&headers)?;
     let id = AttachmentId(route_id(&id)?);
     let part = part_number(&part)?;

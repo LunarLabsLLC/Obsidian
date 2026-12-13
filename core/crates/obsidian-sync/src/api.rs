@@ -26,6 +26,7 @@ pub const MAX_COMMIT_BATCH: usize = 1000;
 pub const MAX_PAGE_TOKEN_LEN: usize = 256;
 pub const MAX_VERSIONS_LEN: usize = 16;
 const MAX_SERVER_INFO_LEN: usize = 4 * 1024;
+const MAX_MAINTENANCE_STATUS_LEN: usize = 4 * 1024;
 const MAX_ERROR_BODY_LEN: usize = 4 * 1024;
 const MAX_MAILBOX_RESPONSE_LEN: usize = MAX_MAILBOX_BLOB_LEN + 256;
 const MAX_ERROR_CODE_LEN: usize = 64;
@@ -238,6 +239,19 @@ impl ServerInfo {
             crate::validate_server_url(mirror)?;
         }
         self.limits.validate()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct MaintenanceStatus {
+    pub banner: String,
+    pub enabled: bool,
+}
+
+impl MaintenanceStatus {
+    pub fn from_cbor(bytes: &[u8]) -> Result<Self, SyncError> {
+        decode_canonical(bytes, MAX_MAINTENANCE_STATUS_LEN)
     }
 }
 
@@ -1184,6 +1198,7 @@ pub enum SyncErrorCode {
     Proof,
     RateLimited,
     QuotaExceeded,
+    Maintenance,
     NotFound,
     Conflict,
     InvalidRequest,
@@ -1203,6 +1218,7 @@ impl SyncErrorCode {
             Self::Proof => "proof",
             Self::RateLimited => "rate-limited",
             Self::QuotaExceeded => "quota-exceeded",
+            Self::Maintenance => "maintenance",
             Self::NotFound => "not-found",
             Self::Conflict => "conflict",
             Self::InvalidRequest => "invalid-request",
@@ -1232,6 +1248,7 @@ impl SyncErrorCode {
             "proof" => Self::Proof,
             "rate-limited" => Self::RateLimited,
             "quota-exceeded" => Self::QuotaExceeded,
+            "maintenance" => Self::Maintenance,
             "not-found" => Self::NotFound,
             "conflict" => Self::Conflict,
             "invalid-request" => Self::InvalidRequest,
@@ -1259,6 +1276,11 @@ impl SyncErrorBody {
             head: Some(head),
             retry_after: None,
         }
+    }
+
+    pub fn is_maintenance_response(status: u16, bytes: &[u8]) -> bool {
+        status == 503
+            && Self::from_cbor(bytes).is_ok_and(|body| body.error == SyncErrorCode::Maintenance)
     }
 
     pub fn to_cbor(&self) -> Result<Vec<u8>, SyncError> {

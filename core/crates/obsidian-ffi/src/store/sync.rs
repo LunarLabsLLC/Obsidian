@@ -864,14 +864,29 @@ impl ObsidianStore {
         if client.state().registry_receipt().is_none() {
             return Err(ObsidianError::NotAllowed);
         }
+        let mut session = SyncSession::new(LinkedWire {
+            store: self,
+            transport,
+            failure: None,
+        });
+        match session.maintenance_status(client) {
+            Ok(status) if status.enabled => return self.pull_sync(store, client, transport),
+            Ok(_) => {}
+            Err(error) => {
+                self.pull_sync(store, client, transport)?;
+                return Err(session.transport.failure.unwrap_or_else(|| error.into()));
+            }
+        }
         let first_uploads: Vec<_> = client
             .state()
             .vault_ids()
             .filter(|vault| client.latest_receipt(*vault).is_none())
             .collect();
         for vault in first_uploads {
-            if self.push_sync(store, client, transport, vault)? == PushOutcome::HeadMoved {
-                break;
+            match self.push_sync(store, client, transport, vault)? {
+                Some(PushOutcome::Accepted) => {}
+                Some(PushOutcome::HeadMoved) => break,
+                None => return self.pull_sync(store, client, transport),
             }
         }
         for _ in 0..2 {
@@ -879,11 +894,16 @@ impl ObsidianStore {
             let local = store.sync_state()?;
             let mut needs_pull = false;
             for vault in local.vault_ids() {
-                if local.vault_head(vault) != client.state().vault_head(vault)
-                    && self.push_sync(store, client, transport, vault)? == PushOutcome::HeadMoved
-                {
-                    needs_pull = true;
-                    break;
+                if local.vault_head(vault) == client.state().vault_head(vault) {
+                    continue;
+                }
+                match self.push_sync(store, client, transport, vault)? {
+                    Some(PushOutcome::Accepted) => {}
+                    Some(PushOutcome::HeadMoved) => {
+                        needs_pull = true;
+                        break;
+                    }
+                    None => return self.pull_sync(store, client, transport),
                 }
             }
             if !needs_pull {
@@ -899,12 +919,15 @@ impl ObsidianStore {
         client: &mut Client,
         transport: &dyn SyncTransport,
         vault: VaultId,
-    ) -> Result<PushOutcome, ObsidianError> {
+    ) -> Result<Option<PushOutcome>, ObsidianError> {
         let push = {
             let signer = store.sync_signer()?;
             let mut push = client.push_vault(&signer, &store.sync_state()?, vault, stamp()?)?;
             while let Some(request) = client.next_upload(&signer, &mut push, stamp()?)? {
                 let response = self.send_sync(transport, (&request).into())?;
+                if SyncErrorBody::is_maintenance_response(response.status, &response.body) {
+                    return Ok(None);
+                }
                 if request.starts_upload() && matches!(response.status, 404 | 405) {
                     return Err(ObsidianError::SyncUploadTooLarge);
                 }
@@ -914,12 +937,20 @@ impl ObsidianStore {
         };
         let request = push.request().ok_or(ObsidianError::Internal)?;
         let response = self.send_sync(transport, request.into())?;
+        if SyncErrorBody::is_maintenance_response(response.status, &response.body) {
+            return Ok(None);
+        }
         let statuses: &[_] = if response.head_moved() {
             &[409]
         } else {
             &[200, 201]
         };
-        Ok(client.accept_push(store, push, response.status, response.body_for(statuses)?)?)
+        Ok(Some(client.accept_push(
+            store,
+            push,
+            response.status,
+            response.body_for(statuses)?,
+        )?))
     }
 
     fn pull_sync(
