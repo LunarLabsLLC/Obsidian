@@ -545,8 +545,7 @@ impl PairingMailbox {
         self.receipt
             .verify_for_pin(server, &key, client.state().account())?;
         if self.receipt.device != client.state().device()
-            || client.state().registry_entry_hash(self.receipt.registry.0)
-                != Some(self.receipt.registry.1)
+            || client.state().registry_head() != self.receipt.registry
         {
             return Err(SyncError::Tampered);
         }
@@ -560,7 +559,7 @@ impl PairingMailbox {
         Ok(())
     }
 
-    pub fn accept(self, response: &[u8], now_ms: u64) -> Result<(), SyncError> {
+    pub fn accept(&self, response: &[u8], now_ms: u64) -> Result<(), SyncError> {
         check_expiry(&self.qr, now_ms)?;
         let mailbox = MailboxCreateResponse::from_cbor(response)?;
         if mailbox.id != *self.qr.pairing_id() {
