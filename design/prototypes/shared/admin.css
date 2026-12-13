@@ -389,6 +389,13 @@
   .bars__row .meter__bar { grid-column: 1 / -1; grid-row: 2; }
 }
 
+@container admin-main (max-width: 480px) {
+  .health { grid-template-columns: minmax(0, 1fr); justify-items: start; }
+  .health__detail { grid-column: auto; grid-row: auto; overflow-wrap: anywhere; }
+  .health > .status { white-space: normal; }
+  .health__actions:empty { display: none; }
+}
+
 @media (forced-colors: active) {
   .meter__fill { background: Highlight; }
   .table tbody tr[data-selected] { outline: 2px solid Highlight; outline-offset: -2px; }
