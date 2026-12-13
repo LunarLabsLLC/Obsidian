@@ -1,8 +1,10 @@
 export const SETTLE_MS = 500;
+export const SETTLE_WATCH_MS = 100;
 export const SHOWN_FRACTION = 0.99;
 export const SHOWN_THRESHOLDS = Array.from({ length: 101 }, (_, step) => step / 100);
 const MENU_GAP = 4;
 const SUBPIXEL = 1;
+const MAX_SAMPLE_GAP_MS = 2.5 * SETTLE_WATCH_MS;
 
 export interface Box {
   readonly left: number;
@@ -16,13 +18,20 @@ export interface Box {
 export class Settle {
   #box = "";
   #since: number;
+  #lastSample: number;
 
   constructor(now: number) {
     this.#since = now;
+    this.#lastSample = now;
   }
 
   restart(now: number): void {
     this.#since = now;
+  }
+
+  sample(now: number): void {
+    if (now - this.#lastSample > MAX_SAMPLE_GAP_MS) this.restart(now);
+    this.#lastSample = now;
   }
 
   moved(box: Box, now: number): boolean {
@@ -34,7 +43,7 @@ export class Settle {
   }
 
   settled(now: number): boolean {
-    return now - this.#since >= SETTLE_MS;
+    return now - this.#since >= SETTLE_MS && now - this.#lastSample <= MAX_SAMPLE_GAP_MS;
   }
 }
 

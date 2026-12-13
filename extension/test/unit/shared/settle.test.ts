@@ -4,6 +4,7 @@ import {
   insideViewport,
   menuTop,
   SETTLE_MS,
+  SETTLE_WATCH_MS,
   Settle,
   SHOWN_FRACTION,
   SHOWN_THRESHOLDS,
@@ -25,6 +26,7 @@ describe("settle", () => {
     const settle = new Settle(1000);
     settle.moved(box(948, 12, 320, 400), 1000);
     expect(settle.settled(1000)).toBe(false);
+    for (let now = 1100; now < 1500; now += SETTLE_WATCH_MS) settle.sample(now);
     expect(settle.settled(1000 + SETTLE_MS - 1)).toBe(false);
     expect(settle.settled(1000 + SETTLE_MS)).toBe(true);
   });
@@ -32,26 +34,57 @@ describe("settle", () => {
   test("an unchanged box keeps the settle and a moved box restarts it", () => {
     const settle = new Settle(0);
     expect(settle.moved(box(948, 12, 320, 400), 0)).toBe(true);
+    for (let now = 100; now <= 600; now += SETTLE_WATCH_MS) settle.sample(now);
     expect(settle.moved(box(948, 12, 320, 400), 600)).toBe(false);
     expect(settle.settled(600)).toBe(true);
     expect(settle.moved(box(948, 182, 320, 400), 650)).toBe(true);
     expect(settle.settled(700)).toBe(false);
+    for (let now = 750; now <= 1150; now += SETTLE_WATCH_MS) settle.sample(now);
     expect(settle.settled(650 + SETTLE_MS)).toBe(true);
   });
 
   test("a resized box restarts the settle", () => {
     const settle = new Settle(0);
     settle.moved(box(10, 10, 320, 100), 0);
+    for (let now = 100; now <= 800; now += SETTLE_WATCH_MS) settle.sample(now);
+    expect(settle.settled(800)).toBe(true);
     expect(settle.moved(box(10, 10, 320, 120), 900)).toBe(true);
+    settle.sample(1000);
     expect(settle.settled(1000)).toBe(false);
   });
 
   test("a restart while hidden delays the next press by the settle time", () => {
     const settle = new Settle(0);
     settle.moved(box(948, 12, 320, 400), 0);
+    for (let now = 100; now <= 700; now += SETTLE_WATCH_MS) settle.sample(now);
     settle.restart(800);
+    settle.sample(900);
+    settle.sample(1000);
     expect(settle.settled(1000)).toBe(false);
+    for (let now = 1100; now <= 1300; now += SETTLE_WATCH_MS) settle.sample(now);
     expect(settle.settled(800 + SETTLE_MS)).toBe(true);
+  });
+
+  test("a sample after an unobserved gap starts a full new settle window", () => {
+    const settle = new Settle(0);
+    const unchanged = box(948, 12, 320, 400);
+    settle.moved(unchanged, 0);
+    settle.sample(250);
+    settle.sample(500);
+    expect(settle.settled(500)).toBe(true);
+    settle.moved(unchanged, 730);
+    expect(settle.settled(750)).toBe(true);
+    expect(settle.settled(751)).toBe(false);
+    settle.sample(751);
+    for (let now = 851; now <= 1151; now += SETTLE_WATCH_MS) settle.sample(now);
+    expect(settle.settled(751 + SETTLE_MS - 1)).toBe(false);
+    expect(settle.settled(751 + SETTLE_MS)).toBe(true);
+  });
+
+  test("the first sample after a long gap cannot settle a newly opened control", () => {
+    const settle = new Settle(0);
+    settle.sample(600);
+    expect(settle.settled(600)).toBe(false);
   });
 });
 
