@@ -1,0 +1,25 @@
+name: Extension tests on Boat
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  extension:
+    runs-on: boat
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Build and test the extension
+        shell: bash
+        run: |
+          set -euo pipefail
+          source .shipyard/versions
+          docker run --rm --init --cpus 4 --memory 7g --shm-size 1g \
+            --env-file .shipyard/versions --env CI=1 --env CARGO_BUILD_JOBS=3 \
+            --volume "$GITHUB_WORKSPACE:/w" --workdir /w \
+            "$RUST_IMAGE" bash .shipyard/jobs/extension.sh
