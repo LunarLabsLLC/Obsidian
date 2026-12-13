@@ -12,6 +12,7 @@ use crate::vault::Session;
 use crate::vault::account::{KitView, Status};
 use crate::vault::items::{Code, Detail, ItemInput, Snapshot, Version};
 use crate::vault::security::{BreachPlan, BreachResult, CheckName, SecurityReport};
+use crate::vault::share::{ShareCreated, ShareMetadata, ShareSettings, ShareSource};
 
 fn file_dialog(app: &AppHandle) -> FileDialogBuilder<tauri::Wry> {
     let start = app.path().document_dir().or_else(|_| app.path().home_dir());
@@ -157,6 +158,28 @@ pub async fn item_detail(app: AppHandle, handle: u32) -> AppResult<Detail> {
 #[tauri::command]
 pub async fn security_report(app: AppHandle) -> AppResult<SecurityReport> {
     observe(app, |_, session| session.security_report()).await
+}
+
+#[tauri::command]
+pub async fn share_create(
+    app: AppHandle,
+    source: ShareSource,
+    settings: ShareSettings,
+) -> AppResult<ShareCreated> {
+    run(app, move |_, session| {
+        session.share_create(source, settings)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn share_list(app: AppHandle) -> AppResult<Vec<ShareMetadata>> {
+    run(app, |_, session| session.share_list()).await
+}
+
+#[tauri::command]
+pub async fn share_revoke(app: AppHandle, id: String) -> AppResult<()> {
+    run(app, move |_, session| session.share_revoke(&id)).await
 }
 
 #[tauri::command]

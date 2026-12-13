@@ -116,6 +116,36 @@ export interface Detail extends ItemSummary {
   versions: number;
 }
 
+export type ShareSource =
+  | { kind: 'item'; handle: number; withOneTimeCode: boolean; withoutFiles: boolean }
+  | { kind: 'text'; title: string | null; text: string };
+
+export interface ShareSettings {
+  lifetimeSecs: number;
+  viewLimit: number | null;
+  passcode: boolean;
+}
+
+export interface ShareMetadata {
+  id: string;
+  size: number;
+  passcode: boolean;
+  created: number;
+  expires: number;
+  views: number;
+  viewLimit: number | null;
+  lastView: number | null;
+  ended: 'expired' | 'revoked' | 'used-up' | null;
+  endedAt: number | null;
+}
+
+export interface ShareCreated {
+  link: ShareMetadata;
+  url: string;
+  passcode: string | null;
+  leftOut: ('one-time-code' | 'card-pin' | 'other' | 'attachments')[];
+}
+
 export interface Code {
   code: string;
   remaining: number;
@@ -259,6 +289,10 @@ export const api = {
   touch: () => invoke<void>('touch'),
   snapshot: () => invoke<Snapshot>('snapshot'),
   detail: (handle: number) => invoke<Detail>('item_detail', { handle }),
+  shareCreate: (source: ShareSource, settings: ShareSettings) =>
+    invoke<ShareCreated>('share_create', { source, settings }),
+  shareList: () => invoke<ShareMetadata[]>('share_list'),
+  shareRevoke: (id: string) => invoke<void>('share_revoke', { id }),
   history: (handle: number) => invoke<Version[]>('item_history', { handle }),
   openWebsite: (handle: number, field: string | null = null) => invoke<void>('open_website', { handle, field }),
   reveal: (handle: number, field: string) => invoke<string>('reveal', { handle, field }),

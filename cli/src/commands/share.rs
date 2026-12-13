@@ -3,11 +3,10 @@ use std::io::{ErrorKind, IsTerminal, Write};
 use std::path::Path;
 
 use obsidian_crypto::random_bytes;
-use obsidian_generator::{PassphraseOptions, passphrase};
 use obsidian_sync::attachment::{part_count, part_from_cbor};
 use obsidian_sync::link::{
-    LinkCreateRequest, LinkEnd, LinkList, LinkStatus, LinkSummary, LinkViewResponse,
-    create_request, file_part_request, list_request, revoke_request, status_request, view_request,
+    LinkEnd, LinkList, LinkStatus, LinkSummary, LinkViewResponse, create_request,
+    file_part_request, list_request, revoke_request, status_request, view_request,
 };
 use obsidian_sync::session::{HttpRequest, HttpResponse, stamp};
 use obsidian_sync::{Client, SyncErrorBody};
@@ -19,17 +18,17 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
 
-use super::attachment::{discard, open_part, share_copies, summaries};
+use super::attachment::{send, stop_after, summaries};
 use super::item::field_value;
 use super::server::{expect_ok, linked};
 use super::{Reply, Secrets, count, date_time, find_item, hex};
 use crate::args::{LinkSettings, ShareCommand};
 use crate::error::CliError;
+use crate::net::attachment::{damaged, open_part, with_share_copies};
 use crate::net::http::{Http, refusal};
+use crate::net::share::{PreparedLink, prepare};
 use crate::paths::create_private;
 use crate::secret::prompt;
-
-const PASSCODE_WORDS: usize = 4;
 
 pub fn execute(
     command: &ShareCommand,
@@ -79,24 +78,26 @@ fn share_item(
     }
     let (copy, left_out) = shared_copy(record.item(), one_time_code)?;
     let (client, http) = linked(store)?;
-    let files = if without_files {
-        Vec::new()
+    let attachments: &[Attachment] = if without_files {
+        &[]
     } else {
-        share_copies(&client, store, &http, record.attachments())?
+        record.attachments()
     };
-    let ids: Vec<_> = files.iter().map(Attachment::id).collect();
-    let published = ShareContent::item(copy, files)
-        .map_err(CliError::from)
-        .and_then(|content| publish(&client, store, &http, settings, &content, ids.clone()));
-    let mut reply = match published {
-        Ok(reply) => reply,
-        Err(error) => {
-            for id in ids {
-                discard(&client, store, &http, id);
-            }
-            return Err(error);
-        }
-    };
+    let mut uploaded = 0;
+    let mut reply = with_share_copies(
+        &client,
+        store,
+        &mut |request| send(&http, request),
+        attachments,
+        || {
+            uploaded += 1;
+            stop_after(uploaded)
+        },
+        |files, ids| {
+            let content = ShareContent::item(copy, files)?;
+            publish(&client, store, &http, settings, &content, ids)
+        },
+    )?;
     let mut names = Vec::new();
     for (reason, name, hint) in [
         (
@@ -128,18 +129,17 @@ fn publish(
     content: &ShareContent,
     files: Vec<AttachmentId>,
 ) -> Result<Reply, CliError> {
-    let link = ShareLink::generate()?;
-    let passcode = settings
-        .passcode
-        .then(|| {
-            passphrase(&PassphraseOptions {
-                words: PASSCODE_WORDS,
-                ..PassphraseOptions::default()
-            })
-        })
-        .transpose()?;
-    let sealed = link.seal(passcode.as_deref().map(String::as_str), content)?;
-    let request = LinkCreateRequest::new(sealed, settings.expires, settings.view_limit(), files)?;
+    let PreparedLink {
+        link,
+        passcode,
+        request,
+    } = prepare(
+        content,
+        settings.expires,
+        settings.view_limit(),
+        settings.passcode,
+        files,
+    )?;
     let send = || {
         let request = create_request(client, store, &request, stamp()?)?;
         expect_ok(http.exchange(HttpRequest::from_client(&request))?)
@@ -492,7 +492,7 @@ fn save(
             }
         }
         if <[u8; 32]>::from(hasher.finalize()) != *file.sha256() {
-            return Err(super::attachment::damaged());
+            return Err(damaged());
         }
         Ok(out.sync_all()?)
     };

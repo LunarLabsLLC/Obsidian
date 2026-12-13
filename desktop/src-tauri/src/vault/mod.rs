@@ -2,6 +2,7 @@ pub mod account;
 pub mod items;
 pub mod security;
 pub mod settings;
+pub mod share;
 
 use std::collections::HashMap;
 use std::path::PathBuf;

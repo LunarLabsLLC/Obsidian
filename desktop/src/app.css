@@ -167,3 +167,31 @@ body {
 .vault-search__add:hover {
   color: var(--search-hover-ink);
 }
+
+.share-dialog-form {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.share-dialog-form .dialog__body > .field__error {
+  margin-top: var(--space-12);
+}
+
+.share-settings {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 144px), 1fr));
+  gap: var(--space-12);
+}
+
+.shared-links {
+  container-type: inline-size;
+}
+
+.shared-links .links-table__what {
+  overflow-wrap: anywhere;
+}
+
+.shared-links .page__head > .cluster {
+  flex-wrap: wrap;
+}

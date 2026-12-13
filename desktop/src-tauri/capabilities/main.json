@@ -37,6 +37,9 @@
     "allow-import-pick",
     "allow-import-apply",
     "allow-export-vault",
+    "allow-share-create",
+    "allow-share-list",
+    "allow-share-revoke",
     "allow-set-auto-lock"
   ]
 }

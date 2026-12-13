@@ -1,4 +1,5 @@
-use obsidian_vault::{AttachmentId, SEALED_CHUNK_LEN, VaultStore};
+use obsidian_crypto::Plaintext;
+use obsidian_vault::{Attachment, AttachmentId, SEALED_CHUNK_LEN, VaultError, VaultStore};
 use serde::{Deserialize, Serialize};
 use serde_bytes::{ByteArray, ByteBuf};
 
@@ -21,6 +22,22 @@ pub fn part_count(sealed_len: u64) -> u64 {
 pub fn part_len(sealed_len: u64, part: u64) -> Option<u64> {
     let start = part.checked_mul(PART_LEN)?;
     (start < sealed_len).then(|| (sealed_len - start).min(PART_LEN))
+}
+
+pub fn open_part(
+    attachment: &Attachment,
+    part: u64,
+    sealed: &[u8],
+) -> Result<Vec<Plaintext>, VaultError> {
+    let (chunks, remainder) = sealed.as_chunks::<SEALED_CHUNK_LEN>();
+    if !remainder.is_empty() || part_len(attachment.sealed_len(), part) != Some(sealed.len() as u64)
+    {
+        return Err(VaultError::Tampered);
+    }
+    (part * PART_CHUNKS..)
+        .zip(chunks)
+        .map(|(index, chunk)| attachment.open_chunk(index, chunk))
+        .collect()
 }
 
 pub fn valid_sealed_len(sealed_len: u64) -> bool {
