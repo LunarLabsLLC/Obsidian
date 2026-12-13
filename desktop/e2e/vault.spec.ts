@@ -18,9 +18,13 @@ test('unlock, add a login, copy its password and lock', async ({ page }) => {
 
   await expect(page.getByRole('heading', { name: 'Unlock Obsidian' })).toBeVisible();
   const password = page.getByRole('textbox', { name: 'Master password' });
+  await expect(password).not.toHaveAttribute('aria-describedby');
   await password.fill('wrong-password-entirely');
   await page.getByRole('button', { name: 'Unlock' }).click();
-  await expect(page.getByText('That password did not unlock this vault.')).toBeVisible();
+  await expect(password).toHaveAccessibleDescription(
+    'That password did not unlock this vault. Check Caps Lock and your keyboard layout.'
+  );
+  await expect(password).toHaveAttribute('aria-invalid', 'true');
   await password.fill(MASTER_PASSWORD);
   await page.getByRole('button', { name: 'Unlock' }).click();
   await expect(page.getByText('Your vault is empty.')).toBeVisible();
@@ -46,6 +50,26 @@ test('unlock, add a login, copy its password and lock', async ({ page }) => {
   await page.getByRole('button', { name: 'Lock', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'Unlock Obsidian' })).toBeVisible();
   await expect(page.getByText('Example Mail')).toHaveCount(0);
+});
+
+test('editing a refused password clears its error with the Secret Key field open', async ({ page }) => {
+  await page.addInitScript(installFakeBackend, { password: MASTER_PASSWORD, ...FAKE_KIT, needsSecretKey: true });
+  await page.goto('/');
+
+  const password = page.getByRole('textbox', { name: 'Master password' });
+  const unlock = page.getByRole('button', { name: 'Unlock' });
+  await password.fill('wrong-password-entirely');
+  await unlock.click();
+  await page.getByLabel('Secret Key', { exact: true }).fill(FAKE_KIT.secretKey);
+  await unlock.click();
+
+  await expect(password).toHaveAttribute('aria-invalid', 'true');
+  await expect(password).toHaveAccessibleDescription(/That password did not unlock this vault/);
+  await password.fill(MASTER_PASSWORD);
+  await expect(password).not.toHaveAttribute('aria-invalid');
+  await expect(password).not.toHaveAttribute('aria-describedby');
+  await unlock.click();
+  await expect(page.getByText('Your vault is empty.')).toBeVisible();
 });
 
 test('a field renamed and changed in one edit says which field it was', async ({ page }) => {

@@ -16,6 +16,7 @@ export interface FakeOptions {
   email?: string | null;
   protection?: 'file' | 'secret-service' | 'secret-portal' | 'dpapi' | 'none';
   unlocked?: boolean;
+  needsSecretKey?: boolean;
   kitPending?: boolean;
   unsynced?: number | null;
   register?: 'ok' | 'unreachable';
@@ -320,6 +321,10 @@ export function installFakeBackend(options: FakeOptions) {
       });
     },
     unlock: args => {
+      if (options.needsSecretKey) {
+        if (!args.secretKey) return fail('needs-secret-key');
+        if (args.secretKey !== `S1-${key}`) return fail('bad-secret-key');
+      }
       if (args.password !== masterPassword) return fail('wrong-password');
       unlocked = true;
       return null;
