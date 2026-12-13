@@ -247,22 +247,26 @@ export function openPopover(
 
 let dialogSeq = 0;
 
-function DialogView({
+export function DialogView({
   holder,
   title,
+  describedBy,
   wide,
   body,
   actions,
   content,
-  onClosed
+  onClosed,
+  onDismiss
 }: {
-  holder: Holder<HTMLDialogElement>;
+  holder?: Holder<HTMLDialogElement>;
   title: string;
+  describedBy?: string;
   wide?: boolean;
   body?: ReactNode;
   actions?: ReactNode;
   content?: ReactNode;
   onClosed: () => void;
+  onDismiss?: () => void;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
   const bodyRef = useRef<HTMLDivElement>(null);
@@ -271,14 +275,13 @@ function DialogView({
   useLayoutEffect(() => {
     const el = ref.current;
     if (!el) return;
-    holder.el = el;
+    if (holder) holder.el = el;
     el.showModal();
     (
       el.querySelector<HTMLElement>('[autofocus], [data-autofocus]') ??
       el.querySelector<HTMLElement>(`.dialog__body :is(${FOCUSABLE})`) ??
       el.querySelector<HTMLElement>('.dialog__foot .btn--primary')
     )?.focus();
-    el.addEventListener('close', onClosed);
     const scroller = bodyRef.current;
     const measure = () => setOverflows(!!scroller && scroller.scrollHeight - scroller.clientHeight > 1);
     measure();
@@ -287,10 +290,7 @@ function DialogView({
       sizes.observe(scroller);
       for (const child of scroller.children) sizes.observe(child);
     }
-    return () => {
-      sizes.disconnect();
-      el.removeEventListener('close', onClosed);
-    };
+    return () => sizes.disconnect();
   }, []);
   const scrollKeys = (event: KeyboardEvent<HTMLDivElement>) => {
     const el = event.currentTarget;
@@ -311,7 +311,18 @@ function DialogView({
     el.scrollBy({ top: step });
   };
   return createPortal(
-    <dialog ref={ref} className={wide ? 'dialog dialog--wide' : 'dialog'} aria-labelledby={id}>
+    <dialog
+      ref={ref}
+      className={wide ? 'dialog dialog--wide' : 'dialog'}
+      aria-labelledby={id}
+      aria-describedby={describedBy}
+      onClose={onClosed}
+      onCancel={event => {
+        if (!onDismiss) return;
+        event.preventDefault();
+        onDismiss();
+      }}
+    >
       <div className="dialog__head">
         <h2 id={id} className="t-title">
           {title}
@@ -321,7 +332,7 @@ function DialogView({
           className="icon-btn"
           aria-label="Close"
           data-tip="end"
-          onClick={() => ref.current?.close()}
+          onClick={onDismiss ?? (() => ref.current?.close())}
         >
           <Icon name="action.close" />
         </button>
