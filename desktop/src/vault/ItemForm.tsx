@@ -149,6 +149,7 @@ export function ItemForm({
   const [busy, setBusy] = useState(false);
   const titleRef = useRef<HTMLInputElement>(null);
   const addField = useRef<HTMLButtonElement>(null);
+  const reorderHelp = useId();
   const generateRef = useRef<HTMLButtonElement>(null);
   const passwordRef = useRef<HTMLInputElement>(null);
   const has = (name: string) => Boolean(detail?.fields.some(field => field.name === name));
@@ -451,15 +452,73 @@ export function ItemForm({
             </Labelled>
             {kind === 'login' ? loginFields() : shown.map(name => field(name))}
             <h3 className="section-head">Custom fields</h3>
+            <span id={reorderHelp} className="sr-only">
+              Use Up and Down arrows to move.
+            </span>
             <div className="stack stack--8" hidden={!custom.length}>
-              {custom.map(row => {
+              {custom.map((row, index) => {
                 const meta = CUSTOM_KINDS.find(([id]) => id === row.kind);
+                const move = (direction: number, grip: HTMLButtonElement) => {
+                  const next = index + direction;
+                  if (next < 0 || next >= custom.length) return;
+                  const reordered = [...custom];
+                  reordered.splice(index, 1);
+                  reordered.splice(next, 0, row);
+                  setCustom(reordered);
+                  onDirty(true);
+                  requestAnimationFrame(() => {
+                    grip.focus({ preventScroll: true });
+                    grip.scrollIntoView({ block: 'nearest' });
+                  });
+                  announce(`Field moved to position ${next + 1} of ${custom.length}.`);
+                };
                 const update = (patch: Partial<Custom>) => {
                   setCustom(current => current.map(entry => (entry.key === row.key ? { ...entry, ...patch } : entry)));
                   onDirty(true);
                 };
                 return (
-                  <div key={row.key} className="custom-field custom-field--fixed">
+                  <div
+                    key={row.key}
+                    className={custom.length > 1 ? 'custom-field' : 'custom-field custom-field--fixed'}
+                  >
+                    {custom.length > 1 && (
+                      <button
+                        type="button"
+                        className="icon-btn custom-field__reorder"
+                        aria-label={`Reorder field ${index + 1} of ${custom.length}`}
+                        aria-describedby={reorderHelp}
+                        aria-haspopup="menu"
+                        aria-expanded="false"
+                        onKeyDown={event => {
+                          if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return;
+                          event.preventDefault();
+                          move(event.key === 'ArrowUp' ? -1 : 1, event.currentTarget);
+                        }}
+                        onClick={event => {
+                          const grip = event.currentTarget;
+                          openMenu(
+                            grip,
+                            [
+                              {
+                                label: 'Move up',
+                                icon: 'chevron.up',
+                                disabled: index === 0,
+                                onSelect: () => move(-1, grip)
+                              },
+                              {
+                                label: 'Move down',
+                                icon: 'chevron.down',
+                                disabled: index === custom.length - 1,
+                                onSelect: () => move(1, grip)
+                              }
+                            ],
+                            { label: 'Reorder field' }
+                          );
+                        }}
+                      >
+                        <Icon name="action.drag" />
+                      </button>
+                    )}
                     <Labelled label="Label">
                       {id => (
                         <input
@@ -479,7 +538,7 @@ export function ItemForm({
                           kind={row.kind}
                           label={row.name || (meta?.[1] ?? '')}
                           value={row.value}
-                          existing={Boolean(detail?.fields.some(entry => entry.name === row.name))}
+                          existing={row.previousName !== null}
                           onReveal={revealCustom(row)}
                           onChange={value => update({ value })}
                         />

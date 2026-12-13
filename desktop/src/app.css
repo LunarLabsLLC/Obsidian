@@ -22,6 +22,12 @@ body {
 .kit-print {
   display: none;
 }
+@media (pointer: coarse) {
+  .custom-field__reorder {
+    min-width: 44px;
+    min-height: 44px;
+  }
+}
 @media print {
   html,
   body {
