@@ -112,6 +112,7 @@ export interface Version {
 }
 
 export interface Detail extends ItemSummary {
+  otpAccount: string | null;
   fields: FieldView[];
   versions: number;
 }
@@ -265,6 +266,8 @@ export const api = {
   copy: (handle: number, field: string) => invoke<number>('copy_field', { handle, field }),
   copyText: (text: string) => invoke<number>('copy_text', { text }),
   totp: (handle: number) => invoke<Code>('totp', { handle }),
+  otpSetupQr: (handle: number) =>
+    invoke<{ width: number; modules: boolean[]; hotp: boolean }>('otp_setup_qr', { handle }),
   saveItem: (item: ItemInput) => invoke<number>('save_item', { item }),
   trash: (handles: number[]) => invoke<void>('trash_items', { handles }),
   restore: (handle: number) => invoke<void>('restore_item', { handle }),
@@ -285,5 +288,6 @@ export const api = {
   importApply: (vault: string) => invoke<number>('import_apply', { vault }),
   exportVault: (password: string) => invoke<number | null>('export_vault', { password }),
   setAutoLock: (minutes: number) => invoke<void>('set_auto_lock', { minutes }),
-  onLocked: (handler: () => void) => listen('locked', handler)
+  onLocked: (handler: () => void) => listen('locked', handler),
+  onWindowBlur: (handler: () => void) => listen('tauri://blur', handler, { target: { kind: 'Window', label: 'main' } })
 };

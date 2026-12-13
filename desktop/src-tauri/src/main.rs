@@ -43,6 +43,7 @@ fn main() {
             commands::copy_field,
             commands::copy_text,
             commands::totp,
+            commands::otp_setup_qr,
             commands::save_item,
             commands::trash_items,
             commands::restore_item,
