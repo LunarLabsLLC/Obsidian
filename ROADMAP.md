@@ -1,8 +1,18 @@
 # Obsidian roadmap
 
-Status on 2026-12-02: **Phase 1, core.** The core crates, an `obsidian-server` and the `obsidian` CLI exist with tests; an internal review of the core is done and its findings are fixed. Nothing is externally audited, released or production ready. Spikes S4, S5, S6, S7 and S9 have results; S1, S2, S3 and S8 need Apple, Android and Windows hardware. Feature readiness lives in `docs/status.md` (local).
+Status on 2026-12-13: **Core and product development are in progress.** Main includes the encrypted vault, self-hosted server, CLI, desktop and mobile apps, and browser extension. Some later-phase work has landed while platform acceptance and release gates remain open. No GitHub release or external audit has been published. Feature readiness lives in `docs/status.md` (local).
 
 Phases match the PRD. A phase ends only when every exit criterion is met and recorded; dates are not promised.
+
+## Current milestones
+
+| Area | Verified progress | Remaining gates |
+| --- | --- | --- |
+| Desktop and Linux packaging | The desktop unlock fix passed a real Flatpak test for local and account vaults, including tray Lock and Quit. The patched Arch package built, co-installed with the note-taking app, and opened under Weston. | Land the unlock fix. Exercise GNOME and KDE focus, verify AppImage WebKit isolation, and finish Windows Hello and native CI. [#33](https://github.com/ScalaStudios/Obsidian/issues/33) · [#81](https://github.com/ScalaStudios/Obsidian/issues/81) |
+| Sync and sharing | Main supports CLI share links. The desktop share sheet and browser viewer passed real relay tests on their branch, including a 50 MiB Firefox attachment download. Maintenance pulls and resumed uploads passed against SQLite and PostgreSQL on their branch. | Land the client work, implement the authenticated maintenance control, and complete signed shared-vault membership. [#42](https://github.com/ScalaStudios/Obsidian/issues/42) · [#67](https://github.com/ScalaStudios/Obsidian/issues/67) · [#73](https://github.com/ScalaStudios/Obsidian/issues/73) |
+| Extension and mobile | Encrypted extension state passed focused Chromium and Firefox checks. Android compact navigation and generator passed their focused API 36 checks on a feature branch. | Land the patches. Complete a clean Android phone suite, physical-device and accessibility checks, Safari delivery, and browser passkey conformance. [#36](https://github.com/ScalaStudios/Obsidian/issues/36) · [#115](https://github.com/ScalaStudios/Obsidian/issues/115) · [#462](https://github.com/ScalaStudios/Obsidian/issues/462) |
+| Security Center and OTP | Desktop reported a synthetic password through its native Security Center window. Consent, scheduling, and OTP setup QR have native or browser regression coverage on their branches. | Land the branch work and verify QR scanning from a physical phone. Halo SSO and account-bound logout remain open. [#52](https://github.com/ScalaStudios/Obsidian/issues/52) · [#54](https://github.com/ScalaStudios/Obsidian/issues/54) · [#55](https://github.com/ScalaStudios/Obsidian/issues/55) |
+| Release and audit | Two independent Boat builds produced matching Linux CLI and server binaries and archive. | Verify hosted signing and publication under branch protection, publish signed SBOMs, and complete the external audit. [#56](https://github.com/ScalaStudios/Obsidian/issues/56) · [#57](https://github.com/ScalaStudios/Obsidian/issues/57) · [#285](https://github.com/ScalaStudios/Obsidian/issues/285) |
 
 ## Platform feasibility spikes (before the architecture is locked)
 
@@ -98,8 +108,8 @@ They are scoped and started in Phase 0 and finish in Phase 1. Their results gate
 
 Decided on 2026-12-02: design direction (Mirror), ADR 0001 stack (Tauri on Windows and Linux, SwiftUI on Apple, Compose on Android, React web), ADR 0002 account mode (password + Secret Key with OPAQUE), org recovery and emergency access (#61), ADR 0003 new Rust server, ADR 0004 icons (Iconsax Free everywhere, vendored as code with a notice; Iconsax Pro only in native Apple and Android builds after written confirmation, #59), ADR 0007 monorepo.
 
-Still open:
+Subsequent decisions:
 
-1. ADR 0003: whether Scala Studios hosts an instance (#60).
-2. Name clearance for "Obsidian" (#63).
-3. License: deferred by owner (#62).
+- Obsidian remains self-hosted first. Scala Studios has no public managed instance planned. [#60](https://github.com/ScalaStudios/Obsidian/issues/60)
+- Keep the name Obsidian. Scala Studios does not claim a trademark on the name. [#63](https://github.com/ScalaStudios/Obsidian/issues/63)
+- The repository is licensed under GPL-3.0. [#62](https://github.com/ScalaStudios/Obsidian/issues/62) · [License](LICENSE)
