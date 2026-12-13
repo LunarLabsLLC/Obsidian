@@ -312,6 +312,8 @@ private fun VaultPanes(
             view = state.detail,
             revealedField = state.revealedField,
             revealedValue = state.revealedValue,
+            revealStartedAtNanos = state.revealStartedAtNanos,
+            expiredReveal = state.expiredReveal,
             copied = state.copied,
             zone = zone,
             wide = twoPane,
