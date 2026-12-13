@@ -5,10 +5,13 @@ import { refusedHere, refusedSaid } from './Breach';
 const plan = (over: Partial<BreachPlan> = {}): BreachPlan => ({
   source: 'https://api.pwnedpasswords.com',
   pinned: null,
+  consent: 'pending',
+  generation: 0,
   unknown: false,
   refused: false,
   passwords: 3,
   lookups: 3,
+  weekly: false,
   ...over
 });
 

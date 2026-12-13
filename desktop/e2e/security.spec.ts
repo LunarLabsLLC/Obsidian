@@ -28,8 +28,8 @@ const sha1 = (text: string) => createHash('sha1').update(text).digest('hex').toU
 
 const PADDING = Array.from({ length: 3 }, (_, index) => `${'0'.repeat(32)}${index}00:0`).join('\r\n');
 
-async function rangeServer(page: Page, options: { failPrefix?: string } = {}) {
-  const hash = sha1(BREACHED);
+async function rangeServer(page: Page, options: { failPrefix?: string; breached?: string } = {}) {
+  const hash = sha1(options.breached ?? BREACHED);
   await page.route(RANGE, async route => {
     const prefix = new URL(route.request().url()).pathname.split('/').pop() ?? '';
     expect(prefix).toHaveLength(5);
@@ -71,6 +71,96 @@ async function dismiss(page: Page, title: string, label: string) {
     .click();
   await page.getByRole('menuitem', { name: label }).click();
 }
+
+test('vault markers are item scoped, ordered by priority, and read locally', async ({ page }) => {
+  let lookups = 0;
+  page.on('request', request => {
+    if (request.url().startsWith('https://api.pwnedpasswords.com/')) lookups += 1;
+  });
+  await rangeServer(page, { breached: WEAK });
+  await unlock(page, { items: [...ITEMS, login('NAS backup', 'backup', WEAK)] });
+
+  const marker = (title: string) => page.getByRole('option', { name: new RegExp(title) }).locator('.status');
+  const detail = page.getByRole('region', { name: 'Item details' });
+  const detailMarkers = detail.locator('.detail__meta .status');
+  await expect(marker('Example Works SSO')).toHaveText('Reused');
+  await expect(marker('NAS admin')).toHaveText('Reused');
+  await expect(marker('Shop Example')).toHaveCount(0);
+
+  await page.getByRole('option', { name: /NAS admin/ }).click();
+  await expect(detailMarkers).toHaveText(['Reused', 'Weak']);
+  await page.getByRole('option', { name: /Shop Example/ }).click();
+  await expect(detail.getByRole('heading', { name: 'Shop Example' })).toBeVisible();
+  await expect(detailMarkers).toHaveCount(0);
+  expect(lookups).toBe(0);
+
+  await openCentre(page);
+  await nav(page)
+    .getByRole('button', { name: /^Found in a breach/ })
+    .click();
+  await centre(page).getByRole('button', { name: 'Start checking' }).click();
+  await expect(row(page, 'NAS admin')).toContainText('In a breach list');
+
+  await page.getByRole('button', { name: 'All items' }).click();
+  await expect(marker('NAS admin')).toHaveText('Breached');
+  await expect(marker('NAS admin')).toHaveClass(/status--danger/);
+  await expect(marker('Example Works SSO')).toHaveText('Reused');
+  await page.getByRole('option', { name: /NAS admin/ }).click();
+  await expect(detailMarkers).toHaveText(['Password found in a breach list', 'Reused', 'Weak']);
+
+  await openCentre(page);
+  await dismiss(page, 'NAS admin', 'Dismiss');
+  await expect(row(page, 'NAS admin')).toHaveCount(0);
+  await page.getByRole('button', { name: 'All items' }).click();
+  await expect(marker('NAS admin')).toHaveText('Reused');
+  await expect(marker('NAS backup')).toHaveText('Breached');
+
+  const backup = page.getByRole('option', { name: /NAS backup/ });
+  await backup.click();
+  await detail.getByRole('button', { name: 'Favourite' }).click();
+  await expect(backup).toContainText('Favourite');
+  await expect(marker('NAS backup')).toHaveText('Breached');
+  await detail.getByRole('button', { name: 'More actions' }).click();
+  await page.getByRole('menuitem', { name: 'Move to trash' }).click();
+  await page.getByRole('button', { name: /^Trash,/ }).click();
+  await expect(backup).toBeVisible();
+  await expect(detail.getByText('In trash', { exact: true })).toBeVisible();
+  await expect(marker('NAS backup')).toHaveCount(0);
+  await expect(detailMarkers).toHaveCount(0);
+});
+
+test('a source that changes before approval needs a fresh choice, including after turning off', async ({ page }) => {
+  const mirror = 'https://breach.example.org';
+  let lookups = 0;
+  await page.route('**/range/*', route => {
+    lookups += 1;
+    expect(route.request().url()).toContain(mirror);
+    return route.fulfill({ status: 200, contentType: 'text/plain', body: PADDING });
+  });
+  await unlock(page);
+  await openCentre(page);
+  await nav(page)
+    .getByRole('button', { name: /^Found in a breach/ })
+    .click();
+
+  const start = centre(page).getByRole('button', { name: 'Start checking' });
+  await expect(start).toBeVisible();
+  await page.evaluate(source => {
+    (window as unknown as { changeBreachSource: (source: string) => void }).changeBreachSource(source);
+  }, mirror);
+  await start.click();
+  await expect(centre(page).getByText(new RegExp(mirror))).toBeVisible();
+  expect(lookups).toBe(0);
+
+  await start.click();
+  await expect(note(page).getByText('Breach check on', { exact: true })).toBeVisible();
+  expect(lookups).toBe(3);
+  await centre(page).getByRole('button', { name: 'Turn off' }).click();
+  await expect(note(page).getByText('Breach check off', { exact: true })).toBeVisible();
+  await centre(page).getByRole('button', { name: 'Turn on' }).click();
+  await expect(start).toBeVisible();
+  expect(lookups).toBe(3);
+});
 
 test('the report lists what each check found, grouped per item', async ({ page }) => {
   await unlock(page);
@@ -253,6 +343,9 @@ test('a breach finding goes away when that password is changed, and only then', 
   await page.getByRole('textbox', { name: 'Password', exact: true }).fill('tidal-gravel-orbit-ember-52');
   await page.getByRole('button', { name: 'Save' }).click();
   await expect(detail.getByRole('heading', { name: 'Shop Example' })).toBeVisible();
+  await expect(page.getByRole('option', { name: /Git Forge/ }).locator('.status')).toHaveText('Reused');
+  await expect(detail.locator('.detail__meta .status')).toHaveCount(0);
+  await expect(page.getByRole('option', { name: /Shop Example/ }).locator('.status')).toHaveCount(0);
 
   await openCentre(page);
   await expect(row(page, 'Shop Example')).toHaveCount(0);
@@ -342,7 +435,7 @@ test('a server that pins a mirror names it and sends the lookups there', async (
 
   await expect(
     centre(page).getByText(
-      /It compares your passwords with a list of leaked passwords at breach\.example\.org, chosen by the admin of vault\.example\.org/
+      /It compares your passwords with a list of leaked passwords at https:\/\/breach\.example\.org, chosen by the admin of vault\.example\.org/
     )
   ).toBeVisible();
   await centre(page).getByRole('button', { name: 'How it works' }).click();
@@ -439,8 +532,8 @@ test('a server somewhere else cannot point the lookups at this machine', async (
   await expect(centre(page).getByRole('button', { name: 'Turn on' })).toBeVisible();
 
   await centre(page).getByRole('button', { name: 'Turn on' }).click();
-  await expect(note(page).getByText('Breach check did not run', { exact: true })).toBeVisible();
-  await expect(centre(page).getByText(/leads to this device/)).toBeVisible();
+  await expect(note(page).getByText('Breach check off', { exact: true })).toBeVisible();
+  await expect(live(page)).toContainText('leads to this device');
   expect(local).toBe(0);
   expect(lookups).toBe(0);
 });
@@ -468,6 +561,28 @@ test('a source that resolves to this machine is named with the host to allow', a
     'Breach check stopped before connecting. The address for Have I Been Pwned leads to this device. No part of any password was sent.'
   );
   expect(lookups).toBe(0);
+});
+
+test('weekly checks need a separate opt-in after the manual check', async ({ page }) => {
+  await page.clock.setFixedTime(new Date('2026-12-13T12:00:00.000Z'));
+  await rangeServer(page);
+  await unlock(page);
+  await openCentre(page);
+  await nav(page)
+    .getByRole('button', { name: /^Found in a breach/ })
+    .click();
+
+  const weekly = note(page).getByRole('switch', { name: 'Check weekly' });
+  await expect(weekly).toHaveCount(0);
+  await centre(page).getByRole('button', { name: 'Start checking' }).click();
+  await expect(weekly).toBeEnabled();
+  await expect(weekly).not.toBeChecked();
+  await expect(weekly).toHaveAccessibleDescription(/each password’s SHA-1 hash to Have I Been Pwned/);
+  await expect(note(page).locator('time')).toHaveAttribute('datetime', '2026-12-13T12:00:00.000Z');
+  await weekly.check();
+  await expect(weekly).toBeChecked();
+  await weekly.uncheck();
+  await expect(weekly).not.toBeChecked();
 });
 
 test('a finished run stops claiming the all-clear once a password changes', async ({ page }) => {
@@ -601,7 +716,7 @@ test('the first-run notice waits for the plan instead of naming the wrong list',
   await expect(centre(page).getByText('Have I Been Pwned')).toHaveCount(0);
   await expect(centre(page).getByRole('button', { name: 'Start checking' })).toBeVisible({ timeout: 5000 });
   await expect(
-    centre(page).getByText(/a list of leaked passwords at breach\.example\.org, chosen by the admin of/)
+    centre(page).getByText(/a list of leaked passwords at https:\/\/breach\.example\.org, chosen by the admin of/)
   ).toBeVisible();
 });
 
@@ -700,13 +815,17 @@ test('a policy that comes back asks before it sends anything', async ({ page }) 
 test('a run in flight names the mirror and hides the question it already answered', async ({ page }) => {
   const seen: string[] = [];
   let release = () => {};
+  let finish = () => {};
   const held = new Promise<void>(resolve => {
     release = resolve;
+  });
+  const remaining = new Promise<void>(resolve => {
+    finish = resolve;
   });
   await page.route(RANGE, route => route.fulfill({ status: 200, contentType: 'text/plain', body: PADDING }));
   await page.route('https://breach.example.org/range/*', async route => {
     seen.push(route.request().url());
-    if (seen.length === 1) await held;
+    await (seen.length === 1 ? held : remaining);
     return route.fulfill({ status: 200, contentType: 'text/plain', body: PADDING });
   });
   await unlock(page, { server: 'https://vault.example.org', breachPinned: 'https://breach.example.org' });
@@ -717,13 +836,70 @@ test('a run in flight names the mirror and hides the question it already answere
   await centre(page).getByRole('button', { name: 'Start checking' }).click();
 
   await expect(note(page).getByText('Breach check running', { exact: true })).toBeVisible();
-  await expect(centre(page).getByText('breach.example.org is answering 3 lookups.')).toBeVisible();
+  await expect(note(page)).toContainText('Checking with breach.example.org. 0 of 3 lookups answered.');
+  const announcement = page.locator('.sr-only[aria-live=polite]:not(#kit-live)');
+  await expect(announcement).toHaveText('Breach check started.');
   await expect(centre(page).getByText('Have I Been Pwned')).toHaveCount(0);
   await expect(centre(page).getByText('Nothing about your passwords is sent until you choose here.')).toHaveCount(0);
   await expect(centre(page).getByRole('button', { name: 'Leave it off' })).toHaveCount(0);
   release();
+  await expect(note(page)).toContainText('1 of 3 lookups answered.');
+  await expect(announcement).toHaveText('Breach check started.');
+  finish();
   await expect(note(page).getByText('Breach check on', { exact: true })).toBeVisible();
+  await expect(announcement).toHaveText('Breach check finished. 0 passwords found in the breach list.');
 });
+
+for (const action of ['Locking and reopening', 'Signing out']) {
+  test(`${action} while a lookup is held discards its late progress and findings`, async ({ page }) => {
+    let release = () => {};
+    const held = new Promise<void>(resolve => {
+      release = resolve;
+    });
+    const hash = sha1(BREACHED);
+    await page.route(RANGE, async route => {
+      await held;
+      await route.fulfill({ status: 200, body: `${hash.slice(5)}:271\r\n${PADDING}` });
+    });
+    await unlock(page, { items: [ITEMS[0]], server: 'https://vault.example.org' });
+    await openCentre(page);
+    await nav(page)
+      .getByRole('button', { name: /^Found in a breach/ })
+      .click();
+    const request = page.waitForRequest(RANGE);
+    await centre(page).getByRole('button', { name: 'Start checking' }).click();
+    await request;
+    await expect(note(page)).toContainText('0 of 1 lookup answered.');
+
+    if (action === 'Signing out') {
+      await page.getByRole('button', { name: 'Settings', exact: true }).click();
+      await page.getByRole('button', { name: 'Sign out', exact: true }).click();
+      await page
+        .getByRole('dialog', { name: 'Sign out of this device?' })
+        .getByRole('button', { name: 'Sign out' })
+        .click();
+      await expect(page.getByRole('heading', { name: 'Sign in' })).toBeVisible();
+    } else {
+      await page.getByRole('button', { name: 'Lock', exact: true }).click();
+      await expect(note(page)).toHaveCount(0);
+      await page.getByRole('textbox', { name: 'Master password' }).fill(MASTER_PASSWORD);
+      await page.getByRole('button', { name: 'Unlock' }).click();
+      await openCentre(page);
+      await nav(page)
+        .getByRole('button', { name: /^Found in a breach/ })
+        .click();
+      await expect(note(page).getByRole('button', { name: 'Check now' })).toBeVisible();
+    }
+    await expect(page.getByText('Breach check started.')).toHaveCount(0);
+
+    const response = page.waitForResponse(RANGE);
+    release();
+    await (await response).finished();
+    await expect(note(page).getByText(/answered\./)).toHaveCount(0);
+    await expect(row(page, 'Shop Example')).toHaveCount(0);
+    await expect(page.getByText(/Breach check finished/)).toHaveCount(0);
+  });
+}
 
 test('the run announces the dismissed findings it leaves out of the list', async ({ page }) => {
   await rangeServer(page);

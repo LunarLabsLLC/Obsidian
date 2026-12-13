@@ -1,5 +1,6 @@
 import type { ItemSummary } from '../api';
-import { Icon, Tile } from '../kit/visual';
+import { Icon, Status, Tile } from '../kit/visual';
+import { type Finding, severity } from '../security/model';
 import { typeOf } from './model';
 
 export function ItemTile({ item, size = 28 }: { item: Pick<ItemSummary, 'kind' | 'title'>; size?: number }) {
@@ -15,12 +16,14 @@ export function Row({
   item,
   selected,
   active,
-  flash
+  flash,
+  finding
 }: {
   item: ItemSummary;
   selected: boolean;
   active: boolean;
   flash?: string;
+  finding?: Finding;
 }) {
   return (
     <div
@@ -39,6 +42,13 @@ export function Row({
         </span>
       </span>
       <span className="row__meta">
+        {finding && !item.trashed && (
+          <Status
+            kind={severity(finding.check)}
+            icon={`finding.${finding.check}`}
+            label={finding.check === 'breached' ? 'Breached' : finding.check === 'reused' ? 'Reused' : 'Weak'}
+          />
+        )}
         {item.favourite && (
           <span className="row__marker">
             <Icon name="action.favourite" size={14} filled />

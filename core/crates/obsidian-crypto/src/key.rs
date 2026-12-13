@@ -30,10 +30,11 @@ pub enum Purpose {
     Attachment,
     PendingAuth,
     ShareLink,
+    BreachCacheIdentity,
 }
 
 impl Purpose {
-    pub const ALL: [Self; 15] = [
+    pub const ALL: [Self; 16] = [
         Self::Item,
         Self::VaultManifest,
         Self::Backup,
@@ -49,6 +50,7 @@ impl Purpose {
         Self::Attachment,
         Self::PendingAuth,
         Self::ShareLink,
+        Self::BreachCacheIdentity,
     ];
 
     pub const fn label(self) -> &'static str {
@@ -68,11 +70,15 @@ impl Purpose {
             Self::Attachment => "obsidian/v1/attachment",
             Self::PendingAuth => "obsidian/v1/pending-auth",
             Self::ShareLink => "obsidian/v1/share-link",
+            Self::BreachCacheIdentity => "obsidian/v1/breach-cache-identity",
         }
     }
 
     pub const fn is_mac(self) -> bool {
-        matches!(self, Self::RestoredVault | Self::BackupAuth)
+        matches!(
+            self,
+            Self::RestoredVault | Self::BackupAuth | Self::BreachCacheIdentity
+        )
     }
 
     pub const fn is_encryption(self) -> bool {

@@ -18,8 +18,6 @@ use crate::transfer::import::PendingImport;
 pub struct Open {
     pub store: VaultStore,
     pub handles: Handles,
-    pub breach: Vec<(String, Vec<u8>)>,
-    pub answered: Vec<String>,
     generation: u64,
 }
 
@@ -28,8 +26,6 @@ impl Open {
         Self {
             store,
             handles: Handles::default(),
-            breach: Vec::new(),
-            answered: Vec::new(),
             generation: 0,
         }
     }
@@ -105,6 +101,8 @@ pub struct Session {
     pub secret_key_kept: AtomicBool,
     pub auto_lock_minutes: AtomicU32,
     open: Mutex<Option<Open>>,
+    breach_send: Mutex<()>,
+    weekly_breach: Mutex<()>,
     locks: AtomicU64,
     opened: AtomicU64,
     activity: Mutex<Instant>,
@@ -120,6 +118,8 @@ impl Session {
             keeping,
             secret_key_kept: AtomicBool::new(true),
             open: Mutex::new(None),
+            breach_send: Mutex::new(()),
+            weekly_breach: Mutex::new(()),
             locks: AtomicU64::new(0),
             opened: AtomicU64::new(u64::MAX),
             activity: Mutex::new(Instant::now()),

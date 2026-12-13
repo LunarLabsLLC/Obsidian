@@ -63,6 +63,14 @@ impl<K: Clone> BreachCheck<K> {
         self.ranges.keys().map(String::as_str)
     }
 
+    pub fn keys_for_prefix(&self, prefix: &str) -> impl Iterator<Item = &K> {
+        self.ranges
+            .get(prefix)
+            .into_iter()
+            .flatten()
+            .map(|entry| &entry.key)
+    }
+
     pub fn answer(&self, prefix: &str, body: &[u8]) -> Result<Vec<Breached<K>>, SecurityError> {
         let pending = self
             .ranges
@@ -82,6 +90,10 @@ impl<K: Clone> BreachCheck<K> {
             })
             .collect())
     }
+}
+
+pub fn validate_range(body: &[u8]) -> Result<(), SecurityError> {
+    parse_range(body).map(|_| ())
 }
 
 fn parse_range(body: &[u8]) -> Result<BTreeMap<String, u64>, SecurityError> {
