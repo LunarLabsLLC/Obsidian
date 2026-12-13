@@ -10,7 +10,7 @@ use crate::sync::server::Synced;
 use crate::transfer::import::Preview;
 use crate::vault::Session;
 use crate::vault::account::{KitView, Status};
-use crate::vault::items::{Code, Detail, ItemInput, Snapshot, Version};
+use crate::vault::items::{Code, Detail, ItemInput, SetupQr, Snapshot, Version};
 use crate::vault::security::{BreachPlan, BreachResult, CheckName, SecurityReport};
 
 fn file_dialog(app: &AppHandle) -> FileDialogBuilder<tauri::Wry> {
@@ -222,6 +222,11 @@ pub async fn copy_text(app: AppHandle, text: Zeroizing<String>) -> AppResult<u32
 #[tauri::command]
 pub async fn totp(app: AppHandle, handle: u32) -> AppResult<Code> {
     observe(app, move |_, session| session.totp(handle)).await
+}
+
+#[tauri::command]
+pub async fn otp_setup_qr(app: AppHandle, handle: u32) -> AppResult<SetupQr> {
+    run(app, move |_, session| session.otp_setup_qr(handle)).await
 }
 
 #[tauri::command]
