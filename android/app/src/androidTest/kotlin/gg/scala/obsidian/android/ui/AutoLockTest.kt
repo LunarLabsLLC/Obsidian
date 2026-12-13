@@ -1,7 +1,6 @@
 package gg.scala.obsidian.android.ui
 
 import androidx.compose.ui.test.hasSetTextAction
-import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -10,7 +9,6 @@ import androidx.compose.ui.test.performTextInput
 import androidx.lifecycle.Lifecycle
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
-import gg.scala.obsidian.android.ObsidianActivity
 import gg.scala.obsidian.android.vault.VaultSession
 import org.junit.BeforeClass
 import org.junit.Rule
@@ -21,7 +19,7 @@ import java.io.File
 @RunWith(AndroidJUnit4::class)
 class AutoLockTest {
     @get:Rule
-    val compose = createAndroidComposeRule<ObsidianActivity>()
+    val compose = obsidianComposeRule()
 
     @Test
     fun leavingTheForegroundLocksTheVaultThatWasOpen() {
@@ -29,8 +27,8 @@ class AutoLockTest {
         compose.onAllNodes(hasSetTextAction())[0].performTextInput(PASSWORD)
         compose.onAllNodes(hasSetTextAction())[1].performTextInput(PASSWORD)
         compose.onNodeWithText("Create vault").performScrollTo().performClick()
-        compose.waitUntil(WAIT) { shown("I saved it") }
-        compose.onNodeWithText("I saved it").performScrollTo().performClick()
+        compose.waitUntil(WAIT) { shown("I saved it, continue") }
+        compose.checkSavedRecoveryKey(compose.shownRecoveryKey())
         compose.waitUntil(WAIT) { shown("Search") }
 
         compose.activityRule.scenario.moveToState(Lifecycle.State.CREATED)

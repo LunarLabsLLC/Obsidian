@@ -3,13 +3,11 @@ package gg.scala.obsidian.android.ui
 import android.app.Activity
 import android.app.Application
 import android.os.Bundle
-import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.hasSetTextAction
-import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isToggleable
 import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
@@ -192,15 +190,15 @@ class UnlockFlowTest {
     }
 
     private fun fromTheTurnOnStep(step: (ActivityScenario<ObsidianActivity>) -> Unit) =
-        ActivityScenario.launch(ObsidianActivity::class.java).use { scenario ->
+        ActivityScenario.launch<ObsidianActivity>(obsidianActivityIntent()).use { scenario ->
             await("Create your vault")
             compose.onNode(isToggleable()).assertIsOff()
             compose.onAllNodes(hasSetTextAction())[0].performTextInput(PASSWORD)
             compose.onAllNodes(hasSetTextAction())[1].performTextInput(PASSWORD)
             compose.onNodeWithText("Create vault").performScrollTo().performClick()
-            await("I saved it")
-            recoveryKey = shownRecoveryKey()
-            compose.onNodeWithText("I saved it").performScrollTo().performClick()
+            await("I saved it, continue")
+            recoveryKey = compose.shownRecoveryKey()
+            compose.checkSavedRecoveryKey(recoveryKey)
             await("Search")
             compose.onNodeWithContentDescription("Settings").performClick()
             await("Unlock with screen lock")
@@ -209,12 +207,6 @@ class UnlockFlowTest {
             compose.onNode(hasSetTextAction()).performTextInput(PASSWORD)
             step(scenario)
         }
-
-    private fun shownRecoveryKey(): String = compose.onAllNodes(hasText("-", substring = true))
-        .fetchSemanticsNodes()
-        .map { node -> node.config[SemanticsProperties.Text].joinToString("") { it.text } }
-        .map { it.replace("\u200B", "") }
-        .single { it.matches(Regex("[0-9A-Z]{4}(-[0-9A-Z]{4}){13}")) }
 
     private fun await(text: String) = compose.waitUntil(WAIT) {
         compose.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty()
