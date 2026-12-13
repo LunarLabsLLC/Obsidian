@@ -314,10 +314,77 @@ test('item detail shows strength, opens the website, lists history and names the
   await page.keyboard.press('Escape');
 
   await detail.getByRole('button', { name: 'More actions' }).click();
+  await expect(page.getByRole('menuitem', { name: 'Show setup QR code…' })).toHaveCount(0);
   await expect(page.getByRole('menuitem', { name: /Copy email/ })).toBeVisible();
   await expect(page.getByRole('menuitem', { name: /Copy username/ })).toHaveCount(0);
   await page.getByRole('menuitem', { name: 'Open website' }).click();
   expect((await calls(page, 'open_website')).at(-1)?.args).toEqual({ handle: 1, field: null });
+});
+
+const setupQrFixture = { kind: 'login', title: 'Example OTP', otpAccount: 'demo@example.com', hotp: true, fields: [] };
+
+async function confirmSetupQr(page: Page) {
+  const more = page.getByRole('button', { name: 'More actions' });
+  await more.click();
+  const actions = page.getByRole('menuitem');
+  const labels = await actions.allTextContents();
+  expect(labels[labels.indexOf('History') + 1]).toBe('Show setup QR code…');
+  await actions.getByText('Show setup QR code…').click();
+  return page.getByRole('dialog', { name: 'Show setup QR code?' });
+}
+
+test('setup QR waits for confirmation, focuses Hide and expires on an absolute timer', async ({ page }) => {
+  await page.clock.install();
+  await start(page, { unlocked: true, items: [setupQrFixture] });
+  const confirm = await confirmSetupQr(page);
+  const more = page.getByRole('button', { name: 'More actions' });
+  await expect(confirm.getByRole('button', { name: 'Cancel' })).toBeFocused();
+  await expect(confirm.getByText(/device you trust/)).toBeVisible();
+  expect(await calls(page, 'otp_setup_qr')).toHaveLength(0);
+  await page.keyboard.press('Enter');
+  await expect(confirm).toHaveCount(0);
+  await expect(more).toBeFocused();
+  expect(await calls(page, 'otp_setup_qr')).toHaveLength(0);
+
+  await confirmSetupQr(page);
+  await confirm.getByRole('button', { name: 'Show QR code' }).click();
+  const shown = page.getByRole('dialog', { name: 'Setup QR code', exact: true });
+  const qr = shown.getByRole('img', { name: 'Authenticator setup QR code for Example OTP' });
+  await expect(qr).toBeVisible();
+  await expect(shown.getByRole('button', { name: 'Hide QR code' })).toBeFocused();
+  await expect(shown.getByText(/This setup uses a counter/)).toBeVisible();
+  expect((await calls(page, 'otp_setup_qr')).map(call => call.args)).toEqual([{ handle: 1 }]);
+  await page.clock.fastForward(50_000);
+  await expect(shown.getByRole('status')).toHaveText('Setup QR code hides in 10 seconds.');
+  await page.clock.fastForward(10_000);
+  await expect(qr).toHaveCount(0);
+  await expect(more).toBeFocused();
+});
+
+test('setup QR discards pending results after Escape, blur, visibility loss and lock', async ({ page }) => {
+  await page.clock.install();
+  await start(page, { unlocked: true, items: [setupQrFixture], slowQr: 1000 });
+  const confirm = page.getByRole('dialog', { name: 'Show setup QR code?' });
+  for (const clear of [
+    () => page.keyboard.press('Escape'),
+    () => page.evaluate(() => window.dispatchEvent(new Event('blur'))),
+    () =>
+      page.evaluate(() => {
+        Object.defineProperty(document, 'hidden', { configurable: true, value: true });
+        document.dispatchEvent(new Event('visibilitychange'));
+        Reflect.deleteProperty(document, 'hidden');
+      }),
+    () => page.keyboard.press('Control+Shift+l')
+  ]) {
+    await confirmSetupQr(page);
+    await confirm.getByRole('button', { name: 'Show QR code' }).click();
+    await expect(confirm.getByRole('button', { name: 'Preparing QR code…' })).toBeVisible();
+    await clear();
+    await page.clock.fastForward(1100);
+    await expect(page.getByRole('dialog', { name: /setup QR code/ })).toHaveCount(0);
+    await expect(page.locator('.setup-qr')).toHaveCount(0);
+  }
+  await expect(page.getByRole('button', { name: 'Unlock' })).toBeVisible();
 });
 
 test('sign-in refuses a short Account ID on step 1, then registers the device with the kit values', async ({
