@@ -1162,6 +1162,58 @@ export function Vault({
         <div ref={sidebarSplit} className="splitter splitter--sidebar" aria-label="Resize sidebar" />
         <section className="list-pane" aria-label="Item list" hidden={Boolean(page)}>
           <div>
+            <div className={rail ? 'vault-search vault-search--rail' : 'vault-search'}>
+              <div className="input-box vault-search__field">
+                <Icon name="action.search" size={20} />
+                <input
+                  ref={search}
+                  type="text"
+                  role="searchbox"
+                  aria-label={`Search ${label}`}
+                  placeholder={`Search ${scope.kind === 'all' ? 'all items' : label}`}
+                  autoComplete="off"
+                  spellCheck={false}
+                  value={query}
+                  onChange={event => setQuery(event.target.value)}
+                  onKeyDown={event => {
+                    if (event.key === 'ArrowDown') {
+                      event.preventDefault();
+                      listEl.current?.focus();
+                    } else if (event.key === 'Escape' && query) {
+                      event.preventDefault();
+                      setQuery('');
+                    }
+                  }}
+                />
+                <button
+                  type="button"
+                  className="icon-btn"
+                  aria-label="Clear search"
+                  hidden={!query}
+                  onClick={() => {
+                    setQuery('');
+                    search.current?.focus();
+                  }}
+                >
+                  <Icon name="action.close" size={18} />
+                </button>
+                <span className="kbd" aria-hidden="true" hidden={Boolean(query)}>
+                  /
+                </span>
+              </div>
+              <button
+                ref={newButton}
+                type="button"
+                className="btn vault-search__add"
+                aria-label="New item"
+                aria-haspopup="dialog"
+                aria-expanded="false"
+                aria-keyshortcuts="Control+N"
+                onClick={event => typePicker(event.currentTarget)}
+              >
+                <Icon name="action.add" size={24} />
+              </button>
+            </div>
             <div className="list-pane__head">
               <h1 className="grow cluster">
                 <button
@@ -1176,18 +1228,6 @@ export function Vault({
                   <Icon name="chevron.updown" size={14} />
                 </button>
               </h1>
-              <button
-                ref={newButton}
-                type="button"
-                className="btn btn--primary"
-                aria-haspopup="dialog"
-                aria-expanded="false"
-                aria-keyshortcuts="Control+N"
-                onClick={event => typePicker(event.currentTarget)}
-              >
-                <Icon name="action.add" />
-                New item
-              </button>
             </div>
             <div className="list-pane__tools">
               {notKept && (
@@ -1227,44 +1267,6 @@ export function Vault({
                   </button>
                 </div>
               )}
-              <div className="input-box">
-                <Icon name="action.search" />
-                <input
-                  ref={search}
-                  type="text"
-                  role="searchbox"
-                  aria-label={`Search ${label}`}
-                  placeholder={`Search ${scope.kind === 'all' ? 'all items' : label}`}
-                  autoComplete="off"
-                  spellCheck={false}
-                  value={query}
-                  onChange={event => setQuery(event.target.value)}
-                  onKeyDown={event => {
-                    if (event.key === 'ArrowDown') {
-                      event.preventDefault();
-                      listEl.current?.focus();
-                    } else if (event.key === 'Escape' && query) {
-                      event.preventDefault();
-                      setQuery('');
-                    }
-                  }}
-                />
-                <button
-                  type="button"
-                  className="icon-btn"
-                  aria-label="Clear search"
-                  hidden={!query}
-                  onClick={() => {
-                    setQuery('');
-                    search.current?.focus();
-                  }}
-                >
-                  <Icon name="action.close" size={14} />
-                </button>
-                <span className="kbd" aria-hidden="true" hidden={Boolean(query)}>
-                  {MOD}F
-                </span>
-              </div>
               <div className="list-pane__filters">
                 <button
                   type="button"

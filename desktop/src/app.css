@@ -48,3 +48,122 @@ body {
     visibility: visible;
   }
 }
+
+.vault-search {
+  --search-surface: var(--color-bg-inset);
+  --search-ink: var(--color-text-primary);
+  --search-muted: var(--color-text-secondary);
+  --search-key-ink: var(--color-bg-surface);
+  --search-hot: var(--color-accent-hover);
+  --search-hover-ink: var(--color-text-on-accent);
+  --search-focus: var(--color-border-focus);
+  display: flex;
+  align-items: center;
+  position: relative;
+  min-height: 88px;
+  margin-inline: 24px;
+}
+
+@supports (color: light-dark(white, black)) {
+  .vault-search:not([data-theme="high-contrast"] *) {
+    --search-surface: light-dark(#f6f5f8, #211b30);
+    --search-ink: light-dark(#17151d, #faf9fc);
+    --search-muted: light-dark(#63606e, #c1bbd1);
+    --search-key-ink: light-dark(#fff, #29233a);
+    --search-hot: light-dark(#5b24b0, #8b55eb);
+    --search-hover-ink: #fff;
+    --search-focus: light-dark(#6a30c4, #b38bff);
+  }
+}
+
+.vault-search--rail {
+  margin-inline: 16px;
+}
+
+.vault-search__field.input-box {
+  flex: 1;
+  min-width: 0;
+  height: 44px;
+  gap: 12px;
+  padding-inline: 12px 24px;
+  border: 0;
+  border-radius: 12px 0 0 12px;
+  background: var(--search-surface);
+  clip-path: polygon(0 0, 100% 0, calc(100% - 4px) 19%, calc(100% - 7px) 72%, calc(100% - 14px) 100%, 0 100%);
+}
+
+[data-theme="high-contrast"] .vault-search__field.input-box {
+  border: 1px solid var(--color-border-strong);
+}
+
+.vault-search__field.input-box:has(input:focus-visible) {
+  outline: none;
+}
+
+.vault-search:has(.vault-search__field input:focus-visible)::after {
+  content: "";
+  position: absolute;
+  inset: 20px -2px;
+  border-radius: 14px;
+  outline: 3px solid var(--search-focus);
+  pointer-events: none;
+}
+
+.vault-search__field.input-box > .icon,
+.vault-search__field.input-box input::placeholder {
+  color: var(--search-muted);
+}
+
+.vault-search__field.input-box > .icon {
+  margin: 0;
+}
+
+.vault-search__field input {
+  color: var(--search-ink);
+  font-size: 15px;
+}
+
+.vault-search__field .kbd {
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+}
+
+.vault-search__field .kbd[hidden] {
+  display: none;
+}
+
+.vault-search__add.btn {
+  position: relative;
+  isolation: isolate;
+  flex: 0 0 56px;
+  width: 56px;
+  height: 44px;
+  margin-inline-start: -12px;
+  padding: 0 0 0 8px;
+  border: 0;
+  border-radius: 0 12px 12px 0;
+  background: transparent;
+  color: var(--search-key-ink);
+}
+
+.vault-search__add::before {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  inset: 0;
+  border-radius: inherit;
+  background: var(--search-ink);
+  mask:
+    url(data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA0OCA0NCIgcHJlc2VydmVBc3BlY3RSYXRpbz0ibm9uZSI+PHBhdGggZD0iTTEyIDBINDhWNDRIMEMxMSAzMCAyIDE1IDEyIDBaIi8+PC9zdmc+Cg==)
+    center / 100% 100% no-repeat;
+}
+
+.vault-search__add:hover::before {
+  background: var(--search-hot);
+}
+
+.vault-search__add:hover {
+  color: var(--search-hover-ink);
+}
