@@ -1,7 +1,9 @@
 import { beforeEach, expect, test } from "bun:test";
+import { mockIndexedDb } from "./indexed-db.ts";
 
 const stored: Record<string, unknown> = {};
-const deleted: string[] = [];
+const FIXTURE_KEY = "synthetic-test-key";
+const { indexed, failWrites } = mockIndexedDb();
 Object.assign(globalThis, {
   chrome: {
     storage: {
@@ -10,7 +12,6 @@ Object.assign(globalThis, {
         set: async (items: Record<string, unknown>) => Object.assign(stored, items),
         remove: async (keys: string[]) => {
           for (const key of keys) {
-            deleted.push(key);
             delete stored[key];
           }
         },
@@ -23,28 +24,43 @@ const { readSecretKey, removeSecretKey, writeSecretKey } = await import("../../s
 
 beforeEach(() => {
   for (const key of Object.keys(stored)) delete stored[key];
-  deleted.length = 0;
+  indexed.clear();
+  failWrites(false);
 });
 
-test("the Secret Key is kept in extension local storage with the day it was kept", async () => {
+test("keeps the Secret Key and its retention time in extension IndexedDB", async () => {
   expect(await readSecretKey()).toBeNull();
-  await writeSecretKey("S1-7K3M-9QWX-R2TD-HV5B-C8NP-4YJF-6GZA-1ES0");
-  expect(stored.secretKey).toBe("S1-7K3M-9QWX-R2TD-HV5B-C8NP-4YJF-6GZA-1ES0");
+  await writeSecretKey(FIXTURE_KEY);
   const read = await readSecretKey();
-  expect(read?.key).toBe("S1-7K3M-9QWX-R2TD-HV5B-C8NP-4YJF-6GZA-1ES0");
+  expect(read?.key).toBe(FIXTURE_KEY);
   expect(typeof read?.kept).toBe("number");
+  expect(Object.keys(stored)).toEqual([]);
 });
 
-test("removing the key takes the day with it and leaves nothing behind", async () => {
-  await writeSecretKey("S1-7K3M-9QWX-R2TD-HV5B-C8NP-4YJF-6GZA-1ES0");
+test("migrates a legacy key and preserves its retention time", async () => {
+  Object.assign(stored, { secretKey: FIXTURE_KEY, secretKeyKept: 123 });
+  expect(await readSecretKey()).toEqual({ key: FIXTURE_KEY, kept: 123 });
+  expect(Object.keys(stored)).toEqual([]);
+});
+
+test("migration failure preserves the legacy key for retry", async () => {
+  Object.assign(stored, { secretKey: FIXTURE_KEY, secretKeyKept: 123 });
+  failWrites(true);
+  await expect(readSecretKey()).rejects.toThrow("fixture write failed");
+  expect(Object.keys(stored)).toEqual(["secretKey", "secretKeyKept"]);
+  failWrites(false);
+  expect(await readSecretKey()).toEqual({ key: FIXTURE_KEY, kept: 123 });
+});
+
+test("removing the key also prevents a stale legacy copy from returning", async () => {
+  await writeSecretKey(FIXTURE_KEY);
   await removeSecretKey();
-  expect(deleted).toEqual(["secretKey", "secretKeyKept"]);
+  stored.secretKey = FIXTURE_KEY;
   expect(await readSecretKey()).toBeNull();
+  expect(Object.keys(stored)).toEqual([]);
 });
 
-test("a stored value that is not a key reads as no key", async () => {
+test("a stored legacy value that is not a key reads as no key", async () => {
   stored.secretKey = 42;
-  expect(await readSecretKey()).toBeNull();
-  stored.secretKey = "";
   expect(await readSecretKey()).toBeNull();
 });

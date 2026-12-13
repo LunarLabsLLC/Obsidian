@@ -267,6 +267,25 @@ for (const name of browsers) {
       await popup.close();
     });
 
+    test("a lock cancels an unlock still reading the vault", async () => {
+      await lockNow();
+      const popup = await driver.extension("popup.html");
+      await popup.waitForSelector("#pw");
+      const result = await popup.evaluate<{ result: string; close: boolean }>(
+        `(async () => {
+          const first = chrome.runtime.sendMessage({kind: "popup:unlock", password: ${JSON.stringify(PASSWORD)}});
+          await chrome.runtime.sendMessage({kind: "popup:lock"});
+          return first;
+        })()`,
+      );
+      expect(result).toEqual({ result: "cancelled", close: false });
+      expect(await popup.evaluate("chrome.runtime.sendMessage({kind: 'popup:list', query: '', vault: null})")).toEqual({
+        locked: true,
+      });
+      await popup.close();
+      await unlock();
+    });
+
     test("nothing is filled on page load; the inline menu fills only after a click", async () => {
       const page = await driver.open(url("bank.example", "/login"));
       await sleep(1500);
@@ -303,13 +322,27 @@ for (const name of browsers) {
       await busy.close();
     });
 
-    test("a filled login is listed under Recently used", async () => {
+    test("filled and copied logins stay in Recently used across lock and unlock", async () => {
+      const before = await driver.extension("popup.html");
+      await before.waitForSelector("#g-Recently-used");
+      expect((await copyFrom(before, MAIL.title, "Copy password")).line).toBe("Password copied for 30 s");
+      expect((await copyFrom(before, BANK.title, "Copy one-time code")).line).toBe("Code copied for 30 s");
+      await copyFrom(before, TEAM[0].title, "Copy username");
+      await before.close();
+      await lockNow();
+      const locked = await driver.extension("popup.html");
+      await locked.waitForSelector("#pw");
+      expect(await locked.evaluate("chrome.runtime.sendMessage({ kind: 'popup:list', query: '', vault: null })")).toEqual({
+        locked: true,
+      });
+      await locked.close();
+      await unlock();
       const popup = await driver.extension("popup.html");
       await popup.waitForSelector("#g-Recently-used");
       const recent = await popup.evaluate<string[]>(
         "[...document.querySelectorAll('[aria-labelledby=g-Recently-used] .row__title')].map((el) => el.textContent)",
       );
-      expect(recent).toEqual([BANK.title]);
+      expect(recent).toEqual([BANK.title, MAIL.title]);
       const all = await popup.evaluate<string[]>(
         "[...document.querySelectorAll('[aria-labelledby=g-All-items] .row__title')].map((el) => el.textContent)",
       );
@@ -1248,7 +1281,7 @@ for (const name of browsers) {
       await page.close();
     });
 
-    test("never asking on a site stops its prompts, with Undo in the prompt and Ask again in Settings", async () => {
+    test("never asking on a site stops its prompts while locked, with Undo in the prompt and Ask again in Settings", async () => {
       const first = await submitLogin("bank-example.test", "quinn@bank-example.test", "e2e-Never-pw-7!");
       expect(await title(first.prompt)).toBe("Save this login?");
       await first.prompt.evaluate("document.querySelector('[aria-label=\"More options\"]').click()");
@@ -1278,6 +1311,7 @@ for (const name of browsers) {
       );
       await first.page.close();
 
+      await lockNow();
       const page = await driver.open(url("bank-example.test", "/login"));
       await page.typeInto("#u", "quinn@bank-example.test");
       await page.typeInto("#p", "e2e-Never-pw-7!");
@@ -1292,6 +1326,7 @@ for (const name of browsers) {
       ).toBe(false);
       await page.close();
 
+      await unlock();
       const settings = await driver.extension("settings.html");
       await settings.waitForSelector(".ext-sites li");
       expect(await settings.evaluate<string[]>("[...document.querySelectorAll('.ext-sites .ident')].map((el) => el.textContent)")).toEqual([
@@ -1321,6 +1356,53 @@ for (const name of browsers) {
       );
       await sleep(300);
       await again.close();
+    });
+
+    test("local preferences stay in trusted extension contexts when the browser supports it", async () => {
+      const pageUrl = url("bank.example", "/login");
+      const page = await driver.open(pageUrl);
+      const assertStorageBoundary = async () => {
+        const settings = await driver.extension("settings.html");
+        await settings.waitForSelector("#clear");
+        const result = await settings.evaluate<{ trusted: boolean; isolated: string } | "unsupported">(`
+          (async () => {
+            if (typeof chrome.storage.local.setAccessLevel !== "function") return "unsupported";
+            const key = "fixture-storage-access";
+            await chrome.storage.local.set({ [key]: true });
+            try {
+              const [tab] = await chrome.tabs.query({ url: ${JSON.stringify(pageUrl)} });
+              const [isolated] = await chrome.scripting.executeScript({
+                target: { tabId: tab.id },
+                func: async (key) => {
+                  try {
+                    await chrome.storage.local.get(key);
+                    return "allowed";
+                  } catch {
+                    return "denied";
+                  }
+                },
+                args: [key],
+              });
+              return { trusted: (await chrome.storage.local.get(key))[key], isolated: isolated.result };
+            } finally {
+              await chrome.storage.local.remove(key);
+            }
+          })()
+        `);
+        if (name === "chromium" || result !== "unsupported") {
+          expect(result).toEqual({ trusted: true, isolated: "denied" });
+        } else {
+          expect(await settings.evaluate("typeof chrome.storage.local.setAccessLevel")).toBe("undefined");
+        }
+        await settings.close();
+      };
+      await assertStorageBoundary();
+      if (driver.stopWorker) {
+        await driver.stopWorker();
+        await unlock(page);
+        await assertStorageBoundary();
+      }
+      await page.close();
     });
 
     test("settings lead to the browser's own offer to save passwords", async () => {

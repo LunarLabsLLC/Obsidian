@@ -653,6 +653,10 @@ function renderLocked(state: PopupState): void {
             : { result: "wrong-password" as const, close: false };
           submit.disabled = false;
           submit.removeAttribute("aria-busy");
+          if (result === "cancelled") {
+            input.value = "";
+            return show("list");
+          }
           if (result === "unlocked") {
             input.value = "";
             if (close) return window.close();
@@ -751,7 +755,7 @@ function fieldRow(detail: Detail, field: DetailField): HTMLElement {
               ? await ask<string>({ kind: "popup:reveal", vault: detail.vault, id: detail.id, field: field.name })
               : (field.value ?? "");
         await navigator.clipboard.writeText(text);
-        const clears = field.concealed ? await copied(detail) : "";
+        const clears = field.concealed ? await copied(field.name === "password" || field.type === "totp" ? detail : undefined) : "";
         confirmButton(copyButton, `${field.type === "totp" ? "Code" : label(field)} copied${clears}`);
       },
     },

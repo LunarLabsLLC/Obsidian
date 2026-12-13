@@ -115,12 +115,11 @@ async function frameTarget(tabId: number, origin: string): Promise<FrameProbe | 
 async function fillFromPopup(vaultId: string, id: string): Promise<boolean> {
   const tab = await activeTab();
   if (!tab?.id || !tab.url) return false;
-  const entry = vault.find(vaultId, id, tab.url);
-  if (!entry?.fills) return false;
   const origin = new URL(tab.url).origin;
   const target = await frameTarget(tab.id, origin);
-  vault.touch(vaultId, id);
-  return sendFill(tab.id, target?.frameId ?? 0, {
+  const entry = vault.isUnlocked() ? vault.find(vaultId, id, tab.url) : undefined;
+  if (!entry?.fills) return false;
+  const filled = sendFill(tab.id, target?.frameId ?? 0, {
     kind: "fill",
     origin,
     doc: target?.doc ?? null,
@@ -128,6 +127,7 @@ async function fillFromPopup(vaultId: string, id: string): Promise<boolean> {
     password: entry.hasPassword ? vault.reveal(vaultId, id, "password") : null,
     fromMenu: false,
   });
+  return vault.recordUse(vaultId, id, filled);
 }
 
 async function popupState(): Promise<PopupState> {
@@ -191,7 +191,9 @@ async function onPopup(request: PopupRequest): Promise<unknown> {
     case "popup:unlock": {
       const result = await vault.unlock(request.password);
       if (result !== "unlocked") return { result, close: false };
-      const waiting = prompts.afterUnlock((await activeTab())?.id);
+      const tab = await activeTab();
+      if (!vault.isUnlocked()) return { result: "cancelled", close: false };
+      const waiting = prompts.afterUnlock(tab?.id);
       notice = waiting ? { notice: waiting, undo: null } : null;
       return { result, close: popupForPrompt };
     }
@@ -232,9 +234,13 @@ async function onPopup(request: PopupRequest): Promise<unknown> {
       return vault.reveal(request.vault, request.id, request.field);
     case "popup:totp":
       return vault.totp(request.vault, request.id);
-    case "popup:copied":
-      if (typeof request.vault === "string" && typeof request.id === "string") vault.touch(request.vault, request.id);
-      return scheduleClipboardClear();
+    case "popup:copied": {
+      const [seconds] = await Promise.all([
+        scheduleClipboardClear(),
+        typeof request.vault === "string" && typeof request.id === "string" ? vault.recordUse(request.vault, request.id) : undefined,
+      ]);
+      return seconds;
+    }
     case "popup:fill":
       return fillFromPopup(request.vault, request.id);
     case "popup:exact":
@@ -353,8 +359,7 @@ async function onFrame(request: FrameRequest, sender: chrome.runtime.MessageSend
         const entry = vault.isUnlocked() ? vault.find(vaultId, id, session.url) : undefined;
         if (!entry?.fills) return false;
         menus.delete(request.token);
-        vault.touch(vaultId, id);
-        return sendFill(tabId, session.frameId, {
+        const filled = sendFill(tabId, session.frameId, {
           kind: "fill",
           origin: new URL(session.url).origin,
           doc: null,
@@ -362,6 +367,7 @@ async function onFrame(request: FrameRequest, sender: chrome.runtime.MessageSend
           password: entry.hasPassword ? vault.reveal(vaultId, id, "password") : null,
           fromMenu: true,
         });
+        return vault.recordUse(vaultId, id, filled);
       }
       case "menu:use":
         if (!session.newPassword || typeof request.password !== "string") return false;
@@ -544,4 +550,5 @@ chrome.runtime.onInstalled.addListener(async ({ reason }) => {
   if (reason === "install" && !(await vault.hasVault())) await chrome.tabs.create({ url: "setup.html" });
 });
 
+void chrome.storage.local.setAccessLevel?.({ accessLevel: "TRUSTED_CONTEXTS" }).catch(() => undefined);
 startLifecycle();

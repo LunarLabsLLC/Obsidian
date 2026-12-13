@@ -92,6 +92,44 @@ fn a_store_round_trips_through_a_byte_store_with_the_injected_clock() {
 }
 
 #[test]
+fn extension_recent_survives_reopen_without_editing_items() {
+    let storage = MemoryStore::default();
+    let time = clock(1_700_000_000_000);
+    let mut store = VaultStore::create_in(&storage, time.clone(), password()).unwrap();
+    let vault = store.personal_vault();
+    let first = store.add_item(vault, note("first")).unwrap();
+    let second = store.add_item(vault, note("second")).unwrap();
+    store
+        .edit_item(vault, first, RecordEdit::Item(note("edited")))
+        .unwrap();
+    let updated = store.item(vault, first).unwrap().updated();
+    assert!(store.extension_recent().is_empty());
+    time.0.store(1_800_000_000_000, Ordering::Relaxed);
+    store.record_extension_use(vault, first).unwrap();
+    store.record_extension_use(vault, second).unwrap();
+    store.record_extension_use(vault, first).unwrap();
+    store.persist(&storage).unwrap();
+    drop(store);
+
+    let mut store =
+        VaultStore::unlock_in(&storage, time.clone(), Unlock::Password(PASSWORD)).unwrap();
+    assert_eq!(store.extension_recent(), [(vault, first), (vault, second)]);
+    let record = store.item(vault, first).unwrap();
+    assert_eq!(record.updated(), updated);
+    assert_eq!(record.history().len(), 1);
+    assert_eq!(record.history()[0].item().unwrap().title(), "first");
+    store.trash_item(vault, first).unwrap();
+    assert_eq!(store.extension_recent(), [(vault, second)]);
+    store.delete_forever(vault, first).unwrap();
+    store.record_extension_use(vault, first).unwrap();
+    store.persist(&storage).unwrap();
+    drop(store);
+
+    let store = VaultStore::unlock_in(&storage, time, Unlock::Password(PASSWORD)).unwrap();
+    assert_eq!(store.extension_recent(), [(vault, second)]);
+}
+
+#[test]
 fn unpersisted_writes_are_not_in_the_byte_store() {
     let storage = MemoryStore::default();
     let mut store = VaultStore::create_in(&storage, clock(1), password()).unwrap();
