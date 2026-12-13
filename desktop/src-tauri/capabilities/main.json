@@ -24,6 +24,7 @@
     "allow-copy-field",
     "allow-copy-text",
     "allow-totp",
+    "allow-otp-setup-qr",
     "allow-save-item",
     "allow-trash-items",
     "allow-restore-item",
