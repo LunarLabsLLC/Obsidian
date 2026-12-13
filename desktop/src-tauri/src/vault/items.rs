@@ -488,13 +488,29 @@ impl Session {
                 .filter(|value| !value.is_empty())
                 .unwrap_or_else(|| title.to_owned());
             let mut stored = item.take_fields();
+            let reserved = input
+                .fields
+                .iter()
+                .map(|wanted| {
+                    wanted.previous_name.as_deref().and_then(|name| {
+                        stored
+                            .iter()
+                            .position(|field| field.name() == name)
+                            .map(|index| stored.remove(index))
+                    })
+                })
+                .collect::<Vec<_>>();
             let mut fields = Vec::new();
-            for wanted in &input.fields {
-                let source = wanted.previous_name.as_deref().unwrap_or(&wanted.name);
-                let field = stored
-                    .iter()
-                    .position(|field| field.name() == source)
-                    .map(|index| stored.remove(index));
+            for (wanted, reserved) in input.fields.iter().zip(reserved) {
+                let field = reserved.or_else(|| {
+                    if wanted.previous_name.is_some() {
+                        return None;
+                    }
+                    stored
+                        .iter()
+                        .position(|field| field.name() == wanted.name)
+                        .map(|index| stored.remove(index))
+                });
                 match &wanted.value {
                     Some(value) if value.trim().is_empty() => {}
                     Some(value) => {
@@ -755,6 +771,7 @@ pub mod tests {
                 title: "Example Bank".to_owned(),
                 fields: vec![
                     field("username", "text", Some("mara.demo@example.com")),
+                    field("backup-code", "hidden", Some("new-backup-value")),
                     renamed,
                 ],
                 opened: None,
@@ -764,7 +781,20 @@ pub mod tests {
             session.reveal(handle, "recovery-code").unwrap().as_str(),
             "ember-quartz-otter-meadow-41"
         );
-        assert!(session.reveal(handle, "backup-code").is_err());
+        assert_eq!(
+            session.reveal(handle, "backup-code").unwrap().as_str(),
+            "new-backup-value"
+        );
+        assert_eq!(
+            session
+                .detail(handle)
+                .unwrap()
+                .fields
+                .iter()
+                .map(|field| field.name.as_str())
+                .collect::<Vec<_>>(),
+            ["username", "backup-code", "recovery-code"]
+        );
     }
 
     #[test]

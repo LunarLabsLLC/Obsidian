@@ -106,3 +106,50 @@ test('the import review screen names the entries and columns that are left out',
   await expect(page.getByText('untitled entry (larger than an item can be)')).toBeVisible();
   await expect(page.getByText('1 column in this file is not imported: loyalty_points.')).toBeVisible();
 });
+
+test('custom fields move with the keyboard and menu and reopen in saved order', async ({ page }) => {
+  await page.addInitScript(installFakeBackend, {
+    password: MASTER_PASSWORD,
+    ...FAKE_KIT,
+    unlocked: true,
+    items: [
+      {
+        kind: 'login',
+        title: 'Example Bank',
+        fields: [
+          { name: 'branch', kind: 'text', value: 'Harbour Street' },
+          { name: 'region', kind: 'text', value: 'Coastal' }
+        ]
+      }
+    ]
+  });
+  await page.goto('/');
+  await page.getByText('Example Bank').first().click();
+  const edit = page.getByRole('button', { name: 'Edit', exact: true });
+  await edit.click();
+
+  const first = page.getByRole('button', { name: 'Reorder field 1 of 2' });
+  const second = page.getByRole('button', { name: 'Reorder field 2 of 2' });
+  const labels = page.getByRole('textbox', { name: 'Label', exact: true });
+  await first.press('ArrowUp');
+  await expect(labels.first()).toHaveValue('branch');
+  await first.press('ArrowDown');
+  await expect(labels.last()).toHaveValue('branch');
+  await expect(second).toBeFocused();
+  await expect(page.getByRole('status').filter({ hasText: 'Field moved to position 2 of 2.' })).toBeAttached();
+
+  await second.press('Enter');
+  await expect(second).toHaveAttribute('aria-expanded', 'true');
+  await expect(page.getByRole('menuitem', { name: 'Move down' })).toBeDisabled();
+  await page.keyboard.press('Escape');
+  await expect(second).toBeFocused();
+  await second.click();
+  await page.getByRole('menuitem', { name: 'Move up' }).click();
+  await expect(first).toBeFocused();
+  await first.press('ArrowDown');
+
+  await page.getByRole('button', { name: 'Save' }).click();
+  await edit.click();
+  await expect(labels.first()).toHaveValue('region');
+  await expect(labels.last()).toHaveValue('branch');
+});
