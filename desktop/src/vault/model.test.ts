@@ -128,6 +128,7 @@ describe('saving an edit form', () => {
       updated: 0,
       trashed: false,
       versions: 1,
+      otpAccount: null,
       fields: [
         { name: 'username', kind: 'text', concealed: false, value: 'mara@example.com', section: null, strength: null },
         { name: 'password', kind: 'hidden', concealed: true, value: null, section: null, strength: 4 }

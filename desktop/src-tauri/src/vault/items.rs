@@ -1,6 +1,7 @@
 use obsidian_model::{Field, FieldKind, Item, ItemKind};
 use obsidian_otp::{Algorithm, Digits, OtpKind, OtpUri, Period, Secret};
 use obsidian_vault::{ItemId, Record, RecordEdit, VaultId, VaultKind};
+use qrcode::{Color, EcLevel, QrCode, types::QrError};
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
@@ -58,6 +59,7 @@ pub struct Detail {
     pub summary: ItemSummary,
     pub fields: Vec<FieldView>,
     pub versions: usize,
+    pub otp_account: Option<String>,
 }
 
 #[derive(Serialize, Debug, PartialEq, Eq)]
@@ -83,6 +85,13 @@ pub struct Code {
     pub code: String,
     pub remaining: u32,
     pub period: u32,
+}
+
+#[derive(Serialize)]
+pub struct SetupQr {
+    pub width: usize,
+    pub modules: Zeroizing<Vec<bool>>,
+    pub hotp: bool,
 }
 
 #[derive(Deserialize)]
@@ -348,6 +357,12 @@ impl Session {
                 summary: summary(&mut open.handles, vault, id, record),
                 fields,
                 versions: record.history().len() + 1,
+                otp_account: record
+                    .trashed()
+                    .is_none()
+                    .then(|| record.otp())
+                    .flatten()
+                    .map(|otp| otp.account().to_owned()),
             })
         })
     }
@@ -443,6 +458,38 @@ impl Session {
                 .otp()
                 .ok_or_else(|| AppError::Invalid("no one-time code".to_owned()))?;
             code_at(&otp, unix_now())
+        })
+    }
+
+    pub fn otp_setup_qr(&self, handle: u32) -> AppResult<SetupQr> {
+        self.with(|open| {
+            let (vault, id) = open.resolve(handle)?;
+            let record = open.store.item(vault, id)?;
+            if record.trashed().is_some() {
+                return Err(AppError::Invalid("this item is in the trash".to_owned()));
+            }
+            let otp = record
+                .otp()
+                .ok_or_else(|| AppError::Invalid("no one-time code".to_owned()))?;
+            let uri = otp.to_uri();
+            let qr = QrCode::with_error_correction_level(uri.as_bytes(), EcLevel::M)
+                .or_else(|error| match error {
+                    QrError::DataTooLong => {
+                        QrCode::with_error_correction_level(uri.as_bytes(), EcLevel::L)
+                    }
+                    other => Err(other),
+                })
+                .map_err(|_| AppError::Invalid("could not encode setup QR code".to_owned()))?;
+            Ok(SetupQr {
+                width: qr.width(),
+                modules: Zeroizing::new(
+                    qr.into_colors()
+                        .into_iter()
+                        .map(|color| color == Color::Dark)
+                        .collect(),
+                ),
+                hotp: matches!(otp.kind(), OtpKind::Hotp { .. }),
+            })
         })
     }
 
@@ -703,6 +750,136 @@ pub mod tests {
         assert_eq!(session.detail(handle).err(), Some(AppError::Locked));
         assert_eq!(
             session.reveal(handle, "password").err(),
+            Some(AppError::Locked)
+        );
+    }
+
+    #[test]
+    fn setup_qr_accepts_the_maximum_serialized_otp_configuration() {
+        use obsidian_otp::{Algorithm, Digits, MAX_TEXT_LEN, OtpKind, OtpUri, Secret};
+        use qrcode::{Color, EcLevel, QrCode, types::QrError};
+
+        let scratch = unlocked("setup-qr-large");
+        let session = &scratch.session;
+        let label = "é".repeat(MAX_TEXT_LEN / 2);
+        let uri = OtpUri::new(
+            OtpKind::Hotp { counter: u64::MAX },
+            Secret::from_bytes(vec![8; Secret::MAX_LEN]).unwrap(),
+            Algorithm::Sha512,
+            Digits::new(Digits::MAX).unwrap(),
+            Some(label.clone()),
+            label,
+        )
+        .unwrap()
+        .to_uri();
+        let handle = session
+            .save_item(&ItemInput {
+                handle: None,
+                vault: session.snapshot().unwrap().vaults.remove(0).id,
+                kind: "login".to_owned(),
+                title: "Example".to_owned(),
+                fields: vec![field("authenticator", "totp", Some(&uri))],
+                opened: None,
+            })
+            .unwrap();
+
+        assert!(matches!(
+            QrCode::with_error_correction_level(uri.as_bytes(), EcLevel::M),
+            Err(QrError::DataTooLong)
+        ));
+        let expected = QrCode::with_error_correction_level(uri.as_bytes(), EcLevel::L).unwrap();
+        let qr = session.otp_setup_qr(handle).unwrap();
+        assert_eq!(qr.width, expected.width());
+        assert!(
+            qr.modules.iter().copied().eq(expected
+                .into_colors()
+                .into_iter()
+                .map(|color| color == Color::Dark))
+        );
+    }
+
+    #[test]
+    fn setup_qr_preserves_otp_configuration_and_checks_item_access() {
+        let scratch = unlocked("setup-qr");
+        let session = &scratch.session;
+        let vault = session.snapshot().unwrap().vaults.remove(0).id;
+        let mut last_handle = 0;
+        for (uri, hotp) in [
+            ("otpauth://totp/Example:demo?secret=JBSWY3DPEHPK3PXP", false),
+            (
+                "otpauth://totp/Example:demo?secret=JBSWY3DPEHPK3PXP&algorithm=SHA256&digits=8&period=60",
+                false,
+            ),
+            (
+                "otpauth://hotp/Example:demo?secret=JBSWY3DPEHPK3PXP&counter=42",
+                true,
+            ),
+        ] {
+            let handle = session
+                .save_item(&ItemInput {
+                    handle: None,
+                    vault: vault.clone(),
+                    kind: "login".to_owned(),
+                    title: "Example".to_owned(),
+                    fields: vec![field("authenticator", "totp", Some(uri))],
+                    opened: None,
+                })
+                .unwrap();
+            last_handle = handle;
+            assert_eq!(
+                session.detail(handle).unwrap().otp_account.as_deref(),
+                Some("demo")
+            );
+            let expected = obsidian_otp::OtpUri::parse(uri).unwrap().to_uri();
+            let expected = qrcode::QrCode::with_error_correction_level(
+                expected.as_bytes(),
+                qrcode::EcLevel::M,
+            )
+            .unwrap();
+            for _ in 0..2 {
+                let qr = session.otp_setup_qr(handle).unwrap();
+                assert_eq!(qr.hotp, hotp);
+                assert_eq!(qr.width, expected.width());
+                assert!(
+                    qr.modules.iter().copied().eq(expected
+                        .to_colors()
+                        .into_iter()
+                        .map(|color| color == qrcode::Color::Dark))
+                );
+                let output = serde_json::to_string(&qr).unwrap();
+                assert!(!output.contains("otpauth"));
+                assert!(!output.contains("JBSWY3DPEHPK3PXP"));
+            }
+            assert_eq!(session.detail(handle).unwrap().versions, 1);
+        }
+        let mut missing = ItemInput {
+            handle: None,
+            vault,
+            kind: "login".to_owned(),
+            title: "No setup key".to_owned(),
+            fields: vec![field("authenticator", "totp", Some("invalid"))],
+            opened: None,
+        };
+        assert!(matches!(
+            session.save_item(&missing),
+            Err(AppError::Invalid(_))
+        ));
+        missing.fields.clear();
+        let missing = session.save_item(&missing).unwrap();
+        assert_eq!(session.detail(missing).unwrap().otp_account, None);
+        assert!(matches!(
+            session.otp_setup_qr(missing),
+            Err(AppError::Invalid(_))
+        ));
+        session.trash_items(&[last_handle]).unwrap();
+        assert_eq!(session.detail(last_handle).unwrap().otp_account, None);
+        assert!(matches!(
+            session.otp_setup_qr(last_handle),
+            Err(AppError::Invalid(_))
+        ));
+        assert!(session.lock());
+        assert_eq!(
+            session.otp_setup_qr(last_handle).err(),
             Some(AppError::Locked)
         );
     }
