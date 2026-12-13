@@ -27,7 +27,14 @@ export interface FakeOptions {
   breachPolicyUnreadable?: boolean;
   breachLeadsHere?: boolean;
   slowPlan?: number;
-  items?: { kind: string; title: string; fields: { name: string; kind: string; value: string }[] }[];
+  slowQr?: number;
+  items?: {
+    kind: string;
+    title: string;
+    fields: { name: string; kind: string; value: string }[];
+    otpAccount?: string;
+    hotp?: boolean;
+  }[];
 }
 
 export function installFakeBackend(options: FakeOptions) {
@@ -48,6 +55,8 @@ export function installFakeBackend(options: FakeOptions) {
     created: number;
     updated: number;
     versions: number;
+    otpAccount?: string;
+    hotp?: boolean;
   };
   type Fail = { code: string; message?: string };
 
@@ -351,6 +360,7 @@ export function installFakeBackend(options: FakeOptions) {
       return {
         ...summary(item),
         versions: item.versions,
+        otpAccount: item.trashed ? null : (item.otpAccount ?? null),
         fields: item.fields.map(field => ({
           name: field.name,
           kind: field.kind,
@@ -450,6 +460,17 @@ export function installFakeBackend(options: FakeOptions) {
     copy_field: () => 30,
     copy_text: () => 30,
     totp: () => ({ code: '123456', remaining: 20, period: 30 }),
+    otp_setup_qr: async args => {
+      const item = find(args.handle);
+      if (!unlocked) return fail('locked');
+      if (item?.otpAccount === undefined || item.trashed) return fail('invalid');
+      if (options.slowQr) await new Promise(resolve => setTimeout(resolve, options.slowQr));
+      return {
+        width: 21,
+        modules: Array.from({ length: 441 }, (_, index) => index % 3 === 0),
+        hotp: Boolean(item.hotp)
+      };
+    },
     generate: () => ({ value: 'Tidal-Gravel-Orbit-52', score: 4 }),
     strength: args => {
       const length = String(args.password ?? '').length;
