@@ -3470,6 +3470,7 @@ dependencies = [
  "rustix",
  "serde",
  "serde_bytes",
+ "serde_json",
  "sqlx",
  "thiserror",
  "tokio",
