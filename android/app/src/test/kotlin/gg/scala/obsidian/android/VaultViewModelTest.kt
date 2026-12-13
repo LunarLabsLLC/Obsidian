@@ -546,6 +546,33 @@ class VaultViewModelTest {
     }
 
     @Test
+    fun anItemOpenedDuringEditingDoesNotReplaceThePreviousDetail() = runTest(dispatcher) {
+        val model = model(FakeVault(created = true))
+        model.start()
+        advanceUntilIdle()
+        model.unlockWithPassword()
+        advanceUntilIdle()
+        for (title in listOf("Fastmail", "Git Forge")) {
+            model.newLogin()
+            model.draft { it.copy(title = title) }
+            model.saveDraft()
+            advanceUntilIdle()
+        }
+
+        val other = model.ui.value.items.first { it.title == "Fastmail" }
+        model.open(other)
+        model.editDetail()
+        model.draft { it.copy(title = "Renamed Git Forge") }
+        advanceUntilIdle()
+
+        assertEquals(Route.EDIT, model.ui.value.route)
+        assertEquals("Renamed Git Forge", model.ui.value.draft?.title)
+        assertTrue(model.ui.value.draftDirty)
+        model.cancelDraft()
+        assertEquals("Git Forge", model.ui.value.detail?.summary?.title)
+    }
+
+    @Test
     fun deviceUnlockStaysOffUntilItIsChosen() = runTest(dispatcher) {
         val vault = FakeVault()
         val model = model(vault, biometrics = true)
@@ -875,6 +902,129 @@ class VaultViewModelTest {
         model.turnOffDeviceUnlock()
         advanceUntilIdle()
         assertStaysLocked(vault, model)
+    }
+
+    @Test
+    fun generatorKeepsItsResultAcrossTabsAndCopiesOnlyTheCurrentBytes() = runTest(dispatcher) {
+        val first = "abcdefghijklmnopqrst".toByteArray()
+        val second = "abcdefgh".toByteArray()
+        val vault = FakeVault(created = true)
+        vault.generatePassword = { length -> if (length == 20) first else second }
+        val model = unlocked(vault)
+
+        model.search("mail")
+        advanceUntilIdle()
+        model.openGenerator(false)
+        runCurrent()
+        assertEquals(GeneratorOptions(), model.ui.value.generator?.options)
+        assertNull(model.ui.value.generator?.revealed)
+        model.toggleGeneratedReveal()
+        assertEquals("abcdefghijklmnopqrst", model.ui.value.generator?.revealed)
+        model.openSettings()
+        advanceUntilIdle()
+        model.openGenerator(false)
+        assertNull(model.ui.value.generator?.revealed)
+        model.copyGenerated()
+        assertEquals(listOf("Password" to "abcdefghijklmnopqrst"), copied)
+        assertTrue(model.ui.value.generator?.copied == true)
+        advanceUntilIdle()
+        assertTrue(model.ui.value.generator?.copied == false)
+
+        model.regenerate { it.copy(length = 8) }
+        model.copyGenerated()
+        assertEquals(1, copied.size)
+        runCurrent()
+        assertTrue(first.all { it == 0.toByte() })
+        model.copyGenerated()
+        assertEquals("Password" to "abcdefgh", copied.last())
+        model.closeGenerator()
+        assertEquals("mail", model.ui.value.query)
+        model.leftForeground()
+        assertTrue(second.all { it == 0.toByte() })
+        assertNull(model.ui.value.generator)
+        assertEquals(Route.UNLOCK, model.ui.value.route)
+    }
+
+    @Test
+    fun editorGenerationChangesOnlyTheDraftAndOnlyOnUse() = runTest(dispatcher) {
+        val vault = FakeVault(created = true)
+        val model = unlocked(vault)
+        model.newLogin()
+        val original = model.ui.value.draft
+
+        model.openGenerator(true)
+        runCurrent()
+        model.closeGenerator()
+        assertEquals(original, model.ui.value.draft)
+        assertTrue(!model.ui.value.draftDirty)
+
+        model.openGenerator(true)
+        runCurrent()
+        model.useGenerated()
+        assertEquals("a".repeat(20), model.ui.value.draft?.password)
+        assertTrue(model.ui.value.draftDirty)
+        assertTrue(model.ui.value.draft?.revealPassword == false)
+        assertNull(model.ui.value.generator)
+        assertTrue(vault.items(null).isEmpty())
+    }
+
+    @Test
+    fun replacementDismissalAndLockWipeLateGeneratorResults() = runTest(dispatcher) {
+        val vault = FakeVault(created = true)
+        val model = unlocked(vault)
+        val replaced = ByteArray(20) { 65 }
+        val dismissed = ByteArray(20) { 66 }
+        val locked = ByteArray(20) { 67 }
+        vault.generatePassword = { length ->
+            if (length == 20) {
+                model.regenerate { it.copy(length = 8) }
+                replaced
+            } else {
+                ByteArray(8) { 97 }
+            }
+        }
+        model.openGenerator(false)
+        runCurrent()
+        assertTrue(replaced.all { it == 0.toByte() })
+        model.toggleGeneratedReveal()
+        assertEquals("aaaaaaaa", model.ui.value.generator?.revealed)
+
+        model.closeGenerator()
+        model.newLogin()
+        vault.generatePassword = {
+            model.closeGenerator()
+            dismissed
+        }
+        model.openGenerator(true)
+        runCurrent()
+        assertTrue(dismissed.all { it == 0.toByte() })
+        assertNull(model.ui.value.generator)
+        assertEquals("", model.ui.value.draft?.password)
+
+        vault.generatePassword = {
+            model.leftForeground()
+            locked
+        }
+        model.openGenerator(true)
+        runCurrent()
+        assertTrue(locked.all { it == 0.toByte() })
+        assertNull(model.ui.value.generator)
+        assertNull(model.ui.value.draft)
+        model.password(PASSWORD)
+        model.unlockWithPassword()
+        advanceUntilIdle()
+        assertEquals(Route.LIST, model.ui.value.route)
+        assertNull(model.ui.value.generator)
+    }
+
+    private fun TestScope.unlocked(vault: FakeVault): VaultViewModel {
+        val model = model(vault)
+        model.start()
+        advanceUntilIdle()
+        model.password(PASSWORD)
+        model.unlockWithPassword()
+        advanceUntilIdle()
+        return model
     }
 
     private fun TestScope.onTheDeviceUnlockStep(vault: FakeVault): VaultViewModel {

@@ -1006,6 +1006,30 @@ pub fn inspect_backup(file: Vec<u8>) -> Result<BackupInfo, ObsidianError> {
 }
 
 #[uniffi::export]
+pub fn generate_password(
+    length: u32,
+    uppercase: bool,
+    digits: bool,
+    symbols: bool,
+) -> Result<SecretBytes, ObsidianError> {
+    if !(8..=64).contains(&length) {
+        return Err(ObsidianError::InvalidInput);
+    }
+    let options = obsidian_generator::PasswordOptions {
+        length: length as usize,
+        uppercase,
+        digits,
+        symbols,
+        ..Default::default()
+    };
+    let password = obsidian_generator::password(&options).map_err(|error| match error {
+        obsidian_generator::GeneratorError::Crypto(error) => error.into(),
+        _ => ObsidianError::InvalidInput,
+    })?;
+    Ok(SecretBytes::from(password.as_bytes().to_vec()))
+}
+
+#[uniffi::export]
 pub fn password_strength(password: SecretBytes) -> PasswordStrength {
     match obsidian_vault::password_strength(password.bytes()) {
         obsidian_vault::PasswordStrength::Weak => PasswordStrength::Weak,

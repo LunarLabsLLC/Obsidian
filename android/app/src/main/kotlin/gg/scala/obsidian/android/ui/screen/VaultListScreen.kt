@@ -7,6 +7,8 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
@@ -37,14 +39,15 @@ fun VaultListScreen(
     onSearch: (String) -> Unit,
     onOpen: (ItemSummary) -> Unit,
     onNewLogin: () -> Unit,
-    onSettings: () -> Unit,
+    onSettings: (() -> Unit)?,
     onLock: () -> Unit,
     onDismissDeviceUnlockOff: () -> Unit,
     modifier: Modifier = Modifier,
+    listState: LazyListState = rememberLazyListState(),
 ) = Column(modifier = modifier.fillMaxSize().background(colors.bgSurface)) {
     TopBar(title = "All items") {
         GlyphButton(R.drawable.ic_action_add, "New login", onNewLogin)
-        GlyphButton(R.drawable.ic_action_settings, "Settings", onSettings)
+        if (onSettings != null) GlyphButton(R.drawable.ic_action_settings, "Settings", onSettings)
         GlyphButton(R.drawable.ic_action_lock, "Lock", onLock)
     }
     state.deviceUnlockOff?.let {
@@ -64,10 +67,12 @@ fun VaultListScreen(
             bottom = Space.small,
         ),
         label = "Search",
+        readOnly = state.draftSaving,
         placeholder = "Search",
         imeAction = ImeAction.Search,
         leading = { Glyph(R.drawable.ic_action_search, null, tint = colors.textTertiary) },
     )
+    val selectedItem = if (state.draft != null) state.draft.itemId else state.detail?.summary?.itemId
     if (state.items.isEmpty()) {
         if (state.query.isNotBlank()) {
             EmptyState(title = "No items match \"${state.query}\".") {
@@ -83,7 +88,7 @@ fun VaultListScreen(
         }
         return@Column
     }
-    LazyColumn(modifier = Modifier.fillMaxWidth()) {
+    LazyColumn(modifier = Modifier.fillMaxWidth(), state = listState) {
         val grouped = state.items.groupBy { recencyOf(it.updatedUnixSeconds, now, zone) }
         for (recency in grouped.keys.sortedBy { it.ordinal }) {
             val members = grouped.getValue(recency)
@@ -94,7 +99,7 @@ fun VaultListScreen(
                 ItemRow(
                     title = summary.title,
                     subtitle = summary.subtitle,
-                    selected = state.detail?.summary?.itemId == summary.itemId,
+                    selected = selectedItem == summary.itemId,
                     onClick = { onOpen(summary) },
                 )
             }

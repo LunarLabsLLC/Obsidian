@@ -3300,6 +3300,7 @@ version = "0.0.0"
 dependencies = [
  "data-encoding",
  "obsidian-crypto",
+ "obsidian-generator",
  "obsidian-import",
  "obsidian-model",
  "obsidian-otp",

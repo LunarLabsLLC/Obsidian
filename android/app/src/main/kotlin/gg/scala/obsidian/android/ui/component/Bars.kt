@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -38,40 +39,47 @@ fun TopBar(
     modifier: Modifier = Modifier,
     back: String? = null,
     onBack: (() -> Unit)? = null,
+    titleBelowActions: Boolean = false,
     actions: @Composable () -> Unit = {},
-) = Row(
-    modifier = modifier
-        .fillMaxWidth()
-        .heightIn(min = Sizes.bar)
-        .padding(horizontal = Space.tiny),
-    horizontalArrangement = Arrangement.spacedBy(Space.tiny),
-    verticalAlignment = Alignment.CenterVertically,
-) {
-    if (back != null && onBack != null) {
-        Row(
-            modifier = Modifier
-                .heightIn(min = Sizes.touchTarget)
-                .clip(RoundedCornerShape(Radius.medium))
-                .clickable(onClickLabel = back, role = Role.Button) { onBack() }
-                .padding(start = Space.tiny, end = Space.snug),
-            horizontalArrangement = Arrangement.spacedBy(Space.hair),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Glyph(R.drawable.ic_chevron_left, null, size = Sizes.iconLarge)
-            Label(back, style = text.bodyLarge, maxLines = 1)
+) = Column(modifier.fillMaxWidth().padding(horizontal = Space.tiny)) {
+    Row(
+        modifier = Modifier.fillMaxWidth().heightIn(min = Sizes.bar),
+        horizontalArrangement = Arrangement.spacedBy(Space.tiny),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (back != null && onBack != null) {
+            Row(
+                modifier = Modifier
+                    .heightIn(min = Sizes.touchTarget)
+                    .clip(RoundedCornerShape(Radius.medium))
+                    .clickable(onClickLabel = back, role = Role.Button) { onBack() }
+                    .padding(start = Space.tiny, end = Space.snug),
+                horizontalArrangement = Arrangement.spacedBy(Space.hair),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Glyph(R.drawable.ic_chevron_left, null, size = Sizes.iconLarge)
+                Label(back, style = text.bodyLarge, maxLines = 1)
+            }
         }
+        if (title.isEmpty() || titleBelowActions) {
+            Spacer(modifier = Modifier.weight(1f))
+        } else {
+            Heading(
+                value = title,
+                modifier = Modifier.weight(1f).padding(horizontal = Space.snug),
+                style = text.heading,
+                maxLines = 1,
+            )
+        }
+        actions()
     }
-    if (title.isEmpty()) {
-        Spacer(modifier = Modifier.weight(1f))
-    } else {
+    if (titleBelowActions && title.isNotEmpty()) {
         Heading(
             value = title,
-            modifier = Modifier.weight(1f).padding(horizontal = Space.snug),
+            modifier = Modifier.padding(horizontal = Space.snug),
             style = text.heading,
-            maxLines = 1,
         )
     }
-    actions()
 }
 
 @Composable
@@ -152,10 +160,12 @@ fun Toast(message: String?, modifier: Modifier = Modifier) {
         modifier = modifier
             .fillMaxWidth()
             .padding(horizontal = Space.medium, vertical = Space.small),
+        contentAlignment = Alignment.Center,
     ) {
         Label(
             value = message,
             modifier = Modifier
+                .widthIn(max = Sizes.keyPane)
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(Radius.medium))
                 .background(colors.bgOverlay)
