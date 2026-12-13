@@ -19,6 +19,7 @@ const COMMANDS: &[&str] = &[
     "copy_field",
     "copy_text",
     "totp",
+    "otp_setup_qr",
     "save_item",
     "trash_items",
     "restore_item",
