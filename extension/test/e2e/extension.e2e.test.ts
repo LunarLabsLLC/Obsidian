@@ -1472,6 +1472,8 @@ for (const name of browsers) {
       await popup.waitForSelector(".popup-row", 20000);
       expect(await popup.evaluate<string>("document.body.innerText")).not.toContain("carol@bank-example.test");
       await popup.close();
+      await fresh.page.front();
+      await promptSettled();
       await fresh.prompt.click("button[type=submit]");
       expect(
         await until(
