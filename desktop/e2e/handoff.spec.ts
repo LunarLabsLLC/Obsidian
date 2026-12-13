@@ -204,6 +204,18 @@ for (const [system, userAgent, sentence] of [
         sentence
       );
     });
+
+    test(`settings on ${system} describe a file-backed Secret Key`, async ({ page }) => {
+      await start(page, { unlocked: true, protection: 'file' });
+      await page.getByRole('button', { name: 'Settings', exact: true }).click();
+      const row = page.locator('.setting', { has: page.getByText('Secret Key', { exact: true }) });
+      await expect(row.locator('.setting__desc')).toHaveText(
+        system === 'Windows'
+          ? 'The Secret Key is kept in a file in your Windows profile. On this device your vault is protected by your master password only.'
+          : 'The Secret Key is kept in a file on this device. Your vault is protected by your master password only.'
+      );
+      await expect(row.getByText('Password only', { exact: true })).toBeVisible();
+    });
   });
 }
 

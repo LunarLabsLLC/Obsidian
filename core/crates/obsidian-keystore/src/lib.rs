@@ -93,9 +93,12 @@ impl SecretKeyStore {
     }
 
     pub fn load(&self) -> Option<(Zeroizing<String>, Location)> {
-        match std::fs::read_to_string(&self.file) {
+        #[cfg(windows)]
+        let legacy = windows::legacy_file::read(&self.file);
+        #[cfg(not(windows))]
+        let legacy = std::fs::read_to_string(&self.file).map(Zeroizing::new);
+        match legacy {
             Ok(text) => {
-                let text = Zeroizing::new(text);
                 let location = self.migrate(text.trim());
                 Some((text, location))
             }
@@ -107,8 +110,13 @@ impl SecretKeyStore {
     }
 
     pub fn save(&self, text: &str) -> std::io::Result<()> {
-        if self.copy_to_keystore(text).is_some() {
-            return remove(&self.file);
+        self.save_with_location(text).map(|_| ())
+    }
+
+    pub fn save_with_location(&self, text: &str) -> std::io::Result<Location> {
+        if let Some(location) = self.copy_to_keystore(text) {
+            remove(&self.file)?;
+            return Ok(location);
         }
         if self
             .keystore
@@ -119,7 +127,8 @@ impl SecretKeyStore {
                 "the keystore could not seal the Secret Key, so it was not saved",
             ));
         }
-        write_private(&self.file, &[text.as_bytes(), b"\n"])
+        write_private(&self.file, &[text.as_bytes(), b"\n"])?;
+        Ok(Location::File)
     }
 
     pub fn forget(&self) -> std::io::Result<()> {
@@ -374,6 +383,8 @@ mod tests {
         let store = scratch.store(&fake);
         fake.refuse_put.set(true);
         assert_eq!(loaded(&store), (KEY.to_owned(), Location::File));
+        #[cfg(windows)]
+        windows::legacy_file::assert_current_user_dacl(store.file());
         fake.refuse_put.set(false);
         fake.drop_put.set(true);
         assert_eq!(loaded(&store), (KEY.to_owned(), Location::File));
@@ -383,6 +394,27 @@ mod tests {
         fake.drop_put.set(false);
         assert_eq!(loaded(&store), (KEY.to_owned(), Location::SecretService));
         assert!(scratch.names().is_empty());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_legacy_file_that_cannot_be_protected_is_never_migrated() {
+        let scratch = Scratch::new("blocked");
+        let fake = Rc::new(Fake::default());
+        let store = scratch.store(&fake);
+        std::fs::write(store.file(), KEY).unwrap();
+        let writer = std::fs::OpenOptions::new()
+            .write(true)
+            .open(store.file())
+            .unwrap();
+
+        assert!(store.load().is_none());
+        assert!(fake.stored.borrow().is_none());
+        *fake.stored.borrow_mut() = Some(NEXT.to_owned());
+        assert_eq!(loaded(&store), (NEXT.to_owned(), Location::SecretService));
+        drop(writer);
+        assert!(store.file().exists());
+        assert_eq!(loaded(&store), (KEY.to_owned(), Location::SecretService));
     }
 
     #[test]

@@ -1,4 +1,6 @@
 mod dpapi;
+#[allow(unsafe_code)]
+pub(crate) mod legacy_file;
 
 use std::time::Duration;
 
@@ -100,5 +102,17 @@ mod tests {
         }
         std::fs::write(scratch.sealed(), &sealed).unwrap();
         assert_eq!(store.load().unwrap().0.trim(), KEY);
+    }
+
+    #[test]
+    fn a_legacy_secret_key_migrates_to_windows_data_protection() {
+        let scratch = Scratch::new("legacy");
+        let store = scratch.store();
+        std::fs::write(store.file(), KEY).unwrap();
+        let (text, location) = store.load().unwrap();
+        assert!(text.as_str() == KEY);
+        assert_eq!(location, Location::Dpapi);
+        assert!(!store.file().exists());
+        assert!(store.load().is_some_and(|(text, _)| text.as_str() == KEY));
     }
 }

@@ -5,10 +5,11 @@ pub mod settings;
 
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard, TryLockError};
 use std::time::{Duration, Instant};
 
+use obsidian_keystore::Location;
 use obsidian_vault::{ItemId, VaultId, VaultStore};
 use zeroize::Zeroizing;
 
@@ -99,10 +100,17 @@ pub enum Keeping {
     Unusable,
 }
 
+#[derive(Clone, Copy)]
+enum SecretKeyProtection {
+    Unknown,
+    Stored(Location),
+    NotStored,
+}
+
 pub struct Session {
     pub dir: PathBuf,
     pub keeping: Keeping,
-    pub secret_key_kept: AtomicBool,
+    secret_key_protection: Mutex<SecretKeyProtection>,
     pub auto_lock_minutes: AtomicU32,
     open: Mutex<Option<Open>>,
     locks: AtomicU64,
@@ -118,7 +126,7 @@ impl Session {
             auto_lock_minutes: AtomicU32::new(settings::load(&dir).auto_lock_minutes),
             dir,
             keeping,
-            secret_key_kept: AtomicBool::new(true),
+            secret_key_protection: Mutex::new(SecretKeyProtection::Unknown),
             open: Mutex::new(None),
             locks: AtomicU64::new(0),
             opened: AtomicU64::new(u64::MAX),
