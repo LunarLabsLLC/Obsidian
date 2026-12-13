@@ -42,6 +42,8 @@ data class LoginDraft(
     val isNew: Boolean get() = itemId == null
 }
 
+internal const val REVEAL_MILLIS = 15_000L
+
 /**
  * @author Luna
  * @date 2026-12-11
@@ -69,6 +71,8 @@ data class VaultUiState(
     val detail: ItemView? = null,
     val revealedField: String? = null,
     val revealedValue: String? = null,
+    val revealStartedAtNanos: Long? = null,
+    val expiredReveal: String? = null,
     val copied: String? = null,
     val draft: LoginDraft? = null,
     val draftDirty: Boolean = false,

@@ -10,6 +10,7 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestCoroutineScheduler
 import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runCurrent
@@ -169,7 +170,7 @@ class VaultViewModelTest {
         advanceUntilIdle()
 
         model.reveal("password")
-        advanceUntilIdle()
+        runCurrent()
         assertEquals("password", model.ui.value.revealedField)
         assertEquals("revealed-password", model.ui.value.revealedValue)
         model.reveal("password")
@@ -182,6 +183,34 @@ class VaultViewModelTest {
         assertEquals("Login saved", model.ui.value.notice, "the copy raised a notice of its own")
         model.clearCopied()
         assertNull(model.ui.value.copied)
+    }
+
+    @Test
+    fun revealingAgainStartsAFreshDeadline() = runTest(dispatcher) {
+        val model = model(FakeVault(created = true))
+        model.start()
+        advanceUntilIdle()
+        model.unlockWithPassword()
+        advanceUntilIdle()
+        model.newLogin()
+        model.draft { it.copy(title = "Fastmail", password = "first") }
+        model.saveDraft()
+        advanceUntilIdle()
+
+        model.reveal("password")
+        runCurrent()
+        advanceTimeBy(10_000)
+        model.reveal("password")
+        assertNull(model.ui.value.revealedValue)
+        model.reveal("password")
+        runCurrent()
+        advanceTimeBy(14_999)
+        runCurrent()
+        assertEquals("revealed-password", model.ui.value.revealedValue)
+        advanceTimeBy(1)
+        runCurrent()
+        assertNull(model.ui.value.revealedValue)
+        assertNull(model.ui.value.revealedField)
     }
 
     @Test
@@ -225,10 +254,11 @@ class VaultViewModelTest {
         model.saveDraft()
         advanceUntilIdle()
         model.reveal("password")
-        advanceUntilIdle()
+        runCurrent()
+        assertEquals("revealed-password", model.ui.value.revealedValue)
         model.editDetail()
         model.draft { it.copy(password = "unsaved secret") }
-        assertEquals("revealed-password", model.ui.value.revealedValue)
+        assertNull(model.ui.value.revealedValue)
 
         model.leftForeground()
         assertTrue(vault.locked)
@@ -286,7 +316,7 @@ class VaultViewModelTest {
         model.saveDraft()
         advanceUntilIdle()
         model.reveal("password")
-        advanceUntilIdle()
+        runCurrent()
         model.copy("password", "Password")
         advanceUntilIdle()
 
@@ -309,7 +339,7 @@ class VaultViewModelTest {
 
         vault.during = { model.lock() }
         model.reveal("password")
-        advanceUntilIdle()
+        runCurrent()
         assertEquals(Route.UNLOCK, model.ui.value.route)
         assertNull(model.ui.value.revealedValue)
         assertNull(model.ui.value.revealedField)
@@ -489,7 +519,7 @@ class VaultViewModelTest {
             testScheduler.runCurrent()
         }
         model.reveal("password")
-        advanceUntilIdle()
+        runCurrent()
 
         assertEquals("Git Forge", model.ui.value.detail?.summary?.title)
         assertNull(model.ui.value.revealedField)

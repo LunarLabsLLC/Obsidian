@@ -12,11 +12,24 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.unit.dp
 import gg.scala.obsidian.android.R
+import gg.scala.obsidian.android.REVEAL_MILLIS
 import gg.scala.obsidian.android.changedAt
 import gg.scala.obsidian.android.ui.component.FieldRow
 import gg.scala.obsidian.android.ui.component.GlyphButton
@@ -49,6 +62,8 @@ fun ItemDetailScreen(
     view: ItemView?,
     revealedField: String?,
     revealedValue: String?,
+    revealStartedAtNanos: Long?,
+    expiredReveal: String?,
     copied: String?,
     zone: ZoneId,
     wide: Boolean,
@@ -100,6 +115,8 @@ fun ItemDetailScreen(
                     field = field,
                     revealed = revealedField == field.name,
                     revealedValue = revealedValue,
+                    revealStartedAtNanos = revealStartedAtNanos.takeIf { revealedField == field.name },
+                    expired = expiredReveal == field.name,
                     copied = copied == field.name,
                     wide = wide,
                     onReveal = onReveal,
@@ -121,6 +138,8 @@ private fun DetailField(
     field: ItemFieldView,
     revealed: Boolean,
     revealedValue: String?,
+    revealStartedAtNanos: Long?,
+    expired: Boolean,
     copied: Boolean,
     wide: Boolean,
     onReveal: (String) -> Unit,
@@ -144,6 +163,7 @@ private fun DetailField(
                         "Show ${label.lowercase()}"
                     },
                     onClick = { onReveal(field.name) },
+                    modifier = if (revealStartedAtNanos != null) revealRing(revealStartedAtNanos) else Modifier,
                 )
             }
             GlyphButton(
@@ -163,10 +183,47 @@ private fun DetailField(
             revealed -> Label(revealedValue.orEmpty(), style = text.secret)
             else -> Label(
                 value = "••••••••••",
-                modifier = Modifier.semantics { contentDescription = "Hidden" },
+                modifier = Modifier.semantics {
+                    contentDescription = if (expired) "$label hidden" else "Hidden"
+                    if (expired) liveRegion = LiveRegionMode.Polite
+                },
                 style = text.secret,
                 color = colors.textSecondary,
             )
         }
     }
+}
+
+@Composable
+private fun revealRing(startedAtNanos: Long): Modifier {
+    var frameNanos by remember(startedAtNanos) { mutableLongStateOf(System.nanoTime()) }
+    LaunchedEffect(startedAtNanos) {
+        while (true) {
+            val frame = System.nanoTime()
+            val elapsed = ((frame - startedAtNanos) / 1_000_000).coerceAtLeast(0)
+            frameNanos = frame
+            if (elapsed >= REVEAL_MILLIS) break
+            delay(1_000 - elapsed % 1_000)
+        }
+    }
+    val foreground = colors.textPrimary
+    val track = colors.borderSubtle
+    return Modifier
+        .semantics { stateDescription = "Automatically hides after ${REVEAL_MILLIS / 1_000} seconds" }
+        .drawBehind {
+            val elapsed = ((frameNanos - startedAtNanos) / 1_000_000_000 * 1_000).coerceIn(0, REVEAL_MILLIS)
+            val stroke = Stroke(2.dp.toPx())
+            val diameter = 32.dp.toPx() - stroke.width
+            val origin = Offset(center.x - diameter / 2, center.y - diameter / 2)
+            drawCircle(track, radius = diameter / 2, style = stroke)
+            drawArc(
+                color = foreground,
+                startAngle = -90f,
+                sweepAngle = 360f * (REVEAL_MILLIS - elapsed) / REVEAL_MILLIS,
+                useCenter = false,
+                topLeft = origin,
+                size = Size(diameter, diameter),
+                style = stroke,
+            )
+        }
 }

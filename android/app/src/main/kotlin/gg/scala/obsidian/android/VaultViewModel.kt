@@ -12,6 +12,8 @@ import gg.scala.obsidian.ffi.ObsidianException
 import gg.scala.obsidian.ffi.PasswordStrength
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -37,6 +39,8 @@ class VaultViewModel(
     private var systemAuthInFlight = false
     private var openedWith: ByteArray? = null
     private var lossDismissed = false
+    private var revealRequest = 0L
+    private var revealExpiry: Job? = null
     val ui: StateFlow<VaultUiState> = state.asStateFlow()
 
     fun start() = work {
@@ -209,6 +213,7 @@ class VaultViewModel(
     fun lock() {
         synchronized(gate) {
             generation++
+            concealReveal()
             forgetRecoveryKey()
         }
         session.lock()
@@ -217,18 +222,24 @@ class VaultViewModel(
     }
 
     fun openSettings() = work {
+        concealReveal()
         val ready = biometricsReady()
         val strong = strongBiometrics()
         val protection = session.deviceProtection()
-        update {
+        val entered = update {
             it.copy(
                 route = Route.SETTINGS,
                 screenLockReady = ready,
                 biometricStrong = strong,
                 protection = protection,
+                revealedField = null,
+                revealedValue = null,
+                revealStartedAtNanos = null,
+                expiredReveal = null,
                 notice = null,
             )
         }
+        if (entered) concealReveal()
     }
 
     fun closeSettings() = state.update { it.copy(route = Route.LIST, notice = null) }
@@ -311,34 +322,34 @@ class VaultViewModel(
     }
 
     fun open(item: ItemSummary) = work {
+        concealReveal()
         val view = session.item(item.vaultId, item.itemId)
         update {
             it.copy(
                 detail = view,
                 revealedField = null,
                 revealedValue = null,
+                revealStartedAtNanos = null,
+                expiredReveal = null,
                 copied = null,
                 notice = null,
             )
         }
     }
 
-    fun closeDetail() = state.update {
-        it.copy(
-            detail = null,
-            revealedField = null,
-            revealedValue = null,
-            copied = null,
-            notice = null,
-        )
+    fun closeDetail() {
+        concealReveal()
+        state.update { it.copy(detail = null, copied = null, notice = null) }
     }
 
-    fun newLogin() = state.update {
-        it.copy(route = Route.EDIT, draft = LoginDraft(), draftDirty = false)
+    fun newLogin() {
+        concealReveal()
+        state.update { it.copy(route = Route.EDIT, draft = LoginDraft(), draftDirty = false) }
     }
 
     fun editDetail() {
         val view = state.value.detail ?: return
+        concealReveal()
         val field = { name: String -> view.fields.firstOrNull { it.name == name }?.value.orEmpty() }
         state.update {
             it.copy(
@@ -412,6 +423,8 @@ class VaultViewModel(
                     detail = view,
                     revealedField = null,
                     revealedValue = null,
+                    revealStartedAtNanos = null,
+                    expiredReveal = null,
                     notice = if (draft.isNew) "Login saved" else "Changes saved",
                     items = items,
                 )
@@ -419,20 +432,51 @@ class VaultViewModel(
         }
     }
 
+    private fun concealReveal(expiredField: String? = null) {
+        synchronized(gate) {
+            revealRequest++
+            revealExpiry?.cancel()
+            revealExpiry = null
+            state.update {
+                it.copy(
+                    revealedField = null,
+                    revealedValue = null,
+                    revealStartedAtNanos = null,
+                    expiredReveal = expiredField,
+                )
+            }
+        }
+    }
+
     fun reveal(name: String) {
-        val view = state.value.detail ?: return
-        if (state.value.revealedField == name) {
-            state.update { it.copy(revealedField = null, revealedValue = null) }
-            return
+        val (view, request) = synchronized(gate) {
+            val shown = state.value
+            val detail = shown.detail ?: return
+            if (shown.route != Route.LIST) return
+            concealReveal()
+            if (shown.revealedField == name) return
+            detail to revealRequest
         }
         work {
             val value = session.reveal(view.summary.vaultId, view.summary.itemId, name)
                 .consumed { String(it, Charsets.UTF_8) }
-            update {
-                if (it.detail?.summary?.itemId != view.summary.itemId) {
-                    it
-                } else {
-                    it.copy(revealedField = name, revealedValue = value)
+            synchronized(gate) {
+                if (request != revealRequest || state.value.route != Route.LIST || state.value.detail !== view) {
+                    return@synchronized
+                }
+                val shown = update {
+                    it.copy(revealedField = name, revealedValue = value, revealStartedAtNanos = System.nanoTime())
+                }
+                if (shown) {
+                    revealExpiry = viewModelScope.launch {
+                        delay(REVEAL_MILLIS)
+                        synchronized(gate) {
+                            val current = state.value
+                            if (request == revealRequest && current.detail === view && current.revealedField == name) {
+                                concealReveal(expiredField = name)
+                            }
+                        }
+                    }
                 }
             }
         }
