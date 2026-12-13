@@ -247,7 +247,7 @@ for (const name of browsers) {
       );
       expect(await prompt.evaluate<string>("document.getElementById('title').textContent")).toBe("Save this login?");
       expect(await prompt.evaluate<string>("document.activeElement.textContent")).toBe("Save");
-      expect(await prompt.evaluate<boolean>("document.querySelector('.inpage__body').firstElementChild.id === 'refused'")).toBe(true);
+      expect(await prompt.evaluate<boolean>("document.querySelector('.inpage__body').lastElementChild.id === 'refused'")).toBe(true);
       await tab.evaluate(`document.querySelector("[popover]").hidePopover()`);
       await sleep(1500);
       await prompt.click("form button[type=submit]");
