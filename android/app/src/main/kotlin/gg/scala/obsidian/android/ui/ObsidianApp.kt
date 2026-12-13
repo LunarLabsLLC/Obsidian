@@ -130,6 +130,7 @@ fun ObsidianApp(
                             recoveryKey = state.recoveryKey,
                             onCopy = actions.copyRecoveryKey,
                             onSaved = actions.recoveryKeySaved,
+                            busy = state.busy,
                         )
                     }
                 }
