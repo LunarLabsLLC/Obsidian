@@ -1,5 +1,5 @@
 import type { PageRequest, TabMessage } from "../shared/messages.ts";
-import { insideViewport, menuTop, Settle } from "../shared/settle.ts";
+import { insideViewport, menuTop, SETTLE_WATCH_MS, Settle } from "../shared/settle.ts";
 import { marks } from "../shared/ui/icons.ts";
 import { concealedStyle } from "./concealment.ts";
 import { bestLoginFields, fieldsAround, isLoginField, type LoginFields, setValue, visible, wantsNewPassword } from "./forms.ts";
@@ -276,11 +276,15 @@ async function openMenu(target: HTMLInputElement): Promise<void> {
   hideNote();
   const watch = setInterval(() => {
     if (menu?.element !== element) return;
+    const now = performance.now();
     trackMenu();
-    if (!hiddenByPage(element, iframe, dialog)) return;
+    if (!hiddenByPage(element, iframe, dialog)) {
+      menu.settle.sample(now);
+      return;
+    }
     closeMenu(false);
     if (visible(target)) showNote(target);
-  }, 100);
+  }, SETTLE_WATCH_MS);
   menu = { element, iframe, field: target, dialog, token, watch, settle: new Settle(performance.now()) };
   marker?.button.setAttribute("aria-expanded", "true");
   placeMenu();
@@ -474,7 +478,7 @@ function showPrompt(token: string): void {
   document.documentElement.append(element);
   const watch = setInterval(() => {
     if (prompt?.element === element) trackPrompt();
-  }, 100);
+  }, SETTLE_WATCH_MS);
   prompt = { element, iframe, token, watch, settle: new Settle(performance.now()) };
   trackPrompt();
 }
@@ -485,6 +489,7 @@ function trackPrompt(): void {
   const box = prompt.iframe.getBoundingClientRect();
   prompt.settle.moved(box, now);
   if (!insideViewport(box, innerWidth, innerHeight) || hiddenByPage(prompt.element, prompt.iframe)) prompt.settle.restart(now);
+  else prompt.settle.sample(now);
 }
 
 function promptShown(key: string): boolean {
