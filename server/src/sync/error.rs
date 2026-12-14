@@ -100,6 +100,15 @@ impl SyncFailure {
         Self::new(StatusCode::GONE, SyncErrorCode::Other(code.to_owned()))
     }
 
+    pub fn service_grant_ended(revoked: bool) -> Self {
+        let code = if revoked {
+            "service-grant-revoked"
+        } else {
+            "service-grant-expired"
+        };
+        Self::new(StatusCode::GONE, SyncErrorCode::Other(code.to_owned()))
+    }
+
     pub fn wrong_passcode() -> Self {
         Self::new(
             StatusCode::FORBIDDEN,

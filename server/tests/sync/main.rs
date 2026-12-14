@@ -10,6 +10,7 @@ mod lost_replies;
 mod membership;
 mod orgs;
 mod registry_changes;
+mod service_accounts;
 mod snapshot_limit;
 
 use std::path::PathBuf;

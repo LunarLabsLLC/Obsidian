@@ -1,0 +1,345 @@
+use super::held_requests::signed;
+use super::*;
+use obsidian_account::AccountId;
+use obsidian_keys::{
+    DirectoryEntry, IdentityKeys, KeyError, MembershipChange, MembershipLog, Pin, Role,
+    ServiceAccount, ServiceAccountGrant, ServiceAccountSpec, ServiceRole, ServiceScope,
+    ServiceTokenId, VaultKey, VerifiedIdentity,
+};
+use obsidian_model::VaultId as ModelVaultId;
+use obsidian_server::audit::export_json_lines;
+use obsidian_server::state::now_secs;
+use obsidian_sync::service_account;
+
+const LIFETIME_CAP_SECS: u64 = 366 * 24 * 60 * 60;
+const READ_VAULT: ModelVaultId = ModelVaultId([0x51; 16]);
+const WRITE_VAULT: ModelVaultId = ModelVaultId([0x52; 16]);
+const OUTSIDE_VAULT: ModelVaultId = ModelVaultId([0x53; 16]);
+
+fn both(check: impl Fn(&Harness)) {
+    check(&Harness::sqlite());
+    if let Some(h) = Harness::postgres() {
+        check(&h);
+    }
+}
+
+struct Identity {
+    keys: IdentityKeys,
+    verified: VerifiedIdentity,
+}
+
+impl Identity {
+    fn of(account: AccountId) -> Self {
+        let keys = IdentityKeys::generate().unwrap();
+        let entry = DirectoryEntry::first(account, &keys);
+        let (_, verified, _) = Pin::trust_on_first_use(&entry).unwrap();
+        Self { keys, verified }
+    }
+
+    fn issue(&self, service: &Identity, issued_at: u64, expires_at: u64) -> ServiceAccountGrant {
+        let scope = ServiceScope::from_roles([(READ_VAULT, Role::View), (WRITE_VAULT, Role::Edit)])
+            .unwrap();
+        let spec = ServiceAccountSpec::new(
+            ServiceTokenId::generate().unwrap(),
+            1,
+            issued_at,
+            expires_at,
+            scope,
+        )
+        .unwrap();
+        ServiceAccountGrant::issue(&service.verified, spec, (&self.keys, &self.verified)).unwrap()
+    }
+}
+
+fn create(
+    session: &mut Session<Wire<'_>>,
+    device: &Device,
+    grant: &ServiceAccountGrant,
+) -> HttpResponse {
+    let request =
+        service_account::create_grant(&device.client, &device.store, grant, stamp()).unwrap();
+    session.send(HttpRequest::from_client(&request)).unwrap()
+}
+
+fn read(session: &mut Session<Wire<'_>>, device: &Device, token: ServiceTokenId) -> HttpResponse {
+    let request =
+        service_account::read_grant(&device.client, &device.store, token, stamp()).unwrap();
+    session.send(HttpRequest::from_client(&request)).unwrap()
+}
+
+fn revoke(session: &mut Session<Wire<'_>>, device: &Device, token: ServiceTokenId) -> HttpResponse {
+    let request =
+        service_account::revoke_grant(&device.client, &device.store, token, stamp()).unwrap();
+    session.send(HttpRequest::from_client(&request)).unwrap()
+}
+
+fn refusal(response: &HttpResponse) -> (u16, String) {
+    let body = SyncErrorBody::from_cbor(&response.body).unwrap();
+    (response.status, body.error.as_str().to_owned())
+}
+
+fn stored_grants(h: &Harness) -> i64 {
+    h.rt.block_on(
+        sqlx::query_scalar("SELECT COUNT(*) FROM service_account_grants")
+            .fetch_one(&h.server.state.db),
+    )
+    .unwrap()
+}
+
+fn service_events(h: &Harness) -> Vec<String> {
+    h.rt.block_on(
+        sqlx::query_scalar(
+            "SELECT event FROM audit_log WHERE event LIKE 'service-account.%' ORDER BY seq",
+        )
+        .fetch_all(&h.server.state.db),
+    )
+    .unwrap()
+}
+
+fn expire(h: &Harness, token: ServiceTokenId) {
+    h.rt.block_on(
+        sqlx::query(
+            "UPDATE service_account_grants SET issued_at = 1, expires_at = 2 WHERE token_id = $1",
+        )
+        .bind(token.0.to_vec())
+        .execute(&h.server.state.db),
+    )
+    .unwrap();
+}
+
+fn vector_grant(name: &str) -> Vec<u8> {
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../spec/vectors/keys/service-account.json"
+    );
+    let vectors: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    let case = vectors["refused"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|case| case["name"] == name)
+        .unwrap();
+    data_encoding::HEXLOWER
+        .decode(case["grant_hex"].as_str().unwrap().as_bytes())
+        .unwrap()
+}
+
+#[test]
+fn fresh_service_client_opens_only_scoped_vaults_until_the_issuer_revokes() {
+    both(|h| {
+        let mut session = h.session();
+        let issuer = h.owner();
+        let issuer_dev = first_device(h, &mut session, &issuer);
+        let service = h.owner();
+        let service_dev = first_device(h, &mut session, &service);
+        let outsider = h.owner();
+        let outsider_dev = first_device(h, &mut session, &outsider);
+        let issuer_id = Identity::of(issuer.account.id);
+        let service_id = Identity::of(service.account.id);
+        let now = now_secs();
+        let grant = issuer_id.issue(&service_id, now - 10, now + 3_600);
+        let token = grant.token_id();
+
+        assert_eq!(create(&mut session, &issuer_dev, &grant).status, 201);
+
+        let mut fresh = h.session();
+        let fetched = read(&mut fresh, &service_dev, token);
+        assert_eq!((fetched.status, &fetched.body), (200, &grant.to_cbor()));
+        assert_eq!(read(&mut fresh, &issuer_dev, token).status, 200);
+        assert_eq!(
+            refusal(&read(&mut fresh, &outsider_dev, token)),
+            (404, "not-found".to_owned())
+        );
+
+        let decoded = ServiceAccountGrant::from_cbor(&fetched.body).unwrap();
+        let client = ServiceAccount::from_grant(
+            service_id.keys,
+            service_id.verified,
+            decoded,
+            &issuer_id.verified,
+            now,
+        )
+        .unwrap();
+        let issuer_pair = (&issuer_id.keys, &issuer_id.verified);
+        let read_key = VaultKey::generate(READ_VAULT, 1).unwrap();
+        let (mut log, _) = MembershipLog::genesis(READ_VAULT, 1, issuer_pair).unwrap();
+        log.issue(
+            MembershipChange::Add {
+                member: client.account(),
+                role: Role::View,
+            },
+            issuer_pair,
+        )
+        .unwrap();
+        let share = client
+            .grant()
+            .seal_vault_grant(&read_key, client.identity(), issuer_pair)
+            .unwrap();
+        let opened = client
+            .open_vault(&share, &issuer_id.verified, &log, &log.head(), now)
+            .unwrap();
+        assert_eq!(opened.role(), ServiceRole::View);
+        assert_eq!(opened.write_key().err(), Some(KeyError::ReadOnly));
+        assert_eq!(
+            client.require_write(READ_VAULT, now).err(),
+            Some(KeyError::ReadOnly)
+        );
+        assert!(client.require_write(WRITE_VAULT, now).is_ok());
+        assert_eq!(
+            client
+                .grant()
+                .seal_vault_grant(
+                    &VaultKey::generate(OUTSIDE_VAULT, 1).unwrap(),
+                    client.identity(),
+                    issuer_pair,
+                )
+                .err(),
+            Some(KeyError::VaultOutOfScope)
+        );
+
+        assert_eq!(
+            refusal(&revoke(&mut session, &service_dev, token)),
+            (404, "not-found".to_owned())
+        );
+        assert_eq!(revoke(&mut session, &issuer_dev, token).status, 204);
+        assert_eq!(revoke(&mut session, &issuer_dev, token).status, 204);
+
+        let mut after = h.session();
+        assert_eq!(
+            refusal(&read(&mut after, &service_dev, token)),
+            (410, "service-grant-revoked".to_owned())
+        );
+        assert_eq!(
+            service_events(h),
+            [
+                "service-account.grant.created",
+                "service-account.grant.revoked"
+            ]
+        );
+
+        let exported =
+            h.rt.block_on(export_json_lines(&h.server.state.db))
+                .unwrap();
+        let json = std::str::from_utf8(&exported).unwrap();
+        assert!(!json.contains(&data_encoding::HEXLOWER.encode(&token.0)));
+        assert!(!json.contains(&data_encoding::HEXLOWER.encode(&grant.to_cbor())));
+    });
+}
+
+#[test]
+fn expired_grants_are_refused_and_free_the_issuer_quota() {
+    let h = Harness::sqlite();
+    let mut session = h.session();
+    let issuer = h.owner();
+    let issuer_dev = first_device(&h, &mut session, &issuer);
+    let service = h.owner();
+    let service_dev = first_device(&h, &mut session, &service);
+    let issuer_id = Identity::of(issuer.account.id);
+    let service_id = Identity::of(service.account.id);
+    let now = now_secs();
+
+    let first = issuer_id.issue(&service_id, now - 10, now + 3_600);
+    assert_eq!(create(&mut session, &issuer_dev, &first).status, 201);
+    for _ in 1..64 {
+        let grant = issuer_id.issue(&service_id, now - 10, now + 3_600);
+        assert_eq!(create(&mut session, &issuer_dev, &grant).status, 201);
+    }
+    let over = issuer_id.issue(&service_id, now - 10, now + 3_600);
+    assert_eq!(
+        refusal(&create(&mut session, &issuer_dev, &over)),
+        (413, "quota-exceeded".to_owned())
+    );
+
+    expire(&h, first.token_id());
+    assert_eq!(
+        refusal(&read(&mut session, &service_dev, first.token_id())),
+        (410, "service-grant-expired".to_owned())
+    );
+    assert_eq!(create(&mut session, &issuer_dev, &over).status, 201);
+}
+
+#[test]
+fn creation_refuses_unrestricted_unbounded_foreign_and_conflicting_grants() {
+    both(|h| {
+        let mut session = h.session();
+        let issuer = h.owner();
+        let issuer_dev = first_device(h, &mut session, &issuer);
+        let service = h.owner();
+        let issuer_id = Identity::of(issuer.account.id);
+        let service_id = Identity::of(service.account.id);
+        let now = now_secs();
+
+        let unsigned = session
+            .send(HttpRequest {
+                method: HttpMethod::Post,
+                url: format!("{PUBLIC_URL}/v1/service-accounts/grants"),
+                headers: vec![("content-type", "application/cbor".to_owned())],
+                body: issuer_id.issue(&service_id, now - 10, now + 60).to_cbor(),
+            })
+            .unwrap();
+        assert_eq!(unsigned.status, 401);
+
+        for name in [
+            "empty scope",
+            "manage role",
+            "zero epoch",
+            "invalid expiry window",
+        ] {
+            let request = signed(
+                &issuer_dev,
+                HttpMethod::Post,
+                "/v1/service-accounts/grants",
+                vector_grant(name),
+            );
+            assert_eq!(session.send(request).unwrap().status, 400, "{name}");
+        }
+
+        let unbounded = issuer_id.issue(&service_id, now - 10, now - 10 + LIFETIME_CAP_SECS + 1);
+        assert_eq!(
+            refusal(&create(&mut session, &issuer_dev, &unbounded)),
+            (400, "invalid-request".to_owned())
+        );
+        let at_cap = issuer_id.issue(&service_id, now - 10, now - 10 + LIFETIME_CAP_SECS);
+        assert_eq!(create(&mut session, &issuer_dev, &at_cap).status, 201);
+
+        let expired = issuer_id.issue(&service_id, now - 120, now - 60);
+        assert_eq!(
+            refusal(&create(&mut session, &issuer_dev, &expired)),
+            (400, "invalid-request".to_owned())
+        );
+
+        let foreign = Identity::of(AccountId([0x77; 16])).issue(&service_id, now - 10, now + 60);
+        assert_eq!(
+            refusal(&create(&mut session, &issuer_dev, &foreign)),
+            (403, "forbidden".to_owned())
+        );
+
+        let grant = issuer_id.issue(&service_id, now - 10, now + 60);
+        let again = create(&mut session, &issuer_dev, &grant);
+        assert_eq!(again.status, 201);
+        let repeat = create(&mut session, &issuer_dev, &grant);
+        assert_eq!((repeat.status, &repeat.body), (200, &again.body));
+
+        let stored = stored_grants(h);
+        let rewritten = ServiceAccountGrant::issue(
+            &service_id.verified,
+            ServiceAccountSpec::new(
+                grant.token_id(),
+                2,
+                now - 10,
+                now + 60,
+                grant.scope().clone(),
+            )
+            .unwrap(),
+            (&issuer_id.keys, &issuer_id.verified),
+        )
+        .unwrap();
+        assert_eq!(
+            refusal(&create(&mut session, &issuer_dev, &rewritten)),
+            (409, "conflict".to_owned())
+        );
+        assert_eq!(stored_grants(h), stored);
+        assert_eq!(service_events(h).len(), 2);
+    });
+}
