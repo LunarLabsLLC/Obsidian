@@ -208,6 +208,40 @@ Files you attached after the backup are not in the export, so attach them again.
 
 Database migrations only move forward. Take a backup before every update; going back to an older version means restoring the backup taken before the update.
 
+## Export the instance audit ledger
+
+Run `obsidian-server audit-export` on the host with an explicit
+`OBSIDIAN_DATABASE_URL` supplied through the operator's existing database
+configuration. Use the SQLite file for the existing instance or a PostgreSQL
+connection authorized to read that instance's `audit_log` table. This command
+opens a read-only SQLite connection or reads PostgreSQL in a read-only
+transaction. It runs without database migrations, server startup, or server keys.
+
+From a private directory, create an owner-only file and redirect stdout into it.
+
+```sh
+(
+    umask 077
+    export_file=$(mktemp ./instance-audit.XXXXXXXX) || exit 1
+    if obsidian-server audit-export > "$export_file"; then
+        printf '%s\n' "$export_file"
+    else
+        rm -f -- "$export_file"
+        exit 1
+    fi
+)
+```
+
+Use the path printed on success. The example removes the temporary file after a
+failed export, including an output error that leaves a partial write. An empty
+ledger produces an empty file on success.
+
+Each line contains a sequence number, timestamp, event, nullable account and
+device IDs, previous hash, and entry hash. IDs and hashes use lowercase hex.
+Treat the file as sensitive instance metadata. Verification checks the chain in
+the database snapshot. Detecting removal of a valid suffix requires a
+trusted copy of the prior chain head.
+
 ## Update
 
 ```sh
