@@ -37,8 +37,22 @@ impl Identity {
     }
 
     fn issue(&self, service: &Identity, issued_at: u64, expires_at: u64) -> ServiceAccountGrant {
-        let scope = ServiceScope::from_roles([(READ_VAULT, Role::View), (WRITE_VAULT, Role::Edit)])
-            .unwrap();
+        self.issue_for(
+            service,
+            [(READ_VAULT, Role::View), (WRITE_VAULT, Role::Edit)],
+            issued_at,
+            expires_at,
+        )
+    }
+
+    fn issue_for(
+        &self,
+        service: &Identity,
+        roles: impl IntoIterator<Item = (ModelVaultId, Role)>,
+        issued_at: u64,
+        expires_at: u64,
+    ) -> ServiceAccountGrant {
+        let scope = ServiceScope::from_roles(roles).unwrap();
         let spec = ServiceAccountSpec::new(
             ServiceTokenId::generate().unwrap(),
             1,
@@ -70,6 +84,18 @@ fn read(session: &mut Session<Wire<'_>>, device: &Device, token: ServiceTokenId)
 fn revoke(session: &mut Session<Wire<'_>>, device: &Device, token: ServiceTokenId) -> HttpResponse {
     let request =
         service_account::revoke_grant(&device.client, &device.store, token, stamp()).unwrap();
+    session.send(HttpRequest::from_client(&request)).unwrap()
+}
+
+fn read_vault(
+    session: &mut Session<Wire<'_>>,
+    device: &Device,
+    token: ServiceTokenId,
+    vault: ModelVaultId,
+) -> HttpResponse {
+    let request =
+        service_account::read_snapshot(&device.client, &device.store, token, vault, None, stamp())
+            .unwrap();
     session.send(HttpRequest::from_client(&request)).unwrap()
 }
 
@@ -341,5 +367,100 @@ fn creation_refuses_unrestricted_unbounded_foreign_and_conflicting_grants() {
         );
         assert_eq!(stored_grants(h), stored);
         assert_eq!(service_events(h).len(), 2);
+    });
+}
+
+#[test]
+fn a_service_account_reads_only_scoped_vaults_while_its_grant_is_live() {
+    both(|h| {
+        let mut session = h.session();
+        let issuer = h.owner();
+        let mut issuer_dev = first_device(h, &mut session, &issuer);
+        add_entry(&mut issuer_dev, "deploy", "JBSWY3DPEHPK3PXP");
+        sync(&mut session, &mut issuer_dev).unwrap();
+        let service = h.owner();
+        let service_dev = first_device(h, &mut session, &service);
+        let outsider = h.owner();
+        let outsider_dev = first_device(h, &mut session, &outsider);
+        let issuer_id = Identity::of(issuer.account.id);
+        let service_id = Identity::of(service.account.id);
+        let now = now_secs();
+        let grant = issuer_id.issue_for(
+            &service_id,
+            [(issuer_dev.vault, Role::View)],
+            now - 10,
+            now + 3_600,
+        );
+        let token = grant.token_id();
+        assert_eq!(create(&mut session, &issuer_dev, &grant).status, 201);
+
+        let mut fresh = h.session();
+        let page = read_vault(&mut fresh, &service_dev, token, issuer_dev.vault);
+        assert_eq!(page.status, 200);
+        let page = SnapshotPageResponse::from_cbor(&page.body).unwrap();
+        assert_eq!(page.records.len(), 2);
+        assert_eq!(page.next_page, None);
+
+        assert_eq!(
+            refusal(&read_vault(
+                &mut fresh,
+                &service_dev,
+                token,
+                service_dev.vault
+            )),
+            (404, "not-found".to_owned())
+        );
+        assert_eq!(
+            refusal(&read_vault(&mut fresh, &service_dev, token, OUTSIDE_VAULT)),
+            (404, "not-found".to_owned())
+        );
+        assert_eq!(
+            refusal(&read_vault(
+                &mut fresh,
+                &issuer_dev,
+                token,
+                issuer_dev.vault
+            )),
+            (404, "not-found".to_owned())
+        );
+        assert_eq!(
+            refusal(&read_vault(
+                &mut fresh,
+                &outsider_dev,
+                token,
+                issuer_dev.vault
+            )),
+            (404, "not-found".to_owned())
+        );
+
+        let expiring = issuer_id.issue_for(
+            &service_id,
+            [(issuer_dev.vault, Role::View)],
+            now - 10,
+            now + 3_600,
+        );
+        assert_eq!(create(&mut session, &issuer_dev, &expiring).status, 201);
+        expire(h, expiring.token_id());
+        assert_eq!(
+            refusal(&read_vault(
+                &mut fresh,
+                &service_dev,
+                expiring.token_id(),
+                issuer_dev.vault
+            )),
+            (410, "service-grant-expired".to_owned())
+        );
+
+        assert_eq!(revoke(&mut session, &issuer_dev, token).status, 204);
+        let mut after = h.session();
+        assert_eq!(
+            refusal(&read_vault(
+                &mut after,
+                &service_dev,
+                token,
+                issuer_dev.vault
+            )),
+            (410, "service-grant-revoked".to_owned())
+        );
     });
 }
