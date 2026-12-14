@@ -37,6 +37,7 @@ pub async fn write(
     if !state.commit_limiter.allow_for(&state, limiter_key).await? {
         return Err(SyncFailure::rate_limited());
     }
+    crate::instance::require_writable(&state.db).await?;
     let request = EpochWriteRequest::from_cbor(&body)?;
     let removal = RelayRegistry::removes(&request.entries)?;
     state

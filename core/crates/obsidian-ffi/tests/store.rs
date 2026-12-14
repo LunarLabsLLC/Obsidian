@@ -1685,6 +1685,9 @@ fn sync_retries_after_http_413_and_pairing_preserves_scan_after_wrong_credential
                 .unwrap(),
             });
         }
+        if request.url.ends_with("/v1/instance/maintenance") {
+            return Ok(relay_response(404, Vec::new()));
+        }
         let proof = RequestProof::from_header(request.proof.as_deref().unwrap()).unwrap();
         let current_vaults = || {
             if *pushed_cb.lock().unwrap() {
@@ -2214,6 +2217,11 @@ impl Relay {
             .to_cbor();
             return relay_response(201, AccountCreateResponse { receipt }.to_cbor().unwrap());
         }
+        if route == "/v1/instance/maintenance" {
+            assert!(!post);
+            assert!(request.proof.is_none());
+            return relay_response(404, Vec::new());
+        }
         let proof = RequestProof::from_header(request.proof.as_deref().unwrap()).unwrap();
         let (device, jti) = (proof.device(), *proof.jti());
         let mut registry = RelayRegistry::from_stored(&state.registry).unwrap();
@@ -2645,6 +2653,338 @@ fn personal_vault(store: &ObsidianStore) -> String {
         .find(|vault| vault.personal)
         .unwrap()
         .id
+}
+
+fn pull_only_transport(
+    relay: &Arc<Relay>,
+    status: Result<(u16, &'static [u8]), obsidian_ffi::SyncTransportError>,
+    registering: bool,
+) -> Arc<dyn obsidian_ffi::SyncTransport> {
+    use obsidian_ffi::{SyncMethod, SyncRequest};
+
+    let relay = relay.transport();
+    Arc::new(SyncCallback(move |request: SyncRequest| {
+        if request.url.ends_with("/v1/instance/maintenance") {
+            assert!(matches!(request.method, SyncMethod::Get));
+            assert!(request.proof.is_none());
+            assert!(request.body.is_empty());
+            return status.map(|(code, body)| relay_response(code, body.to_vec()));
+        }
+        assert!(
+            matches!(request.method, SyncMethod::Get)
+                || (registering && request.url.ends_with("/v1/accounts")),
+            "unexpected write to {}",
+            request.url
+        );
+        relay.send(request)
+    }))
+}
+
+#[test]
+fn maintenance_sync_preserves_registered_drafts_until_an_old_server_resumes_uploads() {
+    let directory = TempDir::new();
+    let relay = Relay::new();
+    let store = directory.store("draft.sqlite");
+    create(&store, master_protection());
+    let extra = store.create_vault("Preset".to_owned(), None).unwrap();
+    let item = store
+        .save_login(login(&extra, "Draft", "user", "password"))
+        .unwrap();
+    let transport = pull_only_transport(&relay, Ok((200, b"\xa2fbanner`genabled\xf5")), true);
+    store
+        .turn_on_sync(SYNC_SERVER.to_owned(), None, transport.clone())
+        .unwrap();
+    let status = store.sync_status().unwrap();
+    assert!(status.registered);
+    assert_eq!(status.vaults.len(), 2);
+    assert!(
+        status
+            .vaults
+            .iter()
+            .all(|vault| vault.last_synced_ms.is_none())
+    );
+    assert!(relay.state.lock().unwrap().vaults.is_empty());
+
+    store.lock();
+    store.unlock(password_credential()).unwrap();
+    store.sync_now(transport).unwrap();
+    assert_eq!(store.items(None).unwrap()[0].item_id, item);
+    assert!(relay.state.lock().unwrap().vaults.is_empty());
+
+    store.sync_now(relay.transport()).unwrap();
+    assert_eq!(relay.state.lock().unwrap().vaults.len(), 2);
+    assert!(
+        store
+            .sync_status()
+            .unwrap()
+            .vaults
+            .iter()
+            .all(|vault| vault.last_synced_ms.is_some())
+    );
+}
+
+#[test]
+fn maintenance_sync_pulls_remote_changes_and_surfaces_status_failures() {
+    use obsidian_ffi::SyncTransportError;
+
+    let directory = TempDir::new();
+    let relay = Relay::new();
+    let (local, _) = linked_store(&directory, &relay, master_protection());
+    let (remote, _, _) = paired_store(
+        &directory,
+        &relay,
+        &local,
+        password_credential(),
+        "remote.sqlite",
+    );
+    let vault = personal_vault(&local);
+    let pending = local
+        .save_login(login(&vault, "Local", "user", "password"))
+        .unwrap();
+    for (title, status, expected) in [
+        (
+            "Enabled",
+            Ok((200, &b"\xa2fbanner`genabled\xf5"[..])),
+            Ok(()),
+        ),
+        (
+            "Refused",
+            Ok((503, &b""[..])),
+            Err(ObsidianError::SyncHttp { status: 503 }),
+        ),
+        (
+            "Malformed",
+            Ok((200, &b"\xa0"[..])),
+            Err(ObsidianError::InvalidData),
+        ),
+        (
+            "Unreachable",
+            Err(SyncTransportError::Failed),
+            Err(ObsidianError::SyncTransport),
+        ),
+    ] {
+        let item = remote
+            .save_login(login(&vault, title, "user", "password"))
+            .unwrap();
+        remote.sync_now(relay.transport()).unwrap();
+        assert_eq!(
+            local.sync_now(pull_only_transport(&relay, status, false)),
+            expected
+        );
+        let items = local.items(None).unwrap();
+        assert!(items.iter().any(|entry| entry.item_id == item));
+        assert!(items.iter().any(|entry| entry.item_id == pending));
+        assert!(
+            remote
+                .items(None)
+                .unwrap()
+                .iter()
+                .all(|entry| entry.item_id != pending)
+        );
+    }
+    local.sync_now(relay.transport()).unwrap();
+    remote.sync_now(relay.transport()).unwrap();
+    assert!(
+        remote
+            .items(None)
+            .unwrap()
+            .iter()
+            .any(|entry| entry.item_id == pending)
+    );
+}
+
+#[test]
+fn maintenance_upload_race_repulls_after_conflict_and_resumes_pending_upload() {
+    use obsidian_ffi::{SyncMethod, SyncRequest};
+    use obsidian_sync::{SyncErrorBody, SyncErrorCode};
+
+    let directory = TempDir::new();
+    let relay = Relay::new();
+    let (local, _) = linked_store(&directory, &relay, master_protection());
+    let (remote, _, _) = paired_store(
+        &directory,
+        &relay,
+        &local,
+        password_credential(),
+        "remote.sqlite",
+    );
+    let vault = personal_vault(&local);
+    let pending = local
+        .save_login(login(&vault, "Pending", "user", "password"))
+        .unwrap();
+    let remote_item = remote
+        .save_login(login(&vault, "Remote", "user", "password"))
+        .unwrap();
+    for (rejection, expected, expected_requests) in [
+        (
+            SyncErrorBody {
+                error: SyncErrorCode::Other("busy".to_owned()),
+                head: None,
+                retry_after: Some(5),
+            }
+            .to_cbor()
+            .unwrap(),
+            Err(ObsidianError::SyncHttp { status: 503 }),
+            (1, 1),
+        ),
+        (
+            vec![0xff],
+            Err(ObsidianError::SyncHttp { status: 503 }),
+            (1, 1),
+        ),
+        (maintenance_rejection(), Ok(()), (2, 3)),
+    ] {
+        let requests = Arc::new(Mutex::new((0, 0)));
+        let observed = requests.clone();
+        let transport = relay.transport();
+        let remote = remote.clone();
+        let response = Arc::new(SyncCallback(move |request: SyncRequest| {
+            let mut counts = observed.lock().unwrap();
+            if matches!(request.method, SyncMethod::Post) {
+                assert!(request.url.ends_with("/commits"));
+                counts.0 += 1;
+                if expected.is_ok() && counts.0 == 1 {
+                    remote.sync_now(transport.clone()).unwrap();
+                    let response = transport.send(request)?;
+                    assert_eq!(response.status, 409);
+                    return Ok(response);
+                }
+                return Ok(relay_response(503, rejection.clone()));
+            }
+            if request.url.ends_with("/heads") {
+                counts.1 += 1;
+            }
+            transport.send(request)
+        }));
+        assert_eq!(local.sync_now(response), expected);
+        assert_eq!(*requests.lock().unwrap(), expected_requests);
+    }
+    let items = local.items(None).unwrap();
+    assert!(items.iter().any(|entry| entry.item_id == pending));
+    assert!(items.iter().any(|entry| entry.item_id == remote_item));
+    assert!(
+        remote
+            .items(None)
+            .unwrap()
+            .iter()
+            .all(|entry| entry.item_id != pending)
+    );
+    local.sync_now(relay.transport()).unwrap();
+    remote.sync_now(relay.transport()).unwrap();
+    assert!(
+        remote
+            .items(None)
+            .unwrap()
+            .iter()
+            .any(|entry| entry.item_id == pending)
+    );
+}
+
+fn maintenance_rejection() -> Vec<u8> {
+    obsidian_sync::SyncErrorBody {
+        error: obsidian_sync::SyncErrorCode::Maintenance,
+        head: None,
+        retry_after: None,
+    }
+    .to_cbor()
+    .unwrap()
+}
+
+#[test]
+fn maintenance_upload_race_stops_at_each_initial_staged_write() {
+    use obsidian_ffi::{SyncMethod, SyncRequest};
+    use obsidian_sync::{CommitWriteRequest, UploadChunkRequest, UploadCreateResponse};
+
+    let directory = TempDir::new();
+    let relay = Relay::new();
+    let store = directory.store("staged.sqlite");
+    create(&store, master_protection());
+    let vault = personal_vault(&store);
+    let note = "x".repeat(32 * 1024);
+    for index in 0..65 {
+        let mut input = login(&vault, &format!("Draft {index}"), "user", "password");
+        input.note.clone_from(&note);
+        store.save_login(input).unwrap();
+    }
+    store
+        .turn_on_sync(
+            SYNC_SERVER.to_owned(),
+            None,
+            pull_only_transport(&relay, Ok((200, b"\xa2fbanner`genabled\xf5")), true),
+        )
+        .unwrap();
+    let upload = UploadCreateResponse {
+        id: [42; 16],
+        expires_at: None,
+    };
+    for (stop, status, expected) in [
+        ("create", 404, Err(ObsidianError::SyncUploadTooLarge)),
+        ("create", 405, Err(ObsidianError::SyncUploadTooLarge)),
+        ("create", 503, Ok(())),
+        ("chunk", 503, Ok(())),
+        ("commit", 503, Ok(())),
+    ] {
+        let trace = Arc::new(Mutex::new(Vec::new()));
+        let observed = trace.clone();
+        let transport = relay.transport();
+        let response = Arc::new(SyncCallback(move |request: SyncRequest| {
+            let mut trace = observed.lock().unwrap();
+            if matches!(request.method, SyncMethod::Post) {
+                let phase = if request.url.ends_with("/uploads") {
+                    "create"
+                } else if request.url.contains("/uploads/") {
+                    UploadChunkRequest::from_cbor(&request.body).unwrap();
+                    "chunk"
+                } else {
+                    assert!(request.url.ends_with("/commits"));
+                    let write = CommitWriteRequest::from_cbor(&request.body).unwrap();
+                    assert_eq!(write.upload, Some(upload.id));
+                    "commit"
+                };
+                assert!(!trace.contains(&stop));
+                trace.push(phase);
+                if phase == stop {
+                    return Ok(relay_response(status, maintenance_rejection()));
+                }
+                return Ok(relay_response(201, upload.to_cbor()));
+            }
+            if request.url.ends_with("/heads") {
+                trace.push("heads");
+            }
+            transport.send(request)
+        }));
+        assert_eq!(store.sync_now(response), expected);
+        let trace = trace.lock().unwrap();
+        if status != 503 {
+            assert_eq!(*trace, ["create"]);
+        } else {
+            assert_eq!(trace[trace.len() - 2..], [stop, "heads"]);
+        }
+        assert_eq!(store.items(None).unwrap().len(), 65);
+        assert!(relay.state.lock().unwrap().vaults.is_empty());
+    }
+}
+
+#[test]
+fn maintenance_sync_rejects_omission_of_a_receipted_vault() {
+    let directory = TempDir::new();
+    let relay = Relay::new();
+    let (store, _) = linked_store(&directory, &relay, master_protection());
+    let vault = personal_vault(&store);
+    let pending = store
+        .save_login(login(&vault, "Local", "user", "password"))
+        .unwrap();
+    let before = store.sync_status().unwrap().vaults[0].last_synced_ms;
+    assert!(before.is_some());
+    relay.state.lock().unwrap().vaults.clear();
+    let transport = pull_only_transport(&relay, Ok((200, b"\xa2fbanner`genabled\xf5")), false);
+
+    assert_eq!(store.sync_now(transport), Err(ObsidianError::SyncIntegrity));
+    assert_eq!(
+        store.sync_status().unwrap().vaults[0].last_synced_ms,
+        before
+    );
+    assert_eq!(store.items(None).unwrap()[0].item_id, pending);
 }
 
 #[test]

@@ -127,6 +127,7 @@ pub async fn post_reveal(
                 && mailbox.read_secret_hash == sha256(&secret)
         })
         .ok_or_else(SyncFailure::not_found)?;
+    crate::instance::require_writable(&mut *tx).await?;
     if !db::post_pairing_reveal(&mut *tx, id, reveal.nonce, now).await? {
         return Err(SyncFailure::conflict());
     }
@@ -146,8 +147,7 @@ pub async fn read_reveal(
     }
     require_empty(&body)?;
     let id = route_id(&id)?;
-    let mut tx = begin_write(&state.db).await?;
-    let nonce = db::pairing_reveal(&mut *tx, id, principal.account, principal.device, now_ms())
+    let nonce = db::pairing_reveal(&state.db, id, principal.account, principal.device, now_ms())
         .await?
         .ok_or_else(SyncFailure::not_found)?;
     let nonce = <[u8; 32]>::try_from(nonce.as_slice()).map_err(|_| SyncFailure::not_found())?;
@@ -185,6 +185,7 @@ pub async fn read(
         .filter(|mailbox| mailbox.expires_at > now && mailbox.read_secret_hash == sha256(&secret))
         .ok_or_else(SyncFailure::not_found)?;
     let blob = mailbox.blob.ok_or_else(SyncFailure::not_found)?;
+    crate::instance::require_writable(&mut *tx).await?;
     if !db::consume_mailbox(&mut *tx, id, now).await? {
         return Err(SyncFailure::not_found());
     }

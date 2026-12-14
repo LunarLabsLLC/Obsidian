@@ -34,3 +34,13 @@ Run `obsidian-server healthcheck` with the same environment to check that a runn
 
 - **SQLite is single-instance only**: one server process, on one host, with the database file on a local disk. Never point a second process or a network file system at the same file. Writes are serialised; a write that waits longer than five seconds for the database is refused with `503 busy`, a temporary refusal the client can retry.
 - **PostgreSQL** supports more than one replica on one database. Audit log appends and vault head updates are serialised in the database, and sign-in state, the request replay cache and the rate limit windows are stored there too, so a sign-in started on one replica finishes on another, a replayed request proof is refused everywhere, and a rate limit counts the requests of every replica. Every replica needs the same `OBSIDIAN_OPAQUE_SETUP_FILE` and `OBSIDIAN_RECEIPT_KEY_FILE` and the same `OBSIDIAN_PUBLIC_URL`, and attachments need a shared backend (`OBSIDIAN_BLOB_BACKEND=s3`) rather than a local path.
+
+## Maintenance
+
+`GET /v1/instance/maintenance` publicly reports the current status and plain-text banner from the shared database with `Cache-Control: no-store`. While maintenance is enabled, domain writes that reach the maintenance check receive HTTP 503 and CBOR error code `maintenance`. This applies to mailbox retrieval by GET or HEAD, share-link view requests, attachment writes, share-link revocation, and device-removing epoch rotations.
+
+Linked desktop vaults can receive verified updates during maintenance. Local edits remain on the device and are eligible for upload on a later sync after maintenance ends. Operations that require immediate server acceptance, such as revoking a share link, can be refused and need to be retried.
+
+Health and readiness probes, signed sync reads, attachment downloads, and other read-only routes remain available. OPAQUE login and authorized recovery cancellation also remain available. Login may store or consume authentication state and append audit entries. Request proof replay tracking, rate limits, and background housekeeping continue.
+
+Each gated request checks the database once before its first domain side effect. A request whose check sees maintenance disabled can still perform every side effect of that operation after the toggle commits. It can commit domain and audit changes, consume pending state or a mailbox, spend a share view, add or remove blobs, and send notifications, including after its database commit. Requests that have reached only authentication or rate limiting must still pass the maintenance check. Enabling maintenance does not drain or cancel admitted requests.

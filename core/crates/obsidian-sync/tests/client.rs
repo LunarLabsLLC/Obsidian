@@ -1471,9 +1471,9 @@ fn bounded_snapshot_accepts_the_record_limit_and_refuses_one_more() {
     );
 }
 
-struct JoinServer<F>(F);
+struct TestTransport<F>(F);
 
-impl<F> obsidian_sync::session::Transport for JoinServer<F>
+impl<F> obsidian_sync::session::Transport for TestTransport<F>
 where
     F: FnMut(obsidian_sync::session::HttpRequest) -> obsidian_sync::session::HttpResponse,
 {
@@ -1482,6 +1482,146 @@ where
         request: obsidian_sync::session::HttpRequest,
     ) -> Result<obsidian_sync::session::HttpResponse, obsidian_sync::session::SessionError> {
         Ok((self.0)(request))
+    }
+}
+
+#[test]
+fn maintenance_status_reads_server_wire_and_only_falls_back_on_404() {
+    use obsidian_sync::MaintenanceStatus;
+    use obsidian_sync::session::{HttpRequest, HttpResponse, Session, SessionError};
+
+    let (_dir, _store, client, _server, _vault) = fixture();
+    let read = |status, body: &[u8]| {
+        Session::new(TestTransport(|request: HttpRequest| {
+            assert_eq!(request.method, HttpMethod::Get);
+            assert_eq!(request.url, format!("{SERVER}/v1/instance/maintenance"));
+            assert!(request.headers.is_empty());
+            assert!(request.body.is_empty());
+            HttpResponse {
+                status,
+                body: body.to_vec(),
+            }
+        }))
+        .maintenance_status(&client)
+    };
+    let disabled = MaintenanceStatus {
+        enabled: false,
+        banner: String::new(),
+    };
+    assert_eq!(read(200, b"\xa2fbanner`genabled\xf4"), Ok(disabled.clone()));
+    assert_eq!(
+        read(
+            200,
+            b"\xa2fbannerx0Scheduled maintenance\n<em>Sync resumes soon</em>genabled\xf5",
+        ),
+        Ok(MaintenanceStatus {
+            enabled: true,
+            banner: "Scheduled maintenance\n<em>Sync resumes soon</em>".to_owned(),
+        })
+    );
+    assert_eq!(read(404, b"\xa1eerrorinot-found"), Ok(disabled));
+    assert_eq!(
+        read(200, b"\xa0"),
+        Err(SessionError::Sync(SyncError::Malformed))
+    );
+    for status in [201, 204, 302, 401, 403, 405, 429, 500, 503] {
+        assert_eq!(
+            read(status, b"\xa2fbanner`genabled\xf4"),
+            Err(SessionError::Refused { status, code: None })
+        );
+    }
+}
+
+#[test]
+fn session_sync_repulls_only_after_a_maintenance_write_refusal() {
+    use obsidian_sync::SyncErrorCode;
+    use obsidian_sync::session::{HttpRequest, HttpResponse, PROOF_HEADER, Session, SessionError};
+
+    let (_dir, mut store, mut client, server, vault) = fixture();
+    store.create_folder(vault, "Pending", None).unwrap();
+    let (seq, hash) = client.state().registry_head();
+    let remote = head(&client, vault);
+    let local_head = store.sync_state().unwrap().vault_head(vault);
+    for (code, sync, expected_reads) in [
+        (None, true, 1),
+        (Some(SyncErrorCode::Other("busy".to_owned())), true, 1),
+        (Some(SyncErrorCode::Maintenance), false, 0),
+        (Some(SyncErrorCode::Maintenance), true, 2),
+    ] {
+        let mut reads = 0;
+        let mut writes = 0;
+        let mut session = Session::new(TestTransport(|request: HttpRequest| {
+            if request.method == HttpMethod::Post {
+                assert!(request.url.ends_with("/commits"));
+                writes += 1;
+                return HttpResponse {
+                    status: 503,
+                    body: code.as_ref().map_or_else(
+                        || vec![0xff],
+                        |error| {
+                            SyncErrorBody {
+                                error: error.clone(),
+                                head: None,
+                                retry_after: None,
+                            }
+                            .to_cbor()
+                            .unwrap()
+                        },
+                    ),
+                };
+            }
+            assert!(request.url.ends_with("/heads"));
+            reads += 1;
+            let proof = RequestProof::from_header(
+                &request
+                    .headers
+                    .iter()
+                    .find(|(key, _)| *key == PROOF_HEADER)
+                    .unwrap()
+                    .1,
+            )
+            .unwrap();
+            let receipt = ServerReceipt::sign(
+                &server.key,
+                SERVER,
+                proof.account(),
+                proof.device(),
+                *proof.jti(),
+                100_100 + reads,
+                (seq, hash),
+                vec![remote.clone()],
+            )
+            .unwrap();
+            HttpResponse {
+                status: 200,
+                body: HeadsResponse {
+                    registry: HeadRef { seq, hash },
+                    vaults: vec![VaultHead {
+                        vault,
+                        seq: remote.seq,
+                        hash: remote.hash,
+                        counter: remote.counter,
+                    }],
+                    receipt: receipt.to_cbor(),
+                }
+                .to_cbor()
+                .unwrap(),
+            }
+        }));
+        let result = if sync {
+            session.sync(&mut client, &mut store)
+        } else {
+            session.push(&mut client, &mut store)
+        };
+        let expected = if expected_reads == 2 {
+            Ok(())
+        } else {
+            Err(SessionError::Refused { status: 503, code })
+        };
+        assert_eq!(result, expected);
+        assert_eq!((reads, writes), (expected_reads, 1));
+        assert_eq!(store.sync_state().unwrap().vault_head(vault), local_head);
+        assert_eq!(head(&client, vault), remote);
     }
 }
 
@@ -1550,7 +1690,7 @@ fn join_against(
     let key = server.key;
     let mut served = 0;
     let mut reads = 0;
-    let transport = JoinServer(|request: obsidian_sync::session::HttpRequest| {
+    let transport = TestTransport(|request: obsidian_sync::session::HttpRequest| {
         let ok = |body| HttpResponse { status: 200, body };
         if request.url.ends_with("/v1/registry") {
             return ok(RegistryResponse {

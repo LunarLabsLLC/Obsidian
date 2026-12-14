@@ -56,6 +56,7 @@ pub async fn register_start(
     {
         return Err(ApiError::RateLimited);
     }
+    crate::instance::require_writable(&state.db).await?;
     let email = body
         .email
         .as_deref()

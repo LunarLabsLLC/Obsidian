@@ -18,7 +18,8 @@ function SignOut({
   stuck,
   close,
   onSignedOut,
-  onStuck
+  onStuck,
+  onPending
 }: {
   unsynced: string | null;
   account: string | null;
@@ -26,12 +27,14 @@ function SignOut({
   close: () => void;
   onSignedOut: () => void;
   onStuck: () => void;
+  onPending?: (pending: boolean) => void;
 }) {
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState({ count: 0, stuck, text: '' });
   const signOut = async () => {
     if (busy) return;
     setBusy(true);
+    onPending?.(true);
     try {
       await api.signOut();
       onSignedOut();
@@ -43,6 +46,7 @@ function SignOut({
         text: unfinished ? '' : errorText(error)
       }));
       if (unfinished) onStuck();
+      else onPending?.(false);
       setBusy(false);
     }
   };
@@ -89,7 +93,11 @@ function SignOut({
   );
 }
 
-export async function confirmSignOut(onSignedOut: () => void, onLocked?: () => void) {
+export async function confirmSignOut(
+  onSignedOut: () => void,
+  onLocked?: () => void,
+  onPending?: (pending: boolean) => void
+) {
   const pending = await api.unsyncedChanges().catch(() => null);
   const unsynced = unsyncedLine(pending);
   const account = await api
@@ -108,6 +116,7 @@ export async function confirmSignOut(onSignedOut: () => void, onLocked?: () => v
           account={account}
           stuck={stuck}
           close={close}
+          onPending={onPending}
           onSignedOut={() => {
             stuck = false;
             onSignedOut();
