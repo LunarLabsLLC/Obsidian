@@ -123,7 +123,7 @@ impl ShareGrant {
         Ok(())
     }
 
-    pub fn open(
+    fn open(
         &self,
         recipient: (&IdentityKeys, &VerifiedIdentity),
         sender: &VerifiedIdentity,

@@ -468,7 +468,10 @@ fn shared_files_decode_and_open() {
     let bob = Pin::trust_on_first_use(&DirectoryEntry::first(BOB, &bob_keys))
         .unwrap()
         .1;
-    let (key, role) = grant.open((&bob_keys, &bob), &alice).unwrap();
+    let log = membership_log(&load("membership.json"), 2);
+    let (key, role) = grant
+        .open_at((&bob_keys, &bob), &alice, &log, &log.head())
+        .unwrap();
     assert_eq!(role, Role::Edit);
     let probe = ItemKey::from_bytes([0x01; KEY_LEN]);
     let wrapped_probe = vault_key().wrap_item_key(ITEM, &probe).unwrap();
