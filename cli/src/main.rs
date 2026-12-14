@@ -118,6 +118,11 @@ fn run(cli: &Cli) -> Result<Reply, CliError> {
                 "this would show the value on the terminal; pipe it or pass --reveal".to_owned(),
             ))
         }
+        Command::Totp { qr: true, .. } if cli.json || !std::io::stdout().is_terminal() => {
+            Err(CliError::Invalid(
+                "the setup QR code is shown only on a terminal, without --json".to_owned(),
+            ))
+        }
         Command::Server(ServerCommand::Signin {
             url,
             account,
