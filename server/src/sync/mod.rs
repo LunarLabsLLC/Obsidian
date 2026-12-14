@@ -6,6 +6,7 @@ mod epoch;
 pub mod error;
 mod link;
 mod mailbox;
+mod membership;
 mod org;
 pub mod proof;
 pub(crate) mod receipt;
@@ -37,6 +38,7 @@ pub fn routes(state: &AppState) -> Router<AppState> {
         )
         .route("/v1/emergency/grants/{id}/deny", post(emergency::deny))
         .route("/v1/emergency/grants/{id}/revoke", post(emergency::revoke))
+        .route("/v1/vaults/{vault}/membership", post(membership::append))
         .route(
             "/v1/sign-in",
             post(crate::auth::opaque::store_sign_in_identity),
@@ -54,6 +56,7 @@ pub fn routes(state: &AppState) -> Router<AppState> {
             get(vault::read).post(vault::write),
         )
         .route("/v1/vaults/{vault}/snapshot", get(vault::snapshot))
+        .route("/v1/vaults/{vault}/membership", get(membership::read))
         .route("/v1/epochs/{epoch}", get(epoch::read))
         .route("/v1/pairing/reveals/{id}", get(mailbox::read_reveal))
         .route(
@@ -70,6 +73,7 @@ pub fn routes(state: &AppState) -> Router<AppState> {
         )
         .route("/v1/links", get(link::list).post(link::create))
         .route("/v1/orgs/{id}/members", get(org::roster))
+        .route("/v1/orgs/{id}/audit", get(org::audit))
         .route("/v1/orgs/{id}/policy/server", get(org::policy))
         .route("/v1/emergency/grants/{id}/release", get(emergency::release))
         .route("/v1/recovery/claims", get(recovery::list))

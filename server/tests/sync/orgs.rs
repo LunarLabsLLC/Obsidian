@@ -4,6 +4,7 @@ use obsidian_account::AccountId;
 use obsidian_keys::{
     DirectoryEntry, IdentityKeys, OrgCreation, OrgId, OrgPolicy, OrgRoster, Pin, PolicyRules,
 };
+use obsidian_server::audit::{Event, MAX_ORG_AUDIT_PAGE};
 use obsidian_sync::org;
 
 const RULES: PolicyRules = PolicyRules {
@@ -511,5 +512,196 @@ fn maintenance_mode_refuses_policy_updates_and_keeps_policy_reads_available() {
         let after = put_policy(&mut session, &device, &p2);
         assert_eq!(after.status, 200);
         assert_eq!(OrgPolicy::from_cbor(&after.body).unwrap(), p2);
+    });
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AuditPage {
+    entries: Vec<AuditEntry>,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AuditEntry {
+    at: i64,
+    seq: i64,
+    event: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    device: Option<serde_bytes::ByteBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    account: Option<serde_bytes::ByteBuf>,
+}
+
+fn audit_path(id: OrgId, after: Option<i64>) -> String {
+    let hex = data_encoding::HEXLOWER.encode(&id.0);
+    after.map_or_else(
+        || format!("/v1/orgs/{hex}/audit"),
+        |seq| format!("/v1/orgs/{hex}/audit?after={seq}"),
+    )
+}
+
+fn audit(
+    session: &mut Session<Wire<'_>>,
+    device: &Device,
+    id: OrgId,
+    after: Option<i64>,
+) -> HttpResponse {
+    session
+        .send(signed(
+            device,
+            HttpMethod::Get,
+            &audit_path(id, after),
+            Vec::new(),
+        ))
+        .unwrap()
+}
+
+fn audit_page(response: &HttpResponse) -> AuditPage {
+    assert_eq!(response.status, 200);
+    obsidian_sync::cbor::decode_canonical(&response.body, 1 << 20).unwrap()
+}
+
+#[test]
+fn the_org_audit_log_is_scoped_to_its_owner_and_org_and_carries_no_secrets() {
+    both(|h| {
+        let mut session = h.session();
+        let owner = h.owner();
+        let device = first_device(h, &mut session, &owner);
+        let identity = Identity::of(owner.account.id);
+        let id = OrgId::generate().unwrap();
+        let creation = identity.creation(id, "Acme Security");
+        assert_eq!(create(&mut session, &device, &creation).status, 201);
+        let p2 = creation
+            .policy()
+            .advance(
+                PolicyRules {
+                    mfa_required: true,
+                    external_sharing: true,
+                },
+                (&identity.keys, &identity.entry),
+            )
+            .unwrap();
+        assert_eq!(put_policy(&mut session, &device, &p2).status, 200);
+
+        let rival_owner = h.owner();
+        let rival = first_device(h, &mut session, &rival_owner);
+        let rival_id = OrgId::generate().unwrap();
+        let rival_creation = Identity::of(rival_owner.account.id).creation(rival_id, "Rival");
+        assert_eq!(create(&mut session, &rival, &rival_creation).status, 201);
+
+        let response = audit(&mut session, &device, id, None);
+        let page = audit_page(&response);
+        let events: Vec<&str> = page.entries.iter().map(|e| e.event.as_str()).collect();
+        assert_eq!(events, ["org.created", "org.policy.updated"]);
+        for entry in &page.entries {
+            assert_eq!(
+                entry.account.as_deref().map(Vec::as_slice),
+                Some(&owner.account.id.0[..])
+            );
+            assert_eq!(entry.device.as_ref().map(|id| id.len()), Some(16));
+        }
+        assert_eq!(page.entries[0].device, page.entries[1].device);
+        for secret in [
+            b"Acme Security".as_slice(),
+            &creation.roster().to_cbor(),
+            &p2.to_cbor(),
+            &p2.hash(),
+        ] {
+            assert!(
+                !response
+                    .body
+                    .windows(secret.len())
+                    .any(|window| window == secret)
+            );
+        }
+
+        let rival_page = audit_page(&audit(&mut session, &rival, rival_id, None));
+        assert_eq!(rival_page.entries.len(), 1);
+        assert_eq!(
+            rival_page.entries[0].account.as_deref().map(Vec::as_slice),
+            Some(&rival_owner.account.id.0[..])
+        );
+        assert!(
+            rival_page
+                .entries
+                .iter()
+                .all(|e| !page.entries.iter().any(|mine| mine.seq == e.seq))
+        );
+
+        assert_eq!(refusal(&audit(&mut session, &rival, id, None)).0, 404);
+        assert_eq!(
+            refusal(&audit(&mut session, &device, rival_id, None)).0,
+            404
+        );
+        let missing = OrgId::generate().unwrap();
+        assert_eq!(refusal(&audit(&mut session, &device, missing, None)).0, 404);
+        let unsigned = session
+            .send(HttpRequest {
+                method: HttpMethod::Get,
+                url: format!("{PUBLIC_URL}{}", audit_path(id, None)),
+                headers: Vec::new(),
+                body: Vec::new(),
+            })
+            .unwrap();
+        assert_eq!(unsigned.status, 401);
+        h.rt.block_on(verify_chain(&h.server.state.db)).unwrap();
+    });
+}
+
+#[test]
+fn the_org_audit_log_pages_by_sequence() {
+    both(|h| {
+        let mut session = h.session();
+        let owner = h.owner();
+        let device = first_device(h, &mut session, &owner);
+        let id = OrgId::generate().unwrap();
+        let creation = Identity::of(owner.account.id).creation(id, "Acme");
+        assert_eq!(create(&mut session, &device, &creation).status, 201);
+        h.rt.block_on(async {
+            let mut ledger = h.server.state.ledger().await.unwrap();
+            for _ in 0..MAX_ORG_AUDIT_PAGE {
+                ledger
+                    .append_for_org(Event::OrgPolicyUpdated, id, None, None)
+                    .await
+                    .unwrap();
+            }
+            ledger.commit().await.unwrap();
+        });
+
+        let first = audit_page(&audit(&mut session, &device, id, None));
+        assert_eq!(first.entries.len(), MAX_ORG_AUDIT_PAGE as usize);
+        assert_eq!(first.entries[0].event, "org.created");
+        assert!(first.entries.windows(2).all(|w| w[0].seq < w[1].seq));
+        let last = first.entries.last().unwrap().seq;
+
+        let second = audit_page(&audit(&mut session, &device, id, Some(last)));
+        assert_eq!(second.entries.len(), 1);
+        assert!(second.entries[0].seq > last);
+        assert_eq!(second.entries[0].account, None);
+        assert_eq!(second.entries[0].device, None);
+
+        let end = second.entries[0].seq;
+        assert!(
+            audit_page(&audit(&mut session, &device, id, Some(end)))
+                .entries
+                .is_empty()
+        );
+
+        let hex = data_encoding::HEXLOWER.encode(&id.0);
+        for query in [
+            "after=",
+            "after=01",
+            "after=-1",
+            "before=1",
+            "after=99999999999999999999",
+        ] {
+            let path = format!("/v1/orgs/{hex}/audit?{query}");
+            let response = session
+                .send(signed(&device, HttpMethod::Get, &path, Vec::new()))
+                .unwrap();
+            assert_eq!(response.status, 400, "{query}");
+        }
+        h.rt.block_on(verify_chain(&h.server.state.db)).unwrap();
     });
 }

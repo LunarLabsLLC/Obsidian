@@ -5,12 +5,13 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::Response;
 use obsidian_crypto::sha256;
 use obsidian_keys::{KeyError, OrgCreation, OrgId, OrgPolicy, OrgRoster};
+use obsidian_sync::cbor::encode;
 
 use super::error::SyncFailure;
 use super::proof::SyncPrincipal;
-use super::receipt::{cbor, require_cbor, require_empty, route_id};
+use super::receipt::{cbor, cursor, require_cbor, require_empty, route_id};
 use crate::AppState;
-use crate::audit::Event;
+use crate::audit::{self, Event};
 use crate::state::now_secs;
 use crate::store::orgs::{self as db, StoredOrg};
 
@@ -51,8 +52,9 @@ pub async fn create(
     )
     .await?;
     ledger
-        .append(
+        .append_for_org(
             Event::OrgCreated,
+            creation.roster().org(),
             Some(principal.owner),
             Some(principal.device),
         )
@@ -127,14 +129,37 @@ pub async fn update_policy(
         return Err(SyncFailure::conflict());
     }
     ledger
-        .append(
+        .append_for_org(
             Event::OrgPolicyUpdated,
+            org_id,
             Some(principal.owner),
             Some(principal.device),
         )
         .await?;
     ledger.commit().await?;
     Ok(cbor(StatusCode::OK, next.to_cbor()))
+}
+
+pub async fn audit(
+    State(state): State<AppState>,
+    Extension(principal): Extension<SyncPrincipal>,
+    Path(id): Path<String>,
+    RawQuery(query): RawQuery,
+    body: Bytes,
+) -> Result<Response, SyncFailure> {
+    let after = match query.as_deref() {
+        None => 0,
+        Some(query) => i64::try_from(cursor(
+            query
+                .strip_prefix("after=")
+                .ok_or_else(SyncFailure::invalid)?,
+        )?)
+        .map_err(|_| SyncFailure::invalid())?,
+    };
+    let org = OrgId(route_id(&id)?);
+    member_of(&state, &principal, &id, None, &body).await?;
+    let page = audit::org_entries(&state.db, org, after).await?;
+    Ok(cbor(StatusCode::OK, encode(&page)))
 }
 
 async fn member_of(

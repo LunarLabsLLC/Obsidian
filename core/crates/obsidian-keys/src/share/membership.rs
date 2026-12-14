@@ -83,6 +83,16 @@ impl MembershipEntry {
         Ok(entry)
     }
 
+    #[cfg(feature = "vectors")]
+    pub fn forge(
+        vault: VaultId,
+        (seq, prev): (u64, [u8; KEY_LEN]),
+        change: MembershipChange,
+        issuer: (&IdentityKeys, &VerifiedIdentity),
+    ) -> Result<Self, KeyError> {
+        Self::sign(vault, (seq, prev), change, issuer)
+    }
+
     fn verify(&self, issuer: &VerifiedIdentity) -> Result<(), KeyError> {
         if issuer.account() != self.issuer || issuer.fingerprint() != self.issuer_fp {
             return Err(KeyError::WrongSender);
@@ -254,13 +264,18 @@ impl MembershipLog {
     }
 
     fn from_genesis(entry: &MembershipEntry, creator: &VerifiedIdentity) -> Result<Self, KeyError> {
+        let log = Self::start(entry)?;
+        entry.verify(creator)?;
+        Ok(log)
+    }
+
+    fn start(entry: &MembershipEntry) -> Result<Self, KeyError> {
         let MembershipChange::Genesis { epoch } = entry.change else {
             return Err(KeyError::InvalidMembership);
         };
         if entry.seq != 0 || entry.prev != [0; KEY_LEN] {
             return Err(KeyError::MembershipOutOfOrder);
         }
-        entry.verify(creator)?;
         Ok(Self {
             vault: entry.vault,
             changes: vec![(entry.issuer, entry.change)],
@@ -280,6 +295,19 @@ impl MembershipLog {
         log.receive(rest, identity)?;
         if let Some(pinned) = pinned {
             log.check_pin(pinned)?;
+        }
+        Ok(log)
+    }
+
+    #[cfg(feature = "relay")]
+    pub fn replay(entries: &[MembershipEntry]) -> Result<Self, KeyError> {
+        let (first, rest) = entries.split_first().ok_or(KeyError::InvalidMembership)?;
+        let mut log = Self::start(first)?;
+        for entry in rest {
+            if entry.vault != log.vault {
+                return Err(KeyError::WrongKey);
+            }
+            log.append(entry)?;
         }
         Ok(log)
     }
@@ -307,6 +335,10 @@ impl MembershipLog {
             return Err(KeyError::WrongKey);
         }
         entry.verify(issuer)?;
+        self.append(entry)
+    }
+
+    fn append(&mut self, entry: &MembershipEntry) -> Result<(), KeyError> {
         let head = self.head();
         if entry.seq != head.seq + 1 || entry.prev != head.hash {
             let known = usize::try_from(entry.seq)
