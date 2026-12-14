@@ -94,7 +94,30 @@ for (const name of browsers) {
       await setup.close();
     });
 
-    test("the popup unlocks the vault with the master password alone", async () => {
+    test("the popup migrates a retained Secret Key and unlocks with the master password alone", async () => {
+      const settings = await driver.extension("settings.html");
+      await settings.waitForSelector("#remove-key");
+      await settings.evaluate(`
+        (async () => {
+          await chrome.storage.local.set({secretKey: ${JSON.stringify(secretKey)}, secretKeyKept: 1000});
+          const db = await new Promise((resolve, reject) => {
+            const request = indexedDB.open("obsidian", 1);
+            request.onsuccess = () => resolve(request.result);
+            request.onerror = () => reject(request.error);
+          });
+          try {
+            await new Promise((resolve, reject) => {
+              const tx = db.transaction("store", "readwrite");
+              tx.objectStore("store").delete("secretKey");
+              tx.oncomplete = () => resolve();
+              tx.onabort = () => reject(tx.error);
+            });
+          } finally {
+            db.close();
+          }
+        })()
+      `);
+      await settings.close();
       const popup = await driver.extension("popup.html");
       await popup.waitForSelector("#pw");
       expect(await heading(popup)).toBe("Obsidian is locked");
@@ -102,6 +125,7 @@ for (const name of browsers) {
       await popup.press("Enter");
       await popup.waitForSelector(".popup-row", 20000);
       expect(await text(popup)).toContain(BANK.title);
+      expect(await popup.evaluate("chrome.storage.local.get(['secretKey', 'secretKeyKept'])")).toEqual({});
       await popup.close();
     });
 
@@ -143,6 +167,7 @@ for (const name of browsers) {
       expect(gone).toContain("Not in this browser. The vault cannot be unlocked here until you enter it.");
       expect(gone).toContain("It cannot be unlocked until this browser has the Secret Key for its vault.");
       expect(await settings.evaluate<boolean>("Boolean(document.getElementById('remove'))")).toBe(true);
+      await settings.evaluate(`chrome.storage.local.set({secretKey: ${JSON.stringify(secretKey)}})`);
       await settings.close();
     });
 

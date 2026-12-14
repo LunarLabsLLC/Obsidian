@@ -7,11 +7,15 @@ mod identity;
 mod import;
 mod linked;
 mod platform;
+mod recent;
 mod recovery;
 mod reseal;
 mod rotation;
+mod security;
 mod sign_in;
 mod sync;
+
+pub use security::{BreachConsent, BreachScan, BreachSchedule};
 
 pub use epoch::{PendingEpoch, StagedVault};
 pub use import::{ImportEntry, ImportTarget};
@@ -265,6 +269,7 @@ pub struct VaultStore {
     registry: Registry,
     pending: Vec<Vec<u8>>,
     read_only: Option<VaultError>,
+    read_only_breach_results: security::Results,
     enrolment_until: Option<(Monotonic, u64)>,
     keyring: Keyring,
     account: AccountState,
@@ -435,6 +440,7 @@ impl VaultStore {
             registry,
             pending,
             read_only: None,
+            read_only_breach_results: BTreeMap::new(),
             enrolment_until: None,
             keyring,
             account_slot: None,
@@ -935,6 +941,7 @@ impl VaultStore {
             registry: registry.clone(),
             pending: Vec::new(),
             read_only: None,
+            read_only_breach_results: BTreeMap::new(),
             enrolment_until: None,
             keyring,
             account,

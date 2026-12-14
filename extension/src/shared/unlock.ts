@@ -1,4 +1,4 @@
-export type UnlockResult = "unlocked" | "wrong-password" | "needs-secret-key" | "refused-with-key" | "unreadable";
+export type UnlockResult = "unlocked" | "cancelled" | "wrong-password" | "needs-secret-key" | "refused-with-key" | "unreadable";
 
 export const WRONG_PASSWORD_TEXT = "That password did not unlock this vault.";
 export const REFUSED_WITH_KEY_TEXT =

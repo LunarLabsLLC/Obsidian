@@ -1,3 +1,4 @@
+import { latestOnly } from "../settings/latest.ts";
 import type {
   Candidate,
   CopyField,
@@ -347,9 +348,10 @@ async function renderList(): Promise<void> {
   let shown: Candidate[] = [];
   let sync: ((active?: Element | null) => void) | undefined;
 
-  async function paint(): Promise<void> {
-    const response = await ask<ListResponse | { locked: true }>({ kind: "popup:list", query: S.query, vault: S.vault });
-    if ("locked" in response) return show("locked");
+  const paint = latestOnly(() => ask<ListResponse | { locked: true }>({ kind: "popup:list", query: S.query, vault: S.vault }), draw);
+
+  function draw(response: ListResponse | { locked: true }): void {
+    if ("locked" in response) return void show("locked");
     S.host = response.host;
     S.scheme = response.scheme;
     S.port = response.port;
@@ -422,7 +424,6 @@ async function renderList(): Promise<void> {
       ].filter((node): node is HTMLElement => Boolean(node)),
     );
     sync?.();
-    return undefined;
   }
 
   search.addEventListener("input", () => {
@@ -653,6 +654,10 @@ function renderLocked(state: PopupState): void {
             : { result: "wrong-password" as const, close: false };
           submit.disabled = false;
           submit.removeAttribute("aria-busy");
+          if (result === "cancelled") {
+            input.value = "";
+            return show("list");
+          }
           if (result === "unlocked") {
             input.value = "";
             if (close) return window.close();
@@ -751,7 +756,7 @@ function fieldRow(detail: Detail, field: DetailField): HTMLElement {
               ? await ask<string>({ kind: "popup:reveal", vault: detail.vault, id: detail.id, field: field.name })
               : (field.value ?? "");
         await navigator.clipboard.writeText(text);
-        const clears = field.concealed ? await copied(detail) : "";
+        const clears = field.concealed ? await copied(field.name === "password" || field.type === "totp" ? detail : undefined) : "";
         confirmButton(copyButton, `${field.type === "totp" ? "Code" : label(field)} copied${clears}`);
       },
     },

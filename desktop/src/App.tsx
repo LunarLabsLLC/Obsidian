@@ -42,7 +42,7 @@ export function App() {
 
   const locked = useCallback(() => {
     closeOverlays();
-    setScreen(current => (current === 'vault' ? 'unlock' : current));
+    setScreen(current => (current === 'signin' ? current : 'loading'));
     setSession(n => n + 1);
     void route();
   }, [route]);
@@ -51,6 +51,7 @@ export function App() {
 
   const signedOut = useCallback(() => {
     closeOverlays();
+    setScreen('loading');
     setSession(n => n + 1);
     void refresh().then(() => setScreen('signin'));
   }, [refresh]);
@@ -94,7 +95,7 @@ export function App() {
       )}
       {screen === 'vault' && status?.unlocked && (
         <Vault
-          key={`${session}:${status.account}`}
+          key={JSON.stringify([session, status.account])}
           status={status}
           onStatus={() => void refresh()}
           onLock={locked}

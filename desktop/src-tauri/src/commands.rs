@@ -1,6 +1,6 @@
 use obsidian_generator::{MASTER_PASSWORD_POLICY, PassphraseOptions, PasswordOptions};
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, Emitter, Manager};
+use tauri::{AppHandle, Emitter, Manager, ipc::Channel};
 use tauri_plugin_dialog::{DialogExt, FileDialogBuilder};
 use zeroize::Zeroizing;
 
@@ -11,7 +11,7 @@ use crate::transfer::import::Preview;
 use crate::vault::Session;
 use crate::vault::account::{KitView, Status};
 use crate::vault::items::{Code, Detail, ItemInput, SetupQr, Snapshot, Version};
-use crate::vault::security::{BreachPlan, BreachResult, CheckName, SecurityReport};
+use crate::vault::security::{BreachPlan, BreachProgress, BreachResult, CheckName, SecurityReport};
 use crate::vault::share::{ShareCreated, ShareMetadata, ShareSettings, ShareSource};
 
 fn file_dialog(app: &AppHandle) -> FileDialogBuilder<tauri::Wry> {
@@ -188,8 +188,48 @@ pub async fn breach_plan(app: AppHandle) -> AppResult<BreachPlan> {
 }
 
 #[tauri::command]
-pub async fn breach_check(app: AppHandle) -> AppResult<BreachResult> {
-    run(app, |_, session| session.breach_check(None)).await
+pub async fn breach_check(
+    app: AppHandle,
+    source: String,
+    generation: u64,
+    progress: Channel<BreachProgress>,
+) -> AppResult<BreachResult> {
+    run(app, move |_, session| {
+        session.breach_check(None, &source, generation, |counts| {
+            let _ = progress.send(counts);
+        })
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn weekly_breach_check(app: AppHandle) -> AppResult<bool> {
+    observe(app, |_, session| session.weekly_breach_check()).await
+}
+
+#[tauri::command]
+pub async fn set_weekly_breach(
+    app: AppHandle,
+    source: String,
+    generation: u64,
+    enabled: bool,
+) -> AppResult<BreachPlan> {
+    run(app, move |_, session| {
+        session.set_weekly_breach(&source, generation, enabled)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn set_breach_consent(
+    app: AppHandle,
+    source: Option<String>,
+    generation: u64,
+) -> AppResult<BreachPlan> {
+    run(app, move |_, session| {
+        session.set_breach_consent(source, generation)
+    })
+    .await
 }
 
 #[tauri::command]
