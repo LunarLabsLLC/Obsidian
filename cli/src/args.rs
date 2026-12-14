@@ -263,7 +263,9 @@ pub enum CheckName {
 pub enum AccountCommand {
     #[command(about = "Set a new account password")]
     ChangePassword,
-    #[command(about = "Replace the Secret Key and print a new recovery kit")]
+    #[command(
+        about = "Replace the Secret Key and print a new recovery kit; the key that protects the vault data stays the same, so use rotate-keys if it may have leaked"
+    )]
     RotateSecretKey {
         #[arg(
             long,
