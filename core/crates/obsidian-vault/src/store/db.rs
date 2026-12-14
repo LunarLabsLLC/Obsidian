@@ -135,17 +135,11 @@ pub(crate) fn remove(path: &Path) {
 
 #[cfg(not(target_arch = "wasm32"))]
 fn create_private_file(path: &Path) -> Result<(), VaultError> {
-    let mut directory = std::fs::DirBuilder::new();
-    #[cfg(unix)]
-    std::os::unix::fs::DirBuilderExt::mode(&mut directory, 0o700);
     if let Some(parent) = path
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())
     {
-        directory
-            .recursive(true)
-            .create(parent)
-            .map_err(|_| VaultError::Storage)?;
+        create_private_dir(parent)?;
     }
     open_private_file(path)
         .map(drop)
@@ -153,6 +147,22 @@ fn create_private_file(path: &Path) -> Result<(), VaultError> {
             std::io::ErrorKind::AlreadyExists => VaultError::AlreadyExists,
             _ => VaultError::Storage,
         })
+}
+
+#[cfg(windows)]
+fn create_private_dir(path: &Path) -> Result<(), VaultError> {
+    obsidian_keystore::create_private_dir(path).map_err(|_| VaultError::Storage)
+}
+
+#[cfg(not(any(windows, target_arch = "wasm32")))]
+fn create_private_dir(path: &Path) -> Result<(), VaultError> {
+    let mut directory = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut directory, 0o700);
+    directory
+        .recursive(true)
+        .create(path)
+        .map_err(|_| VaultError::Storage)
 }
 
 #[cfg(windows)]
@@ -172,6 +182,16 @@ fn open_private_file(path: &Path) -> std::io::Result<std::fs::File> {
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn open(path: &Path) -> Result<Connection, VaultError> {
     check_permissions(path)?;
+    #[cfg(windows)]
+    {
+        std::fs::metadata(path).map_err(|_| VaultError::Storage)?;
+        if let Some(parent) = path
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+        {
+            obsidian_keystore::restrict_private_dir(parent).map_err(|_| VaultError::Storage)?;
+        }
+    }
     let connection = Connection::open_with_flags(
         path,
         OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,

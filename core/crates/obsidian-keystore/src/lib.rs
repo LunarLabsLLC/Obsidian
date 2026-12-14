@@ -5,9 +5,11 @@ mod secret_service;
 mod windows;
 
 #[cfg(all(windows, feature = "testing"))]
-pub use windows::acl::assert_current_user_dacl;
+pub use windows::acl::{
+    assert_current_user_dacl, assert_current_user_dir_dacl, assert_inherited_current_user_dacl,
+};
 #[cfg(windows)]
-pub use windows::acl::create_private;
+pub use windows::acl::{create_private, create_private_dir, restrict_private_dir};
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
