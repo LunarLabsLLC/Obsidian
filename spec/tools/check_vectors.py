@@ -1533,6 +1533,190 @@ def check_keys_membership():
         check_entry(f"refused {case['name']}", entry, unhex(chain[entry["seq"] - 1]["hash_hex"]))
 
 
+def check_keys_service_account():
+    vectors = load_keys("service-account.json")
+    expect("keys service account: label", vectors["label"], "obsidian/v1/service-account")
+    identities = vectors["identities"]
+    for name in ("issuer", "service", "other"):
+        keys = identities[name]
+        fingerprint = identity_fingerprint(keys)
+        expect(f"keys service account: {name}: fingerprint", fingerprint, unhex(keys["fingerprint_hex"]))
+        expect(f"keys service account: {name}: safety number", safety_number(fingerprint), keys["safety_number"])
+    issuer, service = identities["issuer"], identities["service"]
+    grant = vectors["grant"]
+    scope = [{"role": entry["role"], "vault": unhex(entry["vault_id_hex"])} for entry in grant["scope"]]
+    expect("keys service account: scope non-empty", len(scope) > 0, True)
+    expect("keys service account: scope sorted", all(a["vault"] < b["vault"] for a, b in zip(scope, scope[1:])), True)
+    expect("keys service account: scope roles", {entry["role"] for entry in scope} <= {"view", "edit"}, True)
+    expect("keys service account: valid window", grant["issued_at"] <= grant["valid_at"] < grant["expires_at"], True)
+    body = {
+        "v": 1,
+        "kind": "service-account",
+        "epoch": grant["epoch"],
+        "scope": scope,
+        "suite": 2,
+        "issuer": unhex(issuer["account_id_hex"]),
+        "account": unhex(service["account_id_hex"]),
+        "sig_alg": 1,
+        "token_id": unhex(grant["token_id_hex"]),
+        "issued_at": grant["issued_at"],
+        "issuer_fp": unhex(issuer["fingerprint_hex"]),
+        "account_fp": unhex(service["fingerprint_hex"]),
+        "expires_at": grant["expires_at"],
+    }
+    expect("keys service account: body", encode(body), unhex(grant["body_hex"]))
+    raw = unhex(grant["grant_hex"])
+    canonical("keys service account: canonical", raw)
+    sig = decode(raw).get("sig", b"")
+    expect("keys service account: signature length", len(sig), 64)
+    expect("keys service account: layout", encode({**body, "sig": sig}), raw)
+    for case in vectors["refused"]:
+        label = f"keys service account refused: {case['name']}"
+        raw = unhex(case["grant_hex"])
+        if case["error"] == "non-canonical":
+            expect(f"{label}: non-canonical", is_canonical(raw), False)
+            continue
+        canonical(f"{label}: canonical", raw)
+        fields = decode(raw)
+        sig = fields.get("sig", b"")
+        expect(f"{label}: signature length", len(sig), 64)
+        body_fields = {key: value for key, value in fields.items() if key != "sig"}
+        expect(f"{label}: body", encode(body_fields), unhex(case["body_hex"]))
+        error = case["error"]
+        if error == "disallowed-role":
+            expect(f"{label}: contains manage", any(entry["role"] == "manage" for entry in fields["scope"]), True)
+        elif error == "empty-scope":
+            expect(f"{label}: empty scope", fields["scope"], [])
+        elif error == "invalid-scope":
+            vaults = [entry["vault"] for entry in fields["scope"]]
+            expect(f"{label}: not strictly ascending", any(a >= b for a, b in zip(vaults, vaults[1:])), True)
+        elif error == "wrong-account-kind":
+            expect(f"{label}: user kind", fields["kind"], "user")
+        elif error == "malformed":
+            expect(f"{label}: zero epoch", fields["epoch"], 0)
+        elif error == "invalid-expiry":
+            expect(f"{label}: expires_at <= issued_at", fields["expires_at"] <= fields["issued_at"], True)
+        elif error == "expired":
+            expect(f"{label}: now >= expires_at", case["now"] >= fields["expires_at"], True)
+        elif error == "clock-rollback":
+            expect(f"{label}: now < issued_at", case["now"] < fields["issued_at"], True)
+        elif error == "wrong-sender":
+            expect(f"{label}: issuer mismatch",
+                   unhex(identities[case["issuer"]]["account_id_hex"]) != fields["issuer"], True)
+        elif error == "wrong-recipient":
+            expect(f"{label}: service mismatch",
+                   unhex(identities[case["service"]]["account_id_hex"]) != fields["account"], True)
+
+
+def emergency_aad(fields, vault, epoch, label):
+    return encode({
+        "v": fields["v"],
+        "id": fields["id"],
+        "kind": fields["kind"],
+        "epoch": epoch,
+        "label": label,
+        "owner": fields["owner"],
+        "suite": fields["suite"],
+        "vault": vault,
+        "contact": fields["contact"],
+        "owner_fp": fields["owner_fp"],
+        "min_suite": fields["min_suite"],
+        "wait_secs": fields["wait_secs"],
+        "contact_fp": fields["contact_fp"],
+    })
+
+
+def check_keys_emergency():
+    vectors = load_keys("emergency.json")
+    expect("keys emergency: label", vectors["label"], "obsidian/v1/emergency-grant")
+    expect("keys emergency: kind", vectors["kind"], "emergency-grant")
+    min_wait = vectors["min_waiting_period_secs"]
+    default_wait = vectors["default_waiting_period_secs"]
+    max_wait = vectors["max_waiting_period_secs"]
+    expect("keys emergency: waiting bounds", (min_wait, default_wait, max_wait), (86400, 604800, 31536000))
+    test_suite = vectors["test_suite"]
+    expect("keys emergency: test suite is no real suite", test_suite > 2, True)
+    identities = vectors["identities"]
+    for name in ("owner", "contact", "other"):
+        keys = identities[name]
+        fingerprint = identity_fingerprint(keys)
+        expect(f"keys emergency: {name}: fingerprint", fingerprint, unhex(keys["fingerprint_hex"]))
+        expect(f"keys emergency: {name}: safety number", safety_number(fingerprint), keys["safety_number"])
+    owner, contact = identities["owner"], identities["contact"]
+    grant = vectors["grant"]
+    raw = unhex(grant["grant_hex"])
+    canonical("keys emergency: canonical", raw)
+    fields = decode(raw)
+    sig = fields.get("sig", b"")
+    expect("keys emergency: signature length", len(sig), 64)
+    expect("keys emergency: waiting period in bounds", min_wait <= grant["wait_secs"] <= max_wait, True)
+    wire_vaults = fields.get("vaults", [])
+    expect("keys emergency: vault count", len(wire_vaults), len(grant["vaults"]))
+    vault_ids = [entry["vault"] for entry in wire_vaults]
+    expect("keys emergency: vaults strictly sorted", all(a < b for a, b in zip(vault_ids, vault_ids[1:])), True)
+    body = {
+        "v": 1,
+        "id": unhex(grant["id_hex"]),
+        "kind": vectors["kind"],
+        "owner": unhex(owner["account_id_hex"]),
+        "suite": grant["suite"],
+        "vaults": wire_vaults,
+        "contact": unhex(contact["account_id_hex"]),
+        "sig_alg": 1,
+        "owner_fp": unhex(owner["fingerprint_hex"]),
+        "min_suite": grant["min_suite"],
+        "wait_secs": grant["wait_secs"],
+        "contact_fp": unhex(contact["fingerprint_hex"]),
+    }
+    expect("keys emergency: body", encode(body), unhex(grant["body_hex"]))
+    expect("keys emergency: layout", encode({**body, "sig": sig}), raw)
+    for index, (wire_vault, expected) in enumerate(zip(wire_vaults, grant["vaults"])):
+        vault_id = unhex(expected["vault_id_hex"])
+        expect(f"keys emergency: vault {index}: id and epoch",
+               (wire_vault["vault"], wire_vault["epoch"]), (vault_id, expected["epoch"]))
+        expect(f"keys emergency: vault {index}: enc length", len(wire_vault["enc"]), XWING_ENC_LEN)
+        expect(f"keys emergency: vault {index}: ct length", len(wire_vault["ct"]), 32 + 16)
+        aad = emergency_aad(body, vault_id, expected["epoch"], vectors["label"])
+        expect(f"keys emergency: vault {index}: aad", aad, unhex(expected["aad_hex"]))
+    for case in vectors["refused"]:
+        label = f"keys emergency refused: {case['name']}"
+        raw = unhex(case["grant_hex"])
+        if case["name"] == "non-canonical cbor":
+            expect(f"{label}: non-canonical", is_canonical(raw), False)
+            continue
+        canonical(f"{label}: canonical", raw)
+        fields = decode(raw)
+        sig = fields.get("sig", b"")
+        expect(f"{label}: signature length", len(sig), 64)
+        body_fields = {key: value for key, value in fields.items() if key != "sig"}
+        expect(f"{label}: body", encode(body_fields), unhex(case["body_hex"]))
+        error = case["error"]
+        if error == "invalid-waiting-period":
+            expect(f"{label}: outside waiting bounds", not (min_wait <= fields["wait_secs"] <= max_wait), True)
+        elif error == "empty-vault-selection":
+            expect(f"{label}: empty vaults", fields["vaults"], [])
+        elif error == "duplicate-vault":
+            ids = [entry["vault"] for entry in fields["vaults"]]
+            expect(f"{label}: duplicate vault", len(set(ids)) < len(ids), True)
+        elif error == "non-canonical":
+            ids = [entry["vault"] for entry in fields["vaults"]]
+            expect(f"{label}: unsorted vaults", any(a >= b for a, b in zip(ids, ids[1:])), True)
+        elif error == "unsupported-suite":
+            expect(f"{label}: unsupported suite",
+                   fields["suite"] not in (2, test_suite) or fields["min_suite"] not in (2, test_suite), True)
+        elif error == "downgrade":
+            floor = case.get("suite_floor", 2)
+            expect(f"{label}: downgrade",
+                   fields["min_suite"] > fields["suite"] or fields["suite"] < floor or fields["min_suite"] < floor,
+                   True)
+        elif error == "wrong-sender":
+            expect(f"{label}: owner mismatch",
+                   unhex(identities[case["owner"]]["account_id_hex"]) != fields["owner"], True)
+        elif error == "wrong-recipient":
+            expect(f"{label}: contact mismatch",
+                   unhex(identities[case["contact"]]["account_id_hex"]) != fields["contact"], True)
+
+
 def check_attachment_stream():
     vectors = load("attachment.json")
     label, chunk = vectors["label"], vectors["chunk_len"]
@@ -1635,6 +1819,8 @@ def main():
     check_keys_share()
     check_keys_rekey_job()
     check_keys_membership()
+    check_keys_service_account()
+    check_keys_emergency()
     check_import_export()
     check_export_chunked()
     check_attachment_stream()

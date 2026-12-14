@@ -607,6 +607,66 @@ def check_keys():
         expect(f"keys membership: {case['name']}: signature by the issuer",
                verifies(bytes.fromhex(members[case["issuer"]]["ask_pub_hex"]), entry["sig"],
                         membership["label"].encode() + bytes.fromhex(case["body_hex"])))
+    service_account = load_keys("service-account.json")
+    sa_ids = service_account["identities"]
+    for name in ("issuer", "service", "other"):
+        keys = sa_ids[name]
+        uek = XWing(bytes.fromhex(keys["uek_seed_hex"]))
+        ask = Ed25519PrivateKey.from_private_bytes(bytes.fromhex(keys["ask_seed_hex"]))
+        expect(f"keys service account: {name}: uek", uek.public.hex() == keys["uek_pub_hex"])
+        expect(f"keys service account: {name}: ask", raw(ask.public_key()).hex() == keys["ask_pub_hex"])
+    sa_label = service_account["label"].encode()
+    sa_issuer_pub = bytes.fromhex(sa_ids["issuer"]["ask_pub_hex"])
+    sa_other_pub = bytes.fromhex(sa_ids["other"]["ask_pub_hex"])
+    sa_grant = decode(bytes.fromhex(service_account["grant"]["grant_hex"]))
+    sa_body = bytes.fromhex(service_account["grant"]["body_hex"])
+    expect("keys service account: signature by the issuer",
+           verifies(sa_issuer_pub, sa_grant["sig"], sa_label + sa_body))
+    expect("keys service account: signature refuses another issuer",
+           not verifies(sa_other_pub, sa_grant["sig"], sa_label + sa_body))
+    for case in service_account["refused"]:
+        if "signed" in case:
+            entry = decode(bytes.fromhex(case["grant_hex"]))
+            expect(f"keys service account refused: {case['name']}: signature",
+                   verifies(sa_issuer_pub, entry["sig"], sa_label + bytes.fromhex(case["body_hex"])) == case["signed"])
+    emergency = load_keys("emergency.json")
+    em_ids = emergency["identities"]
+    for name in ("owner", "contact", "other"):
+        keys = em_ids[name]
+        uek = XWing(bytes.fromhex(keys["uek_seed_hex"]))
+        ask = Ed25519PrivateKey.from_private_bytes(bytes.fromhex(keys["ask_seed_hex"]))
+        expect(f"keys emergency: {name}: uek", uek.public.hex() == keys["uek_pub_hex"])
+        expect(f"keys emergency: {name}: ask", raw(ask.public_key()).hex() == keys["ask_pub_hex"])
+    em_label = emergency["label"].encode()
+    em_owner_pub = bytes.fromhex(em_ids["owner"]["ask_pub_hex"])
+    em_other_pub = bytes.fromhex(em_ids["other"]["ask_pub_hex"])
+    em_grant = decode(bytes.fromhex(emergency["grant"]["grant_hex"]))
+    em_body = bytes.fromhex(emergency["grant"]["body_hex"])
+    expect("keys emergency: signature by the owner",
+           verifies(em_owner_pub, em_grant["sig"], em_label + em_body))
+    expect("keys emergency: signature refuses another owner",
+           not verifies(em_other_pub, em_grant["sig"], em_label + em_body))
+    em_contact = XWing(bytes.fromhex(em_ids["contact"]["uek_seed_hex"]))
+    em_owner_uek = XWing(bytes.fromhex(em_ids["owner"]["uek_seed_hex"]))
+    em_other_uek = XWing(bytes.fromhex(em_ids["other"]["uek_seed_hex"]))
+    for index, (wire_vault, expected) in enumerate(zip(em_grant["vaults"], emergency["grant"]["vaults"])):
+        aad = bytes.fromhex(expected["aad_hex"])
+        expect(f"keys emergency: vault {index}: HPKE opens to the vault key",
+               hpke_open_sealed(em_contact, wire_vault["enc"], wire_vault["ct"], em_label, aad) == expected["vault_key_hex"])
+        expect(f"keys emergency: vault {index}: HPKE refuses owner",
+               hpke_open_sealed(em_owner_uek, wire_vault["enc"], wire_vault["ct"], em_label, aad) == "")
+        expect(f"keys emergency: vault {index}: HPKE refuses another contact",
+               hpke_open_sealed(em_other_uek, wire_vault["enc"], wire_vault["ct"], em_label, aad) == "")
+    for case in emergency["refused"]:
+        if "signed" in case:
+            entry = decode(bytes.fromhex(case["grant_hex"]))
+            expect(f"keys emergency refused: {case['name']}: signature",
+                   verifies(em_owner_pub, entry["sig"], em_label + bytes.fromhex(case["body_hex"])) == case["signed"])
+            if case["error"] == "decrypt":
+                first = entry["vaults"][0]
+                aad = check_vectors.emergency_aad(entry, first["vault"], first["epoch"], emergency["label"])
+                expect(f"keys emergency refused: {case['name']}: HPKE decrypt fails",
+                       hpke_open_sealed(em_contact, first["enc"], first["ct"], em_label, aad) == "")
     vault = load_keys("vault-keys.json")
     chain = [
         ("vault_key", vault["user_key_hex"], "obsidian/v1/key-wrap", vault["vault_key_hex"]),
