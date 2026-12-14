@@ -9,6 +9,11 @@ pub use agent::{
     AGENT_FRAME_HEADER_LEN, AgentError, AgentHandler, AgentIdentity, AgentIoError, AgentRequest,
     AgentResponse, MAX_AGENT_FRAME_LEN, SignRequest,
 };
+#[cfg(unix)]
+pub use agent::{
+    DEFAULT_CLIENT_TIMEOUT, DEFAULT_MAX_CONNECTIONS, UnixAgentConfig, UnixAgentError,
+    UnixAgentHandle, UnixAgentServer,
+};
 pub use error::SshError;
 pub use key::{MAX_KDF_ROUNDS, MAX_OPENSSH_LEN, SshKey};
 pub use kind::{Advisory, KeyType, NewKey};
