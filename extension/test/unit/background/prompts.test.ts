@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
 
+import { mockIndexedDb } from "../indexed-db.ts";
 import { useVaultMock } from "./vault-mock.ts";
 
 const unlockedState = { value: true };
@@ -22,15 +23,16 @@ async function flushWrites(): Promise<void> {
   await settle();
 }
 
+const { indexed } = mockIndexedDb();
 const stored: Record<string, unknown> = {};
 Object.assign(globalThis, {
   chrome: {
     storage: {
       local: {
-        get: async (key: string) => (key in stored ? { [key]: stored[key] } : {}),
+        get: async (keys: string[]) => Object.fromEntries(keys.filter((key) => key in stored).map((key) => [key, stored[key]])),
         set: async (items: Record<string, unknown>) => Object.assign(stored, items),
-        remove: async (key: string) => {
-          delete stored[key];
+        remove: async (keys: string | string[]) => {
+          for (const key of Array.isArray(keys) ? keys : [keys]) delete stored[key];
         },
       },
     },
@@ -86,6 +88,7 @@ beforeEach(async () => {
     },
     trash: async () => undefined,
   });
+  indexed.clear();
   for (const key of Object.keys(stored)) delete stored[key];
   await settings.change({ offer: true });
   unlockedState.value = true;

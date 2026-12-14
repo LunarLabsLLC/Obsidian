@@ -7,6 +7,7 @@ mod identity;
 mod import;
 mod linked;
 mod platform;
+mod recent;
 mod recovery;
 mod reseal;
 mod rotation;
