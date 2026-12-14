@@ -244,6 +244,36 @@ def check_registry():
     for failure in vectors["failures"]:
         if failure["error"] != "non_canonical":
             canonical(f"registry failure: {failure['name']}: entry", unhex(failure["entry_hex"]))
+    keyed = vectors["account_keys_genesis"]
+    expect("registry: account keys genesis count", len(keyed), 1)
+    body = encode({
+        "v": 3,
+        "seq": 0,
+        "body": {
+            "device": first,
+            "server": "local",
+            "ask_pub": public("ask"),
+            "dek_pub": dek("first"),
+            "dsk_pub": public("first"),
+            "uek_pub": public("uek"),
+            "personal": personal,
+        },
+        "prev": bytes(32),
+        "type": "genesis",
+        "epoch": 0,
+        "suite": 2,
+        "signer": device(first),
+        "account": account,
+        "sig_alg": 1,
+        "min_suite": 2,
+    })
+    entry = keyed[0]
+    sigs = [unhex(signature) for signature in entry["signatures_hex"]]
+    expect("registry: account keys genesis: signature count", len(sigs), 1)
+    expect("registry: account keys genesis: body", body, unhex(entry["body_hex"]))
+    expect("registry: account keys genesis: hash", sha256(body), unhex(entry["hash_hex"]))
+    expect("registry: account keys genesis: entry", encode({"body": body, "sigs": sigs}), unhex(entry["entry_hex"]))
+    canonical("registry: account keys genesis: canonical entry", unhex(entry["entry_hex"]))
     check_suite_floor(vectors["suite_floor"], stored, account, first)
 
 
