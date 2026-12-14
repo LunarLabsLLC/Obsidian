@@ -4,12 +4,16 @@ mod common;
 
 use std::process::{Command, Output};
 
-use common::{postgres_url, sqlite_server};
+use common::{TestServer, postgres_url, sqlite_server};
 use obsidian_account::AccountId;
+use obsidian_crypto::{KEY_LEN, SigningKey, SymmetricKey};
+use obsidian_keys::OrgId;
+use obsidian_server::SignupMode;
 use obsidian_server::audit::{
-    ChainError, Event, ExportError, GENESIS_HASH, entry_hash, export_json_lines, verify_chain,
+    ChainEntry, ChainError, CheckpointError, Event, ExportError, GENESIS_HASH, HashFormat,
+    create_checkpoint_at, entry_hash, export_json_lines, verify_chain,
 };
-use obsidian_server::store::connect;
+use obsidian_server::store::{Dialect, connect};
 use sqlx::AnyPool;
 
 #[tokio::test]
@@ -187,4 +191,155 @@ async fn assert_audit_json_lines(db: &AnyPool, url: &str) {
         result.stderr,
         b"obsidian-server: audit export could not verify and encode the ledger\n"
     );
+}
+
+#[tokio::test]
+async fn bound_audit_chain_on_sqlite() {
+    assert_bound_chain(&sqlite_server().await).await;
+}
+
+#[tokio::test]
+async fn bound_audit_chain_on_postgres() {
+    let Some(url) = postgres_url().await else {
+        eprintln!("postgres skipped: OBSIDIAN_TEST_POSTGRES_URL is not set");
+        return;
+    };
+    let dir = common::temp_dir();
+    assert_bound_chain(&common::start(common::config(&dir, url, SignupMode::Open)).await).await;
+}
+
+async fn assert_bound_chain(server: &TestServer) {
+    let db = &server.state.db;
+    let owner = AccountId([0x11; 16]);
+    let subject = AccountId([0x22; 16]);
+    let org = OrgId([0x33; 16]);
+    let legacy = entry_hash(1, 10, "org.created", Some(&owner.0), None, &GENESIS_HASH);
+    sqlx::query(
+        "INSERT INTO audit_log (seq, at, event, account_id, device_id, prev_hash, hash) \
+         VALUES (1, 10, 'org.created', $1, NULL, $2, $3)",
+    )
+    .bind(owner.0.to_vec())
+    .bind(GENESIS_HASH.to_vec())
+    .bind(legacy.to_vec())
+    .execute(db)
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO org_audit_entries (seq, org_id) VALUES (1, $1)")
+        .bind(org.0.to_vec())
+        .execute(db)
+        .await
+        .unwrap();
+
+    let mut ledger = server.state.ledger().await.unwrap();
+    ledger
+        .append_for_org(
+            Event::OrgAdminGranted,
+            org,
+            Some(owner),
+            None,
+            Some(subject),
+        )
+        .await
+        .unwrap();
+    ledger.append(Event::LoginFailed, None, None).await.unwrap();
+    ledger.commit().await.unwrap();
+    assert_eq!(verify_chain(db).await.unwrap(), 3);
+
+    let formats: Vec<i64> = sqlx::query_scalar("SELECT hash_format FROM audit_log ORDER BY seq")
+        .fetch_all(db)
+        .await
+        .unwrap();
+    assert_eq!(
+        formats,
+        [1, HashFormat::CURRENT.id(), HashFormat::CURRENT.id()]
+    );
+    let (at, hash): (i64, Vec<u8>) = sqlx::query_as("SELECT at, hash FROM audit_log WHERE seq = 2")
+        .fetch_one(db)
+        .await
+        .unwrap();
+    let granted = ChainEntry {
+        seq: 2,
+        at,
+        event: "org.admin.granted",
+        account: Some(&owner.0),
+        device: None,
+        org: Some(&org.0),
+        subject: Some(&subject.0),
+        prev_hash: &legacy,
+    };
+    assert_eq!(hash, granted.hash(HashFormat::Bound));
+    for unbound in [
+        ChainEntry {
+            org: None,
+            ..granted
+        },
+        ChainEntry {
+            subject: None,
+            ..granted
+        },
+    ] {
+        assert_ne!(hash, unbound.hash(HashFormat::Bound));
+    }
+
+    let export = export_json_lines(db).await.unwrap();
+    let text = String::from_utf8(export.clone()).unwrap();
+    let lines: Vec<&str> = text.lines().collect();
+    assert!(!lines[0].contains("format") && !lines[0].contains("org_id"));
+    assert!(lines[1].ends_with(&format!(
+        r#","format":2,"org_id":"{}","subject_account_id":"{}"}}"#,
+        "33".repeat(16),
+        "22".repeat(16)
+    )));
+    assert!(lines[2].ends_with(r#","format":2}"#));
+    let result = run_audit_export(Some(&server.config.database_url));
+    assert!(result.status.success());
+    assert_eq!(result.stdout, export);
+
+    let key = SigningKey::from_seed(SymmetricKey::from_bytes([0x41; KEY_LEN]));
+    let checkpoint = create_checkpoint_at(db, &key, 100).await.unwrap();
+    assert_eq!(checkpoint.seq, 3);
+    checkpoint
+        .verify_against_export(&key.verifying_key(), &export)
+        .unwrap();
+    for (from, to) in [
+        ("33".repeat(16), "44".repeat(16)),
+        ("22".repeat(16), "55".repeat(16)),
+    ] {
+        let forged = text.replacen(&from, &to, 1);
+        assert_eq!(
+            checkpoint.verify_against_export(&key.verifying_key(), forged.as_bytes()),
+            Err(CheckpointError::BrokenExportChain(2))
+        );
+    }
+    let downgraded = text.replacen(r#","format":2,"#, ",", 1);
+    assert_eq!(
+        checkpoint.verify_against_export(&key.verifying_key(), downgraded.as_bytes()),
+        Err(CheckpointError::MalformedExport(2))
+    );
+
+    let drop_trigger = match Dialect::of(db) {
+        Some(Dialect::Postgres) => "DROP TRIGGER org_audit_entries_no_change ON org_audit_entries",
+        _ => "DROP TRIGGER org_audit_entries_no_update",
+    };
+    sqlx::query(drop_trigger).execute(db).await.unwrap();
+    for (column, forged, original) in [
+        ("subject_account_id", [0x55; 16], subject.0),
+        ("org_id", [0x44; 16], org.0),
+    ] {
+        let set = |value: [u8; 16]| {
+            sqlx::query(sqlx::AssertSqlSafe(format!(
+                "UPDATE org_audit_entries SET {column} = $1 WHERE seq = 2"
+            )))
+            .bind(value.to_vec())
+            .execute(db)
+        };
+        set(forged).await.unwrap();
+        assert!(matches!(verify_chain(db).await, Err(ChainError::Broken(2))));
+        assert!(matches!(
+            create_checkpoint_at(db, &key, 101).await,
+            Err(CheckpointError::BrokenChain(2))
+        ));
+        set(original).await.unwrap();
+        assert_eq!(verify_chain(db).await.unwrap(), 3);
+    }
 }
