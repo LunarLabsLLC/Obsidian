@@ -10,6 +10,50 @@ export interface VaultShape {
   account: string | null;
 }
 
+export interface StoredPasskey {
+  vault: string;
+  id: string;
+  rpId: string;
+  credentialId: string;
+  username: string | null;
+}
+
+export interface PasskeyRegisterInput {
+  rpId: string;
+  origin: string;
+  challenge: string;
+  userHandle: string;
+  username: string;
+  algorithms: number[];
+  exclude?: string[];
+  verificationRequired?: boolean;
+}
+
+export interface PasskeyRegistration {
+  itemId: string;
+  credentialId: string;
+  clientDataJSON: string;
+  attestationObject: string;
+  authenticatorData: string;
+  publicKeyDer: string;
+}
+
+export interface PasskeyAssertInput {
+  rpId: string;
+  origin: string;
+  challenge: string;
+  credentialId: string;
+  verificationRequired?: boolean;
+}
+
+export interface PasskeyAssertion {
+  credentialId: string;
+  clientDataJSON: string;
+  authenticatorData: string;
+  signature: string;
+  userHandle: string;
+}
+
 const EXACT = "url-exact";
 
 interface Summary {
@@ -24,9 +68,17 @@ interface RawDetail extends Summary {
   fields: DetailField[];
 }
 
-let open: { vault: Vault; storage: ByteStore; index: Candidate[]; vaults: VaultInfo[] } | null = null;
+let open: {
+  vault: Vault;
+  storage: ByteStore;
+  index: Candidate[];
+  vaults: VaultInfo[];
+  passkeys: StoredPasskey[];
+  epoch: number;
+} | null = null;
 let closing: Promise<void> | undefined;
 let lockGeneration = 0;
+let nextEpoch = 0;
 let described: VaultShape | null | undefined;
 let damaged = false;
 const listeners = new Set<(unlocked: boolean) => void>();
@@ -37,6 +89,10 @@ export function onLockChange(listener: (unlocked: boolean) => void): void {
 
 export function isUnlocked(): boolean {
   return open !== null;
+}
+
+export function lockEpoch(): number {
+  return open?.epoch ?? 0;
 }
 
 export async function hasVault(): Promise<boolean> {
@@ -68,11 +124,27 @@ function rawDetail(vault: Vault, vaultId: string, id: string): RawDetail {
   return JSON.parse(vault.item(vaultId, id));
 }
 
+function storedPasskey(detail: RawDetail): StoredPasskey | null {
+  if (detail.type !== "passkey") return null;
+  const rpId = field(detail, "relying-party")?.value;
+  const credentialId = field(detail, "credential-id")?.value;
+  if (!rpId || !credentialId) return null;
+  return {
+    vault: detail.vault,
+    id: detail.id,
+    rpId,
+    credentialId,
+    username: field(detail, "username")?.value ?? null,
+  };
+}
+
 function reindex(): void {
   if (!open) return;
   const { vault } = open;
   const summaries: Summary[] = JSON.parse(vault.search(""));
-  open.index = summaries.map((summary) => candidate(rawDetail(vault, summary.vault, summary.id)));
+  const details = summaries.map((summary) => rawDetail(vault, summary.vault, summary.id));
+  open.index = details.map(candidate);
+  open.passkeys = details.map(storedPasskey).filter((entry): entry is StoredPasskey => entry !== null);
   open.vaults = JSON.parse(vault.vaults());
 }
 
@@ -151,7 +223,7 @@ export async function unlock(password: string): Promise<UnlockResult> {
   } catch (error) {
     return failed(secretKey !== null, error);
   }
-  const session = { vault, storage, index: [], vaults: [] };
+  const session = { vault, storage, index: [], vaults: [], passkeys: [], epoch: ++nextEpoch };
   open = session;
   reindex();
   await storage.flush();
@@ -242,6 +314,27 @@ export async function setExact(vaultId: string, id: string, exact: boolean): Pro
   vault.setFlag(vaultId, id, EXACT, exact);
   reindex();
   await storage.flush();
+}
+
+export function passkeysFor(rpId: string, allow?: readonly string[]): StoredPasskey[] {
+  const { passkeys } = current();
+  const allowed = allow?.length ? new Set(allow) : null;
+  return passkeys.filter((entry) => entry.rpId === rpId && (!allowed || allowed.has(entry.credentialId))).map((entry) => ({ ...entry }));
+}
+
+export async function registerPasskey(vaultId: string, request: PasskeyRegisterInput): Promise<PasskeyRegistration> {
+  const { vault, storage } = current();
+  const result = JSON.parse(vault.registerPasskey(vaultId, JSON.stringify(request))) as PasskeyRegistration;
+  reindex();
+  await storage.flush();
+  return result;
+}
+
+export async function assertPasskey(vaultId: string, id: string, request: PasskeyAssertInput): Promise<PasskeyAssertion> {
+  const { vault, storage } = current();
+  const result = JSON.parse(vault.assertPasskey(vaultId, id, JSON.stringify(request))) as PasskeyAssertion;
+  await storage.flush();
+  return result;
 }
 
 export async function recordUse(vaultId: string, id: string, fill?: Promise<boolean>): Promise<boolean> {
