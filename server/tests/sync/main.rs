@@ -1,6 +1,7 @@
 #[path = "../common/mod.rs"]
 mod common;
 mod devices;
+mod emergency;
 mod epochs;
 mod held_requests;
 mod linked;

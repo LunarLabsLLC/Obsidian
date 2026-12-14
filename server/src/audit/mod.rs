@@ -39,6 +39,9 @@ pub enum Event {
     ShareLinkRevoked,
     OrgCreated,
     OrgPolicyUpdated,
+    EmergencyGrantCreated,
+    EmergencyAccessRequested,
+    EmergencyAccessDenied,
 }
 
 impl Event {
@@ -65,6 +68,9 @@ impl Event {
             Self::ShareLinkRevoked => "share-link.revoked",
             Self::OrgCreated => "org.created",
             Self::OrgPolicyUpdated => "org.policy.updated",
+            Self::EmergencyGrantCreated => "emergency.grant.created",
+            Self::EmergencyAccessRequested => "emergency.access.requested",
+            Self::EmergencyAccessDenied => "emergency.access.denied",
         }
     }
 }

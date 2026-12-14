@@ -1,6 +1,7 @@
 pub mod accounts;
 pub mod blobs;
 pub mod devices;
+pub mod emergency;
 pub mod epochs;
 pub(crate) mod instance;
 pub mod links;
