@@ -2083,6 +2083,22 @@ fn a_client_that_never_reads_its_reply_does_not_keep_the_agent_unlocked() {
     }
 }
 
+#[test]
+fn a_silent_client_does_not_delay_other_agent_commands() {
+    let home = Home::new();
+    home.init();
+    add_demo(&home);
+    home.with_password(&["unlock", "--timeout", "60"], "");
+    let socket = home.runtime.join("obsidian/agent.sock");
+    let silent: Vec<_> = (0..3)
+        .map(|_| std::os::unix::net::UnixStream::connect(&socket).unwrap())
+        .collect();
+    let started = std::time::Instant::now();
+    assert!(home.ok(&["search", TAG], "").contains(TITLE));
+    assert!(started.elapsed() < std::time::Duration::from_secs(5));
+    drop(silent);
+}
+
 fn raw_agent_request(home: &Home, argv: &[&str]) -> std::os::unix::net::UnixStream {
     let mut stream =
         std::os::unix::net::UnixStream::connect(home.runtime.join("obsidian/agent.sock")).unwrap();

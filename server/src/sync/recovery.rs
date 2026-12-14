@@ -135,6 +135,7 @@ pub async fn start(
     {
         return Err(SyncFailure::rate_limited());
     }
+    crate::instance::require_writable(&state.db).await?;
     let owner = db::owner_of(&state.db, account)
         .await?
         .ok_or_else(SyncFailure::not_found)?;
@@ -268,6 +269,7 @@ pub async fn release(
         data_encoding::HEXLOWER.encode(&id)
     );
     let (account, recovery_id) = proven(&state, ip, &method, &path, &headers, &body).await?;
+    crate::instance::require_writable(&state.db).await?;
     let owner = AccountId(
         db::owner_of(&state.db, account)
             .await?

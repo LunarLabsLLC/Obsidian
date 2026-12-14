@@ -7,9 +7,10 @@ use obsidian_vault::{
 
 use crate::{
     Client, ClientRequest, CommitsReadResponse, EpochRotation, HttpMethod, IdentityRotation,
-    PendingPairing, Pull, PushOutcome, RegistryResponse, RequestProof, RequestStamp, ServerReceipt,
-    SnapshotPageResponse, SyncError, SyncErrorBody, SyncErrorCode, VaultCreate, VaultRemoval,
-    VerifiedPairing, buffer_history, ensure_history_span, ensure_snapshot_capacity,
+    MaintenanceStatus, PendingPairing, Pull, PushOutcome, RegistryResponse, RequestProof,
+    RequestStamp, ServerReceipt, SnapshotPageResponse, SyncError, SyncErrorBody, SyncErrorCode,
+    VaultCreate, VaultRemoval, VerifiedPairing, buffer_history, ensure_history_span,
+    ensure_snapshot_capacity,
 };
 
 pub const PROOF_HEADER: &str = "obsidian-proof";
@@ -123,6 +124,22 @@ impl<T: Transport> Session<T> {
         self.transport.send(request)
     }
 
+    pub fn maintenance_status(
+        &mut self,
+        client: &Client,
+    ) -> Result<MaintenanceStatus, SessionError> {
+        let request = client.maintenance_status(stamp()?)?;
+        let response = self.send(HttpRequest::from_client(&request))?;
+        match response.status {
+            200 => Ok(MaintenanceStatus::from_cbor(&response.body)?),
+            404 => Ok(MaintenanceStatus {
+                banner: String::new(),
+                enabled: false,
+            }),
+            _ => Err(refused(&response)),
+        }
+    }
+
     fn expect_ok(&mut self, request: HttpRequest) -> Result<Vec<u8>, SessionError> {
         let response = self.send(request)?;
         if matches!(response.status, 200 | 201) {
@@ -217,6 +234,18 @@ impl<T: Transport> Session<T> {
         store: &mut VaultStore,
     ) -> Result<(), SessionError> {
         self.pull(client, store)?;
+        if self.push_pending(client, store)? {
+            self.pull(client, store)?;
+        }
+        Ok(())
+    }
+
+    fn sync_for_write(
+        &mut self,
+        client: &mut Client,
+        store: &mut VaultStore,
+    ) -> Result<(), SessionError> {
+        self.pull(client, store)?;
         self.push(client, store)
     }
 
@@ -297,15 +326,31 @@ impl<T: Transport> Session<T> {
         client: &mut Client,
         store: &mut VaultStore,
     ) -> Result<(), SessionError> {
+        if self.push_pending(client, store)? {
+            return Err(SessionError::Refused {
+                status: 503,
+                code: Some(SyncErrorCode::Maintenance),
+            });
+        }
+        Ok(())
+    }
+
+    fn push_pending(
+        &mut self,
+        client: &mut Client,
+        store: &mut VaultStore,
+    ) -> Result<bool, SessionError> {
         let local = store.sync_state()?;
         let pending: Vec<VaultId> = local
             .vault_ids()
             .filter(|vault| local.vault_head(*vault).is_some() && !synced(client, &local, *vault))
             .collect();
         for vault in pending {
-            self.push_vault(client, store, vault)?;
+            if self.push_vault(client, store, vault)? {
+                return Ok(true);
+            }
         }
-        Ok(())
+        Ok(false)
     }
 
     fn push_vault(
@@ -313,11 +358,11 @@ impl<T: Transport> Session<T> {
         client: &mut Client,
         store: &mut VaultStore,
         vault: VaultId,
-    ) -> Result<(), SessionError> {
+    ) -> Result<bool, SessionError> {
         for _ in 0..MAX_SYNC_ATTEMPTS {
             let local = store.sync_state()?;
             if synced(client, &local, vault) {
-                return Ok(());
+                return Ok(false);
             }
             let signer = store.sync_signer()?;
             let mut push = match client.push_vault(&signer, &local, vault, stamp()?) {
@@ -328,16 +373,25 @@ impl<T: Transport> Session<T> {
                 push => push?,
             };
             while let Some(request) = client.next_upload(&signer, &mut push, stamp()?)? {
-                let body = self.expect_ok(HttpRequest::from_client(&request))?;
-                client.accept_upload(&mut push, &request, &body)?;
+                let response = self.send(HttpRequest::from_client(&request))?;
+                if SyncErrorBody::is_maintenance_response(response.status, &response.body) {
+                    return Ok(true);
+                }
+                if !matches!(response.status, 200 | 201) {
+                    return Err(refused(&response));
+                }
+                client.accept_upload(&mut push, &request, &response.body)?;
             }
             let request = push.request().ok_or(SyncError::InvalidField)?;
             let response = self.send(HttpRequest::from_client(request))?;
+            if SyncErrorBody::is_maintenance_response(response.status, &response.body) {
+                return Ok(true);
+            }
             if !matches!(response.status, 200 | 201 | 409) {
                 return Err(refused(&response));
             }
             match client.accept_push(store, push, response.status, &response.body) {
-                Ok(PushOutcome::Accepted) => return Ok(()),
+                Ok(PushOutcome::Accepted) => return Ok(false),
                 Ok(PushOutcome::HeadMoved) => self.pull(client, store)?,
                 Err(SyncError::InvalidField) if response.status == 409 => {
                     return Err(refused(&response));
@@ -380,7 +434,7 @@ impl<T: Transport> Session<T> {
     ) -> Result<(), SessionError> {
         let mut sent = false;
         for _ in 0..MAX_SYNC_ATTEMPTS {
-            self.sync(client, store)?;
+            self.sync_for_write(client, store)?;
             if client.state().vault_head(vault).is_none() {
                 return if sent {
                     Ok(())
@@ -472,7 +526,7 @@ impl<T: Transport> Session<T> {
             if self.resume_identity_rotation(client, store)? {
                 return Ok(());
             }
-            self.sync(client, store)?;
+            self.sync_for_write(client, store)?;
             let rotation = IdentityRotation::prepare(client, store, via, stamp()?)?;
             let response = self.send(HttpRequest::from_client(rotation.request()))?;
             match response.status {
@@ -532,7 +586,7 @@ impl<T: Transport> Session<T> {
             if self.resume_key_rotation(client, store, rotation)? {
                 return Ok(());
             }
-            self.sync(client, store)?;
+            self.sync_for_write(client, store)?;
             let prepared =
                 EpochRotation::prepare(client, store, rotation, sign_in, revoke, stamp()?)?;
             let response = self.send(HttpRequest::from_client(prepared.request()))?;

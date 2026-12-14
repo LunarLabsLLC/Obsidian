@@ -2,6 +2,7 @@ pub mod accounts;
 pub mod blobs;
 pub mod devices;
 pub mod epochs;
+pub(crate) mod instance;
 pub mod links;
 pub mod orgs;
 pub mod pending;

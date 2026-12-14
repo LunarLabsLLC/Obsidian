@@ -230,3 +230,134 @@ fn a_slow_upload_of_the_largest_part_finishes_while_another_device_is_removed() 
 
     assert_eq!(finish(&h, held).1, 200);
 }
+
+#[test]
+fn maintenance_refuses_sync_writes_and_keeps_signed_pulls_available() {
+    let check = |h: &Harness| {
+        let mut session = h.session();
+        let owner = h.owner();
+        let mut device = first_device(h, &mut session, &owner);
+        let mailbox_id = [5; 16];
+        let mailbox_secret = [6; 32];
+        let create = MailboxCreateRequest {
+            kind: MailboxKind::Pairing {
+                id: mailbox_id,
+                read_secret_hash: obsidian_crypto::sha256(&mailbox_secret),
+            },
+            blob: vec![7; 64],
+        }
+        .to_cbor()
+        .unwrap();
+        assert_eq!(
+            session
+                .send(signed(&device, HttpMethod::Post, "/v1/mailboxes", create))
+                .unwrap()
+                .status,
+            201,
+        );
+        let mailbox_path = format!("/v1/mailboxes/{}", common::hex(&mailbox_id));
+        let read = |method, secret: [u8; 32]| {
+            h.rt.block_on(h.server.send(
+                method,
+                &mailbox_path,
+                CLIENT_IP,
+                &[(
+                    "authorization",
+                    format!("Bearer {}", data_encoding::BASE64URL_NOPAD.encode(&secret)),
+                )],
+                Vec::new(),
+            ))
+        };
+        let held = hold(
+            h,
+            &signed(&device, HttpMethod::Post, "/v1/mailboxes", mailbox(9)),
+        );
+        let set = |enabled: i64| {
+            h.rt.block_on(
+                sqlx::query("UPDATE instance_maintenance SET enabled = $1")
+                    .bind(enabled)
+                    .execute(&h.server.state.db),
+            )
+            .unwrap();
+        };
+        let audit = || h.rt.block_on(verify_chain(&h.server.state.db)).unwrap();
+        let before = audit();
+        set(1);
+        assert_eq!(finish(h, held).1, 503);
+        let head = get(
+            &mut session,
+            &signed_proof(&device, HttpMethod::Get, "/v1/heads", &[]),
+        );
+        session.pull(&mut device.client, &mut device.store).unwrap();
+        device
+            .store
+            .create_folder(device.vault, "During maintenance", None)
+            .unwrap();
+        assert_eq!(
+            session.push(&mut device.client, &mut device.store),
+            Err(SessionError::Refused {
+                status: 503,
+                code: Some(SyncErrorCode::Maintenance)
+            }),
+        );
+        session.sync(&mut device.client, &mut device.store).unwrap();
+        let head_after = get(
+            &mut session,
+            &signed_proof(&device, HttpMethod::Get, "/v1/heads", &[]),
+        );
+        assert_eq!(
+            HeadsResponse::from_cbor(&head.body).unwrap().vaults,
+            HeadsResponse::from_cbor(&head_after.body).unwrap().vaults
+        );
+        let refused = read(Method::GET, mailbox_secret);
+        assert_eq!(refused.status.as_u16(), 503);
+        assert_eq!(
+            SyncErrorBody::from_cbor(&refused.body).unwrap().error,
+            SyncErrorCode::Maintenance
+        );
+        let refused_head = read(Method::HEAD, mailbox_secret);
+        assert_eq!(refused_head.status.as_u16(), 503);
+        assert!(refused_head.body.is_empty());
+        assert_eq!(read(Method::GET, [0; 32]).status.as_u16(), 404);
+        let limited: i64 =
+            h.rt.block_on(
+                sqlx::query_scalar("SELECT hits FROM rate_windows WHERE scope = 'mailbox'")
+                    .fetch_one(&h.server.state.db),
+            )
+            .unwrap();
+        assert_eq!(limited, 3);
+
+        let request = signed(&device, HttpMethod::Delete, &mailbox_path, Vec::new());
+        assert_eq!(session.send(request.clone()).unwrap().status, 503);
+        assert_eq!(session.send(request).unwrap().status, 401);
+        assert_eq!(audit(), before);
+        let count: i64 =
+            h.rt.block_on(
+                sqlx::query_scalar("SELECT COUNT(*) FROM sync_mailboxes")
+                    .fetch_one(&h.server.state.db),
+            )
+            .unwrap();
+        assert_eq!(count, 1);
+        set(0);
+        let reply = read(Method::GET, mailbox_secret);
+        assert_eq!(reply.status.as_u16(), 200);
+        assert_eq!(
+            MailboxReadResponse::from_cbor(&reply.body).unwrap().blob,
+            vec![7; 64]
+        );
+        assert_eq!(read(Method::GET, mailbox_secret).status.as_u16(), 404);
+        session.sync(&mut device.client, &mut device.store).unwrap();
+        let resumed = get(
+            &mut session,
+            &signed_proof(&device, HttpMethod::Get, "/v1/heads", &[]),
+        );
+        assert_ne!(
+            HeadsResponse::from_cbor(&head.body).unwrap().vaults,
+            HeadsResponse::from_cbor(&resumed.body).unwrap().vaults
+        );
+    };
+    check(&Harness::sqlite());
+    if let Some(h) = Harness::postgres() {
+        check(&h);
+    }
+}

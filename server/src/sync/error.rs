@@ -142,6 +142,9 @@ impl From<ApiError> for SyncFailure {
         match error {
             ApiError::Busy => Self::busy(),
             ApiError::RateLimited => Self::rate_limited(),
+            ApiError::Maintenance => {
+                Self::new(StatusCode::SERVICE_UNAVAILABLE, SyncErrorCode::Maintenance)
+            }
             _ => Self::internal(),
         }
     }

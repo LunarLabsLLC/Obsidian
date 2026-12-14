@@ -192,6 +192,17 @@ body {
   color: var(--search-hover-ink);
 }
 
+.maintenance-notice {
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
+}
+.maintenance-notice__message {
+  margin-block-start: var(--space-8);
+  max-block-size: min(30vh, 8lh);
+  overflow-y: auto;
+  white-space: pre-wrap;
+}
+
 .row__meta .status {
   gap: var(--space-4);
 }

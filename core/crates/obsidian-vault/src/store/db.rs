@@ -136,14 +136,8 @@ pub(crate) fn remove(path: &Path) {
 #[cfg(not(target_arch = "wasm32"))]
 fn create_private_file(path: &Path) -> Result<(), VaultError> {
     let mut directory = std::fs::DirBuilder::new();
-    let mut file = std::fs::OpenOptions::new();
-    file.write(true).create_new(true);
     #[cfg(unix)]
-    {
-        use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
-        directory.mode(0o700);
-        file.mode(0o600);
-    }
+    std::os::unix::fs::DirBuilderExt::mode(&mut directory, 0o700);
     if let Some(parent) = path
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())
@@ -153,12 +147,26 @@ fn create_private_file(path: &Path) -> Result<(), VaultError> {
             .create(parent)
             .map_err(|_| VaultError::Storage)?;
     }
-    file.open(path)
+    open_private_file(path)
         .map(drop)
         .map_err(|error| match error.kind() {
             std::io::ErrorKind::AlreadyExists => VaultError::AlreadyExists,
             _ => VaultError::Storage,
         })
+}
+
+#[cfg(windows)]
+fn open_private_file(path: &Path) -> std::io::Result<std::fs::File> {
+    obsidian_keystore::create_private(path)
+}
+
+#[cfg(not(any(windows, target_arch = "wasm32")))]
+fn open_private_file(path: &Path) -> std::io::Result<std::fs::File> {
+    let mut file = std::fs::OpenOptions::new();
+    file.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut file, 0o600);
+    file.open(path)
 }
 
 #[cfg(not(target_arch = "wasm32"))]

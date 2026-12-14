@@ -93,7 +93,7 @@ export function App() {
       {screen === 'unlock' && status && (
         <Unlock key={session} status={status} onUnlocked={() => void route()} onSignedOut={signedOut} />
       )}
-      {screen === 'vault' && status && (
+      {screen === 'vault' && status?.unlocked && (
         <Vault
           key={JSON.stringify([session, status.account])}
           status={status}

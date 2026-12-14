@@ -11,6 +11,7 @@ export type ErrorCode =
   | 'sign-out-unfinished'
   | 'file-not-written'
   | 'unreachable'
+  | 'sync-unavailable'
   | 'invalid'
   | 'failed';
 
@@ -257,10 +258,10 @@ export interface BreachResult {
   findings: { handle: number; dismissed: boolean }[];
 }
 
-export interface Synced {
+export type SyncResult = {
   server: string;
   items: number;
-}
+} & ({ state: 'synced' } | { state: 'maintenance'; banner: string | null });
 
 export interface ImportPreview {
   file: string;
@@ -342,7 +343,7 @@ export const api = {
   showFinding: (handle: number, check: SecurityCheck) => invoke<void>('show_finding', { handle, check }),
   signIn: (server: string, account: string, password: string, secretKey: string) =>
     invoke<void>('sign_in', { server, account, password, secretKey }),
-  syncNow: () => invoke<Synced | null>('sync_now'),
+  syncNow: () => invoke<SyncResult | null>('sync_now'),
   importPick: (password: string | null = null) => invoke<ImportPreview | null>('import_pick', { password }),
   importApply: (vault: string) => invoke<number>('import_apply', { vault }),
   exportVault: (password: string) => invoke<number | null>('export_vault', { password }),

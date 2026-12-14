@@ -1,6 +1,7 @@
 use std::io::{ErrorKind, Read, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -18,6 +19,7 @@ use crate::secret::SecretJson;
 use crate::secret::prompt::stdin_line;
 
 const CLIENT_WAIT: Duration = Duration::from_secs(10);
+const MAX_CLIENTS: usize = 16;
 
 struct Patience<'a> {
     stream: &'a UnixStream,
@@ -119,6 +121,7 @@ fn serve(paths: &Paths, listener: &UnixListener, store: VaultStore, timeout: Dur
         });
     }
     let own_uid = rustix::process::getuid();
+    let busy = Arc::new(AtomicUsize::new(0));
     for stream in listener.incoming() {
         let Ok(stream) = stream else {
             continue;
@@ -128,33 +131,55 @@ fn serve(paths: &Paths, listener: &UnixListener, store: VaultStore, timeout: Dur
         if !same_user {
             continue;
         }
-        let mut client = Patience {
-            stream: &stream,
-            left: CLIENT_WAIT,
-        };
-        let Ok(request) = receive::<Request>(&mut client) else {
+        if busy.fetch_add(1, Ordering::SeqCst) >= MAX_CLIENTS {
+            busy.fetch_sub(1, Ordering::SeqCst);
             continue;
-        };
-        let Request { argv, secrets, cwd } = request;
-        let mut held = store
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let Some(vault) = held.as_mut() else {
-            return;
-        };
-        let (response, stop) = handle(&argv, cwd.as_deref(), vault, secrets);
-        if let Ok(mut at) = last_used.lock() {
-            *at = Instant::now();
         }
-        if stop {
-            held.take();
-            let _ = std::fs::remove_file(paths.socket());
-        }
-        drop(held);
-        let _ = send(&mut client, &response);
-        if stop {
-            return;
-        }
+        let (store, last_used, socket, busy) = (
+            store.clone(),
+            last_used.clone(),
+            paths.socket(),
+            busy.clone(),
+        );
+        std::thread::spawn(move || {
+            answer(&stream, &store, &last_used, &socket);
+            busy.fetch_sub(1, Ordering::SeqCst);
+        });
+    }
+}
+
+fn answer(
+    stream: &UnixStream,
+    store: &Mutex<Option<VaultStore>>,
+    last_used: &Mutex<Instant>,
+    socket: &std::path::Path,
+) {
+    let mut client = Patience {
+        stream,
+        left: CLIENT_WAIT,
+    };
+    let Ok(request) = receive::<Request>(&mut client) else {
+        return;
+    };
+    let Request { argv, secrets, cwd } = request;
+    let mut held = store
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let Some(vault) = held.as_mut() else {
+        return;
+    };
+    let (response, stop) = handle(&argv, cwd.as_deref(), vault, secrets);
+    if let Ok(mut at) = last_used.lock() {
+        *at = Instant::now();
+    }
+    if stop {
+        held.take();
+        let _ = std::fs::remove_file(socket);
+    }
+    drop(held);
+    let _ = send(&mut client, &response);
+    if stop {
+        std::process::exit(0);
     }
 }
 

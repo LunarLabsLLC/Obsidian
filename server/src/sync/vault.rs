@@ -257,6 +257,7 @@ pub async fn write(
     if !state.commit_limiter.allow_for(&state, limiter_key).await? {
         return Err(SyncFailure::rate_limited());
     }
+    crate::instance::require_writable(&state.db).await?;
     let request = CommitWriteRequest::from_cbor(&body)?;
     if request.upload.is_some() {
         return Err(SyncFailure::unsupported());
