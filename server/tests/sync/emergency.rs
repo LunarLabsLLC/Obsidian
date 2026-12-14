@@ -295,7 +295,8 @@ fn contact_requests_waits_and_opens_released_grant_to_recover_vault_keys() {
                     "account_id",
                     "device_id",
                     "prev_hash",
-                    "hash"
+                    "hash",
+                    "hash_format"
                 ]
             );
             assert_eq!(row.get::<String, _>("event"), event);

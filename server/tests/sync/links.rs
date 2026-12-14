@@ -183,7 +183,8 @@ fn a_one_view_link_gives_out_its_copy_once() {
                     "account_id",
                     "device_id",
                     "prev_hash",
-                    "hash"
+                    "hash",
+                    "hash_format"
                 ]
             );
             assert_eq!(row.get::<String, _>("event"), event);
