@@ -452,6 +452,7 @@ impl VaultStore {
                     key: identity.signer.verifying_key(),
                     encryption: Some(identity.encryption_public()?),
                     via: Via::PasswordCredential,
+                    browser: false,
                 },
                 Signer::Device(state.device),
                 &[&state.signer],

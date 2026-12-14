@@ -3,6 +3,7 @@ use axum::body::Bytes;
 use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::Response;
+use obsidian_account::DeviceKind;
 use obsidian_crypto::random_bytes;
 use obsidian_sync::{
     AccountCreateRequest, AccountCreateResponse, ServerInfo, ServerLimits, SignupMode, WIRE_VERSION,
@@ -73,6 +74,13 @@ pub async fn create(
         }
         Some(_) => return Err(SyncFailure::conflict()),
         None => {
+            if devices::kind(&mut *ledger.tx, principal.device)
+                .await?
+                .as_deref()
+                != Some(DeviceKind::Native.name())
+            {
+                return Err(SyncFailure::unsupported());
+            }
             if db::account_exists(&mut *ledger.tx, account).await? {
                 return Err(SyncFailure::conflict());
             }

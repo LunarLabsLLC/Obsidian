@@ -41,6 +41,16 @@ pub async fn active_signing_key<'e>(
     .await
 }
 
+pub async fn kind<'e>(
+    db: impl Executor<'e, Database = Any>,
+    id: DeviceId,
+) -> Result<Option<String>, sqlx::Error> {
+    sqlx::query_scalar("SELECT kind FROM devices WHERE id = $1")
+        .bind(id.to_vec())
+        .fetch_optional(db)
+        .await
+}
+
 pub async fn list<'e>(
     db: impl Executor<'e, Database = Any>,
     account: AccountId,

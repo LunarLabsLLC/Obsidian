@@ -340,6 +340,7 @@ impl VaultStore {
                 key: identity.signer.verifying_key(),
                 encryption: Some(identity.encryption_public()?),
                 via,
+                browser: false,
             })
         };
         let by_password = added(Via::PasswordCredential)?;
