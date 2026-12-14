@@ -12,6 +12,13 @@ use crate::state::timestamp;
 use crate::store::devices::DeviceId;
 use crate::store::{Dialect, begin_read, begin_write};
 
+pub mod checkpoint;
+
+pub use checkpoint::{
+    AUDIT_CHECKPOINT_LABEL, AUDIT_CHECKPOINT_VERSION, AuditCheckpoint, CheckpointError,
+    MAX_CHECKPOINT_LEN, create_checkpoint, create_checkpoint_at,
+};
+
 pub const AUDIT_HASH_LABEL: &str = "obsidian/v1/audit-log";
 pub const GENESIS_HASH: [u8; KEY_LEN] = [0; KEY_LEN];
 const CHAIN_LOCK: i64 = i64::from_be_bytes(*b"obsidian");
