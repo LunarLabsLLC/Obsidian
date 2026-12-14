@@ -40,6 +40,35 @@ fn login(
 }
 
 #[test]
+fn rfc_9807_c_1_1_messages_match_the_server_wire_format() {
+    let request =
+        hex::decode("5059ff249eb1551b7ce4991f3336205bde44a105a032e747d21bf382e75f7a71").unwrap();
+    let ke1 = hex::decode(concat!(
+        "c4dedb0ba6ed5d965d6f250fbe554cd45cba5dfcce3ce836e4aee778aa3cd44d",
+        "da7e07376d6d6f034cfa9bb537d11b8c6b4238c334333d1f0aebb380cae6a6cc6e29b",
+        "ee50701498605b2c085d7b241ca15ba5c32027dd21ba420b94ce60da326",
+    ))
+    .unwrap();
+    let upload = hex::decode(concat!(
+        "76a845464c68a5d2f7e442436bb1424953b17d3e2e289ccbaccafb57ac5c3675",
+        "1ac5844383c7708077dea41cbefe2fa15724f449e535dd7dd562e66f5ecfb958",
+        "64eadddec9db5874959905117dad40a4524111849799281fefe3c51fa82785c5",
+        "ac13171b2f17bc2c74997f0fce1e1f35bec6b91fe2e12dbd323d23ba7a38dfec",
+        "634b0f5b96109c198a8027da51854c35bee90d1e1c781806d07d49b76de6a28b",
+        "8d9e9b6c93b9f8b64d16dddd9c5bfb5fea48ee8fd2f75012a8b308605cdd8ba5",
+    ))
+    .unwrap();
+
+    let server = OpaqueServer::generate();
+    let response = server.registration_response(ACCOUNT, &request).unwrap();
+    assert_eq!(response.len(), 64);
+    let record = OpaqueServer::registration_record(&upload).unwrap();
+    assert_eq!(record, upload);
+    let (_, ke2) = server.start_login(ACCOUNT, Some(&record), &ke1).unwrap();
+    assert_eq!(ke2.len(), 320);
+}
+
+#[test]
 fn login_agrees_on_the_session_key_and_reproduces_the_export_key() {
     let server = OpaqueServer::generate();
     let secret_key = SecretKey::generate().unwrap();

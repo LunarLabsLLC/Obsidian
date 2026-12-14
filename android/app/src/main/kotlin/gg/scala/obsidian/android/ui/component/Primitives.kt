@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -176,9 +177,10 @@ fun QuietButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
+    emphasized: Boolean = false,
 ) = Box(
     modifier = modifier
-        .heightIn(min = Sizes.touchTarget)
+        .sizeIn(minWidth = if (emphasized) Sizes.touchTarget else Space.none, minHeight = Sizes.touchTarget)
         .clip(RoundedCornerShape(Radius.medium))
         .clickable(enabled = enabled, role = Role.Button) { onClick() }
         .padding(horizontal = Space.snug, vertical = Space.snug),
@@ -186,8 +188,12 @@ fun QuietButton(
 ) {
     Label(
         value = value,
-        style = text.body,
-        color = if (enabled) colors.textSecondary else colors.textDisabled,
+        style = if (emphasized) text.title else text.body,
+        color = when {
+            !enabled -> colors.textDisabled
+            emphasized -> colors.textPrimary
+            else -> colors.textSecondary
+        },
         maxLines = 2,
         align = TextAlign.Center,
     )
@@ -273,6 +279,7 @@ fun FormField(
     error: String? = null,
     urgent: Boolean = false,
     count: (@Composable () -> Unit)? = null,
+    labelAction: (@Composable () -> Unit)? = null,
     field: @Composable (String) -> Unit,
 ) = Column(
     modifier = modifier.fillMaxWidth(),
@@ -280,7 +287,17 @@ fun FormField(
 ) {
     val shown = remember { BringIntoViewRequester() }
     LaunchedEffect(error) { if (error != null) shown.bringIntoView() }
-    Label(label, style = text.label, color = colors.textSecondary)
+    if (labelAction == null) {
+        Label(label, style = text.label, color = colors.textSecondary)
+    } else {
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(Space.small),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Label(label, modifier = Modifier.weight(1f), style = text.label, color = colors.textSecondary)
+            labelAction()
+        }
+    }
     field(label)
     Row(horizontalArrangement = Arrangement.spacedBy(Space.small)) {
         Box(modifier = Modifier.weight(1f)) {

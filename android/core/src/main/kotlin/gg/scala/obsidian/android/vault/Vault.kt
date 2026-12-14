@@ -21,6 +21,8 @@ interface Vault {
 
     fun deviceProtection(): ProtectionLevel?
 
+    fun generate(length: Int, uppercase: Boolean, digits: Boolean, symbols: Boolean): ByteArray
+
     fun strength(password: ByteArray): PasswordStrength
 
     fun create(password: ByteArray): String

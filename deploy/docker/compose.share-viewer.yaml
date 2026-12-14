@@ -1,0 +1,4 @@
+services:
+  caddy:
+    volumes:
+      - ../../target/share-viewer:/srv/obsidian-share:ro

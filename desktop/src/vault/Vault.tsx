@@ -34,6 +34,8 @@ import {
 import { useSplitter } from '../kit/splitter';
 import { Icon, Tile } from '../kit/visual';
 import { SecurityCenter } from '../security/SecurityCenter';
+import { SharedLinks } from '../share/SharedLinks';
+import { canShare, shareSheet } from '../share/ShareSheet';
 import { connectServer } from './ConnectServer';
 import { DetailView, showHistory } from './Detail';
 import { type FormMode, ItemForm } from './ItemForm';
@@ -54,7 +56,12 @@ type Scope =
   | { kind: 'tag'; id: string };
 
 type View = { kind: 'item' } | { kind: 'form'; mode: FormMode } | { kind: 'bulk' };
-type Page = null | { kind: 'security' } | { kind: 'settings'; tab: SettingsTab } | { kind: 'import'; back: Page };
+type Page =
+  | null
+  | { kind: 'security' }
+  | { kind: 'shared' }
+  | { kind: 'settings'; tab: SettingsTab }
+  | { kind: 'import'; back: Page };
 type Sync = 'local' | 'syncing' | 'synced' | 'offline' | 'failed';
 type Sort = 'recent' | 'title' | 'created';
 
@@ -125,6 +132,7 @@ export function Vault({
   const [failure, setFailure] = useState('');
   const [notKept, setNotKept] = useState(status.protection === 'none');
   const dirty = useRef(false);
+  const shareDialog = useRef<(() => void) | undefined>(undefined);
   const root = useRef<HTMLDivElement>(null);
   const search = useRef<HTMLInputElement>(null);
   const listEl = useRef<HTMLDivElement>(null);
@@ -140,6 +148,13 @@ export function Vault({
   const vaults = snapshot?.vaults ?? [];
   const linked = Boolean(snapshot?.linked);
   const rail = collapsed || layout === 'medium';
+
+  useLayoutEffect(() => () => shareDialog.current?.(), []);
+
+  const openShare = (item?: ItemSummary, onCreated?: () => void) => {
+    shareDialog.current?.();
+    shareDialog.current = shareSheet(items, onLock, item, onCreated);
+  };
 
   const reload = useCallback(async () => {
     try {
@@ -527,6 +542,12 @@ export function Vault({
         icon: 'action.favourite',
         onSelect: () => void toggleFavourite(item)
       },
+      linked &&
+        canShare(item) && {
+          label: 'Share by link',
+          icon: 'action.share-link',
+          onSelect: () => openShare(item)
+        },
       { label: 'History', icon: 'action.history', onSelect: () => void showHistory(item) },
       anchor instanceof HTMLElement &&
         !checked.size &&
@@ -1020,6 +1041,7 @@ export function Vault({
         vault={vaultOf(detail.vault)}
         onEdit={() => void editActive()}
         onFavourite={() => summary && void toggleFavourite(summary)}
+        onShare={linked && canShare(detail) ? () => openShare(detail) : undefined}
         onMore={anchor => itemMenu(anchor, detail.handle)}
         onRestore={() => void restore(detail.handle)}
         onDelete={() => summary && deleteForever(summary)}
@@ -1134,6 +1156,22 @@ export function Vault({
             <Icon name="nav.security" />
             <span className="nav-row__label">Security Center</span>
           </button>
+          <button
+            type="button"
+            className="nav-row"
+            data-tip="right"
+            aria-label="Shared links"
+            aria-current={page?.kind === 'shared' ? 'true' : undefined}
+            onClick={() =>
+              guard(() => {
+                setPage({ kind: 'shared' });
+                setView({ kind: 'item' });
+              })
+            }
+          >
+            <Icon name="action.share-link" />
+            <span className="nav-row__label">Shared links</span>
+          </button>
           {navRow('Trash', <Icon name="nav.trash" />, { kind: 'trash' }, count({ kind: 'trash' }))}
           <button
             type="button"
@@ -1141,7 +1179,7 @@ export function Vault({
             data-tip="right"
             data-label="Settings"
             aria-label="Settings"
-            aria-current={page && page.kind !== 'security' ? 'true' : undefined}
+            aria-current={page?.kind === 'settings' || page?.kind === 'import' ? 'true' : undefined}
             onClick={() => showSettings('security')}
           >
             <Icon name="nav.settings" />
@@ -1409,7 +1447,15 @@ export function Vault({
           ref={pageEl}
           className="vault__page"
           tabIndex={-1}
-          aria-label={page?.kind === 'security' ? 'Security Center' : page?.kind === 'import' ? 'Import' : 'Settings'}
+          aria-label={
+            page?.kind === 'security'
+              ? 'Security Center'
+              : page?.kind === 'import'
+                ? 'Import'
+                : page?.kind === 'shared'
+                  ? 'Shared links'
+                  : 'Settings'
+          }
           hidden={!page}
         >
           {securityOpened && snapshot && (
@@ -1423,6 +1469,9 @@ export function Vault({
                 onLock={onLock}
               />
             </div>
+          )}
+          {page?.kind === 'shared' && (
+            <SharedLinks linked={linked} onLock={onLock} onNew={onCreated => openShare(undefined, onCreated)} />
           )}
           {page?.kind === 'settings' && (
             <Settings

@@ -48,7 +48,7 @@ export function SecretKeyField({
           spellCheck={false}
           autoCapitalize="characters"
           placeholder="XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX"
-          aria-describedby="key-hint key-error"
+          aria-describedby={invalid ? 'key-hint key-error' : 'key-hint'}
           aria-invalid={invalid || undefined}
           autoFocus={autoFocus}
           value={value}

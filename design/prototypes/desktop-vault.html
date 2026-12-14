@@ -59,7 +59,7 @@ document.addEventListener('DOMContentLoaded', () => {
           h('div', { class: 'segmented', role: 'radiogroup', 'aria-label': 'Lock after inactivity' },
             [['1 min', 1], ['5 min', 5], ['15 min', 15], ['1 hour', 60]].map(([text, value]) => h('label', null, h('input', { type: 'radio', name: 'auto-lock', value, checked: value === 5 }), text))))),
         group('This device', setting('key.keyboard', 'Secret Key',
-          noKeystore ? 'No keystore answered, so the Secret Key is kept in a file only you can read. On this device your vault is protected by your master password only.' : "Kept in this device's keystore.",
+          noKeystore ? 'The Secret Key is kept in a file on this device. Your vault is protected by your master password only.' : "Kept in this device's keystore.",
           noKeystore && status('neutral', 'Password only', true))),
         group('Account', local
           ? setting('device.laptop', 'This device only', 'Items stay on this device and are not synced.', button('Connect to a server', () => Kit.setState('connect-server')))
