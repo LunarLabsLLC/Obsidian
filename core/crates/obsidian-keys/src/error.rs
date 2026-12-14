@@ -32,4 +32,6 @@ pub enum KeyError {
     NotPending,
     #[error("the membership change is invalid")]
     InvalidMembership,
+    #[error("the record belongs to another organization")]
+    WrongOrganization,
 }

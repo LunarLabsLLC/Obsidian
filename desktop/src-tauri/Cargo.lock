@@ -3700,6 +3700,7 @@ dependencies = [
  "data-encoding",
  "obsidian-account",
  "obsidian-crypto",
+ "obsidian-keys",
  "obsidian-vault",
  "percent-encoding",
  "serde",

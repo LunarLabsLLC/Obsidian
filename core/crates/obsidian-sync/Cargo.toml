@@ -8,6 +8,7 @@ publish.workspace = true
 [dependencies]
 obsidian-account = { version = "0.0.0", path = "../obsidian-account" }
 obsidian-crypto = { version = "0.0.0", path = "../obsidian-crypto" }
+obsidian-keys = { version = "0.0.0", path = "../obsidian-keys" }
 obsidian-vault = { version = "0.0.0", path = "../obsidian-vault" }
 ciborium = "0.2.2"
 data-encoding = "2.11.1"
