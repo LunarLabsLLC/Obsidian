@@ -3,14 +3,21 @@ use std::io::{ErrorKind, Write};
 use std::path::Path;
 
 pub fn private_dir(path: &Path) -> std::io::Result<()> {
-    let mut builder = std::fs::DirBuilder::new();
-    builder.recursive(true);
-    #[cfg(unix)]
-    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
-    builder.create(path)?;
-    #[cfg(unix)]
-    std::fs::set_permissions(path, std::os::unix::fs::PermissionsExt::from_mode(0o700))?;
-    Ok(())
+    #[cfg(windows)]
+    {
+        obsidian_keystore::create_private_dir(path)
+    }
+    #[cfg(not(windows))]
+    {
+        let mut builder = std::fs::DirBuilder::new();
+        builder.recursive(true);
+        #[cfg(unix)]
+        std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+        builder.create(path)?;
+        #[cfg(unix)]
+        std::fs::set_permissions(path, std::os::unix::fs::PermissionsExt::from_mode(0o700))?;
+        Ok(())
+    }
 }
 
 pub fn write_private(path: &Path, contents: &[u8]) -> std::io::Result<()> {
@@ -86,5 +93,25 @@ mod tests {
         super::write_private(&file, b"value").unwrap();
         let mode = std::fs::metadata(&file).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o600);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn private_dir_restricts_the_folder_and_children_inherit_it() {
+        let scratch = tempfile::tempdir().unwrap();
+        let dir = scratch.path().join("data");
+        super::private_dir(&dir).unwrap();
+        obsidian_keystore::assert_current_user_dir_dacl(&dir);
+        let child = dir.join("vault.sqlite-journal");
+        std::fs::write(&child, b"journal").unwrap();
+        obsidian_keystore::assert_inherited_current_user_dacl(&child);
+
+        let existing = scratch.path().join("existing");
+        std::fs::create_dir(&existing).unwrap();
+        super::private_dir(&existing).unwrap();
+        obsidian_keystore::assert_current_user_dir_dacl(&existing);
+        let existing_child = existing.join("settings.json");
+        std::fs::write(&existing_child, b"{}").unwrap();
+        obsidian_keystore::assert_inherited_current_user_dacl(&existing_child);
     }
 }
