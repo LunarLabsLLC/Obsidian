@@ -42,4 +42,8 @@ pub enum KeyError {
     ForkedMembership,
     #[error("the membership entry does not follow the head")]
     MembershipOutOfOrder,
+    #[error("the policy sequence is not newer than the current policy")]
+    StalePolicy,
+    #[error("the policy does not follow the current policy")]
+    PolicyOutOfOrder,
 }
