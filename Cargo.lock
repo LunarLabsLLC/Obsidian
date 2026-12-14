@@ -3501,6 +3501,7 @@ dependencies = [
  "getrandom 0.4.3",
  "obsidian-crypto",
  "rsa 0.10.0",
+ "rustix",
  "ssh-key",
  "tempfile",
  "thiserror",
