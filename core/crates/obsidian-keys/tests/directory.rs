@@ -158,11 +158,40 @@ fn out_of_band_verification_needs_the_compared_fingerprint() {
         Pin::verified_out_of_band(&bob.entry, &other).err(),
         Some(KeyError::KeyChanged)
     );
-    let rotated = bob
-        .entry
-        .rotate(&bob.keys, &IdentityKeys::generate().unwrap())
-        .unwrap();
-    assert!(pin.check(&[rotated]).unwrap().0.out_of_band());
+}
+
+#[test]
+fn a_rotated_identity_drops_out_of_band_verification_until_compared_again() {
+    let bob = Person::new(2);
+    let fingerprint = bob.keys.public_at(Suite::Two.id()).fingerprint();
+    let (pin, _, _) = Pin::verified_out_of_band(&bob.entry, &fingerprint).unwrap();
+    let (kept, _, trust) = pin.check(&[reloaded(&bob.entry)]).unwrap();
+    assert_eq!(trust, Trust::Pinned);
+    assert!(kept.out_of_band());
+    let next_keys = IdentityKeys::generate().unwrap();
+    let rotated = reloaded(&bob.entry.rotate(&bob.keys, &next_keys).unwrap());
+    let (moved, identity, trust) = pin.check(std::slice::from_ref(&rotated)).unwrap();
+    assert_eq!(trust, Trust::Rotated);
+    assert!(!moved.out_of_band());
+    let moved = Pin::from_cbor(&moved.to_cbor()).unwrap();
+    assert!(
+        !moved
+            .check(std::slice::from_ref(&rotated))
+            .unwrap()
+            .0
+            .out_of_band()
+    );
+    let (again, _, trust) = Pin::verified_out_of_band(&rotated, &identity.fingerprint()).unwrap();
+    assert_eq!(trust, Trust::VerifiedOutOfBand);
+    assert!(again.out_of_band());
+    assert!(again.check(&[rotated]).unwrap().0.out_of_band());
+    let mallory = IdentityKeys::generate().unwrap();
+    let forged = reloaded(
+        &DirectoryEntry::first(bob.account, &mallory)
+            .rotate(&mallory, &next_keys)
+            .unwrap(),
+    );
+    assert_eq!(pin.check(&[forged]).err(), Some(KeyError::KeyChanged));
 }
 
 #[test]

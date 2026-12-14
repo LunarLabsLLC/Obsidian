@@ -1,6 +1,7 @@
 mod account;
 mod attachment;
 pub mod cache;
+mod emergency;
 mod epoch;
 pub mod error;
 mod link;
@@ -29,6 +30,12 @@ pub fn routes(state: &AppState) -> Router<AppState> {
         .route("/v1/links/{id}", delete(link::revoke))
         .route("/v1/orgs", post(org::create))
         .route("/v1/orgs/{id}/policy/server", put(org::update_policy))
+        .route("/v1/emergency/grants", post(emergency::create))
+        .route(
+            "/v1/emergency/grants/{id}/request",
+            post(emergency::request),
+        )
+        .route("/v1/emergency/grants/{id}/deny", post(emergency::deny))
         .route(
             "/v1/sign-in",
             post(crate::auth::opaque::store_sign_in_identity),
@@ -63,6 +70,7 @@ pub fn routes(state: &AppState) -> Router<AppState> {
         .route("/v1/links", get(link::list).post(link::create))
         .route("/v1/orgs/{id}/members", get(org::roster))
         .route("/v1/orgs/{id}/policy/server", get(org::policy))
+        .route("/v1/emergency/grants/{id}/release", get(emergency::release))
         .route("/v1/recovery/claims", get(recovery::list))
         .route("/v1/recovery/claims/{id}", delete(recovery::cancel))
         .merge(signed_writes)
