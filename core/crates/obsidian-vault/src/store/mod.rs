@@ -3230,6 +3230,7 @@ pub(crate) fn new_registry(
             personal,
             server: crate::registry::LOCAL_SERVER.to_owned(),
             recovery: recovery.map(|(info, _)| Box::new(info)),
+            account_keys: Some(Box::new(keyring.public_keys()?)),
         },
         &keys,
     )?;
@@ -3886,6 +3887,7 @@ mod tests {
                     personal: VaultId([2; crate::ID_LEN]),
                     server: server.to_owned(),
                     recovery: None,
+                    account_keys: None,
                 },
                 &[&identity.signer],
             )
