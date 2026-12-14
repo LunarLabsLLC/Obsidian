@@ -265,7 +265,11 @@ async function onPopup(request: PopupRequest): Promise<unknown> {
   }
 }
 
-async function onPage(request: PageRequest, frame: NonNullable<ReturnType<typeof pageFrame>>): Promise<unknown> {
+async function onPage(
+  request: PageRequest,
+  frame: NonNullable<ReturnType<typeof pageFrame>>,
+  sender: chrome.runtime.MessageSender,
+): Promise<unknown> {
   const trusted = frame.frameId === 0 || sameSite(frame.url, frame.topUrl);
   switch (request.kind) {
     case "page:hello":
@@ -303,6 +307,17 @@ async function onPage(request: PageRequest, frame: NonNullable<ReturnType<typeof
       if (session?.tabId === frame.tabId && session.frameId === frame.frameId) menuPorts.get(request.token)?.postMessage({ kind: "moved" });
       return null;
     }
+    case "page:passkey": {
+      if (request.operation !== "create" && request.operation !== "get") return null;
+      const started =
+        request.operation === "create"
+          ? passkey.startRegistration(sender, request.request)
+          : passkey.startAssertion(sender, request.request);
+      return started.ok ? started.result : { ok: false, error: started.error };
+    }
+    case "page:passkey-cancel":
+      passkey.cancelFrame(frame.tabId, frame.frameId, "aborted");
+      return null;
   }
 }
 
@@ -488,7 +503,7 @@ async function onSettingsPage(request: SettingsRequest): Promise<unknown> {
 function route(message: unknown, sender: chrome.runtime.MessageSender): Promise<unknown> | unknown {
   if (!message || typeof message !== "object" || typeof (message as { kind?: unknown }).kind !== "string") return null;
   const frame = pageFrame(sender);
-  if (frame) return onPage(message as PageRequest, frame);
+  if (frame) return onPage(message as PageRequest, frame, sender);
   if (isExtensionPage(sender, "popup.html")) return onPopup(message as PopupRequest);
   if (isExtensionPage(sender, "settings.html")) return onSettingsPage(message as SettingsRequest);
   if (isExtensionPage(sender, "inline-menu.html") || isExtensionPage(sender, "save-prompt.html"))
