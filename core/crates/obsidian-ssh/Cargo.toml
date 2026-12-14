@@ -17,6 +17,9 @@ zeroize = "1.9.2"
 [target.'cfg(unix)'.dependencies]
 rustix = { version = "1.1.6", features = ["net", "process"] }
 
+[target.'cfg(target_os = "macos")'.dependencies]
+nix = { version = "0.31.4", default-features = false, features = ["socket", "user"] }
+
 [dev-dependencies]
 tempfile = "3.27.0"
 
