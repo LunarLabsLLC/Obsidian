@@ -20,6 +20,7 @@ obsidian-keystore = { version = "0.0.0", path = "../../core/crates/obsidian-keys
 obsidian-model = { version = "0.0.0", path = "../../core/crates/obsidian-model" }
 obsidian-otp = { version = "0.0.0", path = "../../core/crates/obsidian-otp" }
 obsidian-security = { version = "0.0.0", path = "../../core/crates/obsidian-security" }
+obsidian-ssh = { version = "0.0.0", path = "../../core/crates/obsidian-ssh" }
 obsidian-sync = { version = "0.0.0", path = "../../core/crates/obsidian-sync" }
 obsidian-vault = { version = "0.0.0", path = "../../core/crates/obsidian-vault" }
 data-encoding = "2.11.1"

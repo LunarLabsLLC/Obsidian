@@ -6,7 +6,8 @@ use std::sync::{Mutex, MutexGuard};
 use std::time::Instant;
 
 use obsidian_model::{Field, ItemKind};
-use obsidian_vault::{ItemId, Record, Revision, VaultId};
+use obsidian_ssh::{SshError, SshKey};
+use obsidian_vault::{AccountCredential, ItemId, Record, Revision, Unlock, VaultId};
 use serde::Serialize;
 use zeroize::Zeroizing;
 
@@ -88,6 +89,8 @@ pub enum SshApprovalError {
     Expired,
     KeyChanged,
     CapacityReached,
+    ReauthenticationFailed,
+    Signing(SshError),
     Internal(String),
 }
 
@@ -100,12 +103,37 @@ impl fmt::Display for SshApprovalError {
             Self::Expired => write!(formatter, "ssh signing approval request expired"),
             Self::KeyChanged => write!(formatter, "ssh key changed before approval"),
             Self::CapacityReached => write!(formatter, "too many pending ssh signing approvals"),
+            Self::ReauthenticationFailed => write!(formatter, "reauthentication failed"),
+            Self::Signing(error) => write!(formatter, "{error}"),
             Self::Internal(message) => write!(formatter, "{message}"),
         }
     }
 }
 
 impl std::error::Error for SshApprovalError {}
+
+pub enum SshReauthCredential<'a> {
+    LocalPassword(&'a [u8]),
+    Account(AccountCredential<'a>),
+}
+
+impl fmt::Debug for SshReauthCredential<'_> {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::LocalPassword(_) => formatter.write_str("SshReauthCredential::LocalPassword(..)"),
+            Self::Account(_) => formatter.write_str("SshReauthCredential::Account(..)"),
+        }
+    }
+}
+
+impl<'a> SshReauthCredential<'a> {
+    fn as_unlock(&self) -> Unlock<'a> {
+        match self {
+            Self::LocalPassword(password) => Unlock::Password(password),
+            Self::Account(credential) => Unlock::Account(*credential),
+        }
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -366,6 +394,53 @@ fn verify_ssh_key_record(
     KeyItemRevision::from_record(record)
 }
 
+fn extract_private_key(record: &Record) -> Result<Zeroizing<String>, SshApprovalError> {
+    let value = record
+        .item()
+        .field("private-key")
+        .and_then(Field::as_text)
+        .filter(|value| !value.trim().is_empty())
+        .ok_or(SshApprovalError::Signing(SshError::Malformed))?;
+    Ok(Zeroizing::new(value.to_owned()))
+}
+
+fn extract_passphrase(record: &Record) -> Option<Zeroizing<String>> {
+    record
+        .item()
+        .field("passphrase")
+        .and_then(Field::as_text)
+        .filter(|value| !value.is_empty())
+        .map(|value| Zeroizing::new(value.to_owned()))
+}
+
+fn sign_with_record(
+    record: &Record,
+    pending: &PendingSshApproval,
+) -> Result<Vec<u8>, SshApprovalError> {
+    let private_key = extract_private_key(record)?;
+    let passphrase = extract_passphrase(record);
+    let key = SshKey::import(
+        private_key.as_str(),
+        passphrase.as_deref().map(String::as_str),
+    )
+    .map_err(SshApprovalError::Signing)?;
+    let canonical_identity = key.public_key_blob().map_err(SshApprovalError::Signing)?;
+    if canonical_identity != pending.key.public_key_identity
+        || key.fingerprint() != pending.key.public_key_fingerprint
+    {
+        return Err(SshApprovalError::KeyChanged);
+    }
+    key.sign(
+        &pending.key.public_key_identity,
+        &pending.signing_payload,
+        pending.signing_flags,
+    )
+    .map_err(|error| match error {
+        SshError::PublicKeyMismatch => SshApprovalError::KeyChanged,
+        other => SshApprovalError::Signing(other),
+    })
+}
+
 fn validate_input(input: &SshApprovalInput, now: Instant) -> Result<String, SshApprovalError> {
     if input.deadline <= now
         || input.public_key_identity.is_empty()
@@ -505,6 +580,98 @@ impl Session {
         }
     }
 
+    pub fn approve_and_sign_ssh_request(
+        &self,
+        request_id: &str,
+        credential: SshReauthCredential<'_>,
+    ) -> Result<Vec<u8>, SshApprovalError> {
+        self.approve_and_sign_ssh_request_with_clock(request_id, credential, None, Instant::now)
+    }
+
+    pub fn approve_and_sign_ssh_request_at(
+        &self,
+        request_id: &str,
+        credential: SshReauthCredential<'_>,
+        expected_identity: Option<&[u8]>,
+        now: Instant,
+    ) -> Result<Vec<u8>, SshApprovalError> {
+        self.approve_and_sign_ssh_request_with_clock(
+            request_id,
+            credential,
+            expected_identity,
+            || now,
+        )
+    }
+
+    fn approve_and_sign_ssh_request_with_clock(
+        &self,
+        request_id: &str,
+        credential: SshReauthCredential<'_>,
+        expected_identity: Option<&[u8]>,
+        mut clock: impl FnMut() -> Instant,
+    ) -> Result<Vec<u8>, SshApprovalError> {
+        let Some(generation) = self.unlocked_generation() else {
+            self.ssh_approvals.clear();
+            return Err(SshApprovalError::Locked);
+        };
+        let pending = self
+            .ssh_approvals
+            .take_pending(request_id, generation, clock())?;
+        if let Some(expected_identity) = expected_identity
+            && pending.key.public_key_identity.as_slice() != expected_identity
+        {
+            return Err(SshApprovalError::KeyChanged);
+        }
+        let outcome = self.with(|open| {
+            if open.generation != pending.lock_generation || !self.live(open).holds() {
+                return Err(AppError::Locked);
+            }
+            if clock() >= pending.deadline {
+                return Ok(Err(SshApprovalError::Expired));
+            }
+            if open.store.reauthenticate(credential.as_unlock()).is_err() {
+                return Ok(Err(SshApprovalError::ReauthenticationFailed));
+            }
+            if open.generation != pending.lock_generation || !self.live(open).holds() {
+                return Err(AppError::Locked);
+            }
+            if clock() >= pending.deadline {
+                return Ok(Err(SshApprovalError::Expired));
+            }
+            let Ok(record) = open
+                .store
+                .item(pending.key.vault_id, pending.key.key_item_id)
+            else {
+                return Ok(Err(SshApprovalError::KeyChanged));
+            };
+            let current_revision =
+                match verify_ssh_key_record(record, &pending.key.public_key_fingerprint) {
+                    Ok(revision) => revision,
+                    Err(error) => return Ok(Err(error)),
+                };
+            if current_revision != pending.key.key_item_revision {
+                return Ok(Err(SshApprovalError::KeyChanged));
+            }
+            let signature = match sign_with_record(record, &pending) {
+                Ok(signature) => signature,
+                Err(error) => return Ok(Err(error)),
+            };
+            if open.generation != pending.lock_generation || !self.live(open).holds() {
+                return Err(AppError::Locked);
+            }
+            if clock() >= pending.deadline {
+                return Ok(Err(SshApprovalError::Expired));
+            }
+            Ok(Ok(signature))
+        });
+        match outcome {
+            Ok(Ok(signature)) => Ok(signature),
+            Ok(Err(error)) => Err(error),
+            Err(AppError::Locked) => Err(SshApprovalError::Locked),
+            Err(other) => Err(SshApprovalError::Internal(other.to_string())),
+        }
+    }
+
     pub fn deny_ssh_request(&self, request_id: &str) -> Result<(), SshApprovalError> {
         self.deny_ssh_request_at(request_id, Instant::now())
     }
@@ -541,19 +708,22 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeSet;
-    use std::sync::Barrier;
+    use std::sync::{Barrier, OnceLock};
     use std::time::{Duration, Instant};
 
+    use obsidian_account::SecretKey;
+    use obsidian_crypto::Argon2Profile;
     use obsidian_model::{Field, FieldKind, Item, ItemKind};
-    use obsidian_vault::{ItemId, RecordEdit, VaultId};
+    use obsidian_ssh::{NewKey, SSH_AGENT_RSA_SHA2_256, SSH_AGENT_RSA_SHA2_512, SshError, SshKey};
+    use obsidian_vault::{AccountCredential, ItemId, Protection, RecordEdit, VaultId, VaultStore};
     use zeroize::Zeroizing;
 
     use super::{
         KeyBinding, RequesterIdentity, SshApprovalError, SshApprovalInput, SshApprovalStore,
-        UNKNOWN_REQUESTER,
+        SshReauthCredential, UNKNOWN_REQUESTER,
     };
-    use crate::vault::Session;
     use crate::vault::testing::{PASSWORD, Scratch};
+    use crate::vault::{Open, Session};
 
     const FINGERPRINT: &str = "SHA256:syntheticFingerprintForApprovalTests0123456";
     const SECOND_FINGERPRINT: &str = "SHA256:differentFingerprintForIdentityCheck9876";
@@ -1289,5 +1459,1130 @@ mod tests {
             session.create_ssh_approval_at(oversized_payload, now),
             Err(SshApprovalError::InvalidRequest)
         );
+    }
+
+    fn shared_rsa_3072() -> &'static SshKey {
+        static KEY: OnceLock<SshKey> = OnceLock::new();
+        KEY.get_or_init(|| SshKey::generate(NewKey::Rsa3072, "desktop-approval-rsa").unwrap())
+    }
+
+    fn local_password_session(name: &str) -> Scratch {
+        let scratch = Scratch::new(name);
+        std::fs::create_dir_all(&scratch.session.dir).unwrap();
+        let store = VaultStore::create(
+            &scratch.session.store_path(),
+            Protection::Password(PASSWORD.as_bytes(), Argon2Profile::Constrained),
+        )
+        .unwrap();
+        scratch.session.set_open(Open::new(store));
+        scratch
+    }
+
+    fn account_slot_session(name: &str) -> (Scratch, SecretKey) {
+        let scratch = Scratch::new(name);
+        let kit = scratch
+            .session
+            .create_account(PASSWORD, None, None)
+            .unwrap();
+        scratch.session.confirm_kit(false).unwrap();
+        let account = VaultStore::account_id(&scratch.session.store_path())
+            .unwrap()
+            .unwrap();
+        let secret_key = SecretKey::parse(&kit.secret_key, account).unwrap();
+        (scratch, secret_key)
+    }
+
+    fn add_real_ssh_key(
+        session: &Session,
+        title: &str,
+        key: &SshKey,
+        passphrase: Option<&str>,
+    ) -> (VaultId, ItemId) {
+        let private_pem = match passphrase {
+            Some(passphrase) => key.private_openssh(passphrase).unwrap(),
+            None => key.private_openssh_unencrypted().unwrap(),
+        };
+        let public_text = key.public_openssh().unwrap();
+        let fingerprint = key.fingerprint();
+        session
+            .with(|open| {
+                let vault = open.store.personal_vault();
+                let mut item = Item::new(ItemKind::SshKey, title)?;
+                item.push(Field::text(
+                    "private-key",
+                    FieldKind::Hidden,
+                    private_pem.as_str(),
+                )?)?;
+                item.push(Field::text(
+                    "public-key",
+                    FieldKind::Multiline,
+                    public_text,
+                )?)?;
+                item.push(Field::text("fingerprint", FieldKind::Text, fingerprint)?)?;
+                if let Some(passphrase) = passphrase {
+                    item.push(Field::text("passphrase", FieldKind::Hidden, passphrase)?)?;
+                }
+                let id = open.store.add_item(vault, item)?;
+                Ok((vault, id))
+            })
+            .unwrap()
+    }
+
+    fn real_signing_input(
+        vault_id: VaultId,
+        key_item_id: ItemId,
+        key: &SshKey,
+        payload: &[u8],
+        signing_flags: u32,
+        deadline: Instant,
+    ) -> SshApprovalInput {
+        SshApprovalInput {
+            vault_id,
+            key_item_id,
+            public_key_fingerprint: key.fingerprint(),
+            public_key_identity: key.public_key_blob().unwrap(),
+            signing_payload: Zeroizing::new(payload.to_vec()),
+            signing_flags,
+            requester: RequesterIdentity::Verified("ssh".to_owned()),
+            deadline,
+        }
+    }
+
+    fn parse_wire_signature(wire: &[u8]) -> (String, Vec<u8>) {
+        let algo_len = u32::from_be_bytes(wire[..4].try_into().unwrap()) as usize;
+        let algo_end = 4 + algo_len;
+        let algo = std::str::from_utf8(&wire[4..algo_end]).unwrap().to_owned();
+        let sig_len = u32::from_be_bytes(wire[algo_end..algo_end + 4].try_into().unwrap()) as usize;
+        let sig_start = algo_end + 4;
+        assert_eq!(wire.len(), sig_start + sig_len);
+        (algo, wire[sig_start..].to_vec())
+    }
+
+    fn synthetic_ecdsa_public_blob() -> Vec<u8> {
+        let mut blob = Vec::new();
+        let algorithm = b"ecdsa-sha2-nistp256";
+        let curve = b"nistp256";
+        let mut point = vec![0x04; 65];
+        point[1] = 0x11;
+        for part in [algorithm.as_slice(), curve.as_slice(), point.as_slice()] {
+            blob.extend_from_slice(&u32::try_from(part.len()).unwrap().to_be_bytes());
+            blob.extend_from_slice(part);
+        }
+        blob
+    }
+
+    #[cfg(unix)]
+    fn ssh_string(out: &mut Vec<u8>, bytes: &[u8]) {
+        out.extend_from_slice(&u32::try_from(bytes.len()).unwrap().to_be_bytes());
+        out.extend_from_slice(bytes);
+    }
+
+    #[cfg(unix)]
+    fn sshsig_sha256_signed_data(namespace: &str, message: &[u8]) -> Vec<u8> {
+        let digest = obsidian_crypto::sha256(message);
+        let mut out = Vec::new();
+        out.extend_from_slice(b"SSHSIG");
+        ssh_string(&mut out, namespace.as_bytes());
+        ssh_string(&mut out, b"");
+        ssh_string(&mut out, b"sha256");
+        ssh_string(&mut out, &digest);
+        out
+    }
+
+    #[cfg(unix)]
+    fn verify_sshsig_sha256_with_openssh(
+        label: &str,
+        key: &SshKey,
+        namespace: &str,
+        message: &[u8],
+        wire_signature: &[u8],
+    ) {
+        let dir = tempfile::TempDir::new().unwrap();
+        let mut blob = Vec::new();
+        blob.extend_from_slice(b"SSHSIG");
+        blob.extend_from_slice(&1u32.to_be_bytes());
+        ssh_string(&mut blob, &key.public_key_blob().unwrap());
+        ssh_string(&mut blob, namespace.as_bytes());
+        ssh_string(&mut blob, b"");
+        ssh_string(&mut blob, b"sha256");
+        ssh_string(&mut blob, wire_signature);
+
+        let encoded = data_encoding::BASE64.encode(&blob);
+        let mut pem = String::from("-----BEGIN SSH SIGNATURE-----\n");
+        for chunk in encoded.as_bytes().chunks(70) {
+            pem.push_str(std::str::from_utf8(chunk).unwrap());
+            pem.push('\n');
+        }
+        pem.push_str("-----END SSH SIGNATURE-----\n");
+
+        let sig_file = dir.path().join(format!("{label}.sig"));
+        std::fs::write(&sig_file, pem).unwrap();
+
+        let allowed = dir.path().join(format!("{label}.allowed_signers"));
+        std::fs::write(
+            &allowed,
+            format!(
+                "test@obsidian {}\n",
+                key.canonical_public_openssh().unwrap()
+            ),
+        )
+        .unwrap();
+
+        let msg_file = dir.path().join(format!("{label}.msg"));
+        std::fs::write(&msg_file, message).unwrap();
+
+        let verified = std::process::Command::new("ssh-keygen")
+            .args([
+                "-Y",
+                "verify",
+                "-f",
+                allowed.to_str().unwrap(),
+                "-I",
+                "test@obsidian",
+                "-n",
+                namespace,
+                "-s",
+                sig_file.to_str().unwrap(),
+            ])
+            .stdin(std::fs::File::open(&msg_file).unwrap())
+            .output()
+            .expect("ssh-keygen must be installed to verify OpenSSH signatures");
+        assert!(
+            verified.status.success(),
+            "{label}: {}",
+            String::from_utf8_lossy(&verified.stderr)
+        );
+    }
+
+    #[test]
+    fn local_password_reauth_signs_ed25519_and_rsa_sha256_sha512_and_verifies() {
+        let scratch = local_password_session("ssh-reauth-local");
+        let session = &scratch.session;
+        let ed_key = SshKey::generate(NewKey::Ed25519, "ed-local").unwrap();
+        let encrypted_ed_key = SshKey::generate(NewKey::Ed25519, "ed-encrypted").unwrap();
+        let rsa_key = shared_rsa_3072();
+        let (ed_vault, ed_item) = add_real_ssh_key(session, "Ed25519 Key", &ed_key, None);
+        let (enc_vault, enc_item) = add_real_ssh_key(
+            session,
+            "Encrypted Ed25519 Key",
+            &encrypted_ed_key,
+            Some("key-passphrase-local-test"),
+        );
+        let (rsa_vault, rsa_item) = add_real_ssh_key(session, "RSA Key", rsa_key, None);
+
+        let now = Instant::now();
+        let deadline = now + Duration::from_secs(30);
+        let credential = SshReauthCredential::LocalPassword(PASSWORD.as_bytes());
+        assert!(!format!("{credential:?}").contains(PASSWORD));
+
+        #[cfg(unix)]
+        let message = b"obsidian desktop local password reauth message";
+        #[cfg(unix)]
+        let payload = sshsig_sha256_signed_data("file", message);
+        #[cfg(not(unix))]
+        let payload = b"obsidian desktop local password reauth payload".to_vec();
+
+        let ed_summary = session
+            .create_ssh_approval_at(
+                real_signing_input(ed_vault, ed_item, &ed_key, &payload, 0, deadline),
+                now,
+            )
+            .unwrap();
+        let ed_wire = session
+            .approve_and_sign_ssh_request_at(
+                &ed_summary.request_id,
+                credential,
+                Some(&ed_key.public_key_blob().unwrap()),
+                now + Duration::from_secs(1),
+            )
+            .unwrap();
+        assert_eq!(
+            ed_wire,
+            ed_key
+                .sign(&ed_key.public_key_blob().unwrap(), &payload, 0)
+                .unwrap()
+        );
+        let (ed_algo, ed_raw) = parse_wire_signature(&ed_wire);
+        assert_eq!(ed_algo, "ssh-ed25519");
+        assert_eq!(ed_raw.len(), 64);
+        #[cfg(unix)]
+        verify_sshsig_sha256_with_openssh("desktop-ed25519", &ed_key, "file", message, &ed_wire);
+        assert_eq!(session.pending_ssh_approval_count(), 0);
+        assert_eq!(
+            session
+                .approve_and_sign_ssh_request_at(
+                    &ed_summary.request_id,
+                    SshReauthCredential::LocalPassword(PASSWORD.as_bytes()),
+                    None,
+                    now + Duration::from_secs(2),
+                )
+                .unwrap_err(),
+            SshApprovalError::NotFound
+        );
+
+        let enc_summary = session
+            .create_ssh_approval(real_signing_input(
+                enc_vault,
+                enc_item,
+                &encrypted_ed_key,
+                &payload,
+                0,
+                Instant::now() + Duration::from_secs(30),
+            ))
+            .unwrap();
+        let enc_wire = session
+            .approve_and_sign_ssh_request(
+                &enc_summary.request_id,
+                SshReauthCredential::LocalPassword(PASSWORD.as_bytes()),
+            )
+            .unwrap();
+        assert_eq!(
+            enc_wire,
+            encrypted_ed_key
+                .sign(&encrypted_ed_key.public_key_blob().unwrap(), &payload, 0)
+                .unwrap()
+        );
+
+        let rsa256_summary = session
+            .create_ssh_approval_at(
+                real_signing_input(
+                    rsa_vault,
+                    rsa_item,
+                    rsa_key,
+                    &payload,
+                    SSH_AGENT_RSA_SHA2_256,
+                    deadline,
+                ),
+                now,
+            )
+            .unwrap();
+        let rsa256_wire = session
+            .approve_and_sign_ssh_request_at(
+                &rsa256_summary.request_id,
+                SshReauthCredential::LocalPassword(PASSWORD.as_bytes()),
+                Some(&rsa_key.public_key_blob().unwrap()),
+                now + Duration::from_secs(1),
+            )
+            .unwrap();
+        assert_eq!(
+            rsa256_wire,
+            rsa_key
+                .sign(
+                    &rsa_key.public_key_blob().unwrap(),
+                    &payload,
+                    SSH_AGENT_RSA_SHA2_256,
+                )
+                .unwrap()
+        );
+        let (rsa256_algo, rsa256_raw) = parse_wire_signature(&rsa256_wire);
+        assert_eq!(rsa256_algo, "rsa-sha2-256");
+        assert_eq!(rsa256_raw.len(), 384);
+        #[cfg(unix)]
+        verify_sshsig_sha256_with_openssh(
+            "desktop-rsa-sha256",
+            rsa_key,
+            "file",
+            message,
+            &rsa256_wire,
+        );
+
+        let rsa512_summary = session
+            .create_ssh_approval_at(
+                real_signing_input(
+                    rsa_vault,
+                    rsa_item,
+                    rsa_key,
+                    &payload,
+                    SSH_AGENT_RSA_SHA2_512,
+                    deadline,
+                ),
+                now,
+            )
+            .unwrap();
+        let rsa512_wire = session
+            .approve_and_sign_ssh_request_at(
+                &rsa512_summary.request_id,
+                SshReauthCredential::LocalPassword(PASSWORD.as_bytes()),
+                Some(&rsa_key.public_key_blob().unwrap()),
+                now + Duration::from_secs(1),
+            )
+            .unwrap();
+        assert_eq!(
+            rsa512_wire,
+            rsa_key
+                .sign(
+                    &rsa_key.public_key_blob().unwrap(),
+                    &payload,
+                    SSH_AGENT_RSA_SHA2_512,
+                )
+                .unwrap()
+        );
+        let (rsa512_algo, rsa512_raw) = parse_wire_signature(&rsa512_wire);
+        assert_eq!(rsa512_algo, "rsa-sha2-512");
+        assert_eq!(rsa512_raw.len(), 384);
+
+        let wrong_slot_summary = session
+            .create_ssh_approval_at(
+                real_signing_input(ed_vault, ed_item, &ed_key, &payload, 0, deadline),
+                now,
+            )
+            .unwrap();
+        let random_secret_key = SecretKey::generate().unwrap();
+        assert_eq!(
+            session
+                .approve_and_sign_ssh_request_at(
+                    &wrong_slot_summary.request_id,
+                    SshReauthCredential::Account(AccountCredential {
+                        secret_key: &random_secret_key,
+                        password: PASSWORD,
+                    }),
+                    None,
+                    now + Duration::from_secs(1),
+                )
+                .unwrap_err(),
+            SshApprovalError::ReauthenticationFailed
+        );
+        assert_eq!(session.pending_ssh_approval_count(), 0);
+        assert_eq!(
+            session
+                .approve_and_sign_ssh_request_at(
+                    &wrong_slot_summary.request_id,
+                    SshReauthCredential::LocalPassword(PASSWORD.as_bytes()),
+                    None,
+                    now + Duration::from_secs(2),
+                )
+                .unwrap_err(),
+            SshApprovalError::NotFound
+        );
+    }
+
+    #[test]
+    fn account_credential_reauth_signs_and_rejects_wrong_or_local_credentials() {
+        let (scratch, secret_key) = account_slot_session("ssh-reauth-account");
+        let session = &scratch.session;
+        let ed_key = SshKey::generate(NewKey::Ed25519, "ed-account").unwrap();
+        let (vault_id, item_id) = add_real_ssh_key(session, "Account SSH Key", &ed_key, None);
+        let now = Instant::now();
+        let deadline = now + Duration::from_secs(30);
+        let payload = b"obsidian desktop account reauth payload";
+
+        let account_credential = SshReauthCredential::Account(AccountCredential {
+            secret_key: &secret_key,
+            password: PASSWORD,
+        });
+        assert!(!format!("{account_credential:?}").contains(PASSWORD));
+
+        let local_attempt = session
+            .create_ssh_approval_at(
+                real_signing_input(vault_id, item_id, &ed_key, payload, 0, deadline),
+                now,
+            )
+            .unwrap();
+        assert_eq!(
+            session
+                .approve_and_sign_ssh_request_at(
+                    &local_attempt.request_id,
+                    SshReauthCredential::LocalPassword(PASSWORD.as_bytes()),
+                    None,
+                    now + Duration::from_secs(1),
+                )
+                .unwrap_err(),
+            SshApprovalError::ReauthenticationFailed
+        );
+        assert_eq!(session.pending_ssh_approval_count(), 0);
+        assert_eq!(
+            session
+                .approve_and_sign_ssh_request_at(
+                    &local_attempt.request_id,
+                    SshReauthCredential::Account(AccountCredential {
+                        secret_key: &secret_key,
+                        password: PASSWORD,
+                    }),
+                    None,
+                    now + Duration::from_secs(2),
+                )
+                .unwrap_err(),
+            SshApprovalError::NotFound
+        );
+
+        let wrong_password_attempt = session
+            .create_ssh_approval_at(
+                real_signing_input(vault_id, item_id, &ed_key, payload, 0, deadline),
+                now,
+            )
+            .unwrap();
+        assert_eq!(
+            session
+                .approve_and_sign_ssh_request_at(
+                    &wrong_password_attempt.request_id,
+                    SshReauthCredential::Account(AccountCredential {
+                        secret_key: &secret_key,
+                        password: "incorrect-account-password",
+                    }),
+                    None,
+                    now + Duration::from_secs(1),
+                )
+                .unwrap_err(),
+            SshApprovalError::ReauthenticationFailed
+        );
+        assert_eq!(session.pending_ssh_approval_count(), 0);
+        assert_eq!(
+            session
+                .approve_and_sign_ssh_request_at(
+                    &wrong_password_attempt.request_id,
+                    SshReauthCredential::Account(AccountCredential {
+                        secret_key: &secret_key,
+                        password: PASSWORD,
+                    }),
+                    None,
+                    now + Duration::from_secs(2),
+                )
+                .unwrap_err(),
+            SshApprovalError::NotFound
+        );
+
+        let wrong_key = SecretKey::generate().unwrap();
+        let wrong_key_attempt = session
+            .create_ssh_approval_at(
+                real_signing_input(vault_id, item_id, &ed_key, payload, 0, deadline),
+                now,
+            )
+            .unwrap();
+        assert_eq!(
+            session
+                .approve_and_sign_ssh_request_at(
+                    &wrong_key_attempt.request_id,
+                    SshReauthCredential::Account(AccountCredential {
+                        secret_key: &wrong_key,
+                        password: PASSWORD,
+                    }),
+                    None,
+                    now + Duration::from_secs(1),
+                )
+                .unwrap_err(),
+            SshApprovalError::ReauthenticationFailed
+        );
+        assert_eq!(session.pending_ssh_approval_count(), 0);
+
+        let valid_summary = session
+            .create_ssh_approval_at(
+                real_signing_input(vault_id, item_id, &ed_key, payload, 0, deadline),
+                now,
+            )
+            .unwrap();
+        let signature = session
+            .approve_and_sign_ssh_request_at(
+                &valid_summary.request_id,
+                account_credential,
+                Some(&ed_key.public_key_blob().unwrap()),
+                now + Duration::from_secs(1),
+            )
+            .unwrap();
+        assert_eq!(
+            signature,
+            ed_key
+                .sign(&ed_key.public_key_blob().unwrap(), payload, 0)
+                .unwrap()
+        );
+        assert_eq!(
+            session
+                .approve_and_sign_ssh_request_at(
+                    &valid_summary.request_id,
+                    SshReauthCredential::Account(AccountCredential {
+                        secret_key: &secret_key,
+                        password: PASSWORD,
+                    }),
+                    None,
+                    now + Duration::from_secs(2),
+                )
+                .unwrap_err(),
+            SshApprovalError::NotFound
+        );
+    }
+
+    #[test]
+    fn wrong_local_password_refuses_signing_and_consumes_pending_request() {
+        let scratch = local_password_session("ssh-reauth-wrong-local");
+        let session = &scratch.session;
+        let ed_key = SshKey::generate(NewKey::Ed25519, "ed-wrong-pw").unwrap();
+        let (vault_id, item_id) = add_real_ssh_key(session, "Local Key", &ed_key, None);
+        let now = Instant::now();
+        let deadline = now + Duration::from_secs(30);
+        let payload = b"wrong-password-consumes-request";
+
+        let summary = session
+            .create_ssh_approval_at(
+                real_signing_input(vault_id, item_id, &ed_key, payload, 0, deadline),
+                now,
+            )
+            .unwrap();
+        assert_eq!(
+            session
+                .approve_and_sign_ssh_request_at(
+                    &summary.request_id,
+                    SshReauthCredential::LocalPassword(b"wrong-master-password"),
+                    None,
+                    now + Duration::from_secs(1),
+                )
+                .unwrap_err(),
+            SshApprovalError::ReauthenticationFailed
+        );
+        assert_eq!(session.pending_ssh_approval_count(), 0);
+        assert_eq!(
+            session
+                .approve_and_sign_ssh_request_at(
+                    &summary.request_id,
+                    SshReauthCredential::LocalPassword(PASSWORD.as_bytes()),
+                    None,
+                    now + Duration::from_secs(2),
+                )
+                .unwrap_err(),
+            SshApprovalError::NotFound
+        );
+
+        let concurrent = session
+            .create_ssh_approval_at(
+                real_signing_input(vault_id, item_id, &ed_key, payload, 0, deadline),
+                now,
+            )
+            .unwrap();
+        let barrier = Barrier::new(2);
+        let request_id = concurrent.request_id.as_str();
+        let (first, second) = std::thread::scope(|scope| {
+            let one = scope.spawn(|| {
+                barrier.wait();
+                session.approve_and_sign_ssh_request_at(
+                    request_id,
+                    SshReauthCredential::LocalPassword(PASSWORD.as_bytes()),
+                    None,
+                    now + Duration::from_secs(1),
+                )
+            });
+            let two = scope.spawn(|| {
+                barrier.wait();
+                session.approve_and_sign_ssh_request_at(
+                    request_id,
+                    SshReauthCredential::LocalPassword(PASSWORD.as_bytes()),
+                    None,
+                    now + Duration::from_secs(1),
+                )
+            });
+            (one.join().unwrap(), two.join().unwrap())
+        });
+        let successes = [first.is_ok(), second.is_ok()]
+            .into_iter()
+            .filter(|ok| *ok)
+            .count();
+        assert_eq!(successes, 1);
+        assert!(
+            matches!(first, Err(SshApprovalError::NotFound))
+                || matches!(second, Err(SshApprovalError::NotFound))
+        );
+        assert_eq!(session.pending_ssh_approval_count(), 0);
+    }
+
+    #[test]
+    fn signing_refuses_changed_trashed_deleted_or_mismatched_keys() {
+        let scratch = local_password_session("ssh-reauth-key-changes");
+        let session = &scratch.session;
+        let key_a = SshKey::generate(NewKey::Ed25519, "key-a").unwrap();
+        let key_b = SshKey::generate(NewKey::Ed25519, "key-b").unwrap();
+        let (vault_id, item_id) = add_real_ssh_key(session, "Primary Key", &key_a, None);
+        let now = Instant::now();
+        let deadline = now + Duration::from_secs(30);
+        let payload = b"key-integrity-check";
+
+        let edited_summary = session
+            .create_ssh_approval_at(
+                real_signing_input(vault_id, item_id, &key_a, payload, 0, deadline),
+                now,
+            )
+            .unwrap();
+        let key_a_private = key_a.private_openssh_unencrypted().unwrap();
+        let key_a_public = key_a.public_openssh().unwrap();
+        let key_a_fingerprint = key_a.fingerprint();
+        session
+            .with(|open| {
+                let mut edited = Item::new(ItemKind::SshKey, "Renamed Primary Key")?;
+                edited.push(Field::text(
+                    "private-key",
+                    FieldKind::Hidden,
+                    key_a_private.as_str(),
+                )?)?;
+                edited.push(Field::text(
+                    "public-key",
+                    FieldKind::Multiline,
+                    key_a_public.as_str(),
+                )?)?;
+                edited.push(Field::text(
+                    "fingerprint",
+                    FieldKind::Text,
+                    key_a_fingerprint.as_str(),
+                )?)?;
+                open.store
+                    .edit_item(vault_id, item_id, RecordEdit::Item(edited))?;
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(
+            session
+                .approve_and_sign_ssh_request_at(
+                    &edited_summary.request_id,
+                    SshReauthCredential::LocalPassword(PASSWORD.as_bytes()),
+                    None,
+                    now + Duration::from_secs(1),
+                )
+                .unwrap_err(),
+            SshApprovalError::KeyChanged
+        );
+        assert_eq!(
+            session
+                .approve_and_sign_ssh_request_at(
+                    &edited_summary.request_id,
+                    SshReauthCredential::LocalPassword(PASSWORD.as_bytes()),
+                    None,
+                    now + Duration::from_secs(2),
+                )
+                .unwrap_err(),
+            SshApprovalError::NotFound
+        );
+
+        let trashed_summary = session
+            .create_ssh_approval_at(
+                real_signing_input(vault_id, item_id, &key_a, payload, 0, deadline),
+                now,
+            )
+            .unwrap();
+        session
+            .with(|open| {
+                open.store.trash_item(vault_id, item_id)?;
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(
+            session
+                .approve_and_sign_ssh_request_at(
+                    &trashed_summary.request_id,
+                    SshReauthCredential::LocalPassword(PASSWORD.as_bytes()),
+                    None,
+                    now + Duration::from_secs(1),
+                )
+                .unwrap_err(),
+            SshApprovalError::KeyChanged
+        );
+
+        let (del_vault, del_item) = add_real_ssh_key(session, "Deleted Key", &key_a, None);
+        let deleted_summary = session
+            .create_ssh_approval_at(
+                real_signing_input(del_vault, del_item, &key_a, payload, 0, deadline),
+                now,
+            )
+            .unwrap();
+        session
+            .with(|open| {
+                open.store.trash_item(del_vault, del_item)?;
+                open.store.delete_forever(del_vault, del_item)?;
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(
+            session
+                .approve_and_sign_ssh_request_at(
+                    &deleted_summary.request_id,
+                    SshReauthCredential::LocalPassword(PASSWORD.as_bytes()),
+                    None,
+                    now + Duration::from_secs(1),
+                )
+                .unwrap_err(),
+            SshApprovalError::KeyChanged
+        );
+
+        let (mismatch_vault, mismatch_item) =
+            add_real_ssh_key(session, "Mismatched Key", &key_b, None);
+        let wrong_expected = session
+            .create_ssh_approval_at(
+                real_signing_input(mismatch_vault, mismatch_item, &key_b, payload, 0, deadline),
+                now,
+            )
+            .unwrap();
+        assert_eq!(
+            session
+                .approve_and_sign_ssh_request_at(
+                    &wrong_expected.request_id,
+                    SshReauthCredential::LocalPassword(PASSWORD.as_bytes()),
+                    Some(&key_a.public_key_blob().unwrap()),
+                    now + Duration::from_secs(1),
+                )
+                .unwrap_err(),
+            SshApprovalError::KeyChanged
+        );
+
+        let mut bound_wrong_identity =
+            real_signing_input(mismatch_vault, mismatch_item, &key_b, payload, 0, deadline);
+        bound_wrong_identity.public_key_identity = key_a.public_key_blob().unwrap();
+        let bad_binding_summary = session
+            .create_ssh_approval_at(bound_wrong_identity, now)
+            .unwrap();
+        assert_eq!(
+            session
+                .approve_and_sign_ssh_request_at(
+                    &bad_binding_summary.request_id,
+                    SshReauthCredential::LocalPassword(PASSWORD.as_bytes()),
+                    None,
+                    now + Duration::from_secs(1),
+                )
+                .unwrap_err(),
+            SshApprovalError::KeyChanged
+        );
+
+        let encrypted_pem = key_a.private_openssh("secret-ssh-passphrase").unwrap();
+        let (no_pass_vault, no_pass_item) = session
+            .with(|open| {
+                let vault = open.store.personal_vault();
+                let mut item = Item::new(ItemKind::SshKey, "Missing Passphrase Key")?;
+                item.push(Field::text(
+                    "private-key",
+                    FieldKind::Hidden,
+                    encrypted_pem.as_str(),
+                )?)?;
+                item.push(Field::text(
+                    "fingerprint",
+                    FieldKind::Text,
+                    key_a.fingerprint(),
+                )?)?;
+                let id = open.store.add_item(vault, item)?;
+                Ok((vault, id))
+            })
+            .unwrap();
+        let no_pass_summary = session
+            .create_ssh_approval_at(
+                real_signing_input(no_pass_vault, no_pass_item, &key_a, payload, 0, deadline),
+                now,
+            )
+            .unwrap();
+        assert_eq!(
+            session
+                .approve_and_sign_ssh_request_at(
+                    &no_pass_summary.request_id,
+                    SshReauthCredential::LocalPassword(PASSWORD.as_bytes()),
+                    None,
+                    now + Duration::from_secs(1),
+                )
+                .unwrap_err(),
+            SshApprovalError::Signing(SshError::PassphraseRequired)
+        );
+        assert_eq!(session.pending_ssh_approval_count(), 0);
+    }
+
+    #[test]
+    fn signing_refuses_lock_generation_advance_and_expiry_before_or_during_reauth() {
+        let scratch = local_password_session("ssh-reauth-lock-expiry");
+        let session = &scratch.session;
+        let ed_key = SshKey::generate(NewKey::Ed25519, "ed-lock-expiry").unwrap();
+        let (vault_id, item_id) = add_real_ssh_key(session, "Lock Expiry Key", &ed_key, None);
+        let now = Instant::now();
+        let deadline = now + Duration::from_secs(30);
+        let payload = b"lock-and-expiry-check";
+
+        let at_deadline = session
+            .create_ssh_approval_at(
+                real_signing_input(vault_id, item_id, &ed_key, payload, 0, deadline),
+                now,
+            )
+            .unwrap();
+        assert_eq!(
+            session
+                .approve_and_sign_ssh_request_at(
+                    &at_deadline.request_id,
+                    SshReauthCredential::LocalPassword(PASSWORD.as_bytes()),
+                    None,
+                    deadline,
+                )
+                .unwrap_err(),
+            SshApprovalError::Expired
+        );
+        assert_eq!(
+            session
+                .approve_and_sign_ssh_request_at(
+                    &at_deadline.request_id,
+                    SshReauthCredential::LocalPassword(PASSWORD.as_bytes()),
+                    None,
+                    now + Duration::from_secs(1),
+                )
+                .unwrap_err(),
+            SshApprovalError::NotFound
+        );
+
+        let past_deadline = session
+            .create_ssh_approval_at(
+                real_signing_input(vault_id, item_id, &ed_key, payload, 0, deadline),
+                now,
+            )
+            .unwrap();
+        assert_eq!(
+            session
+                .approve_and_sign_ssh_request_at(
+                    &past_deadline.request_id,
+                    SshReauthCredential::LocalPassword(PASSWORD.as_bytes()),
+                    None,
+                    deadline + Duration::from_millis(1),
+                )
+                .unwrap_err(),
+            SshApprovalError::Expired
+        );
+
+        let expires_during_reauth = session
+            .create_ssh_approval_at(
+                real_signing_input(vault_id, item_id, &ed_key, payload, 0, deadline),
+                now,
+            )
+            .unwrap();
+        let mut ticks = 0usize;
+        assert_eq!(
+            session
+                .approve_and_sign_ssh_request_with_clock(
+                    &expires_during_reauth.request_id,
+                    SshReauthCredential::LocalPassword(PASSWORD.as_bytes()),
+                    None,
+                    || {
+                        ticks += 1;
+                        if ticks <= 2 {
+                            now + Duration::from_secs(1)
+                        } else {
+                            deadline
+                        }
+                    },
+                )
+                .unwrap_err(),
+            SshApprovalError::Expired
+        );
+        assert_eq!(session.pending_ssh_approval_count(), 0);
+
+        let current_generation = session.unlocked_generation().unwrap();
+        let stale_binding = session
+            .with(|open| {
+                let record = open.store.item(vault_id, item_id)?;
+                Ok(KeyBinding {
+                    vault_id,
+                    key_item_id: item_id,
+                    public_key_fingerprint: ed_key.fingerprint(),
+                    public_key_identity: ed_key.public_key_blob().unwrap(),
+                    key_item_revision: super::KeyItemRevision::from_record(record).unwrap(),
+                })
+            })
+            .unwrap();
+        let stale_pending = super::PendingSshApproval {
+            request_id: "11223344556677889900aabbccddeeff".to_owned(),
+            key: stale_binding,
+            key_name: "Lock Expiry Key".to_owned(),
+            signing_payload: Zeroizing::new(payload.to_vec()),
+            signing_flags: 0,
+            requester_label: UNKNOWN_REQUESTER.to_owned(),
+            deadline,
+            lock_generation: current_generation.wrapping_add(1),
+        };
+        let stale_summary = session
+            .ssh_approvals
+            .insert_if_generation(stale_pending, now, || true)
+            .unwrap();
+        assert_eq!(
+            session
+                .approve_and_sign_ssh_request_at(
+                    &stale_summary.request_id,
+                    SshReauthCredential::LocalPassword(PASSWORD.as_bytes()),
+                    None,
+                    now + Duration::from_secs(1),
+                )
+                .unwrap_err(),
+            SshApprovalError::Locked
+        );
+        assert_eq!(session.pending_ssh_approval_count(), 0);
+
+        let locked_summary = session
+            .create_ssh_approval_at(
+                real_signing_input(vault_id, item_id, &ed_key, payload, 0, deadline),
+                now,
+            )
+            .unwrap();
+        assert!(session.lock());
+        assert_eq!(
+            session
+                .approve_and_sign_ssh_request_at(
+                    &locked_summary.request_id,
+                    SshReauthCredential::LocalPassword(PASSWORD.as_bytes()),
+                    None,
+                    now + Duration::from_secs(1),
+                )
+                .unwrap_err(),
+            SshApprovalError::Locked
+        );
+        session.unlock(PASSWORD, None).unwrap();
+        assert_eq!(
+            session
+                .approve_and_sign_ssh_request_at(
+                    &locked_summary.request_id,
+                    SshReauthCredential::LocalPassword(PASSWORD.as_bytes()),
+                    None,
+                    now + Duration::from_secs(2),
+                )
+                .unwrap_err(),
+            SshApprovalError::NotFound
+        );
+    }
+
+    #[test]
+    fn signing_refuses_sha1_unsupported_flags_and_ecdsa_keys() {
+        let scratch = local_password_session("ssh-reauth-flags-ecdsa");
+        let session = &scratch.session;
+        let ed_key = SshKey::generate(NewKey::Ed25519, "ed-flags").unwrap();
+        let rsa_key = shared_rsa_3072();
+        let (ed_vault, ed_item) = add_real_ssh_key(session, "Ed25519 Flags Key", &ed_key, None);
+        let (rsa_vault, rsa_item) = add_real_ssh_key(session, "RSA Flags Key", rsa_key, None);
+        let now = Instant::now();
+        let deadline = now + Duration::from_secs(30);
+        let payload = b"flags-and-algorithm-check";
+
+        for flags in [
+            0,
+            0x01,
+            SSH_AGENT_RSA_SHA2_256 | SSH_AGENT_RSA_SHA2_512,
+            u32::MAX,
+        ] {
+            let summary = session
+                .create_ssh_approval_at(
+                    real_signing_input(rsa_vault, rsa_item, rsa_key, payload, flags, deadline),
+                    now,
+                )
+                .unwrap();
+            assert_eq!(
+                session
+                    .approve_and_sign_ssh_request_at(
+                        &summary.request_id,
+                        SshReauthCredential::LocalPassword(PASSWORD.as_bytes()),
+                        None,
+                        now + Duration::from_secs(1),
+                    )
+                    .unwrap_err(),
+                SshApprovalError::Signing(SshError::UnsupportedFlags)
+            );
+            assert_eq!(
+                session
+                    .approve_and_sign_ssh_request_at(
+                        &summary.request_id,
+                        SshReauthCredential::LocalPassword(PASSWORD.as_bytes()),
+                        None,
+                        now + Duration::from_secs(2),
+                    )
+                    .unwrap_err(),
+                SshApprovalError::NotFound
+            );
+        }
+
+        for flags in [0x01, SSH_AGENT_RSA_SHA2_256, SSH_AGENT_RSA_SHA2_512] {
+            let summary = session
+                .create_ssh_approval_at(
+                    real_signing_input(ed_vault, ed_item, &ed_key, payload, flags, deadline),
+                    now,
+                )
+                .unwrap();
+            assert_eq!(
+                session
+                    .approve_and_sign_ssh_request_at(
+                        &summary.request_id,
+                        SshReauthCredential::LocalPassword(PASSWORD.as_bytes()),
+                        None,
+                        now + Duration::from_secs(1),
+                    )
+                    .unwrap_err(),
+                SshApprovalError::Signing(SshError::UnsupportedFlags)
+            );
+        }
+
+        let mut ecdsa_identity_input =
+            real_signing_input(ed_vault, ed_item, &ed_key, payload, 0, deadline);
+        ecdsa_identity_input.public_key_identity = synthetic_ecdsa_public_blob();
+        let ecdsa_blob_summary = session
+            .create_ssh_approval_at(ecdsa_identity_input, now)
+            .unwrap();
+        assert_eq!(
+            session
+                .approve_and_sign_ssh_request_at(
+                    &ecdsa_blob_summary.request_id,
+                    SshReauthCredential::LocalPassword(PASSWORD.as_bytes()),
+                    None,
+                    now + Duration::from_secs(1),
+                )
+                .unwrap_err(),
+            SshApprovalError::KeyChanged
+        );
+
+        #[cfg(unix)]
+        {
+            let dir = tempfile::TempDir::new().unwrap();
+            let ecdsa_path = dir.path().join("ecdsa_test");
+            let generated = std::process::Command::new("ssh-keygen")
+                .args([
+                    "-q",
+                    "-t",
+                    "ecdsa",
+                    "-b",
+                    "256",
+                    "-N",
+                    "",
+                    "-f",
+                    ecdsa_path.to_str().unwrap(),
+                ])
+                .output()
+                .expect("ssh-keygen must be installed");
+            assert!(generated.status.success());
+            let ecdsa_private = std::fs::read_to_string(&ecdsa_path).unwrap();
+            let ecdsa_public = std::fs::read_to_string(ecdsa_path.with_extension("pub")).unwrap();
+            let (ecdsa_vault, ecdsa_item) = session
+                .with(|open| {
+                    let vault = open.store.personal_vault();
+                    let mut item = Item::new(ItemKind::SshKey, "Unsupported ECDSA Key")?;
+                    item.push(Field::text(
+                        "private-key",
+                        FieldKind::Hidden,
+                        ecdsa_private.as_str(),
+                    )?)?;
+                    item.push(Field::text(
+                        "public-key",
+                        FieldKind::Multiline,
+                        ecdsa_public.trim(),
+                    )?)?;
+                    item.push(Field::text("fingerprint", FieldKind::Text, FINGERPRINT)?)?;
+                    let id = open.store.add_item(vault, item)?;
+                    Ok((vault, id))
+                })
+                .unwrap();
+            let ecdsa_summary = session
+                .create_ssh_approval_at(
+                    SshApprovalInput {
+                        vault_id: ecdsa_vault,
+                        key_item_id: ecdsa_item,
+                        public_key_fingerprint: FINGERPRINT.to_owned(),
+                        public_key_identity: synthetic_ecdsa_public_blob(),
+                        signing_payload: Zeroizing::new(payload.to_vec()),
+                        signing_flags: 0,
+                        requester: RequesterIdentity::Unknown,
+                        deadline,
+                    },
+                    now,
+                )
+                .unwrap();
+            assert_eq!(
+                session
+                    .approve_and_sign_ssh_request_at(
+                        &ecdsa_summary.request_id,
+                        SshReauthCredential::LocalPassword(PASSWORD.as_bytes()),
+                        None,
+                        now + Duration::from_secs(1),
+                    )
+                    .unwrap_err(),
+                SshApprovalError::Signing(SshError::Unsupported)
+            );
+            assert_eq!(session.pending_ssh_approval_count(), 0);
+        }
     }
 }
