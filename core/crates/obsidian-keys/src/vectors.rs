@@ -6,12 +6,15 @@ use serde_json::{Value, json};
 use crate::cbor::{TEST_SUITE, encode};
 use crate::{
     DIRECTORY_CONTINUITY_LABEL, DIRECTORY_LABEL, DirectoryEntry, ITEM_KEY_LABEL, ITEM_RECORD_LABEL,
-    IdentityKeys, ItemKey, ItemRecord, KeyError, Pin, RekeyJob, Role, SHARE_LABEL, ShareGrant,
-    VAULT_KEY_LABEL, VaultKey, WrappedItemKey, WrappedVaultKey,
+    IdentityKeys, ItemKey, ItemRecord, KeyError, MEMBERSHIP_LABEL, MembershipChange,
+    MembershipEntry, MembershipHead, MembershipLog, Pin, RekeyJob, Role, SHARE_LABEL, ShareGrant,
+    VAULT_KEY_LABEL, VaultKey, VerifiedIdentity, WrappedItemKey, WrappedVaultKey,
 };
 
 const ALICE: AccountId = AccountId([0x0a; 16]);
 const BOB: AccountId = AccountId([0x0b; 16]);
+const CAROL: AccountId = AccountId([0x0c; 16]);
+const DAVE: AccountId = AccountId([0x0d; 16]);
 const VAULT: VaultId = VaultId([0x5a; 16]);
 const ITEM: ItemId = ItemId([0x1e; 16]);
 const EPOCH: u64 = 3;
@@ -90,6 +93,176 @@ fn suite_pin(first: &DirectoryEntry) -> Value {
     })
 }
 
+const MEMBERS: [(&str, u8, AccountId); 3] = [
+    ("alice", 0x21, ALICE),
+    ("bob", 0x31, BOB),
+    ("carol", 0x41, CAROL),
+];
+
+fn verified(account: AccountId) -> Option<VerifiedIdentity> {
+    let (_, owner, _) = MEMBERS.iter().find(|member| member.2 == account)?;
+    Pin::trust_on_first_use(&DirectoryEntry::first(account, &identity(*owner)))
+        .ok()
+        .map(|(_, verified, _)| verified)
+}
+
+fn signer(account: AccountId) -> (IdentityKeys, VerifiedIdentity) {
+    let (_, owner, _) = MEMBERS.iter().find(|member| member.2 == account).unwrap();
+    (identity(*owner), verified(account).unwrap())
+}
+
+fn name_of(account: AccountId) -> &'static str {
+    [
+        ("alice", ALICE),
+        ("bob", BOB),
+        ("carol", CAROL),
+        ("dave", DAVE),
+    ]
+    .into_iter()
+    .find(|(_, id)| *id == account)
+    .unwrap()
+    .0
+}
+
+fn membership_entry_json(name: &str, entry: &MembershipEntry) -> Value {
+    let mut value = json!({
+        "name": name,
+        "seq": entry.seq(),
+        "issuer": name_of(entry.issuer()),
+        "body_hex": hex::encode(entry.body()),
+        "hash_hex": hex::encode(entry.hash()),
+        "entry_hex": hex::encode(entry.to_cbor()),
+    });
+    let fields = match entry.change() {
+        MembershipChange::Genesis { epoch } => json!({"kind": "genesis", "epoch": epoch}),
+        MembershipChange::Epoch { epoch } => json!({"kind": "epoch", "epoch": epoch}),
+        MembershipChange::Add { member, role } => {
+            json!({"kind": "add", "member": name_of(member), "role": role.name()})
+        }
+        MembershipChange::ChangeRole { member, role } => {
+            json!({"kind": "change-role", "member": name_of(member), "role": role.name()})
+        }
+        MembershipChange::Remove { member } => {
+            json!({"kind": "remove", "member": name_of(member)})
+        }
+    };
+    value
+        .as_object_mut()
+        .unwrap()
+        .extend(fields.as_object().unwrap().clone());
+    value
+}
+
+fn membership() -> Value {
+    let alice = signer(ALICE);
+    let bob = signer(BOB);
+    let carol = signer(CAROL);
+    let (mut log, genesis) = MembershipLog::genesis(VAULT, EPOCH, (&alice.0, &alice.1)).unwrap();
+    let mut chain = vec![membership_entry_json("genesis", &genesis)];
+    let mut heads = vec![log.head()];
+    let steps = [
+        (
+            "add bob as edit",
+            &alice,
+            MembershipChange::Add {
+                member: BOB,
+                role: Role::Edit,
+            },
+        ),
+        (
+            "add carol as view",
+            &alice,
+            MembershipChange::Add {
+                member: CAROL,
+                role: Role::View,
+            },
+        ),
+        (
+            "bob becomes manage",
+            &alice,
+            MembershipChange::ChangeRole {
+                member: BOB,
+                role: Role::Manage,
+            },
+        ),
+        (
+            "bob removes carol",
+            &bob,
+            MembershipChange::Remove { member: CAROL },
+        ),
+        (
+            "next epoch",
+            &alice,
+            MembershipChange::Epoch { epoch: EPOCH + 1 },
+        ),
+    ];
+    for (name, by, change) in steps {
+        let entry = log.issue(change, (&by.0, &by.1)).unwrap();
+        chain.push(membership_entry_json(name, &entry));
+        heads.push(log.head());
+    }
+    let forged = |at: usize, by: &(IdentityKeys, VerifiedIdentity), change| {
+        let head: &MembershipHead = &heads[at - 1];
+        MembershipEntry::sign(VAULT, (head.seq + 1, head.hash), change, (&by.0, &by.1)).unwrap()
+    };
+    let view_issuer = forged(
+        3,
+        &carol,
+        MembershipChange::Add {
+            member: DAVE,
+            role: Role::Edit,
+        },
+    );
+    let fork = forged(
+        2,
+        &alice,
+        MembershipChange::Add {
+            member: DAVE,
+            role: Role::Edit,
+        },
+    );
+    let refused = |name: &str, prefix: usize, entry: Value, error: &str| json!({"name": name, "prefix": prefix, "entry": entry, "error": error});
+    let refused = [
+        refused(
+            "view issuer",
+            3,
+            membership_entry_json("carol adds dave", &view_issuer),
+            "not-manager",
+        ),
+        refused(
+            "fork",
+            3,
+            membership_entry_json("alice adds dave on seq 1", &fork),
+            "fork",
+        ),
+        refused("stale replay", 3, chain[1].clone(), "stale"),
+        refused("gap", 2, chain[3].clone(), "out-of-order"),
+    ];
+    json!({
+        "description": "Shared-vault membership log. Each entry is canonical CBOR {v, seq, sig, kind, prev, role?, epoch?, suite, vault, issuer, member?, sig_alg, issuer_fp}; the body is the entry without sig, and sig is Ed25519 by the issuer's ASK over label || body. prev is SHA-256 of the previous entry's body (32 zero bytes for genesis at seq 0). Only a Manage member may issue an entry, a remove must be followed by an epoch entry of the old epoch plus one, and a Manage member always remains. A refused case replays the first prefix chain entries, then offers entry, which must fail with error. grant_heads opens the grant in share.json at the head after chain entry seq.",
+        "label": MEMBERSHIP_LABEL,
+        "vault_id_hex": hex::encode(VAULT.0),
+        "members": {
+            "alice": identity_json(0x21, ALICE),
+            "bob": identity_json(0x31, BOB),
+            "carol": identity_json(0x41, CAROL),
+            "dave": {"account_id_hex": hex::encode(DAVE.0)},
+        },
+        "chain": chain,
+        "final": {
+            "epoch": EPOCH + 1,
+            "roles": {"alice": "manage", "bob": "manage"},
+        },
+        "refused": refused,
+        "grant_heads": [
+            {"seq": 1, "role": "edit"},
+            {"seq": 3, "error": "invalid-membership"},
+            {"seq": 4, "error": "wrong-key"},
+            {"seq": 5, "error": "wrong-key"},
+        ],
+    })
+}
+
 fn identity_json_at(owner: u8, account: AccountId, suite: u64) -> Value {
     let keys = identity(owner).public_at(suite);
     json!({
@@ -103,7 +276,7 @@ fn identity_json_at(owner: u8, account: AccountId, suite: u64) -> Value {
     })
 }
 
-fn build() -> [(&'static str, Value); 5] {
+fn build() -> [(&'static str, Value); 6] {
     let alice = identity(0x21);
     let second = identity(0x23);
     let first = DirectoryEntry::first(ALICE, &alice);
@@ -202,6 +375,7 @@ fn build() -> [(&'static str, Value); 5] {
         ("vault-keys.json", vault_keys),
         ("share.json", share),
         ("rekey-job.json", rekey),
+        ("membership.json", membership()),
     ]
 }
 
@@ -309,4 +483,76 @@ fn shared_files_decode_and_open() {
     );
     let job = RekeyJob::from_cbor(&bytes(&load("rekey-job.json")["job_hex"])).unwrap();
     assert_eq!(job.progress(), (1, 3));
+}
+
+fn membership_error(name: &str) -> KeyError {
+    match name {
+        "not-manager" => KeyError::NotManager,
+        "fork" => KeyError::ForkedMembership,
+        "stale" => KeyError::StaleMembership,
+        "out-of-order" => KeyError::MembershipOutOfOrder,
+        "invalid-membership" => KeyError::InvalidMembership,
+        "wrong-key" => KeyError::WrongKey,
+        _ => panic!("unknown error {name}"),
+    }
+}
+
+fn membership_entry(case: &Value) -> MembershipEntry {
+    let bytes = bytes(&case["entry_hex"]);
+    let entry = MembershipEntry::from_cbor(&bytes).unwrap();
+    assert_eq!(entry.to_cbor(), bytes);
+    assert_eq!(entry.body(), self::bytes(&case["body_hex"]));
+    assert_eq!(entry.hash().to_vec(), self::bytes(&case["hash_hex"]));
+    entry
+}
+
+fn membership_log(vectors: &Value, prefix: usize) -> MembershipLog {
+    let entries: Vec<_> = vectors["chain"].as_array().unwrap()[..prefix]
+        .iter()
+        .map(membership_entry)
+        .collect();
+    MembershipLog::verify(&entries, None, verified).unwrap()
+}
+
+#[test]
+fn the_shared_membership_log_rebuilds_and_its_refusals_hold() {
+    let vectors = load("membership.json");
+    let chain = vectors["chain"].as_array().unwrap();
+    let log = membership_log(&vectors, chain.len());
+    assert_eq!(vectors["final"]["epoch"], log.epoch());
+    let mut roles: Vec<_> = log
+        .members()
+        .map(|(account, role)| (name_of(account), role.name()))
+        .collect();
+    roles.sort_unstable();
+    let stored = vectors["final"]["roles"].as_object().unwrap();
+    assert_eq!(roles.len(), stored.len());
+    for (name, role) in roles {
+        assert_eq!(stored[name], role);
+    }
+    let refused = vectors["refused"].as_array().unwrap();
+    assert_eq!(refused.len(), 4);
+    for case in refused {
+        let mut log = membership_log(&vectors, case["prefix"].as_u64().unwrap() as usize);
+        let entry = membership_entry(&case["entry"]);
+        let issuer = verified(entry.issuer()).unwrap();
+        let expected = membership_error(case["error"].as_str().unwrap());
+        assert_eq!(log.accept(&entry, &issuer).err(), Some(expected), "{case}");
+    }
+    let grant = ShareGrant::from_cbor(&bytes(&load("share.json")["grant_hex"])).unwrap();
+    let (bob_keys, bob) = signer(BOB);
+    let alice = verified(ALICE).unwrap();
+    for case in vectors["grant_heads"].as_array().unwrap() {
+        let seq = case["seq"].as_u64().unwrap();
+        let head = MembershipHead {
+            vault: VAULT,
+            seq,
+            hash: bytes(&chain[seq as usize]["hash_hex"]).try_into().unwrap(),
+        };
+        let opened = grant.open_at((&bob_keys, &bob), &alice, &log, &head);
+        match case["error"].as_str() {
+            Some(error) => assert_eq!(opened.err(), Some(membership_error(error)), "{case}"),
+            None => assert_eq!(opened.unwrap().1.name(), case["role"], "{case}"),
+        }
+    }
 }
