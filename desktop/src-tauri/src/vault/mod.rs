@@ -3,6 +3,8 @@ pub mod items;
 pub mod security;
 pub mod settings;
 pub mod share;
+#[cfg(unix)]
+pub mod ssh_agent;
 pub mod ssh_approval;
 
 use std::collections::HashMap;
@@ -119,6 +121,8 @@ pub struct Session {
     pub kit: Mutex<Option<Kit>>,
     pub import: Mutex<Option<PendingImport>>,
     ssh_approvals: ssh_approval::SshApprovalStore,
+    #[cfg(unix)]
+    ssh_agent: ssh_agent::AgentState,
 }
 
 impl Session {
@@ -137,6 +141,8 @@ impl Session {
             kit: Mutex::new(None),
             import: Mutex::new(None),
             ssh_approvals: ssh_approval::SshApprovalStore::default(),
+            #[cfg(unix)]
+            ssh_agent: ssh_agent::AgentState::default(),
         }
     }
 
@@ -238,6 +244,8 @@ impl Session {
         self.kit.lock().map(|mut kit| kit.take()).ok();
         self.import.lock().map(|mut import| import.take()).ok();
         self.ssh_approvals.clear();
+        #[cfg(unix)]
+        self.ssh_agent.stop();
         was_unlocked
     }
 
@@ -266,6 +274,7 @@ impl Session {
             &self.dir,
             settings::Settings {
                 auto_lock_minutes: minutes,
+                ..settings::load(&self.dir)
             },
         )?;
         self.auto_lock_minutes.store(minutes, Ordering::Relaxed);

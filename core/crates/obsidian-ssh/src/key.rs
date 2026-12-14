@@ -13,6 +13,24 @@ pub const MAX_KDF_ROUNDS: u32 = 256;
 const EXPORT_KDF_ROUNDS: u32 = 16;
 const EXPORT_SALT_LEN: usize = 16;
 
+pub fn public_identity(openssh: &str) -> Result<(Vec<u8>, String), SshError> {
+    if openssh.len() > MAX_OPENSSH_LEN {
+        return Err(SshError::Malformed);
+    }
+    let key = PublicKey::from_openssh(openssh.trim()).map_err(|_| SshError::Malformed)?;
+    match key.key_data() {
+        KeyData::Ed25519(_) => {}
+        KeyData::Rsa(public) => {
+            rsa_key::checked_modulus(public)?;
+        }
+        _ => return Err(SshError::Unsupported),
+    }
+    let blob = PublicKey::from(key.key_data().clone())
+        .to_bytes()
+        .map_err(|_| SshError::Encoding)?;
+    Ok((blob, key.fingerprint(HashAlg::Sha256).to_string()))
+}
+
 pub struct SshKey {
     key: PrivateKey,
     key_type: KeyType,

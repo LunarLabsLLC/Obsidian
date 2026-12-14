@@ -64,6 +64,14 @@ fn main() {
             commands::import_apply,
             commands::export_vault,
             commands::set_auto_lock,
+            #[cfg(unix)]
+            commands::ssh_agent_status,
+            #[cfg(unix)]
+            commands::set_ssh_agent,
+            #[cfg(unix)]
+            commands::ssh_agent_approve,
+            #[cfg(unix)]
+            commands::ssh_agent_deny,
         ])
         .setup(|app| {
             let dir = app.path().app_local_data_dir()?;
@@ -87,6 +95,11 @@ fn main() {
             });
             Ok(())
         })
-        .run(tauri::generate_context!())
-        .expect("obsidian desktop");
+        .build(tauri::generate_context!())
+        .expect("obsidian desktop")
+        .run(|app, event| {
+            if let tauri::RunEvent::Exit = event {
+                app.state::<vault::Session>().lock();
+            }
+        });
 }

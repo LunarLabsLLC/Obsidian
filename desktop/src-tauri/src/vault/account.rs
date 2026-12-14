@@ -111,7 +111,7 @@ impl Session {
         }
     }
 
-    fn secret_keys(&self) -> SecretKeyStore {
+    pub(super) fn secret_keys(&self) -> SecretKeyStore {
         match self.keeping {
             Keeping::Platform => SecretKeyStore::platform(&self.dir, true),
             Keeping::None => SecretKeyStore::platform(&self.dir, false),
