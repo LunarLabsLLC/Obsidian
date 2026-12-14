@@ -16,7 +16,10 @@ pub use org::{
     MAX_ORG_NAME_LEN, ORG_GENESIS_LABEL, ORG_POLICY_LABEL, OrgCreation, OrgId, OrgPolicy,
     OrgRoster, PolicyRules, VerifiedRoster,
 };
-pub use share::{Permission, RekeyJob, RekeyedItem, Role, Rotation, SHARE_LABEL, ShareGrant};
+pub use share::{
+    MEMBERSHIP_LABEL, MembershipChange, MembershipEntry, MembershipHead, MembershipLog, Permission,
+    RekeyJob, RekeyedItem, Role, Rotation, SHARE_LABEL, ShareGrant,
+};
 pub use vault::{
     ITEM_KEY_LABEL, ITEM_RECORD_LABEL, ItemKey, ItemRecord, MAX_SEALED_LEN, VAULT_KEY_LABEL,
     VaultKey, WrappedItemKey, WrappedVaultKey, pad, unpad,
