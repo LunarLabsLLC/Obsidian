@@ -1,27 +1,16 @@
-use std::error::Error as StdError;
-use std::fmt;
-use std::net::IpAddr;
-use std::time::Duration;
-
-use obsidian_security::MAX_RANGE_RESPONSE_LEN;
+use obsidian_http::{HttpClient, HttpError, ProxyMode};
+use obsidian_sync::HttpMethod;
 use obsidian_sync::auth::ErrorBody;
 use obsidian_sync::cbor::{decode_canonical, encode};
 use obsidian_sync::session::{HttpRequest, HttpResponse, SessionError, Transport};
-use obsidian_sync::{HttpMethod, loopback_breach_source_allowed};
 use obsidian_vault::VaultStore;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
-use ureq::config::Config;
-use ureq::http::Uri;
-use ureq::http::uri::Authority;
-use ureq::unversioned::resolver::{DefaultResolver, ResolvedSocketAddrs, Resolver};
-use ureq::unversioned::transport::{DefaultConnector, NextTimeout};
 
 use crate::error::CliError;
 
 const MAX_PRINTED_CODE_LEN: usize = 32;
 
-const MAX_RESPONSE_LEN: u64 = 8 * 1024 * 1024;
 const MAX_AUTH_RESPONSE_LEN: usize = 64 * 1024;
 const CBOR: &str = "application/cbor";
 
@@ -36,9 +25,8 @@ impl<'a> VaultLink<'a> {
 }
 
 pub struct Http {
-    agent: ureq::Agent,
+    client: HttpClient,
     pub server: String,
-    max_response_len: u64,
 }
 
 impl Http {
@@ -48,28 +36,16 @@ impl Http {
 
     pub fn named(server: &str, user_agent: &str) -> Result<Self, CliError> {
         Ok(Self {
-            agent: ureq::Agent::new_with_config(config(user_agent)),
+            client: HttpClient::new(user_agent),
             server: checked_server(server)?,
-            max_response_len: MAX_RESPONSE_LEN,
         })
     }
 
     pub fn breach(server: &str, user_agent: &str, link: VaultLink<'_>) -> Result<Self, CliError> {
         let server = checked_server(server)?;
-        let config = config(user_agent);
-        let agent = if loopback_breach_source_allowed(link.0) {
-            ureq::Agent::new_with_config(config)
-        } else {
-            ureq::Agent::with_parts(
-                config,
-                DefaultConnector::default(),
-                RefuseHere::aimed_at(&server),
-            )
-        };
         Ok(Self {
-            agent,
+            client: HttpClient::breach(&server, user_agent, link.0, ProxyMode::Environment),
             server,
-            max_response_len: MAX_RANGE_RESPONSE_LEN as u64,
         })
     }
 
@@ -124,41 +100,12 @@ impl Http {
     }
 
     pub fn exchange(&self, request: HttpRequest) -> Result<HttpResponse, CliError> {
-        let unreachable = |error: ureq::Error| match &error {
-            ureq::Error::Other(cause) if cause.is::<ResolvedHere>() => {
-                CliError::AddressHere(self.server.clone())
+        self.client.exchange(request).map_err(|error| match error {
+            HttpError::Refused => CliError::AddressHere(self.server.clone()),
+            HttpError::Transport(error) => {
+                CliError::Unreachable(format!("cannot reach {}: {error}", self.server))
             }
-            _ => CliError::Unreachable(format!("cannot reach {}: {error}", self.server)),
-        };
-        let response = match request.method {
-            HttpMethod::Get => {
-                let mut call = self.agent.get(&request.url);
-                for (name, value) in &request.headers {
-                    call = call.header(*name, value);
-                }
-                call.call()
-            }
-            method => {
-                let mut call = match method {
-                    HttpMethod::Delete => self.agent.delete(&request.url).force_send_body(),
-                    HttpMethod::Put => self.agent.put(&request.url),
-                    _ => self.agent.post(&request.url),
-                };
-                for (name, value) in &request.headers {
-                    call = call.header(*name, value);
-                }
-                call.send(&request.body[..])
-            }
-        }
-        .map_err(unreachable)?;
-        let status = response.status().as_u16();
-        let body = response
-            .into_body()
-            .with_config()
-            .limit(self.max_response_len)
-            .read_to_vec()
-            .map_err(unreachable)?;
-        Ok(HttpResponse { status, body })
+        })
     }
 }
 
@@ -171,80 +118,6 @@ fn checked_server(server: &str) -> Result<String, CliError> {
         )
     })?;
     Ok(server)
-}
-
-fn config(user_agent: &str) -> Config {
-    ureq::Agent::config_builder()
-        .http_status_as_error(false)
-        .max_redirects(0)
-        .timeout_global(Some(Duration::from_secs(60)))
-        .user_agent(user_agent)
-        .build()
-}
-
-fn is_loopback_or_unspecified(address: IpAddr) -> bool {
-    match address {
-        IpAddr::V4(address) => address.is_loopback() || address.is_unspecified(),
-        IpAddr::V6(address) => {
-            address.is_loopback()
-                || address.is_unspecified()
-                || address
-                    .to_ipv4()
-                    .is_some_and(|mapped| mapped.is_loopback() || mapped.is_unspecified())
-        }
-    }
-}
-
-#[derive(Debug)]
-struct ResolvedHere;
-
-impl fmt::Display for ResolvedHere {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str("it resolves to an address on this computer")
-    }
-}
-
-impl StdError for ResolvedHere {}
-
-#[derive(Debug)]
-struct RefuseHere {
-    resolver: DefaultResolver,
-    source: Option<Authority>,
-}
-
-impl RefuseHere {
-    fn aimed_at(server: &str) -> Self {
-        Self {
-            resolver: DefaultResolver::default(),
-            source: server
-                .parse::<Uri>()
-                .ok()
-                .and_then(|uri| uri.authority().cloned()),
-        }
-    }
-}
-
-impl Resolver for RefuseHere {
-    fn resolve(
-        &self,
-        uri: &Uri,
-        config: &Config,
-        timeout: NextTimeout,
-    ) -> Result<ResolvedSocketAddrs, ureq::Error> {
-        let resolved = self.resolver.resolve(uri, config, timeout)?;
-        let is_source = self
-            .source
-            .as_ref()
-            .is_none_or(|source| uri.authority() == Some(source));
-        if is_source
-            && resolved
-                .iter()
-                .any(|address| is_loopback_or_unspecified(address.ip()))
-        {
-            return Err(ureq::Error::Other(Box::new(ResolvedHere)));
-        }
-        Ok(resolved)
-    }
 }
 
 impl Transport for &Http {
@@ -297,6 +170,9 @@ pub fn refusal(response: &HttpResponse) -> CliError {
 mod tests {
     use std::io::{Read, Write};
     use std::net::{TcpListener, ToSocketAddrs};
+    use std::time::Duration;
+
+    use obsidian_security::MAX_RANGE_RESPONSE_LEN;
 
     use super::*;
 
@@ -362,27 +238,6 @@ mod tests {
         let allowed = read_from(&Http::new(&url).unwrap(), &url).unwrap();
         assert_eq!(allowed.body.len(), oversized);
         sent.join().unwrap();
-    }
-
-    #[test]
-    fn every_loopback_and_unspecified_address_form_is_refused() {
-        for form in [
-            "127.0.0.1",
-            "127.1.2.3",
-            "0.0.0.0",
-            "::1",
-            "::",
-            "::ffff:127.0.0.1",
-            "::ffff:7f00:1",
-            "::7f00:1",
-            "::ffff:0.0.0.0",
-            "::ffff:0:0",
-        ] {
-            assert!(is_loopback_or_unspecified(form.parse().unwrap()), "{form}");
-        }
-        for form in ["10.0.0.1", "203.0.113.7", "::ffff:10.0.0.1", "2001:db8::1"] {
-            assert!(!is_loopback_or_unspecified(form.parse().unwrap()), "{form}");
-        }
     }
 
     #[test]

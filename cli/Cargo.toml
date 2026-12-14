@@ -17,6 +17,7 @@ path = "src/main.rs"
 obsidian-account = { version = "0.0.0", path = "../core/crates/obsidian-account" }
 obsidian-crypto = { version = "0.0.0", path = "../core/crates/obsidian-crypto" }
 obsidian-generator = { version = "0.0.0", path = "../core/crates/obsidian-generator" }
+obsidian-http = { version = "0.0.0", path = "../core/crates/obsidian-http" }
 obsidian-import = { version = "0.0.0", path = "../core/crates/obsidian-import" }
 obsidian-keystore = { version = "0.0.0", path = "../core/crates/obsidian-keystore" }
 obsidian-model = { version = "0.0.0", path = "../core/crates/obsidian-model" }
@@ -31,11 +32,11 @@ rustix = { version = "1.1.6", features = ["net", "process", "termios"] }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_bytes = "0.11.19"
 serde_json = "1.0.154"
-ureq = { version = "=3.5.2", default-features = false, features = ["rustls"] }
 zeroize = { version = "1.9.2", features = ["serde"] }
 sha2 = "0.11.2"
 
 [dev-dependencies]
+ureq = { version = "=3.5.2", default-features = false, features = ["rustls"] }
 sha1 = "0.11.0"
 sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "any", "postgres"] }
 tokio = { version = "1.54.1", features = ["rt", "net", "time"] }

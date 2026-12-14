@@ -5,6 +5,7 @@ mod epoch;
 pub mod error;
 mod link;
 mod mailbox;
+mod org;
 pub mod proof;
 pub(crate) mod receipt;
 mod recovery;
@@ -26,6 +27,7 @@ pub fn routes(state: &AppState) -> Router<AppState> {
         .route("/v1/mailboxes", post(mailbox::create))
         .route("/v1/mailboxes/{id}", delete(mailbox::delete))
         .route("/v1/links/{id}", delete(link::revoke))
+        .route("/v1/orgs", post(org::create))
         .route(
             "/v1/sign-in",
             post(crate::auth::opaque::store_sign_in_identity),
@@ -58,6 +60,8 @@ pub fn routes(state: &AppState) -> Router<AppState> {
             get(attachment::download).post(attachment::upload),
         )
         .route("/v1/links", get(link::list).post(link::create))
+        .route("/v1/orgs/{id}/members", get(org::roster))
+        .route("/v1/orgs/{id}/policy/server", get(org::policy))
         .route("/v1/recovery/claims", get(recovery::list))
         .route("/v1/recovery/claims/{id}", delete(recovery::cancel))
         .merge(signed_writes)

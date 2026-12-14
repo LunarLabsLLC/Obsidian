@@ -102,6 +102,10 @@ pub enum ObsidianError {
     NoPendingImport,
     #[error("an internal error occurred")]
     Internal,
+    #[error("the breach source resolves to an address on this device")]
+    BreachSourceRefused,
+    #[error("the breach lookup failed")]
+    BreachTransport,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]

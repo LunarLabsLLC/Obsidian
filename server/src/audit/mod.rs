@@ -37,6 +37,7 @@ pub enum Event {
     ShareLinkCreated,
     ShareLinkViewed,
     ShareLinkRevoked,
+    OrgCreated,
 }
 
 impl Event {
@@ -61,6 +62,7 @@ impl Event {
             Self::ShareLinkCreated => "share-link.created",
             Self::ShareLinkViewed => "share-link.viewed",
             Self::ShareLinkRevoked => "share-link.revoked",
+            Self::OrgCreated => "org.created",
         }
     }
 }
