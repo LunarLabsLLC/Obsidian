@@ -11,6 +11,7 @@ pub mod proof;
 pub(crate) mod receipt;
 mod recovery;
 mod registry;
+mod service_account;
 mod vault;
 
 use axum::Router;
@@ -37,6 +38,11 @@ pub fn routes(state: &AppState) -> Router<AppState> {
         )
         .route("/v1/emergency/grants/{id}/deny", post(emergency::deny))
         .route("/v1/emergency/grants/{id}/revoke", post(emergency::revoke))
+        .route("/v1/service-accounts/grants", post(service_account::create))
+        .route(
+            "/v1/service-accounts/grants/{id}/revoke",
+            post(service_account::revoke),
+        )
         .route(
             "/v1/sign-in",
             post(crate::auth::opaque::store_sign_in_identity),
@@ -72,6 +78,10 @@ pub fn routes(state: &AppState) -> Router<AppState> {
         .route("/v1/orgs/{id}/members", get(org::roster))
         .route("/v1/orgs/{id}/policy/server", get(org::policy))
         .route("/v1/emergency/grants/{id}/release", get(emergency::release))
+        .route(
+            "/v1/service-accounts/grants/{id}",
+            get(service_account::read),
+        )
         .route("/v1/recovery/claims", get(recovery::list))
         .route("/v1/recovery/claims/{id}", delete(recovery::cancel))
         .merge(signed_writes)

@@ -12,6 +12,7 @@ pub mod pairing;
 mod pairing_session;
 pub mod proof;
 pub mod recovery;
+pub mod service_account;
 pub mod session;
 mod sign_in;
 pub mod url;
