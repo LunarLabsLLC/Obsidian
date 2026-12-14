@@ -1,3 +1,4 @@
+import { latestOnly } from "../settings/latest.ts";
 import type {
   Candidate,
   CopyField,
@@ -347,9 +348,10 @@ async function renderList(): Promise<void> {
   let shown: Candidate[] = [];
   let sync: ((active?: Element | null) => void) | undefined;
 
-  async function paint(): Promise<void> {
-    const response = await ask<ListResponse | { locked: true }>({ kind: "popup:list", query: S.query, vault: S.vault });
-    if ("locked" in response) return show("locked");
+  const paint = latestOnly(() => ask<ListResponse | { locked: true }>({ kind: "popup:list", query: S.query, vault: S.vault }), draw);
+
+  function draw(response: ListResponse | { locked: true }): void {
+    if ("locked" in response) return void show("locked");
     S.host = response.host;
     S.scheme = response.scheme;
     S.port = response.port;
@@ -422,7 +424,6 @@ async function renderList(): Promise<void> {
       ].filter((node): node is HTMLElement => Boolean(node)),
     );
     sync?.();
-    return undefined;
   }
 
   search.addEventListener("input", () => {
