@@ -627,6 +627,15 @@ fn a_rolled_back_or_rewritten_commit_is_refused() {
     assert_eq!(store.vault(vault).unwrap().name(), "Calder Works Ltd");
 }
 
+#[cfg(windows)]
+#[test]
+fn the_vault_file_grants_only_the_current_user_on_windows() {
+    let directory = TempDir::new();
+    let path = directory.path("vault.sqlite");
+    drop(VaultStore::create(&path, Protection::Device(&MemoryDeviceKey::new())).unwrap());
+    obsidian_keystore::assert_current_user_dacl(&path);
+}
+
 #[cfg(unix)]
 #[test]
 fn the_directory_file_and_journal_are_private_to_the_user() {

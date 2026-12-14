@@ -4,6 +4,11 @@ mod secret_service;
 #[cfg(windows)]
 mod windows;
 
+#[cfg(all(windows, feature = "testing"))]
+pub use windows::acl::assert_current_user_dacl;
+#[cfg(windows)]
+pub use windows::acl::create_private;
+
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
@@ -215,15 +220,21 @@ fn remove(path: &Path) -> std::io::Result<()> {
 fn write_private(path: &Path, parts: &[&[u8]]) -> std::io::Result<()> {
     let staging = path.with_extension("tmp");
     let _ = std::fs::remove_file(&staging);
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    let mut file = options.open(&staging)?;
+    #[cfg(windows)]
+    let mut file = create_private(&staging)?;
+    #[cfg(not(windows))]
+    let mut file = {
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+        options.open(&staging)?
+    };
     for part in parts {
         file.write_all(part)?;
     }
     file.sync_all()?;
+    drop(file);
     std::fs::rename(&staging, path)?;
     sync_parent(path)
 }
@@ -336,6 +347,8 @@ mod tests {
                 .mode();
             assert_eq!(mode & 0o777, 0o600);
         }
+        #[cfg(windows)]
+        windows::acl::assert_current_user_dacl(store.file());
         assert_eq!(loaded(&store), (KEY.to_owned(), Location::File));
         assert_eq!(store.location(), Location::File);
         assert_eq!(scratch.names(), ["secret-key"]);
@@ -384,7 +397,7 @@ mod tests {
         fake.refuse_put.set(true);
         assert_eq!(loaded(&store), (KEY.to_owned(), Location::File));
         #[cfg(windows)]
-        windows::legacy_file::assert_current_user_dacl(store.file());
+        windows::acl::assert_current_user_dacl(store.file());
         fake.refuse_put.set(false);
         fake.drop_put.set(true);
         assert_eq!(loaded(&store), (KEY.to_owned(), Location::File));
