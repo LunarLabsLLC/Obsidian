@@ -42,4 +42,26 @@ pub enum KeyError {
     ForkedMembership,
     #[error("the membership entry does not follow the head")]
     MembershipOutOfOrder,
+    #[error("the account kind is not allowed for this operation")]
+    WrongAccountKind,
+    #[error("the service account scope cannot be empty")]
+    EmptyScope,
+    #[error("the service account scope is invalid")]
+    InvalidScope,
+    #[error("the role is not allowed for a service account")]
+    DisallowedRole,
+    #[error("the vault is outside the service account scope")]
+    VaultOutOfScope,
+    #[error("the grant exceeds the service account scope")]
+    ScopeExceeded,
+    #[error("the service account has read-only access to this vault")]
+    ReadOnly,
+    #[error("the service account expiry is invalid")]
+    InvalidExpiry,
+    #[error("the service account credential has expired")]
+    Expired,
+    #[error("the current time is older than the credential or pinned clock")]
+    ClockRollback,
+    #[error("the credential or vault epoch is older than the pinned epoch")]
+    EpochRollback,
 }
