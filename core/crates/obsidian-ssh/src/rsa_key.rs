@@ -39,6 +39,23 @@ pub(crate) fn checked_modulus(public: &RsaPublicKey) -> Result<BoxedUint, SshErr
 }
 
 pub(crate) fn validate(pair: &RsaKeypair) -> Result<u32, SshError> {
+    let (_, bits) = private_key(pair)?;
+    Ok(bits)
+}
+
+pub(crate) fn sign_sha256(pair: &RsaKeypair, data: &[u8]) -> Result<Vec<u8>, SshError> {
+    let (key, _) = private_key(pair)?;
+    key.pkcs1v15_sign_with_rng::<rsa::sha2::Sha256, _>(&mut getrandom::SysRng, data)
+        .map_err(|_| SshError::Signing)
+}
+
+pub(crate) fn sign_sha512(pair: &RsaKeypair, data: &[u8]) -> Result<Vec<u8>, SshError> {
+    let (key, _) = private_key(pair)?;
+    key.pkcs1v15_sign_with_rng::<rsa::sha2::Sha512, _>(&mut getrandom::SysRng, data)
+        .map_err(|_| SshError::Signing)
+}
+
+fn private_key(pair: &RsaKeypair) -> Result<(PrivateKey, u32), SshError> {
     let n = checked_modulus(&pair.public)?;
     let bits = n.bit_width();
     let half = bits.div_ceil(2);
@@ -50,7 +67,7 @@ pub(crate) fn validate(pair: &RsaKeypair) -> Result<u32, SshError> {
     let key = PrivateKey::from_components(n, e, take(&mut d), vec![take(&mut p), take(&mut q)])
         .map_err(|_| SshError::Malformed)?;
     match key.crt_coefficient().map(Zeroizing::new) {
-        Some(expected) if *expected == *iqmp => Ok(bits),
+        Some(expected) if *expected == *iqmp => Ok((key, bits)),
         _ => Err(SshError::Malformed),
     }
 }
