@@ -167,7 +167,7 @@ impl UnixAgentServer {
 
     pub fn spawn<H>(self, handler: H) -> io::Result<UnixAgentHandle>
     where
-        H: AgentHandler + Send + 'static,
+        H: AgentHandler + Clone + Send + 'static,
     {
         let identity = SocketIdentity {
             path: self.guard.identity.path.clone(),
@@ -188,7 +188,7 @@ impl UnixAgentServer {
 
     pub fn serve_until<H>(self, handler: H, shutdown: Arc<AtomicBool>)
     where
-        H: AgentHandler + Send + 'static,
+        H: AgentHandler + Clone + Send + 'static,
     {
         let Self {
             listener,
@@ -196,7 +196,6 @@ impl UnixAgentServer {
             config,
             allowed_uid,
         } = self;
-        let handler = Arc::new(Mutex::new(handler));
         let tracker = Arc::new(ConnectionTracker::new(config.max_connections));
 
         loop {
@@ -233,7 +232,7 @@ impl UnixAgentServer {
                 drop(stream);
                 continue;
             };
-            let connection_handler = Arc::clone(&handler);
+            let mut connection_handler = handler.clone();
             let connection_shutdown = Arc::clone(&shutdown);
             let io_timeout = config.io_timeout;
             let spawned = thread::Builder::new()
@@ -242,7 +241,7 @@ impl UnixAgentServer {
                     let _slot = slot;
                     serve_connection(
                         stream,
-                        &connection_handler,
+                        &mut connection_handler,
                         io_timeout,
                         &connection_shutdown,
                     );
@@ -440,7 +439,7 @@ impl Write for BoundedStream<'_> {
 
 fn serve_connection<H: AgentHandler>(
     stream: UnixStream,
-    handler: &Mutex<H>,
+    handler: &mut H,
     io_timeout: Duration,
     shutdown: &AtomicBool,
 ) {
@@ -454,10 +453,7 @@ fn serve_connection<H: AgentHandler>(
             Ok(None) | Err(_) => break,
         };
         let response = match AgentRequest::decode_payload(&payload) {
-            Ok(request) => match handler.lock() {
-                Ok(mut guard) => dispatch_request(&mut *guard, &request),
-                Err(_) => AgentResponse::Failure,
-            },
+            Ok(request) => dispatch_request(handler, &request),
             Err(AgentError::UnsupportedOpcode(_) | AgentError::UnsupportedFlags(_)) => {
                 AgentResponse::Failure
             }
@@ -564,12 +560,12 @@ fn is_peer_authorized(stream: &UnixStream, allowed_uid: u32) -> bool {
     peer_uid(stream).is_ok_and(|uid| uid == allowed_uid)
 }
 
-#[cfg(any(target_os = "linux", target_os = "android"))]
+#[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
 fn ensure_supported_platform() -> Result<(), UnixAgentError> {
     Ok(())
 }
 
-#[cfg(not(any(target_os = "linux", target_os = "android")))]
+#[cfg(not(any(target_os = "linux", target_os = "android", target_os = "macos")))]
 fn ensure_supported_platform() -> Result<(), UnixAgentError> {
     Err(UnixAgentError::UnsupportedPlatform)
 }
@@ -581,7 +577,13 @@ fn peer_uid(stream: &UnixStream) -> io::Result<u32> {
     Ok(peer.uid.as_raw())
 }
 
-#[cfg(not(any(target_os = "linux", target_os = "android")))]
+#[cfg(target_os = "macos")]
+fn peer_uid(stream: &UnixStream) -> io::Result<u32> {
+    let (uid, _) = nix::unistd::getpeereid(stream)?;
+    Ok(uid.as_raw())
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "android", target_os = "macos")))]
 fn peer_uid(_stream: &UnixStream) -> io::Result<u32> {
     Err(io::Error::new(
         ErrorKind::Unsupported,
@@ -599,6 +601,7 @@ mod tests {
     use crate::SshError;
     use crate::agent::{AgentIdentity, SignRequest};
 
+    #[derive(Clone)]
     struct CountingHandler {
         identity_calls: Arc<AtomicUsize>,
         sign_calls: Arc<AtomicUsize>,
@@ -614,6 +617,92 @@ mod tests {
             self.sign_calls.fetch_add(1, Ordering::SeqCst);
             Err(SshError::Denied)
         }
+    }
+
+    #[derive(Clone)]
+    struct GatedSignHandler {
+        sign_started: Arc<AtomicBool>,
+        release: Arc<AtomicBool>,
+    }
+
+    impl AgentHandler for GatedSignHandler {
+        fn identities(&mut self) -> Result<Vec<AgentIdentity>, SshError> {
+            Ok(Vec::new())
+        }
+
+        fn sign(&mut self, _request: &SignRequest) -> Result<Vec<u8>, SshError> {
+            self.sign_started.store(true, Ordering::SeqCst);
+            while !self.release.load(Ordering::SeqCst) {
+                thread::sleep(Duration::from_millis(10));
+            }
+            Err(SshError::Denied)
+        }
+    }
+
+    fn exchange(stream: &mut UnixStream, request: &AgentRequest) -> AgentResponse {
+        stream.write_all(&request.encode_frame().unwrap()).unwrap();
+        let payload = read_frame_payload(stream).unwrap().unwrap();
+        AgentResponse::decode_payload(&payload).unwrap()
+    }
+
+    #[test]
+    fn identities_are_served_while_another_connection_waits_in_sign() {
+        let dir = TempDir::new().unwrap();
+        let socket = dir.path().join("agent").join("concurrent.sock");
+        let server = UnixAgentServer::bind(
+            &socket,
+            UnixAgentConfig {
+                io_timeout: Duration::from_secs(2),
+                max_connections: 4,
+            },
+        )
+        .unwrap();
+        let sign_started = Arc::new(AtomicBool::new(false));
+        let release = Arc::new(AtomicBool::new(false));
+        let handle = server
+            .spawn(GatedSignHandler {
+                sign_started: Arc::clone(&sign_started),
+                release: Arc::clone(&release),
+            })
+            .unwrap();
+
+        let path = handle.socket_path().to_path_buf();
+        let waiting = thread::spawn(move || {
+            let mut client = UnixStream::connect(path).unwrap();
+            client
+                .set_read_timeout(Some(Duration::from_secs(10)))
+                .unwrap();
+            exchange(
+                &mut client,
+                &AgentRequest::Sign(SignRequest {
+                    key_blob: vec![1, 2, 3],
+                    data: b"wait".to_vec(),
+                    flags: crate::SignFlags::Default,
+                }),
+            )
+        });
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !sign_started.load(Ordering::SeqCst) {
+            assert!(
+                Instant::now() < deadline,
+                "sign request never reached the handler"
+            );
+            thread::sleep(Duration::from_millis(10));
+        }
+
+        let mut lister = UnixStream::connect(handle.socket_path()).unwrap();
+        lister
+            .set_read_timeout(Some(Duration::from_secs(1)))
+            .unwrap();
+        assert_eq!(
+            exchange(&mut lister, &AgentRequest::RequestIdentities),
+            AgentResponse::Identities(Vec::new())
+        );
+        assert!(!release.load(Ordering::SeqCst));
+
+        release.store(true, Ordering::SeqCst);
+        assert_eq!(waiting.join().unwrap(), AgentResponse::Failure);
+        handle.shutdown();
     }
 
     #[test]

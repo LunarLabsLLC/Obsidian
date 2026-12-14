@@ -76,6 +76,8 @@ pub(crate) enum Operation {
     CreateServiceGrant,
     ReadServiceGrant,
     RevokeServiceGrant,
+    AppendMembership,
+    ReadMembership,
 }
 
 pub struct ClientRequest {
@@ -610,7 +612,8 @@ impl Client {
             | Operation::DenyEmergencyAccess
             | Operation::RevokeEmergencyGrant
             | Operation::CreateServiceGrant
-            | Operation::RevokeServiceGrant => HttpMethod::Post,
+            | Operation::RevokeServiceGrant
+            | Operation::AppendMembership => HttpMethod::Post,
             Operation::AccountEmail | Operation::WriteOrgPolicy => HttpMethod::Put,
             Operation::CancelRecovery | Operation::DeleteAttachment | Operation::RevokeLink => {
                 HttpMethod::Delete
