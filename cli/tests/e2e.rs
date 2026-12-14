@@ -4107,6 +4107,10 @@ struct RangeServer {
 }
 
 fn range_server() -> RangeServer {
+    range_server_answering(usize::MAX)
+}
+
+fn range_server_answering(answers: usize) -> RangeServer {
     use std::io::Read;
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
@@ -4137,10 +4141,16 @@ fn range_server() -> RangeServer {
                 }
             }
             body.push_str("00D4F6E8FA6EECAD2A3AA415EEC418D38EC:0\r\n");
-            seen.lock().unwrap().push(raw);
+            let mut seen = seen.lock().unwrap();
+            let status = if seen.len() < answers {
+                "200 OK"
+            } else {
+                "503 Service Unavailable"
+            };
+            seen.push(raw);
             write!(
                 stream,
-                "HTTP/1.1 200 OK\r\ncontent-type: text/plain\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                "HTTP/1.1 {status}\r\ncontent-type: text/plain\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
                 body.len()
             )
             .unwrap();
@@ -4265,6 +4275,58 @@ fn the_security_report_and_breach_check_keep_passwords_on_the_device() {
             &["hash", "suffix", "digest"],
         );
     }
+}
+
+#[test]
+fn a_breach_check_that_stops_part_way_keeps_what_was_answered() {
+    let home = Home::new();
+    home.init();
+    let shop = add_login(&home, "Shop", WEAK_PASSWORD);
+    add_login(&home, "Router", SHARED_PASSWORD);
+    home.with_password(&["unlock"], "");
+    let prefix = |wanted: &str| {
+        hashes()
+            .into_iter()
+            .find(|(password, _)| *password == wanted)
+            .map(|(_, hash)| hash[..5].to_owned())
+            .unwrap()
+    };
+    let shop_first = prefix(WEAK_PASSWORD) < prefix(SHARED_PASSWORD);
+
+    let range = range_server_answering(1);
+    let partial = home.json(
+        &["security", "breaches", "--check", "--source", &range.url],
+        "",
+    );
+    assert_eq!(partial["sent"], true);
+    assert_eq!(partial["finished"], false);
+    assert_eq!(
+        (partial["answered"].as_u64(), partial["prefixes"].as_u64()),
+        (Some(1), Some(2))
+    );
+    let expected: &[&str] = if shop_first { &[shop.as_str()] } else { &[] };
+    assert_eq!(ids(&partial["breached"]), expected);
+    assert_eq!(range.requests.lock().unwrap().len(), 2);
+
+    let again = range_server_answering(1);
+    let text = home.ok(
+        &["security", "breaches", "--check", "--source", &again.url],
+        "",
+    );
+    assert!(text.contains("Checked 1 of 2 passwords"), "{text}");
+    assert!(
+        text.contains("Did not finish: 1 of 2 lookups answered"),
+        "{text}"
+    );
+    assert!(text.contains("Not checked: 1 password."), "{text}");
+
+    let silent = range_server_answering(0);
+    let failed = home.run(
+        &["security", "breaches", "--check", "--source", &silent.url],
+        "",
+    );
+    assert!(!failed.status.success());
+    assert_eq!(silent.requests.lock().unwrap().len(), 1);
 }
 
 #[test]

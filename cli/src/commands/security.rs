@@ -110,28 +110,49 @@ pub fn breaches(store: &VaultStore, check: bool, source: Option<&str>) -> Result
     }
     let http = Http::breach(source, CLI_USER_AGENT, VaultLink::of(store))?;
     let mut found = Vec::new();
+    let mut answered = 0;
+    let mut covered = 0;
+    let mut stopped = None;
     for prefix in breach.prefixes() {
-        let response = http.exchange(HttpRequest {
-            method: HttpMethod::Get,
-            url: range_url(&http.server, prefix),
-            headers: vec![(PADDING_HEADER.0, PADDING_HEADER.1.to_owned())],
-            body: Vec::new(),
-        })?;
-        if response.status != 200 {
-            return Err(CliError::Server(format!(
-                "the breach source answered {}",
-                response.status
-            )));
+        let outcome = http
+            .exchange(HttpRequest {
+                method: HttpMethod::Get,
+                url: range_url(&http.server, prefix),
+                headers: vec![(PADDING_HEADER.0, PADDING_HEADER.1.to_owned())],
+                body: Vec::new(),
+            })
+            .and_then(|response| {
+                if response.status != 200 {
+                    return Err(CliError::Server(format!(
+                        "the breach source answered {}",
+                        response.status
+                    )));
+                }
+                breach
+                    .answer(prefix, &response.body)
+                    .map_err(|error| CliError::Server(error.to_string()))
+            });
+        match outcome {
+            Ok(matches) => {
+                found.extend(matches);
+                answered += 1;
+                covered += breach.keys_for_prefix(prefix).count();
+            }
+            Err(error @ CliError::AddressHere(_)) => return Err(error),
+            Err(error) if answered == 0 => return Err(error),
+            Err(error) => {
+                stopped = Some(error);
+                break;
+            }
         }
-        found.extend(
-            breach
-                .answer(prefix, &response.body)
-                .map_err(|error| CliError::Server(error.to_string()))?,
-        );
     }
+    let checked = if stopped.is_some() {
+        format!("{covered} of {}", count(breach.passwords(), "password"))
+    } else {
+        count(breach.passwords(), "password")
+    };
     let mut text = format!(
-        "Checked {} with {source}{}: {} in a breach list.\n",
-        count(breach.passwords(), "password"),
+        "Checked {checked} with {source}{}: {} in a breach list.\n",
         if pinned_name.is_some() {
             ", the source your server pins"
         } else {
@@ -139,6 +160,13 @@ pub fn breaches(store: &VaultStore, check: bool, source: Option<&str>) -> Result
         },
         found.len()
     );
+    if let Some(error) = &stopped {
+        text.push_str(&format!(
+            "Did not finish: {answered} of {} answered, then {error}. Not checked: {}.\n",
+            count(prefixes, "lookup"),
+            count(breach.passwords() - covered, "password"),
+        ));
+    }
     let mut rows = Vec::new();
     let mut hidden = 0;
     for finding in &found {
@@ -156,7 +184,7 @@ pub fn breaches(store: &VaultStore, check: bool, source: Option<&str>) -> Result
     }
     Ok(Reply::new(
         text,
-        json!({"sent": true, "source": source, "pinned": pinned_name, "passwords": breach.passwords(), "prefixes": prefixes, "breached": rows, "dismissed": hidden}),
+        json!({"sent": true, "source": source, "pinned": pinned_name, "passwords": breach.passwords(), "prefixes": prefixes, "answered": answered, "finished": stopped.is_none(), "breached": rows, "dismissed": hidden}),
     ))
 }
 
