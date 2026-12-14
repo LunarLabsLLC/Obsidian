@@ -292,43 +292,56 @@ export function DialogBody({ title, className, children }: { title: string; clas
 
 let dialogSeq = 0;
 
-function DialogView({
+export function DialogView({
   holder,
   title,
+  describedBy,
   wide,
   body,
   actions,
   content,
-  onClosed
+  onClosed,
+  onDismiss
 }: {
-  holder: Holder<HTMLDialogElement>;
+  holder?: Holder<HTMLDialogElement>;
   title: string;
+  describedBy?: string;
   wide?: boolean;
   body?: ReactNode;
   actions?: ReactNode;
   content?: ReactNode;
   onClosed: () => void;
+  onDismiss?: () => void;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
   const [id] = useState(() => `dialog-${++dialogSeq}`);
   useLayoutEffect(() => {
     const el = ref.current;
     if (!el) return;
-    holder.el = el;
+    if (holder) holder.el = el;
     el.showModal();
     (
       el.querySelector<HTMLElement>('[autofocus], [data-autofocus]') ??
       el.querySelector<HTMLElement>(`.dialog__body :is(${FOCUSABLE})`) ??
       el.querySelector<HTMLElement>('.dialog__foot .btn--primary')
     )?.focus();
-    el.addEventListener('close', onClosed);
     return () => {
-      holder.el = null;
-      el.removeEventListener('close', onClosed);
+      if (holder) holder.el = null;
     };
   }, []);
   return createPortal(
-    <dialog ref={ref} className={wide ? 'dialog dialog--wide' : 'dialog'} aria-labelledby={id}>
+    <dialog
+      ref={ref}
+      className={wide ? 'dialog dialog--wide' : 'dialog'}
+      aria-labelledby={id}
+      aria-describedby={describedBy}
+      onClose={onClosed}
+      onCancel={event => {
+        if (!onDismiss) return;
+        event.preventDefault();
+        onDismiss();
+      }}
+    >
       <div className="dialog__head">
         <h2 id={id} className="t-title">
           {title}
@@ -338,7 +351,7 @@ function DialogView({
           className="icon-btn"
           aria-label="Close"
           data-tip="end"
-          onClick={() => ref.current?.close()}
+          onClick={onDismiss ?? (() => ref.current?.close())}
         >
           <Icon name="action.close" />
         </button>

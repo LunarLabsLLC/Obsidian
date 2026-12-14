@@ -42,6 +42,7 @@ import { type FormMode, ItemForm } from './ItemForm';
 import { initials, matches, recency, TYPES, typeOf, userLabel } from './model';
 import { Row } from './Row';
 import { Settings, type SettingsTab } from './Settings';
+import { SetupQr } from './SetupQr';
 import { TypePicker } from './TypePicker';
 import { VaultForm } from './VaultForm';
 import { VaultTile } from './VaultTile';
@@ -122,6 +123,7 @@ export function Vault({
   const [page, setPage] = useState<Page>(null);
   const [securityOpened, setSecurityOpened] = useState(false);
   const [detail, setDetail] = useState<Detail | null>(null);
+  const [qr, setQr] = useState<{ handle: number; updated: number; origin: HTMLElement } | null>(null);
   const [collapsed, setCollapsed] = useState(false);
   const [typesOpen, setTypesOpen] = useState(false);
   const [layout, setLayout] = useState<'wide' | 'medium'>('wide');
@@ -253,6 +255,23 @@ export function Vault({
   }, [items, scope, typeFilter, query, sort]);
 
   const byHandle = useCallback((handle: number | null) => items.find(item => item.handle === handle), [items]);
+  const qrItem =
+    qr &&
+    view.kind === 'item' &&
+    !page &&
+    !checked.size &&
+    active === qr.handle &&
+    detail?.handle === qr.handle &&
+    detail.updated === qr.updated &&
+    detail.otpAccount !== null &&
+    visible.some(item => item.handle === qr.handle && item.updated === qr.updated && !item.trashed)
+      ? detail
+      : null;
+  const closeQr = useCallback(() => setQr(null), []);
+
+  useLayoutEffect(() => {
+    if (qr && !qrItem) closeQr();
+  }, [qr, qrItem, closeQr]);
   const count = (target: Scope) => items.filter(item => inScope(item, target)).length;
 
   useEffect(() => {
@@ -342,6 +361,7 @@ export function Vault({
     item.copyable.includes('username') ? 'username' : item.copyable.includes('email') ? 'email' : null;
 
   const lock = () => {
+    closeQr();
     closeOverlays();
     void api.lock();
   };
@@ -529,6 +549,14 @@ export function Vault({
           onSelect: () => openShare(item)
         },
       { label: 'History', icon: 'action.history', onSelect: () => void showHistory(item) },
+      anchor instanceof HTMLElement &&
+        !checked.size &&
+        detail?.handle === handle &&
+        detail.otpAccount !== null && {
+          label: 'Show setup QR code…',
+          icon: 'action.scan',
+          onSelect: () => setQr({ handle, updated: item.updated, origin: anchor })
+        },
       { sep: true },
       { label: 'Move to trash', icon: 'action.delete', danger: true, onSelect: () => void trash([handle]) }
     ];
@@ -776,16 +804,18 @@ export function Vault({
     const mod = event.ctrlKey || event.metaKey;
     const typing = (event.target as HTMLElement).matches('input, textarea, select');
     const key = event.key.toLowerCase();
-    if ((mod && key === 'f') || (event.key === '/' && !typing)) {
+    if (mod && event.shiftKey && key === 'l') {
+      event.preventDefault();
+      lock();
+    } else if ((event.target as HTMLElement).closest('dialog')) {
+      return;
+    } else if ((mod && key === 'f') || (event.key === '/' && !typing)) {
       event.preventDefault();
       if (page) setPage(null);
       requestAnimationFrame(() => {
         search.current?.focus();
         search.current?.select();
       });
-    } else if (mod && event.shiftKey && key === 'l') {
-      event.preventDefault();
-      lock();
     } else if (mod && key === 'n' && newButton.current) {
       event.preventDefault();
       typePicker(newButton.current);
@@ -1030,6 +1060,16 @@ export function Vault({
       data-stack={view.kind === 'item' ? 'list' : 'detail'}
       onKeyDown={rootKeys}
     >
+      {qr && qrItem && (
+        <SetupQr
+          handle={qrItem.handle}
+          title={qrItem.title}
+          account={qrItem.otpAccount ?? ''}
+          origin={qr.origin}
+          onClose={closeQr}
+          onLock={onLock}
+        />
+      )}
       <nav className="sidebar" aria-label="Vaults and filters">
         <div className="sidebar__scroll">
           <div className="nav-list">
