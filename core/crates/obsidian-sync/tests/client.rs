@@ -924,6 +924,26 @@ fn exercise_pairing(forked: bool) {
         bootstrap.verify_snapshot_receipt(&proof, &sign_receipt(*proof.jti(), hash, 1)),
         Err(SyncError::Counter(_))
     ));
+    let year_ahead = ServerReceipt::sign(
+        &server.key,
+        SERVER,
+        proof.account(),
+        proof.device(),
+        *proof.jti(),
+        now + 365 * 24 * 60 * 60 * 1000,
+        pin,
+        vec![ReceiptVault {
+            vault,
+            seq,
+            hash,
+            counter: 0,
+        }],
+    )
+    .unwrap();
+    assert!(matches!(
+        bootstrap.verify_snapshot_receipt(&proof, &year_ahead),
+        Err(SyncError::Expired)
+    ));
     let receipt = sign_receipt(*proof.jti(), hash, 0);
     bootstrap.verify_snapshot_receipt(&proof, &receipt).unwrap();
     let (head, records) = client.state().vault_snapshot(vault).unwrap();

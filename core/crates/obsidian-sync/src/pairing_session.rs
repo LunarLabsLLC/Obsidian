@@ -12,7 +12,7 @@ use obsidian_vault::{FreshnessAnchor, Protection};
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
 use zeroize::Zeroizing;
 
-use crate::client::{Operation, exact_head};
+use crate::client::{Operation, check_receipt_time, exact_head};
 use crate::{
     Client, ClientRequest, HeadRef, HttpMethod, MailboxCreateRequest, MailboxCreateResponse,
     MailboxKind, MailboxReadResponse, PairingPayload, PairingQr, PairingRevealRequest,
@@ -779,6 +779,7 @@ impl PairingBootstrap {
         if receipt.device != self.state.device() || &receipt.jti != proof.jti() {
             return Err(SyncError::Tampered);
         }
+        check_receipt_time(proof.iat(), receipt)?;
         let (seq, _) = self.state.registry_head();
         if receipt.registry.0 > seq {
             return Ok(Some(seq));

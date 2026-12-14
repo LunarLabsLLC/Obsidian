@@ -626,16 +626,18 @@ impl Client {
         {
             return Err(SyncError::Tampered);
         }
-        let latest = request
-            .stamp
-            .now_secs
-            .saturating_add(RECEIPT_AHEAD_LIMIT_SECS)
-            .saturating_mul(1000);
-        if receipt.time > latest {
-            return Err(SyncError::Expired);
-        }
-        Ok(())
+        check_receipt_time(request.stamp.now_secs, receipt)
     }
+}
+
+pub(crate) fn check_receipt_time(now_secs: u64, receipt: &ServerReceipt) -> Result<(), SyncError> {
+    let latest = now_secs
+        .saturating_add(RECEIPT_AHEAD_LIMIT_SECS)
+        .saturating_mul(1000);
+    if receipt.time > latest {
+        return Err(SyncError::Expired);
+    }
+    Ok(())
 }
 
 impl Pull<'_> {
