@@ -45,6 +45,10 @@ const COMMANDS: &[&str] = &[
     "share_list",
     "share_revoke",
     "set_auto_lock",
+    "ssh_agent_status",
+    "set_ssh_agent",
+    "ssh_agent_approve",
+    "ssh_agent_deny",
 ];
 
 fn main() {

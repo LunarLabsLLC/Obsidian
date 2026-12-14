@@ -3736,6 +3736,7 @@ dependencies = [
  "obsidian-vault",
  "open",
  "qrcode",
+ "rustix",
  "serde",
  "serde_bytes",
  "serde_json",
