@@ -3556,6 +3556,7 @@ dependencies = [
  "obsidian-generator",
  "obsidian-model",
  "obsidian-otp",
+ "obsidian-sync",
  "obsidian-vault",
  "serde",
  "serde_json",

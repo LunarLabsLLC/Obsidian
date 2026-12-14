@@ -9,7 +9,7 @@
     "build": "tsc --noEmit && vite build",
     "typecheck": "tsc --noEmit",
     "lint": "biome check .",
-    "test": "bun test src",
+    "test": "bun test --preload ./test-setup.ts src",
     "e2e": "playwright test"
   },
   "dependencies": {

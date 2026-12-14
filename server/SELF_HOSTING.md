@@ -109,6 +109,18 @@ The server also limits all connections together: to its open file limit, minus 1
 
 Put volumetric flood protection at the reverse proxy: the server's own limits are per source and per account, so one client cannot crowd the others out, but they do not absorb a large distributed flood.
 
+### Serve the share viewer
+
+Build the share viewer from the repository root with the same Rust, wasm-bindgen and Binaryen toolchain used by the WASM CI job.
+
+```sh
+web/share/build.sh
+cd deploy/docker
+docker compose -f compose.yaml -f compose.share-viewer.yaml --profile tls up -d
+```
+
+The Caddy overlay mounts the built viewer at the server's public origin. The viewer serves `/s/{id}`, loads assets from `/share-viewer/` and uses the existing same-origin `/v1/links/` routes.
+
 ## Use PostgreSQL instead of SQLite
 
 SQLite is the default and suits a personal server. To use the bundled PostgreSQL 18 instead, before the first start:
