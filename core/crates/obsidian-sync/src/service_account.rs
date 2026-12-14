@@ -1,8 +1,10 @@
 use data_encoding::HEXLOWER;
 use obsidian_keys::{ServiceAccountGrant, ServiceTokenId};
-use obsidian_vault::VaultStore;
+use obsidian_vault::{VaultId, VaultStore};
+use percent_encoding::utf8_percent_encode;
 
-use crate::client::Operation;
+use crate::client::{Operation, vault_path};
+use crate::pairing_session::QUERY_VALUE;
 use crate::{Client, ClientRequest, RequestStamp, SyncError};
 
 pub fn create_grant(
@@ -48,6 +50,32 @@ pub fn revoke_grant(
             "/service-accounts/grants/{}/revoke",
             HEXLOWER.encode(&token.0)
         ),
+        stamp,
+        Vec::new(),
+    )
+}
+
+pub fn read_snapshot(
+    client: &Client,
+    store: &VaultStore,
+    token: ServiceTokenId,
+    vault: VaultId,
+    page: Option<&str>,
+    stamp: RequestStamp,
+) -> Result<ClientRequest, SyncError> {
+    let mut path = format!(
+        "/service-accounts/grants/{}/vaults/{}/snapshot",
+        HEXLOWER.encode(&token.0),
+        vault_path(vault)
+    );
+    if let Some(page) = page {
+        path.push_str("?page=");
+        path.push_str(&utf8_percent_encode(page, QUERY_VALUE).to_string());
+    }
+    client.request(
+        Some(&store.sync_signer()?),
+        Operation::ReadServiceSnapshot,
+        &path,
         stamp,
         Vec::new(),
     )

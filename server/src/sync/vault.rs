@@ -189,26 +189,46 @@ pub async fn snapshot(
 ) -> Result<Response, SyncFailure> {
     require_empty(&body)?;
     let vault = vault_id(&vault)?;
-    let page = page_token(query.as_deref())?;
+    snapshot_page(
+        &state,
+        &principal,
+        principal.account,
+        vault,
+        query.as_deref(),
+    )
+    .await
+}
+
+pub async fn snapshot_page(
+    state: &AppState,
+    principal: &SyncPrincipal,
+    source: db::SyncAccountId,
+    vault: VaultId,
+    query: Option<&str>,
+) -> Result<Response, SyncFailure> {
+    let page = page_token(query)?;
     if !state
         .snapshot_limiter
-        .allow_for(&state, principal.account.to_vec())
+        .allow_for(state, principal.account.to_vec())
         .await?
     {
         return Err(SyncFailure::rate_limited());
     }
     let mut tx = begin_read(&state.db).await?;
-    let head = live_head(&mut tx, principal.account, vault).await?;
+    let head = live_head(&mut tx, source, vault).await?;
     if page.is_some_and(|(hash, _)| hash != head.hash) {
         return Err(SyncFailure::head_moved(head.seq, head.hash));
     }
     let registry = db::registry_head(&mut *tx, principal.account).await?;
-    let heads = db::vault_heads(&mut tx, principal.account).await?;
-    let receipt = sign_for(&state, &principal, registry, &heads)?;
+    let mut heads = db::vault_heads(&mut tx, source).await?;
+    if source != principal.account {
+        heads.retain(|stored| stored.vault == vault);
+    }
+    let receipt = sign_for(state, principal, registry, &heads)?;
     let budget = budget(&receipt).saturating_sub(head.commit.len() as u64);
     let page = db::record_page_within_budget(
         &mut tx,
-        principal.account,
+        source,
         vault,
         page.map(|(_, item)| item),
         MAX_RECORDS_PER_VAULT + 1,

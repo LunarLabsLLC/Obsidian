@@ -75,6 +75,7 @@ pub(crate) enum Operation {
     RevokeEmergencyGrant,
     CreateServiceGrant,
     ReadServiceGrant,
+    ReadServiceSnapshot,
     RevokeServiceGrant,
     AppendMembership,
     ReadMembership,
