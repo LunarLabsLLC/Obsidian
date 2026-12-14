@@ -1,11 +1,13 @@
+use std::ffi::{OsStr, OsString};
 use std::io::{Read, Write};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream};
 use std::process::ExitCode;
 
 use obsidian_server::audit::export_json_lines;
+use obsidian_server::instance::{MaintenanceUpdateError, set_maintenance};
 use obsidian_server::serve::connections::{Connections, connection_capacity};
 use obsidian_server::serve::serve;
-use obsidian_server::store::{Dialect, connect_for_read};
+use obsidian_server::store::{Dialect, connect_for_operator, connect_for_read};
 use obsidian_server::{AppState, Config, router};
 use tokio::net::TcpListener;
 use tokio::signal::unix::{SignalKind, signal};
@@ -16,12 +18,16 @@ const UNFINISHED_UPLOAD_SECS: i64 = 7 * 24 * 3600;
 #[tokio::main]
 async fn main() -> ExitCode {
     let mut args = std::env::args_os().skip(1);
-    if args.next().as_deref() == Some(std::ffi::OsStr::new("audit-export")) {
-        let result = if args.next().is_some() {
+    let operator = match args.next().as_deref().and_then(OsStr::to_str) {
+        Some("audit-export") => Some(if args.next().is_some() {
             Err("usage: obsidian-server audit-export")
         } else {
             audit_export().await
-        };
+        }),
+        Some("maintenance") => Some(maintenance(args).await),
+        _ => None,
+    };
+    if let Some(result) = operator {
         return match result {
             Ok(()) => ExitCode::SUCCESS,
             Err(error) => {
@@ -64,11 +70,42 @@ async fn main() -> ExitCode {
     }
 }
 
-async fn audit_export() -> Result<(), &'static str> {
-    let url = std::env::var("OBSIDIAN_DATABASE_URL")
+fn database_url(missing: &'static str) -> Result<String, &'static str> {
+    std::env::var("OBSIDIAN_DATABASE_URL")
         .ok()
         .filter(|value| !value.is_empty())
-        .ok_or("audit export requires OBSIDIAN_DATABASE_URL")?;
+        .ok_or(missing)
+}
+
+async fn maintenance(args: impl Iterator<Item = OsString>) -> Result<(), &'static str> {
+    const USAGE: &str = "usage: obsidian-server maintenance on [--message <text>] | off";
+    let args: Vec<String> = args
+        .map(OsString::into_string)
+        .collect::<Result<_, _>>()
+        .map_err(|_| USAGE)?;
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let (enabled, banner) = match args.as_slice() {
+        ["on"] => (true, ""),
+        ["on", "--message", message] => (true, *message),
+        ["off"] => (false, ""),
+        _ => return Err(USAGE),
+    };
+    let url = database_url("maintenance requires OBSIDIAN_DATABASE_URL")?;
+    let db = connect_for_operator(&url)
+        .await
+        .map_err(|_| "maintenance could not open the database")?;
+    set_maintenance(&db, enabled, banner)
+        .await
+        .map_err(|error| match error {
+            MaintenanceUpdateError::InvalidBanner => {
+                "maintenance message must be at most 1024 bytes without control characters"
+            }
+            MaintenanceUpdateError::Database(_) => "maintenance could not update the instance",
+        })
+}
+
+async fn audit_export() -> Result<(), &'static str> {
+    let url = database_url("audit export requires OBSIDIAN_DATABASE_URL")?;
     let db = connect_for_read(&url)
         .await
         .map_err(|_| "audit export could not open the database")?;

@@ -71,6 +71,14 @@ pub async fn connect(url: &str) -> Result<AnyPool, StartError> {
 }
 
 pub async fn connect_for_read(url: &str) -> Result<AnyPool, StartError> {
+    connect_existing(url, "ro").await
+}
+
+pub async fn connect_for_operator(url: &str) -> Result<AnyPool, StartError> {
+    connect_existing(url, "rw").await
+}
+
+async fn connect_existing(url: &str, sqlite_mode: &str) -> Result<AnyPool, StartError> {
     let dialect = Dialect::from_url(url).ok_or(StartError::UnsupportedDatabase)?;
     install_default_drivers();
     let mut options = AnyConnectOptions::from_str(url)?.disable_statement_logging();
@@ -86,7 +94,7 @@ pub async fn connect_for_read(url: &str) -> Result<AnyPool, StartError> {
             .query_pairs_mut()
             .clear()
             .extend_pairs(parameters)
-            .append_pair("mode", "ro");
+            .append_pair("mode", sqlite_mode);
     }
     Ok(AnyPoolOptions::new()
         .max_connections(1)

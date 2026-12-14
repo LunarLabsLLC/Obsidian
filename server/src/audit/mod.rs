@@ -50,6 +50,8 @@ pub enum Event {
     EmergencyAccessRequested,
     EmergencyAccessDenied,
     EmergencyGrantRevoked,
+    MaintenanceEnabled,
+    MaintenanceDisabled,
 }
 
 impl Event {
@@ -80,26 +82,44 @@ impl Event {
             Self::EmergencyAccessRequested => "emergency.access.requested",
             Self::EmergencyAccessDenied => "emergency.access.denied",
             Self::EmergencyGrantRevoked => "emergency.grant.revoked",
+            Self::MaintenanceEnabled => "instance.maintenance.enabled",
+            Self::MaintenanceDisabled => "instance.maintenance.disabled",
         }
     }
 }
 
 pub struct Ledger<'a> {
-    _guard: MutexGuard<'a, ()>,
+    _guard: Option<MutexGuard<'a, ()>>,
     pub tx: Transaction<'static, Any>,
+}
+
+async fn begin_chain(db: &AnyPool) -> Result<Transaction<'static, Any>, sqlx::Error> {
+    let mut tx = begin_write(db).await?;
+    if Dialect::of(db) == Some(Dialect::Postgres) {
+        sqlx::query("SELECT pg_advisory_xact_lock($1)")
+            .bind(CHAIN_LOCK)
+            .execute(&mut *tx)
+            .await?;
+    }
+    Ok(tx)
 }
 
 impl AppState {
     pub async fn ledger(&self) -> Result<Ledger<'_>, sqlx::Error> {
         let guard = self.ledger.lock().await;
-        let mut tx = begin_write(&self.db).await?;
-        if Dialect::of(&self.db) == Some(Dialect::Postgres) {
-            sqlx::query("SELECT pg_advisory_xact_lock($1)")
-                .bind(CHAIN_LOCK)
-                .execute(&mut *tx)
-                .await?;
-        }
-        Ok(Ledger { _guard: guard, tx })
+        Ok(Ledger {
+            _guard: Some(guard),
+            tx: begin_chain(&self.db).await?,
+        })
+    }
+}
+
+impl Ledger<'static> {
+    pub async fn operator(db: &AnyPool) -> Result<Self, sqlx::Error> {
+        Ok(Ledger {
+            _guard: None,
+            tx: begin_chain(db).await?,
+        })
     }
 }
 
