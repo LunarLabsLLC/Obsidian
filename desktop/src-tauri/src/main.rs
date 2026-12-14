@@ -67,6 +67,7 @@ fn main() {
         ])
         .setup(|app| {
             let dir = app.path().app_local_data_dir()?;
+            platform::files::private_dir(&dir)?;
             let keeping = if obsidian_keystore::wanted() {
                 vault::Keeping::Platform
             } else {

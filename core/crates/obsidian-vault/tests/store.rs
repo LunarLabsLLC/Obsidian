@@ -631,9 +631,37 @@ fn a_rolled_back_or_rewritten_commit_is_refused() {
 #[test]
 fn the_vault_file_grants_only_the_current_user_on_windows() {
     let directory = TempDir::new();
-    let path = directory.path("vault.sqlite");
+    let folder = directory.path("nested").join("obsidian");
+    let path = folder.join("vault.sqlite");
     drop(VaultStore::create(&path, Protection::Device(&MemoryDeviceKey::new())).unwrap());
+    obsidian_keystore::assert_current_user_dir_dacl(&folder);
     obsidian_keystore::assert_current_user_dacl(&path);
+    let connection = rusqlite::Connection::open(&path).unwrap();
+    connection
+        .execute_batch("BEGIN IMMEDIATE; DELETE FROM slots;")
+        .unwrap();
+    let journal = folder.join("vault.sqlite-journal");
+    obsidian_keystore::assert_inherited_current_user_dacl(&journal);
+    connection.execute_batch("ROLLBACK;").unwrap();
+    assert!(!journal.exists());
+}
+
+#[cfg(windows)]
+#[test]
+fn opening_an_existing_vault_restricts_its_directory_on_windows() {
+    let directory = TempDir::new();
+    let created = directory.path("created").join("vault.sqlite");
+    let device_key = MemoryDeviceKey::new();
+    drop(VaultStore::create(&created, Protection::Device(&device_key)).unwrap());
+    let existing = directory.path("existing");
+    std::fs::create_dir(&existing).unwrap();
+    let moved = existing.join("vault.sqlite");
+    std::fs::rename(&created, &moved).unwrap();
+    drop(VaultStore::unlock(&moved, Unlock::Device(&device_key)).unwrap());
+    obsidian_keystore::assert_current_user_dir_dacl(&existing);
+    let child = existing.join("vault.sqlite-wal");
+    std::fs::write(&child, b"wal").unwrap();
+    obsidian_keystore::assert_inherited_current_user_dacl(&child);
 }
 
 #[cfg(unix)]

@@ -43,6 +43,9 @@ futures-util = "0.3.31"
 arboard = { version = "3.6.1", default-features = false }
 windows = { version = "0.62.2", features = ["Win32_Foundation", "Win32_System_LibraryLoader", "Win32_System_Power", "Win32_System_RemoteDesktop", "Win32_UI_WindowsAndMessaging"] }
 
+[target.'cfg(windows)'.dev-dependencies]
+obsidian-keystore = { version = "0.0.0", path = "../../core/crates/obsidian-keystore", features = ["testing"] }
+
 [target.'cfg(target_os = "macos")'.dependencies]
 block2 = "0.6.2"
 objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSWorkspace"] }

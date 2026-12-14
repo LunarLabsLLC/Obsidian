@@ -26,8 +26,14 @@ pub enum KeyError {
     StaleDirectory,
     #[error("the identity key changed without a signed continuity chain")]
     KeyChanged,
-    #[error("the directory chain lowers the contact's cipher suite")]
+    #[error("the cipher suite is below the required floor")]
     Downgrade,
+    #[error("the emergency waiting period is outside the accepted range")]
+    InvalidWaitingPeriod,
+    #[error("the emergency grant selects no vaults")]
+    EmptyVaultSelection,
+    #[error("the emergency grant lists a vault more than once")]
+    DuplicateVault,
     #[error("the item is not pending in this re-encryption job")]
     NotPending,
     #[error("the membership change is invalid")]
@@ -46,4 +52,26 @@ pub enum KeyError {
     StalePolicy,
     #[error("the policy does not follow the current policy")]
     PolicyOutOfOrder,
+    #[error("the account kind is not allowed for this operation")]
+    WrongAccountKind,
+    #[error("the service account scope cannot be empty")]
+    EmptyScope,
+    #[error("the service account scope is invalid")]
+    InvalidScope,
+    #[error("the role is not allowed for a service account")]
+    DisallowedRole,
+    #[error("the vault is outside the service account scope")]
+    VaultOutOfScope,
+    #[error("the grant exceeds the service account scope")]
+    ScopeExceeded,
+    #[error("the service account has read-only access to this vault")]
+    ReadOnly,
+    #[error("the service account expiry is invalid")]
+    InvalidExpiry,
+    #[error("the service account credential has expired")]
+    Expired,
+    #[error("the current time is older than the credential or pinned clock")]
+    ClockRollback,
+    #[error("the credential or vault epoch is older than the pinned epoch")]
+    EpochRollback,
 }
