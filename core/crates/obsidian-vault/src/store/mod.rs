@@ -7,11 +7,15 @@ mod identity;
 mod import;
 mod linked;
 mod platform;
+mod recent;
 mod recovery;
 mod reseal;
 mod rotation;
+mod security;
 mod sign_in;
 mod sync;
+
+pub use security::{BreachConsent, BreachScan, BreachSchedule};
 
 pub use epoch::{PendingEpoch, StagedVault};
 pub use import::{ImportEntry, ImportTarget};
@@ -265,6 +269,7 @@ pub struct VaultStore {
     registry: Registry,
     pending: Vec<Vec<u8>>,
     read_only: Option<VaultError>,
+    read_only_breach_results: security::Results,
     enrolment_until: Option<(Monotonic, u64)>,
     keyring: Keyring,
     account: AccountState,
@@ -435,6 +440,7 @@ impl VaultStore {
             registry,
             pending,
             read_only: None,
+            read_only_breach_results: BTreeMap::new(),
             enrolment_until: None,
             keyring,
             account_slot: None,
@@ -778,6 +784,7 @@ impl VaultStore {
                 key: fresh.signer.verifying_key(),
                 encryption: Some(fresh.encryption_public()?),
                 via,
+                browser: false,
             },
             Signer::Device(self.device),
             &[&self.signer],
@@ -935,6 +942,7 @@ impl VaultStore {
             registry: registry.clone(),
             pending: Vec::new(),
             read_only: None,
+            read_only_breach_results: BTreeMap::new(),
             enrolment_until: None,
             keyring,
             account,
@@ -3245,6 +3253,7 @@ fn fallback_enrolment(
                     key: signer.verifying_key(),
                     encryption: public_of(encryption),
                     via: Via::Recovery,
+                    browser: false,
                 },
                 Signer::Recovery(*id),
                 &[recovery],
@@ -4667,6 +4676,7 @@ mod tests {
                     key: signing.verifying_key(),
                     encryption: Some(other_key.public_key()),
                     via: Via::Pairing,
+                    browser: false,
                 },
                 Signer::Device(store.device),
                 &[&store.signer],
@@ -4860,6 +4870,7 @@ mod tests {
                     key: key.verifying_key(),
                     encryption: public_of(&SymmetricKey::generate().unwrap()),
                     via: Via::Pairing,
+                    browser: false,
                 },
                 Signer::Device(store.device),
                 &[&store.signer],
@@ -5446,6 +5457,7 @@ mod tests {
                             key: key.verifying_key(),
                             encryption: public_of(&SymmetricKey::generate().unwrap()),
                             via: Via::Pairing,
+                            browser: false,
                         },
                         Signer::Device(store.device),
                         &[&store.signer],

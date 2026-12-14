@@ -701,24 +701,36 @@ impl ObsidianStore {
                     }
                 }
             };
-            let request = mailbox.request(now_ms()?)?;
-            let response = self.send_sync(transport.as_ref(), request.into());
-            match response
-                .as_ref()
-                .map_err(|error| *error)
-                .and_then(|response| response.body_for(&[200, 201]))
-            {
-                Ok(body) => mailbox
-                    .accept(body, now_ms()?)
-                    .map_err(|_| ObsidianError::PairingIncomplete),
-                Err(error) => {
-                    if transient_sync(error) || error == ObsidianError::Locked {
-                        *scan.state.lock().map_err(|_| ObsidianError::Internal)? =
-                            Some(SenderPairing::Confirmed(mailbox, confirmed_code.clone()));
-                    }
-                    Err(ObsidianError::PairingIncomplete)
+            if let Err(error) = self.publish_pairing(&mailbox, transport.as_ref()) {
+                if transient_sync(error) || error == ObsidianError::Locked {
+                    *scan.state.lock().map_err(|_| ObsidianError::Internal)? =
+                        Some(SenderPairing::Confirmed(mailbox, confirmed_code));
                 }
+                return Err(pairing_publish_error(error));
             }
+            Ok(())
+        })
+    }
+
+    pub fn pairing_resume(
+        &self,
+        qr: SecretBytes,
+        credential: Credential,
+        transport: Arc<dyn SyncTransport>,
+    ) -> Result<(), ObsidianError> {
+        self.with_released_write(|session| {
+            require_hardware(session, &credential)?;
+            let store = &mut session.store;
+            let mut client = Client::open(store)?;
+            let mailbox = self.resume_pairing(
+                store,
+                &mut client,
+                qr.bytes(),
+                credential,
+                transport.as_ref(),
+            )?;
+            self.publish_pairing(&mailbox, transport.as_ref())
+                .map_err(pairing_publish_error)
         })
     }
 }
@@ -830,15 +842,6 @@ impl ObsidianStore {
         credential: Credential,
         transport: &dyn SyncTransport,
     ) -> Result<Box<obsidian_sync::PairingMailbox>, ObsidianError> {
-        let paired = DeviceId(*obsidian_sync::PairingQr::from_cbor(qr)?.pairing_id());
-        self.run_sync(store, client, transport)?;
-        if !store
-            .devices()
-            .iter()
-            .any(|listed| listed.device == paired && listed.revoked.is_none())
-        {
-            return Err(ObsidianError::PairingIncomplete);
-        }
         let info = {
             let (server, _) = client
                 .state()
@@ -846,13 +849,30 @@ impl ObsidianStore {
                 .ok_or(ObsidianError::NotAllowed)?;
             fetch_server_info(server, |request| self.send_sync(transport, request))?
         };
-        let now = now_ms()?;
-        let mailbox_stamp = stamp()?;
-        let scan = obsidian_sync::PairingScan::new(client, qr, now, &info)?;
+        let scan = obsidian_sync::PairingScan::new(client, qr, now_ms()?, &info)?;
+        self.pull_sync(store, client, transport)?;
         let (mailbox, _) = with_credential(credential, |unlock| {
-            scan.resume(client, store, unlock, None, now, mailbox_stamp)
+            scan.resume(client, store, unlock, None, now_ms()?, stamp()?)
+                .map_err(|error| match error {
+                    obsidian_sync::SyncError::Vault(VaultError::NotFound) => {
+                        ObsidianError::PairingIncomplete
+                    }
+                    error => error.into(),
+                })
         })?;
         Ok(Box::new(mailbox))
+    }
+
+    fn publish_pairing(
+        &self,
+        mailbox: &obsidian_sync::PairingMailbox,
+        transport: &dyn SyncTransport,
+    ) -> Result<(), ObsidianError> {
+        let request = mailbox.request(now_ms()?)?;
+        let response = self.send_sync(transport, request.into())?;
+        mailbox
+            .accept(response.body_for(&[200, 201])?, now_ms()?)
+            .map_err(|_| ObsidianError::PairingIncomplete)
     }
 
     fn run_sync(
@@ -864,14 +884,29 @@ impl ObsidianStore {
         if client.state().registry_receipt().is_none() {
             return Err(ObsidianError::NotAllowed);
         }
+        let mut session = SyncSession::new(LinkedWire {
+            store: self,
+            transport,
+            failure: None,
+        });
+        match session.maintenance_status(client) {
+            Ok(status) if status.enabled => return self.pull_sync(store, client, transport),
+            Ok(_) => {}
+            Err(error) => {
+                self.pull_sync(store, client, transport)?;
+                return Err(session.transport.failure.unwrap_or_else(|| error.into()));
+            }
+        }
         let first_uploads: Vec<_> = client
             .state()
             .vault_ids()
             .filter(|vault| client.latest_receipt(*vault).is_none())
             .collect();
         for vault in first_uploads {
-            if self.push_sync(store, client, transport, vault)? == PushOutcome::HeadMoved {
-                break;
+            match self.push_sync(store, client, transport, vault)? {
+                Some(PushOutcome::Accepted) => {}
+                Some(PushOutcome::HeadMoved) => break,
+                None => return self.pull_sync(store, client, transport),
             }
         }
         for _ in 0..2 {
@@ -879,11 +914,16 @@ impl ObsidianStore {
             let local = store.sync_state()?;
             let mut needs_pull = false;
             for vault in local.vault_ids() {
-                if local.vault_head(vault) != client.state().vault_head(vault)
-                    && self.push_sync(store, client, transport, vault)? == PushOutcome::HeadMoved
-                {
-                    needs_pull = true;
-                    break;
+                if local.vault_head(vault) == client.state().vault_head(vault) {
+                    continue;
+                }
+                match self.push_sync(store, client, transport, vault)? {
+                    Some(PushOutcome::Accepted) => {}
+                    Some(PushOutcome::HeadMoved) => {
+                        needs_pull = true;
+                        break;
+                    }
+                    None => return self.pull_sync(store, client, transport),
                 }
             }
             if !needs_pull {
@@ -899,12 +939,15 @@ impl ObsidianStore {
         client: &mut Client,
         transport: &dyn SyncTransport,
         vault: VaultId,
-    ) -> Result<PushOutcome, ObsidianError> {
+    ) -> Result<Option<PushOutcome>, ObsidianError> {
         let push = {
             let signer = store.sync_signer()?;
             let mut push = client.push_vault(&signer, &store.sync_state()?, vault, stamp()?)?;
             while let Some(request) = client.next_upload(&signer, &mut push, stamp()?)? {
                 let response = self.send_sync(transport, (&request).into())?;
+                if SyncErrorBody::is_maintenance_response(response.status, &response.body) {
+                    return Ok(None);
+                }
                 if request.starts_upload() && matches!(response.status, 404 | 405) {
                     return Err(ObsidianError::SyncUploadTooLarge);
                 }
@@ -914,12 +957,20 @@ impl ObsidianStore {
         };
         let request = push.request().ok_or(ObsidianError::Internal)?;
         let response = self.send_sync(transport, request.into())?;
+        if SyncErrorBody::is_maintenance_response(response.status, &response.body) {
+            return Ok(None);
+        }
         let statuses: &[_] = if response.head_moved() {
             &[409]
         } else {
             &[200, 201]
         };
-        Ok(client.accept_push(store, push, response.status, response.body_for(statuses)?)?)
+        Ok(Some(client.accept_push(
+            store,
+            push,
+            response.status,
+            response.body_for(statuses)?,
+        )?))
     }
 
     fn pull_sync(
@@ -973,6 +1024,15 @@ fn transient_sync(error: ObsidianError) -> bool {
                 status: 408 | 429 | 500..=599
             }
     )
+}
+
+fn pairing_publish_error(error: ObsidianError) -> ObsidianError {
+    match error {
+        ObsidianError::PairingExpired
+        | ObsidianError::Internal
+        | ObsidianError::SyncHttp { status: 409 } => error,
+        _ => ObsidianError::PairingIncomplete,
+    }
 }
 
 fn pairing_bearer(

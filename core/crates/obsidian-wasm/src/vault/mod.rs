@@ -1,4 +1,5 @@
 mod item;
+mod passkey;
 mod secret;
 mod security;
 
@@ -94,6 +95,21 @@ impl Vault {
         Ok(Value::Array(rows).to_string())
     }
 
+    #[wasm_bindgen(js_name = extensionRecent)]
+    pub fn extension_recent(&self) -> Vec<String> {
+        self.store
+            .extension_recent()
+            .into_iter()
+            .map(|(vault, item)| format!("{}:{}", item::hex(&vault.0), item::hex(&item.0)))
+            .collect()
+    }
+
+    #[wasm_bindgen(js_name = recordExtensionUse)]
+    pub fn record_extension_use(&mut self, vault: &str, id: &str) -> Result<(), JsError> {
+        let (vault, id) = ids(vault, id)?;
+        self.write(|store| store.record_extension_use(vault, id))
+    }
+
     pub fn item(&self, vault: &str, id: &str) -> Result<String, JsError> {
         let (vault, id) = ids(vault, id)?;
         let record = self.store.item(vault, id).map_err(js_error)?;
@@ -104,8 +120,8 @@ impl Vault {
         let (vault, id) = ids(vault, id)?;
         let record = self.store.item(vault, id).map_err(js_error)?;
         record
-            .item()
-            .field(field)
+            .display_fields()
+            .find(|candidate| candidate.name() == field)
             .and_then(item::value)
             .ok_or_else(|| js_error(VaultError::NotFound))
     }

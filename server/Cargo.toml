@@ -15,11 +15,13 @@ hyper-util = { version = "0.1.21", features = ["server-graceful", "service", "to
 lettre = { version = "0.11.26", default-features = false, features = ["smtp-transport", "builder", "tokio1", "tokio1-rustls", "ring", "webpki-roots"] }
 obsidian-account = { version = "0.0.0", path = "../core/crates/obsidian-account" }
 obsidian-crypto = { version = "0.0.0", path = "../core/crates/obsidian-crypto" }
+obsidian-keys = { version = "0.0.0", path = "../core/crates/obsidian-keys" }
 obsidian-sync = { version = "0.0.0", path = "../core/crates/obsidian-sync" }
 obsidian-vault = { version = "0.0.0", path = "../core/crates/obsidian-vault" }
 rustix = { version = "1.1.6", features = ["net", "process"] }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_bytes = "0.11.19"
+serde_json = "1.0.154"
 sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "any", "sqlite", "postgres", "migrate", "macros"] }
 thiserror = "2.0.21"
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "net", "signal", "sync", "time"] }

@@ -5,7 +5,7 @@ use obsidian_keys::{
     ItemKey, ItemRecord, KeyError, RekeyJob, Role, Rotation, ShareGrant, VaultKey, WrappedItemKey,
 };
 use obsidian_model::{ItemId, VaultId};
-use support::{Person, VAULT, item_id, login, same};
+use support::{Person, VAULT, item_id, login, same, shared_log};
 
 struct Stored {
     id: ItemId,
@@ -34,10 +34,12 @@ fn store(vault_key: &VaultKey, count: u8) -> Vec<Stored> {
 fn revoking_a_member_rotates_the_vault_key_and_reseals_it_to_the_remaining_members() {
     let (alice, bob, carol) = (Person::new(1), Person::new(2), Person::new(3));
     let current = VaultKey::generate(VAULT, 1).unwrap();
+    let mut log = shared_log(&alice, 1, &[(&bob, Role::Edit), (&carol, Role::View)]);
     let rotation = Rotation::revoke(
+        &mut log,
         &current,
         &[carol.account],
-        &[(bob.verified(), Role::Edit)],
+        &[bob.verified()],
         (&alice.keys, &alice.verified()),
         [item_id(1)],
     )
@@ -46,23 +48,35 @@ fn revoking_a_member_rotates_the_vault_key_and_reseals_it_to_the_remaining_membe
     assert_eq!(rotation.grants.len(), 1);
     let grant = ShareGrant::from_cbor(&rotation.grants[0].to_cbor()).unwrap();
     assert_eq!(grant.epoch(), 2);
+    assert_eq!((log.epoch(), log.role(carol.account)), (2, None));
     let (bob_key, _) = grant
-        .open((&bob.keys, &bob.verified()), &alice.verified())
+        .open_at(
+            (&bob.keys, &bob.verified()),
+            &alice.verified(),
+            &log,
+            &log.head(),
+        )
         .unwrap();
     let probe = ItemKey::generate().unwrap();
     let wrapped = rotation.key.wrap_item_key(item_id(1), &probe).unwrap();
     assert!(bob_key.open_item_key(&wrapped, item_id(1)).is_ok());
     assert_eq!(
         grant
-            .open((&carol.keys, &carol.verified()), &alice.verified())
+            .open_at(
+                (&carol.keys, &carol.verified()),
+                &alice.verified(),
+                &log,
+                &log.head()
+            )
             .err(),
         Some(KeyError::WrongRecipient)
     );
     assert_eq!(
         Rotation::revoke(
+            &mut shared_log(&alice, 1, &[(&bob, Role::View)]),
             &current,
             &[bob.account],
-            &[(bob.verified(), Role::View)],
+            &[bob.verified()],
             (&alice.keys, &alice.verified()),
             [],
         )
@@ -82,14 +96,21 @@ fn a_removed_member_cannot_open_items_rekeyed_or_written_after_rotation() {
         &carol.verified(),
     )
     .unwrap();
+    let mut log = shared_log(&alice, 1, &[(&carol, Role::Edit)]);
     let (carol_old_key, _) = carol_grant
-        .open((&carol.keys, &carol.verified()), &alice.verified())
+        .open_at(
+            (&carol.keys, &carol.verified()),
+            &alice.verified(),
+            &log,
+            &log.head(),
+        )
         .unwrap();
     let items = store(&current, 2);
     let carol_old_item_key = carol_old_key
         .open_item_key(&items[0].wrapped, items[0].id)
         .unwrap();
     let mut rotation = Rotation::revoke(
+        &mut log,
         &current,
         &[carol.account],
         &[],
@@ -147,11 +168,18 @@ fn a_removed_member_keeps_what_it_already_synced() {
         &carol.verified(),
     )
     .unwrap();
+    let mut log = shared_log(&alice, 1, &[(&carol, Role::View)]);
     let (carol_key, _) = grant
-        .open((&carol.keys, &carol.verified()), &alice.verified())
+        .open_at(
+            (&carol.keys, &carol.verified()),
+            &alice.verified(),
+            &log,
+            &log.head(),
+        )
         .unwrap();
     let items = store(&current, 1);
     let _rotation = Rotation::revoke(
+        &mut log,
         &current,
         &[carol.account],
         &[],
@@ -169,12 +197,13 @@ fn a_removed_member_keeps_what_it_already_synced() {
 
 #[test]
 fn the_rekey_job_tracks_progress_until_every_item_is_done() {
-    let alice = Person::new(1);
+    let (alice, carol) = (Person::new(1), Person::new(3));
     let current = VaultKey::generate(VAULT, 4).unwrap();
     let items = store(&current, 3);
     let mut rotation = Rotation::revoke(
+        &mut shared_log(&alice, 4, &[(&carol, Role::View)]),
         &current,
-        &[Person::new(3).account],
+        &[carol.account],
         &[],
         (&alice.keys, &alice.verified()),
         items.iter().map(|stored| stored.id).chain([item_id(9)]),

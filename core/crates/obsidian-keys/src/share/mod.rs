@@ -1,3 +1,4 @@
+mod membership;
 mod rotation;
 
 use obsidian_account::{ACCOUNT_ID_LEN, AccountId};
@@ -15,6 +16,9 @@ use crate::{
     VerifiedIdentity,
 };
 
+pub use membership::{
+    MEMBERSHIP_LABEL, MembershipChange, MembershipEntry, MembershipHead, MembershipLog,
+};
 pub use rotation::{RekeyJob, RekeyedItem, Rotation};
 
 pub const SHARE_LABEL: &str = "obsidian/v1/vault-share";
@@ -119,7 +123,7 @@ impl ShareGrant {
         Ok(())
     }
 
-    pub fn open(
+    fn open(
         &self,
         recipient: (&IdentityKeys, &VerifiedIdentity),
         sender: &VerifiedIdentity,
@@ -138,6 +142,17 @@ impl ShareGrant {
                 .sealing()
                 .open_key(SHARE_LABEL.as_bytes(), &self.aad(), &self.sealed)?;
         Ok((VaultKey::from_key(self.vault, self.epoch, key), self.role))
+    }
+
+    pub fn open_at(
+        &self,
+        recipient: (&IdentityKeys, &VerifiedIdentity),
+        sender: &VerifiedIdentity,
+        log: &MembershipLog,
+        head: &MembershipHead,
+    ) -> Result<(VaultKey, Role), KeyError> {
+        log.check_grant(self, head)?;
+        self.open(recipient, sender)
     }
 
     pub fn vault(&self) -> VaultId {

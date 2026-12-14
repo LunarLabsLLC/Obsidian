@@ -2,7 +2,7 @@ mod support;
 
 use obsidian_crypto::CryptoError;
 use obsidian_keys::{ItemKey, KeyError, Permission, Role, ShareGrant, VaultKey};
-use support::{Person, VAULT, item_id, login, same};
+use support::{Person, VAULT, item_id, login, same, shared_log};
 
 #[test]
 fn a_shared_vault_key_opens_for_the_recipient_and_its_items_decrypt() {
@@ -26,8 +26,14 @@ fn a_shared_vault_key_opens_for_the_recipient_and_its_items_decrypt() {
         (received.sender(), received.recipient()),
         (alice.account, bob.account)
     );
+    let log = shared_log(&alice, 1, &[(&bob, Role::Edit)]);
     let (opened, role) = received
-        .open((&bob.keys, &bob.verified()), &alice.verified())
+        .open_at(
+            (&bob.keys, &bob.verified()),
+            &alice.verified(),
+            &log,
+            &log.head(),
+        )
         .unwrap();
     assert_eq!(role, Role::Edit);
     let bob_item_key = opened.open_item_key(&wrapped, item_id(1)).unwrap();
@@ -50,15 +56,26 @@ fn a_grant_does_not_open_for_another_recipient() {
         &bob.verified(),
     )
     .unwrap();
+    let log = shared_log(&alice, 1, &[(&bob, Role::View), (&carol, Role::View)]);
     assert_eq!(
         grant
-            .open((&carol.keys, &carol.verified()), &alice.verified())
+            .open_at(
+                (&carol.keys, &carol.verified()),
+                &alice.verified(),
+                &log,
+                &log.head()
+            )
             .err(),
         Some(KeyError::WrongRecipient)
     );
     assert_eq!(
         grant
-            .open((&carol.keys, &bob.verified()), &alice.verified())
+            .open_at(
+                (&carol.keys, &bob.verified()),
+                &alice.verified(),
+                &log,
+                &log.head()
+            )
             .err(),
         Some(KeyError::WrongRecipient)
     );
@@ -82,10 +99,16 @@ fn a_grant_with_a_tampered_signature_or_body_is_refused() {
         .unwrap();
     let mut signature = bytes.clone();
     signature[sig + 6] ^= 1;
+    let viewer_log = shared_log(&alice, 1, &[(&bob, Role::View)]);
     assert_eq!(
         ShareGrant::from_cbor(&signature)
             .unwrap()
-            .open((&bob.keys, &bob.verified()), &alice.verified())
+            .open_at(
+                (&bob.keys, &bob.verified()),
+                &alice.verified(),
+                &viewer_log,
+                &viewer_log.head()
+            )
             .err(),
         Some(KeyError::Crypto(CryptoError::Signature))
     );
@@ -99,7 +122,24 @@ fn a_grant_with_a_tampered_signature_or_body_is_refused() {
     assert_eq!(upgraded.role(), Role::Edit);
     assert_eq!(
         upgraded
-            .open((&bob.keys, &bob.verified()), &alice.verified())
+            .open_at(
+                (&bob.keys, &bob.verified()),
+                &alice.verified(),
+                &viewer_log,
+                &viewer_log.head()
+            )
+            .err(),
+        Some(KeyError::InvalidMembership)
+    );
+    let editor_log = shared_log(&alice, 1, &[(&bob, Role::Edit)]);
+    assert_eq!(
+        upgraded
+            .open_at(
+                (&bob.keys, &bob.verified()),
+                &alice.verified(),
+                &editor_log,
+                &editor_log.head()
+            )
             .err(),
         Some(KeyError::Crypto(CryptoError::Signature))
     );
@@ -116,10 +156,20 @@ fn a_grant_checked_against_another_sender_identity_is_refused() {
         &bob.verified(),
     )
     .unwrap();
+    let log = shared_log(&alice, 1, &[(&bob, Role::Manage)]);
     assert_eq!(
         forged
-            .open((&bob.keys, &bob.verified()), &alice.verified())
+            .open_at(
+                (&bob.keys, &bob.verified()),
+                &alice.verified(),
+                &log,
+                &log.head()
+            )
             .err(),
+        Some(KeyError::NotManager)
+    );
+    assert_eq!(
+        forged.verify(&alice.verified()).err(),
         Some(KeyError::WrongSender)
     );
     assert!(forged.verify(&mallory.verified()).is_ok());
@@ -154,8 +204,14 @@ fn read_only_cannot_prevent_copying_because_a_view_member_decrypts_every_item() 
         &viewer.verified(),
     )
     .unwrap();
+    let log = shared_log(&alice, 1, &[(&viewer, Role::View)]);
     let (key, role) = grant
-        .open((&viewer.keys, &viewer.verified()), &alice.verified())
+        .open_at(
+            (&viewer.keys, &viewer.verified()),
+            &alice.verified(),
+            &log,
+            &log.head(),
+        )
         .unwrap();
     assert!(!role.allows(Permission::WriteItems));
     let copy = key

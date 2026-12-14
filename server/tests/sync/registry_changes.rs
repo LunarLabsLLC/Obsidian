@@ -1,10 +1,10 @@
 use super::*;
-use obsidian_crypto::RecoveryId;
 use obsidian_crypto::{
     CryptoError, DeviceKeyKind, DeviceWrappingKey, NONCE_LEN, Nonce, Purpose, SubKey,
 };
+use obsidian_crypto::{RecoveryId, RecoveryKey};
 use obsidian_server::state::RECOVERY_CLAIMS_PER_SOURCE_PER_MINUTE;
-use obsidian_sync::recovery::RecoveryStartRequest;
+use obsidian_sync::recovery::{RecoveryClaims, RecoveryStartRequest, cancel_request};
 use obsidian_sync::{
     IdentityRotation, RecoveryProof, RegistryAppendRequest, VaultCreate, VaultPin, VaultRemoval,
 };
@@ -939,7 +939,7 @@ fn the_cached_registry_matches_a_full_replay_after_writes_from_two_instances() {
 #[test]
 fn a_restart_backfills_the_cached_recovery_key() {
     let h = Harness::sqlite();
-    let (_session, a) = device_with_recovery_key(&h);
+    let (_session, a, _) = device_with_recovery_key(&h);
     let account = a.client.state().account().0;
     let stored = stored_recovery(&h, account);
 
@@ -963,19 +963,19 @@ fn a_restart_backfills_the_cached_recovery_key() {
     assert_eq!(backfilled, stored);
 }
 
-fn device_with_recovery_key<'h>(h: &'h Harness) -> (Session<Wire<'h>>, Device) {
+fn device_with_recovery_key<'h>(h: &'h Harness) -> (Session<Wire<'h>>, Device, RecoveryKey) {
     let mut session = h.session();
     let owner = h.owner();
+    let recovery = RecoveryKey::generate().unwrap();
     let mut device = registered_device(h, &mut session, &owner, |store| {
-        store.create_recovery_key().unwrap();
-        store.mark_recovery_key_displayed().unwrap();
+        store.install_recovery_key(&recovery, true).unwrap();
     });
     session.push(&mut device.client, &mut device.store).unwrap();
     assert!(
         stored_recovery(h, device.client.state().account().0).is_some(),
         "the account was created without a cached recovery key"
     );
-    (session, device)
+    (session, device, recovery)
 }
 
 fn stored_recovery(h: &Harness, account: [u8; 16]) -> Option<([u8; 32], [u8; 32])> {
@@ -987,7 +987,12 @@ fn stored_recovery(h: &Harness, account: [u8; 16]) -> Option<([u8; 32], [u8; 32]
     .map(|(id, key)| (id, key.to_bytes()))
 }
 
-fn claim(session: &mut Session<Wire<'_>>, account: [u8; 16], key: &SigningKey) -> HttpResponse {
+fn claim(
+    session: &mut Session<Wire<'_>>,
+    account: [u8; 16],
+    key: &SigningKey,
+    recovery_id: RecoveryId,
+) -> HttpResponse {
     let body = RecoveryStartRequest { account }.to_cbor();
     let url = format!("{PUBLIC_URL}/v1/recovery/claims");
     let stamp = stamp();
@@ -998,26 +1003,18 @@ fn claim(session: &mut Session<Wire<'_>>, account: [u8; 16], key: &SigningKey) -
         stamp.now_secs,
         stamp.jti,
         &body,
-        RecoveryId::from_bytes([7; 32]),
+        recovery_id,
     )
     .unwrap();
     session
-        .send(HttpRequest {
-            method: HttpMethod::Post,
-            url,
-            headers: vec![
-                ("content-type", "application/cbor".to_owned()),
-                (obsidian_sync::session::PROOF_HEADER, proof.to_header()),
-            ],
-            body,
-        })
+        .send(HttpRequest::from_recovery(&proof, body))
         .unwrap()
 }
 
 #[test]
 fn a_recovery_claim_reads_no_registry_entries_and_is_limited_by_source() {
     let h = Harness::sqlite();
-    let (mut session, a) = device_with_recovery_key(&h);
+    let (mut session, a, _) = device_with_recovery_key(&h);
     let account = a.client.state().account().0;
     let stranger = SigningKey::generate().unwrap();
 
@@ -1026,7 +1023,8 @@ fn a_recovery_claim_reads_no_registry_entries_and_is_limited_by_source() {
             .unwrap()
             .rows_affected();
     assert!(deleted > 1);
-    let refused = claim(&mut session, account, &stranger);
+    let wrong_id = RecoveryId::from_bytes([7; 32]);
+    let refused = claim(&mut session, account, &stranger, wrong_id);
     assert_eq!(refused.status, 401);
     assert_eq!(
         SyncErrorBody::from_cbor(&refused.body).unwrap().error,
@@ -1038,6 +1036,7 @@ fn a_recovery_claim_reads_no_registry_entries_and_is_limited_by_source() {
             &mut session,
             obsidian_crypto::random_bytes().unwrap(),
             &stranger,
+            wrong_id,
         );
         assert_eq!(unknown.status, 404, "claim {n}");
     }
@@ -1045,10 +1044,71 @@ fn a_recovery_claim_reads_no_registry_entries_and_is_limited_by_source() {
         &mut session,
         obsidian_crypto::random_bytes().unwrap(),
         &stranger,
+        wrong_id,
     );
     assert_eq!(over.status, 429);
     assert_eq!(
         SyncErrorBody::from_cbor(&over.body).unwrap().error,
         SyncErrorCode::RateLimited
     );
+}
+
+#[test]
+fn maintenance_keeps_signed_recovery_cancellation_available() {
+    let check = |h: &Harness| {
+        let (mut session, device, recovery) = device_with_recovery_key(h);
+        let account = device.client.state().account().0;
+        let start = |session: &mut Session<Wire<'_>>| {
+            claim(
+                session,
+                account,
+                &recovery.signing_key(),
+                recovery.recovery_id(),
+            )
+        };
+        let started = start(&mut session);
+        assert_eq!(started.status, 200);
+        let claims = RecoveryClaims::from_cbor(&started.body).unwrap();
+        let request = cancel_request(
+            &device.client,
+            &device.store,
+            claims.claims[0].claim,
+            stamp(),
+        )
+        .unwrap();
+
+        h.rt.block_on(
+            sqlx::query("UPDATE instance_maintenance SET enabled = 1").execute(&h.server.state.db),
+        )
+        .unwrap();
+        let refused = start(&mut session);
+        assert_eq!(refused.status, 503);
+        assert_eq!(
+            SyncErrorBody::from_cbor(&refused.body).unwrap().error,
+            SyncErrorCode::Maintenance
+        );
+        assert_eq!(
+            session
+                .send(HttpRequest::from_client(&request))
+                .unwrap()
+                .status,
+            204
+        );
+
+        let listed =
+            obsidian_sync::recovery::claims_request(&device.client, &device.store, stamp())
+                .unwrap();
+        let listed = session.send(HttpRequest::from_client(&listed)).unwrap();
+        assert_eq!(listed.status, 200);
+        assert!(
+            RecoveryClaims::from_cbor(&listed.body)
+                .unwrap()
+                .claims
+                .is_empty()
+        );
+    };
+    check(&Harness::sqlite());
+    if let Some(h) = Harness::postgres() {
+        check(&h);
+    }
 }

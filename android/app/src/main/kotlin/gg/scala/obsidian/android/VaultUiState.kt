@@ -21,6 +21,7 @@ enum class Route {
     NEW_PASSWORD,
     LIST,
     EDIT,
+    GENERATOR,
     SETTINGS,
     DEVICE_UNLOCK,
 }
@@ -74,6 +75,8 @@ data class VaultUiState(
     val revealStartedAtNanos: Long? = null,
     val expiredReveal: String? = null,
     val copied: String? = null,
+    val generator: GeneratorState? = null,
     val draft: LoginDraft? = null,
     val draftDirty: Boolean = false,
+    val draftSaving: Boolean = false,
 )

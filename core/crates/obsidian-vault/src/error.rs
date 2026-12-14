@@ -23,7 +23,7 @@ pub enum VaultError {
     Fork,
     #[error("a retirement ends a device below a counter this store already accepted")]
     RetirementBelowPin,
-    #[error("the data was signed by a device that was not active")]
+    #[error("the data was signed by a device that was not active or may not sign it")]
     UnknownSigner,
     #[error("no vault, folder or entry has this id")]
     NotFound,

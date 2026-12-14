@@ -245,6 +245,51 @@ export function openPopover(
   return hide;
 }
 
+export function DialogBody({ title, className, children }: { title: string; className?: string; children: ReactNode }) {
+  const ref = useRef<HTMLDivElement>(null);
+  const [overflows, setOverflows] = useState(false);
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const measure = () => setOverflows(el.scrollHeight - el.clientHeight > 1);
+    measure();
+    const sizes = new ResizeObserver(measure);
+    sizes.observe(el);
+    for (const child of el.children) sizes.observe(child);
+    return () => sizes.disconnect();
+  }, [children]);
+  const scrollKeys = (event: KeyboardEvent<HTMLDivElement>) => {
+    const el = event.currentTarget;
+    if (event.target !== el || event.ctrlKey || event.metaKey || event.altKey) return;
+    const page = Math.max(el.clientHeight - 40, 40);
+    const step = (
+      {
+        ArrowDown: 40,
+        ArrowUp: -40,
+        PageDown: page,
+        PageUp: -page,
+        Home: -el.scrollHeight,
+        End: el.scrollHeight
+      } as Record<string, number>
+    )[event.key];
+    if (step === undefined) return;
+    event.preventDefault();
+    el.scrollBy({ top: step });
+  };
+  return (
+    <div
+      ref={ref}
+      className={className ? `dialog__body ${className}` : 'dialog__body'}
+      role={overflows ? 'region' : undefined}
+      aria-label={overflows ? `${title}, scrollable content` : undefined}
+      tabIndex={overflows ? 0 : undefined}
+      onKeyDown={overflows ? scrollKeys : undefined}
+    >
+      {children}
+    </div>
+  );
+}
+
 let dialogSeq = 0;
 
 export function DialogView({
@@ -269,8 +314,6 @@ export function DialogView({
   onDismiss?: () => void;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
-  const bodyRef = useRef<HTMLDivElement>(null);
-  const [overflows, setOverflows] = useState(false);
   const [id] = useState(() => `dialog-${++dialogSeq}`);
   useLayoutEffect(() => {
     const el = ref.current;
@@ -282,34 +325,10 @@ export function DialogView({
       el.querySelector<HTMLElement>(`.dialog__body :is(${FOCUSABLE})`) ??
       el.querySelector<HTMLElement>('.dialog__foot .btn--primary')
     )?.focus();
-    const scroller = bodyRef.current;
-    const measure = () => setOverflows(!!scroller && scroller.scrollHeight - scroller.clientHeight > 1);
-    measure();
-    const sizes = new ResizeObserver(measure);
-    if (scroller) {
-      sizes.observe(scroller);
-      for (const child of scroller.children) sizes.observe(child);
-    }
-    return () => sizes.disconnect();
+    return () => {
+      if (holder) holder.el = null;
+    };
   }, []);
-  const scrollKeys = (event: KeyboardEvent<HTMLDivElement>) => {
-    const el = event.currentTarget;
-    if (event.target !== el || event.ctrlKey || event.metaKey || event.altKey) return;
-    const page = Math.max(el.clientHeight - 40, 40);
-    const step = (
-      {
-        ArrowDown: 40,
-        ArrowUp: -40,
-        PageDown: page,
-        PageUp: -page,
-        Home: -el.scrollHeight,
-        End: el.scrollHeight
-      } as Record<string, number>
-    )[event.key];
-    if (step === undefined) return;
-    event.preventDefault();
-    el.scrollBy({ top: step });
-  };
   return createPortal(
     <dialog
       ref={ref}
@@ -339,16 +358,7 @@ export function DialogView({
       </div>
       {content ?? (
         <>
-          <div
-            ref={bodyRef}
-            className="dialog__body"
-            role={overflows ? 'region' : undefined}
-            aria-label={overflows ? `${title}, scrollable content` : undefined}
-            tabIndex={overflows ? 0 : undefined}
-            onKeyDown={overflows ? scrollKeys : undefined}
-          >
-            {body}
-          </div>
+          <DialogBody title={title}>{body}</DialogBody>
           {actions && <div className="dialog__foot">{actions}</div>}
         </>
       )}
@@ -384,8 +394,8 @@ export function openDialog(
   return hide;
 }
 
-export function announce(text: string) {
-  let region = document.getElementById('kit-live');
+export function announce(text: string, target?: HTMLElement) {
+  let region = target ?? document.getElementById('kit-live');
   if (!region) {
     region = document.createElement('div');
     region.id = 'kit-live';

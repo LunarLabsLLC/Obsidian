@@ -20,6 +20,7 @@ obsidian-keystore = { version = "0.0.0", path = "../../core/crates/obsidian-keys
 obsidian-model = { version = "0.0.0", path = "../../core/crates/obsidian-model" }
 obsidian-otp = { version = "0.0.0", path = "../../core/crates/obsidian-otp" }
 obsidian-security = { version = "0.0.0", path = "../../core/crates/obsidian-security" }
+obsidian-ssh = { version = "0.0.0", path = "../../core/crates/obsidian-ssh" }
 obsidian-sync = { version = "0.0.0", path = "../../core/crates/obsidian-sync" }
 obsidian-vault = { version = "0.0.0", path = "../../core/crates/obsidian-vault" }
 data-encoding = "2.11.1"
@@ -39,9 +40,15 @@ gtk = "0.18.2"
 zbus = { version = "6.5.0", default-features = false, features = ["tokio"] }
 futures-util = "0.3.31"
 
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1.1.6", features = ["process"] }
+
 [target.'cfg(windows)'.dependencies]
 arboard = { version = "3.6.1", default-features = false }
 windows = { version = "0.62.2", features = ["Win32_Foundation", "Win32_System_LibraryLoader", "Win32_System_Power", "Win32_System_RemoteDesktop", "Win32_UI_WindowsAndMessaging"] }
+
+[target.'cfg(windows)'.dev-dependencies]
+obsidian-keystore = { version = "0.0.0", path = "../../core/crates/obsidian-keystore", features = ["testing"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 block2 = "0.6.2"

@@ -26,4 +26,12 @@ pub enum SshError {
     Generation,
     #[error("the key could not be encoded")]
     Encoding,
+    #[error("the requested public key does not match this key")]
+    PublicKeyMismatch,
+    #[error("the requested signature flags are not supported")]
+    UnsupportedFlags,
+    #[error("the signature could not be created")]
+    Signing,
+    #[error("the request was denied")]
+    Denied,
 }

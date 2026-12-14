@@ -62,7 +62,9 @@ The server still learns metadata, including account identifier, IP addresses and
 | Rollback detection | Fork detection, not prevention. A device offline long enough cannot prove freshness |
 | Lost secrets | Without a configured recovery path, nobody, including Scala Studios and the instance admin, can recover a vault |
 | Stolen locked device | Where the platform has no usable keystore, the Secret Key and the device's password slot are both on disk, so the password can be guessed offline at Argon2id cost. After a password change, the old password still opens another device's local slot until that device next unlocks online |
+| Secret Key rotation | Replacing the Secret Key does not replace the user key that protects the vault data. Anyone who already obtained the user key can still use it. Replacing it needs a full key rotation (`obsidian account rotate-keys`), which needs the Recovery Key |
 | Windows vault files, recovery kits and exports | The desktop app does not set a file-specific Windows access control list for these files. Access depends on the permissions inherited from the destination folder. A recovery kit or plaintext export saved in a shared folder can be readable by other users with access to that folder. |
+| Browser extension save exclusions | The extension stores the site names you exclude from save prompts in local browser extension storage. It can read this list while the vault is locked. Anyone who can read that storage can see the excluded site names. |
 | Compromised devices | Malware on an unlocked device is outside what a password manager can stop |
 | No independent audit | No external security or cryptography review has been done. Astra code approved for reuse has not been externally reviewed either |
 

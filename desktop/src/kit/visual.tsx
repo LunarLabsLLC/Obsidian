@@ -87,10 +87,20 @@ export function Tile({
 
 export type StatusKind = 'success' | 'warning' | 'danger' | 'info' | 'neutral';
 
-export function Status({ kind, label, badge }: { kind: StatusKind; label: string; badge?: boolean }) {
+export function Status({
+  kind,
+  label,
+  badge,
+  icon = `status.${kind}`
+}: {
+  kind: StatusKind;
+  label: string;
+  badge?: boolean;
+  icon?: string;
+}) {
   return (
     <span className={`status status--${kind}${badge ? ' status--badge' : ''}`}>
-      <Icon name={`status.${kind}`} size={14} />
+      <Icon name={icon} size={14} />
       <span>{label}</span>
     </span>
   );

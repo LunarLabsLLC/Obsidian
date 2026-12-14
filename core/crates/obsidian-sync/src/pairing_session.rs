@@ -5,13 +5,14 @@ use obsidian_crypto::{
     PUBLIC_KEY_LEN, SealingKey, SigningKey, SymmetricKey, VerifyingKey, random_bytes,
 };
 use obsidian_vault::{
-    DeviceId, FreshnessAnchor, Protection, SyncRecord, SyncScope, SyncState, Unlock, VaultError,
-    VaultId, VaultStore,
+    DeviceId, SyncRecord, SyncScope, SyncState, Unlock, VaultError, VaultId, VaultStore,
 };
+#[cfg(not(target_arch = "wasm32"))]
+use obsidian_vault::{FreshnessAnchor, Protection};
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
 use zeroize::Zeroizing;
 
-use crate::client::{Operation, exact_head};
+use crate::client::{Operation, check_receipt_time, exact_head};
 use crate::{
     Client, ClientRequest, HeadRef, HttpMethod, MailboxCreateRequest, MailboxCreateResponse,
     MailboxKind, MailboxReadResponse, PairingPayload, PairingQr, PairingRevealRequest,
@@ -545,8 +546,7 @@ impl PairingMailbox {
         self.receipt
             .verify_for_pin(server, &key, client.state().account())?;
         if self.receipt.device != client.state().device()
-            || client.state().registry_entry_hash(self.receipt.registry.0)
-                != Some(self.receipt.registry.1)
+            || client.state().registry_head() != self.receipt.registry
         {
             return Err(SyncError::Tampered);
         }
@@ -560,7 +560,7 @@ impl PairingMailbox {
         Ok(())
     }
 
-    pub fn accept(self, response: &[u8], now_ms: u64) -> Result<(), SyncError> {
+    pub fn accept(&self, response: &[u8], now_ms: u64) -> Result<(), SyncError> {
         check_expiry(&self.qr, now_ms)?;
         let mailbox = MailboxCreateResponse::from_cbor(response)?;
         if mailbox.id != *self.qr.pairing_id() {
@@ -779,6 +779,7 @@ impl PairingBootstrap {
         if receipt.device != self.state.device() || &receipt.jti != proof.jti() {
             return Err(SyncError::Tampered);
         }
+        check_receipt_time(proof.iat(), receipt)?;
         let (seq, _) = self.state.registry_head();
         if receipt.registry.0 > seq {
             return Ok(Some(seq));
@@ -892,6 +893,7 @@ impl PairingBootstrap {
             signing_key: self.pairing.offer.signing,
             sealing_seed: self.pairing.offer.sealing_seed,
             receipts: self.pairing.payload.receipts().to_vec(),
+            #[cfg(not(target_arch = "wasm32"))]
             recovery_blob: self.pairing.payload.recovery_blob().map(<[u8]>::to_vec),
         })
     }
@@ -903,9 +905,11 @@ pub struct VerifiedPairing {
     pub signing_key: SigningKey,
     pub sealing_seed: SymmetricKey,
     pub receipts: Vec<Vec<u8>>,
+    #[cfg(not(target_arch = "wasm32"))]
     recovery_blob: Option<Vec<u8>>,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl VerifiedPairing {
     pub fn install(
         self,

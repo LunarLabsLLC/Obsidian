@@ -2083,6 +2083,22 @@ fn a_client_that_never_reads_its_reply_does_not_keep_the_agent_unlocked() {
     }
 }
 
+#[test]
+fn a_silent_client_does_not_delay_other_agent_commands() {
+    let home = Home::new();
+    home.init();
+    add_demo(&home);
+    home.with_password(&["unlock", "--timeout", "60"], "");
+    let socket = home.runtime.join("obsidian/agent.sock");
+    let silent: Vec<_> = (0..3)
+        .map(|_| std::os::unix::net::UnixStream::connect(&socket).unwrap())
+        .collect();
+    let started = std::time::Instant::now();
+    assert!(home.ok(&["search", TAG], "").contains(TITLE));
+    assert!(started.elapsed() < std::time::Duration::from_secs(5));
+    drop(silent);
+}
+
 fn raw_agent_request(home: &Home, argv: &[&str]) -> std::os::unix::net::UnixStream {
     let mut stream =
         std::os::unix::net::UnixStream::connect(home.runtime.join("obsidian/agent.sock")).unwrap();
@@ -2902,6 +2918,52 @@ fn interrupted_approval(server: &Server) {
             .count(),
         1
     );
+}
+
+fn revoke_interrupted_approval(server: &Server) {
+    let a = Home::new();
+    let kit = a.init();
+    a.with_password(
+        &["server", "signup", &server.url, "--email", &server.email],
+        "",
+    );
+    let mut pairing = start_pairing(server);
+    let stopped = approve(
+        &a,
+        &mut pairing,
+        &[("OBSIDIAN_TEST_STOP_AFTER_APPEND", "1")],
+        None,
+    );
+    assert!(!stopped.status.success());
+    pairing.child.kill().unwrap();
+    assert!(!pairing.child.wait().unwrap().success());
+    let left = devices(&a)
+        .into_iter()
+        .find(|device| device["joined"] == "pairing")
+        .unwrap();
+    assert!(left["revoked"].is_null());
+    let id = left["device"].as_str().unwrap();
+    revoke(&a, id, kit["recovery_key"].as_str().unwrap());
+    a.with_password(&["sync"], "");
+    let revoked = devices(&a)
+        .into_iter()
+        .find(|device| device["device"] == id)
+        .unwrap();
+    assert!(!revoked["revoked"].is_null());
+}
+
+#[test]
+fn an_interrupted_approval_can_be_revoked_before_the_receiver_joins_on_sqlite() {
+    if cfg!(debug_assertions) {
+        revoke_interrupted_approval(&Server::start(None));
+    }
+}
+
+#[test]
+fn an_interrupted_approval_can_be_revoked_before_the_receiver_joins_on_postgres() {
+    if cfg!(debug_assertions) {
+        on_postgres(revoke_interrupted_approval);
+    }
 }
 
 #[test]

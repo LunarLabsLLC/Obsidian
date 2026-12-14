@@ -16,6 +16,7 @@ export interface FakeOptions {
   email?: string | null;
   protection?: 'file' | 'secret-service' | 'secret-portal' | 'dpapi' | 'none';
   unlocked?: boolean;
+  needsSecretKey?: boolean;
   kitPending?: boolean;
   unsynced?: number | null;
   register?: 'ok' | 'unreachable';
@@ -26,6 +27,8 @@ export interface FakeOptions {
   breachPolicyUnreadable?: boolean;
   breachLeadsHere?: boolean;
   slowPlan?: number;
+  syncResults?: ({ maintenance: string | null; delay?: number } | 'sync-unavailable' | 'unreachable' | 'synced')[];
+  share?: { attachments?: boolean; delay?: boolean };
   slowQr?: number;
   items?: {
     kind: string;
@@ -59,8 +62,11 @@ export function installFakeBackend(options: FakeOptions) {
   };
   type Fail = { code: string; message?: string };
 
+  const syncResults = [...(options.syncResults ?? [])];
   const concealed = new Set(['hidden', 'totp']);
   const listeners = new Map<string, number[]>();
+  let nextCallback = 0;
+  let breachGeneration = 0;
   const callbacks = new Map<number, (data: unknown) => void>();
   const calls: { cmd: string; args: Record<string, unknown> }[] = [];
   const items: Item[] = [];
@@ -88,6 +94,20 @@ export function installFakeBackend(options: FakeOptions) {
   }
 
   const now = () => Math.floor(Date.now() / 1000);
+  const shareLinks = options.share
+    ? [null, 'expired', 'revoked', 'used-up'].map((ended, index) => ({
+        id: String(index + 1).padStart(32, '0'),
+        size: 512,
+        passcode: index === 0,
+        created: now() - 86400,
+        expires: now() + (ended === 'expired' ? -1 : 3600),
+        views: ended === 'used-up' ? 1 : 0,
+        viewLimit: ended === 'used-up' ? 1 : (null as number | null),
+        lastView: ended === 'used-up' ? now() - 60 : (null as number | null),
+        ended,
+        endedAt: ended ? now() - 1 : (null as number | null)
+      }))
+    : [];
   const fail = (code: string, message?: string): Promise<never> => Promise.reject({ code, message } as Fail);
   const find = (handle: unknown) => items.find(item => item.handle === handle);
   const host = (item: Item) => {
@@ -112,8 +132,8 @@ export function installFakeBackend(options: FakeOptions) {
     updated: item.updated,
     trashed: item.trashed
   });
-  const pinned = options.breachPinned ?? null;
-  const breachSource =
+  let pinned = options.breachPinned ?? null;
+  const sourceFor = () =>
     pinned === 'off'
       ? null
       : pinned && pinned !== 'hibp'
@@ -121,20 +141,39 @@ export function installFakeBackend(options: FakeOptions) {
         : 'https://api.pwnedpasswords.com';
   const onThisMachine = (url: string | null) =>
     Boolean(url) && /^https?:\/\/(127\.0\.0\.1|localhost|\[::1\])(?::|\/|$)/.test(url ?? '');
-  const blockedSource =
-    Boolean(breachSource) &&
-    (Boolean(options.breachLeadsHere) || (onThisMachine(breachSource) && !onThisMachine(options.server ?? null)));
   let policyFixed = false;
   let policyBroken = false;
-  const fake = globalThis as unknown as { fixBreachPolicy: () => void; breakBreachPolicy: () => void };
+  const fake = globalThis as unknown as {
+    fixBreachPolicy: () => void;
+    breakBreachPolicy: () => void;
+    changeBreachSource: (source: string) => void;
+  };
   fake.fixBreachPolicy = () => {
     policyFixed = true;
   };
   fake.breakBreachPolicy = () => {
     policyBroken = true;
   };
+  fake.changeBreachSource = source => {
+    pinned = source;
+  };
   const policyUnreadable = () => policyBroken || (!policyFixed && Boolean(options.breachPolicyUnreadable));
-  const refusedSource = () => !policyFixed && blockedSource;
+  const refusedSource = () =>
+    !policyFixed &&
+    Boolean(sourceFor()) &&
+    (Boolean(options.breachLeadsHere) || (onThisMachine(sourceFor()) && !onThisMachine(options.server ?? null)));
+  let consent: 'pending' | 'on' | 'off' | 'paused' = 'pending';
+  let approvedSource: string | null = null;
+  let weekly = false;
+  let lastBreach: { source: string; lastFinished: number | null; incomplete: boolean } | null = null;
+  const readConsent = () => {
+    if (consent === 'on' && !policyUnreadable() && approvedSource !== sourceFor()) {
+      consent = 'paused';
+      weekly = false;
+      approvedSource = null;
+    }
+    return consent;
+  };
   type Dismissal = { check: string; password: string };
   const dismissals = new Map<number, Dismissal[]>();
   const passwordOf = (item: Item) => item.fields.find(field => field.name === 'password')?.value ?? '';
@@ -199,7 +238,7 @@ export function installFakeBackend(options: FakeOptions) {
         sharesPasswordWith: reusedWith(item)
       });
     }
-    return { checked: audited().length, entries, breached: [...live], unchecked };
+    return { checked: audited().length, entries, breached: [...live], unchecked, lastBreach };
   };
   const prefixes = async () => {
     const groups = new Map<string, { handle: number; suffix: string }[]>();
@@ -302,6 +341,7 @@ export function installFakeBackend(options: FakeOptions) {
     sign_out: () => {
       if (!server) return fail('invalid', 'this vault is kept on this device only');
       unlocked = false;
+      breachGeneration += 1;
       if (stuckSignOuts-- > 0) return fail('sign-out-unfinished');
       exists = false;
       account = null;
@@ -313,7 +353,16 @@ export function installFakeBackend(options: FakeOptions) {
     },
     import_pick: () => options.importPreview ?? null,
     export_vault: () => (options.exportFails ? fail('file-not-written') : items.length),
-    sync_now: () => (server ? { server, items: items.length } : null),
+    sync_now: async () => {
+      if (!unlocked) return fail('locked');
+      if (!server) return null;
+      const next = syncResults.shift() ?? 'synced';
+      if (typeof next === 'object') {
+        if (next.delay) await new Promise(resolve => setTimeout(resolve, next.delay));
+        return { state: 'maintenance', banner: next.maintenance, server, items: items.length };
+      }
+      return next === 'synced' ? { state: 'synced', server, items: items.length } : fail(next);
+    },
     open_website: () => null,
     item_history: args => {
       const item = find(args.handle);
@@ -329,12 +378,17 @@ export function installFakeBackend(options: FakeOptions) {
       });
     },
     unlock: args => {
+      if (options.needsSecretKey) {
+        if (!args.secretKey) return fail('needs-secret-key');
+        if (args.secretKey !== `S1-${key}`) return fail('bad-secret-key');
+      }
       if (args.password !== masterPassword) return fail('wrong-password');
       unlocked = true;
       return null;
     },
     lock: () => {
       unlocked = false;
+      breachGeneration += 1;
       kept.clear();
       answeredPrefixes.clear();
       emit('locked');
@@ -349,6 +403,43 @@ export function installFakeBackend(options: FakeOptions) {
             linked: Boolean(server)
           }
         : fail('locked'),
+    share_list: () => (unlocked && server ? shareLinks : fail(unlocked ? 'invalid' : 'locked')),
+    share_create: async args => {
+      if (!unlocked || !server) return fail(unlocked ? 'invalid' : 'locked');
+      const source = args.source as { kind: string; withoutFiles?: boolean };
+      const settings = args.settings as { lifetimeSecs: number; viewLimit: number | null; passcode: boolean };
+      const hasFiles = source.kind === 'item' && options.share?.attachments;
+      if (options.share?.delay) {
+        await new Promise<void>(resolve => Object.assign(window, { __finishShare: resolve }));
+      }
+      const link = {
+        id: String(shareLinks.length + 1).padStart(32, '0'),
+        size: 640,
+        passcode: settings.passcode,
+        created: now(),
+        expires: now() + settings.lifetimeSecs,
+        views: 0,
+        viewLimit: settings.viewLimit,
+        lastView: null,
+        ended: null,
+        endedAt: null
+      };
+      shareLinks.push(link);
+      return {
+        link,
+        url: 'https://vault.example.test/share/synthetic#one-time-url',
+        passcode: settings.passcode ? 'synthetic-meadow-quartz' : null,
+        leftOut: hasFiles && source.withoutFiles ? ['attachments'] : []
+      };
+    },
+    share_revoke: args => {
+      if (!unlocked || !server) return fail(unlocked ? 'invalid' : 'locked');
+      const link = shareLinks.find(value => value.id === args.id);
+      if (!link) return fail('invalid', 'Link unavailable.');
+      link.ended = 'revoked';
+      link.endedAt = now();
+      return null;
+    },
     item_detail: args => {
       const item = find(args.handle);
       if (!item) return fail('failed', 'item not found');
@@ -370,20 +461,45 @@ export function installFakeBackend(options: FakeOptions) {
     breach_plan: async () => {
       if (!unlocked) return fail('locked');
       if (options.slowPlan) await new Promise(resolve => setTimeout(resolve, options.slowPlan));
-      if (policyUnreadable()) {
-        return { source: null, pinned: null, unknown: true, refused: false, passwords: audited().length, lookups: 0 };
-      }
+      const unknown = policyUnreadable();
+      const source = unknown ? null : sourceFor();
       return {
-        source: breachSource,
-        pinned,
-        unknown: false,
-        refused: refusedSource(),
+        source,
+        pinned: unknown ? null : pinned,
+        unknown,
+        refused: !unknown && refusedSource(),
+        consent: readConsent(),
+        generation: 0,
+        weekly,
         passwords: audited().length,
-        lookups: breachSource ? (await prefixes()).size : 0
+        lookups: source ? (await prefixes()).size : 0
       };
     },
-    breach_check: async () => {
+    weekly_breach_check: () => false,
+    set_weekly_breach: args => {
       if (!unlocked) return fail('locked');
+      if (readConsent() !== 'on' || policyUnreadable() || refusedSource() || args.source !== sourceFor()) {
+        return fail('refused');
+      }
+      weekly = Boolean(args.enabled);
+      return commands.breach_plan(args);
+    },
+    set_breach_consent: args => {
+      if (!unlocked) return fail('locked');
+      readConsent();
+      if (!args.source) {
+        weekly = false;
+        consent = 'off';
+        approvedSource = null;
+      } else if (!policyUnreadable() && !refusedSource() && args.source === sourceFor()) {
+        consent = 'on';
+        approvedSource = String(args.source);
+      }
+      return commands.breach_plan(args);
+    },
+    breach_check: async args => {
+      if (!unlocked) return fail('locked');
+      const breachSource = sourceFor();
       if (refusedSource()) {
         return {
           source: breachSource,
@@ -399,40 +515,62 @@ export function installFakeBackend(options: FakeOptions) {
       if (!breachSource) {
         return { source: null, pinned, lookups: 0, answered: 0, finished: true, refused: false, findings: [] };
       }
+      if (readConsent() !== 'on' || args.source !== breachSource) return fail('refused');
+      const generation = breachGeneration;
       const groups = await prefixes();
+      const progressId = Number(JSON.stringify(args.progress).slice('"__CHANNEL__:'.length, -1));
+      let index = 0;
+      const progress = (answered: number) =>
+        callbacks.get(progressId)?.({
+          index: index++,
+          message: { answered, lookups: groups.size }
+        });
       const findings: { handle: number; dismissed: boolean }[] = [];
       let answered = 0;
       let finished = true;
-      for (const [prefix, entries] of groups) {
-        if (!unlocked) return fail('locked');
-        const response = await fetch(`${breachSource}/range/${prefix}`, { headers: { 'add-padding': 'true' } });
-        if (!response.ok) {
-          finished = false;
-          break;
+      try {
+        if (!unlocked || generation !== breachGeneration) return fail('locked');
+        progress(0);
+        for (const [prefix, entries] of groups) {
+          const response = await fetch(`${breachSource}/range/${prefix}`, { headers: { 'add-padding': 'true' } });
+          if (!response.ok) {
+            finished = false;
+            break;
+          }
+          const body = await response.text();
+          if (!body.split('\n').every(line => !line.trim() || /^[0-9A-F]{35}:\d+$/i.test(line.trim()))) {
+            finished = false;
+            continue;
+          }
+          if (!unlocked || generation !== breachGeneration) return fail('locked');
+          answered += 1;
+          progress(answered);
+          answeredPrefixes.add(prefix);
+          kept.delete(prefix);
+          const leaked = new Map(
+            body
+              .split('\n')
+              .map(line => line.trim().split(':'))
+              .filter(([suffix, count]) => suffix && Number(count) > 0)
+              .map(([suffix]) => [suffix.toUpperCase(), true])
+          );
+          for (const entry of entries) {
+            if (!leaked.has(entry.suffix)) continue;
+            kept.set(prefix, body);
+            const item = find(entry.handle) as Item;
+            findings.push({ handle: entry.handle, dismissed: isDismissed(item, 'breached') });
+          }
         }
-        const body = await response.text();
-        if (!body.split('\n').every(line => !line.trim() || /^[0-9A-F]{35}:\d+$/i.test(line.trim()))) {
-          finished = false;
-          continue;
-        }
-        answered += 1;
-        answeredPrefixes.add(prefix);
-        kept.delete(prefix);
-        const leaked = new Map(
-          body
-            .split('\n')
-            .map(line => line.trim().split(':'))
-            .filter(([suffix, count]) => suffix && Number(count) > 0)
-            .map(([suffix]) => [suffix.toUpperCase(), true])
-        );
-        for (const entry of entries) {
-          if (!leaked.has(entry.suffix)) continue;
-          kept.set(prefix, body);
-          const item = find(entry.handle) as Item;
-          findings.push({ handle: entry.handle, dismissed: isDismissed(item, 'breached') });
-        }
+        if (!unlocked || generation !== breachGeneration) return fail('locked');
+        lastBreach = {
+          source: breachSource,
+          lastFinished: finished ? Math.floor(Date.now() / 1000) : (lastBreach?.lastFinished ?? null),
+          incomplete: !finished
+        };
+        return { source: breachSource, pinned, lookups: groups.size, answered, finished, refused: false, findings };
+      } finally {
+        callbacks.get(progressId)?.({ index, end: true });
       }
-      return { source: breachSource, pinned, lookups: groups.size, answered, finished, refused: false, findings };
     },
     dismiss_finding: args => {
       const item = find(args.handle);
@@ -545,7 +683,7 @@ export function installFakeBackend(options: FakeOptions) {
       return command ? command(args) : fail('failed', `${cmd} is not in the fake backend`);
     },
     transformCallback: (callback: (data: unknown) => void, once = false) => {
-      const id = callbacks.size + 1;
+      const id = ++nextCallback;
       callbacks.set(id, data => {
         if (once) callbacks.delete(id);
         callback?.(data);

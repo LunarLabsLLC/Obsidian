@@ -107,7 +107,7 @@ export function SignIn({ onCreate, onDone }: { onCreate: () => void; onDone: () 
                 placeholder="https://"
                 autoComplete="off"
                 spellCheck={false}
-                aria-describedby="server-error"
+                aria-describedby={missing.server ? 'server-error' : undefined}
                 aria-invalid={missing.server || undefined}
                 value={server}
                 onChange={event => {
@@ -129,7 +129,7 @@ export function SignIn({ onCreate, onDone }: { onCreate: () => void; onDone: () 
                 autoComplete="off"
                 spellCheck={false}
                 autoCapitalize="none"
-                aria-describedby="account-hint account-error"
+                aria-describedby={missing.account ? 'account-hint account-error' : 'account-hint'}
                 aria-invalid={missing.account || undefined}
                 value={account}
                 onChange={event => {
@@ -158,7 +158,7 @@ export function SignIn({ onCreate, onDone }: { onCreate: () => void; onDone: () 
                 noun="master password"
                 inputRef={passwordRef}
                 autoComplete="current-password"
-                aria-describedby="password-error"
+                aria-describedby={missing.password ? 'password-error' : undefined}
                 aria-invalid={missing.password || undefined}
                 value={password}
                 onChange={event => {

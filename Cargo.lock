@@ -3245,6 +3245,7 @@ dependencies = [
  "obsidian-account",
  "obsidian-crypto",
  "obsidian-generator",
+ "obsidian-http",
  "obsidian-import",
  "obsidian-keystore",
  "obsidian-model",
@@ -3300,6 +3301,8 @@ version = "0.0.0"
 dependencies = [
  "data-encoding",
  "obsidian-crypto",
+ "obsidian-generator",
+ "obsidian-http",
  "obsidian-import",
  "obsidian-model",
  "obsidian-otp",
@@ -3320,6 +3323,15 @@ dependencies = [
  "thiserror",
  "zeroize",
  "zxcvbn",
+]
+
+[[package]]
+name = "obsidian-http"
+version = "0.0.0"
+dependencies = [
+ "obsidian-security",
+ "obsidian-sync",
+ "ureq",
 ]
 
 [[package]]
@@ -3462,6 +3474,7 @@ dependencies = [
  "lettre",
  "obsidian-account",
  "obsidian-crypto",
+ "obsidian-keys",
  "obsidian-model",
  "obsidian-otp",
  "obsidian-server",
@@ -3470,6 +3483,7 @@ dependencies = [
  "rustix",
  "serde",
  "serde_bytes",
+ "serde_json",
  "sqlx",
  "thiserror",
  "tokio",
@@ -3487,6 +3501,7 @@ dependencies = [
  "getrandom 0.4.3",
  "obsidian-crypto",
  "rsa 0.10.0",
+ "rustix",
  "ssh-key",
  "tempfile",
  "thiserror",
@@ -3502,6 +3517,7 @@ dependencies = [
  "hex",
  "obsidian-account",
  "obsidian-crypto",
+ "obsidian-keys",
  "obsidian-vault",
  "percent-encoding",
  "serde",
@@ -3525,6 +3541,7 @@ dependencies = [
  "obsidian-crypto",
  "obsidian-generator",
  "obsidian-keys",
+ "obsidian-keystore",
  "obsidian-model",
  "obsidian-otp",
  "obsidian-passkey",
@@ -3554,6 +3571,8 @@ dependencies = [
  "obsidian-generator",
  "obsidian-model",
  "obsidian-otp",
+ "obsidian-passkey",
+ "obsidian-sync",
  "obsidian-vault",
  "serde",
  "serde_json",

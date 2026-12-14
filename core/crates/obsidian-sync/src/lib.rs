@@ -3,9 +3,11 @@ pub mod attachment;
 pub mod auth;
 pub mod cbor;
 mod client;
+pub mod emergency;
 mod error;
 pub mod link;
 mod linked;
+pub mod org;
 pub mod pairing;
 mod pairing_session;
 pub mod proof;
@@ -23,10 +25,10 @@ pub use api::{
     MAX_PAIRING_CHALLENGE_LEN, MAX_PAIRING_REVEAL_LEN, MAX_RECORDS_PER_VAULT,
     MAX_REGISTRY_BATCH_ENTRIES, MAX_VAULTS_PER_ACCOUNT, MAX_VERSIONS_LEN, MAX_WRAPPED_KEY_WIRE_LEN,
     MailboxCreateRequest, MailboxCreateResponse, MailboxKind, MailboxReadResponse,
-    PairingRevealRequest, RegistryAppendRequest, RegistryAppendResponse, RegistryResponse,
-    ServerInfo, ServerLimits, SignupMode, SnapshotPageResponse, SyncErrorBody, SyncErrorCode,
-    UploadChunkRequest, UploadCreateResponse, VaultHead, VaultPin, WIRE_VERSION, WireRecord,
-    WireRecordState,
+    MaintenanceStatus, PairingRevealRequest, RegistryAppendRequest, RegistryAppendResponse,
+    RegistryResponse, ServerInfo, ServerLimits, SignupMode, SnapshotPageResponse, SyncErrorBody,
+    SyncErrorCode, UploadChunkRequest, UploadCreateResponse, VaultHead, VaultPin, WIRE_VERSION,
+    WireRecord, WireRecordState,
 };
 pub use client::{
     Client, ClientRequest, Pull, PushOutcome, RequestStamp, VaultPush, buffer_history,
@@ -55,6 +57,6 @@ pub use proof::{
 };
 pub use sign_in::{SignIn, SignInAppend, SignInSetup};
 pub use url::{
-    MAX_URL_LEN, breach_source_matches_server, is_loopback_url, loopback_breach_source_allowed,
-    validate_htu, validate_server_url,
+    MAX_URL_LEN, breach_source_matches_server, is_loopback_or_unspecified, is_loopback_url,
+    loopback_breach_source_allowed, validate_htu, validate_server_url,
 };

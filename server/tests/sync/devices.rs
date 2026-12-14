@@ -778,3 +778,43 @@ fn a_forged_entry_in_the_revocation_place_does_not_drop_it() {
     revoke(&mut session, &mut a, revoked);
     assert_finished_with(&mut session, &mut a, &mut b, &mut c, &entries);
 }
+
+#[test]
+fn a_browser_device_cannot_create_a_sync_account() {
+    let h = Harness::sqlite();
+    let account = h.rt.block_on(sign_up_as(&h.server, CLIENT_IP, None));
+    let login = h.rt.block_on(log_in(&h.server, &account, CLIENT_IP));
+    let key = SigningKey::from_seed(SymmetricKey::generate().unwrap());
+    let request = common::enrolment_request(
+        &account,
+        &login,
+        &key,
+        obsidian_account::DeviceKind::Browser,
+    );
+    let reply =
+        h.rt.block_on(h.server.post("/v1/auth/devices", CLIENT_IP, &request));
+    let device = reply
+        .decode::<obsidian_server::api::wire::EnrolDeviceResponse>()
+        .device
+        .into_array();
+    let dir = Dir(temp_dir());
+    let mut store = VaultStore::create(
+        &dir.0.join("vault.sqlite"),
+        Protection::Account(credential(), Argon2Profile::Constrained),
+    )
+    .unwrap();
+    let mut client =
+        Client::turn_on_sync(&mut store, PUBLIC_URL, h.receipt_key().verifying_key()).unwrap();
+    let outcome = h.session().register(&mut client, &mut store, |http| {
+        Ok(common::proof(
+            &key,
+            account.id,
+            device,
+            http.method,
+            http.url.strip_prefix(PUBLIC_URL).unwrap(),
+            &http.body,
+            common::now_secs(),
+        ))
+    });
+    assert_eq!(refused(outcome), 403);
+}

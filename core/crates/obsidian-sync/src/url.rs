@@ -1,4 +1,4 @@
-use std::net::Ipv6Addr;
+use std::net::{IpAddr, Ipv6Addr};
 use std::str::FromStr;
 
 use crate::SyncError;
@@ -75,6 +75,19 @@ pub fn is_loopback_url(url: &str) -> bool {
         .is_some_and(|authority| LOOPBACK_HOSTS.contains(&host_of(authority)))
 }
 
+pub fn is_loopback_or_unspecified(address: IpAddr) -> bool {
+    match address {
+        IpAddr::V4(address) => address.is_loopback() || address.is_unspecified(),
+        IpAddr::V6(address) => {
+            address.is_loopback()
+                || address.is_unspecified()
+                || address
+                    .to_ipv4()
+                    .is_some_and(|mapped| mapped.is_loopback() || mapped.is_unspecified())
+        }
+    }
+}
+
 pub fn loopback_breach_source_allowed(server: Option<&str>) -> bool {
     server.is_none_or(is_loopback_url)
 }
@@ -128,4 +141,30 @@ fn validate_port(port: &str) -> Result<(), SyncError> {
         return Err(SyncError::InvalidField);
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_loopback_or_unspecified;
+
+    #[test]
+    fn every_loopback_and_unspecified_address_form_is_refused() {
+        for form in [
+            "127.0.0.1",
+            "127.1.2.3",
+            "0.0.0.0",
+            "::1",
+            "::",
+            "::ffff:127.0.0.1",
+            "::ffff:7f00:1",
+            "::7f00:1",
+            "::ffff:0.0.0.0",
+            "::ffff:0:0",
+        ] {
+            assert!(is_loopback_or_unspecified(form.parse().unwrap()), "{form}");
+        }
+        for form in ["10.0.0.1", "203.0.113.7", "::ffff:10.0.0.1", "2001:db8::1"] {
+            assert!(!is_loopback_or_unspecified(form.parse().unwrap()), "{form}");
+        }
+    }
 }

@@ -1,6 +1,14 @@
 package gg.scala.obsidian.android.ui
 
-fun inertActions(biometricUnlock: () -> Unit = {}) = VaultActions(
+fun inertActions(
+    saveDraft: () -> Unit = {},
+    biometricUnlock: () -> Unit = {},
+    openGenerator: (Boolean) -> Unit = {},
+    closeGenerator: () -> Unit = {},
+    useGenerated: () -> Unit = {},
+    openSettings: () -> Unit = {},
+    closeSettings: () -> Unit = {},
+) = VaultActions(
     password = {},
     repeat = {},
     toggleReveal = {},
@@ -23,14 +31,17 @@ fun inertActions(biometricUnlock: () -> Unit = {}) = VaultActions(
     editDetail = {},
     changeDraft = {},
     cancelDraft = {},
-    saveDraft = {},
+    saveDraft = saveDraft,
     reveal = {},
     copy = { _, _ -> },
     clearCopied = {},
     clearNotice = {},
     dismissDeviceUnlockOff = {},
-    openSettings = {},
-    closeSettings = {},
+    openGenerator = openGenerator,
+    closeGenerator = closeGenerator,
+    useGenerated = useGenerated,
+    openSettings = openSettings,
+    closeSettings = closeSettings,
     askToChangeDeviceUnlock = {},
     leaveDeviceUnlock = {},
     turnOnDeviceUnlock = {},

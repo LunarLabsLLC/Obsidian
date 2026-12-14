@@ -1,22 +1,41 @@
 use obsidian_account::AccountId;
-use obsidian_crypto::{KEY_LEN, Nonce, Suite, SymmetricKey};
+use obsidian_crypto::{CryptoError, KEY_LEN, Nonce, Suite, SymmetricKey};
 use obsidian_model::{ItemId, VaultId};
+use serde_bytes::ByteArray;
 use serde_json::{Value, json};
 
-use crate::cbor::{TEST_SUITE, encode};
+use crate::cbor::{TEST_SUITE, encode, labelled};
+use crate::emergency::{WireEmergencyGrant, WireSealedVault};
+use crate::service_account::{WireServiceAccountGrant, WireVaultScope};
 use crate::{
-    DIRECTORY_CONTINUITY_LABEL, DIRECTORY_LABEL, DirectoryEntry, ITEM_KEY_LABEL, ITEM_RECORD_LABEL,
-    IdentityKeys, ItemKey, ItemRecord, KeyError, Pin, RekeyJob, Role, SHARE_LABEL, ShareGrant,
-    VAULT_KEY_LABEL, VaultKey, WrappedItemKey, WrappedVaultKey,
+    DEFAULT_WAITING_PERIOD_SECS, DIRECTORY_CONTINUITY_LABEL, DIRECTORY_LABEL, DirectoryEntry,
+    EMERGENCY_GRANT_KIND, EMERGENCY_GRANT_LABEL, EmergencyGrant, EmergencyGrantId, ITEM_KEY_LABEL,
+    ITEM_RECORD_LABEL, IdentityKeys, ItemKey, ItemRecord, KeyError, MAX_WAITING_PERIOD_SECS,
+    MEMBERSHIP_LABEL, MIN_WAITING_PERIOD_SECS, MembershipChange, MembershipEntry, MembershipHead,
+    MembershipLog, Pin, RekeyJob, Role, SERVICE_ACCOUNT_LABEL, SHARE_LABEL, ServiceAccount,
+    ServiceAccountGrant, ServiceAccountSpec, ServiceRole, ServiceScope, ServiceTokenId, ShareGrant,
+    VAULT_KEY_LABEL, VaultKey, VerifiedIdentity, WrappedItemKey, WrappedVaultKey,
 };
 
 const ALICE: AccountId = AccountId([0x0a; 16]);
 const BOB: AccountId = AccountId([0x0b; 16]);
+const CAROL: AccountId = AccountId([0x0c; 16]);
+const DAVE: AccountId = AccountId([0x0d; 16]);
+const SERVICE: AccountId = AccountId([0x99; 16]);
 const VAULT: VaultId = VaultId([0x5a; 16]);
+const SECOND_VAULT: VaultId = VaultId([0x5b; 16]);
+const UNSCOPED_VAULT: VaultId = VaultId([0x5c; 16]);
 const ITEM: ItemId = ItemId([0x1e; 16]);
 const EPOCH: u64 = 3;
+const SECOND_EPOCH: u64 = 5;
 const USER_EPOCH: u64 = 7;
 const ITEM_VERSION: u64 = 2;
+const SERVICE_TOKEN: ServiceTokenId = ServiceTokenId([0xaa; 16]);
+const SERVICE_EPOCH: u64 = 1;
+const SERVICE_ISSUED_AT: u64 = 1_700_000_000;
+const SERVICE_VALID_AT: u64 = 1_700_000_500;
+const SERVICE_EXPIRES_AT: u64 = 1_700_003_600;
+const EMERGENCY_ID: EmergencyGrantId = EmergencyGrantId([0xe1; 16]);
 
 fn seeds(owner: u8) -> (SymmetricKey, SymmetricKey) {
     (
@@ -32,6 +51,14 @@ fn identity(owner: u8) -> IdentityKeys {
 
 fn vault_key() -> VaultKey {
     VaultKey::from_key(VAULT, EPOCH, SymmetricKey::from_bytes([0x66; KEY_LEN]))
+}
+
+fn second_vault_key() -> VaultKey {
+    VaultKey::from_key(
+        SECOND_VAULT,
+        SECOND_EPOCH,
+        SymmetricKey::from_bytes([0x67; KEY_LEN]),
+    )
 }
 
 fn nonce(byte: u8) -> Nonce {
@@ -90,6 +117,177 @@ fn suite_pin(first: &DirectoryEntry) -> Value {
     })
 }
 
+const MEMBERS: [(&str, u8, AccountId); 4] = [
+    ("alice", 0x21, ALICE),
+    ("bob", 0x31, BOB),
+    ("carol", 0x41, CAROL),
+    ("service", 0x51, SERVICE),
+];
+
+fn verified(account: AccountId) -> Option<VerifiedIdentity> {
+    let (_, owner, _) = MEMBERS.iter().find(|member| member.2 == account)?;
+    Pin::trust_on_first_use(&DirectoryEntry::first(account, &identity(*owner)))
+        .ok()
+        .map(|(_, verified, _)| verified)
+}
+
+fn signer(account: AccountId) -> (IdentityKeys, VerifiedIdentity) {
+    let (_, owner, _) = MEMBERS.iter().find(|member| member.2 == account).unwrap();
+    (identity(*owner), verified(account).unwrap())
+}
+
+fn name_of(account: AccountId) -> &'static str {
+    [
+        ("alice", ALICE),
+        ("bob", BOB),
+        ("carol", CAROL),
+        ("dave", DAVE),
+    ]
+    .into_iter()
+    .find(|(_, id)| *id == account)
+    .unwrap()
+    .0
+}
+
+fn membership_entry_json(name: &str, entry: &MembershipEntry) -> Value {
+    let mut value = json!({
+        "name": name,
+        "seq": entry.seq(),
+        "issuer": name_of(entry.issuer()),
+        "body_hex": hex::encode(entry.body()),
+        "hash_hex": hex::encode(entry.hash()),
+        "entry_hex": hex::encode(entry.to_cbor()),
+    });
+    let fields = match entry.change() {
+        MembershipChange::Genesis { epoch } => json!({"kind": "genesis", "epoch": epoch}),
+        MembershipChange::Epoch { epoch } => json!({"kind": "epoch", "epoch": epoch}),
+        MembershipChange::Add { member, role } => {
+            json!({"kind": "add", "member": name_of(member), "role": role.name()})
+        }
+        MembershipChange::ChangeRole { member, role } => {
+            json!({"kind": "change-role", "member": name_of(member), "role": role.name()})
+        }
+        MembershipChange::Remove { member } => {
+            json!({"kind": "remove", "member": name_of(member)})
+        }
+    };
+    value
+        .as_object_mut()
+        .unwrap()
+        .extend(fields.as_object().unwrap().clone());
+    value
+}
+
+fn membership() -> Value {
+    let alice = signer(ALICE);
+    let bob = signer(BOB);
+    let carol = signer(CAROL);
+    let (mut log, genesis) = MembershipLog::genesis(VAULT, EPOCH, (&alice.0, &alice.1)).unwrap();
+    let mut chain = vec![membership_entry_json("genesis", &genesis)];
+    let mut heads = vec![log.head()];
+    let steps = [
+        (
+            "add bob as edit",
+            &alice,
+            MembershipChange::Add {
+                member: BOB,
+                role: Role::Edit,
+            },
+        ),
+        (
+            "add carol as view",
+            &alice,
+            MembershipChange::Add {
+                member: CAROL,
+                role: Role::View,
+            },
+        ),
+        (
+            "bob becomes manage",
+            &alice,
+            MembershipChange::ChangeRole {
+                member: BOB,
+                role: Role::Manage,
+            },
+        ),
+        (
+            "bob removes carol",
+            &bob,
+            MembershipChange::Remove { member: CAROL },
+        ),
+        (
+            "next epoch",
+            &alice,
+            MembershipChange::Epoch { epoch: EPOCH + 1 },
+        ),
+    ];
+    for (name, by, change) in steps {
+        let entry = log.issue(change, (&by.0, &by.1)).unwrap();
+        chain.push(membership_entry_json(name, &entry));
+        heads.push(log.head());
+    }
+    let forged = |at: usize, by: &(IdentityKeys, VerifiedIdentity), change| {
+        let head: &MembershipHead = &heads[at - 1];
+        MembershipEntry::sign(VAULT, (head.seq + 1, head.hash), change, (&by.0, &by.1)).unwrap()
+    };
+    let view_issuer = forged(
+        3,
+        &carol,
+        MembershipChange::Add {
+            member: DAVE,
+            role: Role::Edit,
+        },
+    );
+    let fork = forged(
+        2,
+        &alice,
+        MembershipChange::Add {
+            member: DAVE,
+            role: Role::Edit,
+        },
+    );
+    let refused = |name: &str, prefix: usize, entry: Value, error: &str| json!({"name": name, "prefix": prefix, "entry": entry, "error": error});
+    let refused = [
+        refused(
+            "view issuer",
+            3,
+            membership_entry_json("carol adds dave", &view_issuer),
+            "not-manager",
+        ),
+        refused(
+            "fork",
+            3,
+            membership_entry_json("alice adds dave on seq 1", &fork),
+            "fork",
+        ),
+        refused("stale replay", 3, chain[1].clone(), "stale"),
+        refused("gap", 2, chain[3].clone(), "out-of-order"),
+    ];
+    json!({
+        "description": "Shared-vault membership log. Each entry is canonical CBOR {v, seq, sig, kind, prev, role?, epoch?, suite, vault, issuer, member?, sig_alg, issuer_fp}; the body is the entry without sig, and sig is Ed25519 by the issuer's ASK over label || body. prev is SHA-256 of the previous entry's body (32 zero bytes for genesis at seq 0). Only a Manage member may issue an entry, a remove must be followed by an epoch entry of the old epoch plus one, and a Manage member always remains. A refused case replays the first prefix chain entries, then offers entry, which must fail with error. grant_heads opens the grant in share.json at the head after chain entry seq.",
+        "label": MEMBERSHIP_LABEL,
+        "vault_id_hex": hex::encode(VAULT.0),
+        "members": {
+            "alice": identity_json(0x21, ALICE),
+            "bob": identity_json(0x31, BOB),
+            "carol": identity_json(0x41, CAROL),
+            "dave": {"account_id_hex": hex::encode(DAVE.0)},
+        },
+        "chain": chain,
+        "final": {
+            "epoch": EPOCH + 1,
+            "roles": {"alice": "manage", "bob": "manage"},
+        },
+        "refused": refused,
+        "grant_heads": [
+            {"seq": 1, "role": "edit"},
+            {"seq": 3, "error": "invalid-membership"},
+            {"seq": 4, "error": "wrong-key"},
+            {"seq": 5, "error": "wrong-key"},
+        ],
+    })
+}
+
 fn identity_json_at(owner: u8, account: AccountId, suite: u64) -> Value {
     let keys = identity(owner).public_at(suite);
     json!({
@@ -103,7 +301,430 @@ fn identity_json_at(owner: u8, account: AccountId, suite: u64) -> Value {
     })
 }
 
-fn build() -> [(&'static str, Value); 5] {
+fn non_canonical_map(canonical: &[u8]) -> Vec<u8> {
+    let mut value: ciborium::Value = ciborium::from_reader(canonical).unwrap();
+    value.as_map_mut().unwrap().swap(0, 1);
+    encode(&value)
+}
+
+fn sign_service_wire(
+    mut wire: WireServiceAccountGrant,
+    issuer: &IdentityKeys,
+) -> (Vec<u8>, Vec<u8>) {
+    wire.sig = None;
+    let body = encode(&wire);
+    let sig = issuer
+        .signing()
+        .sign(&labelled(SERVICE_ACCOUNT_LABEL, &body));
+    wire.sig = Some(ByteArray::new(sig.to_bytes()));
+    (body, encode(&wire))
+}
+
+fn service_account() -> Value {
+    let (issuer_keys, issuer_verified) = signer(ALICE);
+    let (_, service_verified) = signer(SERVICE);
+    let scope =
+        ServiceScope::from_roles([(SECOND_VAULT, Role::Edit), (VAULT, Role::View)]).unwrap();
+    let spec = ServiceAccountSpec::new(
+        SERVICE_TOKEN,
+        SERVICE_EPOCH,
+        SERVICE_ISSUED_AT,
+        SERVICE_EXPIRES_AT,
+        scope,
+    )
+    .unwrap();
+    let grant =
+        ServiceAccountGrant::issue(&service_verified, spec, (&issuer_keys, &issuer_verified))
+            .unwrap();
+    let signed_case = |name: &str, stage: &str, error: &str, wire: WireServiceAccountGrant| {
+        let (body, raw) = sign_service_wire(wire, &issuer_keys);
+        json!({
+            "name": name,
+            "stage": stage,
+            "error": error,
+            "signed": true,
+            "body_hex": hex::encode(body),
+            "grant_hex": hex::encode(raw),
+        })
+    };
+    let mut manage_wire = grant.wire(true);
+    manage_wire.scope[0].role = "manage".to_owned();
+    let mut empty_wire = grant.wire(true);
+    empty_wire.scope.clear();
+    let mut unsorted_wire = grant.wire(true);
+    unsorted_wire.scope.swap(0, 1);
+    let mut duplicate_wire = grant.wire(true);
+    duplicate_wire.scope[1] = WireVaultScope {
+        role: "edit".to_owned(),
+        vault: ByteArray::new(VAULT.0),
+    };
+    let mut wrong_kind_wire = grant.wire(true);
+    wrong_kind_wire.kind = "user".to_owned();
+    let mut zero_epoch_wire = grant.wire(true);
+    zero_epoch_wire.epoch = 0;
+    let mut invalid_expiry_wire = grant.wire(true);
+    invalid_expiry_wire.expires_at = invalid_expiry_wire.issued_at;
+    let mut tampered_sig_wire = grant.wire(true);
+    let mut sig_bytes = tampered_sig_wire.sig.unwrap().into_array();
+    sig_bytes[0] ^= 1;
+    tampered_sig_wire.sig = Some(ByteArray::new(sig_bytes));
+    let mut tampered_expiry_wire = grant.wire(true);
+    tampered_expiry_wire.expires_at += 3600;
+    let tampered_expiry_raw = encode(&tampered_expiry_wire);
+    tampered_expiry_wire.sig = None;
+    let tampered_expiry_body = encode(&tampered_expiry_wire);
+    let valid_body = hex::encode(grant.body());
+    let valid_raw = hex::encode(grant.to_cbor());
+    let refused = [
+        signed_case("manage role", "decode", "disallowed-role", manage_wire),
+        signed_case("empty scope", "decode", "empty-scope", empty_wire),
+        signed_case("unsorted scope", "decode", "invalid-scope", unsorted_wire),
+        signed_case(
+            "duplicate vault in scope",
+            "decode",
+            "invalid-scope",
+            duplicate_wire,
+        ),
+        signed_case(
+            "wrong account kind",
+            "decode",
+            "wrong-account-kind",
+            wrong_kind_wire,
+        ),
+        signed_case("zero epoch", "decode", "malformed", zero_epoch_wire),
+        signed_case(
+            "invalid expiry window",
+            "decode",
+            "invalid-expiry",
+            invalid_expiry_wire,
+        ),
+        json!({
+            "name": "non-canonical cbor",
+            "stage": "decode",
+            "error": "non-canonical",
+            "grant_hex": hex::encode(non_canonical_map(&grant.to_cbor())),
+        }),
+        json!({
+            "name": "expired at boundary",
+            "stage": "verify",
+            "error": "expired",
+            "now": SERVICE_EXPIRES_AT,
+            "signed": true,
+            "body_hex": valid_body,
+            "grant_hex": valid_raw,
+        }),
+        json!({
+            "name": "clock rollback",
+            "stage": "verify",
+            "error": "clock-rollback",
+            "now": SERVICE_ISSUED_AT - 1,
+            "signed": true,
+            "body_hex": valid_body,
+            "grant_hex": valid_raw,
+        }),
+        json!({
+            "name": "tampered signature",
+            "stage": "verify",
+            "error": "signature",
+            "now": SERVICE_VALID_AT,
+            "signed": false,
+            "body_hex": valid_body,
+            "grant_hex": hex::encode(encode(&tampered_sig_wire)),
+        }),
+        json!({
+            "name": "tampered expires_at",
+            "stage": "verify",
+            "error": "signature",
+            "now": SERVICE_VALID_AT,
+            "signed": false,
+            "body_hex": hex::encode(tampered_expiry_body),
+            "grant_hex": hex::encode(tampered_expiry_raw),
+        }),
+        json!({
+            "name": "wrong issuer",
+            "stage": "verify",
+            "error": "wrong-sender",
+            "issuer": "other",
+            "now": SERVICE_VALID_AT,
+            "signed": true,
+            "body_hex": valid_body,
+            "grant_hex": valid_raw,
+        }),
+        json!({
+            "name": "wrong service identity",
+            "stage": "verify",
+            "error": "wrong-recipient",
+            "service": "other",
+            "now": SERVICE_VALID_AT,
+            "signed": true,
+            "body_hex": valid_body,
+            "grant_hex": valid_raw,
+        }),
+    ];
+    json!({
+        "description": "Scoped service account grant. Canonical CBOR {v, sig, kind, epoch, scope, suite, issuer, account, sig_alg, token_id, issued_at, issuer_fp, account_fp, expires_at} with v 1, kind service-account, suite 2, sig_alg 1 and scope entries {role, vault} strictly sorted ascending by vault id using only view or edit roles. The body is the grant without sig, and sig is Ed25519 by the issuer's ASK over label || body. Refused cases fail at decode or verify with the stated error.",
+        "label": SERVICE_ACCOUNT_LABEL,
+        "identities": {
+            "issuer": identity_json(0x21, ALICE),
+            "service": identity_json(0x51, SERVICE),
+            "other": identity_json(0x31, BOB),
+        },
+        "grant": {
+            "token_id_hex": hex::encode(SERVICE_TOKEN.0),
+            "epoch": SERVICE_EPOCH,
+            "issued_at": SERVICE_ISSUED_AT,
+            "valid_at": SERVICE_VALID_AT,
+            "expires_at": SERVICE_EXPIRES_AT,
+            "scope": [
+                {"vault_id_hex": hex::encode(VAULT.0), "role": "view"},
+                {"vault_id_hex": hex::encode(SECOND_VAULT.0), "role": "edit"},
+            ],
+            "body_hex": valid_body,
+            "grant_hex": valid_raw,
+        },
+        "refused": refused,
+    })
+}
+
+fn sign_emergency_wire(mut wire: WireEmergencyGrant, owner: &IdentityKeys) -> (Vec<u8>, Vec<u8>) {
+    wire.sig = None;
+    let body = encode(&wire);
+    let sig = owner
+        .signing()
+        .sign(&labelled(EMERGENCY_GRANT_LABEL, &body));
+    wire.sig = Some(ByteArray::new(sig.to_bytes()));
+    (body, encode(&wire))
+}
+
+fn emergency_from_grant(grant: &EmergencyGrant) -> Value {
+    let (owner_keys, _) = signer(ALICE);
+    let signed_case = |name: &str, stage: &str, error: &str, wire: WireEmergencyGrant| {
+        let (body, raw) = sign_emergency_wire(wire, &owner_keys);
+        json!({
+            "name": name,
+            "stage": stage,
+            "error": error,
+            "signed": true,
+            "body_hex": hex::encode(body),
+            "grant_hex": hex::encode(raw),
+        })
+    };
+    let mut below_min_wire = grant.wire(true);
+    below_min_wire.wait_secs = MIN_WAITING_PERIOD_SECS - 1;
+    let mut above_max_wire = grant.wire(true);
+    above_max_wire.wait_secs = MAX_WAITING_PERIOD_SECS + 1;
+    let mut empty_wire = grant.wire(true);
+    empty_wire.vaults.clear();
+    let mut duplicate_wire = grant.wire(true);
+    let first = &duplicate_wire.vaults[0];
+    duplicate_wire.vaults[1] = WireSealedVault {
+        ct: first.ct,
+        enc: first.enc,
+        epoch: first.epoch,
+        vault: first.vault,
+    };
+    let mut unsorted_wire = grant.wire(true);
+    unsorted_wire.vaults.swap(0, 1);
+    let mut unsupported_suite_wire = grant.wire(true);
+    unsupported_suite_wire.suite = 1;
+    unsupported_suite_wire.min_suite = 1;
+    let mut inverted_suite_wire = grant.wire(true);
+    inverted_suite_wire.min_suite = TEST_SUITE;
+    let mut tampered_sig_wire = grant.wire(true);
+    let mut sig_bytes = tampered_sig_wire.sig.unwrap().into_array();
+    sig_bytes[0] ^= 1;
+    tampered_sig_wire.sig = Some(ByteArray::new(sig_bytes));
+    let mut tampered_wait_unsigned_wire = grant.wire(true);
+    tampered_wait_unsigned_wire.wait_secs = MIN_WAITING_PERIOD_SECS;
+    let tampered_wait_unsigned_raw = encode(&tampered_wait_unsigned_wire);
+    tampered_wait_unsigned_wire.sig = None;
+    let tampered_wait_unsigned_body = encode(&tampered_wait_unsigned_wire);
+    let mut tampered_wait_resigned_wire = grant.wire(true);
+    tampered_wait_resigned_wire.wait_secs = MIN_WAITING_PERIOD_SECS;
+    let mut tampered_epoch_resigned_wire = grant.wire(true);
+    tampered_epoch_resigned_wire.vaults[0].epoch += 1;
+    let mut tampered_ct_resigned_wire = grant.wire(true);
+    let mut ct = tampered_ct_resigned_wire.vaults[0].ct.into_array();
+    ct[0] ^= 1;
+    tampered_ct_resigned_wire.vaults[0].ct = ByteArray::new(ct);
+    let mut lowered_min_suite_wire = grant.wire(true);
+    lowered_min_suite_wire.suite = TEST_SUITE;
+    lowered_min_suite_wire.min_suite = Suite::Two.id();
+    let (lowered_body, lowered_raw) = sign_emergency_wire(lowered_min_suite_wire, &owner_keys);
+    let valid_body = hex::encode(grant.body());
+    let valid_raw = hex::encode(grant.to_cbor());
+    let refused = [
+        signed_case(
+            "waiting period below minimum",
+            "decode",
+            "invalid-waiting-period",
+            below_min_wire,
+        ),
+        signed_case(
+            "waiting period above maximum",
+            "decode",
+            "invalid-waiting-period",
+            above_max_wire,
+        ),
+        signed_case(
+            "empty vaults",
+            "decode",
+            "empty-vault-selection",
+            empty_wire,
+        ),
+        signed_case(
+            "duplicate vault",
+            "decode",
+            "duplicate-vault",
+            duplicate_wire,
+        ),
+        signed_case("unsorted vaults", "decode", "non-canonical", unsorted_wire),
+        json!({
+            "name": "non-canonical cbor",
+            "stage": "decode",
+            "error": "non-canonical",
+            "grant_hex": hex::encode(non_canonical_map(&grant.to_cbor())),
+        }),
+        signed_case(
+            "unsupported suite",
+            "decode",
+            "unsupported-suite",
+            unsupported_suite_wire,
+        ),
+        signed_case(
+            "min_suite exceeds suite",
+            "decode",
+            "downgrade",
+            inverted_suite_wire,
+        ),
+        json!({
+            "name": "tampered signature",
+            "stage": "verify",
+            "error": "signature",
+            "signed": false,
+            "body_hex": valid_body,
+            "grant_hex": hex::encode(encode(&tampered_sig_wire)),
+        }),
+        json!({
+            "name": "tampered wait_secs without resign",
+            "stage": "verify",
+            "error": "signature",
+            "signed": false,
+            "body_hex": hex::encode(tampered_wait_unsigned_body),
+            "grant_hex": hex::encode(tampered_wait_unsigned_raw),
+        }),
+        signed_case(
+            "tampered wait_secs resigned",
+            "open",
+            "decrypt",
+            tampered_wait_resigned_wire,
+        ),
+        signed_case(
+            "tampered vault epoch resigned",
+            "open",
+            "decrypt",
+            tampered_epoch_resigned_wire,
+        ),
+        signed_case(
+            "tampered ciphertext resigned",
+            "open",
+            "decrypt",
+            tampered_ct_resigned_wire,
+        ),
+        json!({
+            "name": "wrong owner",
+            "stage": "verify",
+            "owner": "other",
+            "error": "wrong-sender",
+            "signed": true,
+            "body_hex": valid_body,
+            "grant_hex": valid_raw,
+        }),
+        json!({
+            "name": "wrong contact",
+            "stage": "open",
+            "contact": "other",
+            "error": "wrong-recipient",
+            "signed": true,
+            "body_hex": valid_body,
+            "grant_hex": valid_raw,
+        }),
+        json!({
+            "name": "suite floor downgrade",
+            "stage": "verify",
+            "suite_floor": TEST_SUITE,
+            "error": "downgrade",
+            "signed": true,
+            "body_hex": valid_body,
+            "grant_hex": valid_raw,
+        }),
+        json!({
+            "name": "lowered min_suite under raised floor",
+            "stage": "verify",
+            "suite_floor": TEST_SUITE,
+            "error": "downgrade",
+            "signed": true,
+            "body_hex": hex::encode(lowered_body),
+            "grant_hex": hex::encode(lowered_raw),
+        }),
+    ];
+    let vaults = [
+        (VAULT, EPOCH, [0x66; KEY_LEN]),
+        (SECOND_VAULT, SECOND_EPOCH, [0x67; KEY_LEN]),
+    ]
+    .into_iter()
+    .map(|(vault, epoch, key)| {
+        json!({
+            "vault_id_hex": hex::encode(vault.0),
+            "epoch": epoch,
+            "vault_key_hex": hex::encode(key),
+            "aad_hex": hex::encode(grant.vault_aad(vault, epoch)),
+        })
+    })
+    .collect::<Vec<_>>();
+    json!({
+        "description": "Pre-sealed emergency access grant from owner to contact. Canonical CBOR {v, id, sig, kind, owner, suite, vaults, contact, sig_alg, owner_fp, min_suite, wait_secs, contact_fp} with v 1, kind emergency-grant, sig_alg 1, wait_secs in [86400, 31536000] and vaults sorted strictly ascending by vault id. Each vault entry {ct, enc, epoch, vault} seals the 32-byte vault key to contact's UEK with HPKE base mode (X-Wing KEM 0x647a, HKDF-SHA256, ChaCha20-Poly1305), info = label and canonical CBOR per-vault aad. The body is the grant without sig, and sig is Ed25519 by owner's ASK over label || body. HPKE output is randomised, so this file pins one sealed grant; refused cases derive deterministically from it and test_suite is reserved for suite-floor tests.",
+        "label": EMERGENCY_GRANT_LABEL,
+        "kind": EMERGENCY_GRANT_KIND,
+        "min_waiting_period_secs": MIN_WAITING_PERIOD_SECS,
+        "default_waiting_period_secs": DEFAULT_WAITING_PERIOD_SECS,
+        "max_waiting_period_secs": MAX_WAITING_PERIOD_SECS,
+        "test_suite": TEST_SUITE,
+        "identities": {
+            "owner": identity_json(0x21, ALICE),
+            "contact": identity_json(0x31, BOB),
+            "other": identity_json(0x41, CAROL),
+        },
+        "grant": {
+            "id_hex": hex::encode(EMERGENCY_ID.0),
+            "suite": grant.suite(),
+            "min_suite": grant.min_suite(),
+            "wait_secs": grant.waiting_period_secs(),
+            "vaults": vaults,
+            "body_hex": valid_body,
+            "grant_hex": valid_raw,
+        },
+        "refused": refused,
+    })
+}
+
+fn emergency() -> Value {
+    let (owner_keys, owner_verified) = signer(ALICE);
+    let (_, contact_verified) = signer(BOB);
+    let first = vault_key();
+    let second = second_vault_key();
+    let grant = EmergencyGrant::seal(
+        EMERGENCY_ID,
+        [&second, &first],
+        DEFAULT_WAITING_PERIOD_SECS,
+        (&owner_keys, &owner_verified),
+        &contact_verified,
+    )
+    .unwrap();
+    emergency_from_grant(&grant)
+}
+
+fn build() -> [(&'static str, Value); 8] {
     let alice = identity(0x21);
     let second = identity(0x23);
     let first = DirectoryEntry::first(ALICE, &alice);
@@ -202,6 +823,9 @@ fn build() -> [(&'static str, Value); 5] {
         ("vault-keys.json", vault_keys),
         ("share.json", share),
         ("rekey-job.json", rekey),
+        ("membership.json", membership()),
+        ("service-account.json", service_account()),
+        ("emergency.json", emergency()),
     ]
 }
 
@@ -210,6 +834,9 @@ fn build() -> [(&'static str, Value); 5] {
 fn write_vectors() {
     std::fs::create_dir_all(path("")).unwrap();
     for (name, value) in build() {
+        if matches!(name, "share.json" | "emergency.json") && path(name).exists() {
+            continue;
+        }
         let text = serde_json::to_string_pretty(&value).unwrap() + "\n";
         std::fs::write(path(name), text).unwrap();
     }
@@ -226,7 +853,7 @@ fn bytes(value: &Value) -> Vec<u8> {
 #[test]
 fn deterministic_vectors_match_the_shared_files() {
     for (name, built) in build() {
-        if name == "share.json" {
+        if matches!(name, "share.json" | "emergency.json") {
             continue;
         }
         assert_eq!(load(name), built, "{name}");
@@ -294,7 +921,10 @@ fn shared_files_decode_and_open() {
     let bob = Pin::trust_on_first_use(&DirectoryEntry::first(BOB, &bob_keys))
         .unwrap()
         .1;
-    let (key, role) = grant.open((&bob_keys, &bob), &alice).unwrap();
+    let log = membership_log(&load("membership.json"), 2);
+    let (key, role) = grant
+        .open_at((&bob_keys, &bob), &alice, &log, &log.head())
+        .unwrap();
     assert_eq!(role, Role::Edit);
     let probe = ItemKey::from_bytes([0x01; KEY_LEN]);
     let wrapped_probe = vault_key().wrap_item_key(ITEM, &probe).unwrap();
@@ -309,4 +939,308 @@ fn shared_files_decode_and_open() {
     );
     let job = RekeyJob::from_cbor(&bytes(&load("rekey-job.json")["job_hex"])).unwrap();
     assert_eq!(job.progress(), (1, 3));
+}
+
+fn membership_error(name: &str) -> KeyError {
+    match name {
+        "not-manager" => KeyError::NotManager,
+        "fork" => KeyError::ForkedMembership,
+        "stale" => KeyError::StaleMembership,
+        "out-of-order" => KeyError::MembershipOutOfOrder,
+        "invalid-membership" => KeyError::InvalidMembership,
+        "wrong-key" => KeyError::WrongKey,
+        _ => panic!("unknown error {name}"),
+    }
+}
+
+fn membership_entry(case: &Value) -> MembershipEntry {
+    let bytes = bytes(&case["entry_hex"]);
+    let entry = MembershipEntry::from_cbor(&bytes).unwrap();
+    assert_eq!(entry.to_cbor(), bytes);
+    assert_eq!(entry.body(), self::bytes(&case["body_hex"]));
+    assert_eq!(entry.hash().to_vec(), self::bytes(&case["hash_hex"]));
+    entry
+}
+
+fn membership_log(vectors: &Value, prefix: usize) -> MembershipLog {
+    let entries: Vec<_> = vectors["chain"].as_array().unwrap()[..prefix]
+        .iter()
+        .map(membership_entry)
+        .collect();
+    MembershipLog::verify(&entries, None, verified).unwrap()
+}
+
+#[test]
+fn the_shared_membership_log_rebuilds_and_its_refusals_hold() {
+    let vectors = load("membership.json");
+    let chain = vectors["chain"].as_array().unwrap();
+    let log = membership_log(&vectors, chain.len());
+    assert_eq!(vectors["final"]["epoch"], log.epoch());
+    let mut roles: Vec<_> = log
+        .members()
+        .map(|(account, role)| (name_of(account), role.name()))
+        .collect();
+    roles.sort_unstable();
+    let stored = vectors["final"]["roles"].as_object().unwrap();
+    assert_eq!(roles.len(), stored.len());
+    for (name, role) in roles {
+        assert_eq!(stored[name], role);
+    }
+    let refused = vectors["refused"].as_array().unwrap();
+    assert_eq!(refused.len(), 4);
+    for case in refused {
+        let mut log = membership_log(&vectors, case["prefix"].as_u64().unwrap() as usize);
+        let entry = membership_entry(&case["entry"]);
+        let issuer = verified(entry.issuer()).unwrap();
+        let expected = membership_error(case["error"].as_str().unwrap());
+        assert_eq!(log.accept(&entry, &issuer).err(), Some(expected), "{case}");
+    }
+    let grant = ShareGrant::from_cbor(&bytes(&load("share.json")["grant_hex"])).unwrap();
+    let (bob_keys, bob) = signer(BOB);
+    let alice = verified(ALICE).unwrap();
+    for case in vectors["grant_heads"].as_array().unwrap() {
+        let seq = case["seq"].as_u64().unwrap();
+        let head = MembershipHead {
+            vault: VAULT,
+            seq,
+            hash: bytes(&chain[seq as usize]["hash_hex"]).try_into().unwrap(),
+        };
+        let opened = grant.open_at((&bob_keys, &bob), &alice, &log, &head);
+        match case["error"].as_str() {
+            Some(error) => assert_eq!(opened.err(), Some(membership_error(error)), "{case}"),
+            None => assert_eq!(opened.unwrap().1.name(), case["role"], "{case}"),
+        }
+    }
+}
+
+fn service_account_error(name: &str) -> KeyError {
+    match name {
+        "disallowed-role" => KeyError::DisallowedRole,
+        "empty-scope" => KeyError::EmptyScope,
+        "invalid-scope" => KeyError::InvalidScope,
+        "wrong-account-kind" => KeyError::WrongAccountKind,
+        "malformed" => KeyError::Malformed,
+        "invalid-expiry" => KeyError::InvalidExpiry,
+        "non-canonical" => KeyError::NonCanonical,
+        "expired" => KeyError::Expired,
+        "clock-rollback" => KeyError::ClockRollback,
+        "signature" => KeyError::Crypto(CryptoError::Signature),
+        "wrong-sender" => KeyError::WrongSender,
+        "wrong-recipient" => KeyError::WrongRecipient,
+        _ => panic!("unknown service account error {name}"),
+    }
+}
+
+fn emergency_error(name: &str) -> KeyError {
+    match name {
+        "invalid-waiting-period" => KeyError::InvalidWaitingPeriod,
+        "empty-vault-selection" => KeyError::EmptyVaultSelection,
+        "duplicate-vault" => KeyError::DuplicateVault,
+        "non-canonical" => KeyError::NonCanonical,
+        "unsupported-suite" => KeyError::UnsupportedSuite,
+        "downgrade" => KeyError::Downgrade,
+        "signature" => KeyError::Crypto(CryptoError::Signature),
+        "decrypt" => KeyError::Crypto(CryptoError::Decrypt),
+        "wrong-sender" => KeyError::WrongSender,
+        "wrong-recipient" => KeyError::WrongRecipient,
+        _ => panic!("unknown emergency error {name}"),
+    }
+}
+
+fn service_identity(name: &str) -> (IdentityKeys, VerifiedIdentity) {
+    match name {
+        "issuer" => signer(ALICE),
+        "service" => signer(SERVICE),
+        "other" => signer(BOB),
+        _ => panic!("unknown service identity {name}"),
+    }
+}
+
+fn emergency_identity(name: &str) -> (IdentityKeys, VerifiedIdentity) {
+    match name {
+        "owner" => signer(ALICE),
+        "contact" => signer(BOB),
+        "other" => signer(CAROL),
+        _ => panic!("unknown emergency identity {name}"),
+    }
+}
+
+#[test]
+fn the_shared_service_account_grant_verifies_and_its_refusals_hold() {
+    let vectors = load("service-account.json");
+    assert_eq!(vectors["label"], SERVICE_ACCOUNT_LABEL);
+    let stored = &vectors["grant"];
+    let raw = bytes(&stored["grant_hex"]);
+    let grant = ServiceAccountGrant::from_cbor(&raw).unwrap();
+    assert_eq!(grant.to_cbor(), raw);
+    assert_eq!(grant.body(), bytes(&stored["body_hex"]));
+    assert_eq!(grant.token_id().0.to_vec(), bytes(&stored["token_id_hex"]));
+    assert_eq!(grant.epoch(), stored["epoch"].as_u64().unwrap());
+    let issued_at = stored["issued_at"].as_u64().unwrap();
+    let valid_at = stored["valid_at"].as_u64().unwrap();
+    let expires_at = stored["expires_at"].as_u64().unwrap();
+    assert_eq!(grant.issued_at(), issued_at);
+    assert_eq!(grant.expires_at(), expires_at);
+    assert_eq!(grant.scope().role(VAULT), Some(ServiceRole::View));
+    assert_eq!(grant.scope().role(SECOND_VAULT), Some(ServiceRole::Edit));
+    assert_eq!(grant.scope().role(UNSCOPED_VAULT), None);
+    let (_, issuer) = service_identity("issuer");
+    let (service_keys, service) = service_identity("service");
+    for now in [issued_at, valid_at, expires_at - 1] {
+        grant.verify(&service, &issuer, now).unwrap();
+    }
+    let account =
+        ServiceAccount::from_grant(service_keys, service, grant, &issuer, valid_at).unwrap();
+    assert_eq!(
+        account.require_write(VAULT, valid_at).err(),
+        Some(KeyError::ReadOnly)
+    );
+    account.require_write(SECOND_VAULT, valid_at).unwrap();
+    assert_eq!(
+        account.require_write(UNSCOPED_VAULT, valid_at).err(),
+        Some(KeyError::VaultOutOfScope)
+    );
+    let refused = vectors["refused"].as_array().unwrap();
+    assert_eq!(refused.len(), 14);
+    for case in refused {
+        let raw = bytes(&case["grant_hex"]);
+        let expected = service_account_error(case["error"].as_str().unwrap());
+        match case["stage"].as_str().unwrap() {
+            "decode" => {
+                assert_eq!(
+                    ServiceAccountGrant::from_cbor(&raw).err(),
+                    Some(expected),
+                    "{case}"
+                );
+            }
+            "verify" => {
+                let decoded = ServiceAccountGrant::from_cbor(&raw).unwrap();
+                assert_eq!(decoded.to_cbor(), raw, "{case}");
+                assert_eq!(decoded.body(), bytes(&case["body_hex"]), "{case}");
+                let (_, check_issuer) =
+                    service_identity(case["issuer"].as_str().unwrap_or("issuer"));
+                let (_, check_service) =
+                    service_identity(case["service"].as_str().unwrap_or("service"));
+                let now = case["now"].as_u64().unwrap();
+                assert_eq!(
+                    decoded.verify(&check_service, &check_issuer, now).err(),
+                    Some(expected),
+                    "{case}"
+                );
+            }
+            stage => panic!("unknown stage {stage}"),
+        }
+    }
+}
+
+#[test]
+fn the_shared_emergency_grant_opens_and_its_refusals_hold() {
+    let vectors = load("emergency.json");
+    assert_eq!(vectors["label"], EMERGENCY_GRANT_LABEL);
+    assert_eq!(vectors["kind"], EMERGENCY_GRANT_KIND);
+    assert_eq!(vectors["min_waiting_period_secs"], MIN_WAITING_PERIOD_SECS);
+    assert_eq!(
+        vectors["default_waiting_period_secs"],
+        DEFAULT_WAITING_PERIOD_SECS
+    );
+    assert_eq!(vectors["max_waiting_period_secs"], MAX_WAITING_PERIOD_SECS);
+    assert_eq!(vectors["test_suite"], TEST_SUITE);
+    let stored = &vectors["grant"];
+    let raw = bytes(&stored["grant_hex"]);
+    let grant = EmergencyGrant::from_cbor(&raw).unwrap();
+    assert_eq!(grant.to_cbor(), raw);
+    assert_eq!(grant.body(), bytes(&stored["body_hex"]));
+    assert_eq!(emergency_from_grant(&grant), vectors);
+    let (owner_keys, owner) = emergency_identity("owner");
+    let (contact_keys, contact) = emergency_identity("contact");
+    grant.verify(&owner).unwrap();
+    let opened = grant.open((&contact_keys, &contact), &owner).unwrap();
+    let expected_vaults = stored["vaults"].as_array().unwrap();
+    assert_eq!(opened.len(), expected_vaults.len());
+    for (key, expected) in opened.iter().zip(expected_vaults) {
+        let vault = VaultId(bytes(&expected["vault_id_hex"]).try_into().unwrap());
+        let epoch = expected["epoch"].as_u64().unwrap();
+        assert_eq!(key.vault(), vault);
+        assert_eq!(key.epoch(), epoch);
+        assert_eq!(grant.vault_aad(vault, epoch), bytes(&expected["aad_hex"]));
+        let probe = ItemKey::from_bytes([0x04; KEY_LEN]);
+        let reference = VaultKey::from_key(
+            vault,
+            epoch,
+            SymmetricKey::from_bytes(bytes(&expected["vault_key_hex"]).try_into().unwrap()),
+        );
+        let wrapped = reference.wrap_item_key(ITEM, &probe).unwrap();
+        assert!(key.open_item_key(&wrapped, ITEM).is_ok());
+    }
+    let first = vault_key();
+    for bound in [MIN_WAITING_PERIOD_SECS, MAX_WAITING_PERIOD_SECS] {
+        let bounded = EmergencyGrant::seal(
+            EMERGENCY_ID,
+            [&first],
+            bound,
+            (&owner_keys, &owner),
+            &contact,
+        )
+        .unwrap();
+        let decoded = EmergencyGrant::from_cbor(&bounded.to_cbor()).unwrap();
+        assert_eq!(decoded.waiting_period_secs(), bound);
+        decoded.verify(&owner).unwrap();
+        assert_eq!(
+            decoded
+                .open((&contact_keys, &contact), &owner)
+                .unwrap()
+                .len(),
+            1
+        );
+    }
+    let refused = vectors["refused"].as_array().unwrap();
+    assert_eq!(refused.len(), 17);
+    for case in refused {
+        let raw = bytes(&case["grant_hex"]);
+        let expected = emergency_error(case["error"].as_str().unwrap());
+        let floor = case["suite_floor"].as_u64().unwrap_or(Suite::Two.id());
+        let (_, check_owner) = emergency_identity(case["owner"].as_str().unwrap_or("owner"));
+        let (check_contact_keys, check_contact) =
+            emergency_identity(case["contact"].as_str().unwrap_or("contact"));
+        match case["stage"].as_str().unwrap() {
+            "decode" => {
+                assert_eq!(
+                    EmergencyGrant::from_cbor(&raw).err(),
+                    Some(expected),
+                    "{case}"
+                );
+            }
+            "verify" => {
+                let decoded = EmergencyGrant::from_cbor(&raw).unwrap();
+                assert_eq!(decoded.to_cbor(), raw, "{case}");
+                assert_eq!(decoded.body(), bytes(&case["body_hex"]), "{case}");
+                assert_eq!(
+                    decoded.verify_with_floor(&check_owner, floor).err(),
+                    Some(expected),
+                    "{case}"
+                );
+                assert_eq!(
+                    decoded
+                        .open_with_floor((&check_contact_keys, &check_contact), &check_owner, floor)
+                        .err(),
+                    Some(expected),
+                    "{case}"
+                );
+            }
+            "open" => {
+                let decoded = EmergencyGrant::from_cbor(&raw).unwrap();
+                assert_eq!(decoded.to_cbor(), raw, "{case}");
+                assert_eq!(decoded.body(), bytes(&case["body_hex"]), "{case}");
+                decoded.verify_with_floor(&check_owner, floor).unwrap();
+                assert_eq!(
+                    decoded
+                        .open_with_floor((&check_contact_keys, &check_contact), &check_owner, floor)
+                        .err(),
+                    Some(expected),
+                    "{case}"
+                );
+            }
+            stage => panic!("unknown stage {stage}"),
+        }
+    }
 }

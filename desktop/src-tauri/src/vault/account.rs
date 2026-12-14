@@ -111,7 +111,7 @@ impl Session {
         }
     }
 
-    fn secret_keys(&self) -> SecretKeyStore {
+    pub(super) fn secret_keys(&self) -> SecretKeyStore {
         match self.keeping {
             Keeping::Platform => SecretKeyStore::platform(&self.dir, true),
             Keeping::None => SecretKeyStore::platform(&self.dir, false),
@@ -408,6 +408,7 @@ impl Session {
         if !path.exists() {
             return Err(AppError::NoVault);
         }
+        files::private_dir(&self.dir)?;
         let Some(account) = VaultStore::account_id(&path)? else {
             let store = VaultStore::unlock(&path, Unlock::Password(password.as_bytes()))?;
             self.set_open(Open::new(store));
@@ -469,6 +470,7 @@ mod tests {
         let session = Session::new(scratch.session.dir.clone(), Keeping::Platform);
         let sealed = session.dir.join("secret-key-protected");
         let kit = session.create_account(PASSWORD, None, None).unwrap();
+        obsidian_keystore::assert_current_user_dir_dacl(&session.dir);
         let typed = kit.secret_key.as_str();
         session.confirm_kit(false).unwrap();
         assert_eq!(session.status().protection, "dpapi");

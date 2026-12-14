@@ -102,6 +102,10 @@ pub enum ObsidianError {
     NoPendingImport,
     #[error("an internal error occurred")]
     Internal,
+    #[error("the breach source resolves to an address on this device")]
+    BreachSourceRefused,
+    #[error("the breach lookup failed")]
+    BreachTransport,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
@@ -113,6 +117,7 @@ pub enum ImportFailure {
     PasswordRequired,
     WrongPassword,
     UnsupportedKdf,
+    KdfMemoryTooHigh,
     EncryptedUnsupported,
     AccountEncrypted,
 }
@@ -128,6 +133,7 @@ impl From<ImportError> for ObsidianError {
                 ImportError::PasswordRequired => ImportFailure::PasswordRequired,
                 ImportError::WrongPassword => ImportFailure::WrongPassword,
                 ImportError::UnsupportedKdf => ImportFailure::UnsupportedKdf,
+                ImportError::KdfMemoryTooHigh => ImportFailure::KdfMemoryTooHigh,
                 ImportError::EncryptedUnsupported => ImportFailure::EncryptedUnsupported,
                 ImportError::AccountEncrypted => ImportFailure::AccountEncrypted,
             },

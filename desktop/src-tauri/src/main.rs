@@ -34,8 +34,14 @@ fn main() {
             commands::item_detail,
             commands::item_history,
             commands::security_report,
+            commands::share_create,
+            commands::share_list,
+            commands::share_revoke,
             commands::breach_plan,
             commands::breach_check,
+            commands::weekly_breach_check,
+            commands::set_weekly_breach,
+            commands::set_breach_consent,
             commands::dismiss_finding,
             commands::show_finding,
             commands::open_website,
@@ -58,9 +64,18 @@ fn main() {
             commands::import_apply,
             commands::export_vault,
             commands::set_auto_lock,
+            #[cfg(unix)]
+            commands::ssh_agent_status,
+            #[cfg(unix)]
+            commands::set_ssh_agent,
+            #[cfg(unix)]
+            commands::ssh_agent_approve,
+            #[cfg(unix)]
+            commands::ssh_agent_deny,
         ])
         .setup(|app| {
             let dir = app.path().app_local_data_dir()?;
+            platform::files::private_dir(&dir)?;
             let keeping = if obsidian_keystore::wanted() {
                 vault::Keeping::Platform
             } else {
@@ -80,6 +95,11 @@ fn main() {
             });
             Ok(())
         })
-        .run(tauri::generate_context!())
-        .expect("obsidian desktop");
+        .build(tauri::generate_context!())
+        .expect("obsidian desktop")
+        .run(|app, event| {
+            if let tauri::RunEvent::Exit = event {
+                app.state::<vault::Session>().lock();
+            }
+        });
 }

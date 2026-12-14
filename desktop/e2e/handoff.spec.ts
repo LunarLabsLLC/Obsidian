@@ -27,12 +27,14 @@ async function start(page: Page, options: Omit<FakeOptions, 'password' | 'accoun
 test('sign-up shows every error, prints the kit, confirms going back and can stay local', async ({ page }) => {
   await start(page, { exists: false, register: 'unreachable' });
   await expect(page.getByRole('heading', { name: 'Create your account' })).toBeVisible();
+  const email = page.getByRole('textbox', { name: 'Contact email (optional)' });
+  await expect(email).toHaveAttribute('aria-describedby', 'email-hint');
 
   await page.getByRole('textbox', { name: 'Contact email (optional)' }).fill('mara.demo@example.com');
   await page.getByRole('textbox', { name: 'Master password', exact: true }).fill('short');
   await page.getByRole('textbox', { name: 'Repeat master password' }).fill('other');
   await page.getByRole('button', { name: 'Continue' }).click();
-  await expect(page.getByText('A contact email needs a server address. Add one, or clear the email.')).toBeVisible();
+  await expect(email).toHaveAccessibleDescription(/A contact email needs a server address/);
   await expect(page.getByText('Use at least 12 characters.')).toBeVisible();
   await expect(page.getByText('The two passwords are different.')).toBeVisible();
   await expect(page.getByRole('textbox', { name: 'Server address' })).toBeFocused();
@@ -395,6 +397,7 @@ test('sign-in refuses a short Account ID on step 1, then registers the device wi
   await expect(page.getByRole('heading', { name: 'Sign in' })).toBeVisible();
 
   const id = page.getByRole('textbox', { name: 'Account ID' });
+  await expect(id).toHaveAttribute('aria-describedby', 'account-hint');
   await page.getByRole('button', { name: 'Continue' }).click();
   await expect(page.getByRole('textbox', { name: 'Server address' })).toBeFocused();
   await expect(page.getByText('Enter the server address.')).toBeVisible();
@@ -403,9 +406,7 @@ test('sign-in refuses a short Account ID on step 1, then registers the device wi
   await expect(page.getByText('Enter the server address.')).toHaveCount(0);
   await id.fill('abc123');
   await page.getByRole('button', { name: 'Continue' }).click();
-  await expect(
-    page.getByText('An Account ID has 32 characters. Copy it from the Account ID line of your recovery kit.')
-  ).toBeVisible();
+  await expect(id).toHaveAccessibleDescription(/An Account ID has 32 characters/);
   await expect(id).toBeFocused();
   await expect(page.getByRole('heading', { name: 'Sign in' })).toBeVisible();
 
@@ -430,9 +431,10 @@ test('sign-in refuses a short Account ID on step 1, then registers the device wi
   await expect(page.getByRole('heading', { name: 'Enter your Secret Key' })).toBeVisible();
   await expect(page.getByText('Account ID 3f9a 1c0e 5b7d 42a8 961e 0c4d 7fb2 5a13')).toBeVisible();
   const key = page.getByRole('textbox', { name: 'Secret Key' });
+  await expect(key).toHaveAttribute('aria-describedby', 'key-hint');
   await key.fill(SECRET_KEY.replace('AMP1', 'AMP2'));
   await page.getByRole('button', { name: 'Register this device' }).click();
-  await expect(page.getByText('This Account ID and Secret Key do not belong together.')).toBeVisible();
+  await expect(key).toHaveAccessibleDescription(/This Account ID and Secret Key do not belong together/);
 
   await key.focus();
   await key.evaluate((input: HTMLInputElement) => input.setSelectionRange(24, 24));
@@ -494,4 +496,55 @@ test('a Secret Key sealed by Windows says in settings what that protects', async
     )
   ).toBeVisible();
   await expect(page.getByText('Not kept', { exact: true })).toHaveCount(0);
+});
+
+test('maintenance stays visible while local controls work and clears on the next sync result', async ({ page }) => {
+  const banner = `<a href="https://example.com">Operator notice</a>\nتحديث ${'x'.repeat(160)}`;
+  await start(page, {
+    unlocked: true,
+    server: 'https://vault.example.org',
+    protection: 'none',
+    syncResults: [{ maintenance: banner }, { maintenance: null }, 'sync-unavailable', 'unreachable', 'synced']
+  });
+
+  const notice = page.locator('.banner').filter({ hasText: 'Server maintenance' });
+  const account = page.getByRole('button', { name: /^Account:/ });
+  await expect(notice).toContainText('You can still receive updates.');
+  await expect(notice).toContainText('Changes you make stay on this device until they can sync.');
+  await expect(notice.locator('bdi')).toHaveText(banner);
+  await expect(notice.getByRole('link')).toHaveCount(0);
+  await expect(notice.getByRole('button')).toHaveCount(0);
+  await expect(account).toHaveAccessibleName(/maintenance/i);
+  await expect(page.getByLabel('New item', { exact: true })).toBeEnabled();
+  await expect(page.locator('.list-pane__tools > .banner').first()).toContainText('Secret Key');
+
+  await page.getByRole('button', { name: 'Settings', exact: true }).click();
+  await expect(page.getByText('Maintenance', { exact: true }).last()).toBeVisible();
+  const sync = page.getByRole('button', { name: 'Sync now' });
+  await sync.click();
+  await expect(notice.locator('bdi')).toHaveCount(0);
+  await expect(account).toHaveAccessibleName(/maintenance/i);
+  await sync.click();
+  await expect(account).toHaveAccessibleName(/server unavailable/i);
+  await expect(notice).toHaveCount(0);
+  await sync.click();
+  await expect(account).toHaveAccessibleName(/offline/i);
+  await sync.click();
+  await expect(account).toHaveAccessibleName(/synced/i);
+});
+
+test('locking discards a late maintenance reply even after unlocking again', async ({ page }) => {
+  await start(page, {
+    unlocked: true,
+    server: 'https://vault.example.org',
+    syncResults: [{ maintenance: 'Late operator text', delay: 1000 }, 'synced']
+  });
+  await expect.poll(async () => (await calls(page, 'sync_now')).length).toBe(1);
+  await page.getByRole('button', { name: 'Lock', exact: true }).click();
+  await expect(page.getByRole('heading', { name: 'Unlock Obsidian' })).toBeVisible();
+  await page.getByRole('textbox', { name: 'Master password' }).fill(MASTER_PASSWORD);
+  await page.getByRole('button', { name: 'Unlock', exact: true }).click();
+  await expect(page.getByRole('button', { name: /^Account:.*synced/i })).toBeVisible();
+  await page.waitForTimeout(1000);
+  await expect(page.getByText(/Server maintenance|Late operator text/)).toHaveCount(0);
 });

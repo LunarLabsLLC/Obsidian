@@ -16,6 +16,7 @@ pub enum ApiError {
     RequestTimeout,
     RateLimited,
     Busy,
+    Maintenance,
     Internal,
 }
 
@@ -29,7 +30,7 @@ impl ApiError {
             Self::UnsupportedMediaType => StatusCode::UNSUPPORTED_MEDIA_TYPE,
             Self::RequestTimeout => StatusCode::REQUEST_TIMEOUT,
             Self::RateLimited => StatusCode::TOO_MANY_REQUESTS,
-            Self::Busy => StatusCode::SERVICE_UNAVAILABLE,
+            Self::Busy | Self::Maintenance => StatusCode::SERVICE_UNAVAILABLE,
             Self::Internal => StatusCode::INTERNAL_SERVER_ERROR,
         }
     }
@@ -45,6 +46,7 @@ impl ApiError {
             Self::RequestTimeout => "request-timeout",
             Self::RateLimited => "rate-limited",
             Self::Busy => "busy",
+            Self::Maintenance => "maintenance",
             Self::Internal => "internal",
         }
     }

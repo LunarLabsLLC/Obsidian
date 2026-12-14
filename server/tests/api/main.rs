@@ -15,7 +15,7 @@ use obsidian_server::api::client_ip::TrustedProxies;
 use obsidian_server::config::{BreachSource, TwoStepMinimum};
 use obsidian_server::instance::InstanceSettings;
 use obsidian_server::{Config, SignupMode};
-use obsidian_sync::HttpMethod;
+use obsidian_sync::{HttpMethod, MaintenanceStatus, ServerInfo};
 
 fn forwarded(values: &[&str]) -> HeaderMap {
     let mut headers = HeaderMap::new();
@@ -165,6 +165,143 @@ async fn probes_and_errors_have_fixed_shapes() {
         .await;
     assert_eq!(not_canonical.status, StatusCode::BAD_REQUEST);
     assert_eq!(not_canonical.error(), "malformed");
+}
+
+async fn maintenance_status_is_read_only_and_shared(server: &TestServer) {
+    let path = "/v1/instance/maintenance";
+    let info = server
+        .send(Method::GET, "/v1/info", CLIENT_IP, &[], Vec::new())
+        .await;
+    assert_eq!(info.status, StatusCode::OK);
+    ServerInfo::from_cbor(&info.body).unwrap();
+
+    let reply = server
+        .send(Method::GET, path, CLIENT_IP, &[], Vec::new())
+        .await;
+    assert_eq!(reply.status, StatusCode::OK);
+    let status = MaintenanceStatus::from_cbor(&reply.body).unwrap();
+    assert!(!status.enabled);
+    assert_eq!(status.banner, "");
+
+    let banner = "Scheduled maintenance\n<em>Sync resumes soon</em>";
+    let reply = server
+        .post(
+            path,
+            CLIENT_IP,
+            &MaintenanceStatus {
+                banner: banner.to_owned(),
+                enabled: true,
+            },
+        )
+        .await;
+    assert_eq!(reply.status, StatusCode::METHOD_NOT_ALLOWED);
+
+    let replica = start(config(
+        &common::temp_dir(),
+        server.config.database_url.clone(),
+        SignupMode::Open,
+    ))
+    .await;
+    let updated = sqlx::query("UPDATE instance_maintenance SET enabled = 1, banner = $1")
+        .bind(banner)
+        .execute(&server.state.db)
+        .await
+        .unwrap();
+    assert_eq!(updated.rows_affected(), 1);
+
+    for instance in [server, &replica] {
+        let reply = instance
+            .send(Method::GET, path, CLIENT_IP, &[], Vec::new())
+            .await;
+        assert_eq!(reply.status, StatusCode::OK);
+        let status = MaintenanceStatus::from_cbor(&reply.body).unwrap();
+        assert!(status.enabled);
+        assert_eq!(status.banner, banner);
+    }
+    let after = server
+        .send(Method::GET, "/v1/info", CLIENT_IP, &[], Vec::new())
+        .await;
+    assert_eq!(after.status, StatusCode::OK);
+    assert_eq!(after.body, info.body);
+}
+
+#[tokio::test]
+async fn maintenance_status_on_sqlite() {
+    maintenance_status_is_read_only_and_shared(&sqlite_server().await).await;
+}
+
+#[tokio::test]
+async fn maintenance_status_on_postgres() {
+    let Some(url) = common::postgres_url().await else {
+        eprintln!("skipped: OBSIDIAN_TEST_POSTGRES_URL is not set");
+        return;
+    };
+    let server = start(config(&common::temp_dir(), url, SignupMode::Open)).await;
+    maintenance_status_is_read_only_and_shared(&server).await;
+}
+
+async fn maintenance_preserves_login_and_refuses_account_writes(server: &TestServer) {
+    use obsidian_account::{CredentialSetup, DeviceKind};
+    use obsidian_server::api::wire::RegisterStartRequest;
+    use serde_bytes::ByteBuf;
+
+    let account = sign_up(server, CLIENT_IP).await;
+    sqlx::query("UPDATE instance_maintenance SET enabled = 1")
+        .execute(&server.state.db)
+        .await
+        .unwrap();
+    for path in ["/healthz", "/readyz"] {
+        assert_eq!(
+            server
+                .send(Method::GET, path, CLIENT_IP, &[], Vec::new())
+                .await
+                .status,
+            StatusCode::OK,
+        );
+    }
+    let login = log_in(server, &account, CLIENT_IP).await;
+    let key = SigningKey::generate().unwrap();
+    let request = common::enrolment_request(&account, &login, &key, DeviceKind::Native);
+    let reply = server.post("/v1/auth/devices", CLIENT_IP, &request).await;
+    assert_eq!(reply.status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(reply.error(), "maintenance");
+
+    let (_, registration) = CredentialSetup::with_new_secret_key("another password").unwrap();
+    let reply = server
+        .post(
+            "/v1/auth/opaque/register/start",
+            CLIENT_IP,
+            &RegisterStartRequest {
+                account: None,
+                email: None,
+                request: ByteBuf::from(registration),
+            },
+        )
+        .await;
+    assert_eq!(reply.status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(reply.error(), "maintenance");
+
+    sqlx::query("UPDATE instance_maintenance SET enabled = 0")
+        .execute(&server.state.db)
+        .await
+        .unwrap();
+    let reply = server.post("/v1/auth/devices", CLIENT_IP, &request).await;
+    assert_eq!(reply.status, StatusCode::CREATED);
+}
+
+#[tokio::test]
+async fn maintenance_account_writes_on_sqlite() {
+    maintenance_preserves_login_and_refuses_account_writes(&sqlite_server().await).await;
+}
+
+#[tokio::test]
+async fn maintenance_account_writes_on_postgres() {
+    let Some(url) = common::postgres_url().await else {
+        eprintln!("skipped: OBSIDIAN_TEST_POSTGRES_URL is not set");
+        return;
+    };
+    let server = start(config(&common::temp_dir(), url, SignupMode::Open)).await;
+    maintenance_preserves_login_and_refuses_account_writes(&server).await;
 }
 
 async fn read_settings(server: &TestServer, header: Option<String>) -> common::Reply {

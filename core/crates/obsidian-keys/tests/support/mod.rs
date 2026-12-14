@@ -1,7 +1,9 @@
 #![allow(dead_code)]
 
 use obsidian_account::AccountId;
-use obsidian_keys::{DirectoryEntry, IdentityKeys, Pin, VerifiedIdentity};
+use obsidian_keys::{
+    DirectoryEntry, IdentityKeys, MembershipChange, MembershipLog, Pin, Role, VerifiedIdentity,
+};
 use obsidian_model::{Field, FieldKind, Item, ItemId, ItemKind, VaultId};
 
 pub struct Person {
@@ -52,4 +54,20 @@ pub fn login(title: &str) -> Item {
 
 pub fn same(left: &Item, right: &Item) -> bool {
     left.to_cbor().unwrap().as_slice() == right.to_cbor().unwrap().as_slice()
+}
+
+pub fn shared_log(owner: &Person, epoch: u64, members: &[(&Person, Role)]) -> MembershipLog {
+    let manager = (&owner.keys, &owner.verified());
+    let (mut log, _) = MembershipLog::genesis(VAULT, epoch, manager).unwrap();
+    for (member, role) in members {
+        log.issue(
+            MembershipChange::Add {
+                member: member.account,
+                role: *role,
+            },
+            manager,
+        )
+        .unwrap();
+    }
+    log
 }

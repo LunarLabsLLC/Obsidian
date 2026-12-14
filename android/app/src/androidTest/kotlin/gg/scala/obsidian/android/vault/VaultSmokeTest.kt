@@ -34,6 +34,24 @@ class VaultSmokeTest {
     }
 
     @Test
+    fun passwordGenerationUsesRustOptionsAcrossUniFfi() {
+        val lowercase = session.generate(8, false, false, false)
+        val mixed = session.generate(64, true, true, true)
+        try {
+            assertEquals(8, lowercase.size)
+            assertTrue(lowercase.all { it.toInt().toChar() in 'a'..'z' })
+            assertEquals(64, mixed.size)
+            assertTrue(mixed.any { it.toInt().toChar() in 'a'..'z' })
+            assertTrue(mixed.any { it.toInt().toChar() in 'A'..'Z' })
+            assertTrue(mixed.any { it.toInt().toChar() in '0'..'9' })
+            assertTrue(mixed.any { !it.toInt().toChar().isLetterOrDigit() })
+        } finally {
+            lowercase.fill(0)
+            mixed.fill(0)
+        }
+    }
+
+    @Test
     fun createAddLockAndUnlockOnDevice() {
         assertFalse(session.exists())
 

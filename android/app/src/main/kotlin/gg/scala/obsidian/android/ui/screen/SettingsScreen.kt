@@ -8,14 +8,18 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import gg.scala.obsidian.android.VaultUiState
+import gg.scala.obsidian.android.ui.component.Label
 import gg.scala.obsidian.android.ui.component.SectionHead
 import gg.scala.obsidian.android.ui.component.TopBar
 import gg.scala.obsidian.android.ui.theme.Space
+import gg.scala.obsidian.android.ui.theme.colors
+import gg.scala.obsidian.android.ui.theme.text
+import gg.scala.obsidian.android.vault.SensitiveClipboard
 
 @Composable
 fun SettingsScreen(
     state: VaultUiState,
-    onBack: () -> Unit,
+    onBack: (() -> Unit)?,
     onChangeDeviceUnlock: () -> Unit,
 ) = Column(modifier = Modifier.fillMaxSize()) {
     TopBar(title = "Settings", back = "All items", onBack = onBack)
@@ -31,6 +35,13 @@ fun SettingsScreen(
             checked = state.protection != null,
             onChange = { onChangeDeviceUnlock() },
             enabled = state.screenLockReady || state.protection != null,
+        )
+        SectionHead("Clipboard")
+        Label(
+            value = "While Obsidian is running, it tries to clear text copied from the app after " +
+                "${SensitiveClipboard.CLEAR_AFTER_SECONDS} seconds.",
+            style = text.bodySmall,
+            color = colors.textSecondary,
         )
     }
 }

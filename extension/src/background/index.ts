@@ -16,6 +16,7 @@ import { parseSiteUrl, siteKey } from "../shared/site/site.ts";
 import { readSecretKey, readStore } from "../shared/store.ts";
 import { chooseFillFrame, type FrameProbe } from "./frames.ts";
 import { refreshIcon, scheduleClipboardClear, startLifecycle } from "./lifecycle.ts";
+import * as passkey from "./passkey.ts";
 import * as prompts from "./prompts.ts";
 import * as settings from "./settings.ts";
 import * as vault from "./vault.ts";
@@ -55,13 +56,13 @@ function frameOf(sender: chrome.runtime.MessageSender): string {
 
 function pageFrame(
   sender: chrome.runtime.MessageSender,
-): { tabId: number; frameId: number; document: string; url: string; topUrl: string } | null {
+): { tabId: number; frameId: number; document: string; origin: string; url: string; topUrl: string } | null {
   const url = sender.url;
   const tab = sender.tab;
   if (sender.id !== chrome.runtime.id || !url || !tab?.id || tab.id < 0 || sender.frameId === undefined || !tab.url) return null;
   if (url.startsWith(extensionPage(""))) return null;
   if (!sender.origin || sender.origin === "null" || sender.origin !== new URL(url).origin) return null;
-  return { tabId: tab.id, frameId: sender.frameId, document: sender.documentId ?? "", url, topUrl: tab.url };
+  return { tabId: tab.id, frameId: sender.frameId, document: sender.documentId ?? "", origin: sender.origin, url, topUrl: tab.url };
 }
 
 function sameSite(a: string, b: string): boolean {
@@ -115,12 +116,11 @@ async function frameTarget(tabId: number, origin: string): Promise<FrameProbe | 
 async function fillFromPopup(vaultId: string, id: string): Promise<boolean> {
   const tab = await activeTab();
   if (!tab?.id || !tab.url) return false;
-  const entry = vault.find(vaultId, id, tab.url);
-  if (!entry?.fills) return false;
   const origin = new URL(tab.url).origin;
   const target = await frameTarget(tab.id, origin);
-  vault.touch(vaultId, id);
-  return sendFill(tab.id, target?.frameId ?? 0, {
+  const entry = vault.isUnlocked() ? vault.find(vaultId, id, tab.url) : undefined;
+  if (!entry?.fills) return false;
+  const filled = sendFill(tab.id, target?.frameId ?? 0, {
     kind: "fill",
     origin,
     doc: target?.doc ?? null,
@@ -128,6 +128,7 @@ async function fillFromPopup(vaultId: string, id: string): Promise<boolean> {
     password: entry.hasPassword ? vault.reveal(vaultId, id, "password") : null,
     fromMenu: false,
   });
+  return vault.recordUse(vaultId, id, filled);
 }
 
 async function popupState(): Promise<PopupState> {
@@ -191,7 +192,9 @@ async function onPopup(request: PopupRequest): Promise<unknown> {
     case "popup:unlock": {
       const result = await vault.unlock(request.password);
       if (result !== "unlocked") return { result, close: false };
-      const waiting = prompts.afterUnlock((await activeTab())?.id);
+      const tab = await activeTab();
+      if (!vault.isUnlocked()) return { result: "cancelled", close: false };
+      const waiting = prompts.afterUnlock(tab?.id);
       notice = waiting ? { notice: waiting, undo: null } : null;
       return { result, close: popupForPrompt };
     }
@@ -232,9 +235,13 @@ async function onPopup(request: PopupRequest): Promise<unknown> {
       return vault.reveal(request.vault, request.id, request.field);
     case "popup:totp":
       return vault.totp(request.vault, request.id);
-    case "popup:copied":
-      if (typeof request.vault === "string" && typeof request.id === "string") vault.touch(request.vault, request.id);
-      return scheduleClipboardClear();
+    case "popup:copied": {
+      const [seconds] = await Promise.all([
+        scheduleClipboardClear(),
+        typeof request.vault === "string" && typeof request.id === "string" ? vault.recordUse(request.vault, request.id) : undefined,
+      ]);
+      return seconds;
+    }
     case "popup:fill":
       return fillFromPopup(request.vault, request.id);
     case "popup:exact":
@@ -258,12 +265,17 @@ async function onPopup(request: PopupRequest): Promise<unknown> {
   }
 }
 
-async function onPage(request: PageRequest, frame: NonNullable<ReturnType<typeof pageFrame>>): Promise<unknown> {
+async function onPage(
+  request: PageRequest,
+  frame: NonNullable<ReturnType<typeof pageFrame>>,
+  sender: chrome.runtime.MessageSender,
+): Promise<unknown> {
   const trusted = frame.frameId === 0 || sameSite(frame.url, frame.topUrl);
   switch (request.kind) {
     case "page:hello":
       if (request.chain === true) trackFrame(frame.tabId, frame.frameId);
       if (frame.frameId === 0) prompts.arrived(frame.tabId, frame.document, frame.url);
+      passkey.documentArrived(frame.tabId, frame.frameId, frame.document || null, frame.origin);
       return { menus: trusted, prompt: frame.frameId === 0 ? prompts.forTab(frame.tabId, frame.url, frame.document) : null };
     case "page:prompt":
       return frame.frameId === 0 ? prompts.forTab(frame.tabId, frame.url, frame.document) : null;
@@ -295,6 +307,17 @@ async function onPage(request: PageRequest, frame: NonNullable<ReturnType<typeof
       if (session?.tabId === frame.tabId && session.frameId === frame.frameId) menuPorts.get(request.token)?.postMessage({ kind: "moved" });
       return null;
     }
+    case "page:passkey": {
+      if (request.operation !== "create" && request.operation !== "get") return null;
+      const started =
+        request.operation === "create"
+          ? passkey.startRegistration(sender, request.request)
+          : passkey.startAssertion(sender, request.request);
+      return started.ok ? started.result : { ok: false, error: started.error };
+    }
+    case "page:passkey-cancel":
+      passkey.cancelFrame(frame.tabId, frame.frameId, "aborted");
+      return null;
   }
 }
 
@@ -353,8 +376,7 @@ async function onFrame(request: FrameRequest, sender: chrome.runtime.MessageSend
         const entry = vault.isUnlocked() ? vault.find(vaultId, id, session.url) : undefined;
         if (!entry?.fills) return false;
         menus.delete(request.token);
-        vault.touch(vaultId, id);
-        return sendFill(tabId, session.frameId, {
+        const filled = sendFill(tabId, session.frameId, {
           kind: "fill",
           origin: new URL(session.url).origin,
           doc: null,
@@ -362,6 +384,7 @@ async function onFrame(request: FrameRequest, sender: chrome.runtime.MessageSend
           password: entry.hasPassword ? vault.reveal(vaultId, id, "password") : null,
           fromMenu: true,
         });
+        return vault.recordUse(vaultId, id, filled);
       }
       case "menu:use":
         if (!session.newPassword || typeof request.password !== "string") return false;
@@ -480,7 +503,7 @@ async function onSettingsPage(request: SettingsRequest): Promise<unknown> {
 function route(message: unknown, sender: chrome.runtime.MessageSender): Promise<unknown> | unknown {
   if (!message || typeof message !== "object" || typeof (message as { kind?: unknown }).kind !== "string") return null;
   const frame = pageFrame(sender);
-  if (frame) return onPage(message as PageRequest, frame);
+  if (frame) return onPage(message as PageRequest, frame, sender);
   if (isExtensionPage(sender, "popup.html")) return onPopup(message as PopupRequest);
   if (isExtensionPage(sender, "settings.html")) return onSettingsPage(message as SettingsRequest);
   if (isExtensionPage(sender, "inline-menu.html") || isExtensionPage(sender, "save-prompt.html"))
@@ -526,13 +549,23 @@ chrome.runtime.onConnect.addListener((port) => {
 
 chrome.tabs.onRemoved.addListener((tabId) => {
   prompts.dropTab(tabId);
+  passkey.cancelTab(tabId, "tab-closed");
   subframes.delete(tabId);
   for (const [key, session] of menus) if (session.tabId === tabId) menus.delete(key);
+});
+
+chrome.tabs.onUpdated?.addListener((tabId, changeInfo) => {
+  if (changeInfo.status === "loading" || changeInfo.url !== undefined) passkey.cancelTab(tabId, "navigation");
+});
+
+chrome.tabs.onReplaced?.addListener((_addedTabId, removedTabId) => {
+  passkey.cancelTab(removedTabId, "document-replaced");
 });
 
 vault.onLockChange((unlocked) => {
   if (!unlocked) {
     prompts.dropAll();
+    passkey.cancelOnLock();
     menus.clear();
     notice = null;
     openTarget = null;
@@ -544,4 +577,5 @@ chrome.runtime.onInstalled.addListener(async ({ reason }) => {
   if (reason === "install" && !(await vault.hasVault())) await chrome.tabs.create({ url: "setup.html" });
 });
 
+void chrome.storage.local.setAccessLevel?.({ accessLevel: "TRUSTED_CONTEXTS" }).catch(() => undefined);
 startLifecycle();

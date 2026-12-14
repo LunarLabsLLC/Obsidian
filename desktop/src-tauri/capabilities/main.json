@@ -18,6 +18,14 @@
     "allow-lock",
     "allow-touch",
     "allow-snapshot",
+    "allow-security-report",
+    "allow-breach-plan",
+    "allow-breach-check",
+    "allow-weekly-breach-check",
+    "allow-set-weekly-breach",
+    "allow-set-breach-consent",
+    "allow-dismiss-finding",
+    "allow-show-finding",
     "allow-item-detail",
     "allow-item-history",
     "allow-open-website",
@@ -39,6 +47,13 @@
     "allow-import-pick",
     "allow-import-apply",
     "allow-export-vault",
-    "allow-set-auto-lock"
+    "allow-share-create",
+    "allow-share-list",
+    "allow-share-revoke",
+    "allow-set-auto-lock",
+    "allow-ssh-agent-status",
+    "allow-set-ssh-agent",
+    "allow-ssh-agent-approve",
+    "allow-ssh-agent-deny"
   ]
 }

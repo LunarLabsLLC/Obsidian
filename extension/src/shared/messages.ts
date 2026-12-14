@@ -156,7 +156,9 @@ export type PageRequest =
   | { kind: "page:menu"; newPassword: boolean }
   | { kind: "page:submitted"; username: string; password: string; pasted: boolean }
   | { kind: "page:missed" }
-  | { kind: "menu:moved"; token: string };
+  | { kind: "menu:moved"; token: string }
+  | { kind: "page:passkey"; operation: "create" | "get"; request: unknown }
+  | { kind: "page:passkey-cancel" };
 
 export const COVERED = "covered";
 

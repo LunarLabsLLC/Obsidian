@@ -59,6 +59,7 @@ pub use store::{
     SignInIdentity, StagedVault, SyncRecord, SyncRecordState, SyncScope, SyncSigner, SyncState,
     Unlock, UnlockMethods, VaultStore, sign_in_identity_device,
 };
+pub use store::{BreachConsent, BreachScan, BreachSchedule};
 
 #[cfg(feature = "fuzzing")]
 pub mod fuzzing {

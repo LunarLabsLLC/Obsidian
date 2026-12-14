@@ -19,6 +19,80 @@ export function memoryStorage() { return new MemoryStorage(); }
 export function storedLength(storage) { return storage.bytes ? storage.bytes.length : 0; }
 export function putBytes(storage, bytes) { storage.bytes = bytes; }
 export function errorMessage(error) { return String(error && error.message); }
+export function exercisePasskey(vault, storage, password) {
+    const assert = process.getBuiltinModule('node:assert/strict');
+    const { createHash, createPublicKey, verify } = process.getBuiltinModule('node:crypto');
+    const decode = (value) => Buffer.from(value, 'base64url');
+    const hash = (value) => createHash('sha256').update(value).digest();
+    const encode = (value) => JSON.stringify(value);
+    const Vault = vault.constructor;
+    const personal = vault.personalVault();
+    const create = {
+        rpId: 'login.example.com', origin: 'https://login.example.com', challenge: 'Y3JlYXRl',
+        username: 'mara', userHandle: 'aGFuZGxl', algorithms: [-7],
+    };
+    const register = (changes = {}) => JSON.parse(vault.registerPasskey(personal, encode({ ...create, ...changes })));
+    assert.throws(() => register({ origin: 'https://other.example.com' }), /this origin cannot use/);
+    assert.throws(() => register({ challenge: '' }), /request is invalid/);
+    assert.throws(() => register({ challenge: '+' }), /request is invalid/);
+    assert.throws(() => register({ verificationRequired: true }), /requires user verification/);
+    assert.deepEqual(JSON.parse(vault.items(personal)), []);
+
+    const registration = register();
+    assert.deepEqual(Object.keys(registration).sort(), [
+        'attestationObject', 'authenticatorData', 'clientDataJSON', 'credentialId', 'itemId', 'publicKeyDer',
+    ]);
+    assert.deepEqual(JSON.parse(registration.clientDataJSON), {
+        type: 'webauthn.create', challenge: create.challenge, origin: create.origin, crossOrigin: false,
+    });
+    assert.throws(() => register({ exclude: [registration.credentialId] }), /already exists/);
+
+    const other = register({ username: 'other', userHandle: 'b3RoZXI' });
+    const get = {
+        rpId: create.rpId, origin: create.origin, challenge: 'Z2V0', credentialId: registration.credentialId,
+    };
+    const request = (changes = {}, id = registration.itemId, target = personal) =>
+        JSON.parse(vault.assertPasskey(target, id, encode({ ...get, ...changes })));
+    vault.lock();
+    assert.throws(() => request());
+    assert.throws(() => register());
+    assert.throws(() => Vault.unlock(storage, 'wrong password'));
+    vault = Vault.unlock(storage, password);
+
+    const assertion = request();
+    assert.deepEqual(Object.keys(assertion).sort(), [
+        'authenticatorData', 'clientDataJSON', 'credentialId', 'signature', 'userHandle',
+    ]);
+    assert.equal(assertion.credentialId, registration.credentialId);
+    assert.equal(assertion.userHandle, create.userHandle);
+    assert.deepEqual(JSON.parse(assertion.clientDataJSON), {
+        type: 'webauthn.get', challenge: get.challenge, origin: get.origin, crossOrigin: false,
+    });
+    const authData = decode(assertion.authenticatorData);
+    assert.deepEqual(authData.subarray(0, 32), hash(get.rpId));
+    assert.equal(authData[32] & 5, 1);
+    const publicKey = createPublicKey({ key: decode(registration.publicKeyDer), format: 'der', type: 'spki' });
+    const signature = decode(assertion.signature);
+    const verifyClientData = (clientData) =>
+        verify('sha256', Buffer.concat([authData, hash(clientData)]), publicKey, signature);
+    assert(verifyClientData(assertion.clientDataJSON));
+    const tampered = { ...JSON.parse(assertion.clientDataJSON), challenge: create.challenge };
+    assert(!verifyClientData(encode(tampered)));
+
+    assert.throws(() => request({ rpId: 'other.example.com', origin: 'https://other.example.com' }), /does not match/);
+    assert.throws(() => request({ credentialId: other.credentialId }), /does not match/);
+    assert.throws(() => request({}, other.itemId), /does not match/);
+    assert.throws(() => request({ credentialId: undefined }), /request is invalid/);
+    assert.throws(() => request({ challenge: '' }), /request is invalid/);
+    assert.throws(() => request({ verificationRequired: true }), /requires user verification/);
+    assert.throws(() => request({}, '00'.repeat(16)));
+    assert.throws(() => request({}, registration.itemId, '00'.repeat(16)));
+    assert(!JSON.parse(vault.item(personal, registration.itemId)).fields.some((field) => field.name === 'private-key'));
+    assert.throws(() => vault.reveal(personal, registration.itemId, 'private-key'));
+    vault.trashItem(personal, registration.itemId);
+    assert.throws(() => request());
+    vault.lock();
+}
 ")]
 extern "C" {
     #[wasm_bindgen(js_name = memoryStorage)]
@@ -32,6 +106,9 @@ extern "C" {
 
     #[wasm_bindgen(js_name = errorMessage)]
     fn error_message(error: JsValue) -> String;
+
+    #[wasm_bindgen(js_name = exercisePasskey)]
+    fn exercise_passkey(vault: JsValue, storage: &Storage, password: &str);
 }
 
 fn login() -> String {
@@ -62,6 +139,60 @@ fn weak_login(title: &str, password: &str) -> String {
         ],
     })
     .to_string()
+}
+
+#[wasm_bindgen_test]
+fn trusted_passkey_ceremonies_cross_the_wasm_boundary() {
+    let storage = memory_storage();
+    assert!(create_vault(&storage, PASSWORD, "constrained").is_ok());
+    let vault = Vault::unlock(storage.clone(), PASSWORD).ok().unwrap();
+    exercise_passkey(vault.into(), &storage, PASSWORD);
+}
+
+#[wasm_bindgen_test]
+fn passkey_signing_material_is_omitted_from_item_bindings() {
+    let storage = memory_storage();
+    assert!(create_vault(&storage, PASSWORD, "constrained").is_ok());
+    let mut vault = Vault::unlock(storage, PASSWORD).ok().unwrap();
+    let personal = vault.personal_vault();
+    let passkey = serde_json::json!({
+        "type": "passkey",
+        "title": "Example",
+        "fields": [
+            {"name": "private-key", "type": "text", "value": "fixture signing material"},
+            {"name": "username", "type": "text", "value": "mara"},
+        ],
+    });
+    let item = vault
+        .add_item(&personal, &passkey.to_string())
+        .ok()
+        .unwrap();
+    let detail = parse(vault.item(&personal, &item));
+    assert_eq!(detail["fields"].as_array().unwrap().len(), 1);
+    assert_eq!(detail["fields"][0]["name"], "username");
+    assert!(vault.reveal(&personal, &item, "private-key").is_err());
+
+    let ssh_key = serde_json::json!({
+        "type": "ssh-key",
+        "title": "Build Host",
+        "fields": [
+            {"name": "private-key", "type": "hidden", "value": "fixture ssh key"},
+        ],
+    });
+    let ssh_item = vault
+        .add_item(&personal, &ssh_key.to_string())
+        .ok()
+        .unwrap();
+    let ssh_detail = parse(vault.item(&personal, &ssh_item));
+    assert_eq!(ssh_detail["fields"].as_array().unwrap().len(), 1);
+    assert_eq!(ssh_detail["fields"][0]["name"], "private-key");
+    assert_eq!(
+        vault
+            .reveal(&personal, &ssh_item, "private-key")
+            .ok()
+            .unwrap(),
+        "fixture ssh key"
+    );
 }
 
 #[wasm_bindgen_test]

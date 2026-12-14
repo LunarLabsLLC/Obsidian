@@ -5,7 +5,9 @@ use obsidian_sync::auth::normalize_email;
 use obsidian_sync::session::{
     HttpRequest, HttpResponse, Session as SyncSession, SessionError, Transport, stamp,
 };
-use obsidian_sync::{Client, RegistryResponse, RequestProof, ServerInfo, SignIn, SignInSetup};
+use obsidian_sync::{
+    Client, RegistryResponse, RequestProof, ServerInfo, SignIn, SignInSetup, SyncErrorCode,
+};
 use obsidian_vault::{AccountCredential, Protection, SyncState, Unlock, VaultStore};
 use serde::Serialize;
 
@@ -53,7 +55,7 @@ fn now_ms() -> u64 {
         .map_or(0, |elapsed| elapsed.as_millis() as u64)
 }
 
-fn expect_ok(response: HttpResponse) -> AppResult<Vec<u8>> {
+pub(crate) fn expect_ok(response: HttpResponse) -> AppResult<Vec<u8>> {
     if (200..300).contains(&response.status) {
         Ok(response.body)
     } else {
@@ -176,20 +178,59 @@ pub fn signup(
 }
 
 #[derive(Serialize)]
+#[serde(tag = "state", rename_all = "kebab-case")]
+enum SyncPresentation {
+    Synced,
+    Maintenance { banner: Option<String> },
+}
+
+#[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Synced {
     pub server: String,
     pub items: usize,
+    #[serde(flatten)]
+    presentation: SyncPresentation,
+}
+
+fn sync_linked(
+    session: &mut SyncSession<impl Transport>,
+    client: &mut Client,
+    store: &mut VaultStore,
+) -> Result<SyncPresentation, SessionError> {
+    let status = session.maintenance_status(client);
+    session.pull(client, store)?;
+    let status = status?;
+    if status.enabled {
+        return Ok(SyncPresentation::Maintenance {
+            banner: Some(status.banner).filter(|banner| !banner.trim().is_empty()),
+        });
+    }
+    match session.push(client, store) {
+        Ok(()) => Ok(SyncPresentation::Synced),
+        Err(SessionError::Refused {
+            status: 503,
+            code: Some(SyncErrorCode::Maintenance),
+        }) => {
+            session.pull(client, store)?;
+            let banner = session
+                .maintenance_status(client)
+                .ok()
+                .filter(|status| status.enabled && !status.banner.trim().is_empty())
+                .map(|status| status.banner);
+            Ok(SyncPresentation::Maintenance { banner })
+        }
+        Err(error) => Err(error),
+    }
 }
 
 pub fn sync(store: &mut VaultStore, live: Live<'_>) -> AppResult<Synced> {
     let (mut client, http) = linked(store)?;
-    SyncSession::new(LiveTransport::new(&http, live))
-        .sync(&mut client, store)
-        .map_err(|error| match error {
-            obsidian_sync::session::SessionError::Unreachable => {
-                AppError::Unreachable(http.server.clone())
-            }
+    let mut session = SyncSession::new(LiveTransport::new(&http, live));
+    let presentation =
+        sync_linked(&mut session, &mut client, store).map_err(|error| match error {
+            SessionError::Unreachable => AppError::Unreachable(http.server.clone()),
+            SessionError::Refused { status: 503, .. } => AppError::SyncUnavailable,
             other => sync_error(other),
         })?;
     let items = store
@@ -200,6 +241,7 @@ pub fn sync(store: &mut VaultStore, live: Live<'_>) -> AppResult<Synced> {
     Ok(Synced {
         server: http.server,
         items,
+        presentation,
     })
 }
 
@@ -409,6 +451,106 @@ pub mod tests {
             url,
             _scratch: scratch,
         })
+    }
+
+    struct MaintenanceFixture<'a> {
+        http: &'a obsidian_cli::net::http::Http,
+        statuses: std::collections::VecDeque<(u16, Vec<u8>)>,
+        refused_write: Option<Vec<u8>>,
+        pulls: usize,
+        writes: usize,
+    }
+
+    impl Transport for MaintenanceFixture<'_> {
+        fn send(&mut self, request: HttpRequest) -> Result<HttpResponse, SessionError> {
+            use obsidian_sync::HttpMethod;
+
+            if request.url.ends_with("/instance/maintenance") {
+                let (status, body) = self.statuses.pop_front().unwrap();
+                return Ok(HttpResponse { status, body });
+            }
+            if request.url.ends_with("/heads") {
+                self.pulls += 1;
+            }
+            if request.method == HttpMethod::Post && request.url.ends_with("/commits") {
+                self.writes += 1;
+                if let Some(body) = self.refused_write.take() {
+                    return Ok(HttpResponse { status: 503, body });
+                }
+            }
+            self.http.send(request)
+        }
+    }
+
+    #[test]
+    fn maintenance_keeps_local_changes_and_checks_the_status_again_after_a_refused_write() {
+        use super::{SyncPresentation, linked, sync_linked, unsynced};
+        use obsidian_sync::session::Session as SyncSession;
+        use obsidian_sync::{MaintenanceStatus, SyncErrorBody, SyncErrorCode, cbor::encode};
+
+        let Some(server) = server() else {
+            return;
+        };
+        let device = Scratch::new("maintenance");
+        let session = &device.session;
+        session
+            .create_account(PASSWORD, Some(&server.url), None)
+            .unwrap();
+        session.confirm_kit(false).unwrap();
+        add_login(session, "Local during maintenance");
+
+        let banner = |enabled, banner: &str| {
+            (
+                200,
+                encode(&MaintenanceStatus {
+                    enabled,
+                    banner: banner.to_owned(),
+                }),
+            )
+        };
+        let maintenance = SyncErrorBody {
+            error: SyncErrorCode::Maintenance,
+            head: None,
+            retry_after: None,
+        }
+        .to_cbor()
+        .unwrap();
+
+        session.with(|open| {
+            let store = &mut open.store;
+            let (mut client, http) = linked(store)?;
+            let mut wire = SyncSession::new(MaintenanceFixture {
+                http: &http,
+                statuses: [banner(true, "Operator notice")].into(),
+                refused_write: None,
+                pulls: 0,
+                writes: 0,
+            });
+            let active = sync_linked(&mut wire, &mut client, store).unwrap();
+            assert!(matches!(active, SyncPresentation::Maintenance { banner: Some(text) } if text == "Operator notice"));
+            assert_eq!((wire.transport.pulls, wire.transport.writes), (1, 0));
+            assert!(unsynced(store)? > 0);
+
+            wire.transport.statuses = [banner(false, "Stale"), (503, b"unavailable".to_vec())].into();
+            wire.transport.refused_write = Some(maintenance);
+            let race = sync_linked(&mut wire, &mut client, store).unwrap();
+            assert!(matches!(race, SyncPresentation::Maintenance { banner: None }));
+            assert_eq!((wire.transport.pulls, wire.transport.writes), (3, 1));
+            assert!(unsynced(store)? > 0);
+
+            wire.transport.statuses = [banner(false, "")].into();
+            wire.transport.refused_write = Some(b"unavailable".to_vec());
+            assert!(matches!(
+                sync_linked(&mut wire, &mut client, store),
+                Err(SessionError::Refused { status: 503, code: None })
+            ));
+            assert!(unsynced(store)? > 0);
+
+            wire.transport.statuses = [banner(false, "")].into();
+            assert!(matches!(sync_linked(&mut wire, &mut client, store).unwrap(), SyncPresentation::Synced));
+            assert_eq!(unsynced(store)?, 0);
+            Ok(())
+        }).unwrap();
     }
 
     struct Stalled {

@@ -1,10 +1,12 @@
 mod account;
 mod attachment;
 pub mod cache;
+mod emergency;
 mod epoch;
 pub mod error;
 mod link;
 mod mailbox;
+mod org;
 pub mod proof;
 pub(crate) mod receipt;
 mod recovery;
@@ -21,17 +23,38 @@ use crate::AppState;
 use crate::auth::proof::require_account_proof;
 
 pub fn routes(state: &AppState) -> Router<AppState> {
+    let signed_writes = Router::new()
+        .route("/v1/registry", post(registry::append))
+        .route("/v1/mailboxes", post(mailbox::create))
+        .route("/v1/mailboxes/{id}", delete(mailbox::delete))
+        .route("/v1/links/{id}", delete(link::revoke))
+        .route("/v1/orgs", post(org::create))
+        .route("/v1/orgs/{id}/policy/server", put(org::update_policy))
+        .route("/v1/emergency/grants", post(emergency::create))
+        .route(
+            "/v1/emergency/grants/{id}/request",
+            post(emergency::request),
+        )
+        .route("/v1/emergency/grants/{id}/deny", post(emergency::deny))
+        .route("/v1/emergency/grants/{id}/revoke", post(emergency::revoke))
+        .route(
+            "/v1/sign-in",
+            post(crate::auth::opaque::store_sign_in_identity),
+        )
+        .route("/v1/account/email", put(crate::account::set_email))
+        .route_layer(from_fn_with_state(
+            state.clone(),
+            crate::instance::writable_sync,
+        ));
     let signed = Router::new()
         .route("/v1/heads", get(vault::heads))
-        .route("/v1/registry", get(registry::read).post(registry::append))
+        .route("/v1/registry", get(registry::read))
         .route(
             "/v1/vaults/{vault}/commits",
             get(vault::read).post(vault::write),
         )
         .route("/v1/vaults/{vault}/snapshot", get(vault::snapshot))
         .route("/v1/epochs/{epoch}", get(epoch::read))
-        .route("/v1/mailboxes", post(mailbox::create))
-        .route("/v1/mailboxes/{id}", delete(mailbox::delete))
         .route("/v1/pairing/reveals/{id}", get(mailbox::read_reveal))
         .route(
             "/v1/attachments",
@@ -46,14 +69,12 @@ pub fn routes(state: &AppState) -> Router<AppState> {
             get(attachment::download).post(attachment::upload),
         )
         .route("/v1/links", get(link::list).post(link::create))
-        .route("/v1/links/{id}", delete(link::revoke))
+        .route("/v1/orgs/{id}/members", get(org::roster))
+        .route("/v1/orgs/{id}/policy/server", get(org::policy))
+        .route("/v1/emergency/grants/{id}/release", get(emergency::release))
         .route("/v1/recovery/claims", get(recovery::list))
         .route("/v1/recovery/claims/{id}", delete(recovery::cancel))
-        .route(
-            "/v1/sign-in",
-            post(crate::auth::opaque::store_sign_in_identity),
-        )
-        .route("/v1/account/email", put(crate::account::set_email))
+        .merge(signed_writes)
         .route_layer(from_fn_with_state(state.clone(), proof::require_sync_proof))
         .layer(DefaultBodyLimit::max(MAX_COMMIT_REQUEST_LEN));
     let rotation = Router::new()
@@ -65,6 +86,10 @@ pub fn routes(state: &AppState) -> Router<AppState> {
         .layer(DefaultBodyLimit::max(MAX_EPOCH_REQUEST_LEN));
     let enrolled = Router::new()
         .route("/v1/accounts", post(account::create))
+        .route_layer(from_fn_with_state(
+            state.clone(),
+            crate::instance::writable_sync,
+        ))
         .route_layer(from_fn_with_state(state.clone(), require_account_proof))
         .layer(DefaultBodyLimit::max(MAX_COMMIT_REQUEST_LEN));
     Router::new()

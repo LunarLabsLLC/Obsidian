@@ -1,12 +1,12 @@
-import { type BreachPlan, serverHost } from '../api';
+import { type BreachPlan, type BreachProgress, type BreachRunStatus, serverHost } from '../api';
 import { openDialog } from '../kit/overlay';
 import { Icon, Status } from '../kit/visual';
 import { plural } from './model';
 
-export type Answer = 'pending' | 'on' | 'off';
+type Answer = BreachPlan['consent'];
 
 export type Run =
-  | { state: 'running' }
+  | { state: 'running'; progress: BreachProgress | null }
   | { state: 'done' | 'failed'; answered: number; lookups: number }
   | { state: 'blocked'; here?: boolean }
   | null;
@@ -115,18 +115,25 @@ export function FirstRunNotice({
   const mirror = mirrorName(plan);
   const list =
     mirror && server
-      ? `a list of leaked passwords at ${mirror}, chosen by the admin of ${server}`
+      ? `a list of leaked passwords at ${plan.source}, chosen by the admin of ${server}`
       : mirror
-        ? `a list of leaked passwords at ${mirror}`
+        ? `a list of leaked passwords at ${plan.source}`
         : 'the Have I Been Pwned list of leaked passwords';
   return (
     <div className="banner status--info sc__hold" role="status">
       <Icon name="finding.breached" />
       <div className="stack stack--8">
         <span>
-          <strong>The breach check has not run yet.</strong> It compares your passwords with {list}. Only the first 5
-          characters of each password's SHA-1 hash leave this device, in {plural(plan.lookups, 'lookup')}. Nothing about
-          your passwords is sent until you choose here.
+          <strong>
+            {plan.consent === 'paused'
+              ? 'The breach source changed.'
+              : plan.consent === 'off'
+                ? 'The breach check is off.'
+                : 'The breach check has not run yet.'}
+          </strong>{' '}
+          It compares your passwords with {list}. Only the first 5 characters of each password's SHA-1 hash leave this
+          device, in {plural(plan.lookups, 'lookup')}. Nothing about your passwords is sent until you choose here.
+          Weekly checks are a separate choice.
         </span>
         <span className="cluster cluster--wrap">
           <button type="button" className="btn btn--primary" disabled={busy} onClick={onStart}>
@@ -154,7 +161,9 @@ export function BreachNote({
   busy,
   onRun,
   onTurnOff,
-  onTurnOn
+  onTurnOn,
+  lastBreach,
+  onWeekly
 }: {
   plan: BreachPlan | null;
   server: string | null;
@@ -166,15 +175,19 @@ export function BreachNote({
   onRun: () => void;
   onTurnOff: () => void;
   onTurnOn: () => void;
+  lastBreach: BreachRunStatus | null;
+  onWeekly: (enabled: boolean) => void;
 }) {
+  const finished = lastBreach?.lastFinished == null ? null : new Date(lastBreach.lastFinished * 1000);
   const service = sourceName(plan);
   const mirror = mirrorName(plan);
   const off = serverOff(plan);
   const here = refusedHere(plan, run, answer);
-  const on = (answer === 'on' || Boolean(plan?.unknown) || here) && !off;
+  const on = (answer === 'on' || (answer !== 'off' && Boolean(plan?.unknown)) || here) && !off;
+  const canSchedule = answer === 'on' && Boolean(plan?.source) && !off && !plan?.unknown && !here;
   const running = on && run?.state === 'running';
   const failed = on && run?.state === 'failed';
-  const blocked = (on && run?.state === 'blocked') || Boolean(plan?.unknown) || here;
+  const blocked = (on && run?.state === 'blocked') || (answer !== 'off' && Boolean(plan?.unknown)) || here;
   const where = mirror && server ? `${mirror}, set by the admin of ${server}` : service;
   const badge = !on
     ? { kind: 'neutral' as const, label: 'Breach check off' }
@@ -190,7 +203,7 @@ export function BreachNote({
     : !on
       ? 'No part of any password leaves this device, and Obsidian cannot tell you whether one of yours has leaked.'
       : running
-        ? `${service} is answering ${plural(plan?.lookups ?? 0, 'lookup')}. You can keep working. The check stops if Obsidian locks.`
+        ? `Checking with ${service}. ${run.progress ? `${run.progress.answered} of ${plural(run.progress.lookups, 'lookup')} answered. ` : ''}You can keep working. The check stops if Obsidian locks.`
         : here
           ? mirror
             ? `${mirror}, set by the admin of ${server ?? 'your server'}, leads to this device, so Obsidian did not connect to it. No part of any password was sent this time. Ask the admin to change that setting, then try again.`
@@ -198,7 +211,7 @@ export function BreachNote({
           : blocked
             ? `Obsidian could not read the breach setting of ${server ?? 'your server'}, so it cannot tell which list to use. Nothing about your passwords has been sent.`
             : run?.state === 'failed' && run.answered === 0
-              ? `${service} did not answer. None of your passwords was checked${kept ? ' in this run' : ''}.`
+              ? `${service} did not answer. 0 of ${plural(run.lookups, 'lookup')} answered. None of your passwords was checked${kept ? ' in this run' : ''}.`
               : run?.state === 'failed'
                 ? `${service} stopped answering after ${run.answered} of ${plural(run.lookups, 'lookup')}. ${
                     run.lookups - run.answered === 1
@@ -214,7 +227,45 @@ export function BreachNote({
     <div className="sc__note">
       <Status kind={badge.kind} label={badge.label} />
       <span className="c-secondary">{text}</span>
-      <span className="cluster">
+      {(finished || (lastBreach?.incomplete && !failed && !running) || canSchedule) && (
+        <div className="sc__schedule stack stack--8">
+          {finished && (
+            <span className="c-secondary">
+              Last finished with {service}{' '}
+              <time dateTime={finished.toISOString()}>
+                {finished.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })}
+              </time>
+            </span>
+          )}
+          {lastBreach?.incomplete && !failed && !running && (
+            <span className="c-secondary">The most recent breach check did not finish.</span>
+          )}
+          {canSchedule && plan && (
+            <>
+              <span id="sc-weekly-disclosure" className="c-secondary">
+                On this device, while Obsidian is unlocked, weekly checks send the first 5 characters of each password’s
+                SHA-1 hash to {where}. The service can see your network address, lookup times and the number of lookups.
+                It can recognize the same set of lookups across checks. The first automatic check is due seven days
+                after you turn this on.
+              </span>
+              <div className="cluster t-body-sm">
+                <label htmlFor="sc-weekly">Check weekly</label>
+                <input
+                  id="sc-weekly"
+                  className="switch"
+                  type="checkbox"
+                  role="switch"
+                  aria-describedby="sc-weekly-disclosure"
+                  checked={plan.weekly}
+                  disabled={busy || running}
+                  onChange={event => onWeekly(event.currentTarget.checked)}
+                />
+              </div>
+            </>
+          )}
+        </div>
+      )}
+      <span className="cluster cluster--wrap">
         <button type="button" className="btn" onClick={() => explainBreach(plan, server)}>
           How it works
         </button>
