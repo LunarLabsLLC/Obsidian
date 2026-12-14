@@ -3,8 +3,8 @@ set -euo pipefail
 
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq
-apt-get install -y -qq --no-install-recommends docker-cli docker-buildx
-.shipyard/bin/install.sh trivy
+apt-get install -y -qq --no-install-recommends docker-cli docker-buildx jq
+.shipyard/bin/install.sh trivy syft
 
 decision=$(.shipyard/bin/changed.sh shipyard)
 if [ "$decision" = run ]; then
@@ -36,3 +36,6 @@ deploy/docker/tests/client-addresses.sh "$tag" "$CI_ID" "${label_args[@]}"
 CARGO_PROFILE_DEV_DEBUG=0 cargo build --locked -p obsidian-cli
 deploy/docker/tests/backup-restore.sh target/debug/obsidian "$tag" "$CI_ID" "${label_args[@]}"
 trivy image --config trivy.yaml "$tag"
+syft scan "docker:$tag" -o cyclonedx-json=image-sbom.cdx.json -o spdx-json=image-sbom.spdx.json
+jq -e 'any(.components[]?; (.purl // "" | startswith("pkg:deb/")))' image-sbom.cdx.json >/dev/null
+jq -e 'any(.packages[]?.externalRefs[]?; .referenceType == "purl" and (.referenceLocator // "" | startswith("pkg:deb/")))' image-sbom.spdx.json >/dev/null

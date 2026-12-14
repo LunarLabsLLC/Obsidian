@@ -107,6 +107,7 @@ jobs:
     env:
       CONTAINER_CACHES: "trivy:/root/.cache/trivy"
       CONTAINER_DOCKER: "1"
+      CONTAINER_OUTPUTS: "image-sbom.cdx.json image-sbom.spdx.json"
       CONTAINER_TIMEOUT: "30m"
       CONTAINER_WEIGHT: "256"
     steps:
@@ -115,6 +116,14 @@ jobs:
           fetch-depth: 0
       - name: server image, read-only health check and trivy image scan
         run: .shipyard/bin/container.sh image RUST_IMAGE .shipyard/jobs/image.sh
+      - uses: shipyard/upload-artifact@v1
+        with:
+          name: image-sbom-cyclonedx
+          path: image-sbom.cdx.json
+      - uses: shipyard/upload-artifact@v1
+        with:
+          name: image-sbom-spdx
+          path: image-sbom.spdx.json
 
   desktop:
     timeout_minutes: 50
