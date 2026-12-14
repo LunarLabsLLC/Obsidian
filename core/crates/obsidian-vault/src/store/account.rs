@@ -4,6 +4,7 @@ use obsidian_crypto::{
     KEY_LEN, NONCE_LEN, Nonce, PUBLIC_KEY_LEN, Purpose, SEALING_PUBLIC_KEY_LEN, SealingKey,
     SealingPublicKey, SigningKey, Suite, SymmetricKey, VerifyingKey,
 };
+use obsidian_keys::IdentityKeys;
 use serde::{Deserialize, Serialize};
 use serde_bytes::{ByteArray, ByteBuf};
 use zeroize::Zeroizing;
@@ -243,6 +244,13 @@ impl Keyring {
         let uek = SealingKey::from_seed(&SymmetricKey::from_bytes(*self.uek))?.public_key();
         let ask = SigningKey::from_seed(SymmetricKey::from_bytes(*self.ask)).verifying_key();
         Ok((uek, ask))
+    }
+
+    pub(crate) fn identity_keys(&self) -> Result<IdentityKeys, VaultError> {
+        Ok(IdentityKeys::from_seeds(
+            &SymmetricKey::from_bytes(*self.uek),
+            SymmetricKey::from_bytes(*self.ask),
+        )?)
     }
 
     pub(crate) fn backup_auth(&self) -> Option<Zeroizing<[u8; KEY_LEN]>> {

@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use obsidian_crypto::{VerifyingKey, sha256};
+use obsidian_crypto::{SealingPublicKey, VerifyingKey, sha256};
 
 use crate::commit::{Commit, CommitHeader, Leaf, record_set_digest, verify_signer};
 use crate::registry::{Entry, EntryKind, Hash, Registry, Signer, Via};
@@ -247,6 +247,10 @@ impl RelayRegistry {
 
     pub fn receipt_key(&self) -> Option<VerifyingKey> {
         self.registry.receipt_key()
+    }
+
+    pub fn account_keys(&self) -> Option<(SealingPublicKey, VerifyingKey)> {
+        self.registry.account_keys()
     }
 
     pub fn vaults(&self) -> impl Iterator<Item = VaultId> + '_ {
