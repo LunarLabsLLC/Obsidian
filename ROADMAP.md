@@ -1,8 +1,20 @@
 # Obsidian roadmap
 
-Status on 2026-12-02: **Phase 1, core.** The core crates, an `obsidian-server` and the `obsidian` CLI exist with tests; an internal review of the core is done and its findings are fixed. Nothing is externally audited, released or production ready. Spikes S4, S5, S6, S7 and S9 have results; S1, S2, S3 and S8 need Apple, Android and Windows hardware. Feature readiness lives in `docs/status.md` (local).
+Status on 2026-12-13: **Core and product development are in progress.** Main includes the encrypted vault, self-hosted server, CLI, desktop and mobile apps, and browser extension. Some later-phase work has landed while platform acceptance and release gates remain open. No GitHub release or external audit has been published. Feature readiness lives in `docs/status.md` (local).
 
 Phases match the PRD. A phase ends only when every exit criterion is met and recorded; dates are not promised.
+
+## Current milestones
+
+Work items are tracked in the Obsidian project in Scala Suite Plane ([#536](https://github.com/ScalaStudios/Obsidian/pull/536)). GitHub hosts source, pull requests, reviews and CI; the issue links below are kept for history.
+
+| Area | Verified progress | Remaining gates |
+| --- | --- | --- |
+| Desktop and Linux packaging | The desktop unlock fix landed ([#525](https://github.com/ScalaStudios/Obsidian/pull/525)); it passed a real Flatpak test for local and account vaults, including tray Lock and Quit, and the patched Arch package built, co-installed with the note-taking app, and opened under Weston. AppImage icon aliases ([#538](https://github.com/ScalaStudios/Obsidian/pull/538)) and restored WebKit sandbox paths ([#540](https://github.com/ScalaStudios/Obsidian/pull/540)) landed; with the WebKit sandbox explicitly enabled, the web process ran in separate namespaces with seccomp. | Make WebKit isolation the AppImage default, exercise GNOME and KDE focus, and finish Windows Hello and native CI. [#33](https://github.com/ScalaStudios/Obsidian/issues/33) · [#81](https://github.com/ScalaStudios/Obsidian/issues/81) |
+| Sync and sharing | CLI share links ([#506](https://github.com/ScalaStudios/Obsidian/pull/506)) and desktop share links with a browser recipient viewer ([#527](https://github.com/ScalaStudios/Obsidian/pull/527)) landed; the viewer passed real relay tests in Chromium and Firefox, including a 50 MiB Firefox attachment download. Interrupted QR device approval now resumes ([#533](https://github.com/ScalaStudios/Obsidian/pull/533)). Maintenance pulls and resumed uploads passed against SQLite and PostgreSQL on their branch. | Land the authenticated maintenance control ([#534](https://github.com/ScalaStudios/Obsidian/pull/534), open) and complete signed shared-vault membership. [#42](https://github.com/ScalaStudios/Obsidian/issues/42) · [#67](https://github.com/ScalaStudios/Obsidian/issues/67) · [#73](https://github.com/ScalaStudios/Obsidian/issues/73) |
+| Extension and mobile | Android compact navigation and password generation landed ([#537](https://github.com/ScalaStudios/Obsidian/pull/537)) after a 42-test API 36 phone run. Encrypted extension state passed focused Chromium and Firefox checks on its branch. | Land encrypted extension state ([#530](https://github.com/ScalaStudios/Obsidian/pull/530), open). Complete hands-on TalkBack, hardware keyboard and predictive Back checks, physical-device runs, Safari delivery, and browser passkey conformance. [#36](https://github.com/ScalaStudios/Obsidian/issues/36) · [#115](https://github.com/ScalaStudios/Obsidian/issues/115) · [#462](https://github.com/ScalaStudios/Obsidian/issues/462) |
+| Security Center and OTP | Desktop reported a synthetic password through its native Security Center window. One-time code setup QR codes landed ([#529](https://github.com/ScalaStudios/Obsidian/pull/529)). Consent and scheduling have native regression coverage on their branch. | Land consented, scheduled breach checks ([#526](https://github.com/ScalaStudios/Obsidian/pull/526), open) and verify QR scanning from a physical phone. Halo SSO and account-bound logout remain open. [#52](https://github.com/ScalaStudios/Obsidian/issues/52) · [#54](https://github.com/ScalaStudios/Obsidian/issues/54) · [#55](https://github.com/ScalaStudios/Obsidian/issues/55) |
+| Release and audit | The release workflow now requires reproducible Linux payloads and a Cosign bundle per file ([#542](https://github.com/ScalaStudios/Obsidian/pull/542)); two independent Boat builds produced matching CLI and server binaries and archive, and the instance audit ledger can be exported and verified ([#531](https://github.com/ScalaStudios/Obsidian/pull/531)). | Exercise hosted OIDC signing, artifact transfer and publication under branch protection, publish signed SBOMs, and complete the external audit. [#56](https://github.com/ScalaStudios/Obsidian/issues/56) · [#57](https://github.com/ScalaStudios/Obsidian/issues/57) · [#285](https://github.com/ScalaStudios/Obsidian/issues/285) |
 
 ## Platform feasibility spikes (before the architecture is locked)
 
@@ -98,8 +110,8 @@ They are scoped and started in Phase 0 and finish in Phase 1. Their results gate
 
 Decided on 2026-12-02: design direction (Mirror), ADR 0001 stack (Tauri on Windows and Linux, SwiftUI on Apple, Compose on Android, React web), ADR 0002 account mode (password + Secret Key with OPAQUE), org recovery and emergency access (#61), ADR 0003 new Rust server, ADR 0004 icons (Iconsax Free everywhere, vendored as code with a notice; Iconsax Pro only in native Apple and Android builds after written confirmation, #59), ADR 0007 monorepo.
 
-Still open:
+Subsequent decisions:
 
-1. ADR 0003: whether Scala Studios hosts an instance (#60).
-2. Name clearance for "Obsidian" (#63).
-3. License: deferred by owner (#62).
+- Obsidian remains self-hosted first. Scala Studios has no public managed instance planned. [#60](https://github.com/ScalaStudios/Obsidian/issues/60)
+- Keep the name Obsidian. Scala Studios does not claim a trademark on the name. [#63](https://github.com/ScalaStudios/Obsidian/issues/63)
+- The repository is licensed under GPL-3.0. [#62](https://github.com/ScalaStudios/Obsidian/issues/62) · [License](LICENSE)
