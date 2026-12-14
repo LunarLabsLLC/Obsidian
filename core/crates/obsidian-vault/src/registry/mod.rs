@@ -95,6 +95,7 @@ pub(crate) enum EntryKind {
         key: VerifyingKey,
         encryption: Option<SealingPublicKey>,
         via: Via,
+        browser: bool,
     },
     RevokeDevice {
         device: DeviceId,
@@ -173,6 +174,7 @@ impl EntryKind {
                 key,
                 encryption,
                 via,
+                browser,
             } => {
                 wire.device = Some(ByteArray::new(device.0));
                 wire.dsk_pub = Some(ByteArray::new(key.to_bytes()));
@@ -180,6 +182,7 @@ impl EntryKind {
                     .as_ref()
                     .map(|key| ByteArray::new(key.to_bytes()));
                 wire.via = Some(via.name().to_owned());
+                wire.browser = browser.then_some(true);
             }
             Self::RevokeDevice { device, last } => {
                 wire.device = Some(ByteArray::new(device.0));
@@ -266,6 +269,7 @@ impl EntryKind {
                 encryption: encryption()?,
                 via: Via::from_name(wire.via.as_deref().ok_or(VaultError::Malformed)?)
                     .ok_or(VaultError::InvalidField)?,
+                browser: wire.browser == Some(true),
             },
             "revoke-device" => Self::RevokeDevice {
                 device: DeviceId(id(&wire.device)?),
@@ -456,6 +460,7 @@ struct DeviceRecord {
     key: VerifyingKey,
     encryption: Option<SealingPublicKey>,
     via: Option<Via>,
+    browser: bool,
     added: u64,
     removed: Option<u64>,
     last: BTreeMap<VaultId, u64>,
@@ -570,6 +575,7 @@ impl Registry {
                     key: *key,
                     encryption: encryption.clone(),
                     via: None,
+                    browser: false,
                     added: 0,
                     removed: None,
                     last: BTreeMap::new(),
@@ -741,7 +747,12 @@ impl Registry {
                     via: Via::Recovery, ..
                 },
             ) => return Err(VaultError::InvalidField),
-            (Signer::Device(device), _) => self.active(device).ok_or(VaultError::UnknownSigner)?,
+            (Signer::Device(device), _) => self
+                .devices
+                .get(&device)
+                .filter(|record| record.removed.is_none() && !record.browser)
+                .map(|record| record.key)
+                .ok_or(VaultError::UnknownSigner)?,
             (
                 Signer::Recovery(id),
                 EntryKind::AddDevice {
@@ -788,6 +799,7 @@ impl Registry {
                 key,
                 encryption,
                 via,
+                browser,
             } => {
                 if self.devices.contains_key(device)
                     || (*via == Via::Pairing && self.receipt_key.is_some() && encryption.is_none())
@@ -805,6 +817,7 @@ impl Registry {
                         key: *key,
                         encryption: encryption.clone(),
                         via: Some(*via),
+                        browser: *browser,
                         added: entry.seq,
                         removed: None,
                         last: BTreeMap::new(),
@@ -1251,6 +1264,8 @@ struct WireFields {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     ask_pub: Option<ByteArray<PUBLIC_KEY_LEN>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    browser: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     dek_pub: Option<ByteArray<SEALING_PUBLIC_KEY_LEN>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     dsk_pub: Option<ByteArray<PUBLIC_KEY_LEN>>,
@@ -1486,6 +1501,7 @@ mod tests {
                     key: keys.second.verifying_key(),
                     encryption: Some(dek(0x42)),
                     via: Via::Recovery,
+                    browser: false,
                 },
                 Signer::Recovery(keys.recovery_id),
                 &[&keys.recovery],
@@ -1509,6 +1525,7 @@ mod tests {
                     key: keys.third.verifying_key(),
                     encryption: Some(dek(0x43)),
                     via: Via::Pairing,
+                    browser: false,
                 },
                 Signer::Device(SECOND),
                 &[&keys.second],
@@ -1547,6 +1564,7 @@ mod tests {
                     key: keys.fourth.verifying_key(),
                     encryption: Some(dek(0x44)),
                     via: Via::PasswordCredential,
+                    browser: false,
                 },
                 Signer::Device(SECOND),
                 &[&keys.second],
@@ -1668,6 +1686,7 @@ mod tests {
             key: key.verifying_key(),
             encryption: Some(dek(0x44)),
             via,
+            browser: false,
         };
         let current = |name, prefix, kind, signer, signing: &[&SigningKey], error| {
             (
@@ -2609,6 +2628,7 @@ mod tests {
                     key: keys.second.verifying_key(),
                     encryption: Some(dek(0x42)),
                     via,
+                    browser: false,
                 };
                 let refused = if via == Via::Recovery {
                     VaultError::InvalidField
@@ -2643,6 +2663,7 @@ mod tests {
                     key: keys.second.verifying_key(),
                     encryption: Some(dek(0x42)),
                     via: Via::Recovery,
+                    browser: false,
                 },
                 Signer::Recovery(keys.recovery_id),
                 &[&keys.recovery],
@@ -2676,6 +2697,79 @@ mod tests {
         assert_eq!(registry.account_keys(), Some((uek(), ask())));
     }
 
+    #[test]
+    fn a_browser_device_syncs_but_signs_no_registry_entry() {
+        let keys = keys();
+        let (mut registry, genesis_bytes) = genesis(&keys, LOCAL_SERVER);
+        let added = registry
+            .append(
+                EntryKind::AddDevice {
+                    device: SECOND,
+                    key: keys.second.verifying_key(),
+                    encryption: Some(dek(0x42)),
+                    via: Via::Pairing,
+                    browser: true,
+                },
+                Signer::Device(FIRST),
+                &[&keys.first],
+            )
+            .unwrap();
+        assert!(matches!(
+            Entry::from_cbor(&added).unwrap().kind,
+            EntryKind::AddDevice { browser: true, .. }
+        ));
+        assert_eq!(registry.active(SECOND), Some(keys.second.verifying_key()));
+        let by_browser = [
+            EntryKind::VaultAdd {
+                vault: WORK,
+                kind: VaultKind::Personal,
+            },
+            EntryKind::AddDevice {
+                device: THIRD,
+                key: keys.third.verifying_key(),
+                encryption: Some(dek(0x43)),
+                via: Via::Pairing,
+                browser: false,
+            },
+            EntryKind::RevokeDevice {
+                device: FIRST,
+                last: BTreeMap::new(),
+            },
+            epoch_kind(&[FIRST], None),
+        ];
+        let stored = vec![genesis_bytes, added];
+        for kind in by_browser {
+            let signed = registry.signed_unchecked(kind, Signer::Device(SECOND), &[&keys.second]);
+            let mut chain = stored.clone();
+            chain.push(signed.clone());
+            assert_eq!(rebuilt(&chain).err(), Some(VaultError::UnknownSigner));
+            let mut receiver = rebuilt(&stored).unwrap();
+            assert_eq!(
+                receiver
+                    .receive(&[Entry::from_cbor(&signed).unwrap()], &BTreeMap::new())
+                    .err(),
+                Some(VaultError::UnknownSigner)
+            );
+            assert_eq!(receiver, registry);
+        }
+        let mut relay = crate::relay::RelayRegistry::from_stored(&stored).unwrap();
+        let vault_add = |signer: DeviceId, key: &SigningKey| {
+            registry.signed_unchecked(
+                EntryKind::VaultAdd {
+                    vault: WORK,
+                    kind: VaultKind::Personal,
+                },
+                Signer::Device(signer),
+                &[key],
+            )
+        };
+        assert_eq!(
+            relay.append(&[vault_add(SECOND, &keys.second)], &[]).err(),
+            Some(crate::relay::RelayError::Invalid(VaultError::UnknownSigner))
+        );
+        relay.append(&[vault_add(FIRST, &keys.first)], &[]).unwrap();
+    }
+
     fn paired(registry: &mut Registry, keys: &Keys) -> Entry {
         let bytes = registry
             .append(
@@ -2684,6 +2778,7 @@ mod tests {
                     key: keys.second.verifying_key(),
                     encryption: Some(dek(0x42)),
                     via: Via::Pairing,
+                    browser: false,
                 },
                 Signer::Device(FIRST),
                 &[&keys.first],
@@ -2928,6 +3023,7 @@ mod tests {
                         key: keys.third.verifying_key(),
                         encryption: Some(dek(0x43)),
                         via: Via::PasswordCredential,
+                        browser: false,
                     },
                     Signer::Device(FIRST),
                     &[&keys.first],
@@ -3108,6 +3204,7 @@ mod tests {
                         key: keys.third.verifying_key(),
                         encryption: Some(dek(0x43)),
                         via: Via::PasswordCredential,
+                        browser: false,
                     },
                     Signer::Device(FIRST),
                     &[&keys.first],
@@ -3174,6 +3271,7 @@ mod tests {
                     key: key.verifying_key(),
                     encryption: Some(dek(byte)),
                     via: Via::Pairing,
+                    browser: false,
                 },
                 Signer::Device(FIRST),
                 &[&keys.first],
@@ -3381,6 +3479,7 @@ mod tests {
                     key: keys.second.verifying_key(),
                     encryption: Some(dek(0x42)),
                     via,
+                    browser: false,
                 },
                 if by_recovery {
                     Signer::Recovery(keys.recovery_id)
@@ -3423,6 +3522,7 @@ mod tests {
                     key: keys.second.verifying_key(),
                     encryption: Some(dek(0x42)),
                     via: Via::Recovery,
+                    browser: false,
                 },
                 Signer::Recovery(keys.recovery_id),
                 &[&keys.recovery],

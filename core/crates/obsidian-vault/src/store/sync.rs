@@ -242,6 +242,7 @@ impl VaultStore {
                 key: dsk,
                 encryption: Some(dek),
                 via: Via::Pairing,
+                browser: false,
             },
             Signer::Device(self.device),
             &[&self.signer],
@@ -277,6 +278,7 @@ impl VaultStore {
                     key: dsk,
                     encryption: Some(dek),
                     via: Via::Pairing,
+                    browser: false,
                 })
         {
             return Err(VaultError::Tampered);
@@ -451,6 +453,7 @@ impl SyncState {
                     key: dsk,
                     encryption: Some(dek),
                     via,
+                    browser: false,
                 })
             || approver.is_some_and(|approver| {
                 !matches!(last.signer, Signer::Device(signer) if registry.active(signer) == Some(approver))
