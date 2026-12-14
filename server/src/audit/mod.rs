@@ -49,6 +49,7 @@ pub enum Event {
     EmergencyGrantCreated,
     EmergencyAccessRequested,
     EmergencyAccessDenied,
+    VaultMembershipAppended,
 }
 
 impl Event {
@@ -78,6 +79,7 @@ impl Event {
             Self::EmergencyGrantCreated => "emergency.grant.created",
             Self::EmergencyAccessRequested => "emergency.access.requested",
             Self::EmergencyAccessDenied => "emergency.access.denied",
+            Self::VaultMembershipAppended => "vault.membership.appended",
         }
     }
 }

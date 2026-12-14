@@ -5,6 +5,7 @@ pub mod emergency;
 pub mod epochs;
 pub(crate) mod instance;
 pub mod links;
+pub mod membership;
 pub mod orgs;
 pub mod pending;
 pub mod recovery;
