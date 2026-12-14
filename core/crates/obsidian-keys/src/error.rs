@@ -26,8 +26,14 @@ pub enum KeyError {
     StaleDirectory,
     #[error("the identity key changed without a signed continuity chain")]
     KeyChanged,
-    #[error("the directory chain lowers the contact's cipher suite")]
+    #[error("the cipher suite is below the required floor")]
     Downgrade,
+    #[error("the emergency waiting period is outside the accepted range")]
+    InvalidWaitingPeriod,
+    #[error("the emergency grant selects no vaults")]
+    EmptyVaultSelection,
+    #[error("the emergency grant lists a vault more than once")]
+    DuplicateVault,
     #[error("the item is not pending in this re-encryption job")]
     NotPending,
     #[error("the membership change is invalid")]

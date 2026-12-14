@@ -1,4 +1,5 @@
 mod cbor;
+mod emergency;
 mod error;
 mod identity;
 mod org;
@@ -8,6 +9,10 @@ mod vault;
 #[cfg(test)]
 mod vectors;
 
+pub use emergency::{
+    DEFAULT_WAITING_PERIOD_SECS, EMERGENCY_GRANT_KIND, EMERGENCY_GRANT_LABEL, EmergencyGrant,
+    EmergencyGrantId, MAX_EMERGENCY_VAULTS, MAX_WAITING_PERIOD_SECS, MIN_WAITING_PERIOD_SECS,
+};
 pub use error::KeyError;
 pub use identity::{
     DIRECTORY_CONTINUITY_LABEL, DIRECTORY_LABEL, DirectoryEntry, FINGERPRINT_LEN, Fingerprint,
