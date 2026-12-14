@@ -68,6 +68,10 @@ pub(crate) enum Operation {
     ReadOrgRoster,
     ReadOrgPolicy,
     WriteOrgPolicy,
+    CreateEmergencyGrant,
+    RequestEmergencyAccess,
+    DenyEmergencyAccess,
+    ReleaseEmergencyGrant,
 }
 
 pub struct ClientRequest {
@@ -596,7 +600,10 @@ impl Client {
             | Operation::CreateAttachment
             | Operation::UploadPart
             | Operation::CreateLink
-            | Operation::CreateOrg => HttpMethod::Post,
+            | Operation::CreateOrg
+            | Operation::CreateEmergencyGrant
+            | Operation::RequestEmergencyAccess
+            | Operation::DenyEmergencyAccess => HttpMethod::Post,
             Operation::AccountEmail | Operation::WriteOrgPolicy => HttpMethod::Put,
             Operation::CancelRecovery | Operation::DeleteAttachment | Operation::RevokeLink => {
                 HttpMethod::Delete

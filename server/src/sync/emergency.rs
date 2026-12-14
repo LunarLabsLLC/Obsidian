@@ -1,0 +1,175 @@
+use axum::Extension;
+use axum::body::Bytes;
+use axum::extract::{Path, RawQuery, State};
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::Response;
+use obsidian_crypto::sha256;
+use obsidian_keys::{EmergencyGrant, EmergencyGrantId, MIN_WAITING_PERIOD_SECS};
+
+use super::error::SyncFailure;
+use super::proof::SyncPrincipal;
+use super::receipt::{cbor, require_cbor, require_empty, route_id};
+use super::recovery::hold_clock_ms;
+use crate::AppState;
+use crate::audit::Event;
+use crate::state::now_secs;
+use crate::store::emergency as db;
+
+pub const MAX_ACTIVE_EMERGENCY_GRANTS: u64 = 16;
+
+fn clock_secs() -> u64 {
+    hold_clock_ms() / 1000
+}
+
+pub async fn create(
+    State(state): State<AppState>,
+    Extension(principal): Extension<SyncPrincipal>,
+    RawQuery(query): RawQuery,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Response, SyncFailure> {
+    if query.is_some() {
+        return Err(SyncFailure::invalid());
+    }
+    require_cbor(&headers)?;
+    let grant = EmergencyGrant::from_cbor(&body).map_err(|_| SyncFailure::invalid())?;
+    if grant.waiting_period_secs() < MIN_WAITING_PERIOD_SECS {
+        return Err(SyncFailure::invalid());
+    }
+    if grant.owner() != principal.owner {
+        return Err(SyncFailure::forbidden());
+    }
+    let request_hash = sha256(&body);
+    let mut ledger = state.ledger().await?;
+    if let Some(existing) = db::find(&mut *ledger.tx, grant.id()).await? {
+        if existing.owner_account != principal.owner || existing.request_hash != request_hash {
+            return Err(SyncFailure::conflict());
+        }
+        return Ok(cbor(StatusCode::OK, existing.grant_cbor));
+    }
+    if db::active_for_owner(&mut *ledger.tx, principal.owner).await? >= MAX_ACTIVE_EMERGENCY_GRANTS
+    {
+        return Err(SyncFailure::quota_exceeded());
+    }
+    db::insert(&mut *ledger.tx, &grant, &body, request_hash, now_secs()).await?;
+    ledger
+        .append(
+            Event::EmergencyGrantCreated,
+            Some(principal.owner),
+            Some(principal.device),
+        )
+        .await?;
+    ledger.commit().await?;
+    Ok(cbor(StatusCode::CREATED, body.to_vec()))
+}
+
+pub async fn request(
+    State(state): State<AppState>,
+    Extension(principal): Extension<SyncPrincipal>,
+    Path(id): Path<String>,
+    RawQuery(query): RawQuery,
+    body: Bytes,
+) -> Result<StatusCode, SyncFailure> {
+    if query.is_some() {
+        return Err(SyncFailure::invalid());
+    }
+    require_empty(&body)?;
+    let grant_id = EmergencyGrantId(route_id(&id)?);
+    let mut ledger = state.ledger().await?;
+    let Some(grant) = db::find(&mut *ledger.tx, grant_id)
+        .await?
+        .filter(|grant| grant.contact_account == principal.owner)
+    else {
+        return Err(SyncFailure::not_found());
+    };
+    if grant.denied_at.is_some() || grant.revoked_at.is_some() {
+        return Err(SyncFailure::conflict());
+    }
+    if grant.requested_at.is_some() {
+        return Ok(StatusCode::NO_CONTENT);
+    }
+    if !db::mark_requested(&mut *ledger.tx, grant_id, principal.owner, clock_secs()).await? {
+        return Err(SyncFailure::conflict());
+    }
+    ledger
+        .append(
+            Event::EmergencyAccessRequested,
+            Some(principal.owner),
+            Some(principal.device),
+        )
+        .await?;
+    ledger.commit().await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+pub async fn deny(
+    State(state): State<AppState>,
+    Extension(principal): Extension<SyncPrincipal>,
+    Path(id): Path<String>,
+    RawQuery(query): RawQuery,
+    body: Bytes,
+) -> Result<StatusCode, SyncFailure> {
+    if query.is_some() {
+        return Err(SyncFailure::invalid());
+    }
+    require_empty(&body)?;
+    let grant_id = EmergencyGrantId(route_id(&id)?);
+    let mut ledger = state.ledger().await?;
+    let Some(grant) = db::find(&mut *ledger.tx, grant_id)
+        .await?
+        .filter(|grant| grant.owner_account == principal.owner)
+    else {
+        return Err(SyncFailure::not_found());
+    };
+    if grant.revoked_at.is_some() {
+        return Err(SyncFailure::conflict());
+    }
+    if grant.denied_at.is_some() {
+        return Ok(StatusCode::NO_CONTENT);
+    }
+    if grant.requested_at.is_none() {
+        return Err(SyncFailure::conflict());
+    }
+    if !db::mark_denied(&mut *ledger.tx, grant_id, principal.owner, now_secs()).await? {
+        return Err(SyncFailure::conflict());
+    }
+    ledger
+        .append(
+            Event::EmergencyAccessDenied,
+            Some(principal.owner),
+            Some(principal.device),
+        )
+        .await?;
+    ledger.commit().await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+pub async fn release(
+    State(state): State<AppState>,
+    Extension(principal): Extension<SyncPrincipal>,
+    Path(id): Path<String>,
+    RawQuery(query): RawQuery,
+    body: Bytes,
+) -> Result<Response, SyncFailure> {
+    if query.is_some() {
+        return Err(SyncFailure::invalid());
+    }
+    require_empty(&body)?;
+    let grant_id = EmergencyGrantId(route_id(&id)?);
+    let Some(grant) = db::find(&state.db, grant_id)
+        .await?
+        .filter(|grant| grant.contact_account == principal.owner)
+    else {
+        return Err(SyncFailure::not_found());
+    };
+    if grant.denied_at.is_some() || grant.revoked_at.is_some() {
+        return Err(SyncFailure::forbidden());
+    }
+    let Some(requested_at) = grant.requested_at else {
+        return Err(SyncFailure::conflict());
+    };
+    if clock_secs() < requested_at.saturating_add(grant.waiting_period_secs) {
+        return Err(SyncFailure::conflict());
+    }
+    Ok(cbor(StatusCode::OK, grant.grant_cbor))
+}
