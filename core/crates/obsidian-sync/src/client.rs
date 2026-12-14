@@ -67,6 +67,7 @@ pub(crate) enum Operation {
     CreateOrg,
     ReadOrgRoster,
     ReadOrgPolicy,
+    WriteOrgPolicy,
 }
 
 pub struct ClientRequest {
@@ -596,7 +597,7 @@ impl Client {
             | Operation::UploadPart
             | Operation::CreateLink
             | Operation::CreateOrg => HttpMethod::Post,
-            Operation::AccountEmail => HttpMethod::Put,
+            Operation::AccountEmail | Operation::WriteOrgPolicy => HttpMethod::Put,
             Operation::CancelRecovery | Operation::DeleteAttachment | Operation::RevokeLink => {
                 HttpMethod::Delete
             }
