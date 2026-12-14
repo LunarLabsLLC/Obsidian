@@ -9,6 +9,7 @@ pub mod membership;
 pub mod orgs;
 pub mod pending;
 pub mod recovery;
+pub mod service_accounts;
 pub mod sync;
 
 use std::str::FromStr;

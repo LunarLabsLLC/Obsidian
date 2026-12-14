@@ -1,0 +1,129 @@
+use axum::Extension;
+use axum::body::Bytes;
+use axum::extract::{Path, RawQuery, State};
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::Response;
+use obsidian_crypto::sha256;
+use obsidian_keys::{ServiceAccountGrant, ServiceTokenId};
+
+use super::emergency::require_native;
+use super::error::SyncFailure;
+use super::proof::SyncPrincipal;
+use super::receipt::{cbor, require_cbor, require_empty, route_id};
+use crate::AppState;
+use crate::audit::Event;
+use crate::state::now_secs;
+use crate::store::service_accounts as db;
+
+pub const MAX_ACTIVE_SERVICE_GRANTS: u64 = 64;
+pub const MAX_SERVICE_GRANT_LIFETIME_SECS: u64 = 366 * 24 * 60 * 60;
+
+pub async fn create(
+    State(state): State<AppState>,
+    Extension(principal): Extension<SyncPrincipal>,
+    RawQuery(query): RawQuery,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Response, SyncFailure> {
+    if query.is_some() {
+        return Err(SyncFailure::invalid());
+    }
+    require_cbor(&headers)?;
+    let grant = ServiceAccountGrant::from_cbor(&body).map_err(|_| SyncFailure::invalid())?;
+    if grant.issuer() != principal.owner {
+        return Err(SyncFailure::forbidden());
+    }
+    let now = now_secs();
+    if grant.expires_at() <= now
+        || grant.expires_at() - grant.issued_at() > MAX_SERVICE_GRANT_LIFETIME_SECS
+    {
+        return Err(SyncFailure::invalid());
+    }
+    let request_hash = sha256(&body);
+    let mut ledger = state.ledger().await?;
+    require_native(&state, &mut ledger.tx, &principal).await?;
+    if let Some(existing) = db::find(&mut *ledger.tx, grant.token_id()).await? {
+        if existing.issuer_account != principal.owner || existing.request_hash != request_hash {
+            return Err(SyncFailure::conflict());
+        }
+        return Ok(cbor(StatusCode::OK, existing.grant_cbor));
+    }
+    if db::active_for_issuer(&mut *ledger.tx, principal.owner, now).await?
+        >= MAX_ACTIVE_SERVICE_GRANTS
+    {
+        return Err(SyncFailure::quota_exceeded());
+    }
+    db::insert(&mut *ledger.tx, &grant, &body, request_hash, now).await?;
+    ledger
+        .append(
+            Event::ServiceGrantCreated,
+            Some(principal.owner),
+            Some(principal.device),
+        )
+        .await?;
+    ledger.commit().await?;
+    Ok(cbor(StatusCode::CREATED, body.to_vec()))
+}
+
+pub async fn read(
+    State(state): State<AppState>,
+    Extension(principal): Extension<SyncPrincipal>,
+    Path(id): Path<String>,
+    RawQuery(query): RawQuery,
+    body: Bytes,
+) -> Result<Response, SyncFailure> {
+    if query.is_some() {
+        return Err(SyncFailure::invalid());
+    }
+    require_empty(&body)?;
+    let token_id = ServiceTokenId(route_id(&id)?);
+    let Some(grant) = db::find(&state.db, token_id).await?.filter(|grant| {
+        grant.service_account == principal.owner || grant.issuer_account == principal.owner
+    }) else {
+        return Err(SyncFailure::not_found());
+    };
+    if grant.revoked_at.is_some() {
+        return Err(SyncFailure::service_grant_ended(true));
+    }
+    if now_secs() >= grant.expires_at {
+        return Err(SyncFailure::service_grant_ended(false));
+    }
+    Ok(cbor(StatusCode::OK, grant.grant_cbor))
+}
+
+pub async fn revoke(
+    State(state): State<AppState>,
+    Extension(principal): Extension<SyncPrincipal>,
+    Path(id): Path<String>,
+    RawQuery(query): RawQuery,
+    body: Bytes,
+) -> Result<StatusCode, SyncFailure> {
+    if query.is_some() {
+        return Err(SyncFailure::invalid());
+    }
+    require_empty(&body)?;
+    let token_id = ServiceTokenId(route_id(&id)?);
+    let mut ledger = state.ledger().await?;
+    let Some(grant) = db::find(&mut *ledger.tx, token_id)
+        .await?
+        .filter(|grant| grant.issuer_account == principal.owner)
+    else {
+        return Err(SyncFailure::not_found());
+    };
+    require_native(&state, &mut ledger.tx, &principal).await?;
+    if grant.revoked_at.is_some() {
+        return Ok(StatusCode::NO_CONTENT);
+    }
+    if !db::mark_revoked(&mut *ledger.tx, token_id, principal.owner, now_secs()).await? {
+        return Err(SyncFailure::conflict());
+    }
+    ledger
+        .append(
+            Event::ServiceGrantRevoked,
+            Some(principal.owner),
+            Some(principal.device),
+        )
+        .await?;
+    ledger.commit().await?;
+    Ok(StatusCode::NO_CONTENT)
+}

@@ -21,7 +21,7 @@ fn clock_secs() -> u64 {
     hold_clock_ms() / 1000
 }
 
-async fn require_native(
+pub(super) async fn require_native(
     state: &AppState,
     db: &mut sqlx::AnyConnection,
     principal: &SyncPrincipal,

@@ -53,6 +53,8 @@ pub enum Event {
     EmergencyAccessRequested,
     EmergencyAccessDenied,
     EmergencyGrantRevoked,
+    ServiceGrantCreated,
+    ServiceGrantRevoked,
     VaultMembershipAppended,
 }
 
@@ -86,6 +88,8 @@ impl Event {
             Self::EmergencyAccessRequested => "emergency.access.requested",
             Self::EmergencyAccessDenied => "emergency.access.denied",
             Self::EmergencyGrantRevoked => "emergency.grant.revoked",
+            Self::ServiceGrantCreated => "service-account.grant.created",
+            Self::ServiceGrantRevoked => "service-account.grant.revoked",
             Self::VaultMembershipAppended => "vault.membership.appended",
         }
     }
