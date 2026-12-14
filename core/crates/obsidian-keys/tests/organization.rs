@@ -31,7 +31,7 @@ fn flip(bytes: &[u8], from: &[u8], to: &[u8]) -> Vec<u8> {
         .position(|window| window == from)
         .unwrap();
     let mut changed = bytes.to_vec();
-    changed[at..at + from.len()].copy_from_slice(to);
+    changed.splice(at..at + from.len(), to.iter().copied());
     changed
 }
 
@@ -53,13 +53,23 @@ fn the_owner_reads_back_a_verified_roster_and_policy() {
 #[test]
 fn creation_survives_the_wire_and_needs_the_first_policy() {
     let owner = Person::new(1);
-    let creation = OrgCreation::new(roster(&owner), policy(&owner, ORG, 1)).unwrap();
+    let first = policy(&owner, ORG, 1);
+    let creation = OrgCreation::new(roster(&owner), first.clone()).unwrap();
     assert_eq!(
         OrgCreation::from_cbor(&creation.to_cbor()).unwrap(),
         creation
     );
+    let second = first.advance(RULES, (&owner.keys, &owner.entry)).unwrap();
     assert_eq!(
-        OrgCreation::new(roster(&owner), policy(&owner, ORG, 2)).err(),
+        OrgCreation::new(roster(&owner), second).err(),
+        Some(KeyError::Malformed)
+    );
+    assert_eq!(
+        OrgPolicy::sign(ORG, 2, RULES, (&owner.keys, &owner.entry)).err(),
+        Some(KeyError::Malformed)
+    );
+    assert_eq!(
+        OrgPolicy::sign_update(ORG, 1, first.hash(), RULES, (&owner.keys, &owner.entry)).err(),
         Some(KeyError::Malformed)
     );
     assert_eq!(
@@ -181,5 +191,137 @@ fn non_canonical_or_oversized_encodings_are_refused() {
     assert_eq!(
         OrgRoster::from_cbor(&vec![0; 5000]).err(),
         Some(KeyError::TooLarge)
+    );
+    let p1 = policy(&owner, ORG, 1);
+    let p2 = p1.advance(RULES, (&owner.keys, &owner.entry)).unwrap();
+    let mut padded_policy = p2.to_cbor();
+    padded_policy.push(0);
+    assert!(OrgPolicy::from_cbor(&padded_policy).is_err());
+    assert_eq!(
+        OrgPolicy::from_cbor(&vec![0; 600]).err(),
+        Some(KeyError::TooLarge)
+    );
+    let non_canonical = flip(&p2.to_cbor(), b"cseq\x02", b"cseq\x18\x02");
+    assert_eq!(
+        OrgPolicy::from_cbor(&non_canonical).err(),
+        Some(KeyError::NonCanonical)
+    );
+    let genesis_with_prev = flip(&p2.to_cbor(), b"cseq\x02", b"cseq\x01");
+    assert_eq!(
+        OrgPolicy::from_cbor(&genesis_with_prev).err(),
+        Some(KeyError::Malformed)
+    );
+    let update_without_prev = flip(&p1.to_cbor(), b"cseq\x01", b"cseq\x02");
+    assert_eq!(
+        OrgPolicy::from_cbor(&update_without_prev).err(),
+        Some(KeyError::Malformed)
+    );
+}
+
+#[test]
+fn policy_updates_advance_monotonically_and_bind_previous_hash() {
+    let owner = Person::new(1);
+    let verified = roster(&owner).verify(ORG, &pin(&owner)).unwrap();
+    let signer = (&owner.keys, &owner.entry);
+    let rules_2 = PolicyRules {
+        mfa_required: true,
+        external_sharing: true,
+    };
+    let rules_3 = PolicyRules {
+        mfa_required: false,
+        external_sharing: false,
+    };
+
+    let p1 = OrgPolicy::from_cbor(&policy(&owner, ORG, 1).to_cbor()).unwrap();
+    assert_eq!(p1.seq(), 1);
+    assert_eq!(p1.prev_hash(), None);
+    assert_eq!(p1.verify(&verified).unwrap(), RULES);
+
+    let p2 = OrgPolicy::from_cbor(&p1.advance(rules_2, signer).unwrap().to_cbor()).unwrap();
+    assert_eq!(p2.seq(), 2);
+    assert_eq!(p2.prev_hash(), Some(p1.hash()));
+    assert_eq!(p1.verify_next(&verified, &p2).unwrap(), rules_2);
+
+    let p3 = OrgPolicy::from_cbor(&p2.advance(rules_3, signer).unwrap().to_cbor()).unwrap();
+    assert_eq!(p3.seq(), 3);
+    assert_eq!(p3.prev_hash(), Some(p2.hash()));
+    assert_eq!(p2.verify_next(&verified, &p3).unwrap(), rules_3);
+}
+
+#[test]
+fn policy_update_refuses_rollbacks_gaps_wrong_prev_hash_wrong_org_and_non_owners() {
+    let owner = Person::new(1);
+    let intruder = Person::new(2);
+    let verified = roster(&owner).verify(ORG, &pin(&owner)).unwrap();
+    let signer = (&owner.keys, &owner.entry);
+    let rules_2 = PolicyRules {
+        mfa_required: true,
+        external_sharing: true,
+    };
+    let rules_3 = PolicyRules {
+        mfa_required: false,
+        external_sharing: true,
+    };
+
+    let p1 = policy(&owner, ORG, 1);
+    let p2 = p1.advance(rules_2, signer).unwrap();
+    let p3 = p2.advance(rules_3, signer).unwrap();
+
+    assert_eq!(
+        p2.verify_next(&verified, &p1).err(),
+        Some(KeyError::StalePolicy)
+    );
+    assert_eq!(
+        p2.verify_next(&verified, &p2).err(),
+        Some(KeyError::StalePolicy)
+    );
+    assert_eq!(
+        p3.verify_next(&verified, &p1).err(),
+        Some(KeyError::StalePolicy)
+    );
+
+    assert_eq!(
+        p1.verify_next(&verified, &p3).err(),
+        Some(KeyError::PolicyOutOfOrder)
+    );
+    let gap = OrgPolicy::sign_update(ORG, 3, p1.hash(), rules_3, signer).unwrap();
+    assert_eq!(
+        p1.verify_next(&verified, &gap).err(),
+        Some(KeyError::PolicyOutOfOrder)
+    );
+
+    let wrong_prev = OrgPolicy::sign_update(ORG, 2, [0x99; 32], rules_2, signer).unwrap();
+    assert_eq!(
+        p1.verify_next(&verified, &wrong_prev).err(),
+        Some(KeyError::PolicyOutOfOrder)
+    );
+
+    let sibling = p1.advance(rules_3, signer).unwrap();
+    let forked_3 = sibling.advance(RULES, signer).unwrap();
+    assert_eq!(
+        p2.verify_next(&verified, &forked_3).err(),
+        Some(KeyError::PolicyOutOfOrder)
+    );
+
+    let tampered_prev = flip(&p2.to_cbor(), &p1.hash(), &[0x44; 32]);
+    assert_eq!(
+        p1.verify_next(&verified, &OrgPolicy::from_cbor(&tampered_prev).unwrap())
+            .err(),
+        Some(KeyError::Crypto(CryptoError::Signature))
+    );
+
+    let other_org =
+        OrgPolicy::sign_update(OrgId([0x0b; 16]), 2, p1.hash(), rules_2, signer).unwrap();
+    assert_eq!(
+        p1.verify_next(&verified, &other_org).err(),
+        Some(KeyError::WrongOrganization)
+    );
+
+    let non_owner = p1
+        .advance(rules_2, (&intruder.keys, &intruder.entry))
+        .unwrap();
+    assert_eq!(
+        p1.verify_next(&verified, &non_owner).err(),
+        Some(KeyError::WrongSender)
     );
 }

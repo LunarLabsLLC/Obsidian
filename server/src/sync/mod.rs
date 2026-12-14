@@ -28,6 +28,7 @@ pub fn routes(state: &AppState) -> Router<AppState> {
         .route("/v1/mailboxes/{id}", delete(mailbox::delete))
         .route("/v1/links/{id}", delete(link::revoke))
         .route("/v1/orgs", post(org::create))
+        .route("/v1/orgs/{id}/policy/server", put(org::update_policy))
         .route(
             "/v1/sign-in",
             post(crate::auth::opaque::store_sign_in_identity),

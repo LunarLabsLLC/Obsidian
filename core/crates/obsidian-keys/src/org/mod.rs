@@ -1,5 +1,7 @@
 use obsidian_account::{ACCOUNT_ID_LEN, AccountId};
-use obsidian_crypto::{SIGNATURE_LEN, Signature, SignatureAlgorithm, Suite, random_bytes};
+use obsidian_crypto::{
+    KEY_LEN, SIGNATURE_LEN, Signature, SignatureAlgorithm, Suite, random_bytes, sha256,
+};
 use obsidian_model::ID_LEN;
 use serde::{Deserialize, Serialize};
 use serde_bytes::{ByteArray, ByteBuf};
@@ -132,6 +134,16 @@ impl OrgRoster {
         policy.check(self.genesis.org, self.owner.account(), self.owner.keys())
     }
 
+    pub fn admits_policy_update(
+        &self,
+        current: &OrgPolicy,
+        next: &OrgPolicy,
+    ) -> Result<(), KeyError> {
+        current.check(self.genesis.org, self.owner.account(), self.owner.keys())?;
+        next.check(self.genesis.org, self.owner.account(), self.owner.keys())?;
+        current.check_next(next)
+    }
+
     pub fn to_cbor(&self) -> Vec<u8> {
         encode(&self.wire())
     }
@@ -200,6 +212,7 @@ pub struct PolicyRules {
 pub struct OrgPolicy {
     org: OrgId,
     seq: u64,
+    prev_hash: Option<[u8; KEY_LEN]>,
     signer: AccountId,
     signer_fp: Fingerprint,
     rules: PolicyRules,
@@ -213,14 +226,47 @@ impl OrgPolicy {
         rules: PolicyRules,
         signer: (&IdentityKeys, &DirectoryEntry),
     ) -> Result<Self, KeyError> {
-        let (keys, entry) = signer;
-        check_owner_keys(keys, entry)?;
-        if seq == 0 {
+        if seq != 1 {
             return Err(KeyError::Malformed);
         }
+        Self::sign_inner(org, seq, None, rules, signer)
+    }
+
+    pub fn sign_update(
+        org: OrgId,
+        seq: u64,
+        prev_hash: [u8; KEY_LEN],
+        rules: PolicyRules,
+        signer: (&IdentityKeys, &DirectoryEntry),
+    ) -> Result<Self, KeyError> {
+        if seq < 2 {
+            return Err(KeyError::Malformed);
+        }
+        Self::sign_inner(org, seq, Some(prev_hash), rules, signer)
+    }
+
+    pub fn advance(
+        &self,
+        rules: PolicyRules,
+        signer: (&IdentityKeys, &DirectoryEntry),
+    ) -> Result<Self, KeyError> {
+        let seq = self.seq.checked_add(1).ok_or(KeyError::Malformed)?;
+        Self::sign_update(self.org, seq, self.hash(), rules, signer)
+    }
+
+    fn sign_inner(
+        org: OrgId,
+        seq: u64,
+        prev_hash: Option<[u8; KEY_LEN]>,
+        rules: PolicyRules,
+        signer: (&IdentityKeys, &DirectoryEntry),
+    ) -> Result<Self, KeyError> {
+        let (keys, entry) = signer;
+        check_owner_keys(keys, entry)?;
         let mut policy = Self {
             org,
             seq,
+            prev_hash,
             signer: entry.account(),
             signer_fp: entry.fingerprint(),
             rules,
@@ -237,12 +283,31 @@ impl OrgPolicy {
         Ok(self.rules)
     }
 
+    pub fn verify_next(
+        &self,
+        roster: &VerifiedRoster,
+        next: &OrgPolicy,
+    ) -> Result<PolicyRules, KeyError> {
+        self.check(roster.org, roster.owner.account(), roster.owner.keys())?;
+        next.check(roster.org, roster.owner.account(), roster.owner.keys())?;
+        self.check_next(next)?;
+        Ok(next.rules)
+    }
+
     pub fn org(&self) -> OrgId {
         self.org
     }
 
     pub fn seq(&self) -> u64 {
         self.seq
+    }
+
+    pub fn prev_hash(&self) -> Option<[u8; KEY_LEN]> {
+        self.prev_hash
+    }
+
+    pub fn hash(&self) -> [u8; KEY_LEN] {
+        sha256(&self.to_cbor())
     }
 
     fn check(&self, org: OrgId, signer: AccountId, keys: &IdentityPublic) -> Result<(), KeyError> {
@@ -259,6 +324,19 @@ impl OrgPolicy {
         Ok(())
     }
 
+    fn check_next(&self, next: &OrgPolicy) -> Result<(), KeyError> {
+        if next.org != self.org {
+            return Err(KeyError::WrongOrganization);
+        }
+        if next.seq <= self.seq {
+            return Err(KeyError::StalePolicy);
+        }
+        if self.seq.checked_add(1) != Some(next.seq) || next.prev_hash != Some(self.hash()) {
+            return Err(KeyError::PolicyOutOfOrder);
+        }
+        Ok(())
+    }
+
     fn wire(&self, signed: bool) -> WirePolicy {
         WirePolicy {
             v: FORMAT_VERSION,
@@ -268,6 +346,7 @@ impl OrgPolicy {
             suite: Suite::Two.id(),
             signer: ByteArray::new(self.signer.0),
             sig_alg: SignatureAlgorithm::Ed25519.id(),
+            prev_hash: self.prev_hash.map(ByteArray::new),
             signer_fp: ByteArray::new(self.signer_fp.0),
             mfa_required: self.rules.mfa_required,
             external_sharing: self.rules.external_sharing,
@@ -282,12 +361,19 @@ impl OrgPolicy {
         let wire: WirePolicy = decode_canonical(bytes, MAX_ORG_POLICY_LEN)?;
         check_header(wire.v, wire.suite)?;
         check_signature_algorithm(wire.sig_alg)?;
-        if wire.seq == 0 {
+        let prev_hash = wire.prev_hash.map(ByteArray::into_array);
+        let shape = match wire.seq {
+            0 => false,
+            1 => prev_hash.is_none(),
+            _ => prev_hash.is_some(),
+        };
+        if !shape {
             return Err(KeyError::Malformed);
         }
         Ok(Self {
             org: OrgId(wire.org.into_array()),
             seq: wire.seq,
+            prev_hash,
             signer: AccountId(wire.signer.into_array()),
             signer_fp: Fingerprint(wire.signer_fp.into_array()),
             rules: PolicyRules {
@@ -307,7 +393,7 @@ pub struct OrgCreation {
 
 impl OrgCreation {
     pub fn new(roster: OrgRoster, policy: OrgPolicy) -> Result<Self, KeyError> {
-        if policy.seq != 1 {
+        if policy.seq != 1 || policy.prev_hash.is_some() {
             return Err(KeyError::Malformed);
         }
         roster.admits_policy(&policy)?;
@@ -387,6 +473,8 @@ struct WirePolicy {
     suite: u64,
     signer: ByteArray<ACCOUNT_ID_LEN>,
     sig_alg: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    prev_hash: Option<ByteArray<KEY_LEN>>,
     signer_fp: ByteArray<FINGERPRINT_LEN>,
     mfa_required: bool,
     external_sharing: bool,

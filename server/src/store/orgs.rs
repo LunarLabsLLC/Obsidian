@@ -1,4 +1,4 @@
-use obsidian_keys::{OrgCreation, OrgId};
+use obsidian_keys::{OrgCreation, OrgId, OrgPolicy};
 use sqlx::{Any, Executor, Row};
 
 use super::sync::{Hash, SyncAccountId, array, int, uint};
@@ -63,4 +63,22 @@ pub async fn insert<'e>(
     .execute(db)
     .await
     .map(drop)
+}
+
+pub async fn update_policy<'e>(
+    db: impl Executor<'e, Database = Any>,
+    org: OrgId,
+    expected_seq: u64,
+    policy: &OrgPolicy,
+) -> Result<bool, sqlx::Error> {
+    sqlx::query(
+        "UPDATE organizations SET policy = $1, policy_seq = $2 WHERE id = $3 AND policy_seq = $4",
+    )
+    .bind(policy.to_cbor())
+    .bind(int(policy.seq()))
+    .bind(org.0.to_vec())
+    .bind(int(expected_seq))
+    .execute(db)
+    .await
+    .map(|result| result.rows_affected() == 1)
 }
