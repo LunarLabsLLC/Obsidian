@@ -3719,6 +3719,7 @@ dependencies = [
  "obsidian-crypto",
  "obsidian-generator",
  "obsidian-keys",
+ "obsidian-keystore",
  "obsidian-model",
  "obsidian-otp",
  "obsidian-passkey",

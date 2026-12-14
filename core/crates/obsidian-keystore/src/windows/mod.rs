@@ -1,3 +1,5 @@
+#[allow(unsafe_code)]
+pub mod acl;
 mod dpapi;
 #[allow(unsafe_code)]
 pub(crate) mod legacy_file;
@@ -78,6 +80,7 @@ mod tests {
         assert_eq!(store.location(), Location::Dpapi);
         let sealed = std::fs::read(scratch.sealed()).unwrap();
         assert!(sealed.starts_with(b"dpapi\n"));
+        super::acl::assert_current_user_dacl(&scratch.sealed());
         assert!(!sealed.windows(KEY.len()).any(|at| at == KEY.as_bytes()));
         let (text, location) = store.load().unwrap();
         assert_eq!(text.trim(), KEY);
