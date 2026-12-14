@@ -211,7 +211,7 @@ impl ServiceAccountGrant {
         encode(&self.wire(false))
     }
 
-    fn wire(&self, signed: bool) -> WireServiceAccountGrant {
+    pub(crate) fn wire(&self, signed: bool) -> WireServiceAccountGrant {
         WireServiceAccountGrant {
             v: FORMAT_VERSION,
             sig: signed.then(|| ByteArray::new(self.signature.to_bytes())),
@@ -298,26 +298,26 @@ impl ServiceAccountGrant {
 }
 
 #[derive(Serialize, Deserialize)]
-struct WireVaultScope {
-    role: String,
-    vault: ByteArray<ID_LEN>,
+pub(crate) struct WireVaultScope {
+    pub(crate) role: String,
+    pub(crate) vault: ByteArray<ID_LEN>,
 }
 
 #[derive(Serialize, Deserialize)]
-struct WireServiceAccountGrant {
-    v: u64,
+pub(crate) struct WireServiceAccountGrant {
+    pub(crate) v: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    sig: Option<ByteArray<SIGNATURE_LEN>>,
-    kind: String,
-    epoch: u64,
-    scope: Vec<WireVaultScope>,
-    suite: u64,
-    issuer: ByteArray<ACCOUNT_ID_LEN>,
-    account: ByteArray<ACCOUNT_ID_LEN>,
-    sig_alg: u64,
-    token_id: ByteArray<SERVICE_TOKEN_ID_LEN>,
-    issued_at: u64,
-    issuer_fp: ByteArray<FINGERPRINT_LEN>,
-    account_fp: ByteArray<FINGERPRINT_LEN>,
-    expires_at: u64,
+    pub(crate) sig: Option<ByteArray<SIGNATURE_LEN>>,
+    pub(crate) kind: String,
+    pub(crate) epoch: u64,
+    pub(crate) scope: Vec<WireVaultScope>,
+    pub(crate) suite: u64,
+    pub(crate) issuer: ByteArray<ACCOUNT_ID_LEN>,
+    pub(crate) account: ByteArray<ACCOUNT_ID_LEN>,
+    pub(crate) sig_alg: u64,
+    pub(crate) token_id: ByteArray<SERVICE_TOKEN_ID_LEN>,
+    pub(crate) issued_at: u64,
+    pub(crate) issuer_fp: ByteArray<FINGERPRINT_LEN>,
+    pub(crate) account_fp: ByteArray<FINGERPRINT_LEN>,
+    pub(crate) expires_at: u64,
 }
