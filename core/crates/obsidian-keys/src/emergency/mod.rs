@@ -136,10 +136,9 @@ impl EmergencyGrant {
                 sealed,
             });
         }
-        grant.signature = owner_keys.signing().sign(&labelled(
-            EMERGENCY_GRANT_LABEL,
-            &encode(&grant.wire(false)),
-        ));
+        grant.signature = owner_keys
+            .signing()
+            .sign(&labelled(EMERGENCY_GRANT_LABEL, &grant.body()));
         Ok(grant)
     }
 
@@ -156,7 +155,7 @@ impl EmergencyGrant {
             return Err(KeyError::WrongSender);
         }
         owner.keys().ask().verify(
-            &labelled(EMERGENCY_GRANT_LABEL, &encode(&self.wire(false))),
+            &labelled(EMERGENCY_GRANT_LABEL, &self.body()),
             &self.signature,
         )?;
         let floor = suite_floor.max(Suite::Two.id()).max(owner.keys().suite());
@@ -245,7 +244,7 @@ impl EmergencyGrant {
         self.vaults.iter().map(|entry| (entry.vault, entry.epoch))
     }
 
-    fn vault_aad(&self, vault: VaultId, epoch: u64) -> Vec<u8> {
+    pub(crate) fn vault_aad(&self, vault: VaultId, epoch: u64) -> Vec<u8> {
         encode(&EmergencyGrantAad {
             v: FORMAT_VERSION,
             id: ByteArray::new(self.id.0),
@@ -263,7 +262,11 @@ impl EmergencyGrant {
         })
     }
 
-    fn wire(&self, signed: bool) -> WireEmergencyGrant {
+    pub(crate) fn body(&self) -> Vec<u8> {
+        encode(&self.wire(false))
+    }
+
+    pub(crate) fn wire(&self, signed: bool) -> WireEmergencyGrant {
         WireEmergencyGrant {
             v: FORMAT_VERSION,
             id: ByteArray::new(self.id.0),
@@ -378,29 +381,29 @@ struct EmergencyGrantAad {
 }
 
 #[derive(Serialize, Deserialize)]
-struct WireSealedVault {
-    ct: ByteArray<WRAPPED_KEY_LEN>,
-    enc: ByteArray<ENCAPPED_KEY_LEN>,
-    epoch: u64,
-    vault: ByteArray<ID_LEN>,
+pub(crate) struct WireSealedVault {
+    pub(crate) ct: ByteArray<WRAPPED_KEY_LEN>,
+    pub(crate) enc: ByteArray<ENCAPPED_KEY_LEN>,
+    pub(crate) epoch: u64,
+    pub(crate) vault: ByteArray<ID_LEN>,
 }
 
 #[derive(Serialize, Deserialize)]
-struct WireEmergencyGrant {
-    v: u64,
-    id: ByteArray<ID_LEN>,
+pub(crate) struct WireEmergencyGrant {
+    pub(crate) v: u64,
+    pub(crate) id: ByteArray<ID_LEN>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    sig: Option<ByteArray<SIGNATURE_LEN>>,
-    kind: String,
-    owner: ByteArray<ACCOUNT_ID_LEN>,
-    suite: u64,
-    vaults: Vec<WireSealedVault>,
-    contact: ByteArray<ACCOUNT_ID_LEN>,
-    sig_alg: u64,
-    owner_fp: ByteArray<FINGERPRINT_LEN>,
-    min_suite: u64,
-    wait_secs: u64,
-    contact_fp: ByteArray<FINGERPRINT_LEN>,
+    pub(crate) sig: Option<ByteArray<SIGNATURE_LEN>>,
+    pub(crate) kind: String,
+    pub(crate) owner: ByteArray<ACCOUNT_ID_LEN>,
+    pub(crate) suite: u64,
+    pub(crate) vaults: Vec<WireSealedVault>,
+    pub(crate) contact: ByteArray<ACCOUNT_ID_LEN>,
+    pub(crate) sig_alg: u64,
+    pub(crate) owner_fp: ByteArray<FINGERPRINT_LEN>,
+    pub(crate) min_suite: u64,
+    pub(crate) wait_secs: u64,
+    pub(crate) contact_fp: ByteArray<FINGERPRINT_LEN>,
 }
 
 #[cfg(test)]
