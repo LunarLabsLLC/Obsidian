@@ -45,6 +45,13 @@ impl SyncFailure {
         Self::new(StatusCode::CONFLICT, SyncErrorCode::Conflict)
     }
 
+    pub fn forbidden() -> Self {
+        Self::new(
+            StatusCode::FORBIDDEN,
+            SyncErrorCode::Other("forbidden".to_owned()),
+        )
+    }
+
     pub const fn unsupported() -> Self {
         Self::new(StatusCode::FORBIDDEN, SyncErrorCode::Unsupported)
     }

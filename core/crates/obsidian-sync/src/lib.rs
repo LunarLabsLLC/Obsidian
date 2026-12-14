@@ -6,6 +6,7 @@ mod client;
 mod error;
 pub mod link;
 mod linked;
+pub mod org;
 pub mod pairing;
 mod pairing_session;
 pub mod proof;

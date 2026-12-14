@@ -64,6 +64,9 @@ pub(crate) enum Operation {
     CreateLink,
     ListLinks,
     RevokeLink,
+    CreateOrg,
+    ReadOrgRoster,
+    ReadOrgPolicy,
 }
 
 pub struct ClientRequest {
@@ -591,7 +594,8 @@ impl Client {
             | Operation::SignInIdentity
             | Operation::CreateAttachment
             | Operation::UploadPart
-            | Operation::CreateLink => HttpMethod::Post,
+            | Operation::CreateLink
+            | Operation::CreateOrg => HttpMethod::Post,
             Operation::AccountEmail => HttpMethod::Put,
             Operation::CancelRecovery | Operation::DeleteAttachment | Operation::RevokeLink => {
                 HttpMethod::Delete

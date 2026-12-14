@@ -1,6 +1,7 @@
 mod cbor;
 mod error;
 mod identity;
+mod org;
 mod share;
 mod vault;
 #[cfg(test)]
@@ -10,6 +11,10 @@ pub use error::KeyError;
 pub use identity::{
     DIRECTORY_CONTINUITY_LABEL, DIRECTORY_LABEL, DirectoryEntry, FINGERPRINT_LEN, Fingerprint,
     IdentityKeys, IdentityPublic, Pin, SAFETY_NUMBER_GROUPS, Trust, VerifiedIdentity,
+};
+pub use org::{
+    MAX_ORG_NAME_LEN, ORG_GENESIS_LABEL, ORG_POLICY_LABEL, OrgCreation, OrgId, OrgPolicy,
+    OrgRoster, PolicyRules, VerifiedRoster,
 };
 pub use share::{
     MEMBERSHIP_LABEL, MembershipChange, MembershipEntry, MembershipHead, MembershipLog, Permission,

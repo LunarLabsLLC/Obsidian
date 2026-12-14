@@ -32,6 +32,8 @@ pub enum KeyError {
     NotPending,
     #[error("the membership change is invalid")]
     InvalidMembership,
+    #[error("the record belongs to another organization")]
+    WrongOrganization,
     #[error("the issuer cannot manage members at this head")]
     NotManager,
     #[error("the membership log is older than the pinned head")]

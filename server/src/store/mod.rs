@@ -4,6 +4,7 @@ pub mod devices;
 pub mod epochs;
 pub(crate) mod instance;
 pub mod links;
+pub mod orgs;
 pub mod pending;
 pub mod recovery;
 pub mod sync;

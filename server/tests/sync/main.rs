@@ -6,6 +6,7 @@ mod held_requests;
 mod linked;
 mod links;
 mod lost_replies;
+mod orgs;
 mod registry_changes;
 mod snapshot_limit;
 
