@@ -15,6 +15,7 @@ hyper-util = { version = "0.1.21", features = ["server-graceful", "service", "to
 lettre = { version = "0.11.26", default-features = false, features = ["smtp-transport", "builder", "tokio1", "tokio1-rustls", "ring", "webpki-roots"] }
 obsidian-account = { version = "0.0.0", path = "../core/crates/obsidian-account" }
 obsidian-crypto = { version = "0.0.0", path = "../core/crates/obsidian-crypto" }
+obsidian-keys = { version = "0.0.0", path = "../core/crates/obsidian-keys" }
 obsidian-sync = { version = "0.0.0", path = "../core/crates/obsidian-sync" }
 obsidian-vault = { version = "0.0.0", path = "../core/crates/obsidian-vault" }
 rustix = { version = "1.1.6", features = ["net", "process"] }
