@@ -39,24 +39,63 @@ export async function writeStore(bytes: Uint8Array): Promise<void> {
 }
 
 export async function removeStore(): Promise<void> {
-  await run("readwrite", (table) => table.delete(KEY));
-  await removeSecretKey();
+  await run("readwrite", (table) => {
+    table.delete(KEY);
+    return table.put(null, SECRET_KEY);
+  });
+  await removeLegacySecretKey();
 }
 
-export async function readSecretKey(): Promise<{ key: string; kept: number | null } | null> {
-  const stored = await chrome.storage.local.get([SECRET_KEY, SECRET_KEY_KEPT]);
-  const key = stored[SECRET_KEY];
-  if (typeof key !== "string" || !key) return null;
-  const kept = stored[SECRET_KEY_KEPT];
-  return { key, kept: typeof kept === "number" ? kept : null };
+type KeptSecretKey = { key: string; kept: number | null };
+type Preference = "settings" | "neverSites";
+
+function removeLegacySecretKey(): Promise<void> {
+  return chrome.storage.local.remove([SECRET_KEY, SECRET_KEY_KEPT]);
+}
+
+async function readWithLegacy<T>(name: string, legacyKeys: string[], decode: (stored: Record<string, unknown>) => T): Promise<T> {
+  const current: T | undefined = await run("readonly", (table) => table.get(name));
+  if (current !== undefined) {
+    void chrome.storage.local.remove(legacyKeys).catch(() => undefined);
+    return current;
+  }
+  const legacy = decode(await chrome.storage.local.get(legacyKeys));
+  const existing: T | undefined = await run("readwrite", (table) => {
+    const request = table.get(name);
+    request.onsuccess = () => {
+      if (request.result === undefined) table.put(legacy, name);
+    };
+    return request;
+  });
+  await chrome.storage.local.remove(legacyKeys).catch(() => undefined);
+  return existing === undefined ? legacy : existing;
+}
+
+export function readSecretKey(): Promise<KeptSecretKey | null> {
+  return readWithLegacy(SECRET_KEY, [SECRET_KEY, SECRET_KEY_KEPT], (stored) => {
+    const key = stored[SECRET_KEY];
+    const kept = stored[SECRET_KEY_KEPT];
+    return typeof key === "string" && key ? { key, kept: typeof kept === "number" ? kept : null } : null;
+  });
 }
 
 export async function writeSecretKey(key: string): Promise<void> {
-  await chrome.storage.local.set({ [SECRET_KEY]: key, [SECRET_KEY_KEPT]: Date.now() });
+  await run("readwrite", (table) => table.put({ key, kept: Date.now() }, SECRET_KEY));
+  await removeLegacySecretKey();
 }
 
 export async function removeSecretKey(): Promise<void> {
-  await chrome.storage.local.remove([SECRET_KEY, SECRET_KEY_KEPT]);
+  await run("readwrite", (table) => table.put(null, SECRET_KEY));
+  await removeLegacySecretKey();
+}
+
+export function readPreference(name: Preference): Promise<unknown> {
+  return readWithLegacy(name, [name], (stored) => stored[name] ?? null);
+}
+
+export async function writePreference(name: Preference, value: unknown): Promise<void> {
+  await run("readwrite", (table) => table.put(value, name));
+  await chrome.storage.local.remove(name).catch(() => undefined);
 }
 
 export function looksLikeStore(bytes: Uint8Array): boolean {

@@ -40,6 +40,16 @@ pub struct BreachRequest {
     pub headers: Vec<(String, String)>,
 }
 
+impl BreachRequest {
+    pub(crate) fn for_prefix(source: &str, prefix: &str) -> Self {
+        Self {
+            prefix: prefix.to_owned(),
+            url: range_url(source, prefix),
+            headers: vec![(PADDING_HEADER.0.to_owned(), PADDING_HEADER.1.to_owned())],
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BreachFinding {
     pub vault: VaultId,
@@ -171,11 +181,7 @@ impl VaultStore {
         Ok(self
             .breach_check()?
             .prefixes()
-            .map(|prefix| BreachRequest {
-                prefix: prefix.to_owned(),
-                url: range_url(source, prefix),
-                headers: vec![(PADDING_HEADER.0.to_owned(), PADDING_HEADER.1.to_owned())],
-            })
+            .map(|prefix| BreachRequest::for_prefix(source, prefix))
             .collect())
     }
 
@@ -255,7 +261,7 @@ impl VaultStore {
         ))
     }
 
-    fn checked_items(&self) -> Result<Vec<(Key, &crate::Record)>, VaultError> {
+    pub(crate) fn checked_items(&self) -> Result<Vec<(Key, &crate::Record)>, VaultError> {
         let mut items = Vec::new();
         for (vault, _) in self.vaults() {
             for (item, record) in self.items(vault)? {

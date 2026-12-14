@@ -1,7 +1,9 @@
-import { Fragment, type ReactNode, useCallback, useEffect, useRef, useState } from 'react';
+import { Fragment, type ReactNode, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   api,
   type BreachPlan,
+  type BreachProgress,
   errorCode,
   errorText,
   type SecurityCheck,
@@ -11,20 +13,19 @@ import {
 import { announce, openMenu } from '../kit/overlay';
 import { Icon, Status } from '../kit/visual';
 import { ItemTile } from '../vault/Row';
-import { type Answer, BreachNote, FirstRunNotice, type Run, refusedHere, refusedSaid, serverOff } from './Breach';
+import { BreachNote, FirstRunNotice, type Run, refusedHere, refusedSaid, serverOff } from './Breach';
 import {
   aside,
   byItem,
   CATEGORIES,
   type Category,
   type Finding,
-  findingsOf,
   label,
   plural,
   reuseGroups,
+  type Subject,
   sentence,
   severity,
-  subjects,
   worstFirst
 } from './model';
 
@@ -118,6 +119,11 @@ function FindingRow({
 
 export function SecurityCenter({
   snapshot,
+  report,
+  reportFailure,
+  findings: all,
+  found,
+  refreshReport,
   server,
   visible,
   onOpenItem,
@@ -125,38 +131,42 @@ export function SecurityCenter({
   onLock
 }: {
   snapshot: Snapshot;
+  report: SecurityReport | null;
+  reportFailure: string;
+  findings: { active: Finding[]; dismissed: Finding[] };
+  found: Map<number, Subject>;
+  refreshReport: () => Promise<void>;
   server: string | null;
   visible: boolean;
   onOpenItem: (handle: number) => void;
   onOpenWebsite: (handle: number) => void;
   onLock: () => void;
 }) {
-  const [report, setReport] = useState<SecurityReport | null>(null);
   const [slow, setSlow] = useState(false);
   const [failure, setFailure] = useState('');
   const [cat, setCat] = useState<Category>('attention');
   const [plan, setPlan] = useState<BreachPlan | null>(null);
-  const [answer, setAnswer] = useState<Answer>('pending');
+  const [disclose, setDisclose] = useState(false);
+  const answer = plan?.consent ?? 'pending';
   const [run, setRun] = useState<Run>(null);
   const [busy, setBusy] = useState(false);
   const [last, setLast] = useState<{ handle: number; check: SecurityCheck; title: string; label: string } | null>(null);
   const root = useRef<HTMLDivElement>(null);
   const ran = useRef(false);
+  const weeklyChange = useRef(0);
+  const mounted = useRef(false);
+  const liveRegion = useRef<HTMLDivElement>(null);
 
-  const load = useCallback(async () => {
-    try {
-      setReport(await api.securityReport());
-      setFailure('');
-    } catch (error) {
-      if (errorCode(error) === 'locked') return onLock();
-      setFailure(errorText(error));
-    }
-  }, [onLock]);
+  useLayoutEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
 
-  useEffect(() => {
-    if (!visible) return;
-    void load();
-  }, [visible, snapshot, load]);
+  const announceRun = (text: string) => {
+    if (liveRegion.current) announce(text, liveRegion.current);
+  };
 
   useEffect(() => {
     if (!visible || report) return;
@@ -166,11 +176,16 @@ export function SecurityCenter({
 
   useEffect(() => {
     if (!visible) return;
+    const revision = weeklyChange.current;
     api
       .breachPlan()
-      .then(fresh => setPlan(current => (fresh.unknown && ran.current && current ? current : fresh)))
+      .then(fresh => {
+        if (mounted.current && revision === weeklyChange.current) {
+          setPlan(current => (fresh.unknown && ran.current && current ? current : fresh));
+        }
+      })
       .catch(error => {
-        if (errorCode(error) === 'locked') onLock();
+        if (mounted.current && errorCode(error) === 'locked') onLock();
       });
   }, [visible, snapshot, onLock]);
 
@@ -182,14 +197,17 @@ export function SecurityCenter({
     requestAnimationFrame(focusPane);
   };
 
-  const check = async (consented = false) => {
-    if (!consented && answer !== 'on') return;
+  const check = async (approve = false) => {
+    const source = plan?.source;
+    if (busy || !plan || !source || (!approve && answer !== 'on')) return;
     setBusy(true);
     let fresh: BreachPlan;
     try {
-      fresh = await api.breachPlan();
+      fresh = approve ? await api.setBreachConsent(source, plan.generation) : await api.breachPlan();
+      if (!mounted.current) return;
       setPlan(fresh);
     } catch (error) {
+      if (!mounted.current) return;
       setBusy(false);
       if (errorCode(error) === 'locked') return onLock();
       setRun({ state: 'blocked' });
@@ -213,67 +231,81 @@ export function SecurityCenter({
     if (serverOff(fresh)) {
       ran.current = false;
       setRun(null);
-      setAnswer('pending');
       announce('Nothing was sent. This server turns the breach check off for every account on it.');
       requestAnimationFrame(focusPane);
       return;
     }
-    setRun({ state: 'running' });
-    announce(`Breach check started. ${plural(fresh.lookups, 'lookup')} to make.`);
+    if (fresh.source !== source || fresh.consent !== 'on') {
+      setRun(null);
+      announce('Breach check paused. Review the source before starting.');
+      requestAnimationFrame(focusPane);
+      return;
+    }
+    setDisclose(false);
+    setRun({ state: 'running', progress: null });
+    announceRun('Breach check started.');
     requestAnimationFrame(focusPane);
+    const latest: { progress: BreachProgress | null } = { progress: null };
     try {
-      const result = await api.breachCheck();
+      const result = await api.breachCheck(source, fresh.generation, progress => {
+        if (!mounted.current) return;
+        latest.progress = progress;
+        setRun({ state: 'running', progress });
+      });
+      if (!mounted.current) return;
       const after = await api.breachPlan().catch(() => null);
+      if (!mounted.current) return;
       if (after && !after.unknown) setPlan(after);
       if (!result.source) {
         if (result.pinned === 'off') {
           ran.current = false;
           setRun(null);
-          setAnswer('pending');
-          announce('Nothing was sent. This server turns the breach check off for every account on it.');
+          announceRun('Nothing was sent. This server turns the breach check off for every account on it.');
         } else {
           setRun({ state: 'blocked' });
-          announce('Breach check stopped. Nothing was sent.');
+          announceRun('Breach check stopped. Nothing was sent.');
         }
         requestAnimationFrame(focusPane);
         return;
       }
       if (result.refused) {
-        setAnswer('on');
         setRun({ state: 'blocked', here: true });
-        announce(refusedSaid(after ?? plan));
+        announceRun(refusedSaid(after ?? plan));
         requestAnimationFrame(focusPane);
         return;
       }
       ran.current = true;
-      setAnswer('on');
       setRun({
         state: result.finished ? 'done' : 'failed',
         answered: result.answered,
         lookups: result.lookups
       });
       const hidden = result.findings.filter(finding => finding.dismissed).length;
-      announce(
+      announceRun(
         result.finished
           ? `Breach check finished. ${plural(result.findings.length - hidden, 'password')} found in the breach list${
               hidden ? `, ${hidden} dismissed` : ''
             }.`
           : `Breach check did not finish. ${result.answered} of ${plural(result.lookups, 'lookup')} answered.`
       );
-      await load();
+      await refreshReport();
     } catch (error) {
+      if (!mounted.current) return;
       if (errorCode(error) === 'locked') return onLock();
-      setRun({ state: 'blocked' });
-      await api
-        .breachPlan()
-        .then(setPlan)
-        .catch(() => {});
-      announce('Breach check stopped. Nothing was sent.');
+      const progress = latest.progress;
+      setRun(progress ? { state: 'failed', ...progress } : { state: 'blocked' });
+      announceRun(
+        progress
+          ? `Breach check did not finish. ${progress.answered} of ${plural(progress.lookups, 'lookup')} answered.`
+          : 'Breach check stopped.'
+      );
+      const after = await api.breachPlan().catch(() => null);
+      if (mounted.current && after) setPlan(after);
     }
   };
 
   const retry = async () => {
-    if (answer === 'on') return check();
+    if (answer === 'on' && plan?.source) return check();
     setBusy(true);
     const fresh = await api.breachPlan().catch(error => {
       if (errorCode(error) === 'locked') onLock();
@@ -301,25 +333,43 @@ export function SecurityCenter({
     requestAnimationFrame(focusPane);
   };
 
-  const start = () => {
-    setAnswer('on');
-    void check(true);
+  const setWeekly = async (enabled: boolean) => {
+    if (!plan?.source || busy) return;
+    weeklyChange.current += 1;
+    setBusy(true);
+    setFailure('');
+    try {
+      const fresh = await api.setWeeklyBreach(plan.source, plan.generation, enabled);
+      if (mounted.current) setPlan(fresh);
+    } catch (error) {
+      if (!mounted.current) return;
+      if (errorCode(error) === 'locked') return onLock();
+      setFailure(errorText(error));
+      const fresh = await api.breachPlan().catch(() => null);
+      if (mounted.current && fresh) setPlan(fresh);
+    } finally {
+      weeklyChange.current += 1;
+      if (mounted.current) setBusy(false);
+    }
   };
 
-  const turnOff = () => {
-    ran.current = false;
-    setAnswer('off');
-    setRun(null);
-    announce('Breach check off.');
-    requestAnimationFrame(focusPane);
-  };
-
-  const leaveOff = () => {
-    ran.current = false;
-    setAnswer('off');
-    setRun(null);
-    announce('Breach check off. Nothing was sent.');
-    requestAnimationFrame(focusPane);
+  const turnOff = async () => {
+    if (!plan) return;
+    setBusy(true);
+    try {
+      setPlan(await api.setBreachConsent(null, plan.generation));
+      ran.current = false;
+      setDisclose(false);
+      setRun(null);
+      await refreshReport();
+      announce('Breach check off.');
+      requestAnimationFrame(focusPane);
+    } catch (error) {
+      if (errorCode(error) === 'locked') return onLock();
+      setFailure(errorText(error));
+    } finally {
+      setBusy(false);
+    }
   };
 
   const dismiss = async (finding: Finding) => {
@@ -331,7 +381,7 @@ export function SecurityCenter({
         title: finding.subject.title,
         label: label(finding)
       });
-      await load();
+      await refreshReport();
       announce(`${finding.subject.title}: ${label(finding)} dismissed`);
       requestAnimationFrame(() => root.current?.querySelector<HTMLElement>('.sc__undo .btn')?.focus());
     } catch (error) {
@@ -344,7 +394,7 @@ export function SecurityCenter({
     try {
       await api.showFinding(handle, check);
       setLast(null);
-      await load();
+      await refreshReport();
       announce(
         check === 'breached' && !checking
           ? `${title}: ${word} comes back when the breach check runs`
@@ -357,17 +407,30 @@ export function SecurityCenter({
     }
   };
 
-  const found = subjects(
-    snapshot.items.filter(item => !item.trashed),
-    snapshot.vaults
-  );
   const titleOf = (handle: number) => found.get(handle)?.title;
   const off = serverOff(plan);
-  const cannotRun = Boolean(plan?.unknown) || refusedHere(plan, run, answer);
-  const covered = (report?.unchecked ?? 0) === 0;
+  const cannotRun = (answer !== 'off' && Boolean(plan?.unknown)) || refusedHere(plan, run, answer);
+  const showDisclosure =
+    Boolean(plan?.source) &&
+    !plan?.refused &&
+    !off &&
+    !cannotRun &&
+    (answer === 'pending' || answer === 'paused' || (answer === 'off' && disclose));
+  const notice = plan && (
+    <FirstRunNotice
+      plan={plan}
+      server={server}
+      busy={busy}
+      onStart={() => void check(true)}
+      onLeaveOff={() => void turnOff()}
+    />
+  );
+  const lastBreach = report?.lastBreach?.source === plan?.source ? (report?.lastBreach ?? null) : null;
+  const covered = report?.unchecked === 0;
+  const lastFinished = lastBreach?.lastFinished != null;
+  const completeCoverage = covered && lastFinished && !lastBreach.incomplete && !plan?.unknown;
   const checking = (answer === 'on' || cannotRun) && !off;
   const loading = !report;
-  const all = report ? findingsOf(report.entries, found, report.breached) : { active: [], dismissed: [] };
   const dismissed = all.dismissed;
   const active = checking ? all.active : all.active.filter(finding => finding.check !== 'breached');
   const inCheck = (id: SecurityCheck) => active.filter(finding => finding.check === id);
@@ -411,7 +474,7 @@ export function SecurityCenter({
           ? ' The breach check is off, so Obsidian cannot say whether one has leaked.'
           : unrun
             ? ` The breach check ${unrun}, so Obsidian cannot say whether one has leaked.`
-            : run?.state === 'done' && covered
+            : run?.state === 'done' && completeCoverage
               ? ' None is in the breach list.'
               : '';
     return (
@@ -564,7 +627,7 @@ export function SecurityCenter({
     if (findings.length) return rows(findings.map(finding => [finding]));
     const hidden = allDismissed('breached');
     if (hidden) return hidden;
-    if (run?.state !== 'done' || !covered) return null;
+    if (run?.state !== 'done' || !completeCoverage) return null;
     return <Empty title="Nothing to do here" text="None of your passwords is in the breach list." />;
   };
 
@@ -574,12 +637,13 @@ export function SecurityCenter({
     ? ''
     : cannotRun || run?.state === 'blocked'
       ? 'did not run'
-      : run?.state === 'failed'
+      : run?.state === 'failed' || lastBreach?.incomplete
         ? 'did not finish'
         : '';
 
   return (
     <div className="sc" ref={root}>
+      {createPortal(<div className="sr-only" role="status" aria-live="polite" ref={liveRegion} />, document.body)}
       <header className="sc__head">
         <h1 tabIndex={-1}>Security Center</h1>
         <p className="sc__checked">
@@ -591,6 +655,8 @@ export function SecurityCenter({
             <Status kind="warning" label={`${plural(attention, 'thing')} to look at`} />
           ) : unrun ? (
             <Status kind="warning" label={`Breach check ${unrun}`} />
+          ) : checking && lastFinished && !covered ? (
+            <Status kind="warning" label="Breach coverage is out of date" />
           ) : (
             <Status kind="success" label="Nothing needs attention" />
           )}
@@ -606,11 +672,11 @@ export function SecurityCenter({
                       ? ` The breach check ${unrun}.`
                       : answer === 'pending'
                         ? ' The breach check has not run.'
-                        : run?.state === 'done' && !covered
+                        : lastFinished && !covered
                           ? ' Passwords changed since the last breach check.'
                           : '')}
           </span>
-          {!loading && checked > 0 && !off && (unrun || (run?.state === 'done' && !covered)) && (
+          {!loading && checked > 0 && !off && (unrun || (lastFinished && !covered)) && (
             <button type="button" className="link-btn" onClick={() => go('breached')}>
               Go to Found in a breach
             </button>
@@ -622,10 +688,10 @@ export function SecurityCenter({
           )}
         </p>
       </header>
-      {failure && (
+      {(failure || reportFailure) && (
         <div className="banner status--danger sc__hold" role="alert">
           <Icon name="status.danger" />
-          <span>{failure}</span>
+          <span>{failure || reportFailure}</span>
         </div>
       )}
       <nav className="sc__nav" aria-label="Security checks">
@@ -664,14 +730,13 @@ export function SecurityCenter({
           {category.label}
         </h2>
         {category.why && <p className="sc__why">{category.why}</p>}
-        {cat === 'attention' && answer === 'pending' && !off && !cannotRun && !loading && checked > 0 && plan && (
-          <FirstRunNotice plan={plan} server={server} busy={busy} onStart={start} onLeaveOff={leaveOff} />
-        )}
+        {cat === 'attention' && showDisclosure && !loading && checked > 0 && notice}
         {cat === 'breached' &&
+          plan &&
           !loading &&
-          checked > 0 &&
-          (answer === 'pending' && !off && !cannotRun ? (
-            plan && <FirstRunNotice plan={plan} server={server} busy={busy} onStart={start} onLeaveOff={leaveOff} />
+          (checked > 0 || answer === 'on') &&
+          (showDisclosure ? (
+            notice
           ) : (
             <BreachNote
               plan={plan}
@@ -679,11 +744,19 @@ export function SecurityCenter({
               answer={answer}
               run={run}
               covered={covered}
+              lastBreach={lastBreach}
+              onWeekly={enabled => void setWeekly(enabled)}
               kept={inCheck('breached').length > 0 || dismissed.some(finding => finding.check === 'breached')}
               busy={busy}
               onRun={() => void retry()}
-              onTurnOff={turnOff}
-              onTurnOn={start}
+              onTurnOff={() => void turnOff()}
+              onTurnOn={() => {
+                if (plan?.refused) {
+                  announce(refusedSaid(plan));
+                } else {
+                  setDisclose(true);
+                }
+              }}
             />
           ))}
         {last && (

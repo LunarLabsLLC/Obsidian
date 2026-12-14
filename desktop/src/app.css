@@ -19,6 +19,10 @@ body {
   flex: 1;
   min-height: 0;
 }
+.sc__schedule {
+  flex: 1 0 100%;
+  min-width: 0;
+}
 .kit-print {
   display: none;
 }
@@ -186,6 +190,19 @@ body {
 
 .vault-search__add:hover {
   color: var(--search-hover-ink);
+}
+
+.row__meta .status {
+  gap: var(--space-4);
+}
+
+.detail__back {
+  align-self: flex-start;
+  margin: var(--space-8) var(--space-16) 0;
+}
+
+.vault[data-layout="narrow"] .detail__titles {
+  flex-basis: calc(100% - 56px);
 }
 
 .share-dialog-form {
