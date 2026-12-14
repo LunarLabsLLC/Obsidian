@@ -254,6 +254,20 @@ Treat the file as sensitive instance metadata. Verification checks the chain in
 the database snapshot. Detecting removal of a valid suffix requires a
 trusted copy of the prior chain head.
 
+## Maintenance mode
+
+Run `obsidian-server maintenance on --message "<text>"` on the host with the
+instance's `OBSIDIAN_DATABASE_URL` to refuse writes while you work. Clients keep
+signing in and downloading verified changes and keep local edits queued. The
+desktop app shows the message as plain text. The message is optional, at most 1024 bytes, and may
+contain line breaks but no other control characters. Running `on` again replaces
+the message. `obsidian-server maintenance off` lifts the refusal and clears the
+message, and queued edits upload on the next sync.
+
+The command needs an existing, migrated database and changes every server that
+shares it at once. Each change appends `instance.maintenance.enabled` or
+`instance.maintenance.disabled` to the audit ledger without the message text.
+
 ## Update
 
 ```sh

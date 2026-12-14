@@ -240,6 +240,126 @@ async fn maintenance_status_on_postgres() {
     maintenance_status_is_read_only_and_shared(&server).await;
 }
 
+fn run_maintenance(url: Option<&str>, args: &[&str]) -> std::process::Output {
+    let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_obsidian-server"));
+    command.env_clear().arg("maintenance").args(args);
+    if let Some(url) = url {
+        command.env("OBSIDIAN_DATABASE_URL", url);
+    }
+    command.output().unwrap()
+}
+
+async fn operator_sets_maintenance_with_an_audited_banner(server: &TestServer) {
+    let url = Some(server.config.database_url.as_str());
+    let status = || async {
+        let reply = server
+            .send(
+                Method::GET,
+                "/v1/instance/maintenance",
+                CLIENT_IP,
+                &[],
+                Vec::new(),
+            )
+            .await;
+        MaintenanceStatus::from_cbor(&reply.body).unwrap()
+    };
+    let banner = "Upgrading storage\nBack by 14:00 UTC";
+    let result = run_maintenance(url, &["on", "--message", banner]);
+    assert!(result.status.success());
+    assert!(result.stdout.is_empty());
+    assert!(result.stderr.is_empty());
+    let enabled = MaintenanceStatus {
+        banner: banner.to_owned(),
+        enabled: true,
+    };
+    assert_eq!(status().await, enabled);
+
+    let usage =
+        b"obsidian-server: usage: obsidian-server maintenance on [--message <text>] | off\n";
+    let invalid = b"obsidian-server: maintenance message must be at most 1024 bytes without \
+control characters\n";
+    let long = "x".repeat(1025);
+    for (args, error) in [
+        (&["on", "--message", "a\u{7}b"][..], &invalid[..]),
+        (&["on", "--message", &long], invalid),
+        (&["off", "--message", "x"], usage),
+        (&["on", "--message"], usage),
+        (&["toggle"], usage),
+        (&[], usage),
+    ] {
+        let result = run_maintenance(url, args);
+        assert!(!result.status.success());
+        assert_eq!(result.stderr, error);
+    }
+    let result = run_maintenance(None, &["off"]);
+    assert_eq!(
+        result.stderr,
+        b"obsidian-server: maintenance requires OBSIDIAN_DATABASE_URL\n"
+    );
+    assert_eq!(status().await, enabled);
+
+    assert!(run_maintenance(url, &["on"]).status.success());
+    assert_eq!(status().await.banner, "");
+    assert!(run_maintenance(url, &["off"]).status.success());
+    assert_eq!(
+        status().await,
+        MaintenanceStatus {
+            banner: String::new(),
+            enabled: false,
+        }
+    );
+
+    let events: Vec<String> = sqlx::query_scalar("SELECT event FROM audit_log ORDER BY seq")
+        .fetch_all(&server.state.db)
+        .await
+        .unwrap();
+    assert_eq!(
+        events,
+        [
+            "instance.maintenance.enabled",
+            "instance.maintenance.enabled",
+            "instance.maintenance.disabled",
+        ]
+    );
+    let unattributed: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM audit_log WHERE account_id IS NULL AND device_id IS NULL",
+    )
+    .fetch_one(&server.state.db)
+    .await
+    .unwrap();
+    assert_eq!(unattributed, 3);
+    assert_eq!(
+        obsidian_server::audit::verify_chain(&server.state.db)
+            .await
+            .unwrap(),
+        3
+    );
+}
+
+#[tokio::test]
+async fn operator_maintenance_on_sqlite() {
+    operator_sets_maintenance_with_an_audited_banner(&sqlite_server().await).await;
+
+    let dir = common::temp_dir();
+    let result = run_maintenance(Some(&sqlite_url(&dir)), &["on"]);
+    assert!(!result.status.success());
+    assert_eq!(
+        result.stderr,
+        b"obsidian-server: maintenance could not open the database\n"
+    );
+    assert!(!dir.join("obsidian.db").exists());
+}
+
+#[tokio::test]
+async fn operator_maintenance_on_postgres() {
+    let Some(url) = common::postgres_url().await else {
+        eprintln!("skipped: OBSIDIAN_TEST_POSTGRES_URL is not set");
+        return;
+    };
+    let server = start(config(&common::temp_dir(), url, SignupMode::Open)).await;
+    operator_sets_maintenance_with_an_audited_banner(&server).await;
+}
+
 async fn maintenance_preserves_login_and_refuses_account_writes(server: &TestServer) {
     use obsidian_account::{CredentialSetup, DeviceKind};
     use obsidian_server::api::wire::RegisterStartRequest;
