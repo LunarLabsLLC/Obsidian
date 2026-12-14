@@ -32,4 +32,12 @@ pub enum KeyError {
     NotPending,
     #[error("the membership change is invalid")]
     InvalidMembership,
+    #[error("the issuer cannot manage members at this head")]
+    NotManager,
+    #[error("the membership log is older than the pinned head")]
+    StaleMembership,
+    #[error("the membership log forks from the known history")]
+    ForkedMembership,
+    #[error("the membership entry does not follow the head")]
+    MembershipOutOfOrder,
 }

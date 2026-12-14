@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 
 use obsidian_account::AccountId;
 use obsidian_model::{ID_LEN, ItemId, VaultId};
@@ -7,8 +7,8 @@ use serde_bytes::ByteArray;
 
 use crate::cbor::{decode_canonical, encode};
 use crate::{
-    FORMAT_VERSION, IdentityKeys, ItemKey, ItemRecord, KeyError, Role, ShareGrant, VaultKey,
-    VerifiedIdentity, WrappedItemKey,
+    FORMAT_VERSION, IdentityKeys, ItemKey, ItemRecord, KeyError, MembershipChange, MembershipEntry,
+    MembershipLog, ShareGrant, VaultKey, VerifiedIdentity, WrappedItemKey,
 };
 
 const MAX_JOB_LEN: usize = 512 * 1024;
@@ -17,36 +17,60 @@ pub struct Rotation {
     pub key: VaultKey,
     pub grants: Vec<ShareGrant>,
     pub job: RekeyJob,
+    pub entries: Vec<MembershipEntry>,
 }
 
 impl Rotation {
     pub fn revoke(
+        log: &mut MembershipLog,
         current: &VaultKey,
         removed: &[AccountId],
-        remaining: &[(VerifiedIdentity, Role)],
+        remaining: &[VerifiedIdentity],
         sender: (&IdentityKeys, &VerifiedIdentity),
         items: impl IntoIterator<Item = ItemId>,
     ) -> Result<Self, KeyError> {
-        if removed.is_empty()
-            || remaining
-                .iter()
-                .any(|(member, _)| removed.contains(&member.account()))
-        {
+        if current.vault() != log.vault() || current.epoch() != log.epoch() {
+            return Err(KeyError::WrongKey);
+        }
+        if removed.is_empty() {
             return Err(KeyError::InvalidMembership);
         }
         let epoch = current
             .epoch()
             .checked_add(1)
             .ok_or(KeyError::InvalidMembership)?;
+        let mut next = log.clone();
+        let entries = removed
+            .iter()
+            .map(|member| MembershipChange::Remove { member: *member })
+            .chain([MembershipChange::Epoch { epoch }])
+            .map(|change| next.issue(change, sender))
+            .collect::<Result<Vec<_>, _>>()?;
+        let accounts: HashSet<_> = remaining.iter().map(VerifiedIdentity::account).collect();
+        let expected: HashSet<_> = next
+            .members()
+            .map(|(account, _)| account)
+            .filter(|account| *account != sender.1.account())
+            .collect();
+        if accounts.len() != remaining.len() || accounts != expected {
+            return Err(KeyError::InvalidMembership);
+        }
         let key = VaultKey::generate(current.vault(), epoch)?;
         let grants = remaining
             .iter()
-            .map(|(member, role)| ShareGrant::seal(&key, *role, sender, member))
+            .map(|member| {
+                let role = next
+                    .role(member.account())
+                    .ok_or(KeyError::InvalidMembership)?;
+                ShareGrant::seal(&key, role, sender, member)
+            })
             .collect::<Result<_, _>>()?;
+        *log = next;
         Ok(Self {
             job: RekeyJob::new(current.vault(), current.epoch(), epoch, items),
             key,
             grants,
+            entries,
         })
     }
 }
