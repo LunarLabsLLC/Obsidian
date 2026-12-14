@@ -62,7 +62,12 @@ fn revoking_a_member_rotates_the_vault_key_and_reseals_it_to_the_remaining_membe
     assert!(bob_key.open_item_key(&wrapped, item_id(1)).is_ok());
     assert_eq!(
         grant
-            .open((&carol.keys, &carol.verified()), &alice.verified())
+            .open_at(
+                (&carol.keys, &carol.verified()),
+                &alice.verified(),
+                &log,
+                &log.head()
+            )
             .err(),
         Some(KeyError::WrongRecipient)
     );
@@ -91,15 +96,21 @@ fn a_removed_member_cannot_open_items_rekeyed_or_written_after_rotation() {
         &carol.verified(),
     )
     .unwrap();
+    let mut log = shared_log(&alice, 1, &[(&carol, Role::Edit)]);
     let (carol_old_key, _) = carol_grant
-        .open((&carol.keys, &carol.verified()), &alice.verified())
+        .open_at(
+            (&carol.keys, &carol.verified()),
+            &alice.verified(),
+            &log,
+            &log.head(),
+        )
         .unwrap();
     let items = store(&current, 2);
     let carol_old_item_key = carol_old_key
         .open_item_key(&items[0].wrapped, items[0].id)
         .unwrap();
     let mut rotation = Rotation::revoke(
-        &mut shared_log(&alice, 1, &[(&carol, Role::Edit)]),
+        &mut log,
         &current,
         &[carol.account],
         &[],
@@ -157,12 +168,18 @@ fn a_removed_member_keeps_what_it_already_synced() {
         &carol.verified(),
     )
     .unwrap();
+    let mut log = shared_log(&alice, 1, &[(&carol, Role::View)]);
     let (carol_key, _) = grant
-        .open((&carol.keys, &carol.verified()), &alice.verified())
+        .open_at(
+            (&carol.keys, &carol.verified()),
+            &alice.verified(),
+            &log,
+            &log.head(),
+        )
         .unwrap();
     let items = store(&current, 1);
     let _rotation = Rotation::revoke(
-        &mut shared_log(&alice, 1, &[(&carol, Role::View)]),
+        &mut log,
         &current,
         &[carol.account],
         &[],

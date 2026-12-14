@@ -58,7 +58,7 @@ pub struct MembershipEntry {
 }
 
 impl MembershipEntry {
-    fn sign(
+    pub(crate) fn sign(
         vault: VaultId,
         (seq, prev): (u64, [u8; KEY_LEN]),
         change: MembershipChange,
@@ -94,7 +94,7 @@ impl MembershipEntry {
         Ok(())
     }
 
-    fn body(&self) -> Vec<u8> {
+    pub(crate) fn body(&self) -> Vec<u8> {
         encode(&self.wire(false))
     }
 

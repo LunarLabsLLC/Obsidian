@@ -1492,6 +1492,47 @@ def check_keys_rekey_job():
     expect("keys rekey job: layout", encode(job), unhex(vectors["job_hex"]))
 
 
+def check_keys_membership():
+    vectors = load_keys("membership.json")
+    members = vectors["members"]
+    expect("keys membership: label", vectors["label"], "obsidian/v1/vault-membership")
+    vault = unhex(vectors["vault_id_hex"])
+    for name in ("alice", "bob", "carol"):
+        keys = members[name]
+        expect(f"keys membership: {name}: fingerprint", identity_fingerprint(keys), unhex(keys["fingerprint_hex"]))
+
+    def check_entry(label, case, prev):
+        issuer = members[case["issuer"]]
+        body = {"v": 1, "seq": case["seq"], "kind": case["kind"], "prev": prev, "suite": 2, "vault": vault,
+                "issuer": unhex(issuer["account_id_hex"]), "sig_alg": 1,
+                "issuer_fp": unhex(issuer["fingerprint_hex"])}
+        if "role" in case:
+            body["role"] = case["role"]
+        if "epoch" in case:
+            body["epoch"] = case["epoch"]
+        if "member" in case:
+            body["member"] = unhex(members[case["member"]]["account_id_hex"])
+        expect(f"keys membership: {label}: body", encode(body), unhex(case["body_hex"]))
+        expect(f"keys membership: {label}: hash", sha256(encode(body)), unhex(case["hash_hex"]))
+        entry = unhex(case["entry_hex"])
+        canonical(f"keys membership: {label}: canonical", entry)
+        sig = decode(entry).get("sig", b"")
+        expect(f"keys membership: {label}: signature length", len(sig), 64)
+        expect(f"keys membership: {label}: layout", encode({**body, "sig": sig}), entry)
+
+    chain = vectors["chain"]
+    prev = bytes(32)
+    for seq, case in enumerate(chain):
+        expect(f"keys membership: {case['name']}: seq", case["seq"], seq)
+        check_entry(case["name"], case, prev)
+        prev = unhex(case["hash_hex"])
+    expect("keys membership: kinds", [case["kind"] for case in chain],
+           ["genesis", "add", "add", "change-role", "remove", "epoch"])
+    for case in vectors["refused"]:
+        entry = case["entry"]
+        check_entry(f"refused {case['name']}", entry, unhex(chain[entry["seq"] - 1]["hash_hex"]))
+
+
 def check_attachment_stream():
     vectors = load("attachment.json")
     label, chunk = vectors["label"], vectors["chunk_len"]
@@ -1593,6 +1634,7 @@ def main():
     check_keys_vault()
     check_keys_share()
     check_keys_rekey_job()
+    check_keys_membership()
     check_import_export()
     check_export_chunked()
     check_attachment_stream()

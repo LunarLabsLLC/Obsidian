@@ -597,6 +597,16 @@ def check_keys():
     alice = XWing(bytes.fromhex(identities["alice"]["uek_seed_hex"]))
     expect("keys share: HPKE refuses another recipient",
            hpke_open_raw(alice, share["grant_hex"], share["label"], share["aad_hex"]) == "")
+    membership = load_keys("membership.json")
+    members = membership["members"]
+    for name in ("alice", "bob", "carol"):
+        ask = Ed25519PrivateKey.from_private_bytes(bytes.fromhex(members[name]["ask_seed_hex"]))
+        expect(f"keys membership: {name}: ask", raw(ask.public_key()).hex() == members[name]["ask_pub_hex"])
+    for case in membership["chain"] + [refused["entry"] for refused in membership["refused"]]:
+        entry = decode(bytes.fromhex(case["entry_hex"]))
+        expect(f"keys membership: {case['name']}: signature by the issuer",
+               verifies(bytes.fromhex(members[case["issuer"]]["ask_pub_hex"]), entry["sig"],
+                        membership["label"].encode() + bytes.fromhex(case["body_hex"])))
     vault = load_keys("vault-keys.json")
     chain = [
         ("vault_key", vault["user_key_hex"], "obsidian/v1/key-wrap", vault["vault_key_hex"]),
