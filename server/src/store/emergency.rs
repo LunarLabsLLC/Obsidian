@@ -120,3 +120,21 @@ pub async fn mark_denied<'e>(
     .await
     .map(|result| result.rows_affected() == 1)
 }
+
+pub async fn mark_revoked<'e>(
+    db: impl Executor<'e, Database = Any>,
+    grant_id: EmergencyGrantId,
+    owner: AccountId,
+    now: u64,
+) -> Result<bool, sqlx::Error> {
+    sqlx::query(
+        "UPDATE emergency_grants SET revoked_at = $1 \
+         WHERE grant_id = $2 AND owner_account = $3 AND revoked_at IS NULL",
+    )
+    .bind(int(now))
+    .bind(grant_id.0.to_vec())
+    .bind(owner.0.to_vec())
+    .execute(db)
+    .await
+    .map(|result| result.rows_affected() == 1)
+}
