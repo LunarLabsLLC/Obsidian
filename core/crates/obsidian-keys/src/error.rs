@@ -74,4 +74,26 @@ pub enum KeyError {
     ClockRollback,
     #[error("the credential or vault epoch is older than the pinned epoch")]
     EpochRollback,
+    #[error("the member is not enrolled in organization recovery")]
+    NotEnrolled,
+    #[error("the organization recovery enrolment has been revoked")]
+    EnrolmentRevoked,
+    #[error("the record does not match the expected organization policy")]
+    PolicyMismatch,
+    #[error("the organization recovery hold duration is outside the accepted range")]
+    InvalidHoldDuration,
+    #[error("the organization recovery hold period has not elapsed")]
+    HoldNotElapsed,
+    #[error("the signer is not an authorized recovery administrator")]
+    NotRecoveryAdmin,
+    #[error("the recovery administrator roster lists an account more than once")]
+    DuplicateRecoveryAdmin,
+    #[error("the recovery administrator roster cannot be empty")]
+    EmptyRecoveryRoster,
+    #[error("the recovery administrator has already approved this request")]
+    DuplicateApproval,
+    #[error("the organization recovery request does not have enough approvals")]
+    InsufficientApprovals,
+    #[error("the recovery approval does not match the request digest")]
+    RequestDigestMismatch,
 }

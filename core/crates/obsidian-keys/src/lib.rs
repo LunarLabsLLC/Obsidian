@@ -3,6 +3,7 @@ mod emergency;
 mod error;
 mod identity;
 mod org;
+mod org_recovery;
 mod service_account;
 mod share;
 mod vault;
@@ -21,6 +22,17 @@ pub use identity::{
 pub use org::{
     MAX_ORG_NAME_LEN, ORG_GENESIS_LABEL, ORG_POLICY_LABEL, OrgCreation, OrgId, OrgPolicy,
     OrgRoster, PolicyRules, VerifiedRoster,
+};
+pub use org_recovery::{
+    DEFAULT_ORG_RECOVERY_HOLD_SECS, MAX_ORG_RECOVERY_HOLD_SECS, MAX_RECOVERY_ADMINS,
+    MIN_ORG_RECOVERY_HOLD_SECS, ORG_RECOVERY_APPROVAL_KIND, ORG_RECOVERY_APPROVAL_LABEL,
+    ORG_RECOVERY_ENROLMENT_KIND, ORG_RECOVERY_ENROLMENT_LABEL, ORG_RECOVERY_KEY_KIND,
+    ORG_RECOVERY_REQUEST_KIND, ORG_RECOVERY_REQUEST_LABEL, ORG_RECOVERY_REVOCATION_KIND,
+    ORG_RECOVERY_REVOCATION_LABEL, ORG_RECOVERY_SHARE_KIND, ORG_RECOVERY_SHARE_LABEL,
+    ORG_RECOVERY_VAULT_KIND, ORG_RECOVERY_VAULT_LABEL, OrgRecoveryApproval,
+    OrgRecoveryAuthorization, OrgRecoveryEnrolment, OrgRecoveryEnrolmentId, OrgRecoveryKey,
+    OrgRecoveryPublic, OrgRecoveryRequest, OrgRecoveryRequestId, OrgRecoveryRevocation,
+    OrgRecoveryShare, RecoveredUserKey, RecoveryAdminRoster, SealedOrgVaultKey, org_policy_digest,
 };
 pub use service_account::{
     AccountKind, MAX_SCOPE_VAULTS, SERVICE_ACCOUNT_LABEL, SERVICE_TOKEN_ID_LEN, ScopedVaultKey,
