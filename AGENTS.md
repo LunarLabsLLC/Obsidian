@@ -67,6 +67,12 @@ Track work in the [Obsidian project in Scala Suite Plane](https://plane.scala.gg
 - Move an item to Done when its acceptance criteria are verified on `main` or the item is otherwise resolved. A push or partial merge is a progress update.
 - Reference the Plane identifier in commit bodies and PR descriptions. Preserve a legacy GitHub issue link where it gives useful history. Keep credentials and private fixture data out of tracker entries.
 
+## Builds
+
+- Never build, compile or run test suites on the maintainer's PC. Builds, lefthook hooks and tests run on [Boat](https://boat.dev) VMs with the `boat` CLI. Read the [Boat docs](https://docs.boat.dev) and the [CLI reference](https://docs.boat.dev/cli-reference) before using it.
+- Save sandbox starts: create one VM, `boat push` the checkout into it and run jobs with `boat exec`. `boat run` spends one start per call. Delete your own VMs when done.
+- Never enable paid extra starts or change the Boat plan without a maintainer's approval. If starts run out, use `remote-build` on the build server, never the PC, and say so.
+
 ## Boundaries
 
 Do not push, publish, deploy or release without explicit authorization from a maintainer.
