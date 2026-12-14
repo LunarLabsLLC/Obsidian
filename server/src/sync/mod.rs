@@ -90,6 +90,10 @@ pub fn routes(state: &AppState) -> Router<AppState> {
             "/v1/service-accounts/grants/{id}",
             get(service_account::read),
         )
+        .route(
+            "/v1/service-accounts/grants/{id}/vaults/{vault}/snapshot",
+            get(service_account::read_snapshot),
+        )
         .route("/v1/recovery/claims", get(recovery::list))
         .route("/v1/recovery/claims/{id}", delete(recovery::cancel))
         .merge(signed_writes)

@@ -4,16 +4,18 @@ use axum::extract::{Path, RawQuery, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::Response;
 use obsidian_crypto::sha256;
-use obsidian_keys::{ServiceAccountGrant, ServiceTokenId};
+use obsidian_keys::{Permission, ServiceAccountGrant, ServiceTokenId};
 
 use super::emergency::require_native;
 use super::error::SyncFailure;
 use super::proof::SyncPrincipal;
-use super::receipt::{cbor, require_cbor, require_empty, route_id};
+use super::receipt::{cbor, require_cbor, require_empty, route_id, vault_id};
+use super::vault::snapshot_page;
 use crate::AppState;
 use crate::audit::Event;
 use crate::state::now_secs;
 use crate::store::service_accounts as db;
+use crate::store::sync::account_of_owner;
 
 pub const MAX_ACTIVE_SERVICE_GRANTS: u64 = 64;
 pub const MAX_SERVICE_GRANT_LIFETIME_SECS: u64 = 366 * 24 * 60 * 60;
@@ -126,4 +128,37 @@ pub async fn revoke(
         .await?;
     ledger.commit().await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+pub async fn read_snapshot(
+    State(state): State<AppState>,
+    Extension(principal): Extension<SyncPrincipal>,
+    Path((id, vault)): Path<(String, String)>,
+    RawQuery(query): RawQuery,
+    body: Bytes,
+) -> Result<Response, SyncFailure> {
+    require_empty(&body)?;
+    let token_id = ServiceTokenId(route_id(&id)?);
+    let vault = vault_id(&vault)?;
+    let Some(stored) = db::find(&state.db, token_id)
+        .await?
+        .filter(|grant| grant.service_account == principal.owner)
+    else {
+        return Err(SyncFailure::not_found());
+    };
+    if stored.revoked_at.is_some() {
+        return Err(SyncFailure::service_grant_ended(true));
+    }
+    if now_secs() >= stored.expires_at {
+        return Err(SyncFailure::service_grant_ended(false));
+    }
+    let grant =
+        ServiceAccountGrant::from_cbor(&stored.grant_cbor).map_err(|_| SyncFailure::internal())?;
+    if !grant.scope().allows(vault, Permission::ReadItems) {
+        return Err(SyncFailure::not_found());
+    }
+    let Some(source) = account_of_owner(&state.db, stored.issuer_account).await? else {
+        return Err(SyncFailure::not_found());
+    };
+    snapshot_page(&state, &principal, source, vault, query.as_deref()).await
 }
