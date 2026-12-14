@@ -21,8 +21,61 @@ pub use checkpoint::{
 };
 
 pub const AUDIT_HASH_LABEL: &str = "obsidian/v1/audit-log";
+pub const AUDIT_BOUND_HASH_LABEL: &str = "obsidian/v2/audit-log";
 pub const GENESIS_HASH: [u8; KEY_LEN] = [0; KEY_LEN];
 const CHAIN_LOCK: i64 = i64::from_be_bytes(*b"obsidian");
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum HashFormat {
+    Legacy,
+    Bound,
+}
+
+impl HashFormat {
+    pub const CURRENT: Self = Self::Bound;
+
+    pub const fn id(self) -> i64 {
+        match self {
+            Self::Legacy => 1,
+            Self::Bound => 2,
+        }
+    }
+
+    pub const fn from_id(id: i64) -> Option<Self> {
+        match id {
+            1 => Some(Self::Legacy),
+            2 => Some(Self::Bound),
+            _ => None,
+        }
+    }
+}
+
+pub struct ChainEntry<'a> {
+    pub seq: i64,
+    pub at: i64,
+    pub event: &'a str,
+    pub account: Option<&'a [u8]>,
+    pub device: Option<&'a [u8]>,
+    pub org: Option<&'a [u8]>,
+    pub subject: Option<&'a [u8]>,
+    pub prev_hash: &'a [u8],
+}
+
+impl ChainEntry<'_> {
+    pub fn hash(&self, format: HashFormat) -> [u8; KEY_LEN] {
+        match format {
+            HashFormat::Legacy => entry_hash(
+                self.seq,
+                self.at,
+                self.event,
+                self.account,
+                self.device,
+                self.prev_hash,
+            ),
+            HashFormat::Bound => bound_entry_hash(self),
+        }
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Event {
@@ -121,37 +174,7 @@ impl Ledger<'_> {
         account: Option<AccountId>,
         device: Option<DeviceId>,
     ) -> Result<i64, sqlx::Error> {
-        let last: Option<(i64, Vec<u8>)> =
-            sqlx::query_as("SELECT seq, hash FROM audit_log ORDER BY seq DESC LIMIT 1")
-                .fetch_optional(&mut *self.tx)
-                .await?;
-        let (seq, prev_hash) =
-            last.map_or((1, GENESIS_HASH.to_vec()), |(seq, hash)| (seq + 1, hash));
-        let at = timestamp();
-        let account = account.map(|id| id.0.to_vec());
-        let device = device.map(|id| id.to_vec());
-        let hash = entry_hash(
-            seq,
-            at,
-            event.name(),
-            account.as_deref(),
-            device.as_deref(),
-            &prev_hash,
-        );
-        sqlx::query(
-            "INSERT INTO audit_log (seq, at, event, account_id, device_id, prev_hash, hash) \
-             VALUES ($1, $2, $3, $4, $5, $6, $7)",
-        )
-        .bind(seq)
-        .bind(at)
-        .bind(event.name().to_owned())
-        .bind(account)
-        .bind(device)
-        .bind(prev_hash)
-        .bind(hash.to_vec())
-        .execute(&mut *self.tx)
-        .await?;
-        Ok(seq)
+        self.append_entry(event, account, device, None, None).await
     }
 
     pub async fn append_for_org(
@@ -162,16 +185,67 @@ impl Ledger<'_> {
         device: Option<DeviceId>,
         subject: Option<AccountId>,
     ) -> Result<(), sqlx::Error> {
-        let seq = self.append(event, account, device).await?;
+        self.append_entry(event, account, device, Some(org), subject)
+            .await
+            .map(drop)
+    }
+
+    async fn append_entry(
+        &mut self,
+        event: Event,
+        account: Option<AccountId>,
+        device: Option<DeviceId>,
+        org: Option<OrgId>,
+        subject: Option<AccountId>,
+    ) -> Result<i64, sqlx::Error> {
+        let last: Option<(i64, Vec<u8>)> =
+            sqlx::query_as("SELECT seq, hash FROM audit_log ORDER BY seq DESC LIMIT 1")
+                .fetch_optional(&mut *self.tx)
+                .await?;
+        let (seq, prev_hash) =
+            last.map_or((1, GENESIS_HASH.to_vec()), |(seq, hash)| (seq + 1, hash));
+        let at = timestamp();
+        let account = account.map(|id| id.0.to_vec());
+        let device = device.map(|id| id.to_vec());
+        let org = org.map(|id| id.0.to_vec());
+        let subject = subject.map(|id| id.0.to_vec());
+        let hash = bound_entry_hash(&ChainEntry {
+            seq,
+            at,
+            event: event.name(),
+            account: account.as_deref(),
+            device: device.as_deref(),
+            org: org.as_deref(),
+            subject: subject.as_deref(),
+            prev_hash: &prev_hash,
+        });
         sqlx::query(
-            "INSERT INTO org_audit_entries (seq, org_id, subject_account_id) VALUES ($1, $2, $3)",
+            "INSERT INTO audit_log \
+             (seq, at, event, account_id, device_id, prev_hash, hash, hash_format) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
         )
         .bind(seq)
-        .bind(org.0.to_vec())
-        .bind(subject.map(|id| id.0.to_vec()))
+        .bind(at)
+        .bind(event.name().to_owned())
+        .bind(account)
+        .bind(device)
+        .bind(prev_hash)
+        .bind(hash.to_vec())
+        .bind(HashFormat::CURRENT.id())
         .execute(&mut *self.tx)
-        .await
-        .map(drop)
+        .await?;
+        if let Some(org) = org {
+            sqlx::query(
+                "INSERT INTO org_audit_entries (seq, org_id, subject_account_id) \
+                 VALUES ($1, $2, $3)",
+            )
+            .bind(seq)
+            .bind(org)
+            .bind(subject)
+            .execute(&mut *self.tx)
+            .await?;
+        }
+        Ok(seq)
     }
 
     pub async fn commit(self) -> Result<(), sqlx::Error> {
@@ -199,6 +273,21 @@ pub fn entry_hash(
     sha256(&message)
 }
 
+pub fn bound_entry_hash(entry: &ChainEntry<'_>) -> [u8; KEY_LEN] {
+    let mut message = AUDIT_BOUND_HASH_LABEL.as_bytes().to_vec();
+    message.extend_from_slice(&encode(&BoundWireEntry {
+        at: entry.at,
+        org: entry.org.map(Bytes::new),
+        seq: entry.seq,
+        prev: Bytes::new(entry.prev_hash),
+        event: entry.event,
+        device: entry.device.map(Bytes::new),
+        account: entry.account.map(Bytes::new),
+        subject: entry.subject.map(Bytes::new),
+    }));
+    sha256(&message)
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum ChainError {
     #[error("database: {0}")]
@@ -207,7 +296,7 @@ pub enum ChainError {
     Broken(i64),
 }
 
-type Row = (
+type RawRow = (
     i64,
     i64,
     String,
@@ -215,7 +304,43 @@ type Row = (
     Option<Vec<u8>>,
     Vec<u8>,
     Vec<u8>,
+    i64,
+    Option<Vec<u8>>,
+    Option<Vec<u8>>,
 );
+
+pub(crate) struct Row {
+    pub seq: i64,
+    pub at: i64,
+    pub event: String,
+    pub account: Option<Vec<u8>>,
+    pub device: Option<Vec<u8>>,
+    pub prev_hash: Vec<u8>,
+    pub hash: Vec<u8>,
+    pub format: HashFormat,
+    pub org: Option<Vec<u8>>,
+    pub subject: Option<Vec<u8>>,
+}
+
+pub(crate) struct FormatGuard {
+    seen: HashFormat,
+}
+
+impl FormatGuard {
+    pub(crate) const fn new() -> Self {
+        Self {
+            seen: HashFormat::Legacy,
+        }
+    }
+
+    pub(crate) fn admit(&mut self, format: HashFormat) -> bool {
+        if format < self.seen {
+            return false;
+        }
+        self.seen = format;
+        true
+    }
+}
 
 pub async fn verify_chain(db: &AnyPool) -> Result<u64, ChainError> {
     Ok(verified_rows(db).await?.len() as u64)
@@ -223,29 +348,50 @@ pub async fn verify_chain(db: &AnyPool) -> Result<u64, ChainError> {
 
 async fn verified_rows(db: &AnyPool) -> Result<Vec<Row>, ChainError> {
     let mut transaction = begin_read(db).await?;
-    let rows: Vec<Row> = sqlx::query_as(
-        "SELECT seq, at, event, account_id, device_id, prev_hash, hash FROM audit_log ORDER BY seq",
+    let raw: Vec<RawRow> = sqlx::query_as(
+        "SELECT a.seq, a.at, a.event, a.account_id, a.device_id, a.prev_hash, a.hash, \
+         a.hash_format, o.org_id, o.subject_account_id \
+         FROM audit_log a LEFT JOIN org_audit_entries o ON o.seq = a.seq ORDER BY a.seq",
     )
     .fetch_all(&mut *transaction)
     .await?;
     transaction.commit().await?;
+    let mut rows = Vec::with_capacity(raw.len());
     let mut expected_prev = GENESIS_HASH.to_vec();
-    for (expected_seq, (seq, at, event, account, device, prev_hash, hash)) in (1..).zip(&rows) {
-        let computed = entry_hash(
-            *seq,
-            *at,
-            event,
-            account.as_deref(),
-            device.as_deref(),
-            prev_hash,
-        );
-        if *seq != expected_seq
-            || *prev_hash != expected_prev
-            || computed.as_slice() != hash.as_slice()
-        {
-            return Err(ChainError::Broken(*seq));
+    let mut formats = FormatGuard::new();
+    for (expected_seq, (seq, at, event, account, device, prev_hash, hash, format, org, subject)) in
+        (1..).zip(raw)
+    {
+        let format = HashFormat::from_id(format)
+            .filter(|format| formats.admit(*format))
+            .ok_or(ChainError::Broken(seq))?;
+        let computed = ChainEntry {
+            seq,
+            at,
+            event: &event,
+            account: account.as_deref(),
+            device: device.as_deref(),
+            org: org.as_deref(),
+            subject: subject.as_deref(),
+            prev_hash: &prev_hash,
         }
-        expected_prev.clone_from(hash);
+        .hash(format);
+        if seq != expected_seq || prev_hash != expected_prev || computed.as_slice() != hash {
+            return Err(ChainError::Broken(seq));
+        }
+        expected_prev.clone_from(&hash);
+        rows.push(Row {
+            seq,
+            at,
+            event,
+            account,
+            device,
+            prev_hash,
+            hash,
+            format,
+            org,
+            subject,
+        });
     }
     Ok(rows)
 }
@@ -261,17 +407,29 @@ pub enum ExportError {
 pub async fn export_json_lines(db: &AnyPool) -> Result<Vec<u8>, ExportError> {
     let rows = verified_rows(db).await?;
     let mut output = Vec::new();
-    for (seq, at, event, account, device, prev_hash, hash) in rows {
+    for row in rows {
+        let bound = row.format == HashFormat::Bound;
         serde_json::to_writer(
             &mut output,
             &ExportEntry {
-                seq,
-                at,
-                event,
-                account_id: account.as_deref().map(|id| HEXLOWER.encode(id)),
-                device_id: device.as_deref().map(|id| HEXLOWER.encode(id)),
-                prev_hash: HEXLOWER.encode(&prev_hash),
-                hash: HEXLOWER.encode(&hash),
+                seq: row.seq,
+                at: row.at,
+                event: row.event,
+                account_id: row.account.as_deref().map(|id| HEXLOWER.encode(id)),
+                device_id: row.device.as_deref().map(|id| HEXLOWER.encode(id)),
+                prev_hash: HEXLOWER.encode(&row.prev_hash),
+                hash: HEXLOWER.encode(&row.hash),
+                format: bound.then_some(row.format.id()),
+                org_id: row
+                    .org
+                    .as_deref()
+                    .filter(|_| bound)
+                    .map(|id| HEXLOWER.encode(id)),
+                subject_account_id: row
+                    .subject
+                    .as_deref()
+                    .filter(|_| bound)
+                    .map(|id| HEXLOWER.encode(id)),
             },
         )?;
         output.push(b'\n');
@@ -288,6 +446,12 @@ struct ExportEntry {
     device_id: Option<String>,
     prev_hash: String,
     hash: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    format: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    org_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    subject_account_id: Option<String>,
 }
 
 pub const MAX_ORG_AUDIT_PAGE: i64 = 100;
@@ -360,4 +524,100 @@ struct WireEntry<'a> {
     device: Option<&'a Bytes>,
     #[serde(skip_serializing_if = "Option::is_none")]
     account: Option<&'a Bytes>,
+}
+
+#[derive(Serialize)]
+struct BoundWireEntry<'a> {
+    at: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    org: Option<&'a Bytes>,
+    seq: i64,
+    prev: &'a Bytes,
+    event: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    device: Option<&'a Bytes>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    account: Option<&'a Bytes>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    subject: Option<&'a Bytes>,
+}
+
+#[cfg(test)]
+mod tests {
+    use obsidian_sync::cbor::validate_canonical;
+
+    use super::*;
+
+    fn full_entry() -> BoundWireEntry<'static> {
+        BoundWireEntry {
+            at: 10,
+            org: Some(Bytes::new(&[3; 16])),
+            seq: 1,
+            prev: Bytes::new(&GENESIS_HASH),
+            event: "org.admin.granted",
+            device: Some(Bytes::new(&[2; 16])),
+            account: Some(Bytes::new(&[1; 16])),
+            subject: Some(Bytes::new(&[4; 16])),
+        }
+    }
+
+    #[test]
+    fn the_bound_entry_encoding_is_canonical() {
+        assert!(validate_canonical(&encode(&full_entry()), 1024).is_ok());
+    }
+
+    #[test]
+    fn the_bound_hash_covers_org_and_subject_and_differs_from_legacy() {
+        let entry = ChainEntry {
+            seq: 1,
+            at: 10,
+            event: "org.admin.granted",
+            account: Some(&[1; 16]),
+            device: Some(&[2; 16]),
+            org: Some(&[3; 16]),
+            subject: Some(&[4; 16]),
+            prev_hash: &GENESIS_HASH,
+        };
+        let bound = bound_entry_hash(&entry);
+        let moved = bound_entry_hash(&ChainEntry {
+            org: Some(&[5; 16]),
+            ..entry
+        });
+        let unlinked = bound_entry_hash(&ChainEntry { org: None, ..entry });
+        let reattributed = bound_entry_hash(&ChainEntry {
+            subject: Some(&[6; 16]),
+            ..entry
+        });
+        let unattributed = bound_entry_hash(&ChainEntry {
+            subject: None,
+            ..entry
+        });
+        for other in [moved, unlinked, reattributed, unattributed] {
+            assert_ne!(bound, other);
+        }
+        let plain = ChainEntry {
+            org: None,
+            subject: None,
+            ..entry
+        };
+        assert_ne!(
+            plain.hash(HashFormat::Bound),
+            plain.hash(HashFormat::Legacy)
+        );
+    }
+
+    #[test]
+    fn the_format_guard_never_goes_back_to_legacy() {
+        let mut guard = FormatGuard::new();
+        assert!(guard.admit(HashFormat::Legacy));
+        assert!(guard.admit(HashFormat::Bound));
+        assert!(guard.admit(HashFormat::Bound));
+        assert!(!guard.admit(HashFormat::Legacy));
+        assert_eq!(HashFormat::from_id(0), None);
+        assert_eq!(HashFormat::from_id(3), None);
+        assert_eq!(
+            HashFormat::from_id(HashFormat::CURRENT.id()),
+            Some(HashFormat::Bound)
+        );
+    }
 }

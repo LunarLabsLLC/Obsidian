@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use serde_bytes::ByteArray;
 use sqlx::AnyPool;
 
-use super::{ChainError, GENESIS_HASH, entry_hash, verified_rows};
+use super::{ChainEntry, ChainError, FormatGuard, GENESIS_HASH, HashFormat, verified_rows};
 use crate::state::now_secs;
 
 pub const AUDIT_CHECKPOINT_LABEL: &str = "obsidian/v1/audit-checkpoint";
@@ -74,9 +74,9 @@ pub async fn create_checkpoint_at(
     })?;
     let row_count = u64::try_from(rows.len()).map_err(|_| CheckpointError::InvalidState)?;
     let (seq, hash) = match rows.last() {
-        Some((seq, _, _, _, _, _, hash)) => {
-            let seq = u64::try_from(*seq).map_err(|_| CheckpointError::InvalidState)?;
-            let hash = <[u8; KEY_LEN]>::try_from(hash.as_slice())
+        Some(row) => {
+            let seq = u64::try_from(row.seq).map_err(|_| CheckpointError::InvalidState)?;
+            let hash = <[u8; KEY_LEN]>::try_from(row.hash.as_slice())
                 .map_err(|_| CheckpointError::InvalidState)?;
             (seq, hash)
         }
@@ -310,6 +310,7 @@ fn verify_export_chain(
     let mut last_seq: u64 = 0;
     let mut row_count: u64 = 0;
     let mut target_hash = None;
+    let mut formats = FormatGuard::new();
     for (index, raw_line) in body.split(|&byte| byte == b'\n').enumerate() {
         let line_number = u64::try_from(index + 1).unwrap_or(u64::MAX);
         if raw_line.is_empty() {
@@ -317,32 +318,46 @@ fn verify_export_chain(
         }
         let row: ExportRow = serde_json::from_slice(raw_line)
             .map_err(|_| CheckpointError::MalformedExport(line_number))?;
-        let account = match row.account_id.as_deref() {
-            Some(hex) => Some(
-                decode_hex_array::<AUDIT_ID_LEN>(hex)
-                    .ok_or(CheckpointError::MalformedExport(line_number))?,
-            ),
-            None => None,
+        let malformed = CheckpointError::MalformedExport(line_number);
+        let format = match row.format {
+            None => HashFormat::Legacy,
+            Some(id) => HashFormat::from_id(id)
+                .filter(|format| *format != HashFormat::Legacy)
+                .ok_or(malformed)?,
         };
-        let device = match row.device_id.as_deref() {
-            Some(hex) => Some(
-                decode_hex_array::<AUDIT_ID_LEN>(hex)
-                    .ok_or(CheckpointError::MalformedExport(line_number))?,
-            ),
-            None => None,
+        if format == HashFormat::Legacy
+            && (row.org_id.is_some() || row.subject_account_id.is_some())
+        {
+            return Err(malformed);
+        }
+        if !formats.admit(format) {
+            return Err(CheckpointError::BrokenExportChain(row.seq));
+        }
+        let id = |hex: Option<&str>| match hex {
+            Some(hex) => decode_hex_array::<AUDIT_ID_LEN>(hex)
+                .map(Some)
+                .ok_or(malformed),
+            None => Ok(None),
         };
+        let account = id(row.account_id.as_deref())?;
+        let device = id(row.device_id.as_deref())?;
+        let org = id(row.org_id.as_deref())?;
+        let subject = id(row.subject_account_id.as_deref())?;
         let prev_hash: [u8; KEY_LEN] = decode_hex_array(&row.prev_hash)
             .ok_or(CheckpointError::MalformedExport(line_number))?;
         let hash: [u8; KEY_LEN] =
             decode_hex_array(&row.hash).ok_or(CheckpointError::MalformedExport(line_number))?;
-        let computed = entry_hash(
-            row.seq,
-            row.at,
-            &row.event,
-            account.as_ref().map(|bytes| bytes.as_slice()),
-            device.as_ref().map(|bytes| bytes.as_slice()),
-            &prev_hash,
-        );
+        let computed = ChainEntry {
+            seq: row.seq,
+            at: row.at,
+            event: &row.event,
+            account: account.as_ref().map(|bytes| bytes.as_slice()),
+            device: device.as_ref().map(|bytes| bytes.as_slice()),
+            org: org.as_ref().map(|bytes| bytes.as_slice()),
+            subject: subject.as_ref().map(|bytes| bytes.as_slice()),
+            prev_hash: &prev_hash,
+        }
+        .hash(format);
         if row.seq != expected_seq || prev_hash != expected_prev || computed != hash {
             return Err(CheckpointError::BrokenExportChain(row.seq));
         }
@@ -413,6 +428,9 @@ struct ExportRow {
     device_id: Option<String>,
     prev_hash: String,
     hash: String,
+    format: Option<i64>,
+    org_id: Option<String>,
+    subject_account_id: Option<String>,
 }
 
 #[cfg(test)]
