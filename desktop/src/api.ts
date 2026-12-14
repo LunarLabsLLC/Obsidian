@@ -1,4 +1,4 @@
-import { invoke } from '@tauri-apps/api/core';
+import { Channel, invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 
 export type ErrorCode =
@@ -216,19 +216,34 @@ export interface SecurityEntry {
   sharesPasswordWith: number[];
 }
 
+export interface BreachRunStatus {
+  source: string;
+  lastFinished: number | null;
+  incomplete: boolean;
+}
+
 export interface SecurityReport {
   checked: number;
   entries: SecurityEntry[];
   breached: number[];
   unchecked: number;
+  lastBreach: BreachRunStatus | null;
 }
 
 export interface BreachPlan {
+  generation: number;
+  consent: 'pending' | 'on' | 'off' | 'paused';
   source: string | null;
   pinned: string | null;
   unknown: boolean;
   refused: boolean;
   passwords: number;
+  lookups: number;
+  weekly: boolean;
+}
+
+export interface BreachProgress {
+  answered: number;
   lookups: number;
 }
 
@@ -312,7 +327,17 @@ export const api = {
   strength: (password: string, item: Scored | null = null) => invoke<Strength>('strength', { password, item }),
   securityReport: () => invoke<SecurityReport>('security_report'),
   breachPlan: () => invoke<BreachPlan>('breach_plan'),
-  breachCheck: () => invoke<BreachResult>('breach_check'),
+  weeklyBreachCheck: () => invoke<boolean>('weekly_breach_check'),
+  setWeeklyBreach: (source: string, generation: number, enabled: boolean) =>
+    invoke<BreachPlan>('set_weekly_breach', { source, generation, enabled }),
+  breachCheck: (source: string, generation: number, onProgress: (counts: BreachProgress) => void) => {
+    const progress = new Channel(onProgress);
+    return invoke<BreachResult>('breach_check', { source, generation, progress }).finally(() => {
+      progress.onmessage = () => {};
+    });
+  },
+  setBreachConsent: (source: string | null, generation: number) =>
+    invoke<BreachPlan>('set_breach_consent', { source, generation }),
   dismissFinding: (handle: number, check: SecurityCheck) => invoke<void>('dismiss_finding', { handle, check }),
   showFinding: (handle: number, check: SecurityCheck) => invoke<void>('show_finding', { handle, check }),
   signIn: (server: string, account: string, password: string, secretKey: string) =>

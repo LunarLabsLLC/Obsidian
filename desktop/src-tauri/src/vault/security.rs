@@ -1,13 +1,15 @@
 use obsidian_cli::error::CliError;
 use obsidian_cli::net::http::VaultLink;
-use obsidian_security::{HIBP_RANGE_SOURCE, PADDING_HEADER};
+use obsidian_security::{HIBP_RANGE_SOURCE, PADDING_HEADER, validate_range};
 use obsidian_sync::session::{HttpRequest, HttpResponse};
 use obsidian_sync::{BreachSource, HttpMethod, ServerInfo, breach_source_matches_server};
-use obsidian_vault::{BreachRequest, Check, VaultStore};
+use obsidian_vault::{BreachConsent, BreachRequest, Check, VaultStore};
 use serde::{Deserialize, Serialize};
 
-use super::{Session, hex};
+use super::{Session, hex, unix_now};
 use crate::error::{AppError, AppResult};
+
+const WEEK: u64 = 7 * 24 * 60 * 60;
 
 #[derive(Clone, Copy, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -56,17 +58,38 @@ pub struct SecurityReport {
     pub entries: Vec<EntryView>,
     pub breached: Vec<u32>,
     pub unchecked: usize,
+    pub last_breach: Option<BreachRunStatus>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BreachRunStatus {
+    source: String,
+    last_finished: Option<u64>,
+    incomplete: bool,
 }
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BreachPlan {
     pub source: Option<String>,
+    pub consent: ConsentState,
+    pub generation: u64,
     pub pinned: Option<String>,
     pub unknown: bool,
     pub refused: bool,
     pub passwords: usize,
     pub lookups: usize,
+    pub weekly: bool,
+}
+
+#[derive(Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ConsentState {
+    Pending,
+    On,
+    Off,
+    Paused,
 }
 
 #[derive(Serialize)]
@@ -167,16 +190,47 @@ fn chosen(source: Option<String>, pinned: Option<String>, server: Option<&str>) 
     }
 }
 
+fn consent_for(store: &VaultStore, chosen: &Chosen) -> AppResult<ConsentState> {
+    Ok(match store.breach_consent()? {
+        BreachConsent::Pending => ConsentState::Pending,
+        BreachConsent::Off => ConsentState::Off,
+        BreachConsent::On(source) if chosen.source.as_ref() == Some(&source) => ConsentState::On,
+        BreachConsent::On(_) => {
+            if !chosen.unknown {
+                store.set_breach_consent(&BreachConsent::Paused)?;
+            }
+            ConsentState::Paused
+        }
+        BreachConsent::Paused => ConsentState::Paused,
+    })
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub struct BreachProgress {
+    answered: usize,
+    lookups: usize,
+}
+
 type Answers = (Vec<(String, Vec<u8>)>, bool, bool);
 
 fn collect(
     requests: &[BreachRequest],
+    mut progress: impl FnMut(BreachProgress) -> AppResult<()>,
     mut send: impl FnMut(&BreachRequest) -> AppResult<Result<HttpResponse, CliError>>,
 ) -> AppResult<Answers> {
     let mut answers = Vec::new();
+    let mut counts = BreachProgress {
+        answered: 0,
+        lookups: requests.len(),
+    };
+    progress(counts)?;
     for request in requests {
         match send(request)? {
             Ok(response) if response.status == 200 => {
+                if validate_range(&response.body).is_ok() {
+                    counts.answered += 1;
+                    progress(counts)?;
+                }
                 answers.push((request.prefix.clone(), response.body));
             }
             Err(CliError::AddressHere(_)) => {
@@ -193,27 +247,26 @@ impl Session {
     pub fn security_report(&self) -> AppResult<SecurityReport> {
         self.with(|open| {
             let report = open.store.security_report()?;
-            let mut breached = Vec::new();
-            let kept = open.breach.clone();
-            open.breach.clear();
-            for (prefix, body) in kept {
-                let Ok(found) = open.store.security_breach_answer(&prefix, &body) else {
-                    continue;
-                };
-                if found.is_empty() {
-                    continue;
-                }
-                for finding in found {
-                    let handle = open.handles.mint(finding.vault, finding.item);
-                    if !breached.contains(&handle) {
-                        breached.push(handle);
-                    }
-                }
-                open.breach.push((prefix, body));
-            }
+            let (findings, unchecked) = open.store.security_breach_cache()?;
+            let schedule = open.store.breach_schedule()?;
+            let has_breach_run = (schedule.last_finished.is_some() || schedule.incomplete)
+                && matches!(open.store.breach_consent()?,
+                        BreachConsent::On(source) if source == schedule.source);
+            let breached = findings
+                .into_iter()
+                .map(|(vault, item)| open.handles.mint(vault, item))
+                .collect();
             let entries = report
                 .entries
                 .into_iter()
+                .filter_map(|mut entry| {
+                    if !has_breach_run {
+                        entry
+                            .findings
+                            .retain(|finding| finding.check != Check::Breached);
+                    }
+                    (!entry.findings.is_empty()).then_some(entry)
+                })
                 .map(|entry| EntryView {
                     handle: open.handles.mint(entry.vault, entry.item),
                     vault: hex(entry.vault.0),
@@ -238,47 +291,228 @@ impl Session {
                         .collect(),
                 })
                 .collect();
-            let live: Vec<String> = open
-                .store
-                .security_breach_requests(HIBP_RANGE_SOURCE)?
-                .into_iter()
-                .map(|request| request.prefix)
-                .collect();
-            open.answered.retain(|prefix| live.contains(prefix));
-            let unchecked = live
-                .iter()
-                .filter(|prefix| !open.answered.contains(prefix))
-                .count();
             Ok(SecurityReport {
                 checked: report.checked,
                 entries,
                 breached,
                 unchecked,
+                last_breach: has_breach_run.then_some(BreachRunStatus {
+                    source: schedule.source,
+                    last_finished: schedule.last_finished,
+                    incomplete: schedule.incomplete,
+                }),
             })
         })
     }
 
-    pub fn breach_plan(&self, asked: Option<String>) -> AppResult<BreachPlan> {
-        let chosen = self.with(|open| source_of(&open.store, asked, false))?;
+    fn breach_gate(&self) -> std::sync::MutexGuard<'_, ()> {
+        self.breach_send
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn plan(
+        &self,
+        asked: Option<String>,
+        approval: Option<(Option<String>, u64)>,
+    ) -> AppResult<BreachPlan> {
+        self.update_breach_plan(asked, approval, None)
+    }
+
+    fn update_breach_plan(
+        &self,
+        asked: Option<String>,
+        approval: Option<(Option<String>, u64)>,
+        weekly: Option<(&str, u64, bool, u64)>,
+    ) -> AppResult<BreachPlan> {
+        let _gate = self.breach_gate();
         self.with(|open| {
+            let store = &open.store;
+            if approval
+                .as_ref()
+                .is_some_and(|(_, generation)| *generation != open.generation)
+                || weekly.is_some_and(|(_, generation, _, _)| generation != open.generation)
+            {
+                return Err(AppError::Locked);
+            }
+            if matches!(approval, Some((None, _))) {
+                store.set_breach_consent(&BreachConsent::Off)?;
+            }
+            let chosen = source_of(store, asked, false)?;
+            let mut consent = consent_for(store, &chosen)?;
+            if let Some((Some(expected), _)) = approval
+                && !chosen.refused
+                && chosen.source.as_ref() == Some(&expected)
+            {
+                self.live(open).check()?;
+                store.set_breach_consent(&BreachConsent::On(expected))?;
+                consent = ConsentState::On;
+            }
+            let mut schedule = store.breach_schedule()?;
+            if let Some((source, _, enabled, now)) = weekly {
+                if chosen.unknown
+                    || chosen.refused
+                    || consent != ConsentState::On
+                    || chosen.source.as_deref() != Some(source)
+                {
+                    return Err(AppError::Refused);
+                }
+                self.live(open).check()?;
+                schedule = store
+                    .update_breach_schedule(source, None, |schedule| {
+                        if schedule.source != source {
+                            schedule.source = source.to_owned();
+                            schedule.last_finished = None;
+                            schedule.incomplete = false;
+                        }
+                        if enabled != schedule.next_due.is_some() {
+                            schedule.revision = schedule.revision.wrapping_add(1);
+                            schedule.next_due = enabled.then_some(now.saturating_add(WEEK));
+                        }
+                        true
+                    })?
+                    .ok_or(AppError::Refused)?;
+            }
             Ok(BreachPlan {
-                passwords: open.store.security_breach_passwords()?,
+                weekly: consent == ConsentState::On
+                    && !chosen.refused
+                    && chosen.source.as_deref() == Some(schedule.source.as_str())
+                    && schedule.next_due.is_some(),
+                passwords: store.security_breach_passwords()?,
                 lookups: match &chosen.source {
-                    Some(source) => open.store.security_breach_requests(source)?.len(),
+                    Some(source) => store.security_breach_requests(source)?.len(),
                     None => 0,
                 },
                 source: chosen.source,
                 pinned: chosen.pinned,
                 unknown: chosen.unknown,
                 refused: chosen.refused,
+                consent,
+                generation: open.generation,
             })
         })
     }
 
-    pub fn breach_check(&self, asked: Option<String>) -> AppResult<BreachResult> {
-        let chosen = self.with(|open| source_of(&open.store, asked, true))?;
+    pub fn breach_plan(&self, asked: Option<String>) -> AppResult<BreachPlan> {
+        self.plan(asked, None)
+    }
+
+    pub fn set_breach_consent(
+        &self,
+        source: Option<String>,
+        generation: u64,
+    ) -> AppResult<BreachPlan> {
+        self.plan(None, Some((source, generation)))
+    }
+
+    pub fn set_weekly_breach(
+        &self,
+        source: &str,
+        generation: u64,
+        enabled: bool,
+    ) -> AppResult<BreachPlan> {
+        self.update_breach_plan(None, None, Some((source, generation, enabled, unix_now())))
+    }
+
+    pub fn weekly_breach_check(&self) -> AppResult<bool> {
+        Ok(self.run_weekly_breach(None, unix_now)?.is_some())
+    }
+
+    fn run_weekly_breach(
+        &self,
+        asked: Option<String>,
+        clock: impl Fn() -> u64,
+    ) -> AppResult<Option<BreachResult>> {
+        let Ok(_running) = self.weekly_breach.try_lock() else {
+            return Ok(None);
+        };
+        self.run_breach(asked, None, clock, |_| {})
+    }
+
+    pub fn breach_check(
+        &self,
+        asked: Option<String>,
+        expected: &str,
+        generation: u64,
+        progress: impl FnMut(BreachProgress),
+    ) -> AppResult<BreachResult> {
+        self.run_breach(asked, Some((expected, generation)), unix_now, progress)?
+            .ok_or(AppError::Refused)
+    }
+
+    fn run_breach(
+        &self,
+        asked: Option<String>,
+        manual: Option<(&str, u64)>,
+        clock: impl Fn() -> u64,
+        mut progress: impl FnMut(BreachProgress),
+    ) -> AppResult<Option<BreachResult>> {
+        let start = {
+            let _gate = self.breach_gate();
+            self.with(|open| {
+                let store = &open.store;
+                let schedule = store.breach_schedule()?;
+                let now = clock();
+                if let Some((_, generation)) = manual {
+                    if open.generation != generation {
+                        return Err(AppError::Locked);
+                    }
+                } else if !schedule.next_due.is_some_and(|due| now >= due)
+                    || store.breach_consent()? != BreachConsent::On(schedule.source.clone())
+                {
+                    return Ok(None);
+                }
+                let chosen = source_of(store, asked, manual.is_some())?;
+                let consent = consent_for(store, &chosen)?;
+                if manual.is_none()
+                    && (consent != ConsentState::On
+                        || chosen.refused
+                        || chosen.source.as_deref() != Some(schedule.source.as_str()))
+                {
+                    return Ok(None);
+                }
+                let approval = match chosen.source.as_deref() {
+                    Some(source) => store.breach_approval(source)?,
+                    None => None,
+                };
+                let live = self.live(open);
+                if consent == ConsentState::On
+                    && !chosen.refused
+                    && chosen.source.as_deref() == Some(schedule.source.as_str())
+                    && manual.is_none_or(|(expected, _)| expected == schedule.source)
+                    && schedule.next_due.is_some()
+                {
+                    live.check()?;
+                    let updated =
+                        store.update_breach_schedule(&schedule.source, approval, |current| {
+                            if current.source != schedule.source
+                                || current.revision != schedule.revision
+                                || current.next_due.is_none()
+                                || (manual.is_none() && current.next_due != schedule.next_due)
+                            {
+                                return false;
+                            }
+                            current.next_due = Some(now.saturating_add(WEEK));
+                            true
+                        })?;
+                    if manual.is_none() && updated.is_none() {
+                        return Ok(None);
+                    }
+                }
+                Ok(Some((
+                    chosen,
+                    consent,
+                    approval,
+                    live,
+                    manual.is_none().then_some(schedule.revision),
+                )))
+            })?
+        };
+        let Some((chosen, consent, approval, live, weekly_revision)) = start else {
+            return Ok(None);
+        };
         let Some(source) = chosen.source else {
-            return Ok(BreachResult {
+            return Ok(Some(BreachResult {
                 source: None,
                 pinned: chosen.pinned,
                 lookups: 0,
@@ -286,12 +520,14 @@ impl Session {
                 finished: true,
                 refused: false,
                 findings: Vec::new(),
-            });
+            }));
         };
         if chosen.refused {
-            let lookups =
-                self.with(|open| Ok(open.store.security_breach_requests(&source)?.len()))?;
-            return Ok(BreachResult {
+            let lookups = self.with(|open| {
+                live.check()?;
+                Ok(open.store.security_breach_requests(&source)?.len())
+            })?;
+            return Ok(Some(BreachResult {
                 source: Some(source),
                 pinned: chosen.pinned,
                 lookups,
@@ -299,48 +535,96 @@ impl Session {
                 finished: false,
                 refused: true,
                 findings: Vec::new(),
-            });
+            }));
         }
-        let (requests, live, http) = self.with(|open| {
+        if consent != ConsentState::On || manual.is_some_and(|(expected, _)| source != expected) {
+            return Err(AppError::Refused);
+        }
+        let approval = approval.ok_or(AppError::Refused)?;
+        let still_approved = |store: &VaultStore| -> AppResult<()> {
+            live.check()?;
+            if store.breach_approval(&source)? != Some(approval) {
+                return Err(AppError::Refused);
+            }
+            if let Some(revision) = weekly_revision {
+                let schedule = store.breach_schedule()?;
+                if schedule.source != source
+                    || schedule.next_due.is_none()
+                    || schedule.revision != revision
+                {
+                    return Err(AppError::Refused);
+                }
+            }
+            Ok(())
+        };
+        let ((requests, scan), http) = self.with(|open| {
+            still_approved(&open.store)?;
             Ok((
-                open.store.security_breach_requests(&source)?,
-                self.live(open),
+                open.store.security_breach_scan(&source)?,
                 crate::net::breach_http(&source, VaultLink::of(&open.store))?,
             ))
         })?;
-        let (answers, mut finished, refused) = collect(&requests, |request| {
-            live.check()?;
-            Ok(http.exchange(HttpRequest {
-                method: HttpMethod::Get,
-                url: request.url.clone(),
-                headers: vec![(PADDING_HEADER.0, PADDING_HEADER.1.to_owned())],
-                body: Vec::new(),
-            }))
-        })?;
+        if weekly_revision.is_some() && requests.is_empty() {
+            return Ok(None);
+        }
+        let mut answered = 0;
+        let (answers, finished, refused) = collect(
+            &requests,
+            |counts| {
+                live.check()?;
+                answered = counts.answered;
+                progress(counts);
+                Ok(())
+            },
+            |request| {
+                let _gate = self.breach_gate();
+                self.with(|open| still_approved(&open.store))?;
+                live.check()?;
+                Ok(http.exchange(HttpRequest {
+                    method: HttpMethod::Get,
+                    url: request.url.clone(),
+                    headers: vec![(PADDING_HEADER.0, PADDING_HEADER.1.to_owned())],
+                    body: Vec::new(),
+                }))
+            },
+        )?;
+        let _gate = self.breach_gate();
         self.with(|open| {
-            let mut findings = Vec::new();
-            let mut answered = 0;
-            for (prefix, body) in &answers {
-                let Ok(found) = open.store.security_breach_answer(prefix, body) else {
-                    finished = false;
-                    continue;
-                };
-                answered += 1;
-                open.breach.retain(|(kept, _)| kept != prefix);
-                if !open.answered.contains(prefix) {
-                    open.answered.push(prefix.clone());
-                }
-                if !found.is_empty() {
-                    open.breach.push((prefix.clone(), body.clone()));
-                }
-                for finding in found {
-                    findings.push(BreachFindingView {
-                        handle: open.handles.mint(finding.vault, finding.item),
-                        dismissed: finding.dismissed,
-                    });
-                }
-            }
-            Ok(BreachResult {
+            still_approved(&open.store)?;
+            let (_, found) =
+                open.store
+                    .cache_breach_answers(scan, &answers, weekly_revision, || live.holds())?;
+            let findings = found
+                .into_iter()
+                .map(|finding| BreachFindingView {
+                    handle: open.handles.mint(finding.vault, finding.item),
+                    dismissed: finding.dismissed,
+                })
+                .collect();
+            let finished = finished && answered == answers.len();
+            live.check()?;
+            open.store
+                .update_breach_schedule(&source, Some(approval), |schedule| {
+                    if weekly_revision.is_some_and(|revision| revision != schedule.revision) {
+                        return false;
+                    }
+                    if schedule.source != source {
+                        schedule.source = source.clone();
+                        schedule.next_due = None;
+                        schedule.last_finished = None;
+                    }
+                    schedule.incomplete = !finished;
+                    let time = clock();
+                    if finished {
+                        schedule.last_finished = Some(time);
+                    }
+                    if let Some(due) = schedule.next_due {
+                        schedule.next_due = Some(due.max(time.saturating_add(WEEK)));
+                    }
+                    true
+                })?
+                .ok_or(AppError::Refused)?;
+            Ok(Some(BreachResult {
                 source: Some(source.clone()),
                 pinned: chosen.pinned.clone(),
                 lookups: requests.len(),
@@ -348,7 +632,7 @@ impl Session {
                 finished,
                 refused,
                 findings,
-            })
+            }))
         })
     }
 
@@ -376,16 +660,13 @@ mod tests {
     use crate::vault::items::tests::{add_login, field};
     use crate::vault::testing::{PASSWORD, Scratch};
 
-    const ADDED_PASSWORD_SHA1: &str = "22480B9BC1D7D24711256C2C5EB4543B1C26DAC4";
-
-    fn range_body(hash: &str) -> (String, Vec<u8>) {
-        (
-            hash[..5].to_owned(),
-            format!("{}:271\r\n{}:0\r\n", &hash[5..], "0".repeat(35)).into_bytes(),
-        )
+    fn range_server(bodies: Vec<&'static str>) -> String {
+        range_server_with(move |index| bodies[index.min(bodies.len() - 1)])
     }
 
-    fn range_server(bodies: Vec<&'static str>) -> String {
+    fn range_server_with(
+        mut body_for: impl FnMut(usize) -> &'static str + Send + 'static,
+    ) -> String {
         use std::io::{Read, Write};
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
@@ -400,7 +681,7 @@ mod tests {
                         Ok(read) => raw.extend_from_slice(&chunk[..read]),
                     }
                 }
-                let body = bodies[index.min(bodies.len() - 1)];
+                let body = body_for(index);
                 let _ = stream.write_all(
                     format!(
                         "HTTP/1.1 200 OK\r\ncontent-type: text/plain\r\ncontent-length: {}\r\n\r\n{body}",
@@ -422,6 +703,22 @@ mod tests {
         scratch.session.confirm_kit(true).unwrap();
         let handle = add_login(&scratch.session, "Shop");
         (scratch, handle)
+    }
+
+    fn approve(session: &Session, asked: Option<String>) -> BreachPlan {
+        let plan = session.breach_plan(asked.clone()).unwrap();
+        let approved = session
+            .plan(asked, Some((plan.source, plan.generation)))
+            .unwrap();
+        assert_eq!(approved.consent, ConsentState::On);
+        approved
+    }
+
+    fn approved_check(session: &Session, source: String) -> BreachResult {
+        let plan = approve(session, Some(source.clone()));
+        session
+            .breach_check(Some(source.clone()), &source, plan.generation, |_| {})
+            .unwrap()
     }
 
     const GOOD_RANGE: &str =
@@ -447,12 +744,16 @@ mod tests {
     #[test]
     fn a_refusal_on_the_first_lookup_is_a_run_that_never_started() {
         let requests = asking(2);
-        let (answers, finished, refused) = collect(&requests, |request| {
-            assert_eq!(request.prefix, "ABCD0");
-            Ok(Err(CliError::AddressHere(
-                "https://breach.example".to_owned(),
-            )))
-        })
+        let (answers, finished, refused) = collect(
+            &requests,
+            |_| Ok(()),
+            |request| {
+                assert_eq!(request.prefix, "ABCD0");
+                Ok(Err(CliError::AddressHere(
+                    "https://breach.example".to_owned(),
+                )))
+            },
+        )
         .unwrap();
         assert!(answers.is_empty());
         assert!(!finished);
@@ -463,16 +764,20 @@ mod tests {
     fn a_refusal_after_a_lookup_went_out_is_an_ordinary_unfinished_run() {
         let requests = asking(3);
         let mut asked = 0;
-        let (answers, finished, refused) = collect(&requests, |_| {
-            asked += 1;
-            if asked == 1 {
-                answer(200, GOOD_RANGE)
-            } else {
-                Ok(Err(CliError::AddressHere(
-                    "https://breach.example".to_owned(),
-                )))
-            }
-        })
+        let (answers, finished, refused) = collect(
+            &requests,
+            |_| Ok(()),
+            |_| {
+                asked += 1;
+                if asked == 1 {
+                    answer(200, GOOD_RANGE)
+                } else {
+                    Ok(Err(CliError::AddressHere(
+                        "https://breach.example".to_owned(),
+                    )))
+                }
+            },
+        )
         .unwrap();
         assert_eq!(answers.len(), 1);
         assert!(!finished);
@@ -483,17 +788,32 @@ mod tests {
     fn a_refusal_after_an_answer_that_will_not_parse_is_not_a_refused_run() {
         let requests = asking(2);
         let mut asked = 0;
-        let (answers, finished, refused) = collect(&requests, |_| {
-            asked += 1;
-            if asked == 1 {
-                answer(200, "not a range answer\r\n")
-            } else {
-                Ok(Err(CliError::AddressHere(
-                    "https://breach.example".to_owned(),
-                )))
-            }
-        })
+        let mut updates = Vec::new();
+        let (answers, finished, refused) = collect(
+            &requests,
+            |counts| {
+                updates.push(counts);
+                Ok(())
+            },
+            |_| {
+                asked += 1;
+                if asked == 1 {
+                    answer(200, "not a range answer\r\n")
+                } else {
+                    Ok(Err(CliError::AddressHere(
+                        "https://breach.example".to_owned(),
+                    )))
+                }
+            },
+        )
         .unwrap();
+        assert_eq!(
+            updates,
+            [BreachProgress {
+                answered: 0,
+                lookups: 2
+            }]
+        );
         assert_eq!(answers.len(), 1);
         assert!(!finished);
         assert!(!refused);
@@ -529,30 +849,383 @@ mod tests {
     }
 
     #[test]
-    fn a_malformed_answer_leaves_the_run_unfinished_and_keeps_what_was_found() {
+    fn consent_is_durable_and_a_different_source_requires_a_new_approval() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let (scratch, _) = one_login("breach-consent");
+        let hits = Arc::new(AtomicUsize::new(0));
+        let sources = [0, 1].map(|_| {
+            let hits = Arc::clone(&hits);
+            range_server_with(move |_| {
+                hits.fetch_add(1, Ordering::SeqCst);
+                GOOD_RANGE
+            })
+        });
+        let [first, next] = &sources;
+        let plan =
+            |session: &Session, source: &String| session.breach_plan(Some(source.clone())).unwrap();
+        let check = |session: &Session, source: &String, expected: &str, generation| {
+            session.breach_check(Some(source.clone()), expected, generation, |_| {})
+        };
+        let session = &scratch.session;
+        let initial = plan(session, first);
+        assert_eq!(initial.consent, ConsentState::Pending);
+        assert!(matches!(
+            check(session, first, first, initial.generation),
+            Err(AppError::Refused)
+        ));
+        let stale = session
+            .plan(
+                Some(next.clone()),
+                Some((initial.source, initial.generation)),
+            )
+            .unwrap();
+        assert_eq!(stale.consent, ConsentState::Pending);
+        assert_eq!(hits.load(Ordering::SeqCst), 0);
+
+        approve(session, Some(first.clone()));
+        assert!(session.lock());
+        session.unlock(PASSWORD, None).unwrap();
+        assert_eq!(plan(session, first).consent, ConsentState::On);
+        session.lock_and_close();
+        let session = Session::new(session.dir.clone(), super::super::Keeping::None);
+        session.unlock(PASSWORD, None).unwrap();
+
+        let reopened = plan(&session, first);
+        assert_eq!(reopened.consent, ConsentState::On);
+        assert!(matches!(
+            check(&session, next, first, reopened.generation),
+            Err(AppError::Refused)
+        ));
+        assert_eq!(plan(&session, next).consent, ConsentState::Paused);
+        assert_eq!(plan(&session, first).consent, ConsentState::Paused);
+        assert_eq!(hits.load(Ordering::SeqCst), 0);
+
+        let approved = approve(&session, Some(next.clone()));
+        assert!(
+            check(&session, next, next, approved.generation)
+                .unwrap()
+                .finished
+        );
+        session
+            .set_breach_consent(None, approved.generation)
+            .unwrap();
+        session.lock_and_close();
+        let session = Session::new(session.dir.clone(), super::super::Keeping::None);
+        session.unlock(PASSWORD, None).unwrap();
+        let off = plan(&session, first);
+        assert_eq!(off.consent, ConsentState::Off);
+        assert!(matches!(
+            check(&session, first, first, off.generation),
+            Err(AppError::Refused)
+        ));
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+        let approved_again = approve(&session, Some(first.clone()));
+        assert!(
+            check(&session, first, first, approved_again.generation)
+                .unwrap()
+                .finished
+        );
+        assert_eq!(hits.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn weekly_checks_require_separate_consent_and_retry_on_the_next_due_date() {
+        use std::sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        };
+
+        let (scratch, _) = one_login("breach-weekly");
+        let hits = Arc::new(AtomicUsize::new(0));
+        let observed = Arc::clone(&hits);
+        let source = range_server_with(move |_| match observed.fetch_add(1, Ordering::SeqCst) {
+            2 => "invalid range",
+            _ => GOOD_RANGE,
+        });
+        let session = &scratch.session;
+        let manual = approve(session, Some(source.clone()));
+        let tick = |session: &Session, now| session.run_weekly_breach(Some(source.clone()), || now);
+        let enable = |session: &Session, generation, now| {
+            session
+                .update_breach_plan(
+                    Some(source.clone()),
+                    None,
+                    Some((&source, generation, true, now)),
+                )
+                .unwrap()
+        };
+        let now = 1_000_000;
+        assert!(!manual.weekly);
+        assert!(tick(session, now).unwrap().is_none());
+        assert_eq!(hits.load(Ordering::SeqCst), 0);
+
+        let manual_result = session
+            .run_breach(
+                Some(source.clone()),
+                Some((&source, manual.generation)),
+                || now,
+                |_| {},
+            )
+            .unwrap()
+            .unwrap();
+        assert!(manual_result.finished);
+        assert!(enable(session, manual.generation, now).weekly);
+        session
+            .save_item(&ItemInput {
+                handle: None,
+                vault: session.snapshot().unwrap().vaults[0].id.clone(),
+                kind: "login".to_owned(),
+                title: "Mail".to_owned(),
+                fields: vec![field(
+                    "password",
+                    "hidden",
+                    Some("tidal-gravel-orbit-ember-52"),
+                )],
+                opened: None,
+            })
+            .unwrap();
+        assert!(tick(session, now + WEEK - 1).unwrap().is_none());
+        assert!(session.lock());
+        assert!(matches!(tick(session, now + WEEK), Err(AppError::Locked)));
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+        session.lock_and_close();
+
+        let reopened = Session::new(session.dir.clone(), super::super::Keeping::None);
+        reopened.unlock(PASSWORD, None).unwrap();
+        let attempt = tick(&reopened, now + WEEK).unwrap().unwrap();
+        assert!(!attempt.finished);
+        assert_eq!((attempt.answered, attempt.lookups), (1, 2));
+        let status = reopened.security_report().unwrap().last_breach.unwrap();
+        assert_eq!(status.last_finished, Some(now));
+        assert!(status.incomplete);
+        assert!(tick(&reopened, now + WEEK).unwrap().is_none());
+        assert!(tick(&reopened, now + 2 * WEEK - 1).unwrap().is_none());
+        assert_eq!(hits.load(Ordering::SeqCst), 3);
+
+        let running = reopened.weekly_breach.lock().unwrap();
+        assert!(tick(&reopened, now + 2 * WEEK).unwrap().is_none());
+        drop(running);
+        assert!(tick(&reopened, now + 2 * WEEK).unwrap().unwrap().finished);
+        assert!(tick(&reopened, now + 2 * WEEK).unwrap().is_none());
+        let status = reopened.security_report().unwrap().last_breach.unwrap();
+        assert_eq!(status.last_finished, Some(now + 2 * WEEK));
+        assert!(!status.incomplete);
+
+        let other = range_server_with(|_| panic!("unapproved source received a lookup"));
+        assert!(
+            reopened
+                .run_weekly_breach(Some(other), || now + 3 * WEEK)
+                .unwrap()
+                .is_none()
+        );
+        assert!(!approve(&reopened, Some(source.clone())).weekly);
+        assert!(tick(&reopened, now + 4 * WEEK).unwrap().is_none());
+        let plan = reopened.breach_plan(Some(source.clone())).unwrap();
+        assert!(enable(&reopened, plan.generation, now + 4 * WEEK).weekly);
+        reopened.set_breach_consent(None, plan.generation).unwrap();
+        assert!(tick(&reopened, now + 5 * WEEK).unwrap().is_none());
+        assert_eq!(hits.load(Ordering::SeqCst), 5);
+    }
+
+    #[test]
+    fn a_breach_response_cannot_update_a_reopened_vault() {
+        use std::sync::mpsc;
+        use std::time::Duration;
+
+        let (scratch, _) = one_login("breach-reopened");
+        let session = &scratch.session;
+        let (arrived, request) = mpsc::channel();
+        let (release, reply) = mpsc::channel();
+        let source = range_server_with(move |_| {
+            arrived.send(()).unwrap();
+            reply.recv_timeout(Duration::from_secs(30)).unwrap();
+            GOOD_RANGE
+        });
+
+        let approved = approve(session, Some(source.clone()));
+        let (publish, updates) = mpsc::channel();
+        std::thread::scope(|scope| {
+            let checking = scope.spawn(|| {
+                session.breach_check(
+                    Some(source.clone()),
+                    &source,
+                    approved.generation,
+                    |counts| {
+                        publish.send(counts).unwrap();
+                    },
+                )
+            });
+            request.recv_timeout(Duration::from_secs(30)).unwrap();
+            assert!(session.lock());
+            session.unlock(PASSWORD, None).unwrap();
+            release.send(()).unwrap();
+            assert!(matches!(checking.join().unwrap(), Err(AppError::Locked)));
+        });
+        assert_eq!(
+            updates.try_iter().collect::<Vec<_>>(),
+            [BreachProgress {
+                answered: 0,
+                lookups: 1
+            }]
+        );
+        let report = session.security_report().unwrap();
+        assert_eq!(report.unchecked, 1);
+        assert!(report.breached.is_empty());
+        assert!(session.lock());
+        session.unlock(PASSWORD, None).unwrap();
+        let report = session.security_report().unwrap();
+        assert_eq!(report.unchecked, 1);
+        assert!(report.breached.is_empty());
+    }
+
+    #[test]
+    fn final_response_cannot_commit_after_source_consent_changes() {
+        for (weekly, revoke_source, reapprove) in [
+            (false, true, false),
+            (false, true, true),
+            (true, true, true),
+            (true, false, true),
+        ] {
+            let (scratch, _) = one_login("breach-final-consent");
+            let session = &scratch.session;
+            let source = range_server(vec![GOOD_RANGE]);
+            let plan = approve(session, Some(source.clone()));
+            let set_weekly = |enabled, now| {
+                session
+                    .update_breach_plan(
+                        Some(source.clone()),
+                        None,
+                        Some((&source, plan.generation, enabled, now)),
+                    )
+                    .unwrap()
+            };
+            if weekly {
+                assert!(set_weekly(true, 0).weekly);
+            }
+            let mut changed = false;
+            let result = session.run_breach(
+                Some(source.clone()),
+                (!weekly).then_some((source.as_str(), plan.generation)),
+                || WEEK,
+                |counts| {
+                    if counts.answered == counts.lookups && counts.lookups != 0 {
+                        changed = true;
+                        if revoke_source {
+                            session.set_breach_consent(None, plan.generation).unwrap();
+                            if reapprove {
+                                approve(session, Some(source.clone()));
+                            }
+                        } else {
+                            assert!(!set_weekly(false, WEEK).weekly);
+                        }
+                        if weekly && reapprove {
+                            assert!(set_weekly(true, WEEK).weekly);
+                        }
+                    }
+                },
+            );
+            assert!(changed);
+            assert!(matches!(result, Err(AppError::Refused)));
+            let report = session.security_report().unwrap();
+            assert!(report.breached.is_empty());
+            assert_eq!(report.unchecked, 1);
+            assert!(report.last_breach.is_none());
+        }
+    }
+
+    #[test]
+    fn changing_source_or_turning_off_clears_cached_results_across_reopen() {
+        let (scratch, handle) = one_login("breach-cache-consent");
+        let session = &scratch.session;
+        let first = range_server(vec![GOOD_RANGE]);
+        let next = range_server(vec![GOOD_RANGE]);
+        assert!(approved_check(session, first).finished);
+        let report = session.security_report().unwrap();
+        assert_eq!(report.breached, [handle]);
+        assert_eq!(report.unchecked, 0);
+        session
+            .dismiss_finding(handle, CheckName::Breached)
+            .unwrap();
+        assert!(
+            session
+                .security_report()
+                .unwrap()
+                .entries
+                .iter()
+                .any(|entry| {
+                    entry
+                        .findings
+                        .iter()
+                        .any(|finding| finding.check == "breached")
+                })
+        );
+
+        let assert_cleared = |session: &Session| {
+            let report = session.security_report().unwrap();
+            assert!(report.breached.is_empty());
+            assert_eq!(report.unchecked, 1);
+            assert!(report.last_breach.is_none());
+            assert!(report.entries.iter().all(|entry| {
+                entry
+                    .findings
+                    .iter()
+                    .all(|finding| finding.check != "breached")
+            }));
+        };
+        let reopen = |session: &Session| {
+            session.lock_and_close();
+            let reopened = Session::new(session.dir.clone(), super::super::Keeping::None);
+            reopened.unlock(PASSWORD, None).unwrap();
+            reopened
+        };
+        approve(session, Some(next.clone()));
+        assert_cleared(session);
+        let session = reopen(session);
+        assert_cleared(&session);
+
+        assert!(approved_check(&session, next.clone()).finished);
+        let report = session.security_report().unwrap();
+        assert_eq!(report.breached.len(), 1);
+        assert_eq!(report.unchecked, 0);
+        let plan = session.breach_plan(Some(next)).unwrap();
+        session.set_breach_consent(None, plan.generation).unwrap();
+        assert_cleared(&session);
+        assert_cleared(&reopen(&session));
+    }
+
+    #[test]
+    fn a_same_source_partial_run_keeps_previously_checked_results() {
         let (scratch, handle) = one_login("breach-malformed");
         let session = &scratch.session;
-        let good = session
-            .breach_check(Some(range_server(vec![GOOD_RANGE])))
+        session
+            .save_item(&ItemInput {
+                handle: None,
+                vault: session.snapshot().unwrap().vaults[0].id.clone(),
+                kind: "login".to_owned(),
+                title: "Mail".to_owned(),
+                fields: vec![field(
+                    "password",
+                    "hidden",
+                    Some("tidal-gravel-orbit-ember-52"),
+                )],
+                opened: None,
+            })
             .unwrap();
+        let source = range_server(vec![GOOD_RANGE, "", "not a range answer\r\n", ""]);
+        let good = approved_check(session, source.clone());
         assert!(good.finished);
-        assert_eq!(good.answered, 1);
-        assert_eq!(
-            good.findings
-                .iter()
-                .map(|one| one.handle)
-                .collect::<Vec<_>>(),
-            [handle]
-        );
+        assert_eq!(good.answered, 2);
         assert_eq!(session.security_report().unwrap().breached, [handle]);
 
-        let spoiled = session
-            .breach_check(Some(range_server(vec!["not a range answer\r\n"])))
-            .unwrap();
-        assert!(!spoiled.finished);
-        assert_eq!(spoiled.answered, 0);
-        assert!(spoiled.findings.is_empty());
-        assert_eq!(session.security_report().unwrap().breached, [handle]);
+        let partial = approved_check(session, source);
+        assert!(!partial.finished);
+        assert_eq!((partial.answered, partial.lookups), (1, 2));
+        assert!(partial.findings.is_empty());
+        let report = session.security_report().unwrap();
+        assert_eq!(report.breached, [handle]);
+        assert_eq!(report.unchecked, 0);
     }
 
     #[test]
@@ -560,9 +1233,7 @@ mod tests {
         let (scratch, _) = one_login("breach-coverage");
         let session = &scratch.session;
         assert_eq!(session.security_report().unwrap().unchecked, 1);
-        session
-            .breach_check(Some(range_server(vec![GOOD_RANGE])))
-            .unwrap();
+        approved_check(session, range_server(vec![GOOD_RANGE]));
         assert_eq!(session.security_report().unwrap().unchecked, 0);
 
         let vault = session.snapshot().unwrap().vaults[0].id.clone();
@@ -600,53 +1271,92 @@ mod tests {
             .unwrap();
         session.confirm_kit(false).unwrap();
         add_login(session, "Shop");
-        assert!(!session.breach_plan(None).unwrap().unknown);
+        let approved = approve(session, None);
+        let source = approved.source.as_deref().unwrap();
+        let now = 1_000_000;
+        assert!(
+            session
+                .update_breach_plan(None, None, Some((source, approved.generation, true, now)))
+                .unwrap()
+                .weekly
+        );
 
         drop(server);
+        assert!(
+            session
+                .run_weekly_breach(None, || now + WEEK)
+                .unwrap()
+                .is_none()
+        );
         let plan = session.breach_plan(None).unwrap();
         assert!(plan.unknown);
         assert_eq!(plan.source, None);
         assert_eq!(plan.pinned, None);
         assert_eq!(plan.lookups, 0);
-        assert!(session.breach_check(None).is_err());
+        assert!(
+            session
+                .breach_check(None, "", plan.generation, |_| {})
+                .is_err()
+        );
     }
 
     #[test]
-    fn a_breach_finding_lasts_until_that_password_changes() {
-        let scratch = Scratch::new("breach-kept");
+    fn breach_results_survive_reopen_until_credentials_change_or_are_deleted() {
+        let (scratch, _) = one_login("breach-kept");
         let session = &scratch.session;
-        session.create_account(PASSWORD, None, None).unwrap();
-        session.confirm_kit(true).unwrap();
-        let handle = add_login(session, "Shop");
         let vault = session.snapshot().unwrap().vaults[0].id.clone();
-
-        let (prefix, body) = range_body(ADDED_PASSWORD_SHA1);
-        session
-            .with(|open| {
-                open.breach.push((prefix, body));
-                Ok(())
-            })
-            .unwrap();
-
-        let breached = |session: &crate::vault::Session| {
-            session.security_report().unwrap().breached == [handle]
-        };
-        assert!(breached(session));
-
+        add_login(session, "Other");
         session
             .save_item(&ItemInput {
-                handle: Some(handle),
-                vault,
+                handle: None,
+                vault: vault.clone(),
                 kind: "login".to_owned(),
-                title: "Shop".to_owned(),
-                fields: vec![
-                    field("username", "text", Some("mara.demo@example.com")),
-                    field("password", "hidden", Some("tidal-gravel-orbit-ember-52")),
-                ],
+                title: "Clean".to_owned(),
+                fields: vec![field(
+                    "password",
+                    "hidden",
+                    Some("tidal-gravel-orbit-ember-52"),
+                )],
                 opened: None,
             })
             .unwrap();
-        assert!(!breached(session));
+        let checked = approved_check(session, range_server(vec![GOOD_RANGE, ""]));
+        assert!(checked.finished);
+        assert_eq!(checked.answered, 2);
+
+        assert!(session.lock());
+        session.unlock(PASSWORD, None).unwrap();
+        let report = session.security_report().unwrap();
+        assert_eq!(report.unchecked, 0);
+        let [changed, deleted] = report.breached.as_slice() else {
+            panic!("both original credentials must have cached findings");
+        };
+
+        session
+            .save_item(&ItemInput {
+                handle: Some(*changed),
+                vault,
+                kind: "login".to_owned(),
+                title: "Shop".to_owned(),
+                fields: vec![field(
+                    "password",
+                    "hidden",
+                    Some("tidal-gravel-orbit-ember-52"),
+                )],
+                opened: None,
+            })
+            .unwrap();
+        let report = session.security_report().unwrap();
+        assert_eq!(report.unchecked, 1);
+        assert_eq!(report.breached, [*deleted]);
+
+        session.trash_items(&[*deleted]).unwrap();
+        session.delete_forever(*deleted).unwrap();
+        assert!(session.lock());
+        session.unlock(PASSWORD, None).unwrap();
+        let report = session.security_report().unwrap();
+        assert_eq!(report.unchecked, 1);
+        assert!(report.breached.is_empty());
     }
 
     #[test]
@@ -678,7 +1388,7 @@ mod tests {
         );
         assert_eq!(
             session
-                .breach_check(Some("https://elsewhere.example".to_owned()))
+                .breach_check(Some("https://elsewhere.example".to_owned()), "", plan.generation, |_| {})
                 .err(),
             Some(AppError::Invalid(
                 "this server pins the breach source to https://breach.example.com; it cannot be changed"
@@ -710,7 +1420,10 @@ mod tests {
         assert_eq!(plan.source.as_deref(), Some(range.as_str()));
         assert!(plan.lookups > 0);
 
-        let checked = session.breach_check(None).unwrap();
+        let approved = approve(session, None);
+        let checked = session
+            .breach_check(None, &range, approved.generation, |_| {})
+            .unwrap();
         assert_eq!(checked.source.as_deref(), Some(range.as_str()));
         assert_eq!(checked.answered, checked.lookups);
         assert!(checked.finished);
@@ -735,7 +1448,12 @@ mod tests {
         assert_eq!(plan.lookups, 0);
 
         let checked = session
-            .breach_check(Some("https://elsewhere.example".to_owned()))
+            .breach_check(
+                Some("https://elsewhere.example".to_owned()),
+                "",
+                plan.generation,
+                |_| {},
+            )
             .unwrap();
         assert_eq!(checked.source, None);
         assert_eq!(checked.pinned.as_deref(), Some("off"));

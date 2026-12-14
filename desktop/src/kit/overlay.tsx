@@ -394,8 +394,8 @@ export function openDialog(
   return hide;
 }
 
-export function announce(text: string) {
-  let region = document.getElementById('kit-live');
+export function announce(text: string, target?: HTMLElement) {
+  let region = target ?? document.getElementById('kit-live');
   if (!region) {
     region = document.createElement('div');
     region.id = 'kit-live';
