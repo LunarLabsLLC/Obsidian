@@ -1,11 +1,13 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use data_encoding::BASE32_NOPAD;
+use data_encoding::{BASE32_NOPAD, HEXLOWER};
 use obsidian_ffi::{
-    LoginInput, NewProtection, ObsidianError, ObsidianStore, PasswordProfile, SecretBytes,
-    password_strength,
+    Credential, LoginInput, NewProtection, ObsidianError, ObsidianStore, PasswordProfile,
+    SecretBytes, password_strength,
 };
+use obsidian_model::{Field, FieldKind, Item, ItemKind};
+use obsidian_vault::{Unlock, VaultStore};
 
 struct TempDir(PathBuf);
 
@@ -54,6 +56,75 @@ fn login(vault_id: &str, title: &str, username: &str, secret: &str, url: &str) -
         website: url.to_owned(),
         note: String::new(),
     }
+}
+
+#[test]
+fn passkey_signing_material_is_omitted_from_item_bindings() {
+    let directory = TempDir::new();
+    drop(opened(&directory));
+    let mut vault = VaultStore::unlock(
+        &directory.0.join("vault.sqlite"),
+        Unlock::Password(b"long master password"),
+    )
+    .unwrap();
+    let personal = vault.personal_vault();
+    let mut passkey = Item::new(ItemKind::Passkey, "Example").unwrap();
+    passkey
+        .push(Field::text("private-key", FieldKind::Text, "fixture signing material").unwrap())
+        .unwrap();
+    passkey
+        .push(Field::text("username", FieldKind::Text, "mara").unwrap())
+        .unwrap();
+    let passkey_id = HEXLOWER.encode(&vault.add_item(personal, passkey).unwrap().0);
+    let mut hidden_passkey = Item::new(ItemKind::Passkey, "Hidden Example").unwrap();
+    hidden_passkey
+        .push(Field::text("private-key", FieldKind::Hidden, "fixture hidden key").unwrap())
+        .unwrap();
+    let hidden_passkey_id = HEXLOWER.encode(&vault.add_item(personal, hidden_passkey).unwrap().0);
+    let mut ssh_key = Item::new(ItemKind::SshKey, "Build Host").unwrap();
+    ssh_key
+        .push(Field::text("private-key", FieldKind::Hidden, "fixture ssh key").unwrap())
+        .unwrap();
+    let ssh_key_id = HEXLOWER.encode(&vault.add_item(personal, ssh_key).unwrap().0);
+    let vault_id = HEXLOWER.encode(&personal.0);
+    drop(vault);
+
+    let store = directory.store("vault.sqlite");
+    store
+        .unlock(Credential::Password {
+            password: password(),
+        })
+        .unwrap();
+    let detail = store.item(vault_id.clone(), passkey_id.clone()).unwrap();
+    assert_eq!(detail.fields.len(), 1);
+    assert_eq!(detail.fields[0].name, "username");
+    assert!(matches!(
+        store.reveal_field(vault_id.clone(), passkey_id, "private-key".to_owned()),
+        Err(ObsidianError::NotFound)
+    ));
+
+    let hidden_detail = store
+        .item(vault_id.clone(), hidden_passkey_id.clone())
+        .unwrap();
+    assert!(hidden_detail.fields.is_empty());
+    assert!(hidden_detail.summary.subtitle.is_empty());
+    assert!(matches!(
+        store.reveal_field(
+            vault_id.clone(),
+            hidden_passkey_id,
+            "private-key".to_owned()
+        ),
+        Err(ObsidianError::NotFound)
+    ));
+
+    let ssh_detail = store.item(vault_id.clone(), ssh_key_id.clone()).unwrap();
+    assert_eq!(ssh_detail.fields.len(), 1);
+    assert_eq!(ssh_detail.fields[0].name, "private-key");
+    assert!(
+        store
+            .reveal_field(vault_id, ssh_key_id, "private-key".to_owned())
+            .is_ok()
+    );
 }
 
 #[test]

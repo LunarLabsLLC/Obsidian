@@ -13,7 +13,7 @@ const RELYING_PARTY: &str = "relying-party";
 const USERNAME: &str = "username";
 const USER_HANDLE: &str = "user-handle";
 const CREDENTIAL_ID: &str = "credential-id";
-const PRIVATE_KEY: &str = "private-key";
+pub const PRIVATE_KEY_FIELD: &str = "private-key";
 
 pub struct Passkey<'a> {
     item: &'a Item,
@@ -60,7 +60,7 @@ impl<'a> Passkey<'a> {
     }
 
     pub(crate) fn private_key(&self) -> Result<PrivateKey, PasskeyError> {
-        PrivateKey::decode(text(self.item, PRIVATE_KEY).ok_or(PasskeyError::Damaged)?)
+        PrivateKey::decode(text(self.item, PRIVATE_KEY_FIELD).ok_or(PasskeyError::Damaged)?)
     }
 }
 
@@ -85,7 +85,7 @@ pub(crate) fn new_item(
             FieldKind::Text,
             &BASE64URL_NOPAD.encode(credential_id),
         ),
-        (PRIVATE_KEY, FieldKind::Hidden, &key.encode()),
+        (PRIVATE_KEY_FIELD, FieldKind::Hidden, &key.encode()),
     ];
     let mut item = Item::new(ItemKind::Passkey, rp_id).map_err(|_| PasskeyError::InvalidRequest)?;
     for (name, kind, value) in fields {
