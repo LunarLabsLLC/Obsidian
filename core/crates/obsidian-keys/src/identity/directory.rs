@@ -305,7 +305,10 @@ impl Pin {
             return Err(KeyError::KeyChanged);
         }
         Ok((
-            Self::of(latest, self.out_of_band),
+            Self::of(
+                latest,
+                self.out_of_band && latest.fingerprint() == self.fingerprint,
+            ),
             VerifiedIdentity::of(latest),
             Trust::Rotated,
         ))
