@@ -37,6 +37,7 @@ pub fn routes(state: &AppState) -> Router<AppState> {
             post(emergency::request),
         )
         .route("/v1/emergency/grants/{id}/deny", post(emergency::deny))
+        .route("/v1/emergency/grants/{id}/revoke", post(emergency::revoke))
         .route("/v1/vaults/{vault}/membership", post(membership::append))
         .route(
             "/v1/sign-in",

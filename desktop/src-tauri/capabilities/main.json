@@ -50,6 +50,10 @@
     "allow-share-create",
     "allow-share-list",
     "allow-share-revoke",
-    "allow-set-auto-lock"
+    "allow-set-auto-lock",
+    "allow-ssh-agent-status",
+    "allow-set-ssh-agent",
+    "allow-ssh-agent-approve",
+    "allow-ssh-agent-deny"
   ]
 }

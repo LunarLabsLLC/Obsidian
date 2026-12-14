@@ -1032,10 +1032,17 @@ impl Registry {
             .collect()
     }
 
-    pub(crate) fn device_keys(&self) -> impl Iterator<Item = (DeviceId, VerifyingKey, bool)> + '_ {
-        self.devices
-            .iter()
-            .map(|(device, record)| (*device, record.key, record.removed.is_none()))
+    pub(crate) fn device_keys(
+        &self,
+    ) -> impl Iterator<Item = (DeviceId, VerifyingKey, bool, bool)> + '_ {
+        self.devices.iter().map(|(device, record)| {
+            (
+                *device,
+                record.key,
+                record.removed.is_none(),
+                record.browser,
+            )
+        })
     }
 
     pub(crate) fn active_devices(&self) -> impl Iterator<Item = DeviceId> + '_ {
@@ -2753,6 +2760,13 @@ mod tests {
             assert_eq!(receiver, registry);
         }
         let mut relay = crate::relay::RelayRegistry::from_stored(&stored).unwrap();
+        assert_eq!(
+            relay
+                .devices()
+                .map(|device| (device.id, device.browser))
+                .collect::<BTreeMap<_, _>>(),
+            BTreeMap::from([(FIRST, false), (SECOND, true)])
+        );
         let vault_add = |signer: DeviceId, key: &SigningKey| {
             registry.signed_unchecked(
                 EntryKind::VaultAdd {

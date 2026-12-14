@@ -8,12 +8,15 @@ pub const AUTO_LOCK_CHOICES: [u32; 4] = [1, 5, 15, 60];
 #[serde(rename_all = "camelCase")]
 pub struct Settings {
     pub auto_lock_minutes: u32,
+    #[serde(default)]
+    pub ssh_agent: bool,
 }
 
 impl Default for Settings {
     fn default() -> Self {
         Self {
             auto_lock_minutes: 5,
+            ssh_agent: false,
         }
     }
 }
@@ -47,6 +50,7 @@ mod tests {
             dir,
             super::Settings {
                 auto_lock_minutes: 15,
+                ..Default::default()
             },
         )
         .unwrap();
@@ -55,6 +59,7 @@ mod tests {
             dir,
             super::Settings {
                 auto_lock_minutes: 0,
+                ..Default::default()
             },
         )
         .unwrap();

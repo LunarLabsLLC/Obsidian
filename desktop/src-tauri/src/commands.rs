@@ -13,6 +13,8 @@ use crate::vault::account::{KitView, Status};
 use crate::vault::items::{Code, Detail, ItemInput, SetupQr, Snapshot, Version};
 use crate::vault::security::{BreachPlan, BreachProgress, BreachResult, CheckName, SecurityReport};
 use crate::vault::share::{ShareCreated, ShareMetadata, ShareSettings, ShareSource};
+#[cfg(unix)]
+use crate::vault::ssh_agent;
 
 fn file_dialog(app: &AppHandle) -> FileDialogBuilder<tauri::Wry> {
     let start = app.path().document_dir().or_else(|_| app.path().home_dir());
@@ -59,8 +61,11 @@ pub async fn create_account(
 ) -> AppResult<KitView> {
     let filled = |value: Option<String>| value.filter(|value| !value.trim().is_empty());
     let (server, email) = (filled(server), filled(email));
-    run(app, move |_, session| {
-        session.create_account(&password, server.as_deref(), email.as_deref())
+    run(app, move |app, session| {
+        let kit = session.create_account(&password, server.as_deref(), email.as_deref())?;
+        #[cfg(unix)]
+        resume_ssh_agent(app);
+        Ok(kit)
     })
     .await
 }
@@ -127,8 +132,11 @@ pub async fn unlock(
     password: Zeroizing<String>,
     secret_key: Option<Zeroizing<String>>,
 ) -> AppResult<()> {
-    run(app, move |_, session| {
-        session.unlock(&password, secret_key.as_deref().map(String::as_str))
+    run(app, move |app, session| {
+        session.unlock(&password, secret_key.as_deref().map(String::as_str))?;
+        #[cfg(unix)]
+        resume_ssh_agent(app);
+        Ok(())
     })
     .await
 }
@@ -451,8 +459,11 @@ pub async fn sign_in(
     password: Zeroizing<String>,
     secret_key: Zeroizing<String>,
 ) -> AppResult<()> {
-    run(app, move |_, session| {
-        session.sign_in(&server, &account, &password, &secret_key)
+    run(app, move |app, session| {
+        session.sign_in(&server, &account, &password, &secret_key)?;
+        #[cfg(unix)]
+        resume_ssh_agent(app);
+        Ok(())
     })
     .await
 }
@@ -509,6 +520,60 @@ pub async fn export_vault(app: AppHandle, password: Zeroizing<String>) -> AppRes
 #[tauri::command]
 pub async fn set_auto_lock(app: AppHandle, minutes: u32) -> AppResult<()> {
     run(app, move |_, session| session.set_auto_lock(minutes)).await
+}
+
+#[cfg(unix)]
+fn resume_ssh_agent(app: &AppHandle) {
+    let _ = ssh_agent::resume(
+        app,
+        ssh_agent::runtime_dir().as_deref(),
+        ssh_agent::APPROVAL_TIMEOUT,
+    );
+}
+
+#[cfg(unix)]
+#[tauri::command]
+pub async fn ssh_agent_status(app: AppHandle) -> AppResult<ssh_agent::SshAgentStatus> {
+    observe(app, |_, session| Ok(ssh_agent::status(session))).await
+}
+
+#[cfg(unix)]
+#[tauri::command]
+pub async fn set_ssh_agent(app: AppHandle, enabled: bool) -> AppResult<ssh_agent::SshAgentStatus> {
+    run(app, move |app, _| {
+        ssh_agent::set_enabled(
+            app,
+            enabled,
+            ssh_agent::runtime_dir().as_deref(),
+            ssh_agent::APPROVAL_TIMEOUT,
+        )
+    })
+    .await
+}
+
+#[cfg(unix)]
+#[tauri::command]
+pub async fn ssh_agent_approve(
+    app: AppHandle,
+    request_id: String,
+    password: Zeroizing<String>,
+    secret_key: Option<Zeroizing<String>>,
+) -> AppResult<()> {
+    run(app, move |_, session| {
+        ssh_agent::approve(
+            session,
+            &request_id,
+            &password,
+            secret_key.as_deref().map(String::as_str),
+        )
+    })
+    .await
+}
+
+#[cfg(unix)]
+#[tauri::command]
+pub async fn ssh_agent_deny(app: AppHandle, request_id: String) -> AppResult<()> {
+    run(app, move |_, session| ssh_agent::deny(session, &request_id)).await
 }
 
 #[cfg(test)]
