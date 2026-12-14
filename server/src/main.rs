@@ -2,9 +2,10 @@ use std::io::{Read, Write};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream};
 use std::process::ExitCode;
 
+use obsidian_server::audit::export_json_lines;
 use obsidian_server::serve::connections::{Connections, connection_capacity};
 use obsidian_server::serve::serve;
-use obsidian_server::store::Dialect;
+use obsidian_server::store::{Dialect, connect_for_read};
 use obsidian_server::{AppState, Config, router};
 use tokio::net::TcpListener;
 use tokio::signal::unix::{SignalKind, signal};
@@ -14,6 +15,21 @@ const UNFINISHED_UPLOAD_SECS: i64 = 7 * 24 * 3600;
 
 #[tokio::main]
 async fn main() -> ExitCode {
+    let mut args = std::env::args_os().skip(1);
+    if args.next().as_deref() == Some(std::ffi::OsStr::new("audit-export")) {
+        let result = if args.next().is_some() {
+            Err("usage: obsidian-server audit-export")
+        } else {
+            audit_export().await
+        };
+        return match result {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("obsidian-server: {error}");
+                ExitCode::FAILURE
+            }
+        };
+    }
     let config = match Config::from_env() {
         Ok(config) => config,
         Err(error) => {
@@ -46,6 +62,24 @@ async fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+async fn audit_export() -> Result<(), &'static str> {
+    let url = std::env::var("OBSIDIAN_DATABASE_URL")
+        .ok()
+        .filter(|value| !value.is_empty())
+        .ok_or("audit export requires OBSIDIAN_DATABASE_URL")?;
+    let db = connect_for_read(&url)
+        .await
+        .map_err(|_| "audit export could not open the database")?;
+    let output = export_json_lines(&db)
+        .await
+        .map_err(|_| "audit export could not verify and encode the ledger")?;
+    let mut stdout = std::io::stdout().lock();
+    stdout
+        .write_all(&output)
+        .and_then(|()| stdout.flush())
+        .map_err(|_| "audit export could not write stdout")
 }
 
 fn healthcheck(mut address: SocketAddr) -> std::io::Result<()> {

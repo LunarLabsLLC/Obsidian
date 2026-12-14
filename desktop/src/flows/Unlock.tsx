@@ -83,6 +83,7 @@ export function Unlock({
   };
 
   const busy = state === 'unlocking';
+  const wrongPassword = state === 'wrong' || (askKey && failure === 'wrong');
   const limited = state === 'limited';
   const who =
     [status.email, status.server && serverHost(status.server)].filter(Boolean).join(' · ') || 'This device only';
@@ -139,16 +140,17 @@ export function Unlock({
               inputRef={input}
               autoComplete="current-password"
               autoFocus
-              aria-describedby="password-error"
-              aria-invalid={state === 'wrong' || undefined}
+              aria-describedby={wrongPassword ? 'password-error' : undefined}
+              aria-invalid={wrongPassword || undefined}
               disabled={busy || limited}
               value={password}
               onChange={event => {
                 setPassword(event.target.value);
                 if (state === 'wrong') setState('locked');
+                if (askKey && failure === 'wrong') setFailure('');
               }}
             />
-            {(state === 'wrong' || (askKey && failure === 'wrong')) && (
+            {wrongPassword && (
               <FieldError id="password-error">
                 That password did not unlock this vault. Check Caps Lock and your keyboard layout.
               </FieldError>

@@ -3,23 +3,33 @@ package gg.scala.obsidian.android.ui.screen
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.rememberTextMeasurer
 import gg.scala.obsidian.android.LoginDraft
 import gg.scala.obsidian.android.R
+import gg.scala.obsidian.android.ui.component.Divider
 import gg.scala.obsidian.android.ui.component.FormField
 import gg.scala.obsidian.android.ui.component.PrimaryButton
+import gg.scala.obsidian.android.ui.component.QuietButton
 import gg.scala.obsidian.android.ui.component.RevealToggle
 import gg.scala.obsidian.android.ui.component.TextInput
 import gg.scala.obsidian.android.ui.component.TopBar
 import gg.scala.obsidian.android.ui.theme.Sizes
 import gg.scala.obsidian.android.ui.theme.Space
+import gg.scala.obsidian.android.ui.theme.text
 
 @Composable
 fun EditLoginScreen(
@@ -29,24 +39,60 @@ fun EditLoginScreen(
     onChange: ((LoginDraft) -> LoginDraft) -> Unit,
     onCancel: () -> Unit,
     onSave: () -> Unit,
+    wide: Boolean = false,
+    onGenerate: () -> Unit = {},
+    restorePasswordFocus: Boolean = false,
+    onPasswordFocusRestored: () -> Unit = {},
 ) = Column(modifier = Modifier.fillMaxSize()) {
-    TopBar(
-        title = if (draft.isNew) "New login" else "Edit login",
-        back = "Cancel",
-        onBack = onCancel,
-    ) {
+    val passwordFocus = remember { FocusRequester() }
+    LaunchedEffect(restorePasswordFocus) {
+        if (restorePasswordFocus) {
+            passwordFocus.requestFocus()
+            onPasswordFocusRestored()
+        }
+    }
+    val save = @Composable { modifier: Modifier ->
         PrimaryButton(
-            value = if (busy) "Saving" else "Save",
+            value = when {
+                busy -> "Saving"
+                draft.isNew -> "Save login"
+                else -> "Save changes"
+            },
             onClick = onSave,
-            modifier = Modifier.padding(end = Space.snug),
+            modifier = modifier,
             enabled = !busy,
         )
     }
+    TopBar(
+        title = if (draft.isNew) "New login" else "Edit login",
+        modifier = if (wide) Modifier.padding(horizontal = Space.large) else Modifier,
+        back = "Cancel",
+        onBack = onCancel,
+        titleBelowActions = !wide && LocalDensity.current.fontScale >= 1.3f,
+    ) {
+        if (!wide) {
+            val savingLabel = "Saving"
+            val textMeasurer = rememberTextMeasurer()
+            val saveWidth = with(LocalDensity.current) {
+                val labelWidth = maxOf(
+                    textMeasurer.measure("Save", style = text.title, maxLines = 1).size.width,
+                    textMeasurer.measure(savingLabel, style = text.title, maxLines = 1).size.width,
+                )
+                (labelWidth.toDp() + Space.snug * 2).coerceAtLeast(Sizes.touchTarget)
+            }
+            QuietButton(
+                value = if (busy) savingLabel else "Save",
+                modifier = Modifier.width(saveWidth),
+                onClick = onSave,
+                enabled = !busy,
+                emphasized = true,
+            )
+        }
+    }
     Column(
-        modifier = Modifier
-            .fillMaxSize()
+        modifier = (if (wide) Modifier.weight(1f).fillMaxWidth() else Modifier.fillMaxSize())
             .verticalScroll(rememberScrollState())
-            .padding(horizontal = Space.medium, vertical = Space.small),
+            .padding(horizontal = if (wide) Space.large else Space.medium, vertical = Space.small),
     ) {
         Column(
             modifier = Modifier.widthIn(max = Sizes.editPane),
@@ -57,6 +103,7 @@ fun EditLoginScreen(
                     value = draft.title,
                     onValue = { value -> onChange { it.copy(title = value) } },
                     label = label,
+                    readOnly = wide && busy,
                     placeholder = "Example Mail",
                     error = titleError,
                 )
@@ -66,12 +113,14 @@ fun EditLoginScreen(
                     value = draft.username,
                     onValue = { value -> onChange { it.copy(username = value) } },
                     label = label,
+                    readOnly = wide && busy,
                     placeholder = "you@example.com",
                     keyboard = KeyboardType.Email,
                 )
             }
             FormField(
                 label = "Password",
+                labelAction = { QuietButton("Generate", onClick = onGenerate, enabled = !busy) },
                 hint = if (draft.keepPassword && draft.password.isEmpty()) {
                     "Leave this empty to keep the saved password."
                 } else {
@@ -80,8 +129,10 @@ fun EditLoginScreen(
             ) { label ->
                 TextInput(
                     value = draft.password,
+                    focus = passwordFocus,
                     onValue = { value -> onChange { it.copy(password = value) } },
                     label = label,
+                    readOnly = wide && busy,
                     secret = true,
                     revealed = draft.revealPassword,
                     trailing = {
@@ -102,6 +153,7 @@ fun EditLoginScreen(
                     value = draft.website,
                     onValue = { value -> onChange { it.copy(website = value) } },
                     label = label,
+                    readOnly = wide && busy,
                     placeholder = "https://example.com",
                     keyboard = KeyboardType.Uri,
                 )
@@ -111,10 +163,15 @@ fun EditLoginScreen(
                     value = draft.note,
                     onValue = { value -> onChange { it.copy(note = value) } },
                     label = label,
+                    readOnly = wide && busy,
                     singleLine = false,
                     imeAction = ImeAction.Default,
                 )
             }
         }
+    }
+    if (wide) {
+        Divider(Modifier.padding(horizontal = Space.large))
+        save(Modifier.fillMaxWidth().padding(horizontal = Space.large, vertical = Space.medium))
     }
 }

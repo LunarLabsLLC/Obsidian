@@ -4,6 +4,7 @@ import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -137,4 +138,35 @@ fun ObsidianTheme(dark: Boolean = isSystemInDarkTheme(), content: @Composable ()
         LocalObsidianTypography provides typography,
         content = content,
     )
+}
+
+@Composable
+internal fun AmethystTools(content: @Composable () -> Unit) {
+    val base = colors
+    val palette = if (base == obsidianDark) {
+        base.copy(
+            bgSurface = Color(0xFF29233A),
+            bgInset = Color(0xFF211B30),
+            bgSelected = Color(0xFF49336E),
+            textPrimary = Color(0xFFFAF9FC),
+            textSecondary = Color(0xFFC1BBD1),
+            textLink = Color(0xFFD2B9FF),
+            textOnAccent = Color(0xFF211B30),
+            accentDefault = Color(0xFFD2B9FF),
+            borderDefault = Color(0xFF463D59),
+            borderStrong = Color(0xFFA099B4),
+        )
+    } else {
+        base.copy(
+            bgInset = Color(0xFFF6F5F8),
+            bgSelected = Color(0xFFF1E9FF),
+            textPrimary = Color(0xFF17151D),
+            textSecondary = Color(0xFF63606E),
+            textLink = Color(0xFF5520A6),
+            accentDefault = Color(0xFF5B24B0),
+            borderDefault = Color(0xFFE9E7ED),
+            borderStrong = Color(0xFF817B89),
+        )
+    }
+    CompositionLocalProvider(LocalObsidianColors provides palette, content = content)
 }

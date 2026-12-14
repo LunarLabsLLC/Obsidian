@@ -265,9 +265,21 @@ impl VaultStore {
     ) -> Result<SymmetricKey, VaultError> {
         self.check_pairing_state(state)?;
         if state.registry.active(device) != Some(dsk)
-            || state.registry.encryption_key(device) != Some(dek)
+            || state.registry.encryption_key(device).as_ref() != Some(&dek)
         {
             return Err(VaultError::NotFound);
+        }
+        let entry = RegistryEntry::from_cbor(state.entries.last().ok_or(VaultError::NotFound)?)?;
+        if entry.signer != Signer::Device(self.device)
+            || entry.kind
+                != (EntryKind::AddDevice {
+                    device,
+                    key: dsk,
+                    encryption: Some(dek),
+                    via: Via::Pairing,
+                })
+        {
+            return Err(VaultError::Tampered);
         }
         let opened = self.reauthenticated(&credential)?;
         self.check_current()?;

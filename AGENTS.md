@@ -60,7 +60,12 @@ Ask a maintainer before: major branding changes, finalizing the initial design d
 
 ## Issue tracking
 
-All work is tracked in GitHub issues on `ScalaStudios/Obsidian`, grouped by `Phase N` milestones and `area:` / `type:` / `status:` labels. When work starts, add `status: in progress` and comment with the branch. Comment with real check results when a step lands, reference the issue in commit bodies (`Refs #N`, `Closes #N`), and close it only when its criteria are met on `main` or the item is otherwise resolved. Decisions needing a maintainer are `type: decision` issues.
+Track work in the [Obsidian project in Scala Suite Plane](https://plane.scala.gg/scala-suite/projects/25351663-7ae7-4460-b69b-afe6a7f23e84/issues/), project key `OBS`. Use one work item per issue. Link the original GitHub issue when continuing existing work. GitHub remains the host for source, pull requests, reviews, and CI.
+
+- When work starts, move the Plane item to In Progress and add the branch.
+- After each push, PR opening, verification run, or merge, update the same item with the current commit or PR, check results, and the next unresolved criterion. Keep blocked work visible and name the dependency or decision.
+- Move an item to Done when its acceptance criteria are verified on `main` or the item is otherwise resolved. A push or partial merge is a progress update.
+- Reference the Plane identifier in commit bodies and PR descriptions. Preserve a legacy GitHub issue link where it gives useful history. Keep credentials and private fixture data out of tracker entries.
 
 ## Boundaries
 

@@ -18,6 +18,7 @@ bindgen = ["uniffi/cli"]
 
 [dependencies]
 obsidian-crypto = { version = "0.0.0", path = "../obsidian-crypto" }
+obsidian-generator = { version = "0.0.0", path = "../obsidian-generator" }
 obsidian-import = { version = "0.0.0", path = "../obsidian-import" }
 obsidian-model = { version = "0.0.0", path = "../obsidian-model" }
 obsidian-otp = { version = "0.0.0", path = "../obsidian-otp" }

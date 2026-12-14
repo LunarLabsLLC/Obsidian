@@ -10,8 +10,9 @@ use crate::sync::server::Synced;
 use crate::transfer::import::Preview;
 use crate::vault::Session;
 use crate::vault::account::{KitView, Status};
-use crate::vault::items::{Code, Detail, ItemInput, Snapshot, Version};
+use crate::vault::items::{Code, Detail, ItemInput, SetupQr, Snapshot, Version};
 use crate::vault::security::{BreachPlan, BreachResult, CheckName, SecurityReport};
+use crate::vault::share::{ShareCreated, ShareMetadata, ShareSettings, ShareSource};
 
 fn file_dialog(app: &AppHandle) -> FileDialogBuilder<tauri::Wry> {
     let start = app.path().document_dir().or_else(|_| app.path().home_dir());
@@ -160,6 +161,28 @@ pub async fn security_report(app: AppHandle) -> AppResult<SecurityReport> {
 }
 
 #[tauri::command]
+pub async fn share_create(
+    app: AppHandle,
+    source: ShareSource,
+    settings: ShareSettings,
+) -> AppResult<ShareCreated> {
+    run(app, move |_, session| {
+        session.share_create(source, settings)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn share_list(app: AppHandle) -> AppResult<Vec<ShareMetadata>> {
+    run(app, |_, session| session.share_list()).await
+}
+
+#[tauri::command]
+pub async fn share_revoke(app: AppHandle, id: String) -> AppResult<()> {
+    run(app, move |_, session| session.share_revoke(&id)).await
+}
+
+#[tauri::command]
 pub async fn breach_plan(app: AppHandle) -> AppResult<BreachPlan> {
     run(app, |_, session| session.breach_plan(None)).await
 }
@@ -222,6 +245,11 @@ pub async fn copy_text(app: AppHandle, text: Zeroizing<String>) -> AppResult<u32
 #[tauri::command]
 pub async fn totp(app: AppHandle, handle: u32) -> AppResult<Code> {
     observe(app, move |_, session| session.totp(handle)).await
+}
+
+#[tauri::command]
+pub async fn otp_setup_qr(app: AppHandle, handle: u32) -> AppResult<SetupQr> {
+    run(app, move |_, session| session.otp_setup_qr(handle)).await
 }
 
 #[tauri::command]

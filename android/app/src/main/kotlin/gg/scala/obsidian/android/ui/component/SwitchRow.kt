@@ -32,7 +32,7 @@ private const val SLIDE_MILLIS = 120
 @Composable
 fun SwitchRow(
     label: String,
-    helper: String,
+    helper: String? = null,
     checked: Boolean,
     onChange: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
@@ -60,7 +60,7 @@ fun SwitchRow(
             style = text.bodyLarge,
             color = if (enabled || checked) colors.textPrimary else colors.textDisabled,
         )
-        Label(helper, style = text.bodySmall, color = colors.textSecondary)
+        if (helper != null) Label(helper, style = text.bodySmall, color = colors.textSecondary)
         if (note != null) Label(note, style = text.bodySmall, color = colors.textSecondary)
     }
     Track(checked = checked, enabled = enabled)

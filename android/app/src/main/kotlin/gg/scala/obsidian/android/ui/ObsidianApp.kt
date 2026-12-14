@@ -6,6 +6,10 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -15,28 +19,35 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
 import gg.scala.obsidian.android.Field
+import gg.scala.obsidian.android.GeneratorOptions
 import gg.scala.obsidian.android.LoginDraft
 import gg.scala.obsidian.android.R
 import gg.scala.obsidian.android.Route
 import gg.scala.obsidian.android.VaultUiState
 import gg.scala.obsidian.android.ui.component.Banner
+import gg.scala.obsidian.android.ui.component.BottomNavigation
 import gg.scala.obsidian.android.ui.component.DiscardGuard
 import gg.scala.obsidian.android.ui.component.Toast
 import gg.scala.obsidian.android.ui.component.VerticalRule
 import gg.scala.obsidian.android.ui.screen.ChangeDeviceUnlockScreen
 import gg.scala.obsidian.android.ui.screen.CreateVaultScreen
 import gg.scala.obsidian.android.ui.screen.EditLoginScreen
+import gg.scala.obsidian.android.ui.screen.GeneratorScreen
 import gg.scala.obsidian.android.ui.screen.ItemDetailScreen
 import gg.scala.obsidian.android.ui.screen.NewPasswordScreen
 import gg.scala.obsidian.android.ui.screen.RecoveryKeyScreen
@@ -44,6 +55,7 @@ import gg.scala.obsidian.android.ui.screen.RecoveryUnlockScreen
 import gg.scala.obsidian.android.ui.screen.SettingsScreen
 import gg.scala.obsidian.android.ui.screen.UnlockScreen
 import gg.scala.obsidian.android.ui.screen.VaultListScreen
+import gg.scala.obsidian.android.ui.theme.AmethystTools
 import gg.scala.obsidian.android.ui.theme.Sizes
 import gg.scala.obsidian.android.ui.theme.Space
 import gg.scala.obsidian.android.ui.theme.colors
@@ -94,6 +106,12 @@ class VaultActions(
     val turnOnDeviceUnlock: () -> Unit,
     val turnOffDeviceUnlock: () -> Unit,
     val lock: () -> Unit,
+    val openGenerator: (Boolean) -> Unit = {},
+    val closeGenerator: () -> Unit = {},
+    val regenerate: ((GeneratorOptions) -> GeneratorOptions) -> Unit = {},
+    val toggleGeneratedReveal: () -> Unit = {},
+    val copyGenerated: () -> Unit = {},
+    val useGenerated: () -> Unit = {},
 )
 
 @Composable
@@ -104,8 +122,28 @@ fun ObsidianApp(
     zone: ZoneId,
     modifier: Modifier = Modifier,
 ) = NoPersonalisedLearning {
+    BoxWithConstraints(modifier.fillMaxSize()) {
+        VaultContent(state, actions, now, zone, compact = maxWidth < Sizes.twoPaneFrom)
+    }
+}
+
+@Composable
+private fun VaultContent(
+    state: VaultUiState,
+    actions: VaultActions,
+    now: Instant,
+    zone: ZoneId,
+    compact: Boolean,
+) {
+    val unlocked = when (state.route) {
+        Route.LIST, Route.EDIT, Route.GENERATOR, Route.SETTINGS, Route.DEVICE_UNLOCK -> true
+        else -> false
+    }
+    val listState = key(unlocked) { rememberLazyListState() }
+    val imeVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
+    val focus = LocalFocusManager.current
     val alert = state.error.takeIf { state.errorField == null && !inline(state.route) }
-    Column(modifier = modifier.fillMaxSize().background(colors.bgSurface)) {
+    Column(modifier = Modifier.fillMaxSize().background(colors.bgSurface)) {
         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
             when (state.route) {
                 Route.LOADING -> Unit
@@ -152,10 +190,11 @@ fun ObsidianApp(
                         )
                     }
                 }
-                Route.EDIT -> {
+                Route.GENERATOR -> {
                     SecureScreen()
-                    state.draft?.let { draft ->
-                        EditPane(state = state, draft = draft, actions = actions)
+                    BackHandler(onBack = actions.closeGenerator)
+                    Pane(Sizes.formPane) {
+                        Generator(state, actions, if (compact) null else actions.closeGenerator)
                     }
                 }
                 Route.SETTINGS -> {
@@ -164,7 +203,7 @@ fun ObsidianApp(
                     Pane(Sizes.formPane) {
                         SettingsScreen(
                             state = state,
-                            onBack = actions.closeSettings,
+                            onBack = if (compact) null else actions.closeSettings,
                             onChangeDeviceUnlock = actions.askToChangeDeviceUnlock,
                         )
                     }
@@ -183,9 +222,9 @@ fun ObsidianApp(
                         )
                     }
                 }
-                Route.LIST -> {
+                Route.LIST, Route.EDIT -> {
                     SecureScreen()
-                    VaultPanes(state = state, actions = actions, now = now, zone = zone)
+                    VaultPanes(state, actions, now, zone, listState, twoPane = !compact)
                 }
             }
             if (alert == null) {
@@ -196,11 +235,54 @@ fun ObsidianApp(
             }
         }
         if (alert != null) Alert(alert)
+        val root = state.route == Route.SETTINGS || state.route == Route.GENERATOR ||
+            (state.route == Route.LIST && state.detail == null)
+        if (compact && root && !imeVisible) {
+            AmethystTools {
+                BottomNavigation(
+                    route = state.route,
+                    onItems = {
+                        when (state.route) {
+                            Route.SETTINGS -> actions.closeSettings()
+                            Route.GENERATOR -> actions.closeGenerator()
+                            else -> Unit
+                        }
+                    },
+                    onGenerator = {
+                        if (state.route != Route.GENERATOR) {
+                            focus.clearFocus()
+                            actions.openGenerator(false)
+                        }
+                    },
+                    onSettings = {
+                        if (state.route != Route.SETTINGS) {
+                            focus.clearFocus()
+                            actions.openSettings()
+                        }
+                    },
+                )
+            }
+        }
     }
     LaunchedEffect(state.notice) {
         if (state.notice == null) return@LaunchedEffect
         delay(NOTICE_MILLIS)
         actions.clearNotice()
+    }
+}
+
+@Composable
+private fun Generator(state: VaultUiState, actions: VaultActions, onBack: (() -> Unit)?) {
+    val generator = state.generator ?: return
+    AmethystTools {
+        GeneratorScreen(
+            state = generator,
+            onBack = onBack,
+            onChange = actions.regenerate,
+            onReveal = actions.toggleGeneratedReveal,
+            onCopy = actions.copyGenerated,
+            onUse = actions.useGenerated,
+        )
     }
 }
 
@@ -262,50 +344,87 @@ private fun Alert(message: String) = Box(
 }
 
 @Composable
-private fun EditPane(state: VaultUiState, draft: LoginDraft, actions: VaultActions) {
-    var guarded by remember { mutableStateOf(false) }
-    val leave = { if (state.draftDirty) guarded = true else actions.cancelDraft() }
-    BackHandler { leave() }
-    EditLoginScreen(
-        draft = draft,
-        titleError = state.error.takeIf { state.errorField == Field.TITLE },
-        busy = state.busy,
-        onChange = actions.changeDraft,
-        onCancel = leave,
-        onSave = actions.saveDraft,
-    )
-    if (guarded) {
-        DiscardGuard(
-            isNew = draft.isNew,
-            onKeepEditing = { guarded = false },
-            onDiscard = {
-                guarded = false
-                actions.cancelDraft()
-            },
-        )
-    }
-}
-
-@Composable
 private fun VaultPanes(
     state: VaultUiState,
     actions: VaultActions,
     now: Instant,
     zone: ZoneId,
-) = BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-    val twoPane = maxWidth >= Sizes.twoPaneFrom
+    listState: LazyListState,
+    twoPane: Boolean,
+) {
+    val draft = state.draft
+    val generating = state.generator?.editor == true && draft != null
+    val editorState = key(draft != null) { rememberSaveableStateHolder() }
+    var returnToPassword by remember(draft != null) { mutableStateOf(false) }
+    val focus = LocalFocusManager.current
+    var discardAction by remember(draft != null) { mutableStateOf<(() -> Unit)?>(null) }
+    val leaveEditor: (() -> Unit) -> Unit = { next ->
+        if (generating) actions.closeGenerator()
+        if (draft == null) {
+            next()
+        } else if (!state.draftSaving && discardAction == null) {
+            if (state.draftDirty) {
+                discardAction = next
+            } else {
+                actions.cancelDraft()
+                next()
+            }
+        }
+    }
+    val cancel = { leaveEditor {} }
+    if (draft != null) {
+        BackHandler(onBack = if (generating) actions.closeGenerator else cancel)
+        discardAction?.let { next ->
+            DiscardGuard(
+                isNew = draft.isNew,
+                onKeepEditing = { discardAction = null },
+                onDiscard = {
+                    discardAction = null
+                    actions.cancelDraft()
+                    next()
+                },
+            )
+        }
+    }
+    val editor = @Composable { current: LoginDraft ->
+        if (generating) {
+            Generator(state, actions, actions.closeGenerator)
+        } else {
+            editorState.SaveableStateProvider("edit-login") {
+                EditLoginScreen(
+                    draft = current,
+                    titleError = state.error.takeIf { state.errorField == Field.TITLE },
+                    busy = state.draftSaving || (!twoPane && state.busy),
+                    onChange = actions.changeDraft,
+                    onCancel = cancel,
+                    onSave = actions.saveDraft,
+                    wide = twoPane,
+                    onGenerate = {
+                        focus.clearFocus()
+                        returnToPassword = true
+                        actions.openGenerator(true)
+                    },
+                    restorePasswordFocus = returnToPassword,
+                    onPasswordFocusRestored = { returnToPassword = false },
+                )
+            }
+        }
+    }
     val list = @Composable { modifier: Modifier ->
         VaultListScreen(
             state = state,
             now = now,
             zone = zone,
             onSearch = actions.search,
-            onOpen = actions.open,
-            onNewLogin = actions.newLogin,
-            onSettings = actions.openSettings,
+            onOpen = { item -> leaveEditor { actions.open(item) } },
+            onNewLogin = {
+                if (!twoPane || draft != null || !state.busy) leaveEditor(actions.newLogin)
+            },
+            onSettings = if (twoPane) ({ leaveEditor(actions.openSettings) }) else null,
             onLock = actions.lock,
             onDismissDeviceUnlockOff = actions.dismissDeviceUnlockOff,
             modifier = modifier,
+            listState = listState,
         )
     }
     val detail = @Composable { modifier: Modifier, onBack: (() -> Unit)? ->
@@ -319,7 +438,7 @@ private fun VaultPanes(
             zone = zone,
             wide = twoPane,
             onBack = onBack,
-            onEdit = actions.editDetail,
+            onEdit = { if (!twoPane || !state.busy) actions.editDetail() },
             onReveal = actions.reveal,
             onCopy = actions.copy,
             onCopyShown = actions.clearCopied,
@@ -329,13 +448,21 @@ private fun VaultPanes(
     if (twoPane) {
         LaunchedEffect(state.items.firstOrNull()?.itemId, state.detail == null) {
             val first = state.items.firstOrNull()
-            if (state.detail == null && first != null) actions.open(first)
+            if (draft == null && state.detail == null && first != null) actions.open(first)
         }
         Row(modifier = Modifier.fillMaxSize()) {
             list(Modifier.width(Sizes.listPane).fillMaxHeight())
             VerticalRule(modifier = Modifier.fillMaxHeight())
-            detail(Modifier.weight(1f).fillMaxHeight(), null)
+            Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
+                if (draft != null) {
+                    Pane(Sizes.editPane) { editor(draft) }
+                } else {
+                    detail(Modifier.fillMaxSize(), null)
+                }
+            }
         }
+    } else if (draft != null) {
+        editor(draft)
     } else if (state.detail != null) {
         BackHandler { actions.closeDetail() }
         detail(Modifier.fillMaxSize(), actions.closeDetail)

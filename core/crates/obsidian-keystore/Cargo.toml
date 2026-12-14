@@ -9,11 +9,22 @@ publish.workspace = true
 zeroize = "1.9.2"
 
 [target.'cfg(windows)'.dependencies]
-windows = { version = "0.62.2", features = ["Security_Cryptography", "Security_Cryptography_DataProtection", "Storage_Streams"] }
+windows = { version = "0.62.2", features = [
+    "Security_Cryptography",
+    "Security_Cryptography_DataProtection",
+    "Storage_Streams",
+    "Win32_Security_Authorization",
+    "Win32_Storage_FileSystem",
+    "Win32_System_SystemServices",
+    "Win32_System_Threading",
+] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 oo7 = { version = "0.7.3", default-features = false, features = ["tokio", "native_crypto"] }
 tokio = { version = "1.54.1", features = ["rt", "time"] }
 
-[lints]
-workspace = true
+[lints.rust]
+unsafe_code = "deny"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }

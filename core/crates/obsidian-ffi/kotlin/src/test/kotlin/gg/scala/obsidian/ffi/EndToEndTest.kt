@@ -125,6 +125,18 @@ class EndToEndTest {
     }
 
     @Test
+    fun lockedPairingResumeDoesNotCallTheForeignTransport() {
+        val store = ObsidianStore(directory.resolve("resume.sqlite").toString())
+        val transport = object : SyncTransport {
+            override fun send(request: SyncRequest): SyncResponse = error("locked resume called transport")
+        }
+
+        assertFailsWith<ObsidianException.Locked> {
+            store.pairingResume(byteArrayOf(), Credential.Password(byteArrayOf()), transport)
+        }
+    }
+
+    @Test
     fun createLockAndUnlockWithAKotlinDeviceKey() {
         val key = SoftwareDeviceKey()
         val store = ObsidianStore(directory.resolve("vault.sqlite").toString())

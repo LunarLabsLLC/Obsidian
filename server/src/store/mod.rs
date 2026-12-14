@@ -68,6 +68,30 @@ pub async fn connect(url: &str) -> Result<AnyPool, StartError> {
     Ok(pool)
 }
 
+pub async fn connect_for_read(url: &str) -> Result<AnyPool, StartError> {
+    let dialect = Dialect::from_url(url).ok_or(StartError::UnsupportedDatabase)?;
+    install_default_drivers();
+    let mut options = AnyConnectOptions::from_str(url)?.disable_statement_logging();
+    if dialect == Dialect::Sqlite {
+        let parameters: Vec<_> = options
+            .database_url
+            .query_pairs()
+            .filter(|(key, _)| key != "mode")
+            .map(|(key, value)| (key.into_owned(), value.into_owned()))
+            .collect();
+        options
+            .database_url
+            .query_pairs_mut()
+            .clear()
+            .extend_pairs(parameters)
+            .append_pair("mode", "ro");
+    }
+    Ok(AnyPoolOptions::new()
+        .max_connections(1)
+        .connect_with(options)
+        .await?)
+}
+
 pub async fn begin_write(pool: &AnyPool) -> Result<Transaction<'static, Any>, sqlx::Error> {
     if Dialect::of(pool) == Some(Dialect::Sqlite) {
         pool.begin_with("BEGIN IMMEDIATE").await

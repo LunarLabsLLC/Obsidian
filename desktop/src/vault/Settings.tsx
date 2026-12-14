@@ -168,7 +168,9 @@ export function Settings({
                 {status.protection === 'none'
                   ? 'Not kept on this device. Enter it from your recovery kit each time you unlock.'
                   : status.protection === 'file'
-                    ? 'No keystore answered, so the Secret Key is kept in a file only you can read. On this device your vault is protected by your master password only.'
+                    ? onWindows()
+                      ? 'The Secret Key is kept in a file in your Windows profile. On this device your vault is protected by your master password only.'
+                      : 'The Secret Key is kept in a file on this device. Your vault is protected by your master password only.'
                     : status.protection === 'dpapi'
                       ? 'Sealed by Windows for your account, so a copy of the file alone does not reveal it. Programs running as you can open it, and so can an administrator of this device or its domain.'
                       : "Kept in this device's keystore."}

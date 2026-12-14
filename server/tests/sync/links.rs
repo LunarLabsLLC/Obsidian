@@ -1,5 +1,6 @@
 use super::held_requests::signed;
 use super::*;
+use obsidian_server::audit::export_json_lines;
 use obsidian_sync::attachment::{
     self, AttachmentList, AttachmentStatus, part_from_cbor, part_to_cbor,
 };
@@ -10,6 +11,7 @@ use obsidian_sync::link::{
 use obsidian_vault::{
     Attachment, AttachmentId, SEALED_CHUNK_LEN, ShareContent, ShareId, ShareKey, ShareLink,
 };
+use sqlx::{Column, Row};
 
 const PASSCODE: &str = "violet harbor kettle";
 const SECRET: &str = "the shared secret";
@@ -118,7 +120,8 @@ fn device(h: &Harness, session: &mut Session<Wire<'_>>) -> Device {
 fn a_one_view_link_gives_out_its_copy_once() {
     both(|h| {
         let mut session = h.session();
-        let device = device(h, &mut session);
+        let owner = h.owner();
+        let device = first_device(h, &mut session, &owner);
         let link = ShareLink::generate().unwrap();
         let wanted = request(&link, Some(PASSCODE), Some(1));
         let created = post(&mut session, &device, &wanted);
@@ -159,16 +162,69 @@ fn a_one_view_link_gives_out_its_copy_once() {
         let over = open(&mut session, &link, &key, [2; 32]);
         assert_eq!(refusal(&over), (410, "link-used-up".to_owned()));
 
-        let events: Vec<String> =
+        let rows =
             h.rt.block_on(
-                sqlx::query_scalar(
-                    "SELECT event FROM audit_log WHERE event LIKE 'share-link.%' ORDER BY seq",
-                )
-                .fetch_all(&h.server.state.db),
+                sqlx::query("SELECT * FROM audit_log WHERE event LIKE 'share-link.%' ORDER BY seq")
+                    .fetch_all(&h.server.state.db),
             )
             .unwrap();
-        assert_eq!(events, ["share-link.created", "share-link.viewed"]);
-        h.rt.block_on(verify_chain(&h.server.state.db)).unwrap();
+        assert_eq!(rows.len(), 2);
+        let sender = device.client.state().device().0.to_vec();
+        for (row, (event, actor)) in rows.iter().zip([
+            ("share-link.created", Some(sender)),
+            ("share-link.viewed", None),
+        ]) {
+            assert_eq!(
+                row.columns().iter().map(Column::name).collect::<Vec<_>>(),
+                [
+                    "seq",
+                    "at",
+                    "event",
+                    "account_id",
+                    "device_id",
+                    "prev_hash",
+                    "hash"
+                ]
+            );
+            assert_eq!(row.get::<String, _>("event"), event);
+            assert_eq!(
+                row.get::<Option<Vec<u8>>, _>("account_id"),
+                Some(owner.account.id.0.to_vec())
+            );
+            assert_eq!(row.get::<Option<Vec<u8>>, _>("device_id"), actor);
+        }
+        let exported =
+            h.rt.block_on(export_json_lines(&h.server.state.db))
+                .unwrap();
+        let json = std::str::from_utf8(&exported).unwrap();
+        assert!(!json.contains(PASSCODE));
+        assert!(!json.contains(SECRET));
+        let events: Vec<_> = json
+            .lines()
+            .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+            .filter(|row| {
+                row["event"]
+                    .as_str()
+                    .is_some_and(|event| event.starts_with("share-link."))
+            })
+            .collect();
+        assert_eq!(events.len(), rows.len());
+        for (row, event) in rows.iter().zip(events) {
+            assert_eq!(event.as_object().unwrap().len(), row.columns().len());
+            assert_eq!(event["seq"], row.get::<i64, _>("seq"));
+            assert_eq!(event["event"], row.get::<String, _>("event"));
+            assert_eq!(
+                event["account_id"],
+                data_encoding::HEXLOWER.encode(&owner.account.id.0)
+            );
+            assert_eq!(
+                event["device_id"],
+                serde_json::Value::from(
+                    row.get::<Option<Vec<u8>>, _>("device_id")
+                        .map(|id| data_encoding::HEXLOWER.encode(&id))
+                )
+            );
+        }
     });
 }
 
