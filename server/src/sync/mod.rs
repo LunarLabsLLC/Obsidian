@@ -70,6 +70,7 @@ pub fn routes(state: &AppState) -> Router<AppState> {
         )
         .route("/v1/links", get(link::list).post(link::create))
         .route("/v1/orgs/{id}/members", get(org::roster))
+        .route("/v1/orgs/{id}/audit", get(org::audit))
         .route("/v1/orgs/{id}/policy/server", get(org::policy))
         .route("/v1/emergency/grants/{id}/release", get(emergency::release))
         .route("/v1/recovery/claims", get(recovery::list))

@@ -1,6 +1,7 @@
 use data_encoding::HEXLOWER;
 use obsidian_account::AccountId;
 use obsidian_crypto::{KEY_LEN, sha256};
+use obsidian_keys::OrgId;
 use obsidian_sync::cbor::encode;
 use serde::Serialize;
 use serde_bytes::Bytes;
@@ -109,7 +110,7 @@ impl Ledger<'_> {
         event: Event,
         account: Option<AccountId>,
         device: Option<DeviceId>,
-    ) -> Result<(), sqlx::Error> {
+    ) -> Result<i64, sqlx::Error> {
         let last: Option<(i64, Vec<u8>)> =
             sqlx::query_as("SELECT seq, hash FROM audit_log ORDER BY seq DESC LIMIT 1")
                 .fetch_optional(&mut *self.tx)
@@ -139,8 +140,24 @@ impl Ledger<'_> {
         .bind(prev_hash)
         .bind(hash.to_vec())
         .execute(&mut *self.tx)
-        .await
-        .map(drop)
+        .await?;
+        Ok(seq)
+    }
+
+    pub async fn append_for_org(
+        &mut self,
+        event: Event,
+        org: OrgId,
+        account: Option<AccountId>,
+        device: Option<DeviceId>,
+    ) -> Result<(), sqlx::Error> {
+        let seq = self.append(event, account, device).await?;
+        sqlx::query("INSERT INTO org_audit_entries (seq, org_id) VALUES ($1, $2)")
+            .bind(seq)
+            .bind(org.0.to_vec())
+            .execute(&mut *self.tx)
+            .await
+            .map(drop)
     }
 
     pub async fn commit(self) -> Result<(), sqlx::Error> {
@@ -257,6 +274,55 @@ struct ExportEntry {
     device_id: Option<String>,
     prev_hash: String,
     hash: String,
+}
+
+pub const MAX_ORG_AUDIT_PAGE: i64 = 100;
+
+type OrgRow = (i64, i64, String, Option<Vec<u8>>, Option<Vec<u8>>);
+
+#[derive(Serialize)]
+pub struct OrgAuditPage {
+    pub entries: Vec<OrgAuditEntry>,
+}
+
+#[derive(Serialize)]
+pub struct OrgAuditEntry {
+    pub at: i64,
+    pub seq: i64,
+    pub event: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub device: Option<serde_bytes::ByteBuf>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub account: Option<serde_bytes::ByteBuf>,
+}
+
+pub async fn org_entries(
+    db: &AnyPool,
+    org: OrgId,
+    after: i64,
+) -> Result<OrgAuditPage, sqlx::Error> {
+    let rows: Vec<OrgRow> = sqlx::query_as(
+        "SELECT a.seq, a.at, a.event, a.account_id, a.device_id FROM org_audit_entries o \
+         JOIN audit_log a ON a.seq = o.seq WHERE o.org_id = $1 AND o.seq > $2 \
+         ORDER BY o.seq LIMIT $3",
+    )
+    .bind(org.0.to_vec())
+    .bind(after)
+    .bind(MAX_ORG_AUDIT_PAGE)
+    .fetch_all(db)
+    .await?;
+    Ok(OrgAuditPage {
+        entries: rows
+            .into_iter()
+            .map(|(seq, at, event, account, device)| OrgAuditEntry {
+                at,
+                seq,
+                event,
+                device: device.map(serde_bytes::ByteBuf::from),
+                account: account.map(serde_bytes::ByteBuf::from),
+            })
+            .collect(),
+    })
 }
 
 #[derive(Serialize)]

@@ -229,10 +229,17 @@ async fn the_audit_log_is_append_only_on_both_dialects() {
         .execute(&db.pool)
         .await
         .unwrap();
+        sqlx::query("INSERT INTO org_audit_entries (seq, org_id) VALUES (1, $1)")
+            .bind(vec![0u8; 16])
+            .execute(&db.pool)
+            .await
+            .unwrap();
         for statement in [
             "UPDATE audit_log SET event = 'changed'",
             "DELETE FROM audit_log WHERE seq = 1",
             "DELETE FROM audit_log",
+            "UPDATE org_audit_entries SET seq = 2",
+            "DELETE FROM org_audit_entries",
         ] {
             let refused = sqlx::query(statement).execute(&db.pool).await.unwrap_err();
             assert!(
@@ -242,11 +249,10 @@ async fn the_audit_log_is_append_only_on_both_dialects() {
             );
         }
         if db.dialect == Dialect::Postgres {
-            let refused = sqlx::query("TRUNCATE audit_log")
-                .execute(&db.pool)
-                .await
-                .unwrap_err();
-            assert!(refused.to_string().contains("append-only"), "{refused}");
+            for table in ["TRUNCATE audit_log", "TRUNCATE org_audit_entries"] {
+                let refused = sqlx::query(table).execute(&db.pool).await.unwrap_err();
+                assert!(refused.to_string().contains("append-only"), "{refused}");
+            }
         }
     }
 }
