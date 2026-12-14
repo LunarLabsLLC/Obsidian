@@ -16,6 +16,7 @@ import { parseSiteUrl, siteKey } from "../shared/site/site.ts";
 import { readSecretKey, readStore } from "../shared/store.ts";
 import { chooseFillFrame, type FrameProbe } from "./frames.ts";
 import { refreshIcon, scheduleClipboardClear, startLifecycle } from "./lifecycle.ts";
+import * as passkey from "./passkey.ts";
 import * as prompts from "./prompts.ts";
 import * as settings from "./settings.ts";
 import * as vault from "./vault.ts";
@@ -55,13 +56,13 @@ function frameOf(sender: chrome.runtime.MessageSender): string {
 
 function pageFrame(
   sender: chrome.runtime.MessageSender,
-): { tabId: number; frameId: number; document: string; url: string; topUrl: string } | null {
+): { tabId: number; frameId: number; document: string; origin: string; url: string; topUrl: string } | null {
   const url = sender.url;
   const tab = sender.tab;
   if (sender.id !== chrome.runtime.id || !url || !tab?.id || tab.id < 0 || sender.frameId === undefined || !tab.url) return null;
   if (url.startsWith(extensionPage(""))) return null;
   if (!sender.origin || sender.origin === "null" || sender.origin !== new URL(url).origin) return null;
-  return { tabId: tab.id, frameId: sender.frameId, document: sender.documentId ?? "", url, topUrl: tab.url };
+  return { tabId: tab.id, frameId: sender.frameId, document: sender.documentId ?? "", origin: sender.origin, url, topUrl: tab.url };
 }
 
 function sameSite(a: string, b: string): boolean {
@@ -270,6 +271,7 @@ async function onPage(request: PageRequest, frame: NonNullable<ReturnType<typeof
     case "page:hello":
       if (request.chain === true) trackFrame(frame.tabId, frame.frameId);
       if (frame.frameId === 0) prompts.arrived(frame.tabId, frame.document, frame.url);
+      passkey.documentArrived(frame.tabId, frame.frameId, frame.document || null, frame.origin);
       return { menus: trusted, prompt: frame.frameId === 0 ? prompts.forTab(frame.tabId, frame.url, frame.document) : null };
     case "page:prompt":
       return frame.frameId === 0 ? prompts.forTab(frame.tabId, frame.url, frame.document) : null;
@@ -532,13 +534,23 @@ chrome.runtime.onConnect.addListener((port) => {
 
 chrome.tabs.onRemoved.addListener((tabId) => {
   prompts.dropTab(tabId);
+  passkey.cancelTab(tabId, "tab-closed");
   subframes.delete(tabId);
   for (const [key, session] of menus) if (session.tabId === tabId) menus.delete(key);
+});
+
+chrome.tabs.onUpdated?.addListener((tabId, changeInfo) => {
+  if (changeInfo.status === "loading" || changeInfo.url !== undefined) passkey.cancelTab(tabId, "navigation");
+});
+
+chrome.tabs.onReplaced?.addListener((_addedTabId, removedTabId) => {
+  passkey.cancelTab(removedTabId, "document-replaced");
 });
 
 vault.onLockChange((unlocked) => {
   if (!unlocked) {
     prompts.dropAll();
+    passkey.cancelOnLock();
     menus.clear();
     notice = null;
     openTarget = null;
