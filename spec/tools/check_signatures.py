@@ -690,6 +690,66 @@ def check_keys():
                         sealed["ct"], bytes.fromhex(record["aad_hex"])[:-1] + b"\x03") is None)
 
 
+def org_recovery_aad(entry, label):
+    aad = {key: value for key, value in entry.items() if key not in ("ct", "enc", "sig", "sig_alg")}
+    return check_vectors.encode({**aad, "label": label})
+
+
+def check_keys_org_recovery():
+    vectors = load_keys("org-recovery.json")
+    ids = vectors["identities"]
+    for name in ("member", "other"):
+        keys = ids[name]
+        uek = XWing(bytes.fromhex(keys["uek_seed_hex"]))
+        ask = Ed25519PrivateKey.from_private_bytes(bytes.fromhex(keys["ask_seed_hex"]))
+        expect(f"keys org recovery: {name}: uek", uek.public.hex() == keys["uek_pub_hex"])
+        expect(f"keys org recovery: {name}: ask", raw(ask.public_key()).hex() == keys["ask_pub_hex"])
+    orks = {name: XWing(bytes.fromhex(ork["seed_hex"])) for name, ork in vectors["orks"].items()}
+    for name, ork in vectors["orks"].items():
+        expect(f"keys org recovery: {name}: ork public", orks[name].public.hex() == ork["public_hex"])
+    member_pub = bytes.fromhex(ids["member"]["ask_pub_hex"])
+    other_pub = bytes.fromhex(ids["other"]["ask_pub_hex"])
+    member_uek = XWing(bytes.fromhex(ids["member"]["uek_seed_hex"]))
+    stored = vectors["enrolment"]
+    enrolment_label = vectors["enrolment_label"].encode()
+    revocation_label = vectors["revocation_label"].encode()
+    entry = decode(bytes.fromhex(stored["raw_hex"]))
+    body = bytes.fromhex(stored["body_hex"])
+    expect("keys org recovery: enrolment signed by the member",
+           verifies(member_pub, entry["sig"], enrolment_label + body))
+    expect("keys org recovery: enrolment refuses another member",
+           not verifies(other_pub, entry["sig"], enrolment_label + body))
+    expect("keys org recovery: enrolment signature is bound to its label",
+           not verifies(member_pub, entry["sig"], revocation_label + body))
+    aad = bytes.fromhex(stored["aad_hex"])
+    expect("keys org recovery: aad rebuilds from the enrolment",
+           org_recovery_aad(entry, vectors["enrolment_label"]) == aad)
+    expect("keys org recovery: HPKE opens to the user key",
+           hpke_open_sealed(orks["ork"], entry["enc"], entry["ct"], enrolment_label, aad) == stored["user_key_hex"])
+    expect("keys org recovery: HPKE refuses another recovery key",
+           hpke_open_sealed(orks["other"], entry["enc"], entry["ct"], enrolment_label, aad) == "")
+    expect("keys org recovery: HPKE refuses the member's own key",
+           hpke_open_sealed(member_uek, entry["enc"], entry["ct"], enrolment_label, aad) == "")
+    revocation = decode(bytes.fromhex(vectors["revocation"]["raw_hex"]))
+    revocation_body = bytes.fromhex(vectors["revocation"]["body_hex"])
+    expect("keys org recovery: revocation signed by the member",
+           verifies(member_pub, revocation["sig"], revocation_label + revocation_body))
+    expect("keys org recovery: revocation refuses another member",
+           not verifies(other_pub, revocation["sig"], revocation_label + revocation_body))
+    for cases, label in ((vectors["refused_enrolments"], enrolment_label),
+                         (vectors["refused_revocations"], revocation_label)):
+        for case in cases:
+            if "signed" not in case:
+                continue
+            entry = decode(bytes.fromhex(case["raw_hex"]))
+            expect(f"keys org recovery refused: {case['name']}: signature",
+                   verifies(member_pub, entry["sig"], label + bytes.fromhex(case["body_hex"])) == case["signed"])
+            if case["error"] == "decrypt":
+                expect(f"keys org recovery refused: {case['name']}: HPKE decrypt fails",
+                       hpke_open_sealed(orks["ork"], entry["enc"], entry["ct"], enrolment_label,
+                                        org_recovery_aad(entry, vectors["enrolment_label"])) == "")
+
+
 def xchacha_seal(key, nonce, plaintext, aad):
     return ChaCha20Poly1305(hchacha20(key, nonce[:16])).encrypt(bytes(4) + nonce[16:], plaintext, aad)
 
@@ -931,6 +991,7 @@ check_sync_pairing()
 check_sync_api()
 check_ed25519_edge_cases()
 check_keys()
+check_keys_org_recovery()
 check_import_export()
 check_attachment_stream()
 check_backup_chunked()
