@@ -27,6 +27,29 @@ pub struct InstanceSettings {
     pub two_step_minimum: InstanceSetting,
 }
 
+pub const MAX_MAINTENANCE_BANNER_LEN: usize = 1024;
+
+#[derive(Debug)]
+pub enum MaintenanceUpdateError {
+    InvalidBanner,
+    Database(sqlx::Error),
+}
+
+pub async fn set_maintenance(
+    db: &sqlx::AnyPool,
+    enabled: bool,
+    banner: &str,
+) -> Result<(), MaintenanceUpdateError> {
+    if banner.len() > MAX_MAINTENANCE_BANNER_LEN
+        || banner.chars().any(|c| c != '\n' && c.is_control())
+    {
+        return Err(MaintenanceUpdateError::InvalidBanner);
+    }
+    store::instance::set_maintenance(db, enabled, banner)
+        .await
+        .map_err(MaintenanceUpdateError::Database)
+}
+
 pub(crate) async fn require_writable<'e>(
     db: impl sqlx::Executor<'e, Database = sqlx::Any>,
 ) -> Result<(), ApiError> {
