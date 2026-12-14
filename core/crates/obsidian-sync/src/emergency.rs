@@ -64,3 +64,18 @@ pub fn release_grant(
         Vec::new(),
     )
 }
+
+pub fn revoke_grant(
+    client: &Client,
+    store: &VaultStore,
+    grant: EmergencyGrantId,
+    stamp: RequestStamp,
+) -> Result<ClientRequest, SyncError> {
+    client.request(
+        Some(&store.sync_signer()?),
+        Operation::RevokeEmergencyGrant,
+        &format!("/emergency/grants/{}/revoke", HEXLOWER.encode(&grant.0)),
+        stamp,
+        Vec::new(),
+    )
+}

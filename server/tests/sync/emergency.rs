@@ -86,6 +86,11 @@ fn release_grant(
     session.send(HttpRequest::from_client(&request)).unwrap()
 }
 
+fn revoke(session: &mut Session<Wire<'_>>, device: &Device, id: EmergencyGrantId) -> HttpResponse {
+    let request = emergency::revoke_grant(&device.client, &device.store, id, stamp()).unwrap();
+    session.send(HttpRequest::from_client(&request)).unwrap()
+}
+
 fn refusal(response: &HttpResponse) -> (u16, String) {
     let body = SyncErrorBody::from_cbor(&response.body).unwrap();
     (response.status, body.error.as_str().to_owned())
@@ -472,8 +477,22 @@ fn owner_cannot_exceed_active_grant_quota() {
         (413, "quota-exceeded".to_owned())
     );
 
-    mark_revoked(&h, ids[0]);
+    assert_eq!(revoke(&mut session, &owner_dev, ids[0]).status, 204);
     assert_eq!(create(&mut session, &owner_dev, &overflow).status, 201);
+    assert_eq!(revoke(&mut session, &owner_dev, ids[0]).status, 204);
+    assert_eq!(
+        refusal(&create(
+            &mut session,
+            &owner_dev,
+            &owner_id.seal(
+                EmergencyGrantId::generate().unwrap(),
+                &[&key],
+                MIN_WAITING_PERIOD_SECS,
+                &contact_id,
+            ),
+        )),
+        (413, "quota-exceeded".to_owned())
+    );
 }
 
 #[test]
@@ -676,6 +695,10 @@ fn maintenance_mode_refuses_writes_and_keeps_release_available() {
             refusal(&deny_access(&mut session, &owner_dev, ready_id)),
             (503, "maintenance".to_owned())
         );
+        assert_eq!(
+            refusal(&revoke(&mut session, &owner_dev, pending_id)),
+            (503, "maintenance".to_owned())
+        );
 
         let released = release_grant(&mut session, &contact_dev, ready_id);
         assert_eq!(released.status, 200);
@@ -691,5 +714,107 @@ fn maintenance_mode_refuses_writes_and_keeps_release_available() {
             deny_access(&mut session, &owner_dev, pending_id).status,
             204
         );
+    });
+}
+
+#[test]
+fn owner_revocation_blocks_request_and_release_and_is_idempotent() {
+    both(|h| {
+        let mut session = h.session();
+        let owner = h.owner();
+        let owner_dev = first_device(h, &mut session, &owner);
+        let contact = h.owner();
+        let contact_dev = first_device(h, &mut session, &contact);
+        let outsider = h.owner();
+        let outsider_dev = first_device(h, &mut session, &outsider);
+
+        let owner_id = Identity::of(owner.account.id);
+        let contact_id = Identity::of(contact.account.id);
+        let key = VaultKey::generate(ModelVaultId([0x37; 16]), 1).unwrap();
+        let requested_id = EmergencyGrantId::generate().unwrap();
+        let requested_grant =
+            owner_id.seal(requested_id, &[&key], MIN_WAITING_PERIOD_SECS, &contact_id);
+        let idle_id = EmergencyGrantId::generate().unwrap();
+        let idle_grant = owner_id.seal(idle_id, &[&key], MIN_WAITING_PERIOD_SECS, &contact_id);
+        assert_eq!(
+            create(&mut session, &owner_dev, &requested_grant).status,
+            201
+        );
+        assert_eq!(create(&mut session, &owner_dev, &idle_grant).status, 201);
+        assert_eq!(
+            request_access(&mut session, &contact_dev, requested_id).status,
+            204
+        );
+        rewind_requested_at(h, requested_id, (MIN_WAITING_PERIOD_SECS + 60) as i64);
+
+        assert_eq!(
+            refusal(&revoke(&mut session, &contact_dev, requested_id)).0,
+            404
+        );
+        assert_eq!(
+            refusal(&revoke(&mut session, &outsider_dev, requested_id)).0,
+            404
+        );
+        assert_eq!(
+            refusal(&revoke(
+                &mut session,
+                &owner_dev,
+                EmergencyGrantId::generate().unwrap()
+            ))
+            .0,
+            404
+        );
+
+        for id in [requested_id, idle_id] {
+            assert_eq!(revoke(&mut session, &owner_dev, id).status, 204);
+            assert_eq!(revoke(&mut session, &owner_dev, id).status, 204);
+            assert_eq!(
+                refusal(&request_access(&mut session, &contact_dev, id)),
+                (409, "conflict".to_owned())
+            );
+            assert_eq!(
+                refusal(&release_grant(&mut session, &contact_dev, id)),
+                (403, "forbidden".to_owned())
+            );
+            assert_eq!(
+                refusal(&deny_access(&mut session, &owner_dev, id)),
+                (409, "conflict".to_owned())
+            );
+        }
+
+        assert_eq!(
+            emergency_events(h),
+            [
+                "emergency.grant.created",
+                "emergency.grant.created",
+                "emergency.access.requested",
+                "emergency.grant.revoked",
+                "emergency.grant.revoked",
+            ]
+        );
+        type AuditActor = (Option<Vec<u8>>, Option<Vec<u8>>);
+        let revoked_rows: Vec<AuditActor> =
+            h.rt.block_on(
+                sqlx::query_as(
+                    "SELECT account_id, device_id FROM audit_log \
+                     WHERE event = 'emergency.grant.revoked' ORDER BY seq",
+                )
+                .fetch_all(&h.server.state.db),
+            )
+            .unwrap();
+        let owner_entry = (
+            Some(owner.account.id.0.to_vec()),
+            Some(owner_dev.client.state().device().0.to_vec()),
+        );
+        assert_eq!(revoked_rows, [owner_entry.clone(), owner_entry]);
+        h.rt.block_on(verify_chain(&h.server.state.db)).unwrap();
+        let exported =
+            h.rt.block_on(export_json_lines(&h.server.state.db))
+                .unwrap();
+        let json = std::str::from_utf8(&exported).unwrap();
+        for grant in [&requested_grant, &idle_grant] {
+            assert!(!json.contains(&data_encoding::HEXLOWER.encode(&grant.to_cbor())));
+        }
+        assert!(!json.contains(&data_encoding::HEXLOWER.encode(&requested_id.0)));
     });
 }

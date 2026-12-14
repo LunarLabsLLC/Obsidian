@@ -28,6 +28,7 @@ pub struct RelayDevice {
     pub id: DeviceId,
     pub key: VerifyingKey,
     pub active: bool,
+    pub browser: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -256,7 +257,12 @@ impl RelayRegistry {
     pub fn devices(&self) -> impl Iterator<Item = RelayDevice> + '_ {
         self.registry
             .device_keys()
-            .map(|(id, key, active)| RelayDevice { id, key, active })
+            .map(|(id, key, active, browser)| RelayDevice {
+                id,
+                key,
+                active,
+                browser,
+            })
     }
 }
 

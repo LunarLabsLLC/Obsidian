@@ -21,6 +21,21 @@ fn clock_secs() -> u64 {
     hold_clock_ms() / 1000
 }
 
+async fn require_native(
+    state: &AppState,
+    db: &mut sqlx::AnyConnection,
+    principal: &SyncPrincipal,
+) -> Result<(), SyncFailure> {
+    let registry = state.registry_cache.current(db, principal.account).await?;
+    if !registry
+        .devices()
+        .any(|device| device.id.0 == principal.device && device.active && !device.browser)
+    {
+        return Err(SyncFailure::unsupported());
+    }
+    Ok(())
+}
+
 pub async fn create(
     State(state): State<AppState>,
     Extension(principal): Extension<SyncPrincipal>,
@@ -41,6 +56,7 @@ pub async fn create(
     }
     let request_hash = sha256(&body);
     let mut ledger = state.ledger().await?;
+    require_native(&state, &mut ledger.tx, &principal).await?;
     if let Some(existing) = db::find(&mut *ledger.tx, grant.id()).await? {
         if existing.owner_account != principal.owner || existing.request_hash != request_hash {
             return Err(SyncFailure::conflict());
@@ -136,6 +152,43 @@ pub async fn deny(
     ledger
         .append(
             Event::EmergencyAccessDenied,
+            Some(principal.owner),
+            Some(principal.device),
+        )
+        .await?;
+    ledger.commit().await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+pub async fn revoke(
+    State(state): State<AppState>,
+    Extension(principal): Extension<SyncPrincipal>,
+    Path(id): Path<String>,
+    RawQuery(query): RawQuery,
+    body: Bytes,
+) -> Result<StatusCode, SyncFailure> {
+    if query.is_some() {
+        return Err(SyncFailure::invalid());
+    }
+    require_empty(&body)?;
+    let grant_id = EmergencyGrantId(route_id(&id)?);
+    let mut ledger = state.ledger().await?;
+    let Some(grant) = db::find(&mut *ledger.tx, grant_id)
+        .await?
+        .filter(|grant| grant.owner_account == principal.owner)
+    else {
+        return Err(SyncFailure::not_found());
+    };
+    require_native(&state, &mut ledger.tx, &principal).await?;
+    if grant.revoked_at.is_some() {
+        return Ok(StatusCode::NO_CONTENT);
+    }
+    if !db::mark_revoked(&mut *ledger.tx, grant_id, principal.owner, now_secs()).await? {
+        return Err(SyncFailure::conflict());
+    }
+    ledger
+        .append(
+            Event::EmergencyGrantRevoked,
             Some(principal.owner),
             Some(principal.device),
         )
