@@ -30,7 +30,7 @@ export function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-function isBase64Url(value: unknown, maxBytes: number): value is string {
+export function isBase64Url(value: unknown, maxBytes: number): value is string {
   if (typeof value !== "string" || value.length === 0 || value.length % 4 === 1) return false;
   if (!BASE64URL.test(value)) return false;
   const bytes = Math.floor((value.length * 3) / 4);

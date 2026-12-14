@@ -1,6 +1,14 @@
-import type { PasskeyAssertion, PasskeyRegistration } from "../background/passkey.ts";
 import type { PageRequest } from "../shared/messages.ts";
 import { isRecord, parseAssertRequest, parseRegisterRequest, randomId } from "../shared/passkey.ts";
+import {
+  assertionCredential,
+  type PageAssertion,
+  type PageCredential,
+  type PageRegistration,
+  pageAssertion,
+  pageRegistration,
+  registrationCredential,
+} from "./passkey-credential.ts";
 import {
   classifyCreateOptions,
   classifyGetOptions,
@@ -25,8 +33,8 @@ const ASSERT_KEYS = new Set(["rpId", "challenge", "allowCredentials", "verificat
 export type PasskeyBridgeErrorName = "NotAllowedError" | "AbortError" | "InvalidStateError";
 
 export type PasskeyBridgeOutcome =
-  | { kind: "credential"; operation: "create"; value: PasskeyRegistration }
-  | { kind: "credential"; operation: "get"; value: PasskeyAssertion }
+  | { kind: "credential"; operation: "create"; value: PageRegistration }
+  | { kind: "credential"; operation: "get"; value: PageAssertion }
   | { kind: "native" }
   | { kind: "error"; name: PasskeyBridgeErrorName };
 
@@ -48,7 +56,7 @@ export interface NativeCredentials {
 }
 
 const NATIVE: PasskeyBridgeOutcome = { kind: "native" };
-const failure = (name: PasskeyBridgeErrorName): PasskeyBridgeOutcome => ({ kind: "error", name });
+const failure = (name: PasskeyBridgeErrorName) => ({ kind: "error", name }) as const;
 
 function targetOrigin(win: BridgeWindow): string {
   return win.origin && win.origin !== "null" ? win.origin : "*";
@@ -79,9 +87,18 @@ function bridgeMessage(data: unknown, token: string): BridgeMessage | null {
   return null;
 }
 
+function credentialOutcome(operation: PasskeyOperation, value: unknown): Exclude<PasskeyBridgeOutcome, { kind: "native" }> {
+  if (operation === "create") {
+    const registration = pageRegistration(value);
+    return registration ? { kind: "credential", operation, value: registration } : failure("NotAllowedError");
+  }
+  const assertion = pageAssertion(value);
+  return assertion ? { kind: "credential", operation, value: assertion } : failure("NotAllowedError");
+}
+
 function outcomeOf(operation: PasskeyOperation, result: unknown): PasskeyBridgeOutcome {
   if (!isRecord(result)) return NATIVE;
-  if (result.ok === true) return { kind: "credential", operation, value: result.value } as PasskeyBridgeOutcome;
+  if (result.ok === true) return credentialOutcome(operation, result.value);
   switch (result.error) {
     case "cancelled":
       return failure(result.reason === "timeout" ? "NotAllowedError" : "AbortError");
@@ -203,14 +220,15 @@ export function passkeyClient(token: string, win: BridgeWindow, native: NativeCr
       );
     });
     if (outcome.kind === "native") return fallback();
-    if (outcome.kind === "error") throw new DOMException("The operation either timed out or was not allowed.", outcome.name);
-    return outcome.value;
+    const checked = outcome.kind === "credential" ? credentialOutcome(operation, outcome.value) : outcome;
+    if (checked.kind === "error") throw new DOMException("The operation either timed out or was not allowed.", checked.name);
+    return checked.operation === "create" ? registrationCredential(checked.value) : assertionCredential(checked.value);
   }
 
   return {
     create: (options?: CredentialCreationOptions) =>
-      call("create", options, classifyCreateOptions(options)) as Promise<Credential | PasskeyRegistration | null>,
+      call("create", options, classifyCreateOptions(options)) as Promise<Credential | PageCredential | null>,
     get: (options?: CredentialRequestOptions) =>
-      call("get", options, classifyGetOptions(options)) as Promise<Credential | PasskeyAssertion | null>,
+      call("get", options, classifyGetOptions(options)) as Promise<Credential | PageCredential | null>,
   };
 }
