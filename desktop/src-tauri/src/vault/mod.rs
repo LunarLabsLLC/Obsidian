@@ -3,6 +3,7 @@ pub mod items;
 pub mod security;
 pub mod settings;
 pub mod share;
+pub mod ssh_approval;
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -117,6 +118,7 @@ pub struct Session {
     activity: Mutex<Instant>,
     pub kit: Mutex<Option<Kit>>,
     pub import: Mutex<Option<PendingImport>>,
+    ssh_approvals: ssh_approval::SshApprovalStore,
 }
 
 impl Session {
@@ -134,6 +136,7 @@ impl Session {
             activity: Mutex::new(Instant::now()),
             kit: Mutex::new(None),
             import: Mutex::new(None),
+            ssh_approvals: ssh_approval::SshApprovalStore::default(),
         }
     }
 
@@ -209,8 +212,15 @@ impl Session {
         self.opened.load(Ordering::SeqCst) == self.locks.load(Ordering::SeqCst)
     }
 
+    pub(crate) fn unlocked_generation(&self) -> Option<u64> {
+        let opened = self.opened.load(Ordering::SeqCst);
+        let locks = self.locks.load(Ordering::SeqCst);
+        (opened == locks).then_some(locks)
+    }
+
     pub fn set_open(&self, mut open: Open) {
         let mut current = self.guard();
+        self.ssh_approvals.clear();
         let generation = self.locks.load(Ordering::SeqCst);
         open.generation = generation;
         *current = Some(open);
@@ -227,6 +237,7 @@ impl Session {
         }
         self.kit.lock().map(|mut kit| kit.take()).ok();
         self.import.lock().map(|mut import| import.take()).ok();
+        self.ssh_approvals.clear();
         was_unlocked
     }
 
