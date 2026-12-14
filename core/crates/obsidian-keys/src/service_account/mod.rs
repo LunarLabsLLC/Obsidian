@@ -19,6 +19,8 @@ pub use grant::{
     SERVICE_ACCOUNT_LABEL, SERVICE_TOKEN_ID_LEN, ServiceAccountGrant, ServiceAccountSpec,
     ServiceTokenId,
 };
+#[cfg(test)]
+pub(crate) use grant::{WireServiceAccountGrant, WireVaultScope};
 pub use scope::{MAX_SCOPE_VAULTS, ServiceRole, ServiceScope, VaultScope};
 
 const MAX_SERVICE_PIN_LEN: usize = 8192;
