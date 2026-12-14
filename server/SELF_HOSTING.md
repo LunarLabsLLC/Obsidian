@@ -109,6 +109,18 @@ The server also limits all connections together: to its open file limit, minus 1
 
 Put volumetric flood protection at the reverse proxy: the server's own limits are per source and per account, so one client cannot crowd the others out, but they do not absorb a large distributed flood.
 
+### Serve the share viewer
+
+Build the share viewer from the repository root with the same Rust, wasm-bindgen and Binaryen toolchain used by the WASM CI job.
+
+```sh
+web/share/build.sh
+cd deploy/docker
+docker compose -f compose.yaml -f compose.share-viewer.yaml --profile tls up -d
+```
+
+The Caddy overlay mounts the built viewer at the server's public origin. The viewer serves `/s/{id}`, loads assets from `/share-viewer/` and uses the existing same-origin `/v1/links/` routes.
+
 ## Use PostgreSQL instead of SQLite
 
 SQLite is the default and suits a personal server. To use the bundled PostgreSQL 18 instead, before the first start:
@@ -207,6 +219,40 @@ Devices that did not sync after the backup go on as before. A device that did sy
 Files you attached after the backup are not in the export, so attach them again. Keep the old folder until you have checked the result.
 
 Database migrations only move forward. Take a backup before every update; going back to an older version means restoring the backup taken before the update.
+
+## Export the instance audit ledger
+
+Run `obsidian-server audit-export` on the host with an explicit
+`OBSIDIAN_DATABASE_URL` supplied through the operator's existing database
+configuration. Use the SQLite file for the existing instance or a PostgreSQL
+connection authorized to read that instance's `audit_log` table. This command
+opens a read-only SQLite connection or reads PostgreSQL in a read-only
+transaction. It runs without database migrations, server startup, or server keys.
+
+From a private directory, create an owner-only file and redirect stdout into it.
+
+```sh
+(
+    umask 077
+    export_file=$(mktemp ./instance-audit.XXXXXXXX) || exit 1
+    if obsidian-server audit-export > "$export_file"; then
+        printf '%s\n' "$export_file"
+    else
+        rm -f -- "$export_file"
+        exit 1
+    fi
+)
+```
+
+Use the path printed on success. The example removes the temporary file after a
+failed export, including an output error that leaves a partial write. An empty
+ledger produces an empty file on success.
+
+Each line contains a sequence number, timestamp, event, nullable account and
+device IDs, previous hash, and entry hash. IDs and hashes use lowercase hex.
+Treat the file as sensitive instance metadata. Verification checks the chain in
+the database snapshot. Detecting removal of a valid suffix requires a
+trusted copy of the prior chain head.
 
 ## Update
 

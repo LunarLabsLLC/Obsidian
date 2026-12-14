@@ -16,6 +16,7 @@ export interface FakeOptions {
   email?: string | null;
   protection?: 'file' | 'secret-service' | 'secret-portal' | 'dpapi' | 'none';
   unlocked?: boolean;
+  needsSecretKey?: boolean;
   kitPending?: boolean;
   unsynced?: number | null;
   register?: 'ok' | 'unreachable';
@@ -26,7 +27,15 @@ export interface FakeOptions {
   breachPolicyUnreadable?: boolean;
   breachLeadsHere?: boolean;
   slowPlan?: number;
-  items?: { kind: string; title: string; fields: { name: string; kind: string; value: string }[] }[];
+  share?: { attachments?: boolean; delay?: boolean };
+  slowQr?: number;
+  items?: {
+    kind: string;
+    title: string;
+    fields: { name: string; kind: string; value: string }[];
+    otpAccount?: string;
+    hotp?: boolean;
+  }[];
 }
 
 export function installFakeBackend(options: FakeOptions) {
@@ -47,6 +56,8 @@ export function installFakeBackend(options: FakeOptions) {
     created: number;
     updated: number;
     versions: number;
+    otpAccount?: string;
+    hotp?: boolean;
   };
   type Fail = { code: string; message?: string };
 
@@ -81,6 +92,20 @@ export function installFakeBackend(options: FakeOptions) {
   }
 
   const now = () => Math.floor(Date.now() / 1000);
+  const shareLinks = options.share
+    ? [null, 'expired', 'revoked', 'used-up'].map((ended, index) => ({
+        id: String(index + 1).padStart(32, '0'),
+        size: 512,
+        passcode: index === 0,
+        created: now() - 86400,
+        expires: now() + (ended === 'expired' ? -1 : 3600),
+        views: ended === 'used-up' ? 1 : 0,
+        viewLimit: ended === 'used-up' ? 1 : (null as number | null),
+        lastView: ended === 'used-up' ? now() - 60 : (null as number | null),
+        ended,
+        endedAt: ended ? now() - 1 : (null as number | null)
+      }))
+    : [];
   const fail = (code: string, message?: string): Promise<never> => Promise.reject({ code, message } as Fail);
   const find = (handle: unknown) => items.find(item => item.handle === handle);
   const host = (item: Item) => {
@@ -342,6 +367,10 @@ export function installFakeBackend(options: FakeOptions) {
       });
     },
     unlock: args => {
+      if (options.needsSecretKey) {
+        if (!args.secretKey) return fail('needs-secret-key');
+        if (args.secretKey !== `S1-${key}`) return fail('bad-secret-key');
+      }
       if (args.password !== masterPassword) return fail('wrong-password');
       unlocked = true;
       return null;
@@ -363,12 +392,50 @@ export function installFakeBackend(options: FakeOptions) {
             linked: Boolean(server)
           }
         : fail('locked'),
+    share_list: () => (unlocked && server ? shareLinks : fail(unlocked ? 'invalid' : 'locked')),
+    share_create: async args => {
+      if (!unlocked || !server) return fail(unlocked ? 'invalid' : 'locked');
+      const source = args.source as { kind: string; withoutFiles?: boolean };
+      const settings = args.settings as { lifetimeSecs: number; viewLimit: number | null; passcode: boolean };
+      const hasFiles = source.kind === 'item' && options.share?.attachments;
+      if (options.share?.delay) {
+        await new Promise<void>(resolve => Object.assign(window, { __finishShare: resolve }));
+      }
+      const link = {
+        id: String(shareLinks.length + 1).padStart(32, '0'),
+        size: 640,
+        passcode: settings.passcode,
+        created: now(),
+        expires: now() + settings.lifetimeSecs,
+        views: 0,
+        viewLimit: settings.viewLimit,
+        lastView: null,
+        ended: null,
+        endedAt: null
+      };
+      shareLinks.push(link);
+      return {
+        link,
+        url: 'https://vault.example.test/share/synthetic#one-time-url',
+        passcode: settings.passcode ? 'synthetic-meadow-quartz' : null,
+        leftOut: hasFiles && source.withoutFiles ? ['attachments'] : []
+      };
+    },
+    share_revoke: args => {
+      if (!unlocked || !server) return fail(unlocked ? 'invalid' : 'locked');
+      const link = shareLinks.find(value => value.id === args.id);
+      if (!link) return fail('invalid', 'Link unavailable.');
+      link.ended = 'revoked';
+      link.endedAt = now();
+      return null;
+    },
     item_detail: args => {
       const item = find(args.handle);
       if (!item) return fail('failed', 'item not found');
       return {
         ...summary(item),
         versions: item.versions,
+        otpAccount: item.trashed ? null : (item.otpAccount ?? null),
         fields: item.fields.map(field => ({
           name: field.name,
           kind: field.kind,
@@ -515,6 +582,17 @@ export function installFakeBackend(options: FakeOptions) {
     copy_field: () => 30,
     copy_text: () => 30,
     totp: () => ({ code: '123456', remaining: 20, period: 30 }),
+    otp_setup_qr: async args => {
+      const item = find(args.handle);
+      if (!unlocked) return fail('locked');
+      if (item?.otpAccount === undefined || item.trashed) return fail('invalid');
+      if (options.slowQr) await new Promise(resolve => setTimeout(resolve, options.slowQr));
+      return {
+        width: 21,
+        modules: Array.from({ length: 441 }, (_, index) => index % 3 === 0),
+        hotp: Boolean(item.hotp)
+      };
+    },
     generate: () => ({ value: 'Tidal-Gravel-Orbit-52', score: 4 }),
     strength: args => {
       const length = String(args.password ?? '').length;

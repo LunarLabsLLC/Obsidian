@@ -178,6 +178,7 @@ export function DetailView({
   onEdit,
   onFavourite,
   onMore,
+  onShare,
   onRestore,
   onDelete,
   onOpen
@@ -188,6 +189,7 @@ export function DetailView({
   onEdit: () => void;
   onFavourite: () => void;
   onMore: (anchor: HTMLElement) => void;
+  onShare?: () => void;
   onRestore: () => void;
   onDelete: () => void;
   onOpen: (field: string) => void;
@@ -249,6 +251,18 @@ export function DetailView({
             >
               <Icon name="action.favourite" className="icon--fillable" />
             </button>
+            {onShare && (
+              <button
+                type="button"
+                className="icon-btn"
+                aria-label="Share by link"
+                aria-haspopup="dialog"
+                data-tip=""
+                onClick={onShare}
+              >
+                <Icon name="action.share-link" />
+              </button>
+            )}
             <button type="button" className="btn" onClick={onEdit}>
               <Icon name="action.edit" />
               Edit

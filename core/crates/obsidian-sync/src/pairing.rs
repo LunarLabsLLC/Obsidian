@@ -339,6 +339,7 @@ impl PairingPayload {
         self
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn recovery_blob(&self) -> Option<&[u8]> {
         self.recovery_blob.as_deref()
     }

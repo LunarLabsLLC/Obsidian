@@ -245,53 +245,19 @@ export function openPopover(
   return hide;
 }
 
-let dialogSeq = 0;
-
-function DialogView({
-  holder,
-  title,
-  wide,
-  body,
-  actions,
-  content,
-  onClosed
-}: {
-  holder: Holder<HTMLDialogElement>;
-  title: string;
-  wide?: boolean;
-  body?: ReactNode;
-  actions?: ReactNode;
-  content?: ReactNode;
-  onClosed: () => void;
-}) {
-  const ref = useRef<HTMLDialogElement>(null);
-  const bodyRef = useRef<HTMLDivElement>(null);
+export function DialogBody({ title, className, children }: { title: string; className?: string; children: ReactNode }) {
+  const ref = useRef<HTMLDivElement>(null);
   const [overflows, setOverflows] = useState(false);
-  const [id] = useState(() => `dialog-${++dialogSeq}`);
   useLayoutEffect(() => {
     const el = ref.current;
     if (!el) return;
-    holder.el = el;
-    el.showModal();
-    (
-      el.querySelector<HTMLElement>('[autofocus], [data-autofocus]') ??
-      el.querySelector<HTMLElement>(`.dialog__body :is(${FOCUSABLE})`) ??
-      el.querySelector<HTMLElement>('.dialog__foot .btn--primary')
-    )?.focus();
-    el.addEventListener('close', onClosed);
-    const scroller = bodyRef.current;
-    const measure = () => setOverflows(!!scroller && scroller.scrollHeight - scroller.clientHeight > 1);
+    const measure = () => setOverflows(el.scrollHeight - el.clientHeight > 1);
     measure();
     const sizes = new ResizeObserver(measure);
-    if (scroller) {
-      sizes.observe(scroller);
-      for (const child of scroller.children) sizes.observe(child);
-    }
-    return () => {
-      sizes.disconnect();
-      el.removeEventListener('close', onClosed);
-    };
-  }, []);
+    sizes.observe(el);
+    for (const child of el.children) sizes.observe(child);
+    return () => sizes.disconnect();
+  }, [children]);
   const scrollKeys = (event: KeyboardEvent<HTMLDivElement>) => {
     const el = event.currentTarget;
     if (event.target !== el || event.ctrlKey || event.metaKey || event.altKey) return;
@@ -310,8 +276,72 @@ function DialogView({
     event.preventDefault();
     el.scrollBy({ top: step });
   };
+  return (
+    <div
+      ref={ref}
+      className={className ? `dialog__body ${className}` : 'dialog__body'}
+      role={overflows ? 'region' : undefined}
+      aria-label={overflows ? `${title}, scrollable content` : undefined}
+      tabIndex={overflows ? 0 : undefined}
+      onKeyDown={overflows ? scrollKeys : undefined}
+    >
+      {children}
+    </div>
+  );
+}
+
+let dialogSeq = 0;
+
+export function DialogView({
+  holder,
+  title,
+  describedBy,
+  wide,
+  body,
+  actions,
+  content,
+  onClosed,
+  onDismiss
+}: {
+  holder?: Holder<HTMLDialogElement>;
+  title: string;
+  describedBy?: string;
+  wide?: boolean;
+  body?: ReactNode;
+  actions?: ReactNode;
+  content?: ReactNode;
+  onClosed: () => void;
+  onDismiss?: () => void;
+}) {
+  const ref = useRef<HTMLDialogElement>(null);
+  const [id] = useState(() => `dialog-${++dialogSeq}`);
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    if (holder) holder.el = el;
+    el.showModal();
+    (
+      el.querySelector<HTMLElement>('[autofocus], [data-autofocus]') ??
+      el.querySelector<HTMLElement>(`.dialog__body :is(${FOCUSABLE})`) ??
+      el.querySelector<HTMLElement>('.dialog__foot .btn--primary')
+    )?.focus();
+    return () => {
+      if (holder) holder.el = null;
+    };
+  }, []);
   return createPortal(
-    <dialog ref={ref} className={wide ? 'dialog dialog--wide' : 'dialog'} aria-labelledby={id}>
+    <dialog
+      ref={ref}
+      className={wide ? 'dialog dialog--wide' : 'dialog'}
+      aria-labelledby={id}
+      aria-describedby={describedBy}
+      onClose={onClosed}
+      onCancel={event => {
+        if (!onDismiss) return;
+        event.preventDefault();
+        onDismiss();
+      }}
+    >
       <div className="dialog__head">
         <h2 id={id} className="t-title">
           {title}
@@ -321,23 +351,14 @@ function DialogView({
           className="icon-btn"
           aria-label="Close"
           data-tip="end"
-          onClick={() => ref.current?.close()}
+          onClick={onDismiss ?? (() => ref.current?.close())}
         >
           <Icon name="action.close" />
         </button>
       </div>
       {content ?? (
         <>
-          <div
-            ref={bodyRef}
-            className="dialog__body"
-            role={overflows ? 'region' : undefined}
-            aria-label={overflows ? `${title}, scrollable content` : undefined}
-            tabIndex={overflows ? 0 : undefined}
-            onKeyDown={overflows ? scrollKeys : undefined}
-          >
-            {body}
-          </div>
+          <DialogBody title={title}>{body}</DialogBody>
           {actions && <div className="dialog__foot">{actions}</div>}
         </>
       )}

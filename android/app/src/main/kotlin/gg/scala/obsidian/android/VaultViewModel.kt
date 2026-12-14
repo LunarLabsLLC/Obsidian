@@ -36,6 +36,9 @@ class VaultViewModel(
     private val gate = Any()
     private var generation = 0
     private var holder = -1
+    private var generatorRequest = 0
+    private var copyFeedback = 0
+    private var generated: ByteArray? = null
     private var systemAuthInFlight = false
     private var openedWith: ByteArray? = null
     private var lossDismissed = false
@@ -213,6 +216,8 @@ class VaultViewModel(
     fun lock() {
         synchronized(gate) {
             generation++
+            clearGenerated()
+            state.update { it.copy(generator = null) }
             concealReveal()
             forgetRecoveryKey()
         }
@@ -221,25 +226,152 @@ class VaultViewModel(
         synchronized(gate) { state.value = closed }
     }
 
-    fun openSettings() = work {
-        concealReveal()
-        val ready = biometricsReady()
-        val strong = strongBiometrics()
-        val protection = session.deviceProtection()
-        val entered = update {
-            it.copy(
-                route = Route.SETTINGS,
-                screenLockReady = ready,
-                biometricStrong = strong,
-                protection = protection,
-                revealedField = null,
-                revealedValue = null,
-                revealStartedAtNanos = null,
-                expiredReveal = null,
-                notice = null,
-            )
+    fun openGenerator(editor: Boolean) {
+        synchronized(gate) {
+            val current = state.value
+            if (editor) {
+                if (current.route != Route.EDIT || current.draft == null || current.draftSaving) return
+            } else if (current.route != Route.LIST && current.route != Route.SETTINGS) {
+                return
+            }
+            concealReveal()
+            if (!editor && current.generator?.editor == false) {
+                state.update { it.copy(route = Route.GENERATOR, notice = null) }
+                if (generated == null) regenerate { it }
+                return
+            }
+            state.update {
+                it.copy(
+                    route = if (editor) it.route else Route.GENERATOR,
+                    generator = GeneratorState(editor),
+                    notice = null,
+                )
+            }
+            regenerate { it }
         }
-        if (entered) concealReveal()
+    }
+
+    fun closeGenerator() {
+        synchronized(gate) {
+            val current = state.value
+            val generator = current.generator ?: return
+            copyFeedback++
+            if (generator.editor) {
+                clearGenerated()
+                state.update { it.copy(generator = null) }
+            } else if (current.route == Route.GENERATOR) {
+                generatorRequest++
+                state.update {
+                    it.copy(
+                        route = Route.LIST,
+                        generator = generator.copy(revealed = null, copied = false),
+                    )
+                }
+            }
+        }
+    }
+
+    fun regenerate(change: (GeneratorOptions) -> GeneratorOptions) {
+        synchronized(gate) {
+            val current = visibleGenerator() ?: return
+            val options = change(current.options)
+            clearGenerated()
+            val request = generatorRequest
+            state.update {
+                it.copy(generator = GeneratorState(editor = current.editor, options = options))
+            }
+            viewModelScope.launch(worker) {
+                if (synchronized(gate) { request != generatorRequest }) return@launch
+                val result = try {
+                    session.generate(options.length, options.uppercase, options.digits, options.symbols)
+                } catch (_: ObsidianException) {
+                    null
+                }
+                synchronized(gate) {
+                    if (request != generatorRequest) {
+                        result?.fill(0)
+                    } else {
+                        generated = result
+                        state.update {
+                            it.copy(generator = it.generator?.copy(ready = result != null, failed = result == null))
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fun toggleGeneratedReveal() {
+        synchronized(gate) {
+            val current = visibleGenerator() ?: return
+            val result = generated ?: return
+            state.update {
+                val revealed = if (current.revealed == null) result.decodeToString() else null
+                it.copy(generator = current.copy(revealed = revealed))
+            }
+        }
+    }
+
+    fun copyGenerated() {
+        synchronized(gate) {
+            val current = visibleGenerator() ?: return
+            val result = generated ?: return
+            result.copyOf().consumed { copyToClipboard("Password", it) }
+            val feedback = ++copyFeedback
+            state.update { it.copy(generator = current.copy(copied = true)) }
+            viewModelScope.launch {
+                delay(1_500)
+                synchronized(gate) {
+                    if (feedback == copyFeedback) {
+                        state.update { it.copy(generator = it.generator?.copy(copied = false)) }
+                    }
+                }
+            }
+        }
+    }
+
+    fun useGenerated() {
+        synchronized(gate) {
+            val current = visibleGenerator() ?: return
+            val result = generated ?: return
+            if (!current.editor || state.value.draftSaving) return
+            val password = result.decodeToString()
+            draft { it.copy(password = password, keepPassword = false, revealPassword = false) }
+            state.update { it.copy(draftDirty = true) }
+            closeGenerator()
+        }
+    }
+
+    private fun visibleGenerator(): GeneratorState? {
+        val current = state.value
+        return current.generator?.takeIf {
+            current.route == Route.GENERATOR || (it.editor && current.route == Route.EDIT && current.draft != null)
+        }
+    }
+
+    private fun clearGenerated() {
+        generatorRequest++
+        copyFeedback++
+        generated?.fill(0)
+        generated = null
+    }
+
+    fun openSettings() {
+        synchronized(gate) {
+            if (state.value.route == Route.GENERATOR) closeGenerator()
+            if (state.value.route != Route.LIST) return
+            concealReveal()
+            state.update { it.copy(route = Route.SETTINGS, copied = null, notice = null) }
+        }
+        work {
+            val ready = biometricsReady()
+            val strong = strongBiometrics()
+            val protection = session.deviceProtection()
+            update {
+                if (it.route != Route.SETTINGS) return@update it
+                it.copy(screenLockReady = ready, biometricStrong = strong, protection = protection)
+            }
+        }
     }
 
     fun closeSettings() = state.update { it.copy(route = Route.LIST, notice = null) }
@@ -325,6 +457,7 @@ class VaultViewModel(
         concealReveal()
         val view = session.item(item.vaultId, item.itemId)
         update {
+            if (it.route != Route.LIST) return@update it
             it.copy(
                 detail = view,
                 revealedField = null,
@@ -388,14 +521,16 @@ class VaultViewModel(
     }
 
     fun saveDraft() {
-        val draft = state.value.draft ?: return
+        val current = state.value
+        if (current.draftSaving) return
+        val draft = current.draft ?: return
         if (draft.title.isBlank()) {
             state.update {
                 it.copy(error = "Give this item a title.", errorField = Field.TITLE)
             }
             return
         }
-        work {
+        work(savingDraft = true) {
             val vaultId = session.personalVault()
             val typed = draft.password.takeIf(String::isNotEmpty)?.toByteArray()
             val saved = try {
@@ -414,7 +549,8 @@ class VaultViewModel(
                 typed?.fill(0)
             }
             val view = session.item(vaultId, saved)
-            val items = session.items(state.value.query)
+            val query = state.value.query
+            val items = session.items(query)
             update {
                 it.copy(
                     route = Route.LIST,
@@ -426,7 +562,7 @@ class VaultViewModel(
                     revealStartedAtNanos = null,
                     expiredReveal = null,
                     notice = if (draft.isNew) "Login saved" else "Changes saved",
-                    items = items,
+                    items = if (it.query == query) items else it.items,
                 )
             }
         }
@@ -565,7 +701,10 @@ class VaultViewModel(
         if (screenLockReady) SCREEN_LOCK_CHANGED else SCREEN_LOCK_REMOVED
 
     public override fun onCleared() {
-        synchronized(gate) { forgetRecoveryKey() }
+        synchronized(gate) {
+            clearGenerated()
+            forgetRecoveryKey()
+        }
         session.close()
     }
 
@@ -575,12 +714,18 @@ class VaultViewModel(
         fill(0)
     }
 
-    private fun work(step: suspend Work.() -> Unit) {
+    private fun work(savingDraft: Boolean = false, step: suspend Work.() -> Unit) {
         val work = Work(synchronized(gate) { generation })
         viewModelScope.launch {
-            if (!work.update { it.copy(busy = true, error = null, errorField = null) }) {
-                return@launch
+            val started = work.update {
+                it.copy(
+                    busy = true,
+                    draftSaving = savingDraft || it.draftSaving,
+                    error = null,
+                    errorField = null,
+                )
             }
+            if (!started) return@launch
             try {
                 withContext(worker) { work.step() }
             } catch (failure: ObsidianException) {
@@ -597,7 +742,9 @@ class VaultViewModel(
             } catch (failure: DeviceKeyException) {
                 work.update { it.copy(error = deviceKeyMessage(failure), errorField = null) }
             } finally {
-                if (!work.update { it.copy(busy = false) }) work.release()
+                if (!work.update { it.copy(busy = false, draftSaving = !savingDraft && it.draftSaving) }) {
+                    work.release()
+                }
             }
         }
     }

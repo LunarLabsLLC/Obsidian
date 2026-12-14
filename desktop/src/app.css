@@ -26,6 +26,23 @@ body {
 .kit-print {
   display: none;
 }
+.setup-qr__account {
+  overflow-wrap: anywhere;
+}
+.setup-qr {
+  display: block;
+  width: 256px;
+  max-width: 100%;
+  height: auto;
+  margin-inline: auto;
+  image-rendering: pixelated;
+  forced-color-adjust: none;
+  user-select: none;
+  pointer-events: none;
+}
+.setup-qr[hidden] {
+  display: none;
+}
 @media (pointer: coarse) {
   .custom-field__reorder {
     min-width: 44px;
@@ -33,6 +50,9 @@ body {
   }
 }
 @media print {
+  .setup-qr {
+    display: none;
+  }
   html,
   body {
     background: none;
@@ -183,4 +203,32 @@ body {
 
 .vault[data-layout="narrow"] .detail__titles {
   flex-basis: calc(100% - 56px);
+}
+
+.share-dialog-form {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.share-dialog-form .dialog__body > .field__error {
+  margin-top: var(--space-12);
+}
+
+.share-settings {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 144px), 1fr));
+  gap: var(--space-12);
+}
+
+.shared-links {
+  container-type: inline-size;
+}
+
+.shared-links .links-table__what {
+  overflow-wrap: anywhere;
+}
+
+.shared-links .page__head > .cluster {
+  flex-wrap: wrap;
 }

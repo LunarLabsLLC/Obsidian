@@ -33,6 +33,7 @@
     "allow-copy-field",
     "allow-copy-text",
     "allow-totp",
+    "allow-otp-setup-qr",
     "allow-save-item",
     "allow-trash-items",
     "allow-restore-item",
@@ -46,6 +47,9 @@
     "allow-import-pick",
     "allow-import-apply",
     "allow-export-vault",
+    "allow-share-create",
+    "allow-share-list",
+    "allow-share-revoke",
     "allow-set-auto-lock"
   ]
 }

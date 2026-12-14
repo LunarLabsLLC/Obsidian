@@ -27,6 +27,7 @@ const COMMANDS: &[&str] = &[
     "copy_field",
     "copy_text",
     "totp",
+    "otp_setup_qr",
     "save_item",
     "trash_items",
     "restore_item",
@@ -40,6 +41,9 @@ const COMMANDS: &[&str] = &[
     "import_pick",
     "import_apply",
     "export_vault",
+    "share_create",
+    "share_list",
+    "share_revoke",
     "set_auto_lock",
 ];
 

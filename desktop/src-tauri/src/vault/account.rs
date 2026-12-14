@@ -1,14 +1,12 @@
 use obsidian_account::{AccountId, SecretKey};
 use obsidian_crypto::{Argon2Profile, RecoveryKey};
 use obsidian_generator::MASTER_PASSWORD_POLICY;
-use obsidian_keystore::SecretKeyStore;
+use obsidian_keystore::{Location, SecretKeyStore};
 use obsidian_vault::{AccountCredential, Protection, Unlock, VaultStore};
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
-use std::sync::atomic::Ordering;
-
-use super::{Keeping, Kit, Open, Session, hex};
+use super::{Keeping, Kit, Open, SecretKeyProtection, Session, hex};
 use crate::error::{AppError, AppResult};
 use crate::platform::files;
 
@@ -96,12 +94,20 @@ impl Session {
                 .flatten(),
             email: profile.email,
             server: profile.server,
-            protection: if self.secret_key_kept.load(Ordering::Relaxed) {
-                self.secret_keys().location().id()
-            } else {
-                "none"
-            },
+            protection: self.protection_label(),
             auto_lock_minutes: super::settings::load(&self.dir).auto_lock_minutes,
+        }
+    }
+
+    fn protection_label(&self) -> &'static str {
+        let protection = *self
+            .secret_key_protection
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        match protection {
+            SecretKeyProtection::Unknown => self.secret_keys().location().id(),
+            SecretKeyProtection::Stored(location) => location.id(),
+            SecretKeyProtection::NotStored => "none",
         }
     }
 
@@ -121,17 +127,27 @@ impl Session {
     }
 
     pub fn keep_secret_key(&self, encoded: &str) -> AppResult<()> {
-        let kept = self.secret_keys().save(encoded);
-        self.secret_key_kept.store(kept.is_ok(), Ordering::Relaxed);
-        Ok(kept?)
+        let kept = self.secret_keys().save_with_location(encoded);
+        self.set_secret_key_location(kept.as_ref().ok().copied());
+        Ok(kept.map(|_| ())?)
     }
 
-    fn find_secret_key(&self) -> Option<Zeroizing<String>> {
-        self.secret_keys().load().map(|(text, _)| text)
+    fn set_secret_key_location(&self, location: Option<Location>) {
+        *self
+            .secret_key_protection
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) =
+            location.map_or(SecretKeyProtection::NotStored, SecretKeyProtection::Stored);
+    }
+
+    fn forget_secret_key(&self) -> std::io::Result<()> {
+        self.secret_keys().forget()?;
+        self.set_secret_key_location(None);
+        Ok(())
     }
 
     pub fn forget_device(&self) -> AppResult<()> {
-        let forgotten = self.secret_keys().forget();
+        let forgotten = self.forget_secret_key();
         self.remove_vault_files();
         Ok(forgotten?)
     }
@@ -272,7 +288,7 @@ impl Session {
             ));
         }
         let account = self.account()?;
-        let text = self.find_secret_key().ok_or(AppError::NeedsSecretKey)?;
+        let (text, _) = self.secret_keys().load().ok_or(AppError::NeedsSecretKey)?;
         let secret_key = parse_secret_key(&text, account, false)?;
         self.with(|open| {
             if !open.store.recovery_key_displayed() {
@@ -292,8 +308,7 @@ impl Session {
         }
         self.account()?;
         self.lock_and_close();
-        self.secret_keys()
-            .forget()
+        self.forget_secret_key()
             .map_err(|_| AppError::SignOutUnfinished)?;
         self.remove_vault_files();
         Ok(())
@@ -398,9 +413,12 @@ impl Session {
             self.set_open(Open::new(store));
             return Ok(());
         };
-        let text = match typed_key {
-            Some(typed) => Zeroizing::new(typed.to_owned()),
-            None => self.find_secret_key().ok_or(AppError::NeedsSecretKey)?,
+        let (text, location) = match typed_key {
+            Some(typed) => (Zeroizing::new(typed.to_owned()), None),
+            None => {
+                let (text, location) = self.secret_keys().load().ok_or(AppError::NeedsSecretKey)?;
+                (text, Some(location))
+            }
         };
         let secret_key = parse_secret_key(&text, account, typed_key.is_some())?;
         let store = VaultStore::unlock(
@@ -411,7 +429,9 @@ impl Session {
             }),
         )?;
         let encoded = secret_key.encode(account);
-        if typed_key.is_some() {
+        if let Some(location) = location {
+            self.set_secret_key_location(Some(location));
+        } else {
             let _ = self.keep_secret_key(&encoded);
         }
         self.set_open(Open::new(store));
@@ -449,7 +469,7 @@ mod tests {
         let session = Session::new(scratch.session.dir.clone(), Keeping::Platform);
         let sealed = session.dir.join("secret-key-protected");
         let kit = session.create_account(PASSWORD, None, None).unwrap();
-        let typed = kit.secret_key.clone();
+        let typed = kit.secret_key.as_str();
         session.confirm_kit(false).unwrap();
         assert_eq!(session.status().protection, "dpapi");
         assert!(sealed.exists());
@@ -462,10 +482,23 @@ mod tests {
         );
 
         assert!(session.lock());
+        let session = Session::new(session.dir.clone(), Keeping::Platform);
+        let legacy = session.dir.join("secret-key");
+        std::fs::create_dir(&legacy).unwrap();
+        assert_eq!(session.status().protection, "file");
+        assert_eq!(
+            session.unlock("incorrect password", None),
+            Err(AppError::WrongPassword)
+        );
+        assert_eq!(session.status().protection, "file");
         session.unlock(PASSWORD, None).unwrap();
         assert!(session.is_unlocked());
+        assert!(legacy.is_dir());
+        assert_eq!(session.status().protection, "dpapi");
 
         assert!(session.lock());
+        assert_eq!(session.status().protection, "dpapi");
+        std::fs::remove_dir(&legacy).unwrap();
         let mut damaged = std::fs::read(&sealed).unwrap();
         let last = damaged.len() - 1;
         damaged[last] ^= 1;
@@ -474,37 +507,50 @@ mod tests {
             session.unlock(PASSWORD, None),
             Err(AppError::NeedsSecretKey)
         );
-        session.unlock(PASSWORD, Some(&typed)).unwrap();
+        assert_eq!(session.status().protection, "dpapi");
+        session.unlock(PASSWORD, Some(typed)).unwrap();
         assert!(session.is_unlocked());
         assert_eq!(session.status().protection, "dpapi");
 
         session.forget_device().unwrap();
+        assert_eq!(session.status().protection, "none");
         assert!(!sealed.exists());
         assert!(!session.dir.join("secret-key").exists());
     }
 
     #[test]
-    fn a_keystore_that_cannot_seal_still_opens_the_vault_with_a_typed_secret_key() {
+    fn protection_recovers_after_unlock_with_a_kept_key_following_a_failed_save() {
         let scratch = Scratch::new("cannot-seal");
         let kit = scratch
             .session
             .create_account(PASSWORD, None, None)
             .unwrap();
         scratch.session.confirm_kit(false).unwrap();
-        let typed = kit.secret_key.clone();
-        std::fs::remove_file(scratch.session.dir.join("secret-key")).unwrap();
+        let legacy = scratch.session.secret_key_path();
+        let kept = scratch.session.dir.join("kept");
+        std::fs::rename(&legacy, &kept).unwrap();
 
         let session = scratch.keystore_that_cannot_seal();
         assert_eq!(
             session.unlock(PASSWORD, None),
             Err(AppError::NeedsSecretKey)
         );
-        session.unlock(PASSWORD, Some(&typed)).unwrap();
+        session.unlock(PASSWORD, Some(&kit.secret_key)).unwrap();
         assert!(session.is_unlocked());
         assert_eq!(session.status().protection, "none");
-        assert!(!session.dir.join("secret-key").exists());
+        assert!(!legacy.exists());
         assert!(!session.dir.join("secret-key-protected").exists());
         assert!(session.create_account(PASSWORD, None, None).is_err());
+
+        assert!(session.lock());
+        std::fs::rename(kept, legacy).unwrap();
+        assert_eq!(
+            session.unlock("incorrect password", None),
+            Err(AppError::WrongPassword)
+        );
+        assert_eq!(session.status().protection, "none");
+        session.unlock(PASSWORD, None).unwrap();
+        assert_eq!(session.status().protection, "file");
     }
 
     #[test]
@@ -705,17 +751,19 @@ mod tests {
             created: None,
         };
         session.save_profile(&profile).unwrap();
-        let kept = std::fs::read(session.secret_key_path()).unwrap();
-        std::fs::remove_file(session.secret_key_path()).unwrap();
+        let kept = session.dir.join("kept");
+        std::fs::rename(session.secret_key_path(), &kept).unwrap();
         std::fs::create_dir(session.secret_key_path()).unwrap();
         assert_eq!(session.sign_out(), Err(AppError::SignOutUnfinished));
         assert!(!session.is_unlocked());
         assert!(session.status().exists);
+        assert_eq!(session.status().protection, "file");
         assert_eq!(session.profile(), profile);
         std::fs::remove_dir(session.secret_key_path()).unwrap();
-        std::fs::write(session.secret_key_path(), kept).unwrap();
+        std::fs::rename(kept, session.secret_key_path()).unwrap();
         session.sign_out().unwrap();
         assert!(!session.status().exists);
+        assert_eq!(session.status().protection, "none");
         assert_eq!(session.profile(), Profile::default());
         assert!(!session.secret_key_path().exists());
     }
