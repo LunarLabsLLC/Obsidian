@@ -2046,7 +2046,7 @@ struct RelayState {
     registry: Vec<Vec<u8>>,
     vaults: std::collections::BTreeMap<obsidian_vault::VaultId, RelayVault>,
     epochs: std::collections::BTreeMap<obsidian_vault::DeviceId, obsidian_sync::EpochBlobResponse>,
-    mailboxes: std::collections::BTreeMap<String, Vec<u8>>,
+    mailboxes: std::collections::BTreeMap<String, Option<Vec<u8>>>,
     reveals: std::collections::BTreeMap<String, Vec<u8>>,
     fault: Option<(Fault, &'static str)>,
     serve_revoked: bool,
@@ -2191,7 +2191,7 @@ impl Relay {
             && !post
         {
             assert!(request.mailbox_read_secret.is_some());
-            return match state.mailboxes.remove(id) {
+            return match state.mailboxes.get_mut(id).and_then(Option::take) {
                 Some(blob) => relay_response(200, MailboxReadResponse { blob }.to_cbor().unwrap()),
                 None => relay_response(404, Vec::new()),
             };
@@ -2297,14 +2297,26 @@ impl Relay {
                     }
                     _ => return relay_response(400, Vec::new()),
                 };
-                state
-                    .mailboxes
-                    .insert(data_encoding::HEXLOWER.encode(&id), mailbox.blob);
+                let key = data_encoding::HEXLOWER.encode(&id);
+                let status = match state.mailboxes.entry(key) {
+                    std::collections::btree_map::Entry::Vacant(slot) => {
+                        slot.insert(Some(mailbox.blob));
+                        201
+                    }
+                    std::collections::btree_map::Entry::Occupied(slot)
+                        if slot.get().as_ref() == Some(&mailbox.blob) =>
+                    {
+                        200
+                    }
+                    std::collections::btree_map::Entry::Occupied(_) => {
+                        return relay_response(409, Vec::new());
+                    }
+                };
                 let body = MailboxCreateResponse {
                     id,
                     expires_at: Some(relay_now_ms() + PAIRING_TTL_MS / 2),
                 };
-                relay_response(201, body.to_cbor())
+                relay_response(status, body.to_cbor())
             }
             (true, "/v1/epochs") => {
                 let write = EpochWriteRequest::from_cbor(&request.body).unwrap();
@@ -2555,13 +2567,14 @@ fn linked_store(
     (store, recovery_key)
 }
 
-fn paired_store(
-    directory: &TempDir,
-    relay: &Arc<Relay>,
+fn confirmed_pairing(
     sender: &ObsidianStore,
-    credential: Credential,
-    name: &str,
-) -> (Arc<ObsidianStore>, obsidian_vault::DeviceId, String) {
+    relay: &Arc<Relay>,
+) -> (
+    Arc<obsidian_ffi::PairingOffer>,
+    Arc<obsidian_ffi::PairingScan>,
+    String,
+) {
     let offer = obsidian_ffi::pairing_offer(SYNC_SERVER.to_owned(), relay.transport()).unwrap();
     let scan = sender
         .pairing_scan(offer.qr().unwrap(), relay.transport())
@@ -2573,12 +2586,23 @@ fn paired_store(
             .unwrap(),
         Some(code.clone())
     );
+    (offer, scan, code)
+}
+
+fn paired_store(
+    directory: &TempDir,
+    relay: &Arc<Relay>,
+    sender: &ObsidianStore,
+    credential: Credential,
+    name: &str,
+) -> (Arc<ObsidianStore>, obsidian_vault::DeviceId, String) {
+    let (offer, scan, code) = confirmed_pairing(sender, relay);
     sender
-        .pairing_confirm(scan.clone(), code.clone(), credential, relay.transport())
+        .pairing_confirm(scan, code.clone(), credential, relay.transport())
         .unwrap();
     let paired = directory.store(name);
     obsidian_ffi::pairing_accept(
-        offer.clone(),
+        offer,
         code,
         relay.transport(),
         paired.clone(),
@@ -2628,17 +2652,7 @@ fn pairing_finishes_when_the_registry_append_reply_is_lost() {
     let directory = TempDir::new();
     let relay = Relay::new();
     let (store, _) = linked_store(&directory, &relay, master_protection());
-    let offer = obsidian_ffi::pairing_offer(SYNC_SERVER.to_owned(), relay.transport()).unwrap();
-    let scan = store
-        .pairing_scan(offer.qr().unwrap(), relay.transport())
-        .unwrap();
-    let code = offer.pairing_code(relay.transport()).unwrap().unwrap();
-    assert_eq!(
-        store
-            .pairing_scan_code(scan.clone(), relay.transport())
-            .unwrap(),
-        Some(code.clone())
-    );
+    let (offer, scan, code) = confirmed_pairing(&store, &relay);
     relay.fail(Fault::After, "/v1/registry");
     assert_eq!(
         store.pairing_confirm(
@@ -2650,12 +2664,7 @@ fn pairing_finishes_when_the_registry_append_reply_is_lost() {
         Err(ObsidianError::PairingIncomplete)
     );
     store
-        .pairing_confirm(
-            scan.clone(),
-            code.clone(),
-            password_credential(),
-            relay.transport(),
-        )
+        .pairing_confirm(scan, code.clone(), password_credential(), relay.transport())
         .unwrap();
     let joined = directory.store("resumed.sqlite");
     obsidian_ffi::pairing_accept(
@@ -2687,6 +2696,182 @@ fn pairing_finishes_when_the_registry_append_reply_is_lost() {
             .iter()
             .any(|listed| listed.device == device && listed.revoked.is_none())
     );
+}
+
+#[test]
+fn pairing_resumes_from_the_qr_after_restart_at_either_append_boundary() {
+    for (fault, route) in [
+        (Fault::Before, "/v1/mailboxes"),
+        (Fault::After, "/v1/registry"),
+    ] {
+        let directory = TempDir::new();
+        let relay = Relay::new();
+        let (store, _) = linked_store(&directory, &relay, master_protection());
+        let (offer, scan, code) = confirmed_pairing(&store, &relay);
+        let before = relay.registry().head();
+        relay.fail(fault, route);
+        assert_eq!(
+            store.pairing_confirm(scan, code.clone(), password_credential(), relay.transport()),
+            Err(ObsidianError::PairingIncomplete),
+            "{route}"
+        );
+        let appended = relay.registry().head();
+        assert_eq!(appended.0, before.0 + 1, "{route}");
+        assert_eq!(relay.state.lock().unwrap().mailboxes.len(), 1, "{route}");
+        drop(store);
+
+        let persisted = obsidian_vault::VaultStore::unlock(
+            &directory.0.join("linked.sqlite"),
+            obsidian_vault::Unlock::Password(MASTER_PASSWORD),
+        )
+        .unwrap()
+        .sync_state()
+        .unwrap()
+        .registry_head();
+        assert_eq!(
+            persisted,
+            if fault == Fault::Before {
+                appended
+            } else {
+                before
+            },
+            "{route}"
+        );
+        let store = directory.store("linked.sqlite");
+        store.unlock(password_credential()).unwrap();
+        store
+            .pairing_resume(
+                offer.qr().unwrap(),
+                password_credential(),
+                relay.transport(),
+            )
+            .unwrap();
+        let qr = offer.qr().unwrap();
+        assert_eq!(
+            store.pairing_resume(
+                offer.qr().unwrap(),
+                password_credential(),
+                relay.transport()
+            ),
+            Err(ObsidianError::SyncHttp { status: 409 })
+        );
+
+        let joined = directory.store("resumed.sqlite");
+        obsidian_ffi::pairing_accept(
+            offer,
+            code,
+            relay.transport(),
+            joined.clone(),
+            master_protection(),
+        )
+        .unwrap();
+        joined.sync_now(relay.transport()).unwrap();
+        assert_eq!(
+            store.pairing_resume(qr, password_credential(), relay.transport()),
+            Err(ObsidianError::SyncHttp { status: 409 })
+        );
+        assert_eq!(relay.registry().head(), appended, "{route}");
+    }
+}
+
+#[test]
+fn pairing_resume_requires_an_append_fresh_credentials_and_the_original_signer_at_the_tip() {
+    let directory = TempDir::new();
+    let relay = Relay::new();
+    let (store, _) = linked_store(&directory, &relay, master_protection());
+    let (other, _, _) = paired_store(
+        &directory,
+        &relay,
+        &store,
+        password_credential(),
+        "other.sqlite",
+    );
+    let (offer, scan, code) = confirmed_pairing(&store, &relay);
+    let resume = |store: &ObsidianStore, credential| {
+        store.pairing_resume(offer.qr().unwrap(), credential, relay.transport())
+    };
+    let before = relay.registry().head();
+    assert_eq!(
+        resume(&store, password_credential()),
+        Err(ObsidianError::PairingIncomplete)
+    );
+    assert_eq!(relay.registry().head(), before);
+
+    relay.fail(Fault::Before, "/v1/mailboxes");
+    assert_eq!(
+        store.pairing_confirm(scan, code, password_credential(), relay.transport()),
+        Err(ObsidianError::PairingIncomplete)
+    );
+    let appended = relay.registry().head();
+    let mailbox_count = relay.state.lock().unwrap().mailboxes.len();
+    assert_eq!(
+        resume(
+            &store,
+            Credential::Password {
+                password: b"wrong password".to_vec().into(),
+            },
+        ),
+        Err(ObsidianError::WrongCredential)
+    );
+    assert_eq!(
+        resume(&store, device(&TestKey::new(Ok(ProtectionLevel::Software)))),
+        Err(ObsidianError::CredentialTooWeak)
+    );
+    assert_eq!(
+        resume(&other, password_credential()),
+        Err(ObsidianError::SyncIntegrity)
+    );
+    assert_eq!(relay.registry().head(), appended);
+    assert_eq!(relay.state.lock().unwrap().mailboxes.len(), mailbox_count);
+
+    paired_store(
+        &directory,
+        &relay,
+        &other,
+        password_credential(),
+        "next.sqlite",
+    );
+    let advanced = relay.registry().head();
+    let mailbox_count = relay.state.lock().unwrap().mailboxes.len();
+    assert_eq!(
+        resume(&store, password_credential()),
+        Err(ObsidianError::SyncIntegrity)
+    );
+    assert_eq!(relay.registry().head(), advanced);
+    assert_eq!(relay.state.lock().unwrap().mailboxes.len(), mailbox_count);
+}
+
+#[test]
+fn pairing_retries_the_same_mailbox_when_the_publication_reply_is_lost() {
+    let directory = TempDir::new();
+    let relay = Relay::new();
+    let (store, _) = linked_store(&directory, &relay, master_protection());
+    let (offer, scan, code) = confirmed_pairing(&store, &relay);
+    relay.fail(Fault::After, "/v1/mailboxes");
+    assert_eq!(
+        store.pairing_confirm(
+            scan.clone(),
+            code.clone(),
+            password_credential(),
+            relay.transport()
+        ),
+        Err(ObsidianError::PairingIncomplete)
+    );
+    let appended = relay.registry().head();
+    store
+        .pairing_confirm(scan, code.clone(), password_credential(), relay.transport())
+        .unwrap();
+    let joined = directory.store("resumed.sqlite");
+    obsidian_ffi::pairing_accept(
+        offer,
+        code,
+        relay.transport(),
+        joined.clone(),
+        master_protection(),
+    )
+    .unwrap();
+    joined.sync_now(relay.transport()).unwrap();
+    assert_eq!(relay.registry().head(), appended);
 }
 
 #[test]

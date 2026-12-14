@@ -23,6 +23,7 @@ vault = [
   "dep:sqlite-wasm-rs",
 ]
 share = [
+  "dep:obsidian-sync",
   "dep:data-encoding",
   "dep:getrandom-02",
   "dep:obsidian-crypto",
@@ -40,6 +41,7 @@ obsidian-crypto = { version = "0.0.0", path = "../obsidian-crypto", optional = t
 obsidian-generator = { version = "0.0.0", path = "../obsidian-generator" }
 obsidian-model = { version = "0.0.0", path = "../obsidian-model", optional = true }
 obsidian-otp = { version = "0.0.0", path = "../obsidian-otp", optional = true }
+obsidian-sync = { version = "0.0.0", path = "../obsidian-sync", optional = true }
 obsidian-vault = { version = "0.0.0", path = "../obsidian-vault", optional = true }
 data-encoding = { version = "2.11.1", optional = true }
 serde = { version = "1.0.229", features = ["derive"], optional = true }

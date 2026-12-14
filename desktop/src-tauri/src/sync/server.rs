@@ -53,7 +53,7 @@ fn now_ms() -> u64 {
         .map_or(0, |elapsed| elapsed.as_millis() as u64)
 }
 
-fn expect_ok(response: HttpResponse) -> AppResult<Vec<u8>> {
+pub(crate) fn expect_ok(response: HttpResponse) -> AppResult<Vec<u8>> {
     if (200..300).contains(&response.status) {
         Ok(response.body)
     } else {

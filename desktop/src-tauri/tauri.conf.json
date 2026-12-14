@@ -47,6 +47,13 @@
     "copyright": "Scala Studios",
     "publisher": "Scala Studios",
     "linux": {
+      "appimage": {
+        "files": {
+          "/usr/share/icons/hicolor/32x32/apps/gg.scala.obsidian.png": "../../assets/brand/platform/linux/hicolor/32x32/apps/gg.scala.obsidian.png",
+          "/usr/share/icons/hicolor/128x128/apps/gg.scala.obsidian.png": "../../assets/brand/platform/linux/hicolor/128x128/apps/gg.scala.obsidian.png",
+          "/usr/share/icons/hicolor/256x256/apps/gg.scala.obsidian.png": "../../assets/brand/platform/linux/hicolor/256x256/apps/gg.scala.obsidian.png"
+        }
+      },
       "deb": {
         "depends": ["libayatana-appindicator3-1"],
         "desktopTemplate": "gg.scala.obsidian.desktop"

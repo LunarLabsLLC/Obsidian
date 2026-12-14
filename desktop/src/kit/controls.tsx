@@ -125,7 +125,8 @@ export function CopyButton({
   size = 16,
   className = 'icon-btn',
   tip = 'top',
-  children
+  children,
+  ref
 }: {
   label: string;
   what: string;
@@ -134,10 +135,12 @@ export function CopyButton({
   className?: string;
   tip?: string;
   children?: ReactNode;
+  ref?: Ref<HTMLButtonElement>;
 }) {
   const [done, confirm] = useConfirm();
   return (
     <button
+      ref={ref}
       type="button"
       className={className}
       aria-label={children ? undefined : done ? 'Copied' : label}

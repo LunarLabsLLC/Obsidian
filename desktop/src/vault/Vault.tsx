@@ -4,6 +4,7 @@ import {
   type ReactNode,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState
@@ -33,12 +34,15 @@ import {
 import { useSplitter } from '../kit/splitter';
 import { Icon, Tile } from '../kit/visual';
 import { SecurityCenter } from '../security/SecurityCenter';
+import { SharedLinks } from '../share/SharedLinks';
+import { canShare, shareSheet } from '../share/ShareSheet';
 import { connectServer } from './ConnectServer';
 import { DetailView, showHistory } from './Detail';
 import { type FormMode, ItemForm } from './ItemForm';
 import { initials, matches, recency, TYPES, typeOf, userLabel } from './model';
 import { Row } from './Row';
 import { Settings, type SettingsTab } from './Settings';
+import { SetupQr } from './SetupQr';
 import { TypePicker } from './TypePicker';
 import { VaultForm } from './VaultForm';
 import { VaultTile } from './VaultTile';
@@ -52,7 +56,12 @@ type Scope =
   | { kind: 'tag'; id: string };
 
 type View = { kind: 'item' } | { kind: 'form'; mode: FormMode } | { kind: 'bulk' };
-type Page = null | { kind: 'security' } | { kind: 'settings'; tab: SettingsTab } | { kind: 'import'; back: Page };
+type Page =
+  | null
+  | { kind: 'security' }
+  | { kind: 'shared' }
+  | { kind: 'settings'; tab: SettingsTab }
+  | { kind: 'import'; back: Page };
 type Sync = 'local' | 'syncing' | 'synced' | 'offline' | 'failed';
 type Sort = 'recent' | 'title' | 'created';
 
@@ -114,6 +123,7 @@ export function Vault({
   const [page, setPage] = useState<Page>(null);
   const [securityOpened, setSecurityOpened] = useState(false);
   const [detail, setDetail] = useState<Detail | null>(null);
+  const [qr, setQr] = useState<{ handle: number; updated: number; origin: HTMLElement } | null>(null);
   const [collapsed, setCollapsed] = useState(false);
   const [typesOpen, setTypesOpen] = useState(false);
   const [layout, setLayout] = useState<'wide' | 'medium'>('wide');
@@ -122,6 +132,7 @@ export function Vault({
   const [failure, setFailure] = useState('');
   const [notKept, setNotKept] = useState(status.protection === 'none');
   const dirty = useRef(false);
+  const shareDialog = useRef<(() => void) | undefined>(undefined);
   const root = useRef<HTMLDivElement>(null);
   const search = useRef<HTMLInputElement>(null);
   const listEl = useRef<HTMLDivElement>(null);
@@ -137,6 +148,13 @@ export function Vault({
   const vaults = snapshot?.vaults ?? [];
   const linked = Boolean(snapshot?.linked);
   const rail = collapsed || layout === 'medium';
+
+  useLayoutEffect(() => () => shareDialog.current?.(), []);
+
+  const openShare = (item?: ItemSummary, onCreated?: () => void) => {
+    shareDialog.current?.();
+    shareDialog.current = shareSheet(items, onLock, item, onCreated);
+  };
 
   const reload = useCallback(async () => {
     try {
@@ -237,6 +255,23 @@ export function Vault({
   }, [items, scope, typeFilter, query, sort]);
 
   const byHandle = useCallback((handle: number | null) => items.find(item => item.handle === handle), [items]);
+  const qrItem =
+    qr &&
+    view.kind === 'item' &&
+    !page &&
+    !checked.size &&
+    active === qr.handle &&
+    detail?.handle === qr.handle &&
+    detail.updated === qr.updated &&
+    detail.otpAccount !== null &&
+    visible.some(item => item.handle === qr.handle && item.updated === qr.updated && !item.trashed)
+      ? detail
+      : null;
+  const closeQr = useCallback(() => setQr(null), []);
+
+  useLayoutEffect(() => {
+    if (qr && !qrItem) closeQr();
+  }, [qr, qrItem, closeQr]);
   const count = (target: Scope) => items.filter(item => inScope(item, target)).length;
 
   useEffect(() => {
@@ -326,6 +361,7 @@ export function Vault({
     item.copyable.includes('username') ? 'username' : item.copyable.includes('email') ? 'email' : null;
 
   const lock = () => {
+    closeQr();
     closeOverlays();
     void api.lock();
   };
@@ -506,7 +542,21 @@ export function Vault({
         icon: 'action.favourite',
         onSelect: () => void toggleFavourite(item)
       },
+      linked &&
+        canShare(item) && {
+          label: 'Share by link',
+          icon: 'action.share-link',
+          onSelect: () => openShare(item)
+        },
       { label: 'History', icon: 'action.history', onSelect: () => void showHistory(item) },
+      anchor instanceof HTMLElement &&
+        !checked.size &&
+        detail?.handle === handle &&
+        detail.otpAccount !== null && {
+          label: 'Show setup QR code…',
+          icon: 'action.scan',
+          onSelect: () => setQr({ handle, updated: item.updated, origin: anchor })
+        },
       { sep: true },
       { label: 'Move to trash', icon: 'action.delete', danger: true, onSelect: () => void trash([handle]) }
     ];
@@ -754,16 +804,18 @@ export function Vault({
     const mod = event.ctrlKey || event.metaKey;
     const typing = (event.target as HTMLElement).matches('input, textarea, select');
     const key = event.key.toLowerCase();
-    if ((mod && key === 'f') || (event.key === '/' && !typing)) {
+    if (mod && event.shiftKey && key === 'l') {
+      event.preventDefault();
+      lock();
+    } else if ((event.target as HTMLElement).closest('dialog')) {
+      return;
+    } else if ((mod && key === 'f') || (event.key === '/' && !typing)) {
       event.preventDefault();
       if (page) setPage(null);
       requestAnimationFrame(() => {
         search.current?.focus();
         search.current?.select();
       });
-    } else if (mod && event.shiftKey && key === 'l') {
-      event.preventDefault();
-      lock();
     } else if (mod && key === 'n' && newButton.current) {
       event.preventDefault();
       typePicker(newButton.current);
@@ -989,6 +1041,7 @@ export function Vault({
         vault={vaultOf(detail.vault)}
         onEdit={() => void editActive()}
         onFavourite={() => summary && void toggleFavourite(summary)}
+        onShare={linked && canShare(detail) ? () => openShare(detail) : undefined}
         onMore={anchor => itemMenu(anchor, detail.handle)}
         onRestore={() => void restore(detail.handle)}
         onDelete={() => summary && deleteForever(summary)}
@@ -1007,6 +1060,16 @@ export function Vault({
       data-stack={view.kind === 'item' ? 'list' : 'detail'}
       onKeyDown={rootKeys}
     >
+      {qr && qrItem && (
+        <SetupQr
+          handle={qrItem.handle}
+          title={qrItem.title}
+          account={qrItem.otpAccount ?? ''}
+          origin={qr.origin}
+          onClose={closeQr}
+          onLock={onLock}
+        />
+      )}
       <nav className="sidebar" aria-label="Vaults and filters">
         <div className="sidebar__scroll">
           <div className="nav-list">
@@ -1093,6 +1156,22 @@ export function Vault({
             <Icon name="nav.security" />
             <span className="nav-row__label">Security Center</span>
           </button>
+          <button
+            type="button"
+            className="nav-row"
+            data-tip="right"
+            aria-label="Shared links"
+            aria-current={page?.kind === 'shared' ? 'true' : undefined}
+            onClick={() =>
+              guard(() => {
+                setPage({ kind: 'shared' });
+                setView({ kind: 'item' });
+              })
+            }
+          >
+            <Icon name="action.share-link" />
+            <span className="nav-row__label">Shared links</span>
+          </button>
           {navRow('Trash', <Icon name="nav.trash" />, { kind: 'trash' }, count({ kind: 'trash' }))}
           <button
             type="button"
@@ -1100,7 +1179,7 @@ export function Vault({
             data-tip="right"
             data-label="Settings"
             aria-label="Settings"
-            aria-current={page && page.kind !== 'security' ? 'true' : undefined}
+            aria-current={page?.kind === 'settings' || page?.kind === 'import' ? 'true' : undefined}
             onClick={() => showSettings('security')}
           >
             <Icon name="nav.settings" />
@@ -1368,7 +1447,15 @@ export function Vault({
           ref={pageEl}
           className="vault__page"
           tabIndex={-1}
-          aria-label={page?.kind === 'security' ? 'Security Center' : page?.kind === 'import' ? 'Import' : 'Settings'}
+          aria-label={
+            page?.kind === 'security'
+              ? 'Security Center'
+              : page?.kind === 'import'
+                ? 'Import'
+                : page?.kind === 'shared'
+                  ? 'Shared links'
+                  : 'Settings'
+          }
           hidden={!page}
         >
           {securityOpened && snapshot && (
@@ -1382,6 +1469,9 @@ export function Vault({
                 onLock={onLock}
               />
             </div>
+          )}
+          {page?.kind === 'shared' && (
+            <SharedLinks linked={linked} onLock={onLock} onNew={onCreated => openShare(undefined, onCreated)} />
           )}
           {page?.kind === 'settings' && (
             <Settings

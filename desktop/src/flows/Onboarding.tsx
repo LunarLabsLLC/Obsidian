@@ -147,7 +147,7 @@ function Account({ onCreated, onSignIn }: { onCreated: (kit: Kit) => void; onSig
           type="email"
           autoComplete="off"
           spellCheck={false}
-          aria-describedby="email-hint email-error"
+          aria-describedby={pair ? 'email-hint email-error' : 'email-hint'}
           value={email}
           onChange={event => setEmail(event.target.value)}
         />
@@ -168,7 +168,7 @@ function Account({ onCreated, onSignIn }: { onCreated: (kit: Kit) => void; onSig
           noun="master password"
           inputRef={passwordRef}
           autoComplete="new-password"
-          aria-describedby="password-hint password-error"
+          aria-describedby={policy ? 'password-hint password-error' : 'password-hint'}
           aria-invalid={Boolean(policy) || undefined}
           value={password}
           onChange={event => setPassword(event.target.value)}
@@ -480,7 +480,7 @@ function Confirm({ kit, onBack, onConfirmed }: { kit: Kit; onBack: () => void; o
           autoComplete="off"
           spellCheck={false}
           autoCapitalize="characters"
-          aria-describedby="tail-error"
+          aria-describedby={wrong ? 'tail-error' : undefined}
           aria-invalid={wrong || undefined}
           style={{ maxWidth: 120 }}
           value={tail}

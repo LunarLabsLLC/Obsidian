@@ -1,3 +1,4 @@
+use data_encoding::HEXLOWER;
 use obsidian_account::AccountId;
 use obsidian_crypto::{KEY_LEN, sha256};
 use obsidian_sync::cbor::encode;
@@ -9,7 +10,7 @@ use tokio::sync::MutexGuard;
 use crate::AppState;
 use crate::state::timestamp;
 use crate::store::devices::DeviceId;
-use crate::store::{Dialect, begin_write};
+use crate::store::{Dialect, begin_read, begin_write};
 
 pub const AUDIT_HASH_LABEL: &str = "obsidian/v1/audit-log";
 pub const GENESIS_HASH: [u8; KEY_LEN] = [0; KEY_LEN];
@@ -167,11 +168,17 @@ type Row = (
 );
 
 pub async fn verify_chain(db: &AnyPool) -> Result<u64, ChainError> {
+    Ok(verified_rows(db).await?.len() as u64)
+}
+
+async fn verified_rows(db: &AnyPool) -> Result<Vec<Row>, ChainError> {
+    let mut transaction = begin_read(db).await?;
     let rows: Vec<Row> = sqlx::query_as(
         "SELECT seq, at, event, account_id, device_id, prev_hash, hash FROM audit_log ORDER BY seq",
     )
-    .fetch_all(db)
+    .fetch_all(&mut *transaction)
     .await?;
+    transaction.commit().await?;
     let mut expected_prev = GENESIS_HASH.to_vec();
     for (expected_seq, (seq, at, event, account, device, prev_hash, hash)) in (1..).zip(&rows) {
         let computed = entry_hash(
@@ -190,7 +197,47 @@ pub async fn verify_chain(db: &AnyPool) -> Result<u64, ChainError> {
         }
         expected_prev.clone_from(hash);
     }
-    Ok(rows.len() as u64)
+    Ok(rows)
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum ExportError {
+    #[error(transparent)]
+    Chain(#[from] ChainError),
+    #[error("audit log JSON serialization: {0}")]
+    Json(#[from] serde_json::Error),
+}
+
+pub async fn export_json_lines(db: &AnyPool) -> Result<Vec<u8>, ExportError> {
+    let rows = verified_rows(db).await?;
+    let mut output = Vec::new();
+    for (seq, at, event, account, device, prev_hash, hash) in rows {
+        serde_json::to_writer(
+            &mut output,
+            &ExportEntry {
+                seq,
+                at,
+                event,
+                account_id: account.as_deref().map(|id| HEXLOWER.encode(id)),
+                device_id: device.as_deref().map(|id| HEXLOWER.encode(id)),
+                prev_hash: HEXLOWER.encode(&prev_hash),
+                hash: HEXLOWER.encode(&hash),
+            },
+        )?;
+        output.push(b'\n');
+    }
+    Ok(output)
+}
+
+#[derive(Serialize)]
+struct ExportEntry {
+    seq: i64,
+    at: i64,
+    event: String,
+    account_id: Option<String>,
+    device_id: Option<String>,
+    prev_hash: String,
+    hash: String,
 }
 
 #[derive(Serialize)]

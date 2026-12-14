@@ -1,7 +1,10 @@
 use data_encoding::{BASE64URL_NOPAD, HEXLOWER};
-use obsidian_crypto::CryptoError;
+use obsidian_crypto::{CryptoError, KEY_LEN};
 use obsidian_model::Field;
-use obsidian_vault::{Attachment, ShareContent, VaultError};
+use obsidian_sync::attachment::{open_part, part_count, part_from_cbor};
+use obsidian_sync::link::{LinkStatus, LinkViewRequest, LinkViewResponse};
+use obsidian_sync::{SyncError, SyncErrorBody};
+use obsidian_vault::{Attachment, ShareContent, ShareId, VaultError};
 use serde_json::{Value, json};
 use wasm_bindgen::prelude::*;
 
@@ -11,6 +14,31 @@ fn share_error(error: VaultError) -> JsError {
         VaultError::UnsupportedVersion | VaultError::UnsupportedSuite => "unsupported",
         _ => "unreadable",
     })
+}
+
+fn response_error(error: SyncError) -> JsError {
+    JsError::new(match error {
+        SyncError::UnsupportedVersion => "unsupported",
+        _ => "unreadable",
+    })
+}
+
+#[wasm_bindgen(js_name = readShareStatus)]
+pub fn read_share_status(bytes: &[u8]) -> Result<String, JsError> {
+    let status = LinkStatus::from_cbor(bytes).map_err(response_error)?;
+    Ok(json!({
+        "passcode": status.passcode,
+        "expires": status.expires,
+        "remaining": status.view_limit.map(|limit| limit.saturating_sub(status.views)),
+        "ended": status.ended,
+    })
+    .to_string())
+}
+
+#[wasm_bindgen(js_name = readShareError)]
+pub fn read_share_error(bytes: &[u8]) -> Result<String, JsError> {
+    let error = SyncErrorBody::from_cbor(bytes).map_err(response_error)?;
+    Ok(json!({"code": error.error.as_str(), "retryAfter": error.retry_after}).to_string())
 }
 
 #[wasm_bindgen]
@@ -26,6 +54,12 @@ impl ShareLink {
 
     pub fn id(&self) -> String {
         self.0.id().to_string()
+    }
+
+    #[wasm_bindgen(js_name = apiId)]
+    pub fn api_id(&self) -> String {
+        let ShareId(id) = self.0.id();
+        HEXLOWER.encode(&id)
     }
 
     #[wasm_bindgen(js_name = statusToken)]
@@ -49,6 +83,22 @@ impl ShareKey {
     #[wasm_bindgen(js_name = openToken)]
     pub fn open_token(&self) -> String {
         BASE64URL_NOPAD.encode(self.0.open_token().as_slice())
+    }
+
+    #[wasm_bindgen(js_name = viewRequest)]
+    pub fn view_request(&self, view: &[u8]) -> Result<Vec<u8>, JsError> {
+        let view: [u8; KEY_LEN] = view.try_into().map_err(|_| JsError::new("unreadable"))?;
+        Ok(LinkViewRequest {
+            open_token: *self.0.open_token(),
+            view,
+        }
+        .to_cbor())
+    }
+
+    #[wasm_bindgen(js_name = openResponse)]
+    pub fn open_response(&self, bytes: &[u8]) -> Result<SharedCopy, JsError> {
+        let response = LinkViewResponse::from_cbor(bytes).map_err(response_error)?;
+        self.open(&response.sealed)
     }
 
     pub fn open(&self, sealed: &[u8]) -> Result<SharedCopy, JsError> {
@@ -77,19 +127,37 @@ impl SharedCopy {
         .to_string()
     }
 
+    #[wasm_bindgen(js_name = openPart)]
+    pub fn open_part(&self, file: &str, index: u32, bytes: &[u8]) -> Result<Vec<u8>, JsError> {
+        let sealed = part_from_cbor(bytes).map_err(response_error)?;
+        let chunks =
+            open_part(self.attachment(file)?, u64::from(index), &sealed).map_err(share_error)?;
+        let mut plaintext =
+            Vec::with_capacity(chunks.iter().map(|chunk| chunk.as_bytes().len()).sum());
+        for chunk in chunks {
+            plaintext.extend_from_slice(chunk.as_bytes());
+        }
+        Ok(plaintext)
+    }
+
     #[wasm_bindgen(js_name = openChunk)]
     pub fn open_chunk(&self, file: &str, index: u32, sealed: &[u8]) -> Result<Vec<u8>, JsError> {
-        let ShareContent::Item { files, .. } = &self.0 else {
-            return Err(JsError::new("unreadable"));
-        };
-        let wanted = files
-            .iter()
-            .find(|candidate| HEXLOWER.encode(&candidate.id().0) == file)
-            .ok_or_else(|| JsError::new("unreadable"))?;
-        wanted
+        self.attachment(file)?
             .open_chunk(u64::from(index), sealed)
             .map(|plaintext| plaintext.as_bytes().to_vec())
             .map_err(share_error)
+    }
+}
+
+impl SharedCopy {
+    fn attachment(&self, file: &str) -> Result<&Attachment, JsError> {
+        let ShareContent::Item { files, .. } = &self.0 else {
+            return Err(JsError::new("unreadable"));
+        };
+        files
+            .iter()
+            .find(|candidate| HEXLOWER.encode(&candidate.id().0) == file)
+            .ok_or_else(|| JsError::new("unreadable"))
     }
 }
 
@@ -112,5 +180,6 @@ fn file(file: &Attachment) -> Value {
         "name": file.name(),
         "size": file.size(),
         "chunks": file.chunks(),
+        "parts": part_count(file.sealed_len()),
     })
 }
