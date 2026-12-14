@@ -1,4 +1,5 @@
 mod item;
+mod passkey;
 mod secret;
 mod security;
 
@@ -119,8 +120,8 @@ impl Vault {
         let (vault, id) = ids(vault, id)?;
         let record = self.store.item(vault, id).map_err(js_error)?;
         record
-            .item()
-            .field(field)
+            .display_fields()
+            .find(|candidate| candidate.name() == field)
             .and_then(item::value)
             .ok_or_else(|| js_error(VaultError::NotFound))
     }

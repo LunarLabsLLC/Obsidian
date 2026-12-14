@@ -13,4 +13,4 @@ pub use authenticator::{
 pub use client_data::{ClientData, is_rp_id};
 pub use error::PasskeyError;
 pub use key::ES256;
-pub use stored::{MAX_CREDENTIAL_ID_LEN, MAX_USER_HANDLE_LEN, Passkey};
+pub use stored::{MAX_CREDENTIAL_ID_LEN, MAX_USER_HANDLE_LEN, PRIVATE_KEY_FIELD, Passkey};

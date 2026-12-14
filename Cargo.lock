@@ -3557,6 +3557,7 @@ dependencies = [
  "obsidian-generator",
  "obsidian-model",
  "obsidian-otp",
+ "obsidian-passkey",
  "obsidian-sync",
  "obsidian-vault",
  "serde",

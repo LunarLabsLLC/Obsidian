@@ -1,5 +1,6 @@
 use obsidian_model::{Field, FieldKind, Item, ItemKind, is_valid_display_text};
 use obsidian_otp::OtpUri;
+use obsidian_passkey::PRIVATE_KEY_FIELD;
 use obsidian_security::{Check, Dismissal, FINGERPRINT_LEN};
 use serde::{Deserialize, Serialize};
 use serde_bytes::ByteArray;
@@ -125,6 +126,12 @@ impl Record {
 
     pub fn item(&self) -> &Item {
         &self.item
+    }
+
+    pub fn display_fields(&self) -> impl Iterator<Item = &Field> {
+        self.item.fields().iter().filter(|field| {
+            *self.item.kind() != ItemKind::Passkey || field.name() != PRIVATE_KEY_FIELD
+        })
     }
 
     pub fn tags(&self) -> &[String] {

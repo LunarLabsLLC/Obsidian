@@ -17,6 +17,7 @@ vault = [
   "dep:obsidian-crypto",
   "dep:obsidian-model",
   "dep:obsidian-otp",
+  "dep:obsidian-passkey",
   "dep:obsidian-vault",
   "dep:serde",
   "dep:serde_json",
@@ -41,6 +42,7 @@ obsidian-crypto = { version = "0.0.0", path = "../obsidian-crypto", optional = t
 obsidian-generator = { version = "0.0.0", path = "../obsidian-generator" }
 obsidian-model = { version = "0.0.0", path = "../obsidian-model", optional = true }
 obsidian-otp = { version = "0.0.0", path = "../obsidian-otp", optional = true }
+obsidian-passkey = { version = "0.0.0", path = "../obsidian-passkey", optional = true }
 obsidian-sync = { version = "0.0.0", path = "../obsidian-sync", optional = true }
 obsidian-vault = { version = "0.0.0", path = "../obsidian-vault", optional = true }
 data-encoding = { version = "2.11.1", optional = true }

@@ -75,9 +75,7 @@ impl ObsidianStore {
             Ok(ItemView {
                 summary: summary(vault, id, record),
                 fields: record
-                    .item()
-                    .fields()
-                    .iter()
+                    .display_fields()
                     .map(|field| {
                         let concealed = field.kind().is_concealed();
                         ItemFieldView {
@@ -101,8 +99,8 @@ impl ObsidianStore {
         self.with(|session| {
             let record = session.store.item(vault(&vault_id)?, item(&item_id)?)?;
             let field = record
-                .item()
-                .field(&field_name)
+                .display_fields()
+                .find(|field| field.name() == field_name)
                 .ok_or(ObsidianError::NotFound)?;
             let text = field.as_text().ok_or(ObsidianError::NotFound)?;
             Ok(SecretBytes::from(text.as_bytes().to_vec()))
@@ -180,10 +178,9 @@ fn summary(vault: VaultId, id: ItemId, record: &Record) -> ItemSummary {
         item_id: hex(&id.0),
         kind: item.kind().name().to_owned(),
         title: item.title().to_owned(),
-        subtitle: subtitle(item),
-        host: item
-            .fields()
-            .iter()
+        subtitle: subtitle(record),
+        host: record
+            .display_fields()
             .filter(|field| *field.kind() == FieldKind::Url)
             .find_map(Field::as_text)
             .and_then(host),
@@ -191,15 +188,17 @@ fn summary(vault: VaultId, id: ItemId, record: &Record) -> ItemSummary {
     }
 }
 
-fn subtitle(item: &Item) -> String {
+fn subtitle(record: &Record) -> String {
     let visible = |field: &&Field| !field.kind().is_concealed();
-    item.field(USERNAME)
+    record
+        .display_fields()
+        .find(|field| field.name() == USERNAME)
         .filter(visible)
         .and_then(Field::as_text)
         .filter(|text| !text.is_empty())
         .or_else(|| {
-            item.fields()
-                .iter()
+            record
+                .display_fields()
                 .filter(visible)
                 .filter(|field| matches!(field.kind(), FieldKind::Text | FieldKind::Email))
                 .find_map(Field::as_text)

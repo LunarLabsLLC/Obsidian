@@ -55,9 +55,8 @@ pub(super) fn summary(vault: VaultId, id: ItemId, record: &Record) -> Value {
 
 pub(super) fn detail(vault: VaultId, id: ItemId, record: &Record) -> Value {
     let item = record.item();
-    let fields: Vec<Value> = item
-        .fields()
-        .iter()
+    let fields: Vec<Value> = record
+        .display_fields()
         .map(|field| {
             let concealed = field.kind().is_concealed();
             json!({
