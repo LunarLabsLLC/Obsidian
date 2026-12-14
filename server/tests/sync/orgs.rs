@@ -531,6 +531,8 @@ struct AuditEntry {
     device: Option<serde_bytes::ByteBuf>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     account: Option<serde_bytes::ByteBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    subject: Option<serde_bytes::ByteBuf>,
 }
 
 fn audit_path(id: OrgId, after: Option<i64>) -> String {
@@ -662,7 +664,7 @@ fn the_org_audit_log_pages_by_sequence() {
             let mut ledger = h.server.state.ledger().await.unwrap();
             for _ in 0..MAX_ORG_AUDIT_PAGE {
                 ledger
-                    .append_for_org(Event::OrgPolicyUpdated, id, None, None)
+                    .append_for_org(Event::OrgPolicyUpdated, id, None, None, None)
                     .await
                     .unwrap();
             }
@@ -704,4 +706,297 @@ fn the_org_audit_log_pages_by_sequence() {
         }
         h.rt.block_on(verify_chain(&h.server.state.db)).unwrap();
     });
+}
+
+#[derive(serde::Serialize)]
+struct Grant<'a> {
+    permissions: Vec<&'a str>,
+}
+
+fn admin_path(id: OrgId, account: AccountId) -> String {
+    format!(
+        "/v1/orgs/{}/admins/{}",
+        data_encoding::HEXLOWER.encode(&id.0),
+        data_encoding::HEXLOWER.encode(&account.0)
+    )
+}
+
+fn grant(
+    session: &mut Session<Wire<'_>>,
+    device: &Device,
+    id: OrgId,
+    account: AccountId,
+    permissions: &[&str],
+) -> HttpResponse {
+    let body = obsidian_sync::cbor::encode(&Grant {
+        permissions: permissions.to_vec(),
+    });
+    session
+        .send(signed(
+            device,
+            HttpMethod::Put,
+            &admin_path(id, account),
+            body,
+        ))
+        .unwrap()
+}
+
+fn revoke(
+    session: &mut Session<Wire<'_>>,
+    device: &Device,
+    id: OrgId,
+    account: AccountId,
+) -> HttpResponse {
+    session
+        .send(signed(
+            device,
+            HttpMethod::Delete,
+            &admin_path(id, account),
+            Vec::new(),
+        ))
+        .unwrap()
+}
+
+fn subjects(page: &AuditPage, event: &str) -> Vec<Vec<u8>> {
+    page.entries
+        .iter()
+        .filter(|entry| entry.event == event)
+        .map(|entry| entry.subject.clone().unwrap().into_vec())
+        .collect()
+}
+
+#[test]
+fn an_auditor_reads_the_org_audit_log_and_nothing_else() {
+    both(|h| {
+        let mut session = h.session();
+        let owner = h.owner();
+        let device = first_device(h, &mut session, &owner);
+        let identity = Identity::of(owner.account.id);
+        let id = OrgId::generate().unwrap();
+        let creation = identity.creation(id, "Acme");
+        assert_eq!(create(&mut session, &device, &creation).status, 201);
+        let other_id = OrgId::generate().unwrap();
+        let other = identity.creation(other_id, "Other");
+        assert_eq!(create(&mut session, &device, &other).status, 201);
+
+        let auditor_owner = h.owner();
+        let auditor = first_device(h, &mut session, &auditor_owner);
+        let auditor_id = auditor_owner.account.id;
+        let member_owner = h.owner();
+        let member = first_device(h, &mut session, &member_owner);
+
+        assert_eq!(refusal(&audit(&mut session, &auditor, id, None)).0, 404);
+        assert_eq!(
+            grant(&mut session, &device, id, auditor_id, &["audit.read"]).status,
+            204
+        );
+        assert_eq!(
+            grant(&mut session, &device, id, auditor_id, &["audit.read"]).status,
+            204
+        );
+
+        let page = audit_page(&audit(&mut session, &auditor, id, None));
+        let events: Vec<&str> = page.entries.iter().map(|e| e.event.as_str()).collect();
+        assert_eq!(events, ["org.created", "org.admin.granted"]);
+        assert_eq!(
+            subjects(&page, "org.admin.granted"),
+            [auditor_id.0.to_vec()]
+        );
+        assert_eq!(
+            page.entries[1].account.as_deref().map(Vec::as_slice),
+            Some(&owner.account.id.0[..])
+        );
+
+        assert_eq!(
+            refusal(&audit(&mut session, &auditor, other_id, None)).0,
+            404
+        );
+        assert_eq!(refusal(&audit(&mut session, &member, id, None)).0, 404);
+        assert_eq!(refusal(&roster(&mut session, &auditor, id)).0, 404);
+        assert_eq!(refusal(&policy(&mut session, &auditor, id)).0, 404);
+        let p2 = creation
+            .policy()
+            .advance(
+                PolicyRules {
+                    mfa_required: false,
+                    external_sharing: true,
+                },
+                (&identity.keys, &identity.entry),
+            )
+            .unwrap();
+        assert_eq!(refusal(&put_policy(&mut session, &auditor, &p2)).0, 404);
+        h.rt.block_on(verify_chain(&h.server.state.db)).unwrap();
+    });
+}
+
+#[test]
+fn admins_cannot_escalate_or_manage_admins() {
+    both(|h| {
+        let mut session = h.session();
+        let owner = h.owner();
+        let device = first_device(h, &mut session, &owner);
+        let id = OrgId::generate().unwrap();
+        let creation = Identity::of(owner.account.id).creation(id, "Acme");
+        assert_eq!(create(&mut session, &device, &creation).status, 201);
+
+        let admin_owner = h.owner();
+        let admin = first_device(h, &mut session, &admin_owner);
+        let admin_id = admin_owner.account.id;
+        let member_id = h.owner().account.id;
+        assert_eq!(
+            grant(&mut session, &device, id, admin_id, &["audit.read"]).status,
+            204
+        );
+        let events_before = org_events(h);
+
+        for permissions in [
+            &["owner"][..],
+            &["policy.write"],
+            &["recovery.perform"],
+            &["audit.read", "owner"],
+            &[],
+            &["audit.read", "audit.read"],
+        ] {
+            assert_eq!(
+                refusal(&grant(&mut session, &device, id, admin_id, permissions)).0,
+                400,
+                "{permissions:?}"
+            );
+        }
+        assert_eq!(
+            refusal(&grant(
+                &mut session,
+                &device,
+                id,
+                owner.account.id,
+                &["audit.read"]
+            ))
+            .0,
+            400
+        );
+
+        for target in [admin_id, member_id, owner.account.id] {
+            assert_eq!(
+                refusal(&grant(&mut session, &admin, id, target, &["audit.read"])).0,
+                404
+            );
+            assert_eq!(refusal(&revoke(&mut session, &admin, id, target)).0, 404);
+        }
+        let missing = OrgId::generate().unwrap();
+        assert_eq!(
+            refusal(&grant(
+                &mut session,
+                &device,
+                missing,
+                admin_id,
+                &["audit.read"]
+            ))
+            .0,
+            404
+        );
+
+        let path = admin_path(id, member_id);
+        let unsigned = session
+            .send(HttpRequest {
+                method: HttpMethod::Put,
+                url: format!("{PUBLIC_URL}{path}"),
+                headers: vec![("content-type", "application/cbor".to_owned())],
+                body: obsidian_sync::cbor::encode(&Grant {
+                    permissions: vec!["audit.read"],
+                }),
+            })
+            .unwrap();
+        assert_eq!(unsigned.status, 401);
+
+        set_maintenance(h, 1);
+        assert_eq!(
+            refusal(&grant(
+                &mut session,
+                &device,
+                id,
+                member_id,
+                &["audit.read"]
+            )),
+            (503, "maintenance".to_owned())
+        );
+        set_maintenance(h, 0);
+
+        assert_eq!(org_events(h), events_before);
+        let held: i64 =
+            h.rt.block_on(
+                sqlx::query_scalar("SELECT COUNT(*) FROM org_admin_permissions")
+                    .fetch_one(&h.server.state.db),
+            )
+            .unwrap();
+        assert_eq!(held, 1);
+    });
+}
+
+#[test]
+fn a_removed_admin_loses_audit_access() {
+    both(|h| {
+        let mut session = h.session();
+        let owner = h.owner();
+        let device = first_device(h, &mut session, &owner);
+        let id = OrgId::generate().unwrap();
+        let creation = Identity::of(owner.account.id).creation(id, "Acme");
+        assert_eq!(create(&mut session, &device, &creation).status, 201);
+
+        let admin_owner = h.owner();
+        let admin = first_device(h, &mut session, &admin_owner);
+        let admin_id = admin_owner.account.id;
+        assert_eq!(
+            grant(&mut session, &device, id, admin_id, &["audit.read"]).status,
+            204
+        );
+        assert_eq!(audit(&mut session, &admin, id, None).status, 200);
+
+        assert_eq!(revoke(&mut session, &device, id, admin_id).status, 204);
+        assert_eq!(refusal(&audit(&mut session, &admin, id, None)).0, 404);
+        assert_eq!(refusal(&revoke(&mut session, &device, id, admin_id)).0, 404);
+
+        let page = audit_page(&audit(&mut session, &device, id, None));
+        let events: Vec<&str> = page.entries.iter().map(|e| e.event.as_str()).collect();
+        assert_eq!(
+            events,
+            ["org.created", "org.admin.granted", "org.admin.removed"]
+        );
+        assert_eq!(subjects(&page, "org.admin.removed"), [admin_id.0.to_vec()]);
+        assert_eq!(page.entries[0].subject, None);
+        h.rt.block_on(verify_chain(&h.server.state.db)).unwrap();
+    });
+}
+
+#[test]
+fn an_org_holds_a_bounded_number_of_admins() {
+    let h = Harness::sqlite();
+    let mut session = h.session();
+    let owner = h.owner();
+    let device = first_device(&h, &mut session, &owner);
+    let id = OrgId::generate().unwrap();
+    let creation = Identity::of(owner.account.id).creation(id, "Acme");
+    assert_eq!(create(&mut session, &device, &creation).status, 201);
+    let mut first = None;
+    for n in 0..64u8 {
+        let account = AccountId([n; 16]);
+        first.get_or_insert(account);
+        assert_eq!(
+            grant(&mut session, &device, id, account, &["audit.read"]).status,
+            204
+        );
+    }
+    assert_eq!(
+        refusal(&grant(
+            &mut session,
+            &device,
+            id,
+            AccountId([0xff; 16]),
+            &["audit.read"]
+        )),
+        (413, "quota-exceeded".to_owned())
+    );
+    assert_eq!(
+        grant(&mut session, &device, id, first.unwrap(), &["audit.read"]).status,
+        204
+    );
 }

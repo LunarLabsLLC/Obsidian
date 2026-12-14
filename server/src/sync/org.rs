@@ -3,9 +3,12 @@ use axum::body::Bytes;
 use axum::extract::{Path, RawQuery, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::Response;
+use obsidian_account::AccountId;
 use obsidian_crypto::sha256;
 use obsidian_keys::{KeyError, OrgCreation, OrgId, OrgPolicy, OrgRoster};
-use obsidian_sync::cbor::encode;
+use obsidian_sync::cbor::{decode_canonical, encode};
+use serde::{Deserialize, Serialize};
+use sqlx::{Any, Executor};
 
 use super::error::SyncFailure;
 use super::proof::SyncPrincipal;
@@ -16,6 +19,28 @@ use crate::state::now_secs;
 use crate::store::orgs::{self as db, StoredOrg};
 
 pub const MAX_OWNED_ORGS: u64 = 16;
+pub const MAX_ORG_ADMINS: u64 = 64;
+const MAX_ADMIN_GRANT_LEN: usize = 256;
+
+#[derive(Clone, Copy, Serialize, Deserialize)]
+pub enum OrgPermission {
+    #[serde(rename = "audit.read")]
+    AuditRead,
+}
+
+impl OrgPermission {
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::AuditRead => "audit.read",
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AdminGrant {
+    pub permissions: Vec<OrgPermission>,
+}
 
 pub async fn create(
     State(state): State<AppState>,
@@ -57,6 +82,7 @@ pub async fn create(
             creation.roster().org(),
             Some(principal.owner),
             Some(principal.device),
+            None,
         )
         .await?;
     ledger.commit().await?;
@@ -134,6 +160,7 @@ pub async fn update_policy(
             org_id,
             Some(principal.owner),
             Some(principal.device),
+            None,
         )
         .await?;
     ledger.commit().await?;
@@ -156,8 +183,19 @@ pub async fn audit(
         )?)
         .map_err(|_| SyncFailure::invalid())?,
     };
+    require_empty(&body)?;
     let org = OrgId(route_id(&id)?);
-    member_of(&state, &principal, &id, None, &body).await?;
+    let stored = db::find(&state.db, org)
+        .await?
+        .ok_or_else(SyncFailure::not_found)?;
+    if stored.owner != principal.account
+        && !db::admin_permissions(&state.db, org, principal.owner)
+            .await?
+            .iter()
+            .any(|held| held == OrgPermission::AuditRead.name())
+    {
+        return Err(SyncFailure::not_found());
+    }
     let page = audit::org_entries(&state.db, org, after).await?;
     Ok(cbor(StatusCode::OK, encode(&page)))
 }
@@ -173,8 +211,106 @@ async fn member_of(
         return Err(SyncFailure::invalid());
     }
     require_empty(body)?;
-    db::find(&state.db, OrgId(route_id(id)?))
+    owned_by(&state.db, principal, OrgId(route_id(id)?)).await
+}
+
+async fn owned_by<'e>(
+    db: impl Executor<'e, Database = Any>,
+    principal: &SyncPrincipal,
+    org: OrgId,
+) -> Result<StoredOrg, SyncFailure> {
+    db::find(db, org)
         .await?
         .filter(|org| org.owner == principal.account)
         .ok_or_else(SyncFailure::not_found)
+}
+
+pub async fn put_admin(
+    State(state): State<AppState>,
+    Extension(principal): Extension<SyncPrincipal>,
+    Path((id, account)): Path<(String, String)>,
+    RawQuery(query): RawQuery,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<StatusCode, SyncFailure> {
+    if query.is_some() {
+        return Err(SyncFailure::invalid());
+    }
+    require_cbor(&headers)?;
+    let org = OrgId(route_id(&id)?);
+    let account = AccountId(route_id(&account)?);
+    let grant: AdminGrant =
+        decode_canonical(&body, MAX_ADMIN_GRANT_LEN).map_err(|_| SyncFailure::invalid())?;
+    let mut requested: Vec<&str> = grant.permissions.iter().map(|p| p.name()).collect();
+    requested.sort_unstable();
+    requested.dedup();
+    if requested.is_empty() || requested.len() != grant.permissions.len() {
+        return Err(SyncFailure::invalid());
+    }
+    let mut ledger = state.ledger().await?;
+    owned_by(&mut *ledger.tx, &principal, org).await?;
+    if account == principal.owner {
+        return Err(SyncFailure::invalid());
+    }
+    let mut current = db::admin_permissions(&mut *ledger.tx, org, account).await?;
+    current.sort_unstable();
+    if current
+        .iter()
+        .map(String::as_str)
+        .eq(requested.iter().copied())
+    {
+        return Ok(StatusCode::NO_CONTENT);
+    }
+    if current.is_empty()
+        && db::other_admins(&mut *ledger.tx, org, account).await? >= MAX_ORG_ADMINS
+    {
+        return Err(SyncFailure::quota_exceeded());
+    }
+    db::remove_admin(&mut *ledger.tx, org, account).await?;
+    let now = now_secs();
+    for permission in requested {
+        db::grant_admin_permission(&mut *ledger.tx, org, account, permission, now).await?;
+    }
+    ledger
+        .append_for_org(
+            Event::OrgAdminGranted,
+            org,
+            Some(principal.owner),
+            Some(principal.device),
+            Some(account),
+        )
+        .await?;
+    ledger.commit().await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+pub async fn remove_admin(
+    State(state): State<AppState>,
+    Extension(principal): Extension<SyncPrincipal>,
+    Path((id, account)): Path<(String, String)>,
+    RawQuery(query): RawQuery,
+    body: Bytes,
+) -> Result<StatusCode, SyncFailure> {
+    if query.is_some() {
+        return Err(SyncFailure::invalid());
+    }
+    require_empty(&body)?;
+    let org = OrgId(route_id(&id)?);
+    let account = AccountId(route_id(&account)?);
+    let mut ledger = state.ledger().await?;
+    owned_by(&mut *ledger.tx, &principal, org).await?;
+    if !db::remove_admin(&mut *ledger.tx, org, account).await? {
+        return Err(SyncFailure::not_found());
+    }
+    ledger
+        .append_for_org(
+            Event::OrgAdminRemoved,
+            org,
+            Some(principal.owner),
+            Some(principal.device),
+            Some(account),
+        )
+        .await?;
+    ledger.commit().await?;
+    Ok(StatusCode::NO_CONTENT)
 }

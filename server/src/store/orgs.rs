@@ -1,3 +1,4 @@
+use obsidian_account::AccountId;
 use obsidian_keys::{OrgCreation, OrgId, OrgPolicy};
 use sqlx::{Any, Executor, Row};
 
@@ -81,4 +82,68 @@ pub async fn update_policy<'e>(
     .execute(db)
     .await
     .map(|result| result.rows_affected() == 1)
+}
+
+pub async fn admin_permissions<'e>(
+    db: impl Executor<'e, Database = Any>,
+    org: OrgId,
+    account: AccountId,
+) -> Result<Vec<String>, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT permission FROM org_admin_permissions WHERE org_id = $1 AND account_id = $2 \
+         ORDER BY permission",
+    )
+    .bind(org.0.to_vec())
+    .bind(account.0.to_vec())
+    .fetch_all(db)
+    .await
+}
+
+pub async fn other_admins<'e>(
+    db: impl Executor<'e, Database = Any>,
+    org: OrgId,
+    account: AccountId,
+) -> Result<u64, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT COUNT(DISTINCT account_id) FROM org_admin_permissions \
+         WHERE org_id = $1 AND account_id <> $2",
+    )
+    .bind(org.0.to_vec())
+    .bind(account.0.to_vec())
+    .fetch_one(db)
+    .await
+    .map(uint)
+}
+
+pub async fn grant_admin_permission<'e>(
+    db: impl Executor<'e, Database = Any>,
+    org: OrgId,
+    account: AccountId,
+    permission: &str,
+    now: u64,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "INSERT INTO org_admin_permissions (org_id, account_id, permission, granted_at) \
+         VALUES ($1, $2, $3, $4)",
+    )
+    .bind(org.0.to_vec())
+    .bind(account.0.to_vec())
+    .bind(permission.to_owned())
+    .bind(int(now))
+    .execute(db)
+    .await
+    .map(drop)
+}
+
+pub async fn remove_admin<'e>(
+    db: impl Executor<'e, Database = Any>,
+    org: OrgId,
+    account: AccountId,
+) -> Result<bool, sqlx::Error> {
+    sqlx::query("DELETE FROM org_admin_permissions WHERE org_id = $1 AND account_id = $2")
+        .bind(org.0.to_vec())
+        .bind(account.0.to_vec())
+        .execute(db)
+        .await
+        .map(|result| result.rows_affected() > 0)
 }

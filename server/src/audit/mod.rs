@@ -47,6 +47,8 @@ pub enum Event {
     ShareLinkRevoked,
     OrgCreated,
     OrgPolicyUpdated,
+    OrgAdminGranted,
+    OrgAdminRemoved,
     EmergencyGrantCreated,
     EmergencyAccessRequested,
     EmergencyAccessDenied,
@@ -80,6 +82,8 @@ impl Event {
             Self::ShareLinkRevoked => "share-link.revoked",
             Self::OrgCreated => "org.created",
             Self::OrgPolicyUpdated => "org.policy.updated",
+            Self::OrgAdminGranted => "org.admin.granted",
+            Self::OrgAdminRemoved => "org.admin.removed",
             Self::EmergencyGrantCreated => "emergency.grant.created",
             Self::EmergencyAccessRequested => "emergency.access.requested",
             Self::EmergencyAccessDenied => "emergency.access.denied",
@@ -156,14 +160,18 @@ impl Ledger<'_> {
         org: OrgId,
         account: Option<AccountId>,
         device: Option<DeviceId>,
+        subject: Option<AccountId>,
     ) -> Result<(), sqlx::Error> {
         let seq = self.append(event, account, device).await?;
-        sqlx::query("INSERT INTO org_audit_entries (seq, org_id) VALUES ($1, $2)")
-            .bind(seq)
-            .bind(org.0.to_vec())
-            .execute(&mut *self.tx)
-            .await
-            .map(drop)
+        sqlx::query(
+            "INSERT INTO org_audit_entries (seq, org_id, subject_account_id) VALUES ($1, $2, $3)",
+        )
+        .bind(seq)
+        .bind(org.0.to_vec())
+        .bind(subject.map(|id| id.0.to_vec()))
+        .execute(&mut *self.tx)
+        .await
+        .map(drop)
     }
 
     pub async fn commit(self) -> Result<(), sqlx::Error> {
@@ -284,7 +292,14 @@ struct ExportEntry {
 
 pub const MAX_ORG_AUDIT_PAGE: i64 = 100;
 
-type OrgRow = (i64, i64, String, Option<Vec<u8>>, Option<Vec<u8>>);
+type OrgRow = (
+    i64,
+    i64,
+    String,
+    Option<Vec<u8>>,
+    Option<Vec<u8>>,
+    Option<Vec<u8>>,
+);
 
 #[derive(Serialize)]
 pub struct OrgAuditPage {
@@ -300,6 +315,8 @@ pub struct OrgAuditEntry {
     pub device: Option<serde_bytes::ByteBuf>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub account: Option<serde_bytes::ByteBuf>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub subject: Option<serde_bytes::ByteBuf>,
 }
 
 pub async fn org_entries(
@@ -308,7 +325,8 @@ pub async fn org_entries(
     after: i64,
 ) -> Result<OrgAuditPage, sqlx::Error> {
     let rows: Vec<OrgRow> = sqlx::query_as(
-        "SELECT a.seq, a.at, a.event, a.account_id, a.device_id FROM org_audit_entries o \
+        "SELECT a.seq, a.at, a.event, a.account_id, a.device_id, o.subject_account_id \
+         FROM org_audit_entries o \
          JOIN audit_log a ON a.seq = o.seq WHERE o.org_id = $1 AND o.seq > $2 \
          ORDER BY o.seq LIMIT $3",
     )
@@ -320,12 +338,13 @@ pub async fn org_entries(
     Ok(OrgAuditPage {
         entries: rows
             .into_iter()
-            .map(|(seq, at, event, account, device)| OrgAuditEntry {
+            .map(|(seq, at, event, account, device, subject)| OrgAuditEntry {
                 at,
                 seq,
                 event,
                 device: device.map(serde_bytes::ByteBuf::from),
                 account: account.map(serde_bytes::ByteBuf::from),
+                subject: subject.map(serde_bytes::ByteBuf::from),
             })
             .collect(),
     })
