@@ -2881,6 +2881,7 @@ dependencies = [
  "cfg-if",
  "cfg_aliases",
  "libc",
+ "memoffset",
 ]
 
 [[package]]
@@ -3499,6 +3500,7 @@ version = "0.0.0"
 dependencies = [
  "ed25519-dalek",
  "getrandom 0.4.3",
+ "nix 0.31.4",
  "obsidian-crypto",
  "rsa 0.10.0",
  "rustix",
