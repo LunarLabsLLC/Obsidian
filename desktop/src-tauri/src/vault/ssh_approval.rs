@@ -1516,9 +1516,9 @@ mod tests {
                 item.push(Field::text(
                     "public-key",
                     FieldKind::Multiline,
-                    public_text,
+                    &public_text,
                 )?)?;
-                item.push(Field::text("fingerprint", FieldKind::Text, fingerprint)?)?;
+                item.push(Field::text("fingerprint", FieldKind::Text, &fingerprint)?)?;
                 if let Some(passphrase) = passphrase {
                     item.push(Field::text("passphrase", FieldKind::Hidden, passphrase)?)?;
                 }
@@ -2248,7 +2248,7 @@ mod tests {
                 item.push(Field::text(
                     "fingerprint",
                     FieldKind::Text,
-                    key_a.fingerprint(),
+                    &key_a.fingerprint(),
                 )?)?;
                 let id = open.store.add_item(vault, item)?;
                 Ok((vault, id))
