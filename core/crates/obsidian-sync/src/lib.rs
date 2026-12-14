@@ -7,6 +7,7 @@ pub mod emergency;
 mod error;
 pub mod link;
 mod linked;
+pub mod membership;
 pub mod org;
 pub mod pairing;
 mod pairing_session;

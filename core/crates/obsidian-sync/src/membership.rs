@@ -1,0 +1,99 @@
+use data_encoding::HEXLOWER;
+use obsidian_keys::MembershipEntry;
+use obsidian_vault::{VaultId, VaultStore};
+use serde::{Deserialize, Serialize};
+use serde_bytes::ByteBuf;
+
+use crate::api::WIRE_VERSION;
+use crate::cbor::{decode_canonical, encode};
+use crate::client::Operation;
+use crate::{Client, ClientRequest, RequestStamp, SyncError};
+
+pub const MAX_MEMBERSHIP_BATCH_ENTRIES: usize = 256;
+pub const MAX_MEMBERSHIP_BATCH_LEN: usize = 160 * 1024;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MembershipBatch {
+    pub entries: Vec<MembershipEntry>,
+}
+
+impl MembershipBatch {
+    pub fn to_cbor(&self) -> Result<Vec<u8>, SyncError> {
+        if self.entries.len() > MAX_MEMBERSHIP_BATCH_ENTRIES {
+            return Err(SyncError::TooLarge);
+        }
+        let bytes = encode(&WireMembershipBatch {
+            v: WIRE_VERSION,
+            entries: self
+                .entries
+                .iter()
+                .map(|entry| ByteBuf::from(entry.to_cbor()))
+                .collect(),
+        });
+        if bytes.len() > MAX_MEMBERSHIP_BATCH_LEN {
+            return Err(SyncError::TooLarge);
+        }
+        Ok(bytes)
+    }
+
+    pub fn from_cbor(bytes: &[u8]) -> Result<Self, SyncError> {
+        let wire: WireMembershipBatch = decode_canonical(bytes, MAX_MEMBERSHIP_BATCH_LEN)?;
+        if wire.v != WIRE_VERSION {
+            return Err(SyncError::UnsupportedVersion);
+        }
+        if wire.entries.len() > MAX_MEMBERSHIP_BATCH_ENTRIES {
+            return Err(SyncError::TooLarge);
+        }
+        let entries = wire
+            .entries
+            .iter()
+            .map(|entry| MembershipEntry::from_cbor(entry).map_err(|_| SyncError::InvalidField))
+            .collect::<Result<_, _>>()?;
+        Ok(Self { entries })
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+struct WireMembershipBatch {
+    v: u64,
+    entries: Vec<ByteBuf>,
+}
+
+pub fn append_request(
+    client: &Client,
+    store: &VaultStore,
+    vault: VaultId,
+    batch: &MembershipBatch,
+    stamp: RequestStamp,
+) -> Result<ClientRequest, SyncError> {
+    client.request(
+        Some(&store.sync_signer()?),
+        Operation::AppendMembership,
+        &format!("/vaults/{}/membership", HEXLOWER.encode(&vault.0)),
+        stamp,
+        batch.to_cbor()?,
+    )
+}
+
+pub fn read_request(
+    client: &Client,
+    store: &VaultStore,
+    vault: VaultId,
+    after: Option<u64>,
+    stamp: RequestStamp,
+) -> Result<ClientRequest, SyncError> {
+    let path = match after {
+        Some(seq) => format!(
+            "/vaults/{}/membership?after={seq}",
+            HEXLOWER.encode(&vault.0)
+        ),
+        None => format!("/vaults/{}/membership", HEXLOWER.encode(&vault.0)),
+    };
+    client.request(
+        Some(&store.sync_signer()?),
+        Operation::ReadMembership,
+        &path,
+        stamp,
+        Vec::new(),
+    )
+}

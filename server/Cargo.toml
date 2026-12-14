@@ -15,7 +15,7 @@ hyper-util = { version = "0.1.21", features = ["server-graceful", "service", "to
 lettre = { version = "0.11.26", default-features = false, features = ["smtp-transport", "builder", "tokio1", "tokio1-rustls", "ring", "webpki-roots"] }
 obsidian-account = { version = "0.0.0", path = "../core/crates/obsidian-account" }
 obsidian-crypto = { version = "0.0.0", path = "../core/crates/obsidian-crypto" }
-obsidian-keys = { version = "0.0.0", path = "../core/crates/obsidian-keys" }
+obsidian-keys = { version = "0.0.0", path = "../core/crates/obsidian-keys", features = ["relay"] }
 obsidian-sync = { version = "0.0.0", path = "../core/crates/obsidian-sync" }
 obsidian-vault = { version = "0.0.0", path = "../core/crates/obsidian-vault" }
 rustix = { version = "1.1.6", features = ["net", "process"] }
@@ -39,6 +39,7 @@ workspace = true
 [dev-dependencies]
 http-body-util = "0.1.5"
 obsidian-server = { path = ".", features = ["s3"] }
+obsidian-keys = { version = "0.0.0", path = "../core/crates/obsidian-keys", features = ["relay", "vectors"] }
 obsidian-model = { version = "0.0.0", path = "../core/crates/obsidian-model" }
 obsidian-otp = { version = "0.0.0", path = "../core/crates/obsidian-otp" }
 tokio = { version = "1.54.1", features = ["test-util"] }

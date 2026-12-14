@@ -69,7 +69,7 @@ use crate::{
     AccountId, DeviceId, Folder, ItemId, PasswordSlot, PasswordTarget, Record, RecordContext,
     RecordEdit, StoreId, Vault, VaultError, VaultId, VaultKind, WrapContext, WrappedKey,
 };
-use obsidian_keys::{ItemKey, VaultKey, WrappedVaultKey};
+use obsidian_keys::{IdentityKeys, ItemKey, VaultKey, WrappedVaultKey};
 use obsidian_model::Item;
 
 const DEVICE_SLOT: &str = "device";
@@ -1064,6 +1064,17 @@ impl VaultStore {
         } else {
             Err(VaultError::Stale)
         }
+    }
+
+    pub fn identity_keys(&self) -> Result<IdentityKeys, VaultError> {
+        self.check_current()?;
+        Keyring::open(
+            &self.user_key,
+            self.registry.account(),
+            self.registry.epoch(),
+            self.registry.keyring().ok_or(VaultError::Tampered)?,
+        )?
+        .identity_keys()
     }
 
     pub fn needs_device_enrolment(&self) -> bool {

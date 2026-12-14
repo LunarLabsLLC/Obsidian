@@ -6,6 +6,7 @@ mod cas;
 mod dialect;
 mod links;
 mod mailboxes;
+mod membership;
 mod perf;
 mod registry;
 mod schema;

@@ -10,7 +10,7 @@ fn rotation() -> Rotation<'static> {
     }
 }
 
-fn rotate_keys(session: &mut Session<Wire<'_>>, device: &mut Device) {
+pub fn rotate_keys(session: &mut Session<Wire<'_>>, device: &mut Device) {
     session
         .rotate_keys(
             &mut device.client,
