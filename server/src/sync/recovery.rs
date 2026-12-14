@@ -33,7 +33,7 @@ use crate::store::sync::{self as sync_db, SyncAccountId};
 const RECOVERY_REPLAY_DEVICE: [u8; 16] = [0xff; 16];
 const RESUME_WINDOW_MS: u64 = 60 * 60 * 1000;
 
-fn hold_clock_ms() -> u64 {
+pub(super) fn hold_clock_ms() -> u64 {
     let now = now_ms();
     #[cfg(debug_assertions)]
     if let Some(path) = std::env::var_os("OBSIDIAN_TEST_CLOCK_FILE") {
