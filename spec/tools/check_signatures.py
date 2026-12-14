@@ -80,7 +80,7 @@ def check_registry():
     floor_entries = [*floor["entries"], *floor["refused"]["entries"],
                      *(entry for chain in floor["stale"]["chains"] for entry in chain["entries"])]
     expect("registry: suite floor entries", len(floor_entries) == 5)
-    for entry in [*vectors["entries"], *floor_entries]:
+    for entry in [*vectors["entries"], *vectors["account_keys_genesis"], *floor_entries]:
         body = bytes.fromhex(entry["body_hex"])
         expect(f"registry: {entry['name']}: hash", hashlib.sha256(body).hexdigest() == entry["hash_hex"])
         fields = decode(body)
