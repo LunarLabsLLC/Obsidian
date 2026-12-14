@@ -5,7 +5,7 @@ pub mod dismiss;
 pub use audit::{Audit, SCORED_FIELDS, WEAK_BELOW_SCORE, Weak, audit, password, user_inputs};
 pub use breach::{
     BreachCheck, Breached, HIBP_RANGE_SOURCE, MAX_RANGE_RESPONSE_LEN, PADDING_HEADER, PREFIX_LEN,
-    range_url,
+    range_url, validate_range,
 };
 pub use dismiss::{Check, Dismissal, FINGERPRINT_LEN, fingerprint};
 

@@ -2,7 +2,8 @@ import { useEffect, useState } from 'react';
 import { api, errorText, type FieldView, type Detail as ItemDetail, type ItemSummary, type VaultView } from '../api';
 import { CopyButton, Totp } from '../kit/controls';
 import { announce, openDialog } from '../kit/overlay';
-import { Icon, Secret, Strength } from '../kit/visual';
+import { Icon, Secret, Status, Strength } from '../kit/visual';
+import { type Finding, label, severity } from '../security/model';
 import { fieldLabel, formatDate, typeOf, versionText } from './model';
 import { ItemTile } from './Row';
 import { VaultTile } from './VaultTile';
@@ -173,6 +174,7 @@ function FieldRow({
 export function DetailView({
   detail,
   vault,
+  findings,
   onEdit,
   onFavourite,
   onMore,
@@ -183,6 +185,7 @@ export function DetailView({
 }: {
   detail: ItemDetail;
   vault: VaultView | undefined;
+  findings?: Finding[];
   onEdit: () => void;
   onFavourite: () => void;
   onMore: (anchor: HTMLElement) => void;
@@ -214,6 +217,15 @@ export function DetailView({
             )}
             <span>{type.label}</span>
             {detail.trashed && <span>In trash</span>}
+            {!detail.trashed &&
+              findings?.map(finding => (
+                <Status
+                  key={finding.check}
+                  kind={severity(finding.check)}
+                  icon={`finding.${finding.check}`}
+                  label={finding.check === 'breached' ? 'Password found in a breach list' : label(finding)}
+                />
+              ))}
           </div>
         </div>
         {detail.trashed ? (

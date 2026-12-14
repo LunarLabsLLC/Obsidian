@@ -16,6 +16,7 @@ import {
   errorCode,
   errorText,
   type ItemSummary,
+  type SecurityReport,
   type Snapshot,
   serverHost,
   type Status as VaultStatus
@@ -33,6 +34,7 @@ import {
 } from '../kit/overlay';
 import { useSplitter } from '../kit/splitter';
 import { Icon, Tile } from '../kit/visual';
+import { byItem, findingsOf, subjects } from '../security/model';
 import { SecurityCenter } from '../security/SecurityCenter';
 import { SharedLinks } from '../share/SharedLinks';
 import { canShare, shareSheet } from '../share/ShareSheet';
@@ -112,6 +114,10 @@ export function Vault({
   onSignOutStuck: () => void;
 }) {
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
+  const [report, setReport] = useState<SecurityReport | null>(null);
+  const [reportFailure, setReportFailure] = useState('');
+  const reportRequest = useRef(0);
+  const mounted = useRef(false);
   const [scope, setScope] = useState<Scope>({ kind: 'all' });
   const [query, setQuery] = useState('');
   const [typeFilter, setTypeFilter] = useState<string | null>(null);
@@ -126,7 +132,8 @@ export function Vault({
   const [qr, setQr] = useState<{ handle: number; updated: number; origin: HTMLElement } | null>(null);
   const [collapsed, setCollapsed] = useState(false);
   const [typesOpen, setTypesOpen] = useState(false);
-  const [layout, setLayout] = useState<'wide' | 'medium'>('wide');
+  const [layout, setLayout] = useState<'wide' | 'medium' | 'narrow'>('wide');
+  const [showItem, setShowItem] = useState(false);
   const [sync, setSync] = useState<Sync>(status.server ? 'synced' : 'local');
   const [flash, setFlash] = useState<{ handle: number; text: string } | null>(null);
   const [failure, setFailure] = useState('');
@@ -147,7 +154,75 @@ export function Vault({
   const items = snapshot?.items ?? [];
   const vaults = snapshot?.vaults ?? [];
   const linked = Boolean(snapshot?.linked);
-  const rail = collapsed || layout === 'medium';
+  const rail = collapsed || layout !== 'wide';
+
+  useLayoutEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      reportRequest.current += 1;
+    };
+  }, []);
+
+  const refreshReport = useCallback(async () => {
+    if (!mounted.current) return;
+    const request = ++reportRequest.current;
+    setReport(null);
+    setReportFailure('');
+    try {
+      const next = await api.securityReport();
+      if (request === reportRequest.current) setReport(next);
+    } catch (error) {
+      if (request !== reportRequest.current) return;
+      if (errorCode(error) === 'locked') onLock();
+      else setReportFailure(errorText(error));
+    }
+  }, [onLock]);
+
+  useEffect(() => {
+    if (snapshot) void refreshReport();
+  }, [snapshot, refreshReport]);
+
+  useEffect(() => {
+    let running = false;
+    let stopped = false;
+    const check = async () => {
+      if (running) return;
+      running = true;
+      try {
+        if ((await api.weeklyBreachCheck()) && !stopped) await refreshReport();
+      } catch (error) {
+        if (!stopped && errorCode(error) === 'locked') onLock();
+      } finally {
+        running = false;
+      }
+    };
+    const wake = () => void check();
+    const initial = setTimeout(wake, 0);
+    const timer = setInterval(wake, 60_000);
+    addEventListener('focus', wake);
+    document.addEventListener('visibilitychange', wake);
+    return () => {
+      stopped = true;
+      clearTimeout(initial);
+      clearInterval(timer);
+      removeEventListener('focus', wake);
+      document.removeEventListener('visibilitychange', wake);
+    };
+  }, [refreshReport, onLock]);
+
+  const found = useMemo(
+    () => subjects(snapshot?.items.filter(item => !item.trashed) ?? [], snapshot?.vaults ?? []),
+    [snapshot]
+  );
+  const findings = useMemo(
+    () => (report ? findingsOf(report.entries, found, report.breached) : { active: [], dismissed: [] }),
+    [report, found]
+  );
+  const findingsByItem = useMemo(
+    () => new Map(byItem(findings.active).map(group => [group[0].subject.handle, group])),
+    [findings]
+  );
 
   useLayoutEffect(() => () => shareDialog.current?.(), []);
 
@@ -157,6 +232,8 @@ export function Vault({
   };
 
   const reload = useCallback(async () => {
+    reportRequest.current += 1;
+    setReport(null);
     try {
       setSnapshot(await api.snapshot());
     } catch (error) {
@@ -221,7 +298,10 @@ export function Vault({
   useEffect(() => {
     const el = root.current;
     if (!el) return;
-    const observer = new ResizeObserver(([entry]) => setLayout(entry.contentRect.width < 1100 ? 'medium' : 'wide'));
+    const observer = new ResizeObserver(([entry]) => {
+      const width = entry.contentRect.width;
+      setLayout(width < 640 ? 'narrow' : width < 1100 ? 'medium' : 'wide');
+    });
     observer.observe(el);
     return () => observer.disconnect();
   }, []);
@@ -328,17 +408,22 @@ export function Vault({
   const goScope = (next: Scope) =>
     guard(() => {
       setScope(next);
+      setShowItem(false);
       setPage(null);
       setTypeFilter(null);
       setChecked(new Set());
       setView({ kind: 'item' });
     });
 
-  const select = (handle: number) =>
+  const select = (handle: number, open = false) =>
     guard(() => {
       setChecked(new Set());
       setActive(handle);
       setCursor(handle);
+      if (open && layout === 'narrow') {
+        setShowItem(true);
+        requestAnimationFrame(() => detailEl.current?.focus());
+      }
       setView({ kind: 'item' });
     });
 
@@ -705,6 +790,7 @@ export function Vault({
     setView({ kind: 'item' });
     setActive(handle);
     setCursor(handle);
+    setShowItem(true);
     requestAnimationFrame(() => detailEl.current?.focus());
   };
 
@@ -737,7 +823,7 @@ export function Vault({
     const handle = Number(row.dataset.id);
     if ((event.target as HTMLElement).closest('.row__check') || event.ctrlKey || event.metaKey) toggleCheck(handle);
     else if (event.shiftKey && cursor !== null) checkRange(cursor, handle);
-    else select(handle);
+    else select(handle, true);
   };
 
   const rowMenu = (event: MouseEvent<HTMLDivElement>) => {
@@ -775,8 +861,8 @@ export function Vault({
       toggleCheck(ids[at]);
     } else if (event.key === 'Enter' && !checked.size) {
       event.preventDefault();
-      select(ids[at]);
-      detailEl.current?.focus();
+      select(ids[at], true);
+      if (layout !== 'narrow') detailEl.current?.focus();
     } else if (event.key === 'Escape' && checked.size) {
       clearChecks();
     } else if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) {
@@ -812,6 +898,7 @@ export function Vault({
     } else if ((mod && key === 'f') || (event.key === '/' && !typing)) {
       event.preventDefault();
       if (page) setPage(null);
+      if (layout === 'narrow' && view.kind !== 'form') setShowItem(false);
       requestAnimationFrame(() => {
         search.current?.focus();
         search.current?.select();
@@ -993,7 +1080,8 @@ export function Vault({
             await changed();
             setActive(handle);
             setCursor(handle);
-            detailEl.current?.focus();
+            setShowItem(true);
+            requestAnimationFrame(() => detailEl.current?.focus());
           }}
         />
       );
@@ -1039,6 +1127,7 @@ export function Vault({
       <DetailView
         detail={detail}
         vault={vaultOf(detail.vault)}
+        findings={findingsByItem.get(detail.handle)}
         onEdit={() => void editActive()}
         onFavourite={() => summary && void toggleFavourite(summary)}
         onShare={linked && canShare(detail) ? () => openShare(detail) : undefined}
@@ -1057,7 +1146,7 @@ export function Vault({
       data-platform="desktop"
       data-layout={layout}
       data-sidebar={rail ? 'rail' : 'expanded'}
-      data-stack={view.kind === 'item' ? 'list' : 'detail'}
+      data-stack={view.kind === 'form' || showItem ? 'detail' : 'list'}
       onKeyDown={rootKeys}
     >
       {qr && qrItem && (
@@ -1393,9 +1482,22 @@ export function Vault({
                   {SORTS.find(([id]) => id === sort)?.[1]}
                 </button>
                 <span className="grow" />
-                <span className="count">
-                  {!snapshot ? '' : multi ? `${checked.size} selected` : plural(visible.length, 'item')}
-                </span>
+                {layout === 'narrow' && multi ? (
+                  <button
+                    type="button"
+                    className="btn btn--quiet"
+                    onClick={() => {
+                      setShowItem(true);
+                      requestAnimationFrame(() => detailEl.current?.focus());
+                    }}
+                  >
+                    {checked.size} selected
+                  </button>
+                ) : (
+                  <span className="count">
+                    {!snapshot ? '' : multi ? `${checked.size} selected` : plural(visible.length, 'item')}
+                  </span>
+                )}
               </div>
             </div>
           </div>
@@ -1428,6 +1530,7 @@ export function Vault({
                     <Row
                       key={item.handle}
                       item={item}
+                      finding={findingsByItem.get(item.handle)?.[0]}
                       selected={multi ? checked.has(item.handle) : item.handle === active}
                       active={item.handle === cursor}
                       flash={flash?.handle === item.handle ? flash.text : undefined}
@@ -1441,6 +1544,19 @@ export function Vault({
         </section>
         <div ref={listSplit} className="splitter splitter--list" aria-label="Resize item list" hidden={Boolean(page)} />
         <section ref={detailEl} className="detail-pane" tabIndex={-1} aria-label="Item details" hidden={Boolean(page)}>
+          {layout === 'narrow' && view.kind !== 'form' && (
+            <button
+              type="button"
+              className="btn btn--quiet detail__back"
+              onClick={() => {
+                setShowItem(false);
+                requestAnimationFrame(() => listEl.current?.focus());
+              }}
+            >
+              <Icon name="action.back" />
+              Back to items
+            </button>
+          )}
           {detailPane()}
         </section>
         <section
@@ -1462,6 +1578,11 @@ export function Vault({
             <div hidden={page?.kind !== 'security'}>
               <SecurityCenter
                 snapshot={snapshot}
+                report={report}
+                reportFailure={reportFailure}
+                findings={findings}
+                found={found}
+                refreshReport={refreshReport}
                 server={status.server ? serverHost(status.server) : null}
                 visible={page?.kind === 'security'}
                 onOpenItem={openFinding}

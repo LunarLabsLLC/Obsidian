@@ -78,6 +78,10 @@
     {
       "label": "obsidian/v1/share-link-open",
       "okm_hex": "d685d1c7638200f3f616443786f6e09e2605b90b186d5ab53b8f80a74527eeb4"
+    },
+    {
+      "label": "obsidian/v1/breach-cache-identity",
+      "okm_hex": "d0ddf0e6517322dce9c3e22d3d5b72aa6f6adce26ad73b3234d1ecab75aa725a"
     }
   ]
 }
