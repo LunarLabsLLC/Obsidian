@@ -89,6 +89,7 @@ pub(crate) enum EntryKind {
         personal: VaultId,
         server: String,
         recovery: Option<Box<RecoveryInfo>>,
+        account_keys: Option<Box<(SealingPublicKey, VerifyingKey)>>,
     },
     AddDevice {
         device: DeviceId,
@@ -159,6 +160,7 @@ impl EntryKind {
                 personal,
                 server,
                 recovery,
+                account_keys,
             } => {
                 wire.device = Some(ByteArray::new(device.0));
                 wire.dsk_pub = Some(ByteArray::new(key.to_bytes()));
@@ -168,6 +170,10 @@ impl EntryKind {
                 wire.personal = Some(ByteArray::new(personal.0));
                 wire.server = Some(server.clone());
                 wire.recovery = recovery.as_deref().map(WireRecovery::from_info);
+                if let Some((uek, ask)) = account_keys.as_deref() {
+                    wire.uek_pub = Some(ByteArray::new(uek.to_bytes()));
+                    wire.ask_pub = Some(ByteArray::new(ask.to_bytes()));
+                }
             }
             Self::AddDevice {
                 device,
@@ -262,6 +268,14 @@ impl EntryKind {
                 personal: VaultId(id(&wire.personal)?),
                 server: wire.server.clone().ok_or(VaultError::Malformed)?,
                 recovery: recovery()?,
+                account_keys: match (wire.uek_pub, wire.ask_pub) {
+                    (Some(uek), Some(ask)) => Some(Box::new((
+                        SealingPublicKey::from_bytes(uek.into_array())?,
+                        VerifyingKey::from_bytes(&ask.into_array())?,
+                    ))),
+                    (None, None) => None,
+                    _ => return Err(VaultError::Malformed),
+                },
             },
             "add-device" => Self::AddDevice {
                 device: DeviceId(id(&wire.device)?),
@@ -545,6 +559,7 @@ impl Registry {
             personal,
             server,
             recovery,
+            account_keys,
         } = &entry.kind
         else {
             return Err(VaultError::InvalidField);
@@ -587,8 +602,8 @@ impl Registry {
             retired: BTreeSet::new(),
             keyring: None,
             user_key: None,
-            uek: None,
-            ask: None,
+            uek: account_keys.as_deref().map(|(uek, _)| uek.clone()),
+            ask: account_keys.as_deref().map(|(_, ask)| *ask),
         })
     }
 
@@ -1462,6 +1477,28 @@ mod tests {
         entries
     }
 
+    fn account_keys_genesis(keys: &Keys) -> Entry {
+        build(|push| {
+            push(
+                "genesis carrying the account keys",
+                REGISTRY_VERSION,
+                EntryKind::Genesis {
+                    device: FIRST,
+                    key: keys.first.verifying_key(),
+                    encryption: Some(dek(0x41)),
+                    personal: PERSONAL,
+                    server: LOCAL_SERVER.to_owned(),
+                    recovery: None,
+                    account_keys: Some(Box::new((uek(), ask()))),
+                },
+                Signer::Device(FIRST),
+                &[&keys.first],
+            );
+        })
+        .remove(0)
+        .1
+    }
+
     fn chain(keys: &Keys) -> Vec<(&'static str, Entry)> {
         build(|push| {
             push(
@@ -1474,6 +1511,7 @@ mod tests {
                     personal: PERSONAL,
                     server: LOCAL_SERVER.to_owned(),
                     recovery: Some(Box::new(recovery_info(keys))),
+                    account_keys: None,
                 },
                 Signer::Device(FIRST),
                 &[&keys.first, &keys.recovery],
@@ -1958,6 +1996,35 @@ mod tests {
                 .sigs,
         });
         rows.push(("an extra field", 0, extra, "malformed"));
+        let keyed = || account_keys_genesis(keys).kind.to_wire();
+        for (name, fields) in [
+            (
+                "a genesis with uek_pub but no ask_pub",
+                WireFields {
+                    ask_pub: None,
+                    ..keyed()
+                },
+            ),
+            (
+                "a genesis with ask_pub but no uek_pub",
+                WireFields {
+                    uek_pub: None,
+                    ..keyed()
+                },
+            ),
+        ] {
+            let entry = raw_entry(
+                REGISTRY_VERSION,
+                (Suite::Two.id(), SignatureAlgorithm::Ed25519.id()),
+                0,
+                [0; KEY_LEN],
+                "genesis",
+                fields,
+                Signer::Device(FIRST),
+                &keys.first,
+            );
+            rows.push((name, 0, entry, "malformed"));
+        }
         rows.extend([
             (
                 "an epoch entry that keeps the epoch",
@@ -2322,7 +2389,7 @@ mod tests {
                 .collect()
         };
         json!({
-            "description": "Account registry entries, version 3: deterministic CBOR {body: bstr(entry_body), sigs: [ed25519]}; entry_body is {v, seq, body, prev, type, epoch, signer, account}; prev is SHA-256 of the previous entry_body; each signature covers \"obsidian/v1/registry-entry\" || entry_body. Genesis and add-device carry dek_pub (X-Wing, 1216 bytes) and are never self-signed. replace-device is always co-signed by the device it retires. An epoch entry carries uk_id, uek_pub (X-Wing, 1216 bytes), ask_pub (Ed25519), keyring and sealed, the blob hash for every device active after the entry other than its signer, sorted by device id. set-recovery always names a key, and vault-add only adds personal vaults. A server entry, signed by an active device, pins {url, receipt_key} once",
+            "description": "Account registry entries, version 3: deterministic CBOR {body: bstr(entry_body), sigs: [ed25519]}; entry_body is {v, seq, body, prev, type, epoch, signer, account}; prev is SHA-256 of the previous entry_body; each signature covers \"obsidian/v1/registry-entry\" || entry_body. Genesis and add-device carry dek_pub (X-Wing, 1216 bytes) and are never self-signed. Genesis may also carry uek_pub (X-Wing, 1216 bytes) and ask_pub (Ed25519), both or neither, which publish the account keys until the first epoch entry; a genesis without them is unchanged. replace-device is always co-signed by the device it retires. An epoch entry carries uk_id, uek_pub (X-Wing, 1216 bytes), ask_pub (Ed25519), keyring and sealed, the blob hash for every device active after the entry other than its signer, sorted by device id. set-recovery always names a key, and vault-add only adds personal vaults. A server entry, signed by an active device, pins {url, receipt_key} once",
             "confirmed_by": "SHA-256 of each body, every Ed25519 signature and every Ed25519 and X-Wing public key from its seed checked with the Python cryptography package; every body and entry rebuilt from field values by the standard-library CBOR encoder in spec/tools/check_vectors.py, which takes the public keys, the recovery id and the signatures from this file",
             "keys": {
                 "first": {"seed_hex": hex::encode([1u8; KEY_LEN]), "public_hex": key(&keys.first), "dek_seed_hex": hex::encode([0x41u8; KEY_LEN]), "dek_public_hex": hex::encode(dek(0x41).to_bytes())},
@@ -2336,6 +2403,7 @@ mod tests {
                 "receipt": {"seed_hex": hex::encode([0x71u8; KEY_LEN]), "public_hex": hex::encode(receipt_signing_key().to_bytes())},
             },
             "entries": listed(&entries),
+            "account_keys_genesis": listed(&[("genesis carrying the account keys", account_keys_genesis(keys))]),
             "suite_floor": suite_floor(&entries, listed),
             "failures": failures(keys, &entries).into_iter().map(|(name, prefix, entry, error)| json!({
                 "name": name,
@@ -2579,6 +2647,7 @@ mod tests {
                 personal: PERSONAL,
                 server: server.to_owned(),
                 recovery: None,
+                account_keys: None,
             },
             &[&keys.first],
         )
@@ -2595,11 +2664,29 @@ mod tests {
                 personal: PERSONAL,
                 server: server.to_owned(),
                 recovery: Some(Box::new(recovery_info(keys))),
+                account_keys: None,
             },
             &[&keys.first, &keys.recovery],
         )
         .unwrap()
         .0
+    }
+
+    #[test]
+    fn a_genesis_publishes_the_account_keys_only_when_it_carries_both() {
+        let vectors = vectors();
+        let keyed = Registry::from_entries(
+            stored(&vectors, "account_keys_genesis")
+                .iter()
+                .map(Vec::as_slice),
+        )
+        .unwrap();
+        assert_eq!(keyed.epoch(), 0);
+        assert_eq!(keyed.account_keys(), Some((uek(), ask())));
+        let entries = stored(&vectors, "entries");
+        let old = Registry::from_entries(entries[..2].iter().map(Vec::as_slice)).unwrap();
+        assert_eq!(old.epoch(), 0);
+        assert_eq!(old.account_keys(), None);
     }
 
     #[test]

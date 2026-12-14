@@ -1073,6 +1073,7 @@ mod tests {
                 personal: VAULT,
                 server: crate::registry::LOCAL_SERVER.to_owned(),
                 recovery: None,
+                account_keys: None,
             },
             &[&signer(1)],
         )
@@ -1192,6 +1193,7 @@ mod tests {
                 personal: VAULT,
                 server: crate::registry::LOCAL_SERVER.to_owned(),
                 recovery: None,
+                account_keys: None,
             },
             &[&signer(1)],
         )
@@ -1278,6 +1280,7 @@ mod tests {
                 personal: VAULT,
                 server: crate::registry::LOCAL_SERVER.to_owned(),
                 recovery: None,
+                account_keys: None,
             },
             &[&signer(1)],
         )

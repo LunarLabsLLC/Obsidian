@@ -24,9 +24,15 @@ struct Member {
 
 impl Member {
     fn new(h: &Harness, session: &mut Session<Wire<'_>>) -> Self {
+        Self::enrolled(h, session, false)
+    }
+
+    fn enrolled(h: &Harness, session: &mut Session<Wire<'_>>, rotated: bool) -> Self {
         let owner = h.owner();
         let mut dev = first_device(h, session, &owner);
-        rotate_keys(session, &mut dev);
+        if rotated {
+            rotate_keys(session, &mut dev);
+        }
         let keys = dev.store.identity_keys().unwrap();
         let entry = DirectoryEntry::first(owner.account.id, &keys);
         let (_, id, _) = Pin::trust_on_first_use(&entry).unwrap();
@@ -117,6 +123,27 @@ fn add(member: &Member, role: Role) -> MembershipChange {
         member: member.account,
         role,
     }
+}
+
+#[test]
+fn fresh_and_rotated_accounts_both_sign_a_genesis() {
+    both(|h| {
+        let mut session = h.session();
+        for (rotated, byte) in [(false, 0x61), (true, 0x62)] {
+            let member = Member::enrolled(h, &mut session, rotated);
+            assert_eq!(member.dev.store.epoch(), u64::from(rotated));
+            let vault = VaultId([byte; 16]);
+            let (_, genesis) = MembershipLog::genesis(vault, 1, member.signer()).unwrap();
+            assert_eq!(
+                append(&mut session, &member, vault, &[&genesis]).status,
+                201
+            );
+            assert_eq!(
+                entries(&read(&mut session, &member, vault, None)),
+                [genesis]
+            );
+        }
+    });
 }
 
 #[test]
