@@ -27,12 +27,14 @@ async function start(page: Page, options: Omit<FakeOptions, 'password' | 'accoun
 test('sign-up shows every error, prints the kit, confirms going back and can stay local', async ({ page }) => {
   await start(page, { exists: false, register: 'unreachable' });
   await expect(page.getByRole('heading', { name: 'Create your account' })).toBeVisible();
+  const email = page.getByRole('textbox', { name: 'Contact email (optional)' });
+  await expect(email).toHaveAttribute('aria-describedby', 'email-hint');
 
   await page.getByRole('textbox', { name: 'Contact email (optional)' }).fill('mara.demo@example.com');
   await page.getByRole('textbox', { name: 'Master password', exact: true }).fill('short');
   await page.getByRole('textbox', { name: 'Repeat master password' }).fill('other');
   await page.getByRole('button', { name: 'Continue' }).click();
-  await expect(page.getByText('A contact email needs a server address. Add one, or clear the email.')).toBeVisible();
+  await expect(email).toHaveAccessibleDescription(/A contact email needs a server address/);
   await expect(page.getByText('Use at least 12 characters.')).toBeVisible();
   await expect(page.getByText('The two passwords are different.')).toBeVisible();
   await expect(page.getByRole('textbox', { name: 'Server address' })).toBeFocused();
@@ -395,6 +397,7 @@ test('sign-in refuses a short Account ID on step 1, then registers the device wi
   await expect(page.getByRole('heading', { name: 'Sign in' })).toBeVisible();
 
   const id = page.getByRole('textbox', { name: 'Account ID' });
+  await expect(id).toHaveAttribute('aria-describedby', 'account-hint');
   await page.getByRole('button', { name: 'Continue' }).click();
   await expect(page.getByRole('textbox', { name: 'Server address' })).toBeFocused();
   await expect(page.getByText('Enter the server address.')).toBeVisible();
@@ -403,9 +406,7 @@ test('sign-in refuses a short Account ID on step 1, then registers the device wi
   await expect(page.getByText('Enter the server address.')).toHaveCount(0);
   await id.fill('abc123');
   await page.getByRole('button', { name: 'Continue' }).click();
-  await expect(
-    page.getByText('An Account ID has 32 characters. Copy it from the Account ID line of your recovery kit.')
-  ).toBeVisible();
+  await expect(id).toHaveAccessibleDescription(/An Account ID has 32 characters/);
   await expect(id).toBeFocused();
   await expect(page.getByRole('heading', { name: 'Sign in' })).toBeVisible();
 
@@ -430,9 +431,10 @@ test('sign-in refuses a short Account ID on step 1, then registers the device wi
   await expect(page.getByRole('heading', { name: 'Enter your Secret Key' })).toBeVisible();
   await expect(page.getByText('Account ID 3f9a 1c0e 5b7d 42a8 961e 0c4d 7fb2 5a13')).toBeVisible();
   const key = page.getByRole('textbox', { name: 'Secret Key' });
+  await expect(key).toHaveAttribute('aria-describedby', 'key-hint');
   await key.fill(SECRET_KEY.replace('AMP1', 'AMP2'));
   await page.getByRole('button', { name: 'Register this device' }).click();
-  await expect(page.getByText('This Account ID and Secret Key do not belong together.')).toBeVisible();
+  await expect(key).toHaveAccessibleDescription(/This Account ID and Secret Key do not belong together/);
 
   await key.focus();
   await key.evaluate((input: HTMLInputElement) => input.setSelectionRange(24, 24));
