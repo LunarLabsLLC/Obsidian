@@ -2973,6 +2973,13 @@ fn an_interrupted_approval_finishes_when_it_is_run_again_on_sqlite() {
     }
 }
 
+#[test]
+fn an_interrupted_approval_finishes_when_it_is_run_again_on_postgres() {
+    if cfg!(debug_assertions) {
+        on_postgres(interrupted_approval);
+    }
+}
+
 fn replace_recovery_key(home: &Home) -> String {
     let file = home.root.join("replaced-kit.txt");
     let reply = home.json(
