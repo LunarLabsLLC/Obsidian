@@ -49,6 +49,11 @@ class FakeVault(
 
     override fun deviceProtection(): ProtectionLevel? = ProtectionLevel.TEE.takeIf { enrolled }
 
+    var generatePassword: (Int) -> ByteArray = { length -> ByteArray(length) { 'a'.code.toByte() } }
+
+    override fun generate(length: Int, uppercase: Boolean, digits: Boolean, symbols: Boolean): ByteArray =
+        generatePassword(length)
+
     override fun strength(password: ByteArray): PasswordStrength {
         handed += password
         return strength

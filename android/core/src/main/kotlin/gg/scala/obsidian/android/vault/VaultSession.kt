@@ -12,6 +12,7 @@ import gg.scala.obsidian.ffi.ObsidianStore
 import gg.scala.obsidian.ffi.PasswordProfile
 import gg.scala.obsidian.ffi.PasswordStrength
 import gg.scala.obsidian.ffi.ProtectionLevel
+import gg.scala.obsidian.ffi.generatePassword
 import gg.scala.obsidian.ffi.passwordStrength
 import java.io.File
 
@@ -39,6 +40,9 @@ class VaultSession(
 
     override fun deviceProtection(): ProtectionLevel? =
         if (deviceKeyEnrolled()) key.protectionLevel() else null
+
+    override fun generate(length: Int, uppercase: Boolean, digits: Boolean, symbols: Boolean): ByteArray =
+        generatePassword(length.toUInt(), uppercase, digits, symbols)
 
     override fun strength(password: ByteArray): PasswordStrength = passwordStrength(password)
 
