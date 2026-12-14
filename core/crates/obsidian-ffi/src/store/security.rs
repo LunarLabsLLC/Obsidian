@@ -1,5 +1,6 @@
+use obsidian_http::{HttpClient, HttpError, ProxyMode};
 use obsidian_sync::breach_source_matches_server;
-use obsidian_vault::Check;
+use obsidian_vault::{BreachFinding, Check};
 
 use super::{ObsidianStore, count, hex, item, vault};
 use crate::ObsidianError;
@@ -55,6 +56,16 @@ pub struct BreachFindingView {
     pub vault_id: String,
     pub item_id: String,
     pub dismissed: bool,
+}
+
+impl From<BreachFinding> for BreachFindingView {
+    fn from(finding: BreachFinding) -> Self {
+        Self {
+            vault_id: hex(&finding.vault.0),
+            item_id: hex(&finding.item.0),
+            dismissed: finding.dismissed,
+        }
+    }
 }
 
 impl SecurityCheck {
@@ -146,12 +157,50 @@ impl ObsidianStore {
                 .store
                 .security_breach_answer(&prefix, &body)?
                 .into_iter()
-                .map(|finding| BreachFindingView {
-                    vault_id: hex(&finding.vault.0),
-                    item_id: hex(&finding.item.0),
-                    dismissed: finding.dismissed,
-                })
+                .map(BreachFindingView::from)
                 .collect())
+        })
+    }
+
+    pub fn breach_check(&self, source: String) -> Result<Vec<BreachFindingView>, ObsidianError> {
+        self.with_released(|session| {
+            obsidian_sync::validate_server_url(&source).map_err(|_| ObsidianError::InvalidInput)?;
+            let linked_server = session.store.linked_server();
+            if !breach_source_matches_server(&source, linked_server) {
+                return Err(ObsidianError::BreachSourceRefused);
+            }
+            let requests = session.store.security_breach_requests(&source)?;
+            let http =
+                HttpClient::breach(&source, "obsidian-native", linked_server, ProxyMode::Direct);
+            let mut findings = Vec::new();
+            for request in requests {
+                if self.is_locked() {
+                    return Err(ObsidianError::Locked);
+                }
+                let response = http
+                    .get(
+                        &request.url,
+                        request
+                            .headers
+                            .iter()
+                            .map(|(name, value)| (name.as_str(), value.as_str())),
+                    )
+                    .map_err(|error| match error {
+                        HttpError::Refused => ObsidianError::BreachSourceRefused,
+                        HttpError::Transport(_) => ObsidianError::BreachTransport,
+                    })?;
+                if response.status != 200 {
+                    return Err(ObsidianError::BreachTransport);
+                }
+                findings.extend(
+                    session
+                        .store
+                        .security_breach_answer(&request.prefix, &response.body)?
+                        .into_iter()
+                        .map(BreachFindingView::from),
+                );
+            }
+            Ok(findings)
         })
     }
 

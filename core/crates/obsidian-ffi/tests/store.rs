@@ -388,6 +388,46 @@ fn the_security_report_and_dismissals_cross_the_binding() {
     assert_eq!(found[0].item_id, item_id);
     assert!(!found[0].dismissed);
 
+    for status in ["200 OK", "503 Service Unavailable"] {
+        use std::io::{BufRead, BufReader, Write};
+        use std::net::TcpListener;
+        use std::time::Duration;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let source = format!("http://{}", listener.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            let headers: Vec<_> = BufReader::new(&stream)
+                .lines()
+                .map(Result::unwrap)
+                .take_while(|line| !line.is_empty())
+                .collect();
+            assert_eq!(headers[0], "GET /range/7110E HTTP/1.1");
+            assert!(
+                headers
+                    .iter()
+                    .any(|line| line.eq_ignore_ascii_case("add-padding: true"))
+            );
+            let body = "DA4D09E062AA5E4A390B0A572AC0D2C0220:5\r\n";
+            write!(
+                stream,
+                "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            )
+            .unwrap();
+        });
+        let result = store.breach_check(source);
+        if status == "200 OK" {
+            assert_eq!(result.unwrap(), found);
+        } else {
+            assert_eq!(result, Err(ObsidianError::BreachTransport));
+        }
+        server.join().unwrap();
+    }
+
     store
         .dismiss_finding(vault_id.clone(), item_id.clone(), SecurityCheck::Weak)
         .unwrap();
@@ -2573,6 +2613,32 @@ fn linked_store(
         .turn_on_sync(SYNC_SERVER.to_owned(), None, relay.transport())
         .unwrap();
     (store, recovery_key)
+}
+
+#[test]
+fn a_linked_native_breach_check_distinguishes_a_refused_source() {
+    let directory = TempDir::new();
+    let (store, _) = linked_store(&directory, &Relay::new(), master_protection());
+    let vault = personal_vault(&store);
+    store
+        .save_login(login(&vault, "Shop", "user", "password"))
+        .unwrap();
+    let source = "https://localhost".to_owned();
+    assert_eq!(
+        store.breach_check(source.clone()),
+        Err(ObsidianError::BreachSourceRefused)
+    );
+    assert_eq!(
+        store.breach_lookups(source),
+        Err(ObsidianError::InvalidInput)
+    );
+    for resolved_here in ["https://127.0.0.2:1", "https://[::ffff:127.0.0.1]:1"] {
+        assert_eq!(
+            store.breach_check(resolved_here.to_owned()),
+            Err(ObsidianError::BreachSourceRefused),
+            "{resolved_here}"
+        );
+    }
 }
 
 fn confirmed_pairing(

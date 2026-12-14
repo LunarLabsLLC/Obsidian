@@ -1,7 +1,10 @@
 package gg.scala.obsidian.ffi
 
+import com.sun.net.httpserver.HttpServer
+import java.net.InetSocketAddress
 import java.nio.file.Files
 import java.security.SecureRandom
+import java.util.concurrent.atomic.AtomicInteger
 import javax.crypto.AEADBadTagException
 import javax.crypto.Cipher
 import javax.crypto.spec.GCMParameterSpec
@@ -206,6 +209,43 @@ class EndToEndTest {
         assertFailsWith<ObsidianException> { store.unlock(Credential.Device(key)) }
         store.unlock(password())
         store.close()
+    }
+
+    @Test
+    fun breachCheckReportsTransportFailureAndSkipsRequestsWhileLocked() {
+        val store = ObsidianStore(directory.resolve("breach.sqlite").toString())
+        val requests = AtomicInteger()
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        server.createContext("/range/") { request ->
+            requests.incrementAndGet()
+            request.sendResponseHeaders(503, -1)
+            request.close()
+        }
+        server.start()
+        try {
+            store.create(NewProtection.Password("correct horse battery".toByteArray(), PasswordProfile.CONSTRAINED))
+            store.saveLogin(
+                LoginInput(
+                    vaultId = store.vaults().single { it.personal }.id,
+                    itemId = null,
+                    title = "Synthetic login",
+                    username = "",
+                    password = "synthetic-breach-fixture".toByteArray(),
+                    website = "",
+                    note = "",
+                ),
+            )
+            val source = "http://127.0.0.1:${server.address.port}"
+            assertFailsWith<ObsidianException.BreachTransport> { store.breachCheck(source) }
+            assertEquals(1, requests.get())
+
+            store.lock()
+            assertFailsWith<ObsidianException.Locked> { store.breachCheck(source) }
+            assertEquals(1, requests.get())
+        } finally {
+            server.stop(0)
+            store.close()
+        }
     }
 
     @Test

@@ -3245,6 +3245,7 @@ dependencies = [
  "obsidian-account",
  "obsidian-crypto",
  "obsidian-generator",
+ "obsidian-http",
  "obsidian-import",
  "obsidian-keystore",
  "obsidian-model",
@@ -3301,6 +3302,7 @@ dependencies = [
  "data-encoding",
  "obsidian-crypto",
  "obsidian-generator",
+ "obsidian-http",
  "obsidian-import",
  "obsidian-model",
  "obsidian-otp",
@@ -3321,6 +3323,15 @@ dependencies = [
  "thiserror",
  "zeroize",
  "zxcvbn",
+]
+
+[[package]]
+name = "obsidian-http"
+version = "0.0.0"
+dependencies = [
+ "obsidian-security",
+ "obsidian-sync",
+ "ureq",
 ]
 
 [[package]]
