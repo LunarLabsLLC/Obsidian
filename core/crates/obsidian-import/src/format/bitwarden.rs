@@ -32,6 +32,7 @@ const ARGON2ID: u8 = 1;
 const PBKDF2_ITERATIONS: std::ops::RangeInclusive<u32> = 5_000..=2_000_000;
 const ARGON2_ITERATIONS: std::ops::RangeInclusive<u32> = 2..=10;
 const ARGON2_MEMORY_MIB: std::ops::RangeInclusive<u32> = 16..=1024;
+const ARGON2_MEMORY_LIMIT_MIB: u32 = 256;
 const ARGON2_PARALLELISM: std::ops::RangeInclusive<u32> = 1..=16;
 const KEY_LEN: usize = 32;
 const IV_LEN: usize = 16;
@@ -394,6 +395,9 @@ fn derive(
             let (Some(memory), Some(parallelism)) = (memory, parallelism) else {
                 return Err(ImportError::UnsupportedKdf);
             };
+            if memory > ARGON2_MEMORY_LIMIT_MIB {
+                return Err(ImportError::KdfMemoryTooHigh);
+            }
             if !ARGON2_ITERATIONS.contains(&file.kdf_iterations) {
                 return Err(ImportError::UnsupportedKdf);
             }

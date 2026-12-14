@@ -227,6 +227,23 @@ fn bitwarden_kdf_settings_outside_the_accepted_range_are_refused() {
 }
 
 #[test]
+fn bitwarden_argon2_memory_above_the_import_limit_is_refused_before_deriving() {
+    let original = String::from_utf8(fixture("bitwarden-password-argon2.json")).unwrap();
+    let with_memory = |mib: u32| {
+        let edited = original.replace("\"kdfMemory\": 16", &format!("\"kdfMemory\": {mib}"));
+        parse(edited.as_bytes(), Some(PASSWORD)).err()
+    };
+    for mib in [257, 1024] {
+        assert_eq!(
+            with_memory(mib),
+            Some(ImportError::KdfMemoryTooHigh),
+            "{mib}"
+        );
+    }
+    assert_eq!(with_memory(256), Some(ImportError::WrongPassword));
+}
+
+#[test]
 fn bitwarden_tampered_ciphertext_is_rejected() {
     let original = String::from_utf8(fixture("bitwarden-password-pbkdf2.json")).unwrap();
     let start = original.find("\"data\": \"2.").unwrap() + 12;

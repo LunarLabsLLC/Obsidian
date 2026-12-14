@@ -226,6 +226,10 @@ pub enum ImportError {
     WrongPassword,
     #[error("the export uses key derivation settings outside the accepted range")]
     UnsupportedKdf,
+    #[error(
+        "opening this export needs more than 256 MiB of memory; lower the KDF memory in Bitwarden and export it again"
+    )]
+    KdfMemoryTooHigh,
     #[error("this encrypted export is not supported; export it again without encryption")]
     EncryptedUnsupported,
     #[error("this export is encrypted with the account key; export it with a password instead")]
