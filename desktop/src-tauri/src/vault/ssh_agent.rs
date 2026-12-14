@@ -91,8 +91,13 @@ impl AgentState {
     }
 }
 
+#[cfg(target_os = "macos")]
+const RUNTIME_DIR_VARIABLE: &str = "TMPDIR";
+#[cfg(not(target_os = "macos"))]
+const RUNTIME_DIR_VARIABLE: &str = "XDG_RUNTIME_DIR";
+
 pub fn runtime_dir() -> Option<PathBuf> {
-    std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from)
+    std::env::var_os(RUNTIME_DIR_VARIABLE).map(PathBuf::from)
 }
 
 pub fn status(session: &Session) -> SshAgentStatus {
@@ -152,7 +157,9 @@ fn launch<H: AgentHost>(
     }
     let generation = session.unlocked_generation().ok_or(AppError::Locked)?;
     let runtime_dir = runtime_dir.ok_or_else(|| {
-        AppError::Invalid("XDG_RUNTIME_DIR is not set, so the SSH agent cannot start".to_owned())
+        AppError::Invalid(format!(
+            "{RUNTIME_DIR_VARIABLE} is not set, so the SSH agent cannot start"
+        ))
     })?;
     let socket = socket_path(runtime_dir, rustix::process::geteuid().as_raw())?;
     let server = UnixAgentServer::bind(&socket, UnixAgentConfig::default())
@@ -283,6 +290,7 @@ fn agent_keys(session: &Session) -> AppResult<Vec<AgentKey>> {
     })
 }
 
+#[derive(Clone)]
 struct VaultAgent<H> {
     host: H,
     generation: u64,
@@ -374,13 +382,15 @@ mod tests {
     use std::process::Command;
     use std::sync::mpsc::{self, Receiver, Sender};
     use std::sync::{Arc, Mutex};
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
     use obsidian_model::{Field, FieldKind, Item, ItemKind};
     use obsidian_ssh::{AgentRequest, AgentResponse, NewKey, SshKey};
     use tempfile::TempDir;
 
-    use super::{AgentHost, SshApprovalSummary, approve, resume, set_enabled, socket_path, status};
+    use super::{
+        AgentHost, SshApprovalSummary, approve, deny, resume, set_enabled, socket_path, status,
+    };
     use crate::error::AppError;
     use crate::vault::Session;
     use crate::vault::testing::{PASSWORD, Scratch};
@@ -622,6 +632,39 @@ mod tests {
         let response = client.join();
         assert!(!matches!(response, Ok(AgentResponse::SignResponse(_))));
         assert!(approve(fixture.session(), &summary.request_id, PASSWORD, None).is_err());
+    }
+
+    #[test]
+    fn identities_are_listed_while_another_client_waits_for_approval() {
+        let fixture = Fixture::new("ssh-agent-concurrent");
+        let socket = fixture.enable(Duration::from_secs(30));
+        let request = AgentRequest::Sign(obsidian_ssh::SignRequest {
+            key_blob: fixture.key.public_key_blob().unwrap(),
+            data: b"waiting".to_vec(),
+            flags: obsidian_ssh::SignFlags::Default,
+        });
+        let waiting = {
+            let socket = socket.clone();
+            std::thread::spawn(move || exchange(&socket, &request))
+        };
+        let summary = fixture
+            .announced
+            .recv_timeout(Duration::from_secs(5))
+            .unwrap();
+        let started = Instant::now();
+        let AgentResponse::Identities(identities) =
+            exchange(&socket, &AgentRequest::RequestIdentities)
+        else {
+            panic!("expected identities while a sign request waits");
+        };
+        assert!(started.elapsed() < Duration::from_secs(5));
+        assert_eq!(identities.len(), 1);
+        deny(fixture.session(), &summary.request_id).unwrap();
+        assert!(fixture.session().lock());
+        assert!(!matches!(
+            waiting.join(),
+            Ok(AgentResponse::SignResponse(_))
+        ));
     }
 
     #[test]

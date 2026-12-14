@@ -51,6 +51,15 @@ impl TestAgentHandler {
     }
 }
 
+impl Clone for TestAgentHandler {
+    fn clone(&self) -> Self {
+        Self {
+            keys: self.keys.iter().map(clone_key).collect(),
+            state: self.state.clone(),
+        }
+    }
+}
+
 impl AgentHandler for TestAgentHandler {
     fn identities(&mut self) -> Result<Vec<AgentIdentity>, SshError> {
         self.state.identity_calls.fetch_add(1, Ordering::SeqCst);
