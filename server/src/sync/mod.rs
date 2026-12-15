@@ -8,6 +8,7 @@ mod link;
 mod mailbox;
 mod membership;
 mod org;
+mod org_recovery;
 pub mod proof;
 pub(crate) mod receipt;
 mod recovery;
@@ -35,6 +36,14 @@ pub fn routes(state: &AppState) -> Router<AppState> {
         .route(
             "/v1/orgs/{id}/admins/{account}",
             put(org::put_admin).delete(org::remove_admin),
+        )
+        .route(
+            "/v1/orgs/{id}/recovery/enrolments",
+            post(org_recovery::enrol),
+        )
+        .route(
+            "/v1/orgs/{id}/recovery/enrolments/{enrolment}/revoke",
+            post(org_recovery::revoke),
         )
         .route("/v1/emergency/grants", post(emergency::create))
         .route(
@@ -84,6 +93,7 @@ pub fn routes(state: &AppState) -> Router<AppState> {
         .route("/v1/links", get(link::list).post(link::create))
         .route("/v1/orgs/{id}/members", get(org::roster))
         .route("/v1/orgs/{id}/audit", get(org::audit))
+        .route("/v1/orgs/{id}/recovery/enrolments", get(org_recovery::list))
         .route("/v1/orgs/{id}/policy/server", get(org::policy))
         .route("/v1/emergency/grants/{id}/release", get(emergency::release))
         .route(
