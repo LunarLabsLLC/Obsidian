@@ -452,6 +452,7 @@ test('a run that fails part-way keeps the findings it did get and offers another
   await expect(centre(page).getByRole('button', { name: 'Try again' })).toBeVisible();
   await expect(row(page, 'Shop Example')).toContainText('In a breach list');
   await expect(centre(page).getByText('The breach check did not finish.')).toBeVisible();
+  await expect(note(page)).not.toContainText(/proxy|No part of any password was sent/);
 });
 
 test('a malformed answer does not hide a later match or imply the last lookup failed', async ({ page }) => {
@@ -1032,6 +1033,125 @@ test('a server that stops answering after a run does not take the result back', 
   await note(page).getByRole('button', { name: 'Check now' }).click();
   await expect(note(page)).toContainText('No part of any password was sent this time.');
   await expect(row(page, 'Shop Example')).toContainText('In a breach list');
+});
+
+async function setProxy(page: Page, block?: FakeOptions['breachProxy']) {
+  await page.evaluate(value => {
+    (window as unknown as { setBreachProxy: (block: FakeOptions['breachProxy']) => void }).setBreachProxy(value);
+  }, block);
+}
+
+async function expectProxyBlock(page: Page, host: string) {
+  const reason = `The configured proxy prevented Obsidian from verifying the source address. No part of any password was sent this time. Exclude ${host} from the proxy or remove the proxy before trying again.`;
+  await expect(note(page)).toContainText('Breach check did not run');
+  await expect(note(page)).toContainText(reason);
+  await expect(note(page)).not.toContainText(/leads to this device|usable answer|did not finish/);
+  await expect(nav(page).getByRole('button', { name: /Found in a breach.*Did not run/ })).toBeVisible();
+  await expect(centre(page).locator('.sc__head')).toContainText(/breach check did not run/i);
+  await expect(runAnnouncement(page)).toHaveText(`Breach check did not run. ${reason}`);
+  await expect(page.locator('[aria-live]', { hasText: reason })).toHaveCount(1);
+  await expect(centre(page).getByRole('button', { name: /Start checking|Check now|Try again/ })).toHaveCount(0);
+  await expect(note(page).getByRole('button', { name: 'Recheck settings' })).toBeEnabled();
+}
+
+test('a proxy-blocked plan only rechecks settings and waits for consent to the current source', async ({ page }) => {
+  const host = 'breachmirror.internal.securityservices.example.org';
+  await page.setViewportSize({ width: 390, height: 915 });
+  let lookups = 0;
+  await page.route('**/range/*', route => {
+    lookups += 1;
+    return route.fulfill({ body: PADDING });
+  });
+  await unlock(page, {
+    server: 'https://vault.example.org',
+    breachPinned: `https://${host}`,
+    breachProxy: 'plan',
+    items: [ITEMS[0]]
+  });
+  await openCentre(page);
+  await nav(page)
+    .getByRole('button', { name: /^Found in a breach/ })
+    .click();
+  await expectProxyBlock(page, host);
+  expect(await note(page).evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+  const recheck = note(page).getByRole('button', { name: 'Recheck settings' });
+  await recheck.click();
+  await expectProxyBlock(page, host);
+  await note(page).getByRole('button', { name: 'Leave it off' }).click();
+  await expect(note(page)).toContainText('Breach check off');
+  await expect(note(page)).not.toContainText('proxy');
+  await expect(runAnnouncement(page)).not.toContainText('proxy');
+  await note(page).getByRole('button', { name: 'Turn on' }).click();
+  await expectProxyBlock(page, host);
+
+  await changeSource(page, 'https://new.example.org');
+  await setProxy(page);
+  await recheck.click();
+  await expect(centre(page)).toContainText('a list of leaked passwords at https://new.example.org');
+  expect(lookups).toBe(0);
+  await centre(page).getByRole('button', { name: 'Start checking' }).click();
+  await expect(note(page)).toContainText('Breach check on');
+  expect(lookups).toBe(1);
+});
+
+test('a proxy refusal after a clear plan keeps saved findings and weekly consent until an explicit check', async ({
+  page
+}) => {
+  await rangeServer(page);
+  await unlock(page, { server: 'https://vault.example.org', readOnlyAfterDismiss: true });
+  await openCentre(page);
+  await dismiss(page, 'NAS admin', 'Dismiss');
+  await nav(page)
+    .getByRole('button', { name: /^Found in a breach/ })
+    .click();
+  await centre(page).getByRole('button', { name: 'Start checking' }).click();
+  const weekly = note(page).getByRole('switch', { name: 'Check weekly' });
+  await weekly.check();
+  await expect(weekly).toBeChecked();
+  const finished = await note(page).locator('time').getAttribute('datetime');
+  let lookups = 0;
+  await page.route(RANGE, route => {
+    lookups += 1;
+    return route.fallback();
+  });
+  await setProxy(page, 'result');
+  const check = note(page).getByRole('button', { name: 'Check now' });
+  await check.click();
+  await expectProxyBlock(page, 'api.pwnedpasswords.com');
+  await expect(row(page, 'Shop Example')).toContainText('In a breach list');
+  await expect(note(page).locator('time')).toHaveAttribute('datetime', String(finished));
+  await expect(weekly).toBeChecked();
+  await row(page, 'Shop Example')
+    .getByRole('button', { name: /^More for/ })
+    .click();
+  await expect(page.getByRole('menuitem')).toHaveCount(1);
+  await expect(page.getByRole('menuitem', { name: /Open website/ })).toBeVisible();
+  await page.keyboard.press('Escape');
+
+  await setProxy(page, 'plan');
+  const recheck = note(page).getByRole('button', { name: 'Recheck settings' });
+  await recheck.click();
+  await expectProxyBlock(page, 'api.pwnedpasswords.com');
+  await setProxy(page);
+  await recheck.click();
+  await expect(check).toBeEnabled();
+  await expect(runAnnouncement(page)).toContainText('Settings checked.');
+  await expect(weekly).toBeChecked();
+  await expect(note(page)).not.toContainText('proxy');
+  await setProxy(page, 'plan');
+  await check.click();
+  await expectProxyBlock(page, 'api.pwnedpasswords.com');
+  await setProxy(page);
+  await recheck.click();
+  await expect(check).toBeEnabled();
+  const commands = await page.evaluate(() =>
+    (window as unknown as { __fakeCalls: { cmd: string }[] }).__fakeCalls.map(call => call.cmd)
+  );
+  expect(commands.filter(cmd => cmd === 'breach_check')).toHaveLength(2);
+  expect(lookups).toBe(0);
+  await check.click();
+  await expect(runAnnouncement(page)).toContainText('Breach check finished.');
+  expect(lookups).toBe(3);
 });
 
 test('a refused source stops the check instead of claiming the server turned it off', async ({ page }) => {

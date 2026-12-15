@@ -136,7 +136,9 @@ impl ObsidianStore {
                     )
                     .map_err(|error| match error {
                         HttpError::Refused => ObsidianError::BreachSourceRefused,
-                        HttpError::Transport(_) => ObsidianError::BreachTransport,
+                        HttpError::ProxyRefused | HttpError::Transport(_) => {
+                            ObsidianError::BreachTransport
+                        }
                     })?;
                 if response.status != 200 {
                     return Err(ObsidianError::BreachTransport);
