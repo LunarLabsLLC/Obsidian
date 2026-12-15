@@ -156,7 +156,12 @@ for (const name of browsers) {
         "That did not unlock this vault. The master password or the Secret Key kept in this browser is wrong. Obsidian cannot tell which.",
       );
       expect(shown).not.toContain("That password did not unlock this vault.");
+      await popup.waitForSelector(".popup__locked .btn--quiet:not([hidden])");
       expect(await text(popup)).toContain("Enter the Secret Key again");
+      expect(await popup.evaluate<string>("document.activeElement.ariaDescribedByElements[0].textContent")).toBe(shown);
+      await popup.press("Backspace");
+      expect(await text(popup)).not.toContain(shown);
+      expect(await text(popup)).not.toContain("Enter the Secret Key again");
       await popup.close();
     });
 
