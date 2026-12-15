@@ -3308,6 +3308,7 @@ dependencies = [
  "obsidian-import",
  "obsidian-model",
  "obsidian-otp",
+ "obsidian-security",
  "obsidian-sync",
  "obsidian-vault",
  "p256 0.14.0",
