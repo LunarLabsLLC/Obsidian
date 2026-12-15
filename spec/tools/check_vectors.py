@@ -1747,6 +1747,117 @@ def check_keys_emergency():
                    unhex(identities[case["contact"]]["account_id_hex"]) != fields["contact"], True)
 
 
+def org_recovery_record(vectors, kind, fields):
+    member = vectors["identities"]["member"]
+    return {
+        "v": 1,
+        "org": unhex(vectors["orgs"]["org"]),
+        "kind": kind,
+        "suite": fields["suite"],
+        "member": unhex(member["account_id_hex"]),
+        "ork_fp": unhex(vectors["orks"]["ork"]["fingerprint_hex"]),
+        "sig_alg": 1,
+        "member_fp": unhex(member["fingerprint_hex"]),
+        "min_suite": fields["min_suite"],
+    }
+
+
+def check_org_recovery_refusals(vectors, kind, cases, identities):
+    test_suite = vectors["test_suite"]
+    for case in cases:
+        label = f"keys org recovery {kind} refused: {case['name']}"
+        raw = unhex(case["raw_hex"])
+        if case["name"] == "non-canonical cbor":
+            expect(f"{label}: non-canonical", is_canonical(raw), False)
+            continue
+        canonical(f"{label}: canonical", raw)
+        fields = decode(raw)
+        expect(f"{label}: signature length", len(fields.get("sig", b"")), 64)
+        body = {key: value for key, value in fields.items() if key != "sig"}
+        expect(f"{label}: body", encode(body), unhex(case["body_hex"]))
+        error = case["error"]
+        if error == "malformed":
+            expect(f"{label}: malformed", fields["kind"] != kind or fields.get("user_epoch") == 0, True)
+        elif error == "unsupported-suite":
+            expect(f"{label}: unsupported suite",
+                   fields["suite"] not in (2, test_suite) or fields["min_suite"] not in (2, test_suite), True)
+        elif error == "downgrade":
+            floor = case.get("suite_floor", 2)
+            expect(f"{label}: downgrade",
+                   fields["min_suite"] > fields["suite"] or fields["suite"] < floor or fields["min_suite"] < floor,
+                   True)
+        elif error == "wrong-sender":
+            expect(f"{label}: member mismatch",
+                   unhex(identities[case["member"]]["account_id_hex"]) != fields["member"], True)
+        elif error == "wrong-organization":
+            expect(f"{label}: org mismatch", unhex(vectors["orgs"][case["org"]]) != fields["org"], True)
+        elif error == "wrong-key":
+            expect(f"{label}: ork mismatch",
+                   unhex(vectors["orks"][case["ork"]]["fingerprint_hex"]) != fields["ork_fp"], True)
+        elif error == "policy-mismatch":
+            expect(f"{label}: policy mismatch",
+                   unhex(vectors["policies"][case["policy"]]) != fields["policy_digest"], True)
+        elif error == "not-revoked":
+            expect(f"{label}: other enrolment",
+                   fields["enrolment_id"] != unhex(vectors["enrolment"]["id_hex"]), True)
+
+
+def check_keys_org_recovery():
+    vectors = load_keys("org-recovery.json")
+    expect("keys org recovery: labels", (vectors["enrolment_label"], vectors["revocation_label"]),
+           ("obsidian/v1/org-recovery-enrolment", "obsidian/v1/org-recovery-revocation"))
+    expect("keys org recovery: kinds", (vectors["enrolment_kind"], vectors["revocation_kind"], vectors["ork_kind"]),
+           ("org-recovery-enrolment", "org-recovery-revocation", "org-recovery-key"))
+    expect("keys org recovery: test suite is no real suite", vectors["test_suite"] > 2, True)
+    identities = vectors["identities"]
+    for name in ("member", "other"):
+        keys = identities[name]
+        fingerprint = identity_fingerprint(keys)
+        expect(f"keys org recovery: {name}: fingerprint", fingerprint, unhex(keys["fingerprint_hex"]))
+        expect(f"keys org recovery: {name}: safety number", safety_number(fingerprint), keys["safety_number"])
+    for name, ork in vectors["orks"].items():
+        public = {"v": 1, "org": unhex(vectors["orgs"]["org"]), "kind": vectors["ork_kind"],
+                  "suite": ork["suite"], "ork_pub": unhex(ork["public_hex"])}
+        expect(f"keys org recovery: {name}: public layout", encode(public), unhex(ork["public_cbor_hex"]))
+        expect(f"keys org recovery: {name}: fingerprint", sha256(encode(public)), unhex(ork["fingerprint_hex"]))
+    stored = vectors["enrolment"]
+    raw = unhex(stored["raw_hex"])
+    canonical("keys org recovery: enrolment canonical", raw)
+    fields = decode(raw)
+    sig = fields.get("sig", b"")
+    expect("keys org recovery: enrolment signature length", len(sig), 64)
+    expect("keys org recovery: enc length", len(fields.get("enc", b"")), XWING_ENC_LEN)
+    expect("keys org recovery: ct length", len(fields.get("ct", b"")), 32 + 16)
+    expect("keys org recovery: user_epoch is set", stored["user_epoch"] > 0, True)
+    body = {
+        **org_recovery_record(vectors, vectors["enrolment_kind"], stored),
+        "id": unhex(stored["id_hex"]),
+        "ct": fields.get("ct", b""),
+        "enc": fields.get("enc", b""),
+        "user_epoch": stored["user_epoch"],
+        "policy_digest": unhex(vectors["policies"]["policy"]),
+    }
+    expect("keys org recovery: enrolment body", encode(body), unhex(stored["body_hex"]))
+    expect("keys org recovery: enrolment layout", encode({**body, "sig": sig}), raw)
+    aad = {key: value for key, value in body.items() if key not in ("ct", "enc", "sig_alg")}
+    aad["label"] = vectors["enrolment_label"]
+    expect("keys org recovery: enrolment aad", encode(aad), unhex(stored["aad_hex"]))
+    revocation = vectors["revocation"]
+    raw = unhex(revocation["raw_hex"])
+    canonical("keys org recovery: revocation canonical", raw)
+    fields = decode(raw)
+    sig = fields.get("sig", b"")
+    expect("keys org recovery: revocation signature length", len(sig), 64)
+    body = {
+        **org_recovery_record(vectors, vectors["revocation_kind"], revocation),
+        "enrolment_id": unhex(stored["id_hex"]),
+    }
+    expect("keys org recovery: revocation body", encode(body), unhex(revocation["body_hex"]))
+    expect("keys org recovery: revocation layout", encode({**body, "sig": sig}), raw)
+    check_org_recovery_refusals(vectors, vectors["enrolment_kind"], vectors["refused_enrolments"], identities)
+    check_org_recovery_refusals(vectors, vectors["revocation_kind"], vectors["refused_revocations"], identities)
+
+
 def check_attachment_stream():
     vectors = load("attachment.json")
     label, chunk = vectors["label"], vectors["chunk_len"]
@@ -1851,6 +1962,7 @@ def main():
     check_keys_membership()
     check_keys_service_account()
     check_keys_emergency()
+    check_keys_org_recovery()
     check_import_export()
     check_export_chunked()
     check_attachment_stream()

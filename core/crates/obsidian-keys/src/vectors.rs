@@ -1,20 +1,24 @@
 use obsidian_account::AccountId;
-use obsidian_crypto::{CryptoError, KEY_LEN, Nonce, Suite, SymmetricKey};
+use obsidian_crypto::{CryptoError, KEY_LEN, Nonce, SealedKey, Suite, SymmetricKey};
 use obsidian_model::{ItemId, VaultId};
 use serde_bytes::ByteArray;
 use serde_json::{Value, json};
 
 use crate::cbor::{TEST_SUITE, encode, labelled};
 use crate::emergency::{WireEmergencyGrant, WireSealedVault};
+use crate::org_recovery::{WireOrgRecoveryEnrolment, WireOrgRecoveryRevocation};
 use crate::service_account::{WireServiceAccountGrant, WireVaultScope};
 use crate::{
     DEFAULT_WAITING_PERIOD_SECS, DIRECTORY_CONTINUITY_LABEL, DIRECTORY_LABEL, DirectoryEntry,
     EMERGENCY_GRANT_KIND, EMERGENCY_GRANT_LABEL, EmergencyGrant, EmergencyGrantId, ITEM_KEY_LABEL,
     ITEM_RECORD_LABEL, IdentityKeys, ItemKey, ItemRecord, KeyError, MAX_WAITING_PERIOD_SECS,
     MEMBERSHIP_LABEL, MIN_WAITING_PERIOD_SECS, MembershipChange, MembershipEntry, MembershipHead,
-    MembershipLog, Pin, RekeyJob, Role, SERVICE_ACCOUNT_LABEL, SHARE_LABEL, ServiceAccount,
-    ServiceAccountGrant, ServiceAccountSpec, ServiceRole, ServiceScope, ServiceTokenId, ShareGrant,
-    VAULT_KEY_LABEL, VaultKey, VerifiedIdentity, WrappedItemKey, WrappedVaultKey,
+    MembershipLog, ORG_RECOVERY_ENROLMENT_KIND, ORG_RECOVERY_ENROLMENT_LABEL,
+    ORG_RECOVERY_KEY_KIND, ORG_RECOVERY_REVOCATION_KIND, ORG_RECOVERY_REVOCATION_LABEL, OrgId,
+    OrgRecoveryEnrolment, OrgRecoveryEnrolmentId, OrgRecoveryKey, OrgRecoveryRevocation, Pin,
+    RekeyJob, Role, SERVICE_ACCOUNT_LABEL, SHARE_LABEL, ServiceAccount, ServiceAccountGrant,
+    ServiceAccountSpec, ServiceRole, ServiceScope, ServiceTokenId, ShareGrant, VAULT_KEY_LABEL,
+    VaultKey, VerifiedIdentity, WrappedItemKey, WrappedVaultKey,
 };
 
 const ALICE: AccountId = AccountId([0x0a; 16]);
@@ -36,6 +40,15 @@ const SERVICE_ISSUED_AT: u64 = 1_700_000_000;
 const SERVICE_VALID_AT: u64 = 1_700_000_500;
 const SERVICE_EXPIRES_AT: u64 = 1_700_003_600;
 const EMERGENCY_ID: EmergencyGrantId = EmergencyGrantId([0xe1; 16]);
+const ORG: OrgId = OrgId([0x0f; 16]);
+const OTHER_ORG: OrgId = OrgId([0x1f; 16]);
+const ORK_SEED: [u8; KEY_LEN] = [0x71; KEY_LEN];
+const OTHER_ORK_SEED: [u8; KEY_LEN] = [0x72; KEY_LEN];
+const POLICY_DIGEST: [u8; KEY_LEN] = [0x9d; KEY_LEN];
+const OTHER_POLICY_DIGEST: [u8; KEY_LEN] = [0x9e; KEY_LEN];
+const ORG_RECOVERY_USER_KEY: [u8; KEY_LEN] = [0x55; KEY_LEN];
+const ENROLMENT_ID: OrgRecoveryEnrolmentId = OrgRecoveryEnrolmentId([0xe2; 16]);
+const OTHER_ENROLMENT_ID: OrgRecoveryEnrolmentId = OrgRecoveryEnrolmentId([0xe3; 16]);
 
 fn seeds(owner: u8) -> (SymmetricKey, SymmetricKey) {
     (
@@ -724,7 +737,310 @@ fn emergency() -> Value {
     emergency_from_grant(&grant)
 }
 
-fn build() -> [(&'static str, Value); 8] {
+fn org_recovery_key(seed: [u8; KEY_LEN]) -> OrgRecoveryKey {
+    OrgRecoveryKey::from_seed(ORG, SymmetricKey::from_bytes(seed)).unwrap()
+}
+
+fn sign_enrolment_wire(
+    mut wire: WireOrgRecoveryEnrolment,
+    member: &IdentityKeys,
+) -> (Vec<u8>, Vec<u8>) {
+    wire.sig = None;
+    let body = encode(&wire);
+    let sig = member
+        .signing()
+        .sign(&labelled(ORG_RECOVERY_ENROLMENT_LABEL, &body));
+    wire.sig = Some(ByteArray::new(sig.to_bytes()));
+    (body, encode(&wire))
+}
+
+fn sign_revocation_wire(
+    mut wire: WireOrgRecoveryRevocation,
+    member: &IdentityKeys,
+) -> (Vec<u8>, Vec<u8>) {
+    wire.sig = None;
+    let body = encode(&wire);
+    let sig = member
+        .signing()
+        .sign(&labelled(ORG_RECOVERY_REVOCATION_LABEL, &body));
+    wire.sig = Some(ByteArray::new(sig.to_bytes()));
+    (body, encode(&wire))
+}
+
+fn with(mut case: Value, extra: Value) -> Value {
+    case.as_object_mut()
+        .unwrap()
+        .extend(extra.as_object().unwrap().clone());
+    case
+}
+
+fn unsigned_case(name: &str, stage: &str, error: &str, raw: Vec<u8>, body: Vec<u8>) -> Value {
+    json!({
+        "name": name,
+        "stage": stage,
+        "error": error,
+        "signed": false,
+        "body_hex": hex::encode(body),
+        "raw_hex": hex::encode(raw),
+    })
+}
+
+fn org_recovery_from_enrolment(enrolment: &OrgRecoveryEnrolment) -> Value {
+    let (member_keys, member) = signer(ALICE);
+    let ork = org_recovery_key(ORK_SEED);
+    let other_ork = org_recovery_key(OTHER_ORK_SEED);
+    let revocation = enrolment.revoke((&member_keys, &member)).unwrap();
+    let signed = |name: &str, stage: &str, error: &str, (body, raw): (Vec<u8>, Vec<u8>)| {
+        json!({
+            "name": name,
+            "stage": stage,
+            "error": error,
+            "signed": true,
+            "body_hex": hex::encode(body),
+            "raw_hex": hex::encode(raw),
+        })
+    };
+    let enrolment_case = |name: &str, stage: &str, error: &str, wire| {
+        signed(name, stage, error, sign_enrolment_wire(wire, &member_keys))
+    };
+    let revocation_case = |name: &str, stage: &str, error: &str, wire| {
+        signed(name, stage, error, sign_revocation_wire(wire, &member_keys))
+    };
+    let valid_body = encode(&enrolment.wire(false));
+    let valid_raw = enrolment.to_cbor();
+    let valid = |name: &str, error: &str, extra: Value| {
+        with(
+            signed(
+                name,
+                "verify",
+                error,
+                (valid_body.clone(), valid_raw.clone()),
+            ),
+            extra,
+        )
+    };
+    let mut zero_epoch = enrolment.wire(true);
+    zero_epoch.user_epoch = 0;
+    let mut wrong_kind = enrolment.wire(true);
+    wrong_kind.kind = ORG_RECOVERY_REVOCATION_KIND.to_owned();
+    let mut unsupported = enrolment.wire(true);
+    unsupported.suite = 1;
+    unsupported.min_suite = 1;
+    let mut inverted = enrolment.wire(true);
+    inverted.min_suite = TEST_SUITE;
+    let mut tampered_sig = enrolment.wire(true);
+    let mut sig = tampered_sig.sig.unwrap().into_array();
+    sig[0] ^= 1;
+    tampered_sig.sig = Some(ByteArray::new(sig));
+    let mut tampered_epoch = enrolment.wire(true);
+    tampered_epoch.user_epoch += 1;
+    let tampered_epoch_raw = encode(&tampered_epoch);
+    tampered_epoch.sig = None;
+    let tampered_epoch_body = encode(&tampered_epoch);
+    let mut lowered = enrolment.wire(true);
+    lowered.suite = TEST_SUITE;
+    lowered.min_suite = Suite::Two.id();
+    let mut epoch_resigned = enrolment.wire(true);
+    epoch_resigned.user_epoch += 1;
+    let mut ct_resigned = enrolment.wire(true);
+    let mut ct = ct_resigned.ct.into_array();
+    ct[0] ^= 1;
+    ct_resigned.ct = ByteArray::new(ct);
+    let refused_enrolments = [
+        enrolment_case("zero user_epoch", "decode", "malformed", zero_epoch),
+        enrolment_case("wrong kind", "decode", "malformed", wrong_kind),
+        enrolment_case(
+            "unsupported suite",
+            "decode",
+            "unsupported-suite",
+            unsupported,
+        ),
+        enrolment_case("min_suite exceeds suite", "decode", "downgrade", inverted),
+        json!({
+            "name": "non-canonical cbor",
+            "stage": "decode",
+            "error": "non-canonical",
+            "raw_hex": hex::encode(non_canonical_map(&valid_raw)),
+        }),
+        unsigned_case(
+            "tampered signature",
+            "verify",
+            "signature",
+            encode(&tampered_sig),
+            valid_body.clone(),
+        ),
+        unsigned_case(
+            "tampered user_epoch without resign",
+            "verify",
+            "signature",
+            tampered_epoch_raw,
+            tampered_epoch_body,
+        ),
+        valid("other member", "wrong-sender", json!({"member": "other"})),
+        valid(
+            "other organization",
+            "wrong-organization",
+            json!({"org": "other"}),
+        ),
+        valid("other recovery key", "wrong-key", json!({"ork": "other"})),
+        valid(
+            "other policy",
+            "policy-mismatch",
+            json!({"policy": "other"}),
+        ),
+        valid(
+            "suite floor downgrade",
+            "downgrade",
+            json!({"suite_floor": TEST_SUITE}),
+        ),
+        with(
+            enrolment_case(
+                "lowered min_suite under raised floor",
+                "verify",
+                "downgrade",
+                lowered,
+            ),
+            json!({"suite_floor": TEST_SUITE}),
+        ),
+        enrolment_case(
+            "tampered user_epoch resigned",
+            "open",
+            "decrypt",
+            epoch_resigned,
+        ),
+        enrolment_case(
+            "tampered ciphertext resigned",
+            "open",
+            "decrypt",
+            ct_resigned,
+        ),
+    ];
+    let revocation_body = encode(&revocation.wire(false));
+    let revocation_raw = revocation.to_cbor();
+    let valid_revocation = |name: &str, error: &str, extra: Value| {
+        with(
+            signed(
+                name,
+                "verify",
+                error,
+                (revocation_body.clone(), revocation_raw.clone()),
+            ),
+            extra,
+        )
+    };
+    let mut revocation_kind = revocation.wire(true);
+    revocation_kind.kind = ORG_RECOVERY_ENROLMENT_KIND.to_owned();
+    let mut revocation_sig = revocation.wire(true);
+    let mut sig = revocation_sig.sig.unwrap().into_array();
+    sig[0] ^= 1;
+    revocation_sig.sig = Some(ByteArray::new(sig));
+    let mut other_enrolment = revocation.wire(true);
+    other_enrolment.enrolment_id = ByteArray::new(OTHER_ENROLMENT_ID.0);
+    let refused_revocations = [
+        revocation_case("wrong kind", "decode", "malformed", revocation_kind),
+        json!({
+            "name": "non-canonical cbor",
+            "stage": "decode",
+            "error": "non-canonical",
+            "raw_hex": hex::encode(non_canonical_map(&revocation_raw)),
+        }),
+        unsigned_case(
+            "tampered signature",
+            "verify",
+            "signature",
+            encode(&revocation_sig),
+            revocation_body.clone(),
+        ),
+        valid_revocation("other member", "wrong-sender", json!({"member": "other"})),
+        valid_revocation(
+            "other organization",
+            "wrong-organization",
+            json!({"org": "other"}),
+        ),
+        valid_revocation(
+            "suite floor downgrade",
+            "downgrade",
+            json!({"suite_floor": TEST_SUITE}),
+        ),
+        revocation_case(
+            "revokes another enrolment",
+            "revokes",
+            "not-revoked",
+            other_enrolment,
+        ),
+    ];
+    json!({
+        "description": "Org recovery enrolment: a member opts in by sealing their 32-byte user key to the org recovery key (ORK). Canonical CBOR {v, ct, id, enc, org, sig, kind, suite, member, ork_fp, sig_alg, member_fp, min_suite, user_epoch, policy_digest} with v 1, kind org-recovery-enrolment and sig_alg 1. ct and enc are HPKE base mode (X-Wing KEM 0x647a, HKDF-SHA256, ChaCha20-Poly1305) to the ORK with info = enrolment label and canonical CBOR aad {v, id, org, kind, label, suite, member, ork_fp, member_fp, min_suite, user_epoch, policy_digest}. ork_fp = SHA-256 of canonical CBOR {v, org, kind, suite, ork_pub} with kind org-recovery-key; the ORK is X-Wing from its 32-byte seed. A revocation {v, org, sig, kind, suite, member, ork_fp, sig_alg, member_fp, min_suite, enrolment_id} with kind org-recovery-revocation withdraws the opt-in. Each body is the record without sig, and sig is Ed25519 by the member's ASK over label || body. HPKE output is randomised, so this file pins one sealed enrolment; the revocation and refused cases derive deterministically from it and test_suite is reserved for suite-floor tests.",
+        "enrolment_label": ORG_RECOVERY_ENROLMENT_LABEL,
+        "enrolment_kind": ORG_RECOVERY_ENROLMENT_KIND,
+        "revocation_label": ORG_RECOVERY_REVOCATION_LABEL,
+        "revocation_kind": ORG_RECOVERY_REVOCATION_KIND,
+        "ork_kind": ORG_RECOVERY_KEY_KIND,
+        "test_suite": TEST_SUITE,
+        "identities": {
+            "member": identity_json(0x21, ALICE),
+            "other": identity_json(0x41, CAROL),
+        },
+        "orgs": {
+            "org": hex::encode(ORG.0),
+            "other": hex::encode(OTHER_ORG.0),
+        },
+        "policies": {
+            "policy": hex::encode(POLICY_DIGEST),
+            "other": hex::encode(OTHER_POLICY_DIGEST),
+        },
+        "orks": {
+            "ork": {
+                "seed_hex": hex::encode(ORK_SEED),
+                "suite": ork.suite(),
+                "public_hex": hex::encode(ork.public().to_bytes()),
+                "public_cbor_hex": hex::encode(ork.public().to_cbor()),
+                "fingerprint_hex": hex::encode(ork.fingerprint().0),
+            },
+            "other": {
+                "seed_hex": hex::encode(OTHER_ORK_SEED),
+                "suite": other_ork.suite(),
+                "public_hex": hex::encode(other_ork.public().to_bytes()),
+                "public_cbor_hex": hex::encode(other_ork.public().to_cbor()),
+                "fingerprint_hex": hex::encode(other_ork.fingerprint().0),
+            },
+        },
+        "enrolment": {
+            "id_hex": hex::encode(ENROLMENT_ID.0),
+            "suite": enrolment.suite(),
+            "min_suite": enrolment.min_suite(),
+            "user_epoch": enrolment.user_epoch(),
+            "user_key_hex": hex::encode(ORG_RECOVERY_USER_KEY),
+            "aad_hex": hex::encode(enrolment.aad()),
+            "body_hex": hex::encode(valid_body),
+            "raw_hex": hex::encode(valid_raw),
+        },
+        "revocation": {
+            "suite": revocation.suite(),
+            "min_suite": revocation.min_suite(),
+            "body_hex": hex::encode(revocation_body),
+            "raw_hex": hex::encode(revocation_raw),
+        },
+        "refused_enrolments": refused_enrolments,
+        "refused_revocations": refused_revocations,
+    })
+}
+
+fn org_recovery() -> Value {
+    let (member_keys, member) = signer(ALICE);
+    let enrolment = OrgRecoveryEnrolment::enrol(
+        ENROLMENT_ID,
+        org_recovery_key(ORK_SEED).public(),
+        POLICY_DIGEST,
+        USER_EPOCH,
+        &SymmetricKey::from_bytes(ORG_RECOVERY_USER_KEY),
+        (&member_keys, &member),
+    )
+    .unwrap();
+    org_recovery_from_enrolment(&enrolment)
+}
+
+fn build() -> [(&'static str, Value); 9] {
     let alice = identity(0x21);
     let second = identity(0x23);
     let first = DirectoryEntry::first(ALICE, &alice);
@@ -826,6 +1142,7 @@ fn build() -> [(&'static str, Value); 8] {
         ("membership.json", membership()),
         ("service-account.json", service_account()),
         ("emergency.json", emergency()),
+        ("org-recovery.json", org_recovery()),
     ]
 }
 
@@ -834,7 +1151,9 @@ fn build() -> [(&'static str, Value); 8] {
 fn write_vectors() {
     std::fs::create_dir_all(path("")).unwrap();
     for (name, value) in build() {
-        if matches!(name, "share.json" | "emergency.json") && path(name).exists() {
+        if matches!(name, "share.json" | "emergency.json" | "org-recovery.json")
+            && path(name).exists()
+        {
             continue;
         }
         let text = serde_json::to_string_pretty(&value).unwrap() + "\n";
@@ -853,7 +1172,7 @@ fn bytes(value: &Value) -> Vec<u8> {
 #[test]
 fn deterministic_vectors_match_the_shared_files() {
     for (name, built) in build() {
-        if matches!(name, "share.json" | "emergency.json") {
+        if matches!(name, "share.json" | "emergency.json" | "org-recovery.json") {
             continue;
         }
         assert_eq!(load(name), built, "{name}");
@@ -1239,6 +1558,163 @@ fn the_shared_emergency_grant_opens_and_its_refusals_hold() {
                     Some(expected),
                     "{case}"
                 );
+            }
+            stage => panic!("unknown stage {stage}"),
+        }
+    }
+}
+
+fn org_recovery_error(name: &str) -> KeyError {
+    match name {
+        "malformed" => KeyError::Malformed,
+        "non-canonical" => KeyError::NonCanonical,
+        "unsupported-suite" => KeyError::UnsupportedSuite,
+        "downgrade" => KeyError::Downgrade,
+        "signature" => KeyError::Crypto(CryptoError::Signature),
+        "decrypt" => KeyError::Crypto(CryptoError::Decrypt),
+        "wrong-sender" => KeyError::WrongSender,
+        "wrong-organization" => KeyError::WrongOrganization,
+        "wrong-key" => KeyError::WrongKey,
+        "policy-mismatch" => KeyError::PolicyMismatch,
+        _ => panic!("unknown org recovery error {name}"),
+    }
+}
+
+fn open_enrolment(
+    ork: &OrgRecoveryKey,
+    enrolment: &OrgRecoveryEnrolment,
+) -> Result<[u8; KEY_LEN], KeyError> {
+    let wire = enrolment.wire(true);
+    let sealed = SealedKey {
+        encapped: wire.enc.into_array(),
+        ciphertext: wire.ct.into_array(),
+    };
+    let key = ork.sealing().open_key(
+        ORG_RECOVERY_ENROLMENT_LABEL.as_bytes(),
+        &enrolment.aad(),
+        &sealed,
+    )?;
+    Ok(*key.into_zeroizing())
+}
+
+#[test]
+fn the_shared_org_recovery_enrolment_opens_and_its_refusals_hold() {
+    let vectors = load("org-recovery.json");
+    assert_eq!(vectors["test_suite"], TEST_SUITE);
+    let stored = &vectors["enrolment"];
+    let raw = bytes(&stored["raw_hex"]);
+    let enrolment = OrgRecoveryEnrolment::from_cbor(&raw).unwrap();
+    assert_eq!(enrolment.to_cbor(), raw);
+    assert_eq!(org_recovery_from_enrolment(&enrolment), vectors);
+    let pick = |case: &Value, field: &str| case[field].as_str().unwrap_or(field).to_owned();
+    let org = |name: &str| OrgId(bytes(&vectors["orgs"][name]).try_into().unwrap());
+    let policy =
+        |name: &str| -> [u8; KEY_LEN] { bytes(&vectors["policies"][name]).try_into().unwrap() };
+    let ork = |name: &str| {
+        org_recovery_key(
+            bytes(&vectors["orks"][name]["seed_hex"])
+                .try_into()
+                .unwrap(),
+        )
+    };
+    let member = |name: &str| match name {
+        "member" => signer(ALICE).1,
+        "other" => signer(CAROL).1,
+        _ => panic!("unknown org recovery identity {name}"),
+    };
+    let verify = |case: &Value, decoded: &OrgRecoveryEnrolment| {
+        decoded.verify_with_floor(
+            org(&pick(case, "org")),
+            ork(&pick(case, "ork")).public(),
+            &member(&pick(case, "member")),
+            &policy(&pick(case, "policy")),
+            case["suite_floor"].as_u64().unwrap_or(Suite::Two.id()),
+        )
+    };
+    verify(&json!({}), &enrolment).unwrap();
+    assert_eq!(
+        open_enrolment(&ork("ork"), &enrolment).unwrap().to_vec(),
+        bytes(&stored["user_key_hex"])
+    );
+    assert_eq!(
+        open_enrolment(&ork("other"), &enrolment).err(),
+        Some(KeyError::Crypto(CryptoError::Decrypt))
+    );
+    let refused = vectors["refused_enrolments"].as_array().unwrap();
+    assert_eq!(refused.len(), 15);
+    for case in refused {
+        let raw = bytes(&case["raw_hex"]);
+        let expected = org_recovery_error(case["error"].as_str().unwrap());
+        if case["stage"] == "decode" {
+            assert_eq!(
+                OrgRecoveryEnrolment::from_cbor(&raw).err(),
+                Some(expected),
+                "{case}"
+            );
+            continue;
+        }
+        let decoded = OrgRecoveryEnrolment::from_cbor(&raw).unwrap();
+        assert_eq!(decoded.to_cbor(), raw, "{case}");
+        assert_eq!(
+            encode(&decoded.wire(false)),
+            bytes(&case["body_hex"]),
+            "{case}"
+        );
+        match case["stage"].as_str().unwrap() {
+            "verify" => assert_eq!(verify(case, &decoded).err(), Some(expected), "{case}"),
+            "open" => {
+                verify(case, &decoded).unwrap();
+                assert_eq!(
+                    open_enrolment(&ork("ork"), &decoded).err(),
+                    Some(expected),
+                    "{case}"
+                );
+            }
+            stage => panic!("unknown stage {stage}"),
+        }
+    }
+    let stored = &vectors["revocation"];
+    let raw = bytes(&stored["raw_hex"]);
+    let revocation = OrgRecoveryRevocation::from_cbor(&raw).unwrap();
+    assert_eq!(revocation.to_cbor(), raw);
+    assert_eq!(encode(&revocation.wire(false)), bytes(&stored["body_hex"]));
+    revocation.verify(org("org"), &member("member")).unwrap();
+    assert!(revocation.revokes(&enrolment));
+    let refused = vectors["refused_revocations"].as_array().unwrap();
+    assert_eq!(refused.len(), 7);
+    for case in refused {
+        let raw = bytes(&case["raw_hex"]);
+        let stage = case["stage"].as_str().unwrap();
+        if stage == "decode" {
+            let expected = org_recovery_error(case["error"].as_str().unwrap());
+            assert_eq!(
+                OrgRecoveryRevocation::from_cbor(&raw).err(),
+                Some(expected),
+                "{case}"
+            );
+            continue;
+        }
+        let decoded = OrgRecoveryRevocation::from_cbor(&raw).unwrap();
+        assert_eq!(decoded.to_cbor(), raw, "{case}");
+        assert_eq!(
+            encode(&decoded.wire(false)),
+            bytes(&case["body_hex"]),
+            "{case}"
+        );
+        match stage {
+            "verify" => {
+                let expected = org_recovery_error(case["error"].as_str().unwrap());
+                let floor = case["suite_floor"].as_u64().unwrap_or(Suite::Two.id());
+                let checked = decoded.verify_with_floor(
+                    org(&pick(case, "org")),
+                    &member(&pick(case, "member")),
+                    floor,
+                );
+                assert_eq!(checked.err(), Some(expected), "{case}");
+            }
+            "revokes" => {
+                decoded.verify(org("org"), &member("member")).unwrap();
+                assert!(!decoded.revokes(&enrolment), "{case}");
             }
             stage => panic!("unknown stage {stage}"),
         }
