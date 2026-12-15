@@ -515,6 +515,13 @@ fn items_are_added_found_shown_masked_and_coded_without_an_agent() {
     );
     let code = code["code"].as_str().unwrap();
     assert!(code.len() == 6 && code.bytes().all(|digit| digit.is_ascii_digit()));
+    let piped_qr = home.run(
+        &["--password-stdin", "totp", TITLE, "--qr"],
+        &format!("{PASSWORD}\n"),
+    );
+    assert!(!piped_qr.status.success());
+    assert!(String::from_utf8_lossy(&piped_qr.stderr).contains("only on a terminal"));
+    assert!(!String::from_utf8_lossy(&piped_qr.stdout).contains(TOTP_SECRET));
     let wrong = home.run(
         &["--password-stdin", "search", "canary"],
         "not the password\n",

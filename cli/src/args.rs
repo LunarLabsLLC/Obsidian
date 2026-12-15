@@ -77,6 +77,12 @@ pub enum Command {
         item: String,
         #[arg(long, help = "Copy the code to the clipboard")]
         copy: bool,
+        #[arg(
+            long,
+            conflicts_with = "copy",
+            help = "Show the reusable setup QR code on the terminal, to move the code to another authenticator"
+        )]
+        qr: bool,
     },
     #[command(about = "Generate a password, passphrase or username")]
     Generate {

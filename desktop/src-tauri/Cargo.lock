@@ -3684,6 +3684,7 @@ dependencies = [
  "obsidian-sync",
  "obsidian-vault",
  "panic",
+ "qrcode",
  "rustix",
  "serde",
  "serde_bytes",

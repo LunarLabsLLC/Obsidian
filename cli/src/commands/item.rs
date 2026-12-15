@@ -1,6 +1,9 @@
 use obsidian_model::{Field, FieldKind, Item, ItemKind};
 use obsidian_otp::{Algorithm, Digits, OtpKind, OtpUri, Period, Secret};
 use obsidian_vault::{ItemId, Record, RecordEdit, VaultId, VaultStore};
+use qrcode::render::unicode::Dense1x2;
+use qrcode::types::QrError;
+use qrcode::{EcLevel, QrCode};
 use serde_json::{Value, json};
 use zeroize::Zeroizing;
 
@@ -177,6 +180,37 @@ pub fn totp(store: &VaultStore, wanted: &str, copy: bool) -> Result<Reply, CliEr
         reply.copy = Some(code);
     }
     Ok(reply)
+}
+
+pub fn setup_qr(store: &VaultStore, wanted: &str) -> Result<Reply, CliError> {
+    let (vault, id) = find_item(store, wanted)?;
+    let record = store.item(vault, id)?;
+    if record.trashed().is_some() {
+        return Err(CliError::Invalid("this item is in the trash".to_owned()));
+    }
+    let otp = record
+        .otp()
+        .ok_or_else(|| CliError::NotFound("a one-time code on this item".to_owned()))?;
+    let uri = Zeroizing::new(otp.to_uri());
+    Ok(Reply::new(setup_qr_text(&uri)?, json!({})))
+}
+
+fn setup_qr_text(uri: &str) -> Result<String, CliError> {
+    let qr = QrCode::with_error_correction_level(uri.as_bytes(), EcLevel::M)
+        .or_else(|error| match error {
+            QrError::DataTooLong => QrCode::with_error_correction_level(uri.as_bytes(), EcLevel::L),
+            other => Err(other),
+        })
+        .map_err(|_| CliError::Invalid("could not encode the setup QR code".to_owned()))?;
+    let rows = Zeroizing::new(qr.render::<Dense1x2>().build());
+    let mut text = String::with_capacity(rows.len() * 2 + 80);
+    for row in rows.lines() {
+        text.push_str("\x1b[30;47m");
+        text.push_str(row);
+        text.push_str("\x1b[0m\n");
+    }
+    text.push_str("Anyone who scans this code can generate the same one-time codes.\n");
+    Ok(text)
 }
 
 fn summaries(store: &VaultStore, ids: &[(VaultId, ItemId)]) -> Result<Reply, CliError> {
@@ -427,6 +461,27 @@ mod tests {
             custom: vec![custom.to_owned()],
             env_file: None,
         }
+    }
+
+    #[test]
+    fn the_setup_qr_code_is_drawn_dark_on_light_and_falls_back_to_low_correction() {
+        let uri = "otpauth://totp/Example:alice?secret=JBSWY3DPEHPK3PXP&issuer=Example";
+        let width = QrCode::with_error_correction_level(uri.as_bytes(), EcLevel::M)
+            .unwrap()
+            .width();
+        let text = setup_qr_text(uri).unwrap();
+        let rows: Vec<&str> = text.lines().collect();
+        assert_eq!(rows.len(), (width + 8).div_ceil(2) + 1);
+        assert!(rows[..rows.len() - 1].iter().all(|row| {
+            row.starts_with("\x1b[30;47m")
+                && row.ends_with("\x1b[0m")
+                && row.chars().filter(|c| !c.is_ascii()).count() + row.matches(' ').count()
+                    == width + 8
+        }));
+        let long = format!("otpauth://hotp/A?secret={}&counter=1", "a".repeat(2300));
+        assert!(QrCode::with_error_correction_level(long.as_bytes(), EcLevel::M).is_err());
+        assert!(setup_qr_text(&long).is_ok());
+        assert!(setup_qr_text(&"A".repeat(8000)).is_err());
     }
 
     #[test]
