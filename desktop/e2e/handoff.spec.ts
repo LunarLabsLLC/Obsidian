@@ -234,7 +234,7 @@ for (const [system, userAgent, sentence] of [
   [
     'Windows',
     'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/141.0.0.0 Safari/537.36 Edg/141.0.0.0',
-    'Obsidian also locks when the screen locks or the computer goes to sleep.'
+    'Obsidian can’t confirm registration for screen lock and sleep notifications.'
   ],
   [
     'Linux',
@@ -245,13 +245,63 @@ for (const [system, userAgent, sentence] of [
   test.describe(system, () => {
     test.use({ userAgent });
 
-    test(`settings on ${system} say how far the lock on screen lock and sleep can be relied on`, async ({ page }) => {
+    test(`settings on ${system} describe screen lock and sleep when registration is unknown`, async ({ page }) => {
       await start(page, { unlocked: true });
       await page.getByRole('button', { name: 'Settings', exact: true }).click();
       await expect(page.locator('.setting', { hasText: 'Lock after inactivity' }).locator('.setting__desc')).toHaveText(
         sentence
       );
     });
+
+    if (system === 'Windows') {
+      for (const [sessionLock, suspend, description] of [
+        ['registered', 'registered', 'Obsidian is registered for screen lock and sleep notifications.'],
+        ['unavailable', 'unavailable', 'Obsidian couldn’t register for screen lock and sleep notifications.'],
+        ['unregistered', 'unregistered', 'Obsidian is no longer registered for screen lock and sleep notifications.'],
+        [
+          'registered',
+          'unavailable',
+          'Obsidian is registered for screen lock notifications. Obsidian couldn’t register for sleep notifications.'
+        ],
+        [
+          'unregistered',
+          'registered',
+          'Obsidian is no longer registered for screen lock notifications. Obsidian is registered for sleep notifications.'
+        ]
+      ] as const) {
+        test(`settings refresh screen lock (${sessionLock}) and sleep (${suspend}) on entry`, async ({ page }) => {
+          await start(page, {
+            unlocked: true,
+            lockWatchResults: [
+              { sessionLock: 'unknown', suspend: 'unknown' },
+              { sessionLock, suspend }
+            ]
+          });
+          await page.getByRole('button', { name: 'Settings', exact: true }).click();
+          await expect(page.getByRole('radiogroup', { name: 'Lock after inactivity' })).toHaveAccessibleDescription(
+            description
+          );
+        });
+      }
+
+      test('returning to Security refreshes a pending screen lock registration', async ({ page }) => {
+        const pending = { sessionLock: 'unknown', suspend: 'registered' } as const;
+        await start(page, {
+          unlocked: true,
+          lockWatchResults: [pending, pending, { sessionLock: 'registered', suspend: 'registered' }]
+        });
+        await page.getByRole('button', { name: 'Settings', exact: true }).click();
+        const lock = page.getByRole('radiogroup', { name: 'Lock after inactivity' });
+        await expect(lock).toHaveAccessibleDescription(
+          'Obsidian can’t confirm registration for screen lock notifications. Obsidian is registered for sleep notifications.'
+        );
+        await page.getByRole('link', { name: 'Appearance' }).click();
+        await page.getByRole('link', { name: 'Security', exact: true }).click();
+        await expect(lock).toHaveAccessibleDescription(
+          'Obsidian is registered for screen lock and sleep notifications.'
+        );
+      });
+    }
 
     test(`settings on ${system} describe a file-backed Secret Key`, async ({ page }) => {
       await start(page, { unlocked: true, protection: 'file' });

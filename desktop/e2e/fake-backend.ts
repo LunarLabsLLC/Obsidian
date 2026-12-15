@@ -1,3 +1,5 @@
+import type { Status } from '../src/api';
+
 export const MASTER_PASSWORD = ['lantern', 'quartz', 'meadow', 'otter', '41'].join('-');
 
 export const ACCOUNT_ID = '3f9a1c0e5b7d42a8961e0c4d7fb25a13';
@@ -15,6 +17,7 @@ export interface FakeOptions {
   account?: string | null;
   email?: string | null;
   protection?: 'file' | 'secret-service' | 'secret-portal' | 'dpapi' | 'none';
+  lockWatchResults?: Status['lockWatch'][];
   unlocked?: boolean;
   needsSecretKey?: boolean;
   kitPending?: boolean;
@@ -66,6 +69,7 @@ export function installFakeBackend(options: FakeOptions) {
   type Fail = { code: string; message?: string };
 
   const syncResults = [...(options.syncResults ?? [])];
+  const lockWatchResults = [...(options.lockWatchResults ?? [])];
   const concealed = new Set(['hidden', 'totp']);
   const listeners = new Map<string, number[]>();
   let nextCallback = 0;
@@ -267,7 +271,8 @@ export function installFakeBackend(options: FakeOptions) {
       email,
       server,
       protection: options.protection ?? 'secret-service',
-      autoLockMinutes: 5
+      autoLockMinutes: 5,
+      lockWatch: lockWatchResults.shift() ?? { sessionLock: 'unknown', suspend: 'unknown' }
     }),
     create_account: args => {
       exists = true;

@@ -1,5 +1,14 @@
 import { type FormEvent, useState } from 'react';
-import { accountName, api, errorCode, errorText, groupAccountId, serverHost, type Status as VaultStatus } from '../api';
+import {
+  accountName,
+  api,
+  errorCode,
+  errorText,
+  groupAccountId,
+  type LockWatchRegistration,
+  serverHost,
+  type Status as VaultStatus
+} from '../api';
 import { FieldError, RevealInput } from '../kit/controls';
 import { announce, openDialog } from '../kit/overlay';
 import { ThemePicker } from '../kit/theme';
@@ -9,6 +18,25 @@ import { onWindows } from './model';
 export type SettingsTab = 'security' | 'appearance';
 
 const AUTO_LOCK = [1, 5, 15, 60];
+
+function registration(event: string, state: LockWatchRegistration) {
+  switch (state) {
+    case 'registered':
+      return `Obsidian is registered for ${event} notifications.`;
+    case 'unavailable':
+      return `Obsidian couldn’t register for ${event} notifications.`;
+    case 'unregistered':
+      return `Obsidian is no longer registered for ${event} notifications.`;
+    case 'unknown':
+      return `Obsidian can’t confirm registration for ${event} notifications.`;
+  }
+}
+
+function windowsLockDescription({ sessionLock, suspend }: VaultStatus['lockWatch']) {
+  return sessionLock === suspend
+    ? registration('screen lock and sleep', sessionLock)
+    : `${registration('screen lock', sessionLock)} ${registration('sleep', suspend)}`;
+}
 
 function ExportForm({ close }: { close: () => void }) {
   const [password, setPassword] = useState('');
@@ -94,7 +122,7 @@ export function Settings({
 }) {
   const current = tab === 'security' ? 'Security' : 'Appearance';
   return (
-    <div className={tab === 'appearance' ? 'page page--wide' : 'page'}>
+    <div className={tab === 'appearance' ? 'page page--wide' : 'page settings-security'}>
       <header className="page__head">
         <span className="page__crumb">Settings › {current}</span>
         <h1 className="t-heading" tabIndex={-1}>
@@ -138,13 +166,18 @@ export function Settings({
               <span className="setting__title" id="auto-lock-label">
                 Lock after inactivity
               </span>
-              <span className="setting__desc">
+              <span className="setting__desc" id="auto-lock-description">
                 {onWindows()
-                  ? 'Obsidian also locks when the screen locks or the computer goes to sleep.'
+                  ? windowsLockDescription(status.lockWatch)
                   : 'Obsidian also locks when the screen locks or the computer goes to sleep, if your system reports it. Lock the screen once and see if Obsidian locks too.'}
               </span>
             </div>
-            <div className="segmented" role="radiogroup" aria-labelledby="auto-lock-label">
+            <div
+              className="segmented"
+              role="radiogroup"
+              aria-labelledby="auto-lock-label"
+              aria-describedby="auto-lock-description"
+            >
               {AUTO_LOCK.map(minutes => (
                 <label key={minutes}>
                   <input

@@ -19,6 +19,8 @@ use ::windows::Win32::UI::WindowsAndMessaging::{
 use ::windows::core::{Result, w};
 use tauri::AppHandle;
 
+use super::Registration;
+
 type LockTarget = (AppHandle, fn(&AppHandle));
 
 static TARGET: OnceLock<LockTarget> = OnceLock::new();
@@ -81,6 +83,7 @@ fn watch_session() -> Result<()> {
         )
     }?;
     unsafe { WTSRegisterSessionNotification(window, NOTIFY_FOR_THIS_SESSION) }?;
+    super::current().session_lock = Registration::Registered;
     let mut message = MSG::default();
     let result = loop {
         match unsafe { GetMessageW(&mut message, None, 0, 0) }.0 {
@@ -114,8 +117,13 @@ pub fn start(app: &AppHandle, on_lock: fn(&AppHandle)) {
     if TARGET.set((app.clone(), on_lock)).is_err() {
         return;
     }
-    std::thread::spawn(|| {
+    let session = std::thread::Builder::new().spawn(|| {
         let _ = watch_session();
+        let mut watchers = super::current();
+        watchers.session_lock = watchers.session_lock.ended();
     });
-    let _ = watch_power();
+    if session.is_err() {
+        super::current().session_lock = Registration::Unavailable;
+    }
+    super::current().suspend = Registration::of(&watch_power());
 }

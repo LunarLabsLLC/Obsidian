@@ -36,7 +36,10 @@ export interface Status {
   server: string | null;
   protection: 'file' | 'secret-service' | 'secret-portal' | 'dpapi' | 'none';
   autoLockMinutes: number;
+  lockWatch: { sessionLock: LockWatchRegistration; suspend: LockWatchRegistration };
 }
+
+export type LockWatchRegistration = 'unknown' | 'registered' | 'unavailable' | 'unregistered';
 
 export function serverHost(server: string) {
   try {

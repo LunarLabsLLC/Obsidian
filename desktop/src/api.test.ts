@@ -10,7 +10,8 @@ const status = (email: string | null, server: string | null): Status => ({
   email,
   server,
   protection: 'secret-service',
-  autoLockMinutes: 5
+  autoLockMinutes: 5,
+  lockWatch: { sessionLock: 'unknown', suspend: 'unknown' }
 });
 
 describe('accountName', () => {
