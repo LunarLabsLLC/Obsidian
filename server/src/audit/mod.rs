@@ -495,7 +495,7 @@ struct ExportEntry {
     subject_account_id: Option<String>,
 }
 
-pub const MAX_ORG_AUDIT_PAGE: i64 = 100;
+pub use obsidian_sync::org::{MAX_ORG_AUDIT_PAGE, OrgAuditEntry, OrgAuditPage};
 
 type OrgRow = (
     i64,
@@ -505,24 +505,6 @@ type OrgRow = (
     Option<Vec<u8>>,
     Option<Vec<u8>>,
 );
-
-#[derive(Serialize)]
-pub struct OrgAuditPage {
-    pub entries: Vec<OrgAuditEntry>,
-}
-
-#[derive(Serialize)]
-pub struct OrgAuditEntry {
-    pub at: i64,
-    pub seq: i64,
-    pub event: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub device: Option<serde_bytes::ByteBuf>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub account: Option<serde_bytes::ByteBuf>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub subject: Option<serde_bytes::ByteBuf>,
-}
 
 pub async fn org_entries(
     db: &AnyPool,
@@ -537,7 +519,7 @@ pub async fn org_entries(
     )
     .bind(org.0.to_vec())
     .bind(after)
-    .bind(MAX_ORG_AUDIT_PAGE)
+    .bind(MAX_ORG_AUDIT_PAGE as i64)
     .fetch_all(db)
     .await?;
     Ok(OrgAuditPage {
