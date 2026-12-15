@@ -1,0 +1,63 @@
+name: Windows desktop tests
+
+on:
+  workflow_dispatch:
+  pull_request:
+    branches: [main]
+    paths:
+      - ".github/workflows/windows-desktop.yml"
+      - ".shipyard/versions"
+      - ".cargo/**"
+      - "assets/**"
+      - "core/**"
+      - "desktop/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "rust-toolchain.toml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-desktop-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  desktop:
+    if: github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: windows-2025
+    timeout-minutes: 45
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Install pinned Bun
+        shell: bash
+        run: |
+          source .shipyard/versions
+          curl --fail --silent --show-error --location --retry 3 \
+            "https://github.com/oven-sh/bun/releases/download/bun-v${BUN_VERSION}/bun-windows-x64.zip" \
+            -o "$RUNNER_TEMP/bun.zip"
+          (
+            cd "$RUNNER_TEMP"
+            printf '%s  bun.zip\n' "$BUN_WINDOWS_SHA256" | sha256sum --check
+            unzip -q bun.zip
+          )
+          cygpath -w "$RUNNER_TEMP/bun-windows-x64" >> "$GITHUB_PATH"
+      - name: Build and test desktop frontend
+        working-directory: desktop
+        shell: bash
+        run: |
+          bun install --frozen-lockfile --ignore-scripts
+          bun run lint
+          bun run test
+          bun run build
+      - name: Build and test the Windows desktop app
+        working-directory: desktop/src-tauri
+        shell: bash
+        run: |
+          cargo build --locked
+          cargo test --locked
