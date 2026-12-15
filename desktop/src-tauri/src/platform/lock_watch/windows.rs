@@ -9,7 +9,7 @@ use ::windows::Win32::System::Power::{
     DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS, PowerRegisterSuspendResumeNotification,
 };
 use ::windows::Win32::System::RemoteDesktop::{
-    NOTIFY_FOR_THIS_SESSION, WTSRegisterSessionNotification,
+    NOTIFY_FOR_THIS_SESSION, WTSRegisterSessionNotification, WTSUnRegisterSessionNotification,
 };
 use ::windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DEVICE_NOTIFY_CALLBACK, DefWindowProcW, DispatchMessageW, GetMessageW,
@@ -19,7 +19,9 @@ use ::windows::Win32::UI::WindowsAndMessaging::{
 use ::windows::core::{Result, w};
 use tauri::AppHandle;
 
-static TARGET: OnceLock<(AppHandle, fn(&AppHandle))> = OnceLock::new();
+type LockTarget = (AppHandle, fn(&AppHandle));
+
+static TARGET: OnceLock<LockTarget> = OnceLock::new();
 
 fn fire() {
     if let Some((app, on_lock)) = TARGET.get() {
@@ -50,7 +52,7 @@ unsafe extern "system" fn on_power(
     0
 }
 
-fn watch() -> Result<()> {
+fn watch_session() -> Result<()> {
     let instance = unsafe { GetModuleHandleW(None) }?;
     let name = w!("ObsidianLockWatch");
     let class = WNDCLASSW {
@@ -79,6 +81,20 @@ fn watch() -> Result<()> {
         )
     }?;
     unsafe { WTSRegisterSessionNotification(window, NOTIFY_FOR_THIS_SESSION) }?;
+    let mut message = MSG::default();
+    let result = loop {
+        match unsafe { GetMessageW(&mut message, None, 0, 0) }.0 {
+            -1 => break Err(::windows::core::Error::from_thread()),
+            0 => break Ok(()),
+            _ => {
+                unsafe { DispatchMessageW(&message) };
+            }
+        }
+    };
+    result.and(unsafe { WTSUnRegisterSessionNotification(window) })
+}
+
+fn watch_power() -> Result<()> {
     let parameters = Box::leak(Box::new(DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS {
         Callback: Some(on_power),
         Context: std::ptr::null_mut(),
@@ -91,12 +107,7 @@ fn watch() -> Result<()> {
             &raw mut registration,
         )
     }
-    .ok()?;
-    let mut message = MSG::default();
-    while unsafe { GetMessageW(&mut message, None, 0, 0) }.as_bool() {
-        unsafe { DispatchMessageW(&message) };
-    }
-    Ok(())
+    .ok()
 }
 
 pub fn start(app: &AppHandle, on_lock: fn(&AppHandle)) {
@@ -104,6 +115,7 @@ pub fn start(app: &AppHandle, on_lock: fn(&AppHandle)) {
         return;
     }
     std::thread::spawn(|| {
-        let _ = watch();
+        let _ = watch_session();
     });
+    let _ = watch_power();
 }
