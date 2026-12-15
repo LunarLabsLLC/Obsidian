@@ -3,7 +3,9 @@ use std::io::{Read, Write};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream};
 use std::process::ExitCode;
 
-use obsidian_server::audit::export_json_lines;
+use data_encoding::HEXLOWER;
+use obsidian_keys::OrgId;
+use obsidian_server::audit::{export_json_lines, export_org_json_lines};
 use obsidian_server::instance::{MaintenanceUpdateError, set_maintenance};
 use obsidian_server::serve::connections::{Connections, connection_capacity};
 use obsidian_server::serve::serve;
@@ -19,11 +21,7 @@ const UNFINISHED_UPLOAD_SECS: i64 = 7 * 24 * 3600;
 async fn main() -> ExitCode {
     let mut args = std::env::args_os().skip(1);
     let operator = match args.next().as_deref().and_then(OsStr::to_str) {
-        Some("audit-export") => Some(if args.next().is_some() {
-            Err("usage: obsidian-server audit-export")
-        } else {
-            audit_export().await
-        }),
+        Some("audit-export") => Some(audit_export(args).await),
         Some("maintenance") => Some(maintenance(args).await),
         _ => None,
     };
@@ -104,14 +102,33 @@ async fn maintenance(args: impl Iterator<Item = OsString>) -> Result<(), &'stati
         })
 }
 
-async fn audit_export() -> Result<(), &'static str> {
+async fn audit_export(args: impl Iterator<Item = OsString>) -> Result<(), &'static str> {
+    const USAGE: &str = "usage: obsidian-server audit-export [--org <org id hex>]";
+    let args: Vec<String> = args
+        .map(OsString::into_string)
+        .collect::<Result<_, _>>()
+        .map_err(|_| USAGE)?;
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let org = match args.as_slice() {
+        [] => None,
+        ["--org", id] => Some(OrgId(
+            HEXLOWER
+                .decode(id.as_bytes())
+                .ok()
+                .and_then(|bytes| bytes.try_into().ok())
+                .ok_or(USAGE)?,
+        )),
+        _ => return Err(USAGE),
+    };
     let url = database_url("audit export requires OBSIDIAN_DATABASE_URL")?;
     let db = connect_for_read(&url)
         .await
         .map_err(|_| "audit export could not open the database")?;
-    let output = export_json_lines(&db)
-        .await
-        .map_err(|_| "audit export could not verify and encode the ledger")?;
+    let output = match org {
+        Some(org) => export_org_json_lines(&db, org).await,
+        None => export_json_lines(&db).await,
+    }
+    .map_err(|_| "audit export could not verify and encode the ledger")?;
     let mut stdout = std::io::stdout().lock();
     stdout
         .write_all(&output)

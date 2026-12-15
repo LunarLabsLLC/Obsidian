@@ -254,6 +254,11 @@ Treat the file as sensitive instance metadata. Verification checks the chain in
 the database snapshot. Detecting removal of a valid suffix requires a
 trusted copy of the prior chain head.
 
+For one organization's report, run `obsidian-server audit-export --org <org id>`
+with the organization ID in lowercase hex. It verifies the whole chain first, then
+writes only the entries whose organization link is bound into their hash, in the
+same line format. Entries written before that binding existed are left out.
+
 ## Maintenance mode
 
 Run `obsidian-server maintenance on --message "<text>"` on the host with the

@@ -429,7 +429,16 @@ pub enum ExportError {
 }
 
 pub async fn export_json_lines(db: &AnyPool) -> Result<Vec<u8>, ExportError> {
-    let rows = verified_rows(db).await?;
+    encode_json_lines(verified_rows(db).await?)
+}
+
+pub async fn export_org_json_lines(db: &AnyPool, org: OrgId) -> Result<Vec<u8>, ExportError> {
+    let mut rows = verified_rows(db).await?;
+    rows.retain(|row| row.format == HashFormat::Bound && row.org.as_deref() == Some(&org.0[..]));
+    encode_json_lines(rows)
+}
+
+fn encode_json_lines(rows: Vec<Row>) -> Result<Vec<u8>, ExportError> {
     let mut output = Vec::new();
     for row in rows {
         let bound = row.format == HashFormat::Bound;

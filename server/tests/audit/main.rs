@@ -11,7 +11,7 @@ use obsidian_keys::OrgId;
 use obsidian_server::SignupMode;
 use obsidian_server::audit::{
     ChainEntry, ChainError, CheckpointError, Event, ExportError, GENESIS_HASH, HashFormat,
-    create_checkpoint_at, entry_hash, export_json_lines, verify_chain,
+    create_checkpoint_at, entry_hash, export_json_lines, export_org_json_lines, verify_chain,
 };
 use obsidian_server::store::{Dialect, connect};
 use sqlx::AnyPool;
@@ -79,8 +79,12 @@ async fn audit_json_lines_on_postgres() {
 }
 
 fn run_audit_export(url: Option<&str>) -> Output {
+    run_audit_export_with(url, &[])
+}
+
+fn run_audit_export_with(url: Option<&str>, args: &[&str]) -> Output {
     let mut command = Command::new(env!("CARGO_BIN_EXE_obsidian-server"));
-    command.env_clear().arg("audit-export");
+    command.env_clear().arg("audit-export").args(args);
     if let Some(url) = url {
         command.env("OBSIDIAN_DATABASE_URL", url);
     }
@@ -336,10 +340,64 @@ async fn assert_bound_chain(server: &TestServer) {
         set(forged).await.unwrap();
         assert!(matches!(verify_chain(db).await, Err(ChainError::Broken(2))));
         assert!(matches!(
+            export_org_json_lines(db, org).await,
+            Err(ExportError::Chain(ChainError::Broken(2)))
+        ));
+        assert!(matches!(
             create_checkpoint_at(db, &key, 101).await,
             Err(CheckpointError::BrokenChain(2))
         ));
         set(original).await.unwrap();
         assert_eq!(verify_chain(db).await.unwrap(), 3);
+    }
+
+    let mut ledger = server.state.ledger().await.unwrap();
+    ledger
+        .append_for_org(
+            Event::OrgPolicyUpdated,
+            OrgId([0x66; 16]),
+            Some(owner),
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+    ledger.commit().await.unwrap();
+    let full_text = String::from_utf8(export_json_lines(db).await.unwrap()).unwrap();
+    let org_hex = "33".repeat(16);
+    let org_report = export_org_json_lines(db, org).await.unwrap();
+    assert_eq!(org_report, format!("{}\n", lines[1]).as_bytes());
+    let result = run_audit_export_with(Some(&server.config.database_url), &["--org", &org_hex]);
+    assert!(result.status.success());
+    assert_eq!(result.stdout, org_report);
+    let other_report = export_org_json_lines(db, OrgId([0x66; 16])).await.unwrap();
+    assert_eq!(
+        other_report,
+        format!("{}\n", full_text.lines().nth(3).unwrap()).as_bytes()
+    );
+    assert!(
+        export_org_json_lines(db, OrgId([0x77; 16]))
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    let short = "33".repeat(15);
+    let upper = "AB".repeat(16);
+    let invalid: [&[&str]; 6] = [
+        &["--org"],
+        &["--org", &short],
+        &["--org", &upper],
+        &["--org", &org_hex, "extra"],
+        &["--account", &org_hex],
+        &[&org_hex],
+    ];
+    for args in invalid {
+        let result = run_audit_export_with(Some(&server.config.database_url), args);
+        assert!(!result.status.success());
+        assert!(result.stdout.is_empty());
+        assert_eq!(
+            result.stderr,
+            b"obsidian-server: usage: obsidian-server audit-export [--org <org id hex>]\n"
+        );
     }
 }
