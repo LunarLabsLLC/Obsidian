@@ -14,6 +14,8 @@ pub use approval::{
 pub use enrolment::{
     OrgRecoveryEnrolment, OrgRecoveryEnrolmentId, OrgRecoveryRevocation, RecoveredUserKey,
 };
+#[cfg(test)]
+pub(crate) use enrolment::{WireOrgRecoveryEnrolment, WireOrgRecoveryRevocation};
 pub use key::{OrgRecoveryKey, OrgRecoveryPublic, OrgRecoveryShare, SealedOrgVaultKey};
 
 pub const MIN_ORG_RECOVERY_HOLD_SECS: u64 = 24 * 60 * 60;

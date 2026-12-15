@@ -239,7 +239,7 @@ impl OrgRecoveryEnrolment {
         self.min_suite
     }
 
-    fn aad(&self) -> Vec<u8> {
+    pub(crate) fn aad(&self) -> Vec<u8> {
         encode(&EnrolmentAad {
             v: FORMAT_VERSION,
             id: ByteArray::new(self.id.0),
