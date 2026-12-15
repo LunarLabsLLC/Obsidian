@@ -819,7 +819,7 @@ impl ObsidianStore {
         store.pending_recovery_key()?.ok_or(ObsidianError::Tampered)
     }
 
-    fn send_sync(
+    pub(super) fn send_sync(
         &self,
         transport: &dyn SyncTransport,
         request: SyncRequest,
@@ -1049,7 +1049,7 @@ fn pairing_bearer(
     }
 }
 
-fn fetch_server_info(
+pub(super) fn fetch_server_info(
     server_url: &str,
     send_request: impl FnOnce(SyncRequest) -> Result<SyncResponse, ObsidianError>,
 ) -> Result<ServerInfo, ObsidianError> {
@@ -1084,7 +1084,7 @@ fn check_code(input: &str, expected: &str) -> Result<(), ObsidianError> {
     }
 }
 
-fn now_ms() -> Result<u64, ObsidianError> {
+pub(super) fn now_ms() -> Result<u64, ObsidianError> {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_err(|_| ObsidianError::Internal)?
