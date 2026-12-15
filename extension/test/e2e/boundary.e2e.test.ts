@@ -1,7 +1,18 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { chromiumDriver, type Driver, type Frame, firefoxDriver, pickFills, scratch, type Tab, until, vaultAdded } from "./browsers.ts";
+import {
+  chromiumDriver,
+  type Driver,
+  type Frame,
+  firefoxDriver,
+  pickFills,
+  scratch,
+  storedPreference,
+  type Tab,
+  until,
+  vaultAdded,
+} from "./browsers.ts";
 import { BANK, PASSWORD, vaultBytes } from "./fixture.ts";
 
 const browsers = (process.env.BROWSERS ?? "chromium,firefox").split(",") as ("chromium" | "firefox")[];
@@ -285,24 +296,13 @@ for (const name of browsers) {
         const popup = await driver.extension("popup.html");
         await popup.waitForSelector(".popup-row", 20000);
         await popup.evaluate(`chrome.runtime.sendMessage({ kind: "popup:copied" })`);
-        const pending = `new Promise((resolve, reject) => {
-          const open = indexedDB.open("obsidian", 1);
-          open.onerror = () => reject(open.error);
-          open.onsuccess = () => {
-            const db = open.result;
-            const tx = db.transaction("store", "readonly");
-            const request = tx.objectStore("store").get("clipboardClearPending");
-            tx.oncomplete = () => { db.close(); resolve(request.result); };
-            tx.onabort = () => { db.close(); reject(tx.error); };
-          };
-        })`;
-        expect(await popup.evaluate<boolean>(pending)).toBe(true);
+        expect(await storedPreference<boolean>(popup, "clipboardClearPending")).toBe(true);
         await driver.close();
         driver = await launch();
         const page = await driver.extension("settings.html");
         expect(
           await until(
-            () => page.evaluate<boolean>(pending),
+            () => storedPreference<boolean>(page, "clipboardClearPending"),
             (value) => value === false,
           ),
         ).toBe(false);

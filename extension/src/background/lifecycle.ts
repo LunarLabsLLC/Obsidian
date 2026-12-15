@@ -55,6 +55,11 @@ export function refreshIcon(): Promise<void> {
   return run;
 }
 
+export function vaultAdded(): Promise<void> {
+  forgetShape();
+  return refreshIcon();
+}
+
 export function startLifecycle(): void {
   void readPreference(CLEAR_PENDING).then((pending) => {
     if (pending === true) void clearClipboard();
@@ -70,10 +75,6 @@ export function startLifecycle(): void {
     if (!unlocked && clipboardTimer !== undefined) void clearClipboard();
     void refreshIcon();
   });
-  chrome.storage.onChanged.addListener((changes, area) => {
-    if (area !== "local" || !("vaultAdded" in changes)) return;
-    forgetShape();
-    void refreshIcon();
-  });
+  void readPreference("vaultAdded").catch(() => undefined);
   void refreshIcon();
 }
