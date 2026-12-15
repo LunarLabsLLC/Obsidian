@@ -291,6 +291,41 @@ for (const name of browsers) {
       await page.close();
     }, 60000);
 
+    test("generate, open popup and saving settings answer only their frame's live token", async () => {
+      const send = (frame: Frame, request: object) => frame.evaluate<unknown>(`chrome.runtime.sendMessage(${JSON.stringify(request)})`);
+      const options = { kind: "password", length: 20 };
+      const page = await driver.open(at("bank.example", "/login"));
+      const menu = await openMenu(page);
+      const live = await menu.evaluate<string>("location.hash.slice(1)");
+      expect(await send(menu, { kind: "generate", options })).toBeNull();
+      expect(await send(menu, { kind: "generate", token: "0".repeat(32), options })).toBeNull();
+      expect(await send(menu, { kind: "generate", token: live, options })).toBeNull();
+      expect(await send(menu, { kind: "frame:open-popup" })).toBeNull();
+      expect(await send(menu, { kind: "frame:open-popup", token: "0".repeat(32) })).toBeNull();
+      expect(await send(menu, { kind: "prompt:settings", token: live })).toBeNull();
+      await page.close();
+      const next = await driver.open(at("bank.example", "/login"));
+      const fresh = await openMenu(next);
+      expect(await send(fresh, { kind: "generate", token: live, options })).toBeNull();
+      expect(await send(fresh, { kind: "frame:open-popup", token: live })).toBeNull();
+      await next.close();
+      const login = await driver.open(at("bank.example", "/login"));
+      await login.typeInto("#u", "typed@bank.example");
+      await login.typeInto("#p", "e2e-Typed-pw-14!");
+      await login.click("#go");
+      const prompt = await login.frame("save-prompt.html");
+      await prompt.waitForSelector("#title");
+      const claimed = await prompt.evaluate<string>("location.hash.slice(1)");
+      const [key] = claimed.split(".");
+      expect(await send(prompt, { kind: "prompt:settings" })).toBeNull();
+      expect(await send(prompt, { kind: "prompt:settings", token: key })).toBeNull();
+      expect(await send(prompt, { kind: "prompt:settings", token: `${key}.${"0".repeat(32)}` })).toBeNull();
+      expect(await send(prompt, { kind: "frame:open-popup", token: `${"0".repeat(32)}.${"0".repeat(32)}` })).toBeNull();
+      expect(await send(prompt, { kind: "generate", token: claimed, options })).toBeNull();
+      expect(await send(prompt, { kind: "prompt:settings", token: claimed })).toBe(true);
+      await login.close();
+    }, 90000);
+
     if (name === "chromium") {
       test("a clipboard clear still due when the browser quits runs at the next start", async () => {
         const popup = await driver.extension("popup.html");

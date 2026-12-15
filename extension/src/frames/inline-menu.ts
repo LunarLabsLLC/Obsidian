@@ -40,7 +40,7 @@ chrome.runtime.connect({ name: `menu:${token}` }).onMessage.addListener((message
   sync();
 });
 const close = (refocus: boolean) => ask({ kind: "menu:close", token, refocus });
-const openPopup = () => ask({ kind: "frame:open-popup" });
+const openPopup = () => ask({ kind: "frame:open-popup", token });
 
 function footer(host: string): HTMLElement {
   return h(
@@ -60,7 +60,7 @@ async function newPassword(): Promise<HTMLElement> {
   const output = h("output", { class: "secret", "aria-label": "Generated password" });
   let value = "";
   const roll = async () => {
-    value = (await ask<Generated>({ kind: "generate", options: DEFAULT_GENERATOR })).value;
+    value = (await ask<Generated>({ kind: "generate", token, options: DEFAULT_GENERATOR })).value;
     setSecret(output, value);
   };
   await roll();

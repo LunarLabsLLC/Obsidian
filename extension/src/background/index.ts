@@ -342,26 +342,25 @@ async function resizeFrame(tabId: number, frameId: number, request: Extract<Fram
   return true;
 }
 
+async function openPopup(forPrompt: boolean): Promise<boolean> {
+  popupForPrompt = forPrompt;
+  await chrome.action.openPopup().catch(() => {
+    popupForPrompt = false;
+  });
+  return true;
+}
+
 async function onFrame(request: FrameRequest, sender: chrome.runtime.MessageSender): Promise<unknown> {
   const tabId = sender.tab?.id;
   if (tabId === undefined) return null;
-  if (request.kind === "generate") return vault.generate(request.options);
-  if (request.kind === "prompt:settings") {
-    if (!isExtensionPage(sender, "save-prompt.html")) return null;
-    await chrome.runtime.openOptionsPage();
-    return true;
-  }
-  if (request.kind === "frame:open-popup") {
-    popupForPrompt = isExtensionPage(sender, "save-prompt.html");
-    await chrome.action.openPopup().catch(() => {
-      popupForPrompt = false;
-    });
-    return true;
-  }
   if (isExtensionPage(sender, "inline-menu.html")) {
     const session = menus.get(request.token);
     if (!session || session.tabId !== tabId) return null;
     switch (request.kind) {
+      case "generate":
+        return session.newPassword ? vault.generate(request.options) : null;
+      case "frame:open-popup":
+        return openPopup(false);
       case "menu:init":
         return menuView(session);
       case "frame:height":
@@ -404,8 +403,18 @@ async function onFrame(request: FrameRequest, sender: chrome.runtime.MessageSend
   const key =
     isExtensionPage(sender, "save-prompt.html") && "token" in request ? prompts.claim(request.token, tabId, frameOf(sender)) : null;
   if (key) {
-    if (!["prompt:init", "prompt:dismiss", "prompt:active"].includes(request.kind) && !(await promptShown(tabId, key))) return COVERED;
+    if (request.kind === "generate") return null;
+    if (
+      !["prompt:init", "prompt:dismiss", "prompt:active", "frame:open-popup", "prompt:settings"].includes(request.kind) &&
+      !(await promptShown(tabId, key))
+    )
+      return COVERED;
     switch (request.kind) {
+      case "frame:open-popup":
+        return openPopup(true);
+      case "prompt:settings":
+        await chrome.runtime.openOptionsPage();
+        return true;
       case "prompt:init":
         return prompts.view(key, tabId);
       case "prompt:save":
