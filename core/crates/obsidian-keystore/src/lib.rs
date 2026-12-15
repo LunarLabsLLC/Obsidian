@@ -1,6 +1,8 @@
 pub mod protected;
 #[cfg(target_os = "linux")]
 mod secret_service;
+#[cfg(target_os = "linux")]
+pub use secret_service::{DeviceWrappingKeyError, DeviceWrappingKeyStore};
 #[cfg(windows)]
 mod windows;
 
