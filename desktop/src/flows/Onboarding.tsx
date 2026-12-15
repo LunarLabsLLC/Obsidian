@@ -1,7 +1,7 @@
 import { type FormEvent, useEffect, useRef, useState } from 'react';
 import { api, errorCode, errorText, groupAccountId, type Kit } from '../api';
 import { FieldError, RevealInput } from '../kit/controls';
-import { announce, openDialog } from '../kit/overlay';
+import { openDialog } from '../kit/overlay';
 import { ThemePicker } from '../kit/theme';
 import { Icon, Mark, Spinner, Status, Strength, strengthWord } from '../kit/visual';
 import { ImportFlow } from './Import';
@@ -285,21 +285,26 @@ export function resumeLine(created: number | null) {
   return `These are the same keys that were made when you created the account${made}.`;
 }
 
+type DiscardState = 'idle' | 'busy' | 'failed';
+
 function KitStep({
   kit,
   saved,
+  discard,
   onSaved,
   onBack,
   onNext
 }: {
   kit: Kit;
   saved: string;
+  discard: DiscardState;
   onSaved: (how: string) => void;
   onBack: (() => void) | null;
   onNext: () => void;
 }) {
   const [missing, setMissing] = useState(false);
   const [failure, setFailure] = useState('');
+  const busy = discard === 'busy';
   const done = (how: string) => {
     onSaved(how);
     setMissing(false);
@@ -359,6 +364,7 @@ function KitStep({
             <button
               type="button"
               className={saved ? 'btn' : 'btn btn--primary'}
+              disabled={busy}
               onClick={async () => {
                 setFailure('');
                 try {
@@ -374,6 +380,7 @@ function KitStep({
             <button
               type="button"
               className="btn"
+              disabled={busy}
               onClick={() => {
                 window.print();
                 done('Sent to the printer');
@@ -386,16 +393,28 @@ function KitStep({
           <p role="status">{saved && <Status kind="success" label={saved} />}</p>
           {missing && <FieldError>Save or print the kit before you continue.</FieldError>}
           {failure && <FieldError>{failure}</FieldError>}
+          {discard === 'failed' && (
+            <FieldError id="discard-error">Couldn’t discard this account. Select Back to try again.</FieldError>
+          )}
         </div>
         <div className="cluster">
           {onBack && (
-            <button type="button" className="btn" onClick={onBack}>
+            <button
+              type="button"
+              className="btn"
+              aria-busy={busy}
+              aria-disabled={busy}
+              aria-describedby={discard === 'failed' ? 'discard-error' : undefined}
+              onClick={onBack}
+            >
+              {busy && <Spinner />}
               Back
             </button>
           )}
           <button
             type="button"
             className={saved ? 'btn btn--primary' : 'btn'}
+            disabled={busy}
             onClick={() => (saved ? onNext() : setMissing(true))}
           >
             I saved it, continue
@@ -532,18 +551,22 @@ export function Onboarding({
   const [step, setStep] = useState<Step>(resume ? 'kit' : 'account');
   const [kit, setKit] = useState<Kit | null>(resume ?? null);
   const [saved, setSaved] = useState('');
+  const [discard, setDiscard] = useState<DiscardState>('idle');
   const main = useRef<HTMLElement>(null);
   const startOver = async () => {
+    setDiscard('busy');
     try {
       await api.discardAccount();
+      setDiscard('idle');
       setKit(null);
       setSaved('');
       setStep('account');
-    } catch (error) {
-      announce(errorText(error));
+    } catch {
+      setDiscard('failed');
     }
   };
   const leaveKit = () => {
+    if (discard === 'busy') return;
     if (!saved) return void startOver();
     openDialog({
       title: 'Go back and start over?',
@@ -594,9 +617,13 @@ export function Onboarding({
           <KitStep
             kit={kit}
             saved={saved}
+            discard={discard}
             onSaved={setSaved}
             onBack={resume ? null : leaveKit}
-            onNext={() => setStep('confirm')}
+            onNext={() => {
+              setDiscard('idle');
+              setStep('confirm');
+            }}
           />
         )}
         {step === 'confirm' && kit && (

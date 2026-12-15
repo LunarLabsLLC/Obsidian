@@ -86,6 +86,52 @@ test('sign-up shows every error, prints the kit, confirms going back and can sta
   expect((await calls(page, 'confirm_kit')).map(call => call.args)).toEqual([{ local: false }, { local: true }]);
 });
 
+test('a failed discard keeps the saved kit until a confirmed retry succeeds', async ({ page }) => {
+  await start(page, { exists: false, holdDiscard: true });
+  await page.getByRole('textbox', { name: 'Master password', exact: true }).fill(GOOD);
+  await page.getByRole('textbox', { name: 'Repeat master password' }).fill(GOOD);
+  await page.getByRole('button', { name: 'Continue' }).click();
+  await page.getByRole('button', { name: 'Save kit' }).click();
+  const saved = page.getByText('Saved as a text file');
+  await expect(saved).toBeVisible();
+  const sheet = page.getByRole('figure', { name: 'Recovery kit preview' });
+  const original = await sheet.textContent();
+  const back = page.getByRole('button', { name: 'Back', exact: true });
+  const dialog = page.getByRole('dialog', { name: 'Go back and start over?' });
+  const confirm = dialog.getByRole('button', { name: 'Go back' });
+  const finish = (success: boolean) =>
+    page.evaluate(ok => (window as unknown as { __finishDiscard: (ok: boolean) => void }).__finishDiscard(ok), success);
+
+  await back.click();
+  await confirm.click();
+  await expect(back).toHaveAttribute('aria-busy', 'true');
+  await expect(back).toBeFocused();
+  await expect(page.getByRole('button', { name: 'I saved it, continue' })).toBeDisabled();
+  await page.keyboard.press('Enter');
+  await expect(dialog).toBeHidden();
+  expect(await calls(page, 'discard_account')).toHaveLength(1);
+  await finish(false);
+  await expect(page.getByRole('alert')).toHaveText('Couldn’t discard this account. Select Back to try again.');
+  await expect(back).toBeFocused();
+  await expect(back).toHaveAccessibleDescription(/Select Back to try again/);
+  expect(await sheet.textContent()).toBe(original);
+  await expect(saved).toBeVisible();
+
+  await back.press('Enter');
+  await expect(dialog.getByRole('button', { name: 'Stay here' })).toBeFocused();
+  expect(await calls(page, 'discard_account')).toHaveLength(1);
+  await confirm.click();
+  await expect(back).toHaveAttribute('aria-busy', 'true');
+  await expect(saved).toBeVisible();
+  await expect(sheet).toBeVisible();
+  await finish(true);
+  await expect(page.getByRole('heading', { name: 'Create your account' })).toBeFocused();
+  await expect(page.getByLabel('Master password', { exact: true })).toHaveValue('');
+  await expect(sheet).toHaveCount(0);
+  await expect(saved).toHaveCount(0);
+  expect(await calls(page, 'discard_account')).toHaveLength(2);
+});
+
 test('the lock screen drops the password-only notice and signs out linked accounts only', async ({ page }) => {
   await start(page, { protection: 'file', server: 'https://vault.example.org', email: 'mara@example.com' });
   await expect(page.getByRole('heading', { name: 'Unlock Obsidian' })).toBeVisible();
