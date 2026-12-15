@@ -63,9 +63,11 @@ Ask a maintainer before: major branding changes, finalizing the initial design d
 Track work in the [Obsidian project in Scala Suite Plane](https://plane.scala.gg/scala-suite/projects/25351663-7ae7-4460-b69b-afe6a7f23e84/issues/), project key `OBS`. Use one work item per issue. Link the original GitHub issue when continuing existing work. GitHub remains the host for source, pull requests, reviews, and CI.
 
 - When work starts, move the Plane item to In Progress and add the branch.
-- After each push, PR opening, verification run, or merge, update the same item with the current commit or PR, check results, and the next unresolved criterion. Keep blocked work visible and name the dependency or decision.
+- After each push, PR change, verification run, or merge, update the same item with the current commit or PR, check results, and the next unresolved criterion. Keep blocked work visible and name the dependency or decision.
 - Move an item to Done when its acceptance criteria are verified on `main` or the item is otherwise resolved. A push or partial merge is a progress update.
 - Reference the Plane identifier in commit bodies and PR descriptions. Preserve a legacy GitHub issue link where it gives useful history. Keep credentials and private fixture data out of tracker entries.
+- The [GitHub issue workflow](.github/workflows/plane.yml) reuses or creates the Plane item on issue open and reopen and posts one GitHub backlink. It uses the `github` external source and `ScalaStudios/Obsidian#N` external ID. Configure the dedicated `OBSIDIAN_PLANE_API_KEY` repository secret.
+- When migrating GitHub history, include open and closed issues and each comment. Preserve attribution, dates, and source links. Deduplicate issues by repository and issue number, and comments by repository, issue number, and comment permalink or ID.
 
 ## Builds
 
