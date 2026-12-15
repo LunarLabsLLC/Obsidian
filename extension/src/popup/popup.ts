@@ -1146,6 +1146,7 @@ function renderGenerator(): void {
     current = result.value;
     setSecret(output, current);
     meter.replaceChildren(strength(result.bits));
+    root.querySelector(".generator :focus-visible")?.scrollIntoView({ block: "nearest" });
   }
 
   const range = (text: string, key: "length" | "words", min: number, max: number) => {
@@ -1268,7 +1269,7 @@ function renderGenerator(): void {
                   type: "button",
                   class: "icon-btn icon-btn--sm",
                   "aria-label": "Generate another",
-                  "data-tip": "top",
+                  "data-tip": "top-end",
                   onclick: () => void roll(),
                 },
                 icon("action.regenerate", 14),
