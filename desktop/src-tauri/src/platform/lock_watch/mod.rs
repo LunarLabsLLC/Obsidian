@@ -12,7 +12,7 @@ mod windows;
 
 #[derive(Serialize, Clone, Copy, Debug, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
-#[cfg_attr(not(windows), allow(dead_code))]
+#[cfg_attr(not(any(windows, target_os = "linux")), allow(dead_code))]
 pub enum Registration {
     Unknown,
     Registered,
@@ -20,8 +20,8 @@ pub enum Registration {
     Unregistered,
 }
 
-#[cfg(any(windows, test))]
 impl Registration {
+    #[cfg(any(windows, test))]
     fn of<T, E>(result: &Result<T, E>) -> Self {
         if result.is_ok() {
             Self::Registered
@@ -30,6 +30,7 @@ impl Registration {
         }
     }
 
+    #[cfg(any(windows, target_os = "linux", test))]
     fn ended(self) -> Self {
         match self {
             Self::Registered | Self::Unregistered => Self::Unregistered,
