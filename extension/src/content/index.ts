@@ -458,8 +458,8 @@ function markCandidate(): void {
   candidate = { field: target, username: fieldsAround(target).username, watch };
 }
 
-function reoffer(): void {
-  if (!prompt) return;
+function reoffer(token: string): void {
+  if (!prompt || prompt.token !== token) return;
   lastSubmitted = "";
   capture(document.querySelectorAll("input"));
 }
@@ -626,7 +626,7 @@ function start(): void {
         if (token) showPrompt(token);
       });
     else if (message.kind === "prompt:close") closePrompt();
-    else if (message.kind === "prompt:reoffer") reoffer();
+    else if (message.kind === "prompt:reoffer") reoffer(message.token);
     else if (message.kind === "prompt:shown") reply(promptShown(message.token));
     else if (message.kind === "frame:height") resize(message.token, message.height);
     else if (message.kind === "probe")
