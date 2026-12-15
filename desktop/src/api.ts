@@ -20,6 +20,14 @@ export interface AppError {
   message?: string;
 }
 
+export interface SshApprovalSummary {
+  requestId: string;
+  keyName: string;
+  fingerprint: string;
+  requesterLabel: string;
+  deadlineMs: number;
+}
+
 export interface Status {
   exists: boolean;
   unlocked: boolean;
@@ -349,6 +357,11 @@ export const api = {
   importApply: (vault: string) => invoke<number>('import_apply', { vault }),
   exportVault: (password: string) => invoke<number | null>('export_vault', { password }),
   setAutoLock: (minutes: number) => invoke<void>('set_auto_lock', { minutes }),
+  onSshApproval: (handler: (request: SshApprovalSummary) => void) =>
+    listen<SshApprovalSummary>('ssh-approval-requested', event => handler(event.payload)),
+  approveSsh: (requestId: string, password: string, secretKey: string | null) =>
+    invoke<void>('ssh_agent_approve', { requestId, password, secretKey }),
+  denySsh: (requestId: string) => invoke<void>('ssh_agent_deny', { requestId }),
   onLocked: (handler: () => void) => listen('locked', handler),
   onWindowBlur: (handler: () => void) => listen('tauri://blur', handler, { target: { kind: 'Window', label: 'main' } })
 };

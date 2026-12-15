@@ -37,8 +37,36 @@ body {
 .kit-print {
   display: none;
 }
+.ssh-request,
 .setup-qr__account {
   overflow-wrap: anywhere;
+}
+.dialog:has(.ssh-request) {
+  width: min(480px, calc(100vw - 32px));
+}
+@supports (color: light-dark(white, black)) {
+  :is([data-theme="snow"], [data-theme="obsidian"]) .dialog:has(.ssh-request) {
+    --color-bg-overlay: light-dark(#fff, #403652);
+    --color-bg-inset: light-dark(#f6f5f8, #211b30);
+    --color-bg-selected: light-dark(#f1e9ff, #49336e);
+    --color-text-primary: light-dark(#17151d, #faf9fc);
+    --color-text-secondary: light-dark(#63606e, #c1bbd1);
+    --color-text-link: light-dark(#5520a6, #d2b9ff);
+    --color-text-disabled: var(--color-text-secondary);
+    --color-border-default: light-dark(#e9e7ed, #463d59);
+    --color-border-focus: light-dark(#6a30c4, #b38bff);
+    --color-accent-default: light-dark(#5b24b0, #7340cb);
+    --color-accent-hover: light-dark(#4f1d9d, #6330b5);
+    --color-accent-pressed: light-dark(#34106c, #5426a0);
+    --color-text-on-accent: #fff;
+  }
+}
+.dialog__foot:has(.ssh-expiry) {
+  flex-wrap: wrap;
+}
+.ssh-expiry {
+  align-self: center;
+  margin-inline-end: auto;
 }
 .setup-qr {
   display: block;

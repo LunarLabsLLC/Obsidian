@@ -548,3 +548,99 @@ test('locking discards a late maintenance reply even after unlocking again', asy
   await page.waitForTimeout(1000);
   await expect(page.getByText(/Server maintenance|Late operator text/)).toHaveCount(0);
 });
+
+const fingerprint = 'SHA256:qdYmc5m8pgaK0Z4c3UKa0J3GxnP+fmybOhif7In1F3A';
+
+async function requestSignature(
+  page: Page,
+  requestId: string,
+  deadlineMs = 60_000,
+  requesterLabel = 'Unknown requester'
+) {
+  await expect(page.getByText('Your vault is empty.')).toBeVisible();
+  await page.evaluate(
+    summary => {
+      const backend = window as unknown as { __fakeEmit: (event: string, payload: unknown) => void };
+      backend.__fakeEmit('ssh-approval-requested', summary);
+    },
+    { requestId, deadlineMs, keyName: `Work key ${requestId}`, fingerprint, requesterLabel }
+  );
+  return page.getByRole('dialog', { name: 'Sign with this SSH key?' });
+}
+
+test('SSH signing defaults to Deny and dismissals deny only the displayed request', async ({ page }) => {
+  await start(page, { unlocked: true });
+  for (const action of ['Enter', 'Escape', 'Close']) {
+    const dialog = await requestSignature(page, action);
+    await expect(dialog.getByRole('button', { name: 'Deny' })).toBeFocused();
+    await expect(dialog.getByText('Unknown requester')).toBeVisible();
+    await expect(dialog.getByText(fingerprint)).toBeVisible();
+    await expect(dialog.getByRole('button', { name: 'Approve once' })).toBeDisabled();
+    if (action === 'Close') await dialog.getByRole('button', { name: 'Close' }).click();
+    else await page.keyboard.press(action);
+    await expect(dialog).toHaveCount(0);
+  }
+  expect((await calls(page, 'ssh_agent_deny')).map(call => call.args)).toEqual([
+    { requestId: 'Enter' },
+    { requestId: 'Escape' },
+    { requestId: 'Close' }
+  ]);
+  expect(await calls(page, 'ssh_agent_approve')).toEqual([]);
+});
+
+test('SSH approvals isolate concurrent keys, passwords and failures', async ({ page }) => {
+  await start(page, { unlocked: true });
+  const dialog = await requestSignature(page, 'one', 60_000, 'Terminal');
+  await expect(dialog.getByText('Terminal')).toBeVisible();
+  const password = dialog.getByLabel('Master password', { exact: true });
+  await password.fill(MASTER_PASSWORD);
+  await password.press('Enter');
+  await requestSignature(page, 'two');
+  await expect(dialog.getByText('Work key one')).toBeVisible();
+  const approve = dialog.getByRole('button', { name: 'Approve once' });
+  await approve.click();
+  await expect(dialog.getByText('Work key two')).toBeVisible();
+  await expect(password).toHaveValue('');
+  await expect(dialog.getByRole('button', { name: 'Deny' })).toBeFocused();
+  await password.fill('incorrect');
+  await approve.click();
+  await expect(dialog).toHaveCount(0);
+  await expect(page.getByRole('alert')).toContainText('Start a new SSH signing request');
+  expect((await calls(page, 'ssh_agent_approve')).map(call => call.args)).toEqual([
+    { requestId: 'one', password: MASTER_PASSWORD, secretKey: null },
+    { requestId: 'two', password: 'incorrect', secretKey: null }
+  ]);
+  expect(await calls(page, 'ssh_agent_deny')).toEqual([]);
+  expect(await calls(page, 'unlock')).toEqual([]);
+});
+
+test('SSH signing asks for an unstored Secret Key before consuming the request', async ({ page }) => {
+  await start(page, { unlocked: true, protection: 'none', needsSecretKey: true });
+  const dialog = await requestSignature(page, 'account');
+  await dialog.getByLabel('Master password', { exact: true }).fill(MASTER_PASSWORD);
+  const approve = dialog.getByRole('button', { name: 'Approve once' });
+  await expect(approve).toBeDisabled();
+  await dialog.getByLabel('Secret Key', { exact: true }).fill(SECRET_KEY);
+  await approve.click();
+  await expect(dialog).toHaveCount(0);
+  expect((await calls(page, 'ssh_agent_approve')).map(call => call.args)).toEqual([
+    { requestId: 'account', password: MASTER_PASSWORD, secretKey: `S1-${SECRET_KEY}` }
+  ]);
+});
+
+test('SSH timeout drops queued requests at their original deadlines and lock clears the prompt', async ({ page }) => {
+  await page.clock.install();
+  await start(page, { unlocked: true });
+  const dialog = await requestSignature(page, 'first', 10_000);
+  await dialog.getByLabel('Master password', { exact: true }).fill(MASTER_PASSWORD);
+  await requestSignature(page, 'queued', 5000);
+  await page.clock.fastForward(11_000);
+  await expect(dialog).toHaveCount(0);
+  expect(await calls(page, 'ssh_agent_deny')).toEqual([]);
+  await requestSignature(page, 'lock');
+  await expect(dialog.getByText('Work key lock')).toBeVisible();
+  await page.keyboard.press('Control+Shift+l');
+  await expect(page.getByRole('heading', { name: 'Unlock Obsidian' })).toBeVisible();
+  await expect(dialog).toHaveCount(0);
+  expect(await calls(page, 'ssh_agent_approve')).toEqual([]);
+});
