@@ -238,8 +238,9 @@ pub fn approve(
 }
 
 pub fn deny(session: &Session, request_id: &str) -> AppResult<()> {
+    let result = session.deny_ssh_request(request_id).map_err(approval_error);
     hold(&session.ssh_agent.waiters).remove(request_id);
-    session.deny_ssh_request(request_id).map_err(approval_error)
+    result
 }
 
 fn approval_error(error: SshApprovalError) -> AppError {
@@ -763,6 +764,104 @@ mod tests {
             "ssh-keygen -Y verify failed: {}",
             String::from_utf8_lossy(&verified.stderr)
         );
+        fixture.session().lock();
+        assert!(!socket.exists());
+    }
+
+    #[test]
+    fn git_tags_are_signed_only_after_desktop_approval() {
+        let fixture = Fixture::new("ssh-agent-git-tag");
+        let socket = fixture.enable(Duration::from_secs(30));
+        let dir = TempDir::new().unwrap();
+        let repo = dir.path().join("repo");
+        let home = dir.path().join("home");
+        fs::create_dir(&repo).unwrap();
+        fs::create_dir(&home).unwrap();
+        let allowed = dir.path().join("allowed_signers");
+        let public = fixture.key.canonical_public_openssh().unwrap();
+        fs::write(&allowed, format!("test@obsidian.invalid {public}\n")).unwrap();
+        let signing_key = format!("key::{public}");
+
+        let git = {
+            let (repo, home, socket) = (repo.clone(), home.clone(), socket.clone());
+            move |args: &[&str]| {
+                Command::new("git")
+                    .current_dir(&repo)
+                    .args(args)
+                    .env("HOME", &home)
+                    .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                    .env("GIT_CONFIG_SYSTEM", "/dev/null")
+                    .env("GIT_CONFIG_NOSYSTEM", "1")
+                    .env("SSH_AUTH_SOCK", &socket)
+                    .output()
+                    .expect("git must be installed")
+            }
+        };
+        for args in [
+            vec!["init", "-q", "-b", "main"],
+            vec!["config", "user.name", "Test User"],
+            vec!["config", "user.email", "test@obsidian.invalid"],
+            vec!["config", "gpg.format", "ssh"],
+            vec!["config", "user.signingkey", signing_key.as_str()],
+            vec![
+                "config",
+                "gpg.ssh.allowedSignersFile",
+                allowed.to_str().unwrap(),
+            ],
+            vec!["commit", "--no-gpg-sign", "--allow-empty", "-m", "init"],
+        ] {
+            let output = git(&args);
+            assert!(
+                output.status.success(),
+                "git {args:?} failed: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
+
+        let tagger = {
+            let git = git.clone();
+            std::thread::spawn(move || git(&["tag", "-s", "v0.1.0", "-m", "approved"]))
+        };
+        let summary = fixture
+            .announced
+            .recv_timeout(Duration::from_secs(10))
+            .unwrap();
+        assert_eq!(summary.key_name, "Work SSH Key");
+        approve(fixture.session(), &summary.request_id, PASSWORD, None).unwrap();
+        let tagged = tagger.join().unwrap();
+        assert!(
+            tagged.status.success(),
+            "git tag -s failed: {}",
+            String::from_utf8_lossy(&tagged.stderr)
+        );
+        let verified = git(&["tag", "-v", "v0.1.0"]);
+        assert!(
+            verified.status.success(),
+            "git tag -v failed: {}",
+            String::from_utf8_lossy(&verified.stderr)
+        );
+
+        let tagger = {
+            let git = git.clone();
+            std::thread::spawn(move || git(&["tag", "-s", "v0.2.0", "-m", "denied"]))
+        };
+        let summary = fixture
+            .announced
+            .recv_timeout(Duration::from_secs(10))
+            .unwrap();
+        deny(fixture.session(), &summary.request_id).unwrap();
+        let denied = tagger.join().unwrap();
+        assert!(!git(&["tag", "-v", "v0.2.0"]).status.success());
+        let object = git(&["cat-file", "-p", "refs/tags/v0.2.0"]).stdout;
+        assert!(!String::from_utf8_lossy(&object).contains("SSH SIGNATURE"));
+        if !denied.status.success() {
+            assert!(
+                !git(&["show-ref", "--verify", "--quiet", "refs/tags/v0.2.0"])
+                    .status
+                    .success()
+            );
+        }
+        assert_eq!(fixture.session().pending_ssh_approval_count(), 0);
         fixture.session().lock();
         assert!(!socket.exists());
     }

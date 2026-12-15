@@ -254,8 +254,8 @@ export function installFakeBackend(options: FakeOptions) {
     }
     return groups;
   };
-  const emit = (event: string) => {
-    for (const id of listeners.get(event) ?? []) callbacks.get(id)?.({ event, id, payload: null });
+  const emit = (event: string, payload: unknown = null) => {
+    for (const id of listeners.get(event) ?? []) callbacks.get(id)?.({ event, id, payload });
   };
 
   const commands: Record<string, (args: Record<string, unknown>) => unknown> = {
@@ -398,6 +398,13 @@ export function installFakeBackend(options: FakeOptions) {
       return null;
     },
     touch: () => null,
+    ssh_agent_deny: () => null,
+    ssh_agent_approve: args => {
+      if (!unlocked) return fail('locked');
+      if (args.password !== masterPassword) return fail('wrong-password');
+      if (options.needsSecretKey && args.secretKey !== `S1-${key}`) return fail('needs-secret-key');
+      return null;
+    },
     snapshot: () =>
       unlocked
         ? {
@@ -704,6 +711,7 @@ export function installFakeBackend(options: FakeOptions) {
     __TAURI_INTERNALS__: internals,
     __TAURI_EVENT_PLUGIN_INTERNALS__: { unregisterListener: () => undefined },
     __fakeCalls: calls,
+    __fakeEmit: emit,
     print: () => calls.push({ cmd: 'window.print', args: {} })
   });
 }

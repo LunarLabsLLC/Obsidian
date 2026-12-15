@@ -45,6 +45,7 @@ import { initials, matches, recency, TYPES, typeOf, userLabel } from './model';
 import { Row } from './Row';
 import { Settings, type SettingsTab } from './Settings';
 import { SetupQr } from './SetupQr';
+import { SshApprovals } from './SshApprovals';
 import { TypePicker } from './TypePicker';
 import { VaultForm } from './VaultForm';
 import { VaultTile } from './VaultTile';
@@ -1186,6 +1187,7 @@ export function Vault({
       data-stack={view.kind === 'form' || showItem ? 'detail' : 'list'}
       onKeyDown={rootKeys}
     >
+      <SshApprovals status={status} onFailure={setFailure} />
       {qr && qrItem && (
         <SetupQr
           handle={qrItem.handle}
