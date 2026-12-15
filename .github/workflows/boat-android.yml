@@ -39,6 +39,7 @@ jobs:
           api-level: 36
           target: default
           arch: x86_64
+          profile: pixel_6
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -no-snapshot
           script: |
             adb shell settings put system screen_off_timeout 1800000
