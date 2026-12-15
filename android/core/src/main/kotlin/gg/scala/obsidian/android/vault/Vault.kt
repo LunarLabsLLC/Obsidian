@@ -5,6 +5,8 @@ import gg.scala.obsidian.ffi.ItemView
 import gg.scala.obsidian.ffi.LoginInput
 import gg.scala.obsidian.ffi.PasswordStrength
 import gg.scala.obsidian.ffi.ProtectionLevel
+import gg.scala.obsidian.ffi.SecurityCheck
+import gg.scala.obsidian.ffi.SecurityReportView
 
 /**
  * @author Luna
@@ -54,6 +56,12 @@ interface Vault {
     fun items(query: String?): List<ItemSummary>
 
     fun item(vaultId: String, itemId: String): ItemView
+
+    fun securityReport(): SecurityReportView
+
+    fun dismissFinding(vaultId: String, itemId: String, check: SecurityCheck)
+
+    fun showFinding(vaultId: String, itemId: String, check: SecurityCheck)
 
     fun reveal(vaultId: String, itemId: String, field: String): ByteArray
 

@@ -10,6 +10,9 @@ import gg.scala.obsidian.ffi.ItemSummary
 import gg.scala.obsidian.ffi.LoginInput
 import gg.scala.obsidian.ffi.ObsidianException
 import gg.scala.obsidian.ffi.PasswordStrength
+import gg.scala.obsidian.ffi.SecurityCheck
+import gg.scala.obsidian.ffi.SecurityEntryView
+import gg.scala.obsidian.ffi.SecurityFindingView
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -453,11 +456,69 @@ class VaultViewModel(
         update { it.copy(query = query, items = items) }
     }
 
-    fun open(item: ItemSummary) = work {
+    fun openSecurity() {
+        val current = state.value
+        if (current.route != Route.LIST || current.busy || current.draft != null) return
         concealReveal()
-        val view = session.item(item.vaultId, item.itemId)
+        state.update { it.copy(securityOpen = true, detail = null, copied = null, notice = null) }
+        work { refreshReport() }
+    }
+
+    fun closeSecurity() {
+        if (!state.value.securityOpen || state.value.draft != null) return
+        closeDetail()
+        state.update { it.copy(securityOpen = false, report = null, error = null) }
+    }
+
+    private fun Work.refreshReport() {
+        val report = try {
+            session.securityReport()
+        } catch (failure: ObsidianException) {
+            update { if (it.securityOpen) it.copy(report = null, detail = null) else it }
+            throw failure
+        }
+        val entries = report.entries.mapNotNull { entry ->
+            val local = entry.findings.filter { it.check == SecurityCheck.REUSED || it.check == SecurityCheck.WEAK }
+            if (local.isEmpty()) null else entry.copy(findings = local)
+        }.sortedWith(compareBy({ priority(it) }, { it.title }))
+        update { if (it.securityOpen) it.copy(report = report.copy(entries = entries)) else it }
+    }
+
+    private fun priority(entry: SecurityEntryView): Int {
+        val active = entry.findings.filterNot { it.dismissed }
+        if (active.any { it.check == SecurityCheck.REUSED }) return -1 - entry.sharesPasswordWith.size
+        return active.firstOrNull()?.score?.toInt()?.coerceAtLeast(1) ?: Int.MAX_VALUE
+    }
+
+    fun toggleFinding(finding: SecurityFindingView) {
+        val current = state.value
+        val entry = current.securityEntry ?: return
+        if (current.busy || current.route != Route.LIST || !entry.editable) return
+        if (entry.findings.none { it === finding }) return
+        concealReveal()
+        work {
+            if (finding.dismissed) {
+                session.showFinding(entry.vaultId, entry.itemId, finding.check)
+            } else {
+                session.dismissFinding(entry.vaultId, entry.itemId, finding.check)
+            }
+            refreshReport()
+        }
+    }
+
+    fun openFinding(entry: SecurityEntryView) {
+        val current = state.value
+        if (current.route != Route.LIST || current.busy || current.report?.entries?.any { it === entry } != true) return
+        open(entry.vaultId, entry.itemId, security = true)
+    }
+
+    fun open(item: ItemSummary) = open(item.vaultId, item.itemId, security = false)
+
+    private fun open(vaultId: String, itemId: String, security: Boolean) = work {
+        concealReveal()
+        val view = session.item(vaultId, itemId)
         update {
-            if (it.route != Route.LIST) return@update it
+            if (it.route != Route.LIST || it.securityOpen != security) return@update it
             it.copy(
                 detail = view,
                 revealedField = null,
@@ -481,7 +542,9 @@ class VaultViewModel(
     }
 
     fun editDetail() {
-        val view = state.value.detail ?: return
+        val current = state.value
+        val view = current.detail ?: return
+        if (!current.canEditDetail || (current.securityOpen && current.busy)) return
         concealReveal()
         val field = { name: String -> view.fields.firstOrNull { it.name == name }?.value.orEmpty() }
         state.update {
@@ -531,7 +594,7 @@ class VaultViewModel(
             return
         }
         work(savingDraft = true) {
-            val vaultId = session.personalVault()
+            val vaultId = current.securityEntry?.vaultId ?: session.personalVault()
             val typed = draft.password.takeIf(String::isNotEmpty)?.toByteArray()
             val saved = try {
                 session.saveLogin(
@@ -548,7 +611,7 @@ class VaultViewModel(
             } finally {
                 typed?.fill(0)
             }
-            val view = session.item(vaultId, saved)
+            val view = if (current.securityOpen) null else session.item(vaultId, saved)
             val query = state.value.query
             val items = session.items(query)
             update {
@@ -557,6 +620,7 @@ class VaultViewModel(
                     draft = null,
                     draftDirty = false,
                     detail = view,
+                    report = null,
                     revealedField = null,
                     revealedValue = null,
                     revealStartedAtNanos = null,
@@ -565,6 +629,7 @@ class VaultViewModel(
                     items = if (it.query == query) items else it.items,
                 )
             }
+            if (current.securityOpen) refreshReport()
         }
     }
 

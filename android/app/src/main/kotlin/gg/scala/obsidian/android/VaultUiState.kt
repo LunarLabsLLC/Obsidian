@@ -4,6 +4,8 @@ import gg.scala.obsidian.ffi.ItemSummary
 import gg.scala.obsidian.ffi.ItemView
 import gg.scala.obsidian.ffi.PasswordStrength
 import gg.scala.obsidian.ffi.ProtectionLevel
+import gg.scala.obsidian.ffi.SecurityEntryView
+import gg.scala.obsidian.ffi.SecurityReportView
 
 enum class Field {
     PASSWORD,
@@ -69,6 +71,8 @@ data class VaultUiState(
     val protection: ProtectionLevel? = null,
     val query: String = "",
     val items: List<ItemSummary> = emptyList(),
+    val securityOpen: Boolean = false,
+    val report: SecurityReportView? = null,
     val detail: ItemView? = null,
     val revealedField: String? = null,
     val revealedValue: String? = null,
@@ -79,4 +83,12 @@ data class VaultUiState(
     val draft: LoginDraft? = null,
     val draftDirty: Boolean = false,
     val draftSaving: Boolean = false,
-)
+) {
+    val canEditDetail: Boolean
+        get() = !securityOpen || (securityEntry?.editable == true && detail?.summary?.kind == "login")
+
+    val securityEntry: SecurityEntryView?
+        get() = detail?.summary?.let { item ->
+            report?.entries?.firstOrNull { it.vaultId == item.vaultId && it.itemId == item.itemId }
+        }
+}

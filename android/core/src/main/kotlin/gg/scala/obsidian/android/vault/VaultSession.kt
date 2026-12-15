@@ -12,6 +12,8 @@ import gg.scala.obsidian.ffi.ObsidianStore
 import gg.scala.obsidian.ffi.PasswordProfile
 import gg.scala.obsidian.ffi.PasswordStrength
 import gg.scala.obsidian.ffi.ProtectionLevel
+import gg.scala.obsidian.ffi.SecurityCheck
+import gg.scala.obsidian.ffi.SecurityReportView
 import gg.scala.obsidian.ffi.generatePassword
 import gg.scala.obsidian.ffi.passwordStrength
 import java.io.File
@@ -108,6 +110,14 @@ class VaultSession(
     override fun items(query: String?): List<ItemSummary> = store.items(query?.takeIf(String::isNotBlank))
 
     override fun item(vaultId: String, itemId: String): ItemView = store.item(vaultId, itemId)
+
+    override fun securityReport(): SecurityReportView = store.securityReport()
+
+    override fun dismissFinding(vaultId: String, itemId: String, check: SecurityCheck) =
+        store.dismissFinding(vaultId, itemId, check)
+
+    override fun showFinding(vaultId: String, itemId: String, check: SecurityCheck) =
+        store.showFinding(vaultId, itemId, check)
 
     override fun reveal(vaultId: String, itemId: String, field: String): ByteArray =
         store.revealField(vaultId, itemId, field)
