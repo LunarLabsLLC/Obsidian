@@ -1,5 +1,6 @@
 package gg.scala.obsidian.android.ui
 
+import gg.scala.obsidian.ffi.BreachPlanView
 import gg.scala.obsidian.ffi.SecurityEntryView
 import gg.scala.obsidian.ffi.SecurityFindingView
 
@@ -7,6 +8,8 @@ fun inertActions(
     closeDetail: () -> Unit = {},
     openSecurity: () -> Unit = {},
     closeSecurity: () -> Unit = {},
+    checkBreaches: (BreachPlanView) -> Unit = {},
+    turnOffBreaches: (BreachPlanView) -> Unit = {},
     openFinding: (SecurityEntryView) -> Unit = {},
     toggleFinding: (SecurityFindingView) -> Unit = {},
     saveDraft: () -> Unit = {},
@@ -36,6 +39,8 @@ fun inertActions(
     open = {},
     openSecurity = openSecurity,
     closeSecurity = closeSecurity,
+    checkBreaches = checkBreaches,
+    turnOffBreaches = turnOffBreaches,
     openFinding = openFinding,
     toggleFinding = toggleFinding,
     closeDetail = closeDetail,

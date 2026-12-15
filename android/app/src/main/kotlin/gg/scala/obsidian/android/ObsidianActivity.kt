@@ -128,6 +128,8 @@ class ObsidianActivity : FragmentActivity() {
         open = model::open,
         openSecurity = model::openSecurity,
         closeSecurity = model::closeSecurity,
+        checkBreaches = model::checkBreaches,
+        turnOffBreaches = model::turnOffBreaches,
         openFinding = model::openFinding,
         toggleFinding = model::toggleFinding,
         closeDetail = model::closeDetail,

@@ -1,12 +1,14 @@
 package gg.scala.obsidian.android.vault
 
+import gg.scala.obsidian.ffi.BreachPlanView
+import gg.scala.obsidian.ffi.BreachRunView
 import gg.scala.obsidian.ffi.ItemSummary
 import gg.scala.obsidian.ffi.ItemView
 import gg.scala.obsidian.ffi.LoginInput
 import gg.scala.obsidian.ffi.PasswordStrength
 import gg.scala.obsidian.ffi.ProtectionLevel
 import gg.scala.obsidian.ffi.SecurityCheck
-import gg.scala.obsidian.ffi.SecurityReportView
+import gg.scala.obsidian.ffi.SecurityReportWithBreachView
 
 /**
  * @author Luna
@@ -57,7 +59,13 @@ interface Vault {
 
     fun item(vaultId: String, itemId: String): ItemView
 
-    fun securityReport(): SecurityReportView
+    fun securityReportWithBreachCoverage(): SecurityReportWithBreachView
+
+    fun breachPlan(): BreachPlanView
+
+    fun setBreachConsent(plan: BreachPlanView, allow: Boolean): BreachPlanView
+
+    fun runBreachCheck(plan: BreachPlanView): BreachRunView
 
     fun dismissFinding(vaultId: String, itemId: String, check: SecurityCheck)
 
