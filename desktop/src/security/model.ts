@@ -84,6 +84,15 @@ export function severity(check: SecurityCheck): StatusKind {
   return check === 'breached' ? 'danger' : 'warning';
 }
 
+export function findingSummary(findings: Finding[]) {
+  const reasons = findings.map(finding => {
+    if (finding.check === 'breached') return 'is in a breach list';
+    if (finding.check === 'reused') return 'is used in more than one item';
+    return isFair(finding) ? 'could be guessed with enough tries' : 'is easy to guess';
+  });
+  return `This password ${new Intl.ListFormat('en-GB').format(reasons)}.`;
+}
+
 export function sentence(finding: Finding, titleOf: (handle: number) => string | undefined) {
   if (finding.check === 'breached') return 'The password is known. Change this one first.';
   if (finding.check === 'weak') {

@@ -37,6 +37,7 @@ body {
 .kit-print {
   display: none;
 }
+.detail__col > .banner,
 .ssh-request,
 .setup-qr__account {
   overflow-wrap: anywhere;
@@ -251,7 +252,7 @@ body {
   margin: var(--space-8) var(--space-16) 0;
 }
 
-.vault[data-layout="narrow"] .detail__titles {
+.vault[data-layout="narrow"] .detail__titles:has(+ .cluster > :nth-child(2)) {
   flex-basis: calc(100% - 56px);
 }
 
