@@ -27,7 +27,7 @@ export const CATEGORIES: { id: Category; label: string; icon: string; why?: stri
     id: 'hidden',
     label: 'Dismissed',
     icon: 'action.mute',
-    why: 'Findings you chose not to see. A dismissed password finding comes back when that password changes, and you can bring any of them back here.'
+    why: 'Findings you chose not to see. A dismissed password finding comes back when that password changes.'
   }
 ];
 
@@ -42,6 +42,7 @@ export interface Subject {
 
 export interface Finding {
   subject: Subject;
+  editable: boolean;
   check: SecurityCheck;
   score: number | null;
   dismissed: boolean;
@@ -69,10 +70,14 @@ export function subjects(items: ItemSummary[], vaults: VaultView[]) {
   );
 }
 
+export function isFair(finding: Finding) {
+  return finding.check === 'weak' && (finding.score ?? 0) > 1;
+}
+
 export function label(finding: Finding) {
   if (finding.check === 'breached') return 'In a breach list';
   if (finding.check === 'reused') return 'Reused';
-  return (finding.score ?? 0) <= 1 ? 'Weak' : 'Fair';
+  return isFair(finding) ? 'Fair' : 'Weak';
 }
 
 export function severity(check: SecurityCheck): StatusKind {
@@ -82,7 +87,7 @@ export function severity(check: SecurityCheck): StatusKind {
 export function sentence(finding: Finding, titleOf: (handle: number) => string | undefined) {
   if (finding.check === 'breached') return 'The password is known. Change this one first.';
   if (finding.check === 'weak') {
-    return (finding.score ?? 0) <= 1 ? 'Easy to guess.' : 'Could be guessed with enough tries.';
+    return isFair(finding) ? 'Could be guessed with enough tries.' : 'Easy to guess.';
   }
   const names = finding.peers.map(titleOf).filter((name): name is string => Boolean(name));
   if (!names.length) return 'The same password is used in another item.';
@@ -140,19 +145,20 @@ export function reuseGroups(findings: Finding[], dismissed: Finding[]) {
 export function findingsOf(
   entries: SecurityEntry[],
   found: Map<number, Subject>,
-  breached: number[]
+  breached: number[],
+  editable: boolean
 ): { active: Finding[]; dismissed: Finding[] } {
   const active: Finding[] = [];
   const dismissed: Finding[] = [];
   const add = (finding: Finding) => (finding.dismissed ? dismissed : active).push(finding);
-  const seen = new Set<number>();
+  const byHandle = new Map(entries.map(entry => [entry.handle, entry]));
   for (const entry of entries) {
     const subject = found.get(entry.handle);
     if (!subject) continue;
     for (const finding of entry.findings) {
-      if (finding.check === 'breached') seen.add(entry.handle);
       add({
         subject,
+        editable: editable && entry.editable,
         check: finding.check,
         score: finding.score,
         dismissed: finding.dismissed,
@@ -162,8 +168,16 @@ export function findingsOf(
   }
   for (const handle of breached) {
     const subject = found.get(handle);
-    if (!subject || seen.has(handle)) continue;
-    add({ subject, check: 'breached', score: null, dismissed: false, peers: [] });
+    const entry = byHandle.get(handle);
+    if (!subject || entry?.findings.some(finding => finding.check === 'breached')) continue;
+    add({
+      subject,
+      editable: editable && (!entry || entry.editable),
+      check: 'breached',
+      score: null,
+      dismissed: false,
+      peers: []
+    });
   }
   return { active, dismissed };
 }

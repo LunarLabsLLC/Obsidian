@@ -55,6 +55,7 @@ pub struct EntryView {
 #[serde(rename_all = "camelCase")]
 pub struct SecurityReport {
     pub checked: usize,
+    pub editable: bool,
     pub entries: Vec<EntryView>,
     pub breached: Vec<u32>,
     pub unchecked: usize,
@@ -293,6 +294,7 @@ impl Session {
                 .collect();
             Ok(SecurityReport {
                 checked: report.checked,
+                editable: !open.store.is_read_only(),
                 entries,
                 breached,
                 unchecked,
@@ -1143,6 +1145,7 @@ mod tests {
         let next = range_server(vec![GOOD_RANGE]);
         assert!(approved_check(session, first).finished);
         let report = session.security_report().unwrap();
+        assert!(report.editable);
         assert_eq!(report.breached, [handle]);
         assert_eq!(report.unchecked, 0);
         session

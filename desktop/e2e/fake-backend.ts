@@ -27,6 +27,7 @@ export interface FakeOptions {
   breachPolicyUnreadable?: boolean;
   breachLeadsHere?: boolean;
   slowPlan?: number;
+  readOnlyAfterDismiss?: boolean;
   syncResults?: ({ maintenance: string | null; delay?: number } | 'sync-unavailable' | 'unreachable' | 'synced')[];
   share?: { attachments?: boolean; delay?: boolean };
   slowQr?: number;
@@ -212,6 +213,7 @@ export function installFakeBackend(options: FakeOptions) {
   };
 
   const report = async () => {
+    const editable = !options.readOnlyAfterDismiss || dismissals.size === 0;
     const live = await breachedNow();
     const groups = await prefixes();
     for (const prefix of [...answeredPrefixes]) if (!groups.has(prefix)) answeredPrefixes.delete(prefix);
@@ -233,12 +235,12 @@ export function installFakeBackend(options: FakeOptions) {
         title: item.title,
         sub: summary(item).sub,
         host: host(item),
-        editable: true,
+        editable,
         findings,
         sharesPasswordWith: reusedWith(item)
       });
     }
-    return { checked: audited().length, entries, breached: [...live], unchecked, lastBreach };
+    return { checked: audited().length, editable, entries, breached: [...live], unchecked, lastBreach };
   };
   const prefixes = async () => {
     const groups = new Map<string, { handle: number; suffix: string }[]>();
@@ -453,7 +455,7 @@ export function installFakeBackend(options: FakeOptions) {
           concealed: concealed.has(field.kind),
           value: concealed.has(field.kind) ? null : field.value,
           section: null,
-          strength: field.name === 'password' ? 4 : null
+          strength: field.name === 'password' ? (weakScore(item) ?? 4) : null
         }))
       };
     },
