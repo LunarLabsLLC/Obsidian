@@ -41,7 +41,7 @@ import { canShare, shareSheet } from '../share/ShareSheet';
 import { connectServer } from './ConnectServer';
 import { DetailView, showHistory } from './Detail';
 import { type FormMode, ItemForm } from './ItemForm';
-import { initials, matches, recency, TYPES, typeOf, userLabel } from './model';
+import { initials, matches, onWindows, recency, TYPES, typeOf, userLabel } from './model';
 import { Row } from './Row';
 import { Settings, type SettingsTab } from './Settings';
 import { SetupQr } from './SetupQr';
@@ -826,6 +826,7 @@ export function Vault({
     guard(() => {
       setPage({ kind: 'settings', tab });
       setView({ kind: 'item' });
+      if (tab === 'security' && onWindows()) onStatus();
     });
 
   const showSecurity = () =>
@@ -1695,7 +1696,7 @@ export function Vault({
               status={status}
               syncLabel={syncLabel}
               maintenance={sync === 'maintenance'}
-              onTab={tab => setPage({ kind: 'settings', tab })}
+              onTab={showSettings}
               onAutoLock={async minutes => {
                 try {
                   await api.setAutoLock(minutes);

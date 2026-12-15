@@ -9,6 +9,7 @@ use zeroize::Zeroizing;
 use super::{Keeping, Kit, Live, Open, SecretKeyProtection, Session, hex};
 use crate::error::{AppError, AppResult};
 use crate::platform::files;
+use crate::platform::lock_watch::{self, Watchers};
 
 #[cfg(test)]
 struct NeverSeals;
@@ -76,6 +77,7 @@ pub struct Status {
     pub server: Option<String>,
     pub protection: &'static str,
     pub auto_lock_minutes: u32,
+    pub lock_watch: Watchers,
 }
 
 #[derive(Serialize)]
@@ -127,6 +129,7 @@ impl Session {
             server: profile.server,
             protection: self.protection_label(),
             auto_lock_minutes: super::settings::load(&self.dir).auto_lock_minutes,
+            lock_watch: lock_watch::watchers(),
         }
     }
 
