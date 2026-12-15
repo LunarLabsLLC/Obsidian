@@ -14,6 +14,9 @@ if [ "$area" != always ]; then
   decision=$("$here/changed.sh" "$area")
   if [ "$decision" != run ]; then
     echo "no $area changes, skipped"
+    for output in ${CONTAINER_OUTPUTS:-}; do
+      : >"${SHIPYARD_WORKSPACE:?}/$output"
+    done
     exit 0
   fi
 fi
