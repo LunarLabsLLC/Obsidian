@@ -1,0 +1,33 @@
+{
+  "id": "gg.scala.obsidian",
+  "runtime": "org.gnome.Platform",
+  "runtime-version": "51",
+  "sdk": "org.gnome.Sdk",
+  "command": "obsidian-desktop",
+  "build-options": {
+    "no-debuginfo": true
+  },
+  "finish-args": [
+    "--socket=wayland",
+    "--socket=fallback-x11",
+    "--share=ipc",
+    "--device=dri",
+    "--talk-name=org.kde.StatusNotifierWatcher",
+    "--filesystem=xdg-run/tray-icon:create"
+  ],
+  "modules": [
+    {
+      "name": "obsidian-desktop",
+      "buildsystem": "simple",
+      "build-commands": [
+        "cp -a bin lib share /app/"
+      ],
+      "sources": [
+        {
+          "type": "dir",
+          "path": "payload"
+        }
+      ]
+    }
+  ]
+}
