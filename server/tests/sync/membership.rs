@@ -343,6 +343,42 @@ fn the_relay_refuses_what_clients_refuse() {
 }
 
 #[test]
+fn after_a_rotation_the_relay_takes_the_new_keys_and_refuses_the_replaced_ones() {
+    both(|h| {
+        let mut session = h.session();
+        let mut alice = Member::new(h, &mut session);
+        let bob = Member::new(h, &mut session);
+        let vault = VaultId([0x6e; 16]);
+
+        let (_, genesis) = MembershipLog::genesis(vault, 1, alice.signer()).unwrap();
+        assert_eq!(append(&mut session, &alice, vault, &[&genesis]).status, 201);
+        let next = (1, genesis.hash());
+        let replaced =
+            MembershipEntry::forge(vault, next, add(&bob, Role::View), alice.signer()).unwrap();
+
+        let replaced_fp = alice.id.fingerprint();
+        rotate_keys(&mut session, &mut alice.dev);
+        alice.keys = alice.dev.store.identity_keys().unwrap();
+        alice.id = Pin::trust_on_first_use(&DirectoryEntry::first(alice.account, &alice.keys))
+            .unwrap()
+            .1;
+        assert_ne!(alice.id.fingerprint(), replaced_fp);
+
+        assert_eq!(
+            refusal(&append(&mut session, &alice, vault, &[&replaced])),
+            (403, "forbidden".to_owned())
+        );
+        let current =
+            MembershipEntry::forge(vault, next, add(&bob, Role::View), alice.signer()).unwrap();
+        assert_eq!(append(&mut session, &alice, vault, &[&current]).status, 201);
+        assert_eq!(
+            entries(&read(&mut session, &alice, vault, None)),
+            [genesis, current]
+        );
+    });
+}
+
+#[test]
 fn the_audit_log_holds_no_entries_and_maintenance_holds_writes() {
     both(|h| {
         let mut session = h.session();
