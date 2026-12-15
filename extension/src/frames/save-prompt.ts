@@ -44,7 +44,7 @@ async function act(request: FrameRequest): Promise<void> {
 }
 
 const dismiss = () => ask({ kind: "prompt:dismiss", token });
-const openPopup = () => ask({ kind: "frame:open-popup" });
+const openPopup = () => ask({ kind: "frame:open-popup", token });
 let savedTitle = "";
 let savedUsername = "";
 let countdown: ReturnType<typeof setInterval> | undefined;
@@ -356,7 +356,7 @@ function moreButton(view: PromptView): HTMLElement {
           leading: icon("action.mute"),
           onSelect: () => void act({ kind: "prompt:never", token }),
         },
-        { label: "Saving settings", leading: icon("nav.settings"), onSelect: () => void ask({ kind: "prompt:settings" }) },
+        { label: "Saving settings", leading: icon("nav.settings"), onSelect: () => void ask({ kind: "prompt:settings", token }) },
       ],
       "Prompt options",
       "end",

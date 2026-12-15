@@ -167,7 +167,7 @@ export type FrameRequest =
   | { kind: "menu:pick"; token: string; id: string }
   | { kind: "menu:use"; token: string; password: string }
   | { kind: "menu:close"; token: string; refocus: boolean }
-  | { kind: "frame:open-popup" }
+  | { kind: "frame:open-popup"; token: string }
   | { kind: "frame:height"; token: string; height: number }
   | { kind: "prompt:init"; token: string }
   | { kind: "prompt:save"; token: string; title: string; username: string; vault: string }
@@ -179,8 +179,8 @@ export type FrameRequest =
   | { kind: "prompt:never"; token: string }
   | { kind: "prompt:ask-again"; token: string }
   | { kind: "prompt:open"; token: string }
-  | { kind: "prompt:settings" }
-  | { kind: "generate"; options: GeneratorOptions };
+  | { kind: "prompt:settings"; token: string }
+  | { kind: "generate"; token: string; options: GeneratorOptions };
 
 export type SettingsRequest =
   | { kind: "settings:state" }
