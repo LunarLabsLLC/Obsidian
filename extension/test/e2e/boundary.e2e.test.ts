@@ -285,18 +285,27 @@ for (const name of browsers) {
         const popup = await driver.extension("popup.html");
         await popup.waitForSelector(".popup-row", 20000);
         await popup.evaluate(`chrome.runtime.sendMessage({ kind: "popup:copied" })`);
-        expect(
-          await popup.evaluate<unknown>(`chrome.storage.local.get("clipboardClearPending").then((s) => s.clipboardClearPending)`),
-        ).toBe(true);
+        const pending = `new Promise((resolve, reject) => {
+          const open = indexedDB.open("obsidian", 1);
+          open.onerror = () => reject(open.error);
+          open.onsuccess = () => {
+            const db = open.result;
+            const tx = db.transaction("store", "readonly");
+            const request = tx.objectStore("store").get("clipboardClearPending");
+            tx.oncomplete = () => { db.close(); resolve(request.result); };
+            tx.onabort = () => { db.close(); reject(tx.error); };
+          };
+        })`;
+        expect(await popup.evaluate<boolean>(pending)).toBe(true);
         await driver.close();
         driver = await launch();
         const page = await driver.extension("settings.html");
         expect(
           await until(
-            () => page.evaluate<unknown>(`chrome.storage.local.get("clipboardClearPending").then((s) => s.clipboardClearPending ?? null)`),
-            (value) => value === null,
+            () => page.evaluate<boolean>(pending),
+            (value) => value === false,
           ),
-        ).toBeNull();
+        ).toBe(false);
         await page.close();
       }, 90000);
     }
