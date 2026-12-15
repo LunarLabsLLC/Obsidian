@@ -26,7 +26,7 @@ export function Unlock({
   const [secretKey, setSecretKey] = useState('');
   const [failure, setFailure] = useState('');
   const [wait, setWait] = useState(PAUSE);
-  const misses = useRef(0);
+  const [misses, setMisses] = useState(0);
   const input = useRef<HTMLInputElement>(null);
   const askKey = state === 'key' || state === 'bad-key';
 
@@ -57,17 +57,17 @@ export function Unlock({
     setState('unlocking');
     try {
       await api.unlock(password, typed);
-      misses.current = 0;
+      setMisses(0);
       setPassword('');
       onUnlocked();
     } catch (error) {
       const code = errorCode(error);
       if (code === 'wrong-password') {
-        misses.current += 1;
-        if (misses.current >= 5) {
-          misses.current = 0;
+        if (misses + 1 >= 5) {
+          setMisses(0);
           setState('limited');
         } else {
+          setMisses(misses + 1);
           setState(askKey ? 'key' : 'wrong');
           if (askKey) setFailure('wrong');
         }
@@ -135,6 +135,7 @@ export function Unlock({
               Master password
             </label>
             <RevealInput
+              key={misses}
               id="password"
               noun="master password"
               inputRef={input}
@@ -150,11 +151,9 @@ export function Unlock({
                 if (askKey && failure === 'wrong') setFailure('');
               }}
             />
-            {wrongPassword && (
-              <FieldError id="password-error">
-                That password did not unlock this vault. Check Caps Lock and your keyboard layout.
-              </FieldError>
-            )}
+            <FieldError textId="password-error">
+              {wrongPassword && 'That password did not unlock this vault. Check Caps Lock and your keyboard layout.'}
+            </FieldError>
           </div>
 
           {askKey && (

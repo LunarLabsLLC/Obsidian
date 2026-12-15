@@ -18,14 +18,21 @@ test('unlock, add a login, copy its password and lock', async ({ page }) => {
 
   await expect(page.getByRole('heading', { name: 'Unlock Obsidian' })).toBeVisible();
   const password = page.getByRole('textbox', { name: 'Master password' });
+  const error = page.getByRole('alert').locator('#password-error');
+  await expect(error).toBeEmpty();
   await expect(password).not.toHaveAttribute('aria-describedby');
   await password.fill('wrong-password-entirely');
-  await page.getByRole('button', { name: 'Unlock' }).click();
-  await expect(password).toHaveAccessibleDescription(
-    'That password did not unlock this vault. Check Caps Lock and your keyboard layout.'
-  );
+  await password.press('Enter');
+  const message = 'That password did not unlock this vault. Check Caps Lock and your keyboard layout.';
+  await expect(error).toHaveText(message);
+  await expect(password).toHaveAccessibleDescription(message);
   await expect(password).toHaveAttribute('aria-invalid', 'true');
-  await password.fill(MASTER_PASSWORD);
+  await expect(password).toHaveAttribute('type', 'password');
+  await expect(password).toBeFocused();
+  await page.keyboard.insertText(MASTER_PASSWORD);
+  await expect(error).toBeEmpty();
+  await expect(password).not.toHaveAttribute('aria-invalid');
+  await expect(password).not.toHaveAttribute('aria-describedby');
   await page.getByRole('button', { name: 'Unlock' }).click();
   await expect(page.getByText('Your vault is empty.')).toBeVisible();
 

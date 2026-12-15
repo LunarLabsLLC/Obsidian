@@ -51,11 +51,11 @@ export function regroup(
   return value;
 }
 
-export function FieldError({ id, children }: { id?: string; children: ReactNode }) {
+export function FieldError({ id, textId, children }: { id?: string; textId?: string; children: ReactNode }) {
   return (
-    <p className="field__error" id={id} role="alert">
+    <p className={textId && !children ? 'sr-only' : 'field__error'} id={id} role="alert">
       <Icon name="status.danger" size={14} />
-      <span>{children}</span>
+      <span id={textId}>{children}</span>
     </p>
   );
 }
