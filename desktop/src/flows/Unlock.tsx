@@ -124,8 +124,8 @@ export function Unlock({
             <div className="banner status--neutral" role="status">
               <Icon name="key.keyboard" />
               <span>
-                <strong>This device no longer holds your Secret Key.</strong> Enter it from your recovery kit to unlock.
-                It is then kept on this device again.
+                <strong>Enter the Secret Key from your recovery kit.</strong> You may need it again after restarting
+                Obsidian.
               </span>
             </div>
           )}

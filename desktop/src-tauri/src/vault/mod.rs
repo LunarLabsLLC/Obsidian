@@ -114,6 +114,8 @@ pub enum Keeping {
     None,
     #[cfg(test)]
     Unusable,
+    #[cfg(test)]
+    Lockable,
 }
 
 #[derive(Clone, Copy)]

@@ -559,16 +559,17 @@ test('a recovery kit that was never saved comes back after unlocking', async ({ 
 test('a Secret Key that could not be kept warns in the vault and in settings', async ({ page }) => {
   await start(page, { unlocked: true, protection: 'none' });
   const banner = page.locator('.banner.status--warning');
-  await expect(banner).toContainText(
-    'Obsidian could not keep your Secret Key on this device. You will need to enter it again the next time you unlock. Keep your recovery kit within reach.'
-  );
+  const warning =
+    'Obsidian could not save your Secret Key this time. Keep your recovery kit handy. You may need the key again to unlock.';
+  await expect(banner).toHaveText(warning);
+  await expect(page.locator('#kit-live')).toHaveText(warning);
   await banner.getByRole('button', { name: 'Dismiss' }).click();
   await expect(banner).toHaveCount(0);
   await page.getByRole('button', { name: 'Settings', exact: true }).click();
   await expect(
-    page.getByText('Not kept on this device. Enter it from your recovery kit each time you unlock.')
+    page.getByText('You may need to enter this key from your recovery kit the next time you unlock.')
   ).toBeVisible();
-  await expect(page.getByText('Not kept', { exact: true })).toBeVisible();
+  await expect(page.getByText('Save failed', { exact: true })).toBeVisible();
 });
 
 test('a Secret Key sealed by Windows says in settings what that protects', async ({ page }) => {
@@ -580,7 +581,7 @@ test('a Secret Key sealed by Windows says in settings what that protects', async
       'Sealed by Windows for your account, so a copy of the file alone does not reveal it. Programs running as you can open it, and so can an administrator of this device or its domain.'
     )
   ).toBeVisible();
-  await expect(page.getByText('Not kept', { exact: true })).toHaveCount(0);
+  await expect(page.getByText('Save failed', { exact: true })).toHaveCount(0);
 });
 
 test('maintenance stays visible while local controls work and clears on the next sync result', async ({ page }) => {
