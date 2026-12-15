@@ -10,12 +10,13 @@ import {
   type PopupState,
   type SettingsRequest,
   type SettingsState,
+  type SetupRequest,
   type TabMessage,
 } from "../shared/messages.ts";
 import { parseSiteUrl, siteKey } from "../shared/site/site.ts";
-import { readSecretKey, readStore } from "../shared/store.ts";
+import { readPreference, readSecretKey, readStore, writePreference } from "../shared/store.ts";
 import { chooseFillFrame, type FrameProbe } from "./frames.ts";
-import { refreshIcon, scheduleClipboardClear, startLifecycle } from "./lifecycle.ts";
+import { refreshIcon, scheduleClipboardClear, startLifecycle, vaultAdded } from "./lifecycle.ts";
 import * as passkey from "./passkey.ts";
 import * as prompts from "./prompts.ts";
 import * as settings from "./settings.ts";
@@ -458,7 +459,7 @@ async function settingsState(): Promise<SettingsState> {
   await vault.flush();
   const bytes = await readStore();
   const sites = await settings.neverSites();
-  const added = (await chrome.storage.local.get("vaultAdded")).vaultAdded;
+  const added = await readPreference("vaultAdded");
   return {
     unlocked,
     hasVault: Boolean(bytes),
@@ -486,7 +487,7 @@ async function onSettingsPage(request: SettingsRequest): Promise<unknown> {
     case "settings:remove":
       await vault.removeVault();
       await settings.clearNever();
-      await chrome.storage.local.remove("vaultAdded");
+      await writePreference("vaultAdded", null);
       await refreshIcon();
       return true;
   }
@@ -508,6 +509,7 @@ function route(message: unknown, sender: chrome.runtime.MessageSender): Promise<
   if (frame) return onPage(message as PageRequest, frame, sender);
   if (isExtensionPage(sender, "popup.html")) return onPopup(message as PopupRequest);
   if (isExtensionPage(sender, "settings.html")) return onSettingsPage(message as SettingsRequest);
+  if (isExtensionPage(sender, "setup.html")) return (message as SetupRequest).kind === "setup:added" ? vaultAdded().then(() => true) : null;
   if (isExtensionPage(sender, "inline-menu.html") || isExtensionPage(sender, "save-prompt.html"))
     return onFrame(message as FrameRequest, sender);
   return null;

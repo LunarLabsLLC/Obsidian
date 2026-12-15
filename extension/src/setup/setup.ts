@@ -1,4 +1,5 @@
 import { checkSecretKey, Vault } from "obsidian-vault";
+import type { SetupRequest } from "../shared/messages.ts";
 import { loadModule } from "../shared/module.ts";
 import { followOwnOffer, thisBrowsersOffer } from "../shared/own-offer.ts";
 import {
@@ -10,7 +11,7 @@ import {
   secretKeySymbols,
   withPrefix,
 } from "../shared/secret-key.ts";
-import { ByteStore, looksLikeStore, readSecretKey, readStore, writeSecretKey, writeStore } from "../shared/store.ts";
+import { ByteStore, looksLikeStore, readSecretKey, readStore, writePreference, writeSecretKey, writeStore } from "../shared/store.ts";
 import { announce, confirmButton, h, icon, mark } from "../shared/ui/ui.ts";
 import { ENTER_KEY, isUnreadable, UNREADABLE_CAUSE, UNREADABLE_LOSS, UNREADABLE_STEP } from "../shared/unlock.ts";
 
@@ -286,16 +287,21 @@ function keyStep(): HTMLElement {
   );
 }
 
+function tellAdded(): Promise<unknown> {
+  return chrome.runtime.sendMessage({ kind: "setup:added" } satisfies SetupRequest).catch(() => undefined);
+}
+
 async function save(key: string, tail: string, refuse: (text: string) => void): Promise<void> {
   const bytes = step?.bytes;
   try {
     if (bytes) await writeStore(bytes);
     await writeSecretKey(key);
-    if (bytes) await chrome.storage.local.set({ vaultAdded: Date.now() });
+    if (bytes) await writePreference("vaultAdded", Date.now());
   } catch {
     if (bytes) return render("not-stored");
     return refuse(`The browser could not store the Secret Key.${tail}`);
   }
+  if (bytes) await tellAdded();
   step = null;
   withKey = Boolean(bytes);
   render(withKey ? "added" : "key-saved");
@@ -473,10 +479,11 @@ input.addEventListener("change", async () => {
   if (shape.needsSecretKey && shape.account) return askForKey(shape.account, bytes, false);
   try {
     await writeStore(bytes);
-    await chrome.storage.local.set({ vaultAdded: Date.now() });
+    await writePreference("vaultAdded", Date.now());
   } catch {
     return render("not-stored");
   }
+  await tellAdded();
   render("added");
   document.getElementById("title")?.focus();
   announce(`${file.name} was added to this browser`);

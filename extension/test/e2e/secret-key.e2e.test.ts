@@ -1,7 +1,17 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { chromiumDriver, type Driver, type Frame, firefoxDriver, scratch, type Tab, until, vaultAdded } from "./browsers.ts";
+import {
+  chromiumDriver,
+  type Driver,
+  type Frame,
+  firefoxDriver,
+  scratch,
+  storedPreference,
+  type Tab,
+  until,
+  vaultAdded,
+} from "./browsers.ts";
 import { accountVaultBytes, BANK, PASSWORD } from "./fixture.ts";
 import { serve } from "./server.ts";
 
@@ -200,6 +210,9 @@ for (const name of browsers) {
     test("removing the vault removes the Secret Key with it", async () => {
       const settings = await driver.extension("settings.html");
       await settings.waitForSelector("#remove");
+      expect(await text(settings)).toContain("Added ");
+      expect(await storedPreference<unknown>(settings, "vaultAdded")).toBeNumber();
+      expect(await settings.evaluate<boolean>(`chrome.storage.local.get("vaultAdded").then((held) => "vaultAdded" in held)`)).toBe(false);
       await settings.click("#remove");
       await settings.waitForSelector("dialog[open]");
       expect(await settings.evaluate<string>("document.querySelector('dialog[open]').textContent")).toContain(
@@ -213,6 +226,7 @@ for (const name of browsers) {
           "chrome.storage.local.get(['secretKey', 'secretKeyKept']).then((held) => Object.keys(held).length)",
         ),
       ).toBe(0);
+      expect(await storedPreference<unknown>(settings, "vaultAdded")).toBeNull();
       await settings.close();
 
       const setup: Tab = await driver.extension("setup.html?step=key");

@@ -171,6 +171,20 @@ export function vaultAdded(tab: Tab): Promise<void> {
   return tab.waitForSelector(".status--success", STEP_MS);
 }
 
+export function storedPreference<T>(tab: Frame, name: string): Promise<T> {
+  return tab.evaluate<T>(`new Promise((resolve, reject) => {
+    const open = indexedDB.open("obsidian", 1);
+    open.onerror = () => reject(open.error);
+    open.onsuccess = () => {
+      const db = open.result;
+      const tx = db.transaction("store", "readonly");
+      const request = tx.objectStore("store").get(${JSON.stringify(name)});
+      tx.oncomplete = () => { db.close(); resolve(request.result); };
+      tx.onabort = () => { db.close(); reject(tx.error); };
+    };
+  })`);
+}
+
 function profileDir(dir: string, attempt: number): string {
   return attempt === 1 ? `${dir}/profile` : `${dir}/profile-${attempt}`;
 }

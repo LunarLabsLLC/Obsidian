@@ -190,6 +190,8 @@ export type SettingsRequest =
   | { kind: "settings:remove" }
   | { kind: "settings:remove-key" };
 
+export type SetupRequest = { kind: "setup:added" };
+
 export type TabMessage =
   | { kind: "fill"; origin: string; doc: string | null; username: string | null; password: string | null; fromMenu: boolean }
   | { kind: "probe" }
