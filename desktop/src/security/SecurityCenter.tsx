@@ -155,6 +155,8 @@ export function SecurityCenter({
   const [run, setRun] = useState<Run>(null);
   const [busy, setBusy] = useState(false);
   const [last, setLast] = useState<{ handle: number; check: SecurityCheck } | null>(null);
+  const undoButton = useRef<HTMLButtonElement>(null);
+  const focusedDismissal = useRef<typeof last>(null);
   const root = useRef<HTMLDivElement>(null);
   const ran = useRef(false);
   const weeklyChange = useRef(0);
@@ -385,7 +387,6 @@ export function SecurityCenter({
       setLast({ handle: finding.subject.handle, check: finding.check });
       await refreshReport();
       announce(`${finding.subject.title}: ${label(finding)} dismissed`);
-      requestAnimationFrame(() => root.current?.querySelector<HTMLElement>('.sc__undo .btn')?.focus());
     } catch (error) {
       if (errorCode(error) === 'locked') return onLock();
       setFailure(errorText(error));
@@ -449,6 +450,13 @@ export function SecurityCenter({
   const dismissed = all.dismissed;
   const undo =
     last && dismissed.find(finding => finding.subject.handle === last.handle && finding.check === last.check);
+
+  useLayoutEffect(() => {
+    if (!undo?.editable || focusedDismissal.current === last) return;
+    focusedDismissal.current = last;
+    if (visible) undoButton.current?.focus();
+  }, [last, undo?.editable, visible]);
+
   const active = showBreaches ? all.active : all.active.filter(finding => finding.check !== 'breached');
   const inCheck = (id: SecurityCheck) => active.filter(finding => finding.check === id);
   const grouped = byItem(active);
@@ -761,7 +769,7 @@ export function SecurityCenter({
         {undo?.editable && (
           <div className="sc__undo" role="status">
             <span>{`Dismissed: ${undo.subject.title}, ${label(undo).toLowerCase()}.`}</span>
-            <button type="button" className="btn" onClick={() => void show(undo)}>
+            <button ref={undoButton} type="button" className="btn" onClick={() => void show(undo)}>
               Undo
             </button>
           </div>

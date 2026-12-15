@@ -256,6 +256,27 @@ test('a read-only report removes undo, dismiss and restore while keeping website
   await expect(centre(page).getByRole('button', { name: 'Show again' })).toHaveCount(0);
 });
 
+test('keyboard dismissal focuses Undo as soon as the refreshed finding renders', async ({ page }) => {
+  await unlock(page, { items: [login('Router', 'admin', WEAK), login('Television', 'admin', WEAK)] });
+  await openCentre(page);
+  const router = row(page, 'Router');
+  await router.getByRole('button', { name: /^More for/ }).press('Enter');
+  await page.keyboard.press('End');
+  await expect(page.getByRole('menuitem', { name: /Dismiss “Weak”/ })).toBeFocused();
+
+  await page.clock.install();
+  await page.clock.pauseAt(new Date(Date.now() + 1000));
+  await page.keyboard.press('Enter');
+  await expect(centre(page).getByRole('button', { name: 'Undo' })).toBeFocused();
+  await expect(router).toContainText('Reused');
+  await expect(router).not.toContainText('Weak');
+
+  await page.clock.resume();
+  await page.keyboard.press('Enter');
+  await expect(centre(page).getByRole('heading', { name: 'Needs attention' })).toBeFocused();
+  await expect(router).toContainText('Weak');
+});
+
 test('a finding is dismissed, undone, shown again, and comes back when the password changes', async ({ page }) => {
   await unlock(page);
   await openCentre(page);
