@@ -762,6 +762,110 @@ fn enrolment_must_verify_against_the_registered_recovery_key() {
 }
 
 #[test]
+fn updating_the_policy_supersedes_only_that_orgs_active_enrolments() {
+    both(|h| {
+        let mut session = h.session();
+        let org = Org::new(h, &mut session);
+        let other = Org::new(h, &mut session);
+        let member = Member::new(h, &mut session);
+        let old = member.enrolment(&org.ork, org.policy());
+        let revoked = member.enrolment(&org.ork, org.policy());
+        let unrelated = member.enrolment(&other.ork, other.policy());
+        for entry in [&old, &revoked, &unrelated] {
+            assert_eq!(enrol(&mut session, &member.dev, entry).status, 201);
+        }
+        let revocation = member.revocation(&revoked);
+        assert_eq!(revoke(&mut session, &member.dev, &revocation).status, 204);
+        let next = org
+            .policy()
+            .advance(
+                PolicyRules {
+                    mfa_required: false,
+                    external_sharing: true,
+                },
+                (&org.owner.keys, &org.owner.entry),
+            )
+            .unwrap();
+        assert_eq!(put_policy(&mut session, &org.device, &next).status, 200);
+        let rows = records(&list(&mut session, &member.dev, org.id));
+        assert!(rows.iter().any(|row| {
+            row.enrolment.as_ref() == old.to_cbor() && row.superseded && row.revocation.is_none()
+        }));
+        assert!(rows.iter().any(|row| {
+            row.enrolment.as_ref() == revoked.to_cbor()
+                && !row.superseded
+                && row
+                    .revocation
+                    .as_ref()
+                    .is_some_and(|encoded| encoded.as_ref() == revocation.to_cbor())
+        }));
+        assert_eq!(
+            superseded(&list(&mut session, &other.device, other.id)),
+            [(unrelated.to_cbor(), false)]
+        );
+        assert_eq!(refusal(&enrol(&mut session, &member.dev, &old)).0, 409);
+        let replacement = member.enrolment(&org.ork, &next);
+        assert_eq!(enrol(&mut session, &member.dev, &replacement).status, 201);
+        assert_eq!(put_policy(&mut session, &org.device, &next).status, 200);
+        assert_eq!(enrol(&mut session, &member.dev, &replacement).status, 200);
+        let page = audit_page(&audit(&mut session, &org.device, org.id, None));
+        assert_eq!(
+            subjects(&page, "org.recovery.superseded"),
+            [member.account.0.to_vec()]
+        );
+        h.rt.block_on(verify_chain(&h.server.state.db)).unwrap();
+    });
+}
+
+#[test]
+fn enrolments_left_active_by_an_older_server_cannot_replay_or_use_quota() {
+    both(|h| {
+        let mut session = h.session();
+        let org = Org::new(h, &mut session);
+        let member = Member::new(h, &mut session);
+        let old: Vec<_> = (0..4)
+            .map(|_| member.enrolment(&org.ork, org.policy()))
+            .collect();
+        for entry in &old {
+            assert_eq!(enrol(&mut session, &member.dev, entry).status, 201);
+        }
+        let next = org
+            .policy()
+            .advance(
+                PolicyRules {
+                    mfa_required: false,
+                    external_sharing: true,
+                },
+                (&org.owner.keys, &org.owner.entry),
+            )
+            .unwrap();
+        assert!(
+            h.rt.block_on(obsidian_server::store::orgs::update_policy(
+                &h.server.state.db,
+                org.id,
+                org.policy().seq(),
+                &next,
+            ))
+            .unwrap()
+        );
+        let rows = records(&list(&mut session, &member.dev, org.id));
+        assert_eq!(rows.len(), 4);
+        assert!(rows.iter().all(|row| row.superseded));
+        assert_eq!(refusal(&enrol(&mut session, &member.dev, &old[0])).0, 409);
+        let replacement = member.enrolment(&org.ork, &next);
+        assert_eq!(enrol(&mut session, &member.dev, &replacement).status, 201);
+        assert_eq!(put_policy(&mut session, &org.device, &next).status, 200);
+        assert_eq!(put_policy(&mut session, &org.device, &next).status, 200);
+        let page = audit_page(&audit(&mut session, &org.device, org.id, None));
+        assert_eq!(
+            subjects(&page, "org.recovery.superseded"),
+            vec![member.account.0.to_vec(); 4]
+        );
+        h.rt.block_on(verify_chain(&h.server.state.db)).unwrap();
+    });
+}
+
+#[test]
 fn rotating_the_recovery_key_supersedes_enrolments_sealed_to_the_old_one() {
     both(|h| {
         let mut session = h.session();

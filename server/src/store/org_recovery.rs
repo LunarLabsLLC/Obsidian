@@ -2,7 +2,7 @@ use obsidian_account::AccountId;
 use obsidian_keys::{OrgId, OrgRecoveryEnrolment, OrgRecoveryEnrolmentId};
 use sqlx::{Any, Executor, Row};
 
-use super::sync::{Hash, array, int, uint};
+use super::sync::{Hash, array, int};
 
 pub struct StoredEnrolment {
     pub org: OrgId,
@@ -55,34 +55,29 @@ pub async fn list<'e>(
     db: impl Executor<'e, Database = Any>,
     org: OrgId,
     member: Option<AccountId>,
+    include_inactive: bool,
 ) -> Result<Vec<StoredEnrolment>, sqlx::Error> {
     let query = match member {
         Some(member) => sqlx::query(select!(
-            "org_id = $1 AND member_account = $2 ORDER BY created_at, enrolment_id"
+            "org_id = $1 AND member_account = $2 AND
+             ($3 OR (revoked_at IS NULL AND superseded_at IS NULL))
+             ORDER BY created_at, enrolment_id"
         ))
         .bind(org.0.to_vec())
         .bind(member.0.to_vec()),
-        None => sqlx::query(select!("org_id = $1 ORDER BY created_at, enrolment_id"))
-            .bind(org.0.to_vec()),
+        None => sqlx::query(select!(
+            "org_id = $1 AND ($2 OR (revoked_at IS NULL AND superseded_at IS NULL))
+             ORDER BY created_at, enrolment_id"
+        ))
+        .bind(org.0.to_vec()),
     };
-    query.fetch_all(db).await?.iter().map(stored).collect()
-}
-
-pub async fn active_for_member<'e>(
-    db: impl Executor<'e, Database = Any>,
-    org: OrgId,
-    member: AccountId,
-) -> Result<u64, sqlx::Error> {
-    sqlx::query_scalar(
-        "SELECT COUNT(*) FROM org_recovery_enrolments \
-         WHERE org_id = $1 AND member_account = $2 AND revoked_at IS NULL \
-         AND superseded_at IS NULL",
-    )
-    .bind(org.0.to_vec())
-    .bind(member.0.to_vec())
-    .fetch_one(db)
-    .await
-    .map(uint)
+    query
+        .bind(include_inactive)
+        .fetch_all(db)
+        .await?
+        .iter()
+        .map(stored)
+        .collect()
 }
 
 pub async fn insert<'e>(

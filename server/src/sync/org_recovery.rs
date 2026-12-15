@@ -18,12 +18,11 @@ use super::org::{member_of, owned_by};
 use super::proof::SyncPrincipal;
 use super::receipt::{cbor, require_cbor, require_empty, route_id};
 use crate::AppState;
-use crate::audit::Event;
+use crate::audit::{Event, Ledger};
 use crate::state::now_secs;
-use crate::store::org_recovery as db;
-use crate::store::orgs;
+use crate::store::{begin_read, org_recovery as db, orgs};
 
-pub const MAX_ACTIVE_ORG_RECOVERY_ENROLMENTS: u64 = 4;
+pub const MAX_ACTIVE_ORG_RECOVERY_ENROLMENTS: usize = 4;
 
 #[derive(Serialize)]
 pub struct EnrolmentList {
@@ -64,10 +63,12 @@ pub async fn enrol(
     let stored_org = orgs::find(&mut *ledger.tx, org)
         .await?
         .ok_or_else(SyncFailure::not_found)?;
+    let digest = policy_digest(&stored_org.policy)?;
     if let Some(existing) = db::find(&mut *ledger.tx, enrolment.id()).await? {
         if existing.member != principal.owner
             || existing.request_hash != request_hash
             || existing.superseded
+            || enrolment.policy_digest() != &digest
         {
             return Err(SyncFailure::conflict());
         }
@@ -78,12 +79,16 @@ pub async fn enrol(
         .await?
         .ok_or_else(SyncFailure::forbidden)?;
     enrolment
-        .verify(org, &ork, &member, &policy_digest(&stored_org.policy)?)
+        .verify(org, &ork, &member, &digest)
         .map_err(enrolment_refusal)?;
-    if db::active_for_member(&mut *ledger.tx, org, principal.owner).await?
-        >= MAX_ACTIVE_ORG_RECOVERY_ENROLMENTS
-    {
-        return Err(SyncFailure::quota_exceeded());
+    let mut active = 0;
+    for stored in db::list(&mut *ledger.tx, org, Some(principal.owner), false).await? {
+        if parsed_enrolment(&stored)?.policy_digest() == &digest {
+            active += 1;
+            if active >= MAX_ACTIVE_ORG_RECOVERY_ENROLMENTS {
+                return Err(SyncFailure::quota_exceeded());
+            }
+        }
     }
     db::insert(&mut *ledger.tx, &enrolment, &body, request_hash, now_secs()).await?;
     ledger
@@ -135,8 +140,7 @@ pub async fn revoke(
         .await?
         .ok_or_else(SyncFailure::forbidden)?;
     revocation.verify(org, &member).map_err(refusal)?;
-    let enrolment = OrgRecoveryEnrolment::from_cbor(&stored.enrolment_cbor)
-        .map_err(|_| SyncFailure::internal())?;
+    let enrolment = parsed_enrolment(&stored)?;
     if !revocation.revokes(&enrolment) {
         return Err(SyncFailure::invalid());
     }
@@ -177,24 +181,29 @@ pub async fn list(
     }
     require_empty(&body)?;
     let org = OrgId(route_id(&id)?);
-    let stored_org = orgs::find(&state.db, org)
+    let mut tx = begin_read(&state.db).await?;
+    let stored_org = orgs::find(&mut *tx, org)
         .await?
         .ok_or_else(SyncFailure::not_found)?;
     let owner = stored_org.owner == principal.account;
-    let stored = db::list(&state.db, org, (!owner).then_some(principal.owner)).await?;
+    let stored = db::list(&mut *tx, org, (!owner).then_some(principal.owner), true).await?;
+    tx.commit().await?;
     if !owner && stored.is_empty() {
         return Err(SyncFailure::not_found());
     }
-    let list = EnrolmentList {
-        enrolments: stored
-            .into_iter()
-            .map(|stored| EnrolmentRecord {
-                enrolment: ByteBuf::from(stored.enrolment_cbor),
-                revocation: stored.revocation_cbor.map(ByteBuf::from),
-                superseded: stored.superseded,
-            })
-            .collect(),
-    };
+    let digest = policy_digest(&stored_org.policy)?;
+    let mut enrolments = Vec::with_capacity(stored.len());
+    for stored in stored {
+        let superseded = stored.superseded
+            || (stored.revocation_cbor.is_none()
+                && parsed_enrolment(&stored)?.policy_digest() != &digest);
+        enrolments.push(EnrolmentRecord {
+            enrolment: ByteBuf::from(stored.enrolment_cbor),
+            revocation: stored.revocation_cbor.map(ByteBuf::from),
+            superseded,
+        });
+    }
+    let list = EnrolmentList { enrolments };
     Ok(cbor(StatusCode::OK, encode(&list)))
 }
 
@@ -236,12 +245,8 @@ pub async fn set_key(
         .await?;
     let digest = policy_digest(&stored_org.policy)?;
     let now = now_secs();
-    for stored in db::list(&mut *ledger.tx, org, None).await? {
-        if stored.revocation_cbor.is_some() || stored.superseded {
-            continue;
-        }
-        let enrolment = OrgRecoveryEnrolment::from_cbor(&stored.enrolment_cbor)
-            .map_err(|_| SyncFailure::internal())?;
+    for stored in db::list(&mut *ledger.tx, org, None, false).await? {
+        let enrolment = parsed_enrolment(&stored)?;
         let verified = match registered_identity(&state, &mut ledger.tx, stored.member).await? {
             Some(member) => enrolment.verify(org, &ork, &member, &digest).is_ok(),
             None => false,
@@ -249,19 +254,50 @@ pub async fn set_key(
         if verified {
             continue;
         }
-        db::supersede(&mut *ledger.tx, enrolment.id(), now).await?;
-        ledger
-            .append_for_org(
-                Event::OrgRecoverySuperseded,
-                org,
-                Some(principal.owner),
-                Some(principal.device),
-                Some(stored.member),
-            )
-            .await?;
+        supersede(&mut ledger, &principal, &stored, enrolment.id(), now).await?;
     }
     ledger.commit().await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+pub(super) async fn supersede_stale_policy(
+    ledger: &mut Ledger<'_>,
+    principal: &SyncPrincipal,
+    policy: &OrgPolicy,
+) -> Result<(), SyncFailure> {
+    let digest = org_policy_digest(policy);
+    let now = now_secs();
+    for stored in db::list(&mut *ledger.tx, policy.org(), None, false).await? {
+        let enrolment = parsed_enrolment(&stored)?;
+        if enrolment.policy_digest() != &digest {
+            supersede(ledger, principal, &stored, enrolment.id(), now).await?;
+        }
+    }
+    Ok(())
+}
+
+async fn supersede(
+    ledger: &mut Ledger<'_>,
+    principal: &SyncPrincipal,
+    stored: &db::StoredEnrolment,
+    id: OrgRecoveryEnrolmentId,
+    now: u64,
+) -> Result<(), SyncFailure> {
+    db::supersede(&mut *ledger.tx, id, now).await?;
+    ledger
+        .append_for_org(
+            Event::OrgRecoverySuperseded,
+            stored.org,
+            Some(principal.owner),
+            Some(principal.device),
+            Some(stored.member),
+        )
+        .await?;
+    Ok(())
+}
+
+fn parsed_enrolment(stored: &db::StoredEnrolment) -> Result<OrgRecoveryEnrolment, SyncFailure> {
+    OrgRecoveryEnrolment::from_cbor(&stored.enrolment_cbor).map_err(|_| SyncFailure::internal())
 }
 
 pub async fn key(
