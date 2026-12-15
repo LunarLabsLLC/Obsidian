@@ -1,6 +1,10 @@
 package gg.scala.obsidian.android
 
 import gg.scala.obsidian.android.vault.Vault
+import gg.scala.obsidian.ffi.BreachConsentState
+import gg.scala.obsidian.ffi.BreachCoverageView
+import gg.scala.obsidian.ffi.BreachPlanView
+import gg.scala.obsidian.ffi.BreachRunView
 import gg.scala.obsidian.ffi.ItemFieldView
 import gg.scala.obsidian.ffi.ItemSummary
 import gg.scala.obsidian.ffi.ItemView
@@ -10,6 +14,7 @@ import gg.scala.obsidian.ffi.PasswordStrength
 import gg.scala.obsidian.ffi.ProtectionLevel
 import gg.scala.obsidian.ffi.SecurityCheck
 import gg.scala.obsidian.ffi.SecurityReportView
+import gg.scala.obsidian.ffi.SecurityReportWithBreachView
 
 class FakeVault(
     private var created: Boolean = false,
@@ -158,10 +163,26 @@ class FakeVault(
     var report = SecurityReportView(0u, emptyList())
     val findingChanges = mutableListOf<Pair<SecurityCheck, Boolean>>()
 
-    override fun securityReport(): SecurityReportView {
+    var plan = BreachPlanView("https://api.pwnedpasswords.com", null, false, false, BreachConsentState.PENDING, 2u, 2u, 1uL)
+    var coverage: BreachCoverageView? = null
+    val approvals = mutableListOf<Boolean>()
+    var check: (BreachPlanView) -> BreachRunView = { error("Unexpected breach check") }
+
+    override fun securityReportWithBreachCoverage(): SecurityReportWithBreachView {
         interrupted()
-        return report
+        return SecurityReportWithBreachView(report, coverage)
     }
+
+    override fun breachPlan() = plan
+
+    override fun setBreachConsent(plan: BreachPlanView, allow: Boolean): BreachPlanView {
+        approvals += allow
+        this.plan = plan.copy(consent = if (allow) BreachConsentState.ON else BreachConsentState.OFF)
+        coverage = null
+        return this.plan
+    }
+
+    override fun runBreachCheck(plan: BreachPlanView) = check(plan)
 
     override fun dismissFinding(vaultId: String, itemId: String, check: SecurityCheck) {
         findingChanges += check to true

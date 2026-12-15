@@ -1,6 +1,8 @@
 package gg.scala.obsidian.android.vault
 
 import android.content.Context
+import gg.scala.obsidian.ffi.BreachPlanView
+import gg.scala.obsidian.ffi.BreachRunView
 import gg.scala.obsidian.ffi.Credential
 import gg.scala.obsidian.ffi.DeviceKey
 import gg.scala.obsidian.ffi.ItemSummary
@@ -13,7 +15,11 @@ import gg.scala.obsidian.ffi.PasswordProfile
 import gg.scala.obsidian.ffi.PasswordStrength
 import gg.scala.obsidian.ffi.ProtectionLevel
 import gg.scala.obsidian.ffi.SecurityCheck
-import gg.scala.obsidian.ffi.SecurityReportView
+import gg.scala.obsidian.ffi.SecurityReportWithBreachView
+import gg.scala.obsidian.ffi.SyncRequest
+import gg.scala.obsidian.ffi.SyncResponse
+import gg.scala.obsidian.ffi.SyncTransport
+import gg.scala.obsidian.ffi.SyncTransportException
 import gg.scala.obsidian.ffi.generatePassword
 import gg.scala.obsidian.ffi.passwordStrength
 import java.io.File
@@ -111,7 +117,16 @@ class VaultSession(
 
     override fun item(vaultId: String, itemId: String): ItemView = store.item(vaultId, itemId)
 
-    override fun securityReport(): SecurityReportView = store.securityReport()
+    override fun securityReportWithBreachCoverage(): SecurityReportWithBreachView =
+        store.securityReportWithBreachCoverage()
+
+    override fun breachPlan(): BreachPlanView = store.breachPlan(null, offline)
+
+    override fun setBreachConsent(plan: BreachPlanView, allow: Boolean): BreachPlanView =
+        store.setBreachConsent(null, plan.source.takeIf { allow }, plan.generation, offline)
+
+    override fun runBreachCheck(plan: BreachPlanView): BreachRunView =
+        store.runBreachCheck(null, requireNotNull(plan.source), plan.generation, offline)
 
     override fun dismissFinding(vaultId: String, itemId: String, check: SecurityCheck) =
         store.dismissFinding(vaultId, itemId, check)
@@ -138,6 +153,9 @@ class VaultSession(
     companion object {
         const val VAULT_FILE = "vault.sqlite"
         const val KEY_ALIAS = "gg.scala.obsidian.device"
+        private val offline = object : SyncTransport {
+            override fun send(request: SyncRequest): SyncResponse = throw SyncTransportException.Failed()
+        }
         private val HARDWARE = setOf(ProtectionLevel.STRONG_BOX, ProtectionLevel.TEE)
 
         fun open(context: Context): VaultSession =

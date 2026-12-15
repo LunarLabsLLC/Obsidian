@@ -1,6 +1,10 @@
 package gg.scala.obsidian.android
 
 import gg.scala.obsidian.android.vault.UnacceptedProtection
+import gg.scala.obsidian.ffi.BreachConsentState
+import gg.scala.obsidian.ffi.BreachCoverageView
+import gg.scala.obsidian.ffi.BreachOutcome
+import gg.scala.obsidian.ffi.BreachRunView
 import gg.scala.obsidian.ffi.DeviceKeyException
 import gg.scala.obsidian.ffi.ObsidianException
 import gg.scala.obsidian.ffi.PasswordStrength
@@ -233,6 +237,126 @@ class VaultViewModelTest {
         assertTrue(model.ui.value.securityOpen)
         assertNull(model.ui.value.detail)
         assertEquals(vault.report, model.ui.value.report)
+    }
+
+    @Test
+    fun manualChecksRevalidateTheDisplayedPlanAndOnlyShowMatchingCachedHits() = runTest(dispatcher) {
+        val vault = FakeVault(created = true)
+        val model = unlocked(vault)
+        val hit = SecurityFindingView(SecurityCheck.BREACHED, null, false)
+        val weak = SecurityFindingView(SecurityCheck.WEAK, 1u, false)
+        val entry = SecurityEntryView("v", "Personal", "i", "Mail", "", null, false, listOf(hit, weak), emptyList())
+        vault.report = SecurityReportView(2u, listOf(entry))
+        val source = requireNotNull(vault.plan.source)
+        vault.coverage = BreachCoverageView(source, 0u, 123uL, false)
+        model.openSecurity()
+        advanceUntilIdle()
+        fun findings() = model.ui.value.report!!.entries.single().findings
+        assertEquals(listOf(weak), findings())
+        val pending = vault.plan
+        vault.plan = pending.copy(lookups = 1u)
+        model.checkBreaches(pending)
+        advanceUntilIdle()
+        assertTrue(vault.approvals.isEmpty())
+        assertEquals(vault.plan, model.ui.value.breachPlan)
+        model.checkBreaches(pending)
+        advanceUntilIdle()
+        assertTrue(vault.approvals.isEmpty())
+        vault.check = {
+            assertEquals(BreachConsentState.ON, it.consent)
+            assertEquals(it, model.ui.value.runningCheck)
+            vault.coverage = BreachCoverageView(source, 1u, null, true)
+            BreachRunView(BreachOutcome.PARTIAL, source, 1u, 0u, emptyList())
+        }
+        model.checkBreaches(vault.plan)
+        advanceUntilIdle()
+        assertTrue(model.ui.value.coverage!!.incomplete)
+        assertTrue(model.ui.value.breachNotice!!.contains("no usable answer"))
+        vault.check = {
+            vault.coverage = BreachCoverageView(source, 0u, 123uL, false)
+            BreachRunView(BreachOutcome.COMPLETED, source, 1u, 1u, emptyList())
+        }
+        model.checkBreaches(vault.plan)
+        advanceUntilIdle()
+        assertEquals(listOf(true), vault.approvals)
+        assertNull(model.ui.value.breachNotice)
+        vault.check = { error("A local refresh must not run a check") }
+        model.closeSecurity()
+        model.openSecurity()
+        advanceUntilIdle()
+        assertEquals(listOf(hit, weak), findings())
+        assertEquals(123uL, model.ui.value.coverage!!.lastFinished)
+        vault.report = vault.report.copy(checked = 3u)
+        model.openSecurity()
+        advanceUntilIdle()
+        assertEquals(listOf(weak), findings())
+        assertNull(model.ui.value.breachPlan)
+        assertNull(model.ui.value.coverage)
+        vault.report = vault.report.copy(checked = 2u)
+        vault.coverage = vault.coverage!!.copy(source = "https://other.example")
+        model.openSecurity()
+        advanceUntilIdle()
+        assertEquals(listOf(weak), findings())
+        assertNull(model.ui.value.coverage)
+        for (blocked in listOf(
+            vault.plan.copy(refused = true), vault.plan.copy(policyUnknown = true),
+            vault.plan.copy(source = null), vault.plan.copy(source = "https://other.example"),
+        )) {
+            vault.plan = blocked
+            model.openSecurity()
+            advanceUntilIdle()
+            model.checkBreaches(blocked)
+            advanceUntilIdle()
+            assertNull(model.ui.value.coverage)
+            assertEquals(listOf(weak), findings())
+        }
+        val previouslyDisplayed = requireNotNull(model.ui.value.breachPlan)
+        vault.plan = previouslyDisplayed.copy(lookups = 2u)
+        model.openSecurity()
+        advanceUntilIdle()
+        model.turnOffBreaches(previouslyDisplayed.copy(generation = previouslyDisplayed.generation + 1uL))
+        advanceUntilIdle()
+        assertEquals(listOf(true), vault.approvals)
+        model.turnOffBreaches(previouslyDisplayed)
+        advanceUntilIdle()
+        assertEquals(listOf(true, false), vault.approvals)
+        assertEquals(BreachConsentState.OFF, model.ui.value.breachPlan!!.consent)
+        assertEquals(2u, model.ui.value.breachPlan!!.lookups)
+    }
+
+    @Test
+    fun refusalAndLockNeverReportCompletion() = runTest(dispatcher) {
+        val vault = FakeVault(created = true)
+        val model = unlocked(vault)
+        vault.report = SecurityReportView(2u, emptyList())
+        model.openSecurity()
+        advanceUntilIdle()
+        vault.check = { BreachRunView(BreachOutcome.REFUSED, it.source, 2u, 0u, emptyList()) }
+        model.checkBreaches(vault.plan)
+        advanceUntilIdle()
+        assertTrue(model.ui.value.breachNotice!!.contains("refused"))
+        vault.check = {
+            testScheduler.runCurrent()
+            model.turnOffBreaches(it)
+            testScheduler.runCurrent()
+            assertEquals(BreachConsentState.OFF, vault.plan.consent)
+            BreachRunView(BreachOutcome.COMPLETED, it.source, 2u, 2u, emptyList())
+        }
+        model.checkBreaches(vault.plan)
+        advanceUntilIdle()
+        assertEquals(BreachConsentState.OFF, model.ui.value.breachPlan!!.consent)
+        assertNull(model.ui.value.coverage)
+        assertNull(model.ui.value.runningCheck)
+        vault.check = {
+            model.lock()
+            BreachRunView(BreachOutcome.COMPLETED, it.source, 2u, 2u, emptyList())
+        }
+        model.checkBreaches(vault.plan)
+        advanceUntilIdle()
+        assertEquals(Route.UNLOCK, model.ui.value.route)
+        assertNull(model.ui.value.report)
+        assertNull(model.ui.value.breachPlan)
+        assertNull(model.ui.value.runningCheck)
     }
 
     @Test

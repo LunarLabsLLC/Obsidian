@@ -39,6 +39,9 @@ import gg.scala.obsidian.android.LoginDraft
 import gg.scala.obsidian.android.Route
 import gg.scala.obsidian.android.VaultUiState
 import gg.scala.obsidian.android.ui.theme.ObsidianTheme
+import gg.scala.obsidian.ffi.BreachConsentState
+import gg.scala.obsidian.ffi.BreachCoverageView
+import gg.scala.obsidian.ffi.BreachPlanView
 import gg.scala.obsidian.ffi.ItemSummary
 import gg.scala.obsidian.ffi.ItemView
 import gg.scala.obsidian.ffi.SecurityCheck
@@ -64,6 +67,18 @@ class CompactNavigationTest {
 
     private val tab = SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Tab)
     private val first = ItemSummary("vault", "1", "login", "Login 1", "", null, 0UL)
+
+    private val source = "https://api.pwnedpasswords.com"
+    private val pending = BreachPlanView(source, null, false, false, BreachConsentState.PENDING, 3u, 2u, 1uL)
+    private val reused = SecurityFindingView(SecurityCheck.REUSED, null, false)
+    private val weak = SecurityFindingView(SecurityCheck.WEAK, 1u, false)
+    private val shop = SecurityEntryView(
+        "vault", "Personal", "1", "Shop Example", "mara@example.com", "shop.example.com",
+        true, listOf(reused, weak), listOf("2"),
+    )
+
+    private val opened = ItemView(first.copy(title = shop.title, updatedUnixSeconds = 1_796_601_600UL), emptyList())
+    private val mail = shop.copy(itemId = "2", title = "Example Mail", findings = listOf(reused))
 
     @Test
     fun compactTabsRetainTheItemsQueryAndScrollAndStayOffNestedScreens() {
@@ -181,20 +196,13 @@ class CompactNavigationTest {
 
     @Test
     fun securityCheckUsesTheItemsStackAndNamesEachKeyboardAction() {
-        val reused = SecurityFindingView(SecurityCheck.REUSED, null, false)
-        val weak = SecurityFindingView(SecurityCheck.WEAK, 1u, false)
-        val shop = SecurityEntryView(
-            "vault", "Personal", "1", "Shop Example", "mara@example.com", "shop.example.com",
-            true, listOf(reused, weak), listOf("2"),
-        )
         val report = SecurityReportView(3u, listOf(
             shop,
-            shop.copy(itemId = "2", title = "Example Mail", findings = listOf(reused)),
+            mail,
             shop.copy(itemId = "3", title = "Example Bank", findings = listOf(weak.copy(score = 2u, dismissed = true))),
         ))
         val state = mutableStateOf(VaultUiState(route = Route.LIST))
         val size = mutableStateOf(DpSize(392.dp, 760.dp))
-        val opened = ItemView(first.copy(title = shop.title, updatedUnixSeconds = 1_796_601_600UL), emptyList())
         var toggled: SecurityFindingView? = null
         val actions = inertActions(
             closeDetail = { state.value = state.value.copy(detail = null) },
@@ -269,7 +277,8 @@ class CompactNavigationTest {
         compose.runOnIdle { state.value = state.value.copy(error = null, report = SecurityReportView(0u, emptyList())) }
         compose.onNodeWithText("No passwords yet").assertIsDisplayed()
         compose.runOnIdle { state.value = state.value.copy(report = SecurityReportView(1u, emptyList())) }
-        compose.onNodeWithText("Breaches weren’t checked.").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("Breaches weren’t checked. Couldn’t prepare the check.").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("Retry").performScrollTo().assertIsDisplayed()
         compose.runOnIdle {
             val entry = SecurityEntryView(
                 "vault", "Personal", "1", "Shop Example", "", null, true,
@@ -277,9 +286,107 @@ class CompactNavigationTest {
             )
             state.value = state.value.copy(report = SecurityReportView(1u, listOf(entry)))
         }
-        compose.onNodeWithText("No weak or reused passwords found").assertDoesNotExist()
+        compose.onNodeWithText("No weak or reused passwords found", substring = true).assertDoesNotExist()
         compose.onNodeWithText("Dismissed").performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("Weak").performScrollTo().assertIsDisplayed()
+        compose.runOnIdle {
+            state.value = state.value.copy(breachPlan = pending.copy(passwords = 1u, lookups = 1u))
+        }
+        compose.onNode(hasScrollToIndexAction()).performScrollToIndex(0)
+        compose.onNodeWithText("Have I Been Pwned · 1 lookup").assertIsDisplayed()
+        compose.onNodeWithText("How it works").performScrollTo().performClick()
+        for (action in listOf("Allow and check", "Leave off")) {
+            val layouts = mutableListOf<TextLayoutResult>()
+            compose.onNodeWithText(action).performScrollTo().assertIsDisplayed()
+            compose.onNodeWithText(action, useUnmergedTree = true)
+                .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
+            val layout = layouts.single()
+            assertTrue(action, !layout.didOverflowHeight && (0 until layout.lineCount).none(layout::isLineEllipsized))
+        }
+    }
+
+    @Test
+    fun breachConsentAndCoverageUseTheCurrentPlanAcrossLayouts() {
+        val approved = pending.copy(consent = BreachConsentState.ON)
+        val hit = SecurityFindingView(SecurityCheck.BREACHED, null, false)
+        val report = SecurityReportView(3u, listOf(shop, mail))
+        val state = mutableStateOf(VaultUiState(
+            route = Route.LIST, securityOpen = true, breachPlan = pending, report = report,
+        ))
+        val size = mutableStateOf(DpSize(320.dp, 600.dp))
+        val dark = mutableStateOf(false)
+        val calls = mutableListOf<BreachPlanView>()
+        val actions = inertActions(
+            checkBreaches = { calls += it },
+            turnOffBreaches = { state.value = state.value.copy(breachPlan = it.copy(consent = BreachConsentState.OFF)) },
+        )
+        lateinit var input: InputModeManager
+        compose.setContent {
+            input = LocalInputModeManager.current
+            DeviceConfigurationOverride(DeviceConfigurationOverride.ForcedSize(size.value)) {
+                ObsidianTheme(dark = dark.value) {
+                    ObsidianApp(state.value, actions, Instant.EPOCH, ZoneOffset.UTC)
+                }
+            }
+        }
+        compose.onNodeWithText("Have I Been Pwned · 2 lookups").assertIsDisplayed()
+        compose.onNodeWithText("How it works").performClick()
+        compose.onNodeWithText("first 5 characters", substring = true).assertIsDisplayed()
+        compose.onNodeWithText(source, substring = true).assertIsDisplayed()
+        compose.onNodeWithText(
+            "The service sees your IP address, hash prefixes, lookup times and count. " +
+                "It can tell that the lookups come from Obsidian and recognize repeated hash prefixes. " +
+                "Obsidian remembers your choice for this source. Each check is manual.",
+        ).performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("Leave off").performScrollTo().performClick()
+        compose.onNodeWithText("How it works").performScrollTo().performClick()
+        compose.runOnIdle {
+            assertTrue(calls.isEmpty())
+            assertTrue(input.requestInputMode(InputMode.Keyboard))
+        }
+        compose.onNodeWithText("Allow and check").performScrollTo()
+            .performSemanticsAction(SemanticsActions.RequestFocus).assertIsFocused()
+            .performKeyInput { pressKey(Key.Enter) }
+        compose.runOnIdle {
+            assertEquals(listOf(state.value.breachPlan), calls)
+            dark.value = true
+            state.value = state.value.copy(breachPlan = approved, runningCheck = approved)
+        }
+        compose.onNodeWithText(
+            "Checking… If you lock or turn off checks, one lookup already under way may still be sent. " +
+                "Its answer is discarded. No other lookups are sent for this check.",
+        ).performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("Turn off").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("Check now").assertDoesNotExist()
+        val coverage = BreachCoverageView(source, 1u, null, true)
+        val breached = shop.copy(findings = listOf(hit, reused, weak))
+        compose.runOnIdle {
+            state.value = state.value.copy(
+                runningCheck = null, coverage = coverage, report = report.copy(entries = listOf(breached, mail)),
+            )
+        }
+        compose.onNodeWithText("Try again").performScrollTo().assertIsDisplayed().performClick()
+        compose.runOnIdle { assertEquals(approved, calls.last()) }
+        compose.onNodeWithText("Breached · Reused · Weak").performScrollTo().assertIsDisplayed()
+        compose.runOnIdle {
+            size.value = DpSize(1024.dp, 720.dp)
+            state.value = state.value.copy(
+                detail = opened, coverage = coverage.copy(unchecked = 0u, incomplete = false, lastFinished = 1_796_601_600UL),
+            )
+        }
+        compose.onNodeWithText("Last checked", substring = true).assertIsDisplayed()
+        compose.onNodeWithContentDescription("Dismiss: Breached password").assertIsDisplayed()
+        compose.runOnIdle {
+            dark.value = false
+            state.value = state.value.copy(
+                coverage = state.value.coverage!!.copy(unchecked = 1u),
+                report = report.copy(entries = listOf(breached.copy(editable = false))),
+            )
+        }
+        compose.onNodeWithText("1 of 2 lookups still needed.").assertIsDisplayed()
+        compose.onNodeWithText("Read-only vault").assertIsDisplayed()
+        compose.onNodeWithText("Dismiss").assertDoesNotExist()
+        compose.onNodeWithContentDescription("Edit").assertDoesNotExist()
     }
 
     private fun destination(label: String) = compose.onNode(tab and hasText(label))

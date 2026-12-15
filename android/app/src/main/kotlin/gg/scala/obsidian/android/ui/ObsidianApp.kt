@@ -61,6 +61,7 @@ import gg.scala.obsidian.android.ui.theme.AmethystTools
 import gg.scala.obsidian.android.ui.theme.Sizes
 import gg.scala.obsidian.android.ui.theme.Space
 import gg.scala.obsidian.android.ui.theme.colors
+import gg.scala.obsidian.ffi.BreachPlanView
 import gg.scala.obsidian.ffi.ItemSummary
 import gg.scala.obsidian.ffi.SecurityEntryView
 import gg.scala.obsidian.ffi.SecurityFindingView
@@ -94,6 +95,8 @@ class VaultActions(
     val open: (ItemSummary) -> Unit,
     val openSecurity: () -> Unit,
     val closeSecurity: () -> Unit,
+    val checkBreaches: (BreachPlanView) -> Unit,
+    val turnOffBreaches: (BreachPlanView) -> Unit,
     val openFinding: (SecurityEntryView) -> Unit,
     val toggleFinding: (SecurityFindingView) -> Unit,
     val closeDetail: () -> Unit,
@@ -431,6 +434,9 @@ private fun VaultPanes(
                 state = state,
                 onBack = { leaveEditor(actions.closeSecurity) },
                 onRetry = actions.openSecurity,
+                onCheck = actions.checkBreaches,
+                onTurnOff = actions.turnOffBreaches,
+                zone = zone,
                 onLock = actions.lock,
                 onOpen = { entry -> leaveEditor { actions.openFinding(entry) } },
                 modifier = modifier,
