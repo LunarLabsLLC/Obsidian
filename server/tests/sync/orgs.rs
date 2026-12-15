@@ -12,20 +12,20 @@ const RULES: PolicyRules = PolicyRules {
     external_sharing: false,
 };
 
-fn both(check: impl Fn(&Harness)) {
+pub(super) fn both(check: impl Fn(&Harness)) {
     check(&Harness::sqlite());
     if let Some(h) = Harness::postgres() {
         check(&h);
     }
 }
 
-struct Identity {
-    keys: IdentityKeys,
-    entry: DirectoryEntry,
+pub(super) struct Identity {
+    pub(super) keys: IdentityKeys,
+    pub(super) entry: DirectoryEntry,
 }
 
 impl Identity {
-    fn of(account: AccountId) -> Self {
+    pub(super) fn of(account: AccountId) -> Self {
         let keys = IdentityKeys::generate().unwrap();
         let entry = DirectoryEntry::first(account, &keys);
         Self { keys, entry }
@@ -35,7 +35,7 @@ impl Identity {
         Pin::trust_on_first_use(&self.entry).unwrap().0
     }
 
-    fn creation(&self, org: OrgId, name: &str) -> OrgCreation {
+    pub(super) fn creation(&self, org: OrgId, name: &str) -> OrgCreation {
         let signer = (&self.keys, &self.entry);
         OrgCreation::new(
             OrgRoster::create(org, name, signer).unwrap(),
@@ -45,7 +45,7 @@ impl Identity {
     }
 }
 
-fn create(
+pub(super) fn create(
     session: &mut Session<Wire<'_>>,
     device: &Device,
     creation: &OrgCreation,
@@ -64,7 +64,7 @@ fn policy(session: &mut Session<Wire<'_>>, device: &Device, id: OrgId) -> HttpRe
     session.send(HttpRequest::from_client(&request)).unwrap()
 }
 
-fn put_policy(
+pub(super) fn put_policy(
     session: &mut Session<Wire<'_>>,
     device: &Device,
     policy: &OrgPolicy,
@@ -81,7 +81,7 @@ fn org_events(h: &Harness) -> Vec<String> {
     .unwrap()
 }
 
-fn set_maintenance(h: &Harness, enabled: i64) {
+pub(super) fn set_maintenance(h: &Harness, enabled: i64) {
     h.rt.block_on(
         sqlx::query("UPDATE instance_maintenance SET enabled = $1")
             .bind(enabled)
@@ -90,7 +90,7 @@ fn set_maintenance(h: &Harness, enabled: i64) {
     .unwrap();
 }
 
-fn refusal(response: &HttpResponse) -> (u16, String) {
+pub(super) fn refusal(response: &HttpResponse) -> (u16, String) {
     let body = SyncErrorBody::from_cbor(&response.body).unwrap();
     (response.status, body.error.as_str().to_owned())
 }
@@ -517,16 +517,16 @@ fn maintenance_mode_refuses_policy_updates_and_keeps_policy_reads_available() {
 
 #[derive(serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
-struct AuditPage {
-    entries: Vec<AuditEntry>,
+pub(super) struct AuditPage {
+    pub(super) entries: Vec<AuditEntry>,
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
-struct AuditEntry {
+pub(super) struct AuditEntry {
     at: i64,
     seq: i64,
-    event: String,
+    pub(super) event: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     device: Option<serde_bytes::ByteBuf>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -543,7 +543,7 @@ fn audit_path(id: OrgId, after: Option<i64>) -> String {
     )
 }
 
-fn audit(
+pub(super) fn audit(
     session: &mut Session<Wire<'_>>,
     device: &Device,
     id: OrgId,
@@ -559,7 +559,7 @@ fn audit(
         .unwrap()
 }
 
-fn audit_page(response: &HttpResponse) -> AuditPage {
+pub(super) fn audit_page(response: &HttpResponse) -> AuditPage {
     assert_eq!(response.status, 200);
     obsidian_sync::cbor::decode_canonical(&response.body, 1 << 20).unwrap()
 }
@@ -721,7 +721,7 @@ fn admin_path(id: OrgId, account: AccountId) -> String {
     )
 }
 
-fn grant(
+pub(super) fn grant(
     session: &mut Session<Wire<'_>>,
     device: &Device,
     id: OrgId,
@@ -757,7 +757,7 @@ fn revoke(
         .unwrap()
 }
 
-fn subjects(page: &AuditPage, event: &str) -> Vec<Vec<u8>> {
+pub(super) fn subjects(page: &AuditPage, event: &str) -> Vec<Vec<u8>> {
     page.entries
         .iter()
         .filter(|entry| entry.event == event)
