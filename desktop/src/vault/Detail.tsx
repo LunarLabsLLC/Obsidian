@@ -3,7 +3,7 @@ import { api, errorText, type FieldView, type Detail as ItemDetail, type ItemSum
 import { CopyButton, Totp } from '../kit/controls';
 import { announce, openDialog } from '../kit/overlay';
 import { Icon, Secret, Status, Strength } from '../kit/visual';
-import { type Finding, label, severity } from '../security/model';
+import { type Finding, findingSummary, isFair, label, severity } from '../security/model';
 import { fieldLabel, formatDate, typeOf, versionText } from './model';
 import { ItemTile } from './Row';
 import { VaultTile } from './VaultTile';
@@ -83,7 +83,7 @@ function ConcealedValue({ handle, field, label }: { handle: number; field: Field
           aria-label={`${value === null ? 'Show' : 'Hide'} ${noun}`}
           aria-pressed={value !== null}
           aria-controls={id}
-          data-tip="top"
+          data-tip="top-end"
           onClick={async () => {
             if (value !== null) return setValue(null);
             try {
@@ -159,7 +159,7 @@ function FieldRow({
             type="button"
             className="icon-btn"
             aria-label={`Open ${host}`}
-            data-tip="top"
+            data-tip="top-end"
             onClick={() => onOpen(field.name)}
           >
             <Icon name="action.open" />
@@ -174,7 +174,8 @@ function FieldRow({
 export function DetailView({
   detail,
   vault,
-  findings,
+  editable,
+  findings = [],
   onEdit,
   onFavourite,
   onMore,
@@ -185,6 +186,7 @@ export function DetailView({
 }: {
   detail: ItemDetail;
   vault: VaultView | undefined;
+  editable: boolean;
   findings?: Finding[];
   onEdit: () => void;
   onFavourite: () => void;
@@ -195,6 +197,8 @@ export function DetailView({
   onOpen: (field: string) => void;
 }) {
   const type = typeOf(detail.kind);
+  const first = detail.trashed ? undefined : findings[0];
+  const kind = first && !isFair(first) ? severity(first.check) : 'info';
   const sections: [string | null, FieldView[]][] = [];
   for (const field of detail.fields) {
     if (field.value === null && !field.concealed && field.kind !== 'totp') continue;
@@ -217,56 +221,60 @@ export function DetailView({
             )}
             <span>{type.label}</span>
             {detail.trashed && <span>In trash</span>}
-            {!detail.trashed &&
-              findings?.map(finding => (
-                <Status
-                  key={finding.check}
-                  kind={severity(finding.check)}
-                  icon={`finding.${finding.check}`}
-                  label={finding.check === 'breached' ? 'Password found in a breach list' : label(finding)}
-                />
-              ))}
+            {first && (
+              <Status
+                kind={kind}
+                icon={kind === 'info' ? undefined : `finding.${first.check}`}
+                label={first.check === 'breached' ? 'Password found in a breach list' : label(first)}
+              />
+            )}
           </div>
         </div>
         {detail.trashed ? (
-          <div className="cluster cluster--4">
-            <button type="button" className="btn" onClick={onRestore}>
-              <Icon name="action.restore" />
-              Restore
-            </button>
-            <button type="button" className="btn btn--danger" onClick={onDelete}>
-              <Icon name="action.delete" />
-              Delete forever
-            </button>
-          </div>
+          editable && (
+            <div className="cluster cluster--4">
+              <button type="button" className="btn" onClick={onRestore}>
+                <Icon name="action.restore" />
+                Restore
+              </button>
+              <button type="button" className="btn btn--danger" onClick={onDelete}>
+                <Icon name="action.delete" />
+                Delete forever
+              </button>
+            </div>
+          )
         ) : (
           <div className="cluster cluster--4">
-            <button
-              type="button"
-              className="icon-btn"
-              aria-label="Favourite"
-              aria-pressed={detail.favourite}
-              data-tip=""
-              onClick={onFavourite}
-            >
-              <Icon name="action.favourite" className="icon--fillable" />
-            </button>
-            {onShare && (
-              <button
-                type="button"
-                className="icon-btn"
-                aria-label="Share by link"
-                aria-haspopup="dialog"
-                data-tip=""
-                onClick={onShare}
-              >
-                <Icon name="action.share-link" />
-              </button>
+            {editable && (
+              <>
+                <button
+                  type="button"
+                  className="icon-btn"
+                  aria-label="Favourite"
+                  aria-pressed={detail.favourite}
+                  data-tip=""
+                  onClick={onFavourite}
+                >
+                  <Icon name="action.favourite" className="icon--fillable" />
+                </button>
+                {onShare && (
+                  <button
+                    type="button"
+                    className="icon-btn"
+                    aria-label="Share by link"
+                    aria-haspopup="dialog"
+                    data-tip=""
+                    onClick={onShare}
+                  >
+                    <Icon name="action.share-link" />
+                  </button>
+                )}
+                <button type="button" className="btn" onClick={onEdit}>
+                  <Icon name="action.edit" />
+                  Edit
+                </button>
+              </>
             )}
-            <button type="button" className="btn" onClick={onEdit}>
-              <Icon name="action.edit" />
-              Edit
-            </button>
             <button
               type="button"
               className="icon-btn"
@@ -283,6 +291,17 @@ export function DetailView({
       </header>
       <div className="detail__scroll">
         <div className="detail__col">
+          {first && (
+            <div className={`banner status--${kind}`} role="note">
+              <Icon name={`status.${kind}`} />
+              <span>
+                <strong>{findingSummary(findings)}</strong>{' '}
+                {editable
+                  ? `Change it ${first.subject.host ? `on ${first.subject.host}` : 'where it is used'}, then save the new one here with Edit.`
+                  : `You can view this item but not edit it. Ask someone who can edit ${first.subject.vaultName || 'this vault'} to change it.`}
+              </span>
+            </div>
+          )}
           {sections.map(([title, fields], index) => (
             <section key={`${title ?? ''}-${index}`}>
               {title && <h2 className="section-head">{title}</h2>}

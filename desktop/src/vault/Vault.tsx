@@ -118,8 +118,10 @@ export function Vault({
   onSignOutStuck: () => void;
 }) {
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
-  const [report, setReport] = useState<SecurityReport | null>(null);
+  const [lastReport, setLastReport] = useState<SecurityReport | null>(null);
+  const [reportPending, setReportPending] = useState(false);
   const [reportFailure, setReportFailure] = useState('');
+  const report = reportPending || reportFailure ? null : lastReport;
   const reportRequest = useRef(0);
   const mounted = useRef(false);
   const [scope, setScope] = useState<Scope>({ kind: 'all' });
@@ -174,15 +176,17 @@ export function Vault({
   const refreshReport = useCallback(async () => {
     if (!mounted.current) return;
     const request = ++reportRequest.current;
-    setReport(null);
+    setReportPending(true);
     setReportFailure('');
     try {
       const next = await api.securityReport();
-      if (request === reportRequest.current) setReport(next);
+      if (request === reportRequest.current) setLastReport(next);
     } catch (error) {
       if (request !== reportRequest.current) return;
       if (errorCode(error) === 'locked') onLock();
       else setReportFailure(errorText(error));
+    } finally {
+      if (request === reportRequest.current) setReportPending(false);
     }
   }, [onLock]);
 
@@ -245,7 +249,7 @@ export function Vault({
         const next = await api.snapshot();
         if (isCurrent && !isCurrent()) return;
         reportRequest.current += 1;
-        setReport(null);
+        setReportPending(true);
         setSnapshot(next);
       } catch (error) {
         if (isCurrent && !isCurrent()) return;
@@ -491,10 +495,21 @@ export function Vault({
       setView({ kind: 'form', mode });
     });
 
-  const editActive = async () => {
-    if (active === null) return;
+  const canEdit = useCallback(
+    (handle: number) =>
+      lastReport?.editable !== false && lastReport?.entries.find(entry => entry.handle === handle)?.editable !== false,
+    [lastReport]
+  );
+  const openItemMenu = useRef<{ handle: number; close: () => void } | null>(null);
+  useLayoutEffect(() => {
+    const menu = openItemMenu.current;
+    if (menu && !canEdit(menu.handle)) menu.close();
+  }, [canEdit]);
+
+  const editActive = async (handle = active) => {
+    if (handle === null || !canEdit(handle)) return;
     try {
-      const fresh = await api.detail(active);
+      const fresh = await api.detail(handle);
       openForm({ kind: 'edit', detail: fresh });
     } catch (error) {
       setFailure(errorText(error));
@@ -607,16 +622,23 @@ export function Vault({
     }
     const item = byHandle(handle);
     if (!item) return;
+    const editable = canEdit(handle);
+    const show = (entries: (MenuEntry | false)[]) => {
+      const close = openMenu(anchor, entries, {
+        label: item.title,
+        onClose: () => {
+          if (openItemMenu.current?.close === close) openItemMenu.current = null;
+        }
+      });
+      if (editable) openItemMenu.current = { handle, close };
+    };
     if (item.trashed) {
-      return openMenu(
-        anchor,
-        [
-          { label: 'Restore', icon: 'action.restore', onSelect: () => void restore(handle) },
-          { sep: true },
-          { label: 'Delete forever', icon: 'action.delete', danger: true, onSelect: () => deleteForever(item) }
-        ],
-        { label: item.title }
-      );
+      if (!editable) return;
+      return show([
+        { label: 'Restore', icon: 'action.restore', onSelect: () => void restore(handle) },
+        { sep: true },
+        { label: 'Delete forever', icon: 'action.delete', danger: true, onSelect: () => deleteForever(item) }
+      ]);
     }
     const who = userField(item);
     const entries: (MenuEntry | false)[] = [
@@ -643,23 +665,24 @@ export function Vault({
         icon: 'action.open',
         onSelect: () => void openWebsite(handle)
       },
-      { sep: true },
-      {
+      editable && { sep: true },
+      editable && {
         label: 'Edit',
         icon: 'action.edit',
         kbd: `${MOD}E`,
         onSelect: () => {
           setActive(handle);
           setCursor(handle);
-          void editActiveFor(handle);
+          void editActive(handle);
         }
       },
-      {
+      editable && {
         label: item.favourite ? 'Remove from favourites' : 'Add to favourites',
         icon: 'action.favourite',
         onSelect: () => void toggleFavourite(item)
       },
-      linked &&
+      editable &&
+        linked &&
         canShare(item) && {
           label: 'Share by link',
           icon: 'action.share-link',
@@ -674,18 +697,10 @@ export function Vault({
           icon: 'action.scan',
           onSelect: () => setQr({ handle, updated: item.updated, origin: anchor })
         },
-      { sep: true },
-      { label: 'Move to trash', icon: 'action.delete', danger: true, onSelect: () => void trash([handle]) }
+      editable && { sep: true },
+      editable && { label: 'Move to trash', icon: 'action.delete', danger: true, onSelect: () => void trash([handle]) }
     ];
-    return openMenu(anchor, entries, { label: item.title });
-  };
-
-  const editActiveFor = async (handle: number) => {
-    try {
-      openForm({ kind: 'edit', detail: await api.detail(handle) });
-    } catch (error) {
-      setFailure(errorText(error));
-    }
+    show(entries);
   };
 
   const scopeLabel = (target: Scope) => {
@@ -1165,6 +1180,7 @@ export function Vault({
       <DetailView
         detail={detail}
         vault={vaultOf(detail.vault)}
+        editable={canEdit(detail.handle)}
         findings={findingsByItem.get(detail.handle)}
         onEdit={() => void editActive()}
         onFavourite={() => summary && void toggleFavourite(summary)}

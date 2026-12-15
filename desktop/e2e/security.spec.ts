@@ -89,16 +89,22 @@ test('vault markers are item scoped, ordered by priority, and read locally', asy
 
   const marker = (title: string) => page.getByRole('option', { name: new RegExp(title) }).locator('.status');
   const detail = page.getByRole('region', { name: 'Item details' });
-  const detailMarkers = detail.locator('.detail__meta .status');
+  const badge = detail.locator('.detail__meta .status');
+  const guidance = detail.getByRole('note');
   await expect(marker('Example Works SSO')).toHaveText('Reused');
   await expect(marker('NAS admin')).toHaveText('Reused');
   await expect(marker('Shop Example')).toHaveCount(0);
 
   await page.getByRole('option', { name: /NAS admin/ }).click();
-  await expect(detailMarkers).toHaveText(['Reused', 'Weak']);
+  await expect(badge).toHaveText(['Reused']);
+  await expect(guidance).toHaveClass(/status--warning/);
+  await expect(guidance).toHaveText(
+    'This password is used in more than one item and is easy to guess. Change it where it is used, then save the new one here with Edit.'
+  );
   await page.getByRole('option', { name: /Shop Example/ }).click();
   await expect(detail.getByRole('heading', { name: 'Shop Example' })).toBeVisible();
-  await expect(detailMarkers).toHaveCount(0);
+  await expect(badge).toHaveCount(0);
+  await expect(guidance).toHaveCount(0);
   expect(lookups).toBe(0);
 
   await openCentre(page);
@@ -113,7 +119,11 @@ test('vault markers are item scoped, ordered by priority, and read locally', asy
   await expect(marker('NAS admin')).toHaveClass(/status--danger/);
   await expect(marker('Example Works SSO')).toHaveText('Reused');
   await page.getByRole('option', { name: /NAS admin/ }).click();
-  await expect(detailMarkers).toHaveText(['Password found in a breach list', 'Reused', 'Weak']);
+  await expect(badge).toHaveText(['Password found in a breach list']);
+  await expect(guidance).toHaveClass(/status--danger/);
+  await expect(guidance).toContainText(
+    'This password is in a breach list, is used in more than one item and is easy to guess.'
+  );
 
   await openCentre(page);
   await dismiss(page, 'NAS admin', 'Dismiss');
@@ -121,6 +131,9 @@ test('vault markers are item scoped, ordered by priority, and read locally', asy
   await page.getByRole('button', { name: 'All items' }).click();
   await expect(marker('NAS admin')).toHaveText('Reused');
   await expect(marker('NAS backup')).toHaveText('Breached');
+  await page.getByRole('option', { name: /NAS admin/ }).click();
+  await expect(badge).toHaveText(['Reused']);
+  await expect(guidance).toContainText('This password is used in more than one item and is easy to guess.');
 
   const backup = page.getByRole('option', { name: /NAS backup/ });
   await backup.click();
@@ -133,7 +146,8 @@ test('vault markers are item scoped, ordered by priority, and read locally', asy
   await expect(backup).toBeVisible();
   await expect(detail.getByText('In trash', { exact: true })).toBeVisible();
   await expect(marker('NAS backup')).toHaveCount(0);
-  await expect(detailMarkers).toHaveCount(0);
+  await expect(badge).toHaveCount(0);
+  await expect(guidance).toHaveCount(0);
 });
 
 test('Fair stays in item details and Security Center without a vault marker', async ({ page }) => {
@@ -141,8 +155,12 @@ test('Fair stays in item details and Security Center without a vault marker', as
   const archive = page.getByRole('option', { name: /Archive/ });
   await expect(page.getByRole('option', { name: /NAS admin/ }).locator('.status')).toHaveText('Weak');
   await archive.click();
-  await expect(page.locator('.detail__meta .status')).toHaveText('Fair');
-  await expect(page.getByRole('region', { name: 'Item details' }).locator('.strength')).toHaveText('Fair');
+  const detail = page.getByRole('region', { name: 'Item details' });
+  await expect(detail.locator('.detail__meta .status')).toHaveText('Fair');
+  await expect(detail.locator('.detail__meta .status--warning')).toHaveCount(0);
+  await expect(detail.getByRole('note')).toHaveClass(/status--info/);
+  await expect(detail.getByRole('note')).toContainText('This password could be guessed with enough tries.');
+  await expect(detail.locator('.strength')).toHaveText('Fair');
   await expect(archive.locator('.status')).toHaveCount(0);
   await openCentre(page);
   await expect(row(page, 'Archive').locator('.status')).toHaveText('Fair');
@@ -254,6 +272,71 @@ test('a read-only report removes undo, dismiss and restore while keeping website
   await centre(page).getByRole('button', { name: '1 dismissed' }).click();
   await expect(row(page, 'NAS admin')).toContainText('Dismissed: weak');
   await expect(centre(page).getByRole('button', { name: 'Show again' })).toHaveCount(0);
+  await page.getByRole('button', { name: 'All items' }).click();
+  await page.getByRole('option', { name: /Shop Example/ }).click();
+  await expect(page.getByRole('region', { name: 'Item details' }).getByRole('note')).toHaveText(
+    'This password is in a breach list. You can view this item but not edit it. Ask someone who can edit Personal to change it.'
+  );
+});
+
+test('selected item actions follow session editability with and without findings', async ({ page }) => {
+  await unlock(page, {
+    server: 'https://vault.example.test',
+    readOnlyAfterDismiss: true,
+    items: [...ITEMS, login('Old account', 'mara', 'tidal-gravel-orbit-ember-52')]
+  });
+  const detail = page.getByRole('region', { name: 'Item details' });
+  const more = detail.getByRole('button', { name: 'More actions' });
+  const writes = page.getByRole('menuitem', { name: /Edit|favourites|Share by link|Move to trash/ });
+  const list = page.getByRole('listbox', { name: 'Items' });
+
+  await page.getByRole('option', { name: /Git Forge/ }).click();
+  await expect(detail.getByRole('note')).toContainText('save the new one here with Edit');
+  await expect(detail.getByRole('button', { name: 'Share by link' })).toBeEnabled();
+  await list.press('Control+e');
+  await expect(page.getByRole('textbox', { name: 'Title' })).toHaveValue('Git Forge');
+  await page.getByRole('button', { name: 'Cancel' }).click();
+  await more.click();
+  await expect(writes).toHaveCount(4);
+  await page.getByRole('menuitem', { name: /Edit/ }).click();
+  await expect(page.getByRole('textbox', { name: 'Title' })).toHaveValue('Git Forge');
+  await page.getByRole('button', { name: 'Cancel' }).click();
+
+  await page.getByRole('option', { name: /Old account/ }).click();
+  await expect(detail.getByRole('heading', { name: 'Old account' })).toBeVisible();
+  await more.click();
+  await page.getByRole('menuitem', { name: 'Move to trash' }).click();
+  await expect(page.getByRole('option', { name: /Old account/ })).toHaveCount(0);
+
+  await openCentre(page);
+  await dismiss(page, 'NAS admin', 'Dismiss');
+  await expect(centre(page).getByRole('button', { name: '1 dismissed' })).toBeVisible();
+  await page.getByRole('button', { name: 'All items' }).click();
+
+  for (const title of ['Git Forge', 'Shop Example']) {
+    await page.getByRole('option', { name: new RegExp(title) }).click();
+    await expect(detail.getByRole('heading', { name: title })).toBeVisible();
+    if (title === 'Git Forge') await expect(detail.getByRole('note')).toContainText('not edit it');
+    else await expect(detail.getByRole('note')).toHaveCount(0);
+    await expect(detail.getByRole('button', { name: /Edit|Favourite|Share by link/ })).toHaveCount(0);
+    await list.press('Control+e');
+    await list.press('Meta+e');
+    await more.click();
+    await expect(writes).toHaveCount(0);
+    await page.getByRole('menuitem', { name: /Copy password/ }).click();
+    await expect(live(page)).toHaveText('Password copied');
+    await list.press('Shift+F10');
+    await expect(writes).toHaveCount(0);
+    await page.getByRole('menuitem', { name: 'History' }).click();
+    await expect(page.getByRole('dialog', { name: 'History' })).toContainText(title);
+    await page.keyboard.press('Escape');
+  }
+
+  await page.getByRole('button', { name: /^Trash,/ }).click();
+  await expect(detail.getByText('In trash', { exact: true })).toBeVisible();
+  await expect(detail.getByRole('button', { name: /Restore|Delete forever/ })).toHaveCount(0);
+  await list.press('Shift+F10');
+  await expect(page.getByRole('menu')).toHaveCount(0);
 });
 
 test('keyboard dismissal focuses Undo as soon as the refreshed finding renders', async ({ page }) => {
@@ -407,6 +490,7 @@ test('a breach finding goes away when that password is changed, and only then', 
   await page.getByRole('button', { name: 'All items' }).click();
   await page.getByRole('option', { name: /NAS admin/ }).click();
   const detail = page.getByRole('region', { name: 'Item details' });
+  await expect(detail.getByRole('note')).toContainText('This password is easy to guess.');
   await detail.getByRole('button', { name: 'Edit' }).click();
   await page.getByRole('textbox', { name: 'Password', exact: true }).fill('pewter-chisel-fathom-92');
   await page.getByRole('button', { name: 'Save' }).click();
@@ -417,12 +501,16 @@ test('a breach finding goes away when that password is changed, and only then', 
 
   await page.getByRole('button', { name: 'All items' }).click();
   await page.getByRole('option', { name: /Shop Example/ }).click();
+  await expect(detail.getByRole('note')).toHaveText(
+    'This password is in a breach list. Change it on shop.example.net, then save the new one here with Edit.'
+  );
   await detail.getByRole('button', { name: 'Edit' }).click();
   await page.getByRole('textbox', { name: 'Password', exact: true }).fill('tidal-gravel-orbit-ember-52');
   await page.getByRole('button', { name: 'Save' }).click();
   await expect(detail.getByRole('heading', { name: 'Shop Example' })).toBeVisible();
   await expect(page.getByRole('option', { name: /Git Forge/ }).locator('.status')).toHaveText('Reused');
   await expect(detail.locator('.detail__meta .status')).toHaveCount(0);
+  await expect(detail.getByRole('note')).toHaveCount(0);
   await expect(page.getByRole('option', { name: /Shop Example/ }).locator('.status')).toHaveCount(0);
 
   await openCentre(page);
