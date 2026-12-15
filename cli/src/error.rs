@@ -127,6 +127,13 @@ impl From<obsidian_sync::session::SessionError> for CliError {
                 "the server does not accept this device; it was revoked or is not enrolled"
                     .to_owned(),
             ),
+            SessionError::Refused {
+                code: Some(obsidian_sync::SyncErrorCode::Maintenance),
+                ..
+            } => Self::Server(
+                "the server refused: it is in maintenance and accepts changes again when it ends"
+                    .to_owned(),
+            ),
             error => Self::Server(error.to_string()),
         }
     }
