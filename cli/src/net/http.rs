@@ -142,6 +142,7 @@ pub fn refusal(response: &HttpResponse) -> CliError {
         "rate-limited" => "too many attempts; wait a minute and try again",
         "quota-exceeded" => "the account storage quota is used up",
         "too-large" => "the file is larger than this server accepts",
+        "maintenance" => "it is in maintenance and accepts changes again when it ends",
         _ => "",
     };
     if why.is_empty() {

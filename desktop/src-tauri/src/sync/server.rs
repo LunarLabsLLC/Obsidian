@@ -3,11 +3,9 @@ use obsidian_cli::net::auth::{self, PROFILE, Registration};
 use obsidian_cli::net::http::{Http, refusal};
 use obsidian_sync::auth::normalize_email;
 use obsidian_sync::session::{
-    HttpRequest, HttpResponse, Session as SyncSession, SessionError, Transport, stamp,
+    HttpRequest, HttpResponse, Session as SyncSession, SessionError, SyncOutcome, Transport, stamp,
 };
-use obsidian_sync::{
-    Client, RegistryResponse, RequestProof, ServerInfo, SignIn, SignInSetup, SyncErrorCode,
-};
+use obsidian_sync::{Client, RegistryResponse, RequestProof, ServerInfo, SignIn, SignInSetup};
 use obsidian_vault::{AccountCredential, Protection, SyncState, Unlock, VaultStore};
 use serde::Serialize;
 
@@ -198,30 +196,10 @@ fn sync_linked(
     client: &mut Client,
     store: &mut VaultStore,
 ) -> Result<SyncPresentation, SessionError> {
-    let status = session.maintenance_status(client);
-    session.pull(client, store)?;
-    let status = status?;
-    if status.enabled {
-        return Ok(SyncPresentation::Maintenance {
-            banner: Some(status.banner).filter(|banner| !banner.trim().is_empty()),
-        });
-    }
-    match session.push(client, store) {
-        Ok(()) => Ok(SyncPresentation::Synced),
-        Err(SessionError::Refused {
-            status: 503,
-            code: Some(SyncErrorCode::Maintenance),
-        }) => {
-            session.pull(client, store)?;
-            let banner = session
-                .maintenance_status(client)
-                .ok()
-                .filter(|status| status.enabled && !status.banner.trim().is_empty())
-                .map(|status| status.banner);
-            Ok(SyncPresentation::Maintenance { banner })
-        }
-        Err(error) => Err(error),
-    }
+    Ok(match session.sync_unless_maintenance(client, store)? {
+        SyncOutcome::Synced => SyncPresentation::Synced,
+        SyncOutcome::Maintenance { banner } => SyncPresentation::Maintenance { banner },
+    })
 }
 
 pub fn sync(store: &mut VaultStore, live: Live<'_>) -> AppResult<Synced> {

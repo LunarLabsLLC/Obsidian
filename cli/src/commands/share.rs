@@ -430,7 +430,7 @@ pub fn open(out: Option<&Path>) -> Result<Reply, CliError> {
     }
 }
 
-fn printable(text: &str) -> Zeroizing<String> {
+pub(super) fn printable(text: &str) -> Zeroizing<String> {
     let mut shown = Zeroizing::new(String::with_capacity(text.len()));
     for character in text.chars() {
         if character.is_control() && !matches!(character, '\n' | '\t') {

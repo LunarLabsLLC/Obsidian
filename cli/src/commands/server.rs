@@ -1,6 +1,6 @@
 use obsidian_account::SecretKey;
 use obsidian_sync::auth::{account_email_request, normalize_email};
-use obsidian_sync::session::{HttpRequest, Session, stamp};
+use obsidian_sync::session::{HttpRequest, Session, SyncOutcome, stamp};
 use obsidian_sync::{Client, RegistryResponse, RequestProof, ServerInfo, SignIn, SignInSetup};
 use obsidian_vault::{AccountCredential, Protection, Unlock, VaultStore};
 use serde_json::json;
@@ -302,7 +302,22 @@ pub fn delete_vault(
 
 pub fn sync(store: &mut VaultStore) -> Result<Reply, CliError> {
     let (mut client, http) = linked(store)?;
-    Session::new(&http).sync(&mut client, store)?;
+    if let SyncOutcome::Maintenance { banner } =
+        Session::new(&http).sync_unless_maintenance(&mut client, store)?
+    {
+        let notice = banner.as_deref().map(super::share::printable);
+        return Ok(Reply::new(
+            format!(
+                "Pulled from {}. The server is in maintenance; local changes stay on this device \
+                 until `obsidian sync` runs after it ends.\n{}",
+                http.server,
+                notice
+                    .as_ref()
+                    .map_or(String::new(), |text| format!("{}\n", text.as_str()))
+            ),
+            json!({"server": http.server, "maintenance": true, "banner": banner}),
+        ));
+    }
     let resealed = super::attachment::reseal_with(&mut client, store, &http);
     let note = resealed.note(true);
     let swept =
@@ -321,6 +336,6 @@ pub fn sync(store: &mut VaultStore) -> Result<Reply, CliError> {
             http.server,
             super::recovery::warning(&held)
         ),
-        json!({"server": http.server, "items": items, "recoveries_on_hold": held.len(), "attachments": resealed.json()}),
+        json!({"server": http.server, "maintenance": false, "items": items, "recoveries_on_hold": held.len(), "attachments": resealed.json()}),
     ))
 }

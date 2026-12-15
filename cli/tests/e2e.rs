@@ -959,6 +959,27 @@ impl Server {
     }
 }
 
+impl Server {
+    fn maintenance(&self, args: &[&str]) {
+        let database_url = self
+            .database_url
+            .clone()
+            .unwrap_or_else(|| format!("sqlite://{}", self.dir.join("obsidian.db").display()));
+        let output = Command::new(Self::binary())
+            .arg("maintenance")
+            .args(args)
+            .env_clear()
+            .env("OBSIDIAN_DATABASE_URL", database_url)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+}
+
 impl Drop for Server {
     fn drop(&mut self) {
         let _ = self.child.kill();
@@ -1422,6 +1443,51 @@ fn a_linked_secret_key_rotation_reaches_every_device_on_sqlite() {
 #[test]
 fn a_linked_password_change_and_vault_reach_every_device_on_postgres() {
     on_postgres(linked_password_change);
+}
+
+fn sync_waits_out_maintenance(server: &Server) {
+    let (a, b, _, _) = linked_pair(server);
+    let banner = "Upgrading storage\nBack at 18:00";
+    server.maintenance(&["on", "--message", banner]);
+    a.with_password(&["item", "add", "--title", "canary-held-5b31"], "");
+
+    let held = a.json(&["--password-stdin", "sync"], &format!("{PASSWORD}\n"));
+    assert_eq!(held["maintenance"], true, "{held}");
+    assert_eq!(held["banner"], banner);
+    let shown = a.with_password(&["sync"], "");
+    assert!(
+        shown.contains("in maintenance") && shown.contains(banner),
+        "{shown}"
+    );
+    let refused = a.run(
+        &["--password-stdin", "vault", "create", "Work"],
+        &format!("{PASSWORD}\n"),
+    );
+    assert!(!refused.status.success());
+    assert!(
+        String::from_utf8_lossy(&refused.stderr).contains("in maintenance"),
+        "{}",
+        String::from_utf8_lossy(&refused.stderr)
+    );
+    b.with_password(&["sync"], "");
+    assert!(!titles(&b).contains(&"canary-held-5b31".to_owned()));
+
+    server.maintenance(&["off"]);
+    let synced = a.json(&["--password-stdin", "sync"], &format!("{PASSWORD}\n"));
+    assert_eq!(synced["maintenance"], false, "{synced}");
+    b.with_password(&["sync"], "");
+    assert_eq!(titles(&b), titles(&a));
+    assert!(titles(&b).contains(&"canary-held-5b31".to_owned()));
+}
+
+#[test]
+fn sync_waits_out_maintenance_on_sqlite() {
+    sync_waits_out_maintenance(&Server::start(None));
+}
+
+#[test]
+fn sync_waits_out_maintenance_on_postgres() {
+    on_postgres(sync_waits_out_maintenance);
 }
 
 #[test]

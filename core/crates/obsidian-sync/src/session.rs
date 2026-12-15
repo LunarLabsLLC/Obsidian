@@ -18,6 +18,12 @@ pub const MAX_SYNC_ATTEMPTS: usize = 5;
 const CBOR_MEDIA_TYPE: &str = "application/cbor";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SyncOutcome {
+    Synced,
+    Maintenance { banner: Option<String> },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HttpRequest {
     pub method: HttpMethod,
     pub url: String,
@@ -238,6 +244,37 @@ impl<T: Transport> Session<T> {
             self.pull(client, store)?;
         }
         Ok(())
+    }
+
+    pub fn sync_unless_maintenance(
+        &mut self,
+        client: &mut Client,
+        store: &mut VaultStore,
+    ) -> Result<SyncOutcome, SessionError> {
+        let status = self.maintenance_status(client);
+        self.pull(client, store)?;
+        let status = status?;
+        if status.enabled {
+            return Ok(SyncOutcome::Maintenance {
+                banner: Some(status.banner).filter(|banner| !banner.trim().is_empty()),
+            });
+        }
+        match self.push(client, store) {
+            Ok(()) => Ok(SyncOutcome::Synced),
+            Err(SessionError::Refused {
+                status: 503,
+                code: Some(SyncErrorCode::Maintenance),
+            }) => {
+                self.pull(client, store)?;
+                let banner = self
+                    .maintenance_status(client)
+                    .ok()
+                    .filter(|status| status.enabled && !status.banner.trim().is_empty())
+                    .map(|status| status.banner);
+                Ok(SyncOutcome::Maintenance { banner })
+            }
+            Err(error) => Err(error),
+        }
     }
 
     fn sync_for_write(
