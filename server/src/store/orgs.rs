@@ -9,6 +9,7 @@ pub struct StoredOrg {
     pub request_hash: Hash,
     pub roster: Vec<u8>,
     pub policy: Vec<u8>,
+    pub recovery_key: Option<Vec<u8>>,
 }
 
 pub async fn find<'e>(
@@ -16,7 +17,8 @@ pub async fn find<'e>(
     org: OrgId,
 ) -> Result<Option<StoredOrg>, sqlx::Error> {
     let Some(row) = sqlx::query(
-        "SELECT owner_account_id, request_hash, roster, policy FROM organizations WHERE id = $1",
+        "SELECT owner_account_id, request_hash, roster, policy, recovery_key FROM organizations \
+         WHERE id = $1",
     )
     .bind(org.0.to_vec())
     .fetch_optional(db)
@@ -29,6 +31,7 @@ pub async fn find<'e>(
         request_hash: array(&row.try_get::<Vec<u8>, _>(1)?)?,
         roster: row.try_get(2)?,
         policy: row.try_get(3)?,
+        recovery_key: row.try_get(4)?,
     }))
 }
 
@@ -64,6 +67,19 @@ pub async fn insert<'e>(
     .execute(db)
     .await
     .map(drop)
+}
+
+pub async fn set_recovery_key<'e>(
+    db: impl Executor<'e, Database = Any>,
+    org: OrgId,
+    recovery_key: &[u8],
+) -> Result<(), sqlx::Error> {
+    sqlx::query("UPDATE organizations SET recovery_key = $1 WHERE id = $2")
+        .bind(recovery_key.to_vec())
+        .bind(org.0.to_vec())
+        .execute(db)
+        .await
+        .map(drop)
 }
 
 pub async fn update_policy<'e>(
