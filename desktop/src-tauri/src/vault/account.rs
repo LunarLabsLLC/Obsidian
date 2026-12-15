@@ -200,6 +200,8 @@ impl Session {
         email: Option<&str>,
     ) -> AppResult<KitView> {
         let opening = self.opening();
+        let _operation = self.account_operation();
+        opening.check()?;
         if self.store_path().exists() {
             return Err(AppError::Invalid(
                 "a vault already exists on this device".to_owned(),
@@ -278,6 +280,7 @@ impl Session {
     }
 
     pub fn confirm_kit(&self, local: bool) -> AppResult<()> {
+        let _operation = self.account_operation();
         let (server, email, password, secret_key) = {
             let pending = self.kit.lock().map_err(|_| AppError::Locked)?;
             let kit = pending.as_ref().ok_or(AppError::Locked)?;
@@ -303,14 +306,17 @@ impl Session {
     }
 
     pub fn discard_account(&self) -> AppResult<()> {
+        let _operation = self.account_operation();
         if self.kit.lock().map_err(|_| AppError::Locked)?.is_none() {
             return Err(AppError::Invalid(
                 "only an account whose kit is not confirmed can be discarded".to_owned(),
             ));
         }
         self.account()?;
+        self.forget_secret_key()?;
         self.lock_and_close();
-        self.forget_device()
+        self.remove_vault_files();
+        Ok(())
     }
 
     pub fn connect_server(
@@ -319,6 +325,7 @@ impl Session {
         email: Option<&str>,
         password: &str,
     ) -> AppResult<()> {
+        let _operation = self.account_operation();
         if self.profile().server.is_some() {
             return Err(AppError::Invalid(
                 "this vault is already connected to a server".to_owned(),
@@ -338,6 +345,7 @@ impl Session {
     }
 
     pub fn sign_out(&self) -> AppResult<()> {
+        let _operation = self.account_operation();
         if self.profile().server.is_none() {
             return Err(AppError::Invalid(
                 "this vault is kept on this device only, so signing out would delete it".to_owned(),
@@ -444,6 +452,8 @@ impl Session {
 
     pub fn unlock(&self, password: &str, typed_key: Option<&str>) -> AppResult<()> {
         let opening = self.opening();
+        let _operation = self.account_operation();
+        opening.check()?;
         let path = self.store_path();
         if !path.exists() {
             return Err(AppError::NoVault);
@@ -885,6 +895,71 @@ mod tests {
         assert_eq!(session.status().protection, "none");
         assert_eq!(session.profile(), Profile::default());
         assert!(!session.secret_key_path().exists());
+    }
+
+    #[test]
+    fn sign_out_removes_the_key_after_an_in_progress_account_write() {
+        use std::sync::mpsc::{self, RecvTimeoutError};
+        use std::time::Duration;
+
+        use crate::vault::{Keeping, Session};
+
+        let scratch = Scratch::new("sign-out-key-write");
+        let session = &Session::new(scratch.session.dir.clone(), Keeping::Lockable);
+        let kit = session.create_account(PASSWORD, None, None).unwrap();
+        session.confirm_kit(false).unwrap();
+        session
+            .save_profile(&Profile {
+                server: Some("https://sync.example.com".to_owned()),
+                ..Profile::default()
+            })
+            .unwrap();
+
+        std::thread::scope(|scope| {
+            let operation = session.account_operation();
+            let (started, ready) = mpsc::channel();
+            let (finished, result) = mpsc::channel();
+            scope.spawn(move || {
+                started.send(()).unwrap();
+                finished.send(session.sign_out()).unwrap();
+            });
+            ready.recv().unwrap();
+            assert_eq!(
+                result.recv_timeout(Duration::from_millis(200)),
+                Err(RecvTimeoutError::Timeout)
+            );
+            assert!(session.lock());
+            session.keep_secret_key(&kit.secret_key).unwrap();
+            drop(operation);
+            result.recv().unwrap().unwrap();
+        });
+
+        assert!(!session.is_unlocked());
+        assert!(!session.store_path().exists());
+        assert!(!session.secret_key_path().exists());
+        assert!(!session.dir.join("keyring").exists());
+    }
+
+    #[test]
+    fn discard_preserves_the_pending_kit_when_keyring_removal_fails() {
+        use crate::vault::{Keeping, Session};
+
+        let scratch = Scratch::new("discard-locked-keyring");
+        let session = Session::new(scratch.session.dir.clone(), Keeping::Lockable);
+        session.create_account(PASSWORD, None, None).unwrap();
+        let locked_keyring = session.dir.join("keyring.locked");
+        std::fs::write(&locked_keyring, "").unwrap();
+
+        assert!(session.discard_account().is_err());
+        assert!(session.store_path().exists());
+        assert!(session.pending_kit().unwrap().is_some());
+        assert!(session.dir.join("keyring").exists());
+
+        std::fs::remove_file(locked_keyring).unwrap();
+        session.discard_account().unwrap();
+        assert!(!session.store_path().exists());
+        assert!(!session.dir.join("keyring").exists());
+        assert!(!session.is_unlocked());
     }
 
     #[test]

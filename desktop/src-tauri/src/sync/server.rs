@@ -264,6 +264,8 @@ impl Session {
         typed_key: &str,
     ) -> AppResult<()> {
         let opening = self.opening();
+        let _operation = self.account_operation();
+        opening.check()?;
         if self.store_path().exists() {
             return Err(AppError::Invalid(
                 "a vault already exists on this device".to_owned(),

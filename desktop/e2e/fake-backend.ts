@@ -22,6 +22,7 @@ export interface FakeOptions {
   register?: 'ok' | 'unreachable';
   importPreview?: unknown;
   stuckSignOuts?: number;
+  holdDiscard?: boolean;
   exportFails?: boolean;
   breachPinned?: string;
   breachPolicyUnreadable?: boolean;
@@ -298,7 +299,11 @@ export function installFakeBackend(options: FakeOptions) {
           }
         : null,
     save_kit: () => true,
-    discard_account: () => {
+    discard_account: async () => {
+      if (options.holdDiscard) {
+        const proceed = await new Promise<boolean>(resolve => Object.assign(window, { __finishDiscard: resolve }));
+        if (!proceed) return fail('failed');
+      }
       exists = false;
       unlocked = false;
       account = null;
