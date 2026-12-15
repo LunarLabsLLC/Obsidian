@@ -28,6 +28,37 @@ impl obsidian_keystore::protected::Protector for NeverSeals {
     }
 }
 
+#[cfg(test)]
+struct LockableKeyring(std::path::PathBuf);
+
+#[cfg(test)]
+impl LockableKeyring {
+    fn locked(&self) -> bool {
+        self.0.with_extension("locked").exists()
+    }
+}
+
+#[cfg(test)]
+impl obsidian_keystore::Keystore for LockableKeyring {
+    fn location(&self) -> Location {
+        Location::SecretService
+    }
+
+    fn put(&self, secret: &str) -> bool {
+        !self.locked() && std::fs::write(&self.0, secret).is_ok()
+    }
+
+    fn get(&self) -> Option<Zeroizing<String>> {
+        (!self.locked())
+            .then(|| std::fs::read_to_string(&self.0).ok().map(Zeroizing::new))
+            .flatten()
+    }
+
+    fn delete(&self) -> bool {
+        !self.locked() && std::fs::remove_file(&self.0).is_ok()
+    }
+}
+
 #[derive(Serialize, Deserialize, Default, Clone, Debug, PartialEq, Eq)]
 pub struct Profile {
     pub email: Option<String>,
@@ -122,6 +153,11 @@ impl Session {
                     self.dir.join("secret-key-protected"),
                     Box::new(NeverSeals),
                 ))),
+            ),
+            #[cfg(test)]
+            Keeping::Lockable => SecretKeyStore::new(
+                self.dir.join("secret-key"),
+                Some(Box::new(LockableKeyring(self.dir.join("keyring")))),
             ),
         }
     }
@@ -435,8 +471,9 @@ impl Session {
         let encoded = secret_key.encode(account);
         if let Some(location) = location {
             self.set_secret_key_location(Some(location));
-        } else {
-            let _ = self.keep_secret_key(&encoded);
+        } else if opening.holds() {
+            let kept = self.secret_keys().reseal(&encoded);
+            self.set_secret_key_location(kept.ok());
         }
         opening.finish_open(Open::new(store))?;
         self.resume_kit(opening, account, password, &encoded);
@@ -556,6 +593,83 @@ mod tests {
         assert_eq!(session.status().protection, "none");
         session.unlock(PASSWORD, None).unwrap();
         assert_eq!(session.status().protection, "file");
+    }
+
+    #[test]
+    fn recovery_while_the_keyring_is_locked_never_writes_a_secret_key_file() {
+        use crate::vault::{Keeping, Session};
+
+        let scratch = Scratch::new("locked-keyring");
+        let session = Session::new(scratch.session.dir.clone(), Keeping::Lockable);
+        let kit = session.create_account(PASSWORD, None, None).unwrap();
+        session.confirm_kit(false).unwrap();
+        assert_eq!(session.status().protection, "secret-service");
+        let file = session.secret_key_path();
+        let locked = session.dir.join("keyring.locked");
+        assert!(session.lock());
+        std::fs::write(&locked, "").unwrap();
+
+        let session = Session::new(session.dir.clone(), Keeping::Lockable);
+        assert_eq!(
+            session.unlock(PASSWORD, None),
+            Err(AppError::NeedsSecretKey)
+        );
+        assert_eq!(
+            session.unlock("incorrect password", Some(&kit.secret_key)),
+            Err(AppError::WrongPassword)
+        );
+        assert_eq!(session.status().protection, "secret-service");
+        session.unlock(PASSWORD, Some(&kit.secret_key)).unwrap();
+        assert!(session.is_unlocked());
+        assert!(!file.exists());
+        assert_eq!(session.status().protection, "none");
+
+        assert!(session.lock());
+        let session = Session::new(session.dir.clone(), Keeping::Lockable);
+        assert_eq!(session.status().protection, "secret-service");
+        assert_eq!(
+            session.unlock(PASSWORD, None),
+            Err(AppError::NeedsSecretKey)
+        );
+        assert!(!file.exists());
+
+        std::fs::remove_file(&locked).unwrap();
+        session.unlock(PASSWORD, None).unwrap();
+        assert_eq!(session.status().protection, "secret-service");
+        assert!(!file.exists());
+    }
+
+    #[test]
+    fn recovery_keeps_an_existing_file_store_when_the_keyring_is_locked() {
+        use crate::vault::{Keeping, Session};
+
+        let scratch = Scratch::new("locked-keyring-file");
+        let session = Session::new(scratch.session.dir.clone(), Keeping::Lockable);
+        let locked = session.dir.join("keyring.locked");
+        std::fs::create_dir_all(&session.dir).unwrap();
+        std::fs::write(&locked, "").unwrap();
+        let kit = session.create_account(PASSWORD, None, None).unwrap();
+        session.confirm_kit(false).unwrap();
+        assert_eq!(session.status().protection, "file");
+        let file = session.secret_key_path();
+        assert!(session.lock());
+        std::fs::write(&file, "damaged\n").unwrap();
+
+        let session = Session::new(session.dir.clone(), Keeping::Lockable);
+        assert_eq!(
+            session.unlock(PASSWORD, None),
+            Err(AppError::NeedsSecretKey)
+        );
+        session.unlock(PASSWORD, Some(&kit.secret_key)).unwrap();
+        assert_eq!(session.status().protection, "file");
+        assert!(session.lock());
+        session.unlock(PASSWORD, None).unwrap();
+
+        assert!(session.lock());
+        std::fs::remove_file(&locked).unwrap();
+        session.unlock(PASSWORD, None).unwrap();
+        assert_eq!(session.status().protection, "secret-service");
+        assert!(!file.exists());
     }
 
     #[test]

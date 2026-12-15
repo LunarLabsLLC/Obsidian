@@ -86,8 +86,8 @@ const SYNC_LABEL: Record<Sync, string> = {
 const MOD = 'Ctrl+';
 const MAINTENANCE_DETAIL = 'You can still receive updates. Changes you make stay on this device until they can sync.';
 
-const NOT_KEPT =
-  'Obsidian could not keep your Secret Key on this device. You will need to enter it again the next time you unlock. Keep your recovery kit within reach.';
+const NOT_KEPT = 'Obsidian could not save your Secret Key this time.';
+const NOT_KEPT_DETAIL = 'Keep your recovery kit handy. You may need the key again to unlock.';
 
 const same = (a: Scope, b: Scope) => a.kind === b.kind && ('id' in a ? a.id : '') === ('id' in b ? b.id : '');
 const plural = (count: number, one: string) => `${count} ${count === 1 ? one : `${one}s`}`;
@@ -304,7 +304,7 @@ export function Vault({
 
   useEffect(() => {
     if (status.protection !== 'none') return;
-    announce(NOT_KEPT);
+    announce(`${NOT_KEPT} ${NOT_KEPT_DETAIL}`);
   }, [status.protection]);
 
   useEffect(() => {
@@ -1466,8 +1466,7 @@ export function Vault({
                 <div className="banner status--warning" role="status">
                   <Icon name="status.warning" />
                   <span className="grow">
-                    <strong>Obsidian could not keep your Secret Key on this device.</strong> You will need to enter it
-                    again the next time you unlock. Keep your recovery kit within reach.
+                    <strong>{NOT_KEPT}</strong> {NOT_KEPT_DETAIL}
                   </span>
                   <button
                     type="button"

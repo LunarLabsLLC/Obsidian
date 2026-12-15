@@ -166,7 +166,7 @@ export function Settings({
               <span className="setting__title">Secret Key</span>
               <span className="setting__desc">
                 {status.protection === 'none'
-                  ? 'Not kept on this device. Enter it from your recovery kit each time you unlock.'
+                  ? 'You may need to enter this key from your recovery kit the next time you unlock.'
                   : status.protection === 'file'
                     ? onWindows()
                       ? 'The Secret Key is kept in a file in your Windows profile. On this device your vault is protected by your master password only.'
@@ -177,7 +177,7 @@ export function Settings({
               </span>
             </div>
             {status.protection === 'file' && <Status kind="neutral" label="Password only" badge />}
-            {status.protection === 'none' && <Status kind="warning" label="Not kept" badge />}
+            {status.protection === 'none' && <Status kind="warning" label="Save failed" badge />}
           </div>
           <h2 className="section-head">Account</h2>
           <div className="setting">

@@ -60,6 +60,9 @@ test('editing a refused password clears its error with the Secret Key field open
   const unlock = page.getByRole('button', { name: 'Unlock' });
   await password.fill('wrong-password-entirely');
   await unlock.click();
+  await expect(page.getByRole('status')).toHaveText(
+    'Enter the Secret Key from your recovery kit. You may need it again after restarting Obsidian.'
+  );
   await page.getByLabel('Secret Key', { exact: true }).fill(FAKE_KIT.secretKey);
   await unlock.click();
 

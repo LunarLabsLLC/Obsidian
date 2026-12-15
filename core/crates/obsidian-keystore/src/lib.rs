@@ -132,12 +132,17 @@ impl SecretKeyStore {
             .as_ref()
             .is_some_and(|keystore| keystore.required())
         {
-            return Err(std::io::Error::other(
-                "the keystore could not seal the Secret Key, so it was not saved",
-            ));
+            return Err(not_sealed());
         }
         write_private(&self.file, &[text.as_bytes(), b"\n"])?;
         Ok(Location::File)
+    }
+
+    pub fn reseal(&self, text: &str) -> std::io::Result<Location> {
+        if self.location() == Location::File {
+            return self.save_with_location(text);
+        }
+        self.copy_to_keystore(text).ok_or_else(not_sealed)
     }
 
     pub fn forget(&self) -> std::io::Result<()> {
@@ -170,6 +175,10 @@ impl SecretKeyStore {
             _ => Location::File,
         }
     }
+}
+
+fn not_sealed() -> std::io::Error {
+    std::io::Error::other("the keystore could not seal the Secret Key, so it was not saved")
 }
 
 #[cfg(target_os = "linux")]
@@ -474,6 +483,40 @@ mod tests {
         fake.unreachable.set(true);
         store.save(KEY).unwrap();
         assert_eq!(loaded(&store), (KEY.to_owned(), Location::File));
+    }
+
+    #[test]
+    fn resealing_never_writes_a_file_while_the_keystore_holds_the_key() {
+        let scratch = Scratch::new("reseal");
+        let fake = Rc::new(Fake::default());
+        let store = scratch.store(&fake);
+        fake.unreachable.set(true);
+        assert!(store.reseal(KEY).is_err());
+        assert!(scratch.names().is_empty());
+        assert_eq!(store.location(), Location::SecretService);
+        assert!(store.load().is_none());
+        fake.unreachable.set(false);
+        assert_eq!(store.reseal(KEY).unwrap(), Location::SecretService);
+        assert!(scratch.names().is_empty());
+        assert_eq!(loaded(&store), (KEY.to_owned(), Location::SecretService));
+    }
+
+    #[test]
+    fn resealing_keeps_a_file_store_and_still_moves_it_when_it_can() {
+        let scratch = Scratch::new("reseal-file");
+        let fake = Rc::new(Fake::default());
+        let store = scratch.store(&fake);
+        scratch.file_only().save(NEXT).unwrap();
+        fake.unreachable.set(true);
+        assert_eq!(store.reseal(KEY).unwrap(), Location::File);
+        assert_eq!(loaded(&store), (KEY.to_owned(), Location::File));
+        fake.unreachable.set(false);
+        assert_eq!(store.reseal(KEY).unwrap(), Location::SecretService);
+        assert!(scratch.names().is_empty());
+
+        let off = scratch.file_only();
+        assert_eq!(off.reseal(KEY).unwrap(), Location::File);
+        assert_eq!(scratch.names(), ["secret-key"]);
     }
 
     #[test]
