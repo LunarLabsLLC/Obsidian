@@ -11,13 +11,14 @@ pub struct StoredEnrolment {
     pub request_hash: Hash,
     pub revocation_cbor: Option<Vec<u8>>,
     pub revocation_hash: Option<Hash>,
+    pub superseded: bool,
 }
 
 macro_rules! select {
     ($filter:literal) => {
         concat!(
             "SELECT org_id, member_account, enrolment_cbor, request_hash, revocation_cbor, \
-             revocation_hash FROM org_recovery_enrolments WHERE ",
+             revocation_hash, superseded_at FROM org_recovery_enrolments WHERE ",
             $filter
         )
     };
@@ -34,6 +35,7 @@ fn stored(row: &sqlx::any::AnyRow) -> Result<StoredEnrolment, sqlx::Error> {
             .try_get::<Option<Vec<u8>>, _>(5)?
             .map(|hash| array(&hash))
             .transpose()?,
+        superseded: row.try_get::<Option<i64>, _>(6)?.is_some(),
     })
 }
 
@@ -73,7 +75,8 @@ pub async fn active_for_member<'e>(
 ) -> Result<u64, sqlx::Error> {
     sqlx::query_scalar(
         "SELECT COUNT(*) FROM org_recovery_enrolments \
-         WHERE org_id = $1 AND member_account = $2 AND revoked_at IS NULL",
+         WHERE org_id = $1 AND member_account = $2 AND revoked_at IS NULL \
+         AND superseded_at IS NULL",
     )
     .bind(org.0.to_vec())
     .bind(member.0.to_vec())
@@ -125,4 +128,20 @@ pub async fn revoke<'e>(
     .execute(db)
     .await
     .map(|result| result.rows_affected() == 1)
+}
+
+pub async fn supersede<'e>(
+    db: impl Executor<'e, Database = Any>,
+    id: OrgRecoveryEnrolmentId,
+    now: u64,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "UPDATE org_recovery_enrolments SET superseded_at = $1 \
+         WHERE enrolment_id = $2 AND revoked_at IS NULL AND superseded_at IS NULL",
+    )
+    .bind(int(now))
+    .bind(id.0.to_vec())
+    .execute(db)
+    .await
+    .map(drop)
 }

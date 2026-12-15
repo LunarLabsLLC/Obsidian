@@ -200,7 +200,7 @@ pub async fn audit(
     Ok(cbor(StatusCode::OK, encode(&page)))
 }
 
-async fn member_of(
+pub(super) async fn member_of(
     state: &AppState,
     principal: &SyncPrincipal,
     id: &str,
@@ -214,7 +214,7 @@ async fn member_of(
     owned_by(&state.db, principal, OrgId(route_id(id)?)).await
 }
 
-async fn owned_by<'e>(
+pub(super) async fn owned_by<'e>(
     db: impl Executor<'e, Database = Any>,
     principal: &SyncPrincipal,
     org: OrgId,
