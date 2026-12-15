@@ -59,7 +59,7 @@ pub async fn enrol(
         return Err(SyncFailure::forbidden());
     }
     let request_hash = sha256(&body);
-    let mut ledger = state.ledger().await?;
+    let mut ledger = state.writable_ledger().await?;
     let stored_org = orgs::find(&mut *ledger.tx, org)
         .await?
         .ok_or_else(SyncFailure::not_found)?;
@@ -123,7 +123,7 @@ pub async fn revoke(
         return Err(SyncFailure::invalid());
     }
     let revocation_hash = sha256(&body);
-    let mut ledger = state.ledger().await?;
+    let mut ledger = state.writable_ledger().await?;
     let Some(stored) = db::find(&mut *ledger.tx, enrolment_id)
         .await?
         .filter(|stored| stored.org == org && stored.member == principal.owner)
@@ -224,7 +224,7 @@ pub async fn set_key(
     if ork.org() != org {
         return Err(SyncFailure::invalid());
     }
-    let mut ledger = state.ledger().await?;
+    let mut ledger = state.writable_ledger().await?;
     let stored_org = owned_by(&mut *ledger.tx, &principal, org).await?;
     let event = match recovery_key(&stored_org.recovery_key)? {
         Some(current) if current.fingerprint() == ork.fingerprint() => {

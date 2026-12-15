@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use crate::AppState;
 use crate::api::cbor::Cbor;
 use crate::api::error::ApiError;
+use crate::audit::Ledger;
 use crate::config::{BREACH_SOURCE_VAR, BreachSource, TWO_STEP_MINIMUM_VAR, TwoStepMinimum};
 use crate::store;
 
@@ -55,6 +56,24 @@ pub(crate) async fn require_writable<'e>(
 ) -> Result<(), ApiError> {
     let (enabled, _) = store::instance::maintenance(db).await?;
     if enabled {
+        return Err(ApiError::Maintenance);
+    }
+    Ok(())
+}
+
+impl AppState {
+    pub(crate) async fn writable_ledger(&self) -> Result<Ledger<'_>, ApiError> {
+        let mut ledger = self.ledger().await?;
+        require_writable(&mut *ledger.tx).await?;
+        Ok(ledger)
+    }
+}
+
+pub(crate) async fn require_writable_transaction(
+    db: &sqlx::AnyPool,
+    tx: &mut sqlx::AnyConnection,
+) -> Result<(), ApiError> {
+    if !store::instance::writable_in_transaction(db, tx).await? {
         return Err(ApiError::Maintenance);
     }
     Ok(())

@@ -28,7 +28,7 @@ pub async fn set_email(
         .as_deref()
         .map(|email| normalize_email(email).ok_or_else(SyncFailure::invalid))
         .transpose()?;
-    let mut ledger = state.ledger().await?;
+    let mut ledger = state.writable_ledger().await?;
     if !accounts::set_email(&mut *ledger.tx, principal.owner, email.as_deref()).await? {
         return Err(SyncFailure::not_found());
     }

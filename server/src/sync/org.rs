@@ -59,7 +59,7 @@ pub async fn create(
         return Err(SyncFailure::forbidden());
     }
     let request_hash = sha256(&body);
-    let mut ledger = state.ledger().await?;
+    let mut ledger = state.writable_ledger().await?;
     if let Some(existing) = db::find(&mut *ledger.tx, creation.roster().org()).await? {
         if existing.owner != principal.account || existing.request_hash != request_hash {
             return Err(SyncFailure::conflict());
@@ -129,7 +129,7 @@ pub async fn update_policy(
     if next.org() != org_id {
         return Err(SyncFailure::invalid());
     }
-    let mut ledger = state.ledger().await?;
+    let mut ledger = state.writable_ledger().await?;
     let Some(stored) = db::find(&mut *ledger.tx, org_id)
         .await?
         .filter(|org| org.owner == principal.account)
@@ -251,7 +251,7 @@ pub async fn put_admin(
     if requested.is_empty() || requested.len() != grant.permissions.len() {
         return Err(SyncFailure::invalid());
     }
-    let mut ledger = state.ledger().await?;
+    let mut ledger = state.writable_ledger().await?;
     owned_by(&mut *ledger.tx, &principal, org).await?;
     if account == principal.owner {
         return Err(SyncFailure::invalid());
@@ -301,7 +301,7 @@ pub async fn remove_admin(
     require_empty(&body)?;
     let org = OrgId(route_id(&id)?);
     let account = AccountId(route_id(&account)?);
-    let mut ledger = state.ledger().await?;
+    let mut ledger = state.writable_ledger().await?;
     owned_by(&mut *ledger.tx, &principal, org).await?;
     if !db::remove_admin(&mut *ledger.tx, org, account).await? {
         return Err(SyncFailure::not_found());

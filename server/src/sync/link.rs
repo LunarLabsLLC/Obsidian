@@ -39,7 +39,7 @@ pub async fn create(
     let request = LinkCreateRequest::from_cbor(&body)?;
     let request_hash = sha256(&body);
     let now = now_secs();
-    let mut ledger = state.ledger().await?;
+    let mut ledger = state.writable_ledger().await?;
     if let Some(existing) = db::find(&mut *ledger.tx, request.id).await? {
         if existing.account != principal.account || existing.request_hash != request_hash {
             return Err(SyncFailure::conflict());
@@ -104,7 +104,7 @@ pub async fn revoke(
 ) -> Result<StatusCode, SyncFailure> {
     admit(&state, &principal, query).await?;
     require_empty(&body)?;
-    let mut ledger = state.ledger().await?;
+    let mut ledger = state.writable_ledger().await?;
     let link = db::find(&mut *ledger.tx, ShareId(route_id(&id)?))
         .await?
         .filter(|link| link.account == principal.account)

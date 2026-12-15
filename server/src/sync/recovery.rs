@@ -139,7 +139,7 @@ pub async fn start(
     let owner = db::owner_of(&state.db, account)
         .await?
         .ok_or_else(SyncFailure::not_found)?;
-    let mut ledger = state.ledger().await?;
+    let mut ledger = state.writable_ledger().await?;
     let open = db::open_claims(&mut *ledger.tx, account).await?;
     let mut started = false;
     let claim = match open
@@ -275,7 +275,7 @@ pub async fn release(
             .await?
             .ok_or_else(SyncFailure::not_found)?,
     );
-    let mut ledger = state.ledger().await?;
+    let mut ledger = state.writable_ledger().await?;
     let claim = db::open_claims(&mut *ledger.tx, account)
         .await?
         .into_iter()

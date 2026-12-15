@@ -44,7 +44,7 @@ pub async fn create(
         return Err(SyncFailure::invalid());
     }
     let request_hash = sha256(&body);
-    let mut ledger = state.ledger().await?;
+    let mut ledger = state.writable_ledger().await?;
     require_native(&state, &mut ledger.tx, &principal).await?;
     if let Some(existing) = db::find(&mut *ledger.tx, grant.token_id()).await? {
         if existing.issuer_account != principal.owner || existing.request_hash != request_hash {
@@ -107,7 +107,7 @@ pub async fn revoke(
     }
     require_empty(&body)?;
     let token_id = ServiceTokenId(route_id(&id)?);
-    let mut ledger = state.ledger().await?;
+    let mut ledger = state.writable_ledger().await?;
     let Some(grant) = db::find(&mut *ledger.tx, token_id)
         .await?
         .filter(|grant| grant.issuer_account == principal.owner)

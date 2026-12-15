@@ -39,7 +39,7 @@ pub async fn enrol(
     )
     .map_err(|_| ApiError::Unauthorized)?;
     let device = random_bytes()?;
-    let mut ledger = state.ledger().await?;
+    let mut ledger = state.writable_ledger().await?;
     devices::insert(
         &mut *ledger.tx,
         device,

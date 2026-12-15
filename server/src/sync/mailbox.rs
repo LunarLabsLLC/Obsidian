@@ -53,6 +53,7 @@ pub async fn create(
         kind,
     };
     let mut tx = begin_write(&state.db).await?;
+    crate::instance::require_writable_transaction(&state.db, &mut tx).await?;
     if db::insert_mailbox(&mut *tx, &mailbox).await? {
         if !state
             .pairing_limiter
@@ -127,7 +128,7 @@ pub async fn post_reveal(
                 && mailbox.read_secret_hash == sha256(&secret)
         })
         .ok_or_else(SyncFailure::not_found)?;
-    crate::instance::require_writable(&mut *tx).await?;
+    crate::instance::require_writable_transaction(&state.db, &mut tx).await?;
     if !db::post_pairing_reveal(&mut *tx, id, reveal.nonce, now).await? {
         return Err(SyncFailure::conflict());
     }
@@ -185,7 +186,7 @@ pub async fn read(
         .filter(|mailbox| mailbox.expires_at > now && mailbox.read_secret_hash == sha256(&secret))
         .ok_or_else(SyncFailure::not_found)?;
     let blob = mailbox.blob.ok_or_else(SyncFailure::not_found)?;
-    crate::instance::require_writable(&mut *tx).await?;
+    crate::instance::require_writable_transaction(&state.db, &mut tx).await?;
     if !db::consume_mailbox(&mut *tx, id, now).await? {
         return Err(SyncFailure::not_found());
     }
@@ -215,7 +216,11 @@ pub async fn delete(
             && mailbox.blob.is_some()
             && mailbox.expires_at > now_ms()
     });
-    if !owned || !db::consume_mailbox(&mut *tx, id, now_ms()).await? {
+    if !owned {
+        return Err(SyncFailure::not_found());
+    }
+    crate::instance::require_writable_transaction(&state.db, &mut tx).await?;
+    if !db::consume_mailbox(&mut *tx, id, now_ms()).await? {
         return Err(SyncFailure::not_found());
     }
     tx.commit().await?;

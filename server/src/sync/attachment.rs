@@ -21,6 +21,7 @@ impl From<AttachmentError> for SyncFailure {
             AttachmentError::NotFound => Self::not_found(),
             AttachmentError::Invalid => Self::invalid(),
             AttachmentError::Conflict => Self::conflict(),
+            AttachmentError::Maintenance => crate::api::error::ApiError::Maintenance.into(),
             AttachmentError::Quota | AttachmentError::TooMany => Self::quota_exceeded(),
             AttachmentError::Database(error) => error.into(),
             AttachmentError::Blob(error) => {

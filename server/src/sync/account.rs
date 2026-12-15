@@ -61,7 +61,7 @@ pub async fn create(
     }
     let account = registry.account().0;
     let head = registry.head();
-    let mut ledger = state.ledger().await?;
+    let mut ledger = state.writable_ledger().await?;
     let created = match db::account_of_owner(&mut *ledger.tx, principal.account).await? {
         Some(existing) if existing == account => {
             let stored =
