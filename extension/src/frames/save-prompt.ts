@@ -47,7 +47,7 @@ const dismiss = () => ask({ kind: "prompt:dismiss", token });
 const openPopup = () => ask({ kind: "frame:open-popup", token });
 let savedTitle = "";
 let savedUsername = "";
-let countdown: ReturnType<typeof setInterval> | undefined;
+let viewTimer: ReturnType<typeof setInterval> | undefined;
 let shown: PromptView["state"] | undefined;
 let unlockedWhileAway = false;
 let latest: PromptView | undefined;
@@ -262,6 +262,9 @@ function updateBody(view: PromptView): HTMLElement {
 }
 
 function savedBody(view: PromptView): HTMLElement {
+  viewTimer = setInterval(() => {
+    if (!document.hidden && document.hasFocus() && root.querySelector("button:focus")) reportActive();
+  }, 4000);
   const stored = view.state === "updated" ? view.item : savedTitle ? { title: savedTitle, username: savedUsername } : null;
   const text =
     view.state === "updated"
@@ -281,6 +284,10 @@ function savedBody(view: PromptView): HTMLElement {
           null,
           h("button", { type: "button", class: "link-btn", text: "Open item", onclick: () => act({ kind: "prompt:open", token }) }),
         ),
+      h("p", {
+        class: "c-secondary t-label",
+        text: "You can also undo for up to 5 minutes after saving. Open Obsidian from the toolbar in this tab.",
+      }),
     ),
     h(
       "div",
@@ -373,8 +380,8 @@ function lockedBody(view: PromptView): HTMLElement {
     left = Math.max(0, left - 1);
   };
   tick();
-  clearInterval(countdown);
-  countdown = setInterval(tick, 1000);
+  clearInterval(viewTimer);
+  viewTimer = setInterval(tick, 1000);
   return h(
     "div",
     { class: "inpage__state" },
@@ -427,7 +434,7 @@ function lost(): PromptView | null {
 async function render(): Promise<void> {
   const view = (await ask<PromptView | null>({ kind: "prompt:init", token })) ?? lost();
   if (!view) return;
-  clearInterval(countdown);
+  clearInterval(viewTimer);
   const body = {
     save: saveBody,
     update: updateBody,
@@ -469,12 +476,15 @@ async function render(): Promise<void> {
 
 const port = chrome.runtime.connect({ name: `prompt:${token}` });
 port.onMessage.addListener((message: { kind: string }) => {
-  if (message.kind === "close") closing = true;
+  if (message.kind === "close") {
+    closing = true;
+    clearInterval(viewTimer);
+  }
   if (message.kind === "refresh") void render();
 });
 port.onDisconnect.addListener(() => {
   if (closing) return;
-  clearInterval(countdown);
+  clearInterval(viewTimer);
   void render();
 });
 let reported = 0;
@@ -485,7 +495,14 @@ function reportActive(): void {
   reported = now;
   void ask({ kind: "prompt:active", token });
 }
-for (const kind of ["pointerdown", "pointermove", "keydown"]) window.addEventListener(kind, reportActive, true);
+for (const kind of ["pointerdown", "pointermove", "keydown"]) {
+  window.addEventListener(kind, (event) => event.isTrusted && reportActive(), true);
+}
+for (const kind of ["focusin", "focusout"]) {
+  root.addEventListener(kind, (event) => {
+    if (event.isTrusted && event.target instanceof HTMLButtonElement) reportActive();
+  });
+}
 window.addEventListener("keydown", (event) => {
   if (event.key === "Escape" && !document.querySelector(":popover-open")) void dismiss();
 });

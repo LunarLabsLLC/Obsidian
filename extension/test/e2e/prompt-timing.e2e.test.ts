@@ -118,7 +118,7 @@ for (const name of browsers) {
       ).toBe("Saved");
       for (let press = 0; press < 5; press++) {
         await sleep(2000);
-        await prompt.evaluate(`document.querySelector(".inpage__actions button").focus()`);
+        expect(await prompt.evaluate<boolean>(`document.hasFocus() && document.activeElement.id === "title"`)).toBe(true);
         await page.press("ArrowDown");
       }
       expect(await frames(page)).toBe(1);
@@ -140,33 +140,87 @@ for (const name of browsers) {
       await page.close();
     }, 90000);
 
-    test("#194: Close on Saved closes the frame and leaves the popup notice", async () => {
-      const { page, prompt } = await signIn("save.example", "sam@save.example", TYPED);
-      await prompt.click("button[type=submit]");
-      expect(
-        await until(
-          () => title(prompt),
-          (text) => text === "Saved",
-        ),
-      ).toBe("Saved");
-      await prompt.click("button[aria-label=Dismiss]");
+    async function expectClosed(page: Tab, timeout: number): Promise<void> {
       expect(
         await until(
           () => frames(page),
           (count) => count === 0,
-          5000,
+          timeout,
         ),
       ).toBe(0);
+    }
+
+    async function undoFromPopup(page: Tab, message: string): Promise<void> {
       const popup = await popupOn(page);
-      expect(await banner(popup)).toContain("Saved the login for save.example to Personal.");
-      await popup.evaluate(`[...document.querySelectorAll(".popup__notice button")].find((el) => el.textContent === "Undo").click()`);
-      await until(
-        () => banner(popup),
-        (text) => text === "",
-      );
+      expect(await banner(popup)).toContain(message);
+      await popup.click(".popup__notice button");
+      expect(
+        await until(
+          () => banner(popup),
+          (text) => text === "",
+        ),
+      ).toBe("");
       await popup.close();
+    }
+
+    async function saveAndFocusUndo(page: Tab, prompt: Frame): Promise<void> {
+      await prompt.click("button[type=submit]");
+      await prompt.waitForSelector("#title:focus");
+      expect(await title(prompt)).toBe("Saved");
+      await page.press("Tab");
+      await prompt.waitForSelector("[aria-label=Dismiss]:focus-visible");
+      if (await prompt.evaluate<boolean>('!!document.querySelector(".link-btn")')) await page.press("Tab");
+      await page.press("Tab");
+      await prompt.waitForSelector(".inpage__actions button:first-child:focus-visible");
+    }
+
+    test("#58: Undo stays focused past eight seconds and Enter removes the saved login", async () => {
+      const { page, prompt } = await signIn("save.example", "sam@save.example", TYPED);
+      await saveAndFocusUndo(page, prompt);
+      await sleep(9500);
+      expect(await frames(page)).toBe(1);
+      expect(
+        await prompt.evaluate<boolean>('document.hasFocus() && document.querySelector("button:focus-visible")?.textContent === "Undo"'),
+      ).toBe(true);
+      expect(await prompt.evaluate<string>("document.body.innerText")).toContain("Open Obsidian from the toolbar in this tab.");
+      await page.press("Enter");
+      await expectClosed(page, 5000);
       await page.close();
-    }, 90000);
+      const again = await signIn("save.example", "sam@save.example", TYPED);
+      expect(await title(again.prompt)).toBe("Save this login?");
+      await again.page.close();
+    }, 60000);
+
+    test("#58: leaving a focused update action restarts the short close timer", async () => {
+      const { page, prompt } = await signIn("mail.example", MAIL.username, TYPED);
+      expect(await title(prompt)).toBe("Update saved password?");
+      await saveAndFocusUndo(page, prompt);
+      await sleep(9500);
+      expect(await frames(page)).toBe(1);
+      await page.click("#welcome");
+      expect(await prompt.evaluate<boolean>("document.hasFocus()")).toBe(false);
+      await sleep(5000);
+      expect(await frames(page)).toBe(1);
+      await expectClosed(page, 7000);
+      await undoFromPopup(page, `Password updated in ${MAIL.title}.`);
+      await page.close();
+    }, 60000);
+
+    for (const action of ["Close", "Dismiss"]) {
+      test(`#194: ${action} on Saved closes the frame and leaves the popup notice`, async () => {
+        const { page, prompt } = await signIn("save.example", "sam@save.example", TYPED);
+        await saveAndFocusUndo(page, prompt);
+        if (action === "Dismiss") await prompt.click("button[aria-label=Dismiss]");
+        else {
+          await page.press("Tab");
+          await prompt.waitForSelector(".inpage__actions button:last-child:focus-visible");
+          await page.press("Enter");
+        }
+        await expectClosed(page, 5000);
+        await undoFromPopup(page, "Saved the login for save.example to Personal.");
+        await page.close();
+      }, 90000);
+    }
 
     test("#194: an update closes the same way and the popup says the password was updated", async () => {
       const { page, prompt } = await signIn("mail.example", MAIL.username, TYPED);
@@ -204,5 +258,28 @@ for (const name of browsers) {
       expect(await title(prompt)).toBe("Save this login?");
       await page.close();
     }, 90000);
+
+    test("#58: same-site navigation restores Saved without carrying over action focus", async () => {
+      const { page, prompt } = await signIn("save.example", "sam@save.example", TYPED);
+      await saveAndFocusUndo(page, prompt);
+      await page.goto(url("save.example", "/login"));
+      await page.waitForSelector("#u");
+      const restored = await page.frame("save-prompt.html");
+      await restored.waitForSelector("#title");
+      expect(await title(restored)).toBe("Saved");
+      await expectClosed(page, 12000);
+      await page.close();
+    }, 60000);
+
+    test("#58: locking removes a focused prompt", async () => {
+      const { page, prompt } = await signIn("new.example", "nina@new.example", TYPED);
+      await saveAndFocusUndo(page, prompt);
+      const popup = await popupOn(page);
+      await popup.click("button[aria-label=Lock]");
+      await popup.waitForSelector("#pw");
+      await expectClosed(page, 5000);
+      await popup.close();
+      await page.close();
+    }, 60000);
   });
 }
