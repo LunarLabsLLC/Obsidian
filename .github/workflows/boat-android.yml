@@ -1,0 +1,45 @@
+name: Android device tests on Boat
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  instrumentation:
+    runs-on: boat
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Check host KVM access
+        shell: bash
+        run: |
+          test -c /dev/kvm
+          test -r /dev/kvm
+          test -w /dev/kvm
+      - name: Build Android and test APKs
+        shell: bash
+        run: |
+          source .shipyard/versions
+          docker run --rm --init --cpus 4 --memory 7g \
+            --env-file .shipyard/versions --env CI=1 --env CARGO_BUILD_JOBS=3 \
+            --volume "$GITHUB_WORKSPACE:/w" --workdir /w \
+            "$RUST_IMAGE" bash .shipyard/jobs/android.sh
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd
+      - name: Run instrumentation on the host emulator
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
+        with:
+          api-level: 36
+          target: default
+          arch: x86_64
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -no-snapshot
+          script: |
+            adb shell settings put system screen_off_timeout 1800000
+            bash .shipyard/jobs/android-instrumented.sh
