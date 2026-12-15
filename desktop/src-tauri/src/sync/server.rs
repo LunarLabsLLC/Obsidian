@@ -263,6 +263,7 @@ impl Session {
         password: &str,
         typed_key: &str,
     ) -> AppResult<()> {
+        let opening = self.opening();
         if self.store_path().exists() {
             return Err(AppError::Invalid(
                 "a vault already exists on this device".to_owned(),
@@ -333,10 +334,7 @@ impl Session {
                 Ok(store)
             });
         match installed {
-            Ok(store) => {
-                self.set_open(Open::new(store));
-                Ok(())
-            }
+            Ok(store) => opening.finish_open(Open::new(store)),
             Err(error) => {
                 let _ = self.forget_device();
                 Err(error)
