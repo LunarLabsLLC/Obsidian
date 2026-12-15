@@ -23,6 +23,17 @@ body {
   flex: 1 0 100%;
   min-width: 0;
 }
+.sc__pane > .empty {
+  align-items: center;
+  justify-content: center;
+  min-height: 240px;
+  padding: var(--space-16);
+  text-align: center;
+  text-wrap: balance;
+}
+.sc__pane .empty__text {
+  max-width: 48ch;
+}
 .kit-print {
   display: none;
 }
