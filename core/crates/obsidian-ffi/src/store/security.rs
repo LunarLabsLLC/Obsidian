@@ -39,19 +39,6 @@ pub struct SecurityReportView {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct BreachHeader {
-    pub name: String,
-    pub value: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct BreachRequestView {
-    pub prefix: String,
-    pub url: String,
-    pub headers: Vec<BreachHeader>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct BreachFindingView {
     pub vault_id: String,
     pub item_id: String,
@@ -121,44 +108,6 @@ impl ObsidianStore {
                     })
                     .collect(),
             })
-        })
-    }
-
-    pub fn breach_lookups(&self, source: String) -> Result<Vec<BreachRequestView>, ObsidianError> {
-        self.with(|session| {
-            obsidian_sync::validate_server_url(&source).map_err(|_| ObsidianError::InvalidInput)?;
-            if !breach_source_matches_server(&source, session.store.linked_server()) {
-                return Err(ObsidianError::InvalidInput);
-            }
-            Ok(session
-                .store
-                .security_breach_requests(&source)?
-                .into_iter()
-                .map(|request| BreachRequestView {
-                    prefix: request.prefix,
-                    url: request.url,
-                    headers: request
-                        .headers
-                        .into_iter()
-                        .map(|(name, value)| BreachHeader { name, value })
-                        .collect(),
-                })
-                .collect())
-        })
-    }
-
-    pub fn breach_answer(
-        &self,
-        prefix: String,
-        body: Vec<u8>,
-    ) -> Result<Vec<BreachFindingView>, ObsidianError> {
-        self.with(|session| {
-            Ok(session
-                .store
-                .security_breach_answer(&prefix, &body)?
-                .into_iter()
-                .map(BreachFindingView::from)
-                .collect())
         })
     }
 

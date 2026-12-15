@@ -4,8 +4,7 @@ mod sync;
 
 pub use items::{ItemFieldView, ItemSummary, ItemView, LoginInput};
 pub use security::{
-    BreachFindingView, BreachHeader, BreachRequestView, SecurityCheck, SecurityEntryView,
-    SecurityFindingView, SecurityReportView,
+    BreachFindingView, SecurityCheck, SecurityEntryView, SecurityFindingView, SecurityReportView,
 };
 pub use sync::{
     PairingOffer, PairingScan, SyncBreachSource, SyncMethod, SyncRequest, SyncResponse,
