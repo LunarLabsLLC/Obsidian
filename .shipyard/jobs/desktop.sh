@@ -3,7 +3,7 @@ set -euo pipefail
 
 export CARGO_TERM_COLOR=always CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=line-tables-only RUSTUP_AUTO_INSTALL=0 DEBIAN_FRONTEND=noninteractive
 apt-get update -qq
-apt-get install -y -qq --no-install-recommends unzip libwebkit2gtk-4.1-dev \
+apt-get install -y -qq --no-install-recommends unzip dbus-daemon libwebkit2gtk-4.1-dev \
   libnss3 libnspr4 libatk1.0-0t64 libatk-bridge2.0-0t64 libcups2t64 libdrm2 libxkbcommon0 \
   libxcomposite1 libxdamage1 libxfixes3 libxrandr2 libgbm1 libpango-1.0-0 libcairo2 \
   libasound2t64 libx11-xcb1 libxtst6 libdbus-1-3 fonts-liberation

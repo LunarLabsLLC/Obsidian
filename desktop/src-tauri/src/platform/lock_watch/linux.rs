@@ -73,13 +73,7 @@ fn locks(watch: Watch, body: &Body) -> bool {
     }
 }
 
-async fn watch(
-    connection: zbus::Result<Connection>,
-    source: &Source,
-    app: AppHandle,
-    on_lock: fn(&AppHandle),
-) -> zbus::Result<()> {
-    let connection = connection?;
+async fn subscribe(connection: &Connection, source: &Source) -> zbus::Result<MessageStream> {
     let mut rule = MatchRule::builder()
         .msg_type(Type::Signal)
         .interface(source.interface)
@@ -87,7 +81,17 @@ async fn watch(
     if matches!(source.watch, Watch::LockedHint) {
         rule = rule.arg(0, SESSION);
     }
-    let mut stream = MessageStream::for_match_rule(rule.build()?, &connection, None).await?;
+    MessageStream::for_match_rule(rule.build()?, connection, None).await
+}
+
+async fn watch(
+    connection: zbus::Result<Connection>,
+    source: &Source,
+    app: AppHandle,
+    on_lock: fn(&AppHandle),
+) -> zbus::Result<()> {
+    let connection = connection?;
+    let mut stream = subscribe(&connection, source).await?;
     while let Some(message) = stream.next().await {
         if locks(source.watch, &message?.body()) {
             on_lock(&app);
@@ -134,6 +138,98 @@ mod tests {
             "PropertiesChanged",
             &(interface.to_owned(), changed, Vec::<String>::new()),
         )
+    }
+
+    #[test]
+    fn every_source_matches_and_classifies_signals_on_a_bus() {
+        use std::io::{BufRead, BufReader};
+        use std::process::{Command, Stdio};
+        use std::time::Duration;
+
+        let mut daemon = Command::new("dbus-daemon")
+            .args(["--session", "--nofork", "--print-address"])
+            .stdout(Stdio::piped())
+            .spawn()
+            .expect("dbus-daemon");
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let mut address = String::new();
+            let mut output = BufReader::new(daemon.stdout.take().unwrap());
+            output.read_line(&mut address).unwrap();
+            tauri::async_runtime::block_on(async {
+                tokio::time::timeout(Duration::from_secs(10), check_sources(address.trim()))
+                    .await
+                    .expect("lock watcher signals")
+            });
+        }));
+        let _ = daemon.kill();
+        let _ = daemon.wait();
+        if let Err(panic) = result {
+            std::panic::resume_unwind(panic);
+        }
+    }
+
+    async fn check_sources(address: &str) {
+        let sender = zbus::connection::Builder::address(address)
+            .build()
+            .await
+            .unwrap();
+        let receiver = zbus::connection::Builder::address(address)
+            .build()
+            .await
+            .unwrap();
+        let path = "/org/freedesktop/login1/session/self";
+        for source in &SOURCES {
+            let mut stream = subscribe(&receiver, source).await.unwrap();
+            match source.watch {
+                Watch::Flag => {
+                    for flag in [false, true] {
+                        sender
+                            .emit_signal(None::<()>, path, source.interface, source.member, &flag)
+                            .await
+                            .unwrap();
+                        let message = stream.next().await.unwrap().unwrap();
+                        assert_eq!(locks(source.watch, &message.body()), flag);
+                    }
+                }
+                Watch::Bodyless => {
+                    for member in ["Unlock", "Lock"] {
+                        sender
+                            .emit_signal(None::<()>, path, source.interface, member, &())
+                            .await
+                            .unwrap();
+                    }
+                    let message = stream.next().await.unwrap().unwrap();
+                    assert_eq!(message.header().member().unwrap().as_str(), "Lock");
+                    assert!(locks(source.watch, &message.body()));
+                }
+                Watch::LockedHint => {
+                    for (interface, hint) in [
+                        ("org.example.Other", true),
+                        (SESSION, false),
+                        (SESSION, true),
+                    ] {
+                        let body = (
+                            interface.to_owned(),
+                            HashMap::from([("LockedHint".to_owned(), Variant::Bool(hint))]),
+                            Vec::<String>::new(),
+                        );
+                        sender
+                            .emit_signal(None::<()>, path, source.interface, source.member, &body)
+                            .await
+                            .unwrap();
+                    }
+                    for hint in [false, true] {
+                        let message = stream.next().await.unwrap().unwrap();
+                        let (interface, ..) = message
+                            .body()
+                            .deserialize::<(String, HashMap<String, OwnedVariant>, Vec<String>)>()
+                            .unwrap();
+                        assert_eq!(interface, SESSION);
+                        assert_eq!(locks(source.watch, &message.body()), hint);
+                    }
+                }
+            }
+        }
     }
 
     #[test]
