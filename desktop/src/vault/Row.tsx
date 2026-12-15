@@ -1,6 +1,6 @@
 import type { ItemSummary } from '../api';
 import { Icon, Status, Tile } from '../kit/visual';
-import { type Finding, severity } from '../security/model';
+import { type Finding, isFair, severity } from '../security/model';
 import { typeOf } from './model';
 
 export function ItemTile({ item, size = 28 }: { item: Pick<ItemSummary, 'kind' | 'title'>; size?: number }) {
@@ -42,7 +42,7 @@ export function Row({
         </span>
       </span>
       <span className="row__meta">
-        {finding && !item.trashed && (
+        {finding && !item.trashed && !isFair(finding) && (
           <Status
             kind={severity(finding.check)}
             icon={`finding.${finding.check}`}

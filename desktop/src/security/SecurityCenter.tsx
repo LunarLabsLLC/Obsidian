@@ -62,6 +62,7 @@ function FindingRow({
 }) {
   const [first, ...rest] = findings;
   const { subject } = first;
+  const dismissible = findings.filter(finding => finding.editable);
   const name = `${subject.title}, ${label(first).toLowerCase()}`;
   return (
     <li className="finding">
@@ -81,38 +82,40 @@ function FindingRow({
           </span>
         </span>
       </button>
-      <div className="finding__actions">
-        <button
-          type="button"
-          className="icon-btn"
-          aria-label={`More for ${name}`}
-          aria-haspopup="menu"
-          aria-expanded="false"
-          onClick={event =>
-            openMenu(
-              event.currentTarget,
-              [
-                Boolean(subject.host) && {
-                  label: 'Open website',
-                  icon: 'action.open',
-                  hint: subject.host ?? undefined,
-                  onSelect: () => onWebsite(subject.handle)
-                },
-                Boolean(subject.host) && { sep: true },
-                ...findings.map(one => ({
-                  label: findings.length > 1 ? `Dismiss “${label(one)}”` : 'Dismiss',
-                  icon: 'action.mute',
-                  hint: 'Hide until this password changes',
-                  onSelect: () => onDismiss(one)
-                }))
-              ],
-              { label: name, align: 'end' }
-            )
-          }
-        >
-          <Icon name="action.more" />
-        </button>
-      </div>
+      {(subject.host || dismissible.length > 0) && (
+        <div className="finding__actions">
+          <button
+            type="button"
+            className="icon-btn"
+            aria-label={`More for ${name}`}
+            aria-haspopup="menu"
+            aria-expanded="false"
+            onClick={event =>
+              openMenu(
+                event.currentTarget,
+                [
+                  Boolean(subject.host) && {
+                    label: 'Open website',
+                    icon: 'action.open',
+                    hint: subject.host ?? undefined,
+                    onSelect: () => onWebsite(subject.handle)
+                  },
+                  Boolean(subject.host) && dismissible.length > 0 && { sep: true },
+                  ...dismissible.map(one => ({
+                    label: findings.length > 1 ? `Dismiss “${label(one)}”` : 'Dismiss',
+                    icon: 'action.mute',
+                    hint: 'Hide until this password changes',
+                    onSelect: () => onDismiss(one)
+                  }))
+                ],
+                { label: name, align: 'end' }
+              )
+            }
+          >
+            <Icon name="action.more" />
+          </button>
+        </div>
+      )}
     </li>
   );
 }
@@ -150,7 +153,7 @@ export function SecurityCenter({
   const answer = plan?.consent ?? 'pending';
   const [run, setRun] = useState<Run>(null);
   const [busy, setBusy] = useState(false);
-  const [last, setLast] = useState<{ handle: number; check: SecurityCheck; title: string; label: string } | null>(null);
+  const [last, setLast] = useState<{ handle: number; check: SecurityCheck } | null>(null);
   const root = useRef<HTMLDivElement>(null);
   const ran = useRef(false);
   const weeklyChange = useRef(0);
@@ -375,12 +378,7 @@ export function SecurityCenter({
   const dismiss = async (finding: Finding) => {
     try {
       await api.dismissFinding(finding.subject.handle, finding.check);
-      setLast({
-        handle: finding.subject.handle,
-        check: finding.check,
-        title: finding.subject.title,
-        label: label(finding)
-      });
+      setLast({ handle: finding.subject.handle, check: finding.check });
       await refreshReport();
       announce(`${finding.subject.title}: ${label(finding)} dismissed`);
       requestAnimationFrame(() => root.current?.querySelector<HTMLElement>('.sc__undo .btn')?.focus());
@@ -390,15 +388,16 @@ export function SecurityCenter({
     }
   };
 
-  const show = async (handle: number, check: SecurityCheck, title: string, word: string) => {
+  const show = async (finding: Finding) => {
+    const { subject, check } = finding;
     try {
-      await api.showFinding(handle, check);
+      await api.showFinding(subject.handle, check);
       setLast(null);
       await refreshReport();
       announce(
         check === 'breached' && !checking
-          ? `${title}: ${word} comes back when the breach check runs`
-          : `${title}: ${word} is shown again`
+          ? `${subject.title}: ${label(finding)} comes back when the breach check runs`
+          : `${subject.title}: ${label(finding)} is shown again`
       );
       requestAnimationFrame(focusPane);
     } catch (error) {
@@ -432,6 +431,8 @@ export function SecurityCenter({
   const checking = (answer === 'on' || cannotRun) && !off;
   const loading = !report;
   const dismissed = all.dismissed;
+  const undo =
+    last && dismissed.find(finding => finding.subject.handle === last.handle && finding.check === last.check);
   const active = checking ? all.active : all.active.filter(finding => finding.check !== 'breached');
   const inCheck = (id: SecurityCheck) => active.filter(finding => finding.check === id);
   const grouped = byItem(active);
@@ -578,21 +579,17 @@ export function SecurityCenter({
                 <span className="c-secondary">Comes back when this password changes.</span>
               </span>
             </span>
-            <div className="finding__actions">
-              {finding.check === 'breached' && !report?.breached.includes(finding.subject.handle) ? (
-                <span className="c-secondary">Run the breach check to show this again.</span>
-              ) : (
-                <button
-                  type="button"
-                  className="btn"
-                  onClick={() =>
-                    void show(finding.subject.handle, finding.check, finding.subject.title, label(finding))
-                  }
-                >
-                  Show again
-                </button>
-              )}
-            </div>
+            {finding.editable && (
+              <div className="finding__actions">
+                {finding.check === 'breached' && !report?.breached.includes(finding.subject.handle) ? (
+                  <span className="c-secondary">Run the breach check to show this again.</span>
+                ) : (
+                  <button type="button" className="btn" onClick={() => void show(finding)}>
+                    Show again
+                  </button>
+                )}
+              </div>
+            )}
           </li>
         ))}
       </ul>
@@ -759,14 +756,10 @@ export function SecurityCenter({
               }}
             />
           ))}
-        {last && (
+        {undo?.editable && (
           <div className="sc__undo" role="status">
-            <span>{`Dismissed: ${last.title}, ${last.label.toLowerCase()}.`}</span>
-            <button
-              type="button"
-              className="btn"
-              onClick={() => void show(last.handle, last.check, last.title, last.label)}
-            >
+            <span>{`Dismissed: ${undo.subject.title}, ${label(undo).toLowerCase()}.`}</span>
+            <button type="button" className="btn" onClick={() => void show(undo)}>
               Undo
             </button>
           </div>

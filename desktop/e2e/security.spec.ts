@@ -129,6 +129,18 @@ test('vault markers are item scoped, ordered by priority, and read locally', asy
   await expect(detailMarkers).toHaveCount(0);
 });
 
+test('Fair stays in item details and Security Center without a vault marker', async ({ page }) => {
+  await unlock(page, { items: [...ITEMS, login('Archive', 'mara', 'archive-12345')] });
+  const archive = page.getByRole('option', { name: /Archive/ });
+  await expect(page.getByRole('option', { name: /NAS admin/ }).locator('.status')).toHaveText('Weak');
+  await archive.click();
+  await expect(page.locator('.detail__meta .status')).toHaveText('Fair');
+  await expect(page.getByRole('region', { name: 'Item details' }).locator('.strength')).toHaveText('Fair');
+  await expect(archive.locator('.status')).toHaveCount(0);
+  await openCentre(page);
+  await expect(row(page, 'Archive').locator('.status')).toHaveText('Fair');
+});
+
 test('a source that changes before approval needs a fresh choice, including after turning off', async ({ page }) => {
   const mirror = 'https://breach.example.org';
   let lookups = 0;
@@ -197,6 +209,32 @@ test('the report lists what each check found, grouped per item', async ({ page }
   ).toBeVisible();
   await openCentre(page);
   await expect(centre(page).getByRole('heading', { name: 'Weak passwords' })).toBeVisible();
+});
+
+test('a read-only report removes undo, dismiss and restore while keeping website actions', async ({ page }) => {
+  await rangeServer(page);
+  await unlock(page, { readOnlyAfterDismiss: true });
+  await openCentre(page);
+  await dismiss(page, 'NAS admin', 'Dismiss');
+  await expect(centre(page).getByRole('button', { name: '1 dismissed' })).toBeVisible();
+  await expect(centre(page).getByRole('button', { name: 'Undo' })).toHaveCount(0);
+  await expect(row(page, 'Git Forge')).toContainText('Reused');
+  await expect(centre(page).getByRole('button', { name: /^More for/ })).toHaveCount(0);
+
+  await nav(page)
+    .getByRole('button', { name: /^Found in a breach/ })
+    .click();
+  await centre(page).getByRole('button', { name: 'Start checking' }).click();
+  const more = row(page, 'Shop Example').getByRole('button', { name: /^More for/ });
+  await more.press('Enter');
+  await expect(page.getByRole('menuitem', { name: /Open website/ })).toBeFocused();
+  await expect(page.getByRole('menuitem')).toHaveCount(1);
+  await page.keyboard.press('Escape');
+  await expect(more).toBeFocused();
+
+  await centre(page).getByRole('button', { name: '1 dismissed' }).click();
+  await expect(row(page, 'NAS admin')).toContainText('Dismissed: weak');
+  await expect(centre(page).getByRole('button', { name: 'Show again' })).toHaveCount(0);
 });
 
 test('a finding is dismissed, undone, shown again, and comes back when the password changes', async ({ page }) => {

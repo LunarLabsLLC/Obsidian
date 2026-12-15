@@ -225,6 +225,7 @@ export interface BreachRunStatus {
 
 export interface SecurityReport {
   checked: number;
+  editable: boolean;
   entries: SecurityEntry[];
   breached: number[];
   unchecked: number;

@@ -222,7 +222,8 @@ export function Vault({
     [snapshot]
   );
   const findings = useMemo(
-    () => (report ? findingsOf(report.entries, found, report.breached) : { active: [], dismissed: [] }),
+    () =>
+      report ? findingsOf(report.entries, found, report.breached, report.editable) : { active: [], dismissed: [] },
     [report, found]
   );
   const findingsByItem = useMemo(

@@ -44,6 +44,7 @@ const entry = (handle: number, findings: SecurityEntry['findings'], peers: numbe
 describe('label', () => {
   const made = (check: Finding['check'], score: number | null): Finding => ({
     subject: FOUND.get(1) as Finding['subject'],
+    editable: true,
     check,
     score,
     dismissed: false,
@@ -66,6 +67,7 @@ describe('sentence', () => {
   const titleOf = (handle: number) => FOUND.get(handle)?.title;
   const reused = (peers: number[]): Finding => ({
     subject: FOUND.get(1) as Finding['subject'],
+    editable: true,
     check: 'reused',
     score: null,
     dismissed: false,
@@ -99,7 +101,8 @@ describe('findingsOf', () => {
         entry(2, [{ check: 'weak', score: 0, dismissed: true }])
       ],
       FOUND,
-      [1, 3]
+      [1, 3],
+      true
     );
     expect(active.map(finding => [finding.subject.handle, finding.check])).toEqual([
       [1, 'weak'],
@@ -109,18 +112,33 @@ describe('findingsOf', () => {
     expect(dismissed.map(finding => finding.subject.handle)).toEqual([2]);
   });
 
+  test('cached breaches respect item permissions and the session even without a matching entry', () => {
+    const item = {
+      ...entry(1, [
+        { check: 'weak', score: 1, dismissed: false },
+        { check: 'reused', score: null, dismissed: true }
+      ]),
+      editable: false
+    };
+    const { active, dismissed } = findingsOf([item], FOUND, [1, 2], true);
+    expect(active.map(finding => finding.editable)).toEqual([false, false, true]);
+    expect(dismissed[0].editable).toBe(false);
+    expect(findingsOf([], FOUND, [2], false).active[0].editable).toBe(false);
+  });
+
   test('does not show a breach finding the report says is dismissed', () => {
     const { active, dismissed } = findingsOf(
       [entry(1, [{ check: 'breached', score: null, dismissed: true }])],
       FOUND,
-      [1]
+      [1],
+      true
     );
     expect(active).toEqual([]);
     expect(dismissed.map(finding => finding.check)).toEqual(['breached']);
   });
 
   test('leaves out an item that is no longer in the vault list', () => {
-    const { active } = findingsOf([entry(99, [{ check: 'weak', score: 0, dismissed: false }])], FOUND, []);
+    const { active } = findingsOf([entry(99, [{ check: 'weak', score: 0, dismissed: false }])], FOUND, [], true);
     expect(active).toEqual([]);
   });
 });
@@ -143,7 +161,8 @@ describe('byItem', () => {
         entry(5, [{ check: 'weak', score: 0, dismissed: false }])
       ],
       FOUND,
-      []
+      [],
+      true
     );
     const grouped = byItem(active);
     expect(grouped.map(group => group[0].subject.title)).toEqual([
@@ -168,7 +187,8 @@ describe('reuseGroups', () => {
         entry(2, [{ check: 'reused', score: null, dismissed: true }], [3, 4])
       ],
       FOUND,
-      []
+      [],
+      true
     );
     const groups = reuseGroups(
       active,
