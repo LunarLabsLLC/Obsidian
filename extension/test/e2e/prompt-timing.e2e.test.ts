@@ -71,6 +71,34 @@ for (const name of browsers) {
       await driver?.close();
     });
 
+    test("#58: the save prompt leaves keyboard focus visible and returns it on Escape", async () => {
+      const page = await driver.open(url("new.example", "/stay"));
+      await page.resize(360, 620);
+      await page.typeInto("#u", "sam@new.example");
+      await page.typeInto("#p", TYPED);
+      await page.press("Enter");
+      const prompt = await page.frame("save-prompt.html");
+      await prompt.waitForSelector("#title");
+      expect(await title(prompt)).toBe("Save this login?");
+      const visibleFocus = () =>
+        page.evaluate<string>(`(() => {
+          const el = document.activeElement;
+          const { x, y, width, height } = el.getBoundingClientRect();
+          const hit = document.elementFromPoint(x + width / 2, y + height / 2);
+          return document.hasFocus() && el.matches(":focus-visible") && hit === el ? el.id : "";
+        })()`);
+      expect(await visibleFocus()).toBe("p");
+      await page.press("Tab");
+      await page.press("Tab");
+      expect(await visibleFocus()).toBe("go");
+      await page.press("Tab");
+      await prompt.waitForSelector('[aria-label="More options"]:focus-visible');
+      await page.press("Escape");
+      expect(await until(visibleFocus, (id) => id === "go")).toBe("go");
+      expect(await frames(page)).toBe(0);
+      await page.close();
+    }, 60000);
+
     test("#194: Saved closes eight seconds after the press, is not shown again, and the popup keeps Undo", async () => {
       const { page, prompt } = await signIn("new.example", "nina@new.example", TYPED);
       await prompt.click("button[type=submit]");
