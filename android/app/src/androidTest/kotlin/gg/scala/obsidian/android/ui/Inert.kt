@@ -1,6 +1,14 @@
 package gg.scala.obsidian.android.ui
 
+import gg.scala.obsidian.ffi.SecurityEntryView
+import gg.scala.obsidian.ffi.SecurityFindingView
+
 fun inertActions(
+    closeDetail: () -> Unit = {},
+    openSecurity: () -> Unit = {},
+    closeSecurity: () -> Unit = {},
+    openFinding: (SecurityEntryView) -> Unit = {},
+    toggleFinding: (SecurityFindingView) -> Unit = {},
     saveDraft: () -> Unit = {},
     biometricUnlock: () -> Unit = {},
     openGenerator: (Boolean) -> Unit = {},
@@ -26,7 +34,11 @@ fun inertActions(
     biometricUnlock = biometricUnlock,
     search = {},
     open = {},
-    closeDetail = {},
+    openSecurity = openSecurity,
+    closeSecurity = closeSecurity,
+    openFinding = openFinding,
+    toggleFinding = toggleFinding,
+    closeDetail = closeDetail,
     newLogin = {},
     editDetail = {},
     changeDraft = {},

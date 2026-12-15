@@ -4,6 +4,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import gg.scala.obsidian.ffi.LoginInput
 import gg.scala.obsidian.ffi.ObsidianException
+import gg.scala.obsidian.ffi.SecurityCheck
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -49,6 +50,35 @@ class VaultSmokeTest {
             lowercase.fill(0)
             mixed.fill(0)
         }
+    }
+
+    @Test
+    fun passwordChecksRoundTripThroughTheStoreAndFollowPasswordChanges() {
+        session.create("correct horse battery staple".toByteArray())
+        session.confirmRecoveryKey()
+        val vault = session.personalVault()
+        val input = LoginInput(vault, null, "Shop", "", "123456".toByteArray(), "", "")
+        val id = session.saveLogin(input)
+        session.saveLogin(input.copy(title = "Mail", password = "123456".toByteArray()))
+        fun findings() = session.securityReport().entries.single { it.itemId == id }.findings
+        assertEquals(2u, session.securityReport().checked)
+        assertEquals(setOf(SecurityCheck.WEAK, SecurityCheck.REUSED), findings().map { it.check }.toSet())
+        session.dismissFinding(vault, id, SecurityCheck.WEAK)
+        session.lock()
+        try {
+            session.securityReport()
+            throw AssertionError("a locked vault returned a report")
+        } catch (locked: ObsidianException.Locked) {
+            assertTrue(session.isLocked())
+        }
+        session.unlockWithPassword("correct horse battery staple".toByteArray())
+        assertEquals(listOf(SecurityCheck.WEAK), findings().filter { it.dismissed }.map { it.check })
+        session.showFinding(vault, id, SecurityCheck.WEAK)
+        assertTrue(findings().none { it.dismissed })
+        session.dismissFinding(vault, id, SecurityCheck.WEAK)
+        session.saveLogin(input.copy(itemId = id, password = "abc".toByteArray()))
+        assertEquals(SecurityCheck.WEAK, findings().single().check)
+        assertFalse(findings().single().dismissed)
     }
 
     @Test

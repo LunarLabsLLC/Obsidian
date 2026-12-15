@@ -5,6 +5,10 @@ import gg.scala.obsidian.ffi.DeviceKeyException
 import gg.scala.obsidian.ffi.ObsidianException
 import gg.scala.obsidian.ffi.PasswordStrength
 import gg.scala.obsidian.ffi.ProtectionLevel
+import gg.scala.obsidian.ffi.SecurityCheck
+import gg.scala.obsidian.ffi.SecurityEntryView
+import gg.scala.obsidian.ffi.SecurityFindingView
+import gg.scala.obsidian.ffi.SecurityReportView
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -155,6 +159,101 @@ class VaultViewModelTest {
         assertEquals("Changes saved", model.ui.value.notice)
         assertEquals("luna@mail.example", model.ui.value.detail!!.summary.subtitle)
         assertTrue(model.ui.value.detail!!.fields.any { it.name == "password" })
+    }
+
+    @Test
+    fun securityChecksIgnoreSearchAndBreachesAndTrackIndividualDismissals() = runTest(dispatcher) {
+        val vault = FakeVault(created = true)
+        val model = model(vault)
+        model.start()
+        advanceUntilIdle()
+        model.openSecurity()
+        assertTrue(!model.ui.value.securityOpen)
+        model.unlockWithPassword()
+        advanceUntilIdle()
+        model.newLogin()
+        model.draft { it.copy(title = "Shop", password = "first") }
+        model.openSecurity()
+        assertTrue(!model.ui.value.securityOpen)
+        model.saveDraft()
+        advanceUntilIdle()
+        val item = model.ui.value.items.single()
+        model.search("nothing")
+        advanceUntilIdle()
+        val reused = SecurityFindingView(SecurityCheck.REUSED, null, false)
+        val weak = SecurityFindingView(SecurityCheck.WEAK, 1u, false)
+        val breached = SecurityFindingView(SecurityCheck.BREACHED, null, true)
+        val shop = SecurityEntryView(
+            item.vaultId, "Personal", item.itemId, item.title, "", null, true,
+            listOf(breached, reused, weak), listOf("other"),
+        )
+        vault.report = SecurityReportView(4u, listOf(
+            shop.copy(itemId = "old", findings = listOf(breached)),
+            shop.copy(itemId = "fair", findings = listOf(weak.copy(score = 2u))),
+            shop.copy(itemId = "weak", findings = listOf(weak)),
+            shop,
+        ))
+        model.openSecurity()
+        advanceUntilIdle()
+        val entries = model.ui.value.report!!.entries
+        assertEquals(listOf(item.itemId, "weak", "fair"), entries.map { it.itemId })
+        assertEquals(listOf(reused, weak), entries.first().findings)
+        model.openFinding(entries.first())
+        advanceUntilIdle()
+        model.toggleFinding(breached)
+        val hidden = reused.copy(dismissed = true)
+        vault.report = SecurityReportView(1u, listOf(shop.copy(findings = listOf(hidden, weak))))
+        model.toggleFinding(reused)
+        advanceUntilIdle()
+        assertEquals(listOf(hidden, weak), model.ui.value.securityEntry!!.findings)
+        vault.report = SecurityReportView(1u, listOf(shop.copy(editable = false)))
+        model.toggleFinding(hidden)
+        advanceUntilIdle()
+        model.toggleFinding(weak)
+        model.editDetail()
+        advanceUntilIdle()
+        assertNull(model.ui.value.draft)
+        assertEquals(listOf(SecurityCheck.REUSED to true, SecurityCheck.REUSED to false), vault.findingChanges)
+        model.closeSecurity()
+        assertNull(model.ui.value.report)
+        assertNull(model.ui.value.detail)
+        assertEquals("nothing", model.ui.value.query)
+        assertTrue(model.ui.value.items.isEmpty())
+
+        vault.report = SecurityReportView(1u, listOf(shop))
+        model.openSecurity()
+        advanceUntilIdle()
+        model.openFinding(model.ui.value.report!!.entries.single())
+        advanceUntilIdle()
+        model.editDetail()
+        model.draft { it.copy(password = "replacement") }
+        vault.report = SecurityReportView(1u, emptyList())
+        model.saveDraft()
+        advanceUntilIdle()
+        assertTrue(model.ui.value.securityOpen)
+        assertNull(model.ui.value.detail)
+        assertEquals(vault.report, model.ui.value.report)
+    }
+
+    @Test
+    fun aFailedOrInterruptedCheckNeverBecomesAnEmptyReport() = runTest(dispatcher) {
+        val vault = FakeVault(created = true)
+        val model = model(vault)
+        model.start()
+        advanceUntilIdle()
+        model.unlockWithPassword()
+        advanceUntilIdle()
+        vault.during = { throw ObsidianException.InvalidInput() }
+        model.openSecurity()
+        advanceUntilIdle()
+        assertTrue(model.ui.value.error != null)
+        assertNull(model.ui.value.report)
+        vault.during = { model.lock() }
+        model.openSecurity()
+        advanceUntilIdle()
+        assertEquals(Route.UNLOCK, model.ui.value.route)
+        assertNull(model.ui.value.report)
+        assertTrue(!model.ui.value.securityOpen)
     }
 
     @Test

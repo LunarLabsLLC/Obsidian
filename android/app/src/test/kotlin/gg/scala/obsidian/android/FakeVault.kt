@@ -8,6 +8,8 @@ import gg.scala.obsidian.ffi.LoginInput
 import gg.scala.obsidian.ffi.ObsidianException
 import gg.scala.obsidian.ffi.PasswordStrength
 import gg.scala.obsidian.ffi.ProtectionLevel
+import gg.scala.obsidian.ffi.SecurityCheck
+import gg.scala.obsidian.ffi.SecurityReportView
 
 class FakeVault(
     private var created: Boolean = false,
@@ -151,6 +153,22 @@ class FakeVault(
                 add(ItemFieldView("url", "url", false, held.first.website))
             },
         )
+    }
+
+    var report = SecurityReportView(0u, emptyList())
+    val findingChanges = mutableListOf<Pair<SecurityCheck, Boolean>>()
+
+    override fun securityReport(): SecurityReportView {
+        interrupted()
+        return report
+    }
+
+    override fun dismissFinding(vaultId: String, itemId: String, check: SecurityCheck) {
+        findingChanges += check to true
+    }
+
+    override fun showFinding(vaultId: String, itemId: String, check: SecurityCheck) {
+        findingChanges += check to false
     }
 
     override fun reveal(vaultId: String, itemId: String, field: String): ByteArray {

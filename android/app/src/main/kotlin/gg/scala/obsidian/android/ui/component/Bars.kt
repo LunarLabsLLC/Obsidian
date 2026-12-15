@@ -89,6 +89,8 @@ fun ItemRow(
     selected: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    status: (@Composable () -> Unit)? = null,
 ) {
     val marker = colors.borderSelected
     Row(
@@ -100,7 +102,7 @@ fun ItemRow(
                 if (selected) drawRect(marker, size = Size(Space.hair.toPx(), size.height))
             }
             .semantics { this.selected = selected }
-            .clickable(onClickLabel = "Open", role = Role.Button) { onClick() }
+            .clickable(enabled = enabled, onClickLabel = "Open", role = Role.Button) { onClick() }
             .padding(horizontal = Space.medium, vertical = Space.small),
         horizontalArrangement = Arrangement.spacedBy(Space.snug),
         verticalAlignment = Alignment.CenterVertically,
@@ -114,6 +116,7 @@ fun ItemRow(
                 ),
                 maxLines = 1,
             )
+            status?.invoke()
             if (subtitle.isNotEmpty()) {
                 Label(subtitle, style = text.label, color = colors.textSecondary, maxLines = 1)
             }
