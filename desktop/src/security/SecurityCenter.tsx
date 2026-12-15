@@ -12,6 +12,7 @@ import {
 } from '../api';
 import { announce, openMenu } from '../kit/overlay';
 import { Icon, Status } from '../kit/visual';
+import { formatDate } from '../vault/model';
 import { ItemTile } from '../vault/Row';
 import { BreachNote, FirstRunNotice, type Run, refusedHere, refusedSaid, serverOff } from './Breach';
 import {
@@ -40,7 +41,7 @@ const SKELETONS: [number, number][] = [
 function Empty({ title, text, action }: { title: string; text: string; action?: ReactNode }) {
   return (
     <div className="empty">
-      <p className="empty__title">{title}</p>
+      <h3 className="empty__title">{title}</h3>
       <p className="empty__text">{text}</p>
       {action}
     </div>
@@ -172,10 +173,13 @@ export function SecurityCenter({
   };
 
   useEffect(() => {
-    if (!visible || report) return;
+    if (!visible || report || reportFailure) {
+      setSlow(false);
+      return;
+    }
     const timer = setTimeout(() => setSlow(true), 200);
     return () => clearTimeout(timer);
-  }, [visible, report]);
+  }, [visible, report, reportFailure]);
 
   useEffect(() => {
     if (!visible) return;
@@ -395,7 +399,7 @@ export function SecurityCenter({
       setLast(null);
       await refreshReport();
       announce(
-        check === 'breached' && !checking
+        check === 'breached' && !showBreaches
           ? `${subject.title}: ${label(finding)} comes back when the breach check runs`
           : `${subject.title}: ${label(finding)} is shown again`
       );
@@ -426,14 +430,26 @@ export function SecurityCenter({
   );
   const lastBreach = report?.lastBreach?.source === plan?.source ? (report?.lastBreach ?? null) : null;
   const covered = report?.unchecked === 0;
-  const lastFinished = lastBreach?.lastFinished != null;
-  const completeCoverage = covered && lastFinished && !lastBreach.incomplete && !plan?.unknown;
-  const checking = (answer === 'on' || cannotRun) && !off;
+  const lastFinished = lastBreach?.lastFinished;
+  const showBreaches = (answer === 'on' || cannotRun) && !off;
+  const running = showBreaches && run?.state === 'running';
+  const unrun =
+    !showBreaches || running
+      ? ''
+      : cannotRun || run?.state === 'blocked'
+        ? 'did not run'
+        : run?.state === 'failed' || lastBreach?.incomplete
+          ? 'did not finish'
+          : '';
+  const finished = answer === 'on' && !off && !running && !unrun && lastFinished != null;
+  const outdated = finished && !covered;
+  const completeCoverage = finished && covered;
+  const needsBreachCheck = showBreaches && !running && !completeCoverage;
   const loading = !report;
   const dismissed = all.dismissed;
   const undo =
     last && dismissed.find(finding => finding.subject.handle === last.handle && finding.check === last.check);
-  const active = checking ? all.active : all.active.filter(finding => finding.check !== 'breached');
+  const active = showBreaches ? all.active : all.active.filter(finding => finding.check !== 'breached');
   const inCheck = (id: SecurityCheck) => active.filter(finding => finding.check === id);
   const grouped = byItem(active);
   const checked = report?.checked ?? 0;
@@ -446,48 +462,30 @@ export function SecurityCenter({
   };
 
   const nothingFound = () => {
-    if (!checked) {
+    if (dismissed.length) return allDismissed();
+    if (completeCoverage) {
+      const local = checked === 1 ? 'Your password is not' : `None of your ${plural(checked, 'password')} is`;
       return (
         <Empty
-          title="No passwords to check yet"
-          text="Logins and other items with a password are checked here as you add them."
+          title="Nothing to do here"
+          text={`${local} weak or reused. No matches in the breach list when checked on ${formatDate(lastFinished)}.`}
         />
       );
     }
-    if (dismissed.length) {
-      return (
-        <Empty
-          title="Nothing left to do here"
-          text={`Everything Obsidian found is dismissed: ${plural(dismissed.length, 'finding')}.`}
-          action={
-            <button type="button" className="btn" onClick={() => go('hidden')}>
-              Show dismissed
-            </button>
-          }
-        />
-      );
-    }
-    const breach = off
-      ? ' The breach check is off for everyone on this server, so Obsidian cannot say whether one has leaked.'
-      : answer === 'pending' && !cannotRun
-        ? ' The breach check has not run, so Obsidian cannot say whether one has leaked.'
-        : answer === 'off'
-          ? ' The breach check is off, so Obsidian cannot say whether one has leaked.'
-          : unrun
-            ? ` The breach check ${unrun}, so Obsidian cannot say whether one has leaked.`
-            : run?.state === 'done' && completeCoverage
-              ? ' None is in the breach list.'
-              : '';
     return (
       <Empty
-        title="Nothing to do here"
-        text={`${checked === 1 ? 'Your password is not' : `None of your ${plural(checked, 'password')} is`} weak or reused.${breach}`}
+        title="No weak or reused passwords"
+        text={
+          running
+            ? 'You can keep working while Obsidian checks the breach list.'
+            : 'Obsidian cannot say whether a password has leaked.'
+        }
         action={
-          unrun ? (
+          needsBreachCheck && (
             <button type="button" className="btn" onClick={() => go('breached')}>
               Go to Found in a breach
             </button>
-          ) : undefined
+          )
         }
       />
     );
@@ -508,12 +506,12 @@ export function SecurityCenter({
     </ul>
   );
 
-  const allDismissed = (id: SecurityCheck) => {
-    const hidden = dismissed.filter(finding => finding.check === id);
+  const allDismissed = (id?: SecurityCheck) => {
+    const hidden = id ? dismissed.filter(finding => finding.check === id) : dismissed;
     return hidden.length ? (
       <Empty
         title="Nothing left to do here"
-        text={`Everything Obsidian found here is dismissed: ${plural(hidden.length, 'finding')}.`}
+        text={`Everything Obsidian found${id ? ' here' : ''} is dismissed: ${plural(hidden.length, 'finding')}.`}
         action={
           <button type="button" className="btn" onClick={() => go('hidden')}>
             Show dismissed
@@ -526,7 +524,6 @@ export function SecurityCenter({
   const checkPane = (id: SecurityCheck, empty: string) => {
     const findings = worstFirst(inCheck(id));
     if (findings.length) return rows(findings.map(finding => [finding]));
-    if (!checked) return <Empty title="Nothing to do here" text="There are no passwords to check yet." />;
     return allDismissed(id) ?? <Empty title="Nothing to do here" text={empty} />;
   };
 
@@ -536,7 +533,6 @@ export function SecurityCenter({
       dismissed.filter(finding => finding.check === 'reused')
     );
     if (!groups.length) {
-      if (!checked) return <Empty title="Nothing to do here" text="There are no passwords to check yet." />;
       return (
         allDismissed('reused') ?? <Empty title="Nothing to do here" text="No password is used in more than one item." />
       );
@@ -598,6 +594,7 @@ export function SecurityCenter({
     );
 
   const paneBody = () => {
+    if (reportFailure) return null;
     if (loading) {
       return (
         <div role="status" aria-label="Checking passwords">
@@ -614,29 +611,52 @@ export function SecurityCenter({
         </div>
       );
     }
-    if (cat === 'attention') return grouped.length ? rows(grouped) : nothingFound();
     if (cat === 'hidden') return hiddenPane();
+    if (!checked) {
+      return (
+        <Empty
+          title="No passwords to check yet"
+          text="Logins and other items with a password are checked here as you add them."
+        />
+      );
+    }
+    if (cat === 'attention') return grouped.length ? rows(grouped) : nothingFound();
     if (cat === 'reused') return reusedPane();
     if (cat === 'weak') return checkPane('weak', 'No password is rated Weak or Fair.');
-    if (!checked) return <Empty title="Nothing to do here" text="There are no passwords to check yet." />;
-    if (!checking) return null;
+    if (!showBreaches) return null;
     const findings = worstFirst(inCheck('breached'));
     if (findings.length) return rows(findings.map(finding => [finding]));
     const hidden = allDismissed('breached');
     if (hidden) return hidden;
-    if (run?.state !== 'done' || !completeCoverage) return null;
+    if (!completeCoverage) return null;
     return <Empty title="Nothing to do here" text="None of your passwords is in the breach list." />;
   };
 
   const category = CATEGORIES.find(entry => entry.id === cat) as (typeof CATEGORIES)[number];
   const attention = count('attention');
-  const unrun = !checking
-    ? ''
-    : cannotRun || run?.state === 'blocked'
-      ? 'did not run'
-      : run?.state === 'failed' || lastBreach?.incomplete
-        ? 'did not finish'
-        : '';
+  const breachDetail = () => {
+    if (!plan || completeCoverage) return '';
+    if (off) return 'This server turns the breach check off.';
+    if (answer === 'off') return 'The breach check is off.';
+    if (running) return attention ? 'The breach check is running.' : '';
+    if (unrun) return attention ? `The breach check ${unrun}.` : '';
+    if (answer === 'paused') return 'The breach check is paused because the source changed.';
+    if (outdated) return 'Passwords changed since the last breach check.';
+    return 'The breach check has not run.';
+  };
+
+  const summary = () => {
+    if (reportFailure) return <Status kind="warning" label="Checks unavailable" />;
+    if (loading) return <Status kind="neutral" icon="state.pending" label="Checking" />;
+    if (!checked) return <Status kind="neutral" label="Nothing to check yet" />;
+    if (attention) return <Status kind="warning" label={`${plural(attention, 'thing')} to look at`} />;
+    if (running) return <Status kind="info" icon="state.pending" label="Breach check running" />;
+    if (unrun) return <Status kind="warning" label={`Breach check ${unrun}`} />;
+    if (outdated) return <Status kind="warning" label="Breach coverage is out of date" />;
+    if (dismissed.length) return <Status kind="neutral" icon="action.mute" label="All findings dismissed" />;
+    if (completeCoverage) return <Status kind="success" label="Nothing needs attention" />;
+    return <Status kind="neutral" label="Local checks only" />;
+  };
 
   return (
     <div className="sc" ref={root}>
@@ -644,36 +664,17 @@ export function SecurityCenter({
       <header className="sc__head">
         <h1 tabIndex={-1}>Security Center</h1>
         <p className="sc__checked">
-          {loading ? (
-            <Status kind="neutral" label="Checking" />
-          ) : !checked ? (
-            <Status kind="neutral" label="Nothing to check yet" />
-          ) : attention ? (
-            <Status kind="warning" label={`${plural(attention, 'thing')} to look at`} />
-          ) : unrun ? (
-            <Status kind="warning" label={`Breach check ${unrun}`} />
-          ) : checking && lastFinished && !covered ? (
-            <Status kind="warning" label="Breach coverage is out of date" />
-          ) : (
-            <Status kind="success" label="Nothing needs attention" />
+          {summary()}
+          {!reportFailure && (
+            <span>
+              {loading
+                ? 'Working through your passwords on this device.'
+                : !checked
+                  ? 'No item in your vaults has a password yet.'
+                  : `${plural(checked, 'password')} checked on this device. ${breachDetail()}`.trim()}
+            </span>
           )}
-          <span>
-            {loading
-              ? 'Working through your passwords on this device.'
-              : !checked
-                ? 'No item in your vaults has a password yet.'
-                : `${plural(checked, 'password')} checked on this device.` +
-                  (off
-                    ? ' This server turns the breach check off.'
-                    : unrun
-                      ? ` The breach check ${unrun}.`
-                      : answer === 'pending'
-                        ? ' The breach check has not run.'
-                        : lastFinished && !covered
-                          ? ' Passwords changed since the last breach check.'
-                          : '')}
-          </span>
-          {!loading && checked > 0 && !off && (unrun || (lastFinished && !covered)) && (
+          {checked > 0 && (attention > 0 || dismissed.length > 0) && needsBreachCheck && (
             <button type="button" className="link-btn" onClick={() => go('breached')}>
               Go to Found in a breach
             </button>
@@ -715,6 +716,7 @@ export function SecurityCenter({
                   !loading &&
                   checked > 0 &&
                   !unrun &&
+                  plan &&
                   answer === 'pending' &&
                   !cannotRun && <span className="sc-cat__state">Not run</span>}
               </button>

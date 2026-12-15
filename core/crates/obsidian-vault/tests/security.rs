@@ -200,6 +200,101 @@ fn each_check_is_dismissed_separately_on_the_same_item() {
 }
 
 #[test]
+fn dismissing_reuse_on_one_item_leaves_the_rest_of_its_group_untouched() {
+    let directory = TempDir::new();
+    let key = secret_key();
+    let mut store = create(&directory.path("vault.sqlite"), &key);
+    let vault = store.personal_vault();
+    let router = add(&mut store, vault, "Router", SHARED);
+    let television = add(&mut store, vault, "Television", SHARED);
+    let camera = add(&mut store, vault, "Camera", SHARED);
+
+    store.dismiss_finding(vault, router, Check::Reused).unwrap();
+
+    assert_eq!(findings(&store, router), vec![(Check::Reused, true)]);
+    assert_eq!(findings(&store, television), vec![(Check::Reused, false)]);
+    assert_eq!(findings(&store, camera), vec![(Check::Reused, false)]);
+    assert!(
+        !store
+            .finding_dismissed(vault, television, Check::Reused)
+            .unwrap()
+    );
+    let report = store.security_report().unwrap();
+    let peers = |item: ItemId| {
+        let mut peers = report
+            .entries
+            .iter()
+            .find(|entry| entry.item == item)
+            .unwrap()
+            .shares_password_with
+            .clone();
+        peers.sort_unstable_by_key(|peer| peer.0);
+        peers
+    };
+    let mut expected = vec![television, camera];
+    expected.sort_unstable_by_key(|peer| peer.0);
+    assert_eq!(peers(router), expected);
+    assert!(peers(television).contains(&router));
+    assert!(peers(camera).contains(&router));
+}
+
+#[test]
+fn showing_one_finding_again_keeps_the_other_dismissals_on_the_item() {
+    let directory = TempDir::new();
+    let key = secret_key();
+    let mut store = create(&directory.path("vault.sqlite"), &key);
+    let vault = store.personal_vault();
+    let one = add(&mut store, vault, "Router", WEAK);
+    add(&mut store, vault, "Television", WEAK);
+    for check in [Check::Breached, Check::Reused, Check::Weak] {
+        store.dismiss_finding(vault, one, check).unwrap();
+    }
+
+    store.show_finding(vault, one, Check::Weak).unwrap();
+
+    assert_eq!(
+        findings(&store, one),
+        vec![
+            (Check::Breached, true),
+            (Check::Reused, true),
+            (Check::Weak, false)
+        ]
+    );
+}
+
+#[test]
+fn a_password_change_ends_the_reuse_and_breach_dismissals_too() {
+    let directory = TempDir::new();
+    let key = secret_key();
+    let mut store = create(&directory.path("vault.sqlite"), &key);
+    let vault = store.personal_vault();
+    let router = add(&mut store, vault, "Router", SHARED);
+    let television = add(&mut store, vault, "Television", SHARED);
+    add(&mut store, vault, "Camera", SHARED);
+    for check in [Check::Breached, Check::Reused] {
+        store.dismiss_finding(vault, router, check).unwrap();
+    }
+
+    store
+        .edit_item(vault, router, RecordEdit::Item(login("Router", STRONG)))
+        .unwrap();
+
+    for check in [Check::Breached, Check::Reused] {
+        assert!(!store.finding_dismissed(vault, router, check).unwrap());
+    }
+    assert!(findings(&store, router).is_empty());
+    assert_eq!(findings(&store, television), vec![(Check::Reused, false)]);
+
+    store
+        .edit_item(vault, router, RecordEdit::Item(login("Router", SHARED)))
+        .unwrap();
+    assert_eq!(
+        findings(&store, router),
+        vec![(Check::Breached, true), (Check::Reused, true)]
+    );
+}
+
+#[test]
 fn a_breach_dismissal_is_listed_even_though_the_breach_check_has_not_run() {
     let directory = TempDir::new();
     let key = secret_key();

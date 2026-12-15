@@ -27,6 +27,7 @@ export interface FakeOptions {
   breachPolicyUnreadable?: boolean;
   breachLeadsHere?: boolean;
   slowPlan?: number;
+  slowReport?: number;
   readOnlyAfterDismiss?: boolean;
   syncResults?: ({ maintenance: string | null; delay?: number } | 'sync-unavailable' | 'unreachable' | 'synced')[];
   share?: { attachments?: boolean; delay?: boolean };
@@ -459,7 +460,10 @@ export function installFakeBackend(options: FakeOptions) {
         }))
       };
     },
-    security_report: () => (unlocked ? report() : fail('locked')),
+    security_report: async () => {
+      if (options.slowReport) await new Promise(resolve => setTimeout(resolve, options.slowReport));
+      return unlocked ? report() : fail('locked');
+    },
     breach_plan: async () => {
       if (!unlocked) return fail('locked');
       if (options.slowPlan) await new Promise(resolve => setTimeout(resolve, options.slowPlan));

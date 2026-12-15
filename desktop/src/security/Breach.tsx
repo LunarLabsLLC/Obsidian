@@ -186,7 +186,7 @@ export function BreachNote({
   const on = (answer === 'on' || (answer !== 'off' && Boolean(plan?.unknown)) || here) && !off;
   const canSchedule = answer === 'on' && Boolean(plan?.source) && !off && !plan?.unknown && !here;
   const running = on && run?.state === 'running';
-  const failed = on && run?.state === 'failed';
+  const failed = on && (run?.state === 'failed' || lastBreach?.incomplete);
   const blocked = (on && run?.state === 'blocked') || (answer !== 'off' && Boolean(plan?.unknown)) || here;
   const where = mirror && server ? `${mirror}, set by the admin of ${server}` : service;
   const badge = !on
@@ -197,7 +197,7 @@ export function BreachNote({
         ? { kind: 'warning' as const, label: 'Breach check did not run' }
         : failed
           ? { kind: 'warning' as const, label: 'Breach check did not finish' }
-          : { kind: 'success' as const, label: 'Breach check on' };
+          : { kind: 'neutral' as const, label: 'Breach check on' };
   const text = off
     ? `Turned off for everyone on ${server ?? 'this server'} by its admin. No part of any password leaves this device, and Obsidian cannot tell you whether one of yours has leaked.`
     : !on
@@ -227,7 +227,7 @@ export function BreachNote({
     <div className="sc__note">
       <Status kind={badge.kind} label={badge.label} />
       <span className="c-secondary">{text}</span>
-      {(finished || (lastBreach?.incomplete && !failed && !running) || canSchedule) && (
+      {(finished || canSchedule) && (
         <div className="sc__schedule stack stack--8">
           {finished && (
             <span className="c-secondary">
@@ -236,9 +236,6 @@ export function BreachNote({
                 {finished.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })}
               </time>
             </span>
-          )}
-          {lastBreach?.incomplete && !failed && !running && (
-            <span className="c-secondary">The most recent breach check did not finish.</span>
           )}
           {canSchedule && plan && (
             <>
