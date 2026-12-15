@@ -353,14 +353,6 @@ fn the_security_report_and_dismissals_cross_the_binding() {
     assert_eq!(entry.findings[0].score, Some(0));
     assert!(!entry.findings[0].dismissed);
 
-    let lookups = store
-        .breach_lookups("https://breach.example.com".to_owned())
-        .unwrap();
-    assert_eq!(lookups.len(), 1);
-    assert_eq!(lookups[0].prefix, "7110E");
-    assert_eq!(lookups[0].url, "https://breach.example.com/range/7110E");
-    assert_eq!(lookups[0].headers[0].name, "add-padding");
-    assert_eq!(lookups[0].headers[0].value, "true");
     for refused in [
         "http://127.0.0.2",
         "http://localhost.",
@@ -369,24 +361,12 @@ fn the_security_report_and_dismissals_cross_the_binding() {
         "http://breach.example.com",
         "not a url",
     ] {
-        assert!(
-            matches!(
-                store.breach_lookups(refused.to_owned()),
-                Err(ObsidianError::InvalidInput)
-            ),
+        assert_eq!(
+            store.breach_check(refused.to_owned()),
+            Err(ObsidianError::InvalidInput),
             "{refused}"
         );
     }
-
-    let found = store
-        .breach_answer(
-            "7110E".to_owned(),
-            b"DA4D09E062AA5E4A390B0A572AC0D2C0220:5\r\n".to_vec(),
-        )
-        .unwrap();
-    assert_eq!(found.len(), 1);
-    assert_eq!(found[0].item_id, item_id);
-    assert!(!found[0].dismissed);
 
     for status in ["200 OK", "503 Service Unavailable"] {
         use std::io::{BufRead, BufReader, Write};
@@ -421,7 +401,10 @@ fn the_security_report_and_dismissals_cross_the_binding() {
         });
         let result = store.breach_check(source);
         if status == "200 OK" {
-            assert_eq!(result.unwrap(), found);
+            let found = result.unwrap();
+            assert_eq!(found.len(), 1);
+            assert_eq!(found[0].item_id, item_id);
+            assert!(!found[0].dismissed);
         } else {
             assert_eq!(result, Err(ObsidianError::BreachTransport));
         }
@@ -2628,11 +2611,15 @@ fn a_linked_native_breach_check_distinguishes_a_refused_source() {
         store.breach_check(source.clone()),
         Err(ObsidianError::BreachSourceRefused)
     );
-    assert_eq!(
-        store.breach_lookups(source),
-        Err(ObsidianError::InvalidInput)
-    );
-    for resolved_here in ["https://127.0.0.2:1", "https://[::ffff:127.0.0.1]:1"] {
+    for resolved_here in [
+        "https://127.0.0.2:1",
+        "https://0.0.0.0:1",
+        "https://[0:0:0:0:0:0:0:1]:1",
+        "https://[::]:1",
+        "https://[::ffff:127.0.0.1]:1",
+        "https://[::ffff:0.0.0.0]:1",
+        "https://[::127.0.0.1]:1",
+    ] {
         assert_eq!(
             store.breach_check(resolved_here.to_owned()),
             Err(ObsidianError::BreachSourceRefused),
