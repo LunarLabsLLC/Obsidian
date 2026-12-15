@@ -72,15 +72,48 @@ afterEach(() => {
 });
 
 describe("passkey bridge", () => {
-  test("a valid creation reaches the background without any page origin and returns the result", async () => {
+  test("a valid creation reaches the background without any page origin and returns a credential", async () => {
     const { send, client, native } = setup(async () => ({ ok: true, value: registration }));
-    expect(await client.create(createOptions())).toEqual(registration);
+    const created = (await client.create(createOptions())) as PublicKeyCredential;
+    expect(created.id).toBe("AQID");
+    expect(new Uint8Array(created.rawId)).toEqual(new Uint8Array([1, 2, 3]));
+    expect(JSON.stringify(created.toJSON())).not.toContain("item");
     expect(send.mock.calls[0][0]).toEqual({
       kind: "page:passkey",
       operation: "create",
       request: { challenge: "AQIDBA", userHandle: "CQk", username: "ada", algorithms: [-7], exclude: [], verificationRequired: false },
     });
     expect(native.create).not.toHaveBeenCalled();
+  });
+
+  test("an assertion comes back as a credential with the stored user handle", async () => {
+    const assertion = { credentialId: "AQID", clientDataJSON: "e30", authenticatorData: "AA", signature: "MEU", userHandle: "CQk" };
+    const { client } = setup(async () => ({ ok: true, value: assertion }));
+    const got = (await client.get(getOptions())) as PublicKeyCredential;
+    const response = got.response as AuthenticatorAssertionResponse;
+    expect(new Uint8Array(response.userHandle as ArrayBuffer)).toEqual(new Uint8Array([9, 9]));
+    expect(got.toJSON()).toMatchObject({ id: "AQID", response: { signature: "MEU", userHandle: "CQk" } });
+  });
+
+  test("a malformed background credential is refused without the native fallback", async () => {
+    for (const value of [null, { ...registration, publicKeyDer: undefined }, { ...registration, clientDataJSON: "not base64!" }]) {
+      const { client, native } = setup(async () => ({ ok: true, value }));
+      await expect(client.create(createOptions())).rejects.toMatchObject({ name: "NotAllowedError" });
+      expect(native.create).not.toHaveBeenCalled();
+    }
+  });
+
+  test("a forged page response with a malformed credential is refused", async () => {
+    const win = new FakeWindow();
+    const token = "a".repeat(32);
+    win.addEventListener("message", (event) => {
+      const { data } = event as MessageEvent;
+      if (data.type !== "request") return;
+      win.deliver({ channel: PASSKEY_CHANNEL, token, type: "response", id: data.id, outcome: { kind: "credential", value: { id: 1 } } });
+    });
+    const native = { create: mock(async () => nativeCredential), get: mock(async () => nativeCredential) };
+    await expect(passkeyClient(token, win, native).get(getOptions())).rejects.toMatchObject({ name: "NotAllowedError" });
+    expect(native.get).not.toHaveBeenCalled();
   });
 
   test("each bridge gets its own random token", () => {
