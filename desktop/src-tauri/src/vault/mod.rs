@@ -1,4 +1,6 @@
 pub mod account;
+#[cfg(target_os = "linux")]
+pub mod device_unlock;
 pub mod items;
 pub mod security;
 pub mod settings;
@@ -114,6 +116,8 @@ pub enum Keeping {
     None,
     #[cfg(test)]
     Unusable,
+    #[cfg(all(test, target_os = "linux"))]
+    Memory,
     #[cfg(test)]
     Lockable,
 }
@@ -344,6 +348,11 @@ pub mod testing {
         #[cfg(test)]
         pub fn keystore_that_cannot_seal(&self) -> Session {
             Session::new(self.session.dir.clone(), super::Keeping::Unusable)
+        }
+
+        #[cfg(target_os = "linux")]
+        pub fn with_memory_keyring(&self) -> Session {
+            Session::new(self.session.dir.clone(), super::Keeping::Memory)
         }
     }
 

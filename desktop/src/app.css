@@ -57,7 +57,12 @@ body {
     color: var(--color-text-primary);
   }
   :is([data-theme="snow"], [data-theme="obsidian"])
-    :is(.dialog:has(.ssh-request), .vault__page:has(> .settings-security)) {
+    :is(
+      .dialog:has(.ssh-request, #device-unlock),
+      .device-unlock,
+      .vault:has(.device-setting),
+      .vault__page:has(> .settings-security)
+    ) {
     --color-bg-overlay: light-dark(#fff, #403652);
     --color-bg-inset: light-dark(#f6f5f8, #211b30);
     --color-bg-selected: light-dark(#f1e9ff, #49336e);
@@ -71,6 +76,108 @@ body {
     --color-accent-hover: light-dark(#4f1d9d, #6330b5);
     --color-accent-pressed: light-dark(#34106c, #5426a0);
     --color-text-on-accent: #fff;
+  }
+  :is([data-theme="snow"], [data-theme="obsidian"]) :is(.device-unlock, .vault:has(.device-setting)) {
+    --color-bg-canvas: light-dark(#f6f5f8, #211b30);
+    --color-bg-surface: light-dark(#fff, #29233a);
+    --color-bg-hover: light-dark(#f6f5f8, #403652);
+    --color-border-selected: var(--color-border-focus);
+    color: var(--color-text-primary);
+  }
+  :is([data-theme="snow"], [data-theme="obsidian"]) .device-unlock {
+    .flow__main {
+      position: relative;
+      isolation: isolate;
+      background: var(--color-bg-surface);
+      --density-control-height: 52px;
+      --radius-md: 12px;
+    }
+    .flow__main::before,
+    .flow__main::after {
+      content: "";
+      position: absolute;
+      z-index: -1;
+      width: min(52%, calc(100% - 480px));
+      height: min(60%, calc(100% - 400px));
+      background: url("../../assets/brand/folds.svg") no-repeat 0 0 / 100% 100%;
+      pointer-events: none;
+    }
+    .flow__main::before {
+      inset: 0 auto auto 0;
+    }
+    .flow__main::after {
+      inset: auto 0 0 auto;
+      transform: rotate(180deg);
+    }
+    @media (max-width: 720px), (max-height: 560px) {
+      .flow__main {
+        padding-block: 96px;
+      }
+      .flow__main::before,
+      .flow__main::after {
+        width: 64%;
+        height: 88px;
+      }
+    }
+    .unlock__who {
+      align-items: center;
+      text-align: center;
+    }
+    .unlock__mark {
+      transition: transform var(--duration-base) var(--easing-standard);
+      width: 96px;
+      height: 96px;
+      background: url("../../assets/brand/mark.svg") center / contain no-repeat;
+    }
+    .unlock__mark[data-open] {
+      transform: translateY(-4px);
+    }
+    .unlock__mark svg {
+      display: none;
+    }
+    .t-display {
+      font-size: 2.25rem;
+      font-weight: 800;
+      line-height: 1.2;
+      letter-spacing: -0.04em;
+      text-wrap: balance;
+    }
+    .flow__col {
+      gap: var(--space-16);
+    }
+    .btn--primary {
+      justify-content: flex-start;
+      padding: 0 0 0 var(--space-16);
+      overflow: hidden;
+      font-weight: 650;
+    }
+    .unlock__return {
+      display: grid;
+      place-items: center;
+      margin-left: auto;
+      width: 52px;
+      height: 100%;
+      padding-left: var(--space-8);
+      background: var(--color-accent-pressed);
+      clip-path: path("M12 0H52V52H0C12 36 2 16 12 0Z");
+    }
+    .btn--ghost {
+      color: var(--color-text-link);
+      height: 44px;
+    }
+  }
+  [data-theme="obsidian"] .device-unlock .unlock__mark {
+    background-image: url("../../assets/brand/mark-on-dark.svg");
+  }
+  :is(.device-unlock, #device-unlock) .field {
+    gap: var(--space-8);
+  }
+  .device-setting .cluster {
+    gap: var(--space-16);
+    flex-wrap: wrap;
+  }
+  .vault[data-layout="narrow"] .device-setting .cluster {
+    margin-inline-start: 36px;
   }
 }
 .dialog__foot:has(.ssh-expiry) {

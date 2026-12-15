@@ -10,6 +10,7 @@ const status = (email: string | null, server: string | null): Status => ({
   email,
   server,
   protection: 'secret-service',
+  deviceUnlock: 'unsupported',
   autoLockMinutes: 5,
   lockWatch: { sessionLock: 'unknown', suspend: 'unknown' }
 });

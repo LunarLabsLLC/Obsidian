@@ -76,6 +76,7 @@ pub struct Status {
     pub email: Option<String>,
     pub server: Option<String>,
     pub protection: &'static str,
+    pub device_unlock: &'static str,
     pub auto_lock_minutes: u32,
     pub lock_watch: Watchers,
 }
@@ -128,6 +129,10 @@ impl Session {
             email: profile.email,
             server: profile.server,
             protection: self.protection_label(),
+            #[cfg(target_os = "linux")]
+            device_unlock: self.device_unlock(),
+            #[cfg(not(target_os = "linux"))]
+            device_unlock: "unsupported",
             auto_lock_minutes: super::settings::load(&self.dir).auto_lock_minutes,
             lock_watch: lock_watch::watchers(),
         }
@@ -149,6 +154,8 @@ impl Session {
         match self.keeping {
             Keeping::Platform => SecretKeyStore::platform(&self.dir, true),
             Keeping::None => SecretKeyStore::platform(&self.dir, false),
+            #[cfg(all(test, target_os = "linux"))]
+            Keeping::Memory => SecretKeyStore::platform(&self.dir, false),
             #[cfg(test)]
             Keeping::Unusable => SecretKeyStore::new(
                 self.dir.join("secret-key"),
@@ -186,6 +193,8 @@ impl Session {
     }
 
     pub fn forget_device(&self) -> AppResult<()> {
+        #[cfg(target_os = "linux")]
+        self.forget_device_key()?;
         let forgotten = self.forget_secret_key();
         self.remove_vault_files();
         Ok(forgotten?)
@@ -356,13 +365,16 @@ impl Session {
         }
         self.account()?;
         self.lock_and_close();
+        #[cfg(target_os = "linux")]
+        self.forget_device_key()
+            .map_err(|_| AppError::SignOutUnfinished)?;
         self.forget_secret_key()
             .map_err(|_| AppError::SignOutUnfinished)?;
         self.remove_vault_files();
         Ok(())
     }
 
-    fn account(&self) -> AppResult<AccountId> {
+    pub(super) fn account(&self) -> AppResult<AccountId> {
         VaultStore::account_id(&self.store_path())?
             .ok_or_else(|| AppError::Failed("the vault has no account".to_owned()))
     }

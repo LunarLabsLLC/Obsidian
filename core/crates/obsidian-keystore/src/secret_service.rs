@@ -69,15 +69,19 @@ impl Default for DeviceWrappingKeyStore {
 }
 
 impl DeviceWrappingKeyStore {
+    pub fn is_supported(&self) -> bool {
+        self.location == Location::SecretService
+    }
+
     async fn keyring(&self) -> Option<oo7::Keyring> {
-        if self.location == Location::SecretPortal {
+        if !self.is_supported() {
             return None;
         }
         keyring(self.location).await
     }
 
     async fn writer(&self) -> Option<Connection> {
-        if self.location == Location::SecretPortal {
+        if !self.is_supported() {
             return None;
         }
         let connection = Connection::session().await.ok()?;
