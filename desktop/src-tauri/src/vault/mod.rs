@@ -90,6 +90,22 @@ impl Live<'_> {
             Err(AppError::Locked)
         }
     }
+
+    pub fn finish_open(self, mut open: Open) -> AppResult<()> {
+        let mut current = self.session.guard();
+        if !self.holds() {
+            self.session.release(current);
+            return Err(AppError::Locked);
+        }
+        self.session.ssh_approvals.clear();
+        open.generation = self.generation;
+        *current = Some(open);
+        self.session.opened.store(self.generation, Ordering::SeqCst);
+        self.session.release(current);
+        self.check()?;
+        self.session.touch();
+        Ok(())
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -224,15 +240,11 @@ impl Session {
         (opened == locks).then_some(locks)
     }
 
-    pub fn set_open(&self, mut open: Open) {
-        let mut current = self.guard();
-        self.ssh_approvals.clear();
-        let generation = self.locks.load(Ordering::SeqCst);
-        open.generation = generation;
-        *current = Some(open);
-        self.opened.store(generation, Ordering::SeqCst);
-        self.release(current);
-        self.touch();
+    pub fn opening(&self) -> Live<'_> {
+        Live {
+            session: self,
+            generation: self.locks.load(Ordering::SeqCst),
+        }
     }
 
     pub fn lock(&self) -> bool {
@@ -347,10 +359,38 @@ mod tests {
     use std::sync::mpsc;
     use std::time::Duration;
 
+    use obsidian_crypto::Argon2Profile;
+    use obsidian_vault::{Protection, Unlock, VaultStore};
+
+    use super::Open;
     use super::testing::{PASSWORD, Scratch, idle_for_minutes};
     use crate::error::AppError;
 
     const PROMPTLY: Duration = Duration::from_secs(1);
+
+    #[test]
+    fn an_unlock_started_before_a_lock_cannot_reopen_the_vault() {
+        let scratch = Scratch::new("lock-while-opening");
+        let session = &scratch.session;
+        std::fs::create_dir_all(&session.dir).unwrap();
+        let path = session.store_path();
+        let store = VaultStore::create(
+            &path,
+            Protection::Password(PASSWORD.as_bytes(), Argon2Profile::Constrained),
+        )
+        .unwrap();
+        drop(store);
+
+        let opening = session.opening();
+        let store = VaultStore::unlock(&path, Unlock::Password(PASSWORD.as_bytes())).unwrap();
+        assert!(!session.lock());
+        assert_eq!(opening.finish_open(Open::new(store)), Err(AppError::Locked));
+        assert!(session.guard().is_none());
+        assert!(!session.is_unlocked());
+
+        session.unlock(PASSWORD, None).unwrap();
+        assert!(session.is_unlocked());
+    }
 
     #[test]
     fn a_lock_takes_effect_while_a_command_waits_on_the_network() {

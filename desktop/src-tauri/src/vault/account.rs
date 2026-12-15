@@ -6,7 +6,7 @@ use obsidian_vault::{AccountCredential, Protection, Unlock, VaultStore};
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
-use super::{Keeping, Kit, Open, SecretKeyProtection, Session, hex};
+use super::{Keeping, Kit, Live, Open, SecretKeyProtection, Session, hex};
 use crate::error::{AppError, AppResult};
 use crate::platform::files;
 
@@ -163,6 +163,7 @@ impl Session {
         server: Option<&str>,
         email: Option<&str>,
     ) -> AppResult<KitView> {
+        let opening = self.opening();
         if self.store_path().exists() {
             return Err(AppError::Invalid(
                 "a vault already exists on this device".to_owned(),
@@ -179,7 +180,7 @@ impl Session {
         files::private_dir(&self.dir)?;
         let secret_key =
             SecretKey::generate().map_err(|_| AppError::Failed("no randomness".to_owned()))?;
-        let created = self.create_store(password, &secret_key, server, email);
+        let created = self.create_store(opening, password, &secret_key, server, email);
         if created.is_err() && matches!(VaultStore::account_id(&self.store_path()), Ok(Some(_))) {
             let _ = self.forget_device();
         }
@@ -188,6 +189,7 @@ impl Session {
 
     fn create_store(
         &self,
+        opening: Live<'_>,
         password: &str,
         secret_key: &SecretKey,
         server: Option<&str>,
@@ -232,11 +234,10 @@ impl Session {
             server: kit.server.clone(),
             created: Some(created),
         };
-        self.set_open(Open::new(store));
-        *self
-            .kit
-            .lock()
-            .map_err(|_| AppError::Failed("kit".to_owned()))? = Some(kit);
+        opening.finish_open(Open::new(store))?;
+        let mut pending = self.kit.lock().map_err(|_| AppError::Locked)?;
+        opening.check()?;
+        *pending = Some(kit);
         Ok(view)
     }
 
@@ -360,7 +361,7 @@ impl Session {
         }))
     }
 
-    fn resume_kit(&self, account: AccountId, password: &str, secret_key: &str) {
+    fn resume_kit(&self, opening: Live<'_>, account: AccountId, password: &str, secret_key: &str) {
         let waiting = self
             .with(|open| {
                 if open.store.recovery_key_displayed() {
@@ -373,7 +374,9 @@ impl Session {
         let Some(recovery_key) = waiting else {
             return;
         };
-        if let Ok(mut kit) = self.kit.lock() {
+        if let Ok(mut kit) = self.kit.lock()
+            && opening.holds()
+        {
             *kit = Some(Kit {
                 account: hex(account.0),
                 password: Zeroizing::new(password.to_owned()),
@@ -404,6 +407,7 @@ impl Session {
     }
 
     pub fn unlock(&self, password: &str, typed_key: Option<&str>) -> AppResult<()> {
+        let opening = self.opening();
         let path = self.store_path();
         if !path.exists() {
             return Err(AppError::NoVault);
@@ -411,8 +415,7 @@ impl Session {
         files::private_dir(&self.dir)?;
         let Some(account) = VaultStore::account_id(&path)? else {
             let store = VaultStore::unlock(&path, Unlock::Password(password.as_bytes()))?;
-            self.set_open(Open::new(store));
-            return Ok(());
+            return opening.finish_open(Open::new(store));
         };
         let (text, location) = match typed_key {
             Some(typed) => (Zeroizing::new(typed.to_owned()), None),
@@ -435,9 +438,9 @@ impl Session {
         } else {
             let _ = self.keep_secret_key(&encoded);
         }
-        self.set_open(Open::new(store));
-        self.resume_kit(account, password, &encoded);
-        Ok(())
+        opening.finish_open(Open::new(store))?;
+        self.resume_kit(opening, account, password, &encoded);
+        opening.check()
     }
 }
 

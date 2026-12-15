@@ -1474,7 +1474,11 @@ mod tests {
             Protection::Password(PASSWORD.as_bytes(), Argon2Profile::Constrained),
         )
         .unwrap();
-        scratch.session.set_open(Open::new(store));
+        scratch
+            .session
+            .opening()
+            .finish_open(Open::new(store))
+            .unwrap();
         scratch
     }
 
