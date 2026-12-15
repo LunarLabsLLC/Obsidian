@@ -14,7 +14,7 @@ import { announce, openMenu } from '../kit/overlay';
 import { Icon, Status } from '../kit/visual';
 import { formatDate } from '../vault/model';
 import { ItemTile } from '../vault/Row';
-import { BreachNote, FirstRunNotice, type Run, refusedHere, refusedSaid, serverOff } from './Breach';
+import { BreachNote, FirstRunNotice, type Run, refusedHere, refusedSaid, serverOff, usableAnswers } from './Breach';
 import {
   aside,
   byItem,
@@ -295,19 +295,15 @@ export function SecurityCenter({
           ? `Breach check finished. ${plural(result.findings.length - hidden, 'password')} found in the breach list${
               hidden ? `, ${hidden} dismissed` : ''
             }.`
-          : `Breach check did not finish. ${result.answered} of ${plural(result.lookups, 'lookup')} answered.`
+          : `Breach check did not finish. ${usableAnswers(result)}`
       );
       await refreshReport();
     } catch (error) {
       if (!mounted.current) return;
       if (errorCode(error) === 'locked') return onLock();
       const progress = latest.progress;
-      setRun(progress ? { state: 'failed', ...progress } : { state: 'blocked' });
-      announceRun(
-        progress
-          ? `Breach check did not finish. ${progress.answered} of ${plural(progress.lookups, 'lookup')} answered.`
-          : 'Breach check stopped.'
-      );
+      setRun(progress ? { state: 'failed', interrupted: true, ...progress } : { state: 'blocked' });
+      announceRun(progress ? `Breach check did not finish. ${usableAnswers(progress)}` : 'Breach check stopped.');
       const after = await api.breachPlan().catch(() => null);
       if (mounted.current && after) setPlan(after);
     }
@@ -753,7 +749,6 @@ export function SecurityCenter({
               covered={covered}
               lastBreach={lastBreach}
               onWeekly={enabled => void setWeekly(enabled)}
-              kept={inCheck('breached').length > 0 || dismissed.some(finding => finding.check === 'breached')}
               busy={busy}
               onRun={() => void retry()}
               onTurnOff={() => void turnOff()}
