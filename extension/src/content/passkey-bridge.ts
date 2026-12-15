@@ -22,6 +22,8 @@ import {
 } from "./passkey-policy.ts";
 
 export const PASSKEY_CHANNEL = "obsidian-passkey";
+export const PASSKEY_HELLO = "obsidian-passkey-hello";
+export const PASSKEY_TOKEN = "obsidian-passkey-token";
 export const MAX_PASSKEY_TIMEOUT_MS = 5 * 60 * 1000;
 
 const ID = /^[0-9a-f]{32}$/;
@@ -231,4 +233,40 @@ export function passkeyClient(token: string, win: BridgeWindow, native: NativeCr
     get: (options?: CredentialRequestOptions) =>
       call("get", options, classifyGetOptions(options)) as Promise<Credential | PageCredential | null>,
   };
+}
+
+export function offerPasskeyToken(win: EventTarget, token: string): void {
+  const announce = () => win.dispatchEvent(new CustomEvent(PASSKEY_TOKEN, { detail: token }));
+  win.addEventListener(PASSKEY_HELLO, announce);
+  announce();
+}
+
+export function installPasskeyHook(win: Window & typeof globalThis): void {
+  const container = win.CredentialsContainer?.prototype;
+  const credentials = win.navigator.credentials;
+  if (!container || !credentials || typeof win.PublicKeyCredential !== "function") return;
+  const { create, get } = container;
+  const native: NativeCredentials = {
+    create: (options) => create.call(credentials, options),
+    get: (options) => get.call(credentials, options),
+  };
+  let client: ReturnType<typeof passkeyClient> | null = null;
+  const onToken = (event: Event) => {
+    const token = (event as CustomEvent).detail;
+    if (client || typeof token !== "string") return;
+    client = passkeyClient(token, win as unknown as BridgeWindow, native);
+    win.removeEventListener(PASSKEY_TOKEN, onToken);
+  };
+  win.addEventListener(PASSKEY_TOKEN, onToken);
+  win.dispatchEvent(new CustomEvent(PASSKEY_HELLO));
+  const hook = {
+    create(options?: CredentialCreationOptions) {
+      return client ? client.create(options) : native.create(options);
+    },
+    get(options?: CredentialRequestOptions) {
+      return client ? client.get(options) : native.get(options);
+    },
+  };
+  for (const name of ["create", "get"] as const)
+    Object.defineProperty(container, name, { ...Object.getOwnPropertyDescriptor(container, name), value: hook[name] });
 }

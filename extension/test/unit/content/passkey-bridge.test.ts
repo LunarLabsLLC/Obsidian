@@ -1,5 +1,12 @@
 import { afterEach, describe, expect, mock, test } from "bun:test";
-import { type BridgeWindow, PASSKEY_CHANNEL, passkeyClient, startPasskeyBridge } from "../../../src/content/passkey-bridge.ts";
+import {
+  type BridgeWindow,
+  installPasskeyHook,
+  offerPasskeyToken,
+  PASSKEY_CHANNEL,
+  passkeyClient,
+  startPasskeyBridge,
+} from "../../../src/content/passkey-bridge.ts";
 import type { PageRequest } from "../../../src/shared/messages.ts";
 
 class FakeWindow extends EventTarget implements BridgeWindow {
@@ -221,5 +228,74 @@ describe("passkey bridge", () => {
     win.deliver(request(bridge.token));
     await tick();
     expect(send).not.toHaveBeenCalled();
+  });
+});
+
+describe("passkey page hook", () => {
+  function page() {
+    const win = new FakeWindow();
+    const create = mock(async () => nativeCredential);
+    const get = mock(async () => nativeCredential);
+    class CredentialsContainer {}
+    Object.defineProperties(CredentialsContainer.prototype, {
+      create: { value: create, writable: true, configurable: true, enumerable: true },
+      get: { value: get, writable: true, configurable: true, enumerable: true },
+    });
+    const credentials = new CredentialsContainer() as globalThis.CredentialsContainer;
+    Object.assign(win, { CredentialsContainer, PublicKeyCredential: () => undefined, navigator: { credentials } });
+    return { win, credentials, native: { create, get }, hooked: win as unknown as Window & typeof globalThis };
+  }
+
+  function bridge(win: FakeWindow) {
+    const send = mock(async (_message: PageRequest): Promise<unknown> => ({ ok: true, value: registration }));
+    const started = startPasskeyBridge(win, send);
+    stops.push(started.stop);
+    offerPasskeyToken(win, started.token);
+    return send;
+  }
+
+  test("calls stay native until the content script hands over its token", async () => {
+    const { win, credentials, native, hooked } = page();
+    installPasskeyHook(hooked);
+    expect(await credentials.create(createOptions())).toBe(nativeCredential);
+    expect(native.create).toHaveBeenCalledTimes(1);
+    const send = bridge(win);
+    const created = (await credentials.create(createOptions())) as PublicKeyCredential;
+    expect(created.id).toBe("AQID");
+    expect(sent(send)).toEqual(["page:passkey"]);
+    expect(native.create).toHaveBeenCalledTimes(1);
+  });
+
+  test("a hook that loads after the content script asks for the token", async () => {
+    const { win, credentials, native, hooked } = page();
+    const send = bridge(win);
+    installPasskeyHook(hooked);
+    expect(((await credentials.create(createOptions())) as PublicKeyCredential).id).toBe("AQID");
+    expect(sent(send)).toEqual(["page:passkey"]);
+    expect(native.create).not.toHaveBeenCalled();
+  });
+
+  test("only create and get are replaced, keeping their property flags, and other calls reach the native API", async () => {
+    const { win, credentials, native, hooked } = page();
+    const before = Object.keys(win);
+    installPasskeyHook(hooked);
+    expect(Object.keys(win)).toEqual(before);
+    const proto = Object.getPrototypeOf(credentials);
+    expect(Object.getOwnPropertyNames(proto).sort()).toEqual(["constructor", "create", "get"]);
+    for (const name of ["create", "get"]) {
+      expect(Object.getOwnPropertyDescriptor(proto, name)).toMatchObject({ writable: true, configurable: true, enumerable: true });
+    }
+    bridge(win);
+    expect(await credentials.get({ mediation: "optional" })).toBe(nativeCredential);
+    expect(native.get).toHaveBeenCalledTimes(1);
+  });
+
+  test("a page without the credentials API is left alone", () => {
+    const { win, credentials, hooked } = page();
+    Object.assign(win, { PublicKeyCredential: undefined });
+    const proto = Object.getPrototypeOf(credentials);
+    const create = proto.create;
+    installPasskeyHook(hooked);
+    expect(proto.create).toBe(create);
   });
 });
