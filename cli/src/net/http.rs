@@ -49,6 +49,10 @@ impl Http {
         })
     }
 
+    pub fn proxy_refused(&self) -> bool {
+        self.client.proxy_refused()
+    }
+
     pub fn url(&self, path: &str) -> String {
         format!("{}{path}", self.server)
     }
@@ -102,6 +106,7 @@ impl Http {
     pub fn exchange(&self, request: HttpRequest) -> Result<HttpResponse, CliError> {
         self.client.exchange(request).map_err(|error| match error {
             HttpError::Refused => CliError::AddressHere(self.server.clone()),
+            HttpError::ProxyRefused => CliError::ProxyRefused(self.server.clone()),
             HttpError::Transport(error) => {
                 CliError::Unreachable(format!("cannot reach {}: {error}", self.server))
             }
@@ -322,8 +327,15 @@ mod tests {
     #[test]
     fn a_proxy_that_would_resolve_the_source_stops_a_remote_linked_lookup_before_any_request() {
         if std::env::var_os(PROXY_CHILD).is_some() {
-            let refused =
-                breach_to(SYNTHETIC_SOURCE, VaultLink(Some("https://vault.example"))).unwrap_err();
+            let http = Http::breach(
+                SYNTHETIC_SOURCE,
+                CLI_USER_AGENT,
+                VaultLink(Some("https://vault.example")),
+            )
+            .unwrap();
+            assert!(http.proxy_refused());
+            let refused = read_from(&http, SYNTHETIC_SOURCE).unwrap_err();
+            assert!(matches!(refused, CliError::ProxyRefused(_)), "{refused}");
             assert_eq!(
                 refused.to_string(),
                 format!(
@@ -345,6 +357,11 @@ mod tests {
     fn an_unlinked_or_loopback_linked_lookup_still_goes_through_the_proxy() {
         if std::env::var_os(PROXY_CHILD).is_some() {
             for linked in [None, Some("http://localhost:9")] {
+                assert!(
+                    !Http::breach(SYNTHETIC_SOURCE, CLI_USER_AGENT, VaultLink(linked))
+                        .unwrap()
+                        .proxy_refused()
+                );
                 let error = breach_to(SYNTHETIC_SOURCE, VaultLink(linked)).unwrap_err();
                 assert!(
                     !error.to_string().contains("proxy would look up"),

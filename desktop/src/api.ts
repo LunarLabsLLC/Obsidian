@@ -250,6 +250,7 @@ export interface BreachPlan {
   pinned: string | null;
   unknown: boolean;
   refused: boolean;
+  proxyRefused: boolean;
   passwords: number;
   lookups: number;
   weekly: boolean;
@@ -267,6 +268,7 @@ export interface BreachResult {
   answered: number;
   finished: boolean;
   refused: boolean;
+  proxyRefused: boolean;
   findings: { handle: number; dismissed: boolean }[];
 }
 

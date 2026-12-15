@@ -23,6 +23,7 @@ pub enum ProxyMode {
 #[derive(Debug)]
 pub enum HttpError {
     Refused,
+    ProxyRefused,
     Transport(ureq::Error),
 }
 
@@ -114,11 +115,13 @@ impl HttpClient {
         self.read_response(call.send(&request.body[..])?)
     }
 
+    pub fn proxy_refused(&self) -> bool {
+        self.proxy_hides_source
+    }
+
     fn agent(&self) -> Result<&ureq::Agent, HttpError> {
         if self.proxy_hides_source {
-            return Err(HttpError::Transport(ureq::Error::Other(Box::new(
-                ProxyResolvesSource,
-            ))));
+            return Err(HttpError::ProxyRefused);
         }
         Ok(&self.agent)
     }
@@ -160,19 +163,6 @@ impl fmt::Display for ResolvedHere {
 }
 
 impl StdError for ResolvedHere {}
-
-#[derive(Debug)]
-struct ProxyResolvesSource;
-
-impl fmt::Display for ProxyResolvesSource {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str(
-            "the configured proxy would look up its address, so it cannot be checked that it is not on this computer; no request was sent",
-        )
-    }
-}
-
-impl StdError for ProxyResolvesSource {}
 
 #[derive(Debug)]
 struct RefuseHere {

@@ -14,7 +14,16 @@ import { announce, openMenu } from '../kit/overlay';
 import { Icon, Status } from '../kit/visual';
 import { formatDate } from '../vault/model';
 import { ItemTile } from '../vault/Row';
-import { BreachNote, FirstRunNotice, type Run, refusedHere, refusedSaid, serverOff, usableAnswers } from './Breach';
+import {
+  BreachNote,
+  FirstRunNotice,
+  proxyNotice,
+  type Run,
+  refusedHere,
+  refusedSaid,
+  serverOff,
+  usableAnswers
+} from './Breach';
 import {
   aside,
   byItem,
@@ -153,6 +162,7 @@ export function SecurityCenter({
   const [disclose, setDisclose] = useState(false);
   const answer = plan?.consent ?? 'pending';
   const [run, setRun] = useState<Run>(null);
+  const proxy = proxyNotice(plan, run, disclose);
   const [busy, setBusy] = useState(false);
   const [last, setLast] = useState<{ handle: number; check: SecurityCheck } | null>(null);
   const undoButton = useRef<HTMLButtonElement>(null);
@@ -198,6 +208,22 @@ export function SecurityCenter({
       });
   }, [visible, snapshot, onLock]);
 
+  useEffect(() => {
+    const region = liveRegion.current;
+    if (!visible || !proxy || !region) return;
+    announceRun(`Breach check did not run. ${proxy}`);
+    return () => {
+      region.textContent = '';
+    };
+  }, [visible, proxy]);
+
+  const hasProgress = run?.state === 'running' && Boolean(run.progress);
+  useEffect(() => {
+    if (!hasProgress) return;
+    const timer = setTimeout(() => announceRun('Breach check started.'), 200);
+    return () => clearTimeout(timer);
+  }, [hasProgress]);
+
   const focusPane = () => root.current?.querySelector<HTMLElement>('#sc-pane-title')?.focus();
 
   const go = (next: Category) => {
@@ -208,7 +234,7 @@ export function SecurityCenter({
 
   const check = async (approve = false) => {
     const source = plan?.source;
-    if (busy || !plan || !source || (!approve && answer !== 'on')) return;
+    if (busy || proxy || !plan || !source || (!approve && answer !== 'on')) return;
     setBusy(true);
     let fresh: BreachPlan;
     try {
@@ -228,6 +254,11 @@ export function SecurityCenter({
     if (fresh.unknown) {
       setRun({ state: 'blocked' });
       announce('Breach check stopped. Nothing was sent.');
+      requestAnimationFrame(focusPane);
+      return;
+    }
+    if (fresh.proxyRefused) {
+      setRun(null);
       requestAnimationFrame(focusPane);
       return;
     }
@@ -252,7 +283,6 @@ export function SecurityCenter({
     }
     setDisclose(false);
     setRun({ state: 'running', progress: null });
-    announceRun('Breach check started.');
     requestAnimationFrame(focusPane);
     const latest: { progress: BreachProgress | null } = { progress: null };
     try {
@@ -264,7 +294,12 @@ export function SecurityCenter({
       if (!mounted.current) return;
       const after = await api.breachPlan().catch(() => null);
       if (!mounted.current) return;
-      if (after && !after.unknown) setPlan(after);
+      if (after && !after.unknown && (!after.proxyRefused || result.proxyRefused)) setPlan(after);
+      if (result.proxyRefused && result.source) {
+        setRun({ state: 'proxy', source: result.source });
+        requestAnimationFrame(focusPane);
+        return;
+      }
       if (!result.source) {
         if (result.pinned === 'off') {
           ran.current = false;
@@ -305,12 +340,12 @@ export function SecurityCenter({
       setRun(progress ? { state: 'failed', interrupted: true, ...progress } : { state: 'blocked' });
       announceRun(progress ? `Breach check did not finish. ${usableAnswers(progress)}` : 'Breach check stopped.');
       const after = await api.breachPlan().catch(() => null);
-      if (mounted.current && after) setPlan(after);
+      if (mounted.current && after && !after.proxyRefused) setPlan(after);
     }
   };
 
   const retry = async () => {
-    if (answer === 'on' && plan?.source) return check();
+    if (!proxy && answer === 'on' && plan?.source) return check();
     setBusy(true);
     const fresh = await api.breachPlan().catch(error => {
       if (errorCode(error) === 'locked') onLock();
@@ -321,16 +356,22 @@ export function SecurityCenter({
     if (!fresh || fresh.unknown) {
       setRun({ state: 'blocked' });
       announce('Breach check stopped. Nothing was sent.');
+    } else if (fresh.proxyRefused) {
+      setRun(null);
+      if (proxy && fresh.source === plan?.source) announceRun(`Breach check did not run. ${proxy}`);
     } else if (fresh.refused) {
       setRun({ state: 'blocked', here: true });
       announce(refusedSaid(fresh));
     } else if (serverOff(fresh)) {
       setRun(null);
       announce('Nothing was sent. This server turns the breach check off for every account on it.');
+    } else if (fresh.consent === 'on') {
+      setRun(null);
+      announceRun('Settings checked. You can now run the breach check.');
     } else {
       setRun(null);
       announce(
-        answer === 'off'
+        fresh.consent === 'off' && !disclose
           ? 'Nothing was sent. The breach check is off.'
           : 'Nothing was sent. Choose whether to start the breach check.'
       );
@@ -409,7 +450,7 @@ export function SecurityCenter({
 
   const titleOf = (handle: number) => found.get(handle)?.title;
   const off = serverOff(plan);
-  const cannotRun = (answer !== 'off' && Boolean(plan?.unknown)) || refusedHere(plan, run, answer);
+  const cannotRun = Boolean(proxy) || (answer !== 'off' && Boolean(plan?.unknown)) || refusedHere(plan, run, answer);
   const showDisclosure =
     Boolean(plan?.source) &&
     !plan?.refused &&
@@ -641,7 +682,7 @@ export function SecurityCenter({
   const breachDetail = () => {
     if (!plan || completeCoverage) return '';
     if (off) return 'This server turns the breach check off.';
-    if (answer === 'off') return 'The breach check is off.';
+    if (answer === 'off' && !proxy) return 'The breach check is off.';
     if (running) return attention ? 'The breach check is running.' : '';
     if (unrun) return attention ? `The breach check ${unrun}.` : '';
     if (answer === 'paused') return 'The breach check is paused because the source changed.';
@@ -746,12 +787,13 @@ export function SecurityCenter({
               server={server}
               answer={answer}
               run={run}
+              proxy={proxy}
               covered={covered}
               lastBreach={lastBreach}
               onWeekly={enabled => void setWeekly(enabled)}
               busy={busy}
               onRun={() => void retry()}
-              onTurnOff={() => void turnOff()}
+              onTurnOff={() => (answer === 'off' ? setDisclose(false) : void turnOff())}
               onTurnOn={() => {
                 if (plan?.refused) {
                   announce(refusedSaid(plan));

@@ -30,6 +30,7 @@ export interface FakeOptions {
   breachPinned?: string;
   breachPolicyUnreadable?: boolean;
   breachLeadsHere?: boolean;
+  breachProxy?: 'plan' | 'result';
   slowPlan?: number;
   slowReport?: number;
   readOnlyAfterDismiss?: boolean;
@@ -154,6 +155,7 @@ export function installFakeBackend(options: FakeOptions) {
     fixBreachPolicy: () => void;
     breakBreachPolicy: () => void;
     changeBreachSource: (source: string) => void;
+    setBreachProxy: (block: FakeOptions['breachProxy']) => void;
   };
   fake.fixBreachPolicy = () => {
     policyFixed = true;
@@ -164,11 +166,17 @@ export function installFakeBackend(options: FakeOptions) {
   fake.changeBreachSource = source => {
     pinned = source;
   };
+  fake.setBreachProxy = block => {
+    options.breachProxy = block;
+  };
   const policyUnreadable = () => policyBroken || (!policyFixed && Boolean(options.breachPolicyUnreadable));
   const refusedSource = () =>
     !policyFixed &&
     Boolean(sourceFor()) &&
     (Boolean(options.breachLeadsHere) || (onThisMachine(sourceFor()) && !onThisMachine(options.server ?? null)));
+  const proxyRefused = (checking = false) =>
+    Boolean(sourceFor() && options.server && !onThisMachine(options.server) && !refusedSource()) &&
+    (options.breachProxy === 'plan' || (checking && options.breachProxy === 'result'));
   let consent: 'pending' | 'on' | 'off' | 'paused' = 'pending';
   let approvedSource: string | null = null;
   let weekly = false;
@@ -491,6 +499,7 @@ export function installFakeBackend(options: FakeOptions) {
         pinned: unknown ? null : pinned,
         unknown,
         refused: !unknown && refusedSource(),
+        proxyRefused: !unknown && proxyRefused(),
         consent: readConsent(),
         generation: 0,
         weekly,
@@ -523,20 +532,30 @@ export function installFakeBackend(options: FakeOptions) {
     breach_check: async args => {
       if (!unlocked) return fail('locked');
       const breachSource = sourceFor();
-      if (refusedSource()) {
+      if (refusedSource() || proxyRefused(true)) {
         return {
           source: breachSource,
           pinned,
           lookups: (await prefixes()).size,
           answered: 0,
           finished: false,
-          refused: true,
+          refused: refusedSource(),
+          proxyRefused: proxyRefused(true),
           findings: []
         };
       }
       if (policyUnreadable()) return fail('unreachable', 'the server did not answer');
       if (!breachSource) {
-        return { source: null, pinned, lookups: 0, answered: 0, finished: true, refused: false, findings: [] };
+        return {
+          source: null,
+          pinned,
+          lookups: 0,
+          answered: 0,
+          finished: true,
+          refused: false,
+          proxyRefused: false,
+          findings: []
+        };
       }
       if (readConsent() !== 'on' || args.source !== breachSource) return fail('refused');
       const generation = breachGeneration;
@@ -590,7 +609,16 @@ export function installFakeBackend(options: FakeOptions) {
           lastFinished: finished ? Math.floor(Date.now() / 1000) : (lastBreach?.lastFinished ?? null),
           incomplete: !finished
         };
-        return { source: breachSource, pinned, lookups: groups.size, answered, finished, refused: false, findings };
+        return {
+          source: breachSource,
+          pinned,
+          lookups: groups.size,
+          answered,
+          finished,
+          refused: false,
+          proxyRefused: false,
+          findings
+        };
       } finally {
         callbacks.get(progressId)?.({ index, end: true });
       }

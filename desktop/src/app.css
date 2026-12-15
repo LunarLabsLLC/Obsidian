@@ -38,6 +38,8 @@ body {
   display: none;
 }
 .detail__col > .banner,
+.sc__note,
+.sc__hold,
 .ssh-request,
 .setup-qr__account {
   overflow-wrap: anywhere;

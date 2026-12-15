@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import type { BreachPlan } from '../api';
-import { refusedHere, refusedSaid } from './Breach';
+import { proxyNotice, refusedHere, refusedSaid } from './Breach';
 
 const plan = (over: Partial<BreachPlan> = {}): BreachPlan => ({
   source: 'https://api.pwnedpasswords.com',
@@ -9,6 +9,7 @@ const plan = (over: Partial<BreachPlan> = {}): BreachPlan => ({
   generation: 0,
   unknown: false,
   refused: false,
+  proxyRefused: false,
   passwords: 3,
   lookups: 3,
   weekly: false,
@@ -39,5 +40,21 @@ describe('a breach source that leads back to this device', () => {
   test('turning the check off wins over a source that leads here', () => {
     expect(refusedHere(plan({ refused: true }), null, 'off')).toBe(false);
     expect(refusedHere(plan(), { state: 'blocked', here: true }, 'off')).toBe(false);
+  });
+});
+
+describe('a proxy that would resolve the breach source', () => {
+  test('the plan and a later refusal name only the affected host', () => {
+    const source = 'https://mirror.example.org/list';
+    const notice = proxyNotice(plan({ source, proxyRefused: true }), null);
+    expect(notice).toContain('Exclude mirror.example.org from the proxy');
+    expect(proxyNotice(plan({ source }), { state: 'proxy', source })).toBe(notice);
+    expect(proxyNotice(plan(), { state: 'proxy', source })).toBeNull();
+  });
+
+  test('off, local refusal and incomplete runs do not claim a proxy block', () => {
+    expect(proxyNotice(plan({ proxyRefused: true, consent: 'off' }), null)).toBeNull();
+    expect(proxyNotice(plan({ refused: true }), null)).toBeNull();
+    expect(proxyNotice(plan(), { state: 'failed', answered: 1, lookups: 3 })).toBeNull();
   });
 });
