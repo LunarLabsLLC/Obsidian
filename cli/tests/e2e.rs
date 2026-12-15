@@ -1152,6 +1152,29 @@ fn two_devices_sync(server: &Server) {
 }
 
 #[test]
+fn org_audit_export_keeps_a_missing_org_error_off_stdout() {
+    let server = Server::start(None);
+    let home = Home::new();
+    home.init();
+    home.with_password(&["server", "signup", &server.url], "");
+    let output = home.run(
+        &[
+            "--password-stdin",
+            "--json",
+            "server",
+            "org",
+            "audit-export",
+            "abababababababababababababababab",
+        ],
+        &format!("{PASSWORD}\n"),
+    );
+    assert!(!output.status.success());
+    assert!(output.stdout.is_empty());
+    let error = String::from_utf8_lossy(&output.stderr);
+    assert!(error.contains("404 not-found"), "{error}");
+}
+
+#[test]
 fn two_devices_sync_through_the_server_on_sqlite() {
     two_devices_sync(&Server::start(None));
 }
