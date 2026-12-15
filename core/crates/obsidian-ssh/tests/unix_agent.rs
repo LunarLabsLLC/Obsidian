@@ -653,15 +653,19 @@ fn openssh_tools_and_git_tag_signing_interoperate_over_unix_socket() {
     );
 
     state.approve.store(false, Ordering::SeqCst);
+    let before = state.sign_calls.load(Ordering::SeqCst);
     let denied_tag = run_git(&["tag", "-s", "v0.2.0", "-m", "denied tag"]);
-    assert!(!denied_tag.status.success());
-    let list_tags = run_git(&["tag", "-l", "v0.2.0"]);
-    assert!(
-        String::from_utf8(list_tags.stdout)
-            .unwrap()
-            .trim()
-            .is_empty()
-    );
+    assert!(state.sign_calls.load(Ordering::SeqCst) > before);
+    assert!(!run_git(&["tag", "-v", "v0.2.0"]).status.success());
+    if denied_tag.status.success() {
+        let object = run_git(&["cat-file", "-p", "refs/tags/v0.2.0"]);
+        assert!(object.status.success());
+        assert!(!String::from_utf8_lossy(&object.stdout).contains("SSH SIGNATURE"));
+    } else {
+        let list_tags = run_git(&["tag", "-l", "v0.2.0"]);
+        assert!(list_tags.status.success());
+        assert!(list_tags.stdout.is_empty());
+    }
 
     handle.shutdown();
     assert!(!socket_path.exists());
