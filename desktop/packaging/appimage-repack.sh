@@ -35,13 +35,35 @@ if len(libraries) != 1:
 
 library, = libraries
 content = library.read_bytes()
-for path in (b"bin/bwrap", b"bin/xdg-dbus-proxy", b"lib", b"lib64", b"lib/x86_64-linux-gnu"):
+for path in (
+    b"bin/bwrap",
+    b"bin/xdg-dbus-proxy",
+    b"lib",
+    b"lib64",
+    b"lib/x86_64-linux-gnu",
+    b"share",
+    b"local/share",
+    b"local/lib",
+    b"local/lib64",
+):
     relocated = b"././/" + path + b"\0"
     original = b"/usr/" + path + b"\0"
     if content.count(relocated) != 1:
         raise SystemExit(f"Unexpected WebKitGTK relocation for {path.decode()}")
     content = content.replace(relocated, original)
 library.write_bytes(content)
+
+apprun = Path("squashfs-root/AppRun")
+launch = 'exec "$this_dir"/AppRun.wrapped "$@"\n'
+script = apprun.read_text()
+if script.count(launch) != 1:
+    raise SystemExit("Unexpected AppRun launch line")
+apprun.write_text(script.replace(launch, 'source "$this_dir"/apprun-hooks/webkit-sandbox.sh\n\n' + launch))
+Path("squashfs-root/apprun-hooks/webkit-sandbox.sh").write_text(
+    "if [ -x /usr/bin/xdg-dbus-proxy ] && /usr/bin/bwrap --ro-bind / / --proc /proc --dev /dev --unshare-all true 2>/dev/null; then\n"
+    "  export WEBKIT_FORCE_SANDBOX=1\n"
+    "fi\n"
+)
 PY
 install -m 0644 -- "$gpg_error" squashfs-root/usr/lib/libgpg-error.so.0
 mksquashfs squashfs-root image.squashfs -noappend -comp gzip \
