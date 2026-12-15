@@ -1,16 +1,60 @@
 html:has(.popup) {
   scrollbar-width: none;
 }
-body:has(.popup) {
+body:has(.popup),
+.popup {
   width: 360px;
+  max-width: 100%;
+}
+body:has(.popup) {
   height: 600px;
 }
 .popup {
   position: fixed;
   top: 0;
   left: 0;
-  width: 360px;
   max-height: 600px;
+}
+.popup__bar .input-box {
+  min-width: 0;
+}
+.popup-row .tile {
+  min-width: 1lh;
+  min-height: 1lh;
+}
+.popup-row:not(:has(.row__sub--flash)) .popup-row__actions {
+  position: static;
+  translate: none;
+  padding-inline: var(--space-4);
+  background: transparent;
+}
+.popup-row .row__sub--flash {
+  max-width: 100%;
+  white-space: normal;
+}
+.popup__foot,
+.generator .segmented {
+  flex-wrap: wrap;
+}
+.popup__bar .input-box,
+.popup__foot:not(.popup__foot--end) .btn {
+  height: auto;
+  min-height: var(--density-control-height);
+}
+.popup__foot:not(.popup__foot--end) .btn {
+  padding-inline: var(--space-8);
+}
+.generator [data-copied]::after {
+  width: max-content;
+  max-width: 272px;
+  white-space: normal;
+}
+.generator .segmented label {
+  height: auto;
+  min-height: calc(var(--density-control-height) - 6px);
+}
+.popup__scroll:has(.generator) {
+  scroll-padding-block: var(--space-4);
 }
 .setup-page {
   min-height: 100%;
