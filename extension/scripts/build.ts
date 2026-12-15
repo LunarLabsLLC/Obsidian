@@ -84,6 +84,7 @@ for (const browser of ["chromium", "firefox"] as const) {
   await $`mv ${join(dir, "index.js")} ${join(dir, "background.js")}`.quiet();
   await bundle([join(here, "src/content/index.ts")], join(dir, "content"), "iife");
   await $`mv ${join(dir, "content/index.js")} ${join(dir, "content.js")} && rmdir ${join(dir, "content")}`.quiet();
+  await bundle([join(here, "src/content/passkey.ts"), join(here, "src/content/passkey-page.ts")], dir, "iife");
   for (const page of pages) cpSync(join(here, "src/pages", `${page}.html`), join(dir, `${page}.html`));
   cpSync(join(here, "src/pages/app.css"), join(dir, "styles/app.css"));
   cpSync(join(repo, "design/tokens/tokens.css"), join(dir, "styles/tokens.css"));
