@@ -826,3 +826,119 @@ test('SSH timeout drops queued requests at their original deadlines and lock cle
   await expect(dialog).toHaveCount(0);
   expect(await calls(page, 'ssh_agent_approve')).toEqual([]);
 });
+
+test('unsupported vaults only offer password unlock', async ({ page }) => {
+  await start(page, { deviceUnlock: 'unsupported' });
+  await expect(page.getByLabel('Master password', { exact: true })).toBeFocused();
+  await expect(page.getByRole('button', { name: 'Unlock with device' })).toHaveCount(0);
+  await page.locator('#password').fill(MASTER_PASSWORD);
+  await page.keyboard.press('Enter');
+  await page.getByRole('button', { name: 'Settings', exact: true }).click();
+  await expect(page.getByText('Lock after inactivity')).toBeVisible();
+  await expect(page.getByText(/Device unlock/)).toHaveCount(0);
+  expect(await calls(page, 'unlock_with_device')).toHaveLength(0);
+});
+
+test('device unlock needs a password to change and a fresh action after every lock', async ({ page }) => {
+  await start(page, { deviceUnlock: 'off', unlocked: true });
+  const settings = page.getByRole('button', { name: 'Settings', exact: true });
+  const lock = page.getByRole('button', { name: 'Lock', exact: true });
+  const dialog = page.getByRole('dialog');
+  const password = dialog.getByLabel('Master password', { exact: true });
+  const device = page.getByRole('button', { name: 'Unlock with device' });
+  await settings.click();
+  await page.getByRole('button', { name: 'Turn on' }).click();
+  await expect(dialog).toContainText('without another prompt');
+  await expect(password).toBeFocused();
+  await expect(dialog.getByRole('button', { name: 'Turn on' })).toBeDisabled();
+  expect(await calls(page, 'enable_device_unlock')).toHaveLength(0);
+  await password.fill('incorrect');
+  await password.press('Enter');
+  await expect(password).toHaveAccessibleDescription(/did not match/);
+  await expect(password).toBeFocused();
+  await password.fill(MASTER_PASSWORD);
+  await password.press('Enter');
+  await expect(page.getByText('Device unlock · On')).toBeVisible();
+  await lock.click();
+  await expect(page.locator('#password')).toBeFocused();
+  expect(await calls(page, 'unlock_with_device')).toHaveLength(0);
+  await device.press('Enter');
+  await lock.click();
+  await expect(device).toBeVisible();
+  expect(await calls(page, 'unlock_with_device')).toHaveLength(1);
+  await page.locator('#password').fill(MASTER_PASSWORD);
+  await page.keyboard.press('Enter');
+  await settings.click();
+  await page.getByRole('button', { name: 'Turn off' }).click();
+  await expect(dialog.getByRole('button', { name: 'Turn off' })).toBeDisabled();
+  expect(await calls(page, 'disable_device_unlock')).toHaveLength(0);
+  await password.fill(MASTER_PASSWORD);
+  await password.press('Enter');
+  await expect(page.getByText('Device unlock · Off')).toBeVisible();
+  await lock.click();
+  await expect(page.locator('#password')).toBeFocused();
+  await expect(device).toHaveCount(0);
+  expect(await calls(page, 'unlock_with_device')).toHaveLength(1);
+});
+
+test('a missing key leaves the password ready and setup can repair the key', async ({ page }) => {
+  await start(page, { deviceUnlock: 'on', missingDeviceKey: true, protection: 'file' });
+  await page.reload();
+  const password = page.locator('#password');
+  await expect(password).toBeFocused();
+  expect(await calls(page, 'unlock_with_device')).toHaveLength(0);
+  await password.fill(MASTER_PASSWORD);
+  await page.getByRole('button', { name: 'Unlock with device' }).click();
+  await expect(page.getByRole('alert')).toContainText('Use your master password');
+  await expect(password).toBeFocused();
+  await expect(password).toHaveAccessibleDescription(/Device unlock is unavailable\. Use your master password/);
+  await expect(password).toHaveValue(MASTER_PASSWORD);
+  await password.press('Enter');
+  await page.getByRole('button', { name: 'Settings', exact: true }).click();
+  await expect(page.getByText('Password only')).toHaveCount(0);
+  await page.getByRole('button', { name: 'Set up again' }).click();
+  await page.locator('#device-password').fill(MASTER_PASSWORD);
+  await page.keyboard.press('Enter');
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  await page.getByRole('button', { name: 'Lock', exact: true }).click();
+  await page.getByRole('button', { name: 'Unlock with device' }).click();
+  await expect(page.getByText('Your vault is empty.')).toBeVisible();
+});
+
+test('losing focus during a device unlock cancels it without a retry', async ({ page }) => {
+  await start(page, { deviceUnlock: 'on', slowDevice: 500 });
+  await page.getByRole('button', { name: 'Unlock with device' }).click();
+  await page.evaluate(() => window.dispatchEvent(new Event('blur')));
+  await expect(page.locator('#password')).toBeFocused();
+  await expect.poll(() => calls(page, 'lock')).toHaveLength(1);
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+  expect(await calls(page, 'unlock_with_device')).toHaveLength(1);
+});
+
+for (const deviceSyncError of ['unreachable', 'sync-unavailable'] as const) {
+  test(`removal can be retried after ${deviceSyncError} even with a missing key`, async ({ page }) => {
+    await start(page, { deviceUnlock: 'on', unlocked: true, server: 'https://vault.example.org', deviceSyncError });
+    const settings = page.getByRole('button', { name: 'Settings', exact: true });
+    const turnOff = async () => {
+      await settings.click();
+      await page.getByRole('button', { name: 'Turn off' }).click();
+      await page.locator('#device-password').fill(MASTER_PASSWORD);
+      await page.keyboard.press('Enter');
+    };
+    await turnOff();
+    const error = page.getByRole('dialog').getByRole('alert');
+    await expect(error).toContainText(
+      deviceSyncError === 'unreachable' ? 'reach the server' : 'Sync is temporarily unavailable'
+    );
+    await expect(error).toContainText('key may already be gone');
+    await page.keyboard.press('Escape');
+    await page.getByRole('button', { name: 'Lock', exact: true }).click();
+    await page.getByRole('button', { name: 'Unlock with device' }).click();
+    await expect(page.locator('#password')).toBeFocused();
+    await page.locator('#password').fill(MASTER_PASSWORD);
+    await page.keyboard.press('Enter');
+    await turnOff();
+    await expect(page.getByText('Device unlock · Off')).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Sign out' })).toBeVisible();
+  });
+}

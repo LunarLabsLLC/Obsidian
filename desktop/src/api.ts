@@ -9,6 +9,8 @@ export type ErrorCode =
   | 'bad-secret-key'
   | 'refused'
   | 'sign-out-unfinished'
+  | 'device-unlock-unavailable'
+  | 'device-unlock-unsupported'
   | 'file-not-written'
   | 'unreachable'
   | 'sync-unavailable'
@@ -35,6 +37,7 @@ export interface Status {
   email: string | null;
   server: string | null;
   protection: 'file' | 'secret-service' | 'secret-portal' | 'dpapi' | 'none';
+  deviceUnlock: 'unsupported' | 'off' | 'on';
   autoLockMinutes: number;
   lockWatch: { sessionLock: LockWatchRegistration; suspend: LockWatchRegistration };
 }
@@ -316,6 +319,9 @@ export const api = {
   unsyncedChanges: () => invoke<number | null>('unsynced_changes'),
   saveKit: () => invoke<boolean>('save_kit'),
   unlock: (password: string, secretKey: string | null) => invoke<void>('unlock', { password, secretKey }),
+  unlockWithDevice: () => invoke<void>('unlock_with_device'),
+  enableDeviceUnlock: (password: string) => invoke<void>('enable_device_unlock', { password }),
+  disableDeviceUnlock: (password: string) => invoke<void>('disable_device_unlock', { password }),
   lock: () => invoke<void>('lock'),
   touch: () => invoke<void>('touch'),
   snapshot: () => invoke<Snapshot>('snapshot'),

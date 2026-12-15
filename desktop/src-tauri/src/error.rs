@@ -12,6 +12,8 @@ pub enum AppError {
     BadSecretKey,
     Refused,
     SignOutUnfinished,
+    DeviceUnlockUnavailable,
+    DeviceUnlockUnsupported,
     FileNotWritten,
     Unreachable(String),
     SyncUnavailable,

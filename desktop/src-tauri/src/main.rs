@@ -28,6 +28,12 @@ fn main() {
             commands::unsynced_changes,
             commands::save_kit,
             commands::unlock,
+            #[cfg(target_os = "linux")]
+            commands::unlock_with_device,
+            #[cfg(target_os = "linux")]
+            commands::enable_device_unlock,
+            #[cfg(target_os = "linux")]
+            commands::disable_device_unlock,
             commands::lock,
             commands::touch,
             commands::snapshot,

@@ -13,6 +13,7 @@ import { FieldError, RevealInput } from '../kit/controls';
 import { announce, openDialog } from '../kit/overlay';
 import { ThemePicker } from '../kit/theme';
 import { Icon, Status } from '../kit/visual';
+import { DeviceUnlock } from './DeviceUnlock';
 import { onWindows } from './model';
 
 export type SettingsTab = 'security' | 'appearance';
@@ -103,6 +104,8 @@ export function Settings({
   syncLabel,
   maintenance,
   onTab,
+  onStatus,
+  onLock,
   onAutoLock,
   onSync,
   onImport,
@@ -114,12 +117,15 @@ export function Settings({
   syncLabel: string;
   maintenance: boolean;
   onTab: (tab: SettingsTab) => void;
+  onStatus: () => void;
+  onLock: () => void;
   onAutoLock: (minutes: number) => void;
   onSync: () => void;
   onImport: () => void;
   onConnect: () => void;
   onSignOut: () => void;
 }) {
+  const deviceOn = status.deviceUnlock === 'on';
   const current = tab === 'security' ? 'Security' : 'Appearance';
   return (
     <div className={tab === 'appearance' ? 'page page--wide' : 'page settings-security'}>
@@ -192,6 +198,9 @@ export function Settings({
               ))}
             </div>
           </div>
+          {(deviceOn || status.deviceUnlock === 'off') && (
+            <DeviceUnlock status={status} onStatus={onStatus} onLock={onLock} />
+          )}
           <h2 className="section-head">This device</h2>
           <div className="setting">
             <Icon name="key.keyboard" size={20} />
@@ -199,17 +208,21 @@ export function Settings({
               <span className="setting__title">Secret Key</span>
               <span className="setting__desc">
                 {status.protection === 'none'
-                  ? 'You may need to enter this key from your recovery kit the next time you unlock.'
+                  ? deviceOn
+                    ? 'You may need this key from your recovery kit when you unlock with your master password.'
+                    : 'You may need to enter this key from your recovery kit the next time you unlock.'
                   : status.protection === 'file'
-                    ? onWindows()
-                      ? 'The Secret Key is kept in a file in your Windows profile. On this device your vault is protected by your master password only.'
-                      : 'The Secret Key is kept in a file on this device. Your vault is protected by your master password only.'
+                    ? deviceOn
+                      ? 'The Secret Key is kept in a file on this device.'
+                      : onWindows()
+                        ? 'The Secret Key is kept in a file in your Windows profile. On this device your vault is protected by your master password only.'
+                        : 'The Secret Key is kept in a file on this device. Your vault is protected by your master password only.'
                     : status.protection === 'dpapi'
                       ? 'Sealed by Windows for your account, so a copy of the file alone does not reveal it. Programs running as you can open it, and so can an administrator of this device or its domain.'
                       : "Kept in this device's keystore."}
               </span>
             </div>
-            {status.protection === 'file' && <Status kind="neutral" label="Password only" badge />}
+            {status.protection === 'file' && !deviceOn && <Status kind="neutral" label="Password only" badge />}
             {status.protection === 'none' && <Status kind="warning" label="Save failed" badge />}
           </div>
           <h2 className="section-head">Account</h2>

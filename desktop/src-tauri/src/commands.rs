@@ -521,6 +521,35 @@ pub async fn set_auto_lock(app: AppHandle, minutes: u32) -> AppResult<()> {
     run(app, move |_, session| session.set_auto_lock(minutes)).await
 }
 
+#[cfg(target_os = "linux")]
+#[tauri::command]
+pub async fn unlock_with_device(app: AppHandle) -> AppResult<()> {
+    run(app, |app, session| {
+        session.unlock_with_device()?;
+        resume_ssh_agent(app);
+        Ok(())
+    })
+    .await
+}
+
+#[cfg(target_os = "linux")]
+#[tauri::command]
+pub async fn enable_device_unlock(app: AppHandle, password: Zeroizing<String>) -> AppResult<()> {
+    run(app, move |_, session| {
+        session.enable_device_unlock(&password)
+    })
+    .await
+}
+
+#[cfg(target_os = "linux")]
+#[tauri::command]
+pub async fn disable_device_unlock(app: AppHandle, password: Zeroizing<String>) -> AppResult<()> {
+    run(app, move |_, session| {
+        session.disable_device_unlock(&password)
+    })
+    .await
+}
+
 #[cfg(unix)]
 fn resume_ssh_agent(app: &AppHandle) {
     let _ = ssh_agent::resume(

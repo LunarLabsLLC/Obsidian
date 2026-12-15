@@ -202,15 +202,33 @@ fn sync_linked(
     })
 }
 
+fn session_error(server: &str, error: SessionError) -> AppError {
+    match error {
+        SessionError::Unreachable => AppError::Unreachable(server.to_owned()),
+        SessionError::Refused { status: 503, .. } => AppError::SyncUnavailable,
+        other => sync_error(other),
+    }
+}
+
+pub fn over_sync<V>(
+    store: &mut VaultStore,
+    live: Live<'_>,
+    work: impl FnOnce(
+        &mut SyncSession<LiveTransport<'_, &Http>>,
+        &mut Client,
+        &mut VaultStore,
+    ) -> Result<V, SessionError>,
+) -> AppResult<V> {
+    let (mut client, http) = linked(store)?;
+    let mut session = SyncSession::new(LiveTransport::new(&http, live));
+    work(&mut session, &mut client, store).map_err(|error| session_error(&http.server, error))
+}
+
 pub fn sync(store: &mut VaultStore, live: Live<'_>) -> AppResult<Synced> {
     let (mut client, http) = linked(store)?;
     let mut session = SyncSession::new(LiveTransport::new(&http, live));
-    let presentation =
-        sync_linked(&mut session, &mut client, store).map_err(|error| match error {
-            SessionError::Unreachable => AppError::Unreachable(http.server.clone()),
-            SessionError::Refused { status: 503, .. } => AppError::SyncUnavailable,
-            other => sync_error(other),
-        })?;
+    let presentation = sync_linked(&mut session, &mut client, store)
+        .map_err(|error| session_error(&http.server, error))?;
     let items = store
         .vaults()
         .into_iter()
