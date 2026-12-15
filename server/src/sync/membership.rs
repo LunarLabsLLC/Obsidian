@@ -170,25 +170,32 @@ async fn identities(
         if found.contains_key(&issuer) {
             continue;
         }
-        let Some(account) = account_of_owner(&mut *ledger.tx, issuer).await? else {
-            continue;
-        };
-        let registry = state
-            .registry_cache
-            .current(&mut ledger.tx, account)
-            .await?;
-        let Some((uek, ask)) = registry.account_keys() else {
-            continue;
-        };
-        let keys = IdentityPublic::from_bytes(
-            uek.to_bytes(),
-            &ask.to_bytes(),
-            (Suite::Two.id(), SignatureAlgorithm::Ed25519.id()),
-        )
-        .map_err(|_| SyncFailure::internal())?;
-        found.insert(issuer, VerifiedIdentity::registered(issuer, keys));
+        if let Some(identity) = registered_identity(state, &mut ledger.tx, issuer).await? {
+            found.insert(issuer, identity);
+        }
     }
     Ok(found)
+}
+
+pub(super) async fn registered_identity(
+    state: &AppState,
+    db: &mut sqlx::AnyConnection,
+    owner: AccountId,
+) -> Result<Option<VerifiedIdentity>, SyncFailure> {
+    let Some(account) = account_of_owner(&mut *db, owner).await? else {
+        return Ok(None);
+    };
+    let registry = state.registry_cache.current(db, account).await?;
+    let Some((uek, ask)) = registry.account_keys() else {
+        return Ok(None);
+    };
+    let keys = IdentityPublic::from_bytes(
+        uek.to_bytes(),
+        &ask.to_bytes(),
+        (Suite::Two.id(), SignatureAlgorithm::Ed25519.id()),
+    )
+    .map_err(|_| SyncFailure::internal())?;
+    Ok(Some(VerifiedIdentity::registered(owner, keys)))
 }
 
 fn refusal(error: KeyError) -> SyncFailure {
