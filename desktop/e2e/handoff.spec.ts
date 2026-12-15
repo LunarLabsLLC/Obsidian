@@ -451,6 +451,91 @@ test('sign-in refuses a short Account ID on step 1, then registers the device wi
   });
 });
 
+type SignInBackend = {
+  __TAURI_INTERNALS__: { invoke: (cmd: string, args?: unknown) => Promise<unknown> };
+  __finishRegistration: () => void;
+  __releaseStatus: () => void;
+};
+
+async function enterSignIn(page: Page) {
+  await page.getByLabel('Server address').fill('https://vault.example.org');
+  await page.getByLabel('Account ID').fill(ACCOUNT_ID);
+  await page.getByLabel('Master password', { exact: true }).fill(MASTER_PASSWORD);
+  await page.getByRole('button', { name: 'Continue' }).click();
+}
+
+test('a lock clears both sign-in steps and a later locked result supersedes the empty status', async ({ page }) => {
+  await start(page, { exists: false });
+  await page.getByRole('button', { name: 'I already have an account' }).click();
+  await enterSignIn(page);
+  const key = page.getByLabel('Secret Key', { exact: true });
+  await key.fill(SECRET_KEY);
+  await page.evaluate(async () => {
+    const backend = window as unknown as SignInBackend;
+    const internals = backend.__TAURI_INTERNALS__;
+    const invoke = internals.invoke;
+    internals.invoke = async (cmd, args) => {
+      const reply = await invoke(cmd, args);
+      if (cmd === 'status' && !backend.__releaseStatus) {
+        await new Promise<void>(resolve => {
+          backend.__releaseStatus = resolve;
+        });
+      }
+      if (cmd === 'sign_in') throw { code: 'locked' };
+      return reply;
+    };
+    await invoke('lock');
+  });
+  await expect(page.getByRole('heading', { name: 'Sign in' })).toBeFocused();
+  await expect(page.locator('#password')).toHaveValue('');
+  await enterSignIn(page);
+  await expect(key).toHaveValue('');
+  await key.fill(SECRET_KEY);
+  await page.getByRole('button', { name: 'Register this device' }).click();
+  await expect(page.getByRole('heading', { name: 'Unlock Obsidian' })).toBeVisible();
+  await page.evaluate(() => (window as unknown as SignInBackend).__releaseStatus());
+  await expect(page.locator('#password')).toBeFocused();
+  await expect(page.locator('#password')).toHaveValue('');
+  await expect(page.getByRole('heading', { name: 'Unlock Obsidian' })).toBeVisible();
+});
+
+for (const outcome of ['locked', 'success', 'refused'] as const) {
+  test(`a lock before installation discards a late ${outcome} reply and routes from final status`, async ({ page }) => {
+    await start(page, { exists: false });
+    await page.getByRole('button', { name: 'I already have an account' }).click();
+    await enterSignIn(page);
+    await page.locator('#secret-key').fill(SECRET_KEY);
+    await page.evaluate(result => {
+      const internals = (window as unknown as SignInBackend).__TAURI_INTERNALS__;
+      const invoke = internals.invoke;
+      internals.invoke = async (cmd, args) => {
+        if (cmd !== 'sign_in') return invoke(cmd, args);
+        await invoke('lock');
+        await new Promise<void>(resolve => Object.assign(window, { __finishRegistration: resolve }));
+        if (result === 'refused') throw { code: 'refused' };
+        await invoke(cmd, args);
+        if (result === 'locked') throw { code: 'locked' };
+      };
+    }, outcome);
+    await page.getByRole('button', { name: 'Register this device' }).click();
+    await expect(page.locator('#secret-key')).toHaveCount(0);
+    await page.evaluate(() => (window as unknown as SignInBackend).__finishRegistration());
+    if (outcome === 'refused') {
+      await expect(page.locator('#new-password, #password')).toHaveValue('');
+      await expect(page.getByRole('alert')).toHaveCount(0);
+      return;
+    }
+    await expect(page.getByRole('heading', { name: 'Unlock Obsidian' })).toBeVisible();
+    const password = page.locator('#password');
+    await expect(password).toBeFocused();
+    await expect(password).toHaveValue('');
+    expect(await calls(page, 'unlock')).toHaveLength(0);
+    await password.fill(MASTER_PASSWORD);
+    await password.press('Enter');
+    await expect(page.getByText('Your vault is empty.')).toBeVisible();
+  });
+}
+
 test('a recovery kit that was never saved comes back after unlocking', async ({ page }) => {
   await start(page, { kitPending: true });
   await expect(page.getByRole('heading', { name: 'Unlock Obsidian' })).toBeVisible();

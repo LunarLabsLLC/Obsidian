@@ -1,5 +1,5 @@
 import { type FormEvent, useEffect, useRef, useState } from 'react';
-import { api, errorCode, errorText, formatAccountId } from '../api';
+import { type api, errorCode, errorText, formatAccountId } from '../api';
 import { FieldError, RevealInput, regroup } from '../kit/controls';
 import { Icon, Spinner, Status } from '../kit/visual';
 import { formatDate, onWindows } from '../vault/model';
@@ -12,7 +12,15 @@ export function deviceName() {
   return onWindows() ? 'Laptop (Windows)' : 'Laptop (Linux)';
 }
 
-export function SignIn({ onCreate, onDone }: { onCreate: () => void; onDone: () => void }) {
+export function SignIn({
+  onRegister,
+  onCreate,
+  onDone
+}: {
+  onRegister: (...args: Parameters<typeof api.signIn>) => Promise<boolean>;
+  onCreate: () => void;
+  onDone: () => void;
+}) {
   const [step, setStep] = useState<Step>('signin');
   const [server, setServer] = useState('');
   const [account, setAccount] = useState('');
@@ -49,7 +57,8 @@ export function SignIn({ onCreate, onDone }: { onCreate: () => void; onDone: () 
     setBusy(true);
     setFailure('');
     try {
-      await api.signIn(server.trim(), typedId, password, `S1-${secretKey}`);
+      const registered = await onRegister(server.trim(), typedId, password, `S1-${secretKey}`);
+      if (!registered) return;
       setPassword('');
       setSecretKey('');
       setStep('registered');
@@ -200,7 +209,7 @@ export function SignIn({ onCreate, onDone }: { onCreate: () => void; onDone: () 
               }}
             />
             <div className="cluster">
-              <button type="button" className="btn" onClick={() => setStep('signin')}>
+              <button type="button" className="btn" disabled={busy} onClick={() => setStep('signin')}>
                 Back
               </button>
               <button type="submit" className="btn btn--primary" disabled={busy} aria-busy={busy}>

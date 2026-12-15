@@ -42,9 +42,8 @@ async fn observe<T: Send + 'static>(
 }
 
 pub fn lock_now(app: &AppHandle) {
-    if app.state::<Session>().lock() {
-        let _ = app.emit("locked", ());
-    }
+    app.state::<Session>().lock();
+    let _ = app.emit("locked", ());
 }
 
 #[tauri::command]
