@@ -1,6 +1,8 @@
-use sqlx::{Any, AnyPool, Executor};
+use sqlx::{Any, AnyConnection, AnyPool, Executor};
 
 use crate::audit::{Event, Ledger};
+
+use super::Dialect;
 
 pub async fn maintenance<'e>(
     db: impl Executor<'e, Database = Any>,
@@ -10,6 +12,19 @@ pub async fn maintenance<'e>(
             .fetch_one(db)
             .await?;
     Ok((enabled == 1, banner))
+}
+
+pub(crate) async fn writable_in_transaction(
+    db: &AnyPool,
+    tx: &mut AnyConnection,
+) -> Result<bool, sqlx::Error> {
+    let query = if Dialect::of(db) == Some(Dialect::Postgres) {
+        "SELECT enabled FROM instance_maintenance WHERE id = 1 FOR SHARE"
+    } else {
+        "SELECT enabled FROM instance_maintenance WHERE id = 1"
+    };
+    let enabled: i64 = sqlx::query_scalar(query).fetch_one(tx).await?;
+    Ok(enabled != 1)
 }
 
 pub async fn set_maintenance(db: &AnyPool, enabled: bool, banner: &str) -> Result<(), sqlx::Error> {

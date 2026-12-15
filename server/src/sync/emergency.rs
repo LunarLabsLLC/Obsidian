@@ -55,7 +55,7 @@ pub async fn create(
         return Err(SyncFailure::forbidden());
     }
     let request_hash = sha256(&body);
-    let mut ledger = state.ledger().await?;
+    let mut ledger = state.writable_ledger().await?;
     require_native(&state, &mut ledger.tx, &principal).await?;
     if let Some(existing) = db::find(&mut *ledger.tx, grant.id()).await? {
         if existing.owner_account != principal.owner || existing.request_hash != request_hash {
@@ -91,7 +91,7 @@ pub async fn request(
     }
     require_empty(&body)?;
     let grant_id = EmergencyGrantId(route_id(&id)?);
-    let mut ledger = state.ledger().await?;
+    let mut ledger = state.writable_ledger().await?;
     let Some(grant) = db::find(&mut *ledger.tx, grant_id)
         .await?
         .filter(|grant| grant.contact_account == principal.owner)
@@ -130,7 +130,7 @@ pub async fn deny(
     }
     require_empty(&body)?;
     let grant_id = EmergencyGrantId(route_id(&id)?);
-    let mut ledger = state.ledger().await?;
+    let mut ledger = state.writable_ledger().await?;
     let Some(grant) = db::find(&mut *ledger.tx, grant_id)
         .await?
         .filter(|grant| grant.owner_account == principal.owner)
@@ -172,7 +172,7 @@ pub async fn revoke(
     }
     require_empty(&body)?;
     let grant_id = EmergencyGrantId(route_id(&id)?);
-    let mut ledger = state.ledger().await?;
+    let mut ledger = state.writable_ledger().await?;
     let Some(grant) = db::find(&mut *ledger.tx, grant_id)
         .await?
         .filter(|grant| grant.owner_account == principal.owner)

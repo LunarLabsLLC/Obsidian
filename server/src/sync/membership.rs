@@ -39,7 +39,7 @@ pub async fn append(
     if batch.entries.is_empty() || batch.entries.iter().any(|entry| entry.vault() != vault) {
         return Err(SyncFailure::invalid());
     }
-    let mut ledger = state.ledger().await?;
+    let mut ledger = state.writable_ledger().await?;
     let stored = db::entries(&mut *ledger.tx, vault).await?;
     let mut log = replay(&stored)?;
     if log

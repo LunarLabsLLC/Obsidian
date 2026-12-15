@@ -8,7 +8,7 @@ use obsidian_sync::attachment::{
     AttachmentSummary, MAX_ATTACHMENTS_PER_ACCOUNT, part_count, part_len,
 };
 use obsidian_vault::AttachmentId;
-use sqlx::{Any, AnyPool, Executor, Row};
+use sqlx::{Any, AnyPool, Executor, Row, Transaction};
 
 use crate::state::timestamp;
 use crate::store::begin_write;
@@ -67,6 +67,8 @@ pub enum AttachmentError {
     Quota,
     #[error("the account holds the most attachments allowed")]
     TooMany,
+    #[error("the instance is in maintenance mode")]
+    Maintenance,
 }
 
 pub trait BlobStore: Send + Sync {
@@ -244,6 +246,16 @@ impl StoredAttachment {
     }
 }
 
+async fn begin_attachment_write(
+    db: &AnyPool,
+) -> Result<Transaction<'static, Any>, AttachmentError> {
+    let mut tx = begin_write(db).await?;
+    if !super::instance::writable_in_transaction(db, &mut tx).await? {
+        return Err(AttachmentError::Maintenance);
+    }
+    Ok(tx)
+}
+
 pub async fn reserve(
     db: &AnyPool,
     account: SyncAccountId,
@@ -251,7 +263,7 @@ pub async fn reserve(
 ) -> Result<AttachmentId, AttachmentError> {
     let id: BlobId =
         obsidian_crypto::random_bytes().map_err(|_| BlobError::Io(ErrorKind::Other.into()))?;
-    let mut tx = begin_write(db).await?;
+    let mut tx = begin_attachment_write(db).await?;
     let held: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM attachments WHERE owner_id = $1")
         .bind(account.to_vec())
         .fetch_one(&mut *tx)
@@ -362,12 +374,12 @@ pub async fn store_part(
         same_as_stored(blobs, stored.owner, id, part, &bytes).await?;
         return Ok(false);
     }
+    let mut tx = begin_attachment_write(db).await?;
     match blobs.put(stored.owner, id.0, part, bytes.clone()).await {
         Ok(()) => {}
         Err(BlobError::Exists) => same_as_stored(blobs, stored.owner, id, part, &bytes).await?,
         Err(error) => return Err(error.into()),
     }
-    let mut tx = begin_write(db).await?;
     let still_there = sqlx::query_scalar::<_, i64>(
         "SELECT COUNT(*) FROM attachments WHERE id = $1 AND owner_id = $2",
     )
@@ -423,13 +435,40 @@ pub async fn remove(
     account: SyncAccountId,
     id: AttachmentId,
 ) -> Result<(), AttachmentError> {
+    remove_attachment(db, blobs, account, id, true).await
+}
+
+pub(super) async fn sweep_attachment(
+    db: &AnyPool,
+    blobs: &impl BlobStore,
+    account: SyncAccountId,
+    id: AttachmentId,
+) -> Result<(), AttachmentError> {
+    remove_attachment(db, blobs, account, id, false).await
+}
+
+async fn remove_attachment(
+    db: &AnyPool,
+    blobs: &impl BlobStore,
+    account: SyncAccountId,
+    id: AttachmentId,
+    writable: bool,
+) -> Result<(), AttachmentError> {
     let stored = lookup(db, account, id)
         .await?
         .ok_or(AttachmentError::NotFound)?;
+    let guarded = if writable {
+        Some(begin_attachment_write(db).await?)
+    } else {
+        None
+    };
     for part in 0..part_count(stored.size) {
         blobs.delete(stored.owner, id.0, part).await?;
     }
-    let mut tx = begin_write(db).await?;
+    let mut tx = match guarded {
+        Some(tx) => tx,
+        None => begin_write(db).await?,
+    };
     sqlx::query("DELETE FROM attachment_parts WHERE attachment_id = $1")
         .bind(id.0.to_vec())
         .execute(&mut *tx)
@@ -475,7 +514,7 @@ pub async fn collect_unfinished(
         let (Ok(id), Ok(owner)) = (<BlobId>::try_from(id), <BlobId>::try_from(owner)) else {
             continue;
         };
-        match remove(db, blobs, owner, AttachmentId(id)).await {
+        match sweep_attachment(db, blobs, owner, AttachmentId(id)).await {
             Ok(()) => removed += 1,
             Err(AttachmentError::NotFound) => {}
             Err(error) => return Err(error),

@@ -65,7 +65,7 @@ pub async fn append(
         .registry_cache
         .warm(&state.db, principal.account)
         .await?;
-    let mut ledger = state.ledger().await?;
+    let mut ledger = state.writable_ledger().await?;
     let mut registry = state
         .registry_cache
         .current(&mut ledger.tx, principal.account)

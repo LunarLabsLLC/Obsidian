@@ -367,10 +367,17 @@ fn maintenance_enabled_before_the_write_transaction_refuses_queued_sync_writes()
     let Some(h) = Harness::postgres() else {
         return;
     };
-    for epoch in [false, true] {
+    for operation in ["commit", "epoch", "email"] {
         let mut session = h.session();
         let mut device = first_device(&h, &mut session, &h.owner());
-        let request = if epoch {
+        let request = if operation == "email" {
+            signed(
+                &device,
+                HttpMethod::Put,
+                "/v1/account/email",
+                wanted_email(Some("maintenance@example.com")),
+            )
+        } else if operation == "epoch" {
             let rotation = EpochRotation::prepare(
                 &device.client,
                 &mut device.store,
@@ -416,6 +423,135 @@ fn maintenance_enabled_before_the_write_transaction_refuses_queued_sync_writes()
         });
         assert_eq!(status, 503, "{}", held.name);
         assert_eq!(h.rt.block_on(verify_chain(db)).unwrap(), before);
+        h.rt.block_on(obsidian_server::instance::set_maintenance(db, false, ""))
+            .unwrap();
+    }
+}
+
+fn finish_after_maintenance(h: &Harness, request: &HttpRequest) -> u16 {
+    let held = hold(h, request);
+    let db = &h.server.state.db;
+    h.rt.block_on(async {
+        let mut operator = obsidian_server::audit::Ledger::operator(db).await.unwrap();
+        let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+            .fetch_one(&mut *operator.tx)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE instance_maintenance SET enabled = 1 WHERE id = 1")
+            .execute(&mut *operator.tx)
+            .await
+            .unwrap();
+        held.finish.send(()).unwrap();
+        let mut response = held.status;
+        let early = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            tokio::select! {
+                result = &mut response => Some(result.unwrap()),
+                () = async {
+                    loop {
+                        let waiting: i64 = sqlx::query_scalar(
+                            "SELECT COUNT(*) FROM pg_stat_activity
+                             WHERE wait_event_type = 'Lock'
+                             AND query LIKE 'SELECT enabled FROM instance_maintenance%FOR SHARE'
+                             AND $1 = ANY(pg_blocking_pids(pid))",
+                        )
+                        .bind(pid)
+                        .fetch_one(db)
+                        .await
+                        .unwrap();
+                        if waiting != 0 {
+                            break;
+                        }
+                        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                    }
+                } => None,
+            }
+        })
+        .await
+        .expect("the queued write must respond or reach the maintenance row");
+        operator.commit().await.unwrap();
+        match early {
+            Some(status) => status,
+            None => response.await.unwrap(),
+        }
+    })
+}
+
+#[test]
+fn a_mailbox_cannot_be_created_while_the_operator_is_enabling_maintenance() {
+    let Some(h) = Harness::postgres() else {
+        return;
+    };
+    let mut session = h.session();
+    let device = first_device(&h, &mut session, &h.owner());
+    let id = 19;
+    let request = signed(&device, HttpMethod::Post, "/v1/mailboxes", mailbox(id));
+    let status = finish_after_maintenance(&h, &request);
+    let db = &h.server.state.db;
+    assert_eq!(status, 503);
+    let count: i64 =
+        h.rt.block_on(
+            sqlx::query_scalar("SELECT COUNT(*) FROM sync_mailboxes WHERE id = $1")
+                .bind(vec![id; 16])
+                .fetch_one(db),
+        )
+        .unwrap();
+    assert_eq!(count, 0);
+}
+
+#[test]
+fn queued_attachment_writes_leave_the_blob_and_attachment_list_unchanged_in_maintenance() {
+    let Some(h) = Harness::postgres() else {
+        return;
+    };
+    let mut session = h.session();
+    let device = first_device(&h, &mut session, &h.owner());
+    let complete = attachment(&mut session, &device, SEALED_CHUNK_LEN as u64);
+    let incomplete = attachment(&mut session, &device, SEALED_CHUNK_LEN as u64);
+    let part = part_to_cbor(&[73; SEALED_CHUNK_LEN]);
+    let complete_part = format!("{complete}/parts/0");
+    let upload = signed(&device, HttpMethod::Post, &complete_part, part.clone());
+    assert_eq!(session.send(upload).unwrap().status, 200);
+    let db = &h.server.state.db;
+    let list = |session: &mut Session<Wire<'_>>| {
+        let reply = session
+            .send(signed(
+                &device,
+                HttpMethod::Get,
+                "/v1/attachments",
+                Vec::new(),
+            ))
+            .unwrap();
+        assert_eq!(reply.status, 200);
+        reply.body
+    };
+    let before = list(&mut session);
+    for request in [
+        signed(
+            &device,
+            HttpMethod::Post,
+            "/v1/attachments",
+            AttachmentCreateRequest {
+                size: SEALED_CHUNK_LEN as u64,
+            }
+            .to_cbor(),
+        ),
+        signed(
+            &device,
+            HttpMethod::Post,
+            &format!("{incomplete}/parts/0"),
+            part.clone(),
+        ),
+        signed(&device, HttpMethod::Delete, &complete, Vec::new()),
+    ] {
+        let audit = h.rt.block_on(verify_chain(db)).unwrap();
+        assert_eq!(finish_after_maintenance(&h, &request), 503);
+        assert_eq!(h.rt.block_on(verify_chain(db)).unwrap(), audit);
+        assert_eq!(list(&mut session), before);
+        let downloaded = session
+            .send(signed(&device, HttpMethod::Get, &complete_part, Vec::new()))
+            .unwrap();
+        assert_eq!(downloaded.status, 200);
+        assert_eq!(downloaded.body, part);
         h.rt.block_on(obsidian_server::instance::set_maintenance(db, false, ""))
             .unwrap();
     }

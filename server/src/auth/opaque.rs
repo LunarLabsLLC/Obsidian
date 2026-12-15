@@ -130,7 +130,7 @@ pub async fn register_finish(
         OpaqueServer::registration_record(&body.upload).map_err(|_| ApiError::Malformed)?;
     check_slot(&body.server_slot, SlotKind::ServerPassword, account)?;
     check_slot(&body.recovery_slot, SlotKind::Recovery, account)?;
-    let mut ledger = state.ledger().await?;
+    let mut ledger = state.writable_ledger().await?;
     let registered = accounts::insert(
         &mut *ledger.tx,
         &NewAccount {
@@ -316,7 +316,7 @@ pub async fn credential_change_finish(
     let record =
         OpaqueServer::registration_record(&body.upload).map_err(|_| ApiError::Malformed)?;
     check_slot(&body.server_slot, SlotKind::ServerPassword, change.account)?;
-    let mut ledger = state.ledger().await?;
+    let mut ledger = state.writable_ledger().await?;
     if !accounts::replace_credential(
         &mut *ledger.tx,
         change.account,
@@ -364,7 +364,7 @@ pub async fn store_sign_in_identity(
     {
         return Err(SyncFailure::invalid());
     }
-    let mut ledger = state.ledger().await?;
+    let mut ledger = state.writable_ledger().await?;
     accounts::set_sign_in(
         &mut *ledger.tx,
         principal.owner,

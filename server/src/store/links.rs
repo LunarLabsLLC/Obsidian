@@ -315,7 +315,7 @@ pub async fn remove_files(
             .fetch_all(db)
             .await?;
     for file in files {
-        match blobs::remove(db, blobs, link.account, AttachmentId(array(&file)?)).await {
+        match blobs::sweep_attachment(db, blobs, link.account, AttachmentId(array(&file)?)).await {
             Ok(()) | Err(AttachmentError::NotFound) => {}
             Err(error) => return Err(error),
         }
