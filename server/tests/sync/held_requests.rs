@@ -361,3 +361,62 @@ fn maintenance_refuses_sync_writes_and_keeps_signed_pulls_available() {
         check(&h);
     }
 }
+
+#[test]
+fn maintenance_enabled_before_the_write_transaction_refuses_queued_sync_writes() {
+    let Some(h) = Harness::postgres() else {
+        return;
+    };
+    for epoch in [false, true] {
+        let mut session = h.session();
+        let mut device = first_device(&h, &mut session, &h.owner());
+        let request = if epoch {
+            let rotation = EpochRotation::prepare(
+                &device.client,
+                &mut device.store,
+                rotation(),
+                None,
+                None,
+                stamp(),
+            )
+            .unwrap();
+            HttpRequest::from_client(rotation.request())
+        } else {
+            device
+                .store
+                .create_folder(device.vault, "Queued change", None)
+                .unwrap();
+            let local = device.store.sync_state().unwrap();
+            let signer = device.store.sync_signer().unwrap();
+            let push = device
+                .client
+                .push_vault(&signer, &local, device.vault, stamp())
+                .unwrap();
+            HttpRequest::from_client(push.request().unwrap())
+        };
+        let db = &h.server.state.db;
+        let before = h.rt.block_on(verify_chain(db)).unwrap();
+        let held = hold(&h, &request);
+        let status = h.rt.block_on(async {
+            let mut operator = obsidian_server::audit::Ledger::operator(db).await.unwrap();
+            held.finish.send(()).unwrap();
+            tokio::time::timeout(std::time::Duration::from_secs(10), async {
+                while h.server.state.ledger.try_lock().is_ok() {
+                    tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .expect("the sync write must reach the transaction boundary");
+            sqlx::query("UPDATE instance_maintenance SET enabled = 1 WHERE id = 1")
+                .execute(&mut *operator.tx)
+                .await
+                .unwrap();
+            operator.commit().await.unwrap();
+            held.status.await.unwrap()
+        });
+        assert_eq!(status, 503, "{}", held.name);
+        assert_eq!(h.rt.block_on(verify_chain(db)).unwrap(), before);
+        h.rt.block_on(obsidian_server::instance::set_maintenance(db, false, ""))
+            .unwrap();
+    }
+}

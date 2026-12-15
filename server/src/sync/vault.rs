@@ -287,6 +287,7 @@ pub async fn write(
         .warm(&state.db, principal.account)
         .await?;
     let mut ledger = state.ledger().await?;
+    crate::instance::require_writable(&mut *ledger.tx).await?;
     let mut registry = state
         .registry_cache
         .current(&mut ledger.tx, principal.account)
