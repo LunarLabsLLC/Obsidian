@@ -462,5 +462,32 @@ fn a_service_account_reads_only_scoped_vaults_while_its_grant_is_live() {
             )),
             (410, "service-grant-revoked".to_owned())
         );
+        assert_eq!(
+            service_events(h),
+            [
+                "service-account.grant.created",
+                "service-account.snapshot.read",
+                "service-account.grant.created",
+                "service-account.grant.revoked",
+            ]
+        );
+        let exported =
+            h.rt.block_on(export_json_lines(&h.server.state.db))
+                .unwrap();
+        let json = std::str::from_utf8(&exported).unwrap();
+        let entry = json
+            .lines()
+            .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+            .find(|entry| entry["event"] == "service-account.snapshot.read")
+            .unwrap();
+        assert_eq!(
+            entry["account_id"],
+            data_encoding::HEXLOWER.encode(&service.account.id.0)
+        );
+        assert_eq!(
+            entry["device_id"],
+            data_encoding::HEXLOWER.encode(&service_dev.client.state().device().0)
+        );
+        assert!(!json.contains(&data_encoding::HEXLOWER.encode(&token.0)));
     });
 }

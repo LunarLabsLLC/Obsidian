@@ -3,8 +3,10 @@ use axum::body::Bytes;
 use axum::extract::{Path, RawQuery, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::Response;
+use obsidian_account::AccountId;
 use obsidian_crypto::sha256;
 use obsidian_keys::{Permission, ServiceAccountGrant, ServiceTokenId};
+use sqlx::{Any, Executor};
 
 use super::emergency::require_native;
 use super::error::SyncFailure;
@@ -140,9 +142,37 @@ pub async fn read_snapshot(
     require_empty(&body)?;
     let token_id = ServiceTokenId(route_id(&id)?);
     let vault = vault_id(&vault)?;
-    let Some(stored) = db::find(&state.db, token_id)
+    let stored = live_service_grant(&state.db, token_id, principal.owner).await?;
+    let grant =
+        ServiceAccountGrant::from_cbor(&stored.grant_cbor).map_err(|_| SyncFailure::internal())?;
+    if !grant.scope().allows(vault, Permission::ReadItems) {
+        return Err(SyncFailure::not_found());
+    }
+    let Some(source) = account_of_owner(&state.db, stored.issuer_account).await? else {
+        return Err(SyncFailure::not_found());
+    };
+    let page = snapshot_page(&state, &principal, source, vault, query.as_deref()).await?;
+    let mut ledger = state.ledger().await?;
+    live_service_grant(&mut *ledger.tx, token_id, principal.owner).await?;
+    ledger
+        .append(
+            Event::ServiceSnapshotRead,
+            Some(principal.owner),
+            Some(principal.device),
+        )
+        .await?;
+    ledger.commit().await?;
+    Ok(page)
+}
+
+async fn live_service_grant<'e>(
+    executor: impl Executor<'e, Database = Any>,
+    token_id: ServiceTokenId,
+    account: AccountId,
+) -> Result<db::StoredServiceGrant, SyncFailure> {
+    let Some(stored) = db::find(executor, token_id)
         .await?
-        .filter(|grant| grant.service_account == principal.owner)
+        .filter(|grant| grant.service_account == account)
     else {
         return Err(SyncFailure::not_found());
     };
@@ -152,13 +182,5 @@ pub async fn read_snapshot(
     if now_secs() >= stored.expires_at {
         return Err(SyncFailure::service_grant_ended(false));
     }
-    let grant =
-        ServiceAccountGrant::from_cbor(&stored.grant_cbor).map_err(|_| SyncFailure::internal())?;
-    if !grant.scope().allows(vault, Permission::ReadItems) {
-        return Err(SyncFailure::not_found());
-    }
-    let Some(source) = account_of_owner(&state.db, stored.issuer_account).await? else {
-        return Err(SyncFailure::not_found());
-    };
-    snapshot_page(&state, &principal, source, vault, query.as_deref()).await
+    Ok(stored)
 }
