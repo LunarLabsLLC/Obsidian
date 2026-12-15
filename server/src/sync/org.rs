@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 use sqlx::{Any, Executor};
 
 use super::error::SyncFailure;
+use super::org_recovery::supersede_stale_policy;
 use super::proof::SyncPrincipal;
 use super::receipt::{cbor, cursor, require_cbor, require_empty, route_id};
 use crate::AppState;
@@ -141,6 +142,8 @@ pub async fn update_policy(
     }
     let current = OrgPolicy::from_cbor(&stored.policy).map_err(|_| SyncFailure::internal())?;
     if next.hash() == current.hash() {
+        supersede_stale_policy(&mut ledger, &principal, &current).await?;
+        ledger.commit().await?;
         return Ok(cbor(StatusCode::OK, stored.policy));
     }
     match roster.admits_policy_update(&current, &next) {
@@ -163,6 +166,7 @@ pub async fn update_policy(
             None,
         )
         .await?;
+    supersede_stale_policy(&mut ledger, &principal, &next).await?;
     ledger.commit().await?;
     Ok(cbor(StatusCode::OK, next.to_cbor()))
 }
