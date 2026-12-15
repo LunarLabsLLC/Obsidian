@@ -23,7 +23,7 @@ struct Source {
     watch: Watch,
 }
 
-const SOURCES: [Source; 5] = [
+const SOURCES: [Source; 8] = [
     Source {
         system: false,
         interface: "org.freedesktop.ScreenSaver",
@@ -33,6 +33,24 @@ const SOURCES: [Source; 5] = [
     Source {
         system: false,
         interface: "org.gnome.ScreenSaver",
+        member: "ActiveChanged",
+        watch: Watch::Flag,
+    },
+    Source {
+        system: false,
+        interface: "org.cinnamon.ScreenSaver",
+        member: "ActiveChanged",
+        watch: Watch::Flag,
+    },
+    Source {
+        system: false,
+        interface: "org.mate.ScreenSaver",
+        member: "ActiveChanged",
+        watch: Watch::Flag,
+    },
+    Source {
+        system: false,
+        interface: "org.xfce.ScreenSaver",
         member: "ActiveChanged",
         watch: Watch::Flag,
     },
@@ -142,6 +160,19 @@ mod tests {
 
     #[test]
     fn every_source_matches_and_classifies_signals_on_a_bus() {
+        for interface in [
+            "org.cinnamon.ScreenSaver",
+            "org.mate.ScreenSaver",
+            "org.xfce.ScreenSaver",
+        ] {
+            assert!(SOURCES.iter().any(|source| {
+                !source.system
+                    && source.interface == interface
+                    && source.member == "ActiveChanged"
+                    && matches!(source.watch, Watch::Flag)
+            }));
+        }
+
         use std::io::{BufRead, BufReader};
         use std::process::{Command, Stdio};
         use std::time::Duration;
