@@ -72,15 +72,15 @@ impl Home {
         )
     }
 
-    fn launch(
+    fn command(
         &self,
         program: &str,
         directory: &Path,
         args: &[&str],
-        stdin: &str,
         env: &[(&str, &str)],
-    ) -> Output {
-        let mut child = Command::new(program)
+    ) -> Command {
+        let mut command = Command::new(program);
+        command
             .args(args)
             .current_dir(directory)
             .env_clear()
@@ -95,9 +95,19 @@ impl Home {
             .envs(env.iter().copied())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
+            .stderr(Stdio::piped());
+        command
+    }
+
+    fn launch(
+        &self,
+        program: &str,
+        directory: &Path,
+        args: &[&str],
+        stdin: &str,
+        env: &[(&str, &str)],
+    ) -> Output {
+        let mut child = self.command(program, directory, args, env).spawn().unwrap();
         if let Err(error) = child.stdin.take().unwrap().write_all(stdin.as_bytes()) {
             assert_eq!(error.kind(), std::io::ErrorKind::BrokenPipe, "{error}");
         }
@@ -1172,6 +1182,181 @@ fn org_audit_export_keeps_a_missing_org_error_off_stdout() {
     assert!(output.stdout.is_empty());
     let error = String::from_utf8_lossy(&output.stderr);
     assert!(error.contains("404 not-found"), "{error}");
+}
+
+const AUDIT_PAGE: usize = obsidian_sync::org::MAX_ORG_AUDIT_PAGE;
+
+fn unix_now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+}
+
+fn org_with_audit_entries(server: &Server, home: &Home, entries: usize) -> String {
+    use obsidian_keys::{
+        DirectoryEntry, IdentityKeys, OrgCreation, OrgId, OrgPolicy, OrgRoster, PolicyRules,
+    };
+    use obsidian_sync::org;
+    use obsidian_sync::session::{HttpRequest, stamp};
+
+    const RULES: PolicyRules = PolicyRules {
+        mfa_required: true,
+        external_sharing: false,
+    };
+    let account = obsidian_vault::VaultStore::account_id(&home.data().join("vault.sqlite"))
+        .unwrap()
+        .unwrap();
+    let secret_key = obsidian_account::SecretKey::parse(
+        std::fs::read_to_string(home.data().join("secret-key"))
+            .unwrap()
+            .trim(),
+        account,
+    )
+    .unwrap();
+    let store = obsidian_vault::VaultStore::unlock(
+        &home.data().join("vault.sqlite"),
+        obsidian_vault::Unlock::Account(obsidian_vault::AccountCredential {
+            secret_key: &secret_key,
+            password: PASSWORD,
+        }),
+    )
+    .unwrap();
+    let client = obsidian_sync::Client::open(&store).unwrap();
+    let http = obsidian_cli::net::http::Http::new(&server.url).unwrap();
+    let send = |request: obsidian_sync::ClientRequest| {
+        http.exchange(HttpRequest::from_client(&request))
+            .unwrap()
+            .status
+    };
+    let keys = IdentityKeys::generate().unwrap();
+    let entry = DirectoryEntry::first(account, &keys);
+    let signer = (&keys, &entry);
+    let id = OrgId::generate().unwrap();
+    let mut policy = OrgPolicy::sign(id, 1, RULES, signer).unwrap();
+    let creation = OrgCreation::new(
+        OrgRoster::create(id, "Acme", signer).unwrap(),
+        policy.clone(),
+    )
+    .unwrap();
+    let created = org::create_request(&client, &store, &creation, stamp().unwrap()).unwrap();
+    assert_eq!(send(created), 201);
+    for _ in 1..entries {
+        policy = policy.advance(RULES, signer).unwrap();
+        let updated = org::put_policy(&client, &store, &policy, stamp().unwrap()).unwrap();
+        assert_eq!(send(updated), 200);
+    }
+    data_encoding::HEXLOWER.encode(&id.0)
+}
+
+fn org_audit_export_pages_with_signed_cursors(server: Server) {
+    let home = Home::new();
+    home.init();
+    home.with_password(&["server", "signup", &server.url], "");
+    let status = home.json(
+        &["--password-stdin", "server", "status"],
+        &format!("{PASSWORD}\n"),
+    );
+    let (account, device) = (&status["account"], &status["device"]);
+    let seeded_from = unix_now();
+    let org = org_with_audit_entries(&server, &home, 3 * AUDIT_PAGE);
+    let seeded_until = unix_now();
+    let args = [
+        "--password-stdin",
+        "server",
+        "org",
+        "audit-export",
+        org.as_str(),
+    ];
+    let output = home.run(&args, &format!("{PASSWORD}\n"));
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(output.stderr.is_empty());
+    assert!(stdout.ends_with('\n'));
+    let lines: Vec<&str> = stdout.lines().collect();
+    assert_eq!(lines.len(), 3 * AUDIT_PAGE);
+    let mut previous = 0;
+    for (index, line) in lines.iter().enumerate() {
+        let parsed: serde_json::Value = serde_json::from_str(line).unwrap();
+        let (seq, at) = (
+            parsed["seq"].as_i64().unwrap(),
+            parsed["at"].as_u64().unwrap(),
+        );
+        assert!(seq > previous, "{line}");
+        assert!((seeded_from..=seeded_until).contains(&at), "{line}");
+        let event = if index == 0 {
+            "org.created"
+        } else {
+            "org.policy.updated"
+        };
+        assert_eq!(
+            *line,
+            format!(
+                r#"{{"seq":{seq},"at":{at},"event":"{event}","account":{account},"device":{device}}}"#
+            )
+        );
+        previous = seq;
+    }
+    #[cfg(target_os = "linux")]
+    a_failed_later_page_keeps_the_earlier_pages(server, &home, &args, &lines[..AUDIT_PAGE]);
+}
+
+#[cfg(target_os = "linux")]
+fn a_failed_later_page_keeps_the_earlier_pages(
+    mut server: Server,
+    home: &Home,
+    args: &[&str],
+    first_page: &[&str],
+) {
+    use std::io::Read;
+
+    let expected: String = first_page.iter().map(|line| format!("{line}\n")).collect();
+    let (mut reader, writer) = std::io::pipe().unwrap();
+    let capacity = rustix::pipe::fcntl_setpipe_size(&writer, 4096).unwrap();
+    assert!(capacity < expected.len() / 2, "{capacity}");
+    let mut child = home
+        .command(
+            env!("CARGO_BIN_EXE_obsidian"),
+            &std::env::current_dir().unwrap(),
+            args,
+            &[],
+        )
+        .stdout(writer)
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    stdin.write_all(format!("{PASSWORD}\n").as_bytes()).unwrap();
+    drop(stdin);
+    let mut stdout = vec![0; 1];
+    reader.read_exact(&mut stdout).unwrap();
+    server.child.kill().unwrap();
+    server.child.wait().unwrap();
+    reader.read_to_end(&mut stdout).unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert!(!output.status.success());
+    assert_eq!(String::from_utf8(stdout).unwrap(), expected);
+    let error = String::from_utf8(output.stderr).unwrap();
+    assert!(
+        error.starts_with(&format!("obsidian: server: cannot reach {}", server.url)),
+        "{error}"
+    );
+    assert!(!error.contains("\"seq\""), "{error}");
+}
+
+#[test]
+fn org_audit_export_pages_with_signed_cursors_on_sqlite() {
+    org_audit_export_pages_with_signed_cursors(Server::start(None));
+}
+
+#[test]
+fn org_audit_export_pages_with_signed_cursors_on_postgres() {
+    if let Some(url) = postgres_url() {
+        org_audit_export_pages_with_signed_cursors(Server::start(Some(url)));
+    }
 }
 
 #[test]
