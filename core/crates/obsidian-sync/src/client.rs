@@ -82,6 +82,8 @@ pub(crate) enum Operation {
     RequestEmergencyAccess,
     DenyEmergencyAccess,
     ReleaseEmergencyGrant,
+    ReadEmergencyRegistry,
+    ReadEmergencySnapshot,
     RevokeEmergencyGrant,
     CreateServiceGrant,
     ReadServiceGrant,

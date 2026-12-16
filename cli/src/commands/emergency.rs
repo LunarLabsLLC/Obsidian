@@ -83,10 +83,16 @@ fn create(
         &contact,
     )?;
     let request = create_grant(&client, store, &grant, stamp()?)?;
+    let response = http.exchange(HttpRequest::from_client(&request))?;
+    if response.status == 404 {
+        return Err(CliError::NotFound(
+            "a chosen vault on the server; sync this device first".to_owned(),
+        ));
+    }
     let body = outcome(
         "this emergency grant ID is already used; try again",
         grant.id(),
-        http.exchange(HttpRequest::from_client(&request))?,
+        response,
     )?;
     if EmergencyGrant::from_cbor(&body).ok().as_ref() != Some(&grant) {
         return Err(CliError::Damaged(
