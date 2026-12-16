@@ -101,6 +101,19 @@ class TrustedEntryTests(unittest.TestCase):
     def tearDown(self) -> None:
         self.tmp.cleanup()
 
+    def substituted(self, branch: str, path: str, contents: str) -> str:
+        git(self.repo, "checkout", "-q", "-b", branch, self.base)
+        self.commit(
+            {
+                path: contents,
+                ".gitattributes": f"{path} export-subst\n",
+            },
+            executable={path},
+        )
+        sha = git(self.repo, "rev-parse", "HEAD")
+        git(self.repo, "checkout", "-q", "main")
+        return sha
+
     def commit(self, files: dict[str, str], executable: set[str] | None = None) -> None:
         executable = executable or set()
         for rel, contents in files.items():
@@ -148,9 +161,41 @@ class TrustedEntryTests(unittest.TestCase):
     def test_missing_base_does_not_run_the_checkout_container(self) -> None:
         result = self.run_script(trusted_run(PIPELINE.read_text()), "pull_request", None)
         self.assertNotEqual(result.returncode, 0)
+        self.assertIn("SHIPYARD_PR_BASE_SHA", result.stderr)
+        self.assertIn("parameter null or not set", result.stderr)
         self.assertFalse(self.marker.exists())
         self.assertNotIn("head-ran", result.stdout)
         self.assertNotIn("pwned", result.stdout)
+
+    def test_substituted_entry_archive_is_refused(self) -> None:
+        entry = ENTRY.read_text()
+        if not entry.endswith("\n"):
+            entry += "\n"
+        entry += "# $Format:%H$\n"
+        subst = self.substituted("subst-entry", "scripts/shipyard/trusted_entry.sh", entry)
+        result = self.run_script(trusted_run(PIPELINE.read_text()), "pull_request", subst)
+        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("extracted as", result.stderr)
+        self.assertIn("scripts/shipyard/trusted_entry.sh", result.stderr)
+        self.assertFalse(self.marker.exists())
+        self.assertNotIn("base-ran", result.stdout)
+        self.assertNotIn("head-ran", result.stdout)
+        self.assertNotIn("pwned", result.stdout)
+
+    def test_substituted_container_archive_is_refused(self) -> None:
+        container = BASE_CONTAINER
+        if not container.endswith("\n"):
+            container += "\n"
+        container += "# $Format:%H$\n"
+        subst = self.substituted("subst-container", ".shipyard/bin/container.sh", container)
+        script = f'exec "{ENTRY}" "$OBSIDIAN_CI_AREA" "$OBSIDIAN_CI_IMAGE" "$OBSIDIAN_CI_SCRIPT"'
+        result = self.run_script(script, "pull_request", subst)
+        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("extracted as", result.stderr)
+        self.assertIn(".shipyard/bin/container.sh", result.stderr)
+        self.assertFalse(self.marker.exists())
+        self.assertNotIn("base-ran", result.stdout)
+        self.assertNotIn("head-ran", result.stdout)
 
     def test_unknown_base_does_not_run_the_checkout_container(self) -> None:
         missing = "0123456789abcdef0123456789abcdef01234567"
