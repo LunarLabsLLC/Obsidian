@@ -12,13 +12,16 @@ use common::{
 use obsidian_crypto::SigningKey;
 use obsidian_otp::{Algorithm, Digits, OtpUri, Period, totp};
 use obsidian_server::SignupMode;
+use obsidian_server::admin::console::InstanceHealth;
 use obsidian_server::admin::session::{ABSOLUTE_SECS, ConsoleSession, ConsoleSignIn, IDLE_SECS};
 use obsidian_server::api::cbor::CBOR_MEDIA_TYPE;
-use obsidian_sync::HttpMethod;
 use obsidian_sync::cbor::encode;
+use obsidian_sync::{HttpMethod, MaintenanceStatus};
 use serde_bytes::ByteArray;
 
 const SESSION: &str = "/v1/admin/session";
+
+type Attributed = (String, Option<Vec<u8>>, Option<Vec<u8>>);
 
 struct Device {
     key: SigningKey,
@@ -107,6 +110,17 @@ async fn signed(
     method: Method,
     body: Vec<u8>,
 ) -> Reply {
+    signed_at(server, account, device, method, SESSION, body).await
+}
+
+async fn signed_at(
+    server: &TestServer,
+    account: &Account,
+    device: &Device,
+    method: Method,
+    path: &str,
+    body: Vec<u8>,
+) -> Reply {
     let http = HttpMethod::parse(method.as_str()).unwrap();
     let mut headers = vec![(
         "obsidian-proof",
@@ -115,7 +129,7 @@ async fn signed(
             account.id,
             device.id,
             http,
-            SESSION,
+            path,
             &body,
             now_secs(),
         ),
@@ -123,9 +137,7 @@ async fn signed(
     if !body.is_empty() {
         headers.push(("content-type", CBOR_MEDIA_TYPE.to_owned()));
     }
-    server
-        .send(method, SESSION, CLIENT_IP, &headers, body)
-        .await
+    server.send(method, path, CLIENT_IP, &headers, body).await
 }
 
 async fn sign_in_as(
@@ -410,6 +422,231 @@ async fn wrong_codes_are_limited(server: &TestServer) {
         status(server, &admin, &laptop).await,
         StatusCode::UNAUTHORIZED
     );
+}
+
+async fn maintenance_status(server: &TestServer) -> MaintenanceStatus {
+    let reply = server
+        .send(
+            Method::GET,
+            "/v1/instance/maintenance",
+            CLIENT_IP,
+            &[],
+            Vec::new(),
+        )
+        .await;
+    MaintenanceStatus::from_cbor(&reply.body).unwrap()
+}
+
+async fn put_maintenance(
+    server: &TestServer,
+    account: &Account,
+    device: &Device,
+    body: Vec<u8>,
+) -> StatusCode {
+    signed_at(
+        server,
+        account,
+        device,
+        Method::PUT,
+        "/v1/admin/maintenance",
+        body,
+    )
+    .await
+    .status
+}
+
+async fn console_api(server: &TestServer, dialect: &str) {
+    let admin = sign_up(server, CLIENT_IP).await;
+    let other = sign_up(server, CLIENT_IP).await;
+    let laptop = device(server, &admin).await;
+    let phone = device(server, &admin).await;
+    let stranger = device(server, &other).await;
+    let id = hex(&admin.id.0);
+    let first = issued(&run_admin(server, &["grant", &id]));
+    let health = async |account: &Account, device: &Device| {
+        signed_at(
+            server,
+            account,
+            device,
+            Method::GET,
+            "/v1/admin/health",
+            Vec::new(),
+        )
+        .await
+    };
+    let banner = "Upgrading storage\nBack by 14:00 UTC";
+    let on = encode(&MaintenanceStatus {
+        banner: banner.to_owned(),
+        enabled: true,
+    });
+
+    assert_eq!(
+        health(&admin, &laptop).await.status,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        put_maintenance(server, &admin, &laptop, on.clone()).await,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        sign_in(server, &other, &stranger, &first.code())
+            .await
+            .status,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        health(&other, &stranger).await.status,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        put_maintenance(server, &other, &stranger, on.clone()).await,
+        StatusCode::UNAUTHORIZED
+    );
+    assert!(!maintenance_status(server).await.enabled);
+
+    assert_eq!(
+        sign_in(server, &admin, &laptop, &first.code()).await.status,
+        StatusCode::OK
+    );
+    let reply = health(&admin, &laptop).await;
+    assert_eq!(reply.status, StatusCode::OK);
+    let expected = |maintenance| InstanceHealth {
+        schema: 30,
+        version: env!("CARGO_PKG_VERSION").to_owned(),
+        database: dialect.to_owned(),
+        maintenance,
+    };
+    assert_eq!(reply.decode::<InstanceHealth>(), expected(false));
+    assert_eq!(
+        health(&admin, &phone).await.status,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        put_maintenance(server, &admin, &phone, on.clone()).await,
+        StatusCode::UNAUTHORIZED
+    );
+
+    assert_eq!(
+        put_maintenance(server, &admin, &laptop, on.clone()).await,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        maintenance_status(server).await,
+        MaintenanceStatus {
+            banner: banner.to_owned(),
+            enabled: true,
+        }
+    );
+    assert_eq!(
+        health(&admin, &laptop).await.decode::<InstanceHealth>(),
+        expected(true)
+    );
+
+    let long = "x".repeat(1025);
+    for invalid in [
+        encode(&MaintenanceStatus {
+            banner: "a\u{7}b".to_owned(),
+            enabled: true,
+        }),
+        encode(&MaintenanceStatus {
+            banner: long,
+            enabled: true,
+        }),
+        encode(&MaintenanceStatus {
+            banner: "still here".to_owned(),
+            enabled: false,
+        }),
+    ] {
+        assert_eq!(
+            put_maintenance(server, &admin, &laptop, invalid).await,
+            StatusCode::BAD_REQUEST
+        );
+    }
+    assert_eq!(
+        put_maintenance(server, &admin, &laptop, encode(&true)).await,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(maintenance_status(server).await.banner, banner);
+
+    let off = encode(&MaintenanceStatus {
+        banner: String::new(),
+        enabled: false,
+    });
+    assert_eq!(
+        put_maintenance(server, &admin, &laptop, off.clone()).await,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        maintenance_status(server).await,
+        MaintenanceStatus {
+            banner: String::new(),
+            enabled: false,
+        }
+    );
+
+    age_session(server, &laptop, "seen_at", IDLE_SECS + 1).await;
+    assert_eq!(
+        put_maintenance(server, &admin, &laptop, on.clone()).await,
+        StatusCode::UNAUTHORIZED
+    );
+    assert!(!maintenance_status(server).await.enabled);
+
+    assert_eq!(
+        sign_in(server, &admin, &laptop, &first.codes[0])
+            .await
+            .status,
+        StatusCode::OK
+    );
+    assert!(run_admin(server, &["revoke", &id]).status.success());
+    assert_eq!(
+        health(&admin, &laptop).await.status,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        put_maintenance(server, &admin, &laptop, on).await,
+        StatusCode::UNAUTHORIZED
+    );
+    assert!(!maintenance_status(server).await.enabled);
+
+    let audited: Vec<Attributed> = sqlx::query_as(
+        "SELECT event, account_id, device_id FROM audit_log \
+         WHERE event LIKE 'instance.maintenance.%' ORDER BY seq",
+    )
+    .fetch_all(&server.state.db)
+    .await
+    .unwrap();
+    let by_laptop = (Some(admin.id.0.to_vec()), Some(laptop.id.to_vec()));
+    assert_eq!(
+        audited
+            .into_iter()
+            .map(|(event, account, device)| (event, (account, device)))
+            .collect::<Vec<_>>(),
+        [
+            ("instance.maintenance.enabled".to_owned(), by_laptop.clone()),
+            ("instance.maintenance.disabled".to_owned(), by_laptop),
+        ]
+    );
+    obsidian_server::audit::verify_chain(&server.state.db)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn console_api_on_sqlite() {
+    console_api(&sqlite_server().await, "sqlite").await;
+}
+
+#[tokio::test]
+async fn console_api_on_postgres() {
+    let Some(url) = common::postgres_url().await else {
+        eprintln!("skipped: OBSIDIAN_TEST_POSTGRES_URL is not set");
+        return;
+    };
+    console_api(
+        &start(config(&common::temp_dir(), url, SignupMode::Open)).await,
+        "postgres",
+    )
+    .await;
 }
 
 #[tokio::test]
