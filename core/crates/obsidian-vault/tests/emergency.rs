@@ -56,6 +56,11 @@ fn an_emergency_grant_seals_only_the_chosen_vaults_to_the_contact() {
         (id, account, contact.account())
     );
     assert_eq!(decoded.waiting_period_secs(), DEFAULT_WAITING_PERIOD_SECS);
+    let anchor = decoded.registry_anchor();
+    assert_eq!(
+        (anchor.seq, anchor.hash),
+        store.sync_state().unwrap().registry_head()
+    );
     let mut chosen = vec![work, store.personal_vault()];
     chosen.sort();
     let opened: Vec<VaultId> = decoded
