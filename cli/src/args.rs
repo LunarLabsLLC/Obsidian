@@ -93,6 +93,8 @@ pub enum Command {
     },
     #[command(subcommand, about = "Find weak, reused and breached passwords")]
     Security(SecurityCommand),
+    #[command(subcommand, about = "Generate, inspect and configure SSH keys")]
+    Ssh(SshCommand),
     #[command(about = "Print one field of an item, for a pipe or a command substitution")]
     Read {
         #[arg(help = "A secret reference, obsidian://<vault>/<item>/<field>")]
@@ -263,6 +265,59 @@ pub enum CheckName {
     Breached,
     Reused,
     Weak,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum SshKeyType {
+    Ed25519,
+    Rsa,
+    #[value(name = "rsa3072", alias = "rsa-3072")]
+    Rsa3072,
+    #[value(name = "rsa4096", alias = "rsa-4096")]
+    Rsa4096,
+}
+
+#[derive(Subcommand)]
+pub enum SshCommand {
+    #[command(about = "Generate an SSH key and store it in a vault")]
+    Generate {
+        #[arg(long, help = "Name for the SSH key item")]
+        title: String,
+        #[arg(
+            long = "type",
+            value_name = "TYPE",
+            value_enum,
+            default_value_t = SshKeyType::Ed25519,
+            help = "Key type to generate (ed25519, rsa, rsa3072 or rsa4096)"
+        )]
+        key_type: SshKeyType,
+        #[arg(
+            long,
+            help = "Store the key in this vault instead of the personal vault"
+        )]
+        vault: Option<String>,
+    },
+    #[command(about = "List SSH keys in your vaults")]
+    List {
+        #[arg(long, help = "List keys in this vault only")]
+        vault: Option<String>,
+    },
+    #[command(about = "Show an SSH key's metadata, public key and SHA-256 fingerprint")]
+    Show {
+        #[arg(help = "Item id or title")]
+        item: String,
+        #[arg(long, help = "Print the OpenSSH public key")]
+        public: bool,
+        #[arg(long, help = "Print the SHA-256 fingerprint")]
+        fingerprint: bool,
+    },
+    #[command(about = "Print Git SSH signing config and an allowed_signers entry")]
+    GitConfig {
+        #[arg(help = "Item id or title")]
+        item: String,
+        #[arg(long, help = "Email address for the allowed_signers entry")]
+        email: Option<String>,
+    },
 }
 
 #[derive(Subcommand)]
