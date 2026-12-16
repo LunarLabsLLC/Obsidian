@@ -18,7 +18,8 @@ pub use store::{
     BreachConsentState, BreachCoverageView, BreachFindingView, BreachOutcome, BreachPlanView,
     BreachRunView, ItemFieldView, ItemSummary, ItemView, LoginInput, ObsidianStore, PairingOffer,
     PairingScan, SecurityCheck, SecurityEntryView, SecurityFindingView, SecurityReportView,
-    SecurityReportWithBreachView, SyncBreachSource, SyncMethod, SyncRequest, SyncResponse,
-    SyncServerInfo, SyncSignupMode, SyncStatus, SyncTransport, SyncTransportError, VaultSyncStatus,
-    inspect_backup, pairing_accept, pairing_offer, password_strength, sync_server_info,
+    SecurityReportWithBreachView, SyncBreachSource, SyncMethod, SyncNowOutcome, SyncRequest,
+    SyncResponse, SyncServerInfo, SyncSignupMode, SyncStatus, SyncTransport, SyncTransportError,
+    VaultSyncStatus, inspect_backup, pairing_accept, pairing_offer, password_strength,
+    sync_server_info,
 };

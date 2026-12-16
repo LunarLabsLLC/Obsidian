@@ -7,8 +7,8 @@ use obsidian_ffi::{
     AgreementKey, AnchorError, AnchorPoint, AnchorWarning, BackupProtection, Credential, DeviceKey,
     DeviceKeyError, FreshnessAnchor, LoginInput, NewProtection, ObsidianError, ObsidianStore,
     PasswordProfile, PasswordStrength, ProtectionLevel, RecoveryKeyDisplay, SecretBytes,
-    SyncBreachSource, SyncServerInfo, SyncSignupMode, WrappingKey, password_strength,
-    sync_server_info,
+    SyncBreachSource, SyncNowOutcome, SyncServerInfo, SyncSignupMode, WrappingKey,
+    password_strength, sync_server_info,
 };
 use p256::elliptic_curve::Generate;
 use p256::elliptic_curve::sec1::ToSec1Point;
@@ -2833,7 +2833,7 @@ fn maintenance_sync_pulls_remote_changes_and_surfaces_status_failures() {
         (
             "Enabled",
             Ok((200, &b"\xa2fbanner`genabled\xf5"[..])),
-            Ok(()),
+            Ok(SyncNowOutcome::Maintenance { banner: None }),
         ),
         (
             "Refused",
@@ -2882,6 +2882,61 @@ fn maintenance_sync_pulls_remote_changes_and_surfaces_status_failures() {
 }
 
 #[test]
+fn maintenance_sync_reports_the_operator_banner_after_a_refused_write() {
+    use obsidian_ffi::{SyncMethod, SyncRequest};
+    use obsidian_sync::{MaintenanceStatus, cbor};
+
+    let directory = TempDir::new();
+    let relay = Relay::new();
+    let (local, _) = linked_store(&directory, &relay, master_protection());
+    let vault = personal_vault(&local);
+    local
+        .save_login(login(&vault, "Pending", "user", "password"))
+        .unwrap();
+    let banner = "We are upgrading the server.";
+    let disabled = cbor::encode(&MaintenanceStatus {
+        enabled: false,
+        banner: String::new(),
+    });
+    let enabled = cbor::encode(&MaintenanceStatus {
+        enabled: true,
+        banner: banner.to_owned(),
+    });
+    let relay = relay.transport();
+    let status_reads = Arc::new(Mutex::new(0));
+    let observed = status_reads.clone();
+    let transport = Arc::new(SyncCallback({
+        let relay = relay.clone();
+        move |request: SyncRequest| {
+            let url = request.url.as_str();
+            if url.ends_with("/v1/instance/maintenance") {
+                let reads = {
+                    let mut reads = observed.lock().unwrap();
+                    *reads += 1;
+                    *reads
+                };
+                let body = if reads == 1 {
+                    disabled.clone()
+                } else {
+                    enabled.clone()
+                };
+                return Ok(relay_response(200, body));
+            }
+            if matches!(request.method, SyncMethod::Post) && url.ends_with("/commits") {
+                return Ok(relay_response(503, maintenance_rejection()));
+            }
+            relay.send(request)
+        }
+    }));
+    assert_eq!(
+        local.sync_now(transport).unwrap(),
+        SyncNowOutcome::Maintenance {
+            banner: Some(banner.to_owned()),
+        }
+    );
+}
+
+#[test]
 fn maintenance_upload_race_repulls_after_conflict_and_resumes_pending_upload() {
     use obsidian_ffi::{SyncMethod, SyncRequest};
     use obsidian_sync::{SyncErrorBody, SyncErrorCode};
@@ -2920,18 +2975,23 @@ fn maintenance_upload_race_repulls_after_conflict_and_resumes_pending_upload() {
             Err(ObsidianError::SyncHttp { status: 503 }),
             (1, 1),
         ),
-        (maintenance_rejection(), Ok(()), (2, 3)),
+        (
+            maintenance_rejection(),
+            Ok(SyncNowOutcome::Maintenance { banner: None }),
+            (2, 3),
+        ),
     ] {
         let requests = Arc::new(Mutex::new((0, 0)));
         let observed = requests.clone();
         let transport = relay.transport();
         let remote = remote.clone();
+        let allow_conflict = expected.is_ok();
         let response = Arc::new(SyncCallback(move |request: SyncRequest| {
             let mut counts = observed.lock().unwrap();
             if matches!(request.method, SyncMethod::Post) {
                 assert!(request.url.ends_with("/commits"));
                 counts.0 += 1;
-                if expected.is_ok() && counts.0 == 1 {
+                if allow_conflict && counts.0 == 1 {
                     remote.sync_now(transport.clone()).unwrap();
                     let response = transport.send(request)?;
                     assert_eq!(response.status, 409);
@@ -3008,9 +3068,21 @@ fn maintenance_upload_race_stops_at_each_initial_staged_write() {
     for (stop, status, expected) in [
         ("create", 404, Err(ObsidianError::SyncUploadTooLarge)),
         ("create", 405, Err(ObsidianError::SyncUploadTooLarge)),
-        ("create", 503, Ok(())),
-        ("chunk", 503, Ok(())),
-        ("commit", 503, Ok(())),
+        (
+            "create",
+            503,
+            Ok(SyncNowOutcome::Maintenance { banner: None }),
+        ),
+        (
+            "chunk",
+            503,
+            Ok(SyncNowOutcome::Maintenance { banner: None }),
+        ),
+        (
+            "commit",
+            503,
+            Ok(SyncNowOutcome::Maintenance { banner: None }),
+        ),
     ] {
         let trace = Arc::new(Mutex::new(Vec::new()));
         let observed = trace.clone();
