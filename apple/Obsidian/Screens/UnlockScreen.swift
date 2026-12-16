@@ -20,7 +20,7 @@ struct UnlockScreen: View {
     var body: some View {
         FlowScroll(error: inlineError) {
             VStack(spacing: Space.x20) {
-                BrandMark(size: 48)
+                Padlock(size: 48)
                 if model.enteringKey {
                     keyForm
                 } else {
