@@ -11,14 +11,15 @@ use crate::service_account::{WireServiceAccountGrant, WireVaultScope};
 use crate::{
     DEFAULT_WAITING_PERIOD_SECS, DIRECTORY_CONTINUITY_LABEL, DIRECTORY_LABEL, DirectoryEntry,
     EMERGENCY_GRANT_KIND, EMERGENCY_GRANT_LABEL, EmergencyGrant, EmergencyGrantId, ITEM_KEY_LABEL,
-    ITEM_RECORD_LABEL, IdentityKeys, ItemKey, ItemRecord, KeyError, MAX_WAITING_PERIOD_SECS,
-    MEMBERSHIP_LABEL, MIN_WAITING_PERIOD_SECS, MembershipChange, MembershipEntry, MembershipHead,
-    MembershipLog, ORG_RECOVERY_ENROLMENT_KIND, ORG_RECOVERY_ENROLMENT_LABEL,
-    ORG_RECOVERY_KEY_KIND, ORG_RECOVERY_REVOCATION_KIND, ORG_RECOVERY_REVOCATION_LABEL, OrgId,
-    OrgRecoveryEnrolment, OrgRecoveryEnrolmentId, OrgRecoveryKey, OrgRecoveryRevocation, Pin,
-    RekeyJob, Role, SERVICE_ACCOUNT_LABEL, SHARE_LABEL, ServiceAccount, ServiceAccountGrant,
-    ServiceAccountSpec, ServiceRole, ServiceScope, ServiceTokenId, ShareGrant, VAULT_KEY_LABEL,
-    VaultKey, VerifiedIdentity, WrappedItemKey, WrappedVaultKey,
+    ITEM_RECORD_LABEL, IdentityKeys, IssuerHead, ItemKey, ItemRecord, KeyError,
+    MAX_WAITING_PERIOD_SECS, MEMBERSHIP_LABEL, MIN_WAITING_PERIOD_SECS, MembershipChange,
+    MembershipEntry, MembershipHead, MembershipLog, ORG_RECOVERY_ENROLMENT_KIND,
+    ORG_RECOVERY_ENROLMENT_LABEL, ORG_RECOVERY_KEY_KIND, ORG_RECOVERY_REVOCATION_KIND,
+    ORG_RECOVERY_REVOCATION_LABEL, OrgId, OrgRecoveryEnrolment, OrgRecoveryEnrolmentId,
+    OrgRecoveryKey, OrgRecoveryRevocation, Pin, RekeyJob, Role, SERVICE_ACCOUNT_LABEL, SHARE_LABEL,
+    ServiceAccount, ServiceAccountGrant, ServiceAccountSpec, ServiceRole, ServiceScope,
+    ServiceTokenId, ShareGrant, VAULT_KEY_LABEL, VaultKey, VerifiedIdentity, WrappedItemKey,
+    WrappedVaultKey,
 };
 
 const ALICE: AccountId = AccountId([0x0a; 16]);
@@ -163,6 +164,10 @@ fn name_of(account: AccountId) -> &'static str {
 }
 
 fn membership_entry_json(name: &str, entry: &MembershipEntry) -> Value {
+    membership_case(name, entry, None)
+}
+
+fn membership_case(name: &str, entry: &MembershipEntry, signer: Option<&str>) -> Value {
     let mut value = json!({
         "name": name,
         "seq": entry.seq(),
@@ -171,6 +176,22 @@ fn membership_entry_json(name: &str, entry: &MembershipEntry) -> Value {
         "hash_hex": hex::encode(entry.hash()),
         "entry_hex": hex::encode(entry.to_cbor()),
     });
+    if let Some(head) = entry.issuer_head() {
+        value
+            .as_object_mut()
+            .unwrap()
+            .insert("reg_seq".to_owned(), json!(head.seq));
+        value
+            .as_object_mut()
+            .unwrap()
+            .insert("reg_head_hex".to_owned(), json!(hex::encode(head.hash)));
+    }
+    if let Some(signer) = signer {
+        value
+            .as_object_mut()
+            .unwrap()
+            .insert("signer".to_owned(), json!(signer));
+    }
     let fields = match entry.change() {
         MembershipChange::Genesis { epoch } => json!({"kind": "genesis", "epoch": epoch}),
         MembershipChange::Epoch { epoch } => json!({"kind": "epoch", "epoch": epoch}),
@@ -277,7 +298,8 @@ fn membership() -> Value {
         refused("gap", 2, chain[3].clone(), "out-of-order"),
     ];
     json!({
-        "description": "Shared-vault membership log. Each entry is canonical CBOR {v, seq, sig, kind, prev, role?, epoch?, suite, vault, issuer, member?, sig_alg, issuer_fp}; the body is the entry without sig, and sig is Ed25519 by the issuer's ASK over label || body. prev is SHA-256 of the previous entry's body (32 zero bytes for genesis at seq 0). Only a Manage member may issue an entry, a remove must be followed by an epoch entry of the old epoch plus one, and a Manage member always remains. A refused case replays the first prefix chain entries, then offers entry, which must fail with error. grant_heads opens the grant in share.json at the head after chain entry seq.",
+        "description": "Shared-vault membership log. Each entry is canonical CBOR {v, seq, sig, kind, prev, role?, epoch?, suite, vault, issuer, member?, reg_seq?, sig_alg, reg_head?, issuer_fp}; the body is the entry without sig, and sig is Ed25519 by the issuer's ASK over label || body. prev is SHA-256 of the previous entry's body (32 zero bytes for genesis at seq 0). reg_seq and reg_head are both present or both absent; together they name the issuer's registry head, and an entry that omits them still verifies. Only a Manage member may issue an entry, a remove must be followed by an epoch entry of the old epoch plus one, and a Manage member always remains. A refused case replays the first prefix chain entries, then offers entry, which must fail with error. grant_heads opens the grant in share.json at the head after chain entry seq. history is a separate anchored log.",
+        "history": membership_history(),
         "label": MEMBERSHIP_LABEL,
         "vault_id_hex": hex::encode(VAULT.0),
         "members": {
@@ -297,6 +319,93 @@ fn membership() -> Value {
             {"seq": 3, "error": "invalid-membership"},
             {"seq": 4, "error": "wrong-key"},
             {"seq": 5, "error": "wrong-key"},
+        ],
+    })
+}
+
+const FIRST_HEAD: IssuerHead = IssuerHead {
+    seq: 4,
+    hash: [0x11; KEY_LEN],
+};
+const ROTATED_HEAD: IssuerHead = IssuerHead {
+    seq: 5,
+    hash: [0x22; KEY_LEN],
+};
+const FORKED_HEAD: IssuerHead = IssuerHead {
+    seq: 5,
+    hash: [0x33; KEY_LEN],
+};
+const UNKNOWN_HEAD: IssuerHead = IssuerHead {
+    seq: 9,
+    hash: [0x44; KEY_LEN],
+};
+
+fn rotated_alice() -> (IdentityKeys, VerifiedIdentity) {
+    let current = identity(0x21);
+    let next = identity(0x23);
+    let first = DirectoryEntry::first(ALICE, &current);
+    let rotated = first.rotate(&current, &next).unwrap();
+    let pin = Pin::trust_on_first_use(&first).unwrap().0;
+    (next, pin.check(std::slice::from_ref(&rotated)).unwrap().1)
+}
+
+fn membership_history() -> Value {
+    let alice = signer(ALICE);
+    let (rotated_keys, rotated_id) = rotated_alice();
+    let (mut log, genesis) =
+        MembershipLog::genesis_at(VAULT, EPOCH, (&alice.0, &alice.1), FIRST_HEAD).unwrap();
+    let add_bob = log
+        .issue_at(
+            MembershipChange::Add {
+                member: BOB,
+                role: Role::Edit,
+            },
+            (&alice.0, &alice.1),
+            FIRST_HEAD,
+        )
+        .unwrap();
+    let add_carol = log
+        .issue_at(
+            MembershipChange::Add {
+                member: CAROL,
+                role: Role::View,
+            },
+            (&rotated_keys, &rotated_id),
+            ROTATED_HEAD,
+        )
+        .unwrap();
+    let chain = vec![
+        membership_entry_json("genesis", &genesis),
+        membership_entry_json("add bob as edit", &add_bob),
+        membership_case("add carol as view", &add_carol, Some("alice_rotated")),
+    ];
+    let tip = log.head();
+    let at = (tip.seq + 1, tip.hash);
+    let offer = |keys: &IdentityKeys, identity: &VerifiedIdentity, head, signer| {
+        let entry = MembershipEntry::sign_at(
+            VAULT,
+            at,
+            MembershipChange::Add {
+                member: DAVE,
+                role: Role::View,
+            },
+            (keys, identity),
+            head,
+        )
+        .unwrap();
+        membership_case("add dave", &entry, signer)
+    };
+    let refused = |name: &str, entry: Value, error: &str| json!({"name": name, "prefix": chain.len(), "entry": entry, "error": error});
+    json!({
+        "description": "Anchored membership entries name the issuer's registry head in reg_seq and reg_head, both or neither. The body is signed, so an old entry that omits them still verifies. The verifier resolves the key published at that exact head. A later entry by the same issuer may repeat that head or name a later one, and one sequence has one head. A refused case replays the anchored chain, then offers entry.",
+        "members": {"alice_rotated": identity_json(0x23, ALICE)},
+        "chain": chain,
+        "refused": [
+            refused("replaced key", offer(&alice.0, &alice.1, ROTATED_HEAD, None), "wrong-sender"),
+            refused("forked head", offer(&rotated_keys, &rotated_id, FORKED_HEAD, Some("alice_rotated")), "issuer-head-out-of-order"),
+            refused("reordered head", offer(&alice.0, &alice.1, FIRST_HEAD, None), "issuer-head-out-of-order"),
+            refused("truncated registry", offer(&rotated_keys, &rotated_id, UNKNOWN_HEAD, Some("alice_rotated")), "wrong-sender"),
+            refused("replayed entry", chain[1].clone(), "stale"),
         ],
     })
 }
@@ -1266,6 +1375,8 @@ fn membership_error(name: &str) -> KeyError {
         "fork" => KeyError::ForkedMembership,
         "stale" => KeyError::StaleMembership,
         "out-of-order" => KeyError::MembershipOutOfOrder,
+        "wrong-sender" => KeyError::WrongSender,
+        "issuer-head-out-of-order" => KeyError::IssuerHeadOutOfOrder,
         "invalid-membership" => KeyError::InvalidMembership,
         "wrong-key" => KeyError::WrongKey,
         _ => panic!("unknown error {name}"),
@@ -1329,6 +1440,47 @@ fn the_shared_membership_log_rebuilds_and_its_refusals_hold() {
             Some(error) => assert_eq!(opened.err(), Some(membership_error(error)), "{case}"),
             None => assert_eq!(opened.unwrap().1.name(), case["role"], "{case}"),
         }
+    }
+}
+
+fn history_key(account: AccountId, head: IssuerHead) -> Option<VerifiedIdentity> {
+    if account != ALICE {
+        return None;
+    }
+    if head == FIRST_HEAD {
+        verified(ALICE)
+    } else if head == ROTATED_HEAD || head == FORKED_HEAD {
+        Some(rotated_alice().1)
+    } else {
+        None
+    }
+}
+
+#[test]
+fn an_anchored_log_resolves_the_issuer_key_at_its_registry_head() {
+    let vectors = load("membership.json");
+    let history = &vectors["history"];
+    let chain: Vec<_> = history["chain"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(membership_entry)
+        .collect();
+    let log = MembershipLog::verify_with_heads(&chain, None, history_key).unwrap();
+    assert_eq!(log.role(BOB), Some(Role::Edit));
+    assert_eq!(log.role(CAROL), Some(Role::View));
+    assert_eq!(history["refused"].as_array().unwrap().len(), 5);
+    for case in history["refused"].as_array().unwrap() {
+        let prefix = case["prefix"].as_u64().unwrap() as usize;
+        let entry = membership_entry(&case["entry"]);
+        let mut offered = chain[..prefix].to_vec();
+        offered.push(entry);
+        let result = MembershipLog::verify_with_heads(&offered, None, history_key).err();
+        assert_eq!(
+            result,
+            Some(membership_error(case["error"].as_str().unwrap())),
+            "{case}"
+        );
     }
 }
 

@@ -2,8 +2,8 @@ use super::epochs::rotate_keys;
 use super::*;
 use obsidian_account::AccountId;
 use obsidian_keys::{
-    DirectoryEntry, IdentityKeys, MembershipChange, MembershipEntry, MembershipLog, Pin, Role,
-    VerifiedIdentity,
+    DirectoryEntry, IdentityKeys, IssuerHead, MembershipChange, MembershipEntry, MembershipLog,
+    Pin, Role, VerifiedIdentity,
 };
 use obsidian_server::audit::export_json_lines;
 use obsidian_sync::membership::{self, MembershipBatch};
@@ -375,6 +375,96 @@ fn after_a_rotation_the_relay_takes_the_new_keys_and_refuses_the_replaced_ones()
             entries(&read(&mut session, &alice, vault, None)),
             [genesis, current]
         );
+    });
+}
+
+#[test]
+fn an_anchored_append_names_the_current_registry_head() {
+    both(|h| {
+        let mut session = h.session();
+        let alice = Member::new(h, &mut session);
+        let bob = Member::new(h, &mut session);
+        let vault = VaultId([0x67; 16]);
+        let (seq, hash) = alice.dev.store.sync_state().unwrap().registry_head();
+        let head = IssuerHead { seq, hash };
+        let (mut log, genesis) = MembershipLog::genesis_at(vault, 1, alice.signer(), head).unwrap();
+        assert_eq!(append(&mut session, &alice, vault, &[&genesis]).status, 201);
+        let add_bob = log
+            .issue_at(add(&bob, Role::View), alice.signer(), head)
+            .unwrap();
+        assert_eq!(append(&mut session, &alice, vault, &[&add_bob]).status, 201);
+        assert_eq!(append(&mut session, &alice, vault, &[&add_bob]).status, 204);
+        let wrong = MembershipEntry::forge_at(
+            vault,
+            (log.head().seq + 1, log.head().hash),
+            add(&bob, Role::Edit),
+            alice.signer(),
+            IssuerHead {
+                seq,
+                hash: [0x5a; 32],
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            refusal(&append(&mut session, &alice, vault, &[&wrong])),
+            (409, "conflict".to_owned())
+        );
+    });
+}
+
+#[test]
+fn an_anchored_append_rejects_a_real_earlier_head() {
+    both(|h| {
+        let mut session = h.session();
+        let mut alice = Member::new(h, &mut session);
+        let bob = Member::new(h, &mut session);
+        let vault = VaultId([0x69; 16]);
+        let (ancestor_seq, ancestor_hash) = alice.dev.store.sync_state().unwrap().registry_head();
+        let ancestor = IssuerHead {
+            seq: ancestor_seq,
+            hash: ancestor_hash,
+        };
+        let (mut log, genesis) =
+            MembershipLog::genesis_at(vault, 1, alice.signer(), ancestor).unwrap();
+        assert_eq!(append(&mut session, &alice, vault, &[&genesis]).status, 201);
+
+        rotate_keys(&mut session, &mut alice.dev);
+        alice.keys = alice.dev.store.identity_keys().unwrap();
+        alice.id = Pin::trust_on_first_use(&DirectoryEntry::first(alice.account, &alice.keys))
+            .unwrap()
+            .1;
+        let state = alice.dev.store.sync_state().unwrap();
+        let (current_seq, current_hash) = state.registry_head();
+        assert!(current_seq > ancestor.seq);
+        let named = (ancestor.seq..current_seq)
+            .rev()
+            .find_map(|seq| {
+                state
+                    .registry_entry_hash(seq)
+                    .map(|hash| IssuerHead { seq, hash })
+            })
+            .unwrap();
+        assert_ne!((named.seq, named.hash), (current_seq, current_hash));
+
+        let earlier = MembershipEntry::forge_at(
+            vault,
+            (log.head().seq + 1, log.head().hash),
+            add(&bob, Role::View),
+            alice.signer(),
+            named,
+        )
+        .unwrap();
+        let rejected = append(&mut session, &alice, vault, &[&earlier]);
+        assert_eq!(rejected.status, 409);
+        assert_eq!(refusal(&rejected), (409, "conflict".to_owned()));
+        let current = IssuerHead {
+            seq: current_seq,
+            hash: current_hash,
+        };
+        let fresh = log
+            .issue_at(add(&bob, Role::View), alice.signer(), current)
+            .unwrap();
+        assert_eq!(append(&mut session, &alice, vault, &[&fresh]).status, 201);
     });
 }
 

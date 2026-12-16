@@ -1,0 +1,44 @@
+# Obsidian core (`core/`)
+
+All vault cryptography, key hierarchy logic, storage, sync protocol encoding, parsing, and security checks live in `core/crates/` and are shared across `cli/`, `desktop/`, `extension/`, `android/`, and `apple/`.
+
+## Crate map
+
+| Crate | Responsibility |
+| --- | --- |
+| `obsidian-crypto` | Wrappers around reviewed cryptographic primitives (AEAD, Argon2id, HKDF, Ed25519, X-Wing HPKE suite 2, OPAQUE) |
+| `obsidian-account` | Account IDs, master password + 128-bit Secret Key derivation, root key slots, and recovery kits |
+| `obsidian-keys` | Account identity keys, directory entries, vault key wrapping, share grants, signed membership log, scoped service-account grants, pre-sealed emergency grants, and org genesis/policy/recovery contracts |
+| `obsidian-model` | Vault item models, custom fields, and display text handling |
+| `obsidian-vault` | Encrypted local SQLite vault store, commits, sync state, registry, encrypted backups, and attachment handling |
+| `obsidian-sync` | Canonical CBOR codec (`obsidian_sync::cbor`), device request proofs, pairing, share links, maintenance handling, and sync API message builders |
+| `obsidian-http` | Guarded HTTP client (connect-time loopback and unspecified peer refusal, zero redirects, response-size limits, proxy checks) shared by `cli` and `obsidian-ffi` |
+| `obsidian-keystore` | Platform keystore and private file/directory ACL helpers (Linux Secret Service/portal, Windows DPAPI/ACL, macOS Keychain) |
+| `obsidian-portal` | Linux XDG Desktop Portal helpers (global shortcuts and bus watchers) |
+| `obsidian-generator` | Password, EFF wordlist passphrase, and username generators |
+| `obsidian-otp` | HOTP (RFC 4226), TOTP (RFC 6238), and `otpauth://` URI parsing/formatting |
+| `obsidian-import` | Importers for Bitwarden, Proton Pass, 1Password, KeePass, LastPass, Dashlane, browser CSVs, Apple Passwords, CSV, and encrypted Obsidian exports |
+| `obsidian-passkey` | WebAuthn passkey ceremony and credential primitives |
+| `obsidian-ssh` | OpenSSH Ed25519/RSA key generation, signing, and Unix-socket SSH agent framing |
+| `obsidian-security` | Local weak/reused password checks and k-anonymity SHA-1 prefix breach lookup helpers |
+| `obsidian-ffi` | UniFFI bindings consumed by the Android (`android/`) and Apple (`apple/`) apps |
+| `obsidian-wasm` | WebAssembly bindings consumed by the MV3 browser extension (`extension/`) |
+
+## Test vectors and fuzzing
+
+- **Deterministic test vectors (`spec/vectors/`):** canonical CBOR, key derivation, encryption, signing, membership, service-account, emergency-access, org-recovery, OTP, passkey, import, sync, and vault vectors.
+- **Independent Python verifiers (`spec/tools/`):**
+  - `python3 spec/tools/check_vectors.py` — independently checks vector structure, canonical CBOR, digests, and refusal cases.
+  - `python3 spec/tools/check_signatures.py` — independently checks Ed25519 signatures over pinned signing inputs.
+- **Fuzz targets (`core/fuzz/`):** checked with `cargo check --locked --manifest-path core/fuzz/Cargo.toml` and executed on schedule in Shipyard CI.
+
+## Testing
+
+```bash
+cargo fmt --all --check
+cargo clippy --all-targets --locked -- -D warnings
+cargo test --locked -p obsidian-keys
+cargo check --locked --manifest-path core/fuzz/Cargo.toml
+```
+
+See [CONTRIBUTING.md](../CONTRIBUTING.md) and `.claude/skills/boat-and-remote-builds/SKILL.md` for repository build-environment rules.
