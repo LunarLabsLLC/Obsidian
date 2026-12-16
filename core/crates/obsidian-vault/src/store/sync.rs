@@ -51,7 +51,7 @@ pub enum SyncRecordState {
 }
 
 impl SyncRecord {
-    fn leaf(&self) -> Leaf {
+    pub(super) fn leaf(&self) -> Leaf {
         Leaf {
             item: self.item,
             version: self.version,
@@ -988,7 +988,7 @@ impl SyncState {
     }
 }
 
-fn verify_records(
+pub(super) fn verify_records(
     vault: VaultId,
     commit: &Commit,
     leaves: impl Iterator<Item = Leaf>,

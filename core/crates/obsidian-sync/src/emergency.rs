@@ -5,7 +5,9 @@ use percent_encoding::utf8_percent_encode;
 
 use crate::client::{Operation, vault_path};
 use crate::pairing_session::QUERY_VALUE;
-use crate::{Client, ClientRequest, RequestStamp, SyncError};
+use crate::{
+    Client, ClientRequest, Hash, RequestStamp, ServerReceipt, SnapshotPageResponse, SyncError,
+};
 
 pub fn create_grant(
     client: &Client,
@@ -126,4 +128,23 @@ pub fn read_snapshot(
         stamp,
         Vec::new(),
     )
+}
+
+pub fn verify_snapshot_page(
+    client: &Client,
+    request: &ClientRequest,
+    vault: VaultId,
+    bytes: &[u8],
+) -> Result<(SnapshotPageResponse, (u64, Hash)), SyncError> {
+    let response = SnapshotPageResponse::from_cbor(bytes)?;
+    let receipt = ServerReceipt::from_cbor(&response.receipt)?;
+    client.verify_receipt(request, &receipt)?;
+    let [head] = receipt.vaults.as_slice() else {
+        return Err(SyncError::Tampered);
+    };
+    if head.vault != vault || (response.next_page.is_some() && response.records.is_empty()) {
+        return Err(SyncError::Tampered);
+    }
+    let head = (head.seq, head.hash);
+    Ok((response, head))
 }

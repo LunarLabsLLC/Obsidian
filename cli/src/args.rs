@@ -834,6 +834,32 @@ pub enum EmergencyCommand {
         #[arg(help = "Emergency grant ID in lowercase hex")]
         grant: String,
     },
+    #[command(
+        about = "Accept an emergency grant as its contact by pinning the owner's verified identity"
+    )]
+    Accept {
+        #[arg(help = "Emergency grant ID in lowercase hex")]
+        grant: String,
+        #[arg(
+            long,
+            value_name = "FILE",
+            help = "Signed public identity file of the owner, from their `obsidian service-account identity --out`"
+        )]
+        owner_identity: PathBuf,
+        #[arg(
+            long,
+            value_name = "HEX",
+            help = "64-character lowercase hex fingerprint of the owner, compared with them in person or by call"
+        )]
+        owner_fingerprint: String,
+    },
+    #[command(
+        about = "Open a released emergency grant and list the granted vaults and item titles"
+    )]
+    Release {
+        #[arg(help = "Emergency grant ID in lowercase hex")]
+        grant: String,
+    },
 }
 
 impl Command {
@@ -850,6 +876,10 @@ impl Command {
             })
             | Command::Emergency(EmergencyCommand::Create {
                 contact_identity: out,
+                ..
+            })
+            | Command::Emergency(EmergencyCommand::Accept {
+                owner_identity: out,
                 ..
             }) => *out = directory.join(&*out),
             Command::ServiceAccount(ServiceAccountCommand::Inspect {

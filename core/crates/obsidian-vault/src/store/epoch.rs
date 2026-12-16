@@ -808,6 +808,7 @@ impl VaultStore {
             )?,
             (None, None) => {}
         }
+        self.carry_emergency_keys(connection, &next)?;
         db::delete_slot(connection, ROTATION_BLOBS_SLOT)?;
         db::delete_slot(connection, PENDING_ROTATION_SLOT)?;
         db::delete_slot(connection, CARRIED_EPOCH_SLOT)?;
@@ -1010,6 +1011,7 @@ impl VaultStore {
             )?,
             _ => db::delete_slot(connection, RECOVERY_PENDING_SLOT)?,
         }
+        self.carry_emergency_keys(connection, &user_key)?;
         db::delete_slot(connection, ROTATION_BLOBS_SLOT)?;
         let mut old = match db::slot(connection, CARRIED_EPOCH_SLOT)? {
             Some(bytes) => decode_carried(&bytes)?.old,

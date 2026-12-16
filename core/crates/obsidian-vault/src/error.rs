@@ -77,6 +77,10 @@ pub enum VaultError {
     Tampered,
     #[error("other users can write the vault store file or its folder")]
     InsecurePermissions,
+    #[error(
+        "the emergency grant was sealed to keys that have rotated since; ask the owner to create it again"
+    )]
+    StaleGrant,
     #[error(transparent)]
     Passkey(#[from] PasskeyError),
     #[error(transparent)]
