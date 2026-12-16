@@ -154,9 +154,11 @@ fun ObsidianApp(
 ) = NoPersonalisedLearning {
     val onFolds = state.route == Route.WELCOME || state.route == Route.UNLOCK
     val wide = wideWindow()
-    LightStatusBar(!(onFolds && !wide) && !LocalDarkTheme.current)
+    val keyboard = WindowInsets.ime.getBottom(LocalDensity.current) > 0
+    val folds = onFolds && !(wide && keyboard)
+    LightStatusBar(!folds && !LocalDarkTheme.current)
     Box(modifier.fillMaxSize().background(colors.bgSurface)) {
-        if (onFolds) FoldsLayer(wide)
+        if (folds) FoldsLayer(wide)
         BoxWithConstraints(
             Modifier
                 .fillMaxSize()
@@ -178,15 +180,18 @@ private fun LightStatusBar(light: Boolean) {
 
 @Composable
 private fun FoldsLayer(wide: Boolean) = BoxWithConstraints(Modifier.fillMaxSize()) {
+    Folds(
+        Modifier
+            .wrapContentSize(Alignment.TopStart, unbounded = true)
+            .size(maxWidth * PHONE_FOLDS_WIDTH, maxHeight * PHONE_FOLDS_HEIGHT),
+    )
     if (wide) {
-        val stack = Modifier.fillMaxWidth(WIDE_FOLDS_WIDTH).fillMaxHeight(WIDE_FOLDS_HEIGHT)
-        Folds(stack.align(Alignment.TopStart))
-        Folds(stack.align(Alignment.BottomEnd).rotate(180f))
-    } else {
         Folds(
             Modifier
-                .wrapContentSize(Alignment.TopStart, unbounded = true)
-                .size(maxWidth * PHONE_FOLDS_WIDTH, maxHeight * PHONE_FOLDS_HEIGHT),
+                .fillMaxWidth(WIDE_FOLDS_WIDTH)
+                .fillMaxHeight(WIDE_FOLDS_HEIGHT)
+                .align(Alignment.BottomEnd)
+                .rotate(180f),
         )
     }
 }

@@ -44,7 +44,7 @@ fun CreateVaultScreen(
     Column(verticalArrangement = Arrangement.spacedBy(Space.tiny)) {
         Heading("Create your vault")
         Label(
-            value = "This vault stays on this device. Nothing is sent to a server.",
+            value = "This vault is encrypted and stored only on this device.",
             style = text.body,
             color = colors.textSecondary,
         )

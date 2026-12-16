@@ -21,6 +21,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.style.LineBreak
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -93,7 +94,12 @@ fun Stage(
                 Wordmark(wordmark)
                 if (!keyboard) {
                     Spacer(Modifier.height(Space.medium))
-                    Label(line, style = text.bodyLarge, color = colors.textSecondary, align = TextAlign.Center)
+                    Label(
+                        line,
+                        style = text.bodyLarge.copy(lineBreak = LineBreak.Heading),
+                        color = colors.textSecondary,
+                        align = TextAlign.Center,
+                    )
                 }
             }
             Column(
@@ -119,7 +125,7 @@ fun WelcomeScreen(onCreate: () -> Unit) {
         Label(
             value = "Your vault is encrypted on this device.",
             modifier = Modifier.fillMaxWidth(),
-            style = text.support,
+            style = text.support.copy(lineBreak = LineBreak.Heading),
             color = colors.textSecondary,
             align = TextAlign.Center,
         )
