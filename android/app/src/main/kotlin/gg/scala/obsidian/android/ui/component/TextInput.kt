@@ -28,6 +28,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
@@ -42,7 +43,9 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import gg.scala.obsidian.android.ui.theme.Radius
 import gg.scala.obsidian.android.ui.theme.Sizes
 import gg.scala.obsidian.android.ui.theme.Space
@@ -52,6 +55,20 @@ import gg.scala.obsidian.android.ui.theme.text
 private val ENTER = setOf(Key.Enter, Key.NumPadEnter)
 private val FOCUS_WIDTH = 3.dp
 private val FOCUS_GAP = 2.dp
+
+fun Modifier.focusRing(shown: Boolean, color: Color, corner: Dp): Modifier = drawBehind {
+    if (shown) {
+        val width = FOCUS_WIDTH.toPx()
+        val out = FOCUS_GAP.toPx() + width / 2
+        drawRoundRect(
+            color = color,
+            topLeft = Offset(-out, -out),
+            size = Size(size.width + out * 2, size.height + out * 2),
+            cornerRadius = CornerRadius(corner.toPx() + out),
+            style = Stroke(width),
+        )
+    }
+}
 
 @Composable
 fun TextInput(
@@ -74,7 +91,7 @@ fun TextInput(
     leading: @Composable (() -> Unit)? = null,
     trailing: @Composable (() -> Unit)? = null,
 ) {
-    val style: TextStyle = if (secret) text.secret else text.bodyLarge
+    val style: TextStyle = if (secret) text.secret.copy(fontSize = 16.sp, lineHeight = 24.sp) else text.bodyLarge
     val message = error
     var focused by remember { mutableStateOf(false) }
     val ring = colors.borderFocus
@@ -83,19 +100,7 @@ fun TextInput(
         modifier = modifier
             .fillMaxWidth()
             .heightIn(min = Sizes.field)
-            .drawBehind {
-                if (focused) {
-                    val width = FOCUS_WIDTH.toPx()
-                    val out = FOCUS_GAP.toPx() + width / 2
-                    drawRoundRect(
-                        color = ring,
-                        topLeft = Offset(-out, -out),
-                        size = Size(size.width + out * 2, size.height + out * 2),
-                        cornerRadius = CornerRadius(Radius.field.toPx() + out),
-                        style = Stroke(width),
-                    )
-                }
-            }
+            .focusRing(focused, ring, Radius.field)
             .clip(shape)
             .background(colors.bgSurface)
             .border(
