@@ -230,6 +230,7 @@ class RecoveryKeyUnlockTest {
         )
         model.start()
         advanceUntilIdle()
+        model.startCreate()
         return model
     }
 

@@ -34,6 +34,20 @@ import gg.scala.obsidian.android.ui.theme.colors
 import gg.scala.obsidian.android.ui.theme.text
 
 @Composable
+fun BackButton(value: String, onBack: () -> Unit, modifier: Modifier = Modifier) = Row(
+    modifier = modifier
+        .heightIn(min = Sizes.touchTarget)
+        .clip(RoundedCornerShape(Radius.medium))
+        .clickable(onClickLabel = value, role = Role.Button) { onBack() }
+        .padding(start = Space.tiny, end = Space.snug),
+    horizontalArrangement = Arrangement.spacedBy(Space.hair),
+    verticalAlignment = Alignment.CenterVertically,
+) {
+    Glyph(R.drawable.ic_chevron_left, null, size = Sizes.icon, tint = colors.textLink)
+    Label(value, style = text.quietAction, color = colors.textLink, maxLines = 1)
+}
+
+@Composable
 fun TopBar(
     title: String = "",
     modifier: Modifier = Modifier,
@@ -47,20 +61,7 @@ fun TopBar(
         horizontalArrangement = Arrangement.spacedBy(Space.tiny),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        if (back != null && onBack != null) {
-            Row(
-                modifier = Modifier
-                    .heightIn(min = Sizes.touchTarget)
-                    .clip(RoundedCornerShape(Radius.medium))
-                    .clickable(onClickLabel = back, role = Role.Button) { onBack() }
-                    .padding(start = Space.tiny, end = Space.snug),
-                horizontalArrangement = Arrangement.spacedBy(Space.hair),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Glyph(R.drawable.ic_chevron_left, null, size = Sizes.iconLarge)
-                Label(back, style = text.bodyLarge, maxLines = 1)
-            }
-        }
+        if (back != null && onBack != null) BackButton(back, onBack)
         if (title.isEmpty() || titleBelowActions) {
             Spacer(modifier = Modifier.weight(1f))
         } else {

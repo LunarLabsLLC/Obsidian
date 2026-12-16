@@ -1,5 +1,17 @@
 package gg.scala.obsidian.android.ui
 
+import android.app.Activity
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.wrapContentSize
+import androidx.compose.runtime.SideEffect
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.platform.LocalView
+import androidx.core.view.WindowCompat
+import gg.scala.obsidian.android.ui.brand.Folds
+import gg.scala.obsidian.android.ui.screen.WelcomeScreen
+import gg.scala.obsidian.android.ui.screen.wideWindow
+import gg.scala.obsidian.android.ui.theme.LocalDarkTheme
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
@@ -70,6 +82,11 @@ import java.time.ZoneId
 
 private const val NOTICE_MILLIS = 4_000L
 
+private const val PHONE_FOLDS_WIDTH = 1.48f
+private const val PHONE_FOLDS_HEIGHT = 0.32f
+private const val WIDE_FOLDS_WIDTH = 0.52f
+private const val WIDE_FOLDS_HEIGHT = 0.6f
+
 /**
  * @author Luna
  * @date 2026-12-11
@@ -122,6 +139,8 @@ class VaultActions(
     val toggleGeneratedReveal: () -> Unit = {},
     val copyGenerated: () -> Unit = {},
     val useGenerated: () -> Unit = {},
+    val startCreate: () -> Unit = {},
+    val backToWelcome: () -> Unit = {},
 )
 
 @Composable
@@ -131,9 +150,44 @@ fun ObsidianApp(
     now: Instant,
     zone: ZoneId,
     modifier: Modifier = Modifier,
+    insets: WindowInsets? = null,
 ) = NoPersonalisedLearning {
-    BoxWithConstraints(modifier.fillMaxSize()) {
-        VaultContent(state, actions, now, zone, compact = maxWidth < Sizes.twoPaneFrom)
+    val onFolds = state.route == Route.WELCOME || state.route == Route.UNLOCK
+    val wide = wideWindow()
+    LightStatusBar(!(onFolds && !wide) && !LocalDarkTheme.current)
+    Box(modifier.fillMaxSize().background(colors.bgSurface)) {
+        if (onFolds) FoldsLayer(wide)
+        BoxWithConstraints(
+            Modifier
+                .fillMaxSize()
+                .then(if (insets == null) Modifier else Modifier.windowInsetsPadding(insets)),
+        ) {
+            VaultContent(state, actions, now, zone, compact = maxWidth < Sizes.twoPaneFrom)
+        }
+    }
+}
+
+@Composable
+private fun LightStatusBar(light: Boolean) {
+    val view = LocalView.current
+    SideEffect {
+        val window = (view.context as? Activity)?.window ?: return@SideEffect
+        WindowCompat.getInsetsController(window, view).isAppearanceLightStatusBars = light
+    }
+}
+
+@Composable
+private fun FoldsLayer(wide: Boolean) = BoxWithConstraints(Modifier.fillMaxSize()) {
+    if (wide) {
+        val stack = Modifier.fillMaxWidth(WIDE_FOLDS_WIDTH).fillMaxHeight(WIDE_FOLDS_HEIGHT)
+        Folds(stack.align(Alignment.TopStart))
+        Folds(stack.align(Alignment.BottomEnd).rotate(180f))
+    } else {
+        Folds(
+            Modifier
+                .wrapContentSize(Alignment.TopStart, unbounded = true)
+                .size(maxWidth * PHONE_FOLDS_WIDTH, maxHeight * PHONE_FOLDS_HEIGHT),
+        )
     }
 }
 
@@ -153,12 +207,17 @@ private fun VaultContent(
     val imeVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
     val focus = LocalFocusManager.current
     val alert = state.error.takeIf { state.errorField == null && !inline(state.route) }
-    Column(modifier = Modifier.fillMaxSize().background(colors.bgSurface)) {
+    Column(modifier = Modifier.fillMaxSize()) {
         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
             when (state.route) {
                 Route.LOADING -> Unit
+                Route.WELCOME -> {
+                    SecureScreen()
+                    Pane(Sizes.formPane) { WelcomeScreen(onCreate = actions.startCreate) }
+                }
                 Route.CREATE -> {
                     SecureScreen()
+                    BackHandler(onBack = actions.backToWelcome)
                     Pane(Sizes.formPane) {
                         CreateVaultScreen(
                             state = state,
@@ -167,6 +226,7 @@ private fun VaultContent(
                             onToggleReveal = actions.toggleReveal,
                             onDeviceUnlock = actions.deviceUnlock,
                             onCreate = actions.createVault,
+                            onBack = actions.backToWelcome,
                         )
                     }
                 }
@@ -326,6 +386,7 @@ private fun UnlockSteps(state: VaultUiState, actions: VaultActions) {
                 onUseRecoveryKey = actions.useRecoveryKey,
                 onDismissDeviceUnlockOff = actions.dismissDeviceUnlockOff,
                 passwordFocus = password,
+                passwordFirst = returning,
             )
         }
         LaunchedEffect(Unit) { if (returning) password.requestFocus() }

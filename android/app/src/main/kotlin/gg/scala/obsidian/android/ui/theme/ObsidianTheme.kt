@@ -63,7 +63,10 @@ object Sizes {
     val iconLarge: Dp = 24.dp
     val tile: Dp = 40.dp
     val tileLarge: Dp = 56.dp
+    val wideFrom: Dp = 600.dp
     val twoPaneFrom: Dp = 800.dp
+    val stagePadlock: Dp = 120.dp
+    val wordmark: Dp = 184.dp
     val listPane: Dp = 380.dp
     val formPane: Dp = 360.dp
     val keyPane: Dp = 440.dp

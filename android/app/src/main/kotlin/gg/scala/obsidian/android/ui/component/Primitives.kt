@@ -370,6 +370,7 @@ fun FormField(
     urgent: Boolean = false,
     count: (@Composable () -> Unit)? = null,
     labelAction: (@Composable () -> Unit)? = null,
+    showLabel: Boolean = true,
     field: @Composable (String) -> Unit,
 ) = Column(
     modifier = modifier.fillMaxWidth(),
@@ -377,7 +378,7 @@ fun FormField(
 ) {
     val shown = remember { BringIntoViewRequester() }
     LaunchedEffect(error) { if (error != null) shown.bringIntoView() }
-    FlowRow(
+    if (showLabel) FlowRow(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(Space.small, Alignment.Start),
         verticalArrangement = Arrangement.spacedBy(Space.tiny),

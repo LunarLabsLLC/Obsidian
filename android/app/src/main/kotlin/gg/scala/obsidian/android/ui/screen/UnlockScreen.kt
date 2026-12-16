@@ -1,32 +1,30 @@
 package gg.scala.obsidian.android.ui.screen
 
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
-import androidx.compose.ui.Alignment
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.semantics.paneTitle
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.unit.dp
 import gg.scala.obsidian.android.R
 import gg.scala.obsidian.android.VaultUiState
-import gg.scala.obsidian.android.ui.brand.Padlock
 import gg.scala.obsidian.android.ui.component.FormField
-import gg.scala.obsidian.android.ui.component.Heading
-import gg.scala.obsidian.android.ui.component.Label
 import gg.scala.obsidian.android.ui.component.PrimaryButton
 import gg.scala.obsidian.android.ui.component.QuietButton
 import gg.scala.obsidian.android.ui.component.RevealToggle
-import gg.scala.obsidian.android.ui.component.SecondaryButton
 import gg.scala.obsidian.android.ui.component.TextInput
+import gg.scala.obsidian.android.ui.theme.Sizes
 import gg.scala.obsidian.android.ui.theme.Space
-import gg.scala.obsidian.android.ui.theme.colors
-import gg.scala.obsidian.android.ui.theme.text
+
+private val UNLOCK_WIDE_PADLOCK = 112.dp
 
 @Composable
 fun UnlockScreen(
@@ -38,61 +36,82 @@ fun UnlockScreen(
     onUseRecoveryKey: () -> Unit,
     onDismissDeviceUnlockOff: () -> Unit,
     passwordFocus: FocusRequester = remember { FocusRequester() },
-) = Column(
-    modifier = Modifier
-        .fillMaxSize()
-        .verticalScroll(rememberScrollState())
-        .padding(horizontal = Space.large, vertical = Space.large),
-    verticalArrangement = Arrangement.spacedBy(Space.roomy, Alignment.CenterVertically),
+    passwordFirst: Boolean = false,
 ) {
-    Padlock(Space.huge)
-    Column(verticalArrangement = Arrangement.spacedBy(Space.tiny)) {
-        Heading("Unlock Obsidian")
-        Label(
-            value = "This vault is on this device only.",
-            style = text.body,
-            color = colors.textSecondary,
-        )
+    var usePassword by rememberSaveable { mutableStateOf(passwordFirst) }
+    LaunchedEffect(state.error) { if (state.error != null) usePassword = true }
+    val deviceFirst = state.biometricOffered && !usePassword
+    val deviceLabel = deviceUnlockLabel(state.biometricStrong)
+    val deviceUnlock: () -> Unit = {
+        usePassword = true
+        onBiometricUnlock()
     }
-    state.deviceUnlockOff?.let { DeviceUnlockOff(it, onDismissDeviceUnlockOff) }
-    FormField(label = "Master password", error = state.error) { label ->
-        TextInput(
-            value = state.password,
-            onValue = onPassword,
-            label = label,
-            secret = true,
-            revealed = state.revealPassword,
-            error = state.error,
-            imeAction = ImeAction.Go,
-            onSubmit = onUnlock,
-            focus = passwordFocus,
-            trailing = {
-                RevealToggle(
-                    revealed = state.revealPassword,
-                    noun = "master password",
-                    onToggle = onToggleReveal,
-                    revealIcon = R.drawable.ic_action_reveal,
-                    concealIcon = R.drawable.ic_action_conceal,
-                )
-            },
-        )
+    val unlock: () -> Unit = {
+        if (state.password.isEmpty()) passwordFocus.requestFocus() else onUnlock()
     }
-    Column(verticalArrangement = Arrangement.spacedBy(Space.small)) {
-        PrimaryButton(
-            value = if (state.busy) "Unlocking" else "Unlock",
-            onClick = onUnlock,
-            modifier = Modifier.fillMaxWidth(),
-            enabled = !state.busy && state.password.isNotEmpty(),
-            busy = state.busy,
-        )
-        if (state.biometricOffered) {
-            SecondaryButton(
-                value = deviceUnlockLabel(state.biometricStrong),
-                onClick = onBiometricUnlock,
+    Stage(
+        line = "This vault is on this device only.",
+        padlock = Sizes.stagePadlock,
+        widePadlock = UNLOCK_WIDE_PADLOCK,
+        wordmark = Sizes.wordmark,
+        modifier = Modifier.semantics { paneTitle = "Unlock Obsidian" },
+        actionGap = Space.medium,
+    ) {
+        state.deviceUnlockOff?.let { DeviceUnlockOff(it, onDismissDeviceUnlockOff) }
+        if (deviceFirst) {
+            PrimaryButton(
+                value = deviceLabel,
+                onClick = deviceUnlock,
                 modifier = Modifier.fillMaxWidth(),
+                enabled = !state.busy,
+                busy = state.busy,
                 icon = R.drawable.ic_state_biometric,
+            )
+            QuietButton(
+                value = "Use master password",
+                onClick = { usePassword = true },
+                modifier = Modifier.fillMaxWidth(),
                 enabled = !state.busy,
             )
+        } else {
+            FormField(label = "Master password", error = state.error, showLabel = false) { label ->
+                TextInput(
+                    value = state.password,
+                    onValue = onPassword,
+                    label = label,
+                    placeholder = label,
+                    secret = true,
+                    revealed = state.revealPassword,
+                    error = state.error,
+                    imeAction = ImeAction.Go,
+                    onSubmit = unlock,
+                    focus = passwordFocus,
+                    trailing = {
+                        RevealToggle(
+                            revealed = state.revealPassword,
+                            noun = "master password",
+                            onToggle = onToggleReveal,
+                            revealIcon = R.drawable.ic_action_reveal,
+                            concealIcon = R.drawable.ic_action_conceal,
+                        )
+                    },
+                )
+            }
+            PrimaryButton(
+                value = if (state.busy) "Unlocking" else "Unlock",
+                onClick = unlock,
+                modifier = Modifier.fillMaxWidth(),
+                enabled = !state.busy,
+                busy = state.busy,
+            )
+            if (state.biometricOffered) {
+                QuietButton(
+                    value = deviceLabel,
+                    onClick = deviceUnlock,
+                    modifier = Modifier.fillMaxWidth(),
+                    enabled = !state.busy,
+                )
+            }
         }
         if (state.recoveryOffered) {
             QuietButton(

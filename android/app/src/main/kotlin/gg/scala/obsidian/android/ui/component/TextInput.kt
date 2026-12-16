@@ -115,7 +115,7 @@ fun TextInput(
             contentAlignment = if (minLines > 1) Alignment.TopStart else Alignment.CenterStart,
         ) {
             if (value.isEmpty() && placeholder != null) {
-                Label(placeholder, style = style, color = colors.textTertiary, maxLines = minLines)
+                Label(placeholder, style = text.bodyLarge, color = colors.textTertiary, maxLines = minLines)
             }
             BasicTextField(
                 value = value,

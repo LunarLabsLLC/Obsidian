@@ -37,6 +37,10 @@ fun SemanticsNodeInteractionsProvider.checkSavedRecoveryKey(recoveryKey: String)
     onNodeWithText("Confirm").performScrollTo().performClick()
 }
 
+fun SemanticsNodeInteractionsProvider.unlockShown(): Boolean = onAllNodes(
+    SemanticsMatcher.expectValue(SemanticsProperties.PaneTitle, "Unlock Obsidian"),
+).fetchSemanticsNodes().isNotEmpty()
+
 fun obsidianActivityIntent(): Intent = Intent.makeMainActivity(
     ComponentName(InstrumentationRegistry.getInstrumentation().targetContext, ObsidianActivity::class.java),
 )

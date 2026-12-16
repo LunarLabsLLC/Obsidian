@@ -21,6 +21,7 @@ enum class Field {
 
 enum class Route {
     LOADING,
+    WELCOME,
     CREATE,
     RECOVERY_KEY,
     UNLOCK,

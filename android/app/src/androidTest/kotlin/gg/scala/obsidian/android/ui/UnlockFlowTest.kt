@@ -92,7 +92,7 @@ class UnlockFlowTest {
         compose.onNodeWithText("Items").performClick()
         await("Search")
         compose.onNodeWithContentDescription("Lock").performClick()
-        await("Unlock Obsidian")
+        compose.waitUntil(WAIT) { compose.unlockShown() }
         compose.onNodeWithText("Unlock with screen lock").performClick()
         screenLock.answerPrompt()
         await("Search")
@@ -108,7 +108,7 @@ class UnlockFlowTest {
         compose.onNodeWithText("Items").performClick()
         await("Search")
         compose.onNodeWithContentDescription("Lock").performClick()
-        await("Unlock Obsidian")
+        compose.waitUntil(WAIT) { compose.unlockShown() }
         compose.onNodeWithText("Unlock with screen lock").assertDoesNotExist()
     }
 
@@ -120,12 +120,12 @@ class UnlockFlowTest {
         compose.onNodeWithText("Items").performClick()
         await("Search")
         compose.onNodeWithContentDescription("Lock").performClick()
-        await("Unlock Obsidian")
+        compose.waitUntil(WAIT) { compose.unlockShown() }
 
         compose.onNodeWithText("Use Recovery Key").performScrollTo().performClick()
         await("Unlock with your Recovery Key")
         compose.onNodeWithText("Use master password").performScrollTo().performClick()
-        await("Unlock Obsidian")
+        compose.waitUntil(WAIT) { compose.unlockShown() }
         compose.onNode(hasSetTextAction()).assertIsFocused()
         compose.onNodeWithText("Use Recovery Key").performScrollTo().performClick()
         await("Unlock with your Recovery Key")
@@ -140,8 +140,9 @@ class UnlockFlowTest {
         await("Master password changed")
 
         compose.onNodeWithContentDescription("Lock").performClick()
-        await("Unlock Obsidian")
+        compose.waitUntil(WAIT) { compose.unlockShown() }
         compose.onNodeWithText("Unlock with screen lock").assertExists()
+        compose.onNodeWithText("Use master password").performClick()
         compose.onNode(hasSetTextAction()).performTextInput(NEW_PASSWORD)
         compose.onNodeWithText("Unlock").performClick()
         await("Search")
@@ -159,7 +160,7 @@ class UnlockFlowTest {
         compose.onNodeWithText(lost).assertDoesNotExist()
         screenLock.remove()
         compose.onNodeWithContentDescription("Lock").performClick()
-        await("Unlock Obsidian")
+        compose.waitUntil(WAIT) { compose.unlockShown() }
         compose.onNodeWithText(lost).assertExists()
         compose.onNodeWithText("Unlock with screen lock").assertDoesNotExist()
 
@@ -169,7 +170,7 @@ class UnlockFlowTest {
         await("Search")
         compose.onNodeWithText(lost).assertIsDisplayed()
         compose.onNodeWithContentDescription("Lock").performClick()
-        await("Unlock Obsidian")
+        compose.waitUntil(WAIT) { compose.unlockShown() }
         compose.onNodeWithText(lost).assertExists()
         compose.onNodeWithContentDescription("Dismiss").performScrollTo().performClick()
         compose.onNodeWithText(lost).assertDoesNotExist()
@@ -185,12 +186,14 @@ class UnlockFlowTest {
         screenLock.awaitPrompt()
         scenario.moveToState(Lifecycle.State.CREATED)
         scenario.moveToState(Lifecycle.State.RESUMED)
-        await("Unlock Obsidian")
+        compose.waitUntil(WAIT) { compose.unlockShown() }
         compose.onNodeWithText("Unlock with screen lock").assertDoesNotExist()
     }
 
     private fun fromTheTurnOnStep(step: (ActivityScenario<ObsidianActivity>) -> Unit) =
         ActivityScenario.launch<ObsidianActivity>(obsidianActivityIntent()).use { scenario ->
+            await("Create a vault")
+            compose.onNodeWithText("Create a vault").performClick()
             await("Create your vault")
             compose.onNode(isToggleable()).assertIsOff()
             compose.onAllNodes(hasSetTextAction())[0].performTextInput(PASSWORD)
