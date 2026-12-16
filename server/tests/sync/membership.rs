@@ -15,15 +15,15 @@ fn both(check: impl Fn(&Harness)) {
     }
 }
 
-struct Member {
-    account: AccountId,
-    dev: Device,
-    keys: IdentityKeys,
-    id: VerifiedIdentity,
+pub(super) struct Member {
+    pub(super) account: AccountId,
+    pub(super) dev: Device,
+    pub(super) keys: IdentityKeys,
+    pub(super) id: VerifiedIdentity,
 }
 
 impl Member {
-    fn new(h: &Harness, session: &mut Session<Wire<'_>>) -> Self {
+    pub(super) fn new(h: &Harness, session: &mut Session<Wire<'_>>) -> Self {
         Self::enrolled(h, session, false)
     }
 
@@ -44,12 +44,12 @@ impl Member {
         }
     }
 
-    fn signer(&self) -> (&IdentityKeys, &VerifiedIdentity) {
+    pub(super) fn signer(&self) -> (&IdentityKeys, &VerifiedIdentity) {
         (&self.keys, &self.id)
     }
 }
 
-fn append(
+pub(super) fn append(
     session: &mut Session<Wire<'_>>,
     member: &Member,
     vault: VaultId,

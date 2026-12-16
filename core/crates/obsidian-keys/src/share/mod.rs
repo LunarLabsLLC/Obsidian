@@ -175,6 +175,10 @@ impl ShareGrant {
         self.recipient
     }
 
+    pub fn recipient_fingerprint(&self) -> Fingerprint {
+        self.recipient_fp
+    }
+
     pub(crate) fn aad(&self) -> Vec<u8> {
         encode(&GrantAad {
             v: FORMAT_VERSION,
