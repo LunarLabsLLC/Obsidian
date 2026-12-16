@@ -23,10 +23,19 @@ import javax.crypto.spec.GCMParameterSpec
  * @author Luna
  * @date 2026-12-11
  */
-class VaultKey(private val alias: String) : WrappingKey {
+class VaultKey(
+    private val alias: String,
+    private val authorize: (Cipher) -> Boolean = { false },
+) : WrappingKey {
     private val keyStore = KeyStore.getInstance(PROVIDER).apply { load(null) }
 
     fun exists(): Boolean = keyStore.containsAlias(alias)
+
+    fun outdated(): Boolean = try {
+        translate { exists() && !operationBound(stored()) }
+    } catch (_: DeviceKeyException) {
+        false
+    }
 
     fun usable(): Boolean = try {
         translate { Cipher.getInstance(TRANSFORMATION).init(Cipher.ENCRYPT_MODE, secret()) }
@@ -45,21 +54,21 @@ class VaultKey(private val alias: String) : WrappingKey {
         Unit
     }
 
-    override fun wrap(aad: ByteArray, key: ByteArray): ByteArray = translate {
-        val cipher = Cipher.getInstance(TRANSFORMATION)
-        cipher.init(Cipher.ENCRYPT_MODE, secret())
-        cipher.updateAAD(aad)
-        try {
+    override fun wrap(aad: ByteArray, key: ByteArray): ByteArray = try {
+        translate {
+            val cipher = authorized { init(Cipher.ENCRYPT_MODE, it) }
+            cipher.updateAAD(aad)
             cipher.iv + cipher.doFinal(key)
-        } finally {
-            key.fill(0)
         }
+    } finally {
+        key.fill(0)
     }
 
     override fun unwrap(aad: ByteArray, wrapped: ByteArray): ByteArray = translate {
         if (wrapped.size <= IV_LEN) throw DeviceKeyException.Invalidated()
-        val cipher = Cipher.getInstance(TRANSFORMATION)
-        cipher.init(Cipher.DECRYPT_MODE, secret(), GCMParameterSpec(TAG_BITS, wrapped, 0, IV_LEN))
+        val cipher = authorized {
+            init(Cipher.DECRYPT_MODE, it, GCMParameterSpec(TAG_BITS, wrapped, 0, IV_LEN))
+        }
         cipher.updateAAD(aad)
         cipher.doFinal(wrapped, IV_LEN, wrapped.size - IV_LEN)
     }
@@ -72,13 +81,23 @@ class VaultKey(private val alias: String) : WrappingKey {
         }
     }
 
-    private fun info(): KeyInfo {
-        val secret = secret()
-        return SecretKeyFactory.getInstance(secret.algorithm, PROVIDER)
+    private fun authorized(init: Cipher.(SecretKey) -> Unit): Cipher =
+        Cipher.getInstance(TRANSFORMATION).apply {
+            init(secret())
+            if (!authorize(this)) throw DeviceKeyException.Cancelled()
+        }
+
+    private fun info(secret: SecretKey = stored()): KeyInfo =
+        SecretKeyFactory.getInstance(secret.algorithm, PROVIDER)
             .getKeySpec(secret, KeyInfo::class.java) as KeyInfo
-    }
+
+    private fun operationBound(secret: SecretKey): Boolean =
+        info(secret).userAuthenticationValidityDurationSeconds <= 0
 
     private fun secret(): SecretKey =
+        stored().takeIf(::operationBound) ?: throw DeviceKeyException.Invalidated()
+
+    private fun stored(): SecretKey =
         keyStore.getKey(alias, null) as? SecretKey ?: throw DeviceKeyException.Invalidated()
 
     private fun generate(): SecretKey = try {
@@ -98,10 +117,11 @@ class VaultKey(private val alias: String) : WrappingKey {
             .setIsStrongBoxBacked(strongBox)
             .setUserAuthenticationRequired(true)
             .setUserAuthenticationParameters(
-                AUTHENTICATION_VALID_SECONDS,
+                0,
                 KeyProperties.AUTH_BIOMETRIC_STRONG or KeyProperties.AUTH_DEVICE_CREDENTIAL,
             )
             .setInvalidatedByBiometricEnrollment(true)
+            .setUnlockedDeviceRequired(true)
             .build()
         return KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, PROVIDER).run {
             init(spec)
@@ -124,7 +144,6 @@ class VaultKey(private val alias: String) : WrappingKey {
     }
 
     companion object {
-        const val AUTHENTICATION_VALID_SECONDS = 30
         private const val PROVIDER = "AndroidKeyStore"
         private const val TRANSFORMATION = "AES/GCM/NoPadding"
         private const val KEY_BITS = 256

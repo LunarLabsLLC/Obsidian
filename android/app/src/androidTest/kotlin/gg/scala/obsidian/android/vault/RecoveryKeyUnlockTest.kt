@@ -1,7 +1,11 @@
 package gg.scala.obsidian.android.vault
 
+import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import gg.scala.obsidian.android.KeyPrompt
+import gg.scala.obsidian.android.ObsidianActivity
+import gg.scala.obsidian.android.ui.obsidianActivityIntent
 import gg.scala.obsidian.ffi.ObsidianException
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -13,6 +17,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import java.io.File
+import java.util.concurrent.atomic.AtomicInteger
 
 @RunWith(AndroidJUnit4::class)
 class RecoveryKeyUnlockTest {
@@ -23,9 +28,12 @@ class RecoveryKeyUnlockTest {
         File(InstrumentationRegistry.getInstrumentation().targetContext.filesDir, "recovery-unlock")
     private lateinit var session: VaultSession
     private lateinit var recoveryKey: String
+    private lateinit var host: ActivityScenario<ObsidianActivity>
+    private val prompts = AtomicInteger()
 
     @Before
     fun freshVault() {
+        host = ActivityScenario.launch(obsidianActivityIntent())
         directory.deleteRecursively()
         directory.mkdirs()
         session = vault("vault.sqlite")
@@ -37,6 +45,7 @@ class RecoveryKeyUnlockTest {
         session.forgetDeviceKey()
         session.close()
         directory.deleteRecursively()
+        host.close()
     }
 
     @Test
@@ -81,12 +90,12 @@ class RecoveryKeyUnlockTest {
         enrol()
         session.lock()
         session.unlockWithRecoveryKey(recoveryKey.toByteArray())
-        screenLock.authenticate()
-        session.setMasterPassword(recoveryKey.toByteArray(), NEW.toByteArray())
+        val asked = prompts.get()
+        screenLock.confirm { session.setMasterPassword(recoveryKey.toByteArray(), NEW.toByteArray()) }
+        assertEquals(NEW_PASSWORD_PROMPTS, prompts.get() - asked)
         assertTrue(session.deviceKeyEnrolled())
         session.lock()
-        screenLock.authenticate()
-        session.unlockWithDeviceKey()
+        screenLock.confirm { session.unlockWithDeviceKey() }
         assertFalse(session.isLocked())
         assertOnlyTheNewPasswordAndTheKeyOpenIt()
     }
@@ -128,17 +137,18 @@ class RecoveryKeyUnlockTest {
         assertTrue(session.items(null).isEmpty())
     }
 
-    private fun enrol() {
-        screenLock.authenticate()
-        session.enrolDeviceKey(OLD.toByteArray())
-    }
+    private fun enrol() = screenLock.confirm { session.enrolDeviceKey(OLD.toByteArray()) }
 
     private fun vault(name: String) =
-        VaultSession(File(directory, name).path, ALIAS, accepts = { true })
+        VaultSession(File(directory, name).path, ALIAS, accepts = { true }) { cipher ->
+            prompts.incrementAndGet()
+            KeyPrompt(cipher)
+        }
 
     private companion object {
         const val ALIAS = "gg.scala.obsidian.test.recovery"
         const val OLD = "correct horse battery staple"
         const val NEW = "another long master password"
+        const val NEW_PASSWORD_PROMPTS = 3
     }
 }
