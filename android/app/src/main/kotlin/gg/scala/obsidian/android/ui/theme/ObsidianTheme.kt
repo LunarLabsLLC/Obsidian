@@ -165,6 +165,7 @@ private val typography = ObsidianTypography(
 
 val LocalObsidianColors = staticCompositionLocalOf { obsidianDark }
 val LocalObsidianTypography = staticCompositionLocalOf { typography }
+val LocalDarkTheme = staticCompositionLocalOf { false }
 
 val colors: ObsidianColors
     @Composable get() = LocalObsidianColors.current
@@ -177,6 +178,7 @@ fun ObsidianTheme(dark: Boolean = isSystemInDarkTheme(), content: @Composable ()
     CompositionLocalProvider(
         LocalObsidianColors provides if (dark) obsidianDark else obsidianLight,
         LocalObsidianTypography provides typography,
+        LocalDarkTheme provides dark,
         content = content,
     )
 }

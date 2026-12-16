@@ -18,8 +18,8 @@ import androidx.compose.ui.text.input.ImeAction
 import gg.scala.obsidian.android.Field
 import gg.scala.obsidian.android.R
 import gg.scala.obsidian.android.VaultUiState
+import gg.scala.obsidian.android.ui.brand.Padlock
 import gg.scala.obsidian.android.ui.component.FormField
-import gg.scala.obsidian.android.ui.component.Glyph
 import gg.scala.obsidian.android.ui.component.Heading
 import gg.scala.obsidian.android.ui.component.Label
 import gg.scala.obsidian.android.ui.component.PrimaryButton
@@ -47,7 +47,7 @@ fun RecoveryUnlockScreen(
     val typed = state.recoveryKey.length
     val ready = !state.busy && typed == RECOVERY_KEY_LENGTH
     val error = state.error.takeIf { state.errorField == Field.RECOVERY_KEY }
-    Glyph(R.drawable.ic_mark, null, size = Space.huge, tint = colors.textPrimary)
+    Padlock(Space.huge)
     Column(verticalArrangement = Arrangement.spacedBy(Space.tiny)) {
         Heading("Unlock with your Recovery Key")
         Label(

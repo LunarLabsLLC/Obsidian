@@ -15,8 +15,8 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.text.input.ImeAction
 import gg.scala.obsidian.android.R
 import gg.scala.obsidian.android.VaultUiState
+import gg.scala.obsidian.android.ui.brand.Padlock
 import gg.scala.obsidian.android.ui.component.FormField
-import gg.scala.obsidian.android.ui.component.Glyph
 import gg.scala.obsidian.android.ui.component.Heading
 import gg.scala.obsidian.android.ui.component.Label
 import gg.scala.obsidian.android.ui.component.PrimaryButton
@@ -45,7 +45,7 @@ fun UnlockScreen(
         .padding(horizontal = Space.large, vertical = Space.large),
     verticalArrangement = Arrangement.spacedBy(Space.roomy, Alignment.CenterVertically),
 ) {
-    Glyph(R.drawable.ic_mark, null, size = Space.huge, tint = colors.textPrimary)
+    Padlock(Space.huge)
     Column(verticalArrangement = Arrangement.spacedBy(Space.tiny)) {
         Heading("Unlock Obsidian")
         Label(
