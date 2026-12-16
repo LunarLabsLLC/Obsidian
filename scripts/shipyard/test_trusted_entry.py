@@ -241,6 +241,14 @@ class PipelineContractTests(unittest.TestCase):
                 self.assertNotIn("trusted-ci", body)
                 self.assertNotIn("OBSIDIAN_CI_SCRIPT", body)
                 continue
+            if name == "windows-desktop":
+                self.assertNotIn("trusted-ci", body)
+                self.assertNotIn("OBSIDIAN_CI_SCRIPT", body)
+                self.assertIn("events:\n      - schedule\n      - manual\n", body)
+                self.assertIn("branches:\n      - main\n", body)
+                self.assertNotIn("pull_request", body)
+                self.assertNotIn("docker.sock", body)
+                continue
             self.assertIn("OBSIDIAN_CI_SCRIPT:", body)
             self.assertTrue(
                 "run: &trusted-ci |" in body or "run: *trusted-ci" in body,
