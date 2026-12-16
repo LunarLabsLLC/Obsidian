@@ -3,7 +3,6 @@ package gg.scala.obsidian.android.ui.component
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -20,6 +19,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import gg.scala.obsidian.android.ui.theme.Sizes
@@ -68,42 +68,31 @@ fun SwitchRow(
 
 @Composable
 private fun Track(checked: Boolean, enabled: Boolean) {
+    val inset = (Sizes.switchHeight - Sizes.switchKnob) / 2
     val knob by animateDpAsState(
         targetValue = if (checked) Sizes.switchWidth - Sizes.switchHeight else 0.dp,
         animationSpec = tween(SLIDE_MILLIS),
         label = "switch",
     )
-    val fill = when {
-        !checked -> colors.bgInset
-        enabled -> colors.accentDefault
-        else -> colors.bgSelected
-    }
-    val edge = when {
-        checked -> fill
-        enabled -> colors.borderStrong
-        else -> colors.borderDefault
-    }
     Box(
         modifier = Modifier
             .size(width = Sizes.switchWidth, height = Sizes.switchHeight)
             .clip(CircleShape)
-            .background(fill)
-            .border(1.dp, edge, CircleShape),
+            .background(
+                when {
+                    !enabled -> colors.borderDefault
+                    checked -> colors.accentDefault
+                    else -> colors.borderStrong
+                },
+            ),
         contentAlignment = Alignment.CenterStart,
     ) {
         Box(
             modifier = Modifier
-                .offset(x = knob)
-                .padding(Space.tiny)
-                .size(Sizes.switchHeight - Space.tiny * 2)
+                .offset(x = knob + inset)
+                .size(Sizes.switchKnob)
                 .clip(CircleShape)
-                .background(
-                    when {
-                        !enabled -> colors.textDisabled
-                        checked -> colors.textOnAccent
-                        else -> colors.textSecondary
-                    },
-                ),
+                .background(Color.White),
         )
     }
 }

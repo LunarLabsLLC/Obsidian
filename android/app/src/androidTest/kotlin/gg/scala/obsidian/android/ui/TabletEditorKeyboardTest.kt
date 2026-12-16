@@ -37,6 +37,8 @@ class TabletEditorKeyboardTest {
         val activity = compose.activity
         val width = activity.resources.configuration.screenWidthDp
         assumeTrue("Requires a tablet-width emulator", width >= 800)
+        compose.waitUntil(WAIT) { shown("Create a vault") }
+        compose.onNodeWithText("Create a vault").performClick()
         compose.waitUntil(WAIT) { shown("Create your vault") }
         compose.onAllNodes(hasSetTextAction())[0].performTextInput(PASSWORD)
         compose.onAllNodes(hasSetTextAction())[1].performTextInput(PASSWORD)

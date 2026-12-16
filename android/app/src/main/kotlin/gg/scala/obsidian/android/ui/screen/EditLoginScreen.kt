@@ -61,6 +61,7 @@ fun EditLoginScreen(
             onClick = onSave,
             modifier = modifier,
             enabled = !busy,
+            busy = busy,
         )
     }
     TopBar(

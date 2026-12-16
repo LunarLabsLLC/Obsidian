@@ -72,6 +72,14 @@ class VaultViewModel(
     fun repeat(value: String) =
         state.update { it.copy(repeat = value, error = null, errorField = null) }
 
+    fun startCreate() = state.update {
+        if (it.route == Route.WELCOME) it.copy(route = Route.CREATE) else it
+    }
+
+    fun backToWelcome() = state.update {
+        if (it.route == Route.CREATE && !it.busy) closed() else it
+    }
+
     fun deviceUnlock(chosen: Boolean) = state.update { it.copy(deviceUnlock = chosen) }
 
     fun toggleReveal() = state.update { it.copy(revealPassword = !it.revealPassword) }
@@ -148,6 +156,13 @@ class VaultViewModel(
         session.unlockWithDeviceKey()
         claim()
         opened()
+    }
+
+    fun deviceUnlockAsked() = state.update { it.copy(deviceUnlocking = true) }
+
+    fun deviceUnlockAnswered(confirmed: Boolean) {
+        if (confirmed) unlockWithDeviceKey()
+        state.update { it.copy(deviceUnlocking = false) }
     }
 
     fun useRecoveryKey() = state.update {
@@ -851,7 +866,7 @@ class VaultViewModel(
         val exists = session.exists()
         val ready = biometricsReady()
         return VaultUiState(
-            route = if (exists) Route.UNLOCK else Route.CREATE,
+            route = if (exists) Route.UNLOCK else Route.WELCOME,
             biometricOffered = ready && session.deviceKeyEnrolled(),
             biometricStrong = strongBiometrics(),
             screenLockReady = ready,

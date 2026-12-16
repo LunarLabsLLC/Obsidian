@@ -9,7 +9,6 @@ import gg.scala.obsidian.android.R
 import gg.scala.obsidian.android.VaultUiState
 import gg.scala.obsidian.android.ui.component.Banner
 import gg.scala.obsidian.android.ui.component.SwitchRow
-import gg.scala.obsidian.android.ui.theme.colors
 import gg.scala.obsidian.ffi.ProtectionLevel
 
 fun deviceUnlockLabel(strongBiometric: Boolean): String =
@@ -43,9 +42,6 @@ fun DeviceUnlockSwitch(
 fun DeviceUnlockOff(reason: String, onDismiss: () -> Unit, modifier: Modifier = Modifier) = Banner(
     icon = R.drawable.ic_status_info,
     value = reason,
-    foreground = colors.statusInfoFg,
-    background = colors.statusInfoBg,
-    border = colors.statusInfoBorder,
     modifier = modifier.semantics { liveRegion = LiveRegionMode.Assertive },
     onDismiss = onDismiss,
 )

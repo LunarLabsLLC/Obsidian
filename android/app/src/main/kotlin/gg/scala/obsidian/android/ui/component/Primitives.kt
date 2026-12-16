@@ -1,6 +1,25 @@
 package gg.scala.obsidian.android.ui.component
 
 import androidx.annotation.DrawableRes
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.offset
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.graphics.graphicsLayer
+import gg.scala.obsidian.android.ui.brand.Seam
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -17,6 +36,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
@@ -31,6 +51,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
@@ -45,6 +66,10 @@ import gg.scala.obsidian.android.ui.theme.Sizes
 import gg.scala.obsidian.android.ui.theme.Space
 import gg.scala.obsidian.android.ui.theme.colors
 import gg.scala.obsidian.android.ui.theme.text
+
+private const val PRESSED_SCALE = 0.975f
+private const val PRESS_MILLIS = 120
+private const val SPIN_MILLIS = 1000
 
 @Composable
 fun Label(
@@ -117,17 +142,87 @@ fun PrimaryButton(
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
     danger: Boolean = false,
-) = Box(
+    busy: Boolean = false,
+    @DrawableRes icon: Int = R.drawable.ic_key_enter,
+) {
+    if (danger) {
+        DangerButton(value, onClick, modifier, enabled)
+        return
+    }
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val hovered by interaction.collectIsHoveredAsState()
+    val focused by interaction.collectIsFocusedAsState()
+    val scale by animateFloatAsState(if (pressed) PRESSED_SCALE else 1f, tween(PRESS_MILLIS), label = "key")
+    val shape = RoundedCornerShape(Radius.key)
+    val live = enabled || busy
+    Row(
+        modifier = modifier
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            }
+            .heightIn(min = Sizes.key)
+            .height(IntrinsicSize.Min)
+            .focusRing(focused, colors.borderFocus, Radius.key)
+            .clip(shape)
+            .background(
+                when {
+                    !live -> colors.borderDefault
+                    pressed -> colors.accentPressed
+                    hovered -> colors.accentHover
+                    else -> colors.accentDefault
+                },
+            )
+            .clickable(
+                interactionSource = interaction,
+                indication = null,
+                enabled = enabled && !busy,
+                role = Role.Button,
+            ) { onClick() },
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        val ink = if (live) colors.textOnAccent else colors.textSecondary
+        Label(
+            value = value,
+            modifier = Modifier
+                .weight(1f)
+                .padding(start = Space.roomy, end = Space.small, top = Space.small, bottom = Space.small),
+            style = text.action,
+            color = ink,
+        )
+        Box(
+            modifier = Modifier
+                .width(Sizes.keyCap)
+                .fillMaxHeight(),
+            contentAlignment = Alignment.Center,
+        ) {
+            if (live) {
+                Seam(colors.bgSurface, Modifier.matchParentSize().offset(x = -Space.hair))
+                Seam(colors.accentCap, Modifier.matchParentSize())
+            }
+            if (busy) Spinner(ink) else Glyph(icon, null, tint = ink)
+        }
+    }
+}
+
+@Composable
+private fun Spinner(tint: Color) {
+    val turn by rememberInfiniteTransition(label = "busy").animateFloat(
+        initialValue = 0f,
+        targetValue = 360f,
+        animationSpec = infiniteRepeatable(tween(SPIN_MILLIS, easing = LinearEasing)),
+        label = "turn",
+    )
+    Glyph(R.drawable.ic_state_busy, null, modifier = Modifier.rotate(turn), tint = tint)
+}
+
+@Composable
+private fun DangerButton(value: String, onClick: () -> Unit, modifier: Modifier, enabled: Boolean) = Box(
     modifier = modifier
         .heightIn(min = Sizes.touchTarget)
-        .clip(RoundedCornerShape(Radius.medium))
-        .background(
-            when {
-                !enabled -> colors.bgSelected
-                danger -> colors.statusDangerSolid
-                else -> colors.accentDefault
-            },
-        )
+        .clip(RoundedCornerShape(Radius.key))
+        .background(if (enabled) colors.statusDangerSolid else colors.borderDefault)
         .clickable(enabled = enabled, role = Role.Button) { onClick() }
         .padding(horizontal = Space.medium, vertical = Space.snug),
     contentAlignment = Alignment.Center,
@@ -135,11 +230,7 @@ fun PrimaryButton(
     Label(
         value = value,
         style = text.bodyLarge.copy(fontWeight = androidx.compose.ui.text.font.FontWeight.Medium),
-        color = when {
-            !enabled -> colors.textDisabled
-            danger -> colors.statusDangerOnSolid
-            else -> colors.textOnAccent
-        },
+        color = if (enabled) colors.statusDangerOnSolid else colors.textSecondary,
         maxLines = 1,
     )
 }
@@ -154,8 +245,8 @@ fun SecondaryButton(
 ) = Row(
     modifier = modifier
         .heightIn(min = Sizes.touchTarget)
-        .clip(RoundedCornerShape(Radius.medium))
-        .border(1.dp, colors.borderDefault, RoundedCornerShape(Radius.medium))
+        .clip(RoundedCornerShape(Radius.key))
+        .border(1.dp, colors.borderStrong, RoundedCornerShape(Radius.key))
         .clickable(enabled = enabled, role = Role.Button) { onClick() }
         .padding(horizontal = Space.medium, vertical = Space.snug),
     horizontalArrangement = Arrangement.spacedBy(Space.small, Alignment.CenterHorizontally),
@@ -188,11 +279,11 @@ fun QuietButton(
 ) {
     Label(
         value = value,
-        style = if (emphasized) text.title else text.body,
+        style = if (emphasized) text.title else text.quietAction,
         color = when {
             !enabled -> colors.textDisabled
             emphasized -> colors.textPrimary
-            else -> colors.textSecondary
+            else -> colors.textLink
         },
         maxLines = 2,
         align = TextAlign.Center,
@@ -220,22 +311,24 @@ fun Tile(
 fun Banner(
     @DrawableRes icon: Int,
     value: String,
-    foreground: Color,
-    background: Color,
-    border: Color,
     modifier: Modifier = Modifier,
+    error: Boolean = false,
     onDismiss: (() -> Unit)? = null,
 ) = Row(
     modifier = modifier
         .fillMaxWidth()
-        .clip(RoundedCornerShape(Radius.medium))
-        .background(background)
-        .border(1.dp, border, RoundedCornerShape(Radius.medium))
-        .padding(horizontal = Space.snug, vertical = Space.small),
-    horizontalArrangement = Arrangement.spacedBy(Space.small),
+        .clip(RoundedCornerShape(Radius.xlarge))
+        .background(colors.bgInset)
+        .padding(horizontal = Space.medium, vertical = Space.snug),
+    horizontalArrangement = Arrangement.spacedBy(Space.snug),
 ) {
-    Glyph(icon, null, modifier = Modifier.padding(top = Space.hair), tint = foreground)
-    Label(value, Modifier.weight(1f), style = text.bodySmall)
+    Glyph(icon, null, modifier = Modifier.padding(top = Space.hair), tint = if (error) colors.statusDangerFg else colors.textSecondary)
+    Label(
+        value = value,
+        modifier = Modifier.weight(1f),
+        style = text.support,
+        color = if (error) colors.statusDangerFg else colors.textPrimary,
+    )
     if (onDismiss != null) GlyphButton(R.drawable.ic_action_close, "Dismiss", onDismiss)
 }
 
@@ -280,41 +373,72 @@ fun FormField(
     urgent: Boolean = false,
     count: (@Composable () -> Unit)? = null,
     labelAction: (@Composable () -> Unit)? = null,
+    showLabel: Boolean = true,
     field: @Composable (String) -> Unit,
 ) = Column(
     modifier = modifier.fillMaxWidth(),
-    verticalArrangement = Arrangement.spacedBy(Space.tiny),
+    verticalArrangement = Arrangement.spacedBy(Space.small),
 ) {
     val shown = remember { BringIntoViewRequester() }
     LaunchedEffect(error) { if (error != null) shown.bringIntoView() }
-    if (labelAction == null) {
-        Label(label, style = text.label, color = colors.textSecondary)
-    } else {
-        Row(
-            horizontalArrangement = Arrangement.spacedBy(Space.small),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Label(label, modifier = Modifier.weight(1f), style = text.label, color = colors.textSecondary)
+    if (showLabel) FlowRow(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(Space.small, Alignment.Start),
+        verticalArrangement = Arrangement.spacedBy(Space.tiny),
+        itemVerticalAlignment = Alignment.CenterVertically,
+    ) {
+        Label(label, style = text.fieldLabel, color = colors.textPrimary)
+        if (labelAction != null) {
+            Spacer(Modifier.weight(1f))
             labelAction()
         }
     }
     field(label)
-    Row(horizontalArrangement = Arrangement.spacedBy(Space.small)) {
-        Box(modifier = Modifier.weight(1f)) {
-            if (error != null) {
-                Label(
-                    value = error,
-                    modifier = Modifier.bringIntoViewRequester(shown).semantics {
-                        liveRegion = if (urgent) LiveRegionMode.Assertive else LiveRegionMode.Polite
-                    },
-                    style = text.bodySmall,
-                    color = colors.statusDangerFg,
-                )
-            } else if (hint != null) {
-                Label(hint, style = text.bodySmall, color = colors.textSecondary)
-            }
+    if (error != null) {
+        Row(
+            modifier = Modifier.bringIntoViewRequester(shown).semantics {
+                liveRegion = if (urgent) LiveRegionMode.Assertive else LiveRegionMode.Polite
+            },
+            horizontalArrangement = Arrangement.spacedBy(Space.small),
+        ) {
+            Glyph(
+                R.drawable.ic_status_danger,
+                null,
+                modifier = Modifier.padding(top = Space.hair),
+                size = Sizes.iconSmall,
+                tint = colors.statusDangerFg,
+            )
+            Label(error, style = text.support, color = colors.statusDangerFg)
         }
-        count?.invoke()
+    }
+    if (hint != null || count != null) {
+        Row(horizontalArrangement = Arrangement.spacedBy(Space.small)) {
+            Box(modifier = Modifier.weight(1f)) {
+                if (hint != null) Label(hint, style = text.support, color = colors.textSecondary)
+            }
+            count?.invoke()
+        }
+    }
+}
+
+@Composable
+fun Progress(step: Int, modifier: Modifier = Modifier, count: Int = 3) = Row(
+    modifier = modifier.semantics { contentDescription = "Step $step of $count" },
+    horizontalArrangement = Arrangement.spacedBy(Space.small),
+) {
+    for (dot in 1..count) {
+        Box(
+            modifier = Modifier
+                .size(width = if (dot == step) Space.large else Space.small, height = Space.small)
+                .clip(CircleShape)
+                .background(
+                    when {
+                        dot == step -> colors.accentDefault
+                        dot < step -> colors.borderStrong
+                        else -> colors.borderDefault
+                    },
+                ),
+        )
     }
 }
 
