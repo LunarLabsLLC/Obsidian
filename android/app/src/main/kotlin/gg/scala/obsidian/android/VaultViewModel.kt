@@ -158,6 +158,13 @@ class VaultViewModel(
         opened()
     }
 
+    fun deviceUnlockAsked() = state.update { it.copy(deviceUnlocking = true) }
+
+    fun deviceUnlockAnswered(confirmed: Boolean) {
+        if (confirmed) unlockWithDeviceKey()
+        state.update { it.copy(deviceUnlocking = false) }
+    }
+
     fun useRecoveryKey() = state.update {
         it.copy(route = Route.RECOVERY_UNLOCK, error = null, errorField = null)
     }

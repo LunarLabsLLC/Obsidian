@@ -915,6 +915,30 @@ class VaultViewModelTest {
     }
 
     @Test
+    fun deviceUnlockStaysAskingUntilAndroidAnswers() = runTest(dispatcher) {
+        val vault = FakeVault(created = true)
+        val model = onTheDeviceUnlockStep(vault)
+        model.password(PASSWORD)
+        model.turnOnDeviceUnlock(confirmed = true)
+        advanceUntilIdle()
+        model.lock()
+
+        model.deviceUnlockAsked()
+        assertTrue(model.ui.value.deviceUnlocking)
+        model.deviceUnlockAnswered(confirmed = false)
+        advanceUntilIdle()
+        assertEquals(false, model.ui.value.deviceUnlocking)
+        assertEquals(Route.UNLOCK, model.ui.value.route)
+        assertNull(model.ui.value.error)
+
+        model.deviceUnlockAsked()
+        model.deviceUnlockAnswered(confirmed = true)
+        advanceUntilIdle()
+        assertEquals(false, model.ui.value.deviceUnlocking)
+        assertEquals(Route.LIST, model.ui.value.route)
+    }
+
+    @Test
     fun everyRefusalToTurnOnDeviceUnlockIsShown() = runTest(dispatcher) {
         val vault = FakeVault(created = true)
         val model = onTheDeviceUnlockStep(vault)

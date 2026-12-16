@@ -39,11 +39,19 @@ fun UnlockScreen(
     passwordFirst: Boolean = false,
 ) {
     var usePassword by rememberSaveable { mutableStateOf(passwordFirst) }
+    var asked by remember { mutableStateOf(false) }
     LaunchedEffect(state.error) { if (state.error != null) usePassword = true }
+    LaunchedEffect(state.deviceUnlocking, state.busy) {
+        if (asked && !state.deviceUnlocking && !state.busy) {
+            asked = false
+            usePassword = true
+        }
+    }
     val deviceFirst = state.biometricOffered && !usePassword
     val deviceLabel = deviceUnlockLabel(state.biometricStrong)
+    val unlocking = state.busy || state.deviceUnlocking
     val deviceUnlock: () -> Unit = {
-        usePassword = true
+        asked = true
         onBiometricUnlock()
     }
     val unlock: () -> Unit = {
@@ -60,12 +68,12 @@ fun UnlockScreen(
         state.deviceUnlockOff?.let { DeviceUnlockOff(it, onDismissDeviceUnlockOff) }
         if (deviceFirst) {
             PrimaryButton(
-                value = deviceLabel,
+                value = if (unlocking) "Unlocking" else deviceLabel,
                 onClick = deviceUnlock,
                 modifier = Modifier.fillMaxWidth(),
-                enabled = !state.busy,
-                busy = state.busy,
-                icon = R.drawable.ic_state_biometric,
+                enabled = !unlocking,
+                busy = unlocking,
+                icon = if (state.biometricStrong) R.drawable.ic_state_biometric else R.drawable.ic_action_lock,
             )
             QuietButton(
                 value = "Use master password",

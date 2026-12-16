@@ -113,9 +113,10 @@ class ObsidianActivity : FragmentActivity() {
         backToWelcome = model::backToWelcome,
         biometricUnlock = {
             model.systemAuthStarted()
+            model.deviceUnlockAsked()
             prompt("Unlock Obsidian", "Uses a key held in this device's keystore.") { confirmed ->
                 model.systemAuthFinished()
-                if (confirmed) model.unlockWithDeviceKey()
+                model.deviceUnlockAnswered(confirmed)
             }
         },
         search = model::search,
