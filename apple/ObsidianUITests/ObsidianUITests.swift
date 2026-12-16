@@ -72,6 +72,11 @@ final class ObsidianUITests: XCTestCase {
         #endif
     }
 
+    private func launch(_ arguments: [String] = []) {
+        app.launchArguments = ["-obsidian-ui-test"] + arguments
+        app.launch()
+    }
+
     private func tap(_ identifier: String, timeout: TimeInterval = 20) {
         let button = app.buttons[identifier].firstMatch
         XCTAssertTrue(button.waitForExistence(timeout: timeout), "no button \(identifier)")
@@ -111,8 +116,7 @@ final class ObsidianUITests: XCTestCase {
 
     @discardableResult
     private func createVault(biometrics: Bool) -> String {
-        app.launchArguments = ["-obsidian-reset"]
-        app.launch()
+        launch(["-obsidian-reset"])
         tap("create-vault")
         type(password, intoSecure: "Master password")
         type(password, intoSecure: "Repeat master password")
@@ -295,8 +299,7 @@ final class ObsidianUITests: XCTestCase {
         for attempt in 0..<4 where !row.exists {
             if attempt > 0 {
                 app.terminate()
-                app.launchArguments = []
-                app.launch()
+                launch()
                 _ = biometry.waitForExistence(timeout: 15)
             }
             for _ in 0..<5 where !row.exists {
@@ -345,8 +348,7 @@ final class ObsidianUITests: XCTestCase {
         tap("unlock")
         assertReadable("use your Recovery Key", above: "unlock")
         app.terminate()
-        app.launchArguments = []
-        app.launch()
+        launch()
         type("another long password", intoSecure: "Master password")
         tap("unlock")
         XCTAssertTrue(app.buttons["new-login"].waitForExistence(timeout: 60), "the new password was refused")
@@ -437,8 +439,7 @@ final class ObsidianUITests: XCTestCase {
 
         enrolFace(true)
         app.terminate()
-        app.launchArguments = []
-        app.launch()
+        launch()
         type("another long password", intoSecure: "Master password")
         XCTAssertFalse(app.buttons["unlock-biometry"].exists, "Face ID unlock is still offered")
         tap("unlock")
@@ -468,8 +469,7 @@ final class ObsidianUITests: XCTestCase {
     }
 
     func testAnUnconfirmedRecoveryKeyComesBackAfterARelaunch() {
-        app.launchArguments = ["-obsidian-reset"]
-        app.launch()
+        launch(["-obsidian-reset"])
         tap("create-vault")
         type(password, intoSecure: "Master password")
         type(password, intoSecure: "Repeat master password")
@@ -480,8 +480,7 @@ final class ObsidianUITests: XCTestCase {
         )
 
         app.terminate()
-        app.launchArguments = []
-        app.launch()
+        launch()
         type(password, intoSecure: "Master password")
         tap("unlock")
         XCTAssertTrue(
@@ -581,8 +580,7 @@ final class ObsidianUITests: XCTestCase {
         let tour = Tour(app: app, scheme: appearance)
         let foreignKey = createVault(biometrics: false)
         app.terminate()
-        app.launchArguments = ["-obsidian-appearance", appearance, "-obsidian-reset"]
-        app.launch()
+        launch(["-obsidian-appearance", appearance, "-obsidian-reset"])
         tour.shot("01-welcome")
         tap("create-vault")
         type("short", intoSecure: "Master password")
@@ -652,8 +650,7 @@ final class ObsidianUITests: XCTestCase {
             if app.buttons["Cancel"].firstMatch.exists { app.buttons["Cancel"].firstMatch.tap() }
         }
         app.terminate()
-        app.launchArguments = ["-obsidian-appearance", appearance]
-        app.launch()
+        launch(["-obsidian-appearance", appearance])
         XCTAssertTrue(app.buttons["unlock"].waitForExistence(timeout: 20))
         tour.shot("10-locked")
         keyboardShot(tour, "11-unlock-keyboard", into: "Master password", keeping: "unlock")
@@ -696,7 +693,7 @@ final class ObsidianUITests: XCTestCase {
         tour.shot("23-password-changed")
 
         app.terminate()
-        app.launch()
+        launch()
         XCTAssertTrue(app.buttons["unlock"].waitForExistence(timeout: 20))
         type("another pass of unrelated words", intoSecure: "Master password")
         tap("unlock")

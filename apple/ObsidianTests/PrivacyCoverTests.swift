@@ -39,6 +39,27 @@ final class PrivacyCoverTests: XCTestCase {
         #endif
     }
 
+    func testAnOpenEditorStillLocksWhenTheSceneBackgrounds() async throws {
+        #if !os(iOS)
+        throw XCTSkip("scene backgrounding is an iOS scene")
+        #else
+        var (cover, model, fake) = await openVault()
+        model.newLogin()
+        XCTAssertNotNil(model.editing)
+
+        XCTAssertEqual(cover.apply(.inactive, to: model), .stay)
+        XCTAssertFalse(fake.locked)
+        XCTAssertNotNil(model.editing, "the app switcher dropped the draft")
+        XCTAssertTrue(cover.covers(phase: model.phase, scene: .inactive))
+
+        XCTAssertEqual(cover.apply(.background, to: model), .lock)
+        XCTAssertTrue(fake.locked)
+        XCTAssertNil(model.editing, "the draft outlived the background lock")
+        XCTAssertEqual(model.phase, .locked)
+        XCTAssertTrue(cover.covers(phase: model.phase, scene: .background))
+        #endif
+    }
+
     func testTheSwitcherCoversATypedRecoveryKeyAndLeavesItInPlace() async throws {
         #if !os(iOS)
         throw XCTSkip("the app switcher is an iOS scene")
