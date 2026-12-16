@@ -1,4 +1,4 @@
-import type { Status } from '../src/api';
+import type { OpenObsidianStatus, Status } from '../src/api';
 
 export const MASTER_PASSWORD = ['lantern', 'quartz', 'meadow', 'otter', '41'].join('-');
 
@@ -17,6 +17,8 @@ export interface FakeOptions {
   account?: string | null;
   email?: string | null;
   protection?: 'file' | 'secret-service' | 'secret-portal' | 'dpapi' | 'none';
+  shortcutResults?: (Partial<OpenObsidianStatus> | 'error')[];
+  shortcutError?: string;
   lockWatchResults?: Status['lockWatch'][];
   unlocked?: boolean;
   deviceUnlock?: 'unsupported' | 'off' | 'on';
@@ -74,6 +76,8 @@ export function installFakeBackend(options: FakeOptions) {
   type Fail = { code: string; message?: string };
 
   const syncResults = [...(options.syncResults ?? [])];
+  const shortcutResults = [...(options.shortcutResults ?? [])];
+  let settingsFlow = false;
   const lockWatchResults = [...(options.lockWatchResults ?? [])];
   const concealed = new Set(['hidden', 'totp']);
   const listeners = new Map<string, number[]>();
@@ -290,6 +294,29 @@ export function installFakeBackend(options: FakeOptions) {
       autoLockMinutes: 5,
       lockWatch: lockWatchResults.shift() ?? { sessionLock: 'unknown', suspend: 'unknown' }
     }),
+    linux_global_shortcut_admit_settings: () => {
+      settingsFlow = true;
+    },
+    linux_global_shortcut_release_settings: () => {
+      settingsFlow = false;
+    },
+    linux_global_shortcut_status: () => {
+      const result = shortcutResults.shift();
+      if (result === 'error') return fail('failed', 'internal');
+      return {
+        actionId: 'open-obsidian',
+        actionDescription: 'Open Obsidian',
+        session: 'active',
+        savedTrigger: null,
+        bindAttempted: false,
+        settingsFlow,
+        parent: 'unknown',
+        ...result
+      } satisfies OpenObsidianStatus;
+    },
+    linux_global_shortcut_setup_open_obsidian: () =>
+      options.shortcutError ? fail('failed', options.shortcutError) : null,
+    linux_global_shortcut_resume_session: () => null,
     create_account: args => {
       exists = true;
       unlocked = true;

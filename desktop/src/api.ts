@@ -30,6 +30,16 @@ export interface SshApprovalSummary {
   deadlineMs: number;
 }
 
+export interface OpenObsidianStatus {
+  actionId: string;
+  actionDescription: string;
+  session: 'starting' | 'active' | 'ended';
+  savedTrigger: string | null;
+  bindAttempted: boolean;
+  settingsFlow: boolean;
+  parent: 'unknown' | 'missingWindow';
+}
+
 export interface Status {
   exists: boolean;
   unlocked: boolean;
@@ -308,6 +318,11 @@ export function errorText(value: unknown): string {
 
 export const api = {
   status: () => invoke<Status>('status'),
+  admitShortcutSettings: () => invoke<void>('linux_global_shortcut_admit_settings'),
+  releaseShortcutSettings: () => invoke<void>('linux_global_shortcut_release_settings'),
+  shortcutStatus: () => invoke<OpenObsidianStatus>('linux_global_shortcut_status'),
+  setupOpenObsidian: () => invoke<void>('linux_global_shortcut_setup_open_obsidian'),
+  resumeShortcutSession: () => invoke<void>('linux_global_shortcut_resume_session'),
   createAccount: (password: string, server: string | null, email: string | null) =>
     invoke<Kit>('create_account', { password, server, email }),
   pendingKit: () => invoke<Kit | null>('pending_kit'),

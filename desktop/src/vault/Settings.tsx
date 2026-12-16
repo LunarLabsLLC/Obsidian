@@ -15,6 +15,7 @@ import { ThemePicker } from '../kit/theme';
 import { Icon, Status } from '../kit/visual';
 import { DeviceUnlock } from './DeviceUnlock';
 import { onWindows } from './model';
+import { OpenObsidianShortcut } from './OpenObsidianShortcut';
 
 export type SettingsTab = 'security' | 'appearance';
 
@@ -225,6 +226,7 @@ export function Settings({
             {status.protection === 'file' && !deviceOn && <Status kind="neutral" label="Password only" badge />}
             {status.protection === 'none' && <Status kind="warning" label="Save failed" badge />}
           </div>
+          {/\bLinux\b/.test(navigator.userAgent) && !/Android/.test(navigator.userAgent) && <OpenObsidianShortcut />}
           <h2 className="section-head">Account</h2>
           <div className="setting">
             <Icon name={maintenance ? 'status.warning' : status.server ? 'state.synced' : 'device.laptop'} size={20} />

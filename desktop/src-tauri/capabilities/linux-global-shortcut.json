@@ -1,0 +1,13 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "linux-global-shortcut",
+  "platforms": ["linux"],
+  "windows": ["main"],
+  "permissions": [
+    "allow-linux-global-shortcut-status",
+    "allow-linux-global-shortcut-admit-settings",
+    "allow-linux-global-shortcut-release-settings",
+    "allow-linux-global-shortcut-setup-open-obsidian",
+    "allow-linux-global-shortcut-resume-session"
+  ]
+}

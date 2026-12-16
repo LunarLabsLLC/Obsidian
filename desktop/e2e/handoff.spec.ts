@@ -254,6 +254,13 @@ for (const [system, userAgent, sentence] of [
     });
 
     if (system === 'Windows') {
+      test('Linux shortcuts stay out of Windows Settings', async ({ page }) => {
+        await start(page, { unlocked: true });
+        await page.getByRole('button', { name: 'Settings', exact: true }).click();
+        await expect(page.getByText('Open Obsidian', { exact: true })).toHaveCount(0);
+        expect(await calls(page, 'linux_global_shortcut_admit_settings')).toHaveLength(0);
+      });
+
       for (const [sessionLock, suspend, description] of [
         ['registered', 'registered', 'Obsidian is registered for screen lock and sleep notifications.'],
         ['unavailable', 'unavailable', 'Obsidian couldn’t register for screen lock and sleep notifications.'],
@@ -300,6 +307,63 @@ for (const [system, userAgent, sentence] of [
         await expect(lock).toHaveAccessibleDescription(
           'Obsidian is registered for screen lock and sleep notifications.'
         );
+      });
+    } else {
+      test('only explicit setup asks the desktop for a shortcut and reads back the saved key', async ({ page }) => {
+        await start(page, { unlocked: true, shortcutResults: [{}, { bindAttempted: true, savedTrigger: 'Super+O' }] });
+        expect(await calls(page, 'linux_global_shortcut_admit_settings')).toHaveLength(0);
+        await page.getByRole('button', { name: 'Settings', exact: true }).click();
+        const setup = page.getByRole('button', { name: 'Set up shortcut' });
+        await expect(setup).toBeEnabled();
+        expect(await calls(page, 'linux_global_shortcut_admit_settings')).toHaveLength(1);
+        expect(await calls(page, 'linux_global_shortcut_setup_open_obsidian')).toHaveLength(0);
+        await setup.press('Enter');
+        await expect(page.locator('#shortcut-status kbd')).toHaveText('Super+O');
+        expect(await calls(page, 'linux_global_shortcut_setup_open_obsidian')).toEqual([
+          { cmd: 'linux_global_shortcut_setup_open_obsidian', args: {} }
+        ]);
+        expect(await calls(page, 'linux_global_shortcut_resume_session')).toHaveLength(0);
+        await page.getByRole('button', { name: 'Lock', exact: true }).click();
+        await expect(page.getByRole('heading', { name: 'Unlock Obsidian' })).toBeVisible();
+        expect(await calls(page, 'linux_global_shortcut_release_settings')).toHaveLength(1);
+      });
+
+      test('an ended session needs explicit resume and a separate setup action', async ({ page }) => {
+        await start(page, { unlocked: true, shortcutResults: [{ session: 'ended' }, { session: 'starting' }, {}] });
+        await page.getByRole('button', { name: 'Settings', exact: true }).click();
+        const resume = page.getByRole('button', { name: 'Resume session' });
+        await expect(resume).toBeEnabled();
+        expect(await calls(page, 'linux_global_shortcut_resume_session')).toHaveLength(0);
+        await resume.click();
+        await expect(page.getByRole('button', { name: 'Set up shortcut' })).toBeEnabled();
+        expect(await calls(page, 'linux_global_shortcut_resume_session')).toHaveLength(1);
+        expect(await calls(page, 'linux_global_shortcut_setup_open_obsidian')).toHaveLength(0);
+      });
+
+      test('a cancelled attempt requires a new session before retrying', async ({ page }) => {
+        await start(page, {
+          unlocked: true,
+          shortcutResults: [{}, { bindAttempted: true }, {}],
+          shortcutError: 'cancelled'
+        });
+        await page.getByRole('button', { name: 'Settings', exact: true }).click();
+        const setup = page.getByRole('button', { name: 'Set up shortcut' });
+        await setup.click();
+        await expect(page.getByText(/Shortcut setup was cancelled/)).toBeVisible();
+        expect(await calls(page, 'linux_global_shortcut_resume_session')).toHaveLength(0);
+        await page.getByRole('button', { name: 'Restart session' }).click();
+        await expect(setup).toBeEnabled();
+        expect(await calls(page, 'linux_global_shortcut_setup_open_obsidian')).toHaveLength(1);
+      });
+
+      test('retrying a failed status check only reads the existing shortcut', async ({ page }) => {
+        await start(page, { unlocked: true, shortcutResults: ['error', { savedTrigger: 'Ctrl+Alt+O' }] });
+        await page.getByRole('button', { name: 'Settings', exact: true }).click();
+        await expect(page.getByText('Couldn’t check the shortcut.')).toBeVisible();
+        await page.getByRole('button', { name: 'Try again' }).click();
+        await expect(page.locator('#shortcut-status kbd')).toHaveText('Ctrl+Alt+O');
+        expect(await calls(page, 'linux_global_shortcut_setup_open_obsidian')).toHaveLength(0);
+        expect(await calls(page, 'linux_global_shortcut_resume_session')).toHaveLength(0);
       });
     }
 
