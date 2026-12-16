@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 
 use obsidian_account::{ACCOUNT_ID_LEN, AccountId};
 use obsidian_crypto::{
-    ENCAPPED_KEY_LEN, SIGNATURE_LEN, SealedKey, Signature, SignatureAlgorithm, Suite,
+    ENCAPPED_KEY_LEN, KEY_LEN, SIGNATURE_LEN, SealedKey, Signature, SignatureAlgorithm, Suite,
     WRAPPED_KEY_LEN, random_bytes, seal_key,
 };
 use obsidian_model::{ID_LEN, VaultId};
@@ -11,7 +11,7 @@ use serde_bytes::ByteArray;
 
 use crate::cbor::{check_header, check_signature_algorithm, decode_canonical, encode, labelled};
 use crate::{
-    FINGERPRINT_LEN, FORMAT_VERSION, Fingerprint, IdentityKeys, KeyError, VaultKey,
+    FINGERPRINT_LEN, FORMAT_VERSION, Fingerprint, IdentityKeys, IssuerHead, KeyError, VaultKey,
     VerifiedIdentity,
 };
 
@@ -46,6 +46,7 @@ pub struct EmergencyGrant {
     owner_fp: Fingerprint,
     contact: AccountId,
     contact_fp: Fingerprint,
+    registry: IssuerHead,
     waiting_period_secs: u64,
     suite: u64,
     min_suite: u64,
@@ -58,6 +59,7 @@ impl EmergencyGrant {
         id: EmergencyGrantId,
         vaults: impl IntoIterator<Item = &'a VaultKey>,
         waiting_period_secs: u64,
+        registry: IssuerHead,
         owner: (&IdentityKeys, &VerifiedIdentity),
         contact: &VerifiedIdentity,
     ) -> Result<Self, KeyError> {
@@ -72,6 +74,7 @@ impl EmergencyGrant {
             id,
             vaults,
             waiting_period_secs,
+            registry,
             owner,
             contact,
             (suite, suite),
@@ -82,6 +85,7 @@ impl EmergencyGrant {
         id: EmergencyGrantId,
         vaults: impl IntoIterator<Item = &'a VaultKey>,
         waiting_period_secs: u64,
+        registry: IssuerHead,
         owner: (&IdentityKeys, &VerifiedIdentity),
         contact: &VerifiedIdentity,
         (suite, min_suite): (u64, u64),
@@ -116,6 +120,7 @@ impl EmergencyGrant {
             owner_fp: owner_identity.fingerprint(),
             contact: contact.account(),
             contact_fp: contact.fingerprint(),
+            registry,
             waiting_period_secs,
             suite,
             min_suite,
@@ -224,6 +229,10 @@ impl EmergencyGrant {
         self.contact_fp
     }
 
+    pub fn registry_anchor(&self) -> IssuerHead {
+        self.registry
+    }
+
     pub fn waiting_period_secs(&self) -> u64 {
         self.waiting_period_secs
     }
@@ -287,6 +296,10 @@ impl EmergencyGrant {
             contact: ByteArray::new(self.contact.0),
             sig_alg: SignatureAlgorithm::Ed25519.id(),
             owner_fp: ByteArray::new(self.owner_fp.0),
+            registry: WireRegistryAnchor {
+                seq: self.registry.seq,
+                hash: ByteArray::new(self.registry.hash),
+            },
             min_suite: self.min_suite,
             wait_secs: self.waiting_period_secs,
             contact_fp: ByteArray::new(self.contact_fp.0),
@@ -347,6 +360,10 @@ impl EmergencyGrant {
             owner_fp: Fingerprint(wire.owner_fp.into_array()),
             contact: AccountId(wire.contact.into_array()),
             contact_fp: Fingerprint(wire.contact_fp.into_array()),
+            registry: IssuerHead {
+                seq: wire.registry.seq,
+                hash: wire.registry.hash.into_array(),
+            },
             waiting_period_secs: wire.wait_secs,
             suite: wire.suite,
             min_suite: wire.min_suite,
@@ -389,6 +406,12 @@ pub(crate) struct WireSealedVault {
 }
 
 #[derive(Serialize, Deserialize)]
+pub(crate) struct WireRegistryAnchor {
+    pub(crate) seq: u64,
+    pub(crate) hash: ByteArray<KEY_LEN>,
+}
+
+#[derive(Serialize, Deserialize)]
 pub(crate) struct WireEmergencyGrant {
     pub(crate) v: u64,
     pub(crate) id: ByteArray<ID_LEN>,
@@ -401,6 +424,7 @@ pub(crate) struct WireEmergencyGrant {
     pub(crate) contact: ByteArray<ACCOUNT_ID_LEN>,
     pub(crate) sig_alg: u64,
     pub(crate) owner_fp: ByteArray<FINGERPRINT_LEN>,
+    pub(crate) registry: WireRegistryAnchor,
     pub(crate) min_suite: u64,
     pub(crate) wait_secs: u64,
     pub(crate) contact_fp: ByteArray<FINGERPRINT_LEN>,
@@ -414,6 +438,11 @@ mod tests {
     use obsidian_crypto::CryptoError;
     #[cfg(target_arch = "wasm32")]
     use wasm_bindgen_test::wasm_bindgen_test as test;
+
+    const ANCHOR: IssuerHead = IssuerHead {
+        seq: 4,
+        hash: [0x3c; KEY_LEN],
+    };
 
     fn person(byte: u8) -> (IdentityKeys, VerifiedIdentity) {
         let account = AccountId([byte; ACCOUNT_ID_LEN]);
@@ -447,6 +476,7 @@ mod tests {
                 id,
                 [&key],
                 DEFAULT_WAITING_PERIOD_SECS,
+                ANCHOR,
                 (&owner, &owner_id),
                 &contact_id,
             )
@@ -458,6 +488,7 @@ mod tests {
             id,
             [&key],
             DEFAULT_WAITING_PERIOD_SECS,
+            ANCHOR,
             (&owner, &owner_id),
             &contact_id,
             (TEST_SUITE, TEST_SUITE),
@@ -483,6 +514,7 @@ mod tests {
                 id,
                 [&key],
                 DEFAULT_WAITING_PERIOD_SECS,
+                ANCHOR,
                 (&owner, &owner_id),
                 &contact_id,
                 pair,
@@ -500,6 +532,7 @@ mod tests {
                 id,
                 [&key],
                 DEFAULT_WAITING_PERIOD_SECS,
+                ANCHOR,
                 (&owner, &owner_id),
                 &contact_id,
                 (Suite::Two.id(), TEST_SUITE),
@@ -513,6 +546,7 @@ mod tests {
             id,
             [&key],
             DEFAULT_WAITING_PERIOD_SECS,
+            ANCHOR,
             (&owner_two, &owner_two_id),
             &contact_id,
             (Suite::Two.id(), Suite::Two.id()),
@@ -542,6 +576,7 @@ mod tests {
             EmergencyGrantId([0x22; ID_LEN]),
             [&key],
             DEFAULT_WAITING_PERIOD_SECS,
+            ANCHOR,
             (&owner, &owner_id),
             &contact_id,
         )
@@ -619,6 +654,7 @@ mod tests {
             EmergencyGrantId([0x33; ID_LEN]),
             [&key],
             DEFAULT_WAITING_PERIOD_SECS,
+            ANCHOR,
             (&owner, &owner_id),
             &contact_id,
         )

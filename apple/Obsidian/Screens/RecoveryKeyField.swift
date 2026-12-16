@@ -24,9 +24,9 @@ struct RecoveryKeyField: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: Space.x4) {
+        VStack(alignment: .leading, spacing: Space.x8) {
             FieldLabel(text: "Recovery Key")
-            InputBox(invalid: error != nil) {
+            InputBox(invalid: error != nil, focused: focused) {
                 input.padding(.trailing, Space.x12)
             }
             if let error {
@@ -45,7 +45,7 @@ struct RecoveryKeyField: View {
                     }
                     .monospacedDigit()
             }
-            .textStyle(.bodySmall)
+            .textStyle(.support)
             .foregroundStyle(palette.textSecondary)
             .accessibilityHidden(true)
         }

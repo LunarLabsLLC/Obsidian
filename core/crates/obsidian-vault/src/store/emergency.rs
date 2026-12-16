@@ -1,4 +1,4 @@
-use obsidian_keys::{EmergencyGrant, EmergencyGrantId, VerifiedIdentity};
+use obsidian_keys::{EmergencyGrant, EmergencyGrantId, IssuerHead, VerifiedIdentity};
 
 use super::VaultStore;
 use crate::{VaultError, VaultId};
@@ -22,10 +22,12 @@ impl VaultStore {
                     .ok_or(VaultError::NotFound)
             })
             .collect::<Result<Vec<_>, _>>()?;
+        let (seq, hash) = self.registry.head();
         Ok(EmergencyGrant::seal(
             id,
             keys,
             waiting_period_secs,
+            IssuerHead { seq, hash },
             (&owner_keys, owner),
             contact,
         )?)

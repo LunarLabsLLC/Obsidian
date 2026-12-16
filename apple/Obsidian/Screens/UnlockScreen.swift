@@ -58,12 +58,16 @@ struct UnlockScreen: View {
     private var passwordForm: some View {
         FlowHeading(title: "Unlock Obsidian", text: "This device only")
 
-        VStack(alignment: .leading, spacing: Space.x4) {
+        VStack(alignment: .leading, spacing: Space.x8) {
             FieldLabel(text: "Master password")
-            SecretField(label: "Master password", text: $password, invalid: model.fieldFailure != nil) {
+            SecretField(
+                label: "Master password",
+                text: $password,
+                invalid: model.fieldFailure != nil,
+                focus: $passwordFocused
+            ) {
                 unlock()
             }
-            .focused($passwordFocused)
             if let inlineError {
                 FieldError(text: inlineError)
                     .accessibilityIdentifier("unlock-error")
@@ -100,7 +104,7 @@ struct UnlockScreen: View {
         } label: {
             BusyLabel(text: "Unlock", busyText: "Unlocking", busy: model.busy)
         }
-        .buttonStyle(PrimaryButtonStyle())
+        .buttonStyle(PrimaryButtonStyle(busy: model.busy))
         .disabled(password.isEmpty || model.busy)
         .accessibilityIdentifier("unlock")
 
@@ -108,7 +112,7 @@ struct UnlockScreen: View {
             Button("Unlock with \(biometry.name)") {
                 Task { await model.unlockWithBiometrics() }
             }
-            .buttonStyle(QuietButtonStyle())
+            .buttonStyle(TextButtonStyle())
             .disabled(model.busy)
             .accessibilityIdentifier("unlock-biometry")
         }
@@ -133,7 +137,7 @@ struct UnlockScreen: View {
         } label: {
             BusyLabel(text: "Unlock", busyText: "Unlocking", busy: model.busy)
         }
-        .buttonStyle(PrimaryButtonStyle())
+        .buttonStyle(PrimaryButtonStyle(busy: model.busy))
         .disabled(!keyReady)
         .accessibilityIdentifier("unlock-key")
 

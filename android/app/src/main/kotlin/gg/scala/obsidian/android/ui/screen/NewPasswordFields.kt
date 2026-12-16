@@ -3,11 +3,9 @@ package gg.scala.obsidian.android.ui.screen
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -24,11 +22,12 @@ import gg.scala.obsidian.android.ui.component.FormField
 import gg.scala.obsidian.android.ui.component.Label
 import gg.scala.obsidian.android.ui.component.RevealToggle
 import gg.scala.obsidian.android.ui.component.TextInput
-import gg.scala.obsidian.android.ui.theme.Radius
 import gg.scala.obsidian.android.ui.theme.Space
 import gg.scala.obsidian.android.ui.theme.colors
 import gg.scala.obsidian.android.ui.theme.text
 import gg.scala.obsidian.ffi.PasswordStrength
+
+private val METER_HEIGHT = 6.dp
 
 @Composable
 fun NewPasswordFields(
@@ -45,29 +44,25 @@ fun NewPasswordFields(
         hint = "At least 12 characters, rated Good or Strong. Several unrelated words work " +
             "well; digits and symbols are not required.",
         error = state.error.takeIf { state.errorField == Field.PASSWORD },
+        labelAction = { StrengthMeter(state.strength, rated = state.password.isNotEmpty()) },
     ) { name ->
-        Column(verticalArrangement = Arrangement.spacedBy(Space.small)) {
-            TextInput(
-                value = state.password,
-                onValue = onPassword,
-                label = name,
-                secret = true,
-                revealed = state.revealPassword,
-                error = state.error.takeIf { state.errorField == Field.PASSWORD },
-                trailing = {
-                    RevealToggle(
-                        revealed = state.revealPassword,
-                        noun = "master password",
-                        onToggle = onToggleReveal,
-                        revealIcon = R.drawable.ic_action_reveal,
-                        concealIcon = R.drawable.ic_action_conceal,
-                    )
-                },
-            )
-            if (state.password.isNotEmpty()) {
-                StrengthMeter(state.strength)
-            }
-        }
+        TextInput(
+            value = state.password,
+            onValue = onPassword,
+            label = name,
+            secret = true,
+            revealed = state.revealPassword,
+            error = state.error.takeIf { state.errorField == Field.PASSWORD },
+            trailing = {
+                RevealToggle(
+                    revealed = state.revealPassword,
+                    noun = "master password",
+                    onToggle = onToggleReveal,
+                    revealIcon = R.drawable.ic_action_reveal,
+                    concealIcon = R.drawable.ic_action_conceal,
+                )
+            },
+        )
     }
     FormField(label = repeatLabel, error = state.error.takeIf { state.errorField == Field.REPEAT }) { name ->
         TextInput(
@@ -84,8 +79,8 @@ fun NewPasswordFields(
 }
 
 @Composable
-private fun StrengthMeter(strength: PasswordStrength?) {
-    val filled = when (strength) {
+private fun StrengthMeter(strength: PasswordStrength?, rated: Boolean) {
+    val filled = if (!rated) 0 else when (strength) {
         PasswordStrength.WEAK -> 1
         PasswordStrength.FAIR -> 2
         PasswordStrength.STRONG -> 3
@@ -98,18 +93,17 @@ private fun StrengthMeter(strength: PasswordStrength?) {
         horizontalArrangement = Arrangement.spacedBy(Space.small),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Row(horizontalArrangement = Arrangement.spacedBy(Space.hair)) {
+        if (rated) Label(rating(strength), style = text.support, color = tint)
+        Row(horizontalArrangement = Arrangement.spacedBy(Space.tiny)) {
             for (segment in 1..4) {
                 Box(
                     modifier = Modifier
-                        .width(12.dp)
-                        .height(Space.tiny)
-                        .clip(RoundedCornerShape(Radius.tiny))
+                        .size(width = Space.medium, height = METER_HEIGHT)
+                        .clip(CircleShape)
                         .background(if (segment <= filled) tint else colors.borderDefault),
                 )
             }
         }
-        Label(rating(strength), style = text.label, color = tint)
     }
 }
 

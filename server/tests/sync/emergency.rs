@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use obsidian_account::AccountId;
 use obsidian_keys::{
     DEFAULT_WAITING_PERIOD_SECS, DirectoryEntry, EmergencyGrant, EmergencyGrantId, IdentityKeys,
-    ItemKey, MIN_WAITING_PERIOD_SECS, Pin, VaultKey, VerifiedIdentity,
+    IssuerHead, ItemKey, MIN_WAITING_PERIOD_SECS, Pin, VaultKey, VerifiedIdentity,
 };
 use obsidian_model::{
     Field, FieldKind, Item, ItemId as ModelItemId, ItemKind, VaultId as ModelVaultId,
@@ -51,6 +51,10 @@ impl Identity {
             id,
             vaults.iter().copied(),
             waiting_period_secs,
+            IssuerHead {
+                seq: 0,
+                hash: [0; 32],
+            },
             (&self.keys, &self.verified),
             &contact.verified,
         )

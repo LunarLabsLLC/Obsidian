@@ -38,6 +38,8 @@ object Radius {
     val medium: Dp = 6.dp
     val large: Dp = 8.dp
     val xlarge: Dp = 12.dp
+    val field: Dp = 14.dp
+    val key: Dp = 16.dp
 }
 
 /**
@@ -47,16 +49,24 @@ object Radius {
 object Sizes {
     val bar: Dp = 52.dp
     val touchTarget: Dp = 48.dp
-    val switchWidth: Dp = 40.dp
-    val switchHeight: Dp = 24.dp
+    val switchWidth: Dp = 48.dp
+    val switchHeight: Dp = 28.dp
+    val switchKnob: Dp = 22.dp
+    val key: Dp = 52.dp
+    val field: Dp = 52.dp
+    val keyCap: Dp = 60.dp
     val row: Dp = 60.dp
     val fieldRow: Dp = 60.dp
     val fieldRowWide: Dp = 64.dp
+    val iconSmall: Dp = 16.dp
     val icon: Dp = 20.dp
     val iconLarge: Dp = 24.dp
     val tile: Dp = 40.dp
     val tileLarge: Dp = 56.dp
+    val wideFrom: Dp = 600.dp
     val twoPaneFrom: Dp = 800.dp
+    val stagePadlock: Dp = 120.dp
+    val wordmark: Dp = 184.dp
     val listPane: Dp = 380.dp
     val formPane: Dp = 360.dp
     val keyPane: Dp = 440.dp
@@ -165,6 +175,7 @@ private val typography = ObsidianTypography(
 
 val LocalObsidianColors = staticCompositionLocalOf { obsidianDark }
 val LocalObsidianTypography = staticCompositionLocalOf { typography }
+val LocalDarkTheme = staticCompositionLocalOf { false }
 
 val colors: ObsidianColors
     @Composable get() = LocalObsidianColors.current
@@ -177,6 +188,7 @@ fun ObsidianTheme(dark: Boolean = isSystemInDarkTheme(), content: @Composable ()
     CompositionLocalProvider(
         LocalObsidianColors provides if (dark) obsidianDark else obsidianLight,
         LocalObsidianTypography provides typography,
+        LocalDarkTheme provides dark,
         content = content,
     )
 }

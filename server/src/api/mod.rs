@@ -46,6 +46,7 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/auth/opaque/login/finish", post(opaque::login_finish))
         .merge(writes)
         .merge(signed)
+        .merge(crate::admin::routes(&state))
         .merge(crate::sync::routes(&state))
         .fallback(error::not_found);
     #[cfg(debug_assertions)]

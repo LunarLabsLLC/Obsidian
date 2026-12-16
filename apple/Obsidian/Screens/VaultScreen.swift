@@ -190,9 +190,9 @@ struct ItemListView: View {
                     Button {
                         model.newLogin()
                     } label: {
-                        Label("New login", systemImage: "plus")
+                        Text("New login")
                     }
-                    .buttonStyle(PrimaryButtonStyle())
+                    .buttonStyle(PrimaryButtonStyle(icon: "plus"))
                     .padding(.top, Space.x8)
                     .accessibilityIdentifier("new-login-empty")
                 }

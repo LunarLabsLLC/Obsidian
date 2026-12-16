@@ -86,6 +86,7 @@ fun ChangeDeviceUnlockScreen(
             onClick = submit,
             modifier = Modifier.fillMaxWidth(),
             enabled = ready,
+            busy = state.busy,
         )
     }
 }

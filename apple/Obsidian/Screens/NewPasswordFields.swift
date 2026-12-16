@@ -18,31 +18,26 @@ struct NewPasswordFields: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: Space.x4) {
-            FieldLabel(text: label)
+        VStack(alignment: .leading, spacing: Space.x8) {
+            StrengthLabel(text: label, strength: password.isEmpty ? nil : model.strength(of: password))
             SecretField(label: label, text: $password)
             if !password.isEmpty {
                 let strength = model.strength(of: password)
-                Text(Messages.strength(strength))
-                    .textStyle(.label)
-                    .foregroundStyle(model.accepts(password) ? palette.success : palette.warning)
-                    .accessibilityLabel("Password strength: \(Messages.strength(strength))")
-                    .accessibilityIdentifier("password-strength")
                 if !model.accepts(password) {
                     Text(Messages.passwordRefused(strength))
-                        .textStyle(.bodySmall)
+                        .textStyle(.support)
                         .foregroundStyle(palette.textSecondary)
                         .accessibilityIdentifier("password-rule")
                 }
             } else {
                 Text(Messages.passwordRule)
-                    .textStyle(.bodySmall)
+                    .textStyle(.support)
                     .foregroundStyle(palette.textSecondary)
                     .accessibilityIdentifier("password-rule")
             }
         }
 
-        VStack(alignment: .leading, spacing: Space.x4) {
+        VStack(alignment: .leading, spacing: Space.x8) {
             FieldLabel(text: repeatLabel)
             let mismatch = Self.mismatch(password, repeated)
             SecretField(label: repeatLabel, text: $repeated, invalid: mismatch != nil, submit: submit)

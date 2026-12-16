@@ -23,6 +23,8 @@ class AutoLockTest {
 
     @Test
     fun leavingTheForegroundLocksTheVaultThatWasOpen() {
+        compose.waitUntil(WAIT) { shown("Create a vault") }
+        compose.onNodeWithText("Create a vault").performClick()
         compose.waitUntil(WAIT) { shown("Create your vault") }
         compose.onAllNodes(hasSetTextAction())[0].performTextInput(PASSWORD)
         compose.onAllNodes(hasSetTextAction())[1].performTextInput(PASSWORD)
@@ -34,7 +36,7 @@ class AutoLockTest {
         compose.activityRule.scenario.moveToState(Lifecycle.State.CREATED)
         compose.activityRule.scenario.moveToState(Lifecycle.State.RESUMED)
 
-        compose.waitUntil(WAIT) { shown("Unlock Obsidian") }
+        compose.waitUntil(WAIT) { compose.unlockShown() }
     }
 
     private fun shown(text: String) =

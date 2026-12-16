@@ -50,11 +50,17 @@ class VaultViewModelTest {
     )
 
     @Test
-    fun anEmptyDeviceStartsOnCreateAndAnExistingVaultOnUnlock() = runTest(dispatcher) {
+    fun anEmptyDeviceStartsOnWelcomeAndAnExistingVaultOnUnlock() = runTest(dispatcher) {
         val fresh = model(FakeVault(created = false))
         fresh.start()
         advanceUntilIdle()
+        assertEquals(Route.WELCOME, fresh.ui.value.route)
+        fresh.startCreate()
         assertEquals(Route.CREATE, fresh.ui.value.route)
+        fresh.password("correct horse battery")
+        fresh.backToWelcome()
+        assertEquals(Route.WELCOME, fresh.ui.value.route)
+        assertEquals("", fresh.ui.value.password)
 
         val returning = model(FakeVault(created = true).also { it.enrolled = true }, biometrics = true)
         returning.start()
@@ -69,6 +75,7 @@ class VaultViewModelTest {
         val model = model(vault)
         model.start()
         advanceUntilIdle()
+        model.startCreate()
         model.password("correct horse")
         model.repeat("correct hors")
         model.createVault()
@@ -81,6 +88,7 @@ class VaultViewModelTest {
         val weakModel = model(weak)
         weakModel.start()
         advanceUntilIdle()
+        weakModel.startCreate()
         weakModel.password("12345678")
         weakModel.repeat("12345678")
         weakModel.createVault()
@@ -93,6 +101,7 @@ class VaultViewModelTest {
         val fairModel = model(fair)
         fairModel.start()
         advanceUntilIdle()
+        fairModel.startCreate()
         fairModel.password("Tr0ub4dour&3")
         fairModel.repeat("Tr0ub4dour&3")
         fairModel.createVault()
@@ -112,6 +121,7 @@ class VaultViewModelTest {
         val model = model(vault)
         model.start()
         advanceUntilIdle()
+        model.startCreate()
         model.password("correct horse battery")
         model.repeat("correct horse battery")
         model.createVault()
@@ -132,6 +142,7 @@ class VaultViewModelTest {
         val model = model(vault)
         model.start()
         advanceUntilIdle()
+        model.startCreate()
         model.unlockWithPassword()
         advanceUntilIdle()
         assertEquals(Route.LIST, model.ui.value.route)
@@ -171,6 +182,7 @@ class VaultViewModelTest {
         val model = model(vault)
         model.start()
         advanceUntilIdle()
+        model.startCreate()
         model.openSecurity()
         assertTrue(!model.ui.value.securityOpen)
         model.unlockWithPassword()
@@ -365,6 +377,7 @@ class VaultViewModelTest {
         val model = model(vault)
         model.start()
         advanceUntilIdle()
+        model.startCreate()
         model.unlockWithPassword()
         advanceUntilIdle()
         vault.during = { throw ObsidianException.InvalidInput() }
@@ -385,6 +398,7 @@ class VaultViewModelTest {
         val model = model(FakeVault(created = true))
         model.start()
         advanceUntilIdle()
+        model.startCreate()
         model.unlockWithPassword()
         advanceUntilIdle()
         model.newLogin()
@@ -413,6 +427,7 @@ class VaultViewModelTest {
         val model = model(FakeVault(created = true))
         model.start()
         advanceUntilIdle()
+        model.startCreate()
         model.unlockWithPassword()
         advanceUntilIdle()
         model.newLogin()
@@ -442,6 +457,7 @@ class VaultViewModelTest {
         val model = model(vault)
         model.start()
         advanceUntilIdle()
+        model.startCreate()
         vault.failUnlockWith = ObsidianException.WrongCredential()
         model.unlockWithPassword()
         advanceUntilIdle()
@@ -470,6 +486,7 @@ class VaultViewModelTest {
         val model = model(vault)
         model.start()
         advanceUntilIdle()
+        model.startCreate()
         model.unlockWithPassword()
         advanceUntilIdle()
         model.newLogin()
@@ -499,6 +516,7 @@ class VaultViewModelTest {
         val model = model(vault, biometrics = true)
         model.start()
         advanceUntilIdle()
+        model.startCreate()
         model.unlockWithPassword()
         advanceUntilIdle()
 
@@ -514,14 +532,15 @@ class VaultViewModelTest {
     }
 
     @Test
-    fun leavingTheForegroundBeforeAVaultExistsReturnsToCreate() = runTest(dispatcher) {
+    fun leavingTheForegroundBeforeAVaultExistsReturnsToWelcome() = runTest(dispatcher) {
         val vault = FakeVault(created = false)
         val model = model(vault)
         model.start()
         advanceUntilIdle()
+        model.startCreate()
         model.password("correct horse battery")
         model.leftForeground()
-        assertEquals(Route.CREATE, model.ui.value.route)
+        assertEquals(Route.WELCOME, model.ui.value.route)
         assertEquals("", model.ui.value.password)
     }
 
@@ -531,6 +550,7 @@ class VaultViewModelTest {
         val model = model(vault)
         model.start()
         advanceUntilIdle()
+        model.startCreate()
         model.password("correct horse battery")
         model.unlockWithPassword()
         advanceUntilIdle()
@@ -553,6 +573,7 @@ class VaultViewModelTest {
         val model = model(vault)
         model.start()
         advanceUntilIdle()
+        model.startCreate()
         model.unlockWithPassword()
         advanceUntilIdle()
         model.newLogin()
@@ -577,6 +598,7 @@ class VaultViewModelTest {
         val model = model(vault)
         model.start()
         advanceUntilIdle()
+        model.startCreate()
         model.password("correct horse battery")
 
         vault.during = { model.lock() }
@@ -594,6 +616,7 @@ class VaultViewModelTest {
         val model = model(vault)
         model.start()
         advanceUntilIdle()
+        model.startCreate()
         model.unlockWithPassword()
         advanceUntilIdle()
         model.newLogin()
@@ -616,6 +639,7 @@ class VaultViewModelTest {
         val model = model(vault)
         model.start()
         advanceUntilIdle()
+        model.startCreate()
         model.password("correct horse battery")
         model.repeat("correct horse battery")
 
@@ -639,6 +663,7 @@ class VaultViewModelTest {
         val model = model(vault)
         model.start()
         advanceUntilIdle()
+        model.startCreate()
         model.password("correct horse battery")
         model.repeat("correct horse battery")
         model.createVault()
@@ -674,6 +699,7 @@ class VaultViewModelTest {
         val model = model(vault)
         model.start()
         advanceUntilIdle()
+        model.startCreate()
         model.password("correct horse battery")
         vault.during = {
             model.lock()
@@ -724,6 +750,7 @@ class VaultViewModelTest {
         val model = model(vault)
         model.start()
         advanceUntilIdle()
+        model.startCreate()
         model.unlockWithPassword()
         advanceUntilIdle()
         for (title in listOf("Fastmail", "Git Forge")) {
@@ -755,6 +782,7 @@ class VaultViewModelTest {
         val model = model(vault)
         model.start()
         advanceUntilIdle()
+        model.startCreate()
         model.unlockWithPassword()
         advanceUntilIdle()
 
@@ -773,6 +801,7 @@ class VaultViewModelTest {
         val model = model(FakeVault(created = true))
         model.start()
         advanceUntilIdle()
+        model.startCreate()
         model.unlockWithPassword()
         advanceUntilIdle()
         for (title in listOf("Fastmail", "Git Forge")) {
@@ -801,6 +830,7 @@ class VaultViewModelTest {
         val model = model(vault, biometrics = true)
         model.start()
         advanceUntilIdle()
+        model.startCreate()
         assertTrue(model.ui.value.screenLockReady)
         assertTrue(!model.ui.value.deviceUnlock)
         model.password(PASSWORD)
@@ -823,6 +853,7 @@ class VaultViewModelTest {
         val model = model(vault, biometrics = true)
         model.start()
         advanceUntilIdle()
+        model.startCreate()
         model.password(PASSWORD)
         model.repeat(PASSWORD)
         model.deviceUnlock(true)
@@ -845,6 +876,7 @@ class VaultViewModelTest {
             val model = model(vault, biometrics = true)
             model.start()
             advanceUntilIdle()
+            model.startCreate()
             model.password(PASSWORD)
             model.repeat(PASSWORD)
             model.deviceUnlock(true)
@@ -879,6 +911,30 @@ class VaultViewModelTest {
         assertTrue(model.ui.value.biometricOffered)
         model.unlockWithDeviceKey()
         advanceUntilIdle()
+        assertEquals(Route.LIST, model.ui.value.route)
+    }
+
+    @Test
+    fun deviceUnlockStaysAskingUntilAndroidAnswers() = runTest(dispatcher) {
+        val vault = FakeVault(created = true)
+        val model = onTheDeviceUnlockStep(vault)
+        model.password(PASSWORD)
+        model.turnOnDeviceUnlock(confirmed = true)
+        advanceUntilIdle()
+        model.lock()
+
+        model.deviceUnlockAsked()
+        assertTrue(model.ui.value.deviceUnlocking)
+        model.deviceUnlockAnswered(confirmed = false)
+        advanceUntilIdle()
+        assertEquals(false, model.ui.value.deviceUnlocking)
+        assertEquals(Route.UNLOCK, model.ui.value.route)
+        assertNull(model.ui.value.error)
+
+        model.deviceUnlockAsked()
+        model.deviceUnlockAnswered(confirmed = true)
+        advanceUntilIdle()
+        assertEquals(false, model.ui.value.deviceUnlocking)
         assertEquals(Route.LIST, model.ui.value.route)
     }
 
@@ -920,6 +976,7 @@ class VaultViewModelTest {
         val model = model(vault, biometrics = true)
         model.start()
         advanceUntilIdle()
+        model.startCreate()
         assertTrue(model.ui.value.biometricOffered)
         vault.failUnlockWith = ObsidianException.DeviceKey(DeviceKeyException.Invalidated())
         model.unlockWithDeviceKey()
@@ -946,6 +1003,7 @@ class VaultViewModelTest {
             val model = model(vault, biometrics = screenLock)
             model.start()
             advanceUntilIdle()
+            model.startCreate()
             assertTrue(!model.ui.value.biometricOffered)
             assertTrue(model.ui.value.deviceUnlockOff!!.contains(reason))
         }
@@ -957,6 +1015,7 @@ class VaultViewModelTest {
         val model = model(vault, biometrics = true)
         model.start()
         advanceUntilIdle()
+        model.startCreate()
         val shown = model.ui.value.deviceUnlockOff
         assertTrue(shown != null)
 
@@ -983,6 +1042,7 @@ class VaultViewModelTest {
             val model = model(vault, biometrics = true)
             model.start()
             advanceUntilIdle()
+            model.startCreate()
             if (dismissed) model.dismissDeviceUnlockOff()
             model.password(PASSWORD)
             model.unlockWithPassword()
@@ -1021,6 +1081,7 @@ class VaultViewModelTest {
             val model = model(vault, biometrics = true)
             model.start()
             advanceUntilIdle()
+            model.startCreate()
             model.password(PASSWORD)
             model.repeat(PASSWORD)
             model.deviceUnlock(true)
@@ -1073,6 +1134,7 @@ class VaultViewModelTest {
         val model = model(vault, biometrics = true)
         model.start()
         advanceUntilIdle()
+        model.startCreate()
         vault.during = {
             model.lock()
             model.password(PASSWORD)
@@ -1244,6 +1306,7 @@ class VaultViewModelTest {
         val model = model(vault)
         model.start()
         advanceUntilIdle()
+        model.startCreate()
         model.password(PASSWORD)
         model.unlockWithPassword()
         advanceUntilIdle()
@@ -1254,6 +1317,7 @@ class VaultViewModelTest {
         val model = model(vault, biometrics = true)
         model.start()
         advanceUntilIdle()
+        model.startCreate()
         model.password(PASSWORD)
         model.unlockWithPassword()
         advanceUntilIdle()

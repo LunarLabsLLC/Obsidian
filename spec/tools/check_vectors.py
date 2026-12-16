@@ -1674,6 +1674,28 @@ def emergency_aad(fields, vault, epoch, label):
     })
 
 
+def check_emergency_anchor(vectors, anchor):
+    registry = load("registry.json")
+    sources = {
+        "entries": [unhex(entry["body_hex"]) for entry in registry["entries"]],
+        "suite_floor": [unhex(entry["body_hex"]) for entry in registry["suite_floor"]["entries"]],
+    }
+    seq, hash_ = anchor["seq"], anchor["hash"]
+    expect("keys emergency anchor: names the shared registry entry", sha256(sources["entries"][seq]), hash_)
+    cases = vectors["anchor_chains"]
+    expect("keys emergency anchor: case count", len(cases), 4)
+    for case in cases:
+        label = f"keys emergency anchor: {case['name']}"
+        chain = [body for source, take in case["chain"] for body in sources[source][:take]]
+        for index, body in enumerate(chain):
+            fields = decode(body)
+            expect(f"{label}: entry {index} seq", fields["seq"], index)
+            if index:
+                expect(f"{label}: entry {index} links to its parent", fields["prev"], sha256(chain[index - 1]))
+        holds = len(chain) > seq and sha256(chain[seq]) == hash_
+        expect(f"{label}: result", "accepted" if holds else "tampered", case["result"])
+
+
 def check_keys_emergency():
     vectors = load_keys("emergency.json")
     expect("keys emergency: label", vectors["label"], "obsidian/v1/emergency-grant")
@@ -1712,11 +1734,13 @@ def check_keys_emergency():
         "contact": unhex(contact["account_id_hex"]),
         "sig_alg": 1,
         "owner_fp": unhex(owner["fingerprint_hex"]),
+        "registry": {"seq": grant["registry"]["seq"], "hash": unhex(grant["registry"]["hash_hex"])},
         "min_suite": grant["min_suite"],
         "wait_secs": grant["wait_secs"],
         "contact_fp": unhex(contact["fingerprint_hex"]),
     }
     expect("keys emergency: body", encode(body), unhex(grant["body_hex"]))
+    check_emergency_anchor(vectors, body["registry"])
     expect("keys emergency: layout", encode({**body, "sig": sig}), raw)
     for index, (wire_vault, expected) in enumerate(zip(wire_vaults, grant["vaults"])):
         vault_id = unhex(expected["vault_id_hex"])
@@ -1739,7 +1763,12 @@ def check_keys_emergency():
         body_fields = {key: value for key, value in fields.items() if key != "sig"}
         expect(f"{label}: body", encode(body_fields), unhex(case["body_hex"]))
         error = case["error"]
-        if error == "invalid-waiting-period":
+        if error == "malformed":
+            expect(f"{label}: no registry anchor", "registry" in fields, False)
+        elif error == "signature":
+            changed = case["body_hex"] != grant["body_hex"] or sig != decode(unhex(grant["grant_hex"]))["sig"]
+            expect(f"{label}: body or signature differs from the signed grant", changed, True)
+        elif error == "invalid-waiting-period":
             expect(f"{label}: outside waiting bounds", not (min_wait <= fields["wait_secs"] <= max_wait), True)
         elif error == "empty-vault-selection":
             expect(f"{label}: empty vaults", fields["vaults"], [])

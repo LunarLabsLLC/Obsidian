@@ -140,6 +140,8 @@ enum Radius {
     static let md: CGFloat = 6
     static let lg: CGFloat = 8
     static let xl: CGFloat = 12
+    static let field: CGFloat = 14
+    static let key: CGFloat = 16
 }
 
 enum Size {
@@ -147,7 +149,14 @@ enum Size {
     static let control: CGFloat = 40
     static let row: CGFloat = 60
     static let fieldRow: CGFloat = 60
+    static let key: CGFloat = 52
+    static let field: CGFloat = 52
+    static let cap: CGFloat = 60
+    static let focusRing: CGFloat = 3
+    static let focusOutset: CGFloat = 5
+    static let meterBar: CGFloat = 6
     static let iconSm: CGFloat = 14
+    static let iconError: CGFloat = 16
     static let icon: CGFloat = 20
     static let iconLg: CGFloat = 24
     static let tile: CGFloat = 28
