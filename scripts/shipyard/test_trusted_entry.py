@@ -249,6 +249,14 @@ class PipelineContractTests(unittest.TestCase):
                 self.assertNotIn("pull_request", body)
                 self.assertNotIn("docker.sock", body)
                 continue
+            if name == "apple":
+                self.assertNotIn("trusted-ci", body)
+                self.assertNotIn("OBSIDIAN_CI_SCRIPT", body)
+                self.assertNotIn("docker.sock", body)
+                self.assertIn("os: darwin", body)
+                self.assertIn("- obsidian-mac", body)
+                self.assertIn("run: .shipyard/jobs/apple.sh", body)
+                continue
             self.assertIn("OBSIDIAN_CI_SCRIPT:", body)
             self.assertTrue(
                 "run: &trusted-ci |" in body or "run: *trusted-ci" in body,
