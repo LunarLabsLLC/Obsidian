@@ -8,6 +8,22 @@ tablet="${OBSIDIAN_TABLET:-iPad Pro 11-inch (M4)}"
 mkdir -p "$build"
 sh "$apple/scripts/check-core.sh"
 
+run() {
+  xcodebuild test -project "$apple/Obsidian.xcodeproj" -scheme Obsidian \
+    -derivedDataPath "$build/DerivedData" -parallel-testing-enabled NO "$@"
+}
+
+build_mac() {
+  xcodebuild build -project "$apple/Obsidian.xcodeproj" -scheme Obsidian \
+    -destination "platform=macOS,arch=arm64" -derivedDataPath "$build/DerivedData"
+}
+
+if [ "${1:-}" = "--ci" ]; then
+  run -destination "platform=iOS Simulator,name=$phone,OS=latest" -only-testing:ObsidianTests
+  build_mac
+  exit 0
+fi
+
 phone_udid=$(xcrun simctl create "Obsidian Phone Tests" "$phone")
 tablet_udid=$(xcrun simctl create "Obsidian Tablet Tests" "$tablet")
 cleanup() {
@@ -24,11 +40,6 @@ for udid in "$phone_udid" "$tablet_udid"; do
   xcrun simctl spawn "$udid" notifyutil -s com.apple.BiometricKit.enrollmentChanged 1
   xcrun simctl spawn "$udid" notifyutil -p com.apple.BiometricKit.enrollmentChanged
 done
-
-run() {
-  xcodebuild test -project "$apple/Obsidian.xcodeproj" -scheme Obsidian \
-    -derivedDataPath "$build/DerivedData" -parallel-testing-enabled NO "$@"
-}
 
 failed=""
 note() {
@@ -59,9 +70,7 @@ run -destination "id=$tablet_udid" -resultBundlePath "$build/tablet.xcresult" \
   -only-testing:ObsidianUITests/ObsidianUITests/testCancellingAnEditedDraftAsksFirst ||
   note tablet
 
-xcodebuild build -project "$apple/Obsidian.xcodeproj" -scheme Obsidian \
-  -destination "platform=macOS,arch=arm64" -derivedDataPath "$build/DerivedData" ||
-  note mac-build
+build_mac || note mac-build
 run -destination "platform=macOS,arch=arm64" -resultBundlePath "$build/mac.xcresult" \
   -only-testing:ObsidianTests ||
   note mac-tests

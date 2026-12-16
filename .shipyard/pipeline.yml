@@ -206,6 +206,19 @@ jobs:
       - name: android app and test apks and jvm unit tests
         run: *trusted-ci
 
+  apple:
+    timeout_minutes: 90
+    runner:
+      os: darwin
+      labels:
+        - obsidian-mac
+    steps:
+      - uses: shipyard/checkout@v1
+        with:
+          fetch-depth: 0
+      - name: swift bindings, iphone unit tests and macos build
+        run: .shipyard/jobs/apple.sh
+
   scan:
     timeout_minutes: 20
     runner:
@@ -317,6 +330,7 @@ jobs:
       - image
       - desktop
       - android
+      - apple
       - scan
     runner:
       os: linux
