@@ -1,6 +1,11 @@
 use std::fs::File;
 use std::io::{ErrorKind, Write};
 use std::path::Path;
+#[cfg(any(windows, unix))]
+use std::sync::atomic::{AtomicU64, Ordering};
+
+#[cfg(any(windows, unix))]
+static STAGED: AtomicU64 = AtomicU64::new(0);
 
 pub fn private_dir(path: &Path) -> std::io::Result<()> {
     #[cfg(windows)]
@@ -40,15 +45,17 @@ fn replace(
     }
     let dir = path.parent().ok_or(ErrorKind::InvalidInput)?;
     if current_user_only {
+        #[cfg(any(windows, unix))]
+        let staging = dir.join(format!(
+            ".obsidian-{}.{}-{}.tmp",
+            path.file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or("file"),
+            std::process::id(),
+            STAGED.fetch_add(1, Ordering::Relaxed)
+        ));
         #[cfg(windows)]
         {
-            let staging = dir.join(format!(
-                ".obsidian-{}.tmp",
-                path.file_name()
-                    .and_then(|name| name.to_str())
-                    .unwrap_or("file")
-            ));
-            let _ = std::fs::remove_file(&staging);
             let mut file = obsidian_keystore::create_private(&staging)?;
             let written = write(&mut file).and_then(|()| file.sync_all());
             drop(file);
@@ -62,13 +69,6 @@ fn replace(
         #[cfg(unix)]
         {
             use std::os::unix::fs::OpenOptionsExt;
-            let staging = dir.join(format!(
-                ".obsidian-{}.tmp",
-                path.file_name()
-                    .and_then(|name| name.to_str())
-                    .unwrap_or("file")
-            ));
-            let _ = std::fs::remove_file(&staging);
             let mut file = std::fs::OpenOptions::new()
                 .write(true)
                 .create_new(true)
@@ -115,6 +115,21 @@ mod tests {
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
         super::write_private(&file, b"next").unwrap();
         assert_eq!(std::fs::read(&file).unwrap(), b"next");
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn a_write_started_during_another_does_not_break_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("settings.json");
+        super::replace(&file, true, |staging| {
+            staging.write_all(b"outer")?;
+            super::write_private(&file, b"inner")?;
+            assert_eq!(std::fs::read(&file).unwrap(), b"inner");
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(std::fs::read(&file).unwrap(), b"outer");
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
     }
 
