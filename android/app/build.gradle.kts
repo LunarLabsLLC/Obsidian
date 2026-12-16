@@ -14,7 +14,8 @@ val iconNames = listOf(
     "action.delete",
     "action.edit", "action.generate", "action.lock", "action.open", "action.regenerate", "action.reveal",
     "action.search", "action.settings", "chevron.down", "chevron.left", "field.note",
-    "field.password", "field.url", "field.username", "item.login", "nav.all-items", "nav.security", "state.biometric",
+    "field.password", "field.url", "field.username", "item.login", "key.enter", "nav.all-items", "nav.security",
+    "state.biometric", "state.busy",
     "status.danger", "status.info", "status.warning",
 )
 
@@ -106,9 +107,6 @@ abstract class GenerateDesignDrawables : DefaultTask() {
             val nodes = shapes[name] ?: throw GradleException("no icon named $name in ${icons.get()}")
             drawables.resolve("${fileName(name)}.xml").writeText(stroked(nodes, strokeWidth))
         }
-        @Suppress("UNCHECKED_CAST")
-        val mark = json(source, "OBSIDIAN_MARKS").getValue("standard") as Map<String, Any>
-        drawables.resolve("ic_mark.xml").writeText(filled(mark))
     }
 
     @Suppress("UNCHECKED_CAST")
@@ -150,17 +148,6 @@ abstract class GenerateDesignDrawables : DefaultTask() {
             "v${height - 2 * radius} a$radius,$radius 0 0 1 ${-radius},$radius " +
             "h${-(width - 2 * radius)} a$radius,$radius 0 0 1 ${-radius},${-radius} " +
             "v${-(height - 2 * radius)} a$radius,$radius 0 0 1 $radius,${-radius} z"
-    }
-
-    private fun filled(mark: Map<String, Any>): String {
-        val size = (mark.getValue("viewBox") as String).split(" ").last().toDouble().toInt()
-        val path = """
-        |    <path
-        |        android:pathData="${mark.getValue("d")}"
-        |        android:fillColor="#FFFFFFFF"
-        |        android:fillType="evenOdd" />
-        """.trimMargin()
-        return vector(size, path)
     }
 
     private fun vector(viewport: Int, body: String): String = """

@@ -4,7 +4,6 @@ import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.staticCompositionLocalOf
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -39,6 +38,8 @@ object Radius {
     val medium: Dp = 6.dp
     val large: Dp = 8.dp
     val xlarge: Dp = 12.dp
+    val field: Dp = 14.dp
+    val key: Dp = 16.dp
 }
 
 /**
@@ -48,16 +49,24 @@ object Radius {
 object Sizes {
     val bar: Dp = 52.dp
     val touchTarget: Dp = 48.dp
-    val switchWidth: Dp = 40.dp
-    val switchHeight: Dp = 24.dp
+    val switchWidth: Dp = 48.dp
+    val switchHeight: Dp = 28.dp
+    val switchKnob: Dp = 22.dp
+    val key: Dp = 52.dp
+    val field: Dp = 52.dp
+    val keyCap: Dp = 60.dp
     val row: Dp = 60.dp
     val fieldRow: Dp = 60.dp
     val fieldRowWide: Dp = 64.dp
+    val iconSmall: Dp = 16.dp
     val icon: Dp = 20.dp
     val iconLarge: Dp = 24.dp
     val tile: Dp = 40.dp
     val tileLarge: Dp = 56.dp
+    val wideFrom: Dp = 600.dp
     val twoPaneFrom: Dp = 800.dp
+    val stagePadlock: Dp = 120.dp
+    val wordmark: Dp = 184.dp
     val listPane: Dp = 380.dp
     val formPane: Dp = 360.dp
     val keyPane: Dp = 440.dp
@@ -81,6 +90,14 @@ data class ObsidianTypography(
     val display: TextStyle,
     val secret: TextStyle,
     val code: TextStyle,
+    val stepTitle: TextStyle,
+    val action: TextStyle,
+    val quietAction: TextStyle,
+    val fieldLabel: TextStyle,
+    val support: TextStyle,
+    val receiptTitle: TextStyle,
+    val keyText: TextStyle,
+    val lastFour: TextStyle,
 )
 
 private val typography = ObsidianTypography(
@@ -120,10 +137,45 @@ private val typography = ObsidianTypography(
         fontSize = 13.sp,
         lineHeight = 20.sp,
     ),
+    stepTitle = TextStyle(
+        fontWeight = FontWeight.Bold,
+        fontSize = 28.sp,
+        lineHeight = 34.sp,
+        letterSpacing = (-0.6).sp,
+    ),
+    action = TextStyle(
+        fontWeight = FontWeight.SemiBold,
+        fontSize = 17.sp,
+        lineHeight = 24.sp,
+        letterSpacing = (-0.2).sp,
+    ),
+    quietAction = TextStyle(fontWeight = FontWeight.Medium, fontSize = 15.sp, lineHeight = 20.sp),
+    fieldLabel = TextStyle(fontWeight = FontWeight.Medium, fontSize = 14.sp, lineHeight = 20.sp),
+    support = TextStyle(fontWeight = FontWeight.Normal, fontSize = 14.sp, lineHeight = 20.sp),
+    receiptTitle = TextStyle(
+        fontWeight = FontWeight.Bold,
+        fontSize = 17.sp,
+        lineHeight = 24.sp,
+        letterSpacing = (-0.2).sp,
+    ),
+    keyText = TextStyle(
+        fontFamily = FontFamily.Monospace,
+        fontWeight = FontWeight.Medium,
+        fontSize = 15.sp,
+        lineHeight = 24.sp,
+    ),
+    lastFour = TextStyle(
+        fontFamily = FontFamily.Monospace,
+        fontWeight = FontWeight.SemiBold,
+        fontSize = 28.sp,
+        lineHeight = 36.sp,
+        letterSpacing = 11.sp,
+    ),
 )
 
 val LocalObsidianColors = staticCompositionLocalOf { obsidianDark }
 val LocalObsidianTypography = staticCompositionLocalOf { typography }
+val LocalDarkTheme = staticCompositionLocalOf { false }
 
 val colors: ObsidianColors
     @Composable get() = LocalObsidianColors.current
@@ -136,37 +188,8 @@ fun ObsidianTheme(dark: Boolean = isSystemInDarkTheme(), content: @Composable ()
     CompositionLocalProvider(
         LocalObsidianColors provides if (dark) obsidianDark else obsidianLight,
         LocalObsidianTypography provides typography,
+        LocalDarkTheme provides dark,
         content = content,
     )
 }
 
-@Composable
-internal fun AmethystTools(content: @Composable () -> Unit) {
-    val base = colors
-    val palette = if (base.bgCanvas == obsidianDark.bgCanvas) {
-        base.copy(
-            bgSurface = Color(0xFF29233A),
-            bgInset = Color(0xFF211B30),
-            bgSelected = Color(0xFF49336E),
-            textPrimary = Color(0xFFFAF9FC),
-            textSecondary = Color(0xFFC1BBD1),
-            textLink = Color(0xFFD2B9FF),
-            textOnAccent = Color(0xFF211B30),
-            accentDefault = Color(0xFFD2B9FF),
-            borderDefault = Color(0xFF463D59),
-            borderStrong = Color(0xFFA099B4),
-        )
-    } else {
-        base.copy(
-            bgInset = Color(0xFFF6F5F8),
-            bgSelected = Color(0xFFF1E9FF),
-            textPrimary = Color(0xFF17151D),
-            textSecondary = Color(0xFF63606E),
-            textLink = Color(0xFF5520A6),
-            accentDefault = Color(0xFF5B24B0),
-            borderDefault = Color(0xFFE9E7ED),
-            borderStrong = Color(0xFF817B89),
-        )
-    }
-    CompositionLocalProvider(LocalObsidianColors provides palette, content = content)
-}

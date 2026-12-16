@@ -1,8 +1,13 @@
 package gg.scala.obsidian.android.ui
 
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import gg.scala.obsidian.android.Route
 import gg.scala.obsidian.android.VaultUiState
@@ -35,5 +40,27 @@ class BiometricPromptTest {
         compose.onNodeWithText("Unlock with screen lock").assertIsDisplayed()
         compose.waitForIdle()
         assertEquals("the unlock screen asked for the system prompt on its own", 0, started)
+    }
+
+    @Test
+    fun theDeviceUnlockArrangementStaysUntilThePromptIsCancelled() {
+        var state by mutableStateOf(VaultUiState(route = Route.UNLOCK, biometricOffered = true))
+        compose.setContent {
+            ObsidianTheme {
+                ObsidianApp(
+                    state = state,
+                    actions = inertActions(biometricUnlock = { state = state.copy(deviceUnlocking = true) }),
+                    now = Instant.EPOCH,
+                    zone = ZoneId.of("UTC"),
+                )
+            }
+        }
+        compose.onNodeWithText("Unlock with screen lock").performClick()
+        compose.onNodeWithText("Unlocking").assertIsDisplayed()
+        compose.onNode(hasSetTextAction()).assertDoesNotExist()
+
+        compose.runOnIdle { state = state.copy(deviceUnlocking = false) }
+        compose.onNode(hasSetTextAction()).assertExists()
+        compose.onNodeWithText("Unlocking").assertDoesNotExist()
     }
 }

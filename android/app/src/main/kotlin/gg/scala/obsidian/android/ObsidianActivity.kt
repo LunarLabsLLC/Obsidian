@@ -9,12 +9,8 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.biometric.BiometricManager
 import androidx.biometric.BiometricPrompt
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.asPaddingValues
-import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -32,7 +28,6 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import gg.scala.obsidian.android.ui.ObsidianApp
 import gg.scala.obsidian.android.ui.VaultActions
 import gg.scala.obsidian.android.ui.theme.ObsidianTheme
-import gg.scala.obsidian.android.ui.theme.colors
 import gg.scala.obsidian.android.vault.SensitiveClipboard
 import gg.scala.obsidian.android.vault.VaultSession
 import java.time.Instant
@@ -72,11 +67,8 @@ class ObsidianActivity : FragmentActivity() {
                     actions = actions(model, clipboard),
                     now = Instant.now(),
                     zone = ZoneId.systemDefault(),
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(colors.bgSurface)
-                        .padding(WindowInsets.safeDrawing.asPaddingValues())
-                        .consumeWindowInsets(WindowInsets.safeDrawing),
+                    modifier = Modifier.fillMaxSize(),
+                    insets = WindowInsets.safeDrawing,
                 )
             }
         }
@@ -117,11 +109,14 @@ class ObsidianActivity : FragmentActivity() {
         unlockWithRecoveryKey = model::unlockWithRecoveryKey,
         setNewPassword = { setNewPassword(model) },
         skipNewPassword = model::skipNewPassword,
+        startCreate = model::startCreate,
+        backToWelcome = model::backToWelcome,
         biometricUnlock = {
             model.systemAuthStarted()
+            model.deviceUnlockAsked()
             prompt("Unlock Obsidian", "Uses a key held in this device's keystore.") { confirmed ->
                 model.systemAuthFinished()
-                if (confirmed) model.unlockWithDeviceKey()
+                model.deviceUnlockAnswered(confirmed)
             }
         },
         search = model::search,

@@ -13,12 +13,22 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
@@ -33,7 +43,9 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import gg.scala.obsidian.android.ui.theme.Radius
 import gg.scala.obsidian.android.ui.theme.Sizes
 import gg.scala.obsidian.android.ui.theme.Space
@@ -41,6 +53,22 @@ import gg.scala.obsidian.android.ui.theme.colors
 import gg.scala.obsidian.android.ui.theme.text
 
 private val ENTER = setOf(Key.Enter, Key.NumPadEnter)
+private val FOCUS_WIDTH = 3.dp
+private val FOCUS_GAP = 2.dp
+
+fun Modifier.focusRing(shown: Boolean, color: Color, corner: Dp): Modifier = drawBehind {
+    if (shown) {
+        val width = FOCUS_WIDTH.toPx()
+        val out = FOCUS_GAP.toPx() + width / 2
+        drawRoundRect(
+            color = color,
+            topLeft = Offset(-out, -out),
+            size = Size(size.width + out * 2, size.height + out * 2),
+            cornerRadius = CornerRadius(corner.toPx() + out),
+            style = Stroke(width),
+        )
+    }
+}
 
 @Composable
 fun TextInput(
@@ -63,20 +91,24 @@ fun TextInput(
     leading: @Composable (() -> Unit)? = null,
     trailing: @Composable (() -> Unit)? = null,
 ) {
-    val style: TextStyle = if (secret) text.secret else text.bodyLarge
+    val style: TextStyle = if (secret) text.secret.copy(fontSize = 16.sp, lineHeight = 24.sp) else text.bodyLarge
     val message = error
+    var focused by remember { mutableStateOf(false) }
+    val ring = colors.borderFocus
+    val shape = RoundedCornerShape(Radius.field)
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .heightIn(min = Sizes.touchTarget)
-            .clip(RoundedCornerShape(Radius.medium))
-            .background(colors.bgInset)
+            .heightIn(min = Sizes.field)
+            .focusRing(focused, ring, Radius.field)
+            .clip(shape)
+            .background(colors.bgSurface)
             .border(
                 width = 1.dp,
                 color = if (message != null) colors.statusDangerFg else colors.borderStrong,
-                shape = RoundedCornerShape(Radius.medium),
+                shape = shape,
             )
-            .padding(start = Space.snug, end = Space.tiny),
+            .padding(start = Space.medium, end = Space.tiny),
         horizontalArrangement = Arrangement.spacedBy(Space.small),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -88,7 +120,7 @@ fun TextInput(
             contentAlignment = if (minLines > 1) Alignment.TopStart else Alignment.CenterStart,
         ) {
             if (value.isEmpty() && placeholder != null) {
-                Label(placeholder, style = style, color = colors.textTertiary, maxLines = minLines)
+                Label(placeholder, style = text.bodyLarge, color = colors.textTertiary, maxLines = minLines)
             }
             BasicTextField(
                 value = value,
@@ -96,6 +128,7 @@ fun TextInput(
                 modifier = Modifier
                     .fillMaxWidth()
                     .focusRequester(focus)
+                    .onFocusChanged { focused = it.isFocused }
                     .onPreviewKeyEvent { event ->
                         val submits = minLines > 1 && event.key in ENTER && onSubmit != null
                         if (submits && event.type == KeyEventType.KeyDown) onSubmit?.invoke()

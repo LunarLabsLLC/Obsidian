@@ -4,8 +4,13 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream};
 use std::process::ExitCode;
 
 use data_encoding::HEXLOWER;
+use obsidian_account::AccountId;
 use obsidian_keys::OrgId;
+use obsidian_server::admin::factor::Enrolment;
+use obsidian_server::admin::operator::{self, OperatorError};
 use obsidian_server::audit::{export_json_lines, export_org_json_lines};
+use obsidian_server::auth::sealed::Sealer;
+use obsidian_server::auth::setup_key;
 use obsidian_server::instance::{MaintenanceUpdateError, set_maintenance};
 use obsidian_server::serve::connections::{Connections, connection_capacity};
 use obsidian_server::serve::serve;
@@ -23,6 +28,7 @@ async fn main() -> ExitCode {
     let operator = match args.next().as_deref().and_then(OsStr::to_str) {
         Some("audit-export") => Some(audit_export(args).await),
         Some("maintenance") => Some(maintenance(args).await),
+        Some("admin") => Some(admin(args).await),
         _ => None,
     };
     if let Some(result) = operator {
@@ -100,6 +106,63 @@ async fn maintenance(args: impl Iterator<Item = OsString>) -> Result<(), &'stati
             }
             MaintenanceUpdateError::Database(_) => "maintenance could not update the instance",
         })
+}
+
+async fn admin(args: impl Iterator<Item = OsString>) -> Result<(), &'static str> {
+    const USAGE: &str = "usage: obsidian-server admin grant|recover|revoke <account id hex>";
+    let args: Vec<String> = args
+        .map(OsString::into_string)
+        .collect::<Result<_, _>>()
+        .map_err(|_| USAGE)?;
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let [command @ ("grant" | "recover" | "revoke"), id] = args.as_slice() else {
+        return Err(USAGE);
+    };
+    let account = AccountId(
+        HEXLOWER
+            .decode(id.as_bytes())
+            .ok()
+            .and_then(|bytes| bytes.try_into().ok())
+            .ok_or(USAGE)?,
+    );
+    let config = Config::from_env().map_err(|_| "admin could not read the server configuration")?;
+    let db = connect_for_operator(&config.database_url)
+        .await
+        .map_err(|_| "admin could not open the database")?;
+    let explain = |error: OperatorError| match error {
+        OperatorError::UnknownAccount => "admin found no account with that id",
+        OperatorError::AlreadyAdmin => "admin: the account is already an instance admin",
+        OperatorError::NotAdmin => "admin: the account is not an instance admin",
+        OperatorError::Factor | OperatorError::Database(_) => "admin could not update the instance",
+    };
+    if *command == "revoke" {
+        return operator::revoke(&db, account).await.map_err(explain);
+    }
+    let sealer = Sealer::from_setup(
+        &setup_key::load_existing(&config.opaque_setup_file)
+            .map_err(|_| "admin could not read the OPAQUE server setup")?,
+    );
+    let enrolment = if *command == "grant" {
+        operator::grant(&db, &sealer, account).await
+    } else {
+        operator::recover(&db, &sealer, account).await
+    }
+    .map_err(explain)?;
+    print_enrolment(&enrolment).map_err(|_| "admin could not write stdout")
+}
+
+fn print_enrolment(enrolment: &Enrolment) -> std::io::Result<()> {
+    let mut stdout = std::io::stdout().lock();
+    writeln!(
+        stdout,
+        "Add this key to an authenticator app. It is shown only once.\n{}\n\n\
+         Recovery codes. Each works once. They are shown only once.",
+        enrolment.uri.as_str()
+    )?;
+    for code in &enrolment.recovery_codes {
+        writeln!(stdout, "{}", code.as_str())?;
+    }
+    stdout.flush()
 }
 
 async fn audit_export(args: impl Iterator<Item = OsString>) -> Result<(), &'static str> {
