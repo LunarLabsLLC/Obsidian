@@ -1,65 +1,90 @@
+import ObsidianVault
 import SwiftUI
 
 struct PrimaryButtonStyle: ButtonStyle {
-    @Environment(\.palette) private var palette
-    @Environment(\.isEnabled) private var isEnabled
+    var icon = "return"
+    var busy = false
 
     func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .textStyle(.bodyLarge)
-            .fontWeight(.medium)
-            .multilineTextAlignment(.center)
-            .padding(.horizontal, Space.x16)
-            .padding(.vertical, Space.x8)
-            .frame(maxWidth: .infinity, minHeight: Size.touch)
-            .background(background(configuration.isPressed), in: .rect(cornerRadius: Radius.md))
-            .foregroundStyle(isEnabled ? palette.textOnAccent : palette.textDisabled)
-            .contentShape(.rect)
-    }
-
-    private func background(_ pressed: Bool) -> Color {
-        guard isEnabled else { return palette.selected }
-        return pressed ? palette.accentPressed : palette.accent
+        PrimaryKey(configuration: configuration, icon: icon, busy: busy)
     }
 }
 
-struct QuietButtonStyle: ButtonStyle {
+private struct PrimaryKey: View {
+    let configuration: ButtonStyleConfiguration
+    let icon: String
+    let busy: Bool
+    @State private var hovering = false
     @Environment(\.palette) private var palette
     @Environment(\.isEnabled) private var isEnabled
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    func makeBody(configuration: Configuration) -> some View {
+    private var active: Bool {
+        isEnabled || busy
+    }
+
+    private var fill: Color {
+        guard active else { return palette.borderSubtle }
+        if configuration.isPressed { return palette.accentPressed }
+        return hovering ? palette.accentHover : palette.accent
+    }
+
+    var body: some View {
         configuration.label
-            .textStyle(.bodyLarge)
-            .fontWeight(.medium)
-            .multilineTextAlignment(.center)
-            .padding(.horizontal, Space.x16)
+            .textStyle(.action)
+            .multilineTextAlignment(.leading)
             .padding(.vertical, Space.x8)
-            .frame(maxWidth: .infinity, minHeight: Size.touch)
-            .background(configuration.isPressed ? palette.selected : .clear, in: .rect(cornerRadius: Radius.md))
-            .overlay {
-                RoundedRectangle(cornerRadius: Radius.md)
-                    .stroke(palette.borderDefault, lineWidth: 1)
+            .padding(.leading, Space.x20)
+            .padding(.trailing, active ? Size.cap + Space.x12 : Space.x20)
+            .frame(maxWidth: .infinity, minHeight: Size.key, alignment: .leading)
+            .background(alignment: .trailing) {
+                if active { cap }
             }
-            .foregroundStyle(isEnabled ? palette.textPrimary : palette.textDisabled)
+            .background(fill)
+            .clipShape(.rect(cornerRadius: Radius.key))
+            .foregroundStyle(active ? palette.textOnAccent : palette.textSecondary)
             .contentShape(.rect)
+            .scaleEffect(configuration.isPressed && !reduceMotion ? 0.975 : 1)
+            .animation(.easeOut(duration: Motion.fast), value: configuration.isPressed)
+            .onHover { hovering = $0 }
+    }
+
+    private var cap: some View {
+        ZStack {
+            Seam()
+                .fill(palette.surface)
+                .offset(x: -Space.x2)
+            Seam()
+                .fill(palette.cap)
+            if busy {
+                ProgressView()
+                    .tint(palette.textOnAccent)
+            } else {
+                Image(systemName: icon)
+                    .font(.system(size: Size.icon, weight: .medium))
+            }
+        }
+        .frame(width: Size.cap)
+        .accessibilityHidden(true)
     }
 }
 
 struct TextButtonStyle: ButtonStyle {
     @Environment(\.palette) private var palette
     @Environment(\.isEnabled) private var isEnabled
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .textStyle(.body)
-            .fontWeight(.medium)
+            .textStyle(.quietAction)
             .multilineTextAlignment(.center)
             .padding(.horizontal, Space.x16)
             .padding(.vertical, Space.x8)
             .frame(maxWidth: .infinity, minHeight: Size.touch)
-            .background(configuration.isPressed ? palette.selected : .clear, in: .rect(cornerRadius: Radius.md))
-            .foregroundStyle(isEnabled ? palette.textSecondary : palette.textDisabled)
+            .foregroundStyle(isEnabled ? palette.link : palette.textSecondary)
             .contentShape(.rect)
+            .scaleEffect(configuration.isPressed && !reduceMotion ? 0.975 : 1)
+            .animation(.easeOut(duration: Motion.fast), value: configuration.isPressed)
     }
 }
 
@@ -102,13 +127,11 @@ struct BusyLabel: View {
     let busy: Bool
 
     var body: some View {
-        if busy {
-            ProgressView()
-                .accessibilityLabel(busyText)
-                .task { await announce(busyText) }
-        } else {
-            Text(text)
-        }
+        Text(busy ? busyText : text)
+            .task(id: busy) {
+                guard busy else { return }
+                await announce(busyText)
+            }
     }
 }
 
@@ -136,55 +159,14 @@ struct FlowHeading: View {
     }
 }
 
-struct SwitchStyle: ToggleStyle {
-    @Environment(\.palette) private var palette
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    func makeBody(configuration: Configuration) -> some View {
-        Button {
-            configuration.isOn.toggle()
-        } label: {
-            HStack(spacing: Space.x12) {
-                configuration.label
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                track(configuration.isOn)
-            }
-            .frame(minHeight: Size.touch)
-            .contentShape(.rect)
-        }
-        .buttonStyle(.plain)
-        .animation(reduceMotion ? Motion.reduced : Motion.standard, value: configuration.isOn)
-        .accessibilityRepresentation {
-            Toggle(isOn: configuration.$isOn) { configuration.label }
-        }
-    }
-
-    private func track(_ on: Bool) -> some View {
-        Capsule()
-            .fill(on ? palette.accent : palette.inset)
-            .frame(width: Size.control, height: Space.x24)
-            .overlay {
-                if !on {
-                    Capsule().stroke(palette.borderStrong, lineWidth: 1)
-                }
-            }
-            .overlay(alignment: on ? .trailing : .leading) {
-                Circle()
-                    .fill(on ? palette.textOnAccent : palette.textSecondary)
-                    .frame(width: Space.x16, height: Space.x16)
-                    .padding(Space.x4)
-            }
-    }
-}
-
 struct FieldLabel: View {
     let text: String
     @Environment(\.palette) private var palette
 
     var body: some View {
         Text(text)
-            .textStyle(.label)
-            .foregroundStyle(palette.textSecondary)
+            .textStyle(.fieldLabel)
+            .foregroundStyle(palette.textPrimary)
     }
 }
 
@@ -194,11 +176,94 @@ struct FieldError: View {
     @Environment(\.palette) private var palette
 
     var body: some View {
-        Text(text)
-            .textStyle(.bodySmall)
-            .foregroundStyle(palette.danger)
-            .task(id: text) { await announce(text) }
-            .id(Self.anchor)
+        HStack(alignment: .firstTextBaseline, spacing: Space.x8) {
+            Image(systemName: "exclamationmark.octagon")
+                .font(.system(size: Size.iconError, weight: .medium))
+                .accessibilityHidden(true)
+            Text(text)
+                .textStyle(.support)
+        }
+        .foregroundStyle(palette.danger)
+        .task(id: text) { await announce(text) }
+        .id(Self.anchor)
+    }
+}
+
+struct StrengthLabel: View {
+    let text: String
+    let strength: PasswordStrength?
+
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: Space.x8) {
+                FieldLabel(text: text)
+                Spacer(minLength: 0)
+                StrengthMeter(strength: strength)
+            }
+            VStack(alignment: .leading, spacing: Space.x8) {
+                FieldLabel(text: text)
+                StrengthMeter(strength: strength)
+            }
+        }
+    }
+}
+
+struct StrengthMeter: View {
+    let strength: PasswordStrength?
+    @Environment(\.palette) private var palette
+
+    private var filled: Int {
+        switch strength {
+        case .weak: return 1
+        case .fair: return 2
+        case .strong: return 3
+        case .veryStrong: return 4
+        case nil: return 0
+        }
+    }
+
+    private var color: Color {
+        switch strength {
+        case .strong, .veryStrong: return palette.success
+        default: return palette.warning
+        }
+    }
+
+    var body: some View {
+        HStack(spacing: Space.x4) {
+            if let strength {
+                Text(Messages.strength(strength))
+                    .textStyle(.support)
+                    .foregroundStyle(color)
+                    .padding(.trailing, Space.x4)
+            }
+            ForEach(0..<4, id: \.self) { bar in
+                Capsule()
+                    .fill(bar < filled ? color : palette.borderSubtle)
+                    .frame(width: Space.x16, height: Size.meterBar)
+            }
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(strength.map { "Password strength: \(Messages.strength($0))" } ?? "")
+        .accessibilityHidden(strength == nil)
+        .accessibilityIdentifier("password-strength")
+    }
+}
+
+struct StepDots: View {
+    let step: Int
+    @Environment(\.palette) private var palette
+
+    var body: some View {
+        HStack(spacing: Space.x8) {
+            ForEach(1...3, id: \.self) { dot in
+                Capsule()
+                    .fill(dot == step ? palette.accent : dot < step ? palette.borderStrong : palette.borderSubtle)
+                    .frame(width: dot == step ? Space.x24 : Space.x8, height: Space.x8)
+            }
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Step \(step) of 3")
     }
 }
 
@@ -233,6 +298,7 @@ func announce(_ text: String) async {
 
 struct InputBox<Content: View>: View {
     var invalid = false
+    var focused = false
     @ViewBuilder var content: Content
     @Environment(\.palette) private var palette
 
@@ -243,11 +309,18 @@ struct InputBox<Content: View>: View {
         .padding(.leading, Space.x16)
         .padding(.trailing, Space.x4)
         .padding(.vertical, Space.x8)
-        .frame(minHeight: Size.touch)
-        .background(palette.inset, in: .rect(cornerRadius: Radius.md))
+        .frame(minHeight: Size.field)
+        .background(palette.surface, in: .rect(cornerRadius: Radius.field))
         .overlay {
-            RoundedRectangle(cornerRadius: Radius.md)
-                .stroke(invalid ? palette.danger : palette.borderStrong, lineWidth: 1)
+            RoundedRectangle(cornerRadius: Radius.field)
+                .strokeBorder(invalid ? palette.danger : palette.borderStrong, lineWidth: 1)
+        }
+        .overlay {
+            if focused {
+                RoundedRectangle(cornerRadius: Radius.field + Size.focusOutset)
+                    .strokeBorder(palette.borderFocus, lineWidth: Size.focusRing)
+                    .padding(-Size.focusOutset)
+            }
         }
     }
 }
@@ -256,13 +329,15 @@ struct SecretField: View {
     let label: String
     @Binding var text: String
     var invalid = false
+    var focus: FocusState<Bool>.Binding?
     var submit: (() -> Void)?
     @State private var revealed = false
+    @FocusState private var ownFocus: Bool
     @Environment(\.palette) private var palette
     @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
-        InputBox(invalid: invalid) {
+        InputBox(invalid: invalid, focused: focus?.wrappedValue ?? ownFocus) {
             Group {
                 if revealed {
                     TextField("", text: $text)
@@ -274,6 +349,7 @@ struct SecretField: View {
             .textFieldStyle(.plain)
             .labelsHidden()
             .accessibilityLabel(label)
+            .focused(focus ?? $ownFocus)
             .onSubmit { submit?() }
             #if os(iOS)
             .textInputAutocapitalization(.never)
@@ -304,6 +380,8 @@ struct PlainField: View {
     var icon: String?
     var keyboard: FieldKeyboard = .text
     var invalid = false
+    var focus: FocusState<Bool>.Binding?
+    @FocusState private var ownFocus: Bool
     @Environment(\.palette) private var palette
 
     enum FieldKeyboard {
@@ -311,7 +389,7 @@ struct PlainField: View {
     }
 
     var body: some View {
-        InputBox(invalid: invalid) {
+        InputBox(invalid: invalid, focused: focus?.wrappedValue ?? ownFocus) {
             if let icon {
                 Image(systemName: icon)
                     .font(.system(size: Size.icon))
@@ -321,6 +399,7 @@ struct PlainField: View {
                 .textStyle(.bodyLarge)
                 .textFieldStyle(.plain)
                 .accessibilityLabel(label)
+                .focused(focus ?? $ownFocus)
                 .autocorrectionDisabled()
                 #if os(iOS)
                 .textInputAutocapitalization(keyboard == .text ? .sentences : .never)
@@ -465,11 +544,13 @@ struct Banner: View {
     @Environment(\.palette) private var palette
 
     var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: Space.x8) {
-            Image(systemName: failure ? "exclamationmark.triangle" : "info.circle")
-                .font(.system(size: Size.iconSm))
+        HStack(alignment: .firstTextBaseline, spacing: Space.x12) {
+            Image(systemName: failure ? "exclamationmark.octagon" : "info.circle")
+                .font(.system(size: Size.iconError, weight: .medium))
+                .foregroundStyle(failure ? palette.danger : palette.textSecondary)
             Text(text)
-                .textStyle(.bodySmall)
+                .textStyle(.support)
+                .foregroundStyle(failure ? palette.danger : palette.textPrimary)
                 .frame(maxWidth: .infinity, alignment: .leading)
             if let dismiss {
                 Button(action: dismiss) {
@@ -481,9 +562,9 @@ struct Banner: View {
                 .accessibilityIdentifier("dismiss-banner")
             }
         }
-        .padding(Space.x12)
-        .foregroundStyle(failure ? palette.danger : palette.textSecondary)
-        .background(failure ? palette.dangerSurface : palette.neutralSurface, in: .rect(cornerRadius: Radius.md))
+        .padding(.vertical, Space.x12)
+        .padding(.horizontal, Space.x16)
+        .background(failure ? palette.dangerSurface : palette.neutralSurface, in: .rect(cornerRadius: Radius.xl))
         .accessibilityElement(children: .contain)
         .accessibilityAddTraits(failure ? .isHeader : [])
         .task(id: text) {

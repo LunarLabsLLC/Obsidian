@@ -35,7 +35,7 @@ struct CreateVaultScreen: View {
                                 .textStyle(.body)
                                 .foregroundStyle(palette.textPrimary)
                         }
-                        .toggleStyle(SwitchStyle())
+                        .tint(palette.accent)
                         .accessibilityIdentifier("use-biometry")
                         Text("Your master password still unlocks the vault.")
                             .textStyle(.bodySmall)
@@ -78,13 +78,9 @@ struct CreateVaultScreen: View {
                 Button {
                     create()
                 } label: {
-                    if model.busy {
-                        ProgressView()
-                    } else {
-                        Text("Create vault")
-                    }
+                    BusyLabel(text: "Create vault", busyText: "Creating", busy: model.busy)
                 }
-                .buttonStyle(PrimaryButtonStyle())
+                .buttonStyle(PrimaryButtonStyle(busy: model.busy))
                 .disabled(!ready)
                 .accessibilityIdentifier("create")
             }

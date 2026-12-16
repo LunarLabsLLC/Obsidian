@@ -54,7 +54,7 @@ struct VaultSettingsScreen: View {
                         .textStyle(.body)
                         .foregroundStyle(palette.textPrimary)
                 }
-                .toggleStyle(SwitchStyle())
+                .tint(palette.accent)
                 .disabled(requested != nil || model.changingBiometricUnlock
                     || (!model.biometricUnlockConfigured && model.biometry == nil))
                 .accessibilityIdentifier("biometric-unlock")
@@ -105,12 +105,14 @@ struct VaultSettingsScreen: View {
                 : "Enter your master password to turn it off.")
                 .textStyle(.body)
                 .foregroundStyle(palette.textSecondary)
-            FieldLabel(text: "Master password")
-            SecretField(label: "Master password", text: $password, invalid: failure != nil, submit: confirm)
-                .disabled(submitting)
+            VStack(alignment: .leading, spacing: Space.x8) {
+                FieldLabel(text: "Master password")
+                SecretField(label: "Master password", text: $password, invalid: failure != nil, submit: confirm)
+                    .disabled(submitting)
+            }
             HStack(spacing: Space.x12) {
                 Button("Cancel", action: clear)
-                    .buttonStyle(QuietButtonStyle())
+                    .buttonStyle(TextButtonStyle())
                     .disabled(submitting)
                     .accessibilityIdentifier("cancel-biometric-unlock")
                 Button(action: confirm) {
@@ -120,7 +122,7 @@ struct VaultSettingsScreen: View {
                         busy: submitting
                     )
                 }
-                .buttonStyle(PrimaryButtonStyle())
+                .buttonStyle(PrimaryButtonStyle(busy: submitting))
                 .disabled(password.isEmpty || submitting)
                 .accessibilityIdentifier("confirm-biometric-unlock")
             }

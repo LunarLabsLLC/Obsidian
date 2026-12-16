@@ -54,7 +54,7 @@ struct NewPasswordScreen: View {
                 } label: {
                     BusyLabel(text: "Set master password", busyText: "Saving", busy: model.busy)
                 }
-                .buttonStyle(PrimaryButtonStyle())
+                .buttonStyle(PrimaryButtonStyle(busy: model.busy))
                 .disabled(!ready)
                 .accessibilityIdentifier("set-password")
 
