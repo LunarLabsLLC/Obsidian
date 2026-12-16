@@ -19,23 +19,23 @@ env:
 
 jobs:
   guard:
-    runs-on: ubuntu-24.04
+    runs-on: [self-hosted, Linux, X64, obsidian-release]
     timeout-minutes: 5
+    permissions:
+      contents: read
+      statuses: read
     steps:
-      - name: Require a protected ref
-        run: |
-          set -eu
-          if [ "$REF_PROTECTED" = "true" ]; then
-            exit 0
-          fi
-          printf 'release refused: %s is not a protected branch, so build, sign and release would be skipped and the run would still report success. Protect the branch (and require the shipyard check on it) before releasing.\n' "$GITHUB_REF" >&2
-          exit 1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Require main and a successful shipyard status
         env:
-          REF_PROTECTED: ${{ github.ref_protected }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: sh scripts/release-guard.sh
 
   build:
     needs: guard
-    runs-on: ubuntu-24.04
+    runs-on: [self-hosted, Linux, X64, obsidian-release]
     timeout-minutes: 30
     permissions:
       contents: read
@@ -109,7 +109,7 @@ jobs:
 
   sign:
     needs: build
-    runs-on: ubuntu-24.04
+    runs-on: [self-hosted, Linux, X64, obsidian-release]
     timeout-minutes: 10
     permissions:
       id-token: write
@@ -181,7 +181,7 @@ jobs:
 
   release:
     needs: sign
-    runs-on: ubuntu-24.04
+    runs-on: [self-hosted, Linux, X64, obsidian-release]
     timeout-minutes: 15
     permissions:
       contents: write
