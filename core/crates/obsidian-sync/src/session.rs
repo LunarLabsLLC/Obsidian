@@ -414,6 +414,9 @@ impl<T: Transport> Session<T> {
                 if SyncErrorBody::is_maintenance_response(response.status, &response.body) {
                     return Ok(true);
                 }
+                if request.starts_upload() && matches!(response.status, 404 | 405) {
+                    return Err(SyncError::UploadTooLarge.into());
+                }
                 if !matches!(response.status, 200 | 201) {
                     return Err(refused(&response));
                 }

@@ -11,7 +11,7 @@ use obsidian_sync::{
     SyncErrorBody, SyncErrorCode, VerifiedPairing, WIRE_VERSION, buffer_history,
     ensure_history_span, ensure_snapshot_capacity, validate_server_url,
 };
-use obsidian_vault::DeviceId;
+use obsidian_vault::{DeviceId, VaultId};
 
 #[derive(uniffi::Enum)]
 pub enum SyncMethod {
@@ -137,6 +137,23 @@ pub(super) fn sync_status_of(session: &Session) -> Result<SyncStatus, ObsidianEr
             })
             .collect(),
     })
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+pub enum SyncNowOutcome {
+    Synced,
+    Maintenance { banner: Option<String> },
+}
+
+fn maintenance_banner(
+    session: &mut SyncSession<LinkedWire<'_>>,
+    client: &mut Client,
+) -> Option<String> {
+    session
+        .maintenance_status(client)
+        .ok()
+        .filter(|status| status.enabled && !status.banner.trim().is_empty())
+        .map(|status| status.banner)
 }
 
 #[derive(Clone, uniffi::Record)]
@@ -498,7 +515,7 @@ impl ObsidianStore {
         server_url: String,
         invite: Option<SecretBytes>,
         transport: Arc<dyn SyncTransport>,
-    ) -> Result<(), ObsidianError> {
+    ) -> Result<SyncNowOutcome, ObsidianError> {
         validate_server_url(&server_url)?;
         if invite.as_ref().is_some_and(|invite| {
             invite.bytes().is_empty() || invite.bytes().len() > MAX_INVITE_LEN
@@ -527,7 +544,10 @@ impl ObsidianStore {
         })
     }
 
-    pub fn sync_now(&self, transport: Arc<dyn SyncTransport>) -> Result<(), ObsidianError> {
+    pub fn sync_now(
+        &self,
+        transport: Arc<dyn SyncTransport>,
+    ) -> Result<SyncNowOutcome, ObsidianError> {
         self.with_released_write(|session| {
             let mut client = Client::open(&session.store)?;
             self.run_sync(&mut session.store, &mut client, transport.as_ref())
@@ -880,7 +900,7 @@ impl ObsidianStore {
         store: &mut VaultStore,
         client: &mut Client,
         transport: &dyn SyncTransport,
-    ) -> Result<(), ObsidianError> {
+    ) -> Result<SyncNowOutcome, ObsidianError> {
         if client.state().registry_receipt().is_none() {
             return Err(ObsidianError::NotAllowed);
         }
@@ -890,7 +910,11 @@ impl ObsidianStore {
             failure: None,
         });
         match session.maintenance_status(client) {
-            Ok(status) if status.enabled => return self.pull_sync(store, client, transport),
+            Ok(status) if status.enabled => {
+                self.pull_sync(store, client, transport)?;
+                let banner = (!status.banner.trim().is_empty()).then_some(status.banner);
+                return Ok(SyncNowOutcome::Maintenance { banner });
+            }
             Ok(_) => {}
             Err(error) => {
                 self.pull_sync(store, client, transport)?;
@@ -906,7 +930,12 @@ impl ObsidianStore {
             match self.push_sync(store, client, transport, vault)? {
                 Some(PushOutcome::Accepted) => {}
                 Some(PushOutcome::HeadMoved) => break,
-                None => return self.pull_sync(store, client, transport),
+                None => {
+                    self.pull_sync(store, client, transport)?;
+                    return Ok(SyncNowOutcome::Maintenance {
+                        banner: maintenance_banner(&mut session, client),
+                    });
+                }
             }
         }
         for _ in 0..2 {
@@ -923,11 +952,16 @@ impl ObsidianStore {
                         needs_pull = true;
                         break;
                     }
-                    None => return self.pull_sync(store, client, transport),
+                    None => {
+                        self.pull_sync(store, client, transport)?;
+                        return Ok(SyncNowOutcome::Maintenance {
+                            banner: maintenance_banner(&mut session, client),
+                        });
+                    }
                 }
             }
             if !needs_pull {
-                return Ok(());
+                return Ok(SyncNowOutcome::Synced);
             }
         }
         Err(ObsidianError::SyncHeadMoved)
