@@ -7,7 +7,7 @@ struct WelcomeScreen: View {
     var body: some View {
         VStack(spacing: Space.x20) {
             Spacer()
-            BrandMark(size: 56)
+            Padlock(size: 56)
             VStack(spacing: Space.x4) {
                 Text("Obsidian")
                     .textStyle(.display)

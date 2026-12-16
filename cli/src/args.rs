@@ -1,7 +1,9 @@
+use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use obsidian_generator::{PassphraseOptions, PasswordOptions, UsernameOptions};
+use obsidian_keys::{MAX_WAITING_PERIOD_SECS, MIN_WAITING_PERIOD_SECS};
 use obsidian_model::FieldKind;
 use obsidian_sync::link::{MAX_LINK_LIFETIME_SECS, MAX_LINK_VIEWS, MIN_LINK_LIFETIME_SECS};
 use obsidian_sync::service_account::MAX_SERVICE_GRANT_LIFETIME_SECS;
@@ -65,7 +67,10 @@ pub enum Command {
         about = "Create, inspect and revoke scoped service-account grants"
     )]
     ServiceAccount(ServiceAccountCommand),
-    #[command(subcommand, about = "Request, deny or revoke emergency access grants")]
+    #[command(
+        subcommand,
+        about = "Create, request, deny or revoke emergency access grants"
+    )]
     Emergency(EmergencyCommand),
     #[command(about = "Search titles, usernames, URLs and tags")]
     Search { query: String },
@@ -665,6 +670,22 @@ pub enum ShareCommand {
 }
 
 pub(crate) fn service_grant_lifetime(text: &str) -> Result<u64, String> {
+    span(
+        text,
+        1..=MAX_SERVICE_GRANT_LIFETIME_SECS,
+        "choose between 1 second and 366 days",
+    )
+}
+
+pub(crate) fn emergency_wait(text: &str) -> Result<u64, String> {
+    span(
+        text,
+        MIN_WAITING_PERIOD_SECS..=MAX_WAITING_PERIOD_SECS,
+        "choose between 24 hours and 365 days",
+    )
+}
+
+fn span(text: &str, allowed: RangeInclusive<u64>, outside: &str) -> Result<u64, String> {
     let unit = match text.chars().last() {
         Some('s') => 1,
         Some('m') => 60,
@@ -678,8 +699,8 @@ pub(crate) fn service_grant_lifetime(text: &str) -> Result<u64, String> {
         .parse::<u64>()
         .ok()
         .and_then(|number| number.checked_mul(unit))
-        .filter(|secs| (1..=MAX_SERVICE_GRANT_LIFETIME_SECS).contains(secs))
-        .ok_or_else(|| "choose between 1 second and 366 days".to_owned())
+        .filter(|secs| allowed.contains(secs))
+        .ok_or_else(|| outside.to_owned())
 }
 
 #[derive(Subcommand)]
@@ -767,6 +788,37 @@ pub enum ServiceAccountCommand {
 
 #[derive(Subcommand)]
 pub enum EmergencyCommand {
+    #[command(
+        about = "Seal vaults to a trusted contact, released only after a waiting period you can deny"
+    )]
+    Create {
+        #[arg(
+            long,
+            value_name = "FILE",
+            help = "Signed public identity file of the contact, from their `obsidian service-account identity --out`"
+        )]
+        contact_identity: PathBuf,
+        #[arg(
+            long,
+            value_name = "HEX",
+            help = "64-character lowercase hex fingerprint of the contact, compared with them in person or by call"
+        )]
+        contact_fingerprint: String,
+        #[arg(
+            long = "vault",
+            value_name = "VAULT",
+            required = true,
+            help = "Vault name or ID the contact can open after release; repeat for more"
+        )]
+        vaults: Vec<String>,
+        #[arg(
+            long,
+            default_value = "7d",
+            value_parser = emergency_wait,
+            help = "How long a request waits before release, such as 48h or 7d; 24 hours to 365 days"
+        )]
+        wait: u64,
+    },
     #[command(about = "Request emergency access as the trusted contact of a grant")]
     Request {
         #[arg(help = "Emergency grant ID in lowercase hex")]
@@ -794,6 +846,10 @@ impl Command {
             | Command::ServiceAccount(ServiceAccountCommand::Identity { out: Some(out) })
             | Command::ServiceAccount(ServiceAccountCommand::Create {
                 service_identity: out,
+                ..
+            })
+            | Command::Emergency(EmergencyCommand::Create {
+                contact_identity: out,
                 ..
             }) => *out = directory.join(&*out),
             Command::ServiceAccount(ServiceAccountCommand::Inspect {

@@ -57,7 +57,6 @@ import gg.scala.obsidian.android.ui.screen.SecurityCheckScreen
 import gg.scala.obsidian.android.ui.screen.SettingsScreen
 import gg.scala.obsidian.android.ui.screen.UnlockScreen
 import gg.scala.obsidian.android.ui.screen.VaultListScreen
-import gg.scala.obsidian.android.ui.theme.AmethystTools
 import gg.scala.obsidian.android.ui.theme.Sizes
 import gg.scala.obsidian.android.ui.theme.Space
 import gg.scala.obsidian.android.ui.theme.colors
@@ -237,9 +236,7 @@ private fun VaultContent(
                     SecureScreen()
                     if (state.securityOpen) {
                         BackHandler(onBack = actions.closeSecurity)
-                        AmethystTools {
-                            VaultPanes(state, actions, now, zone, rememberLazyListState(), twoPane = !compact)
-                        }
+                        VaultPanes(state, actions, now, zone, rememberLazyListState(), twoPane = !compact)
                     } else {
                         VaultPanes(state, actions, now, zone, listState, twoPane = !compact)
                     }
@@ -256,30 +253,28 @@ private fun VaultContent(
         val root = state.route == Route.SETTINGS || state.route == Route.GENERATOR ||
             (state.route == Route.LIST && !state.securityOpen && state.detail == null)
         if (compact && root && !imeVisible) {
-            AmethystTools {
-                BottomNavigation(
-                    route = state.route,
-                    onItems = {
-                        when (state.route) {
-                            Route.SETTINGS -> actions.closeSettings()
-                            Route.GENERATOR -> actions.closeGenerator()
-                            else -> Unit
-                        }
-                    },
-                    onGenerator = {
-                        if (state.route != Route.GENERATOR) {
-                            focus.clearFocus()
-                            actions.openGenerator(false)
-                        }
-                    },
-                    onSettings = {
-                        if (state.route != Route.SETTINGS) {
-                            focus.clearFocus()
-                            actions.openSettings()
-                        }
-                    },
-                )
-            }
+            BottomNavigation(
+                route = state.route,
+                onItems = {
+                    when (state.route) {
+                        Route.SETTINGS -> actions.closeSettings()
+                        Route.GENERATOR -> actions.closeGenerator()
+                        else -> Unit
+                    }
+                },
+                onGenerator = {
+                    if (state.route != Route.GENERATOR) {
+                        focus.clearFocus()
+                        actions.openGenerator(false)
+                    }
+                },
+                onSettings = {
+                    if (state.route != Route.SETTINGS) {
+                        focus.clearFocus()
+                        actions.openSettings()
+                    }
+                },
+            )
         }
     }
     LaunchedEffect(state.notice) {
@@ -292,16 +287,14 @@ private fun VaultContent(
 @Composable
 private fun Generator(state: VaultUiState, actions: VaultActions, onBack: (() -> Unit)?) {
     val generator = state.generator ?: return
-    AmethystTools {
-        GeneratorScreen(
-            state = generator,
-            onBack = onBack,
-            onChange = actions.regenerate,
-            onReveal = actions.toggleGeneratedReveal,
-            onCopy = actions.copyGenerated,
-            onUse = actions.useGenerated,
-        )
-    }
+    GeneratorScreen(
+        state = generator,
+        onBack = onBack,
+        onChange = actions.regenerate,
+        onReveal = actions.toggleGeneratedReveal,
+        onCopy = actions.copyGenerated,
+        onUse = actions.useGenerated,
+    )
 }
 
 private fun inline(route: Route): Boolean =
