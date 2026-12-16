@@ -115,6 +115,14 @@ pub fn routes(state: &AppState) -> Router<AppState> {
         .route("/v1/orgs/{id}/policy/server", get(org::policy))
         .route("/v1/emergency/grants/{id}/release", get(emergency::release))
         .route(
+            "/v1/emergency/grants/{id}/registry",
+            get(emergency::read_registry),
+        )
+        .route(
+            "/v1/emergency/grants/{id}/vaults/{vault}/snapshot",
+            get(emergency::read_snapshot),
+        )
+        .route(
             "/v1/service-accounts/grants/{id}",
             get(service_account::read),
         )

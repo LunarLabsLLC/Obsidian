@@ -99,6 +99,28 @@ fn revoke(session: &mut Session<Wire<'_>>, device: &Device, id: EmergencyGrantId
     session.send(HttpRequest::from_client(&request)).unwrap()
 }
 
+fn read_registry(
+    session: &mut Session<Wire<'_>>,
+    device: &Device,
+    id: EmergencyGrantId,
+    after: Option<u64>,
+) -> HttpResponse {
+    let request =
+        emergency::read_registry(&device.client, &device.store, id, after, stamp()).unwrap();
+    session.send(HttpRequest::from_client(&request)).unwrap()
+}
+
+fn read_snapshot(
+    session: &mut Session<Wire<'_>>,
+    device: &Device,
+    id: EmergencyGrantId,
+    vault: VaultId,
+) -> HttpResponse {
+    let request =
+        emergency::read_snapshot(&device.client, &device.store, id, vault, None, stamp()).unwrap();
+    session.send(HttpRequest::from_client(&request)).unwrap()
+}
+
 fn refusal(response: &HttpResponse) -> (u16, String) {
     let body = SyncErrorBody::from_cbor(&response.body).unwrap();
     (response.status, body.error.as_str().to_owned())
@@ -151,6 +173,30 @@ fn requested_at_of(h: &Harness, id: EmergencyGrantId) -> Option<i64> {
     .unwrap()
 }
 
+fn released_at_of(h: &Harness, id: EmergencyGrantId) -> Option<i64> {
+    h.rt.block_on(
+        sqlx::query_scalar("SELECT released_at FROM emergency_grants WHERE grant_id = $1")
+            .bind(id.0.to_vec())
+            .fetch_one(&h.server.state.db),
+    )
+    .unwrap()
+}
+
+fn owner_registry(h: &Harness, owner: AccountId) -> Vec<(i64, Vec<u8>)> {
+    h.rt.block_on(
+        sqlx::query(
+            "SELECT seq, entry FROM sync_registry_entries WHERE account_id = \
+             (SELECT id FROM sync_accounts WHERE owner_id = $1) ORDER BY seq",
+        )
+        .bind(owner.0.to_vec())
+        .fetch_all(&h.server.state.db),
+    )
+    .unwrap()
+    .iter()
+    .map(|row| (row.get(0), row.get(1)))
+    .collect()
+}
+
 fn mark_revoked(h: &Harness, id: EmergencyGrantId) {
     h.rt.block_on(
         sqlx::query("UPDATE emergency_grants SET revoked_at = created_at WHERE grant_id = $1")
@@ -165,15 +211,18 @@ fn contact_requests_waits_and_opens_released_grant_to_recover_vault_keys() {
     both(|h| {
         let mut session = h.session();
         let owner = h.owner();
-        let owner_dev = first_device(h, &mut session, &owner);
+        let mut owner_dev = first_device(h, &mut session, &owner);
         let contact = h.owner();
         let contact_dev = first_device(h, &mut session, &contact);
 
         let owner_id = Identity::of(owner.account.id);
         let contact_id = Identity::of(contact.account.id);
 
-        let vault_a = VaultKey::generate(ModelVaultId([0x10; 16]), 2).unwrap();
-        let vault_b = VaultKey::generate(ModelVaultId([0x20; 16]), 5).unwrap();
+        let vault_a = VaultKey::generate(owner_dev.vault, 2).unwrap();
+        let second = session
+            .create_vault(&mut owner_dev.client, &mut owner_dev.store, "Second")
+            .unwrap();
+        let vault_b = VaultKey::generate(second, 5).unwrap();
         let secret_title = "emergency-recovery-canary-9a4e";
         let mut item_a = Item::new(ItemKind::Login, secret_title).unwrap();
         item_a
@@ -242,16 +291,16 @@ fn contact_requests_waits_and_opens_released_grant_to_recover_vault_keys() {
             .open((&contact_id.keys, &contact_id.verified), &owner_id.verified)
             .unwrap();
         assert_eq!(recovered.len(), 2);
-        assert_eq!(
-            (recovered[0].vault(), recovered[0].epoch()),
-            (vault_a.vault(), vault_a.epoch())
-        );
-        assert_eq!(
-            (recovered[1].vault(), recovered[1].epoch()),
-            (vault_b.vault(), vault_b.epoch())
-        );
+        let recovered_of = |vault: &VaultKey| {
+            let key = recovered
+                .iter()
+                .find(|key| key.vault() == vault.vault())
+                .unwrap();
+            assert_eq!(key.epoch(), vault.epoch());
+            key
+        };
 
-        let unwrapped_a = recovered[0]
+        let unwrapped_a = recovered_of(&vault_a)
             .open_item_key(&wrapped_a, ModelItemId([0x01; 16]))
             .unwrap();
         let opened_a = unwrapped_a
@@ -262,7 +311,7 @@ fn contact_requests_waits_and_opens_released_grant_to_recover_vault_keys() {
             item_a.to_cbor().unwrap().as_slice()
         );
 
-        let unwrapped_b = recovered[1]
+        let unwrapped_b = recovered_of(&vault_b)
             .open_item_key(&wrapped_b, ModelItemId([0x02; 16]))
             .unwrap();
         let opened_b = unwrapped_b
@@ -279,7 +328,7 @@ fn contact_requests_waits_and_opens_released_grant_to_recover_vault_keys() {
                     .fetch_all(&h.server.state.db),
             )
             .unwrap();
-        assert_eq!(rows.len(), 2);
+        assert_eq!(rows.len(), 3);
         let owner_device_id = owner_dev.client.state().device().0.to_vec();
         let contact_device_id = contact_dev.client.state().device().0.to_vec();
         for (row, (event, account, device)) in rows.iter().zip([
@@ -290,6 +339,11 @@ fn contact_requests_waits_and_opens_released_grant_to_recover_vault_keys() {
             ),
             (
                 "emergency.access.requested",
+                contact.account.id.0.to_vec(),
+                contact_device_id.clone(),
+            ),
+            (
+                "emergency.access.released",
                 contact.account.id.0.to_vec(),
                 contact_device_id,
             ),
@@ -332,7 +386,7 @@ fn creation_validates_proof_owner_cbor_and_waiting_period() {
         let contact = h.owner();
         let owner_id = Identity::of(owner.account.id);
         let contact_id = Identity::of(contact.account.id);
-        let key = VaultKey::generate(ModelVaultId([0x31; 16]), 1).unwrap();
+        let key = VaultKey::generate(owner_dev.vault, 1).unwrap();
         let id = EmergencyGrantId::generate().unwrap();
         let grant = owner_id.seal(id, &[&key], MIN_WAITING_PERIOD_SECS, &contact_id);
 
@@ -422,7 +476,7 @@ fn repeated_creation_is_idempotent_and_conflicting_duplicate_is_refused() {
         let contact = h.owner();
         let owner_id = Identity::of(owner.account.id);
         let contact_id = Identity::of(contact.account.id);
-        let key = VaultKey::generate(ModelVaultId([0x32; 16]), 1).unwrap();
+        let key = VaultKey::generate(owner_dev.vault, 1).unwrap();
         let id = EmergencyGrantId::generate().unwrap();
         let grant = owner_id.seal(id, &[&key], MIN_WAITING_PERIOD_SECS, &contact_id);
 
@@ -465,7 +519,7 @@ fn owner_cannot_exceed_active_grant_quota() {
     let contact = h.owner();
     let owner_id = Identity::of(owner.account.id);
     let contact_id = Identity::of(contact.account.id);
-    let key = VaultKey::generate(ModelVaultId([0x33; 16]), 1).unwrap();
+    let key = VaultKey::generate(owner_dev.vault, 1).unwrap();
 
     let mut ids = Vec::new();
     for _ in 0..16 {
@@ -517,7 +571,7 @@ fn non_contact_cannot_request_or_release_and_non_owner_cannot_deny() {
 
         let owner_id = Identity::of(owner.account.id);
         let contact_id = Identity::of(contact.account.id);
-        let key = VaultKey::generate(ModelVaultId([0x34; 16]), 1).unwrap();
+        let key = VaultKey::generate(owner_dev.vault, 1).unwrap();
         let id = EmergencyGrantId::generate().unwrap();
         let grant = owner_id.seal(id, &[&key], MIN_WAITING_PERIOD_SECS, &contact_id);
         assert_eq!(create(&mut session, &owner_dev, &grant).status, 201);
@@ -598,7 +652,7 @@ fn owner_deny_blocks_release_permanently_and_refuses_new_requests() {
 
         let owner_id = Identity::of(owner.account.id);
         let contact_id = Identity::of(contact.account.id);
-        let key = VaultKey::generate(ModelVaultId([0x35; 16]), 1).unwrap();
+        let key = VaultKey::generate(owner_dev.vault, 1).unwrap();
         let id = EmergencyGrantId::generate().unwrap();
         let grant = owner_id.seal(id, &[&key], MIN_WAITING_PERIOD_SECS, &contact_id);
         assert_eq!(create(&mut session, &owner_dev, &grant).status, 201);
@@ -669,7 +723,7 @@ fn maintenance_mode_refuses_writes_and_keeps_release_available() {
 
         let owner_id = Identity::of(owner.account.id);
         let contact_id = Identity::of(contact.account.id);
-        let key = VaultKey::generate(ModelVaultId([0x36; 16]), 1).unwrap();
+        let key = VaultKey::generate(owner_dev.vault, 1).unwrap();
         let ready_id = EmergencyGrantId::generate().unwrap();
         let ready_grant = owner_id.seal(ready_id, &[&key], MIN_WAITING_PERIOD_SECS, &contact_id);
         assert_eq!(create(&mut session, &owner_dev, &ready_grant).status, 201);
@@ -739,7 +793,7 @@ fn owner_revocation_blocks_request_and_release_and_is_idempotent() {
 
         let owner_id = Identity::of(owner.account.id);
         let contact_id = Identity::of(contact.account.id);
-        let key = VaultKey::generate(ModelVaultId([0x37; 16]), 1).unwrap();
+        let key = VaultKey::generate(owner_dev.vault, 1).unwrap();
         let requested_id = EmergencyGrantId::generate().unwrap();
         let requested_grant =
             owner_id.seal(requested_id, &[&key], MIN_WAITING_PERIOD_SECS, &contact_id);
@@ -1284,7 +1338,7 @@ fn emergency_notices_sent_on_request_deny_and_revoke_without_duplicates_or_secre
 
         let owner_id = Identity::of(owner.account.id);
         let contact_id = Identity::of(contact.account.id);
-        let vault_id = ModelVaultId([0x41; 16]);
+        let vault_id = owner_dev.vault;
         let vault_key = VaultKey::generate(vault_id, 3).unwrap();
         let secret_title = "emergency-notice-canary-title";
         let secret_password = "emergency-notice-canary-password-8821";
@@ -1407,6 +1461,33 @@ fn emergency_notices_sent_on_request_deny_and_revoke_without_duplicates_or_secre
             &[secret_title, secret_password, contact_email],
         );
 
+        rewind_requested_at(h, id_b, (wait_b + 60) as i64);
+        assert_eq!(release_grant(&mut session, &contact_dev, id_b).status, 200);
+        let expected_release_b = EmergencyNotice::Released { grant_id: id_b }.render(PUBLIC_URL);
+        let mail_release_b = smtp.recv();
+        assert_eq!(mail_release_b.rcpt_to, [format!("<{owner_email}>")]);
+        assert_eq!(
+            mail_release_b.header("subject").as_deref(),
+            Some(expected_release_b.subject)
+        );
+        assert_eq!(mail_release_b.body(), expected_release_b.body);
+        assert_mail_contains_no_secrets(
+            &mail_release_b,
+            &grant_b,
+            vault_id,
+            contact.account.id,
+            &[secret_title, secret_password, contact_email],
+        );
+        assert_eq!(release_grant(&mut session, &contact_dev, id_b).status, 200);
+        assert_eq!(
+            read_snapshot(&mut session, &contact_dev, id_b, vault_id).status,
+            200
+        );
+        assert_eq!(
+            read_registry(&mut session, &contact_dev, id_b, None).status,
+            200
+        );
+
         assert_eq!(revoke(&mut session, &owner_dev, id_b).status, 204);
         let expected_revoke_b = EmergencyNotice::Revoked { grant_id: id_b }.render(PUBLIC_URL);
         let mail_revoke_b = smtp.recv();
@@ -1432,7 +1513,7 @@ fn emergency_actions_succeed_without_owner_email_or_with_smtp_disabled() {
 
         let owner_id = Identity::of(owner.account.id);
         let contact_id = Identity::of(contact.account.id);
-        let key = VaultKey::generate(ModelVaultId([0x42; 16]), 1).unwrap();
+        let key = VaultKey::generate(owner_dev.vault, 1).unwrap();
         let id = EmergencyGrantId::generate().unwrap();
         let grant = owner_id.seal(id, &[&key], MIN_WAITING_PERIOD_SECS, &contact_id);
 
@@ -1444,9 +1525,10 @@ fn emergency_actions_succeed_without_owner_email_or_with_smtp_disabled() {
         let sentinel_owner = owner_with_email(h, Some("sentinel@example.com"));
         let sentinel_dev = first_device(h, &mut session, &sentinel_owner);
         let sentinel_id = EmergencyGrantId::generate().unwrap();
+        let sentinel_key = VaultKey::generate(sentinel_dev.vault, 1).unwrap();
         let sentinel_grant = Identity::of(sentinel_owner.account.id).seal(
             sentinel_id,
-            &[&key],
+            &[&sentinel_key],
             MIN_WAITING_PERIOD_SECS,
             &contact_id,
         );
@@ -1478,7 +1560,7 @@ fn emergency_actions_succeed_without_owner_email_or_with_smtp_disabled() {
 
         let owner_id = Identity::of(owner.account.id);
         let contact_id = Identity::of(contact.account.id);
-        let key = VaultKey::generate(ModelVaultId([0x43; 16]), 1).unwrap();
+        let key = VaultKey::generate(owner_dev.vault, 1).unwrap();
         let id = EmergencyGrantId::generate().unwrap();
         let grant = owner_id.seal(id, &[&key], MIN_WAITING_PERIOD_SECS, &contact_id);
 
@@ -1520,7 +1602,7 @@ fn smtp_failure_preserves_state_and_omits_credentials_from_logs() {
 
             let owner_id = Identity::of(owner.account.id);
             let contact_id = Identity::of(contact.account.id);
-            let key = VaultKey::generate(ModelVaultId([0x44; 16]), 1).unwrap();
+            let key = VaultKey::generate(owner_dev.vault, 1).unwrap();
             let id = EmergencyGrantId::generate().unwrap();
             let grant = owner_id.seal(id, &[&key], MIN_WAITING_PERIOD_SECS, &contact_id);
             assert_eq!(create(&mut session, &owner_dev, &grant).status, 201);
@@ -1614,7 +1696,7 @@ fn smtp_failure_preserves_state_and_omits_credentials_from_logs() {
 
     let owner_id = Identity::of(owner.account.id);
     let contact_id = Identity::of(contact.account.id);
-    let key = VaultKey::generate(ModelVaultId([0x45; 16]), 1).unwrap();
+    let key = VaultKey::generate(owner_dev.vault, 1).unwrap();
     let id = EmergencyGrantId::generate().unwrap();
     let grant = owner_id.seal(id, &[&key], MIN_WAITING_PERIOD_SECS, &contact_id);
     assert_eq!(create(&mut session, &owner_dev, &grant).status, 201);
@@ -1657,4 +1739,270 @@ fn smtp_failure_preserves_state_and_omits_credentials_from_logs() {
             "log leaked {forbidden}: {captured_logs}"
         );
     }
+}
+
+#[test]
+fn released_contact_reads_only_the_granted_vault_and_the_owner_registry() {
+    both(|h| {
+        let mut session = h.session();
+        let owner = h.owner();
+        let mut owner_dev = first_device(h, &mut session, &owner);
+        add_entry(&mut owner_dev, "bank", "JBSWY3DPEHPK3PXP");
+        sync(&mut session, &mut owner_dev).unwrap();
+        let other = session
+            .create_vault(&mut owner_dev.client, &mut owner_dev.store, "Other")
+            .unwrap();
+        let contact = h.owner();
+        let contact_dev = first_device(h, &mut session, &contact);
+        let outsider = h.owner();
+        let outsider_dev = first_device(h, &mut session, &outsider);
+
+        let owner_id = Identity::of(owner.account.id);
+        let contact_id = Identity::of(contact.account.id);
+        let key = VaultKey::generate(owner_dev.vault, 1).unwrap();
+        let id = EmergencyGrantId::generate().unwrap();
+        let grant = owner_id.seal(id, &[&key], MIN_WAITING_PERIOD_SECS, &contact_id);
+        assert_eq!(create(&mut session, &owner_dev, &grant).status, 201);
+        assert_eq!(request_access(&mut session, &contact_dev, id).status, 204);
+        rewind_requested_at(h, id, (MIN_WAITING_PERIOD_SECS + 60) as i64);
+
+        assert_eq!(released_at_of(h, id), None);
+        assert_eq!(release_grant(&mut session, &contact_dev, id).status, 200);
+        let released_at = released_at_of(h, id);
+        assert!(released_at.is_some());
+        assert_eq!(release_grant(&mut session, &contact_dev, id).status, 200);
+        assert_eq!(released_at_of(h, id), released_at);
+        assert_eq!(
+            emergency_events(h),
+            [
+                "emergency.grant.created",
+                "emergency.access.requested",
+                "emergency.access.released",
+            ]
+        );
+
+        let page = read_snapshot(&mut session, &contact_dev, id, owner_dev.vault);
+        assert_eq!(page.status, 200);
+        let page = SnapshotPageResponse::from_cbor(&page.body).unwrap();
+        assert_eq!(page.records.len(), 2);
+        assert_eq!(page.next_page, None);
+
+        let expected = owner_registry(h, owner.account.id);
+        assert!(expected.len() > 1);
+        let registry = read_registry(&mut session, &contact_dev, id, None);
+        assert_eq!(registry.status, 200);
+        let registry = RegistryResponse::from_cbor(&registry.body).unwrap();
+        assert_eq!(
+            registry.entries,
+            expected
+                .iter()
+                .map(|(_, entry)| entry.clone())
+                .collect::<Vec<_>>()
+        );
+        let after = read_registry(&mut session, &contact_dev, id, Some(expected[0].0 as u64));
+        assert_eq!(after.status, 200);
+        assert_eq!(
+            RegistryResponse::from_cbor(&after.body).unwrap().entries,
+            expected[1..]
+                .iter()
+                .map(|(_, entry)| entry.clone())
+                .collect::<Vec<_>>()
+        );
+
+        for vault in [other, contact_dev.vault, ModelVaultId([0x46; 16])] {
+            assert_eq!(
+                refusal(&read_snapshot(&mut session, &contact_dev, id, vault)),
+                (404, "not-found".to_owned())
+            );
+        }
+        let missing = EmergencyGrantId::generate().unwrap();
+        for (device, grant_id) in [
+            (&owner_dev, id),
+            (&outsider_dev, id),
+            (&contact_dev, missing),
+        ] {
+            assert_eq!(
+                refusal(&read_snapshot(
+                    &mut session,
+                    device,
+                    grant_id,
+                    owner_dev.vault
+                )),
+                (404, "not-found".to_owned())
+            );
+            assert_eq!(
+                refusal(&read_registry(&mut session, device, grant_id, None)),
+                (404, "not-found".to_owned())
+            );
+        }
+
+        assert_eq!(
+            emergency_events(h),
+            [
+                "emergency.grant.created",
+                "emergency.access.requested",
+                "emergency.access.released",
+                "emergency.vault.read",
+                "emergency.registry.read",
+                "emergency.registry.read",
+            ]
+        );
+        let rows =
+            h.rt.block_on(
+                sqlx::query(
+                    "SELECT account_id, device_id FROM audit_log \
+                     WHERE event IN ('emergency.vault.read', 'emergency.registry.read')",
+                )
+                .fetch_all(&h.server.state.db),
+            )
+            .unwrap();
+        for row in &rows {
+            assert_eq!(
+                row.get::<Option<Vec<u8>>, _>(0),
+                Some(contact.account.id.0.to_vec())
+            );
+            assert_eq!(
+                row.get::<Option<Vec<u8>>, _>(1),
+                Some(contact_dev.client.state().device().0.to_vec())
+            );
+        }
+        h.rt.block_on(verify_chain(&h.server.state.db)).unwrap();
+        let exported =
+            h.rt.block_on(export_json_lines(&h.server.state.db))
+                .unwrap();
+        let json = std::str::from_utf8(&exported).unwrap();
+        assert!(!json.contains(&data_encoding::HEXLOWER.encode(&owner_dev.vault.0)));
+        assert!(!json.contains(&data_encoding::HEXLOWER.encode(&id.0)));
+        assert!(!json.contains(&data_encoding::HEXLOWER.encode(&grant.to_cbor())));
+    });
+}
+
+#[test]
+fn emergency_reads_wait_for_release_and_stop_after_deny_or_revoke() {
+    both(|h| {
+        let mut session = h.session();
+        let owner = h.owner();
+        let owner_dev = first_device(h, &mut session, &owner);
+        let contact = h.owner();
+        let contact_dev = first_device(h, &mut session, &contact);
+        let owner_id = Identity::of(owner.account.id);
+        let contact_id = Identity::of(contact.account.id);
+        let key = VaultKey::generate(owner_dev.vault, 1).unwrap();
+        let reads = |session: &mut Session<Wire<'_>>, id: EmergencyGrantId| {
+            [
+                refusal(&read_snapshot(session, &contact_dev, id, owner_dev.vault)),
+                refusal(&read_registry(session, &contact_dev, id, None)),
+            ]
+        };
+        let refused =
+            |status: u16, code: &str| [(status, code.to_owned()), (status, code.to_owned())];
+
+        let denied = EmergencyGrantId::generate().unwrap();
+        let grant = owner_id.seal(denied, &[&key], MIN_WAITING_PERIOD_SECS, &contact_id);
+        assert_eq!(create(&mut session, &owner_dev, &grant).status, 201);
+        assert_eq!(reads(&mut session, denied), refused(409, "conflict"));
+        assert_eq!(
+            request_access(&mut session, &contact_dev, denied).status,
+            204
+        );
+        assert_eq!(reads(&mut session, denied), refused(409, "conflict"));
+        rewind_requested_at(h, denied, (MIN_WAITING_PERIOD_SECS - 60) as i64);
+        assert_eq!(reads(&mut session, denied), refused(409, "conflict"));
+        assert_eq!(released_at_of(h, denied), None);
+
+        rewind_requested_at(h, denied, 120);
+        assert_eq!(
+            read_snapshot(&mut session, &contact_dev, denied, owner_dev.vault).status,
+            200
+        );
+        assert!(released_at_of(h, denied).is_some());
+        assert_eq!(deny_access(&mut session, &owner_dev, denied).status, 204);
+        assert_eq!(reads(&mut session, denied), refused(403, "forbidden"));
+        assert_eq!(
+            refusal(&release_grant(&mut session, &contact_dev, denied)),
+            (403, "forbidden".to_owned())
+        );
+
+        let revoked = EmergencyGrantId::generate().unwrap();
+        let grant = owner_id.seal(revoked, &[&key], MIN_WAITING_PERIOD_SECS, &contact_id);
+        assert_eq!(create(&mut session, &owner_dev, &grant).status, 201);
+        assert_eq!(
+            request_access(&mut session, &contact_dev, revoked).status,
+            204
+        );
+        rewind_requested_at(h, revoked, (MIN_WAITING_PERIOD_SECS + 60) as i64);
+        assert_eq!(
+            release_grant(&mut session, &contact_dev, revoked).status,
+            200
+        );
+        assert_eq!(revoke(&mut session, &owner_dev, revoked).status, 204);
+        assert_eq!(reads(&mut session, revoked), refused(403, "forbidden"));
+
+        let early = EmergencyGrantId::generate().unwrap();
+        let grant = owner_id.seal(early, &[&key], MIN_WAITING_PERIOD_SECS, &contact_id);
+        assert_eq!(create(&mut session, &owner_dev, &grant).status, 201);
+        assert_eq!(
+            request_access(&mut session, &contact_dev, early).status,
+            204
+        );
+        assert_eq!(revoke(&mut session, &owner_dev, early).status, 204);
+        assert_eq!(reads(&mut session, early), refused(403, "forbidden"));
+
+        assert_eq!(
+            emergency_events(h),
+            [
+                "emergency.grant.created",
+                "emergency.access.requested",
+                "emergency.access.released",
+                "emergency.vault.read",
+                "emergency.access.denied",
+                "emergency.grant.created",
+                "emergency.access.requested",
+                "emergency.access.released",
+                "emergency.grant.revoked",
+                "emergency.grant.created",
+                "emergency.access.requested",
+                "emergency.grant.revoked",
+            ]
+        );
+    });
+}
+
+#[test]
+fn creation_refuses_vaults_the_owner_does_not_hold() {
+    both(|h| {
+        let mut session = h.session();
+        let owner = h.owner();
+        let owner_dev = first_device(h, &mut session, &owner);
+        let contact = h.owner();
+        let contact_dev = first_device(h, &mut session, &contact);
+        let owner_id = Identity::of(owner.account.id);
+        let contact_id = Identity::of(contact.account.id);
+        let own = VaultKey::generate(owner_dev.vault, 1).unwrap();
+        let unknown = VaultKey::generate(ModelVaultId([0x47; 16]), 1).unwrap();
+        let foreign = VaultKey::generate(contact_dev.vault, 1).unwrap();
+
+        for vaults in [&[&unknown][..], &[&foreign][..], &[&own, &unknown][..]] {
+            let grant = owner_id.seal(
+                EmergencyGrantId::generate().unwrap(),
+                vaults,
+                MIN_WAITING_PERIOD_SECS,
+                &contact_id,
+            );
+            assert_eq!(
+                refusal(&create(&mut session, &owner_dev, &grant)),
+                (404, "not-found".to_owned())
+            );
+        }
+        assert_eq!(stored_grants(h), 0);
+        assert!(emergency_events(h).is_empty());
+
+        let grant = owner_id.seal(
+            EmergencyGrantId::generate().unwrap(),
+            &[&own],
+            MIN_WAITING_PERIOD_SECS,
+            &contact_id,
+        );
+        assert_eq!(create(&mut session, &owner_dev, &grant).status, 201);
+    });
 }

@@ -15,6 +15,7 @@ pub struct StoredEmergencyGrant {
     pub requested_at: Option<u64>,
     pub denied_at: Option<u64>,
     pub revoked_at: Option<u64>,
+    pub released_at: Option<u64>,
 }
 
 pub async fn find<'e>(
@@ -23,7 +24,7 @@ pub async fn find<'e>(
 ) -> Result<Option<StoredEmergencyGrant>, sqlx::Error> {
     let Some(row) = sqlx::query(
         "SELECT grant_id, owner_account, contact_account, waiting_period_secs, grant_cbor, \
-         request_hash, created_at, requested_at, denied_at, revoked_at \
+         request_hash, created_at, requested_at, denied_at, revoked_at, released_at \
          FROM emergency_grants WHERE grant_id = $1",
     )
     .bind(grant_id.0.to_vec())
@@ -43,6 +44,7 @@ pub async fn find<'e>(
         requested_at: row.try_get::<Option<i64>, _>(7)?.map(uint),
         denied_at: row.try_get::<Option<i64>, _>(8)?.map(uint),
         revoked_at: row.try_get::<Option<i64>, _>(9)?.map(uint),
+        released_at: row.try_get::<Option<i64>, _>(10)?.map(uint),
     }))
 }
 
@@ -134,6 +136,23 @@ pub async fn mark_revoked<'e>(
     .bind(int(now))
     .bind(grant_id.0.to_vec())
     .bind(owner.0.to_vec())
+    .execute(db)
+    .await
+    .map(|result| result.rows_affected() == 1)
+}
+
+pub async fn mark_released<'e>(
+    db: impl Executor<'e, Database = Any>,
+    grant_id: EmergencyGrantId,
+    now: u64,
+) -> Result<bool, sqlx::Error> {
+    sqlx::query(
+        "UPDATE emergency_grants SET released_at = $1 \
+         WHERE grant_id = $2 AND released_at IS NULL \
+         AND requested_at IS NOT NULL AND denied_at IS NULL AND revoked_at IS NULL",
+    )
+    .bind(int(now))
+    .bind(grant_id.0.to_vec())
     .execute(db)
     .await
     .map(|result| result.rows_affected() == 1)

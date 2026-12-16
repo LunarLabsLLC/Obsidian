@@ -30,6 +30,9 @@ pub enum EmergencyNotice {
     Revoked {
         grant_id: EmergencyGrantId,
     },
+    Released {
+        grant_id: EmergencyGrantId,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -85,6 +88,21 @@ impl EmergencyNotice {
                          Grant ID: {grant_hex}\n\n\
                          This emergency grant can no longer be requested or released. If you did \
                          not make this change, review your devices in Obsidian.\n",
+                    ),
+                }
+            }
+            Self::Released { grant_id } => {
+                let grant_hex = data_encoding::HEXLOWER.encode(&grant_id.0);
+                MailMessage {
+                    subject: "Obsidian emergency access released",
+                    body: format!(
+                        "The waiting period of an emergency access request on your Obsidian \
+                         account on {public_url} ended, and your emergency contact can now read \
+                         the vaults in the grant.\n\n\
+                         Grant ID: {grant_hex}\n\n\
+                         If you did not expect this, open Obsidian on a device you trust and \
+                         revoke the grant. Revoking stops future reads. It does not erase what \
+                         the contact already saw.\n",
                     ),
                 }
             }
@@ -241,5 +259,11 @@ mod tests {
         assert_eq!(revoked.subject, "Obsidian emergency grant revoked");
         assert!(revoked.body.contains(url));
         assert!(revoked.body.contains(&grant_hex));
+
+        let released = EmergencyNotice::Released { grant_id }.render(url);
+        assert_eq!(released.subject, "Obsidian emergency access released");
+        assert!(released.body.contains(url));
+        assert!(released.body.contains(&grant_hex));
+        assert!(released.body.contains("does not erase"));
     }
 }
