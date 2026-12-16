@@ -13,7 +13,16 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -41,6 +50,8 @@ import gg.scala.obsidian.android.ui.theme.colors
 import gg.scala.obsidian.android.ui.theme.text
 
 private val ENTER = setOf(Key.Enter, Key.NumPadEnter)
+private val FOCUS_WIDTH = 3.dp
+private val FOCUS_GAP = 2.dp
 
 @Composable
 fun TextInput(
@@ -65,18 +76,34 @@ fun TextInput(
 ) {
     val style: TextStyle = if (secret) text.secret else text.bodyLarge
     val message = error
+    var focused by remember { mutableStateOf(false) }
+    val ring = colors.borderFocus
+    val shape = RoundedCornerShape(Radius.field)
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .heightIn(min = Sizes.touchTarget)
-            .clip(RoundedCornerShape(Radius.medium))
-            .background(colors.bgInset)
+            .heightIn(min = Sizes.field)
+            .drawBehind {
+                if (focused) {
+                    val width = FOCUS_WIDTH.toPx()
+                    val out = FOCUS_GAP.toPx() + width / 2
+                    drawRoundRect(
+                        color = ring,
+                        topLeft = Offset(-out, -out),
+                        size = Size(size.width + out * 2, size.height + out * 2),
+                        cornerRadius = CornerRadius(Radius.field.toPx() + out),
+                        style = Stroke(width),
+                    )
+                }
+            }
+            .clip(shape)
+            .background(colors.bgSurface)
             .border(
                 width = 1.dp,
                 color = if (message != null) colors.statusDangerFg else colors.borderStrong,
-                shape = RoundedCornerShape(Radius.medium),
+                shape = shape,
             )
-            .padding(start = Space.snug, end = Space.tiny),
+            .padding(start = Space.medium, end = Space.tiny),
         horizontalArrangement = Arrangement.spacedBy(Space.small),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -96,6 +123,7 @@ fun TextInput(
                 modifier = Modifier
                     .fillMaxWidth()
                     .focusRequester(focus)
+                    .onFocusChanged { focused = it.isFocused }
                     .onPreviewKeyEvent { event ->
                         val submits = minLines > 1 && event.key in ENTER && onSubmit != null
                         if (submits && event.type == KeyEventType.KeyDown) onSubmit?.invoke()

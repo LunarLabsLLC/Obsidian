@@ -347,9 +347,7 @@ private fun Alert(message: String) = Box(
     Banner(
         icon = R.drawable.ic_status_danger,
         value = message,
-        foreground = colors.statusDangerFg,
-        background = colors.statusDangerBg,
-        border = colors.statusDangerBorder,
+        error = true,
         modifier = Modifier.semantics { liveRegion = LiveRegionMode.Assertive },
     )
 }

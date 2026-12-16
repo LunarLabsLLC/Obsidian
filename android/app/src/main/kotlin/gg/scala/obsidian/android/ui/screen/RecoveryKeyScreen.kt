@@ -97,9 +97,6 @@ private fun ShowRecoveryKey(
         icon = R.drawable.ic_status_info,
         value = "The Recovery Key alone opens this vault. It is how you get back in if you forget " +
             "your master password.",
-        foreground = colors.statusInfoFg,
-        background = colors.statusInfoBg,
-        border = colors.statusInfoBorder,
     )
     Column(verticalArrangement = Arrangement.spacedBy(Space.small)) {
         SecondaryButton(

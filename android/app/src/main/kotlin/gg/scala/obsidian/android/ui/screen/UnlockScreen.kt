@@ -83,6 +83,7 @@ fun UnlockScreen(
             onClick = onUnlock,
             modifier = Modifier.fillMaxWidth(),
             enabled = !state.busy && state.password.isNotEmpty(),
+            busy = state.busy,
         )
         if (state.biometricOffered) {
             SecondaryButton(

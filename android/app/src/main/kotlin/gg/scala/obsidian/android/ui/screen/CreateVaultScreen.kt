@@ -66,14 +66,12 @@ fun CreateVaultScreen(
         icon = R.drawable.ic_status_info,
         value = "Obsidian cannot reset a forgotten master password. The Recovery Key shown next " +
             "is the way back in, so save it.",
-        foreground = colors.statusInfoFg,
-        background = colors.statusInfoBg,
-        border = colors.statusInfoBorder,
     )
     PrimaryButton(
         value = if (state.busy) "Creating" else "Create vault",
         onClick = onCreate,
         modifier = Modifier.fillMaxWidth(),
         enabled = !state.busy && state.password.isNotEmpty() && state.repeat.isNotEmpty(),
+        busy = state.busy,
     )
 }

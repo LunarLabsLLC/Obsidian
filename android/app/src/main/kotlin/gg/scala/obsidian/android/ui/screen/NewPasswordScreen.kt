@@ -59,9 +59,6 @@ fun NewPasswordScreen(
         value = "Your Recovery Key does not change and still opens this vault, so keep it. If " +
             "you skip this step, you will need it again whenever you cannot remember your " +
             "master password.",
-        foreground = colors.statusInfoFg,
-        background = colors.statusInfoBg,
-        border = colors.statusInfoBorder,
     )
     Column(verticalArrangement = Arrangement.spacedBy(Space.small)) {
         PrimaryButton(
@@ -69,6 +66,7 @@ fun NewPasswordScreen(
             onClick = onSave,
             modifier = Modifier.fillMaxWidth(),
             enabled = ready,
+            busy = state.busy,
         )
         QuietButton(
             value = "Not now",

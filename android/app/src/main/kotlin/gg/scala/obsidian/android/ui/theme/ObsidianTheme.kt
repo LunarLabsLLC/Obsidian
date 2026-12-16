@@ -38,6 +38,8 @@ object Radius {
     val medium: Dp = 6.dp
     val large: Dp = 8.dp
     val xlarge: Dp = 12.dp
+    val field: Dp = 14.dp
+    val key: Dp = 16.dp
 }
 
 /**
@@ -47,11 +49,16 @@ object Radius {
 object Sizes {
     val bar: Dp = 52.dp
     val touchTarget: Dp = 48.dp
-    val switchWidth: Dp = 40.dp
-    val switchHeight: Dp = 24.dp
+    val switchWidth: Dp = 48.dp
+    val switchHeight: Dp = 28.dp
+    val switchKnob: Dp = 22.dp
+    val key: Dp = 52.dp
+    val field: Dp = 52.dp
+    val keyCap: Dp = 60.dp
     val row: Dp = 60.dp
     val fieldRow: Dp = 60.dp
     val fieldRowWide: Dp = 64.dp
+    val iconSmall: Dp = 16.dp
     val icon: Dp = 20.dp
     val iconLarge: Dp = 24.dp
     val tile: Dp = 40.dp

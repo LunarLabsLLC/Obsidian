@@ -84,6 +84,7 @@ fun RecoveryUnlockScreen(
             onClick = onUnlock,
             modifier = Modifier.fillMaxWidth(),
             enabled = ready,
+            busy = state.busy,
         )
         QuietButton(
             value = "Use master password",
