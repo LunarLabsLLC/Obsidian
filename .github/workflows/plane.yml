@@ -12,7 +12,7 @@ concurrency:
 
 jobs:
   link:
-    if: github.repository == 'ScalaStudios/Obsidian'
+    if: github.repository == 'LunarLabsLLC/Obsidian' || github.repository == 'ScalaStudios/Obsidian'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
