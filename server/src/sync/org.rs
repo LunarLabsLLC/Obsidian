@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 use axum::Extension;
 use axum::body::Bytes;
@@ -8,16 +8,17 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use obsidian_account::AccountId;
 use obsidian_crypto::sha256;
-use obsidian_keys::{KeyError, OrgCreation, OrgId, OrgPolicy, OrgRoster};
+use obsidian_keys::{KeyError, OrgCreation, OrgId, OrgPolicy, OrgRoster, ShareGrant};
 use obsidian_sync::cbor::{decode_canonical, encode};
 use obsidian_sync::org::{
     MAX_ORG_GROUP_MEMBERS, MAX_ORG_GROUP_VAULTS, MAX_ORG_GROUPS, OrgGroup, OrgGroupCreateRequest,
-    OrgGroupId, OrgGroupList, OrgGroupVaultList,
+    OrgGroupId, OrgGroupList, OrgGroupPendingMembers, OrgGroupVaultList,
 };
 use serde::{Deserialize, Serialize};
 use sqlx::{Any, Executor};
 
 use super::error::SyncFailure;
+use super::membership::replay;
 use super::org_recovery::supersede_stale_policy;
 use super::proof::SyncPrincipal;
 use super::receipt::{cbor, cursor, require_cbor, require_empty, route_id, vault_id};
@@ -25,6 +26,7 @@ use crate::AppState;
 use crate::audit::{self, Event};
 use crate::state::now_secs;
 use crate::store::begin_read;
+use crate::store::membership as membership_db;
 use crate::store::orgs::{self as db, StoredOrg};
 
 pub const MAX_OWNED_ORGS: u64 = 16;
@@ -649,6 +651,51 @@ pub async fn bind_group_vault(
         ledger.commit().await?;
     }
     Ok(StatusCode::NO_CONTENT)
+}
+
+pub async fn group_vault_pending(
+    State(state): State<AppState>,
+    Extension(principal): Extension<SyncPrincipal>,
+    Path((id, group, vault)): Path<(String, String, String)>,
+    RawQuery(query): RawQuery,
+    body: Bytes,
+) -> Result<Response, SyncFailure> {
+    if query.is_some() {
+        return Err(SyncFailure::invalid());
+    }
+    require_empty(&body)?;
+    let org = OrgId(route_id(&id)?);
+    let group = OrgGroupId(route_id(&group)?);
+    let vault = vault_id(&vault)?;
+    let mut tx = begin_read(&state.db).await?;
+    require_group_owner(&mut *tx, &principal, org).await?;
+    if !db::is_group_vault_bound(&mut *tx, org, group, vault).await? {
+        return Err(SyncFailure::not_found());
+    }
+    let members = db::group_members(&mut *tx, org, group).await?;
+    let log = replay(&membership_db::entries(&mut *tx, vault).await?)?;
+    let grants = membership_db::grants(&mut *tx, vault).await?;
+    tx.commit().await?;
+    let granted: HashSet<AccountId> = log
+        .map(|log| {
+            let head = log.head();
+            grants
+                .iter()
+                .filter_map(|bytes| ShareGrant::from_cbor(bytes).ok())
+                .filter(|grant| log.check_grant(grant, &head).is_ok())
+                .map(|grant| grant.recipient())
+                .collect()
+        })
+        .unwrap_or_default();
+    let payload = OrgGroupPendingMembers {
+        members: members
+            .into_iter()
+            .filter(|member| !granted.contains(member))
+            .collect(),
+    }
+    .to_cbor()
+    .map_err(|_| SyncFailure::internal())?;
+    Ok(cbor(StatusCode::OK, payload))
 }
 
 pub async fn unbind_group_vault(

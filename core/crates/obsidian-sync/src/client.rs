@@ -91,6 +91,9 @@ pub(crate) enum Operation {
     RevokeServiceGrant,
     AppendMembership,
     ReadMembership,
+    StoreVaultGrants,
+    ReadVaultGrant,
+    ListOrgGroupVaultPending,
 }
 
 pub struct ClientRequest {
@@ -627,7 +630,8 @@ impl Client {
             | Operation::RevokeEmergencyGrant
             | Operation::CreateServiceGrant
             | Operation::RevokeServiceGrant
-            | Operation::AppendMembership => HttpMethod::Post,
+            | Operation::AppendMembership
+            | Operation::StoreVaultGrants => HttpMethod::Post,
             Operation::AccountEmail
             | Operation::WriteOrgPolicy
             | Operation::AddOrgGroupMember

@@ -4,7 +4,6 @@ import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.staticCompositionLocalOf
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -81,6 +80,14 @@ data class ObsidianTypography(
     val display: TextStyle,
     val secret: TextStyle,
     val code: TextStyle,
+    val stepTitle: TextStyle,
+    val action: TextStyle,
+    val quietAction: TextStyle,
+    val fieldLabel: TextStyle,
+    val support: TextStyle,
+    val receiptTitle: TextStyle,
+    val keyText: TextStyle,
+    val lastFour: TextStyle,
 )
 
 private val typography = ObsidianTypography(
@@ -120,6 +127,40 @@ private val typography = ObsidianTypography(
         fontSize = 13.sp,
         lineHeight = 20.sp,
     ),
+    stepTitle = TextStyle(
+        fontWeight = FontWeight.Bold,
+        fontSize = 28.sp,
+        lineHeight = 34.sp,
+        letterSpacing = (-0.6).sp,
+    ),
+    action = TextStyle(
+        fontWeight = FontWeight.SemiBold,
+        fontSize = 17.sp,
+        lineHeight = 24.sp,
+        letterSpacing = (-0.2).sp,
+    ),
+    quietAction = TextStyle(fontWeight = FontWeight.Medium, fontSize = 15.sp, lineHeight = 20.sp),
+    fieldLabel = TextStyle(fontWeight = FontWeight.Medium, fontSize = 14.sp, lineHeight = 20.sp),
+    support = TextStyle(fontWeight = FontWeight.Normal, fontSize = 14.sp, lineHeight = 20.sp),
+    receiptTitle = TextStyle(
+        fontWeight = FontWeight.Bold,
+        fontSize = 17.sp,
+        lineHeight = 24.sp,
+        letterSpacing = (-0.2).sp,
+    ),
+    keyText = TextStyle(
+        fontFamily = FontFamily.Monospace,
+        fontWeight = FontWeight.Medium,
+        fontSize = 15.sp,
+        lineHeight = 24.sp,
+    ),
+    lastFour = TextStyle(
+        fontFamily = FontFamily.Monospace,
+        fontWeight = FontWeight.SemiBold,
+        fontSize = 28.sp,
+        lineHeight = 36.sp,
+        letterSpacing = 11.sp,
+    ),
 )
 
 val LocalObsidianColors = staticCompositionLocalOf { obsidianDark }
@@ -140,33 +181,3 @@ fun ObsidianTheme(dark: Boolean = isSystemInDarkTheme(), content: @Composable ()
     )
 }
 
-@Composable
-internal fun AmethystTools(content: @Composable () -> Unit) {
-    val base = colors
-    val palette = if (base.bgCanvas == obsidianDark.bgCanvas) {
-        base.copy(
-            bgSurface = Color(0xFF29233A),
-            bgInset = Color(0xFF211B30),
-            bgSelected = Color(0xFF49336E),
-            textPrimary = Color(0xFFFAF9FC),
-            textSecondary = Color(0xFFC1BBD1),
-            textLink = Color(0xFFD2B9FF),
-            textOnAccent = Color(0xFF211B30),
-            accentDefault = Color(0xFFD2B9FF),
-            borderDefault = Color(0xFF463D59),
-            borderStrong = Color(0xFFA099B4),
-        )
-    } else {
-        base.copy(
-            bgInset = Color(0xFFF6F5F8),
-            bgSelected = Color(0xFFF1E9FF),
-            textPrimary = Color(0xFF17151D),
-            textSecondary = Color(0xFF63606E),
-            textLink = Color(0xFF5520A6),
-            accentDefault = Color(0xFF5B24B0),
-            borderDefault = Color(0xFFE9E7ED),
-            borderStrong = Color(0xFF817B89),
-        )
-    }
-    CompositionLocalProvider(LocalObsidianColors provides palette, content = content)
-}

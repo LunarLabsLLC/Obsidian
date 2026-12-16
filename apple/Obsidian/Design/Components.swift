@@ -1,19 +1,5 @@
 import SwiftUI
 
-struct BrandMark: View {
-    let size: CGFloat
-    @Environment(\.palette) private var palette
-
-    var body: some View {
-        Image("BrandMark")
-            .resizable()
-            .scaledToFit()
-            .frame(width: size, height: size)
-            .foregroundStyle(palette.textPrimary)
-            .accessibilityHidden(true)
-    }
-}
-
 struct PrimaryButtonStyle: ButtonStyle {
     @Environment(\.palette) private var palette
     @Environment(\.isEnabled) private var isEnabled

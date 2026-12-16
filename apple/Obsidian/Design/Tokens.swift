@@ -1,4 +1,9 @@
 import SwiftUI
+#if os(iOS)
+import UIKit
+#else
+import AppKit
+#endif
 
 struct Palette {
     let canvas: Color
@@ -13,12 +18,15 @@ struct Palette {
     let textTertiary: Color
     let textDisabled: Color
     let textOnAccent: Color
+    let link: Color
     let borderSubtle: Color
     let borderDefault: Color
     let borderStrong: Color
     let borderFocus: Color
     let accent: Color
+    let accentHover: Color
     let accentPressed: Color
+    let cap: Color
     let success: Color
     let warning: Color
     let danger: Color
@@ -27,57 +35,63 @@ struct Palette {
     let neutralBorder: Color
 
     static let obsidian = Palette(
-        canvas: .hex(0x0D0E10),
-        surface: .hex(0x141518),
-        raised: .hex(0x1B1D21),
-        overlay: .hex(0x212328),
-        inset: .hex(0x060607),
-        hover: .hex(0x1B1D21),
-        selected: .hex(0x292C32),
-        textPrimary: .hex(0xEDECE8),
-        textSecondary: .hex(0xAEB2B9),
-        textTertiary: .hex(0x959AA2),
-        textDisabled: .hex(0x5F636B),
-        textOnAccent: .hex(0x0D0E10),
-        borderSubtle: .hex(0x212328),
-        borderDefault: .hex(0x33363D),
-        borderStrong: .hex(0x7A7E86),
-        borderFocus: .hex(0x86BAFE),
-        accent: .hex(0xEDECE8),
-        accentPressed: .hex(0xD6D4CD),
-        success: .hex(0x78D694),
-        warning: .hex(0xF9BF60),
-        danger: .hex(0xEE867B),
-        dangerSurface: .hex(0x2B1310),
-        neutralSurface: .hex(0x1B1D21),
-        neutralBorder: .hex(0x33363D)
+        canvas: .hex(0x211B30),
+        surface: .hex(0x29233A),
+        raised: .hex(0x302940),
+        overlay: .hex(0x403652),
+        inset: .hex(0x211B30),
+        hover: .hex(0x302940),
+        selected: .hex(0x49336E),
+        textPrimary: .hex(0xFAF9FC),
+        textSecondary: .hex(0xC1BBD1),
+        textTertiary: .hex(0xC1BBD1),
+        textDisabled: .hex(0xC1BBD1),
+        textOnAccent: .hex(0xFFFFFF),
+        link: .hex(0xD2B9FF),
+        borderSubtle: .hex(0x463D59),
+        borderDefault: .hex(0x463D59),
+        borderStrong: .hex(0xA099B4),
+        borderFocus: .hex(0xB38BFF),
+        accent: .hex(0x8B55EB),
+        accentHover: .hex(0x7340CB),
+        accentPressed: .hex(0x5426A0),
+        cap: .hex(0x6330B5),
+        success: .hex(0x82F9D9),
+        warning: .hex(0xFFE07C),
+        danger: .hex(0xFF906B),
+        dangerSurface: .hex(0x211B30),
+        neutralSurface: .hex(0x211B30),
+        neutralBorder: .hex(0x463D59)
     )
 
     static let snow = Palette(
-        canvas: .hex(0xF7F8F9),
+        canvas: .hex(0xF6F5F8),
         surface: .hex(0xFFFFFF),
-        raised: .hex(0xFFFFFF),
+        raised: .hex(0xFAF8FF),
         overlay: .hex(0xFFFFFF),
-        inset: .hex(0xEFF0F2),
-        hover: .hex(0xEFF0F2),
-        selected: .hex(0xE3E5E8),
-        textPrimary: .hex(0x0D0E10),
-        textSecondary: .hex(0x4D5159),
-        textTertiary: .hex(0x5F636B),
-        textDisabled: .hex(0xAEB2B9),
+        inset: .hex(0xF6F5F8),
+        hover: .hex(0xF6F5F8),
+        selected: .hex(0xF1E9FF),
+        textPrimary: .hex(0x17151D),
+        textSecondary: .hex(0x63606E),
+        textTertiary: .hex(0x63606E),
+        textDisabled: .hex(0x63606E),
         textOnAccent: .hex(0xFFFFFF),
-        borderSubtle: .hex(0xE3E5E8),
-        borderDefault: .hex(0xD2D5DA),
-        borderStrong: .hex(0x7A7E86),
-        borderFocus: .hex(0x0E5CAF),
-        accent: .hex(0x0D0E10),
-        accentPressed: .hex(0x000000),
-        success: .hex(0x025D2D),
-        warning: .hex(0x745004),
-        danger: .hex(0x6C1614),
-        dangerSurface: .hex(0xFFEDEB),
-        neutralSurface: .hex(0xEFF0F2),
-        neutralBorder: .hex(0xD2D5DA)
+        link: .hex(0x5520A6),
+        borderSubtle: .hex(0xE9E7ED),
+        borderDefault: .hex(0xE9E7ED),
+        borderStrong: .hex(0x817B89),
+        borderFocus: .hex(0x6A30C4),
+        accent: .hex(0x5B24B0),
+        accentHover: .hex(0x4F1D9D),
+        accentPressed: .hex(0x34106C),
+        cap: .hex(0x431788),
+        success: .hex(0x04796B),
+        warning: .hex(0x955900),
+        danger: .hex(0x650C1C),
+        dangerSurface: .hex(0xF6F5F8),
+        neutralSurface: .hex(0xF6F5F8),
+        neutralBorder: .hex(0xE9E7ED)
     )
 
     static func of(_ scheme: ColorScheme) -> Palette {
@@ -158,6 +172,7 @@ enum Motion {
 
 enum TypeStyle {
     case caption, label, bodySmall, body, bodyLarge, titleSmall, title, heading, display, secret
+    case stepTitle, flowBody, action, quietAction, fieldLabel, support, receiptTitle, keyText, lastFour
 
     var spec: (size: CGFloat, weight: Font.Weight, tracking: CGFloat, mono: Bool, relative: Font.TextStyle) {
         switch self {
@@ -171,6 +186,25 @@ enum TypeStyle {
         case .heading: return (20, .semibold, -0.2, false, .title3)
         case .display: return (28, .semibold, -0.4, false, .largeTitle)
         case .secret: return (14, .regular, 0, true, .subheadline)
+        case .stepTitle: return (28, .bold, -0.6, false, .title)
+        case .flowBody: return (16, .regular, 0, false, .body)
+        case .action: return (17, .semibold, -0.2, false, .body)
+        case .quietAction: return (15, .medium, 0, false, .subheadline)
+        case .fieldLabel: return (14, .medium, 0, false, .subheadline)
+        case .support: return (14, .regular, 0, false, .subheadline)
+        case .receiptTitle: return (17, .bold, -0.2, false, .body)
+        case .keyText: return (15, .medium, 0, true, .subheadline)
+        case .lastFour: return (28, .semibold, 11, true, .title)
+        }
+    }
+
+    var line: CGFloat? {
+        switch self {
+        case .stepTitle: return 34
+        case .flowBody, .action, .receiptTitle, .keyText: return 24
+        case .quietAction, .fieldLabel, .support: return 20
+        case .lastFour: return 36
+        default: return nil
         }
     }
 }
@@ -178,10 +212,12 @@ enum TypeStyle {
 private struct Typography: ViewModifier {
     private let style: TypeStyle
     @ScaledMetric private var size: CGFloat
+    @ScaledMetric private var line: CGFloat
 
     init(style: TypeStyle) {
         self.style = style
         _size = ScaledMetric(wrappedValue: style.spec.size, relativeTo: style.spec.relative)
+        _line = ScaledMetric(wrappedValue: style.line ?? 0, relativeTo: style.spec.relative)
     }
 
     func body(content: Content) -> some View {
@@ -189,7 +225,18 @@ private struct Typography: ViewModifier {
         return content
             .font(.system(size: size, weight: spec.weight, design: spec.mono ? .monospaced : .default))
             .tracking(spec.tracking)
+            .lineSpacing(style.line == nil ? 0 : max(0, line - naturalLine(size, mono: spec.mono)))
     }
+}
+
+private func naturalLine(_ size: CGFloat, mono: Bool) -> CGFloat {
+    #if os(iOS)
+    let font = mono ? UIFont.monospacedSystemFont(ofSize: size, weight: .regular) : UIFont.systemFont(ofSize: size)
+    return font.lineHeight
+    #else
+    let font = mono ? NSFont.monospacedSystemFont(ofSize: size, weight: .regular) : NSFont.systemFont(ofSize: size)
+    return font.ascender - font.descender + font.leading
+    #endif
 }
 
 extension View {
