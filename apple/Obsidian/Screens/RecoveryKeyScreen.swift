@@ -54,7 +54,7 @@ private struct RecoveryKeyShowStep: View {
                 } label: {
                     Text("Copy Recovery Key")
                 }
-                .buttonStyle(QuietButtonStyle())
+                .buttonStyle(TextButtonStyle())
 
                 Banner(
                     text: "The Recovery Key alone opens this vault. It is how you get back in if you forget your master password."
@@ -95,11 +95,15 @@ private struct RecoveryKeyConfirmStep: View {
                     alignment: .leading
                 )
 
-                VStack(alignment: .leading, spacing: Space.x4) {
+                VStack(alignment: .leading, spacing: Space.x8) {
                     FieldLabel(text: "Last four characters of the Recovery Key")
-                    PlainField(label: "Last four characters of the Recovery Key", text: $tail, invalid: wrong)
+                    PlainField(
+                        label: "Last four characters of the Recovery Key",
+                        text: $tail,
+                        invalid: wrong,
+                        focus: $focused
+                    )
                         .frame(maxWidth: 160)
-                        .focused($focused)
                         .onSubmit(confirm)
                         .onChange(of: tail) { wrong = false }
                         .accessibilityIdentifier("key-tail")
@@ -122,7 +126,7 @@ private struct RecoveryKeyConfirmStep: View {
                     .accessibilityIdentifier("confirm-key")
 
                 Button("Show the key again", action: back)
-                    .buttonStyle(QuietButtonStyle())
+                    .buttonStyle(TextButtonStyle())
                     .keyboardShortcut(.cancelAction)
                     .disabled(model.busy)
                     .accessibilityIdentifier("show-key")

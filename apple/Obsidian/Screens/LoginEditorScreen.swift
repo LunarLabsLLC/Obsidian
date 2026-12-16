@@ -3,6 +3,7 @@ import SwiftUI
 struct LoginEditorScreen: View {
     @State private var draft: LoginDraft
     @State private var askingToDiscard = false
+    @FocusState private var noteFocused: Bool
     private let original: LoginDraft
     @EnvironmentObject private var model: AppModel
     @Environment(\.palette) private var palette
@@ -39,33 +40,29 @@ struct LoginEditorScreen: View {
                 VStack(alignment: .leading, spacing: Space.x16) {
                     field("Title", text: $draft.title, identifier: "title")
                     field("Username", text: $draft.username, identifier: "username", keyboard: .email)
-                    VStack(alignment: .leading, spacing: Space.x4) {
-                        FieldLabel(text: "Password")
+                    VStack(alignment: .leading, spacing: Space.x8) {
+                        StrengthLabel(
+                            text: "Password",
+                            strength: draft.password.isEmpty ? nil : model.strength(of: draft.password)
+                        )
                         SecretField(label: "Password", text: $draft.password)
-                        if !draft.password.isEmpty {
-                            Text(Messages.strength(model.strength(of: draft.password)))
-                                .textStyle(.label)
-                                .foregroundStyle(palette.textSecondary)
-                        } else if editing {
+                        if editing, draft.password.isEmpty {
                             Text("Leave this empty to keep the saved password.")
-                                .textStyle(.bodySmall)
+                                .textStyle(.support)
                                 .foregroundStyle(palette.textSecondary)
                         }
                     }
                     field("Website", text: $draft.url, identifier: "website", keyboard: .url)
-                    VStack(alignment: .leading, spacing: Space.x4) {
+                    VStack(alignment: .leading, spacing: Space.x8) {
                         FieldLabel(text: "Note")
-                        TextEditor(text: $draft.note)
-                            .textStyle(.bodyLarge)
-                            .frame(minHeight: 96)
-                            .scrollContentBackground(.hidden)
-                            .padding(Space.x8)
-                            .background(palette.inset, in: .rect(cornerRadius: Radius.md))
-                            .overlay {
-                                RoundedRectangle(cornerRadius: Radius.md)
-                                    .stroke(palette.borderStrong, lineWidth: 1)
-                            }
-                            .accessibilityLabel("Note")
+                        InputBox(focused: noteFocused) {
+                            TextEditor(text: $draft.note)
+                                .textStyle(.bodyLarge)
+                                .frame(minHeight: 96)
+                                .scrollContentBackground(.hidden)
+                                .focused($noteFocused)
+                                .accessibilityLabel("Note")
+                        }
                     }
                     if let failure = model.failure {
                         Banner(text: failure, failure: true) { model.failure = nil }
@@ -112,7 +109,7 @@ struct LoginEditorScreen: View {
         identifier: String,
         keyboard: PlainField.FieldKeyboard = .text
     ) -> some View {
-        VStack(alignment: .leading, spacing: Space.x4) {
+        VStack(alignment: .leading, spacing: Space.x8) {
             FieldLabel(text: label)
             PlainField(label: label, text: text, keyboard: keyboard)
                 .accessibilityIdentifier("field-\(identifier)")
