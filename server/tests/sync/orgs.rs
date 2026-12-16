@@ -987,7 +987,7 @@ fn an_org_holds_a_bounded_number_of_admins() {
     );
 }
 
-fn create_group(
+pub(super) fn create_group(
     session: &mut Session<Wire<'_>>,
     device: &Device,
     id: OrgId,
@@ -1014,7 +1014,7 @@ fn delete_group(
     session.send(HttpRequest::from_client(&request)).unwrap()
 }
 
-fn add_group_member(
+pub(super) fn add_group_member(
     session: &mut Session<Wire<'_>>,
     device: &Device,
     id: OrgId,
@@ -1027,7 +1027,7 @@ fn add_group_member(
     session.send(HttpRequest::from_client(&request)).unwrap()
 }
 
-fn remove_group_member(
+pub(super) fn remove_group_member(
     session: &mut Session<Wire<'_>>,
     device: &Device,
     id: OrgId,
@@ -1867,7 +1867,7 @@ fn an_org_holds_a_bounded_number_of_groups_and_group_members() {
     });
 }
 
-fn bind_group_vault(
+pub(super) fn bind_group_vault(
     session: &mut Session<Wire<'_>>,
     device: &Device,
     id: OrgId,

@@ -7,8 +7,10 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::Response;
 use obsidian_account::AccountId;
 use obsidian_crypto::{KEY_LEN, SignatureAlgorithm, Suite};
-use obsidian_keys::{IdentityPublic, KeyError, MembershipEntry, MembershipLog, VerifiedIdentity};
-use obsidian_sync::membership::{MAX_MEMBERSHIP_BATCH_ENTRIES, MembershipBatch};
+use obsidian_keys::{
+    IdentityPublic, KeyError, MembershipEntry, MembershipLog, ShareGrant, VerifiedIdentity,
+};
+use obsidian_sync::membership::{GrantBatch, MAX_MEMBERSHIP_BATCH_ENTRIES, MembershipBatch};
 use obsidian_vault::VaultId;
 
 use super::error::SyncFailure;
@@ -17,6 +19,7 @@ use super::receipt::{cbor, cursor, require_cbor, require_empty, route_id};
 use crate::AppState;
 use crate::audit::{Event, Ledger};
 use crate::state::now_secs;
+use crate::store::begin_read;
 use crate::store::membership as db;
 use crate::store::sync::account_of_owner;
 
@@ -157,7 +160,101 @@ pub async fn read(
     Ok(cbor(StatusCode::OK, body))
 }
 
-fn replay(stored: &[Vec<u8>]) -> Result<Option<MembershipLog>, SyncFailure> {
+pub async fn store_grants(
+    State(state): State<AppState>,
+    Extension(principal): Extension<SyncPrincipal>,
+    Path(vault): Path<String>,
+    RawQuery(query): RawQuery,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<StatusCode, SyncFailure> {
+    if query.is_some() {
+        return Err(SyncFailure::invalid());
+    }
+    require_cbor(&headers)?;
+    let vault = VaultId(route_id(&vault)?);
+    let batch = GrantBatch::from_cbor(&body).map_err(|_| SyncFailure::invalid())?;
+    if batch.grants.is_empty()
+        || batch
+            .grants
+            .iter()
+            .any(|grant| grant.vault() != vault || grant.sender() != principal.owner)
+    {
+        return Err(SyncFailure::invalid());
+    }
+    let mut ledger = state.writable_ledger().await?;
+    let Some(log) = replay(&db::entries(&mut *ledger.tx, vault).await?)? else {
+        return Err(SyncFailure::not_found());
+    };
+    if log.role(principal.owner).is_none() {
+        return Err(SyncFailure::not_found());
+    }
+    let head = log.head();
+    let sender = registered_identity(&state, &mut ledger.tx, principal.owner)
+        .await?
+        .ok_or_else(SyncFailure::forbidden)?;
+    let now = now_secs();
+    let mut stored = false;
+    for grant in &batch.grants {
+        grant.verify(&sender).map_err(refusal)?;
+        log.check_grant(grant, &head).map_err(|error| match error {
+            KeyError::WrongKey | KeyError::InvalidMembership => SyncFailure::conflict(),
+            error => refusal(error),
+        })?;
+        let recipient = registered_identity(&state, &mut ledger.tx, grant.recipient())
+            .await?
+            .ok_or_else(SyncFailure::invalid)?;
+        if recipient.fingerprint() != grant.recipient_fingerprint() {
+            return Err(SyncFailure::conflict());
+        }
+        let bytes = grant.to_cbor();
+        if db::grant(&mut *ledger.tx, vault, grant.recipient()).await? == Some(bytes) {
+            continue;
+        }
+        db::store_grant(&mut *ledger.tx, grant, now).await?;
+        stored = true;
+    }
+    if !stored {
+        return Ok(StatusCode::NO_CONTENT);
+    }
+    ledger
+        .append(
+            Event::VaultGrantsStored,
+            Some(principal.owner),
+            Some(principal.device),
+        )
+        .await?;
+    ledger.commit().await?;
+    Ok(StatusCode::CREATED)
+}
+
+pub async fn read_grant(
+    State(state): State<AppState>,
+    Extension(principal): Extension<SyncPrincipal>,
+    Path(vault): Path<String>,
+    RawQuery(query): RawQuery,
+    body: Bytes,
+) -> Result<Response, SyncFailure> {
+    if query.is_some() {
+        return Err(SyncFailure::invalid());
+    }
+    require_empty(&body)?;
+    let vault = VaultId(route_id(&vault)?);
+    let mut tx = begin_read(&state.db).await?;
+    let log = replay(&db::entries(&mut *tx, vault).await?)?;
+    let bytes = db::grant(&mut *tx, vault, principal.owner).await?;
+    tx.commit().await?;
+    let (Some(log), Some(bytes)) = (log, bytes) else {
+        return Err(SyncFailure::not_found());
+    };
+    let grant = ShareGrant::from_cbor(&bytes).map_err(|_| SyncFailure::internal())?;
+    if log.check_grant(&grant, &log.head()).is_err() {
+        return Err(SyncFailure::not_found());
+    }
+    Ok(cbor(StatusCode::OK, bytes))
+}
+
+pub(super) fn replay(stored: &[Vec<u8>]) -> Result<Option<MembershipLog>, SyncFailure> {
     if stored.is_empty() {
         return Ok(None);
     }

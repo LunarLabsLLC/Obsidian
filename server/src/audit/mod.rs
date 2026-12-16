@@ -123,6 +123,7 @@ pub enum Event {
     MaintenanceEnabled,
     MaintenanceDisabled,
     VaultMembershipAppended,
+    VaultGrantsStored,
 }
 
 impl Event {
@@ -172,6 +173,7 @@ impl Event {
             Self::MaintenanceEnabled => "instance.maintenance.enabled",
             Self::MaintenanceDisabled => "instance.maintenance.disabled",
             Self::VaultMembershipAppended => "vault.membership.appended",
+            Self::VaultGrantsStored => "vault.grants.stored",
         }
     }
 }
