@@ -4,6 +4,7 @@ import SwiftUI
 struct VaultScreen: View {
     @EnvironmentObject private var model: AppModel
     @Environment(\.scenePhase) private var scenePhase
+    @State private var showingSettings = false
     #if os(iOS)
     @Environment(\.horizontalSizeClass) private var sizeClass
     #endif
@@ -38,7 +39,7 @@ struct VaultScreen: View {
         Group {
             if wide {
                 NavigationSplitView {
-                    ItemListView(pushes: false)
+                    ItemListView(pushes: false, showingSettings: $showingSettings)
                         .navigationSplitViewColumnWidth(
                             min: 300,
                             ideal: Size.listColumn,
@@ -48,10 +49,16 @@ struct VaultScreen: View {
                     DetailPane()
                 }
                 .modifier(ToastLayer(active: model.editing == nil))
+                .sheet(isPresented: $showingSettings) {
+                    VaultSettingsScreen(sheet: true)
+                }
             } else {
                 NavigationStack {
-                    ItemListView(pushes: true)
+                    ItemListView(pushes: true, showingSettings: $showingSettings)
                         .modifier(ToastLayer(active: model.editing == nil && model.selected == nil, gap: gapAboveSearch))
+                        .navigationDestination(isPresented: $showingSettings) {
+                            VaultSettingsScreen()
+                        }
                         .navigationDestination(isPresented: showingDetail) {
                             DetailPane()
                                 .modifier(ToastLayer(active: model.editing == nil))
@@ -88,6 +95,7 @@ private struct DetailPane: View {
 
 struct ItemListView: View {
     let pushes: Bool
+    @Binding var showingSettings: Bool
     @EnvironmentObject private var model: AppModel
     @Environment(\.palette) private var palette
 
@@ -142,6 +150,15 @@ struct ItemListView: View {
         .navigationBarTitleDisplayMode(.large)
         #endif
         .toolbar {
+            ToolbarItem(placement: .primaryAction) {
+                Button {
+                    showingSettings = true
+                } label: {
+                    Image(systemName: "gearshape")
+                }
+                .accessibilityLabel("Settings")
+                .accessibilityIdentifier("vault-settings")
+            }
             ToolbarItem(placement: .primaryAction) {
                 Button {
                     model.newLogin()

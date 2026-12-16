@@ -89,6 +89,11 @@ final class FakeVault: Vault, @unchecked Sendable {
         return nil
     }
 
+    func removeBiometrics(password: String) throws {
+        if let failure { throw failure }
+        try removeBiometrics(recoveryKey: Data())
+    }
+
     func removeBiometrics(recoveryKey: Data) throws {
         duringRemoval?()
         if let removalFailure { throw removalFailure }
@@ -110,6 +115,7 @@ final class FakeVault: Vault, @unchecked Sendable {
     }
 
     func enrolBiometrics(password: String) throws -> ProtectionLevel? {
+        if let failure { throw failure }
         enrolled = true
         return nil
     }

@@ -61,7 +61,9 @@ final class AppModel: ObservableObject {
     @Published var loaded = false
 
     let session: any Vault
-    let biometry: Biometry?
+    private let currentBiometry: () -> Biometry?
+    var biometry: Biometry? { currentBiometry() }
+    @Published private(set) var changingBiometricUnlock = false
 
     @Published private(set) var generation = 0
     private(set) var recoveryKey: SymmetricKey?
@@ -70,10 +72,15 @@ final class AppModel: ObservableObject {
     private var authenticating = false
     private var offered = false
     private var locking: AnyCancellable?
+    private var biometricChangeError: String?
 
-    init(session: any Vault, watchDeviceLock: Bool = true, biometry: Biometry? = Biometry.available()) {
+    init(
+        session: any Vault,
+        watchDeviceLock: Bool = true,
+        biometry: @autoclosure @escaping () -> Biometry? = Biometry.available()
+    ) {
         self.session = session
-        self.biometry = biometry
+        currentBiometry = biometry
         phase = session.exists ? .locked : .welcome
         guard watchDeviceLock else { return }
         locking = Locking.deviceLocked
@@ -84,8 +91,10 @@ final class AppModel: ObservableObject {
     }
 
     var biometricUnlockReady: Bool {
-        biometry != nil && session.biometricUnlockReady
+        biometry != nil && biometricUnlockConfigured
     }
+
+    var biometricUnlockConfigured: Bool { session.biometricUnlockReady }
 
     var recoveryUnlockReady: Bool {
         session.recoveryUnlockReady
@@ -301,6 +310,7 @@ final class AppModel: ObservableObject {
         loaded = false
         recoveryKey = nil
         biometricsOff = nil
+        biometricChangeError = nil
         enteringKey = false
         clearFailures()
         toast = nil
@@ -409,10 +419,58 @@ final class AppModel: ObservableObject {
         do {
             _ = try session.enrolBiometrics(password: password)
         } catch {
-            session.forgetBiometrics()
             guard era == generation else { return }
             show(Messages.biometryFailed(biometry), failure: true)
         }
+    }
+
+    func changeBiometricUnlock(enabled: Bool, password: String, era: Int) async -> String? {
+        guard era == generation, phase == .open, !changingBiometricUnlock,
+              !password.isEmpty, enabled != biometricUnlockConfigured else { return nil }
+        if enabled, biometry == nil {
+            return "Biometric unlock is unavailable on this device."
+        }
+
+        changingBiometricUnlock = true
+        biometricChangeError = nil
+        defer { changingBiometricUnlock = false }
+        await work(era) { [session] in
+            if enabled {
+                _ = try session.enrolBiometrics(password: password)
+            } else {
+                try session.removeBiometrics(password: password)
+            }
+            return true
+        } then: { (_: Bool) in
+        } failed: { [weak self] error in
+            guard let self else { return }
+            biometricChangeError = Self.biometricChangeFailure(
+                enabled: enabled, error: error, biometry: biometry
+            )
+        }
+        return biometricChangeError
+    }
+
+    private static func biometricChangeFailure(enabled: Bool, error: Error, biometry: Biometry?) -> String {
+        if case ObsidianError.WrongCredential = error {
+            return "That master password is incorrect."
+        }
+        if case VaultSessionError.biometricKeyCleanupFailed = error {
+            return Messages.describe(error, biometry: biometry)
+        }
+        if case DeviceKeyError.Cancelled = error {
+            return enabled
+                ? "Biometric unlock was not turned on. The system confirmation was cancelled."
+                : "Biometric unlock was not turned off."
+        }
+        if case DeviceKeyError.Unavailable = error {
+            return enabled
+                ? "Biometric unlock was not turned on. Biometrics are unavailable on this device."
+                : "Biometric unlock was not turned off. Try again."
+        }
+        return enabled
+            ? "Obsidian could not turn on biometric unlock. Try again."
+            : "Obsidian could not turn off biometric unlock. Try again."
     }
 
     func strength(of password: String) -> PasswordStrength {

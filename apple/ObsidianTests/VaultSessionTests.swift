@@ -236,6 +236,24 @@ final class VaultSessionTests: XCTestCase {
         XCTAssertTrue(session.isLocked)
     }
 
+    func testPasswordRemovalClearsTheBiometricSlotEvenWhenItsKeyIsMissing() throws {
+        guard Biometry.available() != nil else {
+            throw XCTSkip("this device has no enrolled biometrics")
+        }
+        _ = try create()
+        _ = try session.enrolBiometrics(password: "long master password")
+
+        XCTAssertThrowsError(try session.removeBiometrics(password: "incorrect password"))
+        XCTAssertTrue(session.biometricUnlockReady)
+
+        session.forgetBiometrics()
+        try session.removeBiometrics(password: "long master password")
+        XCTAssertFalse(session.biometricUnlockReady)
+        session.lock()
+        try session.unlock(password: "long master password")
+        XCTAssertFalse(session.isLocked)
+    }
+
     func testAVaultThatLostItsBiometricKeyTakesANewPasswordOnceTheSlotIsRemoved() throws {
         guard Biometry.available() != nil else {
             throw XCTSkip("this device has no enrolled biometrics")

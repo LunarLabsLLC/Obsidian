@@ -132,6 +132,8 @@ enum Messages {
             switch error {
             case .noRecoveryKey: return "This vault was created without a Recovery Key."
             case .noPersonalVault: return "This vault has no personal vault to save into."
+            case .biometricKeyCleanupFailed:
+                return "Biometric unlock is off. Obsidian could not remove the unused key from Keychain."
             case .noValue: return "That field holds no text to copy."
             }
         }

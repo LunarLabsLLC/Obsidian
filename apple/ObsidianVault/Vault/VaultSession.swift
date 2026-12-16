@@ -1,9 +1,11 @@
 import Foundation
+import Security
 
 public enum VaultSessionError: Error, Equatable {
     case noRecoveryKey
     case noPersonalVault
     case noValue
+    case biometricKeyCleanupFailed
 }
 
 extension ItemSummary: Identifiable {
@@ -97,6 +99,14 @@ public final class VaultSession: Vault, @unchecked Sendable {
         return try await keys.load(reason: reason)
     }
 
+    public func removeBiometrics(password: String) throws {
+        try store.removeDevice(credential: .password(password: Data(password.utf8)), transport: nil)
+        let status = keys.remove()
+        guard status == errSecSuccess || status == errSecItemNotFound else {
+            throw VaultSessionError.biometricKeyCleanupFailed
+        }
+    }
+
     public func removeBiometrics(recoveryKey: Data) throws {
         try store.removeDevice(credential: .recoveryKey(recoveryKey: recoveryKey), transport: nil)
         keys.remove()
@@ -115,6 +125,7 @@ public final class VaultSession: Vault, @unchecked Sendable {
     }
 
     public func enrolBiometrics(password: String) throws -> ProtectionLevel? {
+        guard try !store.unlockMethods().deviceKey else { throw ObsidianError.AlreadyExists }
         let key = try keys.create()
         do {
             try store.enrolDevice(
@@ -126,7 +137,7 @@ public final class VaultSession: Vault, @unchecked Sendable {
             keys.remove()
             throw error
         }
-        return try store.deviceProtection()
+        return try? store.deviceProtection()
     }
 
     public func forgetBiometrics() {
