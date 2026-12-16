@@ -92,5 +92,8 @@ derivation; there is no capture of the app-switcher snapshot yet (#449).
   no settings screen and no sync. Those are later PRs.
 - A single local vault only; the iPad and Mac layout is a two-column split view (#439).
 - SF Symbols and the system font stand in for the prototypes' Iconsax icons and Inter (#438).
-- On a busy iPad simulator UI tests can stall: XCTest sometimes waits for a keyboard animation of
-  UIKit that never reports its end (#437).
+- UI tests launch with `-obsidian-ui-test`. The app then turns view animations off and writes
+  automatic keyboard minimization off, again if UIKit turns that switch back on. That minimization
+  is the animation XCTest was waiting out on iPad after the editor sheet opened (#437). An open
+  sheet and a hardware-keyboard availability change are not activity, and neither re-arms it. The
+  Shipyard apple job runs unit tests only, so it does not execute this launch path.
