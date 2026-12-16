@@ -46,8 +46,6 @@ class VaultViewModel(
     private var generatorRequest = 0
     private var copyFeedback = 0
     private var generated: ByteArray? = null
-    @Volatile
-    private var systemAuthInFlight = false
     private var openedWith: ByteArray? = null
     private var lossDismissed = false
     private var revealRequest = 0L
@@ -154,12 +152,7 @@ class VaultViewModel(
     }
 
     fun unlockWithDeviceKey() = work {
-        systemAuthStarted()
-        try {
-            session.unlockWithDeviceKey()
-        } finally {
-            systemAuthFinished()
-        }
+        session.unlockWithDeviceKey()
         claim()
         opened()
     }
@@ -443,18 +436,7 @@ class VaultViewModel(
         }
     }
 
-    fun systemAuthStarted() {
-        systemAuthInFlight = true
-    }
-
-    fun systemAuthFinished() {
-        systemAuthInFlight = false
-    }
-
-    fun leftForeground() {
-        if (systemAuthInFlight) return
-        lock()
-    }
+    fun leftForeground() = lock()
 
     fun search(query: String) = work {
         val items = session.items(query)

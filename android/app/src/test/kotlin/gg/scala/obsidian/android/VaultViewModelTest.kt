@@ -511,27 +511,6 @@ class VaultViewModelTest {
     }
 
     @Test
-    fun theSystemAuthenticationPromptDoesNotLockMidFlow() = runTest(dispatcher) {
-        val vault = FakeVault(created = true).also { it.enrolled = true }
-        val model = model(vault, biometrics = true)
-        model.start()
-        advanceUntilIdle()
-        model.startCreate()
-        model.unlockWithPassword()
-        advanceUntilIdle()
-
-        model.systemAuthStarted()
-        model.leftForeground()
-        assertEquals(Route.LIST, model.ui.value.route)
-        assertTrue(!vault.locked)
-
-        model.systemAuthFinished()
-        model.leftForeground()
-        assertEquals(Route.UNLOCK, model.ui.value.route)
-        assertTrue(vault.locked)
-    }
-
-    @Test
     fun leavingTheForegroundBeforeAVaultExistsReturnsToWelcome() = runTest(dispatcher) {
         val vault = FakeVault(created = false)
         val model = model(vault)
@@ -1097,7 +1076,7 @@ class VaultViewModelTest {
     }
 
     @Test
-    fun leavingWhileTheDeviceKeyAsksDoesNotLockAndLeavingAfterwardsDoes() = runTest(dispatcher) {
+    fun leavingWhileTheDeviceKeyAsksLeavesTheVaultLocked() = runTest(dispatcher) {
         val vault = FakeVault(created = true).also { it.enrolled = true }
         val model = model(vault, biometrics = true)
         model.start()
@@ -1105,9 +1084,6 @@ class VaultViewModelTest {
         vault.during = { model.leftForeground() }
         model.unlockWithDeviceKey()
         advanceUntilIdle()
-        assertEquals(Route.LIST, model.ui.value.route)
-
-        model.leftForeground()
         assertEquals(Route.UNLOCK, model.ui.value.route)
         assertTrue(vault.locked)
     }

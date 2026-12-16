@@ -91,8 +91,9 @@ class VaultKey(
         SecretKeyFactory.getInstance(secret.algorithm, PROVIDER)
             .getKeySpec(secret, KeyInfo::class.java) as KeyInfo
 
-    private fun operationBound(secret: SecretKey): Boolean =
-        info(secret).userAuthenticationValidityDurationSeconds <= 0
+    private fun operationBound(secret: SecretKey): Boolean = info(secret).run {
+        isUserAuthenticationRequired && userAuthenticationValidityDurationSeconds <= 0
+    }
 
     private fun secret(): SecretKey =
         stored().takeIf(::operationBound) ?: throw DeviceKeyException.Invalidated()

@@ -6,6 +6,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import gg.scala.obsidian.android.KeyPrompt
 import gg.scala.obsidian.android.ObsidianActivity
 import gg.scala.obsidian.android.ui.obsidianActivityIntent
+import gg.scala.obsidian.ffi.DeviceKeyException
 import gg.scala.obsidian.ffi.ObsidianException
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -30,6 +31,7 @@ class RecoveryKeyUnlockTest {
     private lateinit var recoveryKey: String
     private lateinit var host: ActivityScenario<ObsidianActivity>
     private val prompts = AtomicInteger()
+    private var refusedPrompt = 0
 
     @Before
     fun freshVault() {
@@ -101,6 +103,33 @@ class RecoveryKeyUnlockTest {
     }
 
     @Test
+    fun aRefusedLaterPromptKeepsTheOldPasswordAndTheDeviceKey() {
+        enrol()
+        for (refused in 2..NEW_PASSWORD_PROMPTS) {
+            session.lock()
+            session.unlockWithRecoveryKey(recoveryKey.toByteArray())
+            refusedPrompt = prompts.get() + refused
+            val failure = assertThrows(ObsidianException::class.java) {
+                screenLock.confirm { session.setMasterPassword(recoveryKey.toByteArray(), NEW.toByteArray()) }
+            }
+            refusedPrompt = 0
+            if (refused == 2) {
+                val reason = (failure as? ObsidianException.DeviceKey)?.reason
+                assertTrue("$failure", reason is DeviceKeyException.Cancelled)
+            }
+            assertTrue(session.deviceKeyEnrolled())
+            session.lock()
+            assertThrows(ObsidianException.WrongCredential::class.java) {
+                session.unlockWithPassword(NEW.toByteArray())
+            }
+            session.unlockWithPassword(OLD.toByteArray())
+            session.lock()
+            screenLock.confirm { session.unlockWithDeviceKey() }
+            assertFalse(session.isLocked())
+        }
+    }
+
+    @Test
     fun aLostDeviceKeyDoesNotStopANewPassword() {
         enrol()
         session.lock()
@@ -141,8 +170,7 @@ class RecoveryKeyUnlockTest {
 
     private fun vault(name: String) =
         VaultSession(File(directory, name).path, ALIAS, accepts = { true }) { cipher ->
-            prompts.incrementAndGet()
-            KeyPrompt(cipher)
+            prompts.incrementAndGet() != refusedPrompt && KeyPrompt(cipher)
         }
 
     private companion object {

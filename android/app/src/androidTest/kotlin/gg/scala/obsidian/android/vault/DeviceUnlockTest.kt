@@ -1,5 +1,6 @@
 package gg.scala.obsidian.android.vault
 
+import androidx.lifecycle.Lifecycle
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -21,6 +22,9 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import java.io.File
+import java.util.concurrent.ExecutionException
+import java.util.concurrent.FutureTask
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import javax.crypto.Cipher
 
@@ -104,6 +108,22 @@ class DeviceUnlockTest {
         assertTrue(session.isLocked())
         assertTrue(session.deviceKeyEnrolled())
         assertEquals(1, prompted { session.unlockWithDeviceKey() })
+    }
+
+    @Test
+    fun leavingTheAppCancelsTheShowingPromptAndReleasesTheUnlock() {
+        enrol()
+        session.lock()
+        val unlock = FutureTask { session.unlockWithDeviceKey() }.also { Thread(it).start() }
+        screenLock.awaitPrompt()
+        host.moveToState(Lifecycle.State.CREATED)
+        val refused = assertThrows(ExecutionException::class.java) {
+            unlock.get(RELEASE_SECONDS, TimeUnit.SECONDS)
+        }.cause
+        val reason = (refused as? ObsidianException.DeviceKey)?.reason
+        assertTrue("$refused", reason is DeviceKeyException.Cancelled)
+        assertTrue(session.isLocked())
+        assertTrue(session.deviceKeyEnrolled())
     }
 
     @Test
@@ -248,5 +268,6 @@ class DeviceUnlockTest {
     private companion object {
         const val ALIAS = "gg.scala.obsidian.test.unlock"
         const val ENROL_PROMPTS = 2
+        const val RELEASE_SECONDS = 10L
     }
 }

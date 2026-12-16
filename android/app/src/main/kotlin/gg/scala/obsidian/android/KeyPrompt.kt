@@ -7,6 +7,8 @@ import androidx.core.content.ContextCompat
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.Lifecycle
 import java.util.concurrent.CompletableFuture
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
 import javax.crypto.Cipher
 
 /**
@@ -46,7 +48,12 @@ object KeyPrompt : (Cipher) -> Boolean {
         if (Looper.myLooper() == Looper.getMainLooper()) return false
         val answer = CompletableFuture<Boolean>()
         main.post { show(cipher, answer) }
-        return answer.get()
+        return try {
+            answer.get(ANSWER_MINUTES, TimeUnit.MINUTES)
+        } catch (_: TimeoutException) {
+            main.post { if (showing?.second === answer) cancel() }
+            false
+        }
     }
 
     private fun show(cipher: Cipher, answer: CompletableFuture<Boolean>) {
@@ -86,4 +93,5 @@ object KeyPrompt : (Cipher) -> Boolean {
     const val UNLOCK_TITLE = "Unlock Obsidian"
     const val UNLOCK_SUBTITLE = "Uses a key held in this device's keystore."
     const val CONFIRM_SUBTITLE = "Confirm with your fingerprint, face or screen lock."
+    private const val ANSWER_MINUTES = 5L
 }

@@ -58,7 +58,6 @@ class ObsidianActivity : FragmentActivity() {
             val model: VaultViewModel = viewModel(factory = factory)
             val state by model.ui.collectAsStateWithLifecycle()
             LaunchedEffect(Unit) { model.start() }
-            LifecycleEventEffect(Lifecycle.Event.ON_START) { model.systemAuthFinished() }
             LifecycleEventEffect(Lifecycle.Event.ON_STOP) { model.leftForeground() }
             LockOnScreenOff(model)
             ObsidianTheme {
