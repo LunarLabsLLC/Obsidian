@@ -254,6 +254,13 @@ impl RelayRegistry {
         self.registry.account_keys()
     }
 
+    pub fn account_key_at(
+        &self,
+        at: (u64, Hash),
+    ) -> Result<Option<(SealingPublicKey, VerifyingKey)>, RelayError> {
+        Ok(self.registry.account_key_at(at)?)
+    }
+
     pub fn vaults(&self) -> impl Iterator<Item = VaultId> + '_ {
         self.registry.vaults().keys().copied()
     }
