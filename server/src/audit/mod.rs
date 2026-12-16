@@ -3,7 +3,7 @@ use obsidian_account::AccountId;
 use obsidian_crypto::{KEY_LEN, sha256};
 use obsidian_keys::OrgId;
 use obsidian_sync::cbor::encode;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_bytes::Bytes;
 use sqlx::{Any, AnyPool, Transaction};
 use tokio::sync::MutexGuard;
@@ -458,6 +458,32 @@ pub async fn export_org_json_lines(db: &AnyPool, org: OrgId) -> Result<Vec<u8>, 
     encode_json_lines(rows)
 }
 
+pub fn page_json_lines(report: &[u8], after: i64, limit: usize) -> Result<Vec<u8>, ExportError> {
+    let mut page = Vec::new();
+    let mut kept = 0;
+    for line in report.split(|byte| *byte == b'\n') {
+        if line.is_empty() {
+            continue;
+        }
+        let seq = serde_json::from_slice::<ReportSeq>(line)?.seq;
+        if seq <= after {
+            continue;
+        }
+        if kept == limit {
+            break;
+        }
+        page.extend_from_slice(line);
+        page.push(b'\n');
+        kept += 1;
+    }
+    Ok(page)
+}
+
+#[derive(Deserialize)]
+struct ReportSeq {
+    seq: i64,
+}
+
 fn encode_json_lines(rows: Vec<Row>) -> Result<Vec<u8>, ExportError> {
     let mut output = Vec::new();
     for row in rows {
@@ -639,6 +665,21 @@ mod tests {
             plain.hash(HashFormat::Bound),
             plain.hash(HashFormat::Legacy)
         );
+    }
+
+    #[test]
+    fn report_pages_keep_whole_lines_and_a_broken_line_returns_no_page() {
+        let report = b"{\"seq\":1,\"event\":\"a\"}\n{\"seq\":2,\"event\":\"b\"}\n{\"seq\":4,\"event\":\"c\"}\n";
+        assert_eq!(
+            page_json_lines(report, 0, 2).unwrap(),
+            b"{\"seq\":1,\"event\":\"a\"}\n{\"seq\":2,\"event\":\"b\"}\n"
+        );
+        assert_eq!(
+            page_json_lines(report, 2, 2).unwrap(),
+            b"{\"seq\":4,\"event\":\"c\"}\n"
+        );
+        assert!(page_json_lines(report, 4, 2).unwrap().is_empty());
+        assert!(page_json_lines(b"{\"seq\":1}\nnot-json\n", 0, 10).is_err());
     }
 
     #[test]

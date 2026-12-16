@@ -39,8 +39,12 @@ fn main() -> ExitCode {
         report(&cli, &error);
         return ExitCode::from(code);
     }
-    if let Command::Server(ServerCommand::Org(OrgCommand::AuditExport { org })) = &cli.command {
-        return match export_org_audit(&cli, org) {
+    if let Command::Server(ServerCommand::Org(org_command)) = &cli.command {
+        let result = match org_command {
+            OrgCommand::AuditExport { org } => export_org_audit(&cli, org),
+            OrgCommand::AuditReport { org } => download_org_audit_report(&cli, org),
+        };
+        return match result {
             Ok(()) => ExitCode::SUCCESS,
             Err(error) => {
                 eprintln!("obsidian: {error}");
@@ -255,12 +259,24 @@ fn run(cli: &Cli) -> Result<Reply, CliError> {
 }
 
 fn export_org_audit(cli: &Cli, org: &str) -> Result<(), CliError> {
+    write_org_stdout(cli, org, commands::server::org::audit_export)
+}
+
+fn download_org_audit_report(cli: &Cli, org: &str) -> Result<(), CliError> {
+    write_org_stdout(cli, org, commands::server::org::audit_report)
+}
+
+fn write_org_stdout(
+    cli: &Cli,
+    org: &str,
+    write: fn(&VaultStore, &str, &mut dyn std::io::Write) -> Result<(), CliError>,
+) -> Result<(), CliError> {
     let paths = Paths::from_env()?;
     initialised(&paths)?;
     let password = master_password(cli)?;
     let store = unlock_store(&paths, &password)?;
     let mut out = std::io::stdout().lock();
-    commands::server::org::audit_export(&store, org, &mut out)?;
+    write(&store, org, &mut out)?;
     out.flush()?;
     Ok(())
 }

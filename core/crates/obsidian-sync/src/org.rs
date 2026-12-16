@@ -507,6 +507,25 @@ pub fn audit_request(
     )
 }
 
+pub fn audit_report_request(
+    client: &Client,
+    store: &VaultStore,
+    org: OrgId,
+    after: i64,
+    stamp: RequestStamp,
+) -> Result<ClientRequest, SyncError> {
+    client.request(
+        Some(&store.sync_signer()?),
+        Operation::ReadOrgAuditReport,
+        &format!(
+            "/orgs/{}/audit/report?after={after}",
+            HEXLOWER.encode(&org.0)
+        ),
+        stamp,
+        Vec::new(),
+    )
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct OrgAuditPage {
@@ -525,6 +544,112 @@ pub struct OrgAuditEntry {
     pub account: Option<ByteBuf>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub subject: Option<ByteBuf>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OrgAuditReportPage {
+    pub entries: usize,
+    pub last_seq: i64,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OrgAuditReportLine {
+    seq: i64,
+    at: i64,
+    event: String,
+    #[serde(default)]
+    account_id: Option<String>,
+    #[serde(default)]
+    device_id: Option<String>,
+    prev_hash: String,
+    hash: String,
+    #[serde(rename = "format")]
+    format_id: Option<i64>,
+    #[serde(default)]
+    org_id: Option<String>,
+    #[serde(default)]
+    subject_account_id: Option<String>,
+}
+
+impl OrgAuditReportPage {
+    pub fn from_json_lines(bytes: &[u8], org: OrgId, after: i64) -> Result<Self, SyncError> {
+        if bytes.len() > MAX_ORG_AUDIT_PAGE_LEN {
+            return Err(SyncError::TooLarge);
+        }
+        if bytes.is_empty() {
+            return Ok(Self {
+                entries: 0,
+                last_seq: after,
+            });
+        }
+        if !bytes.ends_with(b"\n") || bytes.contains(&b'\r') {
+            return Err(SyncError::InvalidField);
+        }
+        let org_hex = HEXLOWER.encode(&org.0);
+        let mut last_seq = after;
+        let mut entries = 0;
+        for line in bytes.split(|byte| *byte == b'\n') {
+            if line.is_empty() {
+                continue;
+            }
+            if entries == MAX_ORG_AUDIT_PAGE {
+                return Err(SyncError::TooLarge);
+            }
+            let parsed: OrgAuditReportLine =
+                serde_json::from_slice(line).map_err(|_| SyncError::Malformed)?;
+            if parsed.seq <= last_seq {
+                return Err(SyncError::InvalidField);
+            }
+            report_line(&parsed, &org_hex)?;
+            last_seq = parsed.seq;
+            entries += 1;
+        }
+        if entries == 0 {
+            return Err(SyncError::InvalidField);
+        }
+        Ok(Self { entries, last_seq })
+    }
+}
+
+fn report_line(line: &OrgAuditReportLine, org_hex: &str) -> Result<(), SyncError> {
+    if line.format_id != Some(2) || line.org_id.as_deref() != Some(org_hex) {
+        return Err(SyncError::InvalidField);
+    }
+    hex_id(&line.prev_hash, 32)?;
+    hex_id(&line.hash, 32)?;
+    if let Some(id) = &line.account_id {
+        hex_id(id, 16)?;
+    }
+    if let Some(id) = &line.device_id {
+        hex_id(id, 16)?;
+    }
+    if let Some(id) = &line.subject_account_id {
+        hex_id(id, 16)?;
+    }
+    if line.at < 0
+        || line.event.is_empty()
+        || line.event.len() > 128
+        || !line
+            .event
+            .bytes()
+            .all(|byte| matches!(byte, b'a'..=b'z' | b'0'..=b'9' | b'.' | b'-'))
+    {
+        return Err(SyncError::InvalidField);
+    }
+    Ok(())
+}
+
+fn hex_id(value: &str, bytes: usize) -> Result<(), SyncError> {
+    if value.len() == bytes * 2
+        && value
+            .bytes()
+            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+    {
+        Ok(())
+    } else {
+        Err(SyncError::InvalidField)
+    }
 }
 
 impl OrgAuditPage {
@@ -562,6 +687,62 @@ mod tests {
                 })
                 .collect(),
         })
+    }
+
+    fn report_line(seq: i64, org: &str, extra: &str) -> String {
+        let hash = "ab".repeat(32);
+        format!(
+            r#"{{"seq":{seq},"at":10,"event":"org.created"{extra},"prev_hash":"{hash}","hash":"{hash}","format":2,"org_id":"{org}"}}"#
+        )
+    }
+
+    #[test]
+    fn audit_report_pages_keep_bound_metadata_and_reject_secrets_and_bad_cursors() {
+        let org = OrgId([0x11; 16]);
+        let org_hex = "11".repeat(16);
+        let body = format!(
+            "{}\n{}\n",
+            report_line(3, &org_hex, ""),
+            report_line(8, &org_hex, "")
+        );
+        let page = OrgAuditReportPage::from_json_lines(body.as_bytes(), org, 1).unwrap();
+        assert_eq!(
+            page,
+            OrgAuditReportPage {
+                entries: 2,
+                last_seq: 8
+            }
+        );
+        assert_eq!(
+            OrgAuditReportPage::from_json_lines(b"", org, 4).unwrap(),
+            OrgAuditReportPage {
+                entries: 0,
+                last_seq: 4
+            }
+        );
+        let poisoned = report_line(3, &org_hex, r#","password":"hunter2""#);
+        assert!(matches!(
+            OrgAuditReportPage::from_json_lines(format!("{poisoned}\n").as_bytes(), org, 0),
+            Err(SyncError::Malformed)
+        ));
+        let other = OrgId([0x22; 16]);
+        assert!(matches!(
+            OrgAuditReportPage::from_json_lines(body.as_bytes(), other, 0),
+            Err(SyncError::InvalidField)
+        ));
+        assert!(matches!(
+            OrgAuditReportPage::from_json_lines(body.as_bytes(), org, 8),
+            Err(SyncError::InvalidField)
+        ));
+        let mut oversized = String::new();
+        for seq in 1..=MAX_ORG_AUDIT_PAGE as i64 + 1 {
+            oversized.push_str(&report_line(seq, &org_hex, ""));
+            oversized.push('\n');
+        }
+        assert!(matches!(
+            OrgAuditReportPage::from_json_lines(oversized.as_bytes(), org, 0),
+            Err(SyncError::TooLarge)
+        ));
     }
 
     #[test]

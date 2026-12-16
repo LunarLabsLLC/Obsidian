@@ -2249,3 +2249,279 @@ fn group_vault_bindings_reject_malformed_requests_and_respect_maintenance_mode()
         );
     });
 }
+
+fn report_path(id: OrgId) -> String {
+    format!(
+        "/v1/orgs/{}/audit/report",
+        data_encoding::HEXLOWER.encode(&id.0)
+    )
+}
+
+fn report(
+    session: &mut Session<Wire<'_>>,
+    device: &Device,
+    id: OrgId,
+    after: Option<i64>,
+) -> HttpResponse {
+    let request = org::audit_report_request(
+        &device.client,
+        &device.store,
+        id,
+        after.unwrap_or_default(),
+        stamp(),
+    )
+    .unwrap();
+    session.send(HttpRequest::from_client(&request)).unwrap()
+}
+
+fn audit_rows(h: &Harness) -> i64 {
+    h.rt.block_on(
+        sqlx::query_scalar("SELECT COUNT(*) FROM audit_log").fetch_one(&h.server.state.db),
+    )
+    .unwrap()
+}
+
+fn org_report(h: &Harness, id: OrgId) -> Vec<u8> {
+    h.rt.block_on(obsidian_server::audit::export_org_json_lines(
+        &h.server.state.db,
+        id,
+    ))
+    .unwrap()
+}
+
+fn downloaded_report(session: &mut Session<Wire<'_>>, device: &Device, id: OrgId) -> Vec<u8> {
+    let mut after = None;
+    let mut body = Vec::new();
+    for _ in 0..8 {
+        let response = report(session, device, id, after);
+        assert_eq!(response.status, 200);
+        let page =
+            org::OrgAuditReportPage::from_json_lines(&response.body, id, after.unwrap_or_default())
+                .unwrap();
+        if page.entries == 0 {
+            return body;
+        }
+        assert!(page.entries <= MAX_ORG_AUDIT_PAGE);
+        body.extend_from_slice(&response.body);
+        after = Some(page.last_seq);
+    }
+    panic!("audit report did not finish");
+}
+
+#[test]
+fn an_owner_or_admin_downloads_the_verified_org_audit_report() {
+    both(|h| {
+        let mut session = h.session();
+        let owner = h.owner();
+        let device = first_device(h, &mut session, &owner);
+        let identity = Identity::of(owner.account.id);
+        let id = OrgId::generate().unwrap();
+        let creation = identity.creation(id, "Acme Security");
+        assert_eq!(create(&mut session, &device, &creation).status, 201);
+        let p2 = creation
+            .policy()
+            .advance(
+                PolicyRules {
+                    mfa_required: true,
+                    external_sharing: true,
+                },
+                (&identity.keys, &identity.entry),
+            )
+            .unwrap();
+        assert_eq!(put_policy(&mut session, &device, &p2).status, 200);
+
+        let rival_owner = h.owner();
+        let rival = first_device(h, &mut session, &rival_owner);
+        let rival_id = OrgId::generate().unwrap();
+        assert_eq!(
+            create(
+                &mut session,
+                &rival,
+                &Identity::of(rival_owner.account.id).creation(rival_id, "Rival")
+            )
+            .status,
+            201
+        );
+
+        let admin_owner = h.owner();
+        let admin = first_device(h, &mut session, &admin_owner);
+        let admin_id = admin_owner.account.id;
+        assert_eq!(
+            grant(&mut session, &device, id, admin_id, &["audit.read"]).status,
+            204
+        );
+        let member_owner = h.owner();
+        let member = first_device(h, &mut session, &member_owner);
+
+        let rows = audit_rows(h);
+        let expected = org_report(h, id);
+        let downloaded = downloaded_report(&mut session, &device, id);
+        assert_eq!(downloaded, expected);
+        assert!(
+            expected
+                .windows(b"org.created".len())
+                .any(|window| window == b"org.created")
+        );
+        let rival_report = org_report(h, rival_id);
+        assert!(!rival_report.is_empty());
+        assert!(
+            !downloaded
+                .windows(rival_report.len())
+                .any(|window| window == rival_report.as_slice())
+        );
+        for secret in [
+            b"Acme Security".as_slice(),
+            &creation.roster().to_cbor(),
+            &p2.to_cbor(),
+            &p2.hash(),
+        ] {
+            assert!(
+                !downloaded
+                    .windows(secret.len())
+                    .any(|window| window == secret)
+            );
+        }
+        assert_eq!(downloaded_report(&mut session, &admin, id), expected);
+        let denied = report(&mut session, &member, id, None);
+        assert_eq!(refusal(&denied), (403, "forbidden".to_owned()));
+        assert!(
+            !denied
+                .body
+                .windows(b"org.created".len())
+                .any(|window| window == b"org.created")
+        );
+        assert_eq!(
+            refusal(&report(
+                &mut session,
+                &device,
+                OrgId::generate().unwrap(),
+                None
+            )),
+            (404, "not-found".to_owned())
+        );
+        let bad = session
+            .send(signed(
+                &device,
+                HttpMethod::Get,
+                &format!("{}?after=01", report_path(id)),
+                Vec::new(),
+            ))
+            .unwrap();
+        assert_eq!(bad.status, 400);
+        let unsigned = session
+            .send(HttpRequest {
+                method: HttpMethod::Get,
+                url: format!("{PUBLIC_URL}{}", report_path(id)),
+                headers: Vec::new(),
+                body: Vec::new(),
+            })
+            .unwrap();
+        assert_eq!(unsigned.status, 401);
+
+        set_maintenance(h, 1);
+        assert_eq!(downloaded_report(&mut session, &device, id), expected);
+        set_maintenance(h, 0);
+        assert_eq!(audit_rows(h), rows);
+
+        assert_eq!(revoke(&mut session, &device, id, admin_id).status, 204);
+        assert_eq!(
+            refusal(&report(&mut session, &admin, id, None)),
+            (403, "forbidden".to_owned())
+        );
+        let after_revoke = downloaded_report(&mut session, &device, id);
+        assert_eq!(after_revoke, org_report(h, id));
+        assert!(
+            after_revoke
+                .windows(b"org.admin.removed".len())
+                .any(|window| window == b"org.admin.removed")
+        );
+        assert_eq!(audit_rows(h), rows + 1);
+        h.rt.block_on(verify_chain(&h.server.state.db)).unwrap();
+    });
+}
+
+#[test]
+fn the_org_audit_report_is_paged_and_a_broken_chain_returns_no_lines() {
+    both(|h| {
+        let mut session = h.session();
+        let owner = h.owner();
+        let device = first_device(h, &mut session, &owner);
+        let id = OrgId::generate().unwrap();
+        assert_eq!(
+            create(
+                &mut session,
+                &device,
+                &Identity::of(owner.account.id).creation(id, "Acme")
+            )
+            .status,
+            201
+        );
+        h.rt.block_on(async {
+            let mut ledger = h.server.state.ledger().await.unwrap();
+            for _ in 0..MAX_ORG_AUDIT_PAGE {
+                ledger
+                    .append_for_org(Event::OrgPolicyUpdated, id, None, None, None)
+                    .await
+                    .unwrap();
+            }
+            ledger.commit().await.unwrap();
+        });
+
+        let expected = org_report(h, id);
+        let mut after = None;
+        let mut got = Vec::new();
+        let mut pages = 0;
+        loop {
+            let response = report(&mut session, &device, id, after);
+            assert_eq!(response.status, 200);
+            let page = org::OrgAuditReportPage::from_json_lines(
+                &response.body,
+                id,
+                after.unwrap_or_default(),
+            )
+            .unwrap();
+            if page.entries == 0 {
+                break;
+            }
+            if pages == 0 {
+                assert_eq!(page.entries, MAX_ORG_AUDIT_PAGE);
+            }
+            got.extend_from_slice(&response.body);
+            after = Some(page.last_seq);
+            pages += 1;
+        }
+        assert_eq!(pages, 2);
+        assert_eq!(got, expected);
+
+        let drop_trigger = match obsidian_server::store::Dialect::of(&h.server.state.db) {
+            Some(obsidian_server::store::Dialect::Postgres) => {
+                "DROP TRIGGER audit_log_no_change ON audit_log"
+            }
+            _ => "DROP TRIGGER audit_log_no_update",
+        };
+        h.rt.block_on(async {
+            sqlx::query(drop_trigger)
+                .execute(&h.server.state.db)
+                .await
+                .unwrap();
+            sqlx::query(
+                "UPDATE audit_log SET hash = $1 WHERE seq = (SELECT MAX(seq) FROM audit_log)",
+            )
+            .bind(vec![0x5a; 32])
+            .execute(&h.server.state.db)
+            .await
+            .unwrap();
+        });
+        let refused = report(&mut session, &device, id, None);
+        assert_eq!(refusal(&refused), (500, "internal".to_owned()));
+        assert!(!refused.body.starts_with(b"{"));
+        assert!(
+            !refused
+                .body
+                .windows(b"org.created".len())
+                .any(|window| window == b"org.created")
+        );
+        assert!(expected.len() > refused.body.len());
+        assert!(h.rt.block_on(verify_chain(&h.server.state.db)).is_err());
+    });
+}

@@ -259,6 +259,12 @@ with the organization ID in lowercase hex. It verifies the whole chain first, th
 writes only the entries whose organization link is bound into their hash, in the
 same line format. Entries written before that binding existed are left out.
 
+An organization owner, or an admin with `audit.read`, can download that same
+report from a signed-in client: `obsidian server org audit-report <ORG_HEX>`.
+The server checks the whole chain before it returns any page. Each page is a
+signed request, a hundred lines at a time, using `?after=<seq>`. A broken chain
+is an error and returns no lines. Other members of the organization are refused.
+
 ## Maintenance mode
 
 Run `obsidian-server maintenance on --message "<text>"` on the host with the
