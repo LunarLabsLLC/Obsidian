@@ -13,7 +13,19 @@ pub fn load_or_create(path: &Path) -> Result<OpaqueServer, StartError> {
     let bytes = load_or_create_file(path, "OPAQUE server setup", || {
         Ok(OpaqueServer::generate().to_bytes().to_vec())
     })?;
-    OpaqueServer::from_bytes(&bytes).map_err(|_| {
+    opaque_setup(path, &bytes)
+}
+
+pub fn load_existing(path: &Path) -> Result<OpaqueServer, StartError> {
+    let bytes = File::open(path)
+        .map_err(|error| error.to_string())
+        .and_then(read_private)
+        .map_err(|reason| StartError::KeyFile(path.display().to_string(), reason))?;
+    opaque_setup(path, &bytes)
+}
+
+fn opaque_setup(path: &Path, bytes: &[u8]) -> Result<OpaqueServer, StartError> {
+    OpaqueServer::from_bytes(bytes).map_err(|_| {
         StartError::KeyFile(
             path.display().to_string(),
             "not a valid OPAQUE server setup".to_owned(),
