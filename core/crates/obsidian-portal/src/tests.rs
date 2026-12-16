@@ -259,6 +259,7 @@ fn private_bus(test: impl Future<Output = ()>) {
 }
 
 #[test]
+#[ignore = "dbus-run-session -- env OBS87_PRIVATE_DBUS=1 cargo test -p obsidian-portal -- --ignored"]
 fn silent_launch_and_busy_owner_are_nonqueued() {
     private_bus(async {
         let mut fake = Fake::start().await;
@@ -276,6 +277,7 @@ fn silent_launch_and_busy_owner_are_nonqueued() {
 }
 
 #[test]
+#[ignore = "dbus-run-session -- env OBS87_PRIVATE_DBUS=1 cargo test -p obsidian-portal -- --ignored"]
 fn explicit_bind_rejects_stale_and_invalid_activation() {
     private_bus(async {
         let mut fake = Fake::start().await;
@@ -329,6 +331,7 @@ fn explicit_bind_rejects_stale_and_invalid_activation() {
 }
 
 #[test]
+#[ignore = "dbus-run-session -- env OBS87_PRIVATE_DBUS=1 cargo test -p obsidian-portal -- --ignored"]
 fn cancellation_preserves_saved_metadata_and_requires_a_new_session() {
     private_bus(async {
         let mut fake = Fake::start().await;
@@ -363,6 +366,7 @@ fn cancellation_preserves_saved_metadata_and_requires_a_new_session() {
 }
 
 #[test]
+#[ignore = "dbus-run-session -- env OBS87_PRIVATE_DBUS=1 cargo test -p obsidian-portal -- --ignored"]
 fn owner_replacement_and_session_closed_end_activation() {
     private_bus(async {
         let mut fake = Fake::start().await;
@@ -406,6 +410,7 @@ impl Running {
 }
 
 #[test]
+#[ignore = "dbus-run-session -- env OBS87_PRIVATE_DBUS=1 cargo test -p obsidian-portal -- --ignored"]
 fn shutdown_closes_pending_request_then_releases_owner() {
     private_bus(async {
         let mut fake = Fake::start().await;
