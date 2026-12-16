@@ -23,6 +23,7 @@ obsidian-keystore = { version = "0.0.0", path = "../core/crates/obsidian-keystor
 obsidian-model = { version = "0.0.0", path = "../core/crates/obsidian-model" }
 obsidian-otp = { version = "0.0.0", path = "../core/crates/obsidian-otp" }
 obsidian-security = { version = "0.0.0", path = "../core/crates/obsidian-security" }
+obsidian-ssh = { version = "0.0.0", path = "../core/crates/obsidian-ssh" }
 obsidian-sync = { version = "0.0.0", path = "../core/crates/obsidian-sync" }
 obsidian-vault = { version = "0.0.0", path = "../core/crates/obsidian-vault" }
 clap = { version = "4.6.10", features = ["derive"] }

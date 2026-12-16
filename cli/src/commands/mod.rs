@@ -13,6 +13,7 @@ pub mod run;
 pub mod security;
 pub mod server;
 pub mod share;
+pub mod ssh;
 
 use std::collections::VecDeque;
 
@@ -138,6 +139,7 @@ pub fn execute(
         Command::Security(SecurityCommand::Show { item, check }) => {
             security::show(store, item, *check)
         }
+        Command::Ssh(command) => ssh::execute(command, store),
         _ => Err(CliError::Invalid(
             "this command does not use the store".to_owned(),
         )),

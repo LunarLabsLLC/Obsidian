@@ -3253,6 +3253,7 @@ dependencies = [
  "obsidian-model",
  "obsidian-otp",
  "obsidian-security",
+ "obsidian-ssh",
  "obsidian-sync",
  "obsidian-vault",
  "panic",
