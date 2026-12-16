@@ -50,7 +50,7 @@ struct PrivacyCover: View {
     var body: some View {
         ZStack {
             palette.surface
-            BrandMark(size: 48)
+            Padlock(size: 80)
         }
         .ignoresSafeArea()
         .accessibilityHidden(true)
