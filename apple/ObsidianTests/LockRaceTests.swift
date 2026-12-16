@@ -29,6 +29,100 @@ final class LockRaceTests: XCTestCase {
         XCTAssertTrue(model.items.isEmpty)
     }
 
+    func testBiometricSettingsRequireThePasswordBeforeChangingTheConfiguredState() async {
+        let fake = FakeVault(created: true)
+        let model = model(fake)
+        await model.unlock(password: "long master password")
+        let era = model.generation
+
+        let empty = await model.changeBiometricUnlock(enabled: true, password: "", era: era)
+        XCTAssertNil(empty)
+        XCTAssertFalse(model.biometricUnlockConfigured)
+        XCTAssertFalse(fake.enrolled)
+
+        fake.failure = .WrongCredential
+        let refusedEnable = await model.changeBiometricUnlock(enabled: true, password: "wrong", era: era)
+        XCTAssertEqual(refusedEnable, "That master password is incorrect.")
+        XCTAssertFalse(model.biometricUnlockConfigured)
+        XCTAssertFalse(fake.enrolled)
+
+        fake.failure = .Locked
+        let blocked = await model.changeBiometricUnlock(enabled: true, password: "long master password", era: era)
+        XCTAssertEqual(blocked, "Obsidian could not turn on biometric unlock. Try again.")
+        XCTAssertFalse(fake.enrolled)
+
+        fake.failure = nil
+        let enabled = await model.changeBiometricUnlock(enabled: true, password: "long master password", era: era)
+        XCTAssertNil(enabled)
+        XCTAssertTrue(model.biometricUnlockConfigured)
+        XCTAssertTrue(fake.enrolled)
+
+        fake.failure = .WrongCredential
+        let refusedDisable = await model.changeBiometricUnlock(enabled: false, password: "wrong", era: era)
+        XCTAssertEqual(refusedDisable, "That master password is incorrect.")
+        XCTAssertTrue(model.biometricUnlockConfigured)
+        XCTAssertTrue(fake.enrolled)
+
+        fake.failure = nil
+        let disabled = await model.changeBiometricUnlock(enabled: false, password: "long master password", era: era)
+        XCTAssertNil(disabled)
+        XCTAssertFalse(model.biometricUnlockConfigured)
+        XCTAssertFalse(fake.enrolled)
+        XCTAssertFalse(model.changingBiometricUnlock)
+    }
+
+    func testBiometricUnlockStaysOffWhenTheSensorIsUnavailable() async {
+        let fake = FakeVault(created: true)
+        let model = AppModel(session: fake, watchDeviceLock: false, biometry: nil)
+        await model.unlock(password: "long master password")
+
+        let error = await model.changeBiometricUnlock(
+            enabled: true, password: "long master password", era: model.generation
+        )
+
+        XCTAssertEqual(error, "Biometric unlock is unavailable on this device.")
+        XCTAssertFalse(model.biometricUnlockConfigured)
+        XCTAssertFalse(model.biometricUnlockReady)
+        XCTAssertFalse(fake.enrolled)
+    }
+
+    func testConfiguredBiometricUnlockCanBeRemovedWhenBiometricsAreUnavailable() async {
+        let fake = FakeVault(created: true)
+        fake.enrolled = true
+        let model = AppModel(session: fake, watchDeviceLock: false, biometry: nil)
+        await model.unlock(password: "long master password")
+        XCTAssertTrue(model.biometricUnlockConfigured)
+        XCTAssertFalse(model.biometricUnlockReady)
+
+        let error = await model.changeBiometricUnlock(
+            enabled: false, password: "long master password", era: model.generation
+        )
+
+        XCTAssertNil(error)
+        XCTAssertFalse(model.biometricUnlockConfigured)
+        XCTAssertFalse(fake.enrolled)
+    }
+
+    func testALockDuringABiometricSettingsChangeLeavesTheVaultLocked() async {
+        let fake = FakeVault(created: true)
+        fake.enrolled = true
+        let model = model(fake)
+        await model.unlock(password: "long master password")
+        fake.duringRemoval = lockWhileWorking(model)
+        fake.removalFailure = .WrongCredential
+
+        let error = await model.changeBiometricUnlock(
+            enabled: false, password: "long master password", era: model.generation
+        )
+
+        XCTAssertNil(error)
+        XCTAssertTrue(model.biometricUnlockConfigured)
+        XCTAssertTrue(fake.enrolled)
+        XCTAssertEqual(model.phase, .locked)
+        XCTAssertTrue(fake.locked)
+        XCTAssertFalse(model.changingBiometricUnlock)
+    }
+
     func testALockDuringABiometricUnlockLeavesTheVaultLocked() async {
         let fake = FakeVault(created: true)
         fake.enrolled = true

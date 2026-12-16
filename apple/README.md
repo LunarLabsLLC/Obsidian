@@ -44,6 +44,14 @@ key in the Keychain under `kSecAttrAccessibleWhenUnlockedThisDeviceOnly` with a
 then wraps the vault key with it through the `DeviceKey` foreign trait. The key never leaves the
 device and the protection level is reported as `keychain`, not Secure Enclave.
 
+Settings, opened from the vault list, can turn that biometric unlock on or off later.
+Both directions ask for the master password again and pass it to the existing core
+calls. Turning it on enrols a device key. Turning it off removes that key before
+deleting the Keychain item. The switch keeps the saved value until the call succeeds.
+A sensor that is only unavailable for the moment does not change it, and a refused
+password or other failure is shown. This is still a Keychain wrapping key, not a
+Secure Enclave or hardware-backed claim.
+
 ## Recovery Key
 
 A new vault shows its Recovery Key on one screen and asks for the last four characters on the next,

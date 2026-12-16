@@ -96,7 +96,8 @@ public struct UnlockKeyStore {
         return .wrapping(key: KeychainUnlockKey(SymmetricKey(data: data)))
     }
 
-    public func remove() {
+    @discardableResult
+    public func remove() -> OSStatus {
         SecItemDelete(baseQuery() as CFDictionary)
     }
 
