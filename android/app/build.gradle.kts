@@ -15,7 +15,7 @@ val iconNames = listOf(
     "action.edit", "action.generate", "action.lock", "action.open", "action.regenerate", "action.reveal",
     "action.search", "action.settings", "chevron.down", "chevron.left", "field.note",
     "field.password", "field.url", "field.username", "item.login", "key.enter", "nav.all-items", "nav.security",
-    "state.biometric", "state.face",
+    "state.biometric",
     "status.danger", "status.info", "status.warning",
 )
 
