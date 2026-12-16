@@ -62,7 +62,7 @@ impl Session {
                 .map_err(|error| AppError::Failed(error.to_string()))
         })?;
         let (bytes, count) = bytes;
-        files::write_private(path, &bytes).map_err(|_| AppError::FileNotWritten)?;
+        files::write_to_destination(path, &bytes).map_err(|_| AppError::FileNotWritten)?;
         Ok(count)
     }
 }

@@ -215,6 +215,15 @@ for (const name of browsers) {
       await popup.typeInto("#pw", "the wrong master password");
       await popup.press("Enter");
       await popup.waitForSelector(".field__error:not([hidden])");
+      await popup.evaluate("document.querySelector('.field__error').setAttribute('data-first', '')");
+      await popup.press("Enter");
+      await popup.waitForSelector("#password-error[role=alert]:not([data-first])");
+      expect(await popup.evaluate<string>("document.activeElement.ariaDescribedByElements[0].textContent")).toBe(
+        "That password did not unlock this vault.",
+      );
+      await popup.press("Backspace");
+      await popup.waitForSelector("#pw:focus:not([aria-invalid], [aria-describedby])");
+      expect(await popup.evaluate<boolean>("document.getElementById('password-error').hidden")).toBe(true);
       await popup.close();
 
       const page = await driver.open(url("bank.example", "/login"));
@@ -236,7 +245,7 @@ for (const name of browsers) {
         "That password did not unlock this vault.",
       );
       expect(await popup.evaluate<string>("document.body.innerText")).not.toContain("Secret Key");
-      expect(await popup.evaluate<string>("document.getElementById('pw').getAttribute('aria-invalid') ?? 'unset'")).toBe("true");
+      await popup.waitForSelector("#pw:focus[aria-invalid=true][aria-describedby=password-error]");
       await popup.close();
     });
 

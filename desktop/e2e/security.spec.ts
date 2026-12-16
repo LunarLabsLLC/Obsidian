@@ -68,6 +68,7 @@ const rows = (page: Page) => centre(page).locator('.sc__list > li');
 const success = (page: Page) => centre(page).locator('.status--success');
 const note = (page: Page) => centre(page).locator('.sc__note');
 const live = (page: Page) => page.locator('#kit-live');
+const runAnnouncement = (page: Page) => page.locator('.sr-only[aria-live=polite]:not(#kit-live)');
 const nav = (page: Page) => centre(page).locator('.sc__nav');
 const row = (page: Page, title: string) =>
   rows(page).filter({ has: page.locator('.finding__title > span', { hasText: new RegExp(`^${title}$`) }) });
@@ -445,15 +446,49 @@ test('a run that fails part-way keeps the findings it did get and offers another
   await expect(note(page).getByText('Breach check did not finish', { exact: true })).toBeVisible();
   await expect(
     centre(page).getByText(
-      'Have I Been Pwned stopped answering after 1 of 3 lookups. The passwords behind the other 2 were not checked. Nothing in your vault changed.'
+      '1 of 3 planned lookups with Have I Been Pwned returned a usable answer. Obsidian kept the usable answers.'
     )
   ).toBeVisible();
   await expect(centre(page).getByRole('button', { name: 'Try again' })).toBeVisible();
   await expect(row(page, 'Shop Example')).toContainText('In a breach list');
   await expect(centre(page).getByText('The breach check did not finish.')).toBeVisible();
+  await expect(note(page)).not.toContainText(/proxy|No part of any password was sent/);
 });
 
-test('the breach list says nothing was checked for the lookups a failed run never sent', async ({ page }) => {
+test('a malformed answer does not hide a later match or imply the last lookup failed', async ({ page }) => {
+  await rangeServer(page, { breached: SHARED });
+  await page.route(RANGE.replace('*', sha1(WEAK).slice(0, 5)), route => route.fulfill({ body: 'malformed' }));
+  await unlock(page);
+  await openCentre(page);
+  await nav(page)
+    .getByRole('button', { name: /^Found in a breach/ })
+    .click();
+  await centre(page).getByRole('button', { name: 'Start checking' }).click();
+
+  await expect(note(page)).toContainText(
+    '2 of 3 planned lookups with Have I Been Pwned returned a usable answer. Obsidian kept the usable answers.'
+  );
+  await expect(runAnnouncement(page)).toHaveText(
+    'Breach check did not finish. 2 of 3 planned lookups returned a usable answer.'
+  );
+  await expect(row(page, 'Git Forge')).toContainText('In a breach list');
+});
+
+test('progress alone does not confirm that answers were kept', async ({ page }) => {
+  await rangeServer(page);
+  await page.route(RANGE.replace('*', sha1(WEAK).slice(0, 5)), route => route.abort());
+  await unlock(page);
+  await openCentre(page);
+  await nav(page)
+    .getByRole('button', { name: /^Found in a breach/ })
+    .click();
+  await centre(page).getByRole('button', { name: 'Start checking' }).click();
+
+  await expect(note(page)).toContainText('1 of 3 planned lookups with Have I Been Pwned returned a usable answer.');
+  await expect(note(page)).not.toContainText('Obsidian kept');
+});
+
+test('a partial check with no matches does not claim an all-clear', async ({ page }) => {
   const strong = 'tidal-gravel-orbit-ember-52';
   const other = 'pewter-chisel-fathom-92';
   await rangeServer(page, { failPrefix: sha1(other).slice(0, 5) });
@@ -472,7 +507,7 @@ test('the breach list says nothing was checked for the lookups a failed run neve
   await expect(centre(page).getByText('Nothing to do here')).toHaveCount(0);
   await expect(
     centre(page).getByText(
-      'Have I Been Pwned stopped answering after 1 of 2 lookups. The password behind the last lookup was not checked. Nothing in your vault changed.'
+      '1 of 2 planned lookups with Have I Been Pwned returned a usable answer. Obsidian kept the usable answers.'
     )
   ).toBeVisible();
 });
@@ -636,7 +671,7 @@ test('a policy that cannot be read offers no run and claims nothing', async ({ p
   await expect(note(page).getByText('Breach check did not run', { exact: true })).toBeVisible();
   await expect(
     centre(page).getByText(
-      'Obsidian could not read the breach setting of vault.example.org, so it cannot tell which list to use. Nothing about your passwords has been sent.'
+      'Obsidian could not read the breach setting of vault.example.org, so it cannot tell which list to use. No part of any password was sent this time.'
     )
   ).toBeVisible();
   await expect(centre(page).getByRole('button', { name: 'Start checking' })).toHaveCount(0);
@@ -779,6 +814,9 @@ test('a failed recheck supersedes a complete result even while all prefixes are 
   await expect(success(page)).toHaveCount(0);
   release();
   await expect(note(page).getByText('Breach check did not finish')).toBeVisible();
+  await expect(note(page)).toContainText(
+    '0 of 1 planned lookup with Have I Been Pwned returned a usable answer. No passwords were checked this time.'
+  );
   await expect(success(page)).toHaveCount(0);
   await centre(page).getByRole('button', { name: 'Needs attention' }).click();
   await expect(centre(page).getByText(/No matches in the breach list/)).toHaveCount(0);
@@ -988,9 +1026,132 @@ test('a server that stops answering after a run does not take the result back', 
     .click();
   await expect(note(page).getByText('Breach check on', { exact: true })).toBeVisible();
   await expect(row(page, 'Shop Example')).toContainText('In a breach list');
-  await expect(centre(page).getByText(/has been sent/)).toHaveCount(0);
+  await expect(note(page)).not.toContainText('No part of any password was sent this time.');
   await expect(centre(page).getByText(/Nothing was sent/)).toHaveCount(0);
   await expect(centre(page).getByText('Breach check did not run')).toHaveCount(0);
+
+  await note(page).getByRole('button', { name: 'Check now' }).click();
+  await expect(note(page)).toContainText('No part of any password was sent this time.');
+  await expect(row(page, 'Shop Example')).toContainText('In a breach list');
+});
+
+async function setProxy(page: Page, block?: FakeOptions['breachProxy']) {
+  await page.evaluate(value => {
+    (window as unknown as { setBreachProxy: (block: FakeOptions['breachProxy']) => void }).setBreachProxy(value);
+  }, block);
+}
+
+async function expectProxyBlock(page: Page, host: string) {
+  const reason = `The configured proxy prevented Obsidian from verifying the source address. No part of any password was sent this time. Exclude ${host} from the proxy or remove the proxy before trying again.`;
+  await expect(note(page)).toContainText('Breach check did not run');
+  await expect(note(page)).toContainText(reason);
+  await expect(note(page)).not.toContainText(/leads to this device|usable answer|did not finish/);
+  await expect(nav(page).getByRole('button', { name: /Found in a breach.*Did not run/ })).toBeVisible();
+  await expect(centre(page).locator('.sc__head')).toContainText(/breach check did not run/i);
+  await expect(runAnnouncement(page)).toHaveText(`Breach check did not run. ${reason}`);
+  await expect(page.locator('[aria-live]', { hasText: reason })).toHaveCount(1);
+  await expect(centre(page).getByRole('button', { name: /Start checking|Check now|Try again/ })).toHaveCount(0);
+  await expect(note(page).getByRole('button', { name: 'Recheck settings' })).toBeEnabled();
+}
+
+test('a proxy-blocked plan only rechecks settings and waits for consent to the current source', async ({ page }) => {
+  const host = 'breachmirror.internal.securityservices.example.org';
+  await page.setViewportSize({ width: 390, height: 915 });
+  let lookups = 0;
+  await page.route('**/range/*', route => {
+    lookups += 1;
+    return route.fulfill({ body: PADDING });
+  });
+  await unlock(page, {
+    server: 'https://vault.example.org',
+    breachPinned: `https://${host}`,
+    breachProxy: 'plan',
+    items: [ITEMS[0]]
+  });
+  await openCentre(page);
+  await nav(page)
+    .getByRole('button', { name: /^Found in a breach/ })
+    .click();
+  await expectProxyBlock(page, host);
+  expect(await note(page).evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+  const recheck = note(page).getByRole('button', { name: 'Recheck settings' });
+  await recheck.click();
+  await expectProxyBlock(page, host);
+  await note(page).getByRole('button', { name: 'Leave it off' }).click();
+  await expect(note(page)).toContainText('Breach check off');
+  await expect(note(page)).not.toContainText('proxy');
+  await expect(runAnnouncement(page)).not.toContainText('proxy');
+  await note(page).getByRole('button', { name: 'Turn on' }).click();
+  await expectProxyBlock(page, host);
+
+  await changeSource(page, 'https://new.example.org');
+  await setProxy(page);
+  await recheck.click();
+  await expect(centre(page)).toContainText('a list of leaked passwords at https://new.example.org');
+  expect(lookups).toBe(0);
+  await centre(page).getByRole('button', { name: 'Start checking' }).click();
+  await expect(note(page)).toContainText('Breach check on');
+  expect(lookups).toBe(1);
+});
+
+test('a proxy refusal after a clear plan keeps saved findings and weekly consent until an explicit check', async ({
+  page
+}) => {
+  await rangeServer(page);
+  await unlock(page, { server: 'https://vault.example.org', readOnlyAfterDismiss: true });
+  await openCentre(page);
+  await dismiss(page, 'NAS admin', 'Dismiss');
+  await nav(page)
+    .getByRole('button', { name: /^Found in a breach/ })
+    .click();
+  await centre(page).getByRole('button', { name: 'Start checking' }).click();
+  const weekly = note(page).getByRole('switch', { name: 'Check weekly' });
+  await weekly.check();
+  await expect(weekly).toBeChecked();
+  const finished = await note(page).locator('time').getAttribute('datetime');
+  let lookups = 0;
+  await page.route(RANGE, route => {
+    lookups += 1;
+    return route.fallback();
+  });
+  await setProxy(page, 'result');
+  const check = note(page).getByRole('button', { name: 'Check now' });
+  await check.click();
+  await expectProxyBlock(page, 'api.pwnedpasswords.com');
+  await expect(row(page, 'Shop Example')).toContainText('In a breach list');
+  await expect(note(page).locator('time')).toHaveAttribute('datetime', String(finished));
+  await expect(weekly).toBeChecked();
+  await row(page, 'Shop Example')
+    .getByRole('button', { name: /^More for/ })
+    .click();
+  await expect(page.getByRole('menuitem')).toHaveCount(1);
+  await expect(page.getByRole('menuitem', { name: /Open website/ })).toBeVisible();
+  await page.keyboard.press('Escape');
+
+  await setProxy(page, 'plan');
+  const recheck = note(page).getByRole('button', { name: 'Recheck settings' });
+  await recheck.click();
+  await expectProxyBlock(page, 'api.pwnedpasswords.com');
+  await setProxy(page);
+  await recheck.click();
+  await expect(check).toBeEnabled();
+  await expect(runAnnouncement(page)).toContainText('Settings checked.');
+  await expect(weekly).toBeChecked();
+  await expect(note(page)).not.toContainText('proxy');
+  await setProxy(page, 'plan');
+  await check.click();
+  await expectProxyBlock(page, 'api.pwnedpasswords.com');
+  await setProxy(page);
+  await recheck.click();
+  await expect(check).toBeEnabled();
+  const commands = await page.evaluate(() =>
+    (window as unknown as { __fakeCalls: { cmd: string }[] }).__fakeCalls.map(call => call.cmd)
+  );
+  expect(commands.filter(cmd => cmd === 'breach_check')).toHaveLength(2);
+  expect(lookups).toBe(0);
+  await check.click();
+  await expect(runAnnouncement(page)).toContainText('Breach check finished.');
+  expect(lookups).toBe(3);
 });
 
 test('a refused source stops the check instead of claiming the server turned it off', async ({ page }) => {
@@ -1060,14 +1221,16 @@ test('a run in flight names the mirror and hides the question it already answere
   await centre(page).getByRole('button', { name: 'Start checking' }).click();
 
   await expect(note(page).getByText('Breach check running', { exact: true })).toBeVisible();
-  await expect(note(page)).toContainText('Checking with breach.example.org. 0 of 3 lookups answered.');
-  const announcement = page.locator('.sr-only[aria-live=polite]:not(#kit-live)');
+  await expect(note(page)).toContainText(
+    'Checking with breach.example.org. 0 of 3 planned lookups returned a usable answer.'
+  );
+  const announcement = runAnnouncement(page);
   await expect(announcement).toHaveText('Breach check started.');
   await expect(centre(page).getByText('Have I Been Pwned')).toHaveCount(0);
   await expect(centre(page).getByText('Nothing about your passwords is sent until you choose here.')).toHaveCount(0);
   await expect(centre(page).getByRole('button', { name: 'Leave it off' })).toHaveCount(0);
   release();
-  await expect(note(page)).toContainText('1 of 3 lookups answered.');
+  await expect(note(page)).toContainText('1 of 3 planned lookups returned a usable answer.');
   await expect(announcement).toHaveText('Breach check started.');
   finish();
   await expect(note(page).getByText('Breach check on', { exact: true })).toBeVisible();
@@ -1093,7 +1256,7 @@ for (const action of ['Locking and reopening', 'Signing out']) {
     const request = page.waitForRequest(RANGE);
     await centre(page).getByRole('button', { name: 'Start checking' }).click();
     await request;
-    await expect(note(page)).toContainText('0 of 1 lookup answered.');
+    await expect(note(page)).toContainText('0 of 1 planned lookup returned a usable answer.');
 
     if (action === 'Signing out') {
       await page.getByRole('button', { name: 'Settings', exact: true }).click();
@@ -1119,7 +1282,7 @@ for (const action of ['Locking and reopening', 'Signing out']) {
     const response = page.waitForResponse(RANGE);
     release();
     await (await response).finished();
-    await expect(note(page).getByText(/answered\./)).toHaveCount(0);
+    await expect(note(page).getByText(/returned a usable answer/)).toHaveCount(0);
     await expect(row(page, 'Shop Example')).toHaveCount(0);
     await expect(page.getByText(/Breach check finished/)).toHaveCount(0);
   });

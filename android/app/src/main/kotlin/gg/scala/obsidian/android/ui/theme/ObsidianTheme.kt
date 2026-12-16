@@ -143,7 +143,7 @@ fun ObsidianTheme(dark: Boolean = isSystemInDarkTheme(), content: @Composable ()
 @Composable
 internal fun AmethystTools(content: @Composable () -> Unit) {
     val base = colors
-    val palette = if (base == obsidianDark) {
+    val palette = if (base.bgCanvas == obsidianDark.bgCanvas) {
         base.copy(
             bgSurface = Color(0xFF29233A),
             bgInset = Color(0xFF211B30),

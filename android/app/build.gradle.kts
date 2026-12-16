@@ -14,8 +14,8 @@ val iconNames = listOf(
     "action.delete",
     "action.edit", "action.generate", "action.lock", "action.open", "action.regenerate", "action.reveal",
     "action.search", "action.settings", "chevron.down", "chevron.left", "field.note",
-    "field.password", "field.url", "field.username", "item.login", "nav.all-items", "state.biometric",
-    "status.danger", "status.info",
+    "field.password", "field.url", "field.username", "item.login", "nav.all-items", "nav.security", "state.biometric",
+    "status.danger", "status.info", "status.warning",
 )
 
 android {

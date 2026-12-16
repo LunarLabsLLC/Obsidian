@@ -167,7 +167,7 @@ export type FrameRequest =
   | { kind: "menu:pick"; token: string; id: string }
   | { kind: "menu:use"; token: string; password: string }
   | { kind: "menu:close"; token: string; refocus: boolean }
-  | { kind: "frame:open-popup" }
+  | { kind: "frame:open-popup"; token: string }
   | { kind: "frame:height"; token: string; height: number }
   | { kind: "prompt:init"; token: string }
   | { kind: "prompt:save"; token: string; title: string; username: string; vault: string }
@@ -179,8 +179,8 @@ export type FrameRequest =
   | { kind: "prompt:never"; token: string }
   | { kind: "prompt:ask-again"; token: string }
   | { kind: "prompt:open"; token: string }
-  | { kind: "prompt:settings" }
-  | { kind: "generate"; options: GeneratorOptions };
+  | { kind: "prompt:settings"; token: string }
+  | { kind: "generate"; token: string; options: GeneratorOptions };
 
 export type SettingsRequest =
   | { kind: "settings:state" }
@@ -190,13 +190,15 @@ export type SettingsRequest =
   | { kind: "settings:remove" }
   | { kind: "settings:remove-key" };
 
+export type SetupRequest = { kind: "setup:added" };
+
 export type TabMessage =
   | { kind: "fill"; origin: string; doc: string | null; username: string | null; password: string | null; fromMenu: boolean }
   | { kind: "probe" }
   | { kind: "menu:close"; refocus: boolean }
   | { kind: "prompt:show" }
   | { kind: "prompt:close" }
-  | { kind: "prompt:reoffer" }
+  | { kind: "prompt:reoffer"; token: string }
   | { kind: "prompt:shown"; token: string }
   | { kind: "frame:height"; token: string; height: number };
 

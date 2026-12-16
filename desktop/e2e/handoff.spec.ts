@@ -86,6 +86,52 @@ test('sign-up shows every error, prints the kit, confirms going back and can sta
   expect((await calls(page, 'confirm_kit')).map(call => call.args)).toEqual([{ local: false }, { local: true }]);
 });
 
+test('a failed discard keeps the saved kit until a confirmed retry succeeds', async ({ page }) => {
+  await start(page, { exists: false, holdDiscard: true });
+  await page.getByRole('textbox', { name: 'Master password', exact: true }).fill(GOOD);
+  await page.getByRole('textbox', { name: 'Repeat master password' }).fill(GOOD);
+  await page.getByRole('button', { name: 'Continue' }).click();
+  await page.getByRole('button', { name: 'Save kit' }).click();
+  const saved = page.getByText('Saved as a text file');
+  await expect(saved).toBeVisible();
+  const sheet = page.getByRole('figure', { name: 'Recovery kit preview' });
+  const original = await sheet.textContent();
+  const back = page.getByRole('button', { name: 'Back', exact: true });
+  const dialog = page.getByRole('dialog', { name: 'Go back and start over?' });
+  const confirm = dialog.getByRole('button', { name: 'Go back' });
+  const finish = (success: boolean) =>
+    page.evaluate(ok => (window as unknown as { __finishDiscard: (ok: boolean) => void }).__finishDiscard(ok), success);
+
+  await back.click();
+  await confirm.click();
+  await expect(back).toHaveAttribute('aria-busy', 'true');
+  await expect(back).toBeFocused();
+  await expect(page.getByRole('button', { name: 'I saved it, continue' })).toBeDisabled();
+  await page.keyboard.press('Enter');
+  await expect(dialog).toBeHidden();
+  expect(await calls(page, 'discard_account')).toHaveLength(1);
+  await finish(false);
+  await expect(page.getByRole('alert')).toHaveText('Couldn’t discard this account. Select Back to try again.');
+  await expect(back).toBeFocused();
+  await expect(back).toHaveAccessibleDescription(/Select Back to try again/);
+  expect(await sheet.textContent()).toBe(original);
+  await expect(saved).toBeVisible();
+
+  await back.press('Enter');
+  await expect(dialog.getByRole('button', { name: 'Stay here' })).toBeFocused();
+  expect(await calls(page, 'discard_account')).toHaveLength(1);
+  await confirm.click();
+  await expect(back).toHaveAttribute('aria-busy', 'true');
+  await expect(saved).toBeVisible();
+  await expect(sheet).toBeVisible();
+  await finish(true);
+  await expect(page.getByRole('heading', { name: 'Create your account' })).toBeFocused();
+  await expect(page.getByLabel('Master password', { exact: true })).toHaveValue('');
+  await expect(sheet).toHaveCount(0);
+  await expect(saved).toHaveCount(0);
+  expect(await calls(page, 'discard_account')).toHaveLength(2);
+});
+
 test('the lock screen drops the password-only notice and signs out linked accounts only', async ({ page }) => {
   await start(page, { protection: 'file', server: 'https://vault.example.org', email: 'mara@example.com' });
   await expect(page.getByRole('heading', { name: 'Unlock Obsidian' })).toBeVisible();
@@ -188,7 +234,7 @@ for (const [system, userAgent, sentence] of [
   [
     'Windows',
     'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/141.0.0.0 Safari/537.36 Edg/141.0.0.0',
-    'Obsidian also locks when the screen locks or the computer goes to sleep.'
+    'Obsidian can’t confirm registration for screen lock and sleep notifications.'
   ],
   [
     'Linux',
@@ -199,13 +245,127 @@ for (const [system, userAgent, sentence] of [
   test.describe(system, () => {
     test.use({ userAgent });
 
-    test(`settings on ${system} say how far the lock on screen lock and sleep can be relied on`, async ({ page }) => {
+    test(`settings on ${system} describe screen lock and sleep when registration is unknown`, async ({ page }) => {
       await start(page, { unlocked: true });
       await page.getByRole('button', { name: 'Settings', exact: true }).click();
       await expect(page.locator('.setting', { hasText: 'Lock after inactivity' }).locator('.setting__desc')).toHaveText(
         sentence
       );
     });
+
+    if (system === 'Windows') {
+      test('Linux shortcuts stay out of Windows Settings', async ({ page }) => {
+        await start(page, { unlocked: true });
+        await page.getByRole('button', { name: 'Settings', exact: true }).click();
+        await expect(page.getByText('Open Obsidian', { exact: true })).toHaveCount(0);
+        expect(await calls(page, 'linux_global_shortcut_admit_settings')).toHaveLength(0);
+      });
+
+      for (const [sessionLock, suspend, description] of [
+        ['registered', 'registered', 'Obsidian is registered for screen lock and sleep notifications.'],
+        ['unavailable', 'unavailable', 'Obsidian couldn’t register for screen lock and sleep notifications.'],
+        ['unregistered', 'unregistered', 'Obsidian is no longer registered for screen lock and sleep notifications.'],
+        [
+          'registered',
+          'unavailable',
+          'Obsidian is registered for screen lock notifications. Obsidian couldn’t register for sleep notifications.'
+        ],
+        [
+          'unregistered',
+          'registered',
+          'Obsidian is no longer registered for screen lock notifications. Obsidian is registered for sleep notifications.'
+        ]
+      ] as const) {
+        test(`settings refresh screen lock (${sessionLock}) and sleep (${suspend}) on entry`, async ({ page }) => {
+          await start(page, {
+            unlocked: true,
+            lockWatchResults: [
+              { sessionLock: 'unknown', suspend: 'unknown' },
+              { sessionLock, suspend }
+            ]
+          });
+          await page.getByRole('button', { name: 'Settings', exact: true }).click();
+          await expect(page.getByRole('radiogroup', { name: 'Lock after inactivity' })).toHaveAccessibleDescription(
+            description
+          );
+        });
+      }
+
+      test('returning to Security refreshes a pending screen lock registration', async ({ page }) => {
+        const pending = { sessionLock: 'unknown', suspend: 'registered' } as const;
+        await start(page, {
+          unlocked: true,
+          lockWatchResults: [pending, pending, { sessionLock: 'registered', suspend: 'registered' }]
+        });
+        await page.getByRole('button', { name: 'Settings', exact: true }).click();
+        const lock = page.getByRole('radiogroup', { name: 'Lock after inactivity' });
+        await expect(lock).toHaveAccessibleDescription(
+          'Obsidian can’t confirm registration for screen lock notifications. Obsidian is registered for sleep notifications.'
+        );
+        await page.getByRole('link', { name: 'Appearance' }).click();
+        await page.getByRole('link', { name: 'Security', exact: true }).click();
+        await expect(lock).toHaveAccessibleDescription(
+          'Obsidian is registered for screen lock and sleep notifications.'
+        );
+      });
+    } else {
+      test('only explicit setup asks the desktop for a shortcut and reads back the saved key', async ({ page }) => {
+        await start(page, { unlocked: true, shortcutResults: [{}, { bindAttempted: true, savedTrigger: 'Super+O' }] });
+        expect(await calls(page, 'linux_global_shortcut_admit_settings')).toHaveLength(0);
+        await page.getByRole('button', { name: 'Settings', exact: true }).click();
+        const setup = page.getByRole('button', { name: 'Set up shortcut' });
+        await expect(setup).toBeEnabled();
+        expect(await calls(page, 'linux_global_shortcut_admit_settings')).toHaveLength(1);
+        expect(await calls(page, 'linux_global_shortcut_setup_open_obsidian')).toHaveLength(0);
+        await setup.press('Enter');
+        await expect(page.locator('#shortcut-status kbd')).toHaveText('Super+O');
+        expect(await calls(page, 'linux_global_shortcut_setup_open_obsidian')).toEqual([
+          { cmd: 'linux_global_shortcut_setup_open_obsidian', args: {} }
+        ]);
+        expect(await calls(page, 'linux_global_shortcut_resume_session')).toHaveLength(0);
+        await page.getByRole('button', { name: 'Lock', exact: true }).click();
+        await expect(page.getByRole('heading', { name: 'Unlock Obsidian' })).toBeVisible();
+        expect(await calls(page, 'linux_global_shortcut_release_settings')).toHaveLength(1);
+      });
+
+      test('an ended session needs explicit resume and a separate setup action', async ({ page }) => {
+        await start(page, { unlocked: true, shortcutResults: [{ session: 'ended' }, { session: 'starting' }, {}] });
+        await page.getByRole('button', { name: 'Settings', exact: true }).click();
+        const resume = page.getByRole('button', { name: 'Resume session' });
+        await expect(resume).toBeEnabled();
+        expect(await calls(page, 'linux_global_shortcut_resume_session')).toHaveLength(0);
+        await resume.click();
+        await expect(page.getByRole('button', { name: 'Set up shortcut' })).toBeEnabled();
+        expect(await calls(page, 'linux_global_shortcut_resume_session')).toHaveLength(1);
+        expect(await calls(page, 'linux_global_shortcut_setup_open_obsidian')).toHaveLength(0);
+      });
+
+      test('a cancelled attempt requires a new session before retrying', async ({ page }) => {
+        await start(page, {
+          unlocked: true,
+          shortcutResults: [{}, { bindAttempted: true }, {}],
+          shortcutError: 'cancelled'
+        });
+        await page.getByRole('button', { name: 'Settings', exact: true }).click();
+        const setup = page.getByRole('button', { name: 'Set up shortcut' });
+        await setup.click();
+        await expect(page.getByText(/Shortcut setup was cancelled/)).toBeVisible();
+        expect(await calls(page, 'linux_global_shortcut_resume_session')).toHaveLength(0);
+        await page.getByRole('button', { name: 'Restart session' }).click();
+        await expect(setup).toBeEnabled();
+        expect(await calls(page, 'linux_global_shortcut_setup_open_obsidian')).toHaveLength(1);
+      });
+
+      test('retrying a failed status check only reads the existing shortcut', async ({ page }) => {
+        await start(page, { unlocked: true, shortcutResults: ['error', { savedTrigger: 'Ctrl+Alt+O' }] });
+        await page.getByRole('button', { name: 'Settings', exact: true }).click();
+        await expect(page.getByText('Couldn’t check the shortcut.')).toBeVisible();
+        await page.getByRole('button', { name: 'Try again' }).click();
+        await expect(page.locator('#shortcut-status kbd')).toHaveText('Ctrl+Alt+O');
+        expect(await calls(page, 'linux_global_shortcut_setup_open_obsidian')).toHaveLength(0);
+        expect(await calls(page, 'linux_global_shortcut_resume_session')).toHaveLength(0);
+      });
+    }
 
     test(`settings on ${system} describe a file-backed Secret Key`, async ({ page }) => {
       await start(page, { unlocked: true, protection: 'file' });
@@ -559,16 +719,17 @@ test('a recovery kit that was never saved comes back after unlocking', async ({ 
 test('a Secret Key that could not be kept warns in the vault and in settings', async ({ page }) => {
   await start(page, { unlocked: true, protection: 'none' });
   const banner = page.locator('.banner.status--warning');
-  await expect(banner).toContainText(
-    'Obsidian could not keep your Secret Key on this device. You will need to enter it again the next time you unlock. Keep your recovery kit within reach.'
-  );
+  const warning =
+    'Obsidian could not save your Secret Key this time. Keep your recovery kit handy. You may need the key again to unlock.';
+  await expect(banner).toHaveText(warning);
+  await expect(page.locator('#kit-live')).toHaveText(warning);
   await banner.getByRole('button', { name: 'Dismiss' }).click();
   await expect(banner).toHaveCount(0);
   await page.getByRole('button', { name: 'Settings', exact: true }).click();
   await expect(
-    page.getByText('Not kept on this device. Enter it from your recovery kit each time you unlock.')
+    page.getByText('You may need to enter this key from your recovery kit the next time you unlock.')
   ).toBeVisible();
-  await expect(page.getByText('Not kept', { exact: true })).toBeVisible();
+  await expect(page.getByText('Save failed', { exact: true })).toBeVisible();
 });
 
 test('a Secret Key sealed by Windows says in settings what that protects', async ({ page }) => {
@@ -580,7 +741,7 @@ test('a Secret Key sealed by Windows says in settings what that protects', async
       'Sealed by Windows for your account, so a copy of the file alone does not reveal it. Programs running as you can open it, and so can an administrator of this device or its domain.'
     )
   ).toBeVisible();
-  await expect(page.getByText('Not kept', { exact: true })).toHaveCount(0);
+  await expect(page.getByText('Save failed', { exact: true })).toHaveCount(0);
 });
 
 test('maintenance stays visible while local controls work and clears on the next sync result', async ({ page }) => {
@@ -729,3 +890,119 @@ test('SSH timeout drops queued requests at their original deadlines and lock cle
   await expect(dialog).toHaveCount(0);
   expect(await calls(page, 'ssh_agent_approve')).toEqual([]);
 });
+
+test('unsupported vaults only offer password unlock', async ({ page }) => {
+  await start(page, { deviceUnlock: 'unsupported' });
+  await expect(page.getByLabel('Master password', { exact: true })).toBeFocused();
+  await expect(page.getByRole('button', { name: 'Unlock with device' })).toHaveCount(0);
+  await page.locator('#password').fill(MASTER_PASSWORD);
+  await page.keyboard.press('Enter');
+  await page.getByRole('button', { name: 'Settings', exact: true }).click();
+  await expect(page.getByText('Lock after inactivity')).toBeVisible();
+  await expect(page.getByText(/Device unlock/)).toHaveCount(0);
+  expect(await calls(page, 'unlock_with_device')).toHaveLength(0);
+});
+
+test('device unlock needs a password to change and a fresh action after every lock', async ({ page }) => {
+  await start(page, { deviceUnlock: 'off', unlocked: true });
+  const settings = page.getByRole('button', { name: 'Settings', exact: true });
+  const lock = page.getByRole('button', { name: 'Lock', exact: true });
+  const dialog = page.getByRole('dialog');
+  const password = dialog.getByLabel('Master password', { exact: true });
+  const device = page.getByRole('button', { name: 'Unlock with device' });
+  await settings.click();
+  await page.getByRole('button', { name: 'Turn on' }).click();
+  await expect(dialog).toContainText('without another prompt');
+  await expect(password).toBeFocused();
+  await expect(dialog.getByRole('button', { name: 'Turn on' })).toBeDisabled();
+  expect(await calls(page, 'enable_device_unlock')).toHaveLength(0);
+  await password.fill('incorrect');
+  await password.press('Enter');
+  await expect(password).toHaveAccessibleDescription(/did not match/);
+  await expect(password).toBeFocused();
+  await password.fill(MASTER_PASSWORD);
+  await password.press('Enter');
+  await expect(page.getByText('Device unlock · On')).toBeVisible();
+  await lock.click();
+  await expect(page.locator('#password')).toBeFocused();
+  expect(await calls(page, 'unlock_with_device')).toHaveLength(0);
+  await device.press('Enter');
+  await lock.click();
+  await expect(device).toBeVisible();
+  expect(await calls(page, 'unlock_with_device')).toHaveLength(1);
+  await page.locator('#password').fill(MASTER_PASSWORD);
+  await page.keyboard.press('Enter');
+  await settings.click();
+  await page.getByRole('button', { name: 'Turn off' }).click();
+  await expect(dialog.getByRole('button', { name: 'Turn off' })).toBeDisabled();
+  expect(await calls(page, 'disable_device_unlock')).toHaveLength(0);
+  await password.fill(MASTER_PASSWORD);
+  await password.press('Enter');
+  await expect(page.getByText('Device unlock · Off')).toBeVisible();
+  await lock.click();
+  await expect(page.locator('#password')).toBeFocused();
+  await expect(device).toHaveCount(0);
+  expect(await calls(page, 'unlock_with_device')).toHaveLength(1);
+});
+
+test('a missing key leaves the password ready and setup can repair the key', async ({ page }) => {
+  await start(page, { deviceUnlock: 'on', missingDeviceKey: true, protection: 'file' });
+  await page.reload();
+  const password = page.locator('#password');
+  await expect(password).toBeFocused();
+  expect(await calls(page, 'unlock_with_device')).toHaveLength(0);
+  await password.fill(MASTER_PASSWORD);
+  await page.getByRole('button', { name: 'Unlock with device' }).click();
+  await expect(page.getByRole('alert')).toContainText('Use your master password');
+  await expect(password).toBeFocused();
+  await expect(password).toHaveAccessibleDescription(/Device unlock is unavailable\. Use your master password/);
+  await expect(password).toHaveValue(MASTER_PASSWORD);
+  await password.press('Enter');
+  await page.getByRole('button', { name: 'Settings', exact: true }).click();
+  await expect(page.getByText('Password only')).toHaveCount(0);
+  await page.getByRole('button', { name: 'Set up again' }).click();
+  await page.locator('#device-password').fill(MASTER_PASSWORD);
+  await page.keyboard.press('Enter');
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  await page.getByRole('button', { name: 'Lock', exact: true }).click();
+  await page.getByRole('button', { name: 'Unlock with device' }).click();
+  await expect(page.getByText('Your vault is empty.')).toBeVisible();
+});
+
+test('losing focus during a device unlock cancels it without a retry', async ({ page }) => {
+  await start(page, { deviceUnlock: 'on', slowDevice: 500 });
+  await page.getByRole('button', { name: 'Unlock with device' }).click();
+  await page.evaluate(() => window.dispatchEvent(new Event('blur')));
+  await expect(page.locator('#password')).toBeFocused();
+  await expect.poll(() => calls(page, 'lock')).toHaveLength(1);
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+  expect(await calls(page, 'unlock_with_device')).toHaveLength(1);
+});
+
+for (const deviceSyncError of ['unreachable', 'sync-unavailable'] as const) {
+  test(`removal can be retried after ${deviceSyncError} even with a missing key`, async ({ page }) => {
+    await start(page, { deviceUnlock: 'on', unlocked: true, server: 'https://vault.example.org', deviceSyncError });
+    const settings = page.getByRole('button', { name: 'Settings', exact: true });
+    const turnOff = async () => {
+      await settings.click();
+      await page.getByRole('button', { name: 'Turn off' }).click();
+      await page.locator('#device-password').fill(MASTER_PASSWORD);
+      await page.keyboard.press('Enter');
+    };
+    await turnOff();
+    const error = page.getByRole('dialog').getByRole('alert');
+    await expect(error).toContainText(
+      deviceSyncError === 'unreachable' ? 'reach the server' : 'Sync is temporarily unavailable'
+    );
+    await expect(error).toContainText('key may already be gone');
+    await page.keyboard.press('Escape');
+    await page.getByRole('button', { name: 'Lock', exact: true }).click();
+    await page.getByRole('button', { name: 'Unlock with device' }).click();
+    await expect(page.locator('#password')).toBeFocused();
+    await page.locator('#password').fill(MASTER_PASSWORD);
+    await page.keyboard.press('Enter');
+    await turnOff();
+    await expect(page.getByText('Device unlock · Off')).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Sign out' })).toBeVisible();
+  });
+}

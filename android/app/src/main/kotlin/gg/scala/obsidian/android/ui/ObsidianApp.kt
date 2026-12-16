@@ -50,8 +50,10 @@ import gg.scala.obsidian.android.ui.screen.EditLoginScreen
 import gg.scala.obsidian.android.ui.screen.GeneratorScreen
 import gg.scala.obsidian.android.ui.screen.ItemDetailScreen
 import gg.scala.obsidian.android.ui.screen.NewPasswordScreen
+import gg.scala.obsidian.android.ui.screen.PasswordFindings
 import gg.scala.obsidian.android.ui.screen.RecoveryKeyScreen
 import gg.scala.obsidian.android.ui.screen.RecoveryUnlockScreen
+import gg.scala.obsidian.android.ui.screen.SecurityCheckScreen
 import gg.scala.obsidian.android.ui.screen.SettingsScreen
 import gg.scala.obsidian.android.ui.screen.UnlockScreen
 import gg.scala.obsidian.android.ui.screen.VaultListScreen
@@ -59,7 +61,10 @@ import gg.scala.obsidian.android.ui.theme.AmethystTools
 import gg.scala.obsidian.android.ui.theme.Sizes
 import gg.scala.obsidian.android.ui.theme.Space
 import gg.scala.obsidian.android.ui.theme.colors
+import gg.scala.obsidian.ffi.BreachPlanView
 import gg.scala.obsidian.ffi.ItemSummary
+import gg.scala.obsidian.ffi.SecurityEntryView
+import gg.scala.obsidian.ffi.SecurityFindingView
 import kotlinx.coroutines.delay
 import java.time.Instant
 import java.time.ZoneId
@@ -88,6 +93,12 @@ class VaultActions(
     val biometricUnlock: () -> Unit,
     val search: (String) -> Unit,
     val open: (ItemSummary) -> Unit,
+    val openSecurity: () -> Unit,
+    val closeSecurity: () -> Unit,
+    val checkBreaches: (BreachPlanView) -> Unit,
+    val turnOffBreaches: (BreachPlanView) -> Unit,
+    val openFinding: (SecurityEntryView) -> Unit,
+    val toggleFinding: (SecurityFindingView) -> Unit,
     val closeDetail: () -> Unit,
     val newLogin: () -> Unit,
     val editDetail: () -> Unit,
@@ -224,7 +235,14 @@ private fun VaultContent(
                 }
                 Route.LIST, Route.EDIT -> {
                     SecureScreen()
-                    VaultPanes(state, actions, now, zone, listState, twoPane = !compact)
+                    if (state.securityOpen) {
+                        BackHandler(onBack = actions.closeSecurity)
+                        AmethystTools {
+                            VaultPanes(state, actions, now, zone, rememberLazyListState(), twoPane = !compact)
+                        }
+                    } else {
+                        VaultPanes(state, actions, now, zone, listState, twoPane = !compact)
+                    }
                 }
             }
             if (alert == null) {
@@ -236,7 +254,7 @@ private fun VaultContent(
         }
         if (alert != null) Alert(alert)
         val root = state.route == Route.SETTINGS || state.route == Route.GENERATOR ||
-            (state.route == Route.LIST && state.detail == null)
+            (state.route == Route.LIST && !state.securityOpen && state.detail == null)
         if (compact && root && !imeVisible) {
             AmethystTools {
                 BottomNavigation(
@@ -411,7 +429,20 @@ private fun VaultPanes(
         }
     }
     val list = @Composable { modifier: Modifier ->
-        VaultListScreen(
+        if (state.securityOpen) {
+            SecurityCheckScreen(
+                state = state,
+                onBack = { leaveEditor(actions.closeSecurity) },
+                onRetry = actions.openSecurity,
+                onCheck = actions.checkBreaches,
+                onTurnOff = actions.turnOffBreaches,
+                zone = zone,
+                onLock = actions.lock,
+                onOpen = { entry -> leaveEditor { actions.openFinding(entry) } },
+                modifier = modifier,
+                listState = listState,
+            )
+        } else VaultListScreen(
             state = state,
             now = now,
             zone = zone,
@@ -420,6 +451,7 @@ private fun VaultPanes(
             onNewLogin = {
                 if (!twoPane || draft != null || !state.busy) leaveEditor(actions.newLogin)
             },
+            onSecurity = { leaveEditor(actions.openSecurity) },
             onSettings = if (twoPane) ({ leaveEditor(actions.openSettings) }) else null,
             onLock = actions.lock,
             onDismissDeviceUnlockOff = actions.dismissDeviceUnlockOff,
@@ -438,7 +470,13 @@ private fun VaultPanes(
             zone = zone,
             wide = twoPane,
             onBack = onBack,
-            onEdit = { if (!twoPane || !state.busy) actions.editDetail() },
+            onEdit = if (state.canEditDetail) {
+                { if (!twoPane || !state.busy) actions.editDetail() }
+            } else null,
+            editEnabled = !state.securityOpen || !state.busy,
+            findings = if (state.securityOpen) {
+                { PasswordFindings(state, actions.toggleFinding) }
+            } else null,
             onReveal = actions.reveal,
             onCopy = actions.copy,
             onCopyShown = actions.clearCopied,
@@ -446,9 +484,18 @@ private fun VaultPanes(
         )
     }
     if (twoPane) {
-        LaunchedEffect(state.items.firstOrNull()?.itemId, state.detail == null) {
-            val first = state.items.firstOrNull()
-            if (draft == null && state.detail == null && first != null) actions.open(first)
+        if (state.securityOpen) {
+            val first = state.report?.entries?.firstOrNull()
+            LaunchedEffect(first, state.detail == null, state.busy, state.error) {
+                if (draft == null && state.detail == null && first != null && !state.busy && state.error == null) {
+                    actions.openFinding(first)
+                }
+            }
+        } else {
+            LaunchedEffect(state.items.firstOrNull()?.itemId, state.detail == null) {
+                val first = state.items.firstOrNull()
+                if (draft == null && state.detail == null && first != null) actions.open(first)
+            }
         }
         Row(modifier = Modifier.fillMaxSize()) {
             list(Modifier.width(Sizes.listPane).fillMaxHeight())

@@ -1,6 +1,8 @@
+use tauri::AppHandle;
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::TrayIconBuilder;
-use tauri::{AppHandle, Manager};
+
+use super::window;
 
 fn build(app: &AppHandle, on_lock: fn(&AppHandle)) -> tauri::Result<()> {
     let icon = tauri::image::Image::from_bytes(include_bytes!(
@@ -18,13 +20,7 @@ fn build(app: &AppHandle, on_lock: fn(&AppHandle)) -> tauri::Result<()> {
         .icon(icon)
         .menu(&menu)
         .on_menu_event(move |app, event| match event.id().as_ref() {
-            "open" => {
-                if let Some(window) = app.get_webview_window("main") {
-                    let _ = window.unminimize();
-                    let _ = window.show();
-                    let _ = window.set_focus();
-                }
-            }
+            "open" => window::raise_main(app, None, None),
             "lock" => on_lock(app),
             "quit" => app.exit(0),
             _ => {}

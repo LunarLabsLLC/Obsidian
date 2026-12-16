@@ -16,6 +16,7 @@ pub enum CliError {
     Ambiguous(String),
     Invalid(String),
     AddressHere(String),
+    ProxyRefused(String),
     Agent(String),
     Server(String),
     Unreachable(String),
@@ -48,6 +49,10 @@ impl std::fmt::Display for CliError {
             Self::AddressHere(server) => write!(
                 formatter,
                 "{server} resolves to an address on this computer; no request was sent to it"
+            ),
+            Self::ProxyRefused(server) => write!(
+                formatter,
+                "server: cannot reach {server}: other: the configured proxy would look up its address, so it cannot be checked that it is not on this computer; no request was sent"
             ),
             Self::Agent(why) => write!(formatter, "agent: {why}"),
             Self::Server(why) | Self::Unreachable(why) => write!(formatter, "server: {why}"),

@@ -79,6 +79,7 @@ pub struct BreachPlan {
     pub pinned: Option<String>,
     pub unknown: bool,
     pub refused: bool,
+    pub proxy_refused: bool,
     pub passwords: usize,
     pub lookups: usize,
     pub weekly: bool,
@@ -109,6 +110,7 @@ pub struct BreachResult {
     pub answered: usize,
     pub finished: bool,
     pub refused: bool,
+    pub proxy_refused: bool,
     pub findings: Vec<BreachFindingView>,
 }
 
@@ -143,6 +145,7 @@ struct Chosen {
     pinned: Option<String>,
     unknown: bool,
     refused: bool,
+    proxy_refused: bool,
 }
 
 impl Chosen {
@@ -152,6 +155,7 @@ impl Chosen {
             pinned: None,
             unknown: true,
             refused: false,
+            proxy_refused: false,
         }
     }
 }
@@ -172,11 +176,17 @@ fn source_of(store: &VaultStore, asked: Option<String>, sending: bool) -> AppRes
                     .unwrap_or_default()
             ))
         })?;
-    Ok(chosen(
+    let mut chosen = chosen(
         source,
         pinned.as_ref().map(|pinned| pinned.as_str().to_owned()),
         store.linked_server(),
-    ))
+    );
+    chosen.proxy_refused = !chosen.refused
+        && chosen.source.as_deref().is_some_and(|source| {
+            crate::net::breach_http(source, VaultLink::of(store))
+                .is_ok_and(|http| http.proxy_refused())
+        });
+    Ok(chosen)
 }
 
 fn chosen(source: Option<String>, pinned: Option<String>, server: Option<&str>) -> Chosen {
@@ -188,6 +198,7 @@ fn chosen(source: Option<String>, pinned: Option<String>, server: Option<&str>) 
         pinned,
         unknown: false,
         refused,
+        proxy_refused: false,
     }
 }
 
@@ -212,7 +223,13 @@ pub struct BreachProgress {
     lookups: usize,
 }
 
-type Answers = (Vec<(String, Vec<u8>)>, bool, bool);
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Refusal {
+    AddressHere,
+    Proxy,
+}
+
+type Answers = (Vec<(String, Vec<u8>)>, bool, Option<Refusal>);
 
 fn collect(
     requests: &[BreachRequest],
@@ -235,13 +252,17 @@ fn collect(
                 answers.push((request.prefix.clone(), response.body));
             }
             Err(CliError::AddressHere(_)) => {
-                let nothing = answers.is_empty();
-                return Ok((answers, false, nothing));
+                let refusal = answers.is_empty().then_some(Refusal::AddressHere);
+                return Ok((answers, false, refusal));
             }
-            _ => return Ok((answers, false, false)),
+            Err(CliError::ProxyRefused(_)) => {
+                let refusal = answers.is_empty().then_some(Refusal::Proxy);
+                return Ok((answers, false, refusal));
+            }
+            _ => return Ok((answers, false, None)),
         }
     }
-    Ok((answers, true, false))
+    Ok((answers, true, None))
 }
 
 impl Session {
@@ -380,6 +401,7 @@ impl Session {
                     && !chosen.refused
                     && chosen.source.as_deref() == Some(schedule.source.as_str())
                     && schedule.next_due.is_some(),
+                proxy_refused: chosen.proxy_refused,
                 passwords: store.security_breach_passwords()?,
                 lookups: match &chosen.source {
                     Some(source) => store.security_breach_requests(source)?.len(),
@@ -469,6 +491,7 @@ impl Session {
                 if manual.is_none()
                     && (consent != ConsentState::On
                         || chosen.refused
+                        || chosen.proxy_refused
                         || chosen.source.as_deref() != Some(schedule.source.as_str()))
                 {
                     return Ok(None);
@@ -480,6 +503,7 @@ impl Session {
                 let live = self.live(open);
                 if consent == ConsentState::On
                     && !chosen.refused
+                    && !chosen.proxy_refused
                     && chosen.source.as_deref() == Some(schedule.source.as_str())
                     && manual.is_none_or(|(expected, _)| expected == schedule.source)
                     && schedule.next_due.is_some()
@@ -521,10 +545,11 @@ impl Session {
                 answered: 0,
                 finished: true,
                 refused: false,
+                proxy_refused: false,
                 findings: Vec::new(),
             }));
         };
-        if chosen.refused {
+        if chosen.refused || chosen.proxy_refused {
             let lookups = self.with(|open| {
                 live.check()?;
                 Ok(open.store.security_breach_requests(&source)?.len())
@@ -535,7 +560,8 @@ impl Session {
                 lookups,
                 answered: 0,
                 finished: false,
-                refused: true,
+                refused: chosen.refused,
+                proxy_refused: chosen.proxy_refused,
                 findings: Vec::new(),
             }));
         }
@@ -570,7 +596,7 @@ impl Session {
             return Ok(None);
         }
         let mut answered = 0;
-        let (answers, finished, refused) = collect(
+        let (answers, finished, refusal) = collect(
             &requests,
             |counts| {
                 live.check()?;
@@ -590,6 +616,19 @@ impl Session {
                 }))
             },
         )?;
+        if refusal == Some(Refusal::Proxy) {
+            live.check()?;
+            return Ok(weekly_revision.is_none().then(|| BreachResult {
+                source: Some(source),
+                pinned: chosen.pinned,
+                lookups: requests.len(),
+                answered: 0,
+                finished: false,
+                refused: false,
+                proxy_refused: true,
+                findings: Vec::new(),
+            }));
+        }
         let _gate = self.breach_gate();
         self.with(|open| {
             still_approved(&open.store)?;
@@ -632,7 +671,8 @@ impl Session {
                 lookups: requests.len(),
                 answered,
                 finished,
-                refused,
+                refused: refusal == Some(Refusal::AddressHere),
+                proxy_refused: false,
                 findings,
             }))
         })
@@ -746,7 +786,7 @@ mod tests {
     #[test]
     fn a_refusal_on_the_first_lookup_is_a_run_that_never_started() {
         let requests = asking(2);
-        let (answers, finished, refused) = collect(
+        let (answers, finished, refusal) = collect(
             &requests,
             |_| Ok(()),
             |request| {
@@ -759,14 +799,79 @@ mod tests {
         .unwrap();
         assert!(answers.is_empty());
         assert!(!finished);
-        assert!(refused);
+        assert_eq!(refusal, Some(Refusal::AddressHere));
+    }
+
+    #[test]
+    fn a_proxy_refusal_on_the_first_lookup_is_its_own_run_that_never_started() {
+        let requests = asking(3);
+        let mut sent = 0;
+        let mut updates = Vec::new();
+        let (answers, finished, refusal) = collect(
+            &requests,
+            |counts| {
+                updates.push(counts);
+                Ok(())
+            },
+            |_| {
+                sent += 1;
+                Ok(Err(CliError::ProxyRefused(
+                    "https://breach.example".to_owned(),
+                )))
+            },
+        )
+        .unwrap();
+        assert_eq!(sent, 1);
+        assert_eq!(
+            updates,
+            [BreachProgress {
+                answered: 0,
+                lookups: 3
+            }]
+        );
+        assert!(answers.is_empty());
+        assert!(!finished);
+        assert_eq!(refusal, Some(Refusal::Proxy));
+
+        let mut asked = 0;
+        let (answers, finished, refusal) = collect(
+            &requests,
+            |_| Ok(()),
+            |_| {
+                asked += 1;
+                if asked == 1 {
+                    answer(200, GOOD_RANGE)
+                } else {
+                    Ok(Err(CliError::ProxyRefused(
+                        "https://breach.example".to_owned(),
+                    )))
+                }
+            },
+        )
+        .unwrap();
+        assert_eq!(answers.len(), 1);
+        assert!(!finished);
+        assert_eq!(refusal, None);
+
+        let (_, finished, refusal) = collect(
+            &requests,
+            |_| Ok(()),
+            |_| {
+                Ok(Err(CliError::Unreachable(
+                    "cannot reach https://breach.example".to_owned(),
+                )))
+            },
+        )
+        .unwrap();
+        assert!(!finished);
+        assert_eq!(refusal, None);
     }
 
     #[test]
     fn a_refusal_after_a_lookup_went_out_is_an_ordinary_unfinished_run() {
         let requests = asking(3);
         let mut asked = 0;
-        let (answers, finished, refused) = collect(
+        let (answers, finished, refusal) = collect(
             &requests,
             |_| Ok(()),
             |_| {
@@ -783,7 +888,7 @@ mod tests {
         .unwrap();
         assert_eq!(answers.len(), 1);
         assert!(!finished);
-        assert!(!refused);
+        assert_eq!(refusal, None);
     }
 
     #[test]
@@ -791,7 +896,7 @@ mod tests {
         let requests = asking(2);
         let mut asked = 0;
         let mut updates = Vec::new();
-        let (answers, finished, refused) = collect(
+        let (answers, finished, refusal) = collect(
             &requests,
             |counts| {
                 updates.push(counts);
@@ -818,7 +923,7 @@ mod tests {
         );
         assert_eq!(answers.len(), 1);
         assert!(!finished);
-        assert!(!refused);
+        assert_eq!(refusal, None);
     }
 
     #[test]

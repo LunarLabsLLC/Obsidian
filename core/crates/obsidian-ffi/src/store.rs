@@ -4,7 +4,9 @@ mod sync;
 
 pub use items::{ItemFieldView, ItemSummary, ItemView, LoginInput};
 pub use security::{
-    BreachFindingView, SecurityCheck, SecurityEntryView, SecurityFindingView, SecurityReportView,
+    BreachConsentState, BreachCoverageView, BreachFindingView, BreachOutcome, BreachPlanView,
+    BreachRunView, SecurityCheck, SecurityEntryView, SecurityFindingView, SecurityReportView,
+    SecurityReportWithBreachView,
 };
 pub use sync::{
     PairingOffer, PairingScan, SyncBreachSource, SyncMethod, SyncRequest, SyncResponse,
@@ -38,6 +40,7 @@ use crate::{
 
 struct Session {
     store: VaultStore,
+    generation: u64,
     protection: Option<ProtectionLevel>,
     new_recovery_key: Option<RecoveryKey>,
     pending_recovery_key: Option<RecoveryKey>,
@@ -48,6 +51,7 @@ impl Session {
     fn new(store: VaultStore, protection: Option<ProtectionLevel>) -> Self {
         Self {
             store,
+            generation: 0,
             protection,
             new_recovery_key: None,
             pending_recovery_key: None,
@@ -75,6 +79,7 @@ pub struct ObsidianStore {
     path: PathBuf,
     state: Mutex<State>,
     anchor: Mutex<Option<Arc<PlatformAnchor>>>,
+    breach_run: Mutex<()>,
     unlocked: AtomicBool,
     tickets: AtomicU64,
 }
@@ -87,6 +92,7 @@ impl ObsidianStore {
             path: PathBuf::from(path),
             state: Mutex::new(State::Locked),
             anchor: Mutex::new(None),
+            breach_run: Mutex::new(()),
             unlocked: AtomicBool::new(false),
             tickets: AtomicU64::new(0),
         })
@@ -924,7 +930,8 @@ impl ObsidianStore {
             };
         }
         match result {
-            Ok(session) => {
+            Ok(mut session) => {
+                session.generation = ticket;
                 *state = State::Open(Box::new(session));
                 self.unlocked.store(true, Ordering::SeqCst);
                 Ok(())

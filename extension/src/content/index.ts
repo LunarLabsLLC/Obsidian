@@ -9,6 +9,7 @@ const MENU_WIDTH = 320;
 const MARKER = 28;
 const MARKER_INSET = 6;
 const PROMPT_HEIGHT = 400;
+const PROMPT_INSET = 12;
 const REFUSED =
   "Obsidian is not showing its menu because this page could hide or alter it. To fill, use the Obsidian button in your browser toolbar.";
 const STYLE = `
@@ -162,6 +163,7 @@ let menu: {
 let prompt: {
   element: HTMLElement;
   iframe: HTMLIFrameElement;
+  returnTo: HTMLElement | null;
   token: string;
   watch: ReturnType<typeof setInterval>;
   settle: Settle;
@@ -324,6 +326,7 @@ function showMarker(target: HTMLInputElement): void {
 
 function onFocus(event: Event): void {
   if (!event.isTrusted) return;
+  if (event.type === "focusin") trackPrompt(false);
   const target = event.target;
   if (!(target instanceof HTMLInputElement) || !isLoginField(target)) return;
   if (!menusAllowed) {
@@ -458,8 +461,8 @@ function markCandidate(): void {
   candidate = { field: target, username: fieldsAround(target).username, watch };
 }
 
-function reoffer(): void {
-  if (!prompt) return;
+function reoffer(token: string): void {
+  if (!prompt || prompt.token !== token) return;
   lastSubmitted = "";
   capture(document.querySelectorAll("input"));
 }
@@ -469,27 +472,46 @@ function showPrompt(token: string): void {
   closePrompt();
   const { element, root } = host("obsidian-prompt");
   const iframe = frame("save-prompt.html", token, "Obsidian save prompt");
-  iframe.style.top = "12px";
-  iframe.style.right = "12px";
+  iframe.style.top = `${PROMPT_INSET}px`;
+  iframe.style.right = `${PROMPT_INSET}px`;
   iframe.style.height = `${PROMPT_HEIGHT}px`;
-  iframe.style.maxHeight = "calc(100vh - 24px)";
-  iframe.style.maxWidth = "calc(100vw - 24px)";
+  iframe.style.maxHeight = `calc(100vh - ${2 * PROMPT_INSET}px)`;
+  iframe.style.maxWidth = `calc(100vw - ${2 * PROMPT_INSET}px)`;
   root.append(iframe);
   document.documentElement.append(element);
   const watch = setInterval(() => {
     if (prompt?.element === element) trackPrompt();
   }, SETTLE_WATCH_MS);
-  prompt = { element, iframe, token, watch, settle: new Settle(performance.now()) };
+  prompt = { element, iframe, returnTo: null, token, watch, settle: new Settle(performance.now()) };
   trackPrompt();
 }
 
-function trackPrompt(): void {
+function placePrompt(): void {
   if (!prompt) return;
+  const active = document.activeElement;
+  if (active === prompt.element || active === menu?.element || active === document.body || active === document.documentElement) return;
+  const target = marker && active === marker.element ? marker.field : active;
+  if (!(target instanceof HTMLElement)) return;
+  prompt.returnTo = target;
+  const rect = target.getBoundingClientRect();
+  const { iframe } = prompt;
+  const below = document.documentElement.clientHeight - rect.bottom;
+  const overlaps = rect.right > iframe.getBoundingClientRect().left - PROMPT_INSET && rect.top < PROMPT_HEIGHT + 2 * PROMPT_INSET;
+  const bottom = overlaps && below > rect.top;
+  const room = Math.max(rect.top, below) - 2 * PROMPT_INSET;
+  iframe.style.top = bottom ? "auto" : `${PROMPT_INSET}px`;
+  iframe.style.bottom = bottom ? `${PROMPT_INSET}px` : "auto";
+  iframe.style.height = `${overlaps ? Math.min(PROMPT_HEIGHT, Math.max(160, room)) : PROMPT_HEIGHT}px`;
+}
+
+function trackPrompt(watched = true): void {
+  if (!prompt) return;
+  placePrompt();
   const now = performance.now();
   const box = prompt.iframe.getBoundingClientRect();
   prompt.settle.moved(box, now);
   if (!insideViewport(box, innerWidth, innerHeight) || hiddenByPage(prompt.element, prompt.iframe)) prompt.settle.restart(now);
-  else prompt.settle.sample(now);
+  else if (watched) prompt.settle.sample(now);
 }
 
 function promptShown(key: string): boolean {
@@ -608,10 +630,14 @@ function onInput(event: Event): void {
   typed.set(input, { value: input.value, secret, pasted, caret: selection(input), free: false });
 }
 
-function closePrompt(): void {
-  if (prompt) clearInterval(prompt.watch);
-  prompt?.element.remove();
+function closePrompt(refocus = false): void {
+  if (!prompt) return;
+  const { element, returnTo, watch } = prompt;
+  const restore = refocus && document.hasFocus() && document.activeElement === element;
+  clearInterval(watch);
   prompt = null;
+  element.remove();
+  if (restore && returnTo && document.contains(returnTo)) returnTo.focus();
 }
 
 function start(): void {
@@ -625,8 +651,8 @@ function start(): void {
       void send<string | null>({ kind: "page:prompt" }).then((token) => {
         if (token) showPrompt(token);
       });
-    else if (message.kind === "prompt:close") closePrompt();
-    else if (message.kind === "prompt:reoffer") reoffer();
+    else if (message.kind === "prompt:close") closePrompt(true);
+    else if (message.kind === "prompt:reoffer") reoffer(message.token);
     else if (message.kind === "prompt:shown") reply(promptShown(message.token));
     else if (message.kind === "frame:height") resize(message.token, message.height);
     else if (message.kind === "probe")
@@ -685,6 +711,7 @@ function start(): void {
     placeMarker();
     placeMenu();
     placeNote();
+    trackPrompt(false);
   };
   addEventListener("scroll", place, { capture: true, passive: true });
   addEventListener("resize", place, { passive: true });

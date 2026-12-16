@@ -1,7 +1,18 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { chromiumDriver, type Driver, type Frame, firefoxDriver, pickFills, scratch, type Tab, until, vaultAdded } from "./browsers.ts";
+import {
+  chromiumDriver,
+  type Driver,
+  type Frame,
+  firefoxDriver,
+  pickFills,
+  scratch,
+  storedPreference,
+  type Tab,
+  until,
+  vaultAdded,
+} from "./browsers.ts";
 import { BANK, PASSWORD, vaultBytes } from "./fixture.ts";
 
 const browsers = (process.env.BROWSERS ?? "chromium,firefox").split(",") as ("chromium" | "firefox")[];
@@ -280,23 +291,56 @@ for (const name of browsers) {
       await page.close();
     }, 60000);
 
+    test("generate, open popup and saving settings answer only their frame's live token", async () => {
+      const send = (frame: Frame, request: object) => frame.evaluate<unknown>(`chrome.runtime.sendMessage(${JSON.stringify(request)})`);
+      const options = { kind: "password", length: 20 };
+      const page = await driver.open(at("bank.example", "/login"));
+      const menu = await openMenu(page);
+      const live = await menu.evaluate<string>("location.hash.slice(1)");
+      expect(await send(menu, { kind: "generate", options })).toBeNull();
+      expect(await send(menu, { kind: "generate", token: "0".repeat(32), options })).toBeNull();
+      expect(await send(menu, { kind: "generate", token: live, options })).toBeNull();
+      expect(await send(menu, { kind: "frame:open-popup" })).toBeNull();
+      expect(await send(menu, { kind: "frame:open-popup", token: "0".repeat(32) })).toBeNull();
+      expect(await send(menu, { kind: "prompt:settings", token: live })).toBeNull();
+      await page.close();
+      const next = await driver.open(at("bank.example", "/login"));
+      const fresh = await openMenu(next);
+      expect(await send(fresh, { kind: "generate", token: live, options })).toBeNull();
+      expect(await send(fresh, { kind: "frame:open-popup", token: live })).toBeNull();
+      await next.close();
+      const login = await driver.open(at("bank.example", "/login"));
+      await login.typeInto("#u", "typed@bank.example");
+      await login.typeInto("#p", "e2e-Typed-pw-14!");
+      await login.click("#go");
+      const prompt = await login.frame("save-prompt.html");
+      await prompt.waitForSelector("#title");
+      const claimed = await prompt.evaluate<string>("location.hash.slice(1)");
+      const [key] = claimed.split(".");
+      expect(await send(prompt, { kind: "prompt:settings" })).toBeNull();
+      expect(await send(prompt, { kind: "prompt:settings", token: key })).toBeNull();
+      expect(await send(prompt, { kind: "prompt:settings", token: `${key}.${"0".repeat(32)}` })).toBeNull();
+      expect(await send(prompt, { kind: "frame:open-popup", token: `${"0".repeat(32)}.${"0".repeat(32)}` })).toBeNull();
+      expect(await send(prompt, { kind: "generate", token: claimed, options })).toBeNull();
+      expect(await send(prompt, { kind: "prompt:settings", token: claimed })).toBe(true);
+      await login.close();
+    }, 90000);
+
     if (name === "chromium") {
       test("a clipboard clear still due when the browser quits runs at the next start", async () => {
         const popup = await driver.extension("popup.html");
         await popup.waitForSelector(".popup-row", 20000);
         await popup.evaluate(`chrome.runtime.sendMessage({ kind: "popup:copied" })`);
-        expect(
-          await popup.evaluate<unknown>(`chrome.storage.local.get("clipboardClearPending").then((s) => s.clipboardClearPending)`),
-        ).toBe(true);
+        expect(await storedPreference<boolean>(popup, "clipboardClearPending")).toBe(true);
         await driver.close();
         driver = await launch();
         const page = await driver.extension("settings.html");
         expect(
           await until(
-            () => page.evaluate<unknown>(`chrome.storage.local.get("clipboardClearPending").then((s) => s.clipboardClearPending ?? null)`),
-            (value) => value === null,
+            () => storedPreference<boolean>(page, "clipboardClearPending"),
+            (value) => value === false,
           ),
-        ).toBeNull();
+        ).toBe(false);
         await page.close();
       }, 90000);
     }

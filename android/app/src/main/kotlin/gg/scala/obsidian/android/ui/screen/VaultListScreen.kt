@@ -40,6 +40,7 @@ fun VaultListScreen(
     onOpen: (ItemSummary) -> Unit,
     onNewLogin: () -> Unit,
     onSettings: (() -> Unit)?,
+    onSecurity: () -> Unit,
     onLock: () -> Unit,
     onDismissDeviceUnlockOff: () -> Unit,
     modifier: Modifier = Modifier,
@@ -47,6 +48,7 @@ fun VaultListScreen(
 ) = Column(modifier = modifier.fillMaxSize().background(colors.bgSurface)) {
     TopBar(title = "All items") {
         GlyphButton(R.drawable.ic_action_add, "New login", onNewLogin)
+        GlyphButton(R.drawable.ic_nav_security, "Security check", onSecurity, enabled = !state.busy)
         if (onSettings != null) GlyphButton(R.drawable.ic_action_settings, "Settings", onSettings)
         GlyphButton(R.drawable.ic_action_lock, "Lock", onLock)
     }

@@ -9,6 +9,8 @@ export type ErrorCode =
   | 'bad-secret-key'
   | 'refused'
   | 'sign-out-unfinished'
+  | 'device-unlock-unavailable'
+  | 'device-unlock-unsupported'
   | 'file-not-written'
   | 'unreachable'
   | 'sync-unavailable'
@@ -28,6 +30,16 @@ export interface SshApprovalSummary {
   deadlineMs: number;
 }
 
+export interface OpenObsidianStatus {
+  actionId: string;
+  actionDescription: string;
+  session: 'starting' | 'active' | 'ended';
+  savedTrigger: string | null;
+  bindAttempted: boolean;
+  settingsFlow: boolean;
+  parent: 'unknown' | 'missingWindow';
+}
+
 export interface Status {
   exists: boolean;
   unlocked: boolean;
@@ -35,8 +47,12 @@ export interface Status {
   email: string | null;
   server: string | null;
   protection: 'file' | 'secret-service' | 'secret-portal' | 'dpapi' | 'none';
+  deviceUnlock: 'unsupported' | 'off' | 'on';
   autoLockMinutes: number;
+  lockWatch: { sessionLock: LockWatchRegistration; suspend: LockWatchRegistration };
 }
+
+export type LockWatchRegistration = 'unknown' | 'registered' | 'unavailable' | 'unregistered';
 
 export function serverHost(server: string) {
   try {
@@ -247,6 +263,7 @@ export interface BreachPlan {
   pinned: string | null;
   unknown: boolean;
   refused: boolean;
+  proxyRefused: boolean;
   passwords: number;
   lookups: number;
   weekly: boolean;
@@ -264,6 +281,7 @@ export interface BreachResult {
   answered: number;
   finished: boolean;
   refused: boolean;
+  proxyRefused: boolean;
   findings: { handle: number; dismissed: boolean }[];
 }
 
@@ -300,6 +318,11 @@ export function errorText(value: unknown): string {
 
 export const api = {
   status: () => invoke<Status>('status'),
+  admitShortcutSettings: () => invoke<void>('linux_global_shortcut_admit_settings'),
+  releaseShortcutSettings: () => invoke<void>('linux_global_shortcut_release_settings'),
+  shortcutStatus: () => invoke<OpenObsidianStatus>('linux_global_shortcut_status'),
+  setupOpenObsidian: () => invoke<void>('linux_global_shortcut_setup_open_obsidian'),
+  resumeShortcutSession: () => invoke<void>('linux_global_shortcut_resume_session'),
   createAccount: (password: string, server: string | null, email: string | null) =>
     invoke<Kit>('create_account', { password, server, email }),
   pendingKit: () => invoke<Kit | null>('pending_kit'),
@@ -311,6 +334,9 @@ export const api = {
   unsyncedChanges: () => invoke<number | null>('unsynced_changes'),
   saveKit: () => invoke<boolean>('save_kit'),
   unlock: (password: string, secretKey: string | null) => invoke<void>('unlock', { password, secretKey }),
+  unlockWithDevice: () => invoke<void>('unlock_with_device'),
+  enableDeviceUnlock: (password: string) => invoke<void>('enable_device_unlock', { password }),
+  disableDeviceUnlock: (password: string) => invoke<void>('disable_device_unlock', { password }),
   lock: () => invoke<void>('lock'),
   touch: () => invoke<void>('touch'),
   snapshot: () => invoke<Snapshot>('snapshot'),

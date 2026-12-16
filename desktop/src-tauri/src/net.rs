@@ -29,32 +29,18 @@ mod tests {
     use crate::error::AppResult;
 
     struct Unlinked {
-        dir: std::path::PathBuf,
         store: VaultStore,
-    }
-
-    impl Drop for Unlinked {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.dir);
-        }
+        _dir: tempfile::TempDir,
     }
 
     fn unlinked() -> Unlinked {
-        let dir = std::env::temp_dir().join(format!(
-            "obsidian-net-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = tempfile::tempdir().unwrap();
         let store = VaultStore::create(
-            &dir.join("vault.obsidian"),
+            &dir.path().join("vault.obsidian"),
             Protection::Password(b"net-test-only-password-29", Argon2Profile::Constrained),
         )
         .unwrap();
-        Unlinked { dir, store }
+        Unlinked { store, _dir: dir }
     }
 
     fn breach_here(url: &str) -> AppResult<Http> {

@@ -47,7 +47,7 @@ export async function removeStore(): Promise<void> {
 }
 
 type KeptSecretKey = { key: string; kept: number | null };
-type Preference = "settings" | "neverSites";
+type Preference = "settings" | "neverSites" | "clipboardClearPending" | "vaultAdded";
 
 function removeLegacySecretKey(): Promise<void> {
   return chrome.storage.local.remove([SECRET_KEY, SECRET_KEY_KEPT]);

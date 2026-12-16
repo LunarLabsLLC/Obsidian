@@ -1,0 +1,29 @@
+name: Link issue to Plane
+
+on:
+  issues:
+    types: [opened, reopened]
+
+permissions: {}
+
+concurrency:
+  group: plane-issue-${{ github.event.issue.number }}
+  cancel-in-progress: false
+
+jobs:
+  link:
+    if: github.repository == 'LunarLabsLLC/Obsidian' || github.repository == 'ScalaStudios/Obsidian'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Link the GitHub issue to Plane
+        run: python3 scripts/plane/link_issue.py
+        env:
+          OBSIDIAN_PLANE_API_KEY: ${{ secrets.OBSIDIAN_PLANE_API_KEY }}
+          GH_TOKEN: ${{ github.token }}

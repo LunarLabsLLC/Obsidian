@@ -6,6 +6,7 @@ use obsidian_keys::{
 };
 use obsidian_server::audit::{Event, MAX_ORG_AUDIT_PAGE};
 use obsidian_sync::org;
+pub(super) use obsidian_sync::org::OrgAuditPage as AuditPage;
 
 const RULES: PolicyRules = PolicyRules {
     mfa_required: true,
@@ -515,32 +516,8 @@ fn maintenance_mode_refuses_policy_updates_and_keeps_policy_reads_available() {
     });
 }
 
-#[derive(serde::Serialize, serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(super) struct AuditPage {
-    pub(super) entries: Vec<AuditEntry>,
-}
-
-#[derive(serde::Serialize, serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(super) struct AuditEntry {
-    at: i64,
-    seq: i64,
-    pub(super) event: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    device: Option<serde_bytes::ByteBuf>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    account: Option<serde_bytes::ByteBuf>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    subject: Option<serde_bytes::ByteBuf>,
-}
-
-fn audit_path(id: OrgId, after: Option<i64>) -> String {
-    let hex = data_encoding::HEXLOWER.encode(&id.0);
-    after.map_or_else(
-        || format!("/v1/orgs/{hex}/audit"),
-        |seq| format!("/v1/orgs/{hex}/audit?after={seq}"),
-    )
+fn audit_path(id: OrgId) -> String {
+    format!("/v1/orgs/{}/audit", data_encoding::HEXLOWER.encode(&id.0))
 }
 
 pub(super) fn audit(
@@ -549,19 +526,20 @@ pub(super) fn audit(
     id: OrgId,
     after: Option<i64>,
 ) -> HttpResponse {
-    session
-        .send(signed(
-            device,
-            HttpMethod::Get,
-            &audit_path(id, after),
-            Vec::new(),
-        ))
-        .unwrap()
+    let request = org::audit_request(
+        &device.client,
+        &device.store,
+        id,
+        after.unwrap_or_default(),
+        stamp(),
+    )
+    .unwrap();
+    session.send(HttpRequest::from_client(&request)).unwrap()
 }
 
 pub(super) fn audit_page(response: &HttpResponse) -> AuditPage {
     assert_eq!(response.status, 200);
-    obsidian_sync::cbor::decode_canonical(&response.body, 1 << 20).unwrap()
+    AuditPage::from_cbor(&response.body, 0).unwrap()
 }
 
 #[test]
@@ -641,7 +619,7 @@ fn the_org_audit_log_is_scoped_to_its_owner_and_org_and_carries_no_secrets() {
         let unsigned = session
             .send(HttpRequest {
                 method: HttpMethod::Get,
-                url: format!("{PUBLIC_URL}{}", audit_path(id, None)),
+                url: format!("{PUBLIC_URL}{}", audit_path(id)),
                 headers: Vec::new(),
                 body: Vec::new(),
             })
@@ -672,12 +650,14 @@ fn the_org_audit_log_pages_by_sequence() {
         });
 
         let first = audit_page(&audit(&mut session, &device, id, None));
-        assert_eq!(first.entries.len(), MAX_ORG_AUDIT_PAGE as usize);
+        assert_eq!(first.entries.len(), MAX_ORG_AUDIT_PAGE);
         assert_eq!(first.entries[0].event, "org.created");
         assert!(first.entries.windows(2).all(|w| w[0].seq < w[1].seq));
         let last = first.entries.last().unwrap().seq;
 
-        let second = audit_page(&audit(&mut session, &device, id, Some(last)));
+        let response = audit(&mut session, &device, id, Some(last));
+        assert_eq!(response.status, 200);
+        let second = AuditPage::from_cbor(&response.body, last).unwrap();
         assert_eq!(second.entries.len(), 1);
         assert!(second.entries[0].seq > last);
         assert_eq!(second.entries[0].account, None);
@@ -808,7 +788,13 @@ fn an_auditor_reads_the_org_audit_log_and_nothing_else() {
         );
 
         assert_eq!(
-            refusal(&audit(&mut session, &auditor, other_id, None)).0,
+            refusal(&audit(
+                &mut session,
+                &auditor,
+                other_id,
+                Some(page.entries[0].seq)
+            ))
+            .0,
             404
         );
         assert_eq!(refusal(&audit(&mut session, &member, id, None)).0, 404);

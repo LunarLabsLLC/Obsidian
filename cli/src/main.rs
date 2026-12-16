@@ -5,7 +5,7 @@ mod paths;
 mod secret;
 mod session;
 
-use std::io::IsTerminal;
+use std::io::{IsTerminal, Write};
 use std::process::ExitCode;
 
 use clap::Parser;
@@ -14,7 +14,9 @@ use obsidian_vault::{AccountCredential, Unlock, VaultStore};
 use serde_json::json;
 use zeroize::Zeroizing;
 
-use args::{AccountCommand, Ask, Cli, Command, DeviceCommand, ServerCommand, ShareCommand};
+use args::{
+    AccountCommand, Ask, Cli, Command, DeviceCommand, OrgCommand, ServerCommand, ShareCommand,
+};
 use commands::{Reply, Secrets};
 use error::CliError;
 use paths::Paths;
@@ -36,6 +38,15 @@ fn main() -> ExitCode {
         let (error, code) = commands::run::exec(&cli, args);
         report(&cli, &error);
         return ExitCode::from(code);
+    }
+    if let Command::Server(ServerCommand::Org(OrgCommand::AuditExport { org })) = &cli.command {
+        return match export_org_audit(&cli, org) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("obsidian: {error}");
+                ExitCode::FAILURE
+            }
+        };
     }
     match run(&cli) {
         Ok(reply) => {
@@ -237,17 +248,32 @@ fn run(cli: &Cli) -> Result<Reply, CliError> {
             }
             let password = master_password(cli)?;
             let mut secrets = item_secrets(command, false)?;
-            let secret_key = commands::init::read_secret_key(&paths)?;
-            let mut store = VaultStore::unlock(
-                &paths.store(),
-                Unlock::Account(AccountCredential {
-                    secret_key: &secret_key,
-                    password: &password,
-                }),
-            )?;
+            let mut store = unlock_store(&paths, &password)?;
             commands::execute(command, &mut store, &mut secrets)
         }
     }
+}
+
+fn export_org_audit(cli: &Cli, org: &str) -> Result<(), CliError> {
+    let paths = Paths::from_env()?;
+    initialised(&paths)?;
+    let password = master_password(cli)?;
+    let store = unlock_store(&paths, &password)?;
+    let mut out = std::io::stdout().lock();
+    commands::server::org::audit_export(&store, org, &mut out)?;
+    out.flush()?;
+    Ok(())
+}
+
+fn unlock_store(paths: &Paths, password: &str) -> Result<VaultStore, CliError> {
+    let secret_key = commands::init::read_secret_key(paths)?;
+    Ok(VaultStore::unlock(
+        &paths.store(),
+        Unlock::Account(AccountCredential {
+            secret_key: &secret_key,
+            password,
+        }),
+    )?)
 }
 
 fn lock_agent(paths: &Paths) -> Result<(), CliError> {

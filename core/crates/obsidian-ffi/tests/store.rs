@@ -362,7 +362,7 @@ fn the_security_report_and_dismissals_cross_the_binding() {
         "not a url",
     ] {
         assert_eq!(
-            store.breach_check(refused.to_owned()),
+            store.breach_plan(Some(refused.to_owned()), no_policy()),
             Err(ObsidianError::InvalidInput),
             "{refused}"
         );
@@ -399,14 +399,29 @@ fn the_security_report_and_dismissals_cross_the_binding() {
             )
             .unwrap();
         });
-        let result = store.breach_check(source);
+        let plan = store
+            .breach_plan(Some(source.clone()), no_policy())
+            .unwrap();
+        store
+            .set_breach_consent(
+                Some(source.clone()),
+                Some(source.clone()),
+                plan.generation,
+                no_policy(),
+            )
+            .unwrap();
+        let result = store
+            .run_breach_check(Some(source.clone()), source, plan.generation, no_policy())
+            .unwrap();
         if status == "200 OK" {
-            let found = result.unwrap();
+            assert_eq!(result.outcome, obsidian_ffi::BreachOutcome::Completed);
+            let found = result.findings;
             assert_eq!(found.len(), 1);
             assert_eq!(found[0].item_id, item_id);
             assert!(!found[0].dismissed);
         } else {
-            assert_eq!(result, Err(ObsidianError::BreachTransport));
+            assert_eq!(result.outcome, obsidian_ffi::BreachOutcome::Partial);
+            assert_eq!(result.answered, 0);
         }
         server.join().unwrap();
     }
@@ -2606,12 +2621,8 @@ fn a_linked_native_breach_check_distinguishes_a_refused_source() {
     store
         .save_login(login(&vault, "Shop", "user", "password"))
         .unwrap();
-    let source = "https://localhost".to_owned();
-    assert_eq!(
-        store.breach_check(source.clone()),
-        Err(ObsidianError::BreachSourceRefused)
-    );
     for resolved_here in [
+        "https://localhost",
         "https://127.0.0.2:1",
         "https://0.0.0.0:1",
         "https://[0:0:0:0:0:0:0:1]:1",
@@ -2620,11 +2631,35 @@ fn a_linked_native_breach_check_distinguishes_a_refused_source() {
         "https://[::ffff:0.0.0.0]:1",
         "https://[::127.0.0.1]:1",
     ] {
+        let source = resolved_here.to_owned();
+        let plan = store
+            .breach_plan(Some(source.clone()), pinned_policy(None))
+            .unwrap();
+        if !plan.refused {
+            let approved = store
+                .set_breach_consent(
+                    Some(source.clone()),
+                    Some(source.clone()),
+                    plan.generation,
+                    pinned_policy(None),
+                )
+                .unwrap();
+            assert_eq!(approved.consent, obsidian_ffi::BreachConsentState::On);
+        }
+        let result = store
+            .run_breach_check(
+                Some(source.clone()),
+                source,
+                plan.generation,
+                pinned_policy(None),
+            )
+            .unwrap();
         assert_eq!(
-            store.breach_check(resolved_here.to_owned()),
-            Err(ObsidianError::BreachSourceRefused),
+            result.outcome,
+            obsidian_ffi::BreachOutcome::Refused,
             "{resolved_here}"
         );
+        assert_eq!(result.answered, 0);
     }
 }
 
@@ -3933,4 +3968,573 @@ fn logins_are_listed_searched_read_and_edited_over_the_binding() {
     );
     store.lock();
     assert_eq!(store.items(None).err(), Some(ObsidianError::Locked));
+}
+
+const BREACHED_RANGE: &str =
+    "1E4C9B93F3F0682250B6CF8331B7EE68FD8:3\r\n0000000000000000000000000000000000A:0\r\n";
+const CLEAN_RANGE: &str =
+    "DA4D09E062AA5E4A390B0A572AC0D2C0221:0\r\n0000000000000000000000000000000000B:0\r\n";
+
+type SeenRequests = Arc<Mutex<Vec<Vec<String>>>>;
+
+fn range_endpoint(
+    mut answer: impl FnMut(&str) -> (u16, &'static str) + Send + 'static,
+) -> (String, SeenRequests) {
+    use std::io::{BufRead, BufReader, Write};
+
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let seen = SeenRequests::default();
+    let log = seen.clone();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let mut stream = stream.unwrap();
+            let head: Vec<String> = BufReader::new(&stream)
+                .lines()
+                .map(Result::unwrap)
+                .take_while(|line| !line.is_empty())
+                .collect();
+            let prefix = head[0]
+                .strip_prefix("GET /range/")
+                .and_then(|rest| rest.strip_suffix(" HTTP/1.1"))
+                .unwrap_or_default()
+                .to_owned();
+            log.lock().unwrap().push(head);
+            let (status, body) = answer(&prefix);
+            let _ = write!(
+                stream,
+                "HTTP/1.1 {status} OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+        }
+    });
+    (url, seen)
+}
+
+fn no_policy() -> Arc<dyn obsidian_ffi::SyncTransport> {
+    Arc::new(SyncCallback(|_: obsidian_ffi::SyncRequest| {
+        panic!("an unlinked vault has no account policy to read")
+    }))
+}
+
+fn pinned_policy(
+    pinned: Option<obsidian_sync::BreachSource>,
+) -> Arc<dyn obsidian_ffi::SyncTransport> {
+    use obsidian_sync::{ServerInfo, ServerLimits, SignupMode, WIRE_VERSION};
+
+    let receipt_key = obsidian_crypto::SigningKey::generate()
+        .unwrap()
+        .verifying_key();
+    Arc::new(SyncCallback(move |request: obsidian_ffi::SyncRequest| {
+        assert_eq!(request.url, format!("{SYNC_SERVER}/v1/info"));
+        Ok(obsidian_ffi::SyncResponse {
+            status: 200,
+            body: ServerInfo {
+                pairing_commit_reveal: false,
+                versions: vec![WIRE_VERSION],
+                signup_mode: SignupMode::Open,
+                receipt_key,
+                limits: ServerLimits::default(),
+                breach_source: pinned.clone(),
+            }
+            .to_cbor()
+            .unwrap(),
+        })
+    }))
+}
+
+struct BreachVault {
+    directory: TempDir,
+    store: Arc<ObsidianStore>,
+    breached: String,
+}
+
+impl BreachVault {
+    fn new() -> Self {
+        let directory = TempDir::new();
+        let store = directory.store("breach.sqlite");
+        create(&store, master_protection());
+        let vault = personal_vault(&store);
+        let breached = store
+            .save_login(login(&vault, "Forum", "alice@example.com", "password"))
+            .unwrap();
+        store
+            .save_login(login(&vault, "NAS", "alice@example.com", "1234"))
+            .unwrap();
+        Self {
+            directory,
+            store,
+            breached,
+        }
+    }
+
+    fn approve(&self, source: &str) -> u64 {
+        let plan = self
+            .store
+            .breach_plan(Some(source.to_owned()), no_policy())
+            .unwrap();
+        let approved = self
+            .store
+            .set_breach_consent(
+                Some(source.to_owned()),
+                Some(source.to_owned()),
+                plan.generation,
+                no_policy(),
+            )
+            .unwrap();
+        assert_eq!(approved.consent, obsidian_ffi::BreachConsentState::On);
+        approved.generation
+    }
+
+    fn run(
+        &self,
+        source: &str,
+        generation: u64,
+    ) -> Result<obsidian_ffi::BreachRunView, ObsidianError> {
+        self.store.run_breach_check(
+            Some(source.to_owned()),
+            source.to_owned(),
+            generation,
+            no_policy(),
+        )
+    }
+
+    fn stored(&self) -> (Vec<String>, usize, Option<u64>, bool) {
+        self.store.lock();
+        let raw = obsidian_vault::VaultStore::unlock(
+            &self.directory.0.join("breach.sqlite"),
+            obsidian_vault::Unlock::Password(MASTER_PASSWORD),
+        )
+        .unwrap();
+        let (findings, unchecked) = raw.security_breach_cache().unwrap();
+        let schedule = raw.breach_schedule().unwrap();
+        (
+            findings
+                .into_iter()
+                .map(|(_, item)| data_encoding::HEXLOWER.encode(&item.0))
+                .collect(),
+            unchecked,
+            schedule.last_finished,
+            schedule.incomplete,
+        )
+    }
+}
+
+#[test]
+fn a_manual_breach_check_needs_consent_and_sends_only_padded_prefixes() {
+    use obsidian_ffi::{BreachConsentState, BreachOutcome};
+
+    let vault = BreachVault::new();
+    let (source, seen) = range_endpoint(|prefix| match prefix {
+        "5BAA6" => (200, BREACHED_RANGE),
+        _ => (200, CLEAN_RANGE),
+    });
+
+    let plan = vault
+        .store
+        .breach_plan(Some(source.clone()), no_policy())
+        .unwrap();
+    assert_eq!(plan.source.as_deref(), Some(source.as_str()));
+    assert_eq!(plan.consent, BreachConsentState::Pending);
+    assert_eq!((plan.passwords, plan.lookups), (2, 2));
+    assert!(!plan.refused && !plan.policy_unknown && plan.pinned.is_none());
+    assert_eq!(
+        vault.run(&source, plan.generation),
+        Err(ObsidianError::NotAllowed)
+    );
+    assert!(seen.lock().unwrap().is_empty());
+
+    let generation = vault.approve(&source);
+    let result = vault.run(&source, generation).unwrap();
+    assert_eq!(result.outcome, BreachOutcome::Completed);
+    assert_eq!((result.lookups, result.answered), (2, 2));
+    assert_eq!(result.findings.len(), 1);
+    assert_eq!(result.findings[0].item_id, vault.breached);
+
+    let seen = seen.lock().unwrap().clone();
+    let mut prefixes = Vec::new();
+    for head in &seen {
+        let prefix = head[0]
+            .strip_prefix("GET /range/")
+            .and_then(|rest| rest.strip_suffix(" HTTP/1.1"))
+            .unwrap();
+        assert_eq!(prefix.len(), 5);
+        assert!(prefix.bytes().all(|byte| byte.is_ascii_hexdigit()));
+        prefixes.push(prefix.to_owned());
+        assert!(
+            head.iter()
+                .any(|line| line.eq_ignore_ascii_case("add-padding: true"))
+        );
+        for line in &head[1..] {
+            let name = line.split_once(':').unwrap().0.to_ascii_lowercase();
+            assert!(
+                [
+                    "host",
+                    "user-agent",
+                    "accept",
+                    "accept-encoding",
+                    "add-padding"
+                ]
+                .contains(&name.as_str()),
+                "{line}"
+            );
+        }
+        let text = head.join("\n");
+        for private in ["alice", "password", "1E4C9B93", "DA4D09E0"] {
+            assert!(!text.contains(private), "{text}");
+        }
+    }
+    prefixes.sort();
+    assert_eq!(prefixes, ["5BAA6", "7110E"]);
+
+    let declined = vault
+        .store
+        .set_breach_consent(Some(source.clone()), None, generation, no_policy())
+        .unwrap();
+    assert_eq!(declined.consent, BreachConsentState::Off);
+    assert_eq!(
+        vault.run(&source, generation),
+        Err(ObsidianError::NotAllowed)
+    );
+    assert_eq!(vault.stored().1, 2);
+}
+
+#[test]
+fn a_completed_breach_check_keeps_its_answers() {
+    let vault = BreachVault::new();
+    let (source, _) = range_endpoint(|prefix| match prefix {
+        "5BAA6" => (200, BREACHED_RANGE),
+        _ => (200, CLEAN_RANGE),
+    });
+    let generation = vault.approve(&source);
+    vault.run(&source, generation).unwrap();
+    let (findings, unchecked, last_finished, incomplete) = vault.stored();
+    assert_eq!(findings, [vault.breached.as_str()]);
+    assert_eq!(unchecked, 0);
+    assert!(last_finished.is_some());
+    assert!(!incomplete);
+}
+
+#[test]
+fn mobile_breach_report_tracks_the_current_password_and_source_consent() {
+    use obsidian_ffi::{SecurityCheck, SecurityReportView};
+
+    let vault = BreachVault::new();
+    let vault_id = personal_vault(&vault.store);
+    let finding = |report: &SecurityReportView| {
+        report
+            .entries
+            .iter()
+            .find(|entry| entry.vault_id == vault_id && entry.item_id == vault.breached)
+            .and_then(|entry| {
+                entry
+                    .findings
+                    .iter()
+                    .find(|finding| finding.check == SecurityCheck::Breached)
+            })
+            .map(|finding| finding.dismissed)
+    };
+    let (source, seen) = range_endpoint(|prefix| {
+        if prefix == "5BAA6" {
+            (200, BREACHED_RANGE)
+        } else {
+            (200, CLEAN_RANGE)
+        }
+    });
+    let generation = vault.approve(&source);
+    vault.run(&source, generation).unwrap();
+    vault.store.lock();
+    vault
+        .store
+        .unlock(Credential::Password {
+            password: master_password(),
+        })
+        .unwrap();
+
+    assert_eq!(finding(&vault.store.security_report().unwrap()), None);
+    let view = vault.store.security_report_with_breach_coverage().unwrap();
+    assert_eq!(finding(&view.report), Some(false));
+    let breach = view.breach.unwrap();
+    assert_eq!(breach.source, source);
+    assert_eq!(breach.unchecked, 0);
+    assert!(breach.last_finished.is_some());
+    assert!(!breach.incomplete);
+
+    vault
+        .store
+        .dismiss_finding(
+            vault_id.clone(),
+            vault.breached.clone(),
+            SecurityCheck::Breached,
+        )
+        .unwrap();
+    let view = vault.store.security_report_with_breach_coverage().unwrap();
+    assert_eq!(finding(&view.report), Some(true));
+    vault
+        .store
+        .show_finding(
+            vault_id.clone(),
+            vault.breached.clone(),
+            SecurityCheck::Breached,
+        )
+        .unwrap();
+    let view = vault.store.security_report_with_breach_coverage().unwrap();
+    assert_eq!(finding(&view.report), Some(false));
+
+    let mut updated = login(
+        &vault_id,
+        "Forum",
+        "alice@example.com",
+        "different-password",
+    );
+    updated.item_id = Some(vault.breached.clone());
+    vault.store.save_login(updated).unwrap();
+    let view = vault.store.security_report_with_breach_coverage().unwrap();
+    assert_eq!(finding(&view.report), None);
+    assert_eq!(view.breach.unwrap().unchecked, 1);
+
+    let plan = vault
+        .store
+        .breach_plan(Some(source.clone()), no_policy())
+        .unwrap();
+    vault
+        .store
+        .set_breach_consent(Some(source), None, plan.generation, no_policy())
+        .unwrap();
+    let view = vault.store.security_report_with_breach_coverage().unwrap();
+    assert!(view.breach.is_none());
+    assert_eq!(finding(&view.report), None);
+    assert_eq!(seen.lock().unwrap().len(), 2);
+}
+
+#[test]
+fn a_stale_breach_confirmation_sends_nothing() {
+    use obsidian_ffi::{BreachConsentState, BreachOutcome};
+
+    let vault = BreachVault::new();
+    let (source, seen) = range_endpoint(|_| (200, CLEAN_RANGE));
+    let (other, other_seen) = range_endpoint(|_| (200, CLEAN_RANGE));
+    let stale = vault.approve(&source);
+
+    vault.store.lock();
+    vault
+        .store
+        .unlock(Credential::Password {
+            password: master_password(),
+        })
+        .unwrap();
+    assert_eq!(vault.run(&source, stale), Err(ObsidianError::Locked));
+    assert_eq!(
+        vault.store.set_breach_consent(
+            Some(source.clone()),
+            Some(source.clone()),
+            stale,
+            no_policy()
+        ),
+        Err(ObsidianError::Locked)
+    );
+    assert!(seen.lock().unwrap().is_empty());
+
+    let plan = vault
+        .store
+        .breach_plan(Some(source.clone()), no_policy())
+        .unwrap();
+    assert_ne!(plan.generation, stale);
+    assert_eq!(plan.consent, BreachConsentState::On);
+    assert_eq!(
+        vault.run(&source, plan.generation).unwrap().outcome,
+        BreachOutcome::Completed
+    );
+    assert_eq!(seen.lock().unwrap().len(), 2);
+
+    assert_eq!(
+        vault.store.run_breach_check(
+            Some(other.clone()),
+            source.clone(),
+            plan.generation,
+            no_policy()
+        ),
+        Err(ObsidianError::NotAllowed)
+    );
+    assert_eq!(
+        vault
+            .store
+            .breach_plan(Some(source.clone()), no_policy())
+            .unwrap()
+            .consent,
+        BreachConsentState::Paused
+    );
+    assert_eq!(
+        vault.run(&source, plan.generation),
+        Err(ObsidianError::NotAllowed)
+    );
+    assert!(other_seen.lock().unwrap().is_empty());
+    assert_eq!(seen.lock().unwrap().len(), 2);
+}
+
+#[test]
+fn a_second_manual_breach_check_cannot_send_duplicate_lookups() {
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    let vault = BreachVault::new();
+    let (started, running) = mpsc::channel();
+    let (release, waiting) = mpsc::channel();
+    let mut started = Some(started);
+    let (source, seen) = range_endpoint(move |_| {
+        if let Some(started) = started.take() {
+            started.send(()).unwrap();
+            waiting.recv_timeout(Duration::from_secs(10)).unwrap();
+        }
+        (200, CLEAN_RANGE)
+    });
+    let generation = vault.approve(&source);
+    std::thread::scope(|scope| {
+        let first = scope.spawn(|| vault.run(&source, generation));
+        running.recv_timeout(Duration::from_secs(10)).unwrap();
+        let second = vault.run(&source, generation);
+        release.send(()).unwrap();
+        assert_eq!(second, Err(ObsidianError::Busy));
+        assert_eq!(
+            first.join().unwrap().unwrap().outcome,
+            obsidian_ffi::BreachOutcome::Completed
+        );
+    });
+    assert_eq!(seen.lock().unwrap().len(), 2);
+}
+
+#[test]
+fn locking_stops_a_breach_check_without_waiting_for_it() {
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    let vault = BreachVault::new();
+    let locker = vault.store.clone();
+    let (source, seen) = range_endpoint(move |_| {
+        let locker = locker.clone();
+        let (locked, waited) = mpsc::channel();
+        std::thread::spawn(move || {
+            locker.lock();
+            locked.send(()).unwrap();
+        });
+        waited
+            .recv_timeout(Duration::from_secs(10))
+            .expect("locking waited for the breach lookup");
+        (200, BREACHED_RANGE)
+    });
+    let generation = vault.approve(&source);
+    assert_eq!(vault.run(&source, generation), Err(ObsidianError::Locked));
+    assert!(vault.store.is_locked());
+    assert_eq!(seen.lock().unwrap().len(), 1);
+    let (findings, unchecked, last_finished, incomplete) = vault.stored();
+    assert!(findings.is_empty());
+    assert_eq!(unchecked, 2);
+    assert_eq!((last_finished, incomplete), (None, false));
+}
+
+#[test]
+fn partial_breach_answers_are_kept_and_reported_as_partial() {
+    use obsidian_ffi::BreachOutcome;
+
+    for unusable in [(503, ""), (200, "not a range")] {
+        let vault = BreachVault::new();
+        let (source, seen) = range_endpoint(move |prefix| match prefix {
+            "5BAA6" => (200, BREACHED_RANGE),
+            _ => unusable,
+        });
+        let generation = vault.approve(&source);
+        let result = vault.run(&source, generation).unwrap();
+        assert_eq!(result.outcome, BreachOutcome::Partial, "{unusable:?}");
+        assert_eq!((result.lookups, result.answered), (2, 1));
+        assert_eq!(result.findings.len(), 1);
+        assert_eq!(seen.lock().unwrap().len(), 2);
+        let (findings, unchecked, last_finished, incomplete) = vault.stored();
+        assert_eq!(findings, [vault.breached.as_str()]);
+        assert_eq!(unchecked, 1);
+        assert_eq!((last_finished, incomplete), (None, true));
+    }
+}
+
+#[test]
+fn a_linked_breach_check_follows_the_account_policy() {
+    use obsidian_ffi::{BreachConsentState, BreachOutcome};
+    use obsidian_sync::BreachSource;
+
+    let directory = TempDir::new();
+    let (store, _) = linked_store(&directory, &Relay::new(), master_protection());
+    let vault = personal_vault(&store);
+    store
+        .save_login(login(&vault, "Shop", "alice@example.com", "password"))
+        .unwrap();
+    let (local, seen) = range_endpoint(|_| (200, BREACHED_RANGE));
+    let mirror = "https://breach.example.com".to_owned();
+    let moved = "https://moved.example.com".to_owned();
+    let generation = store
+        .breach_plan(None, pinned_policy(None))
+        .unwrap()
+        .generation;
+
+    let off = || pinned_policy(Some(BreachSource::Off));
+    let plan = store
+        .set_breach_consent(None, Some(mirror.clone()), generation, off())
+        .unwrap();
+    assert_eq!(plan.source, None);
+    assert_eq!(plan.pinned.as_deref(), Some("off"));
+    assert_eq!(plan.consent, BreachConsentState::Pending);
+    assert_eq!(plan.lookups, 0);
+    let result = store
+        .run_breach_check(None, mirror.clone(), generation, off())
+        .unwrap();
+    assert_eq!(result.outcome, BreachOutcome::Off);
+    assert_eq!(result.lookups, 0);
+
+    let pinned = || pinned_policy(Some(BreachSource::Mirror(mirror.clone())));
+    let plan = store
+        .set_breach_consent(None, Some(mirror.clone()), generation, pinned())
+        .unwrap();
+    assert_eq!(plan.source.as_deref(), Some(mirror.as_str()));
+    assert_eq!(plan.consent, BreachConsentState::On);
+    assert_eq!(
+        store.breach_plan(Some(moved.clone()), pinned()),
+        Err(ObsidianError::InvalidInput)
+    );
+
+    let unreadable: Arc<dyn obsidian_ffi::SyncTransport> =
+        Arc::new(SyncCallback(|_: obsidian_ffi::SyncRequest| {
+            Err(obsidian_ffi::SyncTransportError::Failed)
+        }));
+    let plan = store.breach_plan(None, unreadable.clone()).unwrap();
+    assert!(plan.policy_unknown);
+    assert_eq!((plan.source, plan.lookups), (None, 0));
+    assert_eq!(
+        store.run_breach_check(None, mirror.clone(), generation, unreadable),
+        Err(ObsidianError::SyncTransport)
+    );
+    assert_eq!(
+        store.breach_plan(None, pinned()).unwrap().consent,
+        BreachConsentState::On
+    );
+
+    let moved_policy = pinned_policy(Some(BreachSource::Mirror(moved.clone())));
+    assert_eq!(
+        store.run_breach_check(None, mirror.clone(), generation, moved_policy),
+        Err(ObsidianError::NotAllowed)
+    );
+    assert_eq!(
+        store.breach_plan(None, pinned()).unwrap().consent,
+        BreachConsentState::Paused
+    );
+
+    let here = || pinned_policy(Some(BreachSource::Mirror(local.clone())));
+    let plan = store
+        .set_breach_consent(None, Some(local.clone()), generation, here())
+        .unwrap();
+    assert!(plan.refused);
+    assert_ne!(plan.consent, BreachConsentState::On);
+    let result = store
+        .run_breach_check(None, local.clone(), generation, here())
+        .unwrap();
+    assert_eq!(result.outcome, BreachOutcome::Refused);
+    assert_eq!((result.lookups, result.answered), (1, 0));
+    assert!(seen.lock().unwrap().is_empty());
 }

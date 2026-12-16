@@ -1,3 +1,5 @@
+pub mod org;
+
 use obsidian_account::SecretKey;
 use obsidian_sync::auth::{account_email_request, normalize_email};
 use obsidian_sync::session::{HttpRequest, Session, SyncOutcome, stamp};

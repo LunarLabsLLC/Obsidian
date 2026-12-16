@@ -578,8 +578,8 @@ function renderLocked(state: PopupState): void {
     renderNoKey();
     return;
   }
-  const errorText = h("span", { text: WRONG_PASSWORD_TEXT });
-  const error = h("p", { class: "field__error", hidden: true, role: "alert" }, icon("status.danger", 14), errorText);
+  let error = h("p", { hidden: true });
+  let edited = false;
   const replaceKey = h("button", {
     type: "button",
     class: "btn btn--quiet btn--block",
@@ -594,6 +594,15 @@ function renderLocked(state: PopupState): void {
     autofocus: true,
     autocomplete: "current-password",
     spellcheck: "false",
+    oninput: () => {
+      edited = true;
+      if (error.hidden) return;
+      error.hidden = true;
+      error.replaceChildren();
+      replaceKey.hidden = true;
+      input.removeAttribute("aria-invalid");
+      input.removeAttribute("aria-describedby");
+    },
   });
   const reveal = h(
     "button",
@@ -647,11 +656,17 @@ function renderLocked(state: PopupState): void {
         novalidate: true,
         onsubmit: async (event: SubmitEvent) => {
           event.preventDefault();
+          edited = false;
           submit.disabled = true;
           submit.setAttribute("aria-busy", "true");
           const { result, close } = input.value
             ? await ask<{ result: UnlockResult; close: boolean }>({ kind: "popup:unlock", password: input.value })
             : { result: "wrong-password" as const, close: false };
+          const rejected = result === "wrong-password" || result === "refused-with-key";
+          if (rejected && !edited && error.hidden && document.activeElement !== input) {
+            input.focus();
+            await new Promise((resolve) => setTimeout(resolve, 120));
+          }
           submit.disabled = false;
           submit.removeAttribute("aria-busy");
           if (result === "cancelled") {
@@ -668,11 +683,26 @@ function renderLocked(state: PopupState): void {
             root.querySelector<HTMLElement>("[autofocus]")?.focus();
             return;
           }
-          errorText.textContent = result === "refused-with-key" ? REFUSED_WITH_KEY_TEXT : WRONG_PASSWORD_TEXT;
-          replaceKey.hidden = result !== "refused-with-key";
-          error.hidden = false;
+          if (edited) return;
+          const text = result === "refused-with-key" ? REFUSED_WITH_KEY_TEXT : WRONG_PASSWORD_TEXT;
+          const repeated = error.textContent === text;
+          if (repeated && document.activeElement !== input) return input.focus();
+          const needsAlert = repeated || location.protocol === "moz-extension:";
+          const next = h(
+            "p",
+            { class: "field__error", id: "password-error", role: needsAlert ? "alert" : null },
+            icon("status.danger", 14),
+            h("span", { text }),
+          );
+          error.replaceWith(next);
+          error = next;
           input.setAttribute("aria-invalid", "true");
-          input.focus();
+          input.setAttribute("aria-describedby", error.id);
+          requestAnimationFrame(() => {
+            requestAnimationFrame(() => {
+              if (next.isConnected && !next.hidden) replaceKey.hidden = result !== "refused-with-key";
+            });
+          });
         },
       },
       mark(32),
@@ -1146,6 +1176,7 @@ function renderGenerator(): void {
     current = result.value;
     setSecret(output, current);
     meter.replaceChildren(strength(result.bits));
+    root.querySelector(".generator :focus-visible")?.scrollIntoView({ block: "nearest" });
   }
 
   const range = (text: string, key: "length" | "words", min: number, max: number) => {
@@ -1268,7 +1299,7 @@ function renderGenerator(): void {
                   type: "button",
                   class: "icon-btn icon-btn--sm",
                   "aria-label": "Generate another",
-                  "data-tip": "top",
+                  "data-tip": "top-end",
                   onclick: () => void roll(),
                 },
                 icon("action.regenerate", 14),

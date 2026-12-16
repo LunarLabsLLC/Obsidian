@@ -1,3 +1,5 @@
+import type { OpenObsidianStatus, Status } from '../src/api';
+
 export const MASTER_PASSWORD = ['lantern', 'quartz', 'meadow', 'otter', '41'].join('-');
 
 export const ACCOUNT_ID = '3f9a1c0e5b7d42a8961e0c4d7fb25a13';
@@ -15,17 +17,26 @@ export interface FakeOptions {
   account?: string | null;
   email?: string | null;
   protection?: 'file' | 'secret-service' | 'secret-portal' | 'dpapi' | 'none';
+  shortcutResults?: (Partial<OpenObsidianStatus> | 'error')[];
+  shortcutError?: string;
+  lockWatchResults?: Status['lockWatch'][];
   unlocked?: boolean;
+  deviceUnlock?: 'unsupported' | 'off' | 'on';
+  missingDeviceKey?: boolean;
+  deviceSyncError?: 'unreachable' | 'sync-unavailable';
+  slowDevice?: number;
   needsSecretKey?: boolean;
   kitPending?: boolean;
   unsynced?: number | null;
   register?: 'ok' | 'unreachable';
   importPreview?: unknown;
   stuckSignOuts?: number;
+  holdDiscard?: boolean;
   exportFails?: boolean;
   breachPinned?: string;
   breachPolicyUnreadable?: boolean;
   breachLeadsHere?: boolean;
+  breachProxy?: 'plan' | 'result';
   slowPlan?: number;
   slowReport?: number;
   readOnlyAfterDismiss?: boolean;
@@ -65,13 +76,19 @@ export function installFakeBackend(options: FakeOptions) {
   type Fail = { code: string; message?: string };
 
   const syncResults = [...(options.syncResults ?? [])];
+  const shortcutResults = [...(options.shortcutResults ?? [])];
+  let settingsFlow = false;
+  const lockWatchResults = [...(options.lockWatchResults ?? [])];
   const concealed = new Set(['hidden', 'totp']);
   const listeners = new Map<string, number[]>();
   let nextCallback = 0;
-  let breachGeneration = 0;
+  let lockGeneration = 0;
   const callbacks = new Map<number, (data: unknown) => void>();
   const calls: { cmd: string; args: Record<string, unknown> }[] = [];
   const items: Item[] = [];
+  let deviceUnlock = options.deviceUnlock ?? 'unsupported';
+  let deviceKey = deviceUnlock === 'on' && !options.missingDeviceKey;
+  let deviceSyncError = options.deviceSyncError;
   let unlocked = options.unlocked ?? false;
   let exists = options.exists ?? true;
   let server = options.server ?? null;
@@ -149,6 +166,7 @@ export function installFakeBackend(options: FakeOptions) {
     fixBreachPolicy: () => void;
     breakBreachPolicy: () => void;
     changeBreachSource: (source: string) => void;
+    setBreachProxy: (block: FakeOptions['breachProxy']) => void;
   };
   fake.fixBreachPolicy = () => {
     policyFixed = true;
@@ -159,11 +177,17 @@ export function installFakeBackend(options: FakeOptions) {
   fake.changeBreachSource = source => {
     pinned = source;
   };
+  fake.setBreachProxy = block => {
+    options.breachProxy = block;
+  };
   const policyUnreadable = () => policyBroken || (!policyFixed && Boolean(options.breachPolicyUnreadable));
   const refusedSource = () =>
     !policyFixed &&
     Boolean(sourceFor()) &&
     (Boolean(options.breachLeadsHere) || (onThisMachine(sourceFor()) && !onThisMachine(options.server ?? null)));
+  const proxyRefused = (checking = false) =>
+    Boolean(sourceFor() && options.server && !onThisMachine(options.server) && !refusedSource()) &&
+    (options.breachProxy === 'plan' || (checking && options.breachProxy === 'result'));
   let consent: 'pending' | 'on' | 'off' | 'paused' = 'pending';
   let approvedSource: string | null = null;
   let weekly = false;
@@ -266,8 +290,33 @@ export function installFakeBackend(options: FakeOptions) {
       email,
       server,
       protection: options.protection ?? 'secret-service',
-      autoLockMinutes: 5
+      deviceUnlock,
+      autoLockMinutes: 5,
+      lockWatch: lockWatchResults.shift() ?? { sessionLock: 'unknown', suspend: 'unknown' }
     }),
+    linux_global_shortcut_admit_settings: () => {
+      settingsFlow = true;
+    },
+    linux_global_shortcut_release_settings: () => {
+      settingsFlow = false;
+    },
+    linux_global_shortcut_status: () => {
+      const result = shortcutResults.shift();
+      if (result === 'error') return fail('failed', 'internal');
+      return {
+        actionId: 'open-obsidian',
+        actionDescription: 'Open Obsidian',
+        session: 'active',
+        savedTrigger: null,
+        bindAttempted: false,
+        settingsFlow,
+        parent: 'unknown',
+        ...result
+      } satisfies OpenObsidianStatus;
+    },
+    linux_global_shortcut_setup_open_obsidian: () =>
+      options.shortcutError ? fail('failed', options.shortcutError) : null,
+    linux_global_shortcut_resume_session: () => null,
     create_account: args => {
       exists = true;
       unlocked = true;
@@ -298,7 +347,11 @@ export function installFakeBackend(options: FakeOptions) {
           }
         : null,
     save_kit: () => true,
-    discard_account: () => {
+    discard_account: async () => {
+      if (options.holdDiscard) {
+        const proceed = await new Promise<boolean>(resolve => Object.assign(window, { __finishDiscard: resolve }));
+        if (!proceed) return fail('failed');
+      }
       exists = false;
       unlocked = false;
       account = null;
@@ -344,7 +397,7 @@ export function installFakeBackend(options: FakeOptions) {
     sign_out: () => {
       if (!server) return fail('invalid', 'this vault is kept on this device only');
       unlocked = false;
-      breachGeneration += 1;
+      lockGeneration += 1;
       if (stuckSignOuts-- > 0) return fail('sign-out-unfinished');
       exists = false;
       account = null;
@@ -380,6 +433,33 @@ export function installFakeBackend(options: FakeOptions) {
         };
       });
     },
+    unlock_with_device: async () => {
+      const generation = lockGeneration;
+      if (options.slowDevice) await new Promise(resolve => setTimeout(resolve, options.slowDevice));
+      if (generation !== lockGeneration) return fail('locked');
+      if (!deviceKey || deviceUnlock !== 'on') return fail('device-unlock-unavailable');
+      unlocked = true;
+      return null;
+    },
+    enable_device_unlock: args => {
+      if (!unlocked) return fail('locked');
+      if (args.password !== masterPassword) return fail('wrong-password');
+      deviceUnlock = 'on';
+      deviceKey = true;
+      return null;
+    },
+    disable_device_unlock: args => {
+      if (!unlocked) return fail('locked');
+      if (args.password !== masterPassword) return fail('wrong-password');
+      deviceKey = false;
+      if (deviceSyncError) {
+        const error = deviceSyncError;
+        deviceSyncError = undefined;
+        return fail(error);
+      }
+      deviceUnlock = 'off';
+      return null;
+    },
     unlock: args => {
       if (options.needsSecretKey) {
         if (!args.secretKey) return fail('needs-secret-key');
@@ -391,7 +471,7 @@ export function installFakeBackend(options: FakeOptions) {
     },
     lock: () => {
       unlocked = false;
-      breachGeneration += 1;
+      lockGeneration += 1;
       kept.clear();
       answeredPrefixes.clear();
       emit('locked');
@@ -481,6 +561,7 @@ export function installFakeBackend(options: FakeOptions) {
         pinned: unknown ? null : pinned,
         unknown,
         refused: !unknown && refusedSource(),
+        proxyRefused: !unknown && proxyRefused(),
         consent: readConsent(),
         generation: 0,
         weekly,
@@ -513,23 +594,33 @@ export function installFakeBackend(options: FakeOptions) {
     breach_check: async args => {
       if (!unlocked) return fail('locked');
       const breachSource = sourceFor();
-      if (refusedSource()) {
+      if (refusedSource() || proxyRefused(true)) {
         return {
           source: breachSource,
           pinned,
           lookups: (await prefixes()).size,
           answered: 0,
           finished: false,
-          refused: true,
+          refused: refusedSource(),
+          proxyRefused: proxyRefused(true),
           findings: []
         };
       }
       if (policyUnreadable()) return fail('unreachable', 'the server did not answer');
       if (!breachSource) {
-        return { source: null, pinned, lookups: 0, answered: 0, finished: true, refused: false, findings: [] };
+        return {
+          source: null,
+          pinned,
+          lookups: 0,
+          answered: 0,
+          finished: true,
+          refused: false,
+          proxyRefused: false,
+          findings: []
+        };
       }
       if (readConsent() !== 'on' || args.source !== breachSource) return fail('refused');
-      const generation = breachGeneration;
+      const generation = lockGeneration;
       const groups = await prefixes();
       const progressId = Number(JSON.stringify(args.progress).slice('"__CHANNEL__:'.length, -1));
       let index = 0;
@@ -542,7 +633,7 @@ export function installFakeBackend(options: FakeOptions) {
       let answered = 0;
       let finished = true;
       try {
-        if (!unlocked || generation !== breachGeneration) return fail('locked');
+        if (!unlocked || generation !== lockGeneration) return fail('locked');
         progress(0);
         for (const [prefix, entries] of groups) {
           const response = await fetch(`${breachSource}/range/${prefix}`, { headers: { 'add-padding': 'true' } });
@@ -555,7 +646,7 @@ export function installFakeBackend(options: FakeOptions) {
             finished = false;
             continue;
           }
-          if (!unlocked || generation !== breachGeneration) return fail('locked');
+          if (!unlocked || generation !== lockGeneration) return fail('locked');
           answered += 1;
           progress(answered);
           answeredPrefixes.add(prefix);
@@ -574,13 +665,22 @@ export function installFakeBackend(options: FakeOptions) {
             findings.push({ handle: entry.handle, dismissed: isDismissed(item, 'breached') });
           }
         }
-        if (!unlocked || generation !== breachGeneration) return fail('locked');
+        if (!unlocked || generation !== lockGeneration) return fail('locked');
         lastBreach = {
           source: breachSource,
           lastFinished: finished ? Math.floor(Date.now() / 1000) : (lastBreach?.lastFinished ?? null),
           incomplete: !finished
         };
-        return { source: breachSource, pinned, lookups: groups.size, answered, finished, refused: false, findings };
+        return {
+          source: breachSource,
+          pinned,
+          lookups: groups.size,
+          answered,
+          finished,
+          refused: false,
+          proxyRefused: false,
+          findings
+        };
       } finally {
         callbacks.get(progressId)?.({ index, end: true });
       }

@@ -22,7 +22,7 @@ Object.assign(globalThis, {
   },
 });
 
-const { refreshIcon } = await import("../../../src/background/lifecycle.ts");
+const { refreshIcon, vaultAdded } = await import("../../../src/background/lifecycle.ts");
 
 const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
 
@@ -71,4 +71,19 @@ test("a failed refresh does not stop later refreshes", async () => {
   unlocked = true;
   await refreshIcon();
   expect(titles.at(-1)).toBe("Obsidian (unlocked)");
+});
+
+test("a vault added by the setup page drops the cached shape and redraws the icon", async () => {
+  let forgotten = 0;
+  useVaultMock({
+    isUnlocked: () => false,
+    hasVault: async () => true,
+    forgetShape: () => {
+      forgotten += 1;
+    },
+  });
+  await vaultAdded();
+  expect(forgotten).toBe(1);
+  expect(titles.at(-1)).toBe("Obsidian (locked)");
+  expect(icons.at(-1)).toBe("icons/locked-16.png");
 });

@@ -1,3 +1,5 @@
+use std::collections::BTreeSet;
+
 use obsidian_model::FieldKind;
 use obsidian_security::dismiss::{dismiss, dismissed, show};
 use obsidian_security::{
@@ -5,7 +7,7 @@ use obsidian_security::{
 };
 
 use crate::store::VaultStore;
-use crate::{ItemId, VaultError, VaultId};
+use crate::{BreachConsent, ItemId, VaultError, VaultId};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SecurityFinding {
@@ -31,6 +33,14 @@ pub struct SecurityEntry {
 pub struct SecurityReport {
     pub checked: usize,
     pub entries: Vec<SecurityEntry>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BreachCoverage {
+    pub source: String,
+    pub unchecked: usize,
+    pub last_finished: Option<u64>,
+    pub incomplete: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -78,6 +88,44 @@ fn host(url: &str) -> Option<String> {
 
 impl VaultStore {
     pub fn security_report(&self) -> Result<SecurityReport, VaultError> {
+        self.security_report_for(&BTreeSet::new(), true)
+    }
+
+    pub fn security_report_with_breach_coverage(
+        &self,
+    ) -> Result<(SecurityReport, Option<BreachCoverage>), VaultError> {
+        let BreachConsent::On(source) = self.breach_consent()? else {
+            return Ok((self.security_report_for(&BTreeSet::new(), false)?, None));
+        };
+        let approval = self.breach_approval(&source)?.ok_or(VaultError::Stale)?;
+        let schedule = self.breach_schedule()?;
+        let (hits, unchecked) = self.security_breach_cache()?;
+        let (last_finished, incomplete) = if source == schedule.source {
+            (schedule.last_finished, schedule.incomplete)
+        } else {
+            (None, false)
+        };
+        let show_breaches = !hits.is_empty() || last_finished.is_some() || incomplete;
+        let report = self.security_report_for(&hits.into_iter().collect(), show_breaches)?;
+        if self.breach_approval(&source)? != Some(approval) {
+            return Err(VaultError::Stale);
+        }
+        Ok((
+            report,
+            Some(BreachCoverage {
+                source,
+                unchecked,
+                last_finished,
+                incomplete,
+            }),
+        ))
+    }
+
+    fn security_report_for(
+        &self,
+        breached: &BTreeSet<Key>,
+        include_breaches: bool,
+    ) -> Result<SecurityReport, VaultError> {
         let checked = self.checked_items()?;
         let audit = audit(checked.iter().map(|(key, record)| (*key, record.item())))
             .map_err(security_error)?;
@@ -148,20 +196,23 @@ impl VaultStore {
                 &[],
             );
         }
-        for (key, record) in &checked {
-            let Some(password) = password(record.item()) else {
-                continue;
-            };
-            if dismissed(record.dismissed(), Check::Breached, password) {
-                add(
-                    *key,
-                    SecurityFinding {
-                        check: Check::Breached,
-                        score: None,
-                        dismissed: true,
-                    },
-                    &[],
-                );
+        if include_breaches {
+            for (key, record) in &checked {
+                let Some(password) = password(record.item()) else {
+                    continue;
+                };
+                let hidden = dismissed(record.dismissed(), Check::Breached, password);
+                if hidden || breached.contains(key) {
+                    add(
+                        *key,
+                        SecurityFinding {
+                            check: Check::Breached,
+                            score: None,
+                            dismissed: hidden,
+                        },
+                        &[],
+                    );
+                }
             }
         }
         let worst = |entry: &SecurityEntry| entry.findings.first().map(|finding| finding.check);

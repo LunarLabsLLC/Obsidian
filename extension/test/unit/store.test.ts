@@ -20,7 +20,7 @@ Object.assign(globalThis, {
   },
 });
 
-const { readSecretKey, removeSecretKey, writeSecretKey } = await import("../../src/shared/store.ts");
+const { readPreference, readSecretKey, removeSecretKey, writePreference, writeSecretKey } = await import("../../src/shared/store.ts");
 
 beforeEach(() => {
   for (const key of Object.keys(stored)) delete stored[key];
@@ -63,4 +63,19 @@ test("removing the key also prevents a stale legacy copy from returning", async 
 test("a stored legacy value that is not a key reads as no key", async () => {
   stored.secretKey = 42;
   expect(await readSecretKey()).toBeNull();
+});
+
+test("the vault added date moves out of extension storage and a removed date stays removed", async () => {
+  expect(await readPreference("vaultAdded")).toBeNull();
+  indexed.clear();
+  stored.vaultAdded = 123;
+  expect(await readPreference("vaultAdded")).toBe(123);
+  expect(Object.keys(stored)).toEqual([]);
+  await writePreference("vaultAdded", 456);
+  stored.vaultAdded = 789;
+  expect(await readPreference("vaultAdded")).toBe(456);
+  await writePreference("vaultAdded", null);
+  stored.vaultAdded = 789;
+  expect(await readPreference("vaultAdded")).toBeNull();
+  expect(Object.keys(stored)).toEqual([]);
 });

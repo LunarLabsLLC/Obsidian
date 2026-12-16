@@ -68,11 +68,13 @@ fun ItemDetailScreen(
     zone: ZoneId,
     wide: Boolean,
     onBack: (() -> Unit)?,
-    onEdit: () -> Unit,
+    onEdit: (() -> Unit)?,
     onReveal: (String) -> Unit,
     onCopy: (String, String) -> Unit,
     onCopyShown: () -> Unit,
     modifier: Modifier = Modifier,
+    editEnabled: Boolean = true,
+    findings: (@Composable () -> Unit)? = null,
 ) = Column(modifier = modifier.fillMaxSize().background(colors.bgSurface)) {
     if (view == null) return@Column
     LaunchedEffect(copied) {
@@ -81,7 +83,7 @@ fun ItemDetailScreen(
         onCopyShown()
     }
     if (onBack != null) {
-        TopBar(back = "Items", onBack = onBack)
+        TopBar(back = if (findings == null) "Items" else "Security check", onBack = onBack)
     }
     Column(
         modifier = Modifier
@@ -106,10 +108,12 @@ fun ItemDetailScreen(
                     verticalArrangement = Arrangement.spacedBy(Space.tiny),
                 ) {
                     Heading(view.summary.title, style = text.heading)
-                    Label("Login", style = text.bodySmall, color = colors.textSecondary)
+                    val kind = if (view.summary.kind == "login") "Login" else "Item"
+                    Label(kind, style = text.bodySmall, color = colors.textSecondary)
                 }
-                GlyphButton(R.drawable.ic_action_edit, "Edit", onEdit)
+                if (onEdit != null) GlyphButton(R.drawable.ic_action_edit, "Edit", onEdit, enabled = editEnabled)
             }
+            findings?.invoke()
             for (field in view.fields) {
                 DetailField(
                     field = field,

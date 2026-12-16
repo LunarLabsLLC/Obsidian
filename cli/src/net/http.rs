@@ -49,6 +49,10 @@ impl Http {
         })
     }
 
+    pub fn proxy_refused(&self) -> bool {
+        self.client.proxy_refused()
+    }
+
     pub fn url(&self, path: &str) -> String {
         format!("{}{path}", self.server)
     }
@@ -102,6 +106,7 @@ impl Http {
     pub fn exchange(&self, request: HttpRequest) -> Result<HttpResponse, CliError> {
         self.client.exchange(request).map_err(|error| match error {
             HttpError::Refused => CliError::AddressHere(self.server.clone()),
+            HttpError::ProxyRefused => CliError::ProxyRefused(self.server.clone()),
             HttpError::Transport(error) => {
                 CliError::Unreachable(format!("cannot reach {}: {error}", self.server))
             }
@@ -277,54 +282,166 @@ mod tests {
     }
 
     const PROXY_CHILD: &str = "OBSIDIAN_TEST_PROXY_CHILD";
-    const PROXY_TEST: &str =
-        "net::http::tests::a_lookup_goes_through_the_environment_proxy_on_this_computer";
+    const SYNTHETIC_SOURCE: &str = "https://breach.invalid";
 
-    #[test]
-    fn a_lookup_goes_through_the_environment_proxy_on_this_computer() {
-        if std::env::var_os(PROXY_CHILD).is_some() {
-            let http = Http::breach(
-                "https://breach.example",
-                CLI_USER_AGENT,
-                VaultLink(Some("https://vault.example")),
-            )
-            .unwrap();
-            let error = read_from(&http, "https://breach.example").unwrap_err();
-            assert!(
-                !error
-                    .to_string()
-                    .contains("resolves to an address on this computer"),
-                "{error}"
-            );
-            return;
-        }
+    fn proxy_connections(test: &str, no_proxy: &str) -> usize {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let proxy = format!("http://{}", listener.local_addr().unwrap());
         listener.set_nonblocking(true).unwrap();
-        let reached = std::thread::spawn(move || {
-            let deadline = std::time::Instant::now() + Duration::from_secs(60);
-            while std::time::Instant::now() < deadline {
+        let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let watching = std::sync::Arc::clone(&done);
+        let connections = std::thread::spawn(move || {
+            let mut accepted = 0;
+            loop {
+                let finished = watching.load(std::sync::atomic::Ordering::SeqCst);
                 if listener.accept().is_ok() {
-                    return true;
+                    accepted += 1;
+                } else if finished {
+                    return accepted;
+                } else {
+                    std::thread::sleep(Duration::from_millis(20));
                 }
-                std::thread::sleep(Duration::from_millis(20));
             }
-            false
         });
         let child = std::process::Command::new(std::env::current_exe().unwrap())
-            .args([PROXY_TEST, "--exact", "--nocapture"])
+            .args([
+                &format!("net::http::tests::{test}"),
+                "--exact",
+                "--nocapture",
+            ])
             .env(PROXY_CHILD, "1")
             .env("ALL_PROXY", &proxy)
-            .env("NO_PROXY", "")
+            .env("NO_PROXY", no_proxy)
             .output()
             .unwrap();
+        done.store(true, std::sync::atomic::Ordering::SeqCst);
         assert!(
             child.status.success(),
             "{}{}",
             String::from_utf8_lossy(&child.stdout),
             String::from_utf8_lossy(&child.stderr)
         );
-        assert!(reached.join().unwrap());
+        connections.join().unwrap()
+    }
+
+    #[test]
+    fn a_proxy_that_would_resolve_the_source_stops_a_remote_linked_lookup_before_any_request() {
+        if std::env::var_os(PROXY_CHILD).is_some() {
+            let http = Http::breach(
+                SYNTHETIC_SOURCE,
+                CLI_USER_AGENT,
+                VaultLink(Some("https://vault.example")),
+            )
+            .unwrap();
+            assert!(http.proxy_refused());
+            let refused = read_from(&http, SYNTHETIC_SOURCE).unwrap_err();
+            assert!(matches!(refused, CliError::ProxyRefused(_)), "{refused}");
+            assert_eq!(
+                refused.to_string(),
+                format!(
+                    "server: cannot reach {SYNTHETIC_SOURCE}: other: the configured proxy would look up its address, so it cannot be checked that it is not on this computer; no request was sent"
+                )
+            );
+            return;
+        }
+        assert_eq!(
+            proxy_connections(
+                "a_proxy_that_would_resolve_the_source_stops_a_remote_linked_lookup_before_any_request",
+                ""
+            ),
+            0
+        );
+    }
+
+    #[test]
+    fn an_unlinked_or_loopback_linked_lookup_still_goes_through_the_proxy() {
+        if std::env::var_os(PROXY_CHILD).is_some() {
+            for linked in [None, Some("http://localhost:9")] {
+                assert!(
+                    !Http::breach(SYNTHETIC_SOURCE, CLI_USER_AGENT, VaultLink(linked))
+                        .unwrap()
+                        .proxy_refused()
+                );
+                let error = breach_to(SYNTHETIC_SOURCE, VaultLink(linked)).unwrap_err();
+                assert!(
+                    !error.to_string().contains("proxy would look up"),
+                    "{error}"
+                );
+            }
+            return;
+        }
+        assert_eq!(
+            proxy_connections(
+                "an_unlinked_or_loopback_linked_lookup_still_goes_through_the_proxy",
+                ""
+            ),
+            2
+        );
+    }
+
+    #[test]
+    fn a_source_the_proxy_skips_is_still_checked_for_an_address_here() {
+        if std::env::var_os(PROXY_CHILD).is_some() {
+            let (url, listener) = named_localhost();
+            listener.set_nonblocking(true).unwrap();
+            let refused = breach_to(&url, VaultLink(Some("https://vault.example"))).unwrap_err();
+            assert!(matches!(refused, CliError::AddressHere(_)), "{refused}");
+            assert_eq!(
+                listener.accept().unwrap_err().kind(),
+                std::io::ErrorKind::WouldBlock
+            );
+            return;
+        }
+        assert_eq!(
+            proxy_connections(
+                "a_source_the_proxy_skips_is_still_checked_for_an_address_here",
+                "localhost"
+            ),
+            0
+        );
+    }
+
+    #[test]
+    fn a_direct_breach_client_ignores_the_proxy_and_keeps_the_address_check() {
+        if std::env::var_os(PROXY_CHILD).is_some() {
+            let (url, listener) = named_localhost();
+            listener.set_nonblocking(true).unwrap();
+            let remote = HttpClient::breach(
+                &url,
+                CLI_USER_AGENT,
+                Some("https://vault.example"),
+                ProxyMode::Direct,
+            );
+            assert!(matches!(
+                remote.get(&format!("{url}/range/5BAA6"), []),
+                Err(HttpError::Refused)
+            ));
+            assert_eq!(
+                listener.accept().unwrap_err().kind(),
+                std::io::ErrorKind::WouldBlock
+            );
+            listener.set_nonblocking(false).unwrap();
+            let serving = std::thread::spawn(move || {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut sink = [0; 1024];
+                let _ = stream.read(&mut sink);
+                stream
+                    .write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\nhi")
+                    .unwrap();
+            });
+            let unlinked = HttpClient::breach(&url, CLI_USER_AGENT, None, ProxyMode::Direct);
+            let answer = unlinked.get(&format!("{url}/range/5BAA6"), []).unwrap();
+            assert_eq!(answer.body, b"hi");
+            serving.join().unwrap();
+            return;
+        }
+        assert_eq!(
+            proxy_connections(
+                "a_direct_breach_client_ignores_the_proxy_and_keeps_the_address_check",
+                ""
+            ),
+            0
+        );
     }
 
     fn refused_with(error: &str) -> String {

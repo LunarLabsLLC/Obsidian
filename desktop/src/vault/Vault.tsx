@@ -41,7 +41,7 @@ import { canShare, shareSheet } from '../share/ShareSheet';
 import { connectServer } from './ConnectServer';
 import { DetailView, showHistory } from './Detail';
 import { type FormMode, ItemForm } from './ItemForm';
-import { initials, matches, recency, TYPES, typeOf, userLabel } from './model';
+import { initials, matches, onWindows, recency, TYPES, typeOf, userLabel } from './model';
 import { Row } from './Row';
 import { Settings, type SettingsTab } from './Settings';
 import { SetupQr } from './SetupQr';
@@ -86,8 +86,7 @@ const SYNC_LABEL: Record<Sync, string> = {
 const MOD = 'Ctrl+';
 const MAINTENANCE_DETAIL = 'You can still receive updates. Changes you make stay on this device until they can sync.';
 
-const NOT_KEPT =
-  'Obsidian could not keep your Secret Key on this device. You will need to enter it again the next time you unlock. Keep your recovery kit within reach.';
+const NOT_KEPT = 'Obsidian could not save your Secret Key this time.';
 
 const same = (a: Scope, b: Scope) => a.kind === b.kind && ('id' in a ? a.id : '') === ('id' in b ? b.id : '');
 const plural = (count: number, one: string) => `${count} ${count === 1 ? one : `${one}s`}`;
@@ -146,6 +145,10 @@ export function Vault({
   const syncScope = useRef<{ latest: number } | null>(null);
   const [flash, setFlash] = useState<{ handle: number; text: string } | null>(null);
   const [failure, setFailure] = useState('');
+  const keyReminder =
+    status.deviceUnlock === 'on'
+      ? 'Keep your recovery kit handy. You may need the key to unlock with your master password.'
+      : 'Keep your recovery kit handy. You may need the key again to unlock.';
   const [notKept, setNotKept] = useState(status.protection === 'none');
   const dirty = useRef(false);
   const shareDialog = useRef<(() => void) | undefined>(undefined);
@@ -304,8 +307,8 @@ export function Vault({
 
   useEffect(() => {
     if (status.protection !== 'none') return;
-    announce(NOT_KEPT);
-  }, [status.protection]);
+    announce(`${NOT_KEPT} ${keyReminder}`);
+  }, [status.protection, keyReminder]);
 
   useEffect(() => {
     if (!linked) return;
@@ -826,6 +829,7 @@ export function Vault({
     guard(() => {
       setPage({ kind: 'settings', tab });
       setView({ kind: 'item' });
+      if (tab === 'security' && onWindows()) onStatus();
     });
 
   const showSecurity = () =>
@@ -1463,11 +1467,10 @@ export function Vault({
             </div>
             <div className="list-pane__tools">
               {notKept && (
-                <div className="banner status--warning" role="status">
+                <div className="banner status--warning">
                   <Icon name="status.warning" />
                   <span className="grow">
-                    <strong>Obsidian could not keep your Secret Key on this device.</strong> You will need to enter it
-                    again the next time you unlock. Keep your recovery kit within reach.
+                    <strong>{NOT_KEPT}</strong> {keyReminder}
                   </span>
                   <button
                     type="button"
@@ -1696,7 +1699,9 @@ export function Vault({
               status={status}
               syncLabel={syncLabel}
               maintenance={sync === 'maintenance'}
-              onTab={tab => setPage({ kind: 'settings', tab })}
+              onTab={showSettings}
+              onStatus={onStatus}
+              onLock={onLock}
               onAutoLock={async minutes => {
                 try {
                   await api.setAutoLock(minutes);

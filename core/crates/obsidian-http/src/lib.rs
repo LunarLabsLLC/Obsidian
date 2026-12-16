@@ -23,6 +23,7 @@ pub enum ProxyMode {
 #[derive(Debug)]
 pub enum HttpError {
     Refused,
+    ProxyRefused,
     Transport(ureq::Error),
 }
 
@@ -38,6 +39,7 @@ impl From<ureq::Error> for HttpError {
 pub struct HttpClient {
     agent: ureq::Agent,
     max_response_len: u64,
+    proxy_hides_source: bool,
 }
 
 impl HttpClient {
@@ -45,6 +47,7 @@ impl HttpClient {
         Self {
             agent: ureq::Agent::new_with_config(config(user_agent, ProxyMode::Environment)),
             max_response_len: MAX_RESPONSE_LEN,
+            proxy_hides_source: false,
         }
     }
 
@@ -55,7 +58,15 @@ impl HttpClient {
         proxy: ProxyMode,
     ) -> Self {
         let config = config(user_agent, proxy);
-        let agent = if loopback_breach_source_allowed(linked_server) {
+        let allowed = loopback_breach_source_allowed(linked_server);
+        let proxy_hides_source = !allowed
+            && config.proxy().is_some_and(|proxy| {
+                !proxy.resolve_target()
+                    && !source
+                        .parse::<Uri>()
+                        .is_ok_and(|uri| proxy.is_no_proxy(&uri))
+            });
+        let agent = if allowed {
             ureq::Agent::new_with_config(config)
         } else {
             ureq::Agent::with_parts(
@@ -67,6 +78,7 @@ impl HttpClient {
         Self {
             agent,
             max_response_len: MAX_RANGE_RESPONSE_LEN as u64,
+            proxy_hides_source,
         }
     }
 
@@ -75,7 +87,7 @@ impl HttpClient {
         url: &str,
         headers: impl IntoIterator<Item = (&'a str, &'a str)>,
     ) -> Result<HttpResponse, HttpError> {
-        let mut call = self.agent.get(url);
+        let mut call = self.agent()?.get(url);
         for (name, value) in headers {
             call = call.header(name, value);
         }
@@ -93,14 +105,25 @@ impl HttpClient {
                         .map(|(name, value)| (*name, value.as_str())),
                 );
             }
-            HttpMethod::Delete => self.agent.delete(&request.url).force_send_body(),
-            HttpMethod::Put => self.agent.put(&request.url),
-            HttpMethod::Post => self.agent.post(&request.url),
+            HttpMethod::Delete => self.agent()?.delete(&request.url).force_send_body(),
+            HttpMethod::Put => self.agent()?.put(&request.url),
+            HttpMethod::Post => self.agent()?.post(&request.url),
         };
         for (name, value) in &request.headers {
             call = call.header(*name, value);
         }
         self.read_response(call.send(&request.body[..])?)
+    }
+
+    pub fn proxy_refused(&self) -> bool {
+        self.proxy_hides_source
+    }
+
+    fn agent(&self) -> Result<&ureq::Agent, HttpError> {
+        if self.proxy_hides_source {
+            return Err(HttpError::ProxyRefused);
+        }
+        Ok(&self.agent)
     }
 
     fn read_response(

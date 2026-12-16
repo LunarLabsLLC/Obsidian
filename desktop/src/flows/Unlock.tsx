@@ -6,7 +6,7 @@ import { Icon, Spinner } from '../kit/visual';
 import { SecretKeyField } from './SecretKeyField';
 import { confirmSignOut } from './SignOut';
 
-type State = 'locked' | 'unlocking' | 'wrong' | 'limited' | 'key' | 'bad-key' | 'failed';
+type State = 'locked' | 'unlocking' | 'device' | 'wrong' | 'limited' | 'key' | 'bad-key' | 'failed';
 
 const PAUSE = 30;
 const LOCKED_OUT = `Five passwords in a row did not match. You can try again in ${PAUSE} seconds. Check Caps Lock and your keyboard layout while you wait.`;
@@ -26,8 +26,11 @@ export function Unlock({
   const [secretKey, setSecretKey] = useState('');
   const [failure, setFailure] = useState('');
   const [wait, setWait] = useState(PAUSE);
-  const misses = useRef(0);
+  const [misses, setMisses] = useState(0);
+  const [deviceFailures, setDeviceFailures] = useState(0);
   const input = useRef<HTMLInputElement>(null);
+  const busy = state === 'unlocking' || state === 'device';
+  const supported = status.deviceUnlock === 'on' || status.deviceUnlock === 'off';
   const askKey = state === 'key' || state === 'bad-key';
 
   useEffect(() => {
@@ -47,27 +50,63 @@ export function Unlock({
 
   useEffect(() => {
     if (state === 'wrong') input.current?.select();
-    if (state === 'locked') input.current?.focus();
+    if (state === 'locked' || state === 'failed') input.current?.focus();
   }, [state]);
+
+  const unlockWithDevice = async () => {
+    if (busy || !document.hasFocus()) return;
+    setState('device');
+    let cancelled = false;
+    const cancel = () => {
+      if (cancelled) return;
+      cancelled = true;
+      void api.lock();
+    };
+    const visibility = () => {
+      if (document.hidden) cancel();
+    };
+    window.addEventListener('blur', cancel);
+    document.addEventListener('visibilitychange', visibility);
+    const stop = api.onWindowBlur(cancel);
+    try {
+      await api.unlockWithDevice();
+      if (cancelled || !document.hasFocus()) {
+        await api.lock();
+        setState('locked');
+        return;
+      }
+      setPassword('');
+      onUnlocked();
+    } catch (error) {
+      if (cancelled || errorCode(error) === 'locked') return setState('locked');
+      setDeviceFailures(count => count + 1);
+      setFailure('Device unlock is unavailable. Use your master password, then check device unlock in Settings.');
+      setState('failed');
+    } finally {
+      window.removeEventListener('blur', cancel);
+      document.removeEventListener('visibilitychange', visibility);
+      void stop.then(unlisten => unlisten());
+    }
+  };
 
   const submit = async (event: FormEvent) => {
     event.preventDefault();
-    if (state === 'limited' || state === 'unlocking' || !password) return;
+    if (state === 'limited' || busy || !password) return;
     const typed = askKey ? `S1-${secretKey}` : null;
     setState('unlocking');
     try {
       await api.unlock(password, typed);
-      misses.current = 0;
+      setMisses(0);
       setPassword('');
       onUnlocked();
     } catch (error) {
       const code = errorCode(error);
       if (code === 'wrong-password') {
-        misses.current += 1;
-        if (misses.current >= 5) {
-          misses.current = 0;
+        if (misses + 1 >= 5) {
+          setMisses(0);
           setState('limited');
         } else {
+          setMisses(misses + 1);
           setState(askKey ? 'key' : 'wrong');
           if (askKey) setFailure('wrong');
         }
@@ -82,14 +121,13 @@ export function Unlock({
     }
   };
 
-  const busy = state === 'unlocking';
   const wrongPassword = state === 'wrong' || (askKey && failure === 'wrong');
   const limited = state === 'limited';
   const who =
     [status.email, status.server && serverHost(status.server)].filter(Boolean).join(' · ') || 'This device only';
 
   return (
-    <main className="flow">
+    <main className={supported ? 'flow device-unlock' : 'flow'}>
       <div className="flow__main flow__main--center">
         <form className={askKey ? 'flow__col flow__col--wide' : 'flow__col'} onSubmit={submit} noValidate>
           <div className="unlock__who">
@@ -124,8 +162,8 @@ export function Unlock({
             <div className="banner status--neutral" role="status">
               <Icon name="key.keyboard" />
               <span>
-                <strong>This device no longer holds your Secret Key.</strong> Enter it from your recovery kit to unlock.
-                It is then kept on this device again.
+                <strong>Enter the Secret Key from your recovery kit.</strong> You may need it again after restarting
+                Obsidian.
               </span>
             </div>
           )}
@@ -135,26 +173,30 @@ export function Unlock({
               Master password
             </label>
             <RevealInput
+              key={`${misses}-${deviceFailures}`}
               id="password"
               noun="master password"
               inputRef={input}
               autoComplete="current-password"
               autoFocus
-              aria-describedby={wrongPassword ? 'password-error' : undefined}
+              onFocus={event => {
+                if (state === 'failed') event.currentTarget.closest('.field')?.scrollIntoView({ block: 'nearest' });
+              }}
+              aria-describedby={wrongPassword || state === 'failed' ? 'password-error' : undefined}
               aria-invalid={wrongPassword || undefined}
               disabled={busy || limited}
               value={password}
               onChange={event => {
                 setPassword(event.target.value);
-                if (state === 'wrong') setState('locked');
+                if (state === 'wrong' || state === 'failed') setState('locked');
                 if (askKey && failure === 'wrong') setFailure('');
               }}
             />
-            {wrongPassword && (
-              <FieldError id="password-error">
-                That password did not unlock this vault. Check Caps Lock and your keyboard layout.
-              </FieldError>
-            )}
+            <FieldError textId="password-error">
+              {state === 'failed'
+                ? failure
+                : wrongPassword && 'That password did not unlock this vault. Check Caps Lock and your keyboard layout.'}
+            </FieldError>
           </div>
 
           {askKey && (
@@ -169,11 +211,14 @@ export function Unlock({
             />
           )}
 
-          {state === 'failed' && <FieldError>{failure}</FieldError>}
-
           <div className="flow__actions">
-            <button type="submit" className="btn btn--primary btn--block" disabled={limited} aria-busy={busy}>
-              {busy ? (
+            <button
+              type="submit"
+              className="btn btn--primary btn--block"
+              disabled={limited || busy}
+              aria-busy={state === 'unlocking'}
+            >
+              {state === 'unlocking' ? (
                 <>
                   <Spinner />
                   Unlocking
@@ -181,18 +226,40 @@ export function Unlock({
               ) : (
                 'Unlock'
               )}
+              {supported && (
+                <span className="unlock__return">
+                  <Icon name="key.enter" />
+                </span>
+              )}
             </button>
+            {status.deviceUnlock === 'on' && !askKey && !limited && (
+              <button
+                type="button"
+                className="btn btn--ghost"
+                disabled={busy}
+                aria-busy={state === 'device'}
+                onClick={unlockWithDevice}
+              >
+                {state === 'device' ? <Spinner /> : <Icon name="device.laptop" />}
+                Unlock with device
+              </button>
+            )}
           </div>
 
           {busy && (
             <p className="c-secondary t-body-sm" role="status">
-              Decrypting your vault on this device.
+              {state === 'device' ? 'Checking the system keyring…' : 'Decrypting your vault on this device.'}
             </p>
           )}
 
           {status.server && (
             <div className="flow__links" style={{ justifyContent: 'flex-end' }}>
-              <button type="button" className="link-btn" onClick={() => void confirmSignOut(onSignedOut)}>
+              <button
+                type="button"
+                className="link-btn"
+                disabled={busy}
+                onClick={() => void confirmSignOut(onSignedOut)}
+              >
                 Sign out
               </button>
             </div>

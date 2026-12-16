@@ -7,9 +7,14 @@ type Answer = BreachPlan['consent'];
 
 export type Run =
   | { state: 'running'; progress: BreachProgress | null }
-  | { state: 'done' | 'failed'; answered: number; lookups: number }
+  | ({ state: 'done' | 'failed'; interrupted?: boolean } & BreachProgress)
   | { state: 'blocked'; here?: boolean }
+  | { state: 'proxy'; source: string }
   | null;
+
+export function usableAnswers({ answered, lookups }: BreachProgress, service?: string) {
+  return `${answered} of ${plural(lookups, 'planned lookup')}${service ? ` with ${service}` : ''} returned a usable answer.`;
+}
 
 export function mirrorName(plan: BreachPlan | null) {
   const pinned = plan?.pinned;
@@ -27,6 +32,12 @@ export function sourceName(plan: BreachPlan | null) {
 export function refusedHere(plan: BreachPlan | null, run: Run, answer: Answer) {
   if (answer === 'off') return false;
   return Boolean(plan?.refused) || (run?.state === 'blocked' && Boolean(run.here));
+}
+
+export function proxyNotice(plan: BreachPlan | null, run: Run, disclose = false) {
+  if (!plan?.source || (plan.consent === 'off' && !disclose)) return null;
+  if (!plan.proxyRefused && !(run?.state === 'proxy' && run.source === plan.source)) return null;
+  return `The configured proxy prevented Obsidian from verifying the source address. No part of any password was sent this time. Exclude ${serverHost(plan.source)} from the proxy or remove the proxy before trying again.`;
 }
 
 export function refusedSaid(plan: BreachPlan | null) {
@@ -156,8 +167,8 @@ export function BreachNote({
   server,
   answer,
   run,
+  proxy,
   covered,
-  kept,
   busy,
   onRun,
   onTurnOff,
@@ -169,8 +180,8 @@ export function BreachNote({
   server: string | null;
   answer: Answer;
   run: Run;
+  proxy: string | null;
   covered: boolean;
-  kept: boolean;
   busy: boolean;
   onRun: () => void;
   onTurnOff: () => void;
@@ -183,11 +194,12 @@ export function BreachNote({
   const mirror = mirrorName(plan);
   const off = serverOff(plan);
   const here = refusedHere(plan, run, answer);
-  const on = (answer === 'on' || (answer !== 'off' && Boolean(plan?.unknown)) || here) && !off;
+  const on = (answer === 'on' || (answer !== 'off' && Boolean(plan?.unknown)) || here || Boolean(proxy)) && !off;
   const canSchedule = answer === 'on' && Boolean(plan?.source) && !off && !plan?.unknown && !here;
   const running = on && run?.state === 'running';
   const failed = on && (run?.state === 'failed' || lastBreach?.incomplete);
-  const blocked = (on && run?.state === 'blocked') || (answer !== 'off' && Boolean(plan?.unknown)) || here;
+  const blocked =
+    (on && run?.state === 'blocked') || (answer !== 'off' && Boolean(plan?.unknown)) || here || Boolean(proxy);
   const where = mirror && server ? `${mirror}, set by the admin of ${server}` : service;
   const badge = !on
     ? { kind: 'neutral' as const, label: 'Breach check off' }
@@ -203,30 +215,30 @@ export function BreachNote({
     : !on
       ? 'No part of any password leaves this device, and Obsidian cannot tell you whether one of yours has leaked.'
       : running
-        ? `Checking with ${service}. ${run.progress ? `${run.progress.answered} of ${plural(run.progress.lookups, 'lookup')} answered. ` : ''}You can keep working. The check stops if Obsidian locks.`
+        ? `Checking with ${service}. ${run.progress ? `${usableAnswers(run.progress)} ` : ''}You can keep working. The check stops if Obsidian locks.`
         : here
           ? mirror
             ? `${mirror}, set by the admin of ${server ?? 'your server'}, leads to this device, so Obsidian did not connect to it. No part of any password was sent this time. Ask the admin to change that setting, then try again.`
             : `The address for ${service} leads to this device, so Obsidian did not connect to it. No part of any password was sent this time. A network filter or DNS blocker can cause this. Allow ${serverHost(plan?.source ?? '')} there, then try again.`
           : blocked
-            ? `Obsidian could not read the breach setting of ${server ?? 'your server'}, so it cannot tell which list to use. Nothing about your passwords has been sent.`
-            : run?.state === 'failed' && run.answered === 0
-              ? `${service} did not answer. 0 of ${plural(run.lookups, 'lookup')} answered. None of your passwords was checked${kept ? ' in this run' : ''}.`
-              : run?.state === 'failed'
-                ? `${service} stopped answering after ${run.answered} of ${plural(run.lookups, 'lookup')}. ${
-                    run.lookups - run.answered === 1
-                      ? 'The password behind the last lookup was not checked.'
-                      : `The passwords behind the other ${run.lookups - run.answered} were not checked.`
-                  } Nothing in your vault changed.`
-                : run?.state === 'done' && !covered
-                  ? 'Passwords changed since the last check. Check now to cover them.'
-                  : run?.state === 'done'
-                    ? `This run sent ${plural(run.lookups, 'lookup')} to ${where}. Only the first 5 characters of each password's SHA-1 hash leave this device.`
-                    : `Checking against ${where}. Only the first 5 characters of each password's SHA-1 hash leave this device.`;
+            ? `Obsidian could not read the breach setting of ${server ?? 'your server'}, so it cannot tell which list to use. No part of any password was sent this time.`
+            : run?.state === 'failed'
+              ? `${usableAnswers(run, service)}${
+                  run.answered === 0
+                    ? ' No passwords were checked this time.'
+                    : run.interrupted
+                      ? ''
+                      : ' Obsidian kept the usable answers.'
+                }`
+              : run?.state === 'done' && !covered
+                ? 'Passwords changed since the last check. Check now to cover them.'
+                : run?.state === 'done'
+                  ? `This run sent ${plural(run.lookups, 'lookup')} to ${where}. Only the first 5 characters of each password's SHA-1 hash leave this device.`
+                  : `Checking against ${where}. Only the first 5 characters of each password's SHA-1 hash leave this device.`;
   return (
     <div className="sc__note">
       <Status kind={badge.kind} label={badge.label} />
-      <span className="c-secondary">{text}</span>
+      <span className="c-secondary">{proxy ?? text}</span>
       {(finished || canSchedule) && (
         <div className="sc__schedule stack stack--8">
           {finished && (
@@ -268,12 +280,12 @@ export function BreachNote({
         </button>
         {on && !running && (
           <button type="button" className="btn" disabled={busy} onClick={onRun}>
-            {failed || blocked ? 'Try again' : 'Check now'}
+            {proxy ? 'Recheck settings' : failed || blocked ? 'Try again' : 'Check now'}
           </button>
         )}
         {!off && !running && !plan?.unknown && (
           <button type="button" className="btn" disabled={busy} onClick={on ? onTurnOff : onTurnOn}>
-            {on ? 'Turn off' : 'Turn on'}
+            {proxy && answer !== 'on' ? 'Leave it off' : on ? 'Turn off' : 'Turn on'}
           </button>
         )}
       </span>

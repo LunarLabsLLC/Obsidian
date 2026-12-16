@@ -212,7 +212,7 @@ class EndToEndTest {
     }
 
     @Test
-    fun breachCheckReportsTransportFailureAndSkipsRequestsWhileLocked() {
+    fun manualBreachCheckReportsIncompleteResultsAndSkipsRequestsWhileLocked() {
         val store = ObsidianStore(directory.resolve("breach.sqlite").toString())
         val requests = AtomicInteger()
         val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
@@ -236,11 +236,26 @@ class EndToEndTest {
                 ),
             )
             val source = "http://127.0.0.1:${server.address.port}"
-            assertFailsWith<ObsidianException.BreachTransport> { store.breachCheck(source) }
+            val transport = object : SyncTransport {
+                override fun send(request: SyncRequest): SyncResponse =
+                    error("an unlinked vault has no account policy to read")
+            }
+            val plan = store.breachPlan(source, transport)
+            assertFailsWith<ObsidianException.NotAllowed> {
+                store.runBreachCheck(source, source, plan.generation, transport)
+            }
+            assertEquals(0, requests.get())
+            val approved = store.setBreachConsent(source, source, plan.generation, transport)
+            assertEquals(BreachConsentState.ON, approved.consent)
+            val result = store.runBreachCheck(source, source, approved.generation, transport)
+            assertEquals(BreachOutcome.PARTIAL, result.outcome)
+            assertEquals(0u, result.answered)
             assertEquals(1, requests.get())
 
             store.lock()
-            assertFailsWith<ObsidianException.Locked> { store.breachCheck(source) }
+            assertFailsWith<ObsidianException.Locked> {
+                store.runBreachCheck(source, source, approved.generation, transport)
+            }
             assertEquals(1, requests.get())
         } finally {
             server.stop(0)

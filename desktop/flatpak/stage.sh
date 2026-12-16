@@ -30,7 +30,8 @@ install -Dm755 "$binary" "$payload/bin/obsidian-desktop"
 printf '%s  %s\n' "$binary_sha" "$payload/bin/obsidian-desktop" | sha256sum --check --status
 readelf -h "$payload/bin/obsidian-desktop" | grep -E 'Machine:.*X86-64$'
 
-install -Dm644 "desktop/src-tauri/$app.desktop" "$payload/share/applications/$app.desktop"
+install -d "$payload/share/applications"
+sed "s/^Icon={{icon}}$/Icon=$app/" "desktop/src-tauri/$app.desktop" > "$payload/share/applications/$app.desktop"
 for size in 32x32 128x128 256x256; do
   icon="hicolor/$size/apps/$app.png"
   install -Dm644 "assets/brand/platform/linux/$icon" "$payload/share/icons/$icon"

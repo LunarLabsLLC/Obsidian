@@ -315,7 +315,21 @@ pub enum DeviceCommand {
 }
 
 #[derive(Subcommand)]
+pub enum OrgCommand {
+    #[command(
+        about = "Print server-returned organization audit metadata as JSON Lines",
+        long_about = "Print server-returned organization audit metadata as JSON Lines. Each line has seq, at and event, with account, device and subject when present. Each page uses a signed request. Errors go to stderr, including with --json. If a later page fails, the command exits nonzero and stdout may contain earlier pages."
+    )]
+    AuditExport {
+        #[arg(help = "Organization ID in lowercase hex")]
+        org: String,
+    },
+}
+
+#[derive(Subcommand)]
 pub enum ServerCommand {
+    #[command(subcommand, about = "Manage an organization on the linked server")]
+    Org(OrgCommand),
     #[command(about = "Register this account on a server and upload the vault")]
     Signup {
         url: String,

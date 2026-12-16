@@ -1,4 +1,6 @@
 pub mod account;
+#[cfg(target_os = "linux")]
+pub mod device_unlock;
 pub mod items;
 pub mod security;
 pub mod settings;
@@ -114,6 +116,10 @@ pub enum Keeping {
     None,
     #[cfg(test)]
     Unusable,
+    #[cfg(all(test, target_os = "linux"))]
+    Memory,
+    #[cfg(test)]
+    Lockable,
 }
 
 #[derive(Clone, Copy)]
@@ -127,6 +133,7 @@ pub struct Session {
     pub dir: PathBuf,
     pub keeping: Keeping,
     secret_key_protection: Mutex<SecretKeyProtection>,
+    account_operation: Mutex<()>,
     pub auto_lock_minutes: AtomicU32,
     open: Mutex<Option<Open>>,
     breach_send: Mutex<()>,
@@ -148,6 +155,7 @@ impl Session {
             dir,
             keeping,
             secret_key_protection: Mutex::new(SecretKeyProtection::Unknown),
+            account_operation: Mutex::new(()),
             open: Mutex::new(None),
             breach_send: Mutex::new(()),
             weekly_breach: Mutex::new(()),
@@ -164,6 +172,12 @@ impl Session {
 
     pub fn store_path(&self) -> PathBuf {
         self.dir.join("vault.sqlite")
+    }
+
+    pub(crate) fn account_operation(&self) -> MutexGuard<'_, ()> {
+        self.account_operation
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
     #[cfg(test)]
@@ -334,6 +348,11 @@ pub mod testing {
         #[cfg(test)]
         pub fn keystore_that_cannot_seal(&self) -> Session {
             Session::new(self.session.dir.clone(), super::Keeping::Unusable)
+        }
+
+        #[cfg(target_os = "linux")]
+        pub fn with_memory_keyring(&self) -> Session {
+            Session::new(self.session.dir.clone(), super::Keeping::Memory)
         }
     }
 

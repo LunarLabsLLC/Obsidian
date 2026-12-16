@@ -1,14 +1,44 @@
 import { type FormEvent, useState } from 'react';
-import { accountName, api, errorCode, errorText, groupAccountId, serverHost, type Status as VaultStatus } from '../api';
+import {
+  accountName,
+  api,
+  errorCode,
+  errorText,
+  groupAccountId,
+  type LockWatchRegistration,
+  serverHost,
+  type Status as VaultStatus
+} from '../api';
 import { FieldError, RevealInput } from '../kit/controls';
 import { announce, openDialog } from '../kit/overlay';
 import { ThemePicker } from '../kit/theme';
 import { Icon, Status } from '../kit/visual';
+import { DeviceUnlock } from './DeviceUnlock';
 import { onWindows } from './model';
+import { OpenObsidianShortcut } from './OpenObsidianShortcut';
 
 export type SettingsTab = 'security' | 'appearance';
 
 const AUTO_LOCK = [1, 5, 15, 60];
+
+function registration(event: string, state: LockWatchRegistration) {
+  switch (state) {
+    case 'registered':
+      return `Obsidian is registered for ${event} notifications.`;
+    case 'unavailable':
+      return `Obsidian couldn’t register for ${event} notifications.`;
+    case 'unregistered':
+      return `Obsidian is no longer registered for ${event} notifications.`;
+    case 'unknown':
+      return `Obsidian can’t confirm registration for ${event} notifications.`;
+  }
+}
+
+function windowsLockDescription({ sessionLock, suspend }: VaultStatus['lockWatch']) {
+  return sessionLock === suspend
+    ? registration('screen lock and sleep', sessionLock)
+    : `${registration('screen lock', sessionLock)} ${registration('sleep', suspend)}`;
+}
 
 function ExportForm({ close }: { close: () => void }) {
   const [password, setPassword] = useState('');
@@ -75,6 +105,8 @@ export function Settings({
   syncLabel,
   maintenance,
   onTab,
+  onStatus,
+  onLock,
   onAutoLock,
   onSync,
   onImport,
@@ -86,15 +118,18 @@ export function Settings({
   syncLabel: string;
   maintenance: boolean;
   onTab: (tab: SettingsTab) => void;
+  onStatus: () => void;
+  onLock: () => void;
   onAutoLock: (minutes: number) => void;
   onSync: () => void;
   onImport: () => void;
   onConnect: () => void;
   onSignOut: () => void;
 }) {
+  const deviceOn = status.deviceUnlock === 'on';
   const current = tab === 'security' ? 'Security' : 'Appearance';
   return (
-    <div className={tab === 'appearance' ? 'page page--wide' : 'page'}>
+    <div className={tab === 'appearance' ? 'page page--wide' : 'page settings-security'}>
       <header className="page__head">
         <span className="page__crumb">Settings › {current}</span>
         <h1 className="t-heading" tabIndex={-1}>
@@ -138,13 +173,18 @@ export function Settings({
               <span className="setting__title" id="auto-lock-label">
                 Lock after inactivity
               </span>
-              <span className="setting__desc">
+              <span className="setting__desc" id="auto-lock-description">
                 {onWindows()
-                  ? 'Obsidian also locks when the screen locks or the computer goes to sleep.'
+                  ? windowsLockDescription(status.lockWatch)
                   : 'Obsidian also locks when the screen locks or the computer goes to sleep, if your system reports it. Lock the screen once and see if Obsidian locks too.'}
               </span>
             </div>
-            <div className="segmented" role="radiogroup" aria-labelledby="auto-lock-label">
+            <div
+              className="segmented"
+              role="radiogroup"
+              aria-labelledby="auto-lock-label"
+              aria-describedby="auto-lock-description"
+            >
               {AUTO_LOCK.map(minutes => (
                 <label key={minutes}>
                   <input
@@ -159,6 +199,9 @@ export function Settings({
               ))}
             </div>
           </div>
+          {(deviceOn || status.deviceUnlock === 'off') && (
+            <DeviceUnlock status={status} onStatus={onStatus} onLock={onLock} />
+          )}
           <h2 className="section-head">This device</h2>
           <div className="setting">
             <Icon name="key.keyboard" size={20} />
@@ -166,19 +209,24 @@ export function Settings({
               <span className="setting__title">Secret Key</span>
               <span className="setting__desc">
                 {status.protection === 'none'
-                  ? 'Not kept on this device. Enter it from your recovery kit each time you unlock.'
+                  ? deviceOn
+                    ? 'You may need this key from your recovery kit when you unlock with your master password.'
+                    : 'You may need to enter this key from your recovery kit the next time you unlock.'
                   : status.protection === 'file'
-                    ? onWindows()
-                      ? 'The Secret Key is kept in a file in your Windows profile. On this device your vault is protected by your master password only.'
-                      : 'The Secret Key is kept in a file on this device. Your vault is protected by your master password only.'
+                    ? deviceOn
+                      ? 'The Secret Key is kept in a file on this device.'
+                      : onWindows()
+                        ? 'The Secret Key is kept in a file in your Windows profile. On this device your vault is protected by your master password only.'
+                        : 'The Secret Key is kept in a file on this device. Your vault is protected by your master password only.'
                     : status.protection === 'dpapi'
                       ? 'Sealed by Windows for your account, so a copy of the file alone does not reveal it. Programs running as you can open it, and so can an administrator of this device or its domain.'
                       : "Kept in this device's keystore."}
               </span>
             </div>
-            {status.protection === 'file' && <Status kind="neutral" label="Password only" badge />}
-            {status.protection === 'none' && <Status kind="warning" label="Not kept" badge />}
+            {status.protection === 'file' && !deviceOn && <Status kind="neutral" label="Password only" badge />}
+            {status.protection === 'none' && <Status kind="warning" label="Save failed" badge />}
           </div>
+          {/\bLinux\b/.test(navigator.userAgent) && !/Android/.test(navigator.userAgent) && <OpenObsidianShortcut />}
           <h2 className="section-head">Account</h2>
           <div className="setting">
             <Icon name={maintenance ? 'status.warning' : status.server ? 'state.synced' : 'device.laptop'} size={20} />
