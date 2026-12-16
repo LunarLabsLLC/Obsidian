@@ -1,0 +1,98 @@
+# Obsidian CLI (`obsidian`)
+
+Command-line interface for local Obsidian vaults, secret injection, encrypted import/export, breach and password-hygiene checks, and sync with `obsidian-server`.
+
+## Building from source
+
+Requires the pinned Rust toolchain in [`rust-toolchain.toml`](../rust-toolchain.toml).
+
+```bash
+cargo build --locked -p obsidian-cli
+cargo test --locked -p obsidian-cli
+```
+
+## Global options
+
+| Flag | Meaning |
+| --- | --- |
+| `--json` | Emit structured JSON instead of human-readable text |
+| `--password-stdin` | Read the account password from the first line of stdin |
+
+Commands that copy a secret to the clipboard schedule an automatic clipboard clear. Note that OS clipboard-history managers can still retain earlier copies (see [SECURITY.md](../SECURITY.md)).
+
+## Command overview
+
+### Local vault and session
+
+| Command | Purpose |
+| --- | --- |
+| `obsidian init [--kit-file <FILE>]` | Create the account, local vault store, and recovery kit (mode `0600` when written to a file) |
+| `obsidian unlock [--timeout <SECS>]` | Start the background session agent (default idle timeout: 900 seconds) |
+| `obsidian lock` | Stop the background session agent |
+| `obsidian status` | Show where this device stores the Secret Key |
+
+### Vaults and items
+
+| Command | Purpose |
+| --- | --- |
+| `obsidian vault create <NAME>` / `list` / `delete <VAULT> [--trash]` | Create, list, or delete vaults (items move to the personal vault or trash on delete) |
+| `obsidian item add [--vault <V>] [--kind <KIND>] ...` | Add an item (`--title`, `--username`, `--url`, `--tag`, `--password`, `--totp`, `--note`, `--field NAME[:TYPE][=VALUE]`, `--env-file <FILE>`) |
+| `obsidian item get <ITEM> [--reveal] [--copy <FIELD>]` | Read an item, optionally revealing hidden fields or copying one field |
+| `obsidian item edit <ITEM> ...` | Edit fields on an existing item |
+| `obsidian item list [--vault <V>] [--trash]` | List active or trashed items |
+| `obsidian item rm <ITEM> [--forever]` | Move an item to the trash, or permanently delete a trashed item |
+| `obsidian item restore <ITEM> [--version <N>]` | Restore a trashed item or a prior history entry |
+| `obsidian item history <ITEM>` | Show item revision history |
+| `obsidian item attach` / `attachments` / `download` / `detach` | Encrypt, list, download, or delete file attachments (requires a linked server) |
+| `obsidian search <QUERY>` | Search titles, usernames, URLs, and tags |
+| `obsidian totp <ITEM> [--copy \| --qr]` | Print, copy, or render a terminal setup QR code for an item's one-time code |
+
+### Secret references and environment injection
+
+Obsidian secret references use the URI format:
+
+```text
+obsidian://<vault>/<item>/<field>
+```
+
+| Command | Purpose |
+| --- | --- |
+| `obsidian read <REF> [--reveal]` | Print a single field for pipes or command substitution (`--reveal` overrides terminal hiding) |
+| `obsidian run [--env-file <FILE>] -- <COMMAND...>` | Execute a command with `obsidian://...` values in the environment or `.env` file resolved; refuses dangerous loader variables such as `PATH`, `LD_*`, and `NODE_OPTIONS` in `--env-file` |
+
+### Generators, security checks, and migration
+
+| Command | Purpose |
+| --- | --- |
+| `obsidian generate [--copy] password \| passphrase \| username` | Generate random passwords, EFF-wordlist passphrases, or usernames |
+| `obsidian security report` | Report weak and reused passwords locally (nothing leaves the device) |
+| `obsidian security breaches --check [--source <URL>]` | Check passwords using k-anonymity 5-char SHA-1 prefixes (explicit opt-in; preserves partial findings if a lookup fails mid-run) |
+| `obsidian security dismiss <ITEM> <CHECK>` / `show <ITEM> <CHECK>` | Dismiss or restore a `weak`, `reused`, or `breached` finding until the password changes |
+| `obsidian import <FILE> [--format auto\|bitwarden\|proton\|1password\|keepass\|lastpass\|dashlane\|browser\|apple\|csv\|obsidian] [--vault <V>] [--dry-run] [--allow-duplicates]` | Import items from supported password-manager exports or Obsidian backups |
+| `obsidian export --out <FILE> [--vault <V>]` | Write vaults to a password-encrypted Obsidian export file (mode `0600`) |
+
+### Account, server sync, devices, and sharing
+
+| Command | Purpose |
+| --- | --- |
+| `obsidian account change-password` | Set a new account password |
+| `obsidian account rotate-secret-key [--kit-file <FILE>]` | Replace the Secret Key and issue a new recovery kit (does not rotate the user key) |
+| `obsidian account rotate-keys` | Rotate account keys across devices (requires the Recovery Key) |
+| `obsidian account recovery-kit [--kit-file <FILE>] [--confirm]` | Display or confirm the recovery kit |
+| `obsidian account replace-recovery-key [--kit-file <FILE>]` | Replace the Recovery Key and generate a new kit |
+| `obsidian server signup <URL> [--email <ADDR>]` | Register the account on a sync server and upload vaults |
+| `obsidian server signin <URL> --account <ID> [--kit-file <FILE>]` | Sign in to an existing account on a new device |
+| `obsidian server status` | Show linked server details and per-vault sync state |
+| `obsidian server recover <URL> --account <ID> [--kit-file <FILE>]` | Start or complete password recovery with the Recovery Key after the 7-day hold |
+| `obsidian server email [<ADDR> \| --clear]` | Set or clear the unverified recovery-notice email address |
+| `obsidian server recovery [--cancel]` | Show or cancel account recoveries on hold |
+| `obsidian server org audit-export <ORG_HEX>` | Export signed-request organization audit metadata as JSON Lines |
+| `obsidian sync` | Pull and push encrypted changes with the linked server (holds uploads and displays the banner during server maintenance) |
+| `obsidian device list \| add <URL> \| approve <REQ> [--code <CODE>] \| revoke <DEVICE>` | Manage enrolled devices and device pairing |
+| `obsidian share item <ITEM>` / `text` / `list` / `revoke <ID>` | Create, list, or revoke time- and view-limited share links (optional passcode, 1h to 30d) |
+
+## Limitations in this version
+
+- Windows CLI and `obsidian run` behavior are still under review (`#434`).
+- CLI subcommands for SSH agent keys (`#49`) and scoped service-account grants (`#51`) are in development.
+- Nothing is released, externally audited, or production ready yet.
