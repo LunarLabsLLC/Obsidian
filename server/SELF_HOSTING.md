@@ -279,6 +279,35 @@ The command needs an existing, migrated database and changes every server that
 shares it at once. Each change appends `instance.maintenance.enabled` or
 `instance.maintenance.disabled` to the audit ledger without the message text.
 
+## Instance admins
+
+Only the host can make an account an instance admin. Signing up never grants it.
+Run these with the same environment as the server; the account ID is the
+lowercase hex that `obsidian server status` prints.
+
+- `obsidian-server admin grant <account id>` makes the account an admin and
+  prints a TOTP key (`otpauth://` URI) and ten recovery codes. Add the key to an
+  authenticator app and store the codes offline. Neither is shown again; the
+  server keeps the key encrypted and the codes only as hashes.
+- `obsidian-server admin recover <account id>` replaces a lost key and prints a
+  new key and new codes. The old key and codes stop working, and every admin
+  console session on the instance is signed out.
+- `obsidian-server admin revoke <account id>` removes the admin flag, the key,
+  the codes and that admin's console sessions.
+
+A console session needs a fresh password sign-in on an enrolled device of the
+admin account, then a current TOTP code or an unused recovery code. Each code
+works once. The session belongs to that device: requests signed by any other
+device are refused. It ends after 15 minutes without a request, 8 hours after
+it started, on sign-out, or when the admin is revoked or recovered. Five wrong
+codes within 15 minutes block further tries until those 15 minutes are over.
+
+Each change appends `instance.admin.granted`, `instance.admin.recovered` or
+`instance.admin.revoked` to the audit ledger. Console sign-ins append
+`instance.admin.session.started` or `instance.admin.session.refused`, a used
+recovery code `instance.admin.recovery-code.used`, and sign-out
+`instance.admin.session.ended`. No entry contains a code or the key.
+
 ## Update
 
 ```sh
