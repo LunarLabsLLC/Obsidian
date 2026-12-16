@@ -65,6 +65,8 @@ pub enum Command {
         about = "Create, inspect and revoke scoped service-account grants"
     )]
     ServiceAccount(ServiceAccountCommand),
+    #[command(subcommand, about = "Request, deny or revoke emergency access grants")]
+    Emergency(EmergencyCommand),
     #[command(about = "Search titles, usernames, URLs and tags")]
     Search { query: String },
     #[command(
@@ -752,6 +754,25 @@ pub enum ServiceAccountCommand {
     Revoke {
         #[arg(help = "Service-account grant token ID in lowercase hex")]
         token: String,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum EmergencyCommand {
+    #[command(about = "Request emergency access as the trusted contact of a grant")]
+    Request {
+        #[arg(help = "Emergency grant ID in lowercase hex")]
+        grant: String,
+    },
+    #[command(about = "Deny a pending emergency access request on a grant you own")]
+    Deny {
+        #[arg(help = "Emergency grant ID in lowercase hex")]
+        grant: String,
+    },
+    #[command(about = "Revoke an emergency grant you own")]
+    Revoke {
+        #[arg(help = "Emergency grant ID in lowercase hex")]
+        grant: String,
     },
 }
 

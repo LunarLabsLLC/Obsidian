@@ -2,6 +2,7 @@ pub mod account;
 pub mod attachment;
 pub mod device;
 pub mod dotenv;
+pub mod emergency;
 pub mod export;
 pub mod generate;
 pub mod import;
@@ -117,6 +118,7 @@ pub fn execute(
         Command::Item(command) => item::execute(command, store, secrets),
         Command::Share(command) => share::execute(command, store, secrets),
         Command::ServiceAccount(command) => service_account::execute(command, store),
+        Command::Emergency(command) => emergency::execute(command, store),
         Command::Import(args) => import::import(store, args, secrets),
         Command::Export { out, vaults } => export::export(store, out, vaults, secrets),
         Command::Search { query } => item::search(store, query),
