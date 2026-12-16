@@ -249,7 +249,7 @@ fn revoke(store: &VaultStore, token: &str) -> Result<Reply, CliError> {
     ))
 }
 
-fn own_directory(
+pub(super) fn own_directory(
     store: &VaultStore,
     account: AccountId,
 ) -> Result<(DirectoryEntry, VerifiedIdentity), CliError> {
@@ -282,7 +282,7 @@ fn write_new_identity(path: &Path, bytes: &[u8]) -> Result<(), CliError> {
     Ok(())
 }
 
-fn load_identity(
+pub(super) fn load_identity(
     path: &Path,
     expected_fingerprint: Option<Fingerprint>,
 ) -> Result<VerifiedIdentity, CliError> {
@@ -357,7 +357,7 @@ fn parse_token_id(raw: &str) -> Result<ServiceTokenId, CliError> {
         })
 }
 
-fn parse_fingerprint(raw: &str) -> Result<Fingerprint, CliError> {
+pub(super) fn parse_fingerprint(raw: &str) -> Result<Fingerprint, CliError> {
     HEXLOWER
         .decode(raw.trim().as_bytes())
         .ok()
