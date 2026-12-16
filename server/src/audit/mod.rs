@@ -130,6 +130,7 @@ pub enum Event {
     InstanceAdminSessionEnded,
     InstanceAdminRecoveryCodeUsed,
     VaultMembershipAppended,
+    VaultGrantsStored,
 }
 
 impl Event {
@@ -186,6 +187,7 @@ impl Event {
             Self::InstanceAdminSessionEnded => "instance.admin.session.ended",
             Self::InstanceAdminRecoveryCodeUsed => "instance.admin.recovery-code.used",
             Self::VaultMembershipAppended => "vault.membership.appended",
+            Self::VaultGrantsStored => "vault.grants.stored",
         }
     }
 }

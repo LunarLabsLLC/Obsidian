@@ -1,4 +1,5 @@
-use obsidian_keys::MembershipEntry;
+use obsidian_account::AccountId;
+use obsidian_keys::{MembershipEntry, ShareGrant};
 use obsidian_vault::VaultId;
 use sqlx::{Any, Executor};
 
@@ -34,4 +35,51 @@ pub async fn insert<'e>(
     .execute(db)
     .await
     .map(drop)
+}
+
+pub async fn store_grant<'e>(
+    db: impl Executor<'e, Database = Any>,
+    grant: &ShareGrant,
+    now: u64,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "INSERT INTO vault_grants (vault_id, recipient_account, sender_account, epoch, \
+         grant_cbor, stored_at) VALUES ($1, $2, $3, $4, $5, $6) \
+         ON CONFLICT (vault_id, recipient_account) DO UPDATE SET \
+         sender_account = excluded.sender_account, epoch = excluded.epoch, \
+         grant_cbor = excluded.grant_cbor, stored_at = excluded.stored_at",
+    )
+    .bind(grant.vault().0.to_vec())
+    .bind(grant.recipient().0.to_vec())
+    .bind(grant.sender().0.to_vec())
+    .bind(int(grant.epoch()))
+    .bind(grant.to_cbor())
+    .bind(int(now))
+    .execute(db)
+    .await
+    .map(drop)
+}
+
+pub async fn grant<'e>(
+    db: impl Executor<'e, Database = Any>,
+    vault: VaultId,
+    recipient: AccountId,
+) -> Result<Option<Vec<u8>>, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT grant_cbor FROM vault_grants WHERE vault_id = $1 AND recipient_account = $2",
+    )
+    .bind(vault.0.to_vec())
+    .bind(recipient.0.to_vec())
+    .fetch_optional(db)
+    .await
+}
+
+pub async fn grants<'e>(
+    db: impl Executor<'e, Database = Any>,
+    vault: VaultId,
+) -> Result<Vec<Vec<u8>>, sqlx::Error> {
+    sqlx::query_scalar("SELECT grant_cbor FROM vault_grants WHERE vault_id = $1")
+        .bind(vault.0.to_vec())
+        .fetch_all(db)
+        .await
 }
