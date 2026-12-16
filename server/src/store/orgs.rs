@@ -1,6 +1,7 @@
 use obsidian_account::AccountId;
 use obsidian_keys::{OrgCreation, OrgId, OrgPolicy};
 use obsidian_sync::org::OrgGroupId;
+use obsidian_vault::VaultId;
 use sqlx::{Any, Executor, Row};
 
 use super::sync::{Hash, SyncAccountId, array, int, uint};
@@ -374,4 +375,102 @@ pub async fn list_org_group_members<'e>(
         ));
     }
     Ok(members)
+}
+
+pub async fn owner_vault_exists<'e>(
+    db: impl Executor<'e, Database = Any>,
+    owner: SyncAccountId,
+    vault: VaultId,
+) -> Result<bool, sqlx::Error> {
+    let found: Option<i64> = sqlx::query_scalar(
+        "SELECT 1 FROM sync_vaults WHERE account_id = $1 AND vault_id = $2 AND deleted_at IS NULL",
+    )
+    .bind(owner.to_vec())
+    .bind(vault.0.to_vec())
+    .fetch_optional(db)
+    .await?;
+    Ok(found.is_some())
+}
+
+pub async fn is_group_vault_bound<'e>(
+    db: impl Executor<'e, Database = Any>,
+    org: OrgId,
+    group: OrgGroupId,
+    vault: VaultId,
+) -> Result<bool, sqlx::Error> {
+    let found: Option<i64> = sqlx::query_scalar(
+        "SELECT 1 FROM org_group_vaults WHERE org_id = $1 AND group_id = $2 AND vault_id = $3",
+    )
+    .bind(org.0.to_vec())
+    .bind(group.0.to_vec())
+    .bind(vault.0.to_vec())
+    .fetch_optional(db)
+    .await?;
+    Ok(found.is_some())
+}
+
+pub async fn group_vault_count<'e>(
+    db: impl Executor<'e, Database = Any>,
+    org: OrgId,
+    group: OrgGroupId,
+) -> Result<u64, sqlx::Error> {
+    sqlx::query_scalar("SELECT COUNT(*) FROM org_group_vaults WHERE org_id = $1 AND group_id = $2")
+        .bind(org.0.to_vec())
+        .bind(group.0.to_vec())
+        .fetch_one(db)
+        .await
+        .map(uint)
+}
+
+pub async fn bind_group_vault<'e>(
+    db: impl Executor<'e, Database = Any>,
+    org: OrgId,
+    group: OrgGroupId,
+    vault: VaultId,
+    now: u64,
+) -> Result<bool, sqlx::Error> {
+    sqlx::query(
+        "INSERT INTO org_group_vaults (org_id, group_id, vault_id, bound_at) \
+         VALUES ($1, $2, $3, $4) ON CONFLICT (org_id, group_id, vault_id) DO NOTHING",
+    )
+    .bind(org.0.to_vec())
+    .bind(group.0.to_vec())
+    .bind(vault.0.to_vec())
+    .bind(int(now))
+    .execute(db)
+    .await
+    .map(|result| result.rows_affected() == 1)
+}
+
+pub async fn unbind_group_vault<'e>(
+    db: impl Executor<'e, Database = Any>,
+    org: OrgId,
+    group: OrgGroupId,
+    vault: VaultId,
+) -> Result<bool, sqlx::Error> {
+    sqlx::query(
+        "DELETE FROM org_group_vaults WHERE org_id = $1 AND group_id = $2 AND vault_id = $3",
+    )
+    .bind(org.0.to_vec())
+    .bind(group.0.to_vec())
+    .bind(vault.0.to_vec())
+    .execute(db)
+    .await
+    .map(|result| result.rows_affected() == 1)
+}
+
+pub async fn group_vaults<'e>(
+    db: impl Executor<'e, Database = Any>,
+    org: OrgId,
+    group: OrgGroupId,
+) -> Result<Vec<VaultId>, sqlx::Error> {
+    let rows: Vec<Vec<u8>> = sqlx::query_scalar(
+        "SELECT vault_id FROM org_group_vaults \
+         WHERE org_id = $1 AND group_id = $2 ORDER BY vault_id",
+    )
+    .bind(org.0.to_vec())
+    .bind(group.0.to_vec())
+    .fetch_all(db)
+    .await?;
+    rows.iter().map(|bytes| array(bytes).map(VaultId)).collect()
 }

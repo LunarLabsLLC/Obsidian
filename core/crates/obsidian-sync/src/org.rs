@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use serde_bytes::{ByteArray, ByteBuf};
 
 pub use obsidian_keys::OrgId;
-use obsidian_vault::{ID_LEN, VaultStore};
+use obsidian_vault::{ID_LEN, VaultId, VaultStore};
 
 use crate::api::WIRE_VERSION;
 use crate::cbor::{decode_canonical, encode};
@@ -78,6 +78,8 @@ const MAX_ORG_AUDIT_PAGE_LEN: usize = 1 << 20;
 pub const MAX_ORG_GROUP_NAME_LEN: usize = 128;
 pub const MAX_ORG_GROUPS: usize = 256;
 pub const MAX_ORG_GROUP_MEMBERS: usize = 1024;
+pub const MAX_ORG_GROUP_VAULTS: usize = 256;
+const MAX_ORG_GROUP_VAULTS_LIST_LEN: usize = 16 * 1024;
 const MAX_ORG_GROUP_CREATE_LEN: usize = 512;
 const MAX_ORG_GROUP_LEN: usize = 32 * 1024;
 const MAX_ORG_GROUPS_LIST_LEN: usize = 8 * 1024 * 1024;
@@ -374,6 +376,121 @@ pub fn remove_group_member_request(
     )
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OrgGroupVaultList {
+    pub vaults: Vec<VaultId>,
+}
+
+impl OrgGroupVaultList {
+    pub fn to_cbor(&self) -> Result<Vec<u8>, SyncError> {
+        self.validate()?;
+        Ok(encode(&WireOrgGroupVaultList {
+            v: WIRE_VERSION,
+            vaults: self
+                .vaults
+                .iter()
+                .map(|vault| ByteArray::new(vault.0))
+                .collect(),
+        }))
+    }
+
+    pub fn from_cbor(bytes: &[u8]) -> Result<Self, SyncError> {
+        let wire: WireOrgGroupVaultList = decode_canonical(bytes, MAX_ORG_GROUP_VAULTS_LIST_LEN)?;
+        if wire.v != WIRE_VERSION {
+            return Err(SyncError::UnsupportedVersion);
+        }
+        let list = Self {
+            vaults: wire
+                .vaults
+                .into_iter()
+                .map(|vault| VaultId(vault.into_array()))
+                .collect(),
+        };
+        list.validate()?;
+        Ok(list)
+    }
+
+    fn validate(&self) -> Result<(), SyncError> {
+        if self.vaults.len() > MAX_ORG_GROUP_VAULTS {
+            return Err(SyncError::TooLarge);
+        }
+        if !self.vaults.windows(2).all(|pair| pair[0] < pair[1]) {
+            return Err(SyncError::InvalidField);
+        }
+        Ok(())
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WireOrgGroupVaultList {
+    v: u64,
+    vaults: Vec<ByteArray<16>>,
+}
+
+pub fn bind_group_vault_request(
+    client: &Client,
+    store: &VaultStore,
+    org: OrgId,
+    group: OrgGroupId,
+    vault: VaultId,
+    stamp: RequestStamp,
+) -> Result<ClientRequest, SyncError> {
+    client.request(
+        Some(&store.sync_signer()?),
+        Operation::BindOrgGroupVault,
+        &group_vault_path(org, group, vault),
+        stamp,
+        Vec::new(),
+    )
+}
+
+pub fn unbind_group_vault_request(
+    client: &Client,
+    store: &VaultStore,
+    org: OrgId,
+    group: OrgGroupId,
+    vault: VaultId,
+    stamp: RequestStamp,
+) -> Result<ClientRequest, SyncError> {
+    client.request(
+        Some(&store.sync_signer()?),
+        Operation::UnbindOrgGroupVault,
+        &group_vault_path(org, group, vault),
+        stamp,
+        Vec::new(),
+    )
+}
+
+pub fn list_group_vaults_request(
+    client: &Client,
+    store: &VaultStore,
+    org: OrgId,
+    group: OrgGroupId,
+    stamp: RequestStamp,
+) -> Result<ClientRequest, SyncError> {
+    client.request(
+        Some(&store.sync_signer()?),
+        Operation::ListOrgGroupVaults,
+        &format!(
+            "/orgs/{}/groups/{}/vaults",
+            HEXLOWER.encode(&org.0),
+            HEXLOWER.encode(&group.0)
+        ),
+        stamp,
+        Vec::new(),
+    )
+}
+
+fn group_vault_path(org: OrgId, group: OrgGroupId, vault: VaultId) -> String {
+    format!(
+        "/orgs/{}/groups/{}/vaults/{}",
+        HEXLOWER.encode(&org.0),
+        HEXLOWER.encode(&group.0),
+        HEXLOWER.encode(&vault.0)
+    )
+}
+
 pub fn audit_request(
     client: &Client,
     store: &VaultStore,
@@ -461,6 +578,43 @@ mod tests {
             OrgAuditPage::from_cbor(&page(1..=MAX_ORG_AUDIT_PAGE as i64 + 1), 0),
             Err(SyncError::TooLarge)
         ));
+    }
+
+    #[test]
+    fn group_vault_lists_round_trip_canonically_and_reject_unordered_or_oversized_lists() {
+        let list = OrgGroupVaultList {
+            vaults: vec![VaultId([1; 16]), VaultId([2; 16])],
+        };
+        let bytes = list.to_cbor().unwrap();
+        assert_eq!(OrgGroupVaultList::from_cbor(&bytes).unwrap(), list);
+        assert_eq!(
+            OrgGroupVaultList::from_cbor(
+                &OrgGroupVaultList { vaults: Vec::new() }.to_cbor().unwrap()
+            )
+            .unwrap()
+            .vaults
+            .len(),
+            0
+        );
+        for vaults in [
+            vec![VaultId([2; 16]), VaultId([1; 16])],
+            vec![VaultId([1; 16]), VaultId([1; 16])],
+        ] {
+            assert!(matches!(
+                OrgGroupVaultList { vaults }.to_cbor(),
+                Err(SyncError::InvalidField)
+            ));
+        }
+        let oversized = OrgGroupVaultList {
+            vaults: (0..=MAX_ORG_GROUP_VAULTS as u32)
+                .map(|n| {
+                    let mut id = [0u8; 16];
+                    id[..4].copy_from_slice(&n.to_be_bytes());
+                    VaultId(id)
+                })
+                .collect(),
+        };
+        assert!(matches!(oversized.to_cbor(), Err(SyncError::TooLarge)));
     }
 
     #[test]

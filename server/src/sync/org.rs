@@ -10,8 +10,8 @@ use obsidian_crypto::sha256;
 use obsidian_keys::{KeyError, OrgCreation, OrgId, OrgPolicy, OrgRoster};
 use obsidian_sync::cbor::{decode_canonical, encode};
 use obsidian_sync::org::{
-    MAX_ORG_GROUP_MEMBERS, MAX_ORG_GROUPS, OrgGroup, OrgGroupCreateRequest, OrgGroupId,
-    OrgGroupList,
+    MAX_ORG_GROUP_MEMBERS, MAX_ORG_GROUP_VAULTS, MAX_ORG_GROUPS, OrgGroup, OrgGroupCreateRequest,
+    OrgGroupId, OrgGroupList, OrgGroupVaultList,
 };
 use serde::{Deserialize, Serialize};
 use sqlx::{Any, Executor};
@@ -19,7 +19,7 @@ use sqlx::{Any, Executor};
 use super::error::SyncFailure;
 use super::org_recovery::supersede_stale_policy;
 use super::proof::SyncPrincipal;
-use super::receipt::{cbor, cursor, require_cbor, require_empty, route_id};
+use super::receipt::{cbor, cursor, require_cbor, require_empty, route_id, vault_id};
 use crate::AppState;
 use crate::audit::{self, Event};
 use crate::state::now_secs;
@@ -531,6 +531,109 @@ pub async fn remove_group_member(
                 Some(principal.owner),
                 Some(principal.device),
                 Some(account),
+            )
+            .await?;
+        ledger.commit().await?;
+    }
+    Ok(StatusCode::NO_CONTENT)
+}
+
+pub async fn list_group_vaults(
+    State(state): State<AppState>,
+    Extension(principal): Extension<SyncPrincipal>,
+    Path((id, group)): Path<(String, String)>,
+    RawQuery(query): RawQuery,
+    body: Bytes,
+) -> Result<Response, SyncFailure> {
+    if query.is_some() {
+        return Err(SyncFailure::invalid());
+    }
+    require_empty(&body)?;
+    let org = OrgId(route_id(&id)?);
+    let group = OrgGroupId(route_id(&group)?);
+    let mut tx = begin_read(&state.db).await?;
+    require_group_owner(&mut *tx, &principal, org).await?;
+    if !db::group_exists_in_org(&mut *tx, org, group).await? {
+        return Err(SyncFailure::not_found());
+    }
+    let vaults = db::group_vaults(&mut *tx, org, group).await?;
+    tx.commit().await?;
+    let payload = OrgGroupVaultList { vaults }
+        .to_cbor()
+        .map_err(|_| SyncFailure::internal())?;
+    Ok(cbor(StatusCode::OK, payload))
+}
+
+pub async fn bind_group_vault(
+    State(state): State<AppState>,
+    Extension(principal): Extension<SyncPrincipal>,
+    Path((id, group, vault)): Path<(String, String, String)>,
+    RawQuery(query): RawQuery,
+    body: Bytes,
+) -> Result<StatusCode, SyncFailure> {
+    if query.is_some() {
+        return Err(SyncFailure::invalid());
+    }
+    require_empty(&body)?;
+    let org = OrgId(route_id(&id)?);
+    let group = OrgGroupId(route_id(&group)?);
+    let vault = vault_id(&vault)?;
+    let mut ledger = state.writable_ledger().await?;
+    require_group_owner(&mut *ledger.tx, &principal, org).await?;
+    if !db::group_exists_in_org(&mut *ledger.tx, org, group).await? {
+        return Err(SyncFailure::not_found());
+    }
+    if db::is_group_vault_bound(&mut *ledger.tx, org, group, vault).await? {
+        return Ok(StatusCode::NO_CONTENT);
+    }
+    if !db::owner_vault_exists(&mut *ledger.tx, principal.account, vault).await? {
+        return Err(SyncFailure::not_found());
+    }
+    if db::group_vault_count(&mut *ledger.tx, org, group).await? >= MAX_ORG_GROUP_VAULTS as u64 {
+        return Err(SyncFailure::quota_exceeded());
+    }
+    if db::bind_group_vault(&mut *ledger.tx, org, group, vault, now_secs()).await? {
+        ledger
+            .append_for_org(
+                Event::OrgGroupVaultBound,
+                org,
+                Some(principal.owner),
+                Some(principal.device),
+                None,
+            )
+            .await?;
+        ledger.commit().await?;
+    }
+    Ok(StatusCode::NO_CONTENT)
+}
+
+pub async fn unbind_group_vault(
+    State(state): State<AppState>,
+    Extension(principal): Extension<SyncPrincipal>,
+    Path((id, group, vault)): Path<(String, String, String)>,
+    RawQuery(query): RawQuery,
+    body: Bytes,
+) -> Result<StatusCode, SyncFailure> {
+    if query.is_some() {
+        return Err(SyncFailure::invalid());
+    }
+    require_empty(&body)?;
+    let org = OrgId(route_id(&id)?);
+    let group = OrgGroupId(route_id(&group)?);
+    let vault = vault_id(&vault)?;
+    let mut ledger = state.writable_ledger().await?;
+    require_group_owner(&mut *ledger.tx, &principal, org).await?;
+    if !db::group_exists_in_org(&mut *ledger.tx, org, group).await? {
+        return Err(SyncFailure::not_found());
+    }
+    if db::unbind_group_vault(&mut *ledger.tx, org, group, vault).await? {
+        ledger
+            .append_for_org(
+                Event::OrgGroupVaultUnbound,
+                org,
+                Some(principal.owner),
+                Some(principal.device),
+                None,
             )
             .await?;
         ledger.commit().await?;

@@ -74,6 +74,9 @@ pub(crate) enum Operation {
     DeleteOrgGroup,
     AddOrgGroupMember,
     RemoveOrgGroupMember,
+    BindOrgGroupVault,
+    UnbindOrgGroupVault,
+    ListOrgGroupVaults,
     CreateEmergencyGrant,
     RequestEmergencyAccess,
     DenyEmergencyAccess,
@@ -622,14 +625,16 @@ impl Client {
             | Operation::CreateServiceGrant
             | Operation::RevokeServiceGrant
             | Operation::AppendMembership => HttpMethod::Post,
-            Operation::AccountEmail | Operation::WriteOrgPolicy | Operation::AddOrgGroupMember => {
-                HttpMethod::Put
-            }
+            Operation::AccountEmail
+            | Operation::WriteOrgPolicy
+            | Operation::AddOrgGroupMember
+            | Operation::BindOrgGroupVault => HttpMethod::Put,
             Operation::CancelRecovery
             | Operation::DeleteAttachment
             | Operation::RevokeLink
             | Operation::DeleteOrgGroup
-            | Operation::RemoveOrgGroupMember => HttpMethod::Delete,
+            | Operation::RemoveOrgGroupMember
+            | Operation::UnbindOrgGroupVault => HttpMethod::Delete,
             _ => HttpMethod::Get,
         };
         let proof = signer
