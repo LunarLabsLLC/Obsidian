@@ -35,7 +35,7 @@ write_status() {
   commit=$2
   state=$3
   cat >"$file" <<EOF
-{"sha":"$commit","state":"$state","statuses":[{"context":"shipyard","state":"$state"}]}
+{"sha":"$commit","state":"$state","total_count":1,"statuses":[{"context":"shipyard","state":"$state"}]}
 EOF
 }
 
@@ -47,21 +47,26 @@ mismatch=$tmp/mismatch.json
 garbage=$tmp/garbage.json
 pending=$tmp/pending.json
 other=$tmp/other.json
+truncated=$tmp/truncated.json
+short_ok=$tmp/short-ok.json
 write_status "$ok" "$sha" success
 write_status "$bad" "$sha" failure
-printf '%s\n' '{"sha":"'"$sha"'","state":"pending","statuses":[]}' >"$missing"
+printf '%s\n' '{"sha":"'"$sha"'","state":"pending","total_count":0,"statuses":[]}' >"$missing"
 write_status "$mismatch" bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb success
 printf '%s\n' 'not-json' >"$garbage"
 write_status "$pending" "$sha" pending
-printf '%s\n' '{"sha":"'"$sha"'","state":"success","statuses":[{"context":"ci","state":"success"}]}' >"$other"
+printf '%s\n' '{"sha":"'"$sha"'","state":"success","total_count":1,"statuses":[{"context":"ci","state":"success"}]}' >"$other"
+printf '%s\n' '{"sha":"'"$sha"'","state":"success","total_count":2,"statuses":[{"context":"shipyard","state":"success"}]}' >"$truncated"
+write_status "$short_ok" deadbeef success
 
 base_env() {
   GITHUB_REF=refs/heads/main
+  GITHUB_EVENT_NAME=workflow_dispatch
   GITHUB_SHA=$sha
   GITHUB_REPOSITORY=LunarLabsLLC/Obsidian
   GITHUB_API_URL=https://api.github.com
   GITHUB_TOKEN=test-token
-  export GITHUB_REF GITHUB_SHA GITHUB_REPOSITORY GITHUB_API_URL GITHUB_TOKEN
+  export GITHUB_REF GITHUB_EVENT_NAME GITHUB_SHA GITHUB_REPOSITORY GITHUB_API_URL GITHUB_TOKEN
 }
 
 if [ ! -x "$guard" ] && [ ! -f "$guard" ]; then
@@ -69,9 +74,22 @@ if [ ! -x "$guard" ] && [ ! -f "$guard" ]; then
 fi
 
 base_env
+GITHUB_EVENT_NAME=pull_request
+export GITHUB_EVENT_NAME
+expect_fail "event is not workflow_dispatch" "$guard" --status-file "$ok"
+
+base_env
 GITHUB_REF=refs/heads/feature
 export GITHUB_REF
 expect_fail "ref is not main" "$guard" --status-file "$ok"
+
+base_env
+GITHUB_SHA=deadbeef
+export GITHUB_SHA
+expect_fail "short sha" "$guard" --status-file "$short_ok"
+
+base_env
+expect_fail "truncated statuses" "$guard" --status-file "$truncated"
 
 base_env
 expect_fail "shipyard failure" "$guard" --status-file "$bad"
@@ -111,13 +129,29 @@ export GITHUB_API_URL
 expect_fail "api connection failure" "$guard"
 
 port=$tmp/port
+req_log=$tmp/req.txt
 python3 - <<PY &
+import json
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
-        self.send_response(500)
+        if self.path.startswith("/fail/"):
+            self.send_response(500)
+            self.end_headers()
+            self.wfile.write(b"no")
+            return
+        with open("$req_log", "w", encoding="utf-8") as fh:
+            fh.write(self.path + "\\n" + (self.headers.get("Authorization") or ""))
+        body = json.dumps({
+            "sha": "$sha",
+            "state": "success",
+            "total_count": 1,
+            "statuses": [{"context": "shipyard", "state": "success"}],
+        }).encode("utf-8")
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
         self.end_headers()
-        self.wfile.write(b"no")
+        self.wfile.write(body)
     def log_message(self, fmt, *args):
         return
 server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
@@ -136,9 +170,20 @@ while [ ! -s "$port" ]; do
   sleep 0.05
 done
 base_env
-GITHUB_API_URL=http://127.0.0.1:$(cat "$port")
+GITHUB_API_URL=http://127.0.0.1:$(cat "$port")/fail
 export GITHUB_API_URL
 expect_fail "api http 500" "$guard"
+
+base_env
+GITHUB_API_URL=http://127.0.0.1:$(cat "$port")
+export GITHUB_API_URL
+expect_ok "api http 200 with shipyard success" "$guard"
+if ! grep -Fxq "/repos/LunarLabsLLC/Obsidian/commits/$sha/status?per_page=100" "$req_log"; then
+  fail "unexpected status API path: $(cat "$req_log")"
+fi
+if ! grep -Fxq "Bearer test-token" "$req_log"; then
+  fail "missing bearer authorization header"
+fi
 
 base_env
 expect_ok "main and shipyard success" "$guard" --status-file "$ok"
@@ -191,6 +236,9 @@ if [ "$label_count" != "4" ]; then
 fi
 if ! grep -q 'scripts/release-guard.sh' "$workflow"; then
   fail "workflow does not run the guard script"
+fi
+if ! grep -q 'rm -rf dist replica' "$workflow"; then
+  fail "sign job does not clean stale artifacts"
 fi
 
 printf 'release guard checks passed\n'
