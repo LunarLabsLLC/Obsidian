@@ -80,6 +80,7 @@ pub const MAX_ORG_GROUPS: usize = 256;
 pub const MAX_ORG_GROUP_MEMBERS: usize = 1024;
 pub const MAX_ORG_GROUP_VAULTS: usize = 256;
 const MAX_ORG_GROUP_VAULTS_LIST_LEN: usize = 16 * 1024;
+const MAX_ORG_GROUP_PENDING_LEN: usize = 32 * 1024;
 const MAX_ORG_GROUP_CREATE_LEN: usize = 512;
 const MAX_ORG_GROUP_LEN: usize = 32 * 1024;
 const MAX_ORG_GROUPS_LIST_LEN: usize = 8 * 1024 * 1024;
@@ -482,6 +483,75 @@ pub fn list_group_vaults_request(
     )
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OrgGroupPendingMembers {
+    pub members: Vec<AccountId>,
+}
+
+impl OrgGroupPendingMembers {
+    pub fn to_cbor(&self) -> Result<Vec<u8>, SyncError> {
+        self.validate()?;
+        Ok(encode(&WireOrgGroupPendingMembers {
+            v: WIRE_VERSION,
+            members: self
+                .members
+                .iter()
+                .map(|member| ByteArray::new(member.0))
+                .collect(),
+        }))
+    }
+
+    pub fn from_cbor(bytes: &[u8]) -> Result<Self, SyncError> {
+        let wire: WireOrgGroupPendingMembers = decode_canonical(bytes, MAX_ORG_GROUP_PENDING_LEN)?;
+        if wire.v != WIRE_VERSION {
+            return Err(SyncError::UnsupportedVersion);
+        }
+        let pending = Self {
+            members: wire
+                .members
+                .into_iter()
+                .map(|member| AccountId(member.into_array()))
+                .collect(),
+        };
+        pending.validate()?;
+        Ok(pending)
+    }
+
+    fn validate(&self) -> Result<(), SyncError> {
+        if self.members.len() > MAX_ORG_GROUP_MEMBERS {
+            return Err(SyncError::TooLarge);
+        }
+        if !self.members.windows(2).all(|pair| pair[0].0 < pair[1].0) {
+            return Err(SyncError::InvalidField);
+        }
+        Ok(())
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WireOrgGroupPendingMembers {
+    v: u64,
+    members: Vec<ByteArray<16>>,
+}
+
+pub fn group_vault_pending_request(
+    client: &Client,
+    store: &VaultStore,
+    org: OrgId,
+    group: OrgGroupId,
+    vault: VaultId,
+    stamp: RequestStamp,
+) -> Result<ClientRequest, SyncError> {
+    client.request(
+        Some(&store.sync_signer()?),
+        Operation::ListOrgGroupVaultPending,
+        &format!("{}/pending", group_vault_path(org, group, vault)),
+        stamp,
+        Vec::new(),
+    )
+}
+
 fn group_vault_path(org: OrgId, group: OrgGroupId, vault: VaultId) -> String {
     format!(
         "/orgs/{}/groups/{}/vaults/{}",
@@ -792,6 +862,34 @@ mod tests {
                     let mut id = [0u8; 16];
                     id[..4].copy_from_slice(&n.to_be_bytes());
                     VaultId(id)
+                })
+                .collect(),
+        };
+        assert!(matches!(oversized.to_cbor(), Err(SyncError::TooLarge)));
+    }
+
+    #[test]
+    fn pending_member_lists_round_trip_canonically_and_reject_unordered_or_oversized_lists() {
+        let pending = OrgGroupPendingMembers {
+            members: vec![AccountId([1; 16]), AccountId([2; 16])],
+        };
+        let bytes = pending.to_cbor().unwrap();
+        assert_eq!(OrgGroupPendingMembers::from_cbor(&bytes).unwrap(), pending);
+        for members in [
+            vec![AccountId([2; 16]), AccountId([1; 16])],
+            vec![AccountId([1; 16]), AccountId([1; 16])],
+        ] {
+            assert!(matches!(
+                OrgGroupPendingMembers { members }.to_cbor(),
+                Err(SyncError::InvalidField)
+            ));
+        }
+        let oversized = OrgGroupPendingMembers {
+            members: (0..=MAX_ORG_GROUP_MEMBERS as u32)
+                .map(|n| {
+                    let mut id = [0u8; 16];
+                    id[..4].copy_from_slice(&n.to_be_bytes());
+                    AccountId(id)
                 })
                 .collect(),
         };
