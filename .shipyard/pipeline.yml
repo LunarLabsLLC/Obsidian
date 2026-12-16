@@ -22,13 +22,40 @@ jobs:
       labels:
         - linux
     env:
+      OBSIDIAN_CI_AREA: always
+      OBSIDIAN_CI_IMAGE: NODE_IMAGE
+      OBSIDIAN_CI_SCRIPT: .shipyard/jobs/commits.sh
       CONTAINER_TIMEOUT: "10m"
     steps:
       - uses: shipyard/checkout@v1
         with:
           fetch-depth: 0
       - name: commitlint
-        run: .shipyard/bin/container.sh always NODE_IMAGE .shipyard/jobs/commits.sh
+        run: &trusted-ci |
+          set -euo pipefail
+          entry=scripts/shipyard/trusted_entry.sh
+          set -- "${OBSIDIAN_CI_AREA:?}" "${OBSIDIAN_CI_IMAGE:?}" "${OBSIDIAN_CI_SCRIPT:?}"
+          if [ "${SHIPYARD_EVENT:-}" = pull_request ]; then
+            base="${SHIPYARD_PR_BASE_SHA:?}"
+            git cat-file -e "${base}^{commit}" 2>/dev/null || git fetch -q origin "$base"
+            git cat-file -e "$base:$entry"
+            dir=$(mktemp -d)
+            trap 'rm -rf "$dir"' EXIT
+            git archive "$base" "$entry" | tar -x -C "$dir"
+            actual=$(git hash-object --no-filters "$dir/$entry")
+            expected=$(git rev-parse "$base:$entry")
+            if [ "$actual" != "$expected" ]; then
+              echo "refusing $entry from $base: blob $expected extracted as $actual" >&2
+              exit 1
+            fi
+            chmod +x "$dir/$entry"
+            set +e
+            "$dir/$entry" "$@"
+            status=$?
+            set -e
+            exit "$status"
+          fi
+          exec "$entry" "$@"
 
   secrets:
     timeout_minutes: 15
@@ -37,13 +64,16 @@ jobs:
       labels:
         - linux
     env:
+      OBSIDIAN_CI_AREA: always
+      OBSIDIAN_CI_IMAGE: RUST_IMAGE
+      OBSIDIAN_CI_SCRIPT: .shipyard/jobs/secrets.sh
       CONTAINER_TIMEOUT: "10m"
     steps:
       - uses: shipyard/checkout@v1
         with:
           fetch-depth: 0
       - name: gitleaks
-        run: .shipyard/bin/container.sh always RUST_IMAGE .shipyard/jobs/secrets.sh
+        run: *trusted-ci
 
   rust:
     timeout_minutes: 65
@@ -52,6 +82,9 @@ jobs:
       labels:
         - linux
     env:
+      OBSIDIAN_CI_AREA: rust
+      OBSIDIAN_CI_IMAGE: RUST_IMAGE
+      OBSIDIAN_CI_SCRIPT: .shipyard/jobs/rust.sh
       CONTAINER_CACHES: "registry:/usr/local/cargo/registry target:/w/target"
       CONTAINER_DOCKER: "1"
       CONTAINER_POSTGRES: "1"
@@ -62,7 +95,7 @@ jobs:
         with:
           fetch-depth: 0
       - name: rust workspace, postgres, s3 servers, vectors and kotlin binding
-        run: .shipyard/bin/container.sh rust RUST_IMAGE .shipyard/jobs/rust.sh
+        run: *trusted-ci
 
   wasm:
     timeout_minutes: 35
@@ -71,6 +104,9 @@ jobs:
       labels:
         - linux
     env:
+      OBSIDIAN_CI_AREA: wasm
+      OBSIDIAN_CI_IMAGE: RUST_IMAGE
+      OBSIDIAN_CI_SCRIPT: .shipyard/jobs/wasm.sh
       CONTAINER_CACHES: "registry:/usr/local/cargo/registry target:/w/target"
       CONTAINER_TIMEOUT: "30m"
       CONTAINER_WEIGHT: "256"
@@ -79,7 +115,7 @@ jobs:
         with:
           fetch-depth: 0
       - name: wasm32 clippy, node test and module builds
-        run: .shipyard/bin/container.sh wasm RUST_IMAGE .shipyard/jobs/wasm.sh
+        run: *trusted-ci
 
   extension:
     timeout_minutes: 90
@@ -88,6 +124,9 @@ jobs:
       labels:
         - linux
     env:
+      OBSIDIAN_CI_AREA: extension
+      OBSIDIAN_CI_IMAGE: RUST_IMAGE
+      OBSIDIAN_CI_SCRIPT: .shipyard/jobs/extension.sh
       CONTAINER_CACHES: "registry:/usr/local/cargo/registry target:/w/target"
       CONTAINER_SLOT: "browsers:1"
       CONTAINER_TIMEOUT: "45m"
@@ -96,7 +135,7 @@ jobs:
         with:
           fetch-depth: 0
       - name: extension build and chromium and firefox tests
-        run: .shipyard/bin/container.sh extension RUST_IMAGE .shipyard/jobs/extension.sh
+        run: *trusted-ci
 
   image:
     timeout_minutes: 35
@@ -105,6 +144,9 @@ jobs:
       labels:
         - linux
     env:
+      OBSIDIAN_CI_AREA: image
+      OBSIDIAN_CI_IMAGE: RUST_IMAGE
+      OBSIDIAN_CI_SCRIPT: .shipyard/jobs/image.sh
       CONTAINER_CACHES: "trivy:/root/.cache/trivy"
       CONTAINER_DOCKER: "1"
       CONTAINER_OUTPUTS: "image-sbom.cdx.json image-sbom.spdx.json"
@@ -115,7 +157,7 @@ jobs:
         with:
           fetch-depth: 0
       - name: server image, read-only health check and trivy image scan
-        run: .shipyard/bin/container.sh image RUST_IMAGE .shipyard/jobs/image.sh
+        run: *trusted-ci
       - uses: shipyard/upload-artifact@v1
         with:
           name: image-sbom-cyclonedx
@@ -132,6 +174,9 @@ jobs:
       labels:
         - linux
     env:
+      OBSIDIAN_CI_AREA: desktop
+      OBSIDIAN_CI_IMAGE: RUST_IMAGE
+      OBSIDIAN_CI_SCRIPT: .shipyard/jobs/desktop.sh
       CONTAINER_CACHES: "registry:/usr/local/cargo/registry target:/w/desktop/src-tauri/target"
       CONTAINER_TIMEOUT: "45m"
     steps:
@@ -139,7 +184,7 @@ jobs:
         with:
           fetch-depth: 0
       - name: desktop frontend, playwright e2e and tauri command layer
-        run: .shipyard/bin/container.sh desktop RUST_IMAGE .shipyard/jobs/desktop.sh
+        run: *trusted-ci
 
   android:
     timeout_minutes: 60
@@ -148,6 +193,9 @@ jobs:
       labels:
         - linux
     env:
+      OBSIDIAN_CI_AREA: android
+      OBSIDIAN_CI_IMAGE: RUST_IMAGE
+      OBSIDIAN_CI_SCRIPT: .shipyard/jobs/android.sh
       CONTAINER_CACHES: "registry:/usr/local/cargo/registry target:/w/target gradle:/root/.gradle"
       CONTAINER_TIMEOUT: "55m"
       CONTAINER_WEIGHT: "256"
@@ -156,7 +204,7 @@ jobs:
         with:
           fetch-depth: 0
       - name: android app and test apks and jvm unit tests
-        run: .shipyard/bin/container.sh android RUST_IMAGE .shipyard/jobs/android.sh
+        run: *trusted-ci
 
   scan:
     timeout_minutes: 20
@@ -165,6 +213,9 @@ jobs:
       labels:
         - linux
     env:
+      OBSIDIAN_CI_AREA: always
+      OBSIDIAN_CI_IMAGE: RUST_IMAGE
+      OBSIDIAN_CI_SCRIPT: .shipyard/jobs/scan.sh
       CONTAINER_CACHES: "trivy:/root/.cache/trivy"
       CONTAINER_OUTPUTS: "sbom.cdx.json sbom.spdx.json"
       CONTAINER_TIMEOUT: "15m"
@@ -174,7 +225,7 @@ jobs:
         with:
           fetch-depth: 0
       - name: trivy and sbom
-        run: .shipyard/bin/container.sh always RUST_IMAGE .shipyard/jobs/scan.sh
+        run: *trusted-ci
       - uses: shipyard/upload-artifact@v1
         with:
           name: sbom-cyclonedx
@@ -196,13 +247,16 @@ jobs:
       labels:
         - linux
     env:
+      OBSIDIAN_CI_AREA: always
+      OBSIDIAN_CI_IMAGE: RUST_IMAGE
+      OBSIDIAN_CI_SCRIPT: .shipyard/jobs/advisories.sh
       CONTAINER_CACHES: "registry:/usr/local/cargo/registry"
       CONTAINER_TIMEOUT: "20m"
       CONTAINER_WEIGHT: "256"
     steps:
       - uses: shipyard/checkout@v1
       - name: cargo deny advisories and bun audit against today's databases
-        run: .shipyard/bin/container.sh always RUST_IMAGE .shipyard/jobs/advisories.sh
+        run: *trusted-ci
 
   fuzz:
     events:
@@ -216,6 +270,9 @@ jobs:
       labels:
         - linux
     env:
+      OBSIDIAN_CI_AREA: always
+      OBSIDIAN_CI_IMAGE: RUST_IMAGE
+      OBSIDIAN_CI_SCRIPT: .shipyard/jobs/fuzz.sh
       CONTAINER_CACHES: "registry:/usr/local/cargo/registry corpus:/w/core/fuzz/corpus"
       CONTAINER_ENV: "FUZZ_SECONDS FUZZ_LONG_SECONDS"
       CONTAINER_OUTPUTS: "core/fuzz/artifacts"
@@ -226,7 +283,7 @@ jobs:
     steps:
       - uses: shipyard/checkout@v1
       - name: fuzz every target, 300 s each on saturdays and 60 s otherwise
-        run: .shipyard/bin/container.sh always RUST_IMAGE .shipyard/jobs/fuzz.sh
+        run: *trusted-ci
       - uses: shipyard/upload-artifact@v1
         with:
           name: fuzz-artifacts
