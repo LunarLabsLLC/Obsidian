@@ -22,3 +22,35 @@ enum PrivacyCoverRule {
     }
     #endif
 }
+
+enum PrivacyCoverEffect: Equatable {
+    case stay
+    case lock
+    case offerBiometrics
+}
+
+struct PrivacyCoverState {
+    #if os(iOS)
+    private var leftForeground = false
+    #endif
+
+    func covers(phase: AppModel.Phase, enteringKey: Bool = false, scene: ScenePhase) -> Bool {
+        PrivacyCoverRule.covers(phase: phase, enteringKey: enteringKey, scene: scene)
+    }
+
+    @MainActor
+    mutating func apply(_ scene: ScenePhase, to model: AppModel) -> PrivacyCoverEffect {
+        #if os(iOS)
+        if scene == .background {
+            leftForeground = true
+            model.sceneLeftForeground()
+            return .lock
+        }
+        if scene == .active, leftForeground {
+            leftForeground = false
+            return .offerBiometrics
+        }
+        #endif
+        return .stay
+    }
+}

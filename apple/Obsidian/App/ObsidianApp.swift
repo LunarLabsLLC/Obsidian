@@ -87,7 +87,7 @@ struct RootView: View {
     @EnvironmentObject private var model: AppModel
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.scenePhase) private var scenePhase
-    @State private var leftForeground = false
+    @State private var cover = PrivacyCoverState()
 
     var body: some View {
         let palette = Palette.of(colorScheme)
@@ -111,23 +111,19 @@ struct RootView: View {
         }
         .modifier(ToastLayer(active: model.phase != .open))
         .overlay {
-            if PrivacyCoverRule.covers(phase: model.phase, enteringKey: model.enteringKey, scene: scenePhase) {
+            if cover.covers(phase: model.phase, enteringKey: model.enteringKey, scene: scenePhase) {
                 PrivacyCover()
             }
         }
         .environment(\.palette, palette)
         .tint(palette.textPrimary)
         .onChange(of: scenePhase) { _, phase in
-            #if os(iOS)
-            if phase == .background {
-                model.sceneLeftForeground()
-                leftForeground = true
-            }
-            if phase == .active, leftForeground {
-                leftForeground = false
+            var next = cover
+            let effect = next.apply(phase, to: model)
+            cover = next
+            if effect == .offerBiometrics {
                 Task { await model.cameBackToForeground() }
             }
-            #endif
         }
         .task {
             await model.offerBiometrics()
