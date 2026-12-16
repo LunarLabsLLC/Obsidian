@@ -3,6 +3,7 @@ use axum::body::Bytes;
 use axum::extract::{Path, RawQuery, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::Response;
+use obsidian_account::AccountId;
 use obsidian_crypto::sha256;
 use obsidian_keys::{EmergencyGrant, EmergencyGrantId, MIN_WAITING_PERIOD_SECS};
 
@@ -12,13 +13,43 @@ use super::receipt::{cbor, require_cbor, require_empty, route_id};
 use super::recovery::hold_clock_ms;
 use crate::AppState;
 use crate::audit::Event;
+use crate::mail::EmergencyNotice;
 use crate::state::now_secs;
+use crate::store::accounts;
 use crate::store::emergency as db;
 
 pub const MAX_ACTIVE_EMERGENCY_GRANTS: u64 = 16;
 
 fn clock_secs() -> u64 {
     hold_clock_ms() / 1000
+}
+
+fn spawn_notice(state: &AppState, owner: AccountId, notice: EmergencyNotice) {
+    if state.mailer.is_none() {
+        return;
+    }
+    tokio::spawn(notify_owner(state.clone(), owner, notice));
+}
+
+async fn notify_owner(state: AppState, owner: AccountId, notice: EmergencyNotice) {
+    let Some(mailer) = &state.mailer else {
+        return;
+    };
+    let address = match accounts::email(&state.db, owner).await {
+        Ok(Some(address)) => address,
+        Ok(None) => return,
+        Err(_) => {
+            tracing::warn!("emergency access notice not sent");
+            return;
+        }
+    };
+    if mailer
+        .send_emergency_notice(&address, &state.public_url, notice)
+        .await
+        .is_err()
+    {
+        tracing::warn!("emergency access notice not sent");
+    }
 }
 
 pub(super) async fn require_native(
@@ -104,7 +135,8 @@ pub async fn request(
     if grant.requested_at.is_some() {
         return Ok(StatusCode::NO_CONTENT);
     }
-    if !db::mark_requested(&mut *ledger.tx, grant_id, principal.owner, clock_secs()).await? {
+    let requested_at = clock_secs();
+    if !db::mark_requested(&mut *ledger.tx, grant_id, principal.owner, requested_at).await? {
         return Err(SyncFailure::conflict());
     }
     ledger
@@ -115,6 +147,15 @@ pub async fn request(
         )
         .await?;
     ledger.commit().await?;
+    spawn_notice(
+        &state,
+        grant.owner_account,
+        EmergencyNotice::Requested {
+            grant_id,
+            waiting_period_secs: grant.waiting_period_secs,
+            release_at: requested_at.saturating_add(grant.waiting_period_secs),
+        },
+    );
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -157,6 +198,11 @@ pub async fn deny(
         )
         .await?;
     ledger.commit().await?;
+    spawn_notice(
+        &state,
+        grant.owner_account,
+        EmergencyNotice::Denied { grant_id },
+    );
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -194,6 +240,11 @@ pub async fn revoke(
         )
         .await?;
     ledger.commit().await?;
+    spawn_notice(
+        &state,
+        grant.owner_account,
+        EmergencyNotice::Revoked { grant_id },
+    );
     Ok(StatusCode::NO_CONTENT)
 }
 
