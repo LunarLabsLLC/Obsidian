@@ -41,6 +41,7 @@ body {
 .sc__note,
 .sc__hold,
 .ssh-request,
+.settings-security kbd,
 .setup-qr__account {
   overflow-wrap: anywhere;
 }

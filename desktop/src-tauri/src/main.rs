@@ -78,6 +78,16 @@ fn main() {
             commands::ssh_agent_approve,
             #[cfg(unix)]
             commands::ssh_agent_deny,
+            #[cfg(target_os = "linux")]
+            platform::global_shortcuts::ipc::linux_global_shortcut_status,
+            #[cfg(target_os = "linux")]
+            platform::global_shortcuts::ipc::linux_global_shortcut_admit_settings,
+            #[cfg(target_os = "linux")]
+            platform::global_shortcuts::ipc::linux_global_shortcut_release_settings,
+            #[cfg(target_os = "linux")]
+            platform::global_shortcuts::ipc::linux_global_shortcut_setup_open_obsidian,
+            #[cfg(target_os = "linux")]
+            platform::global_shortcuts::ipc::linux_global_shortcut_resume_session,
         ])
         .setup(|app| {
             let dir = app.path().app_local_data_dir()?;
@@ -90,6 +100,7 @@ fn main() {
             app.manage(vault::Session::new(dir, keeping));
             let handle = app.handle().clone();
             platform::tray::install(&handle, commands::lock_now);
+            platform::global_shortcuts::GlobalShortcuts::start(&handle);
             platform::lock_watch::start(&handle, commands::lock_now);
             std::thread::spawn(move || {
                 loop {
@@ -105,6 +116,7 @@ fn main() {
         .expect("obsidian desktop")
         .run(|app, event| {
             if let tauri::RunEvent::Exit = event {
+                platform::global_shortcuts::GlobalShortcuts::shutdown(app);
                 app.state::<vault::Session>().lock();
             }
         });

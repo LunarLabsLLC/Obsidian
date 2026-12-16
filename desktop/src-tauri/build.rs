@@ -52,6 +52,11 @@ const COMMANDS: &[&str] = &[
     "set_ssh_agent",
     "ssh_agent_approve",
     "ssh_agent_deny",
+    "linux_global_shortcut_status",
+    "linux_global_shortcut_admit_settings",
+    "linux_global_shortcut_release_settings",
+    "linux_global_shortcut_setup_open_obsidian",
+    "linux_global_shortcut_resume_session",
 ];
 
 fn main() {
