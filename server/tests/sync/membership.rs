@@ -413,6 +413,62 @@ fn an_anchored_append_names_the_current_registry_head() {
 }
 
 #[test]
+fn an_anchored_append_rejects_a_real_earlier_head() {
+    both(|h| {
+        let mut session = h.session();
+        let mut alice = Member::new(h, &mut session);
+        let bob = Member::new(h, &mut session);
+        let vault = VaultId([0x69; 16]);
+        let (ancestor_seq, ancestor_hash) = alice.dev.store.sync_state().unwrap().registry_head();
+        let ancestor = IssuerHead {
+            seq: ancestor_seq,
+            hash: ancestor_hash,
+        };
+        let (mut log, genesis) =
+            MembershipLog::genesis_at(vault, 1, alice.signer(), ancestor).unwrap();
+        assert_eq!(append(&mut session, &alice, vault, &[&genesis]).status, 201);
+
+        rotate_keys(&mut session, &mut alice.dev);
+        alice.keys = alice.dev.store.identity_keys().unwrap();
+        alice.id = Pin::trust_on_first_use(&DirectoryEntry::first(alice.account, &alice.keys))
+            .unwrap()
+            .1;
+        let state = alice.dev.store.sync_state().unwrap();
+        let (current_seq, current_hash) = state.registry_head();
+        assert!(current_seq > ancestor.seq);
+        let named = (ancestor.seq..current_seq)
+            .rev()
+            .find_map(|seq| {
+                state
+                    .registry_entry_hash(seq)
+                    .map(|hash| IssuerHead { seq, hash })
+            })
+            .unwrap();
+        assert_ne!((named.seq, named.hash), (current_seq, current_hash));
+
+        let earlier = MembershipEntry::forge_at(
+            vault,
+            (log.head().seq + 1, log.head().hash),
+            add(&bob, Role::View),
+            alice.signer(),
+            named,
+        )
+        .unwrap();
+        let rejected = append(&mut session, &alice, vault, &[&earlier]);
+        assert_eq!(rejected.status, 409);
+        assert_eq!(refusal(&rejected), (409, "conflict".to_owned()));
+        let current = IssuerHead {
+            seq: current_seq,
+            hash: current_hash,
+        };
+        let fresh = log
+            .issue_at(add(&bob, Role::View), alice.signer(), current)
+            .unwrap();
+        assert_eq!(append(&mut session, &alice, vault, &[&fresh]).status, 201);
+    });
+}
+
+#[test]
 fn the_audit_log_holds_no_entries_and_maintenance_holds_writes() {
     both(|h| {
         let mut session = h.session();

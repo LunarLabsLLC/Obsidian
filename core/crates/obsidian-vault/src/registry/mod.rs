@@ -2875,6 +2875,146 @@ mod tests {
         );
     }
 
+    struct PublishedRotation {
+        registry: Registry,
+        prefix: Registry,
+        genesis_head: (u64, Hash),
+        epoch_head: (u64, Hash),
+        old_keys: IdentityKeys,
+        new_keys: IdentityKeys,
+        old_id: VerifiedIdentity,
+        new_id: VerifiedIdentity,
+        old_uek: SealingPublicKey,
+        old_ask: VerifyingKey,
+        new_uek: SealingPublicKey,
+        new_ask: VerifyingKey,
+    }
+
+    impl PublishedRotation {
+        fn build() -> Self {
+            let device = keys();
+            let (old_keys, old_uek, old_ask) = published(0x61);
+            let (new_keys, new_uek, new_ask) = published(0x71);
+            let (mut registry, genesis_bytes) = Registry::genesis(
+                ACCOUNT,
+                EntryKind::Genesis {
+                    device: FIRST,
+                    key: device.first.verifying_key(),
+                    encryption: Some(dek(0x41)),
+                    personal: PERSONAL,
+                    server: LOCAL_SERVER.to_owned(),
+                    recovery: None,
+                    account_keys: Some(Box::new((old_uek.clone(), old_ask))),
+                },
+                &[&device.first],
+            )
+            .unwrap();
+            let genesis_head = registry.head();
+            registry
+                .append(
+                    EntryKind::Epoch {
+                        user_key: [0x66; KEY_LEN],
+                        uek: new_uek.clone(),
+                        ask: new_ask,
+                        keyring: next_keyring(),
+                        sealed: BTreeMap::new(),
+                        recovery_blob: None,
+                    },
+                    Signer::Device(FIRST),
+                    &[&device.first],
+                )
+                .unwrap();
+            let epoch_head = registry.head();
+            let prefix = Registry::from_entries(std::iter::once(genesis_bytes.as_slice())).unwrap();
+            Self {
+                registry,
+                prefix,
+                genesis_head,
+                epoch_head,
+                old_id: verified_identity(&old_keys),
+                new_id: verified_identity(&new_keys),
+                old_keys,
+                new_keys,
+                old_uek,
+                old_ask,
+                new_uek,
+                new_ask,
+            }
+        }
+
+        fn key_at<'a>(
+            &'a self,
+            registry: &'a Registry,
+        ) -> impl Fn(OwnerId, IssuerHead) -> Option<VerifiedIdentity> + 'a {
+            let owner = OwnerId(ACCOUNT.0);
+            move |account, head| {
+                if account != owner {
+                    return None;
+                }
+                let (uek, ask) = registry
+                    .account_key_at((head.seq, head.hash))
+                    .ok()
+                    .flatten()?;
+                if uek == self.old_uek && ask == self.old_ask {
+                    Some(self.old_id.clone())
+                } else if uek == self.new_uek && ask == self.new_ask {
+                    Some(self.new_id.clone())
+                } else {
+                    None
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_truncated_prefix_refuses_a_known_sequence_with_a_different_hash() {
+        let published = PublishedRotation::build();
+        let named = IssuerHead {
+            seq: published.genesis_head.0,
+            hash: published.epoch_head.1,
+        };
+        let (_, entry) =
+            MembershipLog::genesis_at(PERSONAL, 1, (&published.old_keys, &published.old_id), named)
+                .unwrap();
+        assert_eq!(
+            MembershipLog::verify_with_heads(
+                std::slice::from_ref(&entry),
+                None,
+                published.key_at(&published.prefix),
+            )
+            .err(),
+            Some(KeyError::WrongSender)
+        );
+        assert_eq!(
+            published
+                .prefix
+                .account_key_at((named.seq, named.hash))
+                .err(),
+            Some(VaultError::Tampered)
+        );
+    }
+
+    #[test]
+    fn a_later_sequence_with_the_wrong_hash_is_refused() {
+        let published = PublishedRotation::build();
+        let named = IssuerHead {
+            seq: published.epoch_head.0,
+            hash: published.genesis_head.1,
+        };
+        let (_, entry) =
+            MembershipLog::genesis_at(PERSONAL, 1, (&published.new_keys, &published.new_id), named)
+                .unwrap();
+        assert_eq!(
+            MembershipLog::verify_with_heads(
+                std::slice::from_ref(&entry),
+                None,
+                published.key_at(&published.registry),
+            )
+            .err(),
+            Some(KeyError::WrongSender)
+        );
+    }
+
     #[test]
     fn a_decoded_genesis_keeps_the_server_it_names() {
         let keys = keys();

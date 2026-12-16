@@ -1472,16 +1472,10 @@ fn an_anchored_log_resolves_the_issuer_key_at_its_registry_head() {
     assert_eq!(history["refused"].as_array().unwrap().len(), 5);
     for case in history["refused"].as_array().unwrap() {
         let prefix = case["prefix"].as_u64().unwrap() as usize;
-        let mut prefix_log =
-            MembershipLog::verify_with_heads(&chain[..prefix], None, history_key).unwrap();
         let entry = membership_entry(&case["entry"]);
-        let result = match entry
-            .issuer_head()
-            .and_then(|head| history_key(entry.issuer(), head))
-        {
-            Some(issuer) => prefix_log.accept(&entry, &issuer).err(),
-            None => Some(KeyError::WrongSender),
-        };
+        let mut offered = chain[..prefix].to_vec();
+        offered.push(entry);
+        let result = MembershipLog::verify_with_heads(&offered, None, history_key).err();
         assert_eq!(
             result,
             Some(membership_error(case["error"].as_str().unwrap())),

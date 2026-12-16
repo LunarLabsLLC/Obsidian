@@ -466,9 +466,13 @@ impl MembershipLog {
         let Some(head) = entry.issuer_head else {
             return Ok(());
         };
-        if let Some(previous) = self.issuer_heads.get(&entry.issuer)
-            && (head.seq < previous.seq || (head.seq == previous.seq && head.hash != previous.hash))
-        {
+        let Some(previous) = self.issuer_heads.get(&entry.issuer) else {
+            return Ok(());
+        };
+        let earlier = head.seq < previous.seq;
+        let forked = head.seq == previous.seq && head.hash != previous.hash;
+        let stalled = head.seq > previous.seq && head.hash == previous.hash;
+        if earlier || forked || stalled {
             return Err(KeyError::IssuerHeadOutOfOrder);
         }
         Ok(())
@@ -860,14 +864,9 @@ mod tests {
             .unwrap()
         };
         let decide = |entry: &MembershipEntry| {
-            let mut prefix = MembershipLog::verify_with_heads(&entries, None, key_at).unwrap();
-            match entry
-                .issuer_head()
-                .and_then(|head| key_at(entry.issuer(), head))
-            {
-                Some(issuer) => prefix.accept(entry, &issuer).err(),
-                None => Some(KeyError::WrongSender),
-            }
+            let mut offered = entries.to_vec();
+            offered.push(entry.clone());
+            MembershipLog::verify_with_heads(&offered, None, key_at).err()
         };
         assert_eq!(
             decide(&offer((&fixture.people[0].keys, &alice_id), rotated_head)),
@@ -885,9 +884,10 @@ mod tests {
             decide(&offer((&next_keys, &next_identity), unknown)),
             Some(KeyError::WrongSender)
         );
-        let mut prefix = MembershipLog::verify_with_heads(&entries, None, key_at).unwrap();
+        let mut replayed = entries.to_vec();
+        replayed.push(add_bob.clone());
         assert_eq!(
-            prefix.accept(&add_bob, &alice_id).err(),
+            MembershipLog::verify_with_heads(&replayed, None, key_at).err(),
             Some(KeyError::StaleMembership)
         );
         let mut value: ciborium::Value =
@@ -902,6 +902,265 @@ mod tests {
             MembershipEntry::from_cbor(&encoded).err(),
             Some(KeyError::Malformed)
         );
+    }
+
+    fn rotate_alice(fixture: &Fixture) -> (IdentityKeys, VerifiedIdentity) {
+        let account = fixture.people[0].account();
+        let next_keys = IdentityKeys::generate().unwrap();
+        let first = DirectoryEntry::first(account, &fixture.people[0].keys);
+        let rotated = first.rotate(&fixture.people[0].keys, &next_keys).unwrap();
+        let (pin, _, _) = Pin::trust_on_first_use(&first).unwrap();
+        let (_, next_identity, _) = pin.check(std::slice::from_ref(&rotated)).unwrap();
+        (next_keys, next_identity)
+    }
+
+    fn refuse_anchored(
+        prefix: &[MembershipEntry],
+        entry: &MembershipEntry,
+        key_at: impl Fn(AccountId, IssuerHead) -> Option<VerifiedIdentity>,
+    ) -> Option<KeyError> {
+        let mut offered = prefix.to_vec();
+        offered.push(entry.clone());
+        MembershipLog::verify_with_heads(&offered, None, key_at).err()
+    }
+
+    #[test]
+    fn a_replaced_key_is_refused_for_the_head_it_names() {
+        let fixture = Fixture::new();
+        let alice = fixture.people[0].signer();
+        let alice_id = fixture.people[0].identity.clone();
+        let account = alice_id.account();
+        let first = IssuerHead {
+            seq: 4,
+            hash: [0x11; KEY_LEN],
+        };
+        let rotated_head = IssuerHead {
+            seq: 7,
+            hash: [0x22; KEY_LEN],
+        };
+        let (_next_keys, next_id) = rotate_alice(&fixture);
+        let (mut log, genesis) = MembershipLog::genesis_at(VAULT, 1, alice, first).unwrap();
+        let offered = log
+            .issue_at(
+                MembershipChange::Add {
+                    member: fixture.people[3].account(),
+                    role: Role::View,
+                },
+                alice,
+                rotated_head,
+            )
+            .unwrap();
+        let key_at = |account_id: AccountId, head: IssuerHead| {
+            if account_id != account {
+                return None;
+            }
+            if head == first {
+                Some(alice_id.clone())
+            } else if head == rotated_head {
+                Some(next_id.clone())
+            } else {
+                None
+            }
+        };
+        assert_eq!(
+            refuse_anchored(std::slice::from_ref(&genesis), &offered, key_at),
+            Some(KeyError::WrongSender)
+        );
+    }
+
+    #[test]
+    fn an_unknown_registry_head_is_refused_by_verify_with_heads() {
+        let fixture = Fixture::new();
+        let alice = fixture.people[0].signer();
+        let alice_id = fixture.people[0].identity.clone();
+        let account = alice_id.account();
+        let first = IssuerHead {
+            seq: 4,
+            hash: [0x11; KEY_LEN],
+        };
+        let unknown = IssuerHead {
+            seq: 9,
+            hash: [0x44; KEY_LEN],
+        };
+        let (mut log, genesis) = MembershipLog::genesis_at(VAULT, 1, alice, first).unwrap();
+        let offered = log
+            .issue_at(
+                MembershipChange::Add {
+                    member: fixture.people[1].account(),
+                    role: Role::View,
+                },
+                alice,
+                unknown,
+            )
+            .unwrap();
+        let key_at = |account_id: AccountId, head: IssuerHead| {
+            (account_id == account && head == first).then(|| alice_id.clone())
+        };
+        assert_eq!(
+            refuse_anchored(std::slice::from_ref(&genesis), &offered, key_at),
+            Some(KeyError::WrongSender)
+        );
+    }
+
+    #[test]
+    fn a_same_sequence_with_a_different_hash_is_refused() {
+        let fixture = Fixture::new();
+        let alice_id = fixture.people[0].identity.clone();
+        let account = alice_id.account();
+        let (prefix, next_keys, next_id, first, rotated) = chain_through_rotation(&fixture);
+        let forked = IssuerHead {
+            seq: rotated.seq,
+            hash: [0x33; KEY_LEN],
+        };
+        let tip = prefix.last().unwrap();
+        let offered = MembershipEntry::sign_at(
+            VAULT,
+            (tip.seq() + 1, tip.hash()),
+            MembershipChange::Add {
+                member: fixture.people[3].account(),
+                role: Role::View,
+            },
+            (&next_keys, &next_id),
+            forked,
+        )
+        .unwrap();
+        let key_at = |account_id: AccountId, head: IssuerHead| {
+            if account_id != account {
+                return None;
+            }
+            if head == first {
+                Some(alice_id.clone())
+            } else if head == rotated || head == forked {
+                Some(next_id.clone())
+            } else {
+                None
+            }
+        };
+        assert_eq!(
+            refuse_anchored(&prefix, &offered, key_at),
+            Some(KeyError::IssuerHeadOutOfOrder)
+        );
+    }
+
+    #[test]
+    fn an_earlier_registry_sequence_is_refused() {
+        let fixture = Fixture::new();
+        let alice = fixture.people[0].signer();
+        let alice_id = fixture.people[0].identity.clone();
+        let account = alice_id.account();
+        let (prefix, _next_keys, next_id, first, rotated) = chain_through_rotation(&fixture);
+        let tip = prefix.last().unwrap();
+        let offered = MembershipEntry::sign_at(
+            VAULT,
+            (tip.seq() + 1, tip.hash()),
+            MembershipChange::Add {
+                member: fixture.people[3].account(),
+                role: Role::View,
+            },
+            alice,
+            first,
+        )
+        .unwrap();
+        let key_at = |account_id: AccountId, head: IssuerHead| {
+            if account_id != account {
+                return None;
+            }
+            if head == first {
+                Some(alice_id.clone())
+            } else if head == rotated {
+                Some(next_id.clone())
+            } else {
+                None
+            }
+        };
+        assert_eq!(
+            refuse_anchored(&prefix, &offered, key_at),
+            Some(KeyError::IssuerHeadOutOfOrder)
+        );
+    }
+
+    #[test]
+    fn a_later_sequence_cannot_reuse_the_previous_head() {
+        let fixture = Fixture::new();
+        let alice = fixture.people[0].signer();
+        let alice_id = fixture.people[0].identity.clone();
+        let account = alice_id.account();
+        let first = IssuerHead {
+            seq: 4,
+            hash: [0x11; KEY_LEN],
+        };
+        let stalled = IssuerHead {
+            seq: first.seq + 3,
+            hash: first.hash,
+        };
+        let (_, genesis) = MembershipLog::genesis_at(VAULT, 1, alice, first).unwrap();
+        let offered = MembershipEntry::sign_at(
+            VAULT,
+            (genesis.seq() + 1, genesis.hash()),
+            MembershipChange::Add {
+                member: fixture.people[1].account(),
+                role: Role::View,
+            },
+            alice,
+            stalled,
+        )
+        .unwrap();
+        let key_at = |account_id: AccountId, head: IssuerHead| {
+            (account_id == account && (head == first || head == stalled)).then(|| alice_id.clone())
+        };
+        assert_eq!(
+            refuse_anchored(std::slice::from_ref(&genesis), &offered, key_at),
+            Some(KeyError::IssuerHeadOutOfOrder)
+        );
+    }
+
+    fn chain_through_rotation(
+        fixture: &Fixture,
+    ) -> (
+        Vec<MembershipEntry>,
+        IdentityKeys,
+        VerifiedIdentity,
+        IssuerHead,
+        IssuerHead,
+    ) {
+        let (next_keys, next_id) = rotate_alice(fixture);
+        let alice = fixture.people[0].signer();
+        let first = IssuerHead {
+            seq: 4,
+            hash: [0x11; KEY_LEN],
+        };
+        let rotated = IssuerHead {
+            seq: 7,
+            hash: [0x22; KEY_LEN],
+        };
+        let (mut log, genesis) = MembershipLog::genesis_at(VAULT, 1, alice, first).unwrap();
+        let add_bob = log
+            .issue_at(
+                MembershipChange::Add {
+                    member: fixture.people[1].account(),
+                    role: Role::View,
+                },
+                alice,
+                first,
+            )
+            .unwrap();
+        let add_carol = log
+            .issue_at(
+                MembershipChange::Add {
+                    member: fixture.people[2].account(),
+                    role: Role::View,
+                },
+                (&next_keys, &next_id),
+                rotated,
+            )
+            .unwrap();
+        (
+            vec![genesis, add_bob, add_carol],
+            next_keys,
+            next_id,
+            first,
+            rotated,
+        )
     }
 
     #[test]
