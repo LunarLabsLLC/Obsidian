@@ -21,11 +21,16 @@ pub fn private_dir(path: &Path) -> std::io::Result<()> {
 }
 
 pub fn write_private(path: &Path, contents: &[u8]) -> std::io::Result<()> {
-    replace(path, |file| file.write_all(contents))
+    replace(path, true, |file| file.write_all(contents))
+}
+
+pub fn write_to_destination(path: &Path, contents: &[u8]) -> std::io::Result<()> {
+    replace(path, false, |file| file.write_all(contents))
 }
 
 fn replace(
     path: &Path,
+    current_user_only: bool,
     write: impl FnOnce(&mut File) -> std::io::Result<()>,
 ) -> std::io::Result<()> {
     let path = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_owned());
@@ -34,6 +39,55 @@ fn replace(
         _ => {}
     }
     let dir = path.parent().ok_or(ErrorKind::InvalidInput)?;
+    if current_user_only {
+        #[cfg(windows)]
+        {
+            let staging = dir.join(format!(
+                ".obsidian-{}.tmp",
+                path.file_name()
+                    .and_then(|name| name.to_str())
+                    .unwrap_or("file")
+            ));
+            let _ = std::fs::remove_file(&staging);
+            let mut file = obsidian_keystore::create_private(&staging)?;
+            let written = write(&mut file).and_then(|()| file.sync_all());
+            drop(file);
+            if let Err(error) = written {
+                let _ = std::fs::remove_file(&staging);
+                return Err(error);
+            }
+            std::fs::rename(&staging, &path)?;
+            return Ok(());
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            let staging = dir.join(format!(
+                ".obsidian-{}.tmp",
+                path.file_name()
+                    .and_then(|name| name.to_str())
+                    .unwrap_or("file")
+            ));
+            let _ = std::fs::remove_file(&staging);
+            let mut file = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(&staging)?;
+            let written = write(&mut file).and_then(|()| file.sync_all());
+            drop(file);
+            if let Err(error) = written {
+                let _ = std::fs::remove_file(&staging);
+                return Err(error);
+            }
+            std::fs::rename(&staging, &path)?;
+            return Ok(());
+        }
+        #[cfg(not(any(windows, unix)))]
+        {
+            let _ = current_user_only;
+        }
+    }
     let mut staging = tempfile::Builder::new()
         .prefix(".obsidian-")
         .tempfile_in(dir)?;
@@ -52,7 +106,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("kept.json");
         super::write_private(&file, b"previous").unwrap();
-        let failed = super::replace(&file, |staging| {
+        let failed = super::replace(&file, true, |staging| {
             staging.write_all(b"next, cut")?;
             Err(ErrorKind::StorageFull.into())
         });
@@ -93,6 +147,19 @@ mod tests {
         super::write_private(&file, b"value").unwrap();
         let mode = std::fs::metadata(&file).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o600);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn private_writes_restrict_the_file() {
+        let scratch = tempfile::tempdir().unwrap();
+        let dir = scratch.path().join("data");
+        super::private_dir(&dir).unwrap();
+        let file = dir.join("settings.json");
+        std::fs::write(&file, b"open").unwrap();
+        obsidian_keystore::assert_inherited_current_user_dacl(&file);
+        super::write_private(&file, b"closed").unwrap();
+        obsidian_keystore::assert_current_user_dacl(&file);
     }
 
     #[cfg(windows)]

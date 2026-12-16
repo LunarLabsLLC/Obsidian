@@ -119,7 +119,7 @@ pub async fn save_kit(app: AppHandle) -> AppResult<bool> {
         else {
             return Ok(false);
         };
-        crate::platform::files::write_private(&path, text.as_bytes())?;
+        crate::platform::files::write_to_destination(&path, text.as_bytes())?;
         Ok(true)
     })
     .await
