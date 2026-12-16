@@ -1,7 +1,9 @@
 use std::io::Write;
 
 use data_encoding::HEXLOWER;
-use obsidian_sync::org::{OrgAuditEntry, OrgAuditPage, OrgId, audit_request};
+use obsidian_sync::org::{
+    OrgAuditEntry, OrgAuditPage, OrgAuditReportPage, OrgId, audit_report_request, audit_request,
+};
 use obsidian_sync::session::{HttpRequest, stamp};
 use obsidian_vault::VaultStore;
 use serde::Serialize;
@@ -35,15 +37,19 @@ impl<'a> From<&'a OrgAuditEntry> for AuditLine<'a> {
     }
 }
 
-pub fn audit_export(store: &VaultStore, org: &str, out: &mut impl Write) -> Result<(), CliError> {
-    let org = HEXLOWER
+fn parse_org(org: &str) -> Result<OrgId, CliError> {
+    HEXLOWER
         .decode(org.as_bytes())
         .ok()
         .and_then(|bytes| bytes.try_into().ok())
         .map(OrgId)
         .ok_or_else(|| {
             CliError::Invalid("expected a 32-digit lowercase hex organization ID".into())
-        })?;
+        })
+}
+
+pub fn audit_export(store: &VaultStore, org: &str, out: &mut dyn Write) -> Result<(), CliError> {
+    let org = parse_org(org)?;
     let (client, http) = linked(store)?;
     let mut after = 0;
     loop {
@@ -59,6 +65,22 @@ pub fn audit_export(store: &VaultStore, org: &str, out: &mut impl Write) -> Resu
             out.write_all(b"\n")?;
         }
         after = last.seq;
+    }
+}
+
+pub fn audit_report(store: &VaultStore, org: &str, out: &mut dyn Write) -> Result<(), CliError> {
+    let org = parse_org(org)?;
+    let (client, http) = linked(store)?;
+    let mut after = 0;
+    loop {
+        let request = audit_report_request(&client, store, org, after, stamp()?)?;
+        let body = expect_ok(http.exchange(HttpRequest::from_client(&request))?)?;
+        let page = OrgAuditReportPage::from_json_lines(&body, org, after)?;
+        if page.entries == 0 {
+            return Ok(());
+        }
+        out.write_all(&body)?;
+        after = page.last_seq;
     }
 }
 

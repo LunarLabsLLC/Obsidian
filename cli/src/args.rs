@@ -387,6 +387,14 @@ pub enum OrgCommand {
         #[arg(help = "Organization ID in lowercase hex")]
         org: String,
     },
+    #[command(
+        about = "Download one organization's verified audit report as JSON Lines",
+        long_about = "Download one organization's verified audit report as JSON Lines. The server checks the whole ledger before it returns a page, and each page uses a signed request. The lines match obsidian-server audit-export --org. Errors go to stderr, including with --json. If a later page fails, the command exits nonzero and stdout may contain earlier pages."
+    )]
+    AuditReport {
+        #[arg(help = "Organization ID in lowercase hex")]
+        org: String,
+    },
 }
 
 #[derive(Subcommand)]

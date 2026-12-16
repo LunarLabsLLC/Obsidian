@@ -104,6 +104,7 @@ pub fn routes(state: &AppState) -> Router<AppState> {
         .route("/v1/links", get(link::list).post(link::create))
         .route("/v1/orgs/{id}/members", get(org::roster))
         .route("/v1/orgs/{id}/audit", get(org::audit))
+        .route("/v1/orgs/{id}/audit/report", get(org::audit_report))
         .route("/v1/orgs/{id}/groups", get(org::list_groups))
         .route(
             "/v1/orgs/{id}/groups/{group}/vaults",

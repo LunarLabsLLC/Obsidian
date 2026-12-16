@@ -3,8 +3,9 @@ use std::collections::BTreeMap;
 use axum::Extension;
 use axum::body::Bytes;
 use axum::extract::{Path, RawQuery, State};
+use axum::http::header::{CACHE_CONTROL, CONTENT_TYPE};
 use axum::http::{HeaderMap, StatusCode};
-use axum::response::Response;
+use axum::response::{IntoResponse, Response};
 use obsidian_account::AccountId;
 use obsidian_crypto::sha256;
 use obsidian_keys::{KeyError, OrgCreation, OrgId, OrgPolicy, OrgRoster};
@@ -185,15 +186,7 @@ pub async fn audit(
     RawQuery(query): RawQuery,
     body: Bytes,
 ) -> Result<Response, SyncFailure> {
-    let after = match query.as_deref() {
-        None => 0,
-        Some(query) => i64::try_from(cursor(
-            query
-                .strip_prefix("after=")
-                .ok_or_else(SyncFailure::invalid)?,
-        )?)
-        .map_err(|_| SyncFailure::invalid())?,
-    };
+    let after = audit_after(query.as_deref())?;
     require_empty(&body)?;
     let org = OrgId(route_id(&id)?);
     let stored = db::find(&state.db, org)
@@ -209,6 +202,57 @@ pub async fn audit(
     }
     let page = audit::org_entries(&state.db, org, after).await?;
     Ok(cbor(StatusCode::OK, encode(&page)))
+}
+
+fn audit_after(query: Option<&str>) -> Result<i64, SyncFailure> {
+    match query {
+        None => Ok(0),
+        Some(query) => i64::try_from(cursor(
+            query
+                .strip_prefix("after=")
+                .ok_or_else(SyncFailure::invalid)?,
+        )?)
+        .map_err(|_| SyncFailure::invalid()),
+    }
+}
+
+const AUDIT_REPORT_MEDIA_TYPE: &str = "application/x-ndjson";
+
+pub async fn audit_report(
+    State(state): State<AppState>,
+    Extension(principal): Extension<SyncPrincipal>,
+    Path(id): Path<String>,
+    RawQuery(query): RawQuery,
+    body: Bytes,
+) -> Result<Response, SyncFailure> {
+    let after = audit_after(query.as_deref())?;
+    require_empty(&body)?;
+    let org = OrgId(route_id(&id)?);
+    let stored = db::find(&state.db, org)
+        .await?
+        .ok_or_else(SyncFailure::not_found)?;
+    if stored.owner != principal.account
+        && !db::admin_permissions(&state.db, org, principal.owner)
+            .await?
+            .iter()
+            .any(|held| held == OrgPermission::AuditRead.name())
+    {
+        return Err(SyncFailure::forbidden());
+    }
+    let report = audit::export_org_json_lines(&state.db, org)
+        .await
+        .map_err(|_| SyncFailure::internal())?;
+    let page = audit::page_json_lines(&report, after, audit::MAX_ORG_AUDIT_PAGE)
+        .map_err(|_| SyncFailure::internal())?;
+    Ok((
+        StatusCode::OK,
+        [
+            (CONTENT_TYPE, AUDIT_REPORT_MEDIA_TYPE),
+            (CACHE_CONTROL, "no-store"),
+        ],
+        page,
+    )
+        .into_response())
 }
 
 pub(super) async fn member_of(

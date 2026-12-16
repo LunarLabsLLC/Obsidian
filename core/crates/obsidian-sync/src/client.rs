@@ -68,6 +68,7 @@ pub(crate) enum Operation {
     ReadOrgRoster,
     ReadOrgPolicy,
     ReadOrgAudit,
+    ReadOrgAuditReport,
     WriteOrgPolicy,
     CreateOrgGroup,
     ListOrgGroups,
