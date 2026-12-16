@@ -510,8 +510,21 @@ async fn console_api(server: &TestServer, dialect: &str) {
     );
     let reply = health(&admin, &laptop).await;
     assert_eq!(reply.status, StatusCode::OK);
+    let schema = std::fs::read_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/migrations/sqlite"))
+        .unwrap()
+        .filter_map(|entry| {
+            entry
+                .unwrap()
+                .file_name()
+                .to_str()?
+                .get(..4)?
+                .parse::<i64>()
+                .ok()
+        })
+        .max()
+        .unwrap();
     let expected = |maintenance| InstanceHealth {
-        schema: 30,
+        schema,
         version: env!("CARGO_PKG_VERSION").to_owned(),
         database: dialect.to_owned(),
         maintenance,
