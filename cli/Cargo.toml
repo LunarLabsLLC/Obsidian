@@ -19,6 +19,7 @@ obsidian-crypto = { version = "0.0.0", path = "../core/crates/obsidian-crypto" }
 obsidian-generator = { version = "0.0.0", path = "../core/crates/obsidian-generator" }
 obsidian-http = { version = "0.0.0", path = "../core/crates/obsidian-http" }
 obsidian-import = { version = "0.0.0", path = "../core/crates/obsidian-import" }
+obsidian-keys = { version = "0.0.0", path = "../core/crates/obsidian-keys" }
 obsidian-keystore = { version = "0.0.0", path = "../core/crates/obsidian-keystore" }
 obsidian-model = { version = "0.0.0", path = "../core/crates/obsidian-model" }
 obsidian-otp = { version = "0.0.0", path = "../core/crates/obsidian-otp" }
@@ -37,7 +38,6 @@ zeroize = { version = "1.9.2", features = ["serde"] }
 sha2 = "0.11.2"
 
 [dev-dependencies]
-obsidian-keys = { version = "0.0.0", path = "../core/crates/obsidian-keys" }
 rustix = { version = "1.1.6", features = ["pipe"] }
 ureq = { version = "=3.5.2", default-features = false, features = ["rustls"] }
 sha1 = "0.11.0"

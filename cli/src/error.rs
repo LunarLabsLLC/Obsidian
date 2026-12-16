@@ -111,6 +111,12 @@ impl From<obsidian_crypto::CryptoError> for CliError {
     }
 }
 
+impl From<obsidian_keys::KeyError> for CliError {
+    fn from(error: obsidian_keys::KeyError) -> Self {
+        Self::Invalid(error.to_string())
+    }
+}
+
 impl From<obsidian_sync::SyncError> for CliError {
     fn from(error: obsidian_sync::SyncError) -> Self {
         match error {

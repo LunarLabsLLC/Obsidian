@@ -4,6 +4,7 @@ use clap::{Args, Parser, Subcommand, ValueEnum};
 use obsidian_generator::{PassphraseOptions, PasswordOptions, UsernameOptions};
 use obsidian_model::FieldKind;
 use obsidian_sync::link::{MAX_LINK_LIFETIME_SECS, MAX_LINK_VIEWS, MIN_LINK_LIFETIME_SECS};
+use obsidian_sync::service_account::MAX_SERVICE_GRANT_LIFETIME_SECS;
 
 use crate::error::CliError;
 
@@ -59,6 +60,11 @@ pub enum Command {
         about = "Share one item or text through a link; opening it needs no account"
     )]
     Share(ShareCommand),
+    #[command(
+        subcommand,
+        about = "Create, inspect and revoke scoped service-account grants"
+    )]
+    ServiceAccount(ServiceAccountCommand),
     #[command(about = "Search titles, usernames, URLs and tags")]
     Search { query: String },
     #[command(
@@ -593,13 +599,131 @@ pub enum ShareCommand {
     },
 }
 
+pub(crate) fn service_grant_lifetime(text: &str) -> Result<u64, String> {
+    let unit = match text.chars().last() {
+        Some('s') => 1,
+        Some('m') => 60,
+        Some('h') => 3600,
+        Some('d') => 24 * 3600,
+        _ => {
+            return Err("use seconds, minutes, hours or days, such as 30m, 12h or 7d".to_owned());
+        }
+    };
+    text[..text.len() - 1]
+        .parse::<u64>()
+        .ok()
+        .and_then(|number| number.checked_mul(unit))
+        .filter(|secs| (1..=MAX_SERVICE_GRANT_LIFETIME_SECS).contains(secs))
+        .ok_or_else(|| "choose between 1 second and 366 days".to_owned())
+}
+
+#[derive(Subcommand)]
+pub enum ServiceAccountCommand {
+    #[command(about = "Show this account's signed public identity for service-account grants")]
+    Identity {
+        #[arg(
+            long,
+            short,
+            value_name = "FILE",
+            help = "Write the signed public identity to this new file"
+        )]
+        out: Option<PathBuf>,
+    },
+    #[command(about = "Create and register a scoped service-account grant")]
+    Create {
+        #[arg(
+            long,
+            value_name = "FILE",
+            help = "Signed public identity file of the service account"
+        )]
+        service_identity: PathBuf,
+        #[arg(
+            long,
+            value_name = "HEX",
+            help = "Expected 64-character lowercase hex fingerprint of the service account identity"
+        )]
+        service_fingerprint: Option<String>,
+        #[arg(
+            long = "vault",
+            value_name = "VAULT:ROLE",
+            help = "Grant access to a vault as VAULT:view or VAULT:edit; required, repeat for more"
+        )]
+        vaults: Vec<String>,
+        #[arg(
+            long,
+            default_value = "7d",
+            value_parser = service_grant_lifetime,
+            help = "How long the grant stays valid, such as 30m, 12h or 7d; at most 366 days"
+        )]
+        expires: u64,
+        #[arg(
+            long,
+            default_value_t = 1,
+            value_parser = clap::value_parser!(u64).range(1..),
+            help = "Monotonic grant epoch (at least 1)"
+        )]
+        epoch: u64,
+    },
+    #[command(about = "Fetch and verify a service-account grant")]
+    Inspect {
+        #[arg(help = "Service-account grant token ID in lowercase hex")]
+        token: String,
+        #[arg(
+            long,
+            value_name = "FILE",
+            help = "Pinned signed public identity file of the grant issuer"
+        )]
+        issuer_identity: Option<PathBuf>,
+        #[arg(
+            long,
+            value_name = "HEX",
+            help = "Expected 64-character lowercase hex fingerprint of the issuer identity"
+        )]
+        issuer_fingerprint: Option<String>,
+        #[arg(
+            long,
+            value_name = "FILE",
+            help = "Signed public identity file of the service account"
+        )]
+        service_identity: Option<PathBuf>,
+        #[arg(
+            long,
+            value_name = "HEX",
+            help = "Expected 64-character lowercase hex fingerprint of the service account identity"
+        )]
+        service_fingerprint: Option<String>,
+    },
+    #[command(about = "Revoke a service-account grant on the server")]
+    Revoke {
+        #[arg(help = "Service-account grant token ID in lowercase hex")]
+        token: String,
+    },
+}
+
 impl Command {
     pub fn rebase(&mut self, directory: &Path) {
         match self {
             Command::Import(ImportArgs { file, .. }) => *file = directory.join(&*file),
             Command::Export { out, .. }
             | Command::Item(ItemCommand::Attach { file: out, .. })
-            | Command::Item(ItemCommand::Download { out, .. }) => *out = directory.join(&*out),
+            | Command::Item(ItemCommand::Download { out, .. })
+            | Command::ServiceAccount(ServiceAccountCommand::Identity { out: Some(out) })
+            | Command::ServiceAccount(ServiceAccountCommand::Create {
+                service_identity: out,
+                ..
+            }) => *out = directory.join(&*out),
+            Command::ServiceAccount(ServiceAccountCommand::Inspect {
+                issuer_identity,
+                service_identity,
+                ..
+            }) => {
+                if let Some(path) = issuer_identity {
+                    *path = directory.join(&*path);
+                }
+                if let Some(path) = service_identity {
+                    *path = directory.join(&*path);
+                }
+            }
             Command::Item(
                 ItemCommand::Add {
                     fields:

@@ -7,6 +7,10 @@ use crate::client::{Operation, vault_path};
 use crate::pairing_session::QUERY_VALUE;
 use crate::{Client, ClientRequest, RequestStamp, SyncError};
 
+pub const MAX_SERVICE_GRANT_LIFETIME_SECS: u64 = 366 * 24 * 60 * 60;
+pub const SERVICE_GRANT_REVOKED_CODE: &str = "service-grant-revoked";
+pub const SERVICE_GRANT_EXPIRED_CODE: &str = "service-grant-expired";
+
 pub fn create_grant(
     client: &Client,
     store: &VaultStore,
