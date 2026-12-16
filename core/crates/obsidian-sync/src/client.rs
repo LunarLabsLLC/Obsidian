@@ -69,6 +69,11 @@ pub(crate) enum Operation {
     ReadOrgPolicy,
     ReadOrgAudit,
     WriteOrgPolicy,
+    CreateOrgGroup,
+    ListOrgGroups,
+    DeleteOrgGroup,
+    AddOrgGroupMember,
+    RemoveOrgGroupMember,
     CreateEmergencyGrant,
     RequestEmergencyAccess,
     DenyEmergencyAccess,
@@ -609,6 +614,7 @@ impl Client {
             | Operation::UploadPart
             | Operation::CreateLink
             | Operation::CreateOrg
+            | Operation::CreateOrgGroup
             | Operation::CreateEmergencyGrant
             | Operation::RequestEmergencyAccess
             | Operation::DenyEmergencyAccess
@@ -616,10 +622,14 @@ impl Client {
             | Operation::CreateServiceGrant
             | Operation::RevokeServiceGrant
             | Operation::AppendMembership => HttpMethod::Post,
-            Operation::AccountEmail | Operation::WriteOrgPolicy => HttpMethod::Put,
-            Operation::CancelRecovery | Operation::DeleteAttachment | Operation::RevokeLink => {
-                HttpMethod::Delete
+            Operation::AccountEmail | Operation::WriteOrgPolicy | Operation::AddOrgGroupMember => {
+                HttpMethod::Put
             }
+            Operation::CancelRecovery
+            | Operation::DeleteAttachment
+            | Operation::RevokeLink
+            | Operation::DeleteOrgGroup
+            | Operation::RemoveOrgGroupMember => HttpMethod::Delete,
             _ => HttpMethod::Get,
         };
         let proof = signer

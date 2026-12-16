@@ -986,3 +986,883 @@ fn an_org_holds_a_bounded_number_of_admins() {
         204
     );
 }
+
+fn create_group(
+    session: &mut Session<Wire<'_>>,
+    device: &Device,
+    id: OrgId,
+    request: &org::OrgGroupCreateRequest,
+) -> HttpResponse {
+    let request =
+        org::create_group_request(&device.client, &device.store, id, request, stamp()).unwrap();
+    session.send(HttpRequest::from_client(&request)).unwrap()
+}
+
+fn list_groups(session: &mut Session<Wire<'_>>, device: &Device, id: OrgId) -> HttpResponse {
+    let request = org::list_groups_request(&device.client, &device.store, id, stamp()).unwrap();
+    session.send(HttpRequest::from_client(&request)).unwrap()
+}
+
+fn delete_group(
+    session: &mut Session<Wire<'_>>,
+    device: &Device,
+    id: OrgId,
+    group: org::OrgGroupId,
+) -> HttpResponse {
+    let request =
+        org::delete_group_request(&device.client, &device.store, id, group, stamp()).unwrap();
+    session.send(HttpRequest::from_client(&request)).unwrap()
+}
+
+fn add_group_member(
+    session: &mut Session<Wire<'_>>,
+    device: &Device,
+    id: OrgId,
+    group: org::OrgGroupId,
+    account: AccountId,
+) -> HttpResponse {
+    let request =
+        org::add_group_member_request(&device.client, &device.store, id, group, account, stamp())
+            .unwrap();
+    session.send(HttpRequest::from_client(&request)).unwrap()
+}
+
+fn remove_group_member(
+    session: &mut Session<Wire<'_>>,
+    device: &Device,
+    id: OrgId,
+    group: org::OrgGroupId,
+    account: AccountId,
+) -> HttpResponse {
+    let request = org::remove_group_member_request(
+        &device.client,
+        &device.store,
+        id,
+        group,
+        account,
+        stamp(),
+    )
+    .unwrap();
+    session.send(HttpRequest::from_client(&request)).unwrap()
+}
+
+fn groups_path(id: OrgId) -> String {
+    format!("/v1/orgs/{}/groups", data_encoding::HEXLOWER.encode(&id.0))
+}
+
+fn group_path(id: OrgId, group: org::OrgGroupId) -> String {
+    format!(
+        "/v1/orgs/{}/groups/{}",
+        data_encoding::HEXLOWER.encode(&id.0),
+        data_encoding::HEXLOWER.encode(&group.0)
+    )
+}
+
+fn group_member_path(id: OrgId, group: org::OrgGroupId, account: AccountId) -> String {
+    format!(
+        "/v1/orgs/{}/groups/{}/members/{}",
+        data_encoding::HEXLOWER.encode(&id.0),
+        data_encoding::HEXLOWER.encode(&group.0),
+        data_encoding::HEXLOWER.encode(&account.0)
+    )
+}
+
+#[derive(serde::Serialize)]
+struct RawGroupCreate<'a> {
+    v: u64,
+    id: serde_bytes::ByteArray<16>,
+    name: &'a str,
+}
+
+#[test]
+fn the_owner_manages_org_groups_and_memberships_with_audited_idempotency() {
+    both(|h| {
+        let mut session = h.session();
+        let owner = h.owner();
+        let device = first_device(h, &mut session, &owner);
+        let id = OrgId::generate().unwrap();
+        let creation = Identity::of(owner.account.id).creation(id, "Acme Security");
+        assert_eq!(create(&mut session, &device, &creation).status, 201);
+
+        let initial = list_groups(&mut session, &device, id);
+        assert_eq!(initial.status, 200);
+        assert!(
+            org::OrgGroupList::from_cbor(&initial.body)
+                .unwrap()
+                .groups
+                .is_empty()
+        );
+
+        let high_id = org::OrgGroupId([0xff; 16]);
+        let low_id = org::OrgGroupId([0x01; 16]);
+        let raw_trimmed = obsidian_sync::cbor::encode(&RawGroupCreate {
+            v: obsidian_sync::WIRE_VERSION,
+            id: serde_bytes::ByteArray::new(high_id.0),
+            name: "  Secret Team Alpha  ",
+        });
+        let created_high = session
+            .send(signed(
+                &device,
+                HttpMethod::Post,
+                &groups_path(id),
+                raw_trimmed,
+            ))
+            .unwrap();
+        assert_eq!(created_high.status, 201);
+        let high_group = org::OrgGroup::from_cbor(&created_high.body).unwrap();
+        assert_eq!(high_group.id, high_id);
+        assert_eq!(high_group.name, "Secret Team Alpha");
+        assert_eq!(high_group.member_count(), 0);
+
+        let retry_high_req = org::OrgGroupCreateRequest::new(high_id, "Secret Team Alpha").unwrap();
+        let retry_high = create_group(&mut session, &device, id, &retry_high_req);
+        assert_eq!(retry_high.status, 200);
+        assert_eq!(
+            org::OrgGroup::from_cbor(&retry_high.body).unwrap(),
+            high_group
+        );
+
+        let conflicting = org::OrgGroupCreateRequest::new(high_id, "Renamed").unwrap();
+        assert_eq!(
+            refusal(&create_group(&mut session, &device, id, &conflicting)),
+            (409, "conflict".to_owned())
+        );
+
+        let low_req = org::OrgGroupCreateRequest::new(low_id, "Core Ops").unwrap();
+        let created_low = create_group(&mut session, &device, id, &low_req);
+        assert_eq!(created_low.status, 201);
+
+        let member_high = AccountId([0xf0; 16]);
+        let member_low = AccountId([0x10; 16]);
+        assert_eq!(
+            add_group_member(&mut session, &device, id, high_id, member_high).status,
+            204
+        );
+        assert_eq!(
+            add_group_member(&mut session, &device, id, high_id, member_low).status,
+            204
+        );
+        assert_eq!(
+            add_group_member(&mut session, &device, id, high_id, owner.account.id).status,
+            204
+        );
+        assert_eq!(
+            add_group_member(&mut session, &device, id, high_id, member_low).status,
+            204
+        );
+
+        let mut expected_members = vec![member_low, member_high, owner.account.id];
+        expected_members.sort_by_key(|member| member.0);
+
+        let retry_after_members = create_group(&mut session, &device, id, &retry_high_req);
+        assert_eq!(retry_after_members.status, 200);
+        let retried = org::OrgGroup::from_cbor(&retry_after_members.body).unwrap();
+        assert_eq!(retried.members, expected_members);
+        assert_eq!(retried.member_count(), 3);
+
+        let listed = list_groups(&mut session, &device, id);
+        assert_eq!(listed.status, 200);
+        let list = org::OrgGroupList::from_cbor(&listed.body).unwrap();
+        assert_eq!(list.groups.len(), 2);
+        assert_eq!(list.groups[0].id, low_id);
+        assert_eq!(list.groups[0].name, "Core Ops");
+        assert_eq!(list.groups[0].member_count(), 0);
+        assert_eq!(list.groups[1].id, high_id);
+        assert_eq!(list.groups[1].name, "Secret Team Alpha");
+        assert_eq!(list.groups[1].members, expected_members);
+        assert_eq!(list.groups[1].member_count(), 3);
+
+        assert_eq!(
+            remove_group_member(&mut session, &device, id, high_id, member_high).status,
+            204
+        );
+        assert_eq!(
+            remove_group_member(&mut session, &device, id, high_id, member_high).status,
+            204
+        );
+        assert_eq!(
+            remove_group_member(&mut session, &device, id, high_id, AccountId([0xaa; 16])).status,
+            204
+        );
+
+        let listed_after_remove =
+            org::OrgGroupList::from_cbor(&list_groups(&mut session, &device, id).body).unwrap();
+        expected_members.retain(|member| *member != member_high);
+        assert_eq!(listed_after_remove.groups[1].members, expected_members);
+        assert_eq!(listed_after_remove.groups[1].member_count(), 2);
+
+        assert_eq!(delete_group(&mut session, &device, id, high_id).status, 204);
+        assert_eq!(
+            refusal(&delete_group(&mut session, &device, id, high_id)),
+            (404, "not-found".to_owned())
+        );
+        assert_eq!(
+            refusal(&add_group_member(
+                &mut session,
+                &device,
+                id,
+                high_id,
+                member_low
+            )),
+            (404, "not-found".to_owned())
+        );
+        assert_eq!(
+            refusal(&remove_group_member(
+                &mut session,
+                &device,
+                id,
+                high_id,
+                member_low
+            )),
+            (404, "not-found".to_owned())
+        );
+
+        let remaining_members: i64 =
+            h.rt.block_on(
+                sqlx::query_scalar(
+                    "SELECT COUNT(*) FROM org_group_members WHERE org_id = $1 AND group_id = $2",
+                )
+                .bind(id.0.to_vec())
+                .bind(high_id.0.to_vec())
+                .fetch_one(&h.server.state.db),
+            )
+            .unwrap();
+        assert_eq!(remaining_members, 0);
+
+        let remaining_list =
+            org::OrgGroupList::from_cbor(&list_groups(&mut session, &device, id).body).unwrap();
+        assert_eq!(remaining_list.groups.len(), 1);
+        assert_eq!(remaining_list.groups[0].id, low_id);
+
+        let audit_reply = audit(&mut session, &device, id, None);
+        let page = audit_page(&audit_reply);
+        let events: Vec<&str> = page.entries.iter().map(|e| e.event.as_str()).collect();
+        assert_eq!(
+            events,
+            [
+                "org.created",
+                "org.group.created",
+                "org.group.created",
+                "org.group.member.added",
+                "org.group.member.added",
+                "org.group.member.added",
+                "org.group.member.removed",
+                "org.group.deleted",
+            ]
+        );
+        assert_eq!(page.entries[1].subject, None);
+        assert_eq!(page.entries[2].subject, None);
+        assert_eq!(
+            subjects(&page, "org.group.member.added"),
+            vec![
+                member_high.0.to_vec(),
+                member_low.0.to_vec(),
+                owner.account.id.0.to_vec(),
+            ]
+        );
+        assert_eq!(
+            subjects(&page, "org.group.member.removed"),
+            vec![member_high.0.to_vec()]
+        );
+        assert_eq!(page.entries[7].subject, None);
+        for entry in &page.entries {
+            assert_eq!(
+                entry.account.as_deref().map(Vec::as_slice),
+                Some(&owner.account.id.0[..])
+            );
+            assert_eq!(entry.device.as_ref().map(|d| d.len()), Some(16));
+        }
+        for secret in [b"Secret Team Alpha".as_slice(), b"Core Ops".as_slice()] {
+            assert!(
+                !audit_reply
+                    .body
+                    .windows(secret.len())
+                    .any(|window| window == secret)
+            );
+        }
+        h.rt.block_on(verify_chain(&h.server.state.db)).unwrap();
+    });
+}
+
+#[test]
+fn org_groups_enforce_separation_of_duties_and_cross_tenant_isolation() {
+    both(|h| {
+        let mut session = h.session();
+        let owner_a = h.owner();
+        let device_a = first_device(h, &mut session, &owner_a);
+        let org_a = OrgId::generate().unwrap();
+        assert_eq!(
+            create(
+                &mut session,
+                &device_a,
+                &Identity::of(owner_a.account.id).creation(org_a, "Org A")
+            )
+            .status,
+            201
+        );
+
+        let owner_b = h.owner();
+        let device_b = first_device(h, &mut session, &owner_b);
+        let org_b = OrgId::generate().unwrap();
+        assert_eq!(
+            create(
+                &mut session,
+                &device_b,
+                &Identity::of(owner_b.account.id).creation(org_b, "Org B")
+            )
+            .status,
+            201
+        );
+
+        let group_a = org::OrgGroupId::generate().unwrap();
+        let group_b = org::OrgGroupId::generate().unwrap();
+        let member_a = AccountId([0x21; 16]);
+        let member_b = AccountId([0x22; 16]);
+        assert_eq!(
+            create_group(
+                &mut session,
+                &device_a,
+                org_a,
+                &org::OrgGroupCreateRequest::new(group_a, "Alpha").unwrap()
+            )
+            .status,
+            201
+        );
+        assert_eq!(
+            add_group_member(&mut session, &device_a, org_a, group_a, member_a).status,
+            204
+        );
+        assert_eq!(
+            create_group(
+                &mut session,
+                &device_b,
+                org_b,
+                &org::OrgGroupCreateRequest::new(group_b, "Beta").unwrap()
+            )
+            .status,
+            201
+        );
+        assert_eq!(
+            add_group_member(&mut session, &device_b, org_b, group_b, member_b).status,
+            204
+        );
+
+        let auditor_owner = h.owner();
+        let auditor = first_device(h, &mut session, &auditor_owner);
+        assert_eq!(
+            grant(
+                &mut session,
+                &device_a,
+                org_a,
+                auditor_owner.account.id,
+                &["audit.read"]
+            )
+            .status,
+            204
+        );
+        let outsider_owner = h.owner();
+        let outsider = first_device(h, &mut session, &outsider_owner);
+
+        let auditor_log = audit_page(&audit(&mut session, &auditor, org_a, None));
+        let auditor_events: Vec<&str> = auditor_log
+            .entries
+            .iter()
+            .map(|e| e.event.as_str())
+            .collect();
+        assert_eq!(
+            auditor_events,
+            [
+                "org.created",
+                "org.group.created",
+                "org.group.member.added",
+                "org.admin.granted",
+            ]
+        );
+
+        let events_before = org_events(h);
+        let new_group =
+            org::OrgGroupCreateRequest::new(org::OrgGroupId::generate().unwrap(), "Unauthorized")
+                .unwrap();
+
+        for caller in [&auditor, &outsider, &device_b] {
+            assert_eq!(
+                refusal(&create_group(&mut session, caller, org_a, &new_group)),
+                (403, "forbidden".to_owned())
+            );
+            assert_eq!(
+                refusal(&list_groups(&mut session, caller, org_a)),
+                (403, "forbidden".to_owned())
+            );
+            assert_eq!(
+                refusal(&delete_group(&mut session, caller, org_a, group_a)),
+                (403, "forbidden".to_owned())
+            );
+            assert_eq!(
+                refusal(&add_group_member(
+                    &mut session,
+                    caller,
+                    org_a,
+                    group_a,
+                    AccountId([0x99; 16])
+                )),
+                (403, "forbidden".to_owned())
+            );
+            assert_eq!(
+                refusal(&remove_group_member(
+                    &mut session,
+                    caller,
+                    org_a,
+                    group_a,
+                    member_a
+                )),
+                (403, "forbidden".to_owned())
+            );
+        }
+
+        assert_eq!(
+            refusal(&create_group(&mut session, &device_a, org_b, &new_group)),
+            (403, "forbidden".to_owned())
+        );
+        assert_eq!(
+            refusal(&list_groups(&mut session, &device_a, org_b)),
+            (403, "forbidden".to_owned())
+        );
+        assert_eq!(
+            refusal(&delete_group(&mut session, &device_a, org_b, group_b)),
+            (403, "forbidden".to_owned())
+        );
+        assert_eq!(
+            refusal(&add_group_member(
+                &mut session,
+                &device_a,
+                org_b,
+                group_b,
+                member_a
+            )),
+            (403, "forbidden".to_owned())
+        );
+        assert_eq!(
+            refusal(&remove_group_member(
+                &mut session,
+                &device_a,
+                org_b,
+                group_b,
+                member_b
+            )),
+            (403, "forbidden".to_owned())
+        );
+
+        assert_eq!(
+            refusal(&delete_group(&mut session, &device_a, org_a, group_b)),
+            (404, "not-found".to_owned())
+        );
+        assert_eq!(
+            refusal(&add_group_member(
+                &mut session,
+                &device_a,
+                org_a,
+                group_b,
+                member_a
+            )),
+            (404, "not-found".to_owned())
+        );
+        assert_eq!(
+            refusal(&remove_group_member(
+                &mut session,
+                &device_a,
+                org_a,
+                group_b,
+                member_b
+            )),
+            (404, "not-found".to_owned())
+        );
+        assert_eq!(
+            refusal(&create_group(
+                &mut session,
+                &device_a,
+                org_a,
+                &org::OrgGroupCreateRequest::new(group_b, "Hijack").unwrap()
+            )),
+            (409, "conflict".to_owned())
+        );
+
+        let missing_org = OrgId::generate().unwrap();
+        assert_eq!(
+            refusal(&create_group(
+                &mut session,
+                &device_a,
+                missing_org,
+                &new_group
+            )),
+            (403, "forbidden".to_owned())
+        );
+        assert_eq!(
+            refusal(&list_groups(&mut session, &device_a, missing_org)),
+            (403, "forbidden".to_owned())
+        );
+        assert_eq!(
+            refusal(&delete_group(&mut session, &device_a, missing_org, group_a)),
+            (403, "forbidden".to_owned())
+        );
+        assert_eq!(
+            refusal(&add_group_member(
+                &mut session,
+                &device_a,
+                missing_org,
+                group_a,
+                member_a
+            )),
+            (403, "forbidden".to_owned())
+        );
+        assert_eq!(
+            refusal(&remove_group_member(
+                &mut session,
+                &device_a,
+                missing_org,
+                group_a,
+                member_a
+            )),
+            (403, "forbidden".to_owned())
+        );
+
+        for (method, path, headers, body) in [
+            (
+                HttpMethod::Post,
+                groups_path(org_a),
+                vec![("content-type", "application/cbor".to_owned())],
+                new_group.to_cbor().unwrap(),
+            ),
+            (HttpMethod::Get, groups_path(org_a), Vec::new(), Vec::new()),
+            (
+                HttpMethod::Delete,
+                group_path(org_a, group_a),
+                Vec::new(),
+                Vec::new(),
+            ),
+            (
+                HttpMethod::Put,
+                group_member_path(org_a, group_a, member_a),
+                Vec::new(),
+                Vec::new(),
+            ),
+            (
+                HttpMethod::Delete,
+                group_member_path(org_a, group_a, member_a),
+                Vec::new(),
+                Vec::new(),
+            ),
+        ] {
+            let reply = session
+                .send(HttpRequest {
+                    method,
+                    url: format!("{PUBLIC_URL}{path}"),
+                    headers,
+                    body,
+                })
+                .unwrap();
+            assert_eq!(reply.status, 401);
+        }
+
+        let org_b_groups =
+            org::OrgGroupList::from_cbor(&list_groups(&mut session, &device_b, org_b).body)
+                .unwrap();
+        assert_eq!(org_b_groups.groups.len(), 1);
+        assert_eq!(org_b_groups.groups[0].id, group_b);
+        assert_eq!(org_b_groups.groups[0].members, vec![member_b]);
+        assert_eq!(org_events(h), events_before);
+        h.rt.block_on(verify_chain(&h.server.state.db)).unwrap();
+    });
+}
+
+#[test]
+fn org_groups_reject_malformed_requests_and_respect_maintenance_mode() {
+    both(|h| {
+        let mut session = h.session();
+        let owner = h.owner();
+        let device = first_device(h, &mut session, &owner);
+        let id = OrgId::generate().unwrap();
+        assert_eq!(
+            create(
+                &mut session,
+                &device,
+                &Identity::of(owner.account.id).creation(id, "Acme")
+            )
+            .status,
+            201
+        );
+
+        let group_id = org::OrgGroupId::generate().unwrap();
+        let member = AccountId([0x33; 16]);
+        assert_eq!(
+            create_group(
+                &mut session,
+                &device,
+                id,
+                &org::OrgGroupCreateRequest::new(group_id, "Ops").unwrap()
+            )
+            .status,
+            201
+        );
+
+        let overlong = "a".repeat(org::MAX_ORG_GROUP_NAME_LEN + 1);
+        for bad_name in ["", "   ", "ops\nline", "ops\0nul", "\tops", &overlong] {
+            let body = obsidian_sync::cbor::encode(&RawGroupCreate {
+                v: obsidian_sync::WIRE_VERSION,
+                id: serde_bytes::ByteArray::new(org::OrgGroupId::generate().unwrap().0),
+                name: bad_name,
+            });
+            let reply = session
+                .send(signed(&device, HttpMethod::Post, &groups_path(id), body))
+                .unwrap();
+            assert_eq!(reply.status, 400, "{bad_name:?}");
+        }
+
+        let garbage = signed(&device, HttpMethod::Post, &groups_path(id), vec![0xa0]);
+        assert_eq!(session.send(garbage).unwrap().status, 400);
+
+        #[derive(serde::Serialize)]
+        struct NonCanonicalGroupCreate<'a> {
+            name: &'a str,
+            id: serde_bytes::ByteArray<16>,
+            v: u64,
+        }
+        let non_canonical = obsidian_sync::cbor::encode(&NonCanonicalGroupCreate {
+            name: "Ops",
+            id: serde_bytes::ByteArray::new(org::OrgGroupId::generate().unwrap().0),
+            v: obsidian_sync::WIRE_VERSION,
+        });
+        let non_canonical_reply = session
+            .send(signed(
+                &device,
+                HttpMethod::Post,
+                &groups_path(id),
+                non_canonical,
+            ))
+            .unwrap();
+        assert_eq!(non_canonical_reply.status, 400);
+
+        let mut wrong_ct = signed(
+            &device,
+            HttpMethod::Post,
+            &groups_path(id),
+            org::OrgGroupCreateRequest::new(org::OrgGroupId::generate().unwrap(), "X")
+                .unwrap()
+                .to_cbor()
+                .unwrap(),
+        );
+        wrong_ct.headers.retain(|(name, _)| *name != "content-type");
+        assert_eq!(session.send(wrong_ct).unwrap().status, 415);
+
+        for (method, path) in [
+            (HttpMethod::Get, format!("{}?x=1", groups_path(id))),
+            (
+                HttpMethod::Delete,
+                format!("{}?x=1", group_path(id, group_id)),
+            ),
+            (
+                HttpMethod::Put,
+                format!("{}?x=1", group_member_path(id, group_id, member)),
+            ),
+            (
+                HttpMethod::Delete,
+                format!("{}?x=1", group_member_path(id, group_id, member)),
+            ),
+            (HttpMethod::Get, "/v1/orgs/bad-id/groups".to_owned()),
+            (HttpMethod::Delete, format!("{}/not-hex", groups_path(id))),
+        ] {
+            let reply = session
+                .send(signed(&device, method, &path, Vec::new()))
+                .unwrap();
+            assert_eq!(reply.status, 400, "{path}");
+        }
+
+        for (method, path) in [
+            (HttpMethod::Get, groups_path(id)),
+            (HttpMethod::Delete, group_path(id, group_id)),
+            (HttpMethod::Put, group_member_path(id, group_id, member)),
+            (HttpMethod::Delete, group_member_path(id, group_id, member)),
+        ] {
+            let reply = session
+                .send(signed(&device, method, &path, vec![0xa0]))
+                .unwrap();
+            assert_eq!(reply.status, 400, "{path}");
+        }
+
+        set_maintenance(h, 1);
+        assert_eq!(
+            refusal(&create_group(
+                &mut session,
+                &device,
+                id,
+                &org::OrgGroupCreateRequest::new(org::OrgGroupId::generate().unwrap(), "During")
+                    .unwrap()
+            )),
+            (503, "maintenance".to_owned())
+        );
+        assert_eq!(
+            refusal(&delete_group(&mut session, &device, id, group_id)),
+            (503, "maintenance".to_owned())
+        );
+        assert_eq!(
+            refusal(&add_group_member(
+                &mut session,
+                &device,
+                id,
+                group_id,
+                member
+            )),
+            (503, "maintenance".to_owned())
+        );
+        assert_eq!(
+            refusal(&remove_group_member(
+                &mut session,
+                &device,
+                id,
+                group_id,
+                member
+            )),
+            (503, "maintenance".to_owned())
+        );
+        let during_read = list_groups(&mut session, &device, id);
+        assert_eq!(during_read.status, 200);
+        assert_eq!(
+            org::OrgGroupList::from_cbor(&during_read.body)
+                .unwrap()
+                .groups
+                .len(),
+            1
+        );
+
+        set_maintenance(h, 0);
+        assert_eq!(
+            add_group_member(&mut session, &device, id, group_id, member).status,
+            204
+        );
+        h.rt.block_on(verify_chain(&h.server.state.db)).unwrap();
+    });
+}
+
+#[test]
+fn an_org_holds_a_bounded_number_of_groups_and_group_members() {
+    both(|h| {
+        let mut session = h.session();
+        let owner = h.owner();
+        let device = first_device(h, &mut session, &owner);
+        let id = OrgId::generate().unwrap();
+        assert_eq!(
+            create(
+                &mut session,
+                &device,
+                &Identity::of(owner.account.id).creation(id, "Acme")
+            )
+            .status,
+            201
+        );
+
+        let group_id = |n: u16| {
+            let mut bytes = [0u8; 16];
+            bytes[14..].copy_from_slice(&n.to_be_bytes());
+            org::OrgGroupId(bytes)
+        };
+        let account_id = |n: u16| {
+            let mut bytes = [0u8; 16];
+            bytes[14..].copy_from_slice(&n.to_be_bytes());
+            AccountId(bytes)
+        };
+
+        h.rt.block_on(async {
+            let mut tx = h.server.state.db.begin().await.unwrap();
+            for n in 0..(org::MAX_ORG_GROUPS as u16 - 1) {
+                obsidian_server::store::orgs::insert_group(&mut *tx, id, group_id(n), "Seeded", 1)
+                    .await
+                    .unwrap();
+            }
+            tx.commit().await.unwrap();
+        });
+
+        let last_group =
+            org::OrgGroupCreateRequest::new(group_id(org::MAX_ORG_GROUPS as u16 - 1), "Last")
+                .unwrap();
+        assert_eq!(
+            create_group(&mut session, &device, id, &last_group).status,
+            201
+        );
+
+        let overflow_group =
+            org::OrgGroupCreateRequest::new(group_id(org::MAX_ORG_GROUPS as u16), "Overflow")
+                .unwrap();
+        assert_eq!(
+            refusal(&create_group(&mut session, &device, id, &overflow_group)),
+            (413, "quota-exceeded".to_owned())
+        );
+        assert_eq!(
+            create_group(&mut session, &device, id, &last_group).status,
+            200
+        );
+
+        let full_group = group_id(0);
+        h.rt.block_on(async {
+            let mut tx = h.server.state.db.begin().await.unwrap();
+            for n in 0..(org::MAX_ORG_GROUP_MEMBERS as u16 - 1) {
+                assert!(
+                    obsidian_server::store::orgs::add_group_member(
+                        &mut *tx,
+                        id,
+                        full_group,
+                        account_id(n),
+                        1,
+                    )
+                    .await
+                    .unwrap()
+                );
+            }
+            tx.commit().await.unwrap();
+        });
+
+        let last_member = account_id(org::MAX_ORG_GROUP_MEMBERS as u16 - 1);
+        assert_eq!(
+            add_group_member(&mut session, &device, id, full_group, last_member).status,
+            204
+        );
+        let overflow_member = account_id(org::MAX_ORG_GROUP_MEMBERS as u16);
+        assert_eq!(
+            refusal(&add_group_member(
+                &mut session,
+                &device,
+                id,
+                full_group,
+                overflow_member
+            )),
+            (413, "quota-exceeded".to_owned())
+        );
+        assert_eq!(
+            add_group_member(&mut session, &device, id, full_group, last_member).status,
+            204
+        );
+
+        let listed = list_groups(&mut session, &device, id);
+        assert_eq!(listed.status, 200);
+        let list = org::OrgGroupList::from_cbor(&listed.body).unwrap();
+        assert_eq!(list.groups.len(), org::MAX_ORG_GROUPS);
+        assert_eq!(list.groups[0].id, full_group);
+        assert_eq!(list.groups[0].member_count(), org::MAX_ORG_GROUP_MEMBERS);
+
+        assert_eq!(
+            remove_group_member(&mut session, &device, id, full_group, last_member).status,
+            204
+        );
+        assert_eq!(
+            add_group_member(&mut session, &device, id, full_group, overflow_member).status,
+            204
+        );
+        assert_eq!(
+            delete_group(&mut session, &device, id, full_group).status,
+            204
+        );
+        assert_eq!(
+            create_group(&mut session, &device, id, &overflow_group).status,
+            201
+        );
+        h.rt.block_on(verify_chain(&h.server.state.db)).unwrap();
+    });
+}
