@@ -43,6 +43,10 @@ pub fn routes(state: &AppState) -> Router<AppState> {
             "/v1/orgs/{id}/groups/{group}/members/{account}",
             put(org::add_group_member).delete(org::remove_group_member),
         )
+        .route(
+            "/v1/orgs/{id}/groups/{group}/vaults/{vault}",
+            put(org::bind_group_vault).delete(org::unbind_group_vault),
+        )
         .route("/v1/orgs/{id}/recovery/key", put(org_recovery::set_key))
         .route(
             "/v1/orgs/{id}/recovery/enrolments",
@@ -101,6 +105,10 @@ pub fn routes(state: &AppState) -> Router<AppState> {
         .route("/v1/orgs/{id}/members", get(org::roster))
         .route("/v1/orgs/{id}/audit", get(org::audit))
         .route("/v1/orgs/{id}/groups", get(org::list_groups))
+        .route(
+            "/v1/orgs/{id}/groups/{group}/vaults",
+            get(org::list_group_vaults),
+        )
         .route("/v1/orgs/{id}/recovery/enrolments", get(org_recovery::list))
         .route("/v1/orgs/{id}/recovery/key", get(org_recovery::key))
         .route("/v1/orgs/{id}/policy/server", get(org::policy))

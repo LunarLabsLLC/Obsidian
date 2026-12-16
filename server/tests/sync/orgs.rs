@@ -1866,3 +1866,386 @@ fn an_org_holds_a_bounded_number_of_groups_and_group_members() {
         h.rt.block_on(verify_chain(&h.server.state.db)).unwrap();
     });
 }
+
+fn bind_group_vault(
+    session: &mut Session<Wire<'_>>,
+    device: &Device,
+    id: OrgId,
+    group: org::OrgGroupId,
+    vault: VaultId,
+) -> HttpResponse {
+    let request =
+        org::bind_group_vault_request(&device.client, &device.store, id, group, vault, stamp())
+            .unwrap();
+    session.send(HttpRequest::from_client(&request)).unwrap()
+}
+
+fn unbind_group_vault(
+    session: &mut Session<Wire<'_>>,
+    device: &Device,
+    id: OrgId,
+    group: org::OrgGroupId,
+    vault: VaultId,
+) -> HttpResponse {
+    let request =
+        org::unbind_group_vault_request(&device.client, &device.store, id, group, vault, stamp())
+            .unwrap();
+    session.send(HttpRequest::from_client(&request)).unwrap()
+}
+
+fn list_group_vaults(
+    session: &mut Session<Wire<'_>>,
+    device: &Device,
+    id: OrgId,
+    group: org::OrgGroupId,
+) -> HttpResponse {
+    let request =
+        org::list_group_vaults_request(&device.client, &device.store, id, group, stamp()).unwrap();
+    session.send(HttpRequest::from_client(&request)).unwrap()
+}
+
+fn bound_vaults(
+    session: &mut Session<Wire<'_>>,
+    device: &Device,
+    id: OrgId,
+    group: org::OrgGroupId,
+) -> Vec<VaultId> {
+    let reply = list_group_vaults(session, device, id, group);
+    assert_eq!(reply.status, 200);
+    org::OrgGroupVaultList::from_cbor(&reply.body)
+        .unwrap()
+        .vaults
+}
+
+fn bound_vault_rows(h: &Harness, group: org::OrgGroupId) -> i64 {
+    h.rt.block_on(
+        sqlx::query_scalar("SELECT COUNT(*) FROM org_group_vaults WHERE group_id = $1")
+            .bind(group.0.to_vec())
+            .fetch_one(&h.server.state.db),
+    )
+    .unwrap()
+}
+
+#[test]
+fn the_owner_binds_groups_to_their_vaults_with_audited_idempotency() {
+    both(|h| {
+        let mut session = h.session();
+        let owner = h.owner();
+        let device = first_device(h, &mut session, &owner);
+        let id = OrgId::generate().unwrap();
+        assert_eq!(
+            create(
+                &mut session,
+                &device,
+                &Identity::of(owner.account.id).creation(id, "Acme Vaults")
+            )
+            .status,
+            201
+        );
+        let group = org::OrgGroupId::generate().unwrap();
+        assert_eq!(
+            create_group(
+                &mut session,
+                &device,
+                id,
+                &org::OrgGroupCreateRequest::new(group, "Ops").unwrap()
+            )
+            .status,
+            201
+        );
+        assert!(bound_vaults(&mut session, &device, id, group).is_empty());
+
+        assert_eq!(
+            bind_group_vault(&mut session, &device, id, group, device.vault).status,
+            204
+        );
+        assert_eq!(
+            bind_group_vault(&mut session, &device, id, group, device.vault).status,
+            204
+        );
+        assert_eq!(
+            bound_vaults(&mut session, &device, id, group),
+            vec![device.vault]
+        );
+        assert_eq!(bound_vault_rows(h, group), 1);
+
+        assert_eq!(
+            unbind_group_vault(&mut session, &device, id, group, device.vault).status,
+            204
+        );
+        assert_eq!(
+            unbind_group_vault(&mut session, &device, id, group, device.vault).status,
+            204
+        );
+        assert!(bound_vaults(&mut session, &device, id, group).is_empty());
+
+        assert_eq!(
+            bind_group_vault(&mut session, &device, id, group, device.vault).status,
+            204
+        );
+        assert_eq!(delete_group(&mut session, &device, id, group).status, 204);
+        assert_eq!(bound_vault_rows(h, group), 0);
+        assert_eq!(
+            refusal(&list_group_vaults(&mut session, &device, id, group)),
+            (404, "not-found".to_owned())
+        );
+        assert_eq!(
+            refusal(&bind_group_vault(
+                &mut session,
+                &device,
+                id,
+                group,
+                device.vault
+            )),
+            (404, "not-found".to_owned())
+        );
+        assert_eq!(
+            refusal(&unbind_group_vault(
+                &mut session,
+                &device,
+                id,
+                group,
+                device.vault
+            )),
+            (404, "not-found".to_owned())
+        );
+
+        let page = audit_page(&audit(&mut session, &device, id, None));
+        let events: Vec<&str> = page.entries.iter().map(|e| e.event.as_str()).collect();
+        assert_eq!(
+            events,
+            [
+                "org.created",
+                "org.group.created",
+                "org.group.vault.bound",
+                "org.group.vault.unbound",
+                "org.group.vault.bound",
+                "org.group.deleted",
+            ]
+        );
+        for entry in &page.entries {
+            assert_eq!(entry.subject, None);
+        }
+        let vault_hex = data_encoding::HEXLOWER.encode(&device.vault.0);
+        let audit_body = audit(&mut session, &device, id, None).body;
+        for needle in [device.vault.0.as_slice(), vault_hex.as_bytes()] {
+            assert!(
+                !audit_body
+                    .windows(needle.len())
+                    .any(|window| window == needle)
+            );
+        }
+        h.rt.block_on(verify_chain(&h.server.state.db)).unwrap();
+    });
+}
+
+#[test]
+fn group_vault_bindings_require_a_vault_the_owner_holds_and_isolate_tenants() {
+    both(|h| {
+        let mut session = h.session();
+        let owner_a = h.owner();
+        let device_a = first_device(h, &mut session, &owner_a);
+        let org_a = OrgId::generate().unwrap();
+        assert_eq!(
+            create(
+                &mut session,
+                &device_a,
+                &Identity::of(owner_a.account.id).creation(org_a, "Org A")
+            )
+            .status,
+            201
+        );
+        let owner_b = h.owner();
+        let device_b = first_device(h, &mut session, &owner_b);
+        let org_b = OrgId::generate().unwrap();
+        assert_eq!(
+            create(
+                &mut session,
+                &device_b,
+                &Identity::of(owner_b.account.id).creation(org_b, "Org B")
+            )
+            .status,
+            201
+        );
+
+        let group_a = org::OrgGroupId::generate().unwrap();
+        let group_b = org::OrgGroupId::generate().unwrap();
+        for (device, org_id, group) in [(&device_a, org_a, group_a), (&device_b, org_b, group_b)] {
+            assert_eq!(
+                create_group(
+                    &mut session,
+                    device,
+                    org_id,
+                    &org::OrgGroupCreateRequest::new(group, "Team").unwrap()
+                )
+                .status,
+                201
+            );
+        }
+
+        assert_eq!(
+            refusal(&bind_group_vault(
+                &mut session,
+                &device_a,
+                org_a,
+                group_a,
+                VaultId([0x77; 16])
+            )),
+            (404, "not-found".to_owned())
+        );
+        assert_eq!(
+            refusal(&bind_group_vault(
+                &mut session,
+                &device_a,
+                org_a,
+                group_a,
+                device_b.vault
+            )),
+            (404, "not-found".to_owned())
+        );
+        assert_eq!(bound_vault_rows(h, group_a), 0);
+
+        assert_eq!(
+            bind_group_vault(&mut session, &device_a, org_a, group_a, device_a.vault).status,
+            204
+        );
+        assert_eq!(
+            refusal(&bind_group_vault(
+                &mut session,
+                &device_b,
+                org_a,
+                group_a,
+                device_b.vault
+            )),
+            (403, "forbidden".to_owned())
+        );
+        assert_eq!(
+            refusal(&list_group_vaults(&mut session, &device_b, org_a, group_a)),
+            (403, "forbidden".to_owned())
+        );
+        assert_eq!(
+            refusal(&unbind_group_vault(
+                &mut session,
+                &device_b,
+                org_a,
+                group_a,
+                device_a.vault
+            )),
+            (403, "forbidden".to_owned())
+        );
+        assert_eq!(
+            refusal(&bind_group_vault(
+                &mut session,
+                &device_a,
+                org_a,
+                group_b,
+                device_a.vault
+            )),
+            (404, "not-found".to_owned())
+        );
+        assert_eq!(
+            refusal(&list_group_vaults(&mut session, &device_a, org_b, group_b)),
+            (403, "forbidden".to_owned())
+        );
+        assert_eq!(
+            bound_vaults(&mut session, &device_a, org_a, group_a),
+            vec![device_a.vault]
+        );
+        assert!(bound_vaults(&mut session, &device_b, org_b, group_b).is_empty());
+        h.rt.block_on(verify_chain(&h.server.state.db)).unwrap();
+    });
+}
+
+#[test]
+fn group_vault_bindings_reject_malformed_requests_and_respect_maintenance_mode() {
+    both(|h| {
+        let mut session = h.session();
+        let owner = h.owner();
+        let device = first_device(h, &mut session, &owner);
+        let id = OrgId::generate().unwrap();
+        assert_eq!(
+            create(
+                &mut session,
+                &device,
+                &Identity::of(owner.account.id).creation(id, "Acme")
+            )
+            .status,
+            201
+        );
+        let group = org::OrgGroupId::generate().unwrap();
+        assert_eq!(
+            create_group(
+                &mut session,
+                &device,
+                id,
+                &org::OrgGroupCreateRequest::new(group, "Ops").unwrap()
+            )
+            .status,
+            201
+        );
+
+        let path = format!(
+            "{}/vaults/{}",
+            group_path(id, group),
+            data_encoding::HEXLOWER.encode(&device.vault.0)
+        );
+        let with_body = session
+            .send(signed(&device, HttpMethod::Put, &path, vec![0xa0]))
+            .unwrap();
+        assert_eq!(with_body.status, 400);
+        let with_query = session
+            .send(signed(
+                &device,
+                HttpMethod::Put,
+                &format!("{path}?force=1"),
+                Vec::new(),
+            ))
+            .unwrap();
+        assert_eq!(with_query.status, 400);
+        let short_vault = session
+            .send(signed(
+                &device,
+                HttpMethod::Put,
+                &format!("{}/vaults/abcd", group_path(id, group)),
+                Vec::new(),
+            ))
+            .unwrap();
+        assert_eq!(short_vault.status, 400);
+        assert_eq!(bound_vault_rows(h, group), 0);
+
+        assert_eq!(
+            bind_group_vault(&mut session, &device, id, group, device.vault).status,
+            204
+        );
+        set_maintenance(h, 1);
+        assert_eq!(
+            refusal(&unbind_group_vault(
+                &mut session,
+                &device,
+                id,
+                group,
+                device.vault
+            )),
+            (503, "maintenance".to_owned())
+        );
+        assert_eq!(
+            refusal(&bind_group_vault(
+                &mut session,
+                &device,
+                id,
+                group,
+                VaultId([0x78; 16])
+            )),
+            (503, "maintenance".to_owned())
+        );
+        assert_eq!(
+            bound_vaults(&mut session, &device, id, group),
+            vec![device.vault]
+        );
+        set_maintenance(h, 0);
+        assert_eq!(
+            unbind_group_vault(&mut session, &device, id, group, device.vault).status,
+            204
+        );
+    });
+}
