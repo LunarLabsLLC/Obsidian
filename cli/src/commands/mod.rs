@@ -12,6 +12,7 @@ pub mod reference;
 pub mod run;
 pub mod security;
 pub mod server;
+pub mod service_account;
 pub mod share;
 pub mod ssh;
 
@@ -115,6 +116,7 @@ pub fn execute(
         }
         Command::Item(command) => item::execute(command, store, secrets),
         Command::Share(command) => share::execute(command, store, secrets),
+        Command::ServiceAccount(command) => service_account::execute(command, store),
         Command::Import(args) => import::import(store, args, secrets),
         Command::Export { out, vaults } => export::export(store, out, vaults, secrets),
         Command::Search { query } => item::search(store, query),
