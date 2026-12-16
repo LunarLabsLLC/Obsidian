@@ -234,6 +234,22 @@ jobs:
       - name: fail on any fuzz finding
         run: result=$(cat core/fuzz/artifacts/result) && [ "$result" = passed ] || { echo "fuzz targets failed:${result:- no result}" >&2; exit 1; }
 
+  windows-desktop:
+    events:
+      - schedule
+      - manual
+    branches:
+      - main
+    timeout_minutes: 90
+    runner:
+      os: windows
+      labels:
+        - windows
+    steps:
+      - uses: shipyard/checkout@v1
+      - name: build and test the windows desktop app
+        run: .shipyard/jobs/windows-desktop.sh
+
   ci-ok:
     needs:
       - conventional-commits
