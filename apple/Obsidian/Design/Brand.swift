@@ -34,13 +34,14 @@ struct Padlock: View {
 
 struct Wordmark: View {
     let width: CGFloat
+    var label = "Obsidian"
 
     var body: some View {
         Image("Wordmark")
             .resizable()
             .scaledToFit()
             .frame(width: width)
-            .accessibilityLabel("Obsidian")
+            .accessibilityLabel(label)
             .accessibilityAddTraits(.isHeader)
     }
 }
