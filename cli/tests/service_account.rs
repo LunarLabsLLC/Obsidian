@@ -999,3 +999,115 @@ fn service_account_inspect_handles_expired_grant_cleanly() {
         "{payload}"
     );
 }
+
+#[test]
+fn emergency_grant_create_seals_chosen_vaults_to_a_verified_contact() {
+    let server = Server::start();
+    let owner = Home::new();
+    let contact = Home::new();
+    let owner_kit = owner.init_and_signup(&server.url);
+    contact.init_and_signup(&server.url);
+    let work = owner.json_with_password(&["vault", "create", "Work"]);
+
+    let contact_file = owner.root.join("contact.identity");
+    let own_file = owner.root.join("own.identity");
+    let contact_id = contact.json_with_password(&[
+        "service-account",
+        "identity",
+        "--out",
+        contact_file.to_str().unwrap(),
+    ]);
+    let own_id = owner.json_with_password(&[
+        "service-account",
+        "identity",
+        "--out",
+        own_file.to_str().unwrap(),
+    ]);
+    let contact_fp = contact_id["fingerprint"].as_str().unwrap();
+    let create = |file: &Path, fingerprint: &str, extra: &[&str]| {
+        let mut args = vec![
+            "emergency",
+            "create",
+            "--contact-identity",
+            file.to_str().unwrap(),
+            "--contact-fingerprint",
+            fingerprint,
+        ];
+        args.extend_from_slice(extra);
+        owner.run_with_password(&args)
+    };
+
+    let other_fp = "ab".repeat(32);
+    for (file, fingerprint, extra) in [
+        (&contact_file, other_fp.as_str(), &["--vault", "Work"][..]),
+        (
+            &own_file,
+            own_id["fingerprint"].as_str().unwrap(),
+            &["--vault", "Work"][..],
+        ),
+        (
+            &contact_file,
+            contact_fp,
+            &["--vault", "Work", "--vault", "Work"][..],
+        ),
+        (
+            &contact_file,
+            contact_fp,
+            &["--vault", "Work", "--wait", "23h"][..],
+        ),
+        (&contact_file, contact_fp, &[][..]),
+    ] {
+        let refused = create(file, fingerprint, extra);
+        assert!(!refused.status.success(), "{extra:?} was accepted");
+    }
+
+    let created_output = owner.ok(
+        &[
+            "--json",
+            "--password-stdin",
+            "emergency",
+            "create",
+            "--contact-identity",
+            contact_file.to_str().unwrap(),
+            "--contact-fingerprint",
+            contact_fp,
+            "--vault",
+            "Personal",
+            "--vault",
+            "Work",
+            "--wait",
+            "48h",
+        ],
+        &format!("{PASSWORD}\n"),
+    );
+    assert_no_secrets(&created_output, &owner_kit);
+    let created: serde_json::Value = serde_json::from_str(&created_output).unwrap();
+    let grant_id = created["grant_id"].as_str().unwrap().to_owned();
+    assert_eq!(grant_id.len(), 32);
+    assert_eq!(created["state"], "created");
+    assert_eq!(created["contact"], contact_id["account"]);
+    assert_eq!(created["contact_fingerprint"], contact_id["fingerprint"]);
+    assert_eq!(created["waiting_period_secs"], 48 * 3600);
+    let names: Vec<&str> = created["vaults"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|entry| entry["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names.len(), 2);
+    assert!(names.contains(&"Personal") && names.contains(&"Work"));
+    assert!(
+        created["vaults"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|entry| entry["vault"] == work["id"])
+    );
+
+    let requested = contact.json_with_password(&["emergency", "request", &grant_id]);
+    assert_eq!(requested["state"], "requested");
+    let denied = owner.json_with_password(&["emergency", "deny", &grant_id]);
+    assert_eq!(denied["state"], "denied");
+    let revoked = owner.json_with_password(&["emergency", "revoke", &grant_id]);
+    assert_eq!(revoked["state"], "revoked");
+}

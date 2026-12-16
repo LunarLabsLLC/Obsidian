@@ -2,6 +2,7 @@ mod account;
 mod anchor;
 mod db;
 mod device;
+mod emergency;
 mod epoch;
 mod identity;
 mod import;
