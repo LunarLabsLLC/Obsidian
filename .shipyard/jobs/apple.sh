@@ -25,3 +25,4 @@ xcodebuild -version
 
 sh apple/scripts/build-core.sh
 sh apple/scripts/test.sh --ci
+sh apple/scripts/test.sh --ui
