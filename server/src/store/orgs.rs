@@ -1,5 +1,6 @@
 use obsidian_account::AccountId;
 use obsidian_keys::{OrgCreation, OrgId, OrgPolicy};
+use obsidian_sync::org::OrgGroupId;
 use sqlx::{Any, Executor, Row};
 
 use super::sync::{Hash, SyncAccountId, array, int, uint};
@@ -162,4 +163,215 @@ pub async fn remove_admin<'e>(
         .execute(db)
         .await
         .map(|result| result.rows_affected() > 0)
+}
+
+pub struct StoredOrgGroup {
+    pub id: OrgGroupId,
+    pub org: OrgId,
+    pub name: String,
+    pub created_at: u64,
+}
+
+pub async fn find_group<'e>(
+    db: impl Executor<'e, Database = Any>,
+    id: OrgGroupId,
+) -> Result<Option<StoredOrgGroup>, sqlx::Error> {
+    let Some(row) =
+        sqlx::query("SELECT id, org_id, name, created_at FROM org_groups WHERE id = $1")
+            .bind(id.0.to_vec())
+            .fetch_optional(db)
+            .await?
+    else {
+        return Ok(None);
+    };
+    Ok(Some(StoredOrgGroup {
+        id: OrgGroupId(array(&row.try_get::<Vec<u8>, _>(0)?)?),
+        org: OrgId(array(&row.try_get::<Vec<u8>, _>(1)?)?),
+        name: row.try_get(2)?,
+        created_at: uint(row.try_get(3)?),
+    }))
+}
+
+pub async fn group_exists_in_org<'e>(
+    db: impl Executor<'e, Database = Any>,
+    org: OrgId,
+    id: OrgGroupId,
+) -> Result<bool, sqlx::Error> {
+    let found: Option<i64> =
+        sqlx::query_scalar("SELECT 1 FROM org_groups WHERE org_id = $1 AND id = $2")
+            .bind(org.0.to_vec())
+            .bind(id.0.to_vec())
+            .fetch_optional(db)
+            .await?;
+    Ok(found.is_some())
+}
+
+pub async fn group_count<'e>(
+    db: impl Executor<'e, Database = Any>,
+    org: OrgId,
+) -> Result<u64, sqlx::Error> {
+    sqlx::query_scalar("SELECT COUNT(*) FROM org_groups WHERE org_id = $1")
+        .bind(org.0.to_vec())
+        .fetch_one(db)
+        .await
+        .map(uint)
+}
+
+pub async fn insert_group<'e>(
+    db: impl Executor<'e, Database = Any>,
+    org: OrgId,
+    id: OrgGroupId,
+    name: &str,
+    now: u64,
+) -> Result<(), sqlx::Error> {
+    sqlx::query("INSERT INTO org_groups (id, org_id, name, created_at) VALUES ($1, $2, $3, $4)")
+        .bind(id.0.to_vec())
+        .bind(org.0.to_vec())
+        .bind(name.to_owned())
+        .bind(int(now))
+        .execute(db)
+        .await
+        .map(drop)
+}
+
+pub async fn list_groups<'e>(
+    db: impl Executor<'e, Database = Any>,
+    org: OrgId,
+) -> Result<Vec<StoredOrgGroup>, sqlx::Error> {
+    let rows = sqlx::query(
+        "SELECT id, org_id, name, created_at FROM org_groups WHERE org_id = $1 ORDER BY id",
+    )
+    .bind(org.0.to_vec())
+    .fetch_all(db)
+    .await?;
+    let mut groups = Vec::with_capacity(rows.len());
+    for row in rows {
+        groups.push(StoredOrgGroup {
+            id: OrgGroupId(array(&row.try_get::<Vec<u8>, _>(0)?)?),
+            org: OrgId(array(&row.try_get::<Vec<u8>, _>(1)?)?),
+            name: row.try_get(2)?,
+            created_at: uint(row.try_get(3)?),
+        });
+    }
+    Ok(groups)
+}
+
+pub async fn delete_group<'e>(
+    db: impl Executor<'e, Database = Any>,
+    org: OrgId,
+    id: OrgGroupId,
+) -> Result<bool, sqlx::Error> {
+    sqlx::query("DELETE FROM org_groups WHERE org_id = $1 AND id = $2")
+        .bind(org.0.to_vec())
+        .bind(id.0.to_vec())
+        .execute(db)
+        .await
+        .map(|result| result.rows_affected() == 1)
+}
+
+pub async fn is_group_member<'e>(
+    db: impl Executor<'e, Database = Any>,
+    org: OrgId,
+    group: OrgGroupId,
+    account: AccountId,
+) -> Result<bool, sqlx::Error> {
+    let found: Option<i64> = sqlx::query_scalar(
+        "SELECT 1 FROM org_group_members \
+         WHERE org_id = $1 AND group_id = $2 AND account_id = $3",
+    )
+    .bind(org.0.to_vec())
+    .bind(group.0.to_vec())
+    .bind(account.0.to_vec())
+    .fetch_optional(db)
+    .await?;
+    Ok(found.is_some())
+}
+
+pub async fn group_member_count<'e>(
+    db: impl Executor<'e, Database = Any>,
+    org: OrgId,
+    group: OrgGroupId,
+) -> Result<u64, sqlx::Error> {
+    sqlx::query_scalar("SELECT COUNT(*) FROM org_group_members WHERE org_id = $1 AND group_id = $2")
+        .bind(org.0.to_vec())
+        .bind(group.0.to_vec())
+        .fetch_one(db)
+        .await
+        .map(uint)
+}
+
+pub async fn add_group_member<'e>(
+    db: impl Executor<'e, Database = Any>,
+    org: OrgId,
+    group: OrgGroupId,
+    account: AccountId,
+    now: u64,
+) -> Result<bool, sqlx::Error> {
+    sqlx::query(
+        "INSERT INTO org_group_members (org_id, group_id, account_id, added_at) \
+         VALUES ($1, $2, $3, $4) ON CONFLICT (org_id, group_id, account_id) DO NOTHING",
+    )
+    .bind(org.0.to_vec())
+    .bind(group.0.to_vec())
+    .bind(account.0.to_vec())
+    .bind(int(now))
+    .execute(db)
+    .await
+    .map(|result| result.rows_affected() == 1)
+}
+
+pub async fn remove_group_member<'e>(
+    db: impl Executor<'e, Database = Any>,
+    org: OrgId,
+    group: OrgGroupId,
+    account: AccountId,
+) -> Result<bool, sqlx::Error> {
+    sqlx::query(
+        "DELETE FROM org_group_members WHERE org_id = $1 AND group_id = $2 AND account_id = $3",
+    )
+    .bind(org.0.to_vec())
+    .bind(group.0.to_vec())
+    .bind(account.0.to_vec())
+    .execute(db)
+    .await
+    .map(|result| result.rows_affected() == 1)
+}
+
+pub async fn group_members<'e>(
+    db: impl Executor<'e, Database = Any>,
+    org: OrgId,
+    group: OrgGroupId,
+) -> Result<Vec<AccountId>, sqlx::Error> {
+    let rows: Vec<Vec<u8>> = sqlx::query_scalar(
+        "SELECT account_id FROM org_group_members \
+         WHERE org_id = $1 AND group_id = $2 ORDER BY account_id",
+    )
+    .bind(org.0.to_vec())
+    .bind(group.0.to_vec())
+    .fetch_all(db)
+    .await?;
+    rows.iter()
+        .map(|bytes| array(bytes).map(AccountId))
+        .collect()
+}
+
+pub async fn list_org_group_members<'e>(
+    db: impl Executor<'e, Database = Any>,
+    org: OrgId,
+) -> Result<Vec<(OrgGroupId, AccountId)>, sqlx::Error> {
+    let rows = sqlx::query(
+        "SELECT group_id, account_id FROM org_group_members \
+         WHERE org_id = $1 ORDER BY group_id, account_id",
+    )
+    .bind(org.0.to_vec())
+    .fetch_all(db)
+    .await?;
+    let mut members = Vec::with_capacity(rows.len());
+    for row in rows {
+        members.push((
+            OrgGroupId(array(&row.try_get::<Vec<u8>, _>(0)?)?),
+            AccountId(array(&row.try_get::<Vec<u8>, _>(1)?)?),
+        ));
+    }
+    Ok(members)
 }
