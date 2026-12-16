@@ -68,6 +68,18 @@ pub async fn append(
     let identities = identities(&state, &mut ledger, &fresh).await?;
     let now = now_secs();
     for entry in &fresh {
+        if let Some(anchor) = entry.issuer_head() {
+            let Some(account) = account_of_owner(&mut *ledger.tx, entry.issuer()).await? else {
+                return Err(SyncFailure::forbidden());
+            };
+            let registry = state
+                .registry_cache
+                .current(&mut ledger.tx, account)
+                .await?;
+            if registry.head() != (anchor.seq, anchor.hash) {
+                return Err(SyncFailure::conflict());
+            }
+        }
         let issuer = identities
             .get(&entry.issuer())
             .ok_or_else(SyncFailure::forbidden)?;
@@ -201,9 +213,10 @@ pub(super) async fn registered_identity(
 fn refusal(error: KeyError) -> SyncFailure {
     match error {
         KeyError::NotManager | KeyError::WrongSender => SyncFailure::forbidden(),
-        KeyError::ForkedMembership | KeyError::StaleMembership | KeyError::MembershipOutOfOrder => {
-            SyncFailure::conflict()
-        }
+        KeyError::ForkedMembership
+        | KeyError::StaleMembership
+        | KeyError::MembershipOutOfOrder
+        | KeyError::IssuerHeadOutOfOrder => SyncFailure::conflict(),
         _ => SyncFailure::invalid(),
     }
 }

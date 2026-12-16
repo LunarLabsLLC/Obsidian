@@ -1531,17 +1531,21 @@ def check_keys_membership():
         keys = members[name]
         expect(f"keys membership: {name}: fingerprint", identity_fingerprint(keys), unhex(keys["fingerprint_hex"]))
 
-    def check_entry(label, case, prev):
-        issuer = members[case["issuer"]]
+    def check_entry(label, case, prev, roster):
+        issuer = roster[case["issuer"]]
+        signer = roster[case.get("signer", case["issuer"])]
         body = {"v": 1, "seq": case["seq"], "kind": case["kind"], "prev": prev, "suite": 2, "vault": vault,
                 "issuer": unhex(issuer["account_id_hex"]), "sig_alg": 1,
-                "issuer_fp": unhex(issuer["fingerprint_hex"])}
+                "issuer_fp": unhex(signer["fingerprint_hex"])}
         if "role" in case:
             body["role"] = case["role"]
         if "epoch" in case:
             body["epoch"] = case["epoch"]
         if "member" in case:
-            body["member"] = unhex(members[case["member"]]["account_id_hex"])
+            body["member"] = unhex(roster[case["member"]]["account_id_hex"])
+        if "reg_seq" in case:
+            body["reg_seq"] = case["reg_seq"]
+            body["reg_head"] = unhex(case["reg_head_hex"])
         expect(f"keys membership: {label}: body", encode(body), unhex(case["body_hex"]))
         expect(f"keys membership: {label}: hash", sha256(encode(body)), unhex(case["hash_hex"]))
         entry = unhex(case["entry_hex"])
@@ -1554,13 +1558,27 @@ def check_keys_membership():
     prev = bytes(32)
     for seq, case in enumerate(chain):
         expect(f"keys membership: {case['name']}: seq", case["seq"], seq)
-        check_entry(case["name"], case, prev)
+        check_entry(case["name"], case, prev, members)
         prev = unhex(case["hash_hex"])
     expect("keys membership: kinds", [case["kind"] for case in chain],
            ["genesis", "add", "add", "change-role", "remove", "epoch"])
     for case in vectors["refused"]:
         entry = case["entry"]
-        check_entry(f"refused {case['name']}", entry, unhex(chain[entry["seq"] - 1]["hash_hex"]))
+        check_entry(f"refused {case['name']}", entry, unhex(chain[entry["seq"] - 1]["hash_hex"]), members)
+    history = vectors["history"]
+    history_members = {**members, **history["members"]}
+    for name, keys in history["members"].items():
+        expect(f"keys membership history: {name}: fingerprint", identity_fingerprint(keys), unhex(keys["fingerprint_hex"]))
+    history_chain = history["chain"]
+    prev = bytes(32)
+    for seq, case in enumerate(history_chain):
+        expect(f"keys membership history: {case['name']}: seq", case["seq"], seq)
+        check_entry(f"history {case['name']}", case, prev, history_members)
+        prev = unhex(case["hash_hex"])
+    for case in history["refused"]:
+        entry = case["entry"]
+        earlier = bytes(32) if entry["seq"] == 0 else unhex(history_chain[entry["seq"] - 1]["hash_hex"])
+        check_entry(f"history refused {case['name']}", entry, earlier, history_members)
 
 
 def check_keys_service_account():

@@ -607,6 +607,17 @@ def check_keys():
         expect(f"keys membership: {case['name']}: signature by the issuer",
                verifies(bytes.fromhex(members[case["issuer"]]["ask_pub_hex"]), entry["sig"],
                         membership["label"].encode() + bytes.fromhex(case["body_hex"])))
+    history = membership["history"]
+    history_members = {**members, **history["members"]}
+    for name, keys in history["members"].items():
+        ask = Ed25519PrivateKey.from_private_bytes(bytes.fromhex(keys["ask_seed_hex"]))
+        expect(f"keys membership history: {name}: ask", raw(ask.public_key()).hex() == keys["ask_pub_hex"])
+    for case in history["chain"] + [refused["entry"] for refused in history["refused"]]:
+        entry = decode(bytes.fromhex(case["entry_hex"]))
+        signer = case.get("signer", case["issuer"])
+        expect(f"keys membership history: {case['name']}: signature by the signing key",
+               verifies(bytes.fromhex(history_members[signer]["ask_pub_hex"]), entry["sig"],
+                        membership["label"].encode() + bytes.fromhex(case["body_hex"])))
     service_account = load_keys("service-account.json")
     sa_ids = service_account["identities"]
     for name in ("issuer", "service", "other"):
