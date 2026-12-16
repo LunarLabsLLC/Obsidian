@@ -17,7 +17,7 @@ use crate::{
 };
 
 pub use membership::{
-    MEMBERSHIP_LABEL, MembershipChange, MembershipEntry, MembershipHead, MembershipLog,
+    IssuerHead, MEMBERSHIP_LABEL, MembershipChange, MembershipEntry, MembershipHead, MembershipLog,
 };
 pub use rotation::{RekeyJob, RekeyedItem, Rotation};
 

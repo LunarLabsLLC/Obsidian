@@ -46,6 +46,12 @@ impl MembershipChange {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct IssuerHead {
+    pub seq: u64,
+    pub hash: [u8; KEY_LEN],
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MembershipEntry {
     vault: VaultId,
@@ -53,6 +59,7 @@ pub struct MembershipEntry {
     prev: [u8; KEY_LEN],
     change: MembershipChange,
     issuer: AccountId,
+    issuer_head: Option<IssuerHead>,
     issuer_fp: Fingerprint,
     signature: Signature,
 }
@@ -60,9 +67,29 @@ pub struct MembershipEntry {
 impl MembershipEntry {
     pub(crate) fn sign(
         vault: VaultId,
+        position: (u64, [u8; KEY_LEN]),
+        change: MembershipChange,
+        issuer: (&IdentityKeys, &VerifiedIdentity),
+    ) -> Result<Self, KeyError> {
+        Self::signed(vault, position, change, issuer, None)
+    }
+
+    pub(crate) fn sign_at(
+        vault: VaultId,
+        position: (u64, [u8; KEY_LEN]),
+        change: MembershipChange,
+        issuer: (&IdentityKeys, &VerifiedIdentity),
+        head: IssuerHead,
+    ) -> Result<Self, KeyError> {
+        Self::signed(vault, position, change, issuer, Some(head))
+    }
+
+    fn signed(
+        vault: VaultId,
         (seq, prev): (u64, [u8; KEY_LEN]),
         change: MembershipChange,
         issuer: (&IdentityKeys, &VerifiedIdentity),
+        issuer_head: Option<IssuerHead>,
     ) -> Result<Self, KeyError> {
         let (keys, identity) = issuer;
         if keys.public_at(identity.keys().suite()) != *identity.keys() {
@@ -74,6 +101,7 @@ impl MembershipEntry {
             prev,
             change,
             issuer: identity.account(),
+            issuer_head,
             issuer_fp: identity.fingerprint(),
             signature: Signature::from_bytes([0; SIGNATURE_LEN]),
         };
@@ -86,11 +114,22 @@ impl MembershipEntry {
     #[cfg(feature = "vectors")]
     pub fn forge(
         vault: VaultId,
-        (seq, prev): (u64, [u8; KEY_LEN]),
+        position: (u64, [u8; KEY_LEN]),
         change: MembershipChange,
         issuer: (&IdentityKeys, &VerifiedIdentity),
     ) -> Result<Self, KeyError> {
-        Self::sign(vault, (seq, prev), change, issuer)
+        Self::sign(vault, position, change, issuer)
+    }
+
+    #[cfg(feature = "vectors")]
+    pub fn forge_at(
+        vault: VaultId,
+        position: (u64, [u8; KEY_LEN]),
+        change: MembershipChange,
+        issuer: (&IdentityKeys, &VerifiedIdentity),
+        head: IssuerHead,
+    ) -> Result<Self, KeyError> {
+        Self::sign_at(vault, position, change, issuer, head)
     }
 
     fn verify(&self, issuer: &VerifiedIdentity) -> Result<(), KeyError> {
@@ -128,6 +167,10 @@ impl MembershipEntry {
         self.issuer
     }
 
+    pub fn issuer_head(&self) -> Option<IssuerHead> {
+        self.issuer_head
+    }
+
     fn wire(&self, signed: bool) -> WireEntry {
         let (member, role, epoch) = self.change.fields();
         WireEntry {
@@ -142,7 +185,9 @@ impl MembershipEntry {
             vault: ByteArray::new(self.vault.0),
             issuer: ByteArray::new(self.issuer.0),
             member: member.map(|member| ByteArray::new(member.0)),
+            reg_seq: self.issuer_head.map(|head| head.seq),
             sig_alg: SignatureAlgorithm::Ed25519.id(),
+            reg_head: self.issuer_head.map(|head| ByteArray::new(head.hash)),
             issuer_fp: ByteArray::new(self.issuer_fp.0),
         }
     }
@@ -171,12 +216,21 @@ impl MembershipEntry {
             ("epoch", None, None, Some(epoch)) => MembershipChange::Epoch { epoch },
             _ => return Err(KeyError::Malformed),
         };
+        let issuer_head = match (wire.reg_seq, wire.reg_head) {
+            (Some(seq), Some(hash)) => Some(IssuerHead {
+                seq,
+                hash: hash.into_array(),
+            }),
+            (None, None) => None,
+            _ => return Err(KeyError::Malformed),
+        };
         Ok(Self {
             vault: VaultId(wire.vault.into_array()),
             seq: wire.seq,
             prev: wire.prev.into_array(),
             change,
             issuer: AccountId(wire.issuer.into_array()),
+            issuer_head,
             issuer_fp: Fingerprint(wire.issuer_fp.into_array()),
             signature: Signature::from_bytes(wire.sig.ok_or(KeyError::Malformed)?.into_array()),
         })
@@ -245,6 +299,7 @@ pub struct MembershipLog {
     vault: VaultId,
     changes: Vec<(AccountId, MembershipChange)>,
     hashes: Vec<[u8; KEY_LEN]>,
+    issuer_heads: HashMap<AccountId, IssuerHead>,
     state: State,
 }
 
@@ -263,6 +318,22 @@ impl MembershipLog {
         Ok((Self::from_genesis(&entry, creator.1)?, entry))
     }
 
+    pub fn genesis_at(
+        vault: VaultId,
+        epoch: u64,
+        creator: (&IdentityKeys, &VerifiedIdentity),
+        head: IssuerHead,
+    ) -> Result<(Self, MembershipEntry), KeyError> {
+        let entry = MembershipEntry::sign_at(
+            vault,
+            (0, [0; KEY_LEN]),
+            MembershipChange::Genesis { epoch },
+            creator,
+            head,
+        )?;
+        Ok((Self::from_genesis(&entry, creator.1)?, entry))
+    }
+
     fn from_genesis(entry: &MembershipEntry, creator: &VerifiedIdentity) -> Result<Self, KeyError> {
         let log = Self::start(entry)?;
         entry.verify(creator)?;
@@ -276,10 +347,15 @@ impl MembershipLog {
         if entry.seq != 0 || entry.prev != [0; KEY_LEN] {
             return Err(KeyError::MembershipOutOfOrder);
         }
+        let mut issuer_heads = HashMap::new();
+        if let Some(head) = entry.issuer_head {
+            issuer_heads.insert(entry.issuer, head);
+        }
         Ok(Self {
             vault: entry.vault,
             changes: vec![(entry.issuer, entry.change)],
             hashes: vec![entry.hash()],
+            issuer_heads,
             state: State::genesis(entry.issuer, epoch),
         })
     }
@@ -293,6 +369,24 @@ impl MembershipLog {
         let creator = identity(first.issuer).ok_or(KeyError::WrongSender)?;
         let mut log = Self::from_genesis(first, &creator)?;
         log.receive(rest, identity)?;
+        if let Some(pinned) = pinned {
+            log.check_pin(pinned)?;
+        }
+        Ok(log)
+    }
+
+    pub fn verify_with_heads(
+        entries: &[MembershipEntry],
+        pinned: Option<&MembershipHead>,
+        key_at: impl Fn(AccountId, IssuerHead) -> Option<VerifiedIdentity>,
+    ) -> Result<Self, KeyError> {
+        let (first, rest) = entries.split_first().ok_or(KeyError::InvalidMembership)?;
+        let creator = identity_at(first, &key_at)?;
+        let mut log = Self::from_genesis(first, &creator)?;
+        for entry in rest {
+            let issuer = identity_at(entry, &key_at)?;
+            log.accept(entry, &issuer)?;
+        }
         if let Some(pinned) = pinned {
             log.check_pin(pinned)?;
         }
@@ -356,11 +450,27 @@ impl MembershipLog {
                 _ => KeyError::MembershipOutOfOrder,
             });
         }
+        self.issuer_head_follows(entry)?;
         let mut state = self.state.clone();
         state.apply(entry.issuer, entry.change)?;
         self.state = state;
+        if let Some(head) = entry.issuer_head {
+            self.issuer_heads.insert(entry.issuer, head);
+        }
         self.changes.push((entry.issuer, entry.change));
         self.hashes.push(entry.hash());
+        Ok(())
+    }
+
+    fn issuer_head_follows(&self, entry: &MembershipEntry) -> Result<(), KeyError> {
+        let Some(head) = entry.issuer_head else {
+            return Ok(());
+        };
+        if let Some(previous) = self.issuer_heads.get(&entry.issuer)
+            && (head.seq < previous.seq || (head.seq == previous.seq && head.hash != previous.hash))
+        {
+            return Err(KeyError::IssuerHeadOutOfOrder);
+        }
         Ok(())
     }
 
@@ -371,6 +481,24 @@ impl MembershipLog {
     ) -> Result<MembershipEntry, KeyError> {
         let head = self.head();
         let entry = MembershipEntry::sign(self.vault, (head.seq + 1, head.hash), change, issuer)?;
+        self.accept(&entry, issuer.1)?;
+        Ok(entry)
+    }
+
+    pub fn issue_at(
+        &mut self,
+        change: MembershipChange,
+        issuer: (&IdentityKeys, &VerifiedIdentity),
+        head: IssuerHead,
+    ) -> Result<MembershipEntry, KeyError> {
+        let log_head = self.head();
+        let entry = MembershipEntry::sign_at(
+            self.vault,
+            (log_head.seq + 1, log_head.hash),
+            change,
+            issuer,
+            head,
+        )?;
         self.accept(&entry, issuer.1)?;
         Ok(entry)
     }
@@ -456,6 +584,14 @@ impl MembershipLog {
     }
 }
 
+fn identity_at(
+    entry: &MembershipEntry,
+    key_at: &impl Fn(AccountId, IssuerHead) -> Option<VerifiedIdentity>,
+) -> Result<VerifiedIdentity, KeyError> {
+    let head = entry.issuer_head.ok_or(KeyError::Malformed)?;
+    key_at(entry.issuer, head).ok_or(KeyError::WrongSender)
+}
+
 #[derive(Serialize, Deserialize)]
 struct WireEntry {
     v: u64,
@@ -473,7 +609,11 @@ struct WireEntry {
     issuer: ByteArray<ACCOUNT_ID_LEN>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     member: Option<ByteArray<ACCOUNT_ID_LEN>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    reg_seq: Option<u64>,
     sig_alg: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    reg_head: Option<ByteArray<KEY_LEN>>,
     issuer_fp: ByteArray<FINGERPRINT_LEN>,
 }
 
@@ -590,6 +730,178 @@ mod tests {
         assert_eq!(roles[&fixture.people[1].account()], Role::Edit);
         assert_eq!(roles[&carol], Role::Manage);
         assert_eq!(rebuilt.head().seq, 4);
+    }
+
+    #[test]
+    fn a_legacy_log_spanning_an_issuer_rotation_cannot_be_replayed() {
+        let mut fixture = Fixture::new();
+        let creator = fixture.people[0].account();
+        let member = fixture.people[1].account();
+        let first = DirectoryEntry::first(creator, &fixture.people[0].keys);
+        let (pin, _, _) = Pin::trust_on_first_use(&first).unwrap();
+        let next_keys = IdentityKeys::generate().unwrap();
+        let next = first.rotate(&fixture.people[0].keys, &next_keys).unwrap();
+        let (_, next_identity, _) = pin.check(std::slice::from_ref(&next)).unwrap();
+        assert!(fixture.verify(&fixture.entries).is_ok());
+        let entry = fixture
+            .log
+            .issue(
+                MembershipChange::Add {
+                    member,
+                    role: Role::View,
+                },
+                (&next_keys, &next_identity),
+            )
+            .unwrap();
+        fixture.entries.push(entry);
+        let original = fixture.people[0].identity.clone();
+        for identity in [&original, &next_identity] {
+            assert_eq!(
+                MembershipLog::verify(&fixture.entries, None, |account| {
+                    (account == identity.account()).then(|| identity.clone())
+                })
+                .err(),
+                Some(KeyError::WrongSender)
+            );
+        }
+    }
+
+    #[test]
+    fn an_anchored_log_checks_the_key_published_at_the_named_registry_head() {
+        let fixture = Fixture::new();
+        let alice_id = fixture.people[0].identity.clone();
+        let bob = fixture.people[1].account();
+        let carol = fixture.people[2].account();
+        let dave = fixture.people[3].account();
+        let first = IssuerHead {
+            seq: 4,
+            hash: [0x11; KEY_LEN],
+        };
+        let rotated_head = IssuerHead {
+            seq: 7,
+            hash: [0x22; KEY_LEN],
+        };
+        let forked = IssuerHead {
+            seq: 7,
+            hash: [0x33; KEY_LEN],
+        };
+        let unknown = IssuerHead {
+            seq: 9,
+            hash: [0x44; KEY_LEN],
+        };
+        let next_keys = IdentityKeys::generate().unwrap();
+        let rotated = DirectoryEntry::first(alice_id.account(), &fixture.people[0].keys)
+            .rotate(&fixture.people[0].keys, &next_keys)
+            .unwrap();
+        let (pin, _, _) = Pin::trust_on_first_use(&DirectoryEntry::first(
+            alice_id.account(),
+            &fixture.people[0].keys,
+        ))
+        .unwrap();
+        let (_, next_identity, _) = pin.check(std::slice::from_ref(&rotated)).unwrap();
+        let key_at = |account: AccountId, head: IssuerHead| {
+            if account != alice_id.account() {
+                return None;
+            }
+            if head == first {
+                Some(alice_id.clone())
+            } else if head == rotated_head || head == forked {
+                Some(next_identity.clone())
+            } else {
+                None
+            }
+        };
+        let (mut log, genesis) =
+            MembershipLog::genesis_at(VAULT, 1, (&fixture.people[0].keys, &alice_id), first)
+                .unwrap();
+        let add_bob = log
+            .issue_at(
+                MembershipChange::Add {
+                    member: bob,
+                    role: Role::View,
+                },
+                (&fixture.people[0].keys, &alice_id),
+                first,
+            )
+            .unwrap();
+        let add_carol = log
+            .issue_at(
+                MembershipChange::Add {
+                    member: carol,
+                    role: Role::View,
+                },
+                (&next_keys, &next_identity),
+                rotated_head,
+            )
+            .unwrap();
+        let entries = [genesis, add_bob.clone(), add_carol];
+        let verified = MembershipLog::verify_with_heads(&entries, None, key_at).unwrap();
+        assert_eq!(verified.role(bob), Some(Role::View));
+        assert_eq!(verified.role(carol), Some(Role::View));
+        assert_eq!(
+            MembershipLog::verify(&entries, None, |account| {
+                (account == alice_id.account()).then(|| alice_id.clone())
+            })
+            .err(),
+            Some(KeyError::WrongSender)
+        );
+        let next = (verified.head().seq + 1, verified.head().hash);
+        let offer = |signer: (&IdentityKeys, &VerifiedIdentity), head| {
+            MembershipEntry::sign_at(
+                VAULT,
+                next,
+                MembershipChange::Add {
+                    member: dave,
+                    role: Role::View,
+                },
+                signer,
+                head,
+            )
+            .unwrap()
+        };
+        let decide = |entry: &MembershipEntry| {
+            let mut prefix = MembershipLog::verify_with_heads(&entries, None, key_at).unwrap();
+            match entry
+                .issuer_head()
+                .and_then(|head| key_at(entry.issuer(), head))
+            {
+                Some(issuer) => prefix.accept(entry, &issuer).err(),
+                None => Some(KeyError::WrongSender),
+            }
+        };
+        assert_eq!(
+            decide(&offer((&fixture.people[0].keys, &alice_id), rotated_head)),
+            Some(KeyError::WrongSender)
+        );
+        assert_eq!(
+            decide(&offer((&next_keys, &next_identity), forked)),
+            Some(KeyError::IssuerHeadOutOfOrder)
+        );
+        assert_eq!(
+            decide(&offer((&fixture.people[0].keys, &alice_id), first)),
+            Some(KeyError::IssuerHeadOutOfOrder)
+        );
+        assert_eq!(
+            decide(&offer((&next_keys, &next_identity), unknown)),
+            Some(KeyError::WrongSender)
+        );
+        let mut prefix = MembershipLog::verify_with_heads(&entries, None, key_at).unwrap();
+        assert_eq!(
+            prefix.accept(&add_bob, &alice_id).err(),
+            Some(KeyError::StaleMembership)
+        );
+        let mut value: ciborium::Value =
+            ciborium::from_reader(add_bob.to_cbor().as_slice()).unwrap();
+        value
+            .as_map_mut()
+            .unwrap()
+            .retain(|(key, _)| key.as_text() != Some("reg_head"));
+        let mut encoded = Vec::new();
+        ciborium::into_writer(&value, &mut encoded).unwrap();
+        assert_eq!(
+            MembershipEntry::from_cbor(&encoded).err(),
+            Some(KeyError::Malformed)
+        );
     }
 
     #[test]

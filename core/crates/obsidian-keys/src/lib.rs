@@ -40,8 +40,8 @@ pub use service_account::{
     ServiceScope, ServiceTokenId, VaultScope,
 };
 pub use share::{
-    MEMBERSHIP_LABEL, MembershipChange, MembershipEntry, MembershipHead, MembershipLog, Permission,
-    RekeyJob, RekeyedItem, Role, Rotation, SHARE_LABEL, ShareGrant,
+    IssuerHead, MEMBERSHIP_LABEL, MembershipChange, MembershipEntry, MembershipHead, MembershipLog,
+    Permission, RekeyJob, RekeyedItem, Role, Rotation, SHARE_LABEL, ShareGrant,
 };
 pub use vault::{
     ITEM_KEY_LABEL, ITEM_RECORD_LABEL, ItemKey, ItemRecord, MAX_SEALED_LEN, VAULT_KEY_LABEL,
