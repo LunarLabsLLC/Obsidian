@@ -8,6 +8,7 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.FlowRow
@@ -151,6 +152,7 @@ fun PrimaryButton(
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
     val hovered by interaction.collectIsHoveredAsState()
+    val focused by interaction.collectIsFocusedAsState()
     val scale by animateFloatAsState(if (pressed) PRESSED_SCALE else 1f, tween(PRESS_MILLIS), label = "key")
     val shape = RoundedCornerShape(Radius.key)
     val live = enabled || busy
@@ -162,6 +164,7 @@ fun PrimaryButton(
             }
             .heightIn(min = Sizes.key)
             .height(IntrinsicSize.Min)
+            .focusRing(focused, colors.borderFocus, Radius.key)
             .clip(shape)
             .background(
                 when {
@@ -218,7 +221,7 @@ private fun Spinner(tint: Color) {
 private fun DangerButton(value: String, onClick: () -> Unit, modifier: Modifier, enabled: Boolean) = Box(
     modifier = modifier
         .heightIn(min = Sizes.touchTarget)
-        .clip(RoundedCornerShape(Radius.medium))
+        .clip(RoundedCornerShape(Radius.key))
         .background(if (enabled) colors.statusDangerSolid else colors.borderDefault)
         .clickable(enabled = enabled, role = Role.Button) { onClick() }
         .padding(horizontal = Space.medium, vertical = Space.snug),
@@ -242,8 +245,8 @@ fun SecondaryButton(
 ) = Row(
     modifier = modifier
         .heightIn(min = Sizes.touchTarget)
-        .clip(RoundedCornerShape(Radius.medium))
-        .border(1.dp, colors.borderDefault, RoundedCornerShape(Radius.medium))
+        .clip(RoundedCornerShape(Radius.key))
+        .border(1.dp, colors.borderStrong, RoundedCornerShape(Radius.key))
         .clickable(enabled = enabled, role = Role.Button) { onClick() }
         .padding(horizontal = Space.medium, vertical = Space.snug),
     horizontalArrangement = Arrangement.spacedBy(Space.small, Alignment.CenterHorizontally),
