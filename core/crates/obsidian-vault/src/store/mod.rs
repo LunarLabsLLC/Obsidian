@@ -18,6 +18,7 @@ mod sync;
 
 pub use security::{BreachConsent, BreachScan, BreachSchedule};
 
+pub use emergency::{EmergencyRelease, MAX_EMERGENCY_PINS, ReleasedVault};
 pub use epoch::{PendingEpoch, StagedVault};
 pub use import::{ImportEntry, ImportTarget};
 pub use linked::{PendingIdentity, PreparedVault};
@@ -94,7 +95,9 @@ const PENDING_VAULT_SLOT: &str = "pending-vault";
 const PENDING_ROTATION_SLOT: &str = "pending-rotation";
 const CARRIED_EPOCH_SLOT: &str = "epoch-blob";
 const RESEAL_SLOT: &str = "attachment-reseal";
-const BOUND_SLOTS: [&str; 19] = [
+const EMERGENCY_PINS_SLOT: &str = "emergency-pins";
+const EMERGENCY_KEYS_SLOT: &str = "emergency-keys";
+const BOUND_SLOTS: [&str; 21] = [
     DEVICE_SLOT,
     PASSWORD_SLOT,
     ROOT_KEY_SLOT,
@@ -114,6 +117,8 @@ const BOUND_SLOTS: [&str; 19] = [
     PENDING_ROTATION_SLOT,
     CARRIED_EPOCH_SLOT,
     RESEAL_SLOT,
+    EMERGENCY_PINS_SLOT,
+    EMERGENCY_KEYS_SLOT,
 ];
 const OUTBOX_DIGEST: &str = "outbox";
 const PERSONAL_NAME: &str = "Personal";

@@ -952,6 +952,10 @@ impl Registry {
         self.account
     }
 
+    pub(crate) fn hash_at(&self, seq: u64) -> Option<Hash> {
+        self.hashes.get(usize::try_from(seq).ok()?).copied()
+    }
+
     pub(crate) fn server(&self) -> &str {
         &self.server
     }

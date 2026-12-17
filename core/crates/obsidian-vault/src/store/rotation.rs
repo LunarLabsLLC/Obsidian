@@ -895,6 +895,7 @@ impl VaultStore {
                 &super::sealed_pending_recovery(&next, recovery_key)?,
             )?;
         }
+        self.carry_emergency_keys(connection, &next)?;
         if blobs.is_empty() {
             db::delete_slot(connection, ROTATION_BLOBS_SLOT)?;
         } else {
