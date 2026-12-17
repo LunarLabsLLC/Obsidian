@@ -34,9 +34,16 @@ struct Stage<Actions: View>: View {
                             .multilineTextAlignment(.center)
                             .padding(.top, Space.x16)
                     }
-                    Spacer(minLength: Space.x32)
+                    if wide {
+                        Spacer().frame(height: Space.x32)
+                    } else {
+                        Spacer(minLength: Space.x32)
+                    }
                     actions(wide)
                         .frame(maxWidth: column)
+                    if wide {
+                        Spacer(minLength: 0)
+                    }
                 }
                 .padding(.top, max(0, Size.stageTop - proxy.safeAreaInsets.top))
                 .padding(.horizontal, Space.x24)
