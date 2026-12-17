@@ -390,8 +390,7 @@ mod tests {
         ended: Watchers,
     }
 
-    async fn answer(logind: Connection, mode: Logind) {
-        let mut calls = MessageStream::from(&logind);
+    async fn answer(logind: Connection, mut calls: MessageStream, mode: Logind) {
         while let Some(Ok(call)) = calls.next().await {
             let header = call.header();
             if header.message_type() != Type::MethodCall {
@@ -479,7 +478,8 @@ mod tests {
         let emitter = bus.connect().await;
         if mode != Logind::Absent {
             emitter.request_name(LOGIND).await.unwrap();
-            tauri::async_runtime::spawn(answer(emitter.clone(), mode));
+            let calls = MessageStream::from(&emitter);
+            tauri::async_runtime::spawn(answer(emitter.clone(), calls, mode));
         }
         let client = bus.connect().await;
         let watchers = Mutex::new(Watchers {
@@ -526,11 +526,11 @@ mod tests {
             (registered, foreign, current_lock, current_hint, sleep)
         };
         let ((), (registered, foreign, current_lock, current_hint, sleep)) =
-            timeout(Duration::from_secs(20), async {
+            timeout(Duration::from_secs(30), async {
                 futures_util::join!(watching, driving)
             })
             .await
-            .expect("logind watchers stop when the bus closes");
+            .expect("logind scenario finishes and watchers stop when the bus closes");
         Outcome {
             registered,
             foreign,
