@@ -842,12 +842,21 @@ fn files(directory: &Path) -> Vec<PathBuf> {
     found
 }
 
+struct S3Parts {
+    endpoint: String,
+    region: String,
+    bucket: String,
+    access_key_id: String,
+    secret_access_key: String,
+}
+
 struct Server {
     child: std::process::Child,
     dir: PathBuf,
     url: String,
     email: String,
     database_url: Option<String>,
+    s3: Option<S3Parts>,
 }
 
 impl Server {
@@ -942,12 +951,14 @@ impl Server {
             "demo-{}@example.com",
             data_encoding::HEXLOWER.encode(&obsidian_crypto::random_bytes::<4>().unwrap())
         );
+        let s3 = s3_parts_from_env(env);
         let mut server = Self {
             child,
             dir,
             url,
             email,
             database_url,
+            s3,
         };
         let started = std::time::Instant::now();
         loop {
@@ -4112,11 +4123,96 @@ fn attachment_ids(home: &Home) -> Vec<String> {
     .collect()
 }
 
-fn assert_parts(server: &Server, expected: usize) {
-    let directory = server.dir.join("attachments");
-    if directory.exists() {
-        assert_eq!(files(&directory).len(), expected);
+fn s3_parts_from_env(env: &[(&str, String)]) -> Option<S3Parts> {
+    let value = |name: &str| {
+        env.iter()
+            .find(|(key, _)| *key == name)
+            .map(|(_, value)| value.clone())
+    };
+    if value("OBSIDIAN_BLOB_BACKEND").as_deref() != Some("s3") {
+        return None;
     }
+    Some(S3Parts {
+        endpoint: value("OBSIDIAN_S3_ENDPOINT")?,
+        region: value("OBSIDIAN_S3_REGION")?,
+        bucket: value("OBSIDIAN_S3_BUCKET")?,
+        access_key_id: value("OBSIDIAN_S3_ACCESS_KEY_ID")?,
+        secret_access_key: value("OBSIDIAN_S3_SECRET_ACCESS_KEY")?,
+    })
+}
+
+fn s3_part_count(s3: &S3Parts, account: &str) -> usize {
+    let endpoint = s3.endpoint.trim_end_matches('/');
+    let mut token: Option<String> = None;
+    let mut total = 0;
+    loop {
+        let mut url = format!(
+            "{}/{}?list-type=2&prefix=attachments%2F{}%2F",
+            endpoint, s3.bucket, account
+        );
+        if let Some(token) = &token {
+            url.push_str("&continuation-token=");
+            for byte in token.bytes() {
+                match byte {
+                    b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                        url.push(byte as char)
+                    }
+                    _ => url.push_str(&format!("%{byte:02X}")),
+                }
+            }
+        }
+        let listed = Command::new("curl")
+            .args([
+                "-fsS",
+                "--aws-sigv4",
+                &format!("aws:amz:{}:s3", s3.region),
+                "--user",
+                &format!("{}:{}", s3.access_key_id, s3.secret_access_key),
+                &url,
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            listed.status.success(),
+            "list s3 parts: {}",
+            String::from_utf8_lossy(&listed.stderr)
+        );
+        let body = String::from_utf8_lossy(&listed.stdout);
+        total += body.matches("<Key>").count();
+        let truncated = body.contains("<IsTruncated>true</IsTruncated>");
+        if !truncated {
+            break;
+        }
+        let start = body
+            .find("<NextContinuationToken>")
+            .map(|index| index + "<NextContinuationToken>".len())
+            .unwrap();
+        let end = body.find("</NextContinuationToken>").unwrap();
+        token = Some(body[start..end].to_owned());
+    }
+    total
+}
+
+fn account_hex(account: &str) -> String {
+    account
+        .chars()
+        .filter(|character| !character.is_whitespace() && *character != '-')
+        .map(|character| character.to_ascii_lowercase())
+        .collect()
+}
+
+fn assert_parts(server: &Server, account: &str, expected: usize) {
+    if let Some(s3) = &server.s3 {
+        assert_eq!(s3_part_count(s3, &account_hex(account)), expected);
+        return;
+    }
+    let directory = server.dir.join("attachments");
+    let count = if directory.exists() {
+        files(&directory).len()
+    } else {
+        0
+    };
+    assert_eq!(count, expected);
 }
 
 fn file_of(directory: &Path, name: &str, len: usize, seed: u8) -> PathBuf {
@@ -4161,7 +4257,7 @@ fn linked_attachments(server: &Server) {
     );
     let attached = stdout_json(&attached);
     assert_eq!(attached["resumed"], false);
-    assert_parts(server, 3);
+    assert_parts(server, &account, 3);
     b.with_password(&["sync"], "");
     assert_eq!(attachment_names(&b), ["report.pdf"]);
     let shown = b.json(
@@ -4221,7 +4317,7 @@ fn linked_attachments(server: &Server) {
         &format!("{PASSWORD}\n"),
     );
     assert_eq!(detached["deleted_on_server"], true);
-    assert_parts(server, 2);
+    assert_parts(server, &account, 2);
     a.with_password(&["sync"], "");
     assert_eq!(attachment_names(&a), ["scan.png"]);
     refused_for(
@@ -4251,7 +4347,7 @@ fn linked_attachments(server: &Server) {
     assert_eq!(interrupted["attachments"]["resealed"], 0);
     assert!(interrupted["attachments"]["error"].is_string());
     assert_eq!(scan_id(), before);
-    assert_parts(server, 2);
+    assert_parts(server, &account, 2);
     let during = outside.root.join("during.png");
     assert!(download(&a, "scan.png", &during).status.success());
     assert_eq!(
@@ -4270,7 +4366,7 @@ fn linked_attachments(server: &Server) {
     assert_eq!(resumed["attachments"]["resealed"], 1);
     let resealed = scan_id();
     assert_ne!(resealed, before);
-    assert_parts(server, 2);
+    assert_parts(server, &account, 2);
     let again = a.json(&["--password-stdin", "sync"], &format!("{PASSWORD}\n"));
     assert_eq!(again["attachments"]["resealed"], 0);
     assert_eq!(scan_id(), resealed);
@@ -4292,7 +4388,7 @@ fn linked_attachments(server: &Server) {
     a.with_password(&["item", "rm", TITLE], "");
     a.with_password(&["item", "rm", TITLE, "--forever"], "");
     a.with_password(&["sync"], "");
-    assert_parts(server, 2);
+    assert_parts(server, &account, 2);
     let swept = a.run_in(
         &std::env::current_dir().unwrap(),
         &["--json", "--password-stdin", "sync"],
@@ -4304,7 +4400,7 @@ fn linked_attachments(server: &Server) {
         "{}",
         String::from_utf8_lossy(&swept.stderr)
     );
-    assert_parts(server, 0);
+    assert_parts(server, &account, 0);
 }
 
 fn attachment_server(database_url: Option<String>, blobs: &[(&str, String)]) -> Server {
@@ -4491,26 +4587,29 @@ fn attachments_are_encrypted_shared_resumed_and_collected_on_every_s3_server() {
     let var = |name: &str| std::env::var(name).unwrap();
     std::thread::scope(|scope| {
         for entry in endpoints.split(',') {
-            let (_, endpoint) = entry.split_once('=').unwrap();
-            scope.spawn(move || {
-                linked_attachments(&attachment_server(
-                    None,
-                    &[
-                        ("OBSIDIAN_BLOB_BACKEND", "s3".to_owned()),
-                        ("OBSIDIAN_S3_ENDPOINT", endpoint.to_owned()),
-                        ("OBSIDIAN_S3_REGION", var("OBSIDIAN_TEST_S3_REGION")),
-                        ("OBSIDIAN_S3_BUCKET", var("OBSIDIAN_TEST_S3_BUCKET")),
-                        (
-                            "OBSIDIAN_S3_ACCESS_KEY_ID",
-                            var("OBSIDIAN_TEST_S3_ACCESS_KEY"),
-                        ),
-                        (
-                            "OBSIDIAN_S3_SECRET_ACCESS_KEY",
-                            var("OBSIDIAN_TEST_S3_SECRET_KEY"),
-                        ),
-                    ],
-                ))
-            });
+            let (name, endpoint) = entry.split_once('=').unwrap();
+            std::thread::Builder::new()
+                .name(name.to_owned())
+                .spawn_scoped(scope, move || {
+                    linked_attachments(&attachment_server(
+                        None,
+                        &[
+                            ("OBSIDIAN_BLOB_BACKEND", "s3".to_owned()),
+                            ("OBSIDIAN_S3_ENDPOINT", endpoint.to_owned()),
+                            ("OBSIDIAN_S3_REGION", var("OBSIDIAN_TEST_S3_REGION")),
+                            ("OBSIDIAN_S3_BUCKET", var("OBSIDIAN_TEST_S3_BUCKET")),
+                            (
+                                "OBSIDIAN_S3_ACCESS_KEY_ID",
+                                var("OBSIDIAN_TEST_S3_ACCESS_KEY"),
+                            ),
+                            (
+                                "OBSIDIAN_S3_SECRET_ACCESS_KEY",
+                                var("OBSIDIAN_TEST_S3_SECRET_KEY"),
+                            ),
+                        ],
+                    ))
+                })
+                .unwrap();
         }
     });
 }
@@ -5472,7 +5571,7 @@ fn a_reseal_survives_a_second_device_sweep_between_swap_and_sync() {
     let two = file_of(&outside.root, "two.bin", 1_200_000, 5);
     assert!(attach(&a, &one, &[]).status.success());
     assert!(attach(&a, &two, &[]).status.success());
-    assert_parts(&server, 4);
+    assert_parts(&server, &account, 4);
     let original = attachment_ids(&a);
     let device_b = b.json(
         &["--password-stdin", "server", "status"],
@@ -5494,7 +5593,7 @@ fn a_reseal_survives_a_second_device_sweep_between_swap_and_sync() {
     );
     assert_eq!(revoked["attachments"]["resealed"], 0);
     assert!(revoked["attachments"]["error"].is_string());
-    assert_parts(&server, 6);
+    assert_parts(&server, &account, 6);
 
     std::thread::sleep(std::time::Duration::from_secs(2));
     let swept = c.run_in(
@@ -5508,7 +5607,7 @@ fn a_reseal_survives_a_second_device_sweep_between_swap_and_sync() {
         "{}",
         String::from_utf8_lossy(&swept.stderr)
     );
-    assert_parts(&server, 4);
+    assert_parts(&server, &account, 4);
 
     let check = |home: &Home, tag: &str| {
         for (name, source) in [("one.bin", &one), ("two.bin", &two)] {
@@ -5546,7 +5645,7 @@ fn a_reseal_survives_a_second_device_sweep_between_swap_and_sync() {
     let resealed = attachment_ids(&a);
     assert_eq!(resealed.len(), 2);
     assert!(resealed.iter().all(|id| !original.contains(id)));
-    assert_parts(&server, 4);
+    assert_parts(&server, &account, 4);
     check(&a, "a2");
     std::thread::sleep(std::time::Duration::from_secs(2));
     let swept = c.run_in(
@@ -5558,7 +5657,7 @@ fn a_reseal_survives_a_second_device_sweep_between_swap_and_sync() {
     assert!(swept.status.success());
     assert_eq!(attachment_ids(&c), resealed);
     check(&c, "c2");
-    assert_parts(&server, 4);
+    assert_parts(&server, &account, 4);
 }
 
 fn revoking_setup(server: &Server) -> (Home, Home, String, String) {
