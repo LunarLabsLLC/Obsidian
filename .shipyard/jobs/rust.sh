@@ -2,6 +2,10 @@
 set -euo pipefail
 
 part="${OBSIDIAN_RUST_PART:-all}"
+case "$part" in
+  all | lint | test | release) ;;
+  *) echo "unknown OBSIDIAN_RUST_PART: $part" >&2; exit 2 ;;
+esac
 want() {
   [ "$part" = all ] || [ "$part" = "$1" ]
 }

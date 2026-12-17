@@ -285,6 +285,23 @@ class PipelineContractTests(unittest.TestCase):
             parts[name] = re.search(r"OBSIDIAN_RUST_PART: (\w+)\n", body).group(1)
             self.assertIn(f"if want {parts[name]}; then", rust_script)
         self.assertEqual(parts, {"rust-lint": "lint", "rust": "test", "rust-release": "release"})
+        defined = set(re.findall(r"^if want (\w+); then$", rust_script, re.MULTILINE))
+        guard = re.search(r'^case "\$part" in\n  ([a-z |]+)\) ;;\n  \*\) .*exit 2 ;;$', rust_script, re.MULTILINE)
+        self.assertIsNotNone(guard)
+        self.assertEqual(set(guard.group(1).split(" | ")), defined | {"all"})
+        run_parts = set(re.findall(r"OBSIDIAN_RUST_PART: (\w+)\n", text))
+        self.assertEqual(run_parts, defined)
+        self.assertEqual(sorted(parts.values()), sorted(run_parts))
+        with tempfile.TemporaryDirectory() as tmp:
+            typo = subprocess.run(
+                ["bash", str(ROOT / ".shipyard" / "jobs" / "rust.sh")],
+                cwd=tmp,
+                env=clean_env(OBSIDIAN_RUST_PART="lnt"),
+                capture_output=True,
+                text=True,
+            )
+        self.assertEqual(typo.returncode, 2, typo.stdout + typo.stderr)
+        self.assertIn("unknown OBSIDIAN_RUST_PART: lnt", typo.stderr)
         self.assertIn('CONTAINER_DOCKER: "1"', bodies["rust"])
         self.assertIn('CONTAINER_POSTGRES: "1"', bodies["rust"])
         self.assertNotIn(".shipyard/bin/container.sh", text)
