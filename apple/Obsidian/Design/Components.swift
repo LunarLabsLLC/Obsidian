@@ -70,6 +70,7 @@ private struct PrimaryKey: View {
 }
 
 struct TextButtonStyle: ButtonStyle {
+    var inset = Space.x16
     @Environment(\.palette) private var palette
     @Environment(\.isEnabled) private var isEnabled
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -78,7 +79,7 @@ struct TextButtonStyle: ButtonStyle {
         configuration.label
             .textStyle(.quietAction)
             .multilineTextAlignment(.center)
-            .padding(.horizontal, Space.x16)
+            .padding(.horizontal, inset)
             .padding(.vertical, Space.x8)
             .frame(maxWidth: .infinity, minHeight: Size.touch)
             .foregroundStyle(isEnabled ? palette.link : palette.textSecondary)
