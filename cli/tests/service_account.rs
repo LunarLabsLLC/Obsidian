@@ -1454,13 +1454,18 @@ fn emergency_get_and_copy_read_only_released_items_and_refuse_foreign_tampered_s
     owner.json_with_password(&["vault", "create", "Later"]);
     owner.with_password(&["sync"]);
     assert!(contact.with_password(&get).contains("Bank login"));
+    assert_ne!(
+        older,
+        proxy.last_registry(),
+        "the owner registry did not advance"
+    );
     proxy.set_mode(TamperMode::ReplayRegistry(older));
-    refused(&contact, &get, "failed verification");
-    refused(&contact, &copy, "failed verification");
+    refused(&contact, &get, "went backwards");
+    refused(&contact, &copy, "went backwards");
     refused(
         &contact,
         &["emergency", "release", &grant],
-        "failed verification",
+        "went backwards",
     );
     proxy.set_mode(TamperMode::PassThrough);
 

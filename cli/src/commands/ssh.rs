@@ -4,7 +4,7 @@ use obsidian_ssh::{KeyType, NewKey, SshError, SshKey, public_identity};
 use obsidian_vault::{ItemId, Record, VaultId, VaultStore};
 use serde_json::{Value, json};
 
-use super::{Reply, date_time, find_item, hex, server, vault};
+use super::{Reply, date_time, find_item, hex, same_name, server, vault};
 use crate::args::{SshCommand, SshKeyType};
 use crate::error::CliError;
 
@@ -336,7 +336,7 @@ fn find_ssh_item(store: &VaultStore, wanted: &str) -> Result<(VaultId, ItemId), 
             if *item.kind() != ItemKind::SshKey {
                 continue;
             }
-            if item.title().to_lowercase() == wanted_lower {
+            if same_name(item.title(), wanted) {
                 by_title.push((vault_id, id));
             } else if wanted.len() >= 4 && hex(id.0).starts_with(&wanted_lower) {
                 by_id.push((vault_id, id));

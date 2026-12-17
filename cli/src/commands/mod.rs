@@ -259,9 +259,11 @@ mod tests {
     }
 
     #[test]
-    fn names_match_with_one_unicode_case_fold() {
+    fn names_match_with_one_unicode_lowercase() {
         assert!(super::same_name("Wörk Café", "WÖRK CAFÉ"));
         assert!(super::same_name("Work", "work"));
         assert!(!super::same_name("Work", "Work "));
+        assert!(!super::same_name("e\u{301}", "é"));
+        assert!(!super::same_name("straße", "STRASSE"));
     }
 }
