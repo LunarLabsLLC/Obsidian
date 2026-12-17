@@ -178,6 +178,7 @@ impl From<VaultError> for ObsidianError {
             | VaultError::Trashed
             | VaultError::NotTrashed
             | VaultError::RecoveryKeyUnconfirmed
+            | VaultError::RecoveryKeyPending
             | VaultError::StaleGrant => Self::NotAllowed,
             VaultError::WeakPassword => Self::PasswordTooWeak,
             VaultError::PasswordChangeRequired => Self::NewPasswordRequired,

@@ -41,6 +41,8 @@ pub enum VaultError {
     NoRecoveryKey,
     #[error("the Recovery Key was not confirmed as saved")]
     RecoveryKeyUnconfirmed,
+    #[error("a new Recovery Key waits to be saved")]
+    RecoveryKeyPending,
     #[error("the master password may have leaked; set a new one to finish the key rotation")]
     PasswordChangeRequired,
     #[error("this store has to rotate keys before it can be uploaded")]

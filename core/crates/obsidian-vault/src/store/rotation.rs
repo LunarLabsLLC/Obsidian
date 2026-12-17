@@ -1869,6 +1869,12 @@ mod tests {
         assert!(!store.revocation_unfinished().unwrap());
         assert_eq!(store.require_confirmed_recovery_key(), Ok(()));
         assert_eq!(
+            store
+                .create_backup(crate::BackupProtection::RecoveryKey, None)
+                .err(),
+            Some(VaultError::RecoveryKeyPending)
+        );
+        assert_eq!(
             store.discard_pending_recovery_key(),
             Err(VaultError::RecoveryKeyUnconfirmed)
         );
@@ -1907,6 +1913,12 @@ mod tests {
         assert!(store.pending_recovery_key().unwrap().unwrap().encode() == second.encode());
         assert!(!store.recovery_key_displayed());
         assert_eq!(store.require_confirmed_recovery_key(), Ok(()));
+        assert_eq!(
+            store
+                .create_backup(crate::BackupProtection::RecoveryKey, None)
+                .err(),
+            Some(VaultError::RecoveryKeyPending)
+        );
         assert!(store.sync_state().is_ok());
         store
             .confirm_recovery_key_with(Unlock::Password(PASSWORD))
