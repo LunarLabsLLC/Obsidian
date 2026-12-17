@@ -27,7 +27,7 @@ Run `obsidian-server healthcheck` with the same environment to check that a runn
 | `OBSIDIAN_SMTP_FROM` | required with SMTP | Sender address |
 | `OBSIDIAN_SMTP_USERNAME`, `OBSIDIAN_SMTP_PASSWORD` | unset | SMTP login, both or neither |
 | `OBSIDIAN_SMTP_REQUIRE_TLS` | `true` | `false` sends without TLS, for a relay on the same host only |
-| `OBSIDIAN_BREACH_SOURCE` | unset | Pins the breach check source: `hibp`, `off`, or the `https://` address of a range mirror. Read and validated only; reported by `GET /v1/instance/settings`; see [`SELF_HOSTING.md`](SELF_HOSTING.md#pinned-settings) |
+| `OBSIDIAN_BREACH_SOURCE` | unset | Pins the breach check source: `hibp`, `off`, or the `https://` address of a range mirror. Returned in `GET /v1/info` for apps to follow and reported by `GET /v1/instance/settings`; see [`SELF_HOSTING.md`](SELF_HOSTING.md#pinned-settings) |
 | `OBSIDIAN_TWO_STEP_MINIMUM` | unset | Pins the two-step sign-in minimum: `none` or `required`. Read and validated only, reported by `GET /v1/instance/settings`; not enforced yet |
 
 ## Database

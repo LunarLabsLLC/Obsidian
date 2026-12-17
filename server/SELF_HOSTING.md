@@ -65,7 +65,7 @@ target/release/obsidian server signup http://127.0.0.1:8080
 target/release/obsidian sync
 ```
 
-`init` shows your recovery kit once, including the Account ID and the Secret Key. Store it somewhere safe; a new device needs the Account ID, the master password and the Secret Key to sign in. `--email <address>` is optional: it is an unverified contact hint for recovery notices, it is never an account name, and the server neither checks nor reserves it. Correct it later with `obsidian server email <address>`, or remove it with `obsidian server email --clear`; both need a signed-in device.
+`init` shows your recovery kit: the Account ID, the Secret Key and the Recovery Key. Store it somewhere safe; a new device needs the Account ID, the master password and the Secret Key to sign in. `server signup` is refused until you confirm the kit with `obsidian account recovery-kit --confirm`, which asks you to type the Recovery Key back. Run that between `init` and `server signup`; after it, the kit is never shown again. `--email <address>` is optional: it is an unverified contact hint for recovery notices, it is never an account name, and the server neither checks nor reserves it. Correct it later with `obsidian server email <address>`, or remove it with `obsidian server email --clear`; both need a signed-in device.
 
 ```sh
 target/release/obsidian server signin https://vault.example.com --account <Account ID>
@@ -141,11 +141,11 @@ Then `docker compose up -d`. With TLS as well, use `COMPOSE_PROFILES=postgres,tl
 
 ## Attachments and mail
 
-Devices encrypt attachments before upload; the server stores only sealed parts, under `/data/attachments` by default. Each account has a storage quota shared by vault data and attachments: 1024 MiB unless `OBSIDIAN_DEFAULT_QUOTA_MB` in `.env` says otherwise, and a single file may be at most `OBSIDIAN_MAX_ATTACHMENT_MB` (100 MiB by default). The published image stores attachments on the data volume; S3-compatible storage needs a server built with `--features s3` (see [`README.md`](README.md)).
+Devices encrypt attachments before upload; the server stores only sealed parts, under `/data/attachments` by default. Each account has a storage quota shared by vault data and attachments: 1024 MiB unless `OBSIDIAN_DEFAULT_QUOTA_MB` in `.env` says otherwise, and a single file may be at most `OBSIDIAN_MAX_ATTACHMENT_MB` (100 MiB by default). The image this guide builds stores attachments on the data volume; S3-compatible storage needs a server built with `--features s3` (see [`README.md`](README.md)).
 
 When a device is revoked, the device that revoked it uploads each attachment that existed at the time again under a new key, once the revocation has committed, and then asks the server to delete the old parts, so for a while each file counts twice against the quota. Attachments still uploading then are re-encrypted once they complete. A full quota, a rate limit or a lost connection only postpones the rest to the next `obsidian sync`; a file whose stored parts cannot be read or decrypted on three runs stays under the old key until it is detached and attached again. Only that device does this: if it is lost first, the remaining attachments stay under the old keys. The old parts stay readable with the keys the revoked device kept wherever they survive: in earlier backups, in S3 object versions, or on a server whose operator does not delete them; delete those if that matters to you.
 
-Mail is off until you set `OBSIDIAN_SMTP_HOST` and `OBSIDIAN_SMTP_FROM` (plus `OBSIDIAN_SMTP_USERNAME` and `OBSIDIAN_SMTP_PASSWORD` if the relay needs a login). The server then mails an account's address when someone starts recovering that account. The mail holds no secrets or vault data.
+Mail is off until you set `OBSIDIAN_SMTP_HOST` and `OBSIDIAN_SMTP_FROM` (plus `OBSIDIAN_SMTP_USERNAME` and `OBSIDIAN_SMTP_PASSWORD` if the relay needs a login). The server then mails an account's address when someone starts recovering that account, and when an emergency access request is made, denied, revoked or released. The mail holds no secrets or vault data.
 
 ## Pinned settings
 
@@ -156,9 +156,11 @@ Two settings are meant to be changed in the instance console, which does not exi
 | `OBSIDIAN_BREACH_SOURCE` | `hibp`, `off`, or the address of your own range mirror, such as `https://breach.example.com` | Where apps check passwords against breach lists |
 | `OBSIDIAN_TWO_STEP_MINIMUM` | `none` or `required` | Whether every account must have two-step sign-in |
 
-Leave a variable unset to leave the setting to the console. A mirror address has to use `https://` unless it is a loopback address (`127.0.0.1`, `[::1]` or `localhost`), which is only useful for testing. The server refuses to start when either variable holds anything else.
+Leave a variable unset to leave the setting to the console. A mirror address has to use `https://` unless it is a loopback address (`127.0.0.1`, `[::1]` or `localhost`), which is only useful for testing: the server also refuses to start with a loopback mirror unless `OBSIDIAN_PUBLIC_URL` is a loopback address too. The server refuses to start when either variable holds anything else.
 
-Today the server only reads and checks these values. It does not yet tell apps which breach source to use, and it does not yet refuse sign-in to an account without two-step sign-in, so setting `required` changes nothing for now. Each app still uses its own breach source setting.
+A pinned breach source is part of the server information that `GET /v1/info` returns, and the command-line client and the desktop app read it from there each time they check passwords. With `off` they send nothing. With `hibp` or a mirror they use that source, and a source chosen on the device that differs from the pinned one is refused. With no pin, the device uses the source it is given, or the Have I Been Pwned range service by default. If the server cannot be reached, the device sends nothing and reports the error.
+
+The server does not yet refuse sign-in to an account without two-step sign-in, so setting `OBSIDIAN_TWO_STEP_MINIMUM=required` changes nothing for now.
 
 A signed-in device can read which of the two the environment pins, and the name of the variable that pins it, from `GET /v1/instance/settings`; the instance console will show that as a read-only row once it exists.
 
@@ -212,7 +214,7 @@ docker compose up -d
 Devices that did not sync after the backup go on as before. A device that did sync later refuses the restored server, because it has seen newer data and cannot tell a restore from an attack. It keeps its own copy. To bring it back with the command line client:
 
 1. `obsidian export --out vault.export`
-2. Move `~/.local/share/obsidian` to another place.
+2. Move the `obsidian` folder in your data directory (`~/.local/share/obsidian`, or `obsidian` under `$XDG_DATA_HOME`) to another place.
 3. `obsidian server signin` with the server address, `--account` and your Secret Key.
 4. `obsidian import vault.export` adds the items that the server lost. An item whose password changed after the backup then appears twice, with the old and the new password.
 
