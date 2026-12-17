@@ -6,17 +6,22 @@ use axum::response::Response;
 use obsidian_account::AccountId;
 use obsidian_crypto::sha256;
 use obsidian_keys::{EmergencyGrant, EmergencyGrantId, MIN_WAITING_PERIOD_SECS};
+use obsidian_sync::{MAX_REGISTRY_BATCH_ENTRIES, RegistryResponse};
+use sqlx::{Any, Executor};
 
 use super::error::SyncFailure;
 use super::proof::SyncPrincipal;
-use super::receipt::{cbor, require_cbor, require_empty, route_id};
+use super::receipt::{cbor, require_cbor, require_empty, route_id, vault_id};
 use super::recovery::hold_clock_ms;
+use super::registry::after_cursor;
+use super::vault::snapshot_page;
 use crate::AppState;
 use crate::audit::Event;
 use crate::mail::EmergencyNotice;
 use crate::state::now_secs;
 use crate::store::accounts;
 use crate::store::emergency as db;
+use crate::store::sync::{account_of_owner, registry_entries, vault_ids};
 
 pub const MAX_ACTIVE_EMERGENCY_GRANTS: u64 = 16;
 
@@ -93,6 +98,10 @@ pub async fn create(
             return Err(SyncFailure::conflict());
         }
         return Ok(cbor(StatusCode::OK, existing.grant_cbor));
+    }
+    let live = vault_ids(&mut *ledger.tx, principal.account).await?;
+    if grant.vaults().any(|(vault, _)| !live.contains(&vault)) {
+        return Err(SyncFailure::not_found());
     }
     if db::active_for_owner(&mut *ledger.tx, principal.owner).await? >= MAX_ACTIVE_EMERGENCY_GRANTS
     {
@@ -248,21 +257,14 @@ pub async fn revoke(
     Ok(StatusCode::NO_CONTENT)
 }
 
-pub async fn release(
-    State(state): State<AppState>,
-    Extension(principal): Extension<SyncPrincipal>,
-    Path(id): Path<String>,
-    RawQuery(query): RawQuery,
-    body: Bytes,
-) -> Result<Response, SyncFailure> {
-    if query.is_some() {
-        return Err(SyncFailure::invalid());
-    }
-    require_empty(&body)?;
-    let grant_id = EmergencyGrantId(route_id(&id)?);
-    let Some(grant) = db::find(&state.db, grant_id)
+async fn released_grant<'e>(
+    executor: impl Executor<'e, Database = Any>,
+    grant_id: EmergencyGrantId,
+    contact: AccountId,
+) -> Result<db::StoredEmergencyGrant, SyncFailure> {
+    let Some(grant) = db::find(executor, grant_id)
         .await?
-        .filter(|grant| grant.contact_account == principal.owner)
+        .filter(|grant| grant.contact_account == contact)
     else {
         return Err(SyncFailure::not_found());
     };
@@ -275,5 +277,119 @@ pub async fn release(
     if clock_secs() < requested_at.saturating_add(grant.waiting_period_secs) {
         return Err(SyncFailure::conflict());
     }
+    Ok(grant)
+}
+
+async fn record_release(
+    state: &AppState,
+    principal: &SyncPrincipal,
+    grant_id: EmergencyGrantId,
+    read: Option<Event>,
+) -> Result<(), SyncFailure> {
+    let mut ledger = state.ledger().await?;
+    let grant = released_grant(&mut *ledger.tx, grant_id, principal.owner).await?;
+    let first = grant.released_at.is_none()
+        && db::mark_released(&mut *ledger.tx, grant_id, now_secs()).await?;
+    if first {
+        ledger
+            .append(
+                Event::EmergencyAccessReleased,
+                Some(principal.owner),
+                Some(principal.device),
+            )
+            .await?;
+    }
+    if let Some(event) = read {
+        ledger
+            .append(event, Some(principal.owner), Some(principal.device))
+            .await?;
+    }
+    ledger.commit().await?;
+    if first {
+        spawn_notice(
+            state,
+            grant.owner_account,
+            EmergencyNotice::Released { grant_id },
+        );
+    }
+    Ok(())
+}
+
+pub async fn release(
+    State(state): State<AppState>,
+    Extension(principal): Extension<SyncPrincipal>,
+    Path(id): Path<String>,
+    RawQuery(query): RawQuery,
+    body: Bytes,
+) -> Result<Response, SyncFailure> {
+    if query.is_some() {
+        return Err(SyncFailure::invalid());
+    }
+    require_empty(&body)?;
+    let grant_id = EmergencyGrantId(route_id(&id)?);
+    let grant = released_grant(&state.db, grant_id, principal.owner).await?;
+    if grant.released_at.is_none() {
+        record_release(&state, &principal, grant_id, None).await?;
+    }
     Ok(cbor(StatusCode::OK, grant.grant_cbor))
+}
+
+pub async fn read_registry(
+    State(state): State<AppState>,
+    Extension(principal): Extension<SyncPrincipal>,
+    Path(id): Path<String>,
+    RawQuery(query): RawQuery,
+    body: Bytes,
+) -> Result<Response, SyncFailure> {
+    require_empty(&body)?;
+    let after = after_cursor(query.as_deref())?;
+    let grant_id = EmergencyGrantId(route_id(&id)?);
+    let grant = released_grant(&state.db, grant_id, principal.owner).await?;
+    let Some(source) = account_of_owner(&state.db, grant.owner_account).await? else {
+        return Err(SyncFailure::not_found());
+    };
+    let entries = registry_entries(&state.db, source, after, MAX_REGISTRY_BATCH_ENTRIES).await?;
+    let body = RegistryResponse {
+        entries,
+        receipt: None,
+    }
+    .to_cbor()?;
+    record_release(
+        &state,
+        &principal,
+        grant_id,
+        Some(Event::EmergencyRegistryRead),
+    )
+    .await?;
+    Ok(cbor(StatusCode::OK, body))
+}
+
+pub async fn read_snapshot(
+    State(state): State<AppState>,
+    Extension(principal): Extension<SyncPrincipal>,
+    Path((id, vault)): Path<(String, String)>,
+    RawQuery(query): RawQuery,
+    body: Bytes,
+) -> Result<Response, SyncFailure> {
+    require_empty(&body)?;
+    let grant_id = EmergencyGrantId(route_id(&id)?);
+    let vault = vault_id(&vault)?;
+    let stored = released_grant(&state.db, grant_id, principal.owner).await?;
+    let grant =
+        EmergencyGrant::from_cbor(&stored.grant_cbor).map_err(|_| SyncFailure::internal())?;
+    if !grant.vaults().any(|(granted, _)| granted == vault) {
+        return Err(SyncFailure::not_found());
+    }
+    let Some(source) = account_of_owner(&state.db, stored.owner_account).await? else {
+        return Err(SyncFailure::not_found());
+    };
+    let page = snapshot_page(&state, &principal, source, vault, query.as_deref()).await?;
+    record_release(
+        &state,
+        &principal,
+        grant_id,
+        Some(Event::EmergencyVaultRead),
+    )
+    .await?;
+    Ok(page)
 }

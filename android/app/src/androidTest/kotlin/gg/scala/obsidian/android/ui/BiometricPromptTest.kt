@@ -49,7 +49,7 @@ class BiometricPromptTest {
             ObsidianTheme {
                 ObsidianApp(
                     state = state,
-                    actions = inertActions(biometricUnlock = { state = state.copy(deviceUnlocking = true) }),
+                    actions = inertActions(biometricUnlock = { state = state.copy(busy = true) }),
                     now = Instant.EPOCH,
                     zone = ZoneId.of("UTC"),
                 )
@@ -59,7 +59,7 @@ class BiometricPromptTest {
         compose.onNodeWithText("Unlocking").assertIsDisplayed()
         compose.onNode(hasSetTextAction()).assertDoesNotExist()
 
-        compose.runOnIdle { state = state.copy(deviceUnlocking = false) }
+        compose.runOnIdle { state = state.copy(busy = false) }
         compose.onNode(hasSetTextAction()).assertExists()
         compose.onNodeWithText("Unlocking").assertDoesNotExist()
     }

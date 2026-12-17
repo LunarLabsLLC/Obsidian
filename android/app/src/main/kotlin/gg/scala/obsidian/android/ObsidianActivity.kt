@@ -8,7 +8,6 @@ import android.os.Bundle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.biometric.BiometricManager
-import androidx.biometric.BiometricPrompt
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.safeDrawing
@@ -34,7 +33,7 @@ import java.time.Instant
 import java.time.ZoneId
 
 private const val STRONG = BiometricManager.Authenticators.BIOMETRIC_STRONG
-private const val AUTHENTICATORS = STRONG or BiometricManager.Authenticators.DEVICE_CREDENTIAL
+internal const val AUTHENTICATORS = STRONG or BiometricManager.Authenticators.DEVICE_CREDENTIAL
 
 /**
  * @author Luna
@@ -44,11 +43,12 @@ class ObsidianActivity : FragmentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        KeyPrompt.attach(this)
         val clipboard = SensitiveClipboard.of(applicationContext)
         val factory = object : ViewModelProvider.Factory {
             @Suppress("UNCHECKED_CAST")
             override fun <T : ViewModel> create(modelClass: Class<T>): T = VaultViewModel(
-                session = VaultSession.open(applicationContext),
+                session = VaultSession.open(applicationContext, KeyPrompt),
                 biometricsReady = { canAuthenticate() },
                 copyToClipboard = clipboard::copy,
                 strongBiometrics = { canAuthenticate(STRONG) },
@@ -58,7 +58,6 @@ class ObsidianActivity : FragmentActivity() {
             val model: VaultViewModel = viewModel(factory = factory)
             val state by model.ui.collectAsStateWithLifecycle()
             LaunchedEffect(Unit) { model.start() }
-            LifecycleEventEffect(Lifecycle.Event.ON_START) { model.systemAuthFinished() }
             LifecycleEventEffect(Lifecycle.Event.ON_STOP) { model.leftForeground() }
             LockOnScreenOff(model)
             ObsidianTheme {
@@ -72,6 +71,16 @@ class ObsidianActivity : FragmentActivity() {
                 )
             }
         }
+    }
+
+    override fun onStop() {
+        KeyPrompt.cancel()
+        super.onStop()
+    }
+
+    override fun onDestroy() {
+        KeyPrompt.detach(this)
+        super.onDestroy()
     }
 
     @Composable
@@ -97,7 +106,10 @@ class ObsidianActivity : FragmentActivity() {
         repeat = model::repeat,
         toggleReveal = model::toggleReveal,
         deviceUnlock = model::deviceUnlock,
-        createVault = { createVault(model) },
+        createVault = {
+            KeyPrompt.ask(TURN_ON, KeyPrompt.CONFIRM_SUBTITLE)
+            model.createVault()
+        },
         copyRecoveryKey = {
             clipboard.copy("Recovery Key", model.ui.value.recoveryKey.toByteArray())
         },
@@ -107,17 +119,16 @@ class ObsidianActivity : FragmentActivity() {
         useMasterPassword = model::useMasterPassword,
         recoveryKey = model::recoveryKey,
         unlockWithRecoveryKey = model::unlockWithRecoveryKey,
-        setNewPassword = { setNewPassword(model) },
+        setNewPassword = {
+            KeyPrompt.ask("Set a new master password", KeyPrompt.CONFIRM_SUBTITLE)
+            model.setNewPassword()
+        },
         skipNewPassword = model::skipNewPassword,
         startCreate = model::startCreate,
         backToWelcome = model::backToWelcome,
         biometricUnlock = {
-            model.systemAuthStarted()
-            model.deviceUnlockAsked()
-            prompt("Unlock Obsidian", "Uses a key held in this device's keystore.") { confirmed ->
-                model.systemAuthFinished()
-                model.deviceUnlockAnswered(confirmed)
-            }
+            KeyPrompt.ask(KeyPrompt.UNLOCK_TITLE, KeyPrompt.UNLOCK_SUBTITLE)
+            model.unlockWithDeviceKey()
         },
         search = model::search,
         open = model::open,
@@ -148,50 +159,15 @@ class ObsidianActivity : FragmentActivity() {
         closeSettings = model::closeSettings,
         askToChangeDeviceUnlock = model::askToChangeDeviceUnlock,
         leaveDeviceUnlock = model::leaveDeviceUnlock,
-        turnOnDeviceUnlock = { promptToTurnOn(model.untilLocked(model::turnOnDeviceUnlock)) },
+        turnOnDeviceUnlock = {
+            KeyPrompt.ask(TURN_ON, KeyPrompt.CONFIRM_SUBTITLE)
+            model.turnOnDeviceUnlock()
+        },
         turnOffDeviceUnlock = model::turnOffDeviceUnlock,
         lock = model::lock,
     )
 
-    private fun createVault(model: VaultViewModel) {
-        if (!model.ui.value.deviceUnlock) {
-            model.createVault()
-        } else if (model.newPasswordAccepted()) {
-            promptToTurnOn(model.untilLocked(model::createVault))
-        }
+    private companion object {
+        const val TURN_ON = "Turn on device unlock"
     }
-
-    private fun setNewPassword(model: VaultViewModel) {
-        if (model.ui.value.protection == null) {
-            model.setNewPassword()
-        } else if (model.newPasswordAccepted()) {
-            confirm("Set a new master password", model.untilLocked(model::setNewPassword))
-        }
-    }
-
-    private fun promptToTurnOn(ended: (Boolean) -> Unit) = confirm("Turn on device unlock", ended)
-
-    private fun confirm(title: String, ended: (Boolean) -> Unit) = prompt(
-        title = title,
-        subtitle = "Confirm with your fingerprint, face or screen lock.",
-        ended = ended,
-    )
-
-    private fun prompt(title: String, subtitle: String, ended: (Boolean) -> Unit) = BiometricPrompt(
-        this,
-        ContextCompat.getMainExecutor(this),
-        object : BiometricPrompt.AuthenticationCallback() {
-            override fun onAuthenticationSucceeded(
-                result: BiometricPrompt.AuthenticationResult,
-            ) = ended(true)
-
-            override fun onAuthenticationError(code: Int, message: CharSequence) = ended(false)
-        },
-    ).authenticate(
-        BiometricPrompt.PromptInfo.Builder()
-            .setTitle(title)
-            .setSubtitle(subtitle)
-            .setAllowedAuthenticators(AUTHENTICATORS)
-            .build(),
-    )
 }

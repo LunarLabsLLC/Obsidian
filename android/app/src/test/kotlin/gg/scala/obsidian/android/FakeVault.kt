@@ -24,6 +24,7 @@ class FakeVault(
     private var next = 1
     var enrolled = false
     var keyLost = false
+    var keyOutdated = false
     var locked = true
     var queries = mutableListOf<String?>()
     var failUnlockWith: Exception? = null
@@ -51,6 +52,8 @@ class FakeVault(
     override fun deviceKeyEnrolled(): Boolean = enrolled
 
     override fun deviceKeyLost(): Boolean = keyLost
+
+    override fun deviceKeyOutdated(): Boolean = keyOutdated
 
     override fun hasRecoveryKey(): Boolean = created && recoverable
 

@@ -41,15 +41,15 @@ fun UnlockScreen(
     var usePassword by rememberSaveable { mutableStateOf(passwordFirst) }
     var asked by remember { mutableStateOf(false) }
     LaunchedEffect(state.error) { if (state.error != null) usePassword = true }
-    LaunchedEffect(state.deviceUnlocking, state.busy) {
-        if (asked && !state.deviceUnlocking && !state.busy) {
+    LaunchedEffect(state.busy) {
+        if (asked && !state.busy) {
             asked = false
             usePassword = true
         }
     }
     val deviceFirst = state.biometricOffered && !usePassword
     val deviceLabel = deviceUnlockLabel(state.biometricStrong)
-    val unlocking = state.busy || state.deviceUnlocking
+    val unlocking = state.busy
     val deviceUnlock: () -> Unit = {
         asked = true
         onBiometricUnlock()

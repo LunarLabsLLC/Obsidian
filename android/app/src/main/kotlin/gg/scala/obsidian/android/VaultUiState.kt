@@ -72,7 +72,6 @@ data class VaultUiState(
     val recoveryOffered: Boolean = false,
     val biometricOffered: Boolean = false,
     val biometricStrong: Boolean = false,
-    val deviceUnlocking: Boolean = false,
     val screenLockReady: Boolean = false,
     val deviceUnlock: Boolean = false,
     val protection: ProtectionLevel? = null,

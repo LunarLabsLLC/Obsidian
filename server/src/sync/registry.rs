@@ -18,6 +18,18 @@ use crate::audit::Event;
 use crate::state::timestamp;
 use crate::store::sync as db;
 
+pub(super) fn after_cursor(query: Option<&str>) -> Result<Option<u64>, SyncFailure> {
+    query
+        .map(|query| {
+            cursor(
+                query
+                    .strip_prefix("after=")
+                    .ok_or_else(SyncFailure::invalid)?,
+            )
+        })
+        .transpose()
+}
+
 pub async fn read(
     State(state): State<AppState>,
     Extension(principal): Extension<SyncPrincipal>,
@@ -25,14 +37,7 @@ pub async fn read(
     body: Bytes,
 ) -> Result<Response, SyncFailure> {
     require_empty(&body)?;
-    let after = match query.as_deref() {
-        None => None,
-        Some(query) => Some(cursor(
-            query
-                .strip_prefix("after=")
-                .ok_or_else(SyncFailure::invalid)?,
-        )?),
-    };
+    let after = after_cursor(query.as_deref())?;
     let entries = db::registry_entries(
         &state.db,
         principal.account,
