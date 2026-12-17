@@ -13,6 +13,7 @@ mod membership;
 mod org_recovery;
 mod orgs;
 mod registry_changes;
+mod restore;
 mod service_accounts;
 mod snapshot_limit;
 

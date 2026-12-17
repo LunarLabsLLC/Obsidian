@@ -293,6 +293,14 @@ pub fn create_vault(
     Ok(Session::new(&http).create_vault(&mut client, store, name)?)
 }
 
+pub fn restore(
+    store: &mut VaultStore,
+    contents: &obsidian_vault::BackupContents,
+) -> Result<obsidian_vault::RestoreReport, CliError> {
+    let (mut client, http) = linked(store)?;
+    Ok(Session::new(&http).restore(&mut client, store, contents)?)
+}
+
 pub fn delete_vault(
     store: &mut VaultStore,
     vault: obsidian_vault::VaultId,

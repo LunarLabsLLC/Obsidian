@@ -1,5 +1,6 @@
 use obsidian_vault::{
-    DeviceId, PendingEpoch, PendingIdentity, Rotation, SyncState, VaultId, VaultStore, Via,
+    DeviceId, PendingEpoch, PendingIdentity, PreparedVault, RestorePreview, Rotation, SyncState,
+    VaultId, VaultStore, Via,
 };
 
 use crate::client::{Operation, exact_head, vault_path};
@@ -27,6 +28,30 @@ impl VaultCreate {
             return Err(SyncError::StaleResponse);
         }
         let prepared = store.prepare_linked_vault(client.state(), name)?;
+        Self::send_prepared(client, store, prepared, stamp)
+    }
+
+    pub fn prepare_restored(
+        client: &Client,
+        store: &mut VaultStore,
+        preview: &RestorePreview,
+        stamp: RequestStamp,
+    ) -> Result<Option<Self>, SyncError> {
+        if client.needs_pull {
+            return Err(SyncError::StaleResponse);
+        }
+        match store.prepare_restored_vault(client.state(), preview)? {
+            Some(prepared) => Self::send_prepared(client, store, prepared, stamp).map(Some),
+            None => Ok(None),
+        }
+    }
+
+    fn send_prepared(
+        client: &Client,
+        store: &VaultStore,
+        prepared: PreparedVault,
+        stamp: RequestStamp,
+    ) -> Result<Self, SyncError> {
         let mut candidate = client.state().clone();
         candidate.receive_registry(std::slice::from_ref(&prepared.entry))?;
         candidate.receive_vault(
