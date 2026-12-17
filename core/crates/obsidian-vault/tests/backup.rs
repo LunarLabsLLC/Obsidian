@@ -700,7 +700,7 @@ fn a_backup_keeps_each_file_key_but_not_the_file() {
     let item = source
         .add_item(personal, otp("Bank", "luna", SECRET))
         .unwrap();
-    let file = b"statement attached to the bank login".repeat(64);
+    let file: Vec<u8> = (0..256 * 1024).map(|index| (index % 251) as u8).collect();
     let id = AttachmentId([0x44; 16]);
     let attachment = Attachment::new(
         id,
@@ -710,14 +710,24 @@ fn a_backup_keeps_each_file_key_but_not_the_file() {
         1,
     )
     .unwrap();
-    let sealed = attachment.seal_chunk(0, &file).unwrap();
+    let mut offset = 0;
+    let sealed: Vec<Vec<u8>> = (0..attachment.chunks())
+        .map(|index| {
+            let length = attachment.chunk_plaintext_len(index).unwrap();
+            let chunk = attachment
+                .seal_chunk(index, &file[offset..offset + length])
+                .unwrap();
+            offset += length;
+            chunk
+        })
+        .collect();
     source
         .edit_item(personal, item, RecordEdit::Attach(attachment))
         .unwrap();
     let bytes = source
         .create_backup(BackupProtection::RecoveryKey, None)
         .unwrap();
-    assert!(!bytes.windows(32).any(|window| window == &sealed[..32]));
+    assert!(bytes.len() < file.len());
     drop(source);
 
     let mut target = VaultStore::create(
@@ -739,7 +749,17 @@ fn a_backup_keeps_each_file_key_but_not_the_file() {
             &obsidian_crypto::sha256(&file)
         )
     );
-    assert_eq!(kept.open_chunk(0, &sealed).unwrap().as_bytes(), file);
+    let opened: Vec<u8> = sealed
+        .iter()
+        .enumerate()
+        .flat_map(|(index, chunk)| {
+            kept.open_chunk(index as u64, chunk)
+                .unwrap()
+                .as_bytes()
+                .to_vec()
+        })
+        .collect();
+    assert_eq!(opened, file);
     assert_eq!(
         target.attachments_in_use().into_iter().collect::<Vec<_>>(),
         [id]
@@ -786,6 +806,10 @@ fn a_restore_into_an_account_with_a_vault_adds_beside_and_changes_nothing_there(
     let streaming = target
         .add_item(family, otp("Streaming", "home", b"family seed"))
         .unwrap();
+    let retired = target
+        .add_item(personal, otp("Retired", "luna", b"a seed in the trash"))
+        .unwrap();
+    target.trash_item(personal, retired).unwrap();
     let describe = |store: &VaultStore| {
         let mut items: Vec<_> = store
             .vaults()
@@ -837,7 +861,10 @@ fn a_restore_into_an_account_with_a_vault_adds_beside_and_changes_nothing_there(
         .collect();
     titles.sort();
     assert_eq!(titles, ["GitHub", "GitHub", "Shared"]);
-    assert_eq!(target.trash().len(), 1);
+    let trash = target.trash();
+    assert_eq!(trash.len(), 2);
+    assert!(trash.contains(&(personal, retired)));
+    assert!(target.item(personal, retired).unwrap().trashed().is_some());
 }
 
 #[test]

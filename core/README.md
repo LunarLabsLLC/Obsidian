@@ -26,7 +26,7 @@ All vault cryptography, key hierarchy logic, storage, sync protocol encoding, pa
 
 ## Encrypted backups
 
-`VaultStore::create_backup` writes one file that opens with the Recovery Key from when it was saved, or with a backup password if one was chosen. A device revocation replaces the Recovery Key; backups saved before it open only with the old one.
+`VaultStore::create_backup` writes one file that opens with the Recovery Key from when it was saved, or with a backup password if one was chosen. Once the Recovery Key is replaced, for example by a device revocation, backups saved before open only with the old key.
 
 What a backup holds:
 
@@ -38,13 +38,15 @@ What a backup does not hold:
 
 - shared and organisation vaults, and the person's membership in them;
 - the contents of attached files, which stay on the server under the account that uploaded them. The file keys come back with the items, so a file the server still holds opens again; a file the server no longer has, or one held under another account, does not come back;
-- items deleted forever;
+- items deleted forever before the backup was saved;
 - shares, share links, organisations, emergency access, devices and account settings.
+
+Deleting an item forever, or emptying the trash, does not remove it from backups saved earlier, including backups saved while it sat in the trash. Restoring such a backup brings the item back.
 
 Restoring into a store that already has vaults merges and never removes or overwrites:
 
 - the backup's personal vault goes into this store's personal vault, and its other vaults come back as separate vaults beside the ones here;
-- an item already here, by ID or by identical contents, is kept as it is now and reported as already here, even when it was edited after the backup was saved;
+- an item already in the vault it is restored into, by ID or by identical contents, is kept as it is now and reported as already here, even when it was edited after the backup was saved. Only that vault is checked: an item moved to another vault after the backup comes back as a second copy in its old vault;
 - everything else is added. Restoring the same backup twice adds nothing the second time;
 - `preview_restore` lists the outcome for every item and writes nothing; `apply_restore` writes it only if the store has not changed since the preview.
 

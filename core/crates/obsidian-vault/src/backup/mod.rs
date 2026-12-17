@@ -1199,7 +1199,6 @@ mod restore_tests {
                     state
                         .entries
                         .iter()
-                        .filter(|(_, sealed)| sealed.value.trashed().is_none())
                         .map(|(item, sealed)| (*item, sealed.value.to_cbor().unwrap().to_vec()))
                         .collect(),
                     state
