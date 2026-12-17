@@ -29,7 +29,10 @@ pub struct Cli {
 pub enum Command {
     #[command(about = "Create the account, the store and the recovery kit")]
     Init {
-        #[arg(long, help = "Write the recovery kit to this new file (mode 0600)")]
+        #[arg(
+            long,
+            help = "Write the recovery kit to this new file (on Unix, readable only by you)"
+        )]
         kit_file: Option<std::path::PathBuf>,
     },
     #[command(about = "Keep the vault unlocked in a background agent")]
@@ -80,7 +83,10 @@ pub enum Command {
     Import(ImportArgs),
     #[command(about = "Write the vaults to a password-encrypted Obsidian export file")]
     Export {
-        #[arg(long, help = "Write the export to this new file (mode 0600)")]
+        #[arg(
+            long,
+            help = "Write the export to this new file (on Unix, readable only by you)"
+        )]
         out: PathBuf,
         #[arg(long = "vault", help = "Export only this vault; repeat for more")]
         vaults: Vec<String>,
@@ -343,7 +349,7 @@ pub enum AccountCommand {
     RotateSecretKey {
         #[arg(
             long,
-            help = "Write the recovery kit to this new file (mode 0600); if it cannot be written after the key is replaced, the kit is shown on the terminal instead, never on redirected output"
+            help = "Write the recovery kit to this new file (on Unix, readable only by you); if it cannot be written after the key is replaced, the kit is shown on the terminal instead, never on redirected output"
         )]
         kit_file: Option<std::path::PathBuf>,
     },
@@ -351,7 +357,10 @@ pub enum AccountCommand {
     RotateKeys,
     #[command(about = "Show the recovery kit again until it is confirmed")]
     RecoveryKit {
-        #[arg(long, help = "Write the recovery kit to this new file (mode 0600)")]
+        #[arg(
+            long,
+            help = "Write the recovery kit to this new file (on Unix, readable only by you)"
+        )]
         kit_file: Option<std::path::PathBuf>,
         #[arg(long, help = "Type the Recovery Key back to confirm the kit is saved")]
         confirm: bool,
@@ -360,7 +369,7 @@ pub enum AccountCommand {
     ReplaceRecoveryKey {
         #[arg(
             long,
-            help = "Write the recovery kit to this new file (mode 0600); if it cannot be written after the key is replaced, the kit is shown on the terminal instead, never on redirected output"
+            help = "Write the recovery kit to this new file (on Unix, readable only by you); if it cannot be written after the key is replaced, the kit is shown on the terminal instead, never on redirected output"
         )]
         kit_file: Option<std::path::PathBuf>,
     },
@@ -438,7 +447,7 @@ pub enum ServerCommand {
         account: String,
         #[arg(
             long,
-            help = "Write the recovery kit to this new file (mode 0600); if it cannot be written after the key is replaced, the kit is shown on the terminal instead, never on redirected output"
+            help = "Write the recovery kit to this new file (on Unix, readable only by you); if it cannot be written after the key is replaced, the kit is shown on the terminal instead, never on redirected output"
         )]
         kit_file: Option<std::path::PathBuf>,
     },

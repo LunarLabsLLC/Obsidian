@@ -129,7 +129,7 @@ pub fn kit(
         Some(kit_file) => match write_private(kit_file, text.as_bytes()) {
             Ok(()) => Ok(Reply::new(
                 format!(
-                    "{done}. The recovery kit is in {} (mode 0600).\n{KIT_WARNING}\n",
+                    "{done}. The recovery kit is in {} (on Unix, readable only by you).\n{KIT_WARNING}\n",
                     kit_file.display()
                 ),
                 json!({"account": hex(account.0), "kit_file": kit_file}),
@@ -168,7 +168,7 @@ fn secret_key_place(location: Location, file: &std::path::Path) -> String {
 pub fn secret_key_storage(location: Location, file: &std::path::Path) -> String {
     match location {
         Location::File => format!(
-            "The Secret Key is kept in {} (mode 0600), not in a keystore, so on this device the vault is protected by the password only.\n",
+            "The Secret Key is kept in {} (on Unix, readable only by you), not in a keystore, so on this device the vault is protected by the password only.\n",
             file.display()
         ),
         keystore => format!(
@@ -187,7 +187,7 @@ pub fn read_secret_key_from(paths: &Paths) -> Result<(SecretKey, Location), CliE
     let file = paths.secret_key();
     let (text, location) = paths.secret_keys().load().ok_or_else(|| {
         CliError::Invalid(format!(
-            "the Secret Key is not in {} and no keystore returned it; unlock your keyring and try again, or write the Secret Key from your recovery kit to that file (mode 0600)",
+            "the Secret Key is not in {} and no keystore returned it; unlock your keyring and try again, or write the Secret Key from your recovery kit to that file and make it readable only by you",
             file.display()
         ))
     })?;
