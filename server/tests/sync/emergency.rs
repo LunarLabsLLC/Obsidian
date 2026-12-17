@@ -2010,3 +2010,121 @@ fn creation_refuses_vaults_the_owner_does_not_hold() {
         assert_eq!(create(&mut session, &owner_dev, &grant).status, 201);
     });
 }
+
+fn list_requests(session: &mut Session<Wire<'_>>, device: &Device) -> HttpResponse {
+    let request = emergency::list_requests(&device.client, &device.store, stamp()).unwrap();
+    session.send(HttpRequest::from_client(&request)).unwrap()
+}
+
+fn listed(session: &mut Session<Wire<'_>>, device: &Device) -> Vec<emergency::EmergencyRequest> {
+    let response = list_requests(session, device);
+    assert_eq!(response.status, 200);
+    let requests = emergency::EmergencyRequests::from_cbor(&response.body).unwrap();
+    assert_eq!(requests.to_cbor().unwrap(), response.body);
+    requests.requests
+}
+
+#[test]
+fn owner_lists_only_its_open_requests_and_nobody_else_sees_or_denies_them() {
+    both(|h| {
+        let mut session = h.session();
+        let owner = h.owner();
+        let owner_dev = first_device(h, &mut session, &owner);
+        let contact = h.owner();
+        let contact_dev = first_device(h, &mut session, &contact);
+        let outsider = h.owner();
+        let outsider_dev = first_device(h, &mut session, &outsider);
+
+        let owner_id = Identity::of(owner.account.id);
+        let contact_id = Identity::of(contact.account.id);
+        let outsider_id = Identity::of(outsider.account.id);
+        let key = VaultKey::generate(owner_dev.vault, 1).unwrap();
+        let outsider_key = VaultKey::generate(outsider_dev.vault, 1).unwrap();
+        let seal = |id| owner_id.seal(id, &[&key], MIN_WAITING_PERIOD_SECS, &contact_id);
+        let [open, unrequested, denied, revoked, foreign] =
+            std::array::from_fn(|_| EmergencyGrantId::generate().unwrap());
+        let mut sealed = Vec::new();
+        for id in [open, unrequested, denied, revoked] {
+            let grant = seal(id);
+            assert_eq!(create(&mut session, &owner_dev, &grant).status, 201);
+            sealed.push(grant.to_cbor());
+        }
+        let foreign_grant = outsider_id.seal(
+            foreign,
+            &[&outsider_key],
+            MIN_WAITING_PERIOD_SECS,
+            &contact_id,
+        );
+        assert_eq!(
+            create(&mut session, &outsider_dev, &foreign_grant).status,
+            201
+        );
+
+        assert!(listed(&mut session, &owner_dev).is_empty());
+        for id in [open, denied, revoked, foreign] {
+            assert_eq!(request_access(&mut session, &contact_dev, id).status, 204);
+        }
+        assert_eq!(deny_access(&mut session, &owner_dev, denied).status, 204);
+        assert_eq!(revoke(&mut session, &owner_dev, revoked).status, 204);
+
+        let events = emergency_events(h).len();
+        let requested_at = requested_at_of(h, open).unwrap() as u64;
+        assert_eq!(
+            listed(&mut session, &owner_dev),
+            [emergency::EmergencyRequest {
+                grant: open,
+                requested_at,
+                release_at: requested_at + MIN_WAITING_PERIOD_SECS,
+            }]
+        );
+        let raw = list_requests(&mut session, &owner_dev).body;
+        for secret in sealed.iter().chain([&foreign_grant.to_cbor()]) {
+            assert!(!raw.windows(secret.len()).any(|window| window == secret));
+        }
+        for account in [contact.account.id.0, outsider.account.id.0] {
+            assert!(!raw.windows(16).any(|window| window == account));
+        }
+        assert!(listed(&mut session, &contact_dev).is_empty());
+        assert_eq!(
+            listed(&mut session, &outsider_dev)
+                .iter()
+                .map(|request| request.grant)
+                .collect::<Vec<_>>(),
+            [foreign]
+        );
+        assert_eq!(emergency_events(h).len(), events);
+
+        assert_eq!(
+            refusal(&deny_access(&mut session, &outsider_dev, open)).0,
+            404
+        );
+        assert_eq!(
+            refusal(&deny_access(&mut session, &contact_dev, open)).0,
+            404
+        );
+        assert_eq!(listed(&mut session, &owner_dev).len(), 1);
+
+        assert_eq!(deny_access(&mut session, &owner_dev, open).status, 204);
+        assert_eq!(deny_access(&mut session, &owner_dev, open).status, 204);
+        assert!(listed(&mut session, &owner_dev).is_empty());
+
+        let with_body = session
+            .send(signed(
+                &owner_dev,
+                HttpMethod::Get,
+                "/v1/emergency/requests",
+                vec![0xa0],
+            ))
+            .unwrap();
+        assert_eq!(with_body.status, 400);
+        let queried = session
+            .send(signed(
+                &owner_dev,
+                HttpMethod::Get,
+                "/v1/emergency/requests?after=1",
+                Vec::new(),
+            ))
+            .unwrap();
+        assert_eq!(queried.status, 400);
+    });
+}

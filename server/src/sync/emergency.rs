@@ -6,6 +6,7 @@ use axum::response::Response;
 use obsidian_account::AccountId;
 use obsidian_crypto::sha256;
 use obsidian_keys::{EmergencyGrant, EmergencyGrantId, MIN_WAITING_PERIOD_SECS};
+use obsidian_sync::emergency::EmergencyRequests;
 use obsidian_sync::{MAX_REGISTRY_BATCH_ENTRIES, RegistryResponse};
 use sqlx::{Any, Executor};
 
@@ -117,6 +118,21 @@ pub async fn create(
         .await?;
     ledger.commit().await?;
     Ok(cbor(StatusCode::CREATED, body.to_vec()))
+}
+
+pub async fn requests(
+    State(state): State<AppState>,
+    Extension(principal): Extension<SyncPrincipal>,
+    RawQuery(query): RawQuery,
+    body: Bytes,
+) -> Result<Response, SyncFailure> {
+    if query.is_some() {
+        return Err(SyncFailure::invalid());
+    }
+    require_empty(&body)?;
+    let requests = db::open_requests(&state.db, principal.owner).await?;
+    let body = EmergencyRequests { requests }.to_cbor()?;
+    Ok(cbor(StatusCode::OK, body))
 }
 
 pub async fn request(

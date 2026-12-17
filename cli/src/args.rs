@@ -843,6 +843,8 @@ pub enum EmergencyCommand {
         #[arg(help = "Emergency grant ID in lowercase hex")]
         grant: String,
     },
+    #[command(about = "List open emergency access requests on grants you own")]
+    Requests,
     #[command(
         about = "Accept an emergency grant as its contact by pinning the owner's verified identity"
     )]

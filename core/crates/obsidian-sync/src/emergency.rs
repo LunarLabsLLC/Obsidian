@@ -2,12 +2,110 @@ use data_encoding::HEXLOWER;
 use obsidian_keys::{EmergencyGrant, EmergencyGrantId};
 use obsidian_vault::{VaultId, VaultStore};
 use percent_encoding::utf8_percent_encode;
+use serde::{Deserialize, Serialize};
+use serde_bytes::ByteArray;
 
+use crate::api::WIRE_VERSION;
+use crate::cbor::{decode_canonical, encode};
 use crate::client::{Operation, vault_path};
 use crate::pairing_session::QUERY_VALUE;
 use crate::{
     Client, ClientRequest, Hash, RequestStamp, ServerReceipt, SnapshotPageResponse, SyncError,
 };
+
+pub const MAX_EMERGENCY_REQUESTS: usize = 16;
+const MAX_EMERGENCY_REQUESTS_LEN: usize = 4 * 1024;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EmergencyRequest {
+    pub grant: EmergencyGrantId,
+    pub requested_at: u64,
+    pub release_at: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EmergencyRequests {
+    pub requests: Vec<EmergencyRequest>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct WireRequest {
+    grant: ByteArray<16>,
+    release_at: u64,
+    requested_at: u64,
+}
+
+#[derive(Serialize, Deserialize)]
+struct WireRequests {
+    v: u64,
+    requests: Vec<WireRequest>,
+}
+
+impl EmergencyRequests {
+    pub fn to_cbor(&self) -> Result<Vec<u8>, SyncError> {
+        self.validate()?;
+        Ok(encode(&WireRequests {
+            v: WIRE_VERSION,
+            requests: self
+                .requests
+                .iter()
+                .map(|request| WireRequest {
+                    grant: ByteArray::new(request.grant.0),
+                    release_at: request.release_at,
+                    requested_at: request.requested_at,
+                })
+                .collect(),
+        }))
+    }
+
+    pub fn from_cbor(bytes: &[u8]) -> Result<Self, SyncError> {
+        let wire: WireRequests = decode_canonical(bytes, MAX_EMERGENCY_REQUESTS_LEN)?;
+        if wire.v != WIRE_VERSION {
+            return Err(SyncError::UnsupportedVersion);
+        }
+        let requests = Self {
+            requests: wire
+                .requests
+                .into_iter()
+                .map(|request| EmergencyRequest {
+                    grant: EmergencyGrantId(request.grant.into_array()),
+                    requested_at: request.requested_at,
+                    release_at: request.release_at,
+                })
+                .collect(),
+        };
+        requests.validate()?;
+        Ok(requests)
+    }
+
+    fn validate(&self) -> Result<(), SyncError> {
+        if self.requests.len() > MAX_EMERGENCY_REQUESTS {
+            return Err(SyncError::TooLarge);
+        }
+        if self
+            .requests
+            .iter()
+            .any(|request| request.release_at < request.requested_at)
+        {
+            return Err(SyncError::InvalidField);
+        }
+        Ok(())
+    }
+}
+
+pub fn list_requests(
+    client: &Client,
+    store: &VaultStore,
+    stamp: RequestStamp,
+) -> Result<ClientRequest, SyncError> {
+    client.request(
+        Some(&store.sync_signer()?),
+        Operation::ListEmergencyRequests,
+        "/emergency/requests",
+        stamp,
+        Vec::new(),
+    )
+}
 
 pub fn create_grant(
     client: &Client,

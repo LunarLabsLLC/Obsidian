@@ -5,8 +5,8 @@ use obsidian_account::AccountId;
 use obsidian_keys::{EmergencyGrant, EmergencyGrantId};
 use obsidian_model::Item;
 use obsidian_sync::emergency::{
-    create_grant, deny_access, read_registry, read_snapshot, release_grant, request_access,
-    revoke_grant, verify_snapshot_page,
+    EmergencyRequests, create_grant, deny_access, list_requests, read_registry, read_snapshot,
+    release_grant, request_access, revoke_grant, verify_snapshot_page,
 };
 use obsidian_sync::session::{HttpRequest, HttpResponse, stamp};
 use obsidian_sync::{
@@ -16,9 +16,9 @@ use obsidian_sync::{
 use obsidian_vault::{ItemId, MAX_REGISTRY_ENTRIES, Record, ReleasedVault, VaultError, VaultStore};
 use serde_json::json;
 
-use super::server::linked;
+use super::server::{expect_ok, linked};
 use super::service_account::{load_entry, load_identity, own_directory, parse_fingerprint};
-use super::{Reply, count, hex, item, same_name, unix_now, vault};
+use super::{Reply, count, date_time, hex, item, same_name, unix_now, vault};
 use crate::args::EmergencyCommand;
 use crate::error::CliError;
 use crate::net::http::refusal;
@@ -53,6 +53,7 @@ pub fn execute(command: &EmergencyCommand, store: &mut VaultStore) -> Result<Rep
         EmergencyCommand::Request { grant } => run(store, Action::Request, grant),
         EmergencyCommand::Deny { grant } => run(store, Action::Deny, grant),
         EmergencyCommand::Revoke { grant } => run(store, Action::Revoke, grant),
+        EmergencyCommand::Requests => requests(store),
         EmergencyCommand::Accept {
             grant,
             owner_identity,
@@ -481,6 +482,36 @@ fn run(store: &VaultStore, action: Action, raw: &str) -> Result<Reply, CliError>
         http.exchange(HttpRequest::from_client(&request))?,
     )?;
     Ok(reply(action, grant))
+}
+
+fn requests(store: &VaultStore) -> Result<Reply, CliError> {
+    let (client, http) = linked(store)?;
+    let request = list_requests(&client, store, stamp()?)?;
+    let requests = EmergencyRequests::from_cbor(&expect_ok(
+        http.exchange(HttpRequest::from_client(&request))?,
+    )?)?
+    .requests;
+    let text = match requests.is_empty() {
+        true => "No emergency access request is open.\n".to_owned(),
+        false => requests
+            .iter()
+            .map(|request| {
+                let grant = hex(request.grant.0);
+                format!(
+                    "warning: your emergency contact requested access to grant {grant} on {}. From {} they can open the granted vaults. If you did not expect it, run `obsidian emergency deny {grant}`.\n",
+                    date_time(request.requested_at),
+                    date_time(request.release_at)
+                )
+            })
+            .collect(),
+    };
+    let listed: Vec<_> = requests
+        .iter()
+        .map(|request| {
+            json!({"grant_id": hex(request.grant.0), "requested_at": request.requested_at, "release_at": request.release_at})
+        })
+        .collect();
+    Ok(Reply::new(text, json!({"requests": listed})))
 }
 
 fn reply(action: Action, grant: EmergencyGrantId) -> Reply {
