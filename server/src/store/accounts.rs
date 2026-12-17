@@ -17,7 +17,9 @@ pub async fn insert<'e>(
 ) -> Result<bool, sqlx::Error> {
     sqlx::query(
         "INSERT INTO accounts (id, opaque_record, stretching_profile, server_slot, recovery_slot, email, created_at) \
-         VALUES ($1, $2, $3, $4, $5, $6, $7) ON CONFLICT (id) DO NOTHING",
+         SELECT $1, $2, $3, $4, $5, $6, $7 \
+         WHERE NOT EXISTS (SELECT 1 FROM account_deletions WHERE account_id = $1) \
+         ON CONFLICT (id) DO NOTHING",
     )
     .bind(account.id.0.to_vec())
     .bind(account.opaque_record.to_vec())

@@ -134,6 +134,10 @@ pub enum Event {
     InstanceAdminRecoveryCodeUsed,
     VaultMembershipAppended,
     VaultGrantsStored,
+    AccountDeletionScheduled,
+    AccountDeletionCancelled,
+    AccountDeleted,
+    AccountDeletionNoticeSent,
 }
 
 impl Event {
@@ -194,6 +198,10 @@ impl Event {
             Self::InstanceAdminRecoveryCodeUsed => "instance.admin.recovery-code.used",
             Self::VaultMembershipAppended => "vault.membership.appended",
             Self::VaultGrantsStored => "vault.grants.stored",
+            Self::AccountDeletionScheduled => "account.deletion.scheduled",
+            Self::AccountDeletionCancelled => "account.deletion.cancelled",
+            Self::AccountDeleted => "account.deleted",
+            Self::AccountDeletionNoticeSent => "account.deletion.notice.sent",
         }
     }
 }

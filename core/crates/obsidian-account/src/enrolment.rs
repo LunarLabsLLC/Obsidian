@@ -162,6 +162,55 @@ struct WireCredentialChange<'a> {
     server_slot: ByteArray<KEY_LEN>,
 }
 
+pub const ACCOUNT_DELETION_LABEL: &str = "obsidian/v1/account-deletion";
+pub const ACCOUNT_DELETION_VERSION: u64 = 1;
+const DEVICE_ID_LEN: usize = 16;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AccountDeletion {
+    pub account: AccountId,
+    pub login: [u8; LOGIN_ID_LEN],
+    pub device: [u8; DEVICE_ID_LEN],
+}
+
+impl AccountDeletion {
+    pub fn authenticate(&self, session: &SessionKey) -> [u8; ENROLMENT_MAC_LEN] {
+        session_mac(session, &self.transcript())
+            .finalize()
+            .into_bytes()
+            .into()
+    }
+
+    pub fn verify(
+        &self,
+        session: &SessionKey,
+        mac: &[u8; ENROLMENT_MAC_LEN],
+    ) -> Result<(), AccountError> {
+        session_mac(session, &self.transcript())
+            .verify_slice(mac)
+            .map_err(|_| AccountError::WrongCredentials)
+    }
+
+    fn transcript(&self) -> Vec<u8> {
+        let mut transcript = ACCOUNT_DELETION_LABEL.as_bytes().to_vec();
+        transcript.extend_from_slice(&encode(&WireAccountDeletion {
+            v: ACCOUNT_DELETION_VERSION,
+            login: ByteArray::new(self.login),
+            account: ByteArray::new(self.account.0),
+            device: ByteArray::new(self.device),
+        }));
+        transcript
+    }
+}
+
+#[derive(Serialize)]
+struct WireAccountDeletion {
+    v: u64,
+    login: ByteArray<LOGIN_ID_LEN>,
+    account: ByteArray<ACCOUNT_ID_LEN>,
+    device: ByteArray<DEVICE_ID_LEN>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -232,5 +281,43 @@ mod tests {
         ] {
             assert!(changed.verify(&session, &mac).is_err());
         }
+    }
+
+    #[test]
+    fn an_account_deletion_mac_binds_every_field() {
+        let session = SessionKey(zeroize::Zeroizing::new([7; crate::SESSION_KEY_LEN]));
+        let deletion = AccountDeletion {
+            account: AccountId([1; ACCOUNT_ID_LEN]),
+            login: [2; LOGIN_ID_LEN],
+            device: [3; DEVICE_ID_LEN],
+        };
+        let mac = deletion.authenticate(&session);
+        deletion.verify(&session, &mac).unwrap();
+        let other_session = SessionKey(zeroize::Zeroizing::new([8; crate::SESSION_KEY_LEN]));
+        assert!(deletion.verify(&other_session, &mac).is_err());
+        for changed in [
+            AccountDeletion {
+                account: AccountId([9; ACCOUNT_ID_LEN]),
+                ..deletion
+            },
+            AccountDeletion {
+                login: [9; LOGIN_ID_LEN],
+                ..deletion
+            },
+            AccountDeletion {
+                device: [9; DEVICE_ID_LEN],
+                ..deletion
+            },
+        ] {
+            assert!(changed.verify(&session, &mac).is_err());
+        }
+        let change = CredentialChange {
+            account: deletion.account,
+            login: deletion.login,
+            profile: Argon2Profile::Standard,
+            upload: b"upload",
+            server_slot: b"slot",
+        };
+        assert!(change.verify(&session, &mac).is_err());
     }
 }

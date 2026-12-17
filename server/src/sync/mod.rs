@@ -75,6 +75,10 @@ pub fn routes(state: &AppState) -> Router<AppState> {
             post(crate::auth::opaque::store_sign_in_identity),
         )
         .route("/v1/account/email", put(crate::account::set_email))
+        .route(
+            "/v1/account/deletion",
+            post(crate::account::deletion::schedule).delete(crate::account::deletion::cancel),
+        )
         .route_layer(from_fn_with_state(
             state.clone(),
             crate::instance::writable_sync,
@@ -138,6 +142,10 @@ pub fn routes(state: &AppState) -> Router<AppState> {
             get(service_account::read_snapshot),
         )
         .route("/v1/recovery/claims", get(recovery::list))
+        .route(
+            "/v1/account/deletion",
+            get(crate::account::deletion::status),
+        )
         .route("/v1/recovery/claims/{id}", delete(recovery::cancel))
         .merge(signed_writes)
         .route_layer(from_fn_with_state(state.clone(), proof::require_sync_proof))

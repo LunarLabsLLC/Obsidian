@@ -1,6 +1,7 @@
 pub mod accounts;
 pub mod admins;
 pub mod blobs;
+pub mod deletion;
 pub mod devices;
 pub mod emergency;
 pub mod epochs;

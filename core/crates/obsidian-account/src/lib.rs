@@ -11,8 +11,9 @@ mod vectors;
 
 pub use credentials::{CredentialSetup, NewCredentials};
 pub use enrolment::{
-    CREDENTIAL_CHANGE_LABEL, CREDENTIAL_CHANGE_VERSION, CredentialChange, DEVICE_ENROLMENT_LABEL,
-    DEVICE_ENROLMENT_VERSION, DeviceEnrolment, DeviceKind, ENROLMENT_MAC_LEN, LOGIN_ID_LEN,
+    ACCOUNT_DELETION_LABEL, ACCOUNT_DELETION_VERSION, AccountDeletion, CREDENTIAL_CHANGE_LABEL,
+    CREDENTIAL_CHANGE_VERSION, CredentialChange, DEVICE_ENROLMENT_LABEL, DEVICE_ENROLMENT_VERSION,
+    DeviceEnrolment, DeviceKind, ENROLMENT_MAC_LEN, LOGIN_ID_LEN,
 };
 pub use error::AccountError;
 pub use id::{ACCOUNT_ID_LEN, ACCOUNT_ID_REFUSED, AccountId};
