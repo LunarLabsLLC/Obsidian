@@ -151,10 +151,11 @@ impl VaultStore {
         {
             return Err(VaultError::Tampered);
         }
+        let owner = stored.owner()?;
+        grant.verify(&owner).map_err(|_| VaultError::Tampered)?;
         if grant.contact_fingerprint() != stored.contact_fp {
             return Err(VaultError::StaleGrant);
         }
-        let owner = stored.owner()?;
         let contact_keys = self.contact_keys(stored.contact_fp)?;
         let (_, contact, _) =
             Pin::trust_on_first_use(&DirectoryEntry::first(account, &contact_keys))?;
@@ -782,6 +783,44 @@ mod tests {
                 .store
                 .open_emergency_grant(EmergencyGrantId([8; 16]), &ours)
                 .is_err()
+        );
+    }
+
+    #[test]
+    fn a_grant_with_a_forged_contact_fingerprint_is_tampered_not_stale() {
+        let key = FixedKey::fixed();
+        let owner = owner(&key);
+        let mut contact = party(&key);
+        let stranger = party(&key);
+        accept(&mut contact.store, &owner.party.store);
+        let grant = grant(&owner, &contact.store);
+        let real = grant.contact_fingerprint().0;
+        let forged_fp = entry(&stranger.store).fingerprint().0;
+        let mut forged = grant.to_cbor();
+        let at = forged
+            .windows(real.len())
+            .position(|window| window == real)
+            .unwrap();
+        forged[at..at + real.len()].copy_from_slice(&forged_fp);
+        assert_eq!(
+            EmergencyGrant::from_cbor(&forged)
+                .unwrap()
+                .contact_fingerprint()
+                .0,
+            forged_fp
+        );
+        assert_eq!(
+            contact
+                .store
+                .open_emergency_grant(grant.id(), &forged)
+                .err(),
+            Some(VaultError::Tampered)
+        );
+        assert!(
+            contact
+                .store
+                .open_emergency_grant(grant.id(), &grant.to_cbor())
+                .is_ok()
         );
     }
 

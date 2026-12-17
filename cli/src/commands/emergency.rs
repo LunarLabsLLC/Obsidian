@@ -72,7 +72,7 @@ fn forget(store: &mut VaultStore, raw: &str) -> Result<Reply, CliError> {
     }
     Ok(Reply::new(
         format!(
-            "Forgot emergency grant {grant_hex} on this device, with any older keys kept to open it. Using it again needs a new accept with the owner's verified fingerprint.\n"
+            "Forgot emergency grant {grant_hex} on this device and deleted any older keys kept only to open it. Using it again needs a new accept with the owner's verified fingerprint.\n"
         ),
         json!({"grant_id": grant_hex, "state": "forgotten"}),
     ))

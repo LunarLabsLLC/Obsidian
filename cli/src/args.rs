@@ -861,7 +861,7 @@ pub enum EmergencyCommand {
         grant: String,
     },
     #[command(
-        about = "Forget an accepted emergency grant on this device, with the older keys kept to open it"
+        about = "Forget an accepted emergency grant on this device and delete the older keys kept only to open it"
     )]
     Forget {
         #[arg(help = "Emergency grant ID in lowercase hex")]
