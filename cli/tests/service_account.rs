@@ -1125,10 +1125,21 @@ fn emergency_grant_create_seals_chosen_vaults_to_a_verified_contact() {
             .any(|entry| entry["vault"] == work["id"])
     );
 
+    let none = owner.json_with_password(&["emergency", "requests"]);
+    assert_eq!(none["requests"], serde_json::json!([]));
     let requested = contact.json_with_password(&["emergency", "request", &grant_id]);
     assert_eq!(requested["state"], "requested");
+    let open = owner.json_with_password(&["emergency", "requests"]);
+    assert_eq!(open["requests"][0]["grant_id"], grant_id.as_str());
+    assert_eq!(open["requests"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        contact.json_with_password(&["emergency", "requests"])["requests"],
+        serde_json::json!([])
+    );
     let denied = owner.json_with_password(&["emergency", "deny", &grant_id]);
     assert_eq!(denied["state"], "denied");
+    let closed = owner.json_with_password(&["emergency", "requests"]);
+    assert_eq!(closed["requests"], serde_json::json!([]));
     let revoked = owner.json_with_password(&["emergency", "revoke", &grant_id]);
     assert_eq!(revoked["state"], "revoked");
 }

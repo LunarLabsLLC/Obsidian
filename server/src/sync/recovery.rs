@@ -185,8 +185,10 @@ async fn notify_recovery_started(state: AppState, owner: AccountId) {
     };
     let body = format!(
         "Someone started recovering your Obsidian account on {}.\n\n\
-         The recovery completes in {} days. If this was not you, open Obsidian on a \
-         device you trust and cancel the recovery.\n",
+         In {} days the recovery becomes ready. It is not finished then: whoever started \
+         it still has to finish it with the Recovery Key, and until they do it can be \
+         cancelled. If this was not you, cancel it on a device signed in to this account \
+         with `obsidian server recovery --cancel`, then replace your Recovery Key.\n",
         state.public_url,
         RECOVERY_HOLD_MS / 86_400_000,
     );

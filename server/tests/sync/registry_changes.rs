@@ -1112,3 +1112,51 @@ fn maintenance_keeps_signed_recovery_cancellation_available() {
         check(&h);
     }
 }
+
+#[test]
+fn only_the_owner_lists_or_cancels_a_recovery_claim_and_a_repeated_cancel_is_not_found() {
+    let check = |h: &Harness| {
+        let (mut session, device, recovery) = device_with_recovery_key(h);
+        let outsider_owner = h.owner();
+        let outsider = first_device(h, &mut session, &outsider_owner);
+        let account = device.client.state().account().0;
+        let started = claim(
+            &mut session,
+            account,
+            &recovery.signing_key(),
+            recovery.recovery_id(),
+        );
+        assert_eq!(started.status, 200);
+        let id = RecoveryClaims::from_cbor(&started.body).unwrap().claims[0].claim;
+
+        let list = |session: &mut Session<Wire<'_>>, device: &Device| {
+            let request =
+                obsidian_sync::recovery::claims_request(&device.client, &device.store, stamp())
+                    .unwrap();
+            let listed = session.send(HttpRequest::from_client(&request)).unwrap();
+            assert_eq!(listed.status, 200);
+            RecoveryClaims::from_cbor(&listed.body).unwrap().claims
+        };
+        let cancel = |session: &mut Session<Wire<'_>>, device: &Device| {
+            let request = cancel_request(&device.client, &device.store, id, stamp()).unwrap();
+            session
+                .send(HttpRequest::from_client(&request))
+                .unwrap()
+                .status
+        };
+
+        assert!(list(&mut session, &outsider).is_empty());
+        assert_eq!(cancel(&mut session, &outsider), 404);
+        let listed = list(&mut session, &device);
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].claim, id);
+
+        assert_eq!(cancel(&mut session, &device), 204);
+        assert_eq!(cancel(&mut session, &device), 404);
+        assert!(list(&mut session, &device).is_empty());
+    };
+    check(&Harness::sqlite());
+    if let Some(h) = Harness::postgres() {
+        check(&h);
+    }
+}

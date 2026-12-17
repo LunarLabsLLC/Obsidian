@@ -119,6 +119,7 @@ pub fn routes(state: &AppState) -> Router<AppState> {
         .route("/v1/orgs/{id}/recovery/enrolments", get(org_recovery::list))
         .route("/v1/orgs/{id}/recovery/key", get(org_recovery::key))
         .route("/v1/orgs/{id}/policy/server", get(org::policy))
+        .route("/v1/emergency/requests", get(emergency::requests))
         .route("/v1/emergency/grants/{id}/release", get(emergency::release))
         .route(
             "/v1/emergency/grants/{id}/registry",

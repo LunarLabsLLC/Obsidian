@@ -1,5 +1,6 @@
 use obsidian_account::AccountId;
 use obsidian_keys::{EmergencyGrant, EmergencyGrantId};
+use obsidian_sync::emergency::{EmergencyRequest, MAX_EMERGENCY_REQUESTS};
 use sqlx::{Any, Executor, Row};
 
 use super::sync::{Hash, array, int, uint};
@@ -46,6 +47,31 @@ pub async fn find<'e>(
         revoked_at: row.try_get::<Option<i64>, _>(9)?.map(uint),
         released_at: row.try_get::<Option<i64>, _>(10)?.map(uint),
     }))
+}
+
+pub async fn open_requests<'e>(
+    db: impl Executor<'e, Database = Any>,
+    owner: AccountId,
+) -> Result<Vec<EmergencyRequest>, sqlx::Error> {
+    sqlx::query(
+        "SELECT grant_id, requested_at, waiting_period_secs FROM emergency_grants \
+         WHERE owner_account = $1 AND requested_at IS NOT NULL AND denied_at IS NULL \
+         AND revoked_at IS NULL ORDER BY requested_at, grant_id LIMIT $2",
+    )
+    .bind(owner.0.to_vec())
+    .bind(MAX_EMERGENCY_REQUESTS as i64)
+    .fetch_all(db)
+    .await?
+    .iter()
+    .map(|row| {
+        let requested_at = uint(row.try_get::<i64, _>(1)?);
+        Ok(EmergencyRequest {
+            grant: EmergencyGrantId(array(&row.try_get::<Vec<u8>, _>(0)?)?),
+            requested_at,
+            release_at: requested_at.saturating_add(uint(row.try_get::<i64, _>(2)?)),
+        })
+    })
+    .collect()
 }
 
 pub async fn active_for_owner<'e>(

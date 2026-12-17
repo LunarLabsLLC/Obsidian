@@ -292,7 +292,7 @@ pub fn warning(claims: &[RecoveryClaim]) -> String {
         .iter()
         .map(|claim| {
             format!(
-                "warning: someone with the Recovery Key started recovering this account on {}. It can complete after {}. If it was not you, run `obsidian server recovery --cancel` and replace the Recovery Key.\n",
+                "warning: someone with the Recovery Key started recovering this account on {}. From {} they can finish it with the Recovery Key. If it was not you, run `obsidian server recovery --cancel` and replace the Recovery Key.\n",
                 when(claim.started_at),
                 when(claim.ready_at)
             )
@@ -318,7 +318,15 @@ pub fn claims(store: &VaultStore, cancel: bool) -> Result<Reply, CliError> {
     }
     for claim in &claims {
         let request = cancel_request(&client, store, claim.claim, stamp()?)?;
-        expect_ok(http.exchange(HttpRequest::from_client(&request))?)?;
+        let confirmed = http
+            .exchange(HttpRequest::from_client(&request))
+            .is_ok_and(|response| matches!(response.status, 204 | 404));
+        if !confirmed {
+            return Err(CliError::Server(format!(
+                "{} did not confirm the cancel. The recovery may still be running. Try again.",
+                http.server
+            )));
+        }
     }
     Ok(Reply::new(
         format!(

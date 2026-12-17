@@ -4123,7 +4123,10 @@ fn a_started_recovery_mails_a_notice_without_secrets_when_smtp_is_set() {
     assert_eq!(message["To"][0]["Address"], server.email.as_str());
     let text = message["Text"].as_str().unwrap();
     assert!(
-        text.contains(&server.url) && text.contains("7 days"),
+        text.contains(&server.url)
+            && text.contains("7 days")
+            && text.contains("becomes ready")
+            && !text.contains("completes"),
         "{text}"
     );
     let raw = ureq::get(format!("{api}/api/v1/message/{id}/raw"))
