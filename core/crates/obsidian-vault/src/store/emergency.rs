@@ -21,7 +21,7 @@ use crate::{
 };
 
 pub const MAX_EMERGENCY_PINS: usize = 16;
-const MAX_PINS_LEN: usize = 64 * 1024;
+const MAX_PINS_LEN: usize = 256 * 1024;
 const MAX_RETAINED_LEN: usize = 16 * 1024;
 const PINS_VERSION: u64 = 1;
 
@@ -232,6 +232,13 @@ impl VaultStore {
 
     fn write_pins(&mut self, mut pins: Vec<EmergencyPin>) -> Result<(), VaultError> {
         pins.sort_by_key(|pin| pin.id);
+        let encoded = (!pins.is_empty()).then(|| encode_pins(&pins));
+        if encoded
+            .as_ref()
+            .is_some_and(|bytes| bytes.len() > MAX_PINS_LEN)
+        {
+            return Err(VaultError::TooLarge);
+        }
         let retained = retained_slot(
             &self.connection,
             &self.user_key,
@@ -240,9 +247,8 @@ impl VaultStore {
             &pins,
             &self.user_key,
         )?;
-        let pins = (!pins.is_empty()).then(|| encode_pins(&pins));
         self.apply(vec![
-            slot_change(EMERGENCY_PINS_SLOT, pins),
+            slot_change(EMERGENCY_PINS_SLOT, encoded),
             slot_change(EMERGENCY_KEYS_SLOT, retained),
         ])
     }
@@ -1347,6 +1353,86 @@ mod tests {
         assert_eq!(
             decode_pins(&encode_pins(&orphan)).err(),
             Some(VaultError::Tampered)
+        );
+    }
+
+    fn crowd(pin: &EmergencyPin, vaults: usize) -> Vec<EmergencyPin> {
+        (0..MAX_EMERGENCY_PINS)
+            .map(|n| {
+                let ids = (0..vaults).map(|v| {
+                    let mut id = [0xFF; ID_LEN];
+                    id[..8].copy_from_slice(&(v as u64).to_be_bytes());
+                    VaultId(id)
+                });
+                EmergencyPin {
+                    id: EmergencyGrantId([n as u8; 16]),
+                    registry: Some((u64::MAX, [0xEE; KEY_LEN])),
+                    vaults: ids
+                        .clone()
+                        .map(|id| (id, (u64::MAX, u64::MAX, [0xEE; KEY_LEN])))
+                        .collect(),
+                    copies: ids
+                        .map(|id| (id, (u64::MAX, u64::MAX, VaultId([0xDD; ID_LEN]))))
+                        .collect(),
+                    ..pin.clone()
+                }
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_largest_pins_slot_is_written_and_read_and_rotation_still_carries_it() {
+        let key = FixedKey::fixed();
+        let owner = owner(&key);
+        let successor = party(&key);
+        let mut contact = party(&key);
+        let recovery_key = contact.store.create_recovery_key().unwrap();
+        contact.store.mark_recovery_key_displayed().unwrap();
+        accept(&mut contact.store, &owner.party.store);
+        let mut pin = read_pins(&contact.store.connection).unwrap().remove(0);
+        pin.owner = entry(&owner.party.store)
+            .rotate(
+                &owner.party.store.identity_keys().unwrap(),
+                &successor.store.identity_keys().unwrap(),
+            )
+            .unwrap();
+        pin.owner_fp = pin.owner.fingerprint();
+        let largest = crowd(&pin, MAX_EMERGENCY_VAULTS);
+        let owner_len = pin.owner.to_cbor().len();
+        assert!(
+            encode_pins(&largest).len() + MAX_EMERGENCY_PINS * (2048 - owner_len) <= MAX_PINS_LEN
+        );
+        contact.store.write_pins(largest.clone()).unwrap();
+        assert_eq!(read_pins(&contact.store.connection).unwrap(), largest);
+
+        let stored = db::slot(&contact.store.connection, EMERGENCY_PINS_SLOT).unwrap();
+        assert_eq!(
+            contact
+                .store
+                .write_pins(crowd(&pin, 4 * MAX_EMERGENCY_VAULTS))
+                .err(),
+            Some(VaultError::TooLarge)
+        );
+        assert_eq!(
+            db::slot(&contact.store.connection, EMERGENCY_PINS_SLOT).unwrap(),
+            stored
+        );
+
+        contact
+            .store
+            .rotate_keys(Rotation {
+                recovery: RotationRecovery::Entered(&recovery_key),
+                device_key: Some(&key),
+                password: None,
+            })
+            .unwrap();
+        drop(contact.store);
+        let reopened = VaultStore::unlock(&contact.path, Unlock::Device(&key)).unwrap();
+        assert_eq!(read_pins(&reopened.connection).unwrap(), largest);
+        assert!(
+            db::slot(&reopened.connection, EMERGENCY_KEYS_SLOT)
+                .unwrap()
+                .is_some()
         );
     }
 }
