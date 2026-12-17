@@ -2,8 +2,8 @@ mod support;
 
 use obsidian_crypto::Argon2Profile;
 use obsidian_vault::{
-    BackupFile, BackupProtection, BackupUnlock, Protection, RecordEdit, RestoreOutcome,
-    RestoreReport, Rotation, RotationRecovery, Unlock, VaultError, VaultStore,
+    Attachment, AttachmentId, BackupFile, BackupProtection, BackupUnlock, Protection, RecordEdit,
+    RestoreOutcome, RestoreReport, Rotation, RotationRecovery, Unlock, VaultError, VaultStore,
 };
 use support::{MemoryDeviceKey, TempDir, otp};
 
@@ -100,7 +100,7 @@ fn restoring_twice_adds_nothing_the_second_time() {
     .unwrap();
     assert_eq!(
         counts(&target.restore_backup(&contents).unwrap()),
-        (1, 1, 2, 0)
+        (1, 1, 3, 0)
     );
     assert!(
         target
@@ -109,14 +109,19 @@ fn restoring_twice_adds_nothing_the_second_time() {
             .all(|(id, _)| contents.vaults().iter().all(|backup| backup.id() != *id))
     );
     let again = target.restore_backup(&contents).unwrap();
-    assert_eq!(counts(&again), (0, 0, 0, 2));
+    assert_eq!(counts(&again), (0, 0, 0, 3));
     assert!(
         again
             .items
             .iter()
             .all(|item| item.outcome == RestoreOutcome::AlreadyHere)
     );
-    assert!(target.trash().is_empty());
+    let trash = target.trash();
+    assert_eq!(trash.len(), 1);
+    let (vault, item) = trash[0];
+    assert_eq!(vault, target.personal_vault());
+    assert_eq!(target.item(vault, item).unwrap().item().title(), "Old");
+    assert_eq!(target.items(vault).unwrap().len(), 1);
 }
 
 #[test]
@@ -146,7 +151,7 @@ fn a_different_item_with_the_same_title_is_added_beside_it() {
             .unwrap(),
     );
     let report = target.restore_backup(&contents).unwrap();
-    assert_eq!(report.added, 2);
+    assert_eq!(report.added, 3);
     assert_eq!(target.items(personal).unwrap().len(), 2);
     assert!(target.item(personal, mine).is_ok());
 }
@@ -234,7 +239,7 @@ fn a_preview_writes_nothing_and_names_every_account() {
     assert_eq!(std::fs::read(&path).unwrap(), before);
     assert_eq!(target.vaults().len(), 1);
     let report = preview.report().clone();
-    assert_eq!(counts(&report), (1, 1, 2, 0));
+    assert_eq!(counts(&report), (1, 1, 3, 0));
     let mut items: Vec<_> = report
         .items
         .iter()
@@ -266,6 +271,7 @@ fn a_preview_writes_nothing_and_names_every_account() {
                 RestoreOutcome::Added,
                 Vec::new()
             ),
+            ("Personal", None, "Old", RestoreOutcome::Added, Vec::new()),
         ]
     );
     assert_eq!(target.apply_restore(preview).unwrap(), report);
@@ -604,7 +610,7 @@ fn restoring_the_same_backup_after_a_key_rotation_recognises_its_vaults() {
     let mut target = VaultStore::create(&target_path, Protection::Device(&device_key)).unwrap();
     assert_eq!(
         counts(&target.restore_backup(&contents).unwrap()),
-        (1, 1, 2, 0)
+        (1, 1, 3, 0)
     );
     let restored_vaults = target.vaults().len();
     target
@@ -617,13 +623,13 @@ fn restoring_the_same_backup_after_a_key_rotation_recognises_its_vaults() {
     assert_eq!(target.epoch(), 1);
     assert_eq!(
         counts(&target.restore_backup(&contents).unwrap()),
-        (0, 0, 0, 2)
+        (0, 0, 0, 3)
     );
     drop(target);
     let mut reopened = VaultStore::unlock(&target_path, Unlock::Device(&device_key)).unwrap();
     assert_eq!(
         counts(&reopened.restore_backup(&contents).unwrap()),
-        (0, 0, 0, 2)
+        (0, 0, 0, 3)
     );
     assert_eq!(reopened.vaults().len(), restored_vaults);
 }
@@ -668,4 +674,231 @@ fn a_backup_restores_when_its_surviving_parent_folder_was_nested_since() {
         .unwrap();
     assert_eq!(restored.parent(), None);
     assert_eq!(store.restore_backup(&contents).unwrap().added, 0);
+}
+
+fn open_with_recovery_key(
+    bytes: &[u8],
+    recovery_key: &obsidian_crypto::RecoveryKey,
+) -> obsidian_vault::BackupContents {
+    BackupFile::from_bytes(bytes)
+        .unwrap()
+        .open(BackupUnlock::RecoveryKey(recovery_key))
+        .unwrap()
+}
+
+#[test]
+fn a_backup_keeps_each_file_key_but_not_the_file() {
+    let directory = TempDir::new();
+    let device_key = MemoryDeviceKey::new();
+    let mut source = VaultStore::create(
+        &directory.path("source.sqlite"),
+        Protection::Device(&device_key),
+    )
+    .unwrap();
+    let recovery_key = source.create_recovery_key().unwrap();
+    let personal = source.personal_vault();
+    let item = source
+        .add_item(personal, otp("Bank", "luna", SECRET))
+        .unwrap();
+    let file: Vec<u8> = (0..256 * 1024).map(|index| (index % 251) as u8).collect();
+    let id = AttachmentId([0x44; 16]);
+    let attachment = Attachment::new(
+        id,
+        "statement.pdf",
+        file.len() as u64,
+        obsidian_crypto::sha256(&file),
+        1,
+    )
+    .unwrap();
+    let mut offset = 0;
+    let sealed: Vec<Vec<u8>> = (0..attachment.chunks())
+        .map(|index| {
+            let length = attachment.chunk_plaintext_len(index).unwrap();
+            let chunk = attachment
+                .seal_chunk(index, &file[offset..offset + length])
+                .unwrap();
+            offset += length;
+            chunk
+        })
+        .collect();
+    source
+        .edit_item(personal, item, RecordEdit::Attach(attachment))
+        .unwrap();
+    let bytes = source
+        .create_backup(BackupProtection::RecoveryKey, None)
+        .unwrap();
+    assert!(bytes.len() < file.len());
+    drop(source);
+
+    let mut target = VaultStore::create(
+        &directory.path("target.sqlite"),
+        Protection::Device(&MemoryDeviceKey::new()),
+    )
+    .unwrap();
+    let report = target
+        .restore_backup(&open_with_recovery_key(&bytes, &recovery_key))
+        .unwrap();
+    assert_eq!(report.added, 1);
+    let restored = target.item(target.personal_vault(), item).unwrap();
+    let kept = restored.attachment(id).unwrap();
+    assert_eq!(
+        (kept.name(), kept.size(), kept.sha256()),
+        (
+            "statement.pdf",
+            file.len() as u64,
+            &obsidian_crypto::sha256(&file)
+        )
+    );
+    let opened: Vec<u8> = sealed
+        .iter()
+        .enumerate()
+        .flat_map(|(index, chunk)| {
+            kept.open_chunk(index as u64, chunk)
+                .unwrap()
+                .as_bytes()
+                .to_vec()
+        })
+        .collect();
+    assert_eq!(opened, file);
+    assert_eq!(
+        target.attachments_in_use().into_iter().collect::<Vec<_>>(),
+        [id]
+    );
+}
+
+#[test]
+fn a_restore_into_an_account_with_a_vault_adds_beside_and_changes_nothing_there() {
+    let directory = TempDir::new();
+    let device_key = MemoryDeviceKey::new();
+    let mut source = populated(&directory, &device_key);
+    let recovery_key = source.create_recovery_key().unwrap();
+    let source_personal = source.personal_vault();
+    let shared = source
+        .add_item(
+            source_personal,
+            otp("Shared", "both", b"a seed on both sides"),
+        )
+        .unwrap();
+    let contents = open_with_recovery_key(
+        &source
+            .create_backup(BackupProtection::RecoveryKey, None)
+            .unwrap(),
+        &recovery_key,
+    );
+
+    let mut target = VaultStore::create(
+        &directory.path("target.sqlite"),
+        Protection::Device(&MemoryDeviceKey::new()),
+    )
+    .unwrap();
+    let personal = target.personal_vault();
+    let family = target.create_vault("Family").unwrap();
+    let folder = target.create_folder(personal, "Home", None).unwrap();
+    let mine = target
+        .add_item(personal, otp("GitHub", "luna", b"this account's own seed"))
+        .unwrap();
+    target
+        .edit_item(personal, mine, RecordEdit::Folder(Some(folder)))
+        .unwrap();
+    let twin = target
+        .add_item(personal, otp("Shared", "both", b"a seed on both sides"))
+        .unwrap();
+    let streaming = target
+        .add_item(family, otp("Streaming", "home", b"family seed"))
+        .unwrap();
+    let retired = target
+        .add_item(personal, otp("Retired", "luna", b"a seed in the trash"))
+        .unwrap();
+    target.trash_item(personal, retired).unwrap();
+    let describe = |store: &VaultStore| {
+        let mut items: Vec<_> = store
+            .vaults()
+            .into_iter()
+            .flat_map(|(vault, _)| {
+                store
+                    .items(vault)
+                    .unwrap()
+                    .into_iter()
+                    .map(move |(id, record)| {
+                        (
+                            vault,
+                            id,
+                            record.item().title().to_owned(),
+                            record.folder(),
+                            record.updated(),
+                            record.history().len(),
+                        )
+                    })
+            })
+            .collect();
+        items.sort_by_key(|item| (item.0, item.1));
+        items
+    };
+    let before = describe(&target);
+
+    let report = target.restore_backup(&contents).unwrap();
+    assert_eq!(counts(&report), (1, 1, 3, 1));
+    let shared_outcome = report
+        .items
+        .iter()
+        .find(|restored| restored.item == shared)
+        .unwrap();
+    assert_eq!(
+        (shared_outcome.outcome, shared_outcome.matches.as_slice()),
+        (RestoreOutcome::AlreadyHere, [twin].as_slice())
+    );
+    let after = describe(&target);
+    assert!(before.iter().all(|item| after.contains(item)));
+    assert_eq!(target.vaults().len(), 3);
+    assert_eq!(target.vault(family).unwrap().name(), "Family");
+    assert_eq!(target.items(family).unwrap().len(), 1);
+    assert!(target.item(family, streaming).is_ok());
+    let mut titles: Vec<_> = target
+        .items(personal)
+        .unwrap()
+        .into_iter()
+        .map(|(_, record)| record.item().title().to_owned())
+        .collect();
+    titles.sort();
+    assert_eq!(titles, ["GitHub", "GitHub", "Shared"]);
+    let trash = target.trash();
+    assert_eq!(trash.len(), 2);
+    assert!(trash.contains(&(personal, retired)));
+    assert!(target.item(personal, retired).unwrap().trashed().is_some());
+}
+
+#[test]
+fn a_restore_keeps_an_item_edited_since_the_backup_as_it_is_now() {
+    let directory = TempDir::new();
+    let device_key = MemoryDeviceKey::new();
+    let mut store = VaultStore::create(
+        &directory.path("vault.sqlite"),
+        Protection::Device(&device_key),
+    )
+    .unwrap();
+    let recovery_key = store.create_recovery_key().unwrap();
+    let personal = store.personal_vault();
+    let item = store
+        .add_item(personal, otp("Bank", "luna", SECRET))
+        .unwrap();
+    let contents = open_with_recovery_key(
+        &store
+            .create_backup(BackupProtection::RecoveryKey, None)
+            .unwrap(),
+        &recovery_key,
+    );
+    store
+        .edit_item(
+            personal,
+            item,
+            RecordEdit::Item(otp("Bank renamed", "luna", b"a newer seed")),
+        )
+        .unwrap();
+    let report = store.restore_backup(&contents).unwrap();
+    assert_eq!(counts(&report), (0, 0, 0, 1));
+    assert_eq!(report.items[0].matches, [item]);
+    let kept = store.item(personal, item).unwrap();
+    assert_eq!(kept.item().title(), "Bank renamed");
+    assert_eq!(kept.history().len(), 1);
+    assert_eq!(store.items(personal).unwrap().len(), 1);
 }
