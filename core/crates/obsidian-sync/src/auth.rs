@@ -1,4 +1,6 @@
-use obsidian_account::{ACCOUNT_ID_LEN, ENROLMENT_MAC_LEN, LOGIN_ID_LEN};
+use obsidian_account::{
+    ACCOUNT_ID_LEN, AccountDeletion, AccountId, ENROLMENT_MAC_LEN, LOGIN_ID_LEN, SessionKey,
+};
 use obsidian_crypto::{PUBLIC_KEY_LEN, SIGNATURE_LEN};
 use obsidian_vault::VaultStore;
 use serde::{Deserialize, Serialize};
@@ -152,6 +154,62 @@ pub struct AccountDeletionStatus {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub due_at: Option<u64>,
     pub blocking_orgs: Vec<ByteArray<16>>,
+}
+
+const ACCOUNT_DELETION_PATH: &str = "/account/deletion";
+
+pub fn account_deletion_request(
+    client: &Client,
+    store: &VaultStore,
+    stamp: RequestStamp,
+) -> Result<ClientRequest, SyncError> {
+    client.request(
+        Some(&store.sync_signer()?),
+        Operation::AccountDeletion,
+        ACCOUNT_DELETION_PATH,
+        stamp,
+        Vec::new(),
+    )
+}
+
+pub fn schedule_account_deletion_request(
+    client: &Client,
+    store: &VaultStore,
+    account: AccountId,
+    login: [u8; LOGIN_ID_LEN],
+    session: &SessionKey,
+    stamp: RequestStamp,
+) -> Result<ClientRequest, SyncError> {
+    let mac = AccountDeletion {
+        account,
+        login,
+        device: client.state().device().0,
+    }
+    .authenticate(session);
+    client.request(
+        Some(&store.sync_signer()?),
+        Operation::ScheduleAccountDeletion,
+        ACCOUNT_DELETION_PATH,
+        stamp,
+        encode(&AccountDeletionRequest {
+            mac: ByteArray::new(mac),
+            login: ByteArray::new(login),
+        }),
+    )
+}
+
+pub fn cancel_account_deletion_request(
+    client: &Client,
+    store: &VaultStore,
+    stamp: RequestStamp,
+) -> Result<ClientRequest, SyncError> {
+    client.request(
+        Some(&store.sync_signer()?),
+        Operation::CancelAccountDeletion,
+        ACCOUNT_DELETION_PATH,
+        stamp,
+        Vec::new(),
+    )
 }
 
 #[derive(Debug, Serialize, Deserialize)]

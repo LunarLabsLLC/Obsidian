@@ -378,6 +378,19 @@ pub enum AccountCommand {
         )]
         kit_file: Option<std::path::PathBuf>,
     },
+    #[command(
+        about = "Delete the account and its data from the linked server after 7 days; any signed-in device can stop it until then"
+    )]
+    Delete {
+        #[arg(
+            long,
+            conflicts_with = "cancel",
+            help = "Show whether a deletion is scheduled"
+        )]
+        status: bool,
+        #[arg(long, help = "Stop a scheduled deletion and keep the account")]
+        cancel: bool,
+    },
 }
 
 #[derive(Subcommand)]

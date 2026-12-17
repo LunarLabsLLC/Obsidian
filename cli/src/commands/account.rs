@@ -1,17 +1,24 @@
 use obsidian_account::{AccountId, SecretKey};
 use obsidian_crypto::RecoveryKey;
-use obsidian_sync::session::Session;
+use obsidian_sync::auth::{
+    AccountDeletionStatus, account_deletion_request, cancel_account_deletion_request,
+    schedule_account_deletion_request,
+};
+use obsidian_sync::cbor::decode_canonical;
+use obsidian_sync::session::{HttpRequest, Session, stamp};
 use obsidian_vault::{
     AccountCredential, DeviceId, Rotation, RotationPassword, RotationRecovery, Unlock, VaultError,
     VaultStore, sign_in_identity_device,
 };
 use serde_json::json;
 
-use super::Reply;
 use super::init::{kit, read_secret_key};
+use super::{Reply, date_time, hex};
 use crate::error::CliError;
 use crate::net::auth::{self, PROFILE};
+use crate::net::http::refusal;
 use crate::paths::{Paths, private_dir};
+use crate::secret::prompt;
 
 fn unlock(paths: &Paths, credential: AccountCredential<'_>) -> Result<VaultStore, VaultError> {
     VaultStore::unlock(&paths.store(), Unlock::Account(credential))
@@ -426,4 +433,147 @@ pub fn replace_recovery_key(
         kit_file,
         Some("obsidian account replace-recovery-key"),
     )
+}
+
+const CONFIRM_DELETION: &str = "delete my account";
+const MAX_DELETION_STATUS_LEN: usize = 64 * 1024;
+const KEEP_ACCOUNT: &str = "obsidian account delete --cancel";
+
+fn deletion_status(body: &[u8]) -> Result<(Option<u64>, Vec<String>), CliError> {
+    let status: AccountDeletionStatus = decode_canonical(body, MAX_DELETION_STATUS_LEN)
+        .map_err(|_| CliError::Server("the server sent a malformed reply".to_owned()))?;
+    let orgs = status
+        .blocking_orgs
+        .iter()
+        .map(|org| hex(org.into_array()))
+        .collect();
+    Ok((status.due_at, orgs))
+}
+
+fn only_owner(server: &str, orgs: &[String]) -> CliError {
+    CliError::Invalid(format!(
+        "you cannot delete your account on {server} yet: you are the only owner of {}, which other people are members of ({}). Make someone else an owner before you delete your account. If you remove the other members instead, they lose the organization's shared vaults",
+        if orgs.len() == 1 {
+            "an organization"
+        } else {
+            "organizations"
+        },
+        orgs.join(", ")
+    ))
+}
+
+pub fn delete(
+    paths: &Paths,
+    password: &str,
+    status: bool,
+    cancel: bool,
+    from_stdin: bool,
+) -> Result<Reply, CliError> {
+    let secret_key = read_secret_key(paths)?;
+    let account = VaultStore::account_id(&paths.store())?.ok_or(CliError::NotInitialised)?;
+    let store = unlock(
+        paths,
+        AccountCredential {
+            secret_key: &secret_key,
+            password,
+        },
+    )?;
+    let (client, http) = super::server::linked(&store)?;
+    let server = http.server.clone();
+    if cancel {
+        let request = cancel_account_deletion_request(&client, &store, stamp()?)?;
+        let response = http.exchange(HttpRequest::from_client(&request))?;
+        return match response.status {
+            204 => Ok(Reply::new(
+                format!("Your account on {server} is not set to be deleted. It stays.\n"),
+                json!({"server": server, "due_at": null}),
+            )),
+            409 => Err(CliError::Invalid(format!(
+                "your account on {server} was already deleted; it cannot be kept"
+            ))),
+            _ => Err(refusal(&response)),
+        };
+    }
+    let request = account_deletion_request(&client, &store, stamp()?)?;
+    let (due_at, blocking) = deletion_status(&super::server::expect_ok(
+        http.exchange(HttpRequest::from_client(&request))?,
+    )?)?;
+    if status {
+        let text = match due_at {
+            Some(due) if blocking.is_empty() => format!(
+                "Your account on {server} is set to be deleted on {}. Run `{KEEP_ACCOUNT}` to keep it.\n",
+                date_time(due)
+            ),
+            Some(due) => format!(
+                "Your account on {server} is set to be deleted on {}, but the deletion waits while you are the only owner of an organization that other people are members of ({}). Run `{KEEP_ACCOUNT}` to keep it.\n",
+                date_time(due),
+                blocking.join(", ")
+            ),
+            None if blocking.is_empty() => {
+                format!("Your account on {server} is not set to be deleted.\n")
+            }
+            None => format!(
+                "Your account on {server} is not set to be deleted. A request is refused while you are the only owner of an organization that other people are members of ({}).\n",
+                blocking.join(", ")
+            ),
+        };
+        return Ok(Reply::new(
+            text,
+            json!({"server": server, "due_at": due_at, "blocking_orgs": blocking}),
+        ));
+    }
+    if let Some(due) = due_at {
+        return Err(CliError::Invalid(format!(
+            "your account on {server} is already set to be deleted on {}; run `{KEEP_ACCOUNT}` to keep it",
+            date_time(due)
+        )));
+    }
+    if !blocking.is_empty() {
+        return Err(only_owner(&server, &blocking));
+    }
+    eprint!(
+        "Delete your account?\n\
+         Your vault is deleted from {server} in 7 days: items, attached files and share links. \
+         Each device keeps its copy until you log out there.\n\
+         People you share with keep what is on their devices. You leave the vaults and organizations you share.\n\
+         Organizations you own that have no other members are deleted with it.\n\
+         Until then, any device that is logged in can stop it with `{KEEP_ACCOUNT}`.\n\
+         Save an encrypted backup first with `obsidian backup create --out <file>`.\n"
+    );
+    let typed = if from_stdin {
+        prompt::stdin_line()?
+    } else {
+        prompt::visible(&format!("Type \"{CONFIRM_DELETION}\" to delete it: "))?
+    };
+    if typed.trim() != CONFIRM_DELETION {
+        return Err(CliError::Invalid(format!(
+            "nothing was deleted: type \"{CONFIRM_DELETION}\" to confirm"
+        )));
+    }
+    let login = auth::login(&http, account, &secret_key, password)?;
+    let request = schedule_account_deletion_request(
+        &client,
+        &store,
+        account,
+        login.login,
+        &login.session_key,
+        stamp()?,
+    )?;
+    let response = http.exchange(HttpRequest::from_client(&request))?;
+    let due_at = match (response.status, deletion_status(&response.body)) {
+        (200, scheduled) => scheduled?.0,
+        (409, Ok((_, blocking))) if !blocking.is_empty() => {
+            return Err(only_owner(&server, &blocking));
+        }
+        _ => return Err(refusal(&response)),
+    };
+    let due =
+        due_at.ok_or_else(|| CliError::Server("the server sent no deletion date".to_owned()))?;
+    Ok(Reply::new(
+        format!(
+            "Your account on {server} is set to be deleted on {}. Until then, any device that is logged in can stop it with `{KEEP_ACCOUNT}`.\n",
+            date_time(due)
+        ),
+        json!({"server": server, "due_at": due, "blocking_orgs": []}),
+    ))
 }

@@ -82,6 +82,7 @@ obsidian://<vault>/<item>/<field>
 | `obsidian account rotate-keys` | Rotate account keys across devices (requires the Recovery Key) |
 | `obsidian account recovery-kit [--kit-file <FILE>] [--confirm]` | Display or confirm the recovery kit |
 | `obsidian account replace-recovery-key [--kit-file <FILE>]` | Replace the Recovery Key and generate a new kit |
+| `obsidian account delete [--status \| --cancel]` | Ask the linked server to delete the account and its data after 7 days (asks for the password again and a typed confirmation), show whether a deletion is scheduled, or stop it from any signed-in device |
 | `obsidian server signup <URL> [--email <ADDR>]` | Register the account on a sync server and upload vaults |
 | `obsidian server signin <URL> --account <ID> [--kit-file <FILE>]` | Sign in to an existing account on a new device |
 | `obsidian server status` | Show linked server details and per-vault sync state |

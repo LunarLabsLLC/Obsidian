@@ -39,6 +39,9 @@ pub(crate) enum Operation {
     PairingReveal,
     SignInIdentity,
     AccountEmail,
+    AccountDeletion,
+    ScheduleAccountDeletion,
+    CancelAccountDeletion,
     Register,
     Heads,
     Registry(HeadRef),
@@ -632,12 +635,14 @@ impl Client {
             | Operation::CreateServiceGrant
             | Operation::RevokeServiceGrant
             | Operation::AppendMembership
-            | Operation::StoreVaultGrants => HttpMethod::Post,
+            | Operation::StoreVaultGrants
+            | Operation::ScheduleAccountDeletion => HttpMethod::Post,
             Operation::AccountEmail
             | Operation::WriteOrgPolicy
             | Operation::AddOrgGroupMember
             | Operation::BindOrgGroupVault => HttpMethod::Put,
             Operation::CancelRecovery
+            | Operation::CancelAccountDeletion
             | Operation::DeleteAttachment
             | Operation::RevokeLink
             | Operation::DeleteOrgGroup

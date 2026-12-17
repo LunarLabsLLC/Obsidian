@@ -232,6 +232,13 @@ fn run(cli: &Cli) -> Result<Reply, CliError> {
                         cli.json,
                     )
                 }
+                AccountCommand::Delete { status, cancel } => commands::account::delete(
+                    &paths,
+                    &password,
+                    *status,
+                    *cancel,
+                    cli.password_stdin,
+                ),
                 AccountCommand::RotateKeys => {
                     let recovery = prompt::secret("Recovery Key: ", cli.password_stdin)?;
                     commands::account::rotate_keys(
