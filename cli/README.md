@@ -91,6 +91,7 @@ obsidian://<vault>/<item>/<field>
 | `obsidian sync` | Pull and push encrypted changes with the linked server (holds uploads and displays the banner during server maintenance) |
 | `obsidian device list \| add <URL> \| approve <REQ> [--code <CODE>] \| revoke <DEVICE>` | Manage enrolled devices and device pairing |
 | `obsidian share item <ITEM>` / `text` / `list` / `revoke <ID>` | Create, list, or revoke time- and view-limited share links (optional passcode, 1h to 30d) |
+| `obsidian emergency copy <GRANT> <VAULT> --into <V> [--again]` | Copy the items of a released emergency vault into one of your own vaults (refuses a release this device already copied unless `--again` is given) |
 
 ## Limitations in this version
 

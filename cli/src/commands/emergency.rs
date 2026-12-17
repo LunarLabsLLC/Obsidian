@@ -66,7 +66,12 @@ pub fn execute(command: &EmergencyCommand, store: &mut VaultStore) -> Result<Rep
             field,
             reveal,
         } => get(store, grant, vault, item, field.as_deref(), *reveal),
-        EmergencyCommand::Copy { grant, vault, into } => copy(store, grant, vault, into),
+        EmergencyCommand::Copy {
+            grant,
+            vault,
+            into,
+            again,
+        } => copy(store, grant, vault, into, *again),
         EmergencyCommand::Forget { grant } => forget(store, grant),
     }
 }
@@ -170,10 +175,20 @@ fn copy(
     raw: &str,
     wanted_vault: &str,
     into: &str,
+    again: bool,
 ) -> Result<Reply, CliError> {
     let target = vault(store, Some(into))?;
     let (grant, owner, opened) = open_release(store, raw)?;
     let source = released_vault(&opened, wanted_vault)?;
+    if let (Some(earlier), false) = (source.copied_into, again) {
+        let earlier = store
+            .vault(earlier)
+            .map_or_else(|| hex(earlier.0), |vault| vault.name().to_owned());
+        return Err(CliError::Invalid(format!(
+            "this release of {} was already copied into your vault {earlier}; pass --again to copy it anyway",
+            source.vault.name()
+        )));
+    }
     let now = unix_now();
     let records = source
         .items
@@ -186,6 +201,7 @@ fn copy(
         })
         .collect::<Result<Vec<_>, CliError>>()?;
     let ids = store.import_items(target, records, None, &mut |_, _| {})?;
+    store.record_emergency_copy(grant, source, target)?;
     let into_name = store
         .vault(target)
         .map(|vault| vault.name().to_owned())

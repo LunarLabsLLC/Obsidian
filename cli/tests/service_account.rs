@@ -1429,6 +1429,30 @@ fn emergency_get_and_copy_read_only_released_items_and_refuse_foreign_tampered_s
     owner.with_password(&["sync"]);
     assert_eq!(owner.json_with_password(&["item", "list"]), owner_items);
 
+    let mine = |home: &Home| {
+        home.json_with_password(&["item", "list"])
+            .as_array()
+            .unwrap()
+            .len()
+    };
+    refused(
+        &contact,
+        &copy,
+        "this release of Work was already copied into your vault Inherited; pass --again",
+    );
+    assert_eq!(mine(&contact), 1);
+    let again = [&copy[..], &["--again"]].concat();
+    let copied = contact.json_with_password(&again);
+    assert_eq!(copied["copied"].as_array().unwrap().len(), 1, "{copied}");
+    assert_eq!(mine(&contact), 2);
+    refused(&contact, &copy, "already copied");
+    owner.with_password(&["item", "add", "--vault", "Work", "--title", "Card"]);
+    owner.with_password(&["sync"]);
+    let copied = contact.json_with_password(&copy);
+    assert_eq!(copied["copied"].as_array().unwrap().len(), 2, "{copied}");
+    assert_eq!(mine(&contact), 4);
+    refused(&contact, &copy, "already copied");
+
     refused(&outsider, &get, "accept this grant first");
     let outsider_file = outsider.root.join("owner.identity");
     std::fs::copy(&owner_file, &outsider_file).unwrap();
@@ -1447,6 +1471,7 @@ fn emergency_get_and_copy_read_only_released_items_and_refuse_foreign_tampered_s
     proxy.set_mode(TamperMode::FlipGrantSignature);
     refused(&contact, &get, "failed verification");
     refused(&contact, &copy, "failed verification");
+    refused(&contact, &again, "failed verification");
     proxy.set_mode(TamperMode::PassThrough);
     assert!(contact.with_password(&get).contains("Bank login"));
 
@@ -1462,12 +1487,14 @@ fn emergency_get_and_copy_read_only_released_items_and_refuse_foreign_tampered_s
     proxy.set_mode(TamperMode::ReplayRegistry(older));
     refused(&contact, &get, "went backwards");
     refused(&contact, &copy, "went backwards");
+    refused(&contact, &again, "went backwards");
     refused(
         &contact,
         &["emergency", "release", &grant],
         "went backwards",
     );
     proxy.set_mode(TamperMode::PassThrough);
+    assert_eq!(mine(&contact), 4);
 
     let rotated = owner.json(
         &["--password-stdin", "account", "rotate-keys"],

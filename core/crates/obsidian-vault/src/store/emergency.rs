@@ -33,6 +33,7 @@ struct EmergencyPin {
     contact_fp: Fingerprint,
     registry: Option<(u64, Hash)>,
     vaults: BTreeMap<VaultId, (u64, u64, Hash)>,
+    copies: BTreeMap<VaultId, (u64, u64, VaultId)>,
 }
 
 impl EmergencyPin {
@@ -53,6 +54,8 @@ pub struct ReleasedVault {
     pub id: VaultId,
     pub vault: Vault,
     pub items: Vec<(ItemId, Record)>,
+    pub copied_into: Option<VaultId>,
+    head: (u64, u64),
 }
 
 impl VaultStore {
@@ -114,6 +117,7 @@ impl VaultStore {
             contact_fp,
             registry: None,
             vaults: BTreeMap::new(),
+            copies: BTreeMap::new(),
         });
         self.write_pins(pins)?;
         Ok(contact_fp)
@@ -183,6 +187,22 @@ impl VaultStore {
             return Err(VaultError::Stale);
         }
         *slot = release.pin.clone();
+        self.write_pins(pins)
+    }
+
+    pub fn record_emergency_copy(
+        &mut self,
+        id: EmergencyGrantId,
+        source: &ReleasedVault,
+        into: VaultId,
+    ) -> Result<(), VaultError> {
+        let mut pins = read_pins(&self.connection)?;
+        let pin = pins
+            .iter_mut()
+            .find(|pin| pin.id == id && pin.vaults.contains_key(&source.id))
+            .ok_or(VaultError::NotFound)?;
+        pin.copies
+            .insert(source.id, (source.head.0, source.head.1, into));
         self.write_pins(pins)
     }
 
@@ -335,10 +355,19 @@ impl EmergencyRelease {
         self.pin
             .vaults
             .insert(vault, (header.epoch, header.seq, head.hash()));
+        let head = (header.epoch, header.seq);
+        let copied_into = self
+            .pin
+            .copies
+            .get(&vault)
+            .filter(|&&(epoch, seq, _)| (epoch, seq) == head)
+            .map(|&(_, _, into)| into);
         Ok(ReleasedVault {
             id: vault,
             vault: meta,
             items,
+            copied_into,
+            head,
         })
     }
 }
@@ -446,6 +475,16 @@ fn encode_pins(pins: &[EmergencyPin]) -> Vec<u8> {
             .map(|pin| WirePin {
                 id: ByteArray::new(pin.id.0),
                 owner: ByteBuf::from(pin.owner.to_cbor()),
+                copies: pin
+                    .copies
+                    .iter()
+                    .map(|(vault, &(epoch, seq, into))| WireCopy {
+                        seq,
+                        into: ByteArray::new(into.0),
+                        epoch,
+                        vault: ByteArray::new(vault.0),
+                    })
+                    .collect(),
                 vaults: pin
                     .vaults
                     .iter()
@@ -487,6 +526,15 @@ fn decode_pins(bytes: &[u8]) -> Result<Vec<EmergencyPin>, VaultError> {
                     .vaults
                     .windows(2)
                     .any(|pair| pair[0].vault.as_slice() >= pair[1].vault.as_slice())
+                || pin
+                    .copies
+                    .windows(2)
+                    .any(|pair| pair[0].vault.as_slice() >= pair[1].vault.as_slice())
+                || pin.copies.iter().any(|copy| {
+                    !pin.vaults
+                        .iter()
+                        .any(|head| head.vault.as_slice() == copy.vault.as_slice())
+                })
             {
                 return Err(VaultError::Tampered);
             }
@@ -508,6 +556,16 @@ fn decode_pins(bytes: &[u8]) -> Result<Vec<EmergencyPin>, VaultError> {
                         )
                     })
                     .collect(),
+                copies: pin
+                    .copies
+                    .into_iter()
+                    .map(|copy| {
+                        (
+                            VaultId(copy.vault.into_array()),
+                            (copy.epoch, copy.seq, VaultId(copy.into.into_array())),
+                        )
+                    })
+                    .collect(),
             };
             decoded.owner()?;
             Ok(decoded)
@@ -525,6 +583,8 @@ struct WirePins {
 struct WirePin {
     id: ByteArray<ID_LEN>,
     owner: ByteBuf,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    copies: Vec<WireCopy>,
     vaults: Vec<WireHead>,
     owner_fp: ByteArray<FINGERPRINT_LEN>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -542,6 +602,14 @@ struct WireRegistry {
 struct WireHead {
     seq: u64,
     hash: ByteArray<KEY_LEN>,
+    epoch: u64,
+    vault: ByteArray<ID_LEN>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct WireCopy {
+    seq: u64,
+    into: ByteArray<ID_LEN>,
     epoch: u64,
     vault: ByteArray<ID_LEN>,
 }
@@ -1136,6 +1204,101 @@ mod tests {
         assert_eq!(
             release(&contact.store, &owner, &grant).err(),
             Some(VaultError::StaleGrant)
+        );
+    }
+
+    #[test]
+    fn a_copy_is_remembered_for_that_release_only() {
+        let key = FixedKey::fixed();
+        let mut owner = owner(&key);
+        let mut contact = party(&key);
+        accept(&mut contact.store, &owner.party.store);
+        let grant = grant(&owner, &contact.store);
+        let into = contact.store.personal_vault();
+        let (released, vault) = release(&contact.store, &owner, &grant).unwrap();
+        assert_eq!(vault.copied_into, None);
+        contact.store.save_emergency_release(&released).unwrap();
+        contact
+            .store
+            .record_emergency_copy(grant.id(), &vault, into)
+            .unwrap();
+        assert_eq!(
+            contact
+                .store
+                .record_emergency_copy(EmergencyGrantId([8; 16]), &vault, into)
+                .err(),
+            Some(VaultError::NotFound)
+        );
+        drop(contact.store);
+        let mut reopened = VaultStore::unlock(&contact.path, Unlock::Device(&key)).unwrap();
+        let (released, vault) = release(&reopened, &owner, &grant).unwrap();
+        assert_eq!(vault.copied_into, Some(into));
+        reopened.save_emergency_release(&released).unwrap();
+
+        owner
+            .party
+            .store
+            .add_item(owner.work, login("Card"))
+            .unwrap();
+        let (_, newer) = release(&reopened, &owner, &grant).unwrap();
+        assert_eq!(newer.copied_into, None);
+        assert_eq!(newer.items.len(), 2);
+    }
+
+    #[test]
+    fn a_pin_stored_before_copies_were_recorded_loads_as_not_copied() {
+        #[derive(Serialize)]
+        struct PinsV1 {
+            v: u64,
+            pins: Vec<PinV1>,
+        }
+        #[derive(Serialize)]
+        struct PinV1 {
+            id: ByteArray<ID_LEN>,
+            owner: ByteBuf,
+            vaults: Vec<WireHead>,
+            owner_fp: ByteArray<FINGERPRINT_LEN>,
+            registry: WireRegistry,
+            contact_fp: ByteArray<FINGERPRINT_LEN>,
+        }
+        let key = FixedKey::fixed();
+        let owner = party(&key);
+        let owner_entry = entry(&owner.store);
+        let vault = VaultId([3; ID_LEN]);
+        let old = encode(&PinsV1 {
+            v: 1,
+            pins: vec![PinV1 {
+                id: ByteArray::new([9; ID_LEN]),
+                owner: ByteBuf::from(owner_entry.to_cbor()),
+                vaults: vec![WireHead {
+                    seq: 4,
+                    hash: ByteArray::new([5; KEY_LEN]),
+                    epoch: 1,
+                    vault: ByteArray::new(vault.0),
+                }],
+                owner_fp: ByteArray::new(owner_entry.fingerprint().0),
+                registry: WireRegistry {
+                    seq: 2,
+                    hash: ByteArray::new([6; KEY_LEN]),
+                },
+                contact_fp: ByteArray::new([7; FINGERPRINT_LEN]),
+            }],
+        });
+        let mut pins = decode_pins(&old).unwrap();
+        assert!(pins[0].copies.is_empty());
+        assert_eq!(pins[0].vaults[&vault], (1, 4, [5; KEY_LEN]));
+        assert_eq!(encode_pins(&pins), old);
+
+        pins[0].copies.insert(vault, (1, 4, VaultId([8; ID_LEN])));
+        let new = encode_pins(&pins);
+        assert_ne!(new, old);
+        assert_eq!(decode_pins(&new).unwrap(), pins);
+
+        let mut orphan = pins.clone();
+        orphan[0].copies = BTreeMap::from([(VaultId([4; ID_LEN]), (1, 4, VaultId([8; ID_LEN])))]);
+        assert_eq!(
+            decode_pins(&encode_pins(&orphan)).err(),
+            Some(VaultError::Tampered)
         );
     }
 }

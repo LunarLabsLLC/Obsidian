@@ -894,6 +894,11 @@ pub enum EmergencyCommand {
             help = "Your own vault name or ID to copy into"
         )]
         into: String,
+        #[arg(
+            long,
+            help = "Copy again even though this release of the vault was already copied"
+        )]
+        again: bool,
     },
     #[command(
         about = "Forget an accepted emergency grant on this device and delete the older keys kept only to open it"
