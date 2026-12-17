@@ -266,6 +266,10 @@ impl Keyring {
         }
     }
 
+    pub(crate) fn holds_restored_vault_key(&self) -> bool {
+        self.restored_vault.is_some()
+    }
+
     pub(crate) fn keeping_restored_vault_key(mut self, key: &SubKey) -> Result<Self, VaultError> {
         self.restored_vault = Some(key.mac_bytes()?);
         Ok(self)

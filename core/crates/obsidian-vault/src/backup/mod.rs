@@ -584,6 +584,7 @@ impl VaultStore {
             next_favourite = next_position(next_favourite)?;
         }
         let mut targets = BTreeSet::new();
+        let mut keyring_checked = false;
         for (index, backup) in contents.vaults.iter().enumerate() {
             let (target, mapped) = if backup.id == contents.personal {
                 (self.personal_vault(), true)
@@ -616,6 +617,11 @@ impl VaultStore {
                     .map(str::to_owned)
             };
             if existing.is_none() {
+                if !std::mem::replace(&mut keyring_checked, true)
+                    && let Some(entry) = self.restored_vault_keyring()?
+                {
+                    changes.push(Change::Registry(entry));
+                }
                 let mut vault = backup.vault.clone();
                 vault.set_order(next_vault_order);
                 next_vault_order = next_position(next_vault_order)?;

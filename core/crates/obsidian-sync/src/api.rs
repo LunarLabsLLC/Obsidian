@@ -679,7 +679,7 @@ impl CommitWriteRequest {
         if self.commit.is_empty()
             || self.history.iter().any(Vec::is_empty)
             || self.registry.iter().any(Vec::is_empty)
-            || self.registry.len() > 1
+            || self.registry.len() > 2
         {
             return Err(SyncError::InvalidField);
         }
