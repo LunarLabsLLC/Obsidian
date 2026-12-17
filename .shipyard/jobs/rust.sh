@@ -1,6 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+part="${OBSIDIAN_RUST_PART:-all}"
+want() {
+  [ "$part" = all ] || [ "$part" = "$1" ]
+}
 set -a
 . .shipyard/versions
 set +a
@@ -10,34 +14,42 @@ apt-get install -y -qq --no-install-recommends docker-cli python3-venv unzip
 channel="$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)"
 rustup toolchain install "$channel" --profile minimal --component rustfmt,clippy --target x86_64-pc-windows-msvc
 rustc --version
-.shipyard/bin/install.sh cargo-deny cargo-nextest jdk gradle
-
 cargo fetch --locked
-cargo fmt --all --check
-cargo fmt --all --check --manifest-path core/fuzz/Cargo.toml
-cargo clippy --workspace --all-targets --locked -- -D warnings
-cargo deny --frozen check --hide-inclusion-graph
-cargo deny --frozen --features obsidian-ffi/bindgen --config deny-bindgen.toml check --hide-inclusion-graph
-cargo clippy -p obsidian-keystore --all-targets --locked --target x86_64-pc-windows-msvc -- -D warnings
 
-s3=spikes/s9-server-data-layer/s3-servers.sh
-export OBSIDIAN_S3_NETWORK="container:$CI_ID" OBSIDIAN_S3_SUFFIX="-$CI_ID" OBSIDIAN_S3_LABELS="$CI_LABELS"
-trap '"$s3" down' EXIT
-s3_env=$("$s3" up)
-while IFS= read -r line; do
-  export "${line?}"
-done <<<"$s3_env"
-.shipyard/bin/unprivileged.sh cargo nextest run --workspace --locked --no-fail-fast
-.shipyard/bin/unprivileged.sh cargo test --workspace --locked --doc
-"$s3" down
-trap - EXIT
+if want lint; then
+  .shipyard/bin/install.sh cargo-deny
+  cargo fmt --all --check
+  cargo fmt --all --check --manifest-path core/fuzz/Cargo.toml
+  cargo clippy --workspace --all-targets --locked -- -D warnings
+  cargo deny --frozen check --hide-inclusion-graph
+  cargo deny --frozen --features obsidian-ffi/bindgen --config deny-bindgen.toml check --hide-inclusion-graph
+  cargo clippy -p obsidian-keystore --all-targets --locked --target x86_64-pc-windows-msvc -- -D warnings
+fi
 
-python3 -I spec/tools/check_vectors.py
-python3 -m venv /tmp/signatures
-/tmp/signatures/bin/python -m pip install --quiet --require-hashes --only-binary :all: -r spec/tools/requirements-signatures.txt
-/tmp/signatures/bin/python -I spec/tools/check_signatures.py
-cargo test -p obsidian-crypto --locked --test secret_types
-cargo build --workspace --release --locked
-cargo check --locked --manifest-path core/fuzz/Cargo.toml --bins --target-dir target
-export JAVA_HOME=/opt/jdk PATH="/opt/jdk/bin:/opt/gradle-${GRADLE_VERSION}/bin:$PATH"
-(cd core/crates/obsidian-ffi/kotlin && gradle --no-daemon test)
+if want test; then
+  .shipyard/bin/install.sh cargo-nextest
+  s3=spikes/s9-server-data-layer/s3-servers.sh
+  export OBSIDIAN_S3_NETWORK="container:$CI_ID" OBSIDIAN_S3_SUFFIX="-$CI_ID" OBSIDIAN_S3_LABELS="$CI_LABELS"
+  trap '"$s3" down' EXIT
+  s3_env=$("$s3" up)
+  while IFS= read -r line; do
+    export "${line?}"
+  done <<<"$s3_env"
+  .shipyard/bin/unprivileged.sh cargo nextest run --workspace --locked --no-fail-fast
+  .shipyard/bin/unprivileged.sh cargo test --workspace --locked --doc
+  "$s3" down
+  trap - EXIT
+fi
+
+if want release; then
+  .shipyard/bin/install.sh jdk gradle
+  python3 -I spec/tools/check_vectors.py
+  python3 -m venv /tmp/signatures
+  /tmp/signatures/bin/python -m pip install --quiet --require-hashes --only-binary :all: -r spec/tools/requirements-signatures.txt
+  /tmp/signatures/bin/python -I spec/tools/check_signatures.py
+  cargo test -p obsidian-crypto --locked --test secret_types
+  cargo build --workspace --release --locked
+  cargo check --locked --manifest-path core/fuzz/Cargo.toml --bins --target-dir target
+  export JAVA_HOME=/opt/jdk PATH="/opt/jdk/bin:/opt/gradle-${GRADLE_VERSION}/bin:$PATH"
+  (cd core/crates/obsidian-ffi/kotlin && gradle --no-daemon test)
+fi

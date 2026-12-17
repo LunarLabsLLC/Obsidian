@@ -274,6 +274,19 @@ class PipelineContractTests(unittest.TestCase):
                 "run: &trusted-ci |" in body or "run: *trusted-ci" in body,
                 name,
             )
+        rust_script = (ROOT / ".shipyard" / "jobs" / "rust.sh").read_text()
+        parts = {}
+        for name in ("rust-lint", "rust", "rust-release"):
+            body = bodies[name]
+            self.assertIn("OBSIDIAN_CI_AREA: rust\n", body)
+            self.assertIn("OBSIDIAN_CI_SCRIPT: .shipyard/jobs/rust.sh\n", body)
+            self.assertIn('CONTAINER_ENV: "OBSIDIAN_RUST_PART"\n', body)
+            self.assertIn(f"      - {name}\n", bodies["ci-ok"])
+            parts[name] = re.search(r"OBSIDIAN_RUST_PART: (\w+)\n", body).group(1)
+            self.assertIn(f"if want {parts[name]}; then", rust_script)
+        self.assertEqual(parts, {"rust-lint": "lint", "rust": "test", "rust-release": "release"})
+        self.assertIn('CONTAINER_DOCKER: "1"', bodies["rust"])
+        self.assertIn('CONTAINER_POSTGRES: "1"', bodies["rust"])
         self.assertNotIn(".shipyard/bin/container.sh", text)
         self.assertNotIn("docker: true", text)
         self.assertEqual(text.count('CONTAINER_DOCKER: "1"'), 2)
