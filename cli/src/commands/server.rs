@@ -335,6 +335,7 @@ pub fn sync(store: &mut VaultStore) -> Result<Reply, CliError> {
             format!("Removing unused attachments stopped ({error}); `obsidian sync` tries again.\n")
         });
     let held = super::recovery::held(&client, store, &http)?;
+    let (deletion_due_at, _) = super::account::deletion(&client, store, &http)?;
     let items: usize = store
         .vaults()
         .into_iter()
@@ -342,10 +343,11 @@ pub fn sync(store: &mut VaultStore) -> Result<Reply, CliError> {
         .sum();
     Ok(Reply::new(
         format!(
-            "Synced with {}. {items} items.\n{note}{swept}{}",
+            "Synced with {}. {items} items.\n{note}{swept}{}{}",
             http.server,
+            super::account::deletion_warning(&http.server, deletion_due_at),
             super::recovery::warning(&held)
         ),
-        json!({"server": http.server, "maintenance": false, "items": items, "recoveries_on_hold": held.len(), "attachments": resealed.json()}),
+        json!({"server": http.server, "maintenance": false, "items": items, "recoveries_on_hold": held.len(), "deletion_due_at": deletion_due_at, "attachments": resealed.json()}),
     ))
 }

@@ -1,5 +1,6 @@
 use obsidian_account::{AccountId, SecretKey};
 use obsidian_crypto::RecoveryKey;
+use obsidian_sync::Client;
 use obsidian_sync::auth::{
     AccountDeletionStatus, account_deletion_request, cancel_account_deletion_request,
     schedule_account_deletion_request,
@@ -16,7 +17,7 @@ use super::init::{kit, read_secret_key};
 use super::{Reply, date_time, hex};
 use crate::error::CliError;
 use crate::net::auth::{self, PROFILE};
-use crate::net::http::refusal;
+use crate::net::http::{Http, refusal};
 use crate::paths::{Paths, private_dir};
 use crate::secret::prompt;
 
@@ -450,6 +451,26 @@ fn deletion_status(body: &[u8]) -> Result<(Option<u64>, Vec<String>), CliError> 
     Ok((status.due_at, orgs))
 }
 
+pub fn deletion(
+    client: &Client,
+    store: &VaultStore,
+    http: &Http,
+) -> Result<(Option<u64>, Vec<String>), CliError> {
+    let request = account_deletion_request(client, store, stamp()?)?;
+    deletion_status(&super::server::expect_ok(
+        http.exchange(HttpRequest::from_client(&request))?,
+    )?)
+}
+
+pub fn deletion_warning(server: &str, due_at: Option<u64>) -> String {
+    due_at.map_or_else(String::new, |due| {
+        format!(
+            "warning: your account on {server} is set to be deleted on {}. If you did not ask for this, run `{KEEP_ACCOUNT}` now to keep it.\n",
+            date_time(due)
+        )
+    })
+}
+
 fn only_owner(server: &str, orgs: &[String]) -> CliError {
     CliError::Invalid(format!(
         "you cannot delete your account on {server} yet: you are the only owner of {}, which other people are members of ({}). Make someone else an owner before you delete your account. If you remove the other members instead, they lose the organization's shared vaults",
@@ -494,10 +515,7 @@ pub fn delete(
             _ => Err(refusal(&response)),
         };
     }
-    let request = account_deletion_request(&client, &store, stamp()?)?;
-    let (due_at, blocking) = deletion_status(&super::server::expect_ok(
-        http.exchange(HttpRequest::from_client(&request))?,
-    )?)?;
+    let (due_at, blocking) = deletion(&client, &store, &http)?;
     if status {
         let text = match due_at {
             Some(due) if blocking.is_empty() => format!(

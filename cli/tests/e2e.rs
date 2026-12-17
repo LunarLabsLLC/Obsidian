@@ -1443,13 +1443,27 @@ fn account_deletion(server: &Server) {
         "{scheduled}"
     );
     assert_eq!(status(&b)["due_at"], due);
+    let synced = b.ok(&["--password-stdin", "sync"], &format!("{PASSWORD}\n"));
+    assert!(
+        synced.contains("warning: your account on")
+            && synced.contains("is set to be deleted on")
+            && synced.contains("obsidian account delete --cancel"),
+        "{synced}"
+    );
+    let synced: serde_json::Value = serde_json::from_str(&b.ok(
+        &["--json", "--password-stdin", "sync"],
+        &format!("{PASSWORD}\n"),
+    ))
+    .unwrap();
+    assert_eq!(synced["deletion_due_at"], due);
     let why = refusal(&a, "delete my account\n");
     assert!(why.contains("already set to be deleted"), "{why}");
 
     let output = delete(&b, &["--cancel"], "");
     assert!(output.status.success(), "{output:?}");
     assert!(status(&a)["due_at"].is_null());
-    a.ok(&["--password-stdin", "sync"], &format!("{PASSWORD}\n"));
+    let synced = a.ok(&["--password-stdin", "sync"], &format!("{PASSWORD}\n"));
+    assert!(!synced.contains("set to be deleted"), "{synced}");
 }
 
 #[test]
