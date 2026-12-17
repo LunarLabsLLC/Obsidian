@@ -1,13 +1,16 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+set -a
+. .shipyard/versions
+set +a
 export CARGO_TERM_COLOR=always CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=line-tables-only RUSTUP_AUTO_INSTALL=0 DEBIAN_FRONTEND=noninteractive
 apt-get update -qq
 apt-get install -y -qq --no-install-recommends docker-cli python3-venv unzip
 channel="$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)"
 rustup toolchain install "$channel" --profile minimal --component rustfmt,clippy --target x86_64-pc-windows-msvc
 rustc --version
-.shipyard/bin/install.sh cargo-deny jdk gradle
+.shipyard/bin/install.sh cargo-deny cargo-nextest jdk gradle
 
 cargo fetch --locked
 cargo fmt --all --check
@@ -24,7 +27,8 @@ s3_env=$("$s3" up)
 while IFS= read -r line; do
   export "${line?}"
 done <<<"$s3_env"
-.shipyard/bin/unprivileged.sh cargo test --workspace --locked
+.shipyard/bin/unprivileged.sh cargo nextest run --workspace --locked --no-fail-fast
+.shipyard/bin/unprivileged.sh cargo test --workspace --locked --doc
 "$s3" down
 trap - EXIT
 

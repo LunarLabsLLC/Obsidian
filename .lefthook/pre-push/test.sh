@@ -6,4 +6,9 @@ if [ "$(.lefthook/changed.sh rust)" = skip ]; then
   exit 0
 fi
 
-cargo test --locked
+if command -v cargo-nextest >/dev/null; then
+  cargo nextest run --workspace --locked --no-fail-fast
+  cargo test --workspace --locked --doc
+else
+  cargo test --locked
+fi

@@ -27,6 +27,9 @@ for tool in "$@"; do
         echo "advisory database fetch failed, retrying in ${delay}s" >&2
         sleep "$delay"
       done ;;
+    cargo-nextest)
+      archive=$("$fetch" "https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-${CARGO_NEXTEST_VERSION}/cargo-nextest-${CARGO_NEXTEST_VERSION}-x86_64-unknown-linux-musl.tar.gz" "$CARGO_NEXTEST_SHA256")
+      tar -xzf "$archive" -C /usr/local/bin cargo-nextest ;;
     cargo-fuzz)
       archive=$("$fetch" "https://github.com/rust-fuzz/cargo-fuzz/releases/download/${CARGO_FUZZ_VERSION}/cargo-fuzz-${CARGO_FUZZ_VERSION}-x86_64-unknown-linux-musl.tar.gz" "$CARGO_FUZZ_SHA256")
       tar -xzf "$archive" -C /usr/local/bin cargo-fuzz ;;
