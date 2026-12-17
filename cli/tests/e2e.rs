@@ -3032,6 +3032,7 @@ fn a_backup_restores_into_a_new_account_with_only_the_recovery_key() {
         &format!("{PASSWORD}\n{recovery_key}\n"),
     );
     assert_eq!(restored["added"], 3, "{restored}");
+    assert_eq!(restored["added_in_trash"], 1);
     assert_eq!(restored["vaults_created"], 1);
     assert_eq!(titles(&new), [TITLE, WORK_TITLE]);
     assert_eq!(trashed(&new), [TRASHED_TITLE]);
@@ -3054,10 +3055,72 @@ fn a_backup_restores_into_a_new_account_with_only_the_recovery_key() {
         "{merged}"
     );
     assert!(merged.contains("3 items already here"), "{merged}");
+    assert!(!merged.contains("in the trash"), "{merged}");
     assert!(merged.contains(NOT_IN_A_BACKUP));
     assert!(merged.contains("those files are not in the backup"));
     assert!(merged.contains("emergency access of the old account do not come back"));
     assert_eq!(titles(&new), [TITLE, WORK_TITLE]);
+}
+
+#[test]
+fn a_backup_with_several_vaults_opens_in_a_new_account_without_a_server() {
+    let old = Home::new();
+    let kit = old.init();
+    let vaults = ["Family", "Travel", "Work"];
+    for vault in vaults {
+        old.with_password(&["vault", "create", vault], "");
+        old.with_password(
+            &[
+                "item",
+                "add",
+                "--vault",
+                vault,
+                "--title",
+                &format!("canary-{vault}"),
+            ],
+            "",
+        );
+    }
+    old.with_password(
+        &["item", "add", "--vault", "Travel", "--title", TRASHED_TITLE],
+        "",
+    );
+    old.with_password(&["item", "rm", TRASHED_TITLE], "");
+    let file = write_backup(&old);
+    let recovery_key = kit["recovery_key"].as_str().unwrap();
+
+    let new = Home::new();
+    new.init();
+    let restored = new.json(
+        &[
+            "--password-stdin",
+            "backup",
+            "restore",
+            file.to_str().unwrap(),
+        ],
+        &format!("{PASSWORD}\n{recovery_key}\n"),
+    );
+    assert_eq!(restored["vaults_created"], 3, "{restored}");
+    assert_eq!(restored["added"], 4, "{restored}");
+    assert_eq!(restored["added_in_trash"], 1, "{restored}");
+    assert_eq!(
+        vaults_with(&new, PASSWORD),
+        ["Family", "Personal", "Travel", "Work"]
+    );
+    for vault in vaults {
+        let listed = new.json(
+            &["--password-stdin", "item", "list", "--vault", vault],
+            &format!("{PASSWORD}\n"),
+        );
+        let titles: Vec<_> = listed
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|item| item["title"].as_str().unwrap().to_owned())
+            .collect();
+        assert_eq!(titles, [format!("canary-{vault}")], "{vault}");
+    }
+    assert_eq!(trashed(&new), [TRASHED_TITLE]);
 }
 
 #[test]
@@ -3072,6 +3135,10 @@ fn a_restore_reaches_the_other_devices_whether_it_runs_before_or_after_signup() 
     linked.with_password(&["server", "signup", &server.url], "");
     let added = linked.with_password(&["backup", "restore", path], &format!("{recovery_key}\n"));
     assert!(added.contains("Added 3 items and 1 new vault"), "{added}");
+    assert!(
+        added.contains("1 of the added items is in the trash."),
+        "{added}"
+    );
     assert!(!added.contains("Run `obsidian sync`"), "{added}");
     let (linked_device, signed_in) = sign_in(
         &server,
