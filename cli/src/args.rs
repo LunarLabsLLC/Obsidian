@@ -91,6 +91,11 @@ pub enum Command {
         #[arg(long = "vault", help = "Export only this vault; repeat for more")]
         vaults: Vec<String>,
     },
+    #[command(
+        subcommand,
+        about = "Write or restore an encrypted backup that opens with the Recovery Key alone"
+    )]
+    Backup(BackupCommand),
     #[command(about = "Show the current one-time code of an item")]
     Totp {
         item: String,
@@ -373,6 +378,24 @@ pub enum AccountCommand {
         )]
         kit_file: Option<std::path::PathBuf>,
     },
+}
+
+#[derive(Subcommand)]
+pub enum BackupCommand {
+    #[command(
+        about = "Write your own vaults, trash included, to a backup that opens with the Recovery Key alone. Not in it: shared vaults and files attached to items"
+    )]
+    Create {
+        #[arg(
+            long,
+            help = "Write the backup to this new file (on Unix, readable only by you)"
+        )]
+        out: PathBuf,
+    },
+    #[command(
+        about = "Add the items of a backup to this account with the Recovery Key of the account that wrote it; shares, organizations and emergency access do not come back"
+    )]
+    Restore { file: PathBuf },
 }
 
 #[derive(Subcommand)]
@@ -916,6 +939,9 @@ impl Command {
         match self {
             Command::Import(ImportArgs { file, .. }) => *file = directory.join(&*file),
             Command::Export { out, .. }
+            | Command::Backup(
+                BackupCommand::Create { out } | BackupCommand::Restore { file: out },
+            )
             | Command::Item(ItemCommand::Attach { file: out, .. })
             | Command::Item(ItemCommand::Download { out, .. })
             | Command::ServiceAccount(ServiceAccountCommand::Identity { out: Some(out) })
@@ -973,6 +999,9 @@ impl Command {
                 asks.push(Ask::Secret("Repeat the export password: "));
             }
             return Ok(asks);
+        }
+        if let Command::Backup(BackupCommand::Restore { .. }) = self {
+            return Ok(vec![Ask::Secret("Recovery Key of the backed-up account: ")]);
         }
         if let Command::Share(ShareCommand::Text { .. }) = self {
             return Ok(vec![if interactive {
