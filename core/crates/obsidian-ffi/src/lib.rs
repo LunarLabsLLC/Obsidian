@@ -10,9 +10,9 @@ pub use anchor::{AnchorError, AnchorPoint, AnchorWarning, FreshnessAnchor};
 pub use device::{AgreementKey, DeviceKey, DeviceKeyError, ProtectionLevel, WrappingKey};
 pub use error::{ImportFailure, ObsidianError};
 pub use model::{
-    BackupCredential, BackupInfo, BackupProtection, Credential, FolderView, NewProtection,
-    PasswordProfile, PasswordStrength, RecoveryKeyDisplay, RestoreItemView, RestoreOutcome,
-    RestorePreview, RestoreSummary, SecretBytes, UnlockMethods, VaultView,
+    BackupInfo, Credential, FolderView, NewProtection, PasswordProfile, PasswordStrength,
+    RecoveryKeyDisplay, RestoreItemView, RestoreOutcome, RestorePreview, RestoreSummary,
+    SecretBytes, UnlockMethods, VaultView,
 };
 pub use store::{
     BreachConsentState, BreachCoverageView, BreachFindingView, BreachOutcome, BreachPlanView,

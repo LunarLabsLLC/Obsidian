@@ -2,8 +2,9 @@ mod support;
 
 use obsidian_crypto::Argon2Profile;
 use obsidian_vault::{
-    Attachment, AttachmentId, BackupFile, BackupProtection, BackupUnlock, Protection, RecordEdit,
-    RestoreOutcome, RestoreReport, Rotation, RotationRecovery, Unlock, VaultError, VaultStore,
+    Attachment, AttachmentId, BackupFile, BackupOpenError, BackupProtection, BackupUnlock,
+    Protection, RecordEdit, RestoreOutcome, RestoreReport, Rotation, RotationRecovery, Unlock,
+    VaultError, VaultStore, open_backup,
 };
 use support::{MemoryDeviceKey, TempDir, otp};
 
@@ -442,6 +443,49 @@ fn a_backup_password_is_checked_before_anything_is_sealed() {
                 Some(Unlock::Device(&device_key)),
             )
             .is_ok()
+    );
+}
+
+#[test]
+fn every_backup_that_does_not_open_gives_one_result() {
+    let directory = TempDir::new();
+    let device_key = MemoryDeviceKey::new();
+    let mut source = populated(&directory, &device_key);
+    let recovery_key = source.create_recovery_key().unwrap();
+    source.mark_recovery_key_displayed().unwrap();
+    let bytes = source
+        .create_backup(BackupProtection::RecoveryKey, None)
+        .unwrap();
+    let (contents, created) = open_backup(&bytes, &recovery_key).unwrap();
+    assert_eq!(created, BackupFile::from_bytes(&bytes).unwrap().created());
+    assert_eq!(contents.vaults().len(), 2);
+    let other = obsidian_crypto::RecoveryKey::generate().unwrap();
+    let mut flipped = bytes.clone();
+    flipped[bytes.len() / 2] ^= 1;
+    let mut version = bytes.clone();
+    version[0] ^= 0x1f;
+    for (file, key) in [
+        (&bytes[..], &other),
+        (&flipped[..], &recovery_key),
+        (&bytes[..bytes.len() / 2], &recovery_key),
+        (&bytes[..1], &recovery_key),
+        (&version[..], &recovery_key),
+        (&[][..], &recovery_key),
+    ] {
+        assert_eq!(
+            open_backup(file, key).err(),
+            Some(BackupOpenError::Unopened)
+        );
+    }
+    let password_only = source
+        .create_backup(
+            BackupProtection::Password(b"backup password"),
+            Some(Unlock::Device(&device_key)),
+        )
+        .unwrap();
+    assert_eq!(
+        open_backup(&password_only, &recovery_key).err(),
+        Some(BackupOpenError::PasswordOnly)
     );
 }
 
