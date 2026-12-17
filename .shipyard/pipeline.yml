@@ -75,6 +75,28 @@ jobs:
       - name: gitleaks
         run: *trusted-ci
 
+  rust-lint:
+    timeout_minutes: 35
+    runner:
+      os: linux
+      labels:
+        - linux
+    env:
+      OBSIDIAN_CI_AREA: rust
+      OBSIDIAN_CI_IMAGE: RUST_IMAGE
+      OBSIDIAN_CI_SCRIPT: .shipyard/jobs/rust.sh
+      OBSIDIAN_RUST_PART: lint
+      CONTAINER_CACHES: "registry:/usr/local/cargo/registry target:/w/target"
+      CONTAINER_ENV: "OBSIDIAN_RUST_PART"
+      CONTAINER_TIMEOUT: "30m"
+      CONTAINER_WEIGHT: "256"
+    steps:
+      - uses: shipyard/checkout@v1
+        with:
+          fetch-depth: 0
+      - name: rustfmt, clippy for linux and windows and cargo deny
+        run: *trusted-ci
+
   rust:
     timeout_minutes: 65
     runner:
@@ -85,8 +107,10 @@ jobs:
       OBSIDIAN_CI_AREA: rust
       OBSIDIAN_CI_IMAGE: RUST_IMAGE
       OBSIDIAN_CI_SCRIPT: .shipyard/jobs/rust.sh
+      OBSIDIAN_RUST_PART: test
       CONTAINER_CACHES: "registry:/usr/local/cargo/registry target:/w/target"
       CONTAINER_DOCKER: "1"
+      CONTAINER_ENV: "OBSIDIAN_RUST_PART"
       CONTAINER_POSTGRES: "1"
       CONTAINER_TIMEOUT: "60m"
       CONTAINER_WEIGHT: "256"
@@ -94,7 +118,29 @@ jobs:
       - uses: shipyard/checkout@v1
         with:
           fetch-depth: 0
-      - name: rust workspace, postgres, s3 servers, vectors and kotlin binding
+      - name: rust workspace tests with postgres and s3 servers
+        run: *trusted-ci
+
+  rust-release:
+    timeout_minutes: 45
+    runner:
+      os: linux
+      labels:
+        - linux
+    env:
+      OBSIDIAN_CI_AREA: rust
+      OBSIDIAN_CI_IMAGE: RUST_IMAGE
+      OBSIDIAN_CI_SCRIPT: .shipyard/jobs/rust.sh
+      OBSIDIAN_RUST_PART: release
+      CONTAINER_CACHES: "registry:/usr/local/cargo/registry target:/w/target"
+      CONTAINER_ENV: "OBSIDIAN_RUST_PART"
+      CONTAINER_TIMEOUT: "40m"
+      CONTAINER_WEIGHT: "256"
+    steps:
+      - uses: shipyard/checkout@v1
+        with:
+          fetch-depth: 0
+      - name: vectors, release build, fuzz targets and kotlin binding
         run: *trusted-ci
 
   wasm:
@@ -342,7 +388,9 @@ jobs:
     needs:
       - conventional-commits
       - secrets
+      - rust-lint
       - rust
+      - rust-release
       - wasm
       - extension
       - image

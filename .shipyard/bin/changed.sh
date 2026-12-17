@@ -22,7 +22,7 @@ case "${SHIPYARD_EVENT:?}" in
     ;;
 esac
 
-if git diff --no-renames --name-only "$base" HEAD | grep -Eq "$pattern|^\.shipyard/"; then
+if git diff --no-renames --name-only "$base" HEAD | grep -E "$pattern|^\.shipyard/" >/dev/null; then
   echo run
 else
   echo skip

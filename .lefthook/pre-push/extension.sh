@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-if git diff --quiet origin/main...HEAD -- extension; then
-  echo "no extension changes relative to origin/main, skipped"
+if [ "$(.lefthook/changed.sh extension)" = skip ]; then
+  echo "no extension inputs changed relative to origin/main, skipped"
   exit 0
 fi
 
