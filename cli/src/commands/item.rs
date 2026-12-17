@@ -43,7 +43,11 @@ pub fn execute(
         ItemCommand::Get { item, reveal, copy } => {
             let (vault, id) = find_item(store, item)?;
             let record = store.item(vault, id)?;
-            let mut reply = show(store, vault, id, record, *reveal);
+            let vault_name = store
+                .vault(vault)
+                .map(|vault| vault.name().to_owned())
+                .unwrap_or_default();
+            let mut reply = show(&vault_name, id, record, *reveal);
             if let Some(name) = copy {
                 let field = record
                     .item()
@@ -258,12 +262,8 @@ pub fn field_value(field: &Field) -> Option<String> {
     })
 }
 
-fn show(store: &VaultStore, vault: VaultId, id: ItemId, record: &Record, reveal: bool) -> Reply {
+pub fn show(vault_name: &str, id: ItemId, record: &Record, reveal: bool) -> Reply {
     let item = record.item();
-    let vault_name = store
-        .vault(vault)
-        .map(|vault| vault.name().to_owned())
-        .unwrap_or_default();
     let mut text = format!(
         "{:<10}{}\n{:<10}{}\n{:<10}{}\n{:<10}{}\n",
         "Title",

@@ -860,6 +860,32 @@ pub enum EmergencyCommand {
         #[arg(help = "Emergency grant ID in lowercase hex")]
         grant: String,
     },
+    #[command(about = "Show one item, or one of its fields, from a released emergency grant")]
+    Get {
+        #[arg(help = "Emergency grant ID in lowercase hex")]
+        grant: String,
+        #[arg(help = "Granted vault name or ID")]
+        vault: String,
+        #[arg(help = "Item title or ID prefix")]
+        item: String,
+        #[arg(long, value_name = "FIELD", help = "Print only this field's value")]
+        field: Option<String>,
+        #[arg(long, help = "Show hidden fields")]
+        reveal: bool,
+    },
+    #[command(about = "Copy the items of a released emergency vault into one of your own vaults")]
+    Copy {
+        #[arg(help = "Emergency grant ID in lowercase hex")]
+        grant: String,
+        #[arg(help = "Granted vault name or ID")]
+        vault: String,
+        #[arg(
+            long,
+            value_name = "VAULT",
+            help = "Your own vault name or ID to copy into"
+        )]
+        into: String,
+    },
     #[command(
         about = "Forget an accepted emergency grant on this device and delete the older keys kept only to open it"
     )]
