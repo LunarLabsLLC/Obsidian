@@ -163,14 +163,8 @@ impl AppState {
                 pending,
             ),
             logins: Expiring::reporting_expired(Duration::from_secs(LOGIN_TTL_SECS), pending),
-            enrolments: Expiring::evicting_heaviest(
-                Duration::from_secs(ENROLMENT_TTL_SECS),
-                pending,
-            ),
-            credential_changes: Expiring::evicting_heaviest(
-                Duration::from_secs(ENROLMENT_TTL_SECS),
-                pending,
-            ),
+            enrolments: Expiring::evicting_heaviest(config.enrolment_ttl, pending),
+            credential_changes: Expiring::evicting_heaviest(config.enrolment_ttl, pending),
             replays: Expiring::admitting_light_sources(
                 Duration::from_secs(REPLAY_TTL_SECS),
                 REPLAY_CAPACITY,

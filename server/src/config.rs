@@ -1,11 +1,12 @@
 use std::net::SocketAddr;
 use std::path::PathBuf;
+use std::time::Duration;
 
 pub use obsidian_sync::BreachSource;
 use obsidian_sync::{breach_source_matches_server, validate_server_url};
 
 use crate::api::client_ip::TrustedProxies;
-use crate::state::PENDING_CAPACITY;
+use crate::state::{ENROLMENT_TTL_SECS, PENDING_CAPACITY};
 use crate::store::blobs::S3Config;
 
 const MIB: u64 = 1024 * 1024;
@@ -65,6 +66,7 @@ pub struct Config {
     pub max_attachment_bytes: u64,
     pub default_quota_bytes: u64,
     pub pending_capacity: usize,
+    pub enrolment_ttl: Duration,
     pub smtp: Option<SmtpConfig>,
     pub pinned_breach_source: Option<BreachSource>,
     pub pinned_two_step_minimum: Option<TwoStepMinimum>,
@@ -236,6 +238,7 @@ impl Config {
             max_attachment_bytes,
             default_quota_bytes,
             pending_capacity,
+            enrolment_ttl: Duration::from_secs(ENROLMENT_TTL_SECS),
             smtp,
             pinned_breach_source,
             pinned_two_step_minimum,

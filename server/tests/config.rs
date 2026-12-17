@@ -1,7 +1,8 @@
 use std::collections::HashMap;
+use std::time::Duration;
 
 use obsidian_server::config::{BlobBackend, BreachSource, TwoStepMinimum};
-use obsidian_server::state::PENDING_CAPACITY;
+use obsidian_server::state::{ENROLMENT_TTL_SECS, PENDING_CAPACITY};
 use obsidian_server::{Config, ConfigError, SignupMode};
 
 fn load(pairs: &[(&str, &str)]) -> Result<Config, ConfigError> {
@@ -31,6 +32,10 @@ fn defaults_are_closed_signup_no_trusted_proxies_and_sqlite_in_the_data_dir() {
     assert_eq!(config.max_attachment_bytes, 100 * 1024 * 1024);
     assert_eq!(config.default_quota_bytes, 1024 * 1024 * 1024);
     assert_eq!(config.pending_capacity, PENDING_CAPACITY);
+    assert_eq!(
+        config.enrolment_ttl,
+        Duration::from_secs(ENROLMENT_TTL_SECS)
+    );
     assert!(config.smtp.is_none());
     assert_eq!(config.pinned_breach_source, None);
     assert_eq!(config.pinned_two_step_minimum, None);

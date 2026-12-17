@@ -99,6 +99,7 @@ pub fn config(dir: &Path, database_url: String, signup: SignupMode) -> Config {
         max_attachment_bytes: 4 * 1024 * 1024,
         default_quota_bytes: 16 * 1024 * 1024,
         pending_capacity: obsidian_server::state::PENDING_CAPACITY,
+        enrolment_ttl: std::time::Duration::from_secs(obsidian_server::state::ENROLMENT_TTL_SECS),
         smtp: None,
         pinned_breach_source: None,
         pinned_two_step_minimum: None,

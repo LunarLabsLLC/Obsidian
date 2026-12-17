@@ -906,7 +906,10 @@ async fn one_account_cannot_fill_enrolments() {
 
 #[tokio::test]
 async fn one_source_cannot_fill_enrolments_with_many_accounts() {
-    let server = sqlite_server().await;
+    let dir = common::temp_dir();
+    let mut config = config(&dir, sqlite_url(&dir), SignupMode::Open);
+    config.enrolment_ttl = Duration::from_secs(24 * 60 * 60);
+    let server = start(config).await;
     let accounts = PENDING_LOGINS_PER_ADDRESS.div_ceil(PENDING_ENROLMENTS_PER_ACCOUNT);
     let mut started = 0;
     for n in 0..accounts {
