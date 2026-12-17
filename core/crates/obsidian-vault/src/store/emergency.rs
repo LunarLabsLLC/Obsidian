@@ -556,9 +556,11 @@ struct WireRetainedKey {
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
+    use obsidian_crypto::SigningKey;
     use obsidian_keys::{DEFAULT_WAITING_PERIOD_SECS, EmergencyGrantId, Pin};
 
     use super::*;
+    use crate::commit::{CommitHeader, record_set_digest};
     use crate::store::tests::{FixedKey, fixture};
     use crate::store::{Protection, Rotation, RotationRecovery, Unlock};
 
@@ -892,6 +894,204 @@ mod tests {
             reopened
                 .open_emergency_grant(grant.id(), &grant.to_cbor())
                 .err(),
+            Some(VaultError::StaleGrant)
+        );
+    }
+
+    #[test]
+    fn a_fork_of_the_pinned_registry_or_vault_head_and_a_vault_rollback_are_refused() {
+        let key = FixedKey::fixed();
+        let mut owner = owner(&key);
+        let mut contact = party(&key);
+        accept(&mut contact.store, &owner.party.store);
+        let grant = grant(&owner, &contact.store);
+        let (old_head, old_commit, old_records) = snapshot(&owner.party.store, owner.work);
+        owner
+            .party
+            .store
+            .add_item(owner.work, login("Broker"))
+            .unwrap();
+        let (released, _) = release(&contact.store, &owner, &grant).unwrap();
+        contact.store.save_emergency_release(&released).unwrap();
+        let registry = db::registry(&owner.party.store.connection).unwrap();
+
+        let mut rolled = contact
+            .store
+            .open_emergency_grant(grant.id(), &grant.to_cbor())
+            .unwrap();
+        rolled.receive_registry(&registry).unwrap();
+        assert_eq!(
+            rolled
+                .receive_vault(owner.work, old_head, &old_commit, old_records)
+                .err(),
+            Some(VaultError::Rollback)
+        );
+
+        let forge = |contact: &mut VaultStore, edit: &dyn Fn(&mut EmergencyPin)| {
+            let mut pins = read_pins(&contact.connection).unwrap();
+            edit(&mut pins[0]);
+            contact.write_pins(pins).unwrap();
+        };
+        let (seq, _) = released.pin.registry.unwrap();
+        forge(&mut contact.store, &|pin| {
+            pin.registry = Some((seq, [0xAA; 32]))
+        });
+        let mut forked = contact
+            .store
+            .open_emergency_grant(grant.id(), &grant.to_cbor())
+            .unwrap();
+        assert_eq!(
+            forked.receive_registry(&registry).err(),
+            Some(VaultError::Fork)
+        );
+
+        forge(&mut contact.store, &|pin| {
+            pin.registry = released.pin.registry;
+            let head = pin.vaults.get_mut(&owner.work).unwrap();
+            head.2 = [0xAA; 32];
+        });
+        let mut forked = contact
+            .store
+            .open_emergency_grant(grant.id(), &grant.to_cbor())
+            .unwrap();
+        forked.receive_registry(&registry).unwrap();
+        let (head, commit, records) = snapshot(&owner.party.store, owner.work);
+        assert_eq!(
+            forked
+                .receive_vault(owner.work, head, &commit, records)
+                .err(),
+            Some(VaultError::Fork)
+        );
+    }
+
+    #[test]
+    fn a_commit_the_owner_registry_does_not_back_is_refused() {
+        let key = FixedKey::fixed();
+        let mut owner = owner(&key);
+        let other = owner.party.store.create_vault("Other").unwrap();
+        owner
+            .party
+            .store
+            .add_item(owner.work, login("Card"))
+            .unwrap();
+        let mut contact = party(&key);
+        accept(&mut contact.store, &owner.party.store);
+        let grant = owner
+            .party
+            .store
+            .seal_emergency_grant(
+                EmergencyGrantId([9; 16]),
+                &[owner.work, other],
+                DEFAULT_WAITING_PERIOD_SECS,
+                &verified(&owner.party.store),
+                &verified(&contact.store),
+            )
+            .unwrap();
+        let deleted = owner.party.store.vaults[&other].head.clone();
+        let deleted_records = snapshot(&owner.party.store, other).2;
+        owner.party.store.delete_vault(other, false).unwrap();
+        let store = &owner.party.store;
+        let registry = db::registry(&store.connection).unwrap();
+        let receive = |vault: VaultId, commit: &Commit, records: Vec<SyncRecord>| {
+            let mut release = contact
+                .store
+                .open_emergency_grant(grant.id(), &grant.to_cbor())
+                .unwrap();
+            release.receive_registry(&registry).unwrap();
+            release
+                .receive_vault(
+                    vault,
+                    (commit.header().seq, commit.hash()),
+                    &commit.to_cbor(),
+                    records,
+                )
+                .err()
+        };
+        let work = &store.vaults[&owner.work];
+        let records = || snapshot(store, owner.work).2;
+        let forge = |signer: &SigningKey, edit: &dyn Fn(&mut CommitHeader)| {
+            let mut header = work.head.header().clone();
+            edit(&mut header);
+            Commit::seal(signer, header, &work.key, &work.vault).unwrap()
+        };
+        let reseal =
+            |signer: &SigningKey, kind: VaultKind| forge(signer, &|header| header.kind = kind);
+
+        assert_eq!(receive(owner.work, &work.head, records()), None);
+        assert_eq!(
+            receive(other, &deleted, deleted_records.clone()),
+            Some(VaultError::Tampered)
+        );
+        assert_eq!(
+            receive(owner.work, &deleted, deleted_records),
+            Some(VaultError::Tampered)
+        );
+        assert_eq!(
+            receive(
+                owner.work,
+                &reseal(&store.signer, VaultKind::Organisation),
+                records()
+            ),
+            Some(VaultError::Tampered)
+        );
+        let stranger = SigningKey::from_seed(SymmetricKey::from_bytes([0x72; 32]));
+        assert!(
+            receive(
+                owner.work,
+                &reseal(&stranger, VaultKind::Personal),
+                records()
+            )
+            .is_some()
+        );
+        let renamed = forge(&store.signer, &|header| {
+            header.vault = VaultId([0x0D; ID_LEN])
+        });
+        assert_eq!(
+            receive(owner.work, &renamed, records()),
+            Some(VaultError::Tampered)
+        );
+        let mut reordered = records();
+        assert_eq!(reordered.len(), 2);
+        reordered.reverse();
+        assert_eq!(
+            receive(owner.work, &work.head, reordered),
+            Some(VaultError::Tampered)
+        );
+        let mut doubled = records();
+        doubled.insert(1, doubled[0].clone());
+        let leaves: Vec<_> = doubled.iter().map(SyncRecord::leaf).collect();
+        let counted = forge(&store.signer, &|header| {
+            header.records = (
+                leaves.len() as u64,
+                record_set_digest(owner.work, header.epoch, &leaves),
+            );
+        });
+        assert_eq!(
+            receive(owner.work, &counted, doubled),
+            Some(VaultError::Tampered)
+        );
+    }
+
+    #[test]
+    fn an_owner_rotation_after_the_grant_makes_it_stale_and_shows_nothing() {
+        let key = FixedKey::fixed();
+        let mut owner = owner(&key);
+        let mut contact = party(&key);
+        accept(&mut contact.store, &owner.party.store);
+        let grant = grant(&owner, &contact.store);
+        let recovery_key = owner.party.store.create_recovery_key().unwrap();
+        owner.party.store.mark_recovery_key_displayed().unwrap();
+        owner
+            .party
+            .store
+            .rotate_keys(Rotation {
+                recovery: RotationRecovery::Entered(&recovery_key),
+                device_key: Some(&key),
+                password: None,
+            })
+            .unwrap();
+        assert_eq!(
+            release(&contact.store, &owner, &grant).err(),
             Some(VaultError::StaleGrant)
         );
     }
