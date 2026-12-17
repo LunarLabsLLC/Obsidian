@@ -5,11 +5,12 @@ apple=$(cd "$(dirname "$0")/.." && pwd)
 build="$apple/build"
 phone="${OBSIDIAN_PHONE:-iPhone 17}"
 tablet="${OBSIDIAN_TABLET:-iPad Pro 11-inch (M4)}"
+bound=""
 mkdir -p "$build"
 sh "$apple/scripts/check-core.sh"
 
 run() {
-  xcodebuild test -project "$apple/Obsidian.xcodeproj" -scheme Obsidian \
+  $bound xcodebuild test -project "$apple/Obsidian.xcodeproj" -scheme Obsidian \
     -derivedDataPath "$build/DerivedData" -parallel-testing-enabled NO "$@"
 }
 
@@ -25,21 +26,27 @@ if [ "${1:-}" = "--ci" ]; then
 fi
 
 phone_udid=$(xcrun simctl create "Obsidian Phone Tests" "$phone")
-tablet_udid=$(xcrun simctl create "Obsidian Tablet Tests" "$tablet")
+tablet_udid=""
 cleanup() {
-  for udid in "$phone_udid" "$tablet_udid"; do
+  for udid in $phone_udid $tablet_udid; do
     xcrun simctl shutdown "$udid" >/dev/null 2>&1 || true
     xcrun simctl delete "$udid" >/dev/null 2>&1 || true
   done
 }
 trap cleanup EXIT INT TERM
 
-for udid in "$phone_udid" "$tablet_udid"; do
-  xcrun simctl boot "$udid"
-  xcrun simctl bootstatus "$udid" -b >/dev/null
-  xcrun simctl spawn "$udid" notifyutil -s com.apple.BiometricKit.enrollmentChanged 1
-  xcrun simctl spawn "$udid" notifyutil -p com.apple.BiometricKit.enrollmentChanged
-done
+prepare() {
+  xcrun simctl boot "$1"
+  xcrun simctl bootstatus "$1" -b >/dev/null
+  xcrun simctl spawn "$1" notifyutil -s com.apple.BiometricKit.enrollmentChanged 1
+  xcrun simctl spawn "$1" notifyutil -p com.apple.BiometricKit.enrollmentChanged
+}
+
+units=-only-testing:ObsidianTests
+if [ "${1:-}" = "--ui" ]; then
+  units=""
+  bound="perl -e alarm(shift);exec(@ARGV)||die 4500"
+fi
 
 failed=""
 note() {
@@ -48,8 +55,8 @@ note() {
 }
 
 rm -rf "$build/phone.xcresult" "$build/tablet.xcresult" "$build/mac.xcresult"
-run -destination "id=$phone_udid" -resultBundlePath "$build/phone.xcresult" \
-  -only-testing:ObsidianTests \
+prepare "$phone_udid"
+run -destination "id=$phone_udid" -resultBundlePath "$build/phone.xcresult" $units \
   -only-testing:ObsidianUITests/ObsidianUITests/testCreateAddCopyLockAndUnlock \
   -only-testing:ObsidianUITests/ObsidianUITests/testSearchAndEditKeepTheSavedPassword \
   -only-testing:ObsidianUITests/ObsidianUITests/testBiometricUnlockAfterLock \
@@ -63,17 +70,20 @@ run -destination "id=$phone_udid" -resultBundlePath "$build/phone.xcresult" \
   -only-testing:ObsidianUITests/ObsidianUITests/testAToastStaysAboveTheEditor \
   -only-testing:ObsidianUITests/ObsidianUITests/testTheClipboardExpiresWithTheAppInTheBackground ||
   note phone
-run -destination "id=$tablet_udid" -resultBundlePath "$build/tablet.xcresult" \
-  -only-testing:ObsidianTests \
+[ -z "$bound" ] || xcrun simctl shutdown "$phone_udid"
+tablet_udid=$(xcrun simctl create "Obsidian Tablet Tests" "$tablet") && prepare "$tablet_udid" &&
+run -destination "id=$tablet_udid" -resultBundlePath "$build/tablet.xcresult" $units \
   -only-testing:ObsidianUITests/ObsidianUITests/testCreateAddCopyLockAndUnlock \
   -only-testing:ObsidianUITests/ObsidianUITests/testTheRecoveryKeyOpensTheVaultAndSetsANewPassword \
   -only-testing:ObsidianUITests/ObsidianUITests/testCancellingAnEditedDraftAsksFirst ||
   note tablet
 
-build_mac || note mac-build
-run -destination "platform=macOS,arch=arm64" -resultBundlePath "$build/mac.xcresult" \
-  -only-testing:ObsidianTests ||
-  note mac-tests
+if [ -z "$bound" ]; then
+  build_mac || note mac-build
+  run -destination "platform=macOS,arch=arm64" -resultBundlePath "$build/mac.xcresult" \
+    -only-testing:ObsidianTests ||
+    note mac-tests
+fi
 
 if [ "${1:-}" = "--screenshots" ]; then
   for appearance in light dark; do
