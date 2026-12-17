@@ -1,4 +1,5 @@
 use super::*;
+use obsidian_sync::{CommitWriteRequest, VaultCreate};
 use obsidian_vault::{BackupContents, BackupFile, BackupProtection, BackupUnlock, RestoreReport};
 
 const BACKUP_PASSWORD: &[u8] = b"a long passphrase for the restore tests";
@@ -203,4 +204,42 @@ fn a_vault_create_answered_with_a_conflict_after_it_landed_does_not_stop_the_res
     assert_eq!(contents(&a), restored(&personal_name(&a)));
     sync(&mut session, &mut b).unwrap();
     assert_eq!(contents(&b), contents(&a));
+}
+
+#[test]
+fn the_server_refuses_a_restored_vault_create_in_any_other_shape() {
+    let h = Harness::sqlite();
+    let mut session = h.session();
+    let (backup, _) = old_account(&h, &mut session);
+    let (mut a, mut b) = new_account(&h, &mut session);
+    sync(&mut session, &mut a).unwrap();
+    let preview = a.store.preview_restore(&backup).unwrap();
+    let create = VaultCreate::prepare_restored(&a.client, &mut a.store, &preview, stamp())
+        .unwrap()
+        .unwrap();
+    let own = create.request().url().to_owned();
+    let body = CommitWriteRequest::from_cbor(create.request().body()).unwrap();
+    let [keyring, added] = <[Vec<u8>; 2]>::try_from(body.registry.clone()).unwrap();
+    let with = |registry: Vec<Vec<u8>>| CommitWriteRequest {
+        registry,
+        ..body.clone()
+    };
+    let other = format!(
+        "{PUBLIC_URL}/v1/vaults/{}/commits",
+        data_encoding::HEXLOWER.encode(&a.vault.0)
+    );
+    for (url, registry) in [
+        (own.clone(), vec![added.clone(), keyring.clone()]),
+        (own.clone(), vec![keyring.clone()]),
+        (other, vec![keyring, added]),
+    ] {
+        assert_eq!(post_commits(&mut session, &a, url, &with(registry)), 400);
+    }
+    sync(&mut session, &mut b).unwrap();
+    session
+        .create_vault(&mut b.client, &mut b.store, "Elsewhere")
+        .unwrap();
+    assert_eq!(post_commits(&mut session, &a, own, &body), 409);
+    let report = restore(&mut session, &mut a, &backup).unwrap();
+    assert_eq!(counts(&report), (2, 3, 0));
 }
