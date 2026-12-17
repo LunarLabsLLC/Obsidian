@@ -85,7 +85,9 @@ pub fn create_private(path: &Path) -> Result<std::fs::File, CliError> {
 pub fn write_private(path: &Path, contents: &[u8]) -> Result<(), CliError> {
     use std::io::Write;
     let mut file = create_private(path)?;
-    file.write_all(contents)?;
-    file.sync_all()?;
+    if let Err(error) = file.write_all(contents).and_then(|()| file.sync_all()) {
+        let _ = std::fs::remove_file(path);
+        return Err(error.into());
+    }
     Ok(())
 }

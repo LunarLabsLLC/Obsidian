@@ -71,7 +71,7 @@ obsidian://<vault>/<item>/<field>
 | `obsidian import <FILE> [--format auto\|bitwarden\|proton\|1password\|keepass\|lastpass\|dashlane\|browser\|apple\|csv\|obsidian] [--vault <V>] [--dry-run] [--allow-duplicates]` | Import items from supported password-manager exports or Obsidian backups |
 | `obsidian export --out <FILE> [--vault <V>]` | Write vaults to a password-encrypted Obsidian export file (readable only by you on Unix) |
 | `obsidian backup create --out <FILE>` | Write your own vaults, trash included, to an encrypted backup that opens with the Recovery Key alone (readable only by you on Unix). Not in it: shared vaults and files attached to items |
-| `obsidian backup restore <FILE>` | Add a backup's items to this account with the Recovery Key of the account that wrote it. Shares, organizations and emergency access do not come back. A linked account takes only items for vaults it already has: in a new account, restore after `obsidian init` and before `obsidian server signup` |
+| `obsidian backup restore <FILE>` | Add a backup's items to this account with the Recovery Key of the account that wrote it. Shares, organizations and emergency access do not come back. Restored items can list attached files that are not in the backup. A linked account takes only items for vaults it already has, sent with `obsidian sync`; to restore other vaults into a new account, restore after `obsidian init` and before `obsidian server signup` |
 
 ### Account, server sync, devices, and sharing
 

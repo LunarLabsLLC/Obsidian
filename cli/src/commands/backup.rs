@@ -10,6 +10,14 @@ use crate::paths::write_private;
 
 const NOT_IN_IT: &str = "Not in it: shared vaults and files attached to items.";
 const NOT_RESTORED: &str = "A restore brings back items only: shares, organizations and emergency access of the old account do not come back.";
+const NO_FILES: &str =
+    "Restored items can still list attached files; those files are not in the backup.";
+
+fn unopened() -> CliError {
+    CliError::Invalid(
+        "this Recovery Key does not open the backup, or the file was changed".to_owned(),
+    )
+}
 
 pub fn create(store: &VaultStore, out: &Path) -> Result<Reply, CliError> {
     store.require_confirmed_recovery_key()?;
@@ -38,16 +46,14 @@ pub fn restore(
     let recovery_key = RecoveryKey::parse(typed.trim())
         .map_err(|_| CliError::Invalid("that is not a Recovery Key".to_owned()))?;
     let bytes = std::fs::read(file)?;
-    let contents = BackupFile::from_bytes(&bytes)?
+    let contents = BackupFile::from_bytes(&bytes)
+        .map_err(|_| unopened())?
         .open(BackupUnlock::RecoveryKey(&recovery_key))
         .map_err(|error| match error {
-            VaultError::Crypto(_) | VaultError::Tampered => CliError::Invalid(
-                "this Recovery Key does not open the backup, or the file was changed".to_owned(),
-            ),
             VaultError::NotFound => CliError::Invalid(
                 "this backup opens only with its password, not with a Recovery Key".to_owned(),
             ),
-            other => other.into(),
+            _ => unopened(),
         })?;
     let preview = store.preview_restore(&contents)?;
     let new_vaults = preview.report().vaults_created;
@@ -58,9 +64,13 @@ pub fn restore(
         )));
     }
     let report = store.apply_restore(preview)?;
+    let sync = match store.linked_server() {
+        Some(_) => "Run `obsidian sync` to send them to the server.\n",
+        None => "",
+    };
     Ok(Reply::new(
         format!(
-            "Added {} and {} from the backup; {} already here stayed as they were.\n{NOT_IN_IT}\n{NOT_RESTORED}\n",
+            "Added {} and {} from the backup; {} already here stayed as they were.\n{sync}{NOT_IN_IT}\n{NO_FILES}\n{NOT_RESTORED}\n",
             count(report.added, "item"),
             count(report.vaults_created, "new vault"),
             count(report.duplicates, "item"),

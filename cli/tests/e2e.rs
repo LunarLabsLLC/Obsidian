@@ -2808,6 +2808,13 @@ fn backed_up(home: &Home) -> (PathBuf, String) {
     );
     home.with_password(&["item", "add", "--title", TRASHED_TITLE], "");
     home.with_password(&["item", "rm", TRASHED_TITLE], "");
+    (
+        write_backup(home),
+        kit["recovery_key"].as_str().unwrap().to_owned(),
+    )
+}
+
+fn write_backup(home: &Home) -> PathBuf {
     let made = home.run_in(
         &home.root,
         &[
@@ -2826,10 +2833,7 @@ fn backed_up(home: &Home) -> (PathBuf, String) {
         String::from_utf8_lossy(&made.stderr)
     );
     assert!(String::from_utf8_lossy(&made.stdout).contains(NOT_IN_A_BACKUP));
-    (
-        home.root.join("old.backup"),
-        kit["recovery_key"].as_str().unwrap().to_owned(),
-    )
+    home.root.join("old.backup")
 }
 
 fn trashed(home: &Home) -> Vec<String> {
@@ -2884,7 +2888,34 @@ fn a_backup_restores_into_a_new_account_with_only_the_recovery_key() {
         String::from_utf8_lossy(&output.stderr).into_owned()
     };
     assert!(refused("not a key").contains("not a Recovery Key"));
-    assert!(refused(own["recovery_key"].as_str().unwrap()).contains("does not open the backup"));
+    let unopened = "this Recovery Key does not open the backup, or the file was changed";
+    assert!(refused(own["recovery_key"].as_str().unwrap()).contains(unopened));
+    let mut flipped = bytes.clone();
+    flipped[bytes.len() / 2] ^= 1;
+    let truncated = &bytes[..bytes.len() / 2];
+    for (name, changed) in [
+        ("flipped.backup", &flipped[..]),
+        ("truncated.backup", truncated),
+    ] {
+        let changed_path = new.root.join(name);
+        std::fs::write(&changed_path, changed).unwrap();
+        let output = new.run(
+            &[
+                "--password-stdin",
+                "backup",
+                "restore",
+                changed_path.to_str().unwrap(),
+            ],
+            &format!("{PASSWORD}\n{recovery_key}\n"),
+        );
+        assert!(!output.status.success(), "{name} was restored");
+        assert_eq!(
+            String::from_utf8_lossy(&output.stderr).trim(),
+            format!("obsidian: {unopened}"),
+            "{name}"
+        );
+        assert!(titles(&new).is_empty(), "{name}");
+    }
     assert!(titles(&new).is_empty());
 
     let restored = new.json(
@@ -2915,6 +2946,7 @@ fn a_backup_restores_into_a_new_account_with_only_the_recovery_key() {
     );
     assert!(merged.contains("3 items already here"), "{merged}");
     assert!(merged.contains(NOT_IN_A_BACKUP));
+    assert!(merged.contains("those files are not in the backup"));
     assert!(merged.contains("emergency access of the old account do not come back"));
     assert_eq!(titles(&new), [TITLE, WORK_TITLE]);
 }
@@ -2927,7 +2959,7 @@ fn a_restore_before_signup_reaches_the_other_devices_of_the_new_account() {
     let path = file.to_str().unwrap();
 
     let linked = Home::new();
-    linked.init();
+    let linked_kit = linked.init();
     linked.with_password(&["server", "signup", &server.url], "");
     let refused = linked.run(
         &["--password-stdin", "backup", "restore", path],
@@ -2939,6 +2971,29 @@ fn a_restore_before_signup_reaches_the_other_devices_of_the_new_account() {
         String::from_utf8_lossy(&refused.stderr)
     );
     assert!(titles(&linked).is_empty());
+
+    let personal_only = Home::new();
+    let personal_kit = personal_only.init();
+    add_demo(&personal_only);
+    let personal_backup = write_backup(&personal_only);
+    let added = linked.with_password(
+        &["backup", "restore", personal_backup.to_str().unwrap()],
+        &format!("{}\n", personal_kit["recovery_key"].as_str().unwrap()),
+    );
+    assert!(added.contains("Run `obsidian sync`"), "{added}");
+    linked.with_password(&["sync"], "");
+    let (linked_device, signed_in) = sign_in(
+        &server,
+        linked_kit["account"].as_str().unwrap(),
+        PASSWORD,
+        linked_kit["secret_key"].as_str().unwrap(),
+    );
+    assert!(
+        signed_in.status.success(),
+        "{}",
+        String::from_utf8_lossy(&signed_in.stderr)
+    );
+    assert_eq!(titles(&linked_device), [TITLE]);
 
     let new = Home::new();
     let kit = new.init();
