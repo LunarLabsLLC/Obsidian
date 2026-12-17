@@ -37,7 +37,7 @@ Common tasks live in `maidfile` and run with [Maid](https://github.com/theMackab
 | cargo-deny | `deny.toml`, `deny-bindgen.toml` | Licenses, advisories and sources in CI |
 | Syft, Cosign | `.syft.yaml`, `release.yml` | SBOMs, signing of release checksums |
 | semantic-release, git-cliff | `.releaserc.json`, `cliff.toml` | Versioning and changelog. Never tag, bump versions or edit the changelog by hand |
-| Renovate | `renovate.json` | Dependency updates |
+| Advisory job | `.shipyard/jobs/advisories.sh`, `.shipyard/pipeline.yml` | Nightly cargo-deny and `bun audit` checks on main; it reports findings and changes nothing. Dependency bumps are made by a person or by an agent on request, in a normal pull request |
 
 CI runs on Shipyard from `.shipyard/pipeline.yml`, which posts one `shipyard` status to each commit and pull request. On a pull request each area job skips itself when its files did not change, and `ci-ok` gates the run.
 
