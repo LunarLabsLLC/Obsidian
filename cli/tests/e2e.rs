@@ -1194,17 +1194,15 @@ fn unix_now() -> u64 {
         .as_secs()
 }
 
-fn org_with_audit_entries(server: &Server, home: &Home, entries: usize) -> String {
-    use obsidian_keys::{
-        DirectoryEntry, IdentityKeys, OrgCreation, OrgId, OrgPolicy, OrgRoster, PolicyRules,
-    };
-    use obsidian_sync::org;
-    use obsidian_sync::session::{HttpRequest, stamp};
-
-    const RULES: PolicyRules = PolicyRules {
-        mfa_required: true,
-        external_sharing: false,
-    };
+fn linked_client(
+    server: &Server,
+    home: &Home,
+) -> (
+    obsidian_account::AccountId,
+    obsidian_vault::VaultStore,
+    obsidian_sync::Client,
+    obsidian_cli::net::http::Http,
+) {
     let account = obsidian_vault::VaultStore::account_id(&home.data().join("vault.sqlite"))
         .unwrap()
         .unwrap();
@@ -1225,11 +1223,27 @@ fn org_with_audit_entries(server: &Server, home: &Home, entries: usize) -> Strin
     .unwrap();
     let client = obsidian_sync::Client::open(&store).unwrap();
     let http = obsidian_cli::net::http::Http::new(&server.url).unwrap();
-    let send = |request: obsidian_sync::ClientRequest| {
-        http.exchange(HttpRequest::from_client(&request))
-            .unwrap()
-            .status
+    (account, store, client, http)
+}
+
+fn send(http: &obsidian_cli::net::http::Http, request: obsidian_sync::ClientRequest) -> u16 {
+    http.exchange(obsidian_sync::session::HttpRequest::from_client(&request))
+        .unwrap()
+        .status
+}
+
+fn org_with_audit_entries(server: &Server, home: &Home, entries: usize) -> String {
+    use obsidian_keys::{
+        DirectoryEntry, IdentityKeys, OrgCreation, OrgId, OrgPolicy, OrgRoster, PolicyRules,
     };
+    use obsidian_sync::org;
+    use obsidian_sync::session::stamp;
+
+    const RULES: PolicyRules = PolicyRules {
+        mfa_required: true,
+        external_sharing: false,
+    };
+    let (account, store, client, http) = linked_client(server, home);
     let keys = IdentityKeys::generate().unwrap();
     let entry = DirectoryEntry::first(account, &keys);
     let signer = (&keys, &entry);
@@ -1241,11 +1255,11 @@ fn org_with_audit_entries(server: &Server, home: &Home, entries: usize) -> Strin
     )
     .unwrap();
     let created = org::create_request(&client, &store, &creation, stamp().unwrap()).unwrap();
-    assert_eq!(send(created), 201);
+    assert_eq!(send(&http, created), 201);
     for _ in 1..entries {
         policy = policy.advance(RULES, signer).unwrap();
         let updated = org::put_policy(&client, &store, &policy, stamp().unwrap()).unwrap();
-        assert_eq!(send(updated), 200);
+        assert_eq!(send(&http, updated), 200);
     }
     data_encoding::HEXLOWER.encode(&id.0)
 }
@@ -1346,6 +1360,101 @@ fn a_failed_later_page_keeps_the_earlier_pages(
         "{error}"
     );
     assert!(!error.contains("\"seq\""), "{error}");
+}
+
+fn account_deletion(server: &Server) {
+    use obsidian_sync::org::{
+        AccountId, OrgGroupCreateRequest, OrgGroupId, OrgId, add_group_member_request,
+        create_group_request, remove_group_member_request,
+    };
+    use obsidian_sync::session::stamp;
+
+    let (a, b, _, _) = linked_pair(server);
+    let delete = |home: &Home, extra: &[&str], typed: &str| {
+        let mut args = vec!["--json", "--password-stdin", "account", "delete"];
+        args.extend_from_slice(extra);
+        let output = home.run(&args, &format!("{PASSWORD}\n{typed}"));
+        for stream in [&output.stdout, &output.stderr] {
+            assert!(!String::from_utf8_lossy(stream).contains(PASSWORD));
+        }
+        output
+    };
+    let status = |home: &Home| -> serde_json::Value {
+        let output = delete(home, &["--status"], "");
+        assert!(output.status.success(), "{output:?}");
+        serde_json::from_slice(&output.stdout).unwrap()
+    };
+    let refusal = |home: &Home, typed: &str| {
+        let output = delete(home, &[], typed);
+        assert!(!output.status.success(), "{output:?}");
+        let refused: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        refused["error"].as_str().unwrap().to_owned()
+    };
+    let idle = status(&a);
+    assert!(idle["due_at"].is_null(), "{idle}");
+    assert_eq!(idle["blocking_orgs"], serde_json::json!([]));
+
+    let org = org_with_audit_entries(server, &a, 1);
+    let org_id = OrgId(
+        data_encoding::HEXLOWER
+            .decode(org.as_bytes())
+            .unwrap()
+            .try_into()
+            .unwrap(),
+    );
+    let group = OrgGroupId::generate().unwrap();
+    let member = AccountId([7; 16]);
+    let membership = |add: bool| {
+        let (_, store, client, http) = linked_client(server, &a);
+        let request = match add {
+            true => add_group_member_request,
+            false => remove_group_member_request,
+        };
+        let request = request(&client, &store, org_id, group, member, stamp().unwrap()).unwrap();
+        assert_eq!(send(&http, request), 204);
+    };
+    {
+        let (_, store, client, http) = linked_client(server, &a);
+        let team = OrgGroupCreateRequest::new(group, "Team").unwrap();
+        let created =
+            create_group_request(&client, &store, org_id, &team, stamp().unwrap()).unwrap();
+        assert_eq!(send(&http, created), 201);
+    }
+    membership(true);
+    let why = refusal(&a, "delete my account\n");
+    assert!(why.contains("only owner") && why.contains(&org), "{why}");
+    assert_eq!(status(&b)["blocking_orgs"], serde_json::json!([org]));
+    membership(false);
+
+    for typed in ["delete\n", ""] {
+        let why = refusal(&a, typed);
+        assert!(why.contains("nothing was deleted"), "{why}");
+    }
+    assert!(status(&a)["due_at"].is_null());
+
+    let week = 7 * 86_400;
+    let before = unix_now();
+    let output = delete(&a, &[], "delete my account\n");
+    assert!(output.status.success(), "{output:?}");
+    let scheduled: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let due = scheduled["due_at"].as_u64().unwrap();
+    assert!(
+        (before + week..=unix_now() + week).contains(&due),
+        "{scheduled}"
+    );
+    assert_eq!(status(&b)["due_at"], due);
+    let why = refusal(&a, "delete my account\n");
+    assert!(why.contains("already set to be deleted"), "{why}");
+
+    let output = delete(&b, &["--cancel"], "");
+    assert!(output.status.success(), "{output:?}");
+    assert!(status(&a)["due_at"].is_null());
+    a.ok(&["--password-stdin", "sync"], &format!("{PASSWORD}\n"));
+}
+
+#[test]
+fn account_deletion_is_requested_shown_and_stopped_on_sqlite() {
+    account_deletion(&Server::start(None));
 }
 
 #[test]
