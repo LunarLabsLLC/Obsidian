@@ -328,6 +328,7 @@ struct InputBox<Content: View>: View {
 struct SecretField: View {
     let label: String
     @Binding var text: String
+    var prompt: String?
     var invalid = false
     var focus: FocusState<Bool>.Binding?
     var submit: (() -> Void)?
@@ -336,13 +337,17 @@ struct SecretField: View {
     @Environment(\.palette) private var palette
     @Environment(\.scenePhase) private var scenePhase
 
+    private var placeholder: Text? {
+        prompt.map { Text($0).foregroundStyle(palette.textSecondary) }
+    }
+
     var body: some View {
         InputBox(invalid: invalid, focused: focus?.wrappedValue ?? ownFocus) {
             Group {
                 if revealed {
-                    TextField("", text: $text)
+                    TextField("", text: $text, prompt: placeholder)
                 } else {
-                    SecureField("", text: $text)
+                    SecureField("", text: $text, prompt: placeholder)
                 }
             }
             .textStyle(.secret)

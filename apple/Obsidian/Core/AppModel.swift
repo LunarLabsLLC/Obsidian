@@ -69,7 +69,7 @@ final class AppModel: ObservableObject {
     private(set) var recoveryKey: SymmetricKey?
     private var holder = -1
     private var biometricsOff: String?
-    private var authenticating = false
+    @Published private(set) var authenticating = false
     private var offered = false
     private var locking: AnyCancellable?
     private var biometricChangeError: String?

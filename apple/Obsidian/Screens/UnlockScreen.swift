@@ -1,3 +1,4 @@
+import ObsidianVault
 import SwiftUI
 
 struct UnlockScreen: View {
@@ -8,6 +9,7 @@ struct UnlockScreen: View {
     @State private var recoveryKey = ""
     @State private var keyFocused = false
     @FocusState private var passwordFocused: Bool
+    @State private var usePassword = false
 
     private var inlineError: String? {
         model.fieldFailure ?? (model.enteringKey ? nil : model.failure)
@@ -17,24 +19,34 @@ struct UnlockScreen: View {
         RecoveryKeyText.symbols(recoveryKey).count == RecoveryKeyText.length && !model.busy
     }
 
+    private var deviceFirst: Bool {
+        model.biometricUnlockReady && !usePassword && inlineError == nil
+    }
+
     var body: some View {
-        FlowScroll(error: inlineError) {
-            VStack(spacing: Space.x20) {
-                Padlock(size: 48)
-                if model.enteringKey {
-                    keyForm
-                } else {
-                    passwordForm
+        Group {
+            if model.enteringKey {
+                keyScreen
+            } else {
+                Stage(
+                    tagline: "This device only",
+                    padlock: (phone: 120, wide: 112),
+                    wordmark: (phone: 184, wide: 184),
+                    column: Size.flowColumnWide,
+                    title: "Unlock Obsidian",
+                    error: inlineError
+                ) { wide in
+                    if deviceFirst {
+                        deviceActions(wide: wide)
+                    } else {
+                        passwordActions
+                    }
                 }
             }
-            .padding(.horizontal, Space.x24)
-            .padding(.top, Space.x48)
-            .padding(.bottom, Space.x32)
-            .frame(maxWidth: Size.flowColumnWide)
-            .frame(maxWidth: .infinity)
         }
         .onChange(of: inlineError) { _, error in
             guard error != nil else { return }
+            usePassword = true
             if typeSize.isAccessibilitySize {
                 keyFocused = false
                 passwordFocused = false
@@ -43,40 +55,28 @@ struct UnlockScreen: View {
                 passwordFocused = !model.enteringKey
             }
         }
-        .safeAreaInset(edge: .bottom) {
-            ActionBar {
-                if model.enteringKey {
-                    keyActions
-                } else {
-                    passwordActions
-                }
-            }
+        .onChange(of: model.authenticating) { _, authenticating in
+            if !authenticating, model.phase == .locked { usePassword = true }
         }
     }
 
-    @ViewBuilder
-    private var passwordForm: some View {
-        FlowHeading(title: "Unlock Obsidian", text: "This device only")
-
-        VStack(alignment: .leading, spacing: Space.x8) {
-            FieldLabel(text: "Master password")
-            SecretField(
-                label: "Master password",
-                text: $password,
-                invalid: model.fieldFailure != nil,
-                focus: $passwordFocused
-            ) {
-                unlock()
+    private var keyScreen: some View {
+        FlowScroll(error: inlineError) {
+            VStack(spacing: Space.x20) {
+                Padlock(size: 48)
+                keyForm
             }
-            if let inlineError {
-                FieldError(text: inlineError)
-                    .accessibilityIdentifier("unlock-error")
+            .padding(.horizontal, Space.x24)
+            .padding(.top, Space.x48)
+            .padding(.bottom, Space.x32)
+            .frame(maxWidth: Size.flowColumnWide)
+            .frame(maxWidth: .infinity)
+        }
+        .safeAreaInset(edge: .bottom) {
+            ActionBar {
+                keyActions
             }
         }
-
-        Text("This device unlocks without a connection.")
-            .textStyle(.bodySmall)
-            .foregroundStyle(palette.textSecondary)
     }
 
     @ViewBuilder
@@ -97,26 +97,82 @@ struct UnlockScreen: View {
         }
     }
 
-    @ViewBuilder
     private var passwordActions: some View {
-        Button {
-            unlock()
-        } label: {
-            BusyLabel(text: "Unlock", busyText: "Unlocking", busy: model.busy)
-        }
-        .buttonStyle(PrimaryButtonStyle(busy: model.busy))
-        .disabled(password.isEmpty || model.busy)
-        .accessibilityIdentifier("unlock")
-
-        if model.biometricUnlockReady, let biometry = model.biometry {
-            Button("Unlock with \(biometry.name)") {
-                Task { await model.unlockWithBiometrics() }
+        VStack(spacing: Space.x16) {
+            VStack(alignment: .leading, spacing: Space.x8) {
+                if typeSize.isAccessibilitySize {
+                    FieldLabel(text: "Master password")
+                }
+                SecretField(
+                    label: "Master password",
+                    text: $password,
+                    prompt: "Master password",
+                    invalid: model.fieldFailure != nil,
+                    focus: $passwordFocused
+                ) {
+                    unlock()
+                }
+                if let inlineError {
+                    FieldError(text: inlineError)
+                        .accessibilityIdentifier("unlock-error")
+                }
             }
-            .buttonStyle(TextButtonStyle())
-            .disabled(model.busy)
-            .accessibilityIdentifier("unlock-biometry")
-        }
 
+            Button {
+                unlock()
+            } label: {
+                BusyLabel(text: "Unlock", busyText: "Unlocking", busy: model.busy)
+            }
+            .buttonStyle(PrimaryButtonStyle(busy: model.busy))
+            .disabled(model.busy)
+            .accessibilityIdentifier("unlock")
+
+            if model.biometricUnlockReady, let biometry = model.biometry {
+                Button("Unlock with \(biometry.name)") {
+                    Task { await model.unlockWithBiometrics() }
+                }
+                .buttonStyle(TextButtonStyle())
+                .disabled(model.busy)
+                .accessibilityIdentifier("unlock-biometry")
+            }
+
+            recoveryAction
+        }
+    }
+
+    @ViewBuilder
+    private func deviceActions(wide: Bool) -> some View {
+        VStack(spacing: Space.x16) {
+            if !wide { deviceChoices }
+            if let biometry = model.biometry {
+                Button {
+                    Task { await model.unlockWithBiometrics() }
+                } label: {
+                    BusyLabel(text: "Unlock with \(biometry.name)", busyText: "Unlocking", busy: model.busy)
+                }
+                .buttonStyle(PrimaryButtonStyle(icon: biometry.symbol, busy: model.busy))
+                .disabled(model.busy)
+                .accessibilityIdentifier("unlock-biometry")
+            }
+            if wide { deviceChoices }
+        }
+    }
+
+    @ViewBuilder
+    private var deviceChoices: some View {
+        Button("Use master password") {
+            usePassword = true
+            Task { passwordFocused = true }
+        }
+        .buttonStyle(TextButtonStyle())
+        .disabled(model.busy)
+        .accessibilityIdentifier("use-password")
+
+        recoveryAction
+    }
+
+    @ViewBuilder
+    private var recoveryAction: some View {
         if model.recoveryUnlockReady {
             Button("Use Recovery Key") {
                 model.useRecoveryKey(true)
@@ -143,6 +199,7 @@ struct UnlockScreen: View {
 
         Button("Use master password") {
             model.useRecoveryKey(false)
+            usePassword = true
             passwordFocused = true
         }
         .buttonStyle(TextButtonStyle())
@@ -153,7 +210,10 @@ struct UnlockScreen: View {
 
     private func unlock() {
         let password = password
-        guard !password.isEmpty else { return }
+        guard !password.isEmpty else {
+            passwordFocused = true
+            return
+        }
         Task { await model.unlock(password: password) }
     }
 
@@ -161,5 +221,15 @@ struct UnlockScreen: View {
         guard keyReady else { return }
         let key = RecoveryKeyText.symbols(recoveryKey)
         Task { await model.unlock(recoveryKey: key) }
+    }
+}
+
+private extension Biometry {
+    var symbol: String {
+        switch self {
+        case .faceID: return "faceid"
+        case .touchID: return "touchid"
+        case .opticID: return "opticid"
+        }
     }
 }

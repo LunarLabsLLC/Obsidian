@@ -152,6 +152,11 @@ enum Size {
     static let key: CGFloat = 52
     static let field: CGFloat = 52
     static let cap: CGFloat = 60
+    #if os(macOS)
+    static let stageTop: CGFloat = 16
+    #else
+    static let stageTop: CGFloat = 100
+    #endif
     static let focusRing: CGFloat = 3
     static let focusOutset: CGFloat = 5
     static let meterBar: CGFloat = 6
