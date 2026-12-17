@@ -108,9 +108,10 @@ jobs:
       OBSIDIAN_CI_IMAGE: RUST_IMAGE
       OBSIDIAN_CI_SCRIPT: .shipyard/jobs/rust.sh
       OBSIDIAN_RUST_PART: test
+      OBSIDIAN_RUST_SHARD: 1/3
       CONTAINER_CACHES: "registry:/usr/local/cargo/registry target:/w/target"
       CONTAINER_DOCKER: "1"
-      CONTAINER_ENV: "OBSIDIAN_RUST_PART"
+      CONTAINER_ENV: "OBSIDIAN_RUST_PART OBSIDIAN_RUST_SHARD"
       CONTAINER_POSTGRES: "1"
       CONTAINER_TIMEOUT: "60m"
       CONTAINER_WEIGHT: "256"
@@ -118,7 +119,57 @@ jobs:
       - uses: shipyard/checkout@v1
         with:
           fetch-depth: 0
-      - name: rust workspace tests with postgres and s3 servers
+      - name: rust workspace tests, shard 1 of 3, with postgres and s3 servers
+        run: *trusted-ci
+
+  rust-2:
+    timeout_minutes: 65
+    runner:
+      os: linux
+      labels:
+        - linux
+    env:
+      OBSIDIAN_CI_AREA: rust
+      OBSIDIAN_CI_IMAGE: RUST_IMAGE
+      OBSIDIAN_CI_SCRIPT: .shipyard/jobs/rust.sh
+      OBSIDIAN_RUST_PART: test
+      OBSIDIAN_RUST_SHARD: 2/3
+      CONTAINER_CACHES: "registry:/usr/local/cargo/registry target:/w/target"
+      CONTAINER_DOCKER: "1"
+      CONTAINER_ENV: "OBSIDIAN_RUST_PART OBSIDIAN_RUST_SHARD"
+      CONTAINER_POSTGRES: "1"
+      CONTAINER_TIMEOUT: "60m"
+      CONTAINER_WEIGHT: "256"
+    steps:
+      - uses: shipyard/checkout@v1
+        with:
+          fetch-depth: 0
+      - name: rust workspace tests, shard 2 of 3, with postgres and s3 servers
+        run: *trusted-ci
+
+  rust-3:
+    timeout_minutes: 65
+    runner:
+      os: linux
+      labels:
+        - linux
+    env:
+      OBSIDIAN_CI_AREA: rust
+      OBSIDIAN_CI_IMAGE: RUST_IMAGE
+      OBSIDIAN_CI_SCRIPT: .shipyard/jobs/rust.sh
+      OBSIDIAN_RUST_PART: test
+      OBSIDIAN_RUST_SHARD: 3/3
+      CONTAINER_CACHES: "registry:/usr/local/cargo/registry target:/w/target"
+      CONTAINER_DOCKER: "1"
+      CONTAINER_ENV: "OBSIDIAN_RUST_PART OBSIDIAN_RUST_SHARD"
+      CONTAINER_POSTGRES: "1"
+      CONTAINER_TIMEOUT: "60m"
+      CONTAINER_WEIGHT: "256"
+    steps:
+      - uses: shipyard/checkout@v1
+        with:
+          fetch-depth: 0
+      - name: rust workspace tests, shard 3 of 3, with postgres and s3 servers
         run: *trusted-ci
 
   rust-release:
@@ -390,6 +441,8 @@ jobs:
       - secrets
       - rust-lint
       - rust
+      - rust-2
+      - rust-3
       - rust-release
       - wasm
       - extension

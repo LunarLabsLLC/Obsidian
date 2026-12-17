@@ -275,39 +275,76 @@ class PipelineContractTests(unittest.TestCase):
                 name,
             )
         rust_script = (ROOT / ".shipyard" / "jobs" / "rust.sh").read_text()
+        rust_jobs = sorted(name for name, body in bodies.items() if "OBSIDIAN_RUST_PART:" in body)
+        test_jobs = sorted(name for name in rust_jobs if "OBSIDIAN_RUST_PART: test\n" in bodies[name])
         parts = {}
-        for name in ("rust-lint", "rust", "rust-release"):
+        for name in rust_jobs:
             body = bodies[name]
             self.assertIn("OBSIDIAN_CI_AREA: rust\n", body)
             self.assertIn("OBSIDIAN_CI_SCRIPT: .shipyard/jobs/rust.sh\n", body)
-            self.assertIn('CONTAINER_ENV: "OBSIDIAN_RUST_PART"\n', body)
             self.assertIn(f"      - {name}\n", bodies["ci-ok"])
             parts[name] = re.search(r"OBSIDIAN_RUST_PART: (\w+)\n", body).group(1)
             self.assertIn(f"if want {parts[name]}; then", rust_script)
-        self.assertEqual(parts, {"rust-lint": "lint", "rust": "test", "rust-release": "release"})
+            if name in test_jobs:
+                self.assertIn('CONTAINER_ENV: "OBSIDIAN_RUST_PART OBSIDIAN_RUST_SHARD"\n', body)
+                self.assertIn('CONTAINER_DOCKER: "1"', body)
+                self.assertIn('CONTAINER_POSTGRES: "1"', body)
+            else:
+                self.assertIn('CONTAINER_ENV: "OBSIDIAN_RUST_PART"\n', body)
+                self.assertNotIn("OBSIDIAN_RUST_SHARD", body)
+                self.assertNotIn("CONTAINER_DOCKER", body)
+                self.assertNotIn("CONTAINER_POSTGRES", body)
+        self.assertEqual(parts["rust-lint"], "lint")
+        self.assertEqual(parts["rust-release"], "release")
+        self.assertEqual(parts["rust"], "test")
         defined = set(re.findall(r"^if want (\w+); then$", rust_script, re.MULTILINE))
         guard = re.search(r'^case "\$part" in\n  ([a-z |]+)\) ;;\n  \*\) .*exit 2 ;;$', rust_script, re.MULTILINE)
         self.assertIsNotNone(guard)
         self.assertEqual(set(guard.group(1).split(" | ")), defined | {"all"})
-        run_parts = set(re.findall(r"OBSIDIAN_RUST_PART: (\w+)\n", text))
-        self.assertEqual(run_parts, defined)
-        self.assertEqual(sorted(parts.values()), sorted(run_parts))
-        with tempfile.TemporaryDirectory() as tmp:
-            typo = subprocess.run(
-                ["bash", str(ROOT / ".shipyard" / "jobs" / "rust.sh")],
-                cwd=tmp,
-                env=clean_env(OBSIDIAN_RUST_PART="lnt"),
-                capture_output=True,
-                text=True,
-            )
-        self.assertEqual(typo.returncode, 2, typo.stdout + typo.stderr)
-        self.assertIn("unknown OBSIDIAN_RUST_PART: lnt", typo.stderr)
-        self.assertIn('CONTAINER_DOCKER: "1"', bodies["rust"])
-        self.assertIn('CONTAINER_POSTGRES: "1"', bodies["rust"])
+        self.assertEqual(set(parts.values()), defined)
+        shards = {}
+        for name in test_jobs:
+            found = re.findall(r"OBSIDIAN_RUST_SHARD: (\d+)/(\d+)\n", bodies[name])
+            self.assertEqual(len(found), 1, name)
+            shards[name] = tuple(int(value) for value in found[0])
+        self.assertEqual(shards["rust"][0], 1)
+        counts = {count for _, count in shards.values()}
+        self.assertEqual(len(counts), 1, shards)
+        count = counts.pop()
+        self.assertEqual(sorted(index for index, _ in shards.values()), list(range(1, count + 1)))
+        shard_guard = re.search(r'^case "\$shard" in\n  ([0-9/ |]+)\) ;;\n  \*\) .*exit 2 ;;$', rust_script, re.MULTILINE)
+        self.assertIsNotNone(shard_guard)
+        self.assertEqual(
+            set(shard_guard.group(1).split(" | ")),
+            {"1/1"} | {f"{index}/{count}" for index in range(1, count + 1)},
+        )
+        self.assertIn('shard="${OBSIDIAN_RUST_SHARD:-1/1}"\n', rust_script)
+        self.assertIn('cargo nextest run --workspace --locked --no-fail-fast --partition "slice:$shard"\n', rust_script)
+        self.assertEqual(rust_script.count("--doc"), 1)
+        self.assertIn(
+            '  if [ "${shard%/*}" = 1 ]; then\n    .shipyard/bin/unprivileged.sh cargo test --workspace --locked --doc\n  fi\n',
+            rust_script,
+        )
+        rejected = {
+            "lnt": ("1/1", "unknown OBSIDIAN_RUST_PART: lnt"),
+            "test": (f"{count + 1}/{count}", f"unknown OBSIDIAN_RUST_SHARD: {count + 1}/{count}"),
+            "lint": (f"2/{count}", f"OBSIDIAN_RUST_SHARD 2/{count} needs OBSIDIAN_RUST_PART test, not lint"),
+            "all": (f"1/{count}", f"OBSIDIAN_RUST_SHARD 1/{count} needs OBSIDIAN_RUST_PART test, not all"),
+        }
+        for part, (shard, message) in rejected.items():
+            with tempfile.TemporaryDirectory() as tmp:
+                result = subprocess.run(
+                    ["bash", str(ROOT / ".shipyard" / "jobs" / "rust.sh")],
+                    cwd=tmp,
+                    env=clean_env(OBSIDIAN_RUST_PART=part, OBSIDIAN_RUST_SHARD=shard),
+                    capture_output=True,
+                    text=True,
+                )
+            self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+            self.assertIn(message, result.stderr)
         self.assertNotIn(".shipyard/bin/container.sh", text)
         self.assertNotIn("docker: true", text)
-        self.assertEqual(text.count('CONTAINER_DOCKER: "1"'), 2)
-
+        self.assertEqual(text.count('CONTAINER_DOCKER: "1"'), 1 + len(test_jobs))
 
 if __name__ == "__main__":
     unittest.main()
