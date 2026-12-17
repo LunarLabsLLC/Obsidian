@@ -40,6 +40,7 @@ pub async fn enrol(
     .map_err(|_| ApiError::Unauthorized)?;
     let device = random_bytes()?;
     let mut ledger = state.writable_ledger().await?;
+    crate::auth::sealed::require_open_claim(&mut ledger.tx, &enrolment).await?;
     devices::insert(
         &mut *ledger.tx,
         device,

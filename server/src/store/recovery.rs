@@ -95,6 +95,18 @@ pub async fn release<'e>(
     .map(drop)
 }
 
+pub async fn claim_open<'e>(
+    db: impl Executor<'e, Database = Any>,
+    id: [u8; 16],
+) -> Result<bool, sqlx::Error> {
+    let state: Option<String> =
+        sqlx::query_scalar("SELECT state FROM recovery_claims WHERE id = $1")
+            .bind(id.to_vec())
+            .fetch_optional(db)
+            .await?;
+    Ok(state.is_some_and(|state| state != "cancelled"))
+}
+
 pub async fn owner_of<'e>(
     db: impl Executor<'e, Database = Any>,
     account: SyncAccountId,

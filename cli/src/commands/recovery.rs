@@ -300,6 +300,13 @@ pub fn warning(claims: &[RecoveryClaim]) -> String {
         .collect()
 }
 
+fn cancel_confirmed(response: &HttpResponse) -> bool {
+    response.status == 204
+        || response.status == 404
+            && SyncErrorBody::from_cbor(&response.body)
+                .is_ok_and(|body| body.error == SyncErrorCode::NotFound)
+}
+
 pub fn claims(store: &VaultStore, cancel: bool) -> Result<Reply, CliError> {
     let (client, http) = linked(store)?;
     let claims = held(&client, store, &http)?;
@@ -320,7 +327,7 @@ pub fn claims(store: &VaultStore, cancel: bool) -> Result<Reply, CliError> {
         let request = cancel_request(&client, store, claim.claim, stamp()?)?;
         let confirmed = http
             .exchange(HttpRequest::from_client(&request))
-            .is_ok_and(|response| matches!(response.status, 204 | 404));
+            .is_ok_and(|response| cancel_confirmed(&response));
         if !confirmed {
             return Err(CliError::Server(format!(
                 "{} did not confirm the cancel. The recovery may still be running. Try again.",
@@ -340,4 +347,37 @@ pub fn claims(store: &VaultStore, cancel: bool) -> Result<Reply, CliError> {
         ),
         json!({"cancelled": listed}),
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn reply(status: u16, error: Option<SyncErrorCode>) -> HttpResponse {
+        HttpResponse {
+            status,
+            body: error.map_or_else(Vec::new, |error| {
+                SyncErrorBody {
+                    error,
+                    head: None,
+                    retry_after: None,
+                }
+                .to_cbor()
+                .unwrap()
+            }),
+        }
+    }
+
+    #[test]
+    fn only_the_servers_own_not_found_confirms_a_cancel() {
+        assert!(cancel_confirmed(&reply(204, None)));
+        assert!(cancel_confirmed(&reply(404, Some(SyncErrorCode::NotFound))));
+        assert!(!cancel_confirmed(&reply(404, None)));
+        assert!(!cancel_confirmed(&HttpResponse {
+            status: 404,
+            body: b"<html>Not Found</html>".to_vec(),
+        }));
+        assert!(!cancel_confirmed(&reply(404, Some(SyncErrorCode::Proof))));
+        assert!(!cancel_confirmed(&reply(200, None)));
+    }
 }

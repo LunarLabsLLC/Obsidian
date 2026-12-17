@@ -6,7 +6,7 @@ use axum::response::Response;
 use obsidian_account::AccountId;
 use obsidian_crypto::sha256;
 use obsidian_keys::{EmergencyGrant, EmergencyGrantId, MIN_WAITING_PERIOD_SECS};
-use obsidian_sync::emergency::EmergencyRequests;
+use obsidian_sync::emergency::{EmergencyRequests, MAX_EMERGENCY_REQUESTS};
 use obsidian_sync::{MAX_REGISTRY_BATCH_ENTRIES, RegistryResponse};
 use sqlx::{Any, Executor};
 
@@ -24,7 +24,7 @@ use crate::store::accounts;
 use crate::store::emergency as db;
 use crate::store::sync::{account_of_owner, registry_entries, vault_ids};
 
-pub const MAX_ACTIVE_EMERGENCY_GRANTS: u64 = 16;
+pub const MAX_ACTIVE_EMERGENCY_GRANTS: u64 = MAX_EMERGENCY_REQUESTS as u64;
 
 fn clock_secs() -> u64 {
     hold_clock_ms() / 1000

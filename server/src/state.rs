@@ -67,6 +67,7 @@ pub struct PendingLogin {
 pub struct PendingEnrolment {
     pub session: SessionKey,
     pub account: AccountId,
+    pub claim: Option<[u8; 16]>,
 }
 
 pub type ReplayKey = ([u8; 16], [u8; DEVICE_ID_LEN], [u8; JTI_LEN]);

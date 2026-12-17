@@ -325,6 +325,7 @@ pub async fn release(
         &PendingEnrolment {
             session: SessionKey::from_bytes(*session),
             account: owner,
+            claim: Some(id),
         },
     )
     .await?;
