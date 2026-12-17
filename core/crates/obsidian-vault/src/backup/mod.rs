@@ -430,6 +430,9 @@ impl VaultStore {
                 Some(self.backup_auth().ok_or(VaultError::Tampered)?),
             ),
         };
+        if recovery.is_some() && self.recovery_key_waits()? {
+            return Err(VaultError::RecoveryKeyPending);
+        }
         let password = match protection {
             BackupProtection::RecoveryKey => None,
             BackupProtection::Password(password)

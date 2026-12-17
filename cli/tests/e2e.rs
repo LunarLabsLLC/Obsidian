@@ -3313,19 +3313,38 @@ fn linked_device_lifecycle(server: &Server) {
     assert_eq!(entry["joined"], "pairing");
     assert!(entry["revoked"].is_null());
 
-    let (revoked, replacement) = revoked_off_a_terminal(
-        &a,
-        &a.on_a_terminal(
-            &[
-                "--json",
-                "--password-stdin",
-                "device",
-                "revoke",
-                &paired[..8],
-            ],
-            &format!("{PASSWORD}\n"),
-        ),
+    let revoking = a.on_a_terminal(
+        &[
+            "--json",
+            "--password-stdin",
+            "device",
+            "revoke",
+            &paired[..8],
+        ],
+        &format!("{PASSWORD}\n"),
     );
+    let waiting = a.run_in(
+        &a.root,
+        &[
+            "--password-stdin",
+            "backup",
+            "create",
+            "--out",
+            "pending.backup",
+        ],
+        &format!("{PASSWORD}\n"),
+        &[],
+    );
+    assert!(!waiting.status.success());
+    let waiting = String::from_utf8_lossy(&waiting.stderr).into_owned();
+    assert!(
+        waiting.contains("save the new recovery kit first"),
+        "{waiting}"
+    );
+    assert!(!a.root.join("pending.backup").exists());
+    let (revoked, replacement) = revoked_off_a_terminal(&a, &revoking);
+    assert!(!waiting.contains(&replacement));
+    write_backup(&a);
     assert_eq!(revoked["revoked"], paired.as_str());
     assert_eq!(revoked["copies_erased"], false);
     assert!(

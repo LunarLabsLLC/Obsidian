@@ -1529,8 +1529,11 @@ impl VaultStore {
     }
 
     fn revocation_key_waits(&self) -> Result<bool, VaultError> {
-        Ok(self.registry.epoch() > 0
-            && db::slot(&self.connection, RECOVERY_PENDING_SLOT)?.is_some())
+        Ok(self.registry.epoch() > 0 && self.recovery_key_waits()?)
+    }
+
+    pub(crate) fn recovery_key_waits(&self) -> Result<bool, VaultError> {
+        Ok(db::slot(&self.connection, RECOVERY_PENDING_SLOT)?.is_some())
     }
 
     fn confirm_pending_recovery_key(&mut self) -> Result<(), VaultError> {
@@ -5356,7 +5359,7 @@ mod tests {
     }
 
     #[test]
-    fn a_pending_recovery_key_installs_backup_auth_and_authenticates_backups_before_confirmation() {
+    fn a_pending_recovery_key_installs_backup_auth_and_refuses_backups_until_confirmed() {
         let fixture = fixture();
         let mut store = VaultStore::create(&fixture.path, password()).unwrap();
         let recovery_key = RecoveryKey::generate().unwrap();
@@ -5376,13 +5379,15 @@ mod tests {
             )
             .unwrap();
         assert_eq!(opened_slot, expected_auth);
-        let before_confirm = store
-            .create_backup(crate::BackupProtection::RecoveryKey, None)
-            .unwrap();
-        crate::BackupFile::from_bytes(&before_confirm)
-            .unwrap()
-            .open(crate::BackupUnlock::RecoveryKey(&recovery_key))
-            .unwrap();
+        for protection in [
+            crate::BackupProtection::RecoveryKey,
+            crate::BackupProtection::RecoveryKeyAndPassword(b"correct horse battery"),
+        ] {
+            assert_eq!(
+                store.create_backup(protection, None).err(),
+                Some(VaultError::RecoveryKeyPending)
+            );
+        }
         drop(store);
 
         let mut store = unlock_with_password(&fixture.path);
@@ -5393,12 +5398,10 @@ mod tests {
         let after_confirm = store
             .create_backup(crate::BackupProtection::RecoveryKey, None)
             .unwrap();
-        for backup in [&before_confirm, &after_confirm] {
-            crate::BackupFile::from_bytes(backup)
-                .unwrap()
-                .open(crate::BackupUnlock::RecoveryKey(&recovery_key))
-                .unwrap();
-        }
+        crate::BackupFile::from_bytes(&after_confirm)
+            .unwrap()
+            .open(crate::BackupUnlock::RecoveryKey(&recovery_key))
+            .unwrap();
         drop(store);
 
         let planted_path = fixture.directory.join("pending-planted.sqlite");

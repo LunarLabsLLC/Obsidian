@@ -76,6 +76,10 @@ impl From<VaultError> for CliError {
                 "confirm the recovery kit first: run `obsidian account recovery-kit --confirm`"
                     .to_owned(),
             ),
+            VaultError::RecoveryKeyPending => Self::Invalid(
+                "save the new recovery kit first: run `obsidian account recovery-kit` to see it, then `obsidian account recovery-kit --confirm`; no backup was written"
+                    .to_owned(),
+            ),
             other => Self::Vault(other),
         }
     }
