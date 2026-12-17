@@ -1227,9 +1227,13 @@ fn emergency_release_opens_granted_vaults_only_after_the_wait_and_stops_on_revok
     assert_eq!(titles, ["Bank login"]);
     assert!(!output.contains("Private diary"));
     let again = contact.with_password(&["emergency", "release", &grant]);
-    assert!(again.contains("Bank login") && again.contains("colludes"));
+    assert!(again.contains("Bank login") && again.contains("colluding"));
 
     owner.json_with_password(&["emergency", "revoke", &grant]);
     refused(&["emergency", "release", &grant], "denied or revoked");
+    refused(&["emergency", "release", &grant], "stays accepted");
+    let forgot = contact.json_with_password(&["emergency", "forget", &grant]);
+    assert_eq!(forgot["state"], "forgotten");
     refused(&["emergency", "release", &grant], "accept this grant first");
+    refused(&["emergency", "forget", &grant], "not found");
 }

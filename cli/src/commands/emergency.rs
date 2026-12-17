@@ -57,7 +57,24 @@ pub fn execute(command: &EmergencyCommand, store: &mut VaultStore) -> Result<Rep
             owner_fingerprint,
         } => accept(store, grant, owner_identity, owner_fingerprint),
         EmergencyCommand::Release { grant } => release(store, grant),
+        EmergencyCommand::Forget { grant } => forget(store, grant),
     }
+}
+
+fn forget(store: &mut VaultStore, raw: &str) -> Result<Reply, CliError> {
+    let grant = parse_grant_id(raw)?;
+    let grant_hex = hex(grant.0);
+    if !store.forget_emergency_grant(grant)? {
+        return Err(CliError::NotFound(format!(
+            "accepted emergency grant {grant_hex}"
+        )));
+    }
+    Ok(Reply::new(
+        format!(
+            "Forgot emergency grant {grant_hex} on this device, with any older keys kept to open it. Using it again needs a new accept with the owner's verified fingerprint.\n"
+        ),
+        json!({"grant_id": grant_hex, "state": "forgotten"}),
+    ))
 }
 
 fn accept(
@@ -118,12 +135,13 @@ fn release(store: &mut VaultStore, raw: &str) -> Result<Reply, CliError> {
     let (client, http) = linked(store)?;
     let request = release_grant(&client, store, grant, stamp()?)?;
     let response = http.exchange(HttpRequest::from_client(&request))?;
-    if response.status == 403 {
-        store.forget_emergency_grant(grant)?;
-        return Err(CliError::Invalid(
-            "this emergency grant was denied or revoked; it is no longer accepted on this device"
-                .to_owned(),
-        ));
+    if response.status == 403
+        && !SyncErrorBody::from_cbor(&response.body)
+            .is_ok_and(|body| body.error.as_str() == "unsupported")
+    {
+        return Err(CliError::Invalid(format!(
+            "the server says this emergency grant was denied or revoked; it stays accepted on this device, and `obsidian emergency forget {raw}` removes it"
+        )));
     }
     let bytes = outcome(NOT_RELEASED, grant, response)?;
     let mut release = store
@@ -199,7 +217,7 @@ fn released(grant: EmergencyGrantId, owner: AccountId, vaults: &[ReleasedVault])
     let grant_hex = hex(grant.0);
     let owner_hex = hex(owner.0);
     let mut text = format!(
-        "Released emergency grant {grant_hex} from {owner_hex}, read only.\nA server that colludes with you could have skipped the waiting period. The owner can revoke later reads but cannot erase what was shown.\n"
+        "Released emergency grant {grant_hex} from {owner_hex}, read only.\nA compromised or colluding server could have released this before the waiting period ended. The owner can revoke later reads but cannot erase what was shown.\n"
     );
     let mut listed = Vec::with_capacity(vaults.len());
     for opened in vaults {

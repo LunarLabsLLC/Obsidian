@@ -860,6 +860,13 @@ pub enum EmergencyCommand {
         #[arg(help = "Emergency grant ID in lowercase hex")]
         grant: String,
     },
+    #[command(
+        about = "Forget an accepted emergency grant on this device, with the older keys kept to open it"
+    )]
+    Forget {
+        #[arg(help = "Emergency grant ID in lowercase hex")]
+        grant: String,
+    },
 }
 
 impl Command {
