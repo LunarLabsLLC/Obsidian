@@ -4,7 +4,9 @@ use obsidian_crypto::{
 };
 use obsidian_crypto::{RecoveryId, RecoveryKey};
 use obsidian_server::state::RECOVERY_CLAIMS_PER_SOURCE_PER_MINUTE;
-use obsidian_sync::recovery::{RecoveryClaims, RecoveryStartRequest, cancel_request};
+use obsidian_sync::recovery::{
+    RecoveryClaims, RecoveryRelease, RecoveryStartRequest, cancel_request,
+};
 use obsidian_sync::{
     IdentityRotation, RecoveryProof, RegistryAppendRequest, VaultCreate, VaultPin, VaultRemoval,
 };
@@ -964,6 +966,11 @@ fn a_restart_backfills_the_cached_recovery_key() {
 }
 
 fn device_with_recovery_key<'h>(h: &'h Harness) -> (Session<Wire<'h>>, Device, RecoveryKey) {
+    let (session, _, device, recovery) = owner_with_recovery_key(h);
+    (session, device, recovery)
+}
+
+fn owner_with_recovery_key<'h>(h: &'h Harness) -> (Session<Wire<'h>>, Owner, Device, RecoveryKey) {
     let mut session = h.session();
     let owner = h.owner();
     let recovery = RecoveryKey::generate().unwrap();
@@ -975,7 +982,7 @@ fn device_with_recovery_key<'h>(h: &'h Harness) -> (Session<Wire<'h>>, Device, R
         stored_recovery(h, device.client.state().account().0).is_some(),
         "the account was created without a cached recovery key"
     );
-    (session, device, recovery)
+    (session, owner, device, recovery)
 }
 
 fn stored_recovery(h: &Harness, account: [u8; 16]) -> Option<([u8; 32], [u8; 32])> {
@@ -993,8 +1000,18 @@ fn claim(
     key: &SigningKey,
     recovery_id: RecoveryId,
 ) -> HttpResponse {
+    recovery_post(session, account, key, recovery_id, "/v1/recovery/claims")
+}
+
+fn recovery_post(
+    session: &mut Session<Wire<'_>>,
+    account: [u8; 16],
+    key: &SigningKey,
+    recovery_id: RecoveryId,
+    path: &str,
+) -> HttpResponse {
     let body = RecoveryStartRequest { account }.to_cbor();
-    let url = format!("{PUBLIC_URL}/v1/recovery/claims");
+    let url = format!("{PUBLIC_URL}{path}");
     let stamp = stamp();
     let proof = RecoveryProof::sign(
         key,
@@ -1154,6 +1171,169 @@ fn only_the_owner_lists_or_cancels_a_recovery_claim_and_a_repeated_cancel_is_not
         assert_eq!(cancel(&mut session, &device), 204);
         assert_eq!(cancel(&mut session, &device), 404);
         assert!(list(&mut session, &device).is_empty());
+    };
+    check(&Harness::sqlite());
+    if let Some(h) = Harness::postgres() {
+        check(&h);
+    }
+}
+
+fn released_claim(
+    h: &Harness,
+    session: &mut Session<Wire<'_>>,
+    account: [u8; 16],
+    recovery: &RecoveryKey,
+) -> ([u8; 16], RecoveryRelease) {
+    let started = claim(
+        session,
+        account,
+        &recovery.signing_key(),
+        recovery.recovery_id(),
+    );
+    assert_eq!(started.status, 200);
+    let id = RecoveryClaims::from_cbor(&started.body).unwrap().claims[0].claim;
+    h.rt.block_on(
+        sqlx::query("UPDATE recovery_claims SET started_at = 0, ready_at = 0 WHERE id = $1")
+            .bind(id.to_vec())
+            .execute(&h.server.state.db),
+    )
+    .unwrap();
+    let released = recovery_post(
+        session,
+        account,
+        &recovery.signing_key(),
+        recovery.recovery_id(),
+        &format!(
+            "/v1/recovery/claims/{}/release",
+            data_encoding::HEXLOWER.encode(&id)
+        ),
+    );
+    assert_eq!(released.status, 200);
+    (id, RecoveryRelease::from_cbor(&released.body).unwrap())
+}
+
+fn enrol_released(h: &Harness, owner: &Owner, release: &RecoveryRelease) -> u16 {
+    let key = SigningKey::generate().unwrap();
+    let kind = obsidian_account::DeviceKind::Native;
+    let (mac, signature) = obsidian_account::DeviceEnrolment {
+        account: owner.account.id,
+        login: release.login,
+        signing_key: key.verifying_key(),
+        kind,
+    }
+    .authenticate(
+        &obsidian_account::SessionKey::from_bytes(*release.session),
+        &key,
+    )
+    .unwrap();
+    let request = obsidian_server::api::wire::EnrolDeviceRequest {
+        mac: serde_bytes::ByteArray::new(mac),
+        kind: kind.name().to_owned(),
+        login: serde_bytes::ByteArray::new(release.login),
+        signature: serde_bytes::ByteArray::new(signature.to_bytes()),
+        signing_key: serde_bytes::ByteArray::new(key.verifying_key().to_bytes()),
+    };
+    h.rt.block_on(h.server.post("/v1/auth/devices", CLIENT_IP, &request))
+        .status
+        .as_u16()
+}
+
+fn change_released(
+    h: &Harness,
+    owner: &Owner,
+    release: &RecoveryRelease,
+    between: impl FnOnce(),
+) -> u16 {
+    use obsidian_server::api::wire::{
+        CredentialChangeFinishRequest, CredentialChangeStartRequest, CredentialChangeStartResponse,
+    };
+    let account = owner.account.id;
+    let (client, request) =
+        obsidian_account::RegistrationClient::start(&owner.account.secret_key, "a new password")
+            .unwrap();
+    let started = h.rt.block_on(h.server.post(
+        "/v1/auth/opaque/change/start",
+        CLIENT_IP,
+        &CredentialChangeStartRequest {
+            login: serde_bytes::ByteArray::new(release.login),
+            request: serde_bytes::ByteBuf::from(request),
+        },
+    ));
+    assert_eq!(started.status.as_u16(), 200);
+    let response: CredentialChangeStartResponse = started.decode();
+    let outcome = client
+        .finish(account, common::PROFILE, &response.response)
+        .unwrap();
+    let server_slot = obsidian_account::RootKeySlot::seal_server_password(
+        account,
+        common::EPOCH,
+        &owner.account.root_key,
+        &outcome.export_key,
+    )
+    .unwrap()
+    .to_cbor();
+    let mac = obsidian_account::CredentialChange {
+        account,
+        login: release.login,
+        profile: common::PROFILE,
+        upload: &outcome.upload,
+        server_slot: &server_slot,
+    }
+    .authenticate(&obsidian_account::SessionKey::from_bytes(*release.session));
+    between();
+    h.rt.block_on(h.server.post(
+        "/v1/auth/opaque/change/finish",
+        CLIENT_IP,
+        &CredentialChangeFinishRequest {
+            mac: serde_bytes::ByteArray::new(mac),
+            login: serde_bytes::ByteArray::new(release.login),
+            upload: serde_bytes::ByteBuf::from(outcome.upload),
+            profile: common::PROFILE.name().to_owned(),
+            server_slot: serde_bytes::ByteBuf::from(server_slot),
+        },
+    ))
+    .status
+    .as_u16()
+}
+
+#[test]
+fn cancelling_a_released_recovery_claim_refuses_the_sign_up_its_release_issued() {
+    let check = |h: &Harness| {
+        let (mut session, owner, device, recovery) = owner_with_recovery_key(h);
+        let account = device.client.state().account().0;
+        h.rt.block_on(obsidian_server::store::accounts::set_sign_in(
+            &h.server.state.db,
+            owner.account.id,
+            b"sign-in identity",
+            None,
+        ))
+        .unwrap();
+        let cancel = |session: &mut Session<Wire<'_>>, id: [u8; 16]| {
+            let request = cancel_request(&device.client, &device.store, id, stamp()).unwrap();
+            session
+                .send(HttpRequest::from_client(&request))
+                .unwrap()
+                .status
+        };
+
+        let (_, kept) = released_claim(h, &mut session, account, &recovery);
+        assert_eq!(enrol_released(h, &owner, &kept), 201);
+
+        let (id, dropped) = released_claim(h, &mut session, account, &recovery);
+        assert_eq!(cancel(&mut session, id), 204);
+        assert_eq!(enrol_released(h, &owner, &dropped), 401);
+
+        let (id, dropped) = released_claim(h, &mut session, account, &recovery);
+        assert_eq!(
+            change_released(h, &owner, &dropped, || assert_eq!(
+                cancel(&mut session, id),
+                204
+            )),
+            401
+        );
+
+        let (_, kept) = released_claim(h, &mut session, account, &recovery);
+        assert_eq!(change_released(h, &owner, &kept, || {}), 204);
     };
     check(&Harness::sqlite());
     if let Some(h) = Harness::postgres() {

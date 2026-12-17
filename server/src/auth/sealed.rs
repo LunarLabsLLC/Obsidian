@@ -4,13 +4,14 @@ use obsidian_account::{
 use obsidian_crypto::{
     CryptoError, NONCE_LEN, Nonce, Plaintext, Purpose, SubKey, SymmetricKey, decrypt, encrypt,
 };
+use sqlx::AnyConnection;
 
 use crate::AppState;
 use crate::api::error::ApiError;
 use crate::state::{
     ENROLMENT_TTL_SECS, LOGIN_TTL_SECS, PendingEnrolment, REGISTRATION_TTL_SECS, now_secs,
 };
-use crate::store::pending;
+use crate::store::{pending, recovery};
 
 const SEALING_PURPOSE: &str = "pending-auth";
 
@@ -117,7 +118,12 @@ pub async fn store_enrolment(
     login: [u8; LOGIN_ID_LEN],
     enrolment: &PendingEnrolment,
 ) -> Result<(), ApiError> {
-    let payload = [&enrolment.account.0[..], enrolment.session.as_bytes()].concat();
+    let payload = [
+        &enrolment.account.0[..],
+        enrolment.session.as_bytes(),
+        enrolment.claim.as_ref().map_or(&[][..], |claim| &claim[..]),
+    ]
+    .concat();
     put(state, kind, &login, &payload, ENROLMENT_TTL_SECS).await
 }
 
@@ -135,11 +141,26 @@ pub async fn take_enrolment(
 }
 
 fn enrolment_state(payload: &[u8]) -> Option<PendingEnrolment> {
-    let (account, session) = payload.split_at_checked(ACCOUNT_ID_LEN)?;
+    let (account, rest) = payload.split_at_checked(ACCOUNT_ID_LEN)?;
+    let (session, claim) = rest.split_at_checked(SESSION_KEY_LEN)?;
     Some(PendingEnrolment {
         account: AccountId(<[u8; ACCOUNT_ID_LEN]>::try_from(account).ok()?),
         session: SessionKey::from_bytes(<[u8; SESSION_KEY_LEN]>::try_from(session).ok()?),
+        claim: match claim {
+            [] => None,
+            claim => Some(<[u8; 16]>::try_from(claim).ok()?),
+        },
     })
+}
+
+pub async fn require_open_claim(
+    tx: &mut AnyConnection,
+    enrolment: &PendingEnrolment,
+) -> Result<(), ApiError> {
+    match enrolment.claim {
+        Some(claim) if !recovery::claim_open(tx, claim).await? => Err(ApiError::Unauthorized),
+        _ => Ok(()),
+    }
 }
 
 async fn put(
@@ -189,5 +210,15 @@ mod tests {
         assert!(sealer.open(b"enrolment", &sealed).is_err());
         assert!(new_sealer().open(b"login", &sealed).is_err());
         assert!(sealer.open(b"login", &sealed[..NONCE_LEN - 1]).is_err());
+    }
+
+    #[test]
+    fn a_pending_enrolment_keeps_its_recovery_claim() {
+        let plain = [[1u8; ACCOUNT_ID_LEN].as_slice(), &[2u8; SESSION_KEY_LEN]].concat();
+        assert_eq!(enrolment_state(&plain).unwrap().claim, None);
+        let claimed = [plain.as_slice(), &[3u8; 16]].concat();
+        assert_eq!(enrolment_state(&claimed).unwrap().claim, Some([3u8; 16]));
+        assert!(enrolment_state(&claimed[..claimed.len() - 1]).is_none());
+        assert!(enrolment_state(&plain[..plain.len() - 1]).is_none());
     }
 }

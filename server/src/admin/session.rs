@@ -15,7 +15,7 @@ use crate::api::cbor::Cbor;
 use crate::api::error::ApiError;
 use crate::audit::Event;
 use crate::auth::proof::Principal;
-use crate::auth::sealed::take_enrolment;
+use crate::auth::sealed::{require_open_claim, take_enrolment};
 use crate::state::now_secs;
 use crate::store::admins;
 use crate::store::pending::{self, RateLimit};
@@ -67,6 +67,7 @@ pub async fn start(
     }
     let Principal { account, device } = principal;
     let mut ledger = state.ledger().await?;
+    require_open_claim(&mut ledger.tx, &enrolment).await?;
     if FACTOR_LIMIT
         .wait_secs(&mut *ledger.tx, account.0.to_vec())
         .await?

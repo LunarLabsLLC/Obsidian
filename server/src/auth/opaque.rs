@@ -24,7 +24,8 @@ use crate::api::wire::{
 use crate::audit::Event;
 use crate::auth::pending::{Quota, Rejected, account_quota};
 use crate::auth::sealed::{
-    store_enrolment, store_login, store_registration, take_enrolment, take_login, take_registration,
+    require_open_claim, store_enrolment, store_login, store_registration, take_enrolment,
+    take_login, take_registration,
 };
 use crate::config::SignupMode;
 use crate::state::{
@@ -245,7 +246,11 @@ pub async fn login_finish(
         &state,
         pending::ENROLMENT,
         login,
-        &PendingEnrolment { session, account },
+        &PendingEnrolment {
+            session,
+            account,
+            claim: None,
+        },
     )
     .await?;
     let mut ledger = state.ledger().await?;
@@ -317,6 +322,7 @@ pub async fn credential_change_finish(
         OpaqueServer::registration_record(&body.upload).map_err(|_| ApiError::Malformed)?;
     check_slot(&body.server_slot, SlotKind::ServerPassword, change.account)?;
     let mut ledger = state.writable_ledger().await?;
+    require_open_claim(&mut ledger.tx, &change).await?;
     if !accounts::replace_credential(
         &mut *ledger.tx,
         change.account,
