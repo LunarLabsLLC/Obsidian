@@ -86,6 +86,7 @@ fn restoring_twice_adds_nothing_the_second_time() {
     let device_key = MemoryDeviceKey::new();
     let mut source = populated(&directory, &device_key);
     let recovery_key = source.create_recovery_key().unwrap();
+    source.mark_recovery_key_displayed().unwrap();
     let bytes = source
         .create_backup(BackupProtection::RecoveryKey, None)
         .unwrap();
@@ -168,6 +169,7 @@ fn recovery_protection_needs_a_recovery_key_and_backups_hold_no_plaintext() {
         Some(VaultError::NoRecoveryKey)
     );
     source.create_recovery_key().unwrap();
+    source.mark_recovery_key_displayed().unwrap();
     let bytes = source
         .create_backup(
             BackupProtection::RecoveryKeyAndPassword(b"backup password"),
@@ -335,6 +337,7 @@ fn a_backup_sealed_with_both_secrets_opens_with_each() {
     let device_key = MemoryDeviceKey::new();
     let mut source = populated(&directory, &device_key);
     let recovery_key = source.create_recovery_key().unwrap();
+    source.mark_recovery_key_displayed().unwrap();
     source
         .set_master_password(b"long master password", Argon2Profile::Constrained, None)
         .unwrap();
@@ -365,6 +368,7 @@ fn a_backup_password_is_checked_before_anything_is_sealed() {
     let device_key = MemoryDeviceKey::new();
     let mut source = populated(&directory, &device_key);
     let recovery_key = source.create_recovery_key().unwrap();
+    source.mark_recovery_key_displayed().unwrap();
     for protection in [
         BackupProtection::Password(b"chosen by whoever holds it"),
         BackupProtection::RecoveryKeyAndPassword(b"chosen by whoever holds it"),
@@ -447,6 +451,7 @@ fn a_damaged_backup_is_told_apart_from_a_wrong_secret() {
     let device_key = MemoryDeviceKey::new();
     let mut source = populated(&directory, &device_key);
     let recovery_key = source.create_recovery_key().unwrap();
+    source.mark_recovery_key_displayed().unwrap();
     let bytes = source
         .create_backup(BackupProtection::RecoveryKey, None)
         .unwrap();
@@ -537,6 +542,7 @@ fn a_preview_names_the_folder_as_it_is_called_here_now() {
         .unwrap();
     store.rename_vault(personal, "Mine").unwrap();
     let recovery_key = store.create_recovery_key().unwrap();
+    store.mark_recovery_key_displayed().unwrap();
     let contents = BackupFile::from_bytes(
         &store
             .create_backup(BackupProtection::RecoveryKey, None)
@@ -563,6 +569,7 @@ fn a_backup_restores_into_the_store_after_its_vault_was_deleted() {
     let path = directory.path("vault.sqlite");
     let mut store = VaultStore::create(&path, Protection::Device(&device_key)).unwrap();
     let recovery_key = store.create_recovery_key().unwrap();
+    store.mark_recovery_key_displayed().unwrap();
     let work = store.create_vault("Work").unwrap();
     store
         .add_item(work, support::otp("Cloud", "ops", b"a seed in work"))
@@ -599,6 +606,7 @@ fn restoring_the_same_backup_after_a_key_rotation_recognises_its_vaults() {
     let device_key = MemoryDeviceKey::new();
     let mut source = populated(&directory, &device_key);
     let recovery_key = source.create_recovery_key().unwrap();
+    source.mark_recovery_key_displayed().unwrap();
     let bytes = source
         .create_backup(BackupProtection::RecoveryKey, None)
         .unwrap();
@@ -696,6 +704,7 @@ fn a_backup_keeps_each_file_key_but_not_the_file() {
     )
     .unwrap();
     let recovery_key = source.create_recovery_key().unwrap();
+    source.mark_recovery_key_displayed().unwrap();
     let personal = source.personal_vault();
     let item = source
         .add_item(personal, otp("Bank", "luna", SECRET))
@@ -772,6 +781,7 @@ fn a_restore_into_an_account_with_a_vault_adds_beside_and_changes_nothing_there(
     let device_key = MemoryDeviceKey::new();
     let mut source = populated(&directory, &device_key);
     let recovery_key = source.create_recovery_key().unwrap();
+    source.mark_recovery_key_displayed().unwrap();
     let source_personal = source.personal_vault();
     let shared = source
         .add_item(
@@ -877,6 +887,7 @@ fn a_restore_keeps_an_item_edited_since_the_backup_as_it_is_now() {
     )
     .unwrap();
     let recovery_key = store.create_recovery_key().unwrap();
+    store.mark_recovery_key_displayed().unwrap();
     let personal = store.personal_vault();
     let item = store
         .add_item(personal, otp("Bank", "luna", SECRET))

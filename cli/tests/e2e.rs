@@ -3336,14 +3336,15 @@ fn linked_device_lifecycle(server: &Server) {
         &[],
     );
     assert!(!waiting.status.success());
-    let waiting = String::from_utf8_lossy(&waiting.stderr).into_owned();
+    let refusal = String::from_utf8_lossy(&waiting.stderr).into_owned();
     assert!(
-        waiting.contains("save the new recovery kit first"),
-        "{waiting}"
+        refusal.contains("save the new recovery kit first"),
+        "{refusal}"
     );
     assert!(!a.root.join("pending.backup").exists());
     let (revoked, replacement) = revoked_off_a_terminal(&a, &revoking);
-    assert!(!waiting.contains(&replacement));
+    assert!(!refusal.contains(&replacement));
+    assert!(!String::from_utf8_lossy(&waiting.stdout).contains(&replacement));
     write_backup(&a);
     assert_eq!(revoked["revoked"], paired.as_str());
     assert_eq!(revoked["copies_erased"], false);

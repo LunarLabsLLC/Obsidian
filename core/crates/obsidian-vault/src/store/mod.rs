@@ -5359,6 +5359,42 @@ mod tests {
     }
 
     #[test]
+    fn a_discarded_pending_recovery_key_refuses_backups_until_it_is_displayed() {
+        let fixture = fixture();
+        let mut store = VaultStore::create(&fixture.path, password()).unwrap();
+        let recovery_key = RecoveryKey::generate().unwrap();
+        store.install_pending_recovery_key(&recovery_key).unwrap();
+        store.discard_pending_recovery_key().unwrap();
+        assert!(store.pending_recovery_key().unwrap().is_none());
+        assert!(!store.recovery_key_displayed());
+        for protection in [
+            crate::BackupProtection::RecoveryKey,
+            crate::BackupProtection::RecoveryKeyAndPassword(b"correct horse battery"),
+        ] {
+            assert_eq!(
+                store.create_backup(protection, None).err(),
+                Some(VaultError::RecoveryKeyUnconfirmed)
+            );
+        }
+        drop(store);
+        let mut store = unlock_with_password(&fixture.path);
+        assert_eq!(
+            store
+                .create_backup(crate::BackupProtection::RecoveryKey, None)
+                .err(),
+            Some(VaultError::RecoveryKeyUnconfirmed)
+        );
+        store.mark_recovery_key_displayed().unwrap();
+        let shown = store
+            .create_backup(crate::BackupProtection::RecoveryKey, None)
+            .unwrap();
+        crate::BackupFile::from_bytes(&shown)
+            .unwrap()
+            .open(crate::BackupUnlock::RecoveryKey(&recovery_key))
+            .unwrap();
+    }
+
+    #[test]
     fn a_pending_recovery_key_installs_backup_auth_and_refuses_backups_until_confirmed() {
         let fixture = fixture();
         let mut store = VaultStore::create(&fixture.path, password()).unwrap();
@@ -5394,6 +5430,12 @@ mod tests {
         assert!(!store.recovery_key_displayed());
         assert_eq!(store.backup_auth(), Some(expected_auth));
         assert!(store.pending_recovery_key().unwrap().is_some());
+        assert_eq!(
+            store
+                .create_backup(crate::BackupProtection::RecoveryKey, None)
+                .err(),
+            Some(VaultError::RecoveryKeyPending)
+        );
         store.confirm_recovery_key().unwrap();
         let after_confirm = store
             .create_backup(crate::BackupProtection::RecoveryKey, None)

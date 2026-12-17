@@ -107,6 +107,7 @@ fn a_stale_session_cannot_export_or_back_up_what_it_last_saw() {
     let device_key = MemoryDeviceKey::new();
     let mut store = VaultStore::create(&path, Protection::Device(&device_key)).unwrap();
     let recovery_key = store.create_recovery_key().unwrap();
+    store.mark_recovery_key_displayed().unwrap();
     let personal = store.personal_vault();
     let item = added(
         store

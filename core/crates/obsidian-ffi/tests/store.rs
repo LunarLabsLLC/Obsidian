@@ -119,6 +119,16 @@ fn a_pending_recovery_key_survives_until_it_is_saved_or_skipped() {
     assert!(store.take_new_recovery_key().unwrap().is_none());
     let shown = store.pending_new_recovery_key().unwrap().unwrap().grouped();
     assert!(!store.recovery_key_displayed().unwrap());
+    assert_eq!(
+        ObsidianError::from(obsidian_vault::VaultError::RecoveryKeyPending),
+        ObsidianError::NotAllowed
+    );
+    assert_eq!(
+        store
+            .create_backup(BackupProtection::RecoveryKey, None)
+            .err(),
+        Some(ObsidianError::NotAllowed)
+    );
     store.lock();
     store.unlock(device(&key)).unwrap();
     assert_eq!(
@@ -128,6 +138,9 @@ fn a_pending_recovery_key_survives_until_it_is_saved_or_skipped() {
     store.finish_new_recovery_key(true).unwrap();
     assert!(store.pending_new_recovery_key().unwrap().is_none());
     assert!(store.recovery_key_displayed().unwrap());
+    store
+        .create_backup(BackupProtection::RecoveryKey, None)
+        .unwrap();
     store.lock();
     store
         .unlock(Credential::RecoveryKey {
@@ -142,6 +155,12 @@ fn a_pending_recovery_key_survives_until_it_is_saved_or_skipped() {
     skipped.finish_new_recovery_key(false).unwrap();
     assert!(skipped.pending_new_recovery_key().unwrap().is_none());
     assert!(!skipped.recovery_key_displayed().unwrap());
+    assert_eq!(
+        skipped
+            .create_backup(BackupProtection::RecoveryKey, None)
+            .err(),
+        Some(ObsidianError::NotAllowed)
+    );
 }
 
 #[test]

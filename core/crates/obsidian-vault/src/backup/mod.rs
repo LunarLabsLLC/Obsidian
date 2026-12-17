@@ -430,8 +430,13 @@ impl VaultStore {
                 Some(self.backup_auth().ok_or(VaultError::Tampered)?),
             ),
         };
-        if recovery.is_some() && self.recovery_key_waits()? {
-            return Err(VaultError::RecoveryKeyPending);
+        if recovery.is_some() {
+            if self.recovery_key_waits()? {
+                return Err(VaultError::RecoveryKeyPending);
+            }
+            if !self.recovery_key_displayed() {
+                return Err(VaultError::RecoveryKeyUnconfirmed);
+            }
         }
         let password = match protection {
             BackupProtection::RecoveryKey => None,
@@ -1272,6 +1277,7 @@ mod restore_tests {
         source.set_favourite(client, items[3].1, true).unwrap();
         source.reorder_item(personal, items[1].1, 0).unwrap();
         let recovery_key = source.create_recovery_key().unwrap();
+        source.mark_recovery_key_displayed().unwrap();
         let bytes = source
             .create_backup(BackupProtection::RecoveryKey, None)
             .unwrap();
@@ -1908,6 +1914,7 @@ mod authentication {
     fn a_password_backup_carries_no_authenticator_and_a_bad_mac_still_opens_with_the_password() {
         let mut fixture = fixture();
         let recovery_key = fixture.store.create_recovery_key().unwrap();
+        fixture.store.mark_recovery_key_displayed().unwrap();
         let password_only = fixture
             .store
             .create_backup(BackupProtection::Password(b"plain test password"), None)
