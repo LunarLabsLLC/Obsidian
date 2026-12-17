@@ -4,10 +4,10 @@ use std::sync::{Arc, Mutex};
 use data_encoding::BASE32_NOPAD;
 use obsidian_crypto::{NONCE_LEN, Nonce, Purpose, SubKey, SymmetricKey};
 use obsidian_ffi::{
-    AgreementKey, AnchorError, AnchorPoint, AnchorWarning, BackupProtection, Credential, DeviceKey,
+    AgreementKey, AnchorError, AnchorPoint, AnchorWarning, BackupInfo, Credential, DeviceKey,
     DeviceKeyError, FreshnessAnchor, LoginInput, NewProtection, ObsidianError, ObsidianStore,
     PasswordProfile, PasswordStrength, ProtectionLevel, RecoveryKeyDisplay, SecretBytes,
-    SyncBreachSource, SyncNowOutcome, SyncServerInfo, SyncSignupMode, WrappingKey,
+    SyncBreachSource, SyncNowOutcome, SyncServerInfo, SyncSignupMode, WrappingKey, inspect_backup,
     password_strength, sync_server_info,
 };
 use p256::elliptic_curve::Generate;
@@ -123,12 +123,7 @@ fn a_pending_recovery_key_survives_until_it_is_saved_or_skipped() {
         ObsidianError::from(obsidian_vault::VaultError::RecoveryKeyPending),
         ObsidianError::NotAllowed
     );
-    assert_eq!(
-        store
-            .create_backup(BackupProtection::RecoveryKey, None)
-            .err(),
-        Some(ObsidianError::NotAllowed)
-    );
+    assert_eq!(store.create_backup().err(), Some(ObsidianError::NotAllowed));
     store.lock();
     store.unlock(device(&key)).unwrap();
     assert_eq!(
@@ -138,9 +133,7 @@ fn a_pending_recovery_key_survives_until_it_is_saved_or_skipped() {
     store.finish_new_recovery_key(true).unwrap();
     assert!(store.pending_new_recovery_key().unwrap().is_none());
     assert!(store.recovery_key_displayed().unwrap());
-    store
-        .create_backup(BackupProtection::RecoveryKey, None)
-        .unwrap();
+    store.create_backup().unwrap();
     store.lock();
     store
         .unlock(Credential::RecoveryKey {
@@ -156,10 +149,157 @@ fn a_pending_recovery_key_survives_until_it_is_saved_or_skipped() {
     assert!(skipped.pending_new_recovery_key().unwrap().is_none());
     assert!(!skipped.recovery_key_displayed().unwrap());
     assert_eq!(
-        skipped
-            .create_backup(BackupProtection::RecoveryKey, None)
-            .err(),
+        skipped.create_backup().err(),
         Some(ObsidianError::NotAllowed)
+    );
+}
+
+#[test]
+fn a_backup_opens_with_one_result_and_stays_open_until_applied_cancelled_or_locked() {
+    let directory = TempDir::new();
+    let key = TestKey::new(Ok(ProtectionLevel::Tee));
+    let source = directory.store("source.sqlite");
+    let recovery_key = create(&source, new_device(&key)).grouped();
+    source
+        .create_vault("Calder Works".to_owned(), None)
+        .unwrap();
+    let bytes = source.create_backup().unwrap();
+    let typed = || -> SecretBytes { recovery_key.clone().into_bytes().into() };
+
+    assert_eq!(
+        inspect_backup(bytes.clone()).unwrap(),
+        BackupInfo {
+            recovery_key: true,
+            password: false,
+        }
+    );
+    let mut flipped = bytes.clone();
+    flipped[bytes.len() / 2] ^= 1;
+    let truncated = bytes[..bytes.len() / 2].to_vec();
+    let created = obsidian_vault::BackupFile::from_bytes(&bytes)
+        .unwrap()
+        .created();
+    let header = (0..bytes.len())
+        .map(|index| {
+            let mut changed = bytes.clone();
+            changed[index] ^= 1;
+            changed
+        })
+        .find(|changed| {
+            obsidian_vault::BackupFile::from_bytes(changed)
+                .is_ok_and(|file| file.created() != created)
+        })
+        .unwrap();
+    assert_eq!(
+        inspect_backup(truncated.clone()).err(),
+        Some(ObsidianError::BackupUnopened)
+    );
+
+    let target_key = TestKey::new(Ok(ProtectionLevel::Tee));
+    let target = directory.store("target.sqlite");
+    let own = create(&target, new_device(&target_key)).grouped();
+    for (file, recovery_key) in [
+        (bytes.clone(), own.into_bytes()),
+        (flipped, recovery_key.clone().into_bytes()),
+        (truncated, recovery_key.clone().into_bytes()),
+        (header, recovery_key.clone().into_bytes()),
+    ] {
+        assert_eq!(
+            target.preview_restore(file, recovery_key.into()).err(),
+            Some(ObsidianError::BackupUnopened)
+        );
+    }
+    let mut mistyped = recovery_key.clone().into_bytes();
+    mistyped[0] = if mistyped[0] == b'A' { b'B' } else { b'A' };
+    assert_eq!(
+        target.preview_restore(bytes.clone(), mistyped.into()).err(),
+        Some(ObsidianError::RecoveryKeyMistyped)
+    );
+
+    let password_only = {
+        let path = directory.0.join("password.sqlite");
+        let store = obsidian_vault::VaultStore::create(
+            &path,
+            obsidian_vault::Protection::Password(
+                b"master password",
+                obsidian_crypto::Argon2Profile::Constrained,
+            ),
+        )
+        .unwrap();
+        store
+            .create_backup(
+                obsidian_vault::BackupProtection::Password(b"master password"),
+                None,
+            )
+            .unwrap()
+    };
+    assert!(!inspect_backup(password_only.clone()).unwrap().recovery_key);
+    assert_eq!(
+        target.preview_restore(password_only, typed()).err(),
+        Some(ObsidianError::BackupPasswordOnly)
+    );
+
+    let preview = target.preview_restore(bytes.clone(), typed()).unwrap();
+    assert_eq!(preview.summary.vaults_created, 1);
+    assert!(!preview.adds_vaults_to_server);
+    assert!(preview.created_unix_seconds > 0);
+    target
+        .create_vault("Changed since".to_owned(), None)
+        .unwrap();
+    assert_eq!(
+        target.apply_restore(preview.ticket.clone()).err(),
+        Some(ObsidianError::RestoreOutdated)
+    );
+    assert_eq!(
+        target.recount_restore("stale".to_owned()).err(),
+        Some(ObsidianError::NoPendingRestore)
+    );
+    let recounted = target.recount_restore(preview.ticket.clone()).unwrap();
+    assert_eq!(recounted.ticket, preview.ticket);
+    assert_eq!(recounted.summary, preview.summary);
+    assert_eq!(
+        target.apply_restore("stale".to_owned()).err(),
+        Some(ObsidianError::NoPendingRestore)
+    );
+    assert_eq!(
+        target.apply_restore(recounted.ticket.clone()).unwrap(),
+        recounted.summary
+    );
+    assert!(
+        target
+            .vaults()
+            .unwrap()
+            .iter()
+            .any(|vault| vault.name == "Calder Works")
+    );
+    assert_eq!(
+        target.recount_restore(recounted.ticket).err(),
+        Some(ObsidianError::NoPendingRestore)
+    );
+
+    let again = target.preview_restore(bytes.clone(), typed()).unwrap();
+    assert_eq!(again.summary.vaults_created, 0);
+    target.cancel_restore().unwrap();
+    assert_eq!(
+        target.recount_restore(again.ticket.clone()).err(),
+        Some(ObsidianError::NoPendingRestore)
+    );
+    let locked = target.preview_restore(bytes.clone(), typed()).unwrap();
+    target.lock();
+    target.unlock(device(&target_key)).unwrap();
+    assert_eq!(
+        target.recount_restore(locked.ticket).err(),
+        Some(ObsidianError::NoPendingRestore)
+    );
+
+    let relay = Relay::new();
+    let (linked, _) = linked_store(&directory, &relay, master_protection());
+    let refused = linked.preview_restore(bytes, typed()).unwrap();
+    assert_eq!(refused.summary.vaults_created, 1);
+    assert!(refused.adds_vaults_to_server);
+    assert_eq!(
+        linked.apply_restore(refused.ticket).err(),
+        Some(ObsidianError::SyncRequired)
     );
 }
 
@@ -499,6 +639,8 @@ fn replacing_the_recovery_key_is_two_phase() {
     let key = TestKey::new(Ok(ProtectionLevel::StrongBox));
     let first = create(&store, new_device(&key));
     assert!(store.recovery_key_displayed().unwrap());
+    let first_kit = store.recovery_kit_id().unwrap().unwrap();
+    assert_eq!(first_kit.len(), 64);
     let unlock_with = |display: &RecoveryKeyDisplay| {
         store.lock();
         store.unlock(Credential::RecoveryKey {
@@ -518,6 +660,7 @@ fn replacing_the_recovery_key_is_two_phase() {
     );
     let abandoned = store.replace_recovery_key(device(&key)).unwrap();
     assert_ne!(first.grouped(), abandoned.grouped());
+    assert_eq!(store.recovery_kit_id().unwrap().unwrap(), first_kit);
     assert_eq!(
         unlock_with(&abandoned).err(),
         Some(ObsidianError::WrongCredential)
@@ -538,6 +681,8 @@ fn replacing_the_recovery_key_is_two_phase() {
         .confirm_recovery_key(Some(wrapping(&key)), None)
         .unwrap();
     assert!(store.recovery_key_displayed().unwrap());
+    let second_kit = store.recovery_kit_id().unwrap().unwrap();
+    assert_ne!(second_kit, first_kit);
     assert_eq!(
         unlock_with(&first).err(),
         Some(ObsidianError::WrongCredential)
@@ -555,6 +700,7 @@ fn replacing_the_recovery_key_is_two_phase() {
     );
     unlock_with(&second).unwrap();
     assert!(store.recovery_key_displayed().unwrap());
+    assert_eq!(store.recovery_kit_id().unwrap().unwrap(), second_kit);
 }
 
 #[test]
@@ -938,19 +1084,6 @@ fn weak_passwords_are_refused_and_rated_without_leaving_the_core() {
         Some(ObsidianError::PasswordTooWeak)
     );
     assert!(!store.exists());
-    let key = TestKey::new(Ok(ProtectionLevel::Tee));
-    store.create(new_device(&key)).unwrap();
-    assert_eq!(
-        store
-            .create_backup(
-                BackupProtection::Password {
-                    password: b"short".to_vec().into(),
-                },
-                Some(device(&key)),
-            )
-            .err(),
-        Some(ObsidianError::PasswordTooWeak)
-    );
 }
 
 #[test]
@@ -1018,25 +1151,6 @@ fn setting_a_master_password_needs_a_verified_credential() {
             .err(),
         Some(ObsidianError::NotAllowed)
     );
-    assert_eq!(
-        store
-            .create_backup(
-                BackupProtection::Password {
-                    password: b"another strong password".to_vec().into(),
-                },
-                None,
-            )
-            .err(),
-        Some(ObsidianError::WrongCredential)
-    );
-    store
-        .create_backup(
-            BackupProtection::Password {
-                password: password(),
-            },
-            None,
-        )
-        .unwrap();
     store.lock();
     store
         .unlock(Credential::Password {
@@ -3413,9 +3527,12 @@ fn a_linked_store_revokes_a_device_and_confirms_the_new_key_with_the_master_pass
     );
     assert_eq!(relay.registry().epoch(), 0);
     assert!(relay.registry().is_active(revoked_device));
+    let old_kit = store.recovery_kit_id().unwrap().unwrap();
 
     let shown = revoke_over(&store, &revoked_id, Some(relay.transport())).unwrap();
     assert_ne!(shown.grouped(), old_key);
+    let new_kit = store.recovery_kit_id().unwrap().unwrap();
+    assert_ne!(new_kit, old_kit);
     let registry = relay.registry();
     assert_eq!(registry.epoch(), 1);
     assert!(!registry.is_active(revoked_device));
@@ -3468,6 +3585,7 @@ fn a_linked_store_revokes_a_device_and_confirms_the_new_key_with_the_master_pass
 
     store.confirm_new_recovery_key(master_password()).unwrap();
     assert!(store.pending_new_recovery_key().unwrap().is_none());
+    assert_eq!(store.recovery_kit_id().unwrap().unwrap(), new_kit);
     assert!(store.recovery_key_displayed().unwrap());
     assert!(!store.revocation_unfinished().unwrap());
     store.lock();
@@ -3873,9 +3991,7 @@ fn reads_during_a_released_write_are_served_from_the_snapshot() {
             probe
                 .rename_vault(probed.clone(), "Renamed".to_owned())
                 .err(),
-            probe
-                .create_backup(BackupProtection::RecoveryKey, None)
-                .err(),
+            probe.create_backup().err(),
         ));
         Err(SyncTransportError::Failed)
     }));

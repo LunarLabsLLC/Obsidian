@@ -1,7 +1,7 @@
 use std::path::Path;
 
 use obsidian_crypto::RecoveryKey;
-use obsidian_vault::{BackupFile, BackupProtection, BackupUnlock, VaultError, VaultStore};
+use obsidian_vault::{BackupProtection, VaultStore, open_backup};
 use serde_json::json;
 
 use super::{Reply, Secrets, count};
@@ -12,12 +12,6 @@ const NOT_IN_IT: &str = "Not in it: shared vaults and files attached to items.";
 const NOT_RESTORED: &str = "A restore brings back items only: shares, organizations and emergency access of the old account do not come back.";
 const NO_FILES: &str =
     "Restored items can still list attached files; those files are not in the backup.";
-
-fn unopened() -> CliError {
-    CliError::Invalid(
-        "this Recovery Key does not open the backup, or the file was changed".to_owned(),
-    )
-}
 
 pub fn create(store: &VaultStore, out: &Path) -> Result<Reply, CliError> {
     store.require_confirmed_recovery_key()?;
@@ -46,18 +40,11 @@ pub fn restore(
     let recovery_key = RecoveryKey::parse(typed.trim())
         .map_err(|_| CliError::Invalid("that is not a Recovery Key".to_owned()))?;
     let bytes = std::fs::read(file)?;
-    let contents = BackupFile::from_bytes(&bytes)
-        .map_err(|_| unopened())?
-        .open(BackupUnlock::RecoveryKey(&recovery_key))
-        .map_err(|error| match error {
-            VaultError::NotFound => CliError::Invalid(
-                "this backup opens only with its password, not with a Recovery Key".to_owned(),
-            ),
-            _ => unopened(),
-        })?;
+    let (contents, _) =
+        open_backup(&bytes, &recovery_key).map_err(|error| CliError::Invalid(error.to_string()))?;
     let preview = store.preview_restore(&contents)?;
     let new_vaults = preview.report().vaults_created;
-    if new_vaults > 0 && store.linked_server().is_some() {
+    if store.restore_adds_vaults_to_server(&preview)? {
         return Err(CliError::Invalid(format!(
             "the backup would add {} to an account that is already linked to a server; restore it after `obsidian init` and before `obsidian server signup`",
             count(new_vaults, "vault")

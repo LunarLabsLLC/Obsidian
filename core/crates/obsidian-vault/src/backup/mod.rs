@@ -40,6 +40,28 @@ pub enum BackupUnlock<'a> {
     Password(&'a [u8]),
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum BackupOpenError {
+    #[error("this Recovery Key does not open the backup, or the file was changed")]
+    Unopened,
+    #[error("this backup opens only with its password, not with a Recovery Key")]
+    PasswordOnly,
+}
+
+pub fn open_backup(
+    bytes: &[u8],
+    recovery_key: &RecoveryKey,
+) -> Result<(BackupContents, u64), BackupOpenError> {
+    let backup = BackupFile::from_bytes(bytes).map_err(|_| BackupOpenError::Unopened)?;
+    let contents = backup
+        .open(BackupUnlock::RecoveryKey(recovery_key))
+        .map_err(|error| match error {
+            VaultError::NotFound => BackupOpenError::PasswordOnly,
+            _ => BackupOpenError::Unopened,
+        })?;
+    Ok((contents, backup.created()))
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BackupFile<'a> {
     created: u64,
@@ -502,6 +524,13 @@ impl VaultStore {
     ) -> Result<RestoreReport, VaultError> {
         let preview = self.preview_restore(contents)?;
         self.apply_restore(preview)
+    }
+
+    pub fn restore_adds_vaults_to_server(
+        &self,
+        preview: &RestorePreview,
+    ) -> Result<bool, VaultError> {
+        Ok(preview.report.vaults_created > 0 && self.syncs_registry()?)
     }
 
     pub fn apply_restore(&mut self, preview: RestorePreview) -> Result<RestoreReport, VaultError> {

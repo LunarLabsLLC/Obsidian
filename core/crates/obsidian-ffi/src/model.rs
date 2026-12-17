@@ -105,22 +105,8 @@ pub enum PasswordStrength {
     VeryStrong,
 }
 
-#[derive(uniffi::Enum)]
-pub enum BackupProtection {
-    RecoveryKey,
-    Password { password: SecretBytes },
-    RecoveryKeyAndPassword { password: SecretBytes },
-}
-
-#[derive(uniffi::Enum)]
-pub enum BackupCredential {
-    RecoveryKey { recovery_key: SecretBytes },
-    Password { password: SecretBytes },
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Record)]
 pub struct BackupInfo {
-    pub created_unix_seconds: u64,
     pub recovery_key: bool,
     pub password: bool,
 }
@@ -154,5 +140,6 @@ pub struct RestoreSummary {
 pub struct RestorePreview {
     pub ticket: String,
     pub created_unix_seconds: u64,
+    pub adds_vaults_to_server: bool,
     pub summary: RestoreSummary,
 }

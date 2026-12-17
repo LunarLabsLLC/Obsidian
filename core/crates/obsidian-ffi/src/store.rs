@@ -25,17 +25,16 @@ use sync::sync_status_of;
 use data_encoding::HEXLOWER;
 use obsidian_crypto::{Argon2Profile, DeviceWrappingKey, RecoveryKey};
 use obsidian_vault::{
-    BackupFile, BackupUnlock, ID_LEN, ItemId, Protection, RestoreReport, Rotation,
-    RotationPassword, RotationRecovery, Unlock, VaultError, VaultId, VaultStore, Via,
+    BackupContents, BackupFile, BackupOpenError, ID_LEN, ItemId, Protection, RestoreReport,
+    Rotation, RotationPassword, RotationRecovery, Unlock, VaultError, VaultId, VaultStore, Via,
 };
 
 use crate::anchor::{AnchorWarning, FreshnessAnchor, PlatformAnchor};
 use crate::device::PlatformKey;
 use crate::{
-    BackupCredential, BackupInfo, BackupProtection, Credential, DeviceKey, FolderView,
-    NewProtection, ObsidianError, PasswordProfile, PasswordStrength, ProtectionLevel,
-    RecoveryKeyDisplay, RestoreItemView, RestoreOutcome, RestorePreview, RestoreSummary,
-    SecretBytes, UnlockMethods, VaultView,
+    BackupInfo, Credential, DeviceKey, FolderView, NewProtection, ObsidianError, PasswordProfile,
+    PasswordStrength, ProtectionLevel, RecoveryKeyDisplay, RestoreItemView, RestoreOutcome,
+    RestorePreview, RestoreSummary, SecretBytes, UnlockMethods, VaultView,
 };
 
 struct Session {
@@ -44,7 +43,14 @@ struct Session {
     protection: Option<ProtectionLevel>,
     new_recovery_key: Option<RecoveryKey>,
     pending_recovery_key: Option<RecoveryKey>,
-    pending_restore: Option<(String, obsidian_vault::RestorePreview)>,
+    pending_restore: Option<PendingRestore>,
+}
+
+struct PendingRestore {
+    ticket: String,
+    created: u64,
+    contents: BackupContents,
+    preview: Option<obsidian_vault::RestorePreview>,
 }
 
 impl Session {
@@ -695,75 +701,72 @@ impl ObsidianStore {
         })
     }
 
-    pub fn create_backup(
-        &self,
-        protection: BackupProtection,
-        credential: Option<Credential>,
-    ) -> Result<Vec<u8>, ObsidianError> {
+    pub fn create_backup(&self) -> Result<Vec<u8>, ObsidianError> {
         self.with_released(|session| {
-            let protection = match &protection {
-                BackupProtection::RecoveryKey => obsidian_vault::BackupProtection::RecoveryKey,
-                BackupProtection::Password { password } => {
-                    obsidian_vault::BackupProtection::Password(password.bytes())
-                }
-                BackupProtection::RecoveryKeyAndPassword { password } => {
-                    obsidian_vault::BackupProtection::RecoveryKeyAndPassword(password.bytes())
-                }
-            };
-            match credential {
-                Some(credential) => {
-                    require_hardware(session, &credential)?;
-                    Ok(with_credential(credential, |unlock| {
-                        session.store.create_backup(protection, Some(unlock))
-                    })?
-                    .0)
-                }
-                None => Ok(session.store.create_backup(protection, None)?),
-            }
+            Ok(session
+                .store
+                .create_backup(obsidian_vault::BackupProtection::RecoveryKey, None)?)
+        })
+    }
+
+    pub fn recovery_kit_id(&self) -> Result<Option<String>, ObsidianError> {
+        self.with(|session| {
+            Ok(session
+                .store
+                .recovery_target()
+                .map(|(_, id)| hex(id.as_bytes())))
         })
     }
 
     pub fn preview_restore(
         &self,
         file: Vec<u8>,
-        credential: BackupCredential,
+        recovery_key: SecretBytes,
     ) -> Result<RestorePreview, ObsidianError> {
+        self.cancel_restore()?;
+        let (contents, created) = obsidian_vault::open_backup(&file, &recovery(&recovery_key)?)?;
+        let ticket = hex(&obsidian_crypto::random_bytes::<16>()?);
+        self.with(|session| {
+            let pending = session.pending_restore.insert(PendingRestore {
+                ticket,
+                created,
+                contents,
+                preview: None,
+            });
+            let preview = restore_preview(&session.store, pending);
+            if preview.is_err() {
+                session.pending_restore = None;
+            }
+            preview
+        })
+    }
+
+    pub fn recount_restore(&self, ticket: String) -> Result<RestorePreview, ObsidianError> {
+        self.with(|session| match &mut session.pending_restore {
+            Some(pending) if pending.ticket == ticket => restore_preview(&session.store, pending),
+            _ => Err(ObsidianError::NoPendingRestore),
+        })
+    }
+
+    pub fn cancel_restore(&self) -> Result<(), ObsidianError> {
         self.with(|session| {
             session.pending_restore = None;
             Ok(())
-        })?;
-        let backup = BackupFile::from_bytes(&file)?;
-        let contents = match credential {
-            BackupCredential::RecoveryKey { recovery_key } => {
-                backup.open(BackupUnlock::RecoveryKey(&recovery(&recovery_key)?))?
-            }
-            BackupCredential::Password { password } => {
-                backup.open(BackupUnlock::Password(password.bytes()))?
-            }
-        };
-        let ticket = hex(&obsidian_crypto::random_bytes::<16>()?);
-        self.with(|session| {
-            let preview = session.store.preview_restore(&contents)?;
-            let summary = summary(preview.report());
-            session.pending_restore = Some((ticket.clone(), preview));
-            Ok(RestorePreview {
-                ticket,
-                created_unix_seconds: backup.created(),
-                summary,
-            })
         })
     }
 
     pub fn apply_restore(&self, ticket: String) -> Result<RestoreSummary, ObsidianError> {
         self.with(|session| {
-            let preview = match session.pending_restore.take() {
-                Some((pending, preview)) if pending == ticket => preview,
-                other => {
-                    session.pending_restore = other;
-                    return Err(ObsidianError::NoPendingRestore);
-                }
+            let preview = match &mut session.pending_restore {
+                Some(pending) if pending.ticket == ticket => pending
+                    .preview
+                    .take()
+                    .ok_or(ObsidianError::NoPendingRestore)?,
+                _ => return Err(ObsidianError::NoPendingRestore),
             };
-            Ok(summary(&session.store.apply_restore(preview)?))
+            let report = session.store.apply_restore(preview)?;
+            session.pending_restore = None;
+            Ok(summary(&report))
         })
     }
 }
@@ -1003,9 +1006,8 @@ impl ObsidianStore {
 
 #[uniffi::export]
 pub fn inspect_backup(file: Vec<u8>) -> Result<BackupInfo, ObsidianError> {
-    let backup = BackupFile::from_bytes(&file)?;
+    let backup = BackupFile::from_bytes(&file).map_err(|_| BackupOpenError::Unopened)?;
     Ok(BackupInfo {
-        created_unix_seconds: backup.created(),
         recovery_key: backup.has_recovery_slot(),
         password: backup.has_password_slot(),
     })
@@ -1050,6 +1052,22 @@ fn argon2(profile: PasswordProfile) -> Argon2Profile {
         PasswordProfile::Standard => Argon2Profile::Standard,
         PasswordProfile::Constrained => Argon2Profile::Constrained,
     }
+}
+
+fn restore_preview(
+    store: &VaultStore,
+    pending: &mut PendingRestore,
+) -> Result<RestorePreview, ObsidianError> {
+    pending.preview = None;
+    let preview = store.preview_restore(&pending.contents)?;
+    let result = RestorePreview {
+        ticket: pending.ticket.clone(),
+        created_unix_seconds: pending.created,
+        adds_vaults_to_server: store.restore_adds_vaults_to_server(&preview)?,
+        summary: summary(preview.report()),
+    };
+    pending.preview = Some(preview);
+    Ok(result)
 }
 
 fn summary(report: &RestoreReport) -> RestoreSummary {

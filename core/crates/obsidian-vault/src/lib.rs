@@ -19,8 +19,8 @@ mod share_link;
 mod store;
 
 pub use backup::{
-    BackupContents, BackupFile, BackupProtection, BackupUnlock, BackupVault, RestoreItem,
-    RestoreOutcome, RestorePreview, RestoreReport,
+    BackupContents, BackupFile, BackupOpenError, BackupProtection, BackupUnlock, BackupVault,
+    RestoreItem, RestoreOutcome, RestorePreview, RestoreReport, open_backup,
 };
 pub use error::VaultError;
 pub use id::{

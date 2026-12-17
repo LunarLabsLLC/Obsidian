@@ -339,27 +339,33 @@ class EndToEndTest {
         val source = ObsidianStore(directory.resolve("source.sqlite").toString())
         source.create(NewProtection.Device(DeviceKey.Wrapping(SoftwareDeviceKey())))
         val recoveryKey = source.takeNewRecoveryKey()!!.grouped().toByteArray()
+        assertEquals(64, source.recoveryKitId()!!.length)
         source.createVault("Calder Works", null)
-        val password = "backup password".toByteArray()
-        assertFailsWith<ObsidianException.CredentialTooWeak> {
-            source.createBackup(BackupProtection.Password(password), null)
-        }
-        val backup = source.createBackup(
-            BackupProtection.Password(password),
-            Credential.RecoveryKey(recoveryKey),
-        )
+        val backup = source.createBackup()
         source.close()
+
+        assertEquals(BackupInfo(recoveryKey = true, password = false), inspectBackup(backup))
+        assertFailsWith<ObsidianException.BackupUnopened> {
+            inspectBackup(backup.copyOf(backup.size / 2))
+        }
 
         val target = ObsidianStore(directory.resolve("target.sqlite").toString())
         target.create(NewProtection.Device(DeviceKey.Wrapping(SoftwareDeviceKey())))
-        val preview = target.previewRestore(backup, BackupCredential.Password(password))
+        val own = target.takeNewRecoveryKey()!!.grouped().toByteArray()
+        assertFailsWith<ObsidianException.BackupUnopened> { target.previewRestore(backup, own) }
+        val preview = target.previewRestore(backup, recoveryKey)
         assertEquals(1u, preview.summary.vaultsCreated)
+        assertFalse(preview.addsVaultsToServer)
         assertTrue(preview.summary.items.isEmpty())
         assertEquals(1, target.vaults().size)
         assertFailsWith<ObsidianException.NoPendingRestore> { target.applyRestore("stale") }
+        assertEquals(preview, target.recountRestore(preview.ticket))
 
         assertEquals(preview.summary, target.applyRestore(preview.ticket))
         assertTrue(target.vaults().any { it.name == "Calder Works" })
+        val again = target.previewRestore(backup, recoveryKey)
+        target.cancelRestore()
+        assertFailsWith<ObsidianException.NoPendingRestore> { target.applyRestore(again.ticket) }
         target.close()
     }
 }

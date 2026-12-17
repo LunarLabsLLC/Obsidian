@@ -4,7 +4,7 @@ use obsidian_model::ModelError;
 use obsidian_otp::{SecretError, UriError};
 use obsidian_sync::session::SessionError;
 use obsidian_sync::{CounterDrift, SyncError, SyncErrorCode};
-use obsidian_vault::VaultError;
+use obsidian_vault::{BackupOpenError, VaultError};
 
 use crate::DeviceKeyError;
 
@@ -62,6 +62,10 @@ pub enum ObsidianError {
     Damaged,
     #[error("the password is too weak")]
     PasswordTooWeak,
+    #[error("this Recovery Key does not open the backup, or the file was changed")]
+    BackupUnopened,
+    #[error("this backup opens only with its password, not with a Recovery Key")]
+    BackupPasswordOnly,
     #[error("no restore preview with this ticket is waiting")]
     NoPendingRestore,
     #[error("the vault store changed after the restore preview; preview again")]
@@ -137,6 +141,15 @@ impl From<ImportError> for ObsidianError {
                 ImportError::EncryptedUnsupported => ImportFailure::EncryptedUnsupported,
                 ImportError::AccountEncrypted => ImportFailure::AccountEncrypted,
             },
+        }
+    }
+}
+
+impl From<BackupOpenError> for ObsidianError {
+    fn from(error: BackupOpenError) -> Self {
+        match error {
+            BackupOpenError::Unopened => Self::BackupUnopened,
+            BackupOpenError::PasswordOnly => Self::BackupPasswordOnly,
         }
     }
 }
