@@ -141,6 +141,21 @@ pub struct AccountEmailRequest {
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct AccountDeletionRequest {
+    pub mac: ByteArray<ENROLMENT_MAC_LEN>,
+    pub login: ByteArray<LOGIN_ID_LEN>,
+}
+
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AccountDeletionStatus {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub due_at: Option<u64>,
+    pub blocking_orgs: Vec<ByteArray<16>>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct SignInIdentityRequest {
     pub identity: ByteBuf,
     #[serde(default, skip_serializing_if = "Option::is_none")]

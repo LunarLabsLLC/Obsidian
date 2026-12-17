@@ -284,6 +284,16 @@ async fn run(config: &Config) -> Result<(), Box<dyn std::error::Error>> {
                 Ok(removed) => tracing::info!(removed, "expired mailboxes removed"),
                 Err(error) => tracing::warn!(%error, "expired mailbox sweep failed"),
             }
+            match obsidian_server::account::deletion::delete_due(
+                &collector,
+                obsidian_server::state::now_secs(),
+            )
+            .await
+            {
+                Ok(0) => {}
+                Ok(deleted) => tracing::info!(deleted, "due accounts deleted"),
+                Err(error) => tracing::warn!(%error, "account deletion sweep failed"),
+            }
         }
     });
     let links = state.clone();

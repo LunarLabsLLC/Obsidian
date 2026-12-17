@@ -1,3 +1,4 @@
+mod account_deletion;
 #[path = "../common/mod.rs"]
 mod common;
 mod devices;

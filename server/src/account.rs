@@ -1,3 +1,5 @@
+pub mod deletion;
+
 use axum::Extension;
 use axum::body::Bytes;
 use axum::extract::State;
