@@ -277,11 +277,13 @@ enum TamperMode {
     PassThrough,
     FlipGrantSignature,
     ReplaceGrant(Vec<u8>),
+    ReplayRegistry(Vec<u8>),
 }
 
 struct TamperProxy {
     url: String,
     mode: Arc<Mutex<TamperMode>>,
+    registry: Arc<Mutex<Vec<u8>>>,
     stop: Arc<AtomicBool>,
     handle: Option<std::thread::JoinHandle<()>>,
 }
@@ -292,15 +294,17 @@ impl TamperProxy {
         let local = listener.local_addr().unwrap();
         listener.set_nonblocking(true).unwrap();
         let mode = Arc::new(Mutex::new(TamperMode::PassThrough));
+        let registry = Arc::new(Mutex::new(Vec::new()));
         let stop = Arc::new(AtomicBool::new(false));
         let shared_mode = Arc::clone(&mode);
+        let shared_registry = Arc::clone(&registry);
         let shared_stop = Arc::clone(&stop);
         let handle = std::thread::spawn(move || {
             while !shared_stop.load(Ordering::SeqCst) {
                 match listener.accept() {
                     Ok((stream, _)) => {
                         let mode = shared_mode.lock().unwrap().clone();
-                        forward_once(stream, backend, mode);
+                        forward_once(stream, backend, mode, &shared_registry);
                     }
                     Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
                         std::thread::sleep(Duration::from_millis(10));
@@ -312,6 +316,7 @@ impl TamperProxy {
         Self {
             url: format!("http://{local}"),
             mode,
+            registry,
             stop,
             handle: Some(handle),
         }
@@ -319,6 +324,10 @@ impl TamperProxy {
 
     fn set_mode(&self, next: TamperMode) {
         *self.mode.lock().unwrap() = next;
+    }
+
+    fn last_registry(&self) -> Vec<u8> {
+        self.registry.lock().unwrap().clone()
     }
 }
 
@@ -331,7 +340,12 @@ impl Drop for TamperProxy {
     }
 }
 
-fn forward_once(mut client: TcpStream, backend_addr: SocketAddr, mode: TamperMode) {
+fn forward_once(
+    mut client: TcpStream,
+    backend_addr: SocketAddr,
+    mode: TamperMode,
+    registry: &Mutex<Vec<u8>>,
+) {
     let _ = client.set_nonblocking(false);
     let _ = client.set_read_timeout(Some(Duration::from_secs(10)));
     let _ = client.set_write_timeout(Some(Duration::from_secs(10)));
@@ -365,40 +379,38 @@ fn forward_once(mut client: TcpStream, backend_addr: SocketAddr, mode: TamperMod
     let mut raw_response = Vec::new();
     upstream.read_to_end(&mut raw_response).unwrap();
 
-    let intercept = method == "GET"
+    let grant = method == "GET"
         && (path.starts_with("/v1/service-accounts/grants/")
             || path.starts_with("/v1/emergency/grants/") && path.ends_with("/release"));
-    if !intercept || matches!(mode, TamperMode::PassThrough) {
-        let _ = client.write_all(&raw_response);
-        return;
-    }
-    let Some(split) = raw_response
+    let registry_read =
+        method == "GET" && path.starts_with("/v1/emergency/grants/") && path.contains("/registry");
+    let body = raw_response
         .windows(4)
         .position(|window| window == b"\r\n\r\n")
-    else {
-        let _ = client.write_all(&raw_response);
-        return;
-    };
-    let head = std::str::from_utf8(&raw_response[..split]).unwrap_or_default();
-    if !head.starts_with("HTTP/1.1 200") {
-        let _ = client.write_all(&raw_response);
-        return;
-    }
-    let mut response_body = raw_response[split + 4..].to_vec();
-    match mode {
-        TamperMode::PassThrough => {}
-        TamperMode::FlipGrantSignature => {
+        .filter(|_| raw_response.starts_with(b"HTTP/1.1 200"))
+        .map(|split| raw_response[split + 4..].to_vec());
+    let replaced = match (mode, body) {
+        (TamperMode::FlipGrantSignature, Some(mut body)) if grant => {
             let marker = b"sig\x58\x40";
-            let pos = response_body
+            let pos = body
                 .windows(marker.len())
                 .position(|window| window == marker)
                 .unwrap();
-            response_body[pos + marker.len()] ^= 0x01;
+            body[pos + marker.len()] ^= 0x01;
+            Some(body)
         }
-        TamperMode::ReplaceGrant(bytes) => {
-            response_body = bytes;
+        (TamperMode::ReplaceGrant(bytes), Some(_)) if grant => Some(bytes),
+        (TamperMode::ReplayRegistry(bytes), Some(_)) if registry_read => Some(bytes),
+        (TamperMode::PassThrough, Some(body)) if registry_read => {
+            *registry.lock().unwrap() = body;
+            None
         }
-    }
+        _ => None,
+    };
+    let Some(response_body) = replaced else {
+        let _ = client.write_all(&raw_response);
+        return;
+    };
     let reply_head = format!(
         "HTTP/1.1 200 OK\r\ncontent-type: application/cbor\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
         response_body.len()
@@ -1388,6 +1400,12 @@ fn emergency_get_and_copy_read_only_released_items_and_refuse_foreign_tampered_s
     );
     refused(
         &contact,
+        &["emergency", "get", &grant, "Work", "Old router"],
+        "item Old router not found",
+    );
+    assert!(!released.to_string().contains("Old router"), "{released}");
+    refused(
+        &contact,
         &["emergency", "get", &grant, "Personal", "Private diary"],
         "released vault Personal not found",
     );
@@ -1431,6 +1449,25 @@ fn emergency_get_and_copy_read_only_released_items_and_refuse_foreign_tampered_s
     refused(&contact, &copy, "failed verification");
     proxy.set_mode(TamperMode::PassThrough);
     assert!(contact.with_password(&get).contains("Bank login"));
+
+    let older = proxy.last_registry();
+    owner.json_with_password(&["vault", "create", "Later"]);
+    owner.with_password(&["sync"]);
+    assert!(contact.with_password(&get).contains("Bank login"));
+    assert_ne!(
+        older,
+        proxy.last_registry(),
+        "the owner registry did not advance"
+    );
+    proxy.set_mode(TamperMode::ReplayRegistry(older));
+    refused(&contact, &get, "went backwards");
+    refused(&contact, &copy, "went backwards");
+    refused(
+        &contact,
+        &["emergency", "release", &grant],
+        "went backwards",
+    );
+    proxy.set_mode(TamperMode::PassThrough);
 
     let rotated = owner.json(
         &["--password-stdin", "account", "rotate-keys"],

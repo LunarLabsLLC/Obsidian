@@ -18,7 +18,7 @@ use serde_json::json;
 
 use super::server::linked;
 use super::service_account::{load_entry, load_identity, own_directory, parse_fingerprint};
-use super::{Reply, count, hex, item, unix_now, vault};
+use super::{Reply, count, hex, item, same_name, unix_now, vault};
 use crate::args::EmergencyCommand;
 use crate::error::CliError;
 use crate::net::http::refusal;
@@ -178,7 +178,6 @@ fn copy(
     let records = source
         .items
         .iter()
-        .filter(|(_, record)| record.trashed().is_none())
         .map(|(_, record)| {
             Ok(Record::new(
                 Item::from_cbor(&record.item().to_cbor()?)?,
@@ -213,9 +212,7 @@ fn released_vault<'a>(
 ) -> Result<&'a ReleasedVault, CliError> {
     let matches: Vec<_> = opened
         .iter()
-        .filter(|vault| {
-            hex(vault.id.0) == wanted || vault.vault.name().eq_ignore_ascii_case(wanted)
-        })
+        .filter(|vault| hex(vault.id.0) == wanted || same_name(vault.vault.name(), wanted))
         .collect();
     match matches.as_slice() {
         [one] => Ok(one),
@@ -232,7 +229,7 @@ fn released_item<'a>(
     let by_title: Vec<_> = source
         .items
         .iter()
-        .filter(|(_, record)| record.item().title().to_lowercase() == lower)
+        .filter(|(_, record)| same_name(record.item().title(), wanted))
         .collect();
     let found = if by_title.is_empty() && wanted.len() >= 4 {
         source

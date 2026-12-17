@@ -162,6 +162,10 @@ pub fn hex(bytes: [u8; 16]) -> String {
     HEXLOWER.encode(&bytes)
 }
 
+pub fn same_name(name: &str, wanted: &str) -> bool {
+    name.to_lowercase() == wanted.to_lowercase()
+}
+
 pub fn vault(store: &VaultStore, wanted: Option<&str>) -> Result<VaultId, CliError> {
     let Some(wanted) = wanted else {
         return Ok(store.personal_vault());
@@ -169,7 +173,7 @@ pub fn vault(store: &VaultStore, wanted: Option<&str>) -> Result<VaultId, CliErr
     let matches: Vec<_> = store
         .vaults()
         .into_iter()
-        .filter(|(id, vault)| hex(id.0) == wanted || vault.name().eq_ignore_ascii_case(wanted))
+        .filter(|(id, vault)| hex(id.0) == wanted || same_name(vault.name(), wanted))
         .map(|(id, _)| id)
         .collect();
     match matches.as_slice() {
@@ -199,7 +203,7 @@ pub fn find_item_in(
         if scope.is_some_and(|scope| scope != vault) {
             continue;
         }
-        if store.item(vault, id)?.item().title().to_lowercase() == wanted_lower {
+        if same_name(store.item(vault, id)?.item().title(), wanted) {
             by_title.push((vault, id));
         } else if wanted.len() >= 4 && hex(id.0).starts_with(&wanted_lower) {
             by_id.push((vault, id));
@@ -252,5 +256,14 @@ mod tests {
         assert_eq!(super::date_time(951_782_400), "2000-02-29 00:00:00 UTC");
         assert_eq!(super::date_time(1_764_374_400), "2025-11-29 00:00:00 UTC");
         assert_eq!(super::date_time(1_798_761_599), "2026-12-31 23:59:59 UTC");
+    }
+
+    #[test]
+    fn names_match_with_one_unicode_lowercase() {
+        assert!(super::same_name("Wörk Café", "WÖRK CAFÉ"));
+        assert!(super::same_name("Work", "work"));
+        assert!(!super::same_name("Work", "Work "));
+        assert!(!super::same_name("e\u{301}", "é"));
+        assert!(!super::same_name("straße", "STRASSE"));
     }
 }
