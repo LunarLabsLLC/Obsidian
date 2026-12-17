@@ -2794,6 +2794,171 @@ fn an_export_opens_only_with_its_password_and_imports_back_through_the_agent() {
     assert!(other.ok(&["totp", TITLE], "").contains("valid for"));
 }
 
+const NOT_IN_A_BACKUP: &str = "Not in it: shared vaults and files attached to items.";
+const WORK_TITLE: &str = "canary-work-7c1d";
+const TRASHED_TITLE: &str = "canary-trashed-52e0";
+
+fn backed_up(home: &Home) -> (PathBuf, String) {
+    let kit = home.init();
+    add_demo(home);
+    home.with_password(&["vault", "create", "Work"], "");
+    home.with_password(
+        &["item", "add", "--vault", "Work", "--title", WORK_TITLE],
+        "",
+    );
+    home.with_password(&["item", "add", "--title", TRASHED_TITLE], "");
+    home.with_password(&["item", "rm", TRASHED_TITLE], "");
+    let made = home.run_in(
+        &home.root,
+        &[
+            "--password-stdin",
+            "backup",
+            "create",
+            "--out",
+            "old.backup",
+        ],
+        &format!("{PASSWORD}\n"),
+        &[],
+    );
+    assert!(
+        made.status.success(),
+        "{}",
+        String::from_utf8_lossy(&made.stderr)
+    );
+    assert!(String::from_utf8_lossy(&made.stdout).contains(NOT_IN_A_BACKUP));
+    (
+        home.root.join("old.backup"),
+        kit["recovery_key"].as_str().unwrap().to_owned(),
+    )
+}
+
+fn trashed(home: &Home) -> Vec<String> {
+    home.json(
+        &["--password-stdin", "item", "list", "--trash"],
+        &format!("{PASSWORD}\n"),
+    )
+    .as_array()
+    .unwrap()
+    .iter()
+    .map(|item| item["title"].as_str().unwrap().to_owned())
+    .collect()
+}
+
+#[test]
+fn a_backup_restores_into_a_new_account_with_only_the_recovery_key() {
+    let old = Home::new();
+    let (file, recovery_key) = backed_up(&old);
+    assert_eq!(mode(&file), 0o600);
+    let bytes = std::fs::read(&file).unwrap();
+    for canary in [TITLE, USERNAME, ITEM_PASSWORD, TOTP_SECRET, TAG, WORK_TITLE] {
+        assert!(
+            !bytes
+                .windows(canary.len())
+                .any(|window| window == canary.as_bytes()),
+            "{canary} is readable in the backup"
+        );
+    }
+    let again = old.run_in(
+        &old.root,
+        &[
+            "--password-stdin",
+            "backup",
+            "create",
+            "--out",
+            "old.backup",
+        ],
+        &format!("{PASSWORD}\n"),
+        &[],
+    );
+    assert!(String::from_utf8_lossy(&again.stderr).contains("already exists"));
+
+    let new = Home::new();
+    let own = new.init();
+    let path = file.to_str().unwrap();
+    let refused = |key: &str| {
+        let output = new.run(
+            &["--password-stdin", "backup", "restore", path],
+            &format!("{PASSWORD}\n{key}\n"),
+        );
+        assert!(!output.status.success());
+        String::from_utf8_lossy(&output.stderr).into_owned()
+    };
+    assert!(refused("not a key").contains("not a Recovery Key"));
+    assert!(refused(own["recovery_key"].as_str().unwrap()).contains("does not open the backup"));
+    assert!(titles(&new).is_empty());
+
+    let restored = new.json(
+        &["--password-stdin", "backup", "restore", path],
+        &format!("{PASSWORD}\n{recovery_key}\n"),
+    );
+    assert_eq!(restored["added"], 3, "{restored}");
+    assert_eq!(restored["vaults_created"], 1);
+    assert_eq!(titles(&new), [TITLE, WORK_TITLE]);
+    assert_eq!(trashed(&new), [TRASHED_TITLE]);
+    let shown = new.json(
+        &["--password-stdin", "item", "get", TITLE, "--reveal"],
+        &format!("{PASSWORD}\n"),
+    );
+    assert!(shown.to_string().contains(ITEM_PASSWORD));
+
+    new.ok(
+        &["--password-stdin", "unlock", "--timeout", "60"],
+        &format!("{PASSWORD}\n"),
+    );
+    let merged = new.ok(
+        &["--password-stdin", "backup", "restore", path],
+        &format!("{PASSWORD}\n{recovery_key}\n"),
+    );
+    assert!(
+        merged.contains("Added 0 items and 0 new vaults"),
+        "{merged}"
+    );
+    assert!(merged.contains("3 items already here"), "{merged}");
+    assert!(merged.contains(NOT_IN_A_BACKUP));
+    assert!(merged.contains("emergency access of the old account do not come back"));
+    assert_eq!(titles(&new), [TITLE, WORK_TITLE]);
+}
+
+#[test]
+fn a_restore_before_signup_reaches_the_other_devices_of_the_new_account() {
+    let server = Server::start(None);
+    let old = Home::new();
+    let (file, recovery_key) = backed_up(&old);
+    let path = file.to_str().unwrap();
+
+    let linked = Home::new();
+    linked.init();
+    linked.with_password(&["server", "signup", &server.url], "");
+    let refused = linked.run(
+        &["--password-stdin", "backup", "restore", path],
+        &format!("{PASSWORD}\n{recovery_key}\n"),
+    );
+    assert!(
+        String::from_utf8_lossy(&refused.stderr).contains("before `obsidian server signup`"),
+        "{}",
+        String::from_utf8_lossy(&refused.stderr)
+    );
+    assert!(titles(&linked).is_empty());
+
+    let new = Home::new();
+    let kit = new.init();
+    new.with_password(&["backup", "restore", path], &format!("{recovery_key}\n"));
+    new.with_password(&["server", "signup", &server.url], "");
+    let (other, signed_in) = sign_in(
+        &server,
+        kit["account"].as_str().unwrap(),
+        PASSWORD,
+        kit["secret_key"].as_str().unwrap(),
+    );
+    assert!(
+        signed_in.status.success(),
+        "{}",
+        String::from_utf8_lossy(&signed_in.stderr)
+    );
+    assert_eq!(titles(&other), [TITLE, WORK_TITLE]);
+    assert_eq!(trashed(&other), [TRASHED_TITLE]);
+}
+
 #[test]
 fn an_export_item_type_cannot_put_control_characters_on_the_terminal() {
     let login = obsidian_model::Item::new(obsidian_model::ItemKind::Login, "Site")

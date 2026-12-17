@@ -1,5 +1,6 @@
 pub mod account;
 pub mod attachment;
+pub mod backup;
 pub mod device;
 pub mod dotenv;
 pub mod emergency;
@@ -24,7 +25,9 @@ use obsidian_vault::{ItemId, VaultId, VaultStore};
 use serde_json::{Value, json};
 use zeroize::Zeroizing;
 
-use crate::args::{Command, DeviceCommand, SecurityCommand, ServerCommand, VaultCommand};
+use crate::args::{
+    BackupCommand, Command, DeviceCommand, SecurityCommand, ServerCommand, VaultCommand,
+};
 use crate::error::CliError;
 use crate::secret::SecretJson;
 
@@ -121,6 +124,8 @@ pub fn execute(
         Command::Emergency(command) => emergency::execute(command, store),
         Command::Import(args) => import::import(store, args, secrets),
         Command::Export { out, vaults } => export::export(store, out, vaults, secrets),
+        Command::Backup(BackupCommand::Create { out }) => backup::create(store, out),
+        Command::Backup(BackupCommand::Restore { file }) => backup::restore(store, file, secrets),
         Command::Search { query } => item::search(store, query),
         Command::Read { reference, .. } => reference::read(store, reference),
         Command::Resolve { references, .. } => reference::resolve_all(store, references),
