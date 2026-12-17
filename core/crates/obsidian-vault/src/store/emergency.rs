@@ -148,9 +148,11 @@ impl VaultStore {
         if grant.id() != id
             || grant.contact() != account
             || grant.owner_fingerprint() != stored.owner_fp
-            || grant.contact_fingerprint() != stored.contact_fp
         {
             return Err(VaultError::Tampered);
+        }
+        if grant.contact_fingerprint() != stored.contact_fp {
+            return Err(VaultError::StaleGrant);
         }
         let owner = stored.owner()?;
         let contact_keys = self.contact_keys(stored.contact_fp)?;
@@ -886,10 +888,11 @@ mod tests {
                 .is_none()
         );
         accept(&mut reopened, &owner.party.store);
-        assert!(
+        assert_eq!(
             reopened
                 .open_emergency_grant(grant.id(), &grant.to_cbor())
-                .is_err()
+                .err(),
+            Some(VaultError::StaleGrant)
         );
     }
 }
