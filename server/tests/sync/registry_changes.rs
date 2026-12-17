@@ -1198,6 +1198,15 @@ fn released_claim(
             .execute(&h.server.state.db),
     )
     .unwrap();
+    (id, release(session, account, recovery, id))
+}
+
+fn release(
+    session: &mut Session<Wire<'_>>,
+    account: [u8; 16],
+    recovery: &RecoveryKey,
+    id: [u8; 16],
+) -> RecoveryRelease {
     let released = recovery_post(
         session,
         account,
@@ -1209,11 +1218,27 @@ fn released_claim(
         ),
     );
     assert_eq!(released.status, 200);
-    (id, RecoveryRelease::from_cbor(&released.body).unwrap())
+    RecoveryRelease::from_cbor(&released.body).unwrap()
 }
 
-fn enrol_released(h: &Harness, owner: &Owner, release: &RecoveryRelease) -> u16 {
-    let key = SigningKey::generate().unwrap();
+fn owner_ready_for_release<'h>(h: &'h Harness) -> (Session<Wire<'h>>, Owner, Device, RecoveryKey) {
+    let ready = owner_with_recovery_key(h);
+    h.rt.block_on(obsidian_server::store::accounts::set_sign_in(
+        &h.server.state.db,
+        ready.1.account.id,
+        b"sign-in identity",
+        None,
+    ))
+    .unwrap();
+    ready
+}
+
+fn enrol_released(
+    h: &Harness,
+    owner: &Owner,
+    release: &RecoveryRelease,
+    key: &SigningKey,
+) -> common::Reply {
     let kind = obsidian_account::DeviceKind::Native;
     let (mac, signature) = obsidian_account::DeviceEnrolment {
         account: owner.account.id,
@@ -1223,7 +1248,7 @@ fn enrol_released(h: &Harness, owner: &Owner, release: &RecoveryRelease) -> u16 
     }
     .authenticate(
         &obsidian_account::SessionKey::from_bytes(*release.session),
-        &key,
+        key,
     )
     .unwrap();
     let request = obsidian_server::api::wire::EnrolDeviceRequest {
@@ -1234,6 +1259,10 @@ fn enrol_released(h: &Harness, owner: &Owner, release: &RecoveryRelease) -> u16 
         signing_key: serde_bytes::ByteArray::new(key.verifying_key().to_bytes()),
     };
     h.rt.block_on(h.server.post("/v1/auth/devices", CLIENT_IP, &request))
+}
+
+fn enrol_status(h: &Harness, owner: &Owner, release: &RecoveryRelease) -> u16 {
+    enrol_released(h, owner, release, &SigningKey::generate().unwrap())
         .status
         .as_u16()
 }
@@ -1299,15 +1328,8 @@ fn change_released(
 #[test]
 fn cancelling_a_released_recovery_claim_refuses_the_sign_up_its_release_issued() {
     let check = |h: &Harness| {
-        let (mut session, owner, device, recovery) = owner_with_recovery_key(h);
+        let (mut session, owner, device, recovery) = owner_ready_for_release(h);
         let account = device.client.state().account().0;
-        h.rt.block_on(obsidian_server::store::accounts::set_sign_in(
-            &h.server.state.db,
-            owner.account.id,
-            b"sign-in identity",
-            None,
-        ))
-        .unwrap();
         let cancel = |session: &mut Session<Wire<'_>>, id: [u8; 16]| {
             let request = cancel_request(&device.client, &device.store, id, stamp()).unwrap();
             session
@@ -1317,11 +1339,11 @@ fn cancelling_a_released_recovery_claim_refuses_the_sign_up_its_release_issued()
         };
 
         let (_, kept) = released_claim(h, &mut session, account, &recovery);
-        assert_eq!(enrol_released(h, &owner, &kept), 201);
+        assert_eq!(enrol_status(h, &owner, &kept), 201);
 
         let (id, dropped) = released_claim(h, &mut session, account, &recovery);
         assert_eq!(cancel(&mut session, id), 204);
-        assert_eq!(enrol_released(h, &owner, &dropped), 401);
+        assert_eq!(enrol_status(h, &owner, &dropped), 401);
 
         let (id, dropped) = released_claim(h, &mut session, account, &recovery);
         assert_eq!(
@@ -1334,6 +1356,76 @@ fn cancelling_a_released_recovery_claim_refuses_the_sign_up_its_release_issued()
 
         let (_, kept) = released_claim(h, &mut session, account, &recovery);
         assert_eq!(change_released(h, &owner, &kept, || {}), 204);
+    };
+    check(&Harness::sqlite());
+    if let Some(h) = Harness::postgres() {
+        check(&h);
+    }
+}
+
+#[test]
+fn a_console_sign_in_refuses_a_login_from_a_cancelled_recovery_claim() {
+    let check = |h: &Harness| {
+        let (mut session, owner, device, recovery) = owner_ready_for_release(h);
+        let account = device.client.state().account().0;
+        let admin =
+            h.rt.block_on(obsidian_server::admin::operator::grant(
+                &h.server.state.db,
+                &h.server.state.sealer,
+                owner.account.id,
+            ))
+            .unwrap();
+        let key = SigningKey::generate().unwrap();
+        let (id, first) = released_claim(h, &mut session, account, &recovery);
+        let enrolled = enrol_released(h, &owner, &first, &key);
+        assert_eq!(enrolled.status.as_u16(), 201);
+        let console_device = enrolled
+            .decode::<obsidian_server::api::wire::EnrolDeviceResponse>()
+            .device
+            .into_array();
+        let sign_in = |release: &RecoveryRelease, code: &str| {
+            let path = "/v1/admin/session";
+            let body =
+                obsidian_sync::cbor::encode(&obsidian_server::admin::session::ConsoleSignIn {
+                    code: code.to_owned(),
+                    login: serde_bytes::ByteArray::new(release.login),
+                });
+            let headers = [
+                (
+                    "obsidian-proof",
+                    common::proof(
+                        &key,
+                        owner.account.id,
+                        console_device,
+                        HttpMethod::Post,
+                        path,
+                        &body,
+                        common::now_secs(),
+                    ),
+                ),
+                (
+                    "content-type",
+                    obsidian_server::api::cbor::CBOR_MEDIA_TYPE.to_owned(),
+                ),
+            ];
+            h.rt.block_on(h.server.send(Method::POST, path, CLIENT_IP, &headers, body))
+                .status
+                .as_u16()
+        };
+
+        let second = release(&mut session, account, &recovery, id);
+        let request = cancel_request(&device.client, &device.store, id, stamp()).unwrap();
+        assert_eq!(
+            session
+                .send(HttpRequest::from_client(&request))
+                .unwrap()
+                .status,
+            204
+        );
+        assert_eq!(sign_in(&second, admin.recovery_codes[0].as_str()), 401);
+
+        let (_, kept) = released_claim(h, &mut session, account, &recovery);
+        assert_eq!(sign_in(&kept, admin.recovery_codes[1].as_str()), 200);
     };
     check(&Harness::sqlite());
     if let Some(h) = Harness::postgres() {
