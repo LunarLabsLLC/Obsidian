@@ -13,7 +13,9 @@ use obsidian_sync::{
     MAX_REGISTRY_BATCH_ENTRIES, RegistryResponse, SyncError, SyncErrorBody,
     ensure_snapshot_capacity,
 };
-use obsidian_vault::{ItemId, MAX_REGISTRY_ENTRIES, Record, ReleasedVault, VaultError, VaultStore};
+use obsidian_vault::{
+    ItemId, MAX_REGISTRY_ENTRIES, Record, ReleasedVault, VaultError, VaultId, VaultStore,
+};
 use serde_json::json;
 
 use super::server::{expect_ok, linked};
@@ -67,7 +69,12 @@ pub fn execute(command: &EmergencyCommand, store: &mut VaultStore) -> Result<Rep
             field,
             reveal,
         } => get(store, grant, vault, item, field.as_deref(), *reveal),
-        EmergencyCommand::Copy { grant, vault, into } => copy(store, grant, vault, into),
+        EmergencyCommand::Copy {
+            grant,
+            vault,
+            into,
+            again,
+        } => copy(store, grant, vault, into, *again),
         EmergencyCommand::Forget { grant } => forget(store, grant),
     }
 }
@@ -171,10 +178,18 @@ fn copy(
     raw: &str,
     wanted_vault: &str,
     into: &str,
+    again: bool,
 ) -> Result<Reply, CliError> {
     let target = vault(store, Some(into))?;
     let (grant, owner, opened) = open_release(store, raw)?;
     let source = released_vault(&opened, wanted_vault)?;
+    if let (Some(earlier), false) = (source.copied_into, again) {
+        return Err(CliError::Invalid(format!(
+            "this release of {} was already copied into your vault {}; pass --again to copy it anyway",
+            source.vault.name(),
+            own_vault_name(store, earlier)
+        )));
+    }
     let now = unix_now();
     let records = source
         .items
@@ -187,24 +202,36 @@ fn copy(
         })
         .collect::<Result<Vec<_>, CliError>>()?;
     let ids = store.import_items(target, records, None, &mut |_, _| {})?;
-    let into_name = store
-        .vault(target)
-        .map(|vault| vault.name().to_owned())
-        .unwrap_or_default();
+    store.record_emergency_copy(grant, source, target)?;
+    let into_name = own_vault_name(store, target);
     let from_name = source.vault.name();
+    let mut text = format!(
+        "Copied {} from {from_name} into your vault {into_name}. Tags, folders, history and attachments were not copied. The copies are yours; revoking the grant does not remove them.\n",
+        count(ids.len(), "item")
+    );
+    if let Some(earlier) = source.earlier_copy_into {
+        text.push_str(&format!(
+            "An earlier release of {from_name} was already copied into your vault {}; all of its items were copied again, so some may now be duplicates.\n",
+            own_vault_name(store, earlier)
+        ));
+    }
     Ok(Reply::new(
-        format!(
-            "Copied {} from {from_name} into your vault {into_name}. Tags, folders, history and attachments were not copied. The copies are yours; revoking the grant does not remove them.\n",
-            count(ids.len(), "item")
-        ),
+        text,
         json!({
             "grant_id": hex(grant.0),
             "owner": hex(owner.0),
             "vault": hex(source.id.0),
             "into": hex(target.0),
             "copied": ids.iter().map(|id| hex(id.0)).collect::<Vec<_>>(),
+            "earlier_copy_into": source.earlier_copy_into.map(|id| hex(id.0)),
         }),
     ))
+}
+
+fn own_vault_name(store: &VaultStore, id: VaultId) -> String {
+    store
+        .vault(id)
+        .map_or_else(|| hex(id.0), |vault| vault.name().to_owned())
 }
 
 fn released_vault<'a>(
