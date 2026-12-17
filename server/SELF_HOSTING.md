@@ -61,11 +61,12 @@ Create your vault, then link it to the server and sync:
 
 ```sh
 target/release/obsidian init
+target/release/obsidian account recovery-kit --confirm
 target/release/obsidian server signup http://127.0.0.1:8080
 target/release/obsidian sync
 ```
 
-`init` shows your recovery kit: the Account ID, the Secret Key and the Recovery Key. Store it somewhere safe; a new device needs the Account ID, the master password and the Secret Key to sign in. `server signup` is refused until you confirm the kit with `obsidian account recovery-kit --confirm`, which asks you to type the Recovery Key back. Run that between `init` and `server signup`; after it, the kit is never shown again. `--email <address>` is optional: it is an unverified contact hint for recovery notices, it is never an account name, and the server neither checks nor reserves it. Correct it later with `obsidian server email <address>`, or remove it with `obsidian server email --clear`; both need a signed-in device.
+`init` shows your recovery kit: the Account ID, the Secret Key and the Recovery Key. Store it somewhere safe; a new device needs the Account ID, the master password and the Secret Key to sign in. `server signup` is refused until you confirm the kit with `obsidian account recovery-kit --confirm`, which asks you to type the Recovery Key back. Run that between `init` and `server signup`; after it, the kit is never shown again. `--email <address>` is optional: it is an unverified contact hint for recovery and emergency access notices, it is never an account name, and the server neither checks nor reserves it. Correct it later with `obsidian server email <address>`, or remove it with `obsidian server email --clear`; both need a signed-in device.
 
 ```sh
 target/release/obsidian server signin https://vault.example.com --account <Account ID>
@@ -158,7 +159,7 @@ Two settings are meant to be changed in the instance console, which does not exi
 
 Leave a variable unset to leave the setting to the console. A mirror address has to use `https://` unless it is a loopback address (`127.0.0.1`, `[::1]` or `localhost`), which is only useful for testing: the server also refuses to start with a loopback mirror unless `OBSIDIAN_PUBLIC_URL` is a loopback address too. The server refuses to start when either variable holds anything else.
 
-A pinned breach source is part of the server information that `GET /v1/info` returns, and the command-line client and the desktop app read it from there each time they check passwords. With `off` they send nothing. With `hibp` or a mirror they use that source, and a source chosen on the device that differs from the pinned one is refused. With no pin, the device uses the source it is given, or the Have I Been Pwned range service by default. If the server cannot be reached, the device sends nothing and reports the error.
+A pinned breach source is part of the server information that `GET /v1/info` returns, and the command-line client and the desktop app read it from there each time they check passwords. With `off` they send nothing. With `hibp` or a mirror they use that source, and a source chosen on the device that differs from the pinned one is refused. With no pin, the device uses the source it is given, or the Have I Been Pwned range service by default. If the server cannot be reached, the device sends nothing.
 
 The server does not yet refuse sign-in to an account without two-step sign-in, so setting `OBSIDIAN_TWO_STEP_MINIMUM=required` changes nothing for now.
 
