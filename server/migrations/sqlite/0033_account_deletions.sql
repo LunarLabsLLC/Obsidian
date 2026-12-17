@@ -2,10 +2,18 @@ CREATE TABLE account_deletions (
     account_id BLOB PRIMARY KEY CHECK (length(account_id) = 16),
     requested_at INTEGER NOT NULL,
     due_at INTEGER NOT NULL CHECK (due_at >= requested_at),
+    blocked_at INTEGER,
     deleted_at INTEGER
 ) STRICT;
 
 CREATE INDEX account_deletions_by_due ON account_deletions (due_at);
+
+CREATE TABLE account_deletion_files (
+    owner_id BLOB NOT NULL CHECK (length(owner_id) = 16),
+    attachment_id BLOB NOT NULL CHECK (length(attachment_id) = 16),
+    size INTEGER NOT NULL CHECK (size >= 0),
+    PRIMARY KEY (owner_id, attachment_id)
+) STRICT;
 
 CREATE TABLE vault_membership_unbound (
     vault_id BLOB NOT NULL CHECK (length(vault_id) = 16),

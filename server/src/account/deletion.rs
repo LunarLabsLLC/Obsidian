@@ -1,10 +1,9 @@
-use std::collections::HashSet;
-
 use axum::Extension;
 use axum::body::Bytes;
 use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::Response;
+use data_encoding::HEXLOWER;
 use obsidian_account::{AccountDeletion, AccountId};
 use obsidian_keys::OrgId;
 use obsidian_sync::auth::{AccountDeletionRequest, AccountDeletionStatus};
@@ -15,9 +14,10 @@ use crate::AppState;
 use crate::audit::Event;
 use crate::auth::sealed::take_enrolment;
 use crate::state::now_secs;
-use crate::store::blobs::{BlobStore, Blobs};
-use crate::store::deletion::{self as db, StoredAttachment};
-use crate::store::pending;
+use crate::store::accounts;
+use crate::store::blobs::BlobStore;
+use crate::store::deletion::{self as db, Cancelled, Erased};
+use crate::store::{Dialect, pending};
 use crate::sync::error::SyncFailure;
 use crate::sync::proof::SyncPrincipal;
 use crate::sync::receipt::{cbor, require_cbor, require_empty};
@@ -73,6 +73,9 @@ pub async fn schedule(
             .await?;
     }
     ledger.commit().await?;
+    if scheduled && state.mailer.is_some() {
+        tokio::spawn(notify_owner(state.clone(), principal.owner, due));
+    }
     Ok(reply(StatusCode::OK, Some(due), &[]))
 }
 
@@ -83,14 +86,18 @@ pub async fn cancel(
 ) -> Result<StatusCode, SyncFailure> {
     require_empty(&body)?;
     let mut ledger = state.writable_ledger().await?;
-    if db::cancel(&mut *ledger.tx, principal.owner).await? {
-        ledger
-            .append(
-                Event::AccountDeletionCancelled,
-                Some(principal.owner),
-                Some(principal.device),
-            )
-            .await?;
+    match db::cancel(&mut ledger.tx, principal.owner).await? {
+        Cancelled::Stopped => {
+            ledger
+                .append(
+                    Event::AccountDeletionCancelled,
+                    Some(principal.owner),
+                    Some(principal.device),
+                )
+                .await?;
+        }
+        Cancelled::NothingScheduled => {}
+        Cancelled::AlreadyDeleted => return Err(SyncFailure::conflict()),
     }
     ledger.commit().await?;
     Ok(StatusCode::NO_CONTENT)
@@ -106,75 +113,108 @@ fn reply(status: StatusCode, due: Option<u64>, blocking: &[OrgId]) -> Response {
     )
 }
 
+async fn notify_owner(state: AppState, owner: AccountId, due: u64) {
+    let Some(mailer) = &state.mailer else {
+        return;
+    };
+    let address = match accounts::email(&state.db, owner).await {
+        Ok(Some(address)) => address,
+        Ok(None) => return,
+        Err(_) => {
+            tracing::warn!("account deletion notice not sent");
+            return;
+        }
+    };
+    if mailer
+        .send_deletion_notice(&address, &state.public_url, due)
+        .await
+        .is_err()
+    {
+        tracing::warn!("account deletion notice not sent");
+        return;
+    }
+    let recorded = async {
+        let mut ledger = state.ledger().await?;
+        ledger
+            .append(Event::AccountDeletionNoticeSent, Some(owner), None)
+            .await?;
+        ledger.commit().await
+    };
+    if recorded.await.is_err() {
+        tracing::warn!("account deletion notice sent but not recorded");
+    }
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum DeletionError {
     #[error("account deletion record: {0}")]
     Database(#[from] sqlx::Error),
     #[error("the instance refused the write")]
     Refused,
-    #[error(transparent)]
-    Blob(#[from] crate::store::blobs::BlobError),
 }
 
 pub async fn delete_due(state: &AppState, now: u64) -> Result<usize, DeletionError> {
+    remove_pending_files(state).await;
     let mut deleted = 0;
     for account in db::due(&state.db, now).await? {
-        if delete_account(state, account, now).await? {
-            deleted += 1;
+        let id = HEXLOWER.encode(&account.0);
+        match erase_account(state, account, now).await {
+            Ok(Erased::Deleted) => deleted += 1,
+            Ok(Erased::Blocked { first: true }) => {
+                tracing::warn!(
+                    account = %id,
+                    "account deletion waits: the account owns an organization with other members"
+                );
+            }
+            Ok(Erased::Blocked { first: false } | Erased::NotDue) => {}
+            Err(error) => tracing::warn!(account = %id, %error, "account deletion failed"),
         }
     }
+    remove_pending_files(state).await;
     Ok(deleted)
 }
 
-async fn delete_account(
+pub async fn erase_account(
     state: &AppState,
     account: AccountId,
     now: u64,
-) -> Result<bool, DeletionError> {
-    let sync = db::sync_account(&state.db, account).await?;
-    if let Some(sync) = sync
-        && !db::blocking_orgs(&state.db, account, sync)
-            .await?
-            .is_empty()
-    {
-        tracing::warn!("an account deletion waits for an organization with other members");
-        return Ok(false);
-    }
-    let removed = match sync {
-        Some(sync) => db::attachments(&state.db, sync).await?,
-        None => Vec::new(),
-    };
-    remove_blobs(&state.blobs, &removed).await?;
+) -> Result<Erased, DeletionError> {
+    let dialect = Dialect::of(&state.db).ok_or(DeletionError::Refused)?;
     let mut ledger = state
         .writable_ledger()
         .await
         .map_err(|_| DeletionError::Refused)?;
-    if let Some(sync) = sync
-        && !db::blocking_orgs(&mut *ledger.tx, account, sync)
-            .await?
-            .is_empty()
-    {
-        return Ok(false);
+    let erased = db::erase(&mut ledger.tx, dialect, account, now).await?;
+    if erased == Erased::Deleted {
+        ledger
+            .append(Event::AccountDeleted, Some(account), None)
+            .await?;
     }
-    let remaining = db::erase(&mut ledger.tx, account, sync, now).await?;
-    ledger
-        .append(Event::AccountDeleted, Some(account), None)
-        .await?;
     ledger.commit().await?;
-    let done: HashSet<_> = removed.iter().map(|file| file.id.0).collect();
-    let late: Vec<_> = remaining
-        .into_iter()
-        .filter(|file| !done.contains(&file.id.0))
-        .collect();
-    remove_blobs(&state.blobs, &late).await?;
-    Ok(true)
+    Ok(erased)
 }
 
-async fn remove_blobs(blobs: &Blobs, files: &[StoredAttachment]) -> Result<(), DeletionError> {
+pub async fn remove_pending_files(state: &AppState) -> usize {
+    let files = match db::pending_files(&state.db).await {
+        Ok(files) => files,
+        Err(error) => {
+            tracing::warn!(%error, "deleted account files not listed");
+            return 0;
+        }
+    };
+    let mut removed = 0;
     for file in files {
+        let mut gone = true;
         for part in 0..obsidian_sync::attachment::part_count(file.size) {
-            blobs.delete(file.owner, file.id.0, part).await?;
+            if let Err(error) = state.blobs.delete(file.owner, file.id.0, part).await {
+                tracing::warn!(%error, "a deleted account file was not removed");
+                gone = false;
+                break;
+            }
+        }
+        if gone && db::forget_file(&state.db, &file).await.is_ok() {
+            removed += 1;
         }
     }
-    Ok(())
+    removed
 }

@@ -3,7 +3,7 @@ use obsidian_keys::{MembershipEntry, ShareGrant};
 use obsidian_vault::VaultId;
 use sqlx::{Any, Executor};
 
-use super::sync::{Hash, int};
+use super::sync::{Hash, array, int};
 
 pub async fn entries<'e>(
     db: impl Executor<'e, Database = Any>,
@@ -13,6 +13,19 @@ pub async fn entries<'e>(
         .bind(vault.0.to_vec())
         .fetch_all(db)
         .await
+}
+
+pub async fn genesis_issuer<'e>(
+    db: impl Executor<'e, Database = Any>,
+    vault: VaultId,
+) -> Result<Option<AccountId>, sqlx::Error> {
+    let issuer: Option<Vec<u8>> = sqlx::query_scalar(
+        "SELECT issuer_account FROM vault_membership WHERE vault_id = $1 AND seq = 0",
+    )
+    .bind(vault.0.to_vec())
+    .fetch_optional(db)
+    .await?;
+    issuer.map(|bytes| array(&bytes).map(AccountId)).transpose()
 }
 
 pub async fn insert<'e>(

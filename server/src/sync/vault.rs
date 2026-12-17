@@ -21,8 +21,8 @@ use super::receipt::{
 use crate::AppState;
 use crate::audit::Event;
 use crate::state::{now_ms, timestamp};
-use crate::store::begin_read;
 use crate::store::sync::{self as db, StoredHead, VaultState, encode_counters, int};
+use crate::store::{begin_read, membership};
 
 const RESPONSE_SLACK: usize = 32 * 1024;
 const RECORD_OVERHEAD: u64 = 96;
@@ -403,6 +403,12 @@ pub async fn write(
             }
         }
         None => {
+            if membership::genesis_issuer(&mut *ledger.tx, vault)
+                .await?
+                .is_some_and(|issuer| issuer != principal.owner)
+            {
+                return Err(SyncFailure::conflict());
+            }
             db::create_vault(
                 &mut *ledger.tx,
                 principal.account,

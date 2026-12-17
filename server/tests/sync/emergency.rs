@@ -887,14 +887,14 @@ fn owner_revocation_blocks_request_and_release_and_is_idempotent() {
 }
 
 #[derive(Clone, Copy)]
-enum SmtpMode {
+pub(super) enum SmtpMode {
     Accept,
     RejectAuth,
 }
 
-struct CapturedMail {
+pub(super) struct CapturedMail {
     mail_from: String,
-    rcpt_to: Vec<String>,
+    pub(super) rcpt_to: Vec<String>,
     raw: String,
 }
 
@@ -906,7 +906,7 @@ impl CapturedMail {
             .expect("email headers and body separated by blank line")
     }
 
-    fn header(&self, wanted: &str) -> Option<String> {
+    pub(super) fn header(&self, wanted: &str) -> Option<String> {
         let (head, _) = self.split();
         let mut unfolded: Vec<String> = Vec::new();
         for line in head.lines() {
@@ -927,7 +927,7 @@ impl CapturedMail {
         })
     }
 
-    fn body(&self) -> String {
+    pub(super) fn body(&self) -> String {
         let (_, body) = self.split();
         let normalized = body.replace("\r\n", "\n");
         if self
@@ -970,7 +970,7 @@ fn decode_quoted_printable(input: &str) -> String {
     String::from_utf8(out).unwrap()
 }
 
-struct MockSmtp {
+pub(super) struct MockSmtp {
     port: u16,
     stop: Arc<AtomicBool>,
     rejections: Arc<AtomicUsize>,
@@ -979,7 +979,7 @@ struct MockSmtp {
 }
 
 impl MockSmtp {
-    fn start(mode: SmtpMode) -> Self {
+    pub(super) fn start(mode: SmtpMode) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
         let stop = Arc::new(AtomicBool::new(false));
@@ -1012,7 +1012,7 @@ impl MockSmtp {
         }
     }
 
-    fn smtp_config(&self, credentials: Option<(&str, &str)>) -> SmtpConfig {
+    pub(super) fn smtp_config(&self, credentials: Option<(&str, &str)>) -> SmtpConfig {
         SmtpConfig {
             host: "127.0.0.1".to_owned(),
             port: self.port,
@@ -1022,13 +1022,13 @@ impl MockSmtp {
         }
     }
 
-    fn recv(&self) -> CapturedMail {
+    pub(super) fn recv(&self) -> CapturedMail {
         self.rx
             .recv_timeout(Duration::from_secs(10))
             .expect("expected emergency notice email")
     }
 
-    fn assert_empty(&self) {
+    pub(super) fn assert_empty(&self) {
         std::thread::sleep(Duration::from_millis(150));
         if let Ok(extra) = self.rx.try_recv() {
             panic!(
@@ -1208,7 +1208,7 @@ fn postgres_test_url() -> Option<String> {
     Runtime::new().unwrap().block_on(postgres_url())
 }
 
-fn both_with_smtp(
+pub(super) fn both_with_smtp(
     mode: SmtpMode,
     credentials: Option<(&str, &str)>,
     current_thread: bool,
@@ -1236,7 +1236,7 @@ fn both_with_smtp(
     }
 }
 
-fn owner_with_email(h: &Harness, email: Option<&str>) -> Owner {
+pub(super) fn owner_with_email(h: &Harness, email: Option<&str>) -> Owner {
     let account =
         h.rt.block_on(common::sign_up_with(&h.server, CLIENT_IP, None, email));
     let login = h.rt.block_on(log_in(&h.server, &account, CLIENT_IP));

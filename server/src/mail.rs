@@ -159,6 +159,20 @@ fn format_utc(unix_secs: u64) -> String {
     )
 }
 
+pub fn deletion_notice(public_url: &str, due_at: u64) -> MailMessage {
+    let due = format_utc(due_at);
+    MailMessage {
+        subject: "Obsidian account deletion scheduled",
+        body: format!(
+            "Deletion of your Obsidian account on {public_url} was requested.\n\n\
+             On {due} the account and its vault data are deleted from this server.\n\n\
+             Until then, open Obsidian on any signed-in device and keep the account to \
+             stop the deletion. If you did not ask for this, keep the account and change \
+             your password.\n"
+        ),
+    }
+}
+
 pub struct Mailer {
     transport: AsyncSmtpTransport<Tokio1Executor>,
     from: Mailbox,
@@ -203,6 +217,16 @@ impl Mailer {
         let message = notice.render(public_url);
         self.send(to, message.subject, message.body).await
     }
+
+    pub async fn send_deletion_notice(
+        &self,
+        to: &str,
+        public_url: &str,
+        due_at: u64,
+    ) -> Result<(), MailError> {
+        let message = deletion_notice(public_url, due_at);
+        self.send(to, message.subject, message.body).await
+    }
 }
 
 #[cfg(test)]
@@ -229,6 +253,15 @@ mod tests {
         assert_eq!(format_utc(951_782_400), "2000-02-29 00:00:00 UTC");
         assert_eq!(format_utc(1_764_374_400), "2025-11-29 00:00:00 UTC");
         assert_eq!(format_utc(1_798_761_599), "2026-12-31 23:59:59 UTC");
+    }
+
+    #[test]
+    fn deletion_notices_name_the_server_and_the_date() {
+        let notice = deletion_notice("https://obsidian.example", 1_764_374_400);
+        assert_eq!(notice.subject, "Obsidian account deletion scheduled");
+        assert!(notice.body.contains("https://obsidian.example"));
+        assert!(notice.body.contains("2025-11-29 00:00:00 UTC"));
+        assert!(notice.body.contains("keep the account"));
     }
 
     #[test]

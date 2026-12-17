@@ -2,9 +2,10 @@ use std::collections::BTreeMap;
 
 use obsidian_account::{AccountDeletion, AccountId};
 use obsidian_crypto::random_bytes;
+use obsidian_server::account::deletion::{erase_account, remove_pending_files};
 use obsidian_server::store::Dialect;
 use obsidian_server::store::blobs::BlobStore;
-use obsidian_server::store::deletion::DELETION_GRACE_SECS;
+use obsidian_server::store::deletion::{self as store, Cancelled, DELETION_GRACE_SECS, Erased};
 use obsidian_sync::HttpMethod;
 use obsidian_sync::auth::{AccountDeletionRequest, AccountDeletionStatus};
 use obsidian_sync::cbor::{decode_canonical, encode};
@@ -13,7 +14,8 @@ use serde_bytes::ByteArray;
 use sqlx::{AnyPool, Row};
 
 use super::common::{CLIENT_IP, PUBLIC_URL, log_in};
-use super::{Device, Harness, Owner, Wire, first_device, signed_proof, sync};
+use super::emergency::{SmtpMode, both_with_smtp, owner_with_email};
+use super::{Device, Harness, Owner, Wire, first_device, registered_device, signed_proof, sync};
 
 const PATH: &str = "/v1/account/deletion";
 
@@ -131,6 +133,14 @@ fn id() -> [u8; 16] {
     random_bytes().unwrap()
 }
 
+fn cbor_of(ids: &[&[u8]]) -> Bind {
+    Bind::Bytes(encode(
+        &ids.iter()
+            .map(|id| serde_bytes::Bytes::new(id))
+            .collect::<Vec<_>>(),
+    ))
+}
+
 fn hash() -> Bind {
     Bind::Bytes(random_bytes::<32>().unwrap().to_vec())
 }
@@ -180,8 +190,8 @@ async fn seed_bystander(db: &AnyPool) -> Bystander {
             bin(&c.org),
             bin(&c.sync),
             hash(),
-            bin(b"roster"),
-            bin(b"policy"),
+            cbor_of(&[&c.sync, &c.account]),
+            cbor_of(&[&c.account]),
         ],
     )
     .await;
@@ -199,7 +209,7 @@ async fn seed_bystander(db: &AnyPool) -> Bystander {
             bin(&c.vault),
             hash(),
             hash(),
-            bin(b"entry"),
+            cbor_of(&[&c.vault, &c.account]),
             bin(&c.account),
         ],
     )
@@ -246,7 +256,7 @@ async fn seed_everything(h: &Harness, a: &Person, c: &Bystander) -> Seeded {
     exec(
         db,
         "INSERT INTO share_links (id, account_id, request_hash, status_hash, open_hash, passcode, \
-         size, created_at, expires_at, sealed) VALUES ($1, $2, $3, $4, $5, 0, 4, 0, $6, $7)",
+         size, created_at, expires_at, sealed) VALUES ($1, $2, $3, $4, $5, 0, 35, 0, $6, $7)",
         vec![
             bin(&s.link),
             bin(&sync),
@@ -254,7 +264,7 @@ async fn seed_everything(h: &Harness, a: &Person, c: &Bystander) -> Seeded {
             hash(),
             hash(),
             Bind::Int(i64::MAX),
-            bin(b"seal"),
+            cbor_of(&[&owner, &sync]),
         ],
     )
     .await;
@@ -278,8 +288,8 @@ async fn seed_everything(h: &Harness, a: &Person, c: &Bystander) -> Seeded {
             bin(&s.org),
             bin(&sync),
             hash(),
-            bin(b"roster"),
-            bin(b"policy"),
+            cbor_of(&[&sync, &owner]),
+            cbor_of(&[&owner]),
         ],
     )
     .await;
@@ -317,7 +327,7 @@ async fn seed_everything(h: &Harness, a: &Person, c: &Bystander) -> Seeded {
             bin(&id()),
             bin(&s.org),
             bin(&owner),
-            bin(b"enrolment"),
+            cbor_of(&[&owner]),
             hash(),
         ],
     )
@@ -337,7 +347,7 @@ async fn seed_everything(h: &Harness, a: &Person, c: &Bystander) -> Seeded {
             bin(&id()),
             bin(&c.org),
             bin(&owner),
-            bin(b"enrolment"),
+            cbor_of(&[&owner]),
             hash(),
         ],
     )
@@ -358,7 +368,7 @@ async fn seed_everything(h: &Harness, a: &Person, c: &Bystander) -> Seeded {
             bin(&sync),
             bin(&device),
             hash(),
-            bin(b"sealed"),
+            cbor_of(&[&sync, &device]),
             Bind::Int(i64::MAX),
         ],
     )
@@ -373,7 +383,7 @@ async fn seed_everything(h: &Harness, a: &Person, c: &Bystander) -> Seeded {
         db,
         "INSERT INTO sync_epoch_blobs (account_id, device_id, blob) VALUES ($1, $2, $3) \
          ON CONFLICT (account_id, device_id) DO NOTHING",
-        vec![bin(&sync), bin(&device), bin(b"wrapped")],
+        vec![bin(&sync), bin(&device), cbor_of(&[&sync, &device])],
     )
     .await;
     for (owner_account, contact) in [(owner, c.account), (c.account, owner)] {
@@ -386,18 +396,27 @@ async fn seed_everything(h: &Harness, a: &Person, c: &Bystander) -> Seeded {
                 bin(&id()),
                 bin(&owner_account),
                 bin(&contact),
-                bin(b"grant"),
+                cbor_of(&[&owner_account, &contact]),
                 hash(),
             ],
         )
         .await;
     }
-    for (vault, recipient, sender) in [(c.vault, owner, c.account), (vault, c.account, owner)] {
+    for (vault, recipient, sender) in [
+        (c.vault, owner, c.account),
+        (vault, c.account, owner),
+        (c.vault, c.account, owner),
+    ] {
         exec(
             db,
             "INSERT INTO vault_grants (vault_id, recipient_account, sender_account, epoch, \
              grant_cbor, stored_at) VALUES ($1, $2, $3, 0, $4, 0)",
-            vec![bin(&vault), bin(&recipient), bin(&sender), bin(b"grant")],
+            vec![
+                bin(&vault),
+                bin(&recipient),
+                bin(&sender),
+                cbor_of(&[&vault, &recipient, &sender]),
+            ],
         )
         .await;
     }
@@ -405,14 +424,39 @@ async fn seed_everything(h: &Harness, a: &Person, c: &Bystander) -> Seeded {
         db,
         "INSERT INTO vault_membership (vault_id, seq, prev_hash, entry_hash, entry_cbor, \
          issuer_account, created_at) VALUES ($1, 0, $2, $3, $4, $5, 0)",
-        vec![bin(&vault), hash(), hash(), bin(b"entry"), bin(&owner)],
+        vec![
+            bin(&vault),
+            hash(),
+            hash(),
+            cbor_of(&[&vault, &owner]),
+            bin(&owner),
+        ],
     )
     .await;
     exec(
         db,
         "INSERT INTO vault_membership (vault_id, seq, prev_hash, entry_hash, entry_cbor, \
          issuer_account, created_at) VALUES ($1, 1, $2, $3, $4, $5, 0)",
-        vec![bin(&c.vault), hash(), hash(), bin(b"entry"), bin(&owner)],
+        vec![
+            bin(&c.vault),
+            hash(),
+            hash(),
+            cbor_of(&[&c.vault, &owner]),
+            bin(&owner),
+        ],
+    )
+    .await;
+    exec(
+        db,
+        "INSERT INTO vault_membership (vault_id, seq, prev_hash, entry_hash, entry_cbor, \
+         issuer_account, created_at) VALUES ($1, 2, $2, $3, $4, $5, 0)",
+        vec![
+            bin(&c.vault),
+            hash(),
+            hash(),
+            cbor_of(&[&c.vault, &c.account, &owner]),
+            bin(&c.account),
+        ],
     )
     .await;
     exec(
@@ -420,7 +464,13 @@ async fn seed_everything(h: &Harness, a: &Person, c: &Bystander) -> Seeded {
         "INSERT INTO service_account_grants (token_id, issuer_account, service_account, \
          grant_cbor, request_hash, issued_at, expires_at, created_at) \
          VALUES ($1, $2, $3, $4, $5, 0, 1, 0)",
-        vec![bin(&id()), bin(&owner), bin(&id()), bin(b"grant"), hash()],
+        vec![
+            bin(&id()),
+            bin(&owner),
+            bin(&id()),
+            cbor_of(&[&owner]),
+            hash(),
+        ],
     )
     .await;
     let sign_in_device: Vec<u8> =
@@ -488,11 +538,16 @@ async fn byte_columns(db: &AnyPool) -> Vec<(String, String)> {
 }
 
 async fn mentions(db: &AnyPool, needles: &[&[u8]]) -> BTreeMap<String, i64> {
+    let dialect = Dialect::of(db).unwrap();
     let mut found = BTreeMap::new();
     for (table, column) in byte_columns(db).await {
+        let holds = match dialect {
+            Dialect::Sqlite => format!("instr({column}, $1) > 0"),
+            Dialect::Postgres => format!("position($1 in {column}) > 0"),
+        };
         for needle in needles {
             let count: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-                "SELECT COUNT(*) FROM {table} WHERE {column} = $1"
+                "SELECT COUNT(*) FROM {table} WHERE {holds}"
             )))
             .bind(needle.to_vec())
             .fetch_one(db)
@@ -577,6 +632,9 @@ fn erases_everything(h: &Harness) {
         "audit_log.device_id",
         "account_deletions.account_id",
         "vault_membership.issuer_account",
+        "vault_membership.entry_cbor",
+        "vault_grants.sender_account",
+        "vault_grants.grant_cbor",
     ];
     for key in left.keys() {
         assert!(
@@ -586,14 +644,18 @@ fn erases_everything(h: &Harness) {
     }
     assert_eq!(left.get("account_deletions.account_id"), Some(&1));
     assert_eq!(left.get("vault_membership.issuer_account"), Some(&1));
-    assert_eq!(
-        h.rt.block_on(row_count(
-            db,
+    assert_eq!(left.get("vault_membership.entry_cbor"), Some(&2));
+    assert_eq!(left.get("vault_grants.sender_account"), Some(&1));
+    assert_eq!(left.get("vault_grants.grant_cbor"), Some(&1));
+    for (sql, count) in [
+        (
             "SELECT COUNT(*) FROM vault_membership WHERE vault_id = $1",
-            &c.vault,
-        )),
-        2
-    );
+            3,
+        ),
+        ("SELECT COUNT(*) FROM vault_grants WHERE vault_id = $1", 1),
+    ] {
+        assert_eq!(h.rt.block_on(row_count(db, sql, &c.vault)), count, "{sql}");
+    }
     let emails: i64 =
         h.rt.block_on(
             sqlx::query_scalar("SELECT COUNT(*) FROM accounts WHERE email = $1")
@@ -768,47 +830,82 @@ fn the_only_owner_of_an_organization_with_members_is_refused() {
             vec![bin(&group), bin(&org)],
         )
         .await;
+        exec(
+            db,
+            "INSERT INTO org_recovery_enrolments (enrolment_id, org_id, member_account, \
+             enrolment_cbor, request_hash, created_at) VALUES ($1, $2, $3, $4, $5, 0)",
+            vec![
+                bin(&id()),
+                bin(&org),
+                bin(&member.account.id.0),
+                bin(b"enrolment"),
+                hash(),
+            ],
+        )
+        .await;
     });
     assert!(read_status(&mut session, &a).blocking_orgs.is_empty());
-    h.rt.block_on(exec(
-        db,
-        "INSERT INTO org_group_members (org_id, group_id, account_id, added_at) \
-         VALUES ($1, $2, $3, 0)",
-        vec![bin(&org), bin(&group), bin(&member.account.id.0)],
-    ));
+    let add_member = || {
+        h.rt.block_on(exec(
+            db,
+            "INSERT INTO org_group_members (org_id, group_id, account_id, added_at) \
+             VALUES ($1, $2, $3, 0)",
+            vec![bin(&org), bin(&group), bin(&member.account.id.0)],
+        ))
+    };
+    let remove_member = || {
+        h.rt.block_on(exec(
+            db,
+            "DELETE FROM org_group_members WHERE account_id = $1",
+            vec![bin(&member.account.id.0)],
+        ))
+    };
+    add_member();
     let refused = request_deletion(&h, &mut session, &a);
     assert_eq!(refused.status, 409);
     assert_eq!(status(&refused).blocking_orgs, vec![ByteArray::new(org)]);
     assert_eq!(read_status(&mut session, &a).due_at, None);
 
-    h.rt.block_on(exec(
-        db,
-        "DELETE FROM org_group_members WHERE account_id = $1",
-        vec![bin(&member.account.id.0)],
-    ));
+    remove_member();
     let scheduled = request_deletion(&h, &mut session, &a);
     assert_eq!(scheduled.status, 200);
     let due = status(&scheduled).due_at.unwrap();
-    h.rt.block_on(exec(
-        db,
-        "INSERT INTO org_recovery_enrolments (enrolment_id, org_id, member_account, \
-         enrolment_cbor, request_hash, created_at) VALUES ($1, $2, $3, $4, $5, 0)",
-        vec![
-            bin(&id()),
-            bin(&org),
-            bin(&member.account.id.0),
-            bin(b"enrolment"),
-            hash(),
-        ],
-    ));
-    assert_eq!(delete_due(&h, due), 0);
-    for sql in [
-        "SELECT COUNT(*) FROM organizations WHERE id = $1",
-        "SELECT COUNT(*) FROM org_recovery_enrolments WHERE org_id = $1",
-    ] {
-        assert_eq!(h.rt.block_on(row_count(db, sql, &org)), 1);
-    }
+    add_member();
+    let blocked = "SELECT COUNT(*) FROM account_deletions WHERE account_id = $1 \
+                   AND blocked_at IS NOT NULL";
+    let state = &h.server.state;
+    assert_eq!(
+        h.rt.block_on(erase_account(state, a.id(), due)).unwrap(),
+        Erased::Blocked { first: true }
+    );
+    assert_eq!(
+        h.rt.block_on(erase_account(state, a.id(), due + 1))
+            .unwrap(),
+        Erased::Blocked { first: false }
+    );
+    assert_eq!(delete_due(&h, due + 2), 0);
+    assert_eq!(h.rt.block_on(row_count(db, blocked, &a.id().0)), 1);
+    assert_eq!(
+        h.rt.block_on(row_count(
+            db,
+            "SELECT COUNT(*) FROM organizations WHERE id = $1",
+            &org
+        )),
+        1
+    );
     assert_eq!(read_status(&mut session, &a).due_at, Some(due));
+
+    remove_member();
+    assert_eq!(delete_due(&h, due + 3), 1);
+    assert_eq!(h.rt.block_on(row_count(db, blocked, &a.id().0)), 0);
+    assert_eq!(
+        h.rt.block_on(row_count(
+            db,
+            "SELECT COUNT(*) FROM organizations WHERE id = $1",
+            &org
+        )),
+        0
+    );
 }
 
 #[test]
@@ -832,4 +929,264 @@ fn a_deleted_account_id_cannot_be_registered_again() {
         },
     ));
     assert!(!again.unwrap());
+}
+
+fn vault_rows(h: &Harness, vault: &[u8]) -> [i64; 3] {
+    let db = &h.server.state.db;
+    [
+        "SELECT COUNT(*) FROM vault_membership WHERE vault_id = $1",
+        "SELECT COUNT(*) FROM vault_grants WHERE vault_id = $1",
+        "SELECT COUNT(*) FROM org_group_vaults WHERE vault_id = $1",
+    ]
+    .map(|sql| h.rt.block_on(row_count(db, sql, vault)))
+}
+
+#[test]
+fn deleting_an_account_never_reaches_a_vault_id_another_account_holds() {
+    let h = Harness::sqlite();
+    let mut session = h.session();
+    let a = Person::new(&h, &mut session);
+    let db = &h.server.state.db;
+    let c = h.rt.block_on(seed_bystander(db));
+    let own = a.device.vault.0;
+    h.rt.block_on(async {
+        exec(
+            db,
+            "INSERT INTO sync_vaults (account_id, vault_id, head_seq, head_hash, created_at) \
+             VALUES ($1, $2, 0, $3, 0)",
+            vec![bin(&a.sync_account()), bin(&c.vault), hash()],
+        )
+        .await;
+        exec(
+            db,
+            "INSERT INTO sync_vaults (account_id, vault_id, head_seq, head_hash, created_at) \
+             VALUES ($1, $2, 0, $3, 0)",
+            vec![bin(&c.sync), bin(&own), hash()],
+        )
+        .await;
+        exec(
+            db,
+            "INSERT INTO vault_membership (vault_id, seq, prev_hash, entry_hash, entry_cbor, \
+             issuer_account, created_at) VALUES ($1, 0, $2, $3, $4, $5, 0)",
+            vec![bin(&own), hash(), hash(), bin(b"entry"), bin(&a.id().0)],
+        )
+        .await;
+        for vault in [c.vault, own] {
+            exec(
+                db,
+                "INSERT INTO vault_grants (vault_id, recipient_account, sender_account, epoch, \
+                 grant_cbor, stored_at) VALUES ($1, $2, $2, 0, $3, 0)",
+                vec![bin(&vault), bin(&c.account), bin(b"grant")],
+            )
+            .await;
+            exec(
+                db,
+                "INSERT INTO org_group_vaults (org_id, group_id, vault_id, bound_at) \
+                 VALUES ($1, $2, $3, 0)",
+                vec![bin(&c.org), bin(&c.group), bin(&vault)],
+            )
+            .await;
+        }
+    });
+    let before = [vault_rows(&h, &c.vault), vault_rows(&h, &own)];
+    assert_eq!(before, [[1, 1, 1], [1, 1, 1]]);
+    let due = status(&request_deletion(&h, &mut session, &a))
+        .due_at
+        .unwrap();
+    assert_eq!(delete_due(&h, due), 1);
+    assert_eq!([vault_rows(&h, &c.vault), vault_rows(&h, &own)], before);
+    for vault in [c.vault, own] {
+        assert_eq!(
+            h.rt.block_on(row_count(
+                db,
+                "SELECT COUNT(*) FROM sync_vaults WHERE vault_id = $1",
+                &vault
+            )),
+            1
+        );
+    }
+}
+
+#[test]
+fn a_vault_id_whose_membership_log_belongs_to_another_account_is_refused() {
+    let h = Harness::sqlite();
+    let mut session = h.session();
+    let db = &h.server.state.db;
+    let c = h.rt.block_on(seed_bystander(db));
+    let owner = h.owner();
+    let mut device = registered_device(&h, &mut session, &owner, |_| {});
+    h.rt.block_on(exec(
+        db,
+        "INSERT INTO vault_membership (vault_id, seq, prev_hash, entry_hash, entry_cbor, \
+         issuer_account, created_at) VALUES ($1, 0, $2, $3, $4, $5, 0)",
+        vec![
+            bin(&device.vault.0),
+            hash(),
+            hash(),
+            bin(b"entry"),
+            bin(&c.account),
+        ],
+    ));
+    assert!(session.push(&mut device.client, &mut device.store).is_err());
+    assert_eq!(
+        h.rt.block_on(row_count(
+            db,
+            "SELECT COUNT(*) FROM sync_vaults WHERE vault_id = $1",
+            &device.vault.0
+        )),
+        0
+    );
+}
+
+#[test]
+fn a_cancel_that_answered_before_the_sweep_keeps_the_account() {
+    let h = Harness::sqlite();
+    let mut session = h.session();
+    let mut a = Person::new(&h, &mut session);
+    let due = status(&request_deletion(&h, &mut session, &a))
+        .due_at
+        .unwrap();
+    let state = &h.server.state;
+    let listed = h.rt.block_on(store::due(&state.db, due)).unwrap();
+    assert_eq!(listed, vec![a.id()]);
+    assert_eq!(
+        send(&mut session, &a.device, HttpMethod::Delete, Vec::new()).status,
+        204
+    );
+    assert_eq!(
+        h.rt.block_on(erase_account(state, a.id(), due)).unwrap(),
+        Erased::NotDue
+    );
+    sync(&mut session, &mut a.device).unwrap();
+    assert_eq!(read_status(&mut session, &a).due_at, None);
+}
+
+#[test]
+fn files_of_a_deleted_account_are_removed_by_a_later_sweep() {
+    let h = Harness::sqlite();
+    let mut session = h.session();
+    let a = Person::new(&h, &mut session);
+    let state = &h.server.state;
+    let db = &state.db;
+    let sync_id = a.sync_account();
+    let attachment = id();
+    h.rt.block_on(async {
+        state
+            .blobs
+            .put(sync_id, attachment, 0, b"ciphertext".to_vec())
+            .await
+            .unwrap();
+        exec(
+            db,
+            "INSERT INTO attachments (id, owner_id, created_at, size) VALUES ($1, $2, 0, 10)",
+            vec![bin(&attachment), bin(&sync_id)],
+        )
+        .await;
+    });
+    let due = status(&request_deletion(&h, &mut session, &a))
+        .due_at
+        .unwrap();
+    assert_eq!(
+        h.rt.block_on(erase_account(state, a.id(), due)).unwrap(),
+        Erased::Deleted
+    );
+    let pending = "SELECT COUNT(*) FROM account_deletion_files WHERE owner_id = $1";
+    assert_eq!(h.rt.block_on(row_count(db, pending, &sync_id)), 1);
+    assert!(
+        h.rt.block_on(state.blobs.get(sync_id, attachment, 0))
+            .unwrap()
+            .is_some()
+    );
+    let cancelled = h.rt.block_on(async {
+        let mut conn = db.acquire().await.unwrap();
+        store::cancel(&mut conn, a.id()).await.unwrap()
+    });
+    assert_eq!(cancelled, Cancelled::AlreadyDeleted);
+    assert_eq!(
+        send(&mut session, &a.device, HttpMethod::Delete, Vec::new()).status,
+        401
+    );
+
+    assert_eq!(h.rt.block_on(remove_pending_files(state)), 1);
+    assert_eq!(h.rt.block_on(row_count(db, pending, &sync_id)), 0);
+    assert!(
+        h.rt.block_on(state.blobs.get(sync_id, attachment, 0))
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[test]
+fn one_account_that_cannot_be_deleted_does_not_stop_the_others() {
+    let h = Harness::sqlite();
+    let mut session = h.session();
+    let stuck = Person::new(&h, &mut session);
+    let next = Person::new(&h, &mut session);
+    let db = &h.server.state.db;
+    h.rt.block_on(async {
+        exec(
+            db,
+            "CREATE TABLE deletion_hold (account_id BLOB NOT NULL REFERENCES accounts (id))",
+            Vec::new(),
+        )
+        .await;
+        exec(
+            db,
+            "INSERT INTO deletion_hold (account_id) VALUES ($1)",
+            vec![bin(&stuck.id().0)],
+        )
+        .await;
+    });
+    let mut due = 0;
+    for person in [&stuck, &next] {
+        due = status(&request_deletion(&h, &mut session, person))
+            .due_at
+            .unwrap();
+    }
+    assert_eq!(delete_due(&h, due), 1);
+    let accounts = "SELECT COUNT(*) FROM accounts WHERE id = $1";
+    assert_eq!(h.rt.block_on(row_count(db, accounts, &stuck.id().0)), 1);
+    assert_eq!(h.rt.block_on(row_count(db, accounts, &next.id().0)), 0);
+    assert!(read_status(&mut session, &stuck).due_at.is_some());
+}
+
+#[test]
+fn the_owner_is_mailed_when_a_deletion_is_scheduled() {
+    both_with_smtp(SmtpMode::Accept, None, false, |h, smtp| {
+        let mut session = h.session();
+        let owner = owner_with_email(h, Some("owner@example.test"));
+        let device = first_device(h, &mut session, &owner);
+        let a = Person { owner, device };
+        let due = status(&request_deletion(h, &mut session, &a))
+            .due_at
+            .unwrap();
+        let mail = smtp.recv();
+        let expected = obsidian_server::mail::deletion_notice(PUBLIC_URL, due);
+        assert_eq!(mail.rcpt_to, ["<owner@example.test>"]);
+        assert_eq!(mail.header("subject").as_deref(), Some(expected.subject));
+        let body = mail.body();
+        assert_eq!(body, expected.body);
+        for id in [
+            a.id().0,
+            a.sync_account(),
+            a.sync_device(),
+            a.device.vault.0,
+        ] {
+            assert!(!body.contains(&data_encoding::HEXLOWER.encode(&id)));
+        }
+        let db = &h.server.state.db;
+        let sent = "SELECT COUNT(*) FROM audit_log WHERE account_id = $1 \
+                    AND event = 'account.deletion.notice.sent'";
+        let mut recorded = 0;
+        for _ in 0..50 {
+            recorded = h.rt.block_on(row_count(db, sent, &a.id().0));
+            if recorded > 0 {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        assert_eq!(recorded, 1);
+        assert_eq!(request_deletion(h, &mut session, &a).status, 200);
+        smtp.assert_empty();
+    });
 }

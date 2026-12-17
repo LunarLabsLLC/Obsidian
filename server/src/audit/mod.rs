@@ -137,6 +137,7 @@ pub enum Event {
     AccountDeletionScheduled,
     AccountDeletionCancelled,
     AccountDeleted,
+    AccountDeletionNoticeSent,
 }
 
 impl Event {
@@ -200,6 +201,7 @@ impl Event {
             Self::AccountDeletionScheduled => "account.deletion.scheduled",
             Self::AccountDeletionCancelled => "account.deletion.cancelled",
             Self::AccountDeleted => "account.deleted",
+            Self::AccountDeletionNoticeSent => "account.deletion.notice.sent",
         }
     }
 }
