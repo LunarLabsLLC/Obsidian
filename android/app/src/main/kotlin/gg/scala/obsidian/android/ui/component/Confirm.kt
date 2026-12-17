@@ -26,9 +26,9 @@ fun DiscardGuard(isNew: Boolean, onKeepEditing: () -> Unit, onDiscard: () -> Uni
         Column(
             modifier = Modifier
                 .widthIn(max = Sizes.formPane)
-                .clip(RoundedCornerShape(Radius.xlarge))
+                .clip(RoundedCornerShape(Radius.key))
                 .background(colors.bgOverlay)
-                .border(1.dp, colors.borderDefault, RoundedCornerShape(Radius.xlarge))
+                .border(1.dp, colors.borderDefault, RoundedCornerShape(Radius.key))
                 .padding(Space.roomy),
             verticalArrangement = Arrangement.spacedBy(Space.medium),
         ) {
