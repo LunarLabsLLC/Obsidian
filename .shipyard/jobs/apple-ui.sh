@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-[ "$(id -un)" = obsidian-ci ] || { echo "refusing to build outside the obsidian-ci account" >&2; exit 1; }
+case "$(id -un)" in obsidian-ci|obsidian-ci-2) ;; *) echo "refusing to build outside the obsidian-ci accounts" >&2; exit 1 ;; esac
 
 if [ "${1:-}" != clean ]; then
   exec env -i HOME="$HOME" USER="$USER" LOGNAME="$LOGNAME" LANG=en_US.UTF-8 CI=true \
