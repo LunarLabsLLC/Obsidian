@@ -247,7 +247,7 @@ fn a_backup_opens_with_one_result_and_stays_open_until_applied_cancelled_or_lock
         .create_vault("Changed since".to_owned(), None)
         .unwrap();
     assert_eq!(
-        target.apply_restore(preview.ticket.clone()).err(),
+        target.apply_restore(preview.ticket.clone(), None).err(),
         Some(ObsidianError::RestoreOutdated)
     );
     assert_eq!(
@@ -258,11 +258,13 @@ fn a_backup_opens_with_one_result_and_stays_open_until_applied_cancelled_or_lock
     assert_eq!(recounted.ticket, preview.ticket);
     assert_eq!(recounted.summary, preview.summary);
     assert_eq!(
-        target.apply_restore("stale".to_owned()).err(),
+        target.apply_restore("stale".to_owned(), None).err(),
         Some(ObsidianError::NoPendingRestore)
     );
     assert_eq!(
-        target.apply_restore(recounted.ticket.clone()).unwrap(),
+        target
+            .apply_restore(recounted.ticket.clone(), None)
+            .unwrap(),
         recounted.summary
     );
     assert!(
@@ -291,16 +293,93 @@ fn a_backup_opens_with_one_result_and_stays_open_until_applied_cancelled_or_lock
         target.recount_restore(locked.ticket).err(),
         Some(ObsidianError::NoPendingRestore)
     );
+}
+
+#[test]
+fn a_linked_restore_creates_its_vaults_on_the_server_and_runs_again_after_a_failure() {
+    let directory = TempDir::new();
+    let key = TestKey::new(Ok(ProtectionLevel::Tee));
+    let source = directory.store("source.sqlite");
+    let recovery_key = create(&source, new_device(&key)).grouped();
+    let work = source
+        .create_vault("Calder Works".to_owned(), None)
+        .unwrap();
+    source
+        .save_login(login(&work, "Payroll", "calder", "payroll password"))
+        .unwrap();
+    let bytes = source.create_backup().unwrap();
+    let typed = || -> SecretBytes { recovery_key.clone().into_bytes().into() };
 
     let relay = Relay::new();
     let (linked, _) = linked_store(&directory, &relay, master_protection());
-    let refused = linked.preview_restore(bytes, typed()).unwrap();
-    assert_eq!(refused.summary.vaults_created, 1);
-    assert!(refused.adds_vaults_to_server);
+    let preview = linked.preview_restore(bytes.clone(), typed()).unwrap();
+    assert_eq!(preview.summary.vaults_created, 1);
+    assert_eq!(preview.summary.added, 1);
+    assert!(preview.adds_vaults_to_server);
     assert_eq!(
-        linked.apply_restore(refused.ticket).err(),
+        linked.apply_restore(preview.ticket.clone(), None).err(),
         Some(ObsidianError::SyncRequired)
     );
+
+    relay.fail(Fault::After, "/v1/vaults/");
+    assert_eq!(
+        linked
+            .apply_restore(preview.ticket.clone(), Some(relay.transport()))
+            .err(),
+        Some(ObsidianError::SyncTransport)
+    );
+    let recounted = linked.recount_restore(preview.ticket.clone()).unwrap();
+    assert_eq!(recounted.summary.added, 1);
+    assert_eq!(
+        linked
+            .apply_restore("stale".to_owned(), Some(relay.transport()))
+            .err(),
+        Some(ObsidianError::NoPendingRestore)
+    );
+    let applied = linked
+        .apply_restore(preview.ticket.clone(), Some(relay.transport()))
+        .unwrap();
+    assert_eq!(applied.added, 1);
+    let works: Vec<_> = linked
+        .vaults()
+        .unwrap()
+        .into_iter()
+        .filter(|vault| vault.name == "Calder Works")
+        .collect();
+    assert_eq!(works.len(), 1);
+    assert_eq!(
+        linked
+            .items(None)
+            .unwrap()
+            .iter()
+            .filter(|item| item.vault_id == works[0].id)
+            .count(),
+        1
+    );
+    let status = linked.sync_status().unwrap();
+    assert_eq!(status.vaults.len(), 2);
+    assert!(
+        status
+            .vaults
+            .iter()
+            .all(|vault| vault.last_synced_ms.is_some())
+    );
+    assert_eq!(
+        linked
+            .apply_restore(preview.ticket, Some(relay.transport()))
+            .err(),
+        Some(ObsidianError::NoPendingRestore)
+    );
+
+    let again = linked.preview_restore(bytes, typed()).unwrap();
+    assert_eq!(again.summary.vaults_created, 0);
+    assert_eq!(again.summary.duplicates, 1);
+    assert!(!again.adds_vaults_to_server);
+    let repeated = linked
+        .apply_restore(again.ticket, Some(relay.transport()))
+        .unwrap();
+    assert_eq!((repeated.vaults_created, repeated.added), (0, 0));
+    assert_eq!(linked.vaults().unwrap().len(), 2);
 }
 
 #[test]
@@ -2702,7 +2781,8 @@ impl obsidian_ffi::SyncTransport for Relay {
         let mut state = self.state.lock().unwrap();
         let fault = match state.fault {
             Some((fault, faulted))
-                if faulted == route && matches!(request.method, obsidian_ffi::SyncMethod::Post) =>
+                if (faulted == route || faulted.ends_with('/') && route.starts_with(faulted))
+                    && matches!(request.method, obsidian_ffi::SyncMethod::Post) =>
             {
                 state.fault = None;
                 Some(fault)
