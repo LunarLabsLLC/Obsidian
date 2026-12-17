@@ -103,6 +103,10 @@ impl RelayRegistry {
         }) {
             return Err(RelayError::Unsupported);
         }
+        self.receive(&decoded, heads)
+    }
+
+    fn receive(&mut self, decoded: &[Entry], heads: &[&[u8]]) -> Result<(), RelayError> {
         let (seq, prev) = self.registry.head();
         let first = &decoded[0];
         if first.seq != seq.saturating_add(1) || first.prev != prev {
@@ -116,7 +120,7 @@ impl RelayRegistry {
             })
             .collect::<Result<BTreeMap<_, _>, VaultError>>()?;
         let mut next = self.registry.clone();
-        next.receive(&decoded, &pins)?;
+        next.receive(decoded, &pins)?;
         let checked = Self { registry: next };
         checked.refuse_organisation_vaults()?;
         *self = checked;
@@ -212,14 +216,20 @@ impl RelayRegistry {
     }
 
     pub fn add_vault(&mut self, vault: VaultId, entries: &[Vec<u8>]) -> Result<(), RelayError> {
-        let [entry] = entries else {
-            return Err(VaultError::InvalidField.into());
+        let decoded = entries
+            .iter()
+            .map(|entry| Entry::from_cbor(entry))
+            .collect::<Result<Vec<_>, _>>()?;
+        let added = match decoded.as_slice() {
+            [added] => added,
+            [keyring, added] if matches!(keyring.kind, EntryKind::Keyring { .. }) => added,
+            _ => return Err(VaultError::InvalidField.into()),
         };
-        match Entry::from_cbor(entry)?.kind {
-            EntryKind::VaultAdd { vault: added, .. } if added == vault => {}
+        match added.kind {
+            EntryKind::VaultAdd { vault: id, .. } if id == vault => {}
             _ => return Err(VaultError::InvalidField.into()),
         }
-        self.append(entries, &[])
+        self.receive(&decoded, &[])
     }
 
     fn refuse_organisation_vaults(&self) -> Result<(), RelayError> {

@@ -46,7 +46,7 @@ impl PendingIdentity {
 
 pub struct PreparedVault {
     pub vault: VaultId,
-    pub entry: Vec<u8>,
+    pub entries: Vec<Vec<u8>>,
     pub commit: Vec<u8>,
 }
 
@@ -154,7 +154,7 @@ impl VaultStore {
     ) -> Result<PreparedVault, VaultError> {
         let order = after_last(self.vaults.values().map(|state| state.vault.order()))?;
         let meta = Vault::new(VaultKind::Personal, name.to_owned(), order)?;
-        self.prepare_vault(state, VaultId(crate::id::random_id()?), meta)
+        self.prepare_vault(state, VaultId(crate::id::random_id()?), meta, false)
     }
 
     pub fn prepare_restored_vault(
@@ -165,7 +165,7 @@ impl VaultStore {
         let Some((vault, meta)) = preview.next_vault(self)? else {
             return Ok(None);
         };
-        self.prepare_vault(state, vault, meta).map(Some)
+        self.prepare_vault(state, vault, meta, true).map(Some)
     }
 
     fn prepare_vault(
@@ -173,17 +173,23 @@ impl VaultStore {
         state: &SyncState,
         vault: VaultId,
         meta: Vault,
+        restored: bool,
     ) -> Result<PreparedVault, VaultError> {
         self.linked_state(state)?;
         let mut registry = self.registry.clone();
-        let entry = registry.append(
+        let mut entries = Vec::new();
+        if restored && let Some(entry) = self.restored_vault_keyring()? {
+            registry.accept(&RegistryEntry::from_cbor(&entry)?)?;
+            entries.push(entry);
+        }
+        entries.push(registry.append(
             EntryKind::VaultAdd {
                 vault,
                 kind: meta.kind(),
             },
             Signer::Device(self.device),
             &[&self.signer],
-        )?;
+        )?);
         let mut staged = Staged::default();
         self.write(&self.connection, &Change::Vault(vault, meta), &mut staged)?;
         let commit = self.commit(&self.connection, &registry, &mut staged, vault)?;
@@ -201,7 +207,7 @@ impl VaultStore {
         self.apply(vec![Change::Slot(PENDING_VAULT_SLOT, pending)])?;
         Ok(PreparedVault {
             vault,
-            entry,
+            entries,
             commit: commit.to_cbor(),
         })
     }

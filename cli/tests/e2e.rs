@@ -3112,6 +3112,36 @@ fn a_restore_reaches_the_other_devices_whether_it_runs_before_or_after_signup() 
 }
 
 #[test]
+fn a_restore_on_a_new_device_after_a_key_rotation_adds_no_vaults() {
+    let server = Server::start(None);
+    let old = Home::new();
+    let (file, recovery_key) = backed_up(&old);
+    let path = file.to_str().unwrap();
+
+    let linked = Home::new();
+    let kit = linked.init();
+    linked.with_password(&["server", "signup", &server.url], "");
+    let added = linked.with_password(&["backup", "restore", path], &format!("{recovery_key}\n"));
+    assert!(added.contains("Added 3 items and 1 new vault"), "{added}");
+    let rotated = rotate_keys(&linked, kit["recovery_key"].as_str().unwrap());
+    assert_eq!(rotated["synced"], true, "{rotated}");
+
+    let device = signed_in(
+        &server,
+        kit["account"].as_str().unwrap(),
+        PASSWORD,
+        kit["secret_key"].as_str().unwrap(),
+    );
+    let again = device.with_password(&["backup", "restore", path], &format!("{recovery_key}\n"));
+    assert!(again.contains("Added 0 items and 0 new vaults"), "{again}");
+    linked.with_password(&["sync"], "");
+    for home in [&linked, &device] {
+        assert_eq!(vaults_with(home, PASSWORD).len(), 2);
+        assert_eq!(titles(home), [TITLE, WORK_TITLE]);
+    }
+}
+
+#[test]
 fn an_export_item_type_cannot_put_control_characters_on_the_terminal() {
     let login = obsidian_model::Item::new(obsidian_model::ItemKind::Login, "Site")
         .unwrap()

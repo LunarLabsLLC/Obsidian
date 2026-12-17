@@ -53,7 +53,7 @@ impl VaultCreate {
         stamp: RequestStamp,
     ) -> Result<Self, SyncError> {
         let mut candidate = client.state().clone();
-        candidate.receive_registry(std::slice::from_ref(&prepared.entry))?;
+        candidate.receive_registry(&prepared.entries)?;
         candidate.receive_vault(
             prepared.vault,
             std::slice::from_ref(&prepared.commit),
@@ -64,7 +64,7 @@ impl VaultCreate {
             history: Vec::new(),
             records: Vec::new(),
             upload: None,
-            registry: vec![prepared.entry],
+            registry: prepared.entries,
         }
         .to_cbor()?;
         let request = client.request(

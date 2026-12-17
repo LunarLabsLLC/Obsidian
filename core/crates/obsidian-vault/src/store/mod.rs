@@ -1703,9 +1703,41 @@ impl VaultStore {
         {
             return Ok((*target, true));
         }
-        let target =
-            derive_restored_vault_id(&self.user_key, backup, |id| self.registry.retired(id))?;
+        let key = self
+            .published_keyring()?
+            .restored_vault_key(&self.user_key)?;
+        let target = derive_restored_vault_id(&key, backup, |id| self.registry.retired(id))?;
         Ok((target, false))
+    }
+
+    pub(crate) fn published_keyring(&self) -> Result<Keyring, VaultError> {
+        Keyring::open(
+            &self.user_key,
+            self.registry.account(),
+            self.registry.epoch(),
+            self.registry.keyring().ok_or(VaultError::Tampered)?,
+        )
+    }
+
+    pub(crate) fn restored_vault_keyring(&self) -> Result<Option<Vec<u8>>, VaultError> {
+        let published = self.published_keyring()?;
+        if published.holds_restored_vault_key() {
+            return Ok(None);
+        }
+        let key = published.restored_vault_key(&self.user_key)?;
+        let keyring = published.keeping_restored_vault_key(&key)?.seal(
+            &self.user_key,
+            self.registry.account(),
+            self.registry.epoch(),
+        )?;
+        self.registry
+            .clone()
+            .append(
+                EntryKind::Keyring { keyring },
+                Signer::Device(self.device),
+                &[&self.signer],
+            )
+            .map(Some)
     }
 
     pub(crate) fn registry_vault_count(&self) -> usize {
@@ -5030,6 +5062,107 @@ mod tests {
         target.apply_restore(preview).unwrap();
         assert_eq!(target.restored_vault_id(work).unwrap(), (restored, true));
         assert_eq!(target.vaults().len(), 2);
+    }
+
+    #[test]
+    fn a_restore_without_its_mapping_after_user_key_rotations_adds_no_vaults() {
+        use crate::{BackupFile, BackupProtection, BackupUnlock};
+        let source_fixture = fixture();
+        let target_fixture = fixture();
+        let mut source = VaultStore::create(&source_fixture.path, password()).unwrap();
+        source.create_vault("Work").unwrap();
+        let backup_password = b"correct horse battery";
+        let bytes = source
+            .create_backup(BackupProtection::Password(backup_password), None)
+            .unwrap();
+        let contents = BackupFile::from_bytes(&bytes)
+            .unwrap()
+            .open(BackupUnlock::Password(backup_password))
+            .unwrap();
+        let mut target = VaultStore::create(&target_fixture.path, password()).unwrap();
+        assert!(
+            !target
+                .published_keyring()
+                .unwrap()
+                .holds_restored_vault_key()
+        );
+        target.restore_backup(&contents).unwrap();
+        assert!(
+            target
+                .published_keyring()
+                .unwrap()
+                .holds_restored_vault_key()
+        );
+        let restored = target.vaults().len();
+        for epoch in 1..=2 {
+            target
+                .rotate_keys(Rotation {
+                    recovery: RotationRecovery::None,
+                    device_key: None,
+                    password: Some(RotationPassword::Current(b"correct horse battery")),
+                })
+                .unwrap();
+            drop(target);
+            target = unlock_with_password(&target_fixture.path);
+            assert_eq!(target.epoch(), epoch);
+            target.account.restored.clear();
+            let preview = target.preview_restore(&contents).unwrap();
+            assert_eq!(preview.report().vaults_created, 0);
+            assert!(preview.next_vault(&target).unwrap().is_none());
+            target.apply_restore(preview).unwrap();
+            assert_eq!(target.vaults().len(), restored);
+        }
+    }
+
+    #[test]
+    fn a_rotation_of_an_account_that_never_restored_a_vault_keeps_the_keyring_fields() {
+        use crate::{BackupFile, BackupProtection, BackupUnlock};
+        let fixture = fixture();
+        let mut store = VaultStore::create(&fixture.path, password()).unwrap();
+        store.create_vault("Work").unwrap();
+        let backup_password = b"correct horse battery";
+        let bytes = store
+            .create_backup(BackupProtection::Password(backup_password), None)
+            .unwrap();
+        let contents = BackupFile::from_bytes(&bytes)
+            .unwrap()
+            .open(BackupUnlock::Password(backup_password))
+            .unwrap();
+        assert_eq!(store.restore_backup(&contents).unwrap().vaults_created, 0);
+        store
+            .rotate_keys(Rotation {
+                recovery: RotationRecovery::None,
+                device_key: None,
+                password: Some(RotationPassword::Current(b"correct horse battery")),
+            })
+            .unwrap();
+        assert_eq!(store.epoch(), 1);
+        assert!(
+            !store
+                .published_keyring()
+                .unwrap()
+                .holds_restored_vault_key()
+        );
+        let sealed = store.registry.keyring().unwrap();
+        let plaintext = obsidian_crypto::decrypt(
+            &store.user_key.derive(Purpose::AccountKeyring),
+            &sealed.nonce,
+            &WrapContext::AccountKeyring {
+                account: store.registry.account(),
+                epoch: store.registry.epoch(),
+            }
+            .aad(),
+            &sealed.ciphertext,
+        )
+        .unwrap();
+        let fields: ciborium::Value = ciborium::from_reader(plaintext.as_bytes()).unwrap();
+        let names: Vec<&str> = fields
+            .as_map()
+            .unwrap()
+            .iter()
+            .map(|(name, _)| name.as_text().unwrap())
+            .collect();
+        assert_eq!(names, ["ask", "uek"]);
     }
 
     #[test]

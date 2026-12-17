@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use obsidian_crypto::{
     KEY_LEN, NONCE_LEN, Nonce, PUBLIC_KEY_LEN, Purpose, SEALING_PUBLIC_KEY_LEN, SealingKey,
-    SealingPublicKey, SigningKey, Suite, SymmetricKey, VerifyingKey,
+    SealingPublicKey, SigningKey, SubKey, Suite, SymmetricKey, VerifyingKey,
 };
 use obsidian_keys::IdentityKeys;
 use serde::{Deserialize, Serialize};
@@ -222,6 +222,7 @@ pub(crate) struct Keyring {
     ask: Zeroizing<[u8; KEY_LEN]>,
     pub(crate) recovery: Option<RecoveryPublic>,
     backup_auth: Option<Zeroizing<[u8; KEY_LEN]>>,
+    restored_vault: Option<Zeroizing<[u8; KEY_LEN]>>,
 }
 
 impl Keyring {
@@ -237,6 +238,7 @@ impl Keyring {
             ask: Zeroizing::new(obsidian_crypto::random_bytes()?),
             recovery,
             backup_auth,
+            restored_vault: None,
         })
     }
 
@@ -257,6 +259,22 @@ impl Keyring {
         self.backup_auth.clone()
     }
 
+    pub(crate) fn restored_vault_key(&self, user_key: &SymmetricKey) -> Result<SubKey, VaultError> {
+        match &self.restored_vault {
+            Some(key) => Ok(SubKey::from_mac_bytes(Purpose::RestoredVault, key)?),
+            None => Ok(user_key.derive(Purpose::RestoredVault)),
+        }
+    }
+
+    pub(crate) fn holds_restored_vault_key(&self) -> bool {
+        self.restored_vault.is_some()
+    }
+
+    pub(crate) fn keeping_restored_vault_key(mut self, key: &SubKey) -> Result<Self, VaultError> {
+        self.restored_vault = Some(key.mac_bytes()?);
+        Ok(self)
+    }
+
     pub(crate) fn with_recovery(
         &self,
         recovery: Option<RecoveryPublic>,
@@ -270,6 +288,7 @@ impl Keyring {
             ask: self.ask.clone(),
             recovery,
             backup_auth,
+            restored_vault: self.restored_vault.clone(),
         })
     }
 
@@ -303,6 +322,10 @@ impl Keyring {
                     .backup_auth
                     .as_ref()
                     .map(|auth| SecretBytes(Zeroizing::new(auth.to_vec()))),
+                restored_vault: self
+                    .restored_vault
+                    .as_ref()
+                    .map(|key| SecretBytes(Zeroizing::new(key.to_vec()))),
             },
             MAX_KEYRING_LEN,
         );
@@ -366,6 +389,7 @@ impl Keyring {
             ask: seed(&wire.ask)?,
             recovery,
             backup_auth,
+            restored_vault: wire.restored_vault.map(|bytes| seed(&bytes)).transpose()?,
         })
     }
 }
@@ -432,6 +456,8 @@ struct WireKeyring {
     sign_pub: Option<ByteArray<PUBLIC_KEY_LEN>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     backup_auth: Option<SecretBytes>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    restored_vault: Option<SecretBytes>,
 }
 
 #[cfg(test)]
@@ -562,6 +588,36 @@ mod tests {
     }
 
     #[test]
+    fn the_restored_vault_key_outlives_the_user_key_that_made_it() {
+        let first = SymmetricKey::from_bytes([0x55; KEY_LEN]);
+        let next = SymmetricKey::from_bytes([0x56; KEY_LEN]);
+        let account = AccountId([0x0a; ID_LEN]);
+        let sealed = Keyring::generate(None)
+            .unwrap()
+            .seal(&first, account, 0)
+            .unwrap();
+        let legacy = Keyring::open(&first, account, 0, &sealed).unwrap();
+        let derived = first.derive(Purpose::RestoredVault).mac_bytes().unwrap();
+        let key = legacy.restored_vault_key(&first).unwrap();
+        assert_eq!(key.mac_bytes().unwrap(), derived);
+        let rotated = Keyring::generate(None)
+            .unwrap()
+            .keeping_restored_vault_key(&key)
+            .unwrap()
+            .with_recovery(None, None)
+            .unwrap()
+            .seal(&next, account, 1)
+            .unwrap();
+        let opened = Keyring::open(&next, account, 1, &rotated).unwrap();
+        let kept = opened.restored_vault_key(&next).unwrap();
+        assert_eq!(kept.mac_bytes().unwrap(), derived);
+        assert_ne!(
+            next.derive(Purpose::RestoredVault).mac_bytes().unwrap(),
+            derived
+        );
+    }
+
+    #[test]
     fn keyring_open_rejects_mismatched_recovery_and_backup_auth() {
         let user_key = SymmetricKey::from_bytes([0x55; KEY_LEN]);
         let account = AccountId([0x0a; ID_LEN]);
@@ -602,6 +658,7 @@ mod tests {
             seal_pub: Some(ByteArray::new(recovery.seal.to_bytes())),
             sign_pub: Some(ByteArray::new(recovery.sign.to_bytes())),
             backup_auth: None,
+            restored_vault: None,
         });
         assert_eq!(
             Keyring::open(&user_key, account, 0, &recovery_without_auth).err(),
@@ -613,6 +670,7 @@ mod tests {
             seal_pub: None,
             sign_pub: None,
             backup_auth: Some(SecretBytes(Zeroizing::new(backup_auth.to_vec()))),
+            restored_vault: None,
         });
         assert_eq!(
             Keyring::open(&user_key, account, 0, &auth_without_recovery).err(),
@@ -624,6 +682,7 @@ mod tests {
             seal_pub: Some(ByteArray::new(recovery.seal.to_bytes())),
             sign_pub: Some(ByteArray::new(recovery.sign.to_bytes())),
             backup_auth: Some(SecretBytes(Zeroizing::new(vec![0xaa; KEY_LEN - 1]))),
+            restored_vault: None,
         });
         assert_eq!(
             Keyring::open(&user_key, account, 0, &short_auth).err(),

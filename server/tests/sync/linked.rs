@@ -282,41 +282,49 @@ fn the_server_refuses_a_vault_add_for_another_vault_or_a_second_entry() {
     let create = VaultCreate::prepare(&a.client, &mut a.store, "Elsewhere", stamp()).unwrap();
     let request = create.request();
     let body = obsidian_sync::CommitWriteRequest::from_cbor(request.body()).unwrap();
-    let other = data_encoding::HEXLOWER.encode(&a.vault.0);
-    let url = format!("{PUBLIC_URL}/v1/vaults/{other}/commits");
-    let stamp = stamp();
-    let bytes = body.to_cbor().unwrap();
-    let proof = RequestProof::sign_with(
-        HttpMethod::Post,
-        &url,
-        stamp.now_secs,
-        stamp.jti,
-        &bytes,
-        a.client.state().account(),
-        a.store.device_id(),
-        |signed| {
-            Ok(a.store.sync_signer()?.sign_proof(
-                PUBLIC_URL,
-                a.client.state().account(),
-                a.store.device_id(),
-                signed,
-            )?)
-        },
-    )
-    .unwrap();
-    let refused = session
-        .send(HttpRequest {
-            method: HttpMethod::Post,
-            url,
-            headers: vec![
-                ("content-type", "application/cbor".to_owned()),
-                ("obsidian-proof", proof.to_header()),
-            ],
-            body: bytes,
-        })
+    let own = request.url().to_owned();
+    let other = format!(
+        "{PUBLIC_URL}/v1/vaults/{}/commits",
+        data_encoding::HEXLOWER.encode(&a.vault.0)
+    );
+    let mut send = |url: String, body: &obsidian_sync::CommitWriteRequest| {
+        let stamp = stamp();
+        let bytes = body.to_cbor().unwrap();
+        let proof = RequestProof::sign_with(
+            HttpMethod::Post,
+            &url,
+            stamp.now_secs,
+            stamp.jti,
+            &bytes,
+            a.client.state().account(),
+            a.store.device_id(),
+            |signed| {
+                Ok(a.store.sync_signer()?.sign_proof(
+                    PUBLIC_URL,
+                    a.client.state().account(),
+                    a.store.device_id(),
+                    signed,
+                )?)
+            },
+        )
         .unwrap();
-    assert_eq!(refused.status, 400);
+        session
+            .send(HttpRequest {
+                method: HttpMethod::Post,
+                url,
+                headers: vec![
+                    ("content-type", "application/cbor".to_owned()),
+                    ("obsidian-proof", proof.to_header()),
+                ],
+                body: bytes,
+            })
+            .unwrap()
+            .status
+    };
+    assert_eq!(send(other, &body), 400);
     let mut doubled = body;
+    doubled.registry.push(doubled.registry[0].clone());
+    assert_eq!(send(own, &doubled), 400);
     doubled.registry.push(doubled.registry[0].clone());
     assert_eq!(doubled.to_cbor().err(), Some(SyncError::InvalidField));
 }

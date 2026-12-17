@@ -2237,14 +2237,14 @@ fn render_api() -> Value {
             "invalid_field",
         ),
         fail(
-            "commit_write_request: two registry entries",
+            "commit_write_request: three registry entries",
             "commit_write_request",
             cbor::encode(&RawCommitWrite {
                 v: 1,
                 commit: ByteBuf::from(commit_bytes.clone()),
                 upload: None,
                 records: vec![],
-                registry: vec![ByteBuf::from(entry_bytes.clone()); 2],
+                registry: vec![ByteBuf::from(entry_bytes.clone()); 3],
             }),
             "invalid_field",
         ),

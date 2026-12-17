@@ -81,9 +81,9 @@
       "type": "commit_write_request"
     },
     {
-      "cbor_hex": "a461760166636f6d6d697444a1616302677265636f726473806872656769737472798244a161610144a1616101",
+      "cbor_hex": "a461760166636f6d6d697444a1616302677265636f726473806872656769737472798344a161610144a161610144a1616101",
       "error": "invalid_field",
-      "name": "commit_write_request: two registry entries",
+      "name": "commit_write_request: three registry entries",
       "type": "commit_write_request"
     },
     {
