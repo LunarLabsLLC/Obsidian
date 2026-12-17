@@ -132,6 +132,7 @@ pub struct RestoreSummary {
     pub vaults_created: u32,
     pub folders_created: u32,
     pub added: u32,
+    pub added_in_trash: u32,
     pub duplicates: u32,
     pub items: Vec<RestoreItemView>,
 }

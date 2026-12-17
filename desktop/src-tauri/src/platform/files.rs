@@ -33,6 +33,10 @@ pub fn write_to_destination(path: &Path, contents: &[u8]) -> std::io::Result<()>
     replace(path, false, |file| file.write_all(contents))
 }
 
+pub fn write_backup(path: &Path, contents: &[u8]) -> std::io::Result<()> {
+    replace(path, cfg!(unix), |file| file.write_all(contents))
+}
+
 fn replace(
     path: &Path,
     current_user_only: bool,
@@ -162,6 +166,35 @@ mod tests {
         super::write_private(&file, b"value").unwrap();
         let mode = std::fs::metadata(&file).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o600);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_backup_replaces_the_file_whole_and_owner_only() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("obsidian-backup.obsidian");
+        let previous = dir.path().join("previous");
+        std::fs::write(&file, b"previous").unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
+        std::fs::hard_link(&file, &previous).unwrap();
+        super::write_backup(&file, b"next").unwrap();
+        assert_eq!(std::fs::read(&previous).unwrap(), b"previous");
+        assert_eq!(std::fs::read(&file).unwrap(), b"next");
+        let mode = std::fs::metadata(&file).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 2);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_backup_keeps_the_rules_of_its_folder() {
+        let scratch = tempfile::tempdir().unwrap();
+        let dir = scratch.path().join("data");
+        super::private_dir(&dir).unwrap();
+        let file = dir.join("obsidian-backup.obsidian");
+        super::write_backup(&file, b"next").unwrap();
+        obsidian_keystore::assert_inherited_current_user_dacl(&file);
     }
 
     #[cfg(windows)]

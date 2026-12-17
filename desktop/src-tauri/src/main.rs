@@ -69,6 +69,7 @@ fn main() {
             commands::import_pick,
             commands::import_apply,
             commands::export_vault,
+            commands::save_backup,
             commands::set_auto_lock,
             #[cfg(unix)]
             commands::ssh_agent_status,

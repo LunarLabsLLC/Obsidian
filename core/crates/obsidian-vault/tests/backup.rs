@@ -100,10 +100,9 @@ fn restoring_twice_adds_nothing_the_second_time() {
         Protection::Device(&device_key),
     )
     .unwrap();
-    assert_eq!(
-        counts(&target.restore_backup(&contents).unwrap()),
-        (1, 1, 3, 0)
-    );
+    let first = target.restore_backup(&contents).unwrap();
+    assert_eq!(counts(&first), (1, 1, 3, 0));
+    assert_eq!(first.added_in_trash, 1);
     assert!(
         target
             .vaults()
@@ -112,6 +111,7 @@ fn restoring_twice_adds_nothing_the_second_time() {
     );
     let again = target.restore_backup(&contents).unwrap();
     assert_eq!(counts(&again), (0, 0, 0, 3));
+    assert_eq!(again.added_in_trash, 0);
     assert!(
         again
             .items
