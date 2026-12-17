@@ -373,6 +373,7 @@ fn init_shows_the_kit_until_it_is_confirmed_and_keeps_the_secret_key_private() {
         &format!("{PASSWORD}\n"),
     );
     assert!(!output.contains("S1-"));
+    assert!(output.contains("(on Unix, readable only by you)"));
     assert_eq!(mode(&kit_file), 0o600);
     assert!(std::fs::read_to_string(&kit_file).unwrap().contains("S1-"));
 }

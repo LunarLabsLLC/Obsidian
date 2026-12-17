@@ -26,7 +26,7 @@ Commands that copy a secret to the clipboard schedule an automatic clipboard cle
 
 | Command | Purpose |
 | --- | --- |
-| `obsidian init [--kit-file <FILE>]` | Create the account, local vault store, and recovery kit (mode `0600` when written to a file) |
+| `obsidian init [--kit-file <FILE>]` | Create the account, local vault store, and recovery kit (readable only by you on Unix when written to a file) |
 | `obsidian unlock [--timeout <SECS>]` | Start the background session agent (default idle timeout: 900 seconds) |
 | `obsidian lock` | Stop the background session agent |
 | `obsidian status` | Show where this device stores the Secret Key |
@@ -69,7 +69,7 @@ obsidian://<vault>/<item>/<field>
 | `obsidian security breaches --check [--source <URL>]` | Check passwords using k-anonymity 5-char SHA-1 prefixes (explicit opt-in; preserves partial findings if a lookup fails mid-run) |
 | `obsidian security dismiss <ITEM> <CHECK>` / `show <ITEM> <CHECK>` | Dismiss or restore a `weak`, `reused`, or `breached` finding until the password changes |
 | `obsidian import <FILE> [--format auto\|bitwarden\|proton\|1password\|keepass\|lastpass\|dashlane\|browser\|apple\|csv\|obsidian] [--vault <V>] [--dry-run] [--allow-duplicates]` | Import items from supported password-manager exports or Obsidian backups |
-| `obsidian export --out <FILE> [--vault <V>]` | Write vaults to a password-encrypted Obsidian export file (mode `0600`) |
+| `obsidian export --out <FILE> [--vault <V>]` | Write vaults to a password-encrypted Obsidian export file (readable only by you on Unix) |
 
 ### Account, server sync, devices, and sharing
 
