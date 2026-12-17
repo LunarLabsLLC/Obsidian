@@ -1102,6 +1102,7 @@ fn summary(report: &RestoreReport) -> RestoreSummary {
         vaults_created: count(report.vaults_created),
         folders_created: count(report.folders_created),
         added: count(report.added),
+        added_in_trash: count(report.added_in_trash),
         duplicates: count(report.duplicates),
         items: report
             .items

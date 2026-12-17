@@ -107,6 +107,7 @@ pub struct RestoreReport {
     pub vaults_created: usize,
     pub folders_created: usize,
     pub added: usize,
+    pub added_in_trash: usize,
     pub duplicates: usize,
     pub items: Vec<RestoreItem>,
 }
@@ -721,6 +722,7 @@ impl VaultStore {
                         changes.push(Change::Item(target, *id, Box::new(restored)));
                         present.insert(content, *id);
                         report.added += 1;
+                        report.added_in_trash += usize::from(entry.trashed().is_some());
                     }
                 }
                 report.items.push(RestoreItem {

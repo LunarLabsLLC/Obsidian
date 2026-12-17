@@ -48,19 +48,25 @@ pub fn restore(
     } else {
         store.restore_backup(&contents)?
     };
+    let trash = match report.added_in_trash {
+        0 => String::new(),
+        1 => "1 of the added items is in the trash.\n".to_owned(),
+        n => format!("{n} of the added items are in the trash.\n"),
+    };
     let sync = match store.linked_server() {
         Some(_) if !synced => "Run `obsidian sync` to send them to the server.\n",
         _ => "",
     };
     Ok(Reply::new(
         format!(
-            "Added {} and {} from the backup; {} already here stayed as they were.\n{sync}{NOT_IN_IT}\n{NO_FILES}\n{NOT_RESTORED}\n",
+            "Added {} and {} from the backup; {} already here stayed as they were.\n{trash}{sync}{NOT_IN_IT}\n{NO_FILES}\n{NOT_RESTORED}\n",
             count(report.added, "item"),
             count(report.vaults_created, "new vault"),
             count(report.duplicates, "item"),
         ),
         json!({
             "added": report.added,
+            "added_in_trash": report.added_in_trash,
             "duplicates": report.duplicates,
             "vaults_created": report.vaults_created,
             "folders_created": report.folders_created,
