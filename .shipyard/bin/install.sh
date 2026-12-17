@@ -19,7 +19,14 @@ for tool in "$@"; do
       name="cargo-deny-${CARGO_DENY_VERSION}-x86_64-unknown-linux-musl"
       archive=$("$fetch" "https://github.com/EmbarkStudios/cargo-deny/releases/download/${CARGO_DENY_VERSION}/$name.tar.gz" "$CARGO_DENY_SHA256")
       tar -xzf "$archive" -C "$scratch" "$name/cargo-deny"
-      install -m 0755 "$scratch/$name/cargo-deny" /usr/local/bin/cargo-deny ;;
+      install -m 0755 "$scratch/$name/cargo-deny" /usr/local/bin/cargo-deny
+      for delay in 15 45 90 0; do
+        cargo deny fetch db && break
+        [ "$delay" != 0 ] || exit 1
+        rm -rf "${CARGO_HOME:?}/advisory-dbs"
+        echo "advisory database fetch failed, retrying in ${delay}s" >&2
+        sleep "$delay"
+      done ;;
     cargo-fuzz)
       archive=$("$fetch" "https://github.com/rust-fuzz/cargo-fuzz/releases/download/${CARGO_FUZZ_VERSION}/cargo-fuzz-${CARGO_FUZZ_VERSION}-x86_64-unknown-linux-musl.tar.gz" "$CARGO_FUZZ_SHA256")
       tar -xzf "$archive" -C /usr/local/bin cargo-fuzz ;;

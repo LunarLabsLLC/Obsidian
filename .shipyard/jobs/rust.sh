@@ -13,8 +13,8 @@ cargo fetch --locked
 cargo fmt --all --check
 cargo fmt --all --check --manifest-path core/fuzz/Cargo.toml
 cargo clippy --workspace --all-targets --locked -- -D warnings
-cargo deny --locked check --hide-inclusion-graph
-cargo deny --locked --features obsidian-ffi/bindgen --config deny-bindgen.toml check --hide-inclusion-graph
+cargo deny --frozen check --hide-inclusion-graph
+cargo deny --frozen --features obsidian-ffi/bindgen --config deny-bindgen.toml check --hide-inclusion-graph
 cargo clippy -p obsidian-keystore --all-targets --locked --target x86_64-pc-windows-msvc -- -D warnings
 
 s3=spikes/s9-server-data-layer/s3-servers.sh
