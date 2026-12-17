@@ -540,15 +540,21 @@ pub fn delete(
          Until then, any device that is logged in can stop it with `{KEEP_ACCOUNT}`.\n\
          Save an encrypted backup first with `obsidian backup create --out <file>`.\n"
     );
+    let not_confirmed = || {
+        CliError::Invalid(format!(
+            "nothing was deleted: type \"{CONFIRM_DELETION}\" to confirm"
+        ))
+    };
     let typed = if from_stdin {
-        prompt::stdin_line()?
+        prompt::stdin_line().map_err(|error| match error {
+            CliError::NoPassword => not_confirmed(),
+            other => other,
+        })?
     } else {
         prompt::visible(&format!("Type \"{CONFIRM_DELETION}\" to delete it: "))?
     };
     if typed.trim() != CONFIRM_DELETION {
-        return Err(CliError::Invalid(format!(
-            "nothing was deleted: type \"{CONFIRM_DELETION}\" to confirm"
-        )));
+        return Err(not_confirmed());
     }
     let login = auth::login(&http, account, &secret_key, password)?;
     let request = schedule_account_deletion_request(

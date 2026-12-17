@@ -1426,8 +1426,10 @@ fn account_deletion(server: &Server) {
     assert_eq!(status(&b)["blocking_orgs"], serde_json::json!([org]));
     membership(false);
 
-    let why = refusal(&a, "delete\n");
-    assert!(why.contains("nothing was deleted"), "{why}");
+    for typed in ["delete\n", ""] {
+        let why = refusal(&a, typed);
+        assert!(why.contains("nothing was deleted"), "{why}");
+    }
     assert!(status(&a)["due_at"].is_null());
 
     let week = 7 * 86_400;
