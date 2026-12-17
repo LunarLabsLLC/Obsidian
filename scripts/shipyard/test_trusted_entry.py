@@ -266,7 +266,7 @@ class PipelineContractTests(unittest.TestCase):
                 self.assertNotIn("pull_request", body)
                 self.assertIn("timeout_minutes: 120\n", body)
                 self.assertIn("os: darwin", body)
-                self.assertIn("- obsidian-mac", body)
+                self.assertIn("labels:\n        - obsidian-mac-ui\n", body)
                 self.assertIn("run: .shipyard/jobs/apple-ui.sh", body)
                 continue
             self.assertIn("OBSIDIAN_CI_SCRIPT:", body)

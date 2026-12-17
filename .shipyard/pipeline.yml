@@ -330,7 +330,7 @@ jobs:
     runner:
       os: darwin
       labels:
-        - obsidian-mac
+        - obsidian-mac-ui
     steps:
       - uses: shipyard/checkout@v1
         with:
