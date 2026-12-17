@@ -54,9 +54,10 @@ Ask a maintainer before: major branding changes, finalizing the initial design d
 
 ## Code rules
 
-- No code comments. Names carry meaning. The only exception: `@author Luna` and `@date` on Kotlin and Java classes.
+- No code comments. Names carry meaning. The only exceptions: `@author Luna` and `@date` on Kotlin and Java classes, and one-line `shortcut: <the limit>, <when to upgrade>` markers for deliberate shortcuts.
 - Group source into subpackages by concern; tests mirror the source tree.
 - Reuse before writing: search the codebase and sibling Scala Studios repos before adding a component, helper or type.
+- Agents may use the Ponytail core skill (`skills/ponytail/SKILL.md`, pinned to commit `c01848810e995f356b91dfcf5d1d24fa8c5dda67`). Never install its plugin hooks or `/ponytail-task-to-pr`; use `/ponytail-review` only as an extra pass, never as the deciding review.
 
 ## Issue tracking
 
