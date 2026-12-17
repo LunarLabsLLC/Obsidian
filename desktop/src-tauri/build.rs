@@ -44,6 +44,7 @@ const COMMANDS: &[&str] = &[
     "import_pick",
     "import_apply",
     "export_vault",
+    "save_backup",
     "share_create",
     "share_list",
     "share_revoke",

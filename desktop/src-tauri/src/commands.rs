@@ -5,7 +5,7 @@ use tauri_plugin_dialog::{DialogExt, FileDialogBuilder};
 use zeroize::Zeroizing;
 
 use crate::error::{AppError, AppResult};
-use crate::platform::clipboard;
+use crate::platform::{clipboard, files};
 use crate::sync::server::Synced;
 use crate::transfer::import::Preview;
 use crate::vault::Session;
@@ -512,6 +512,25 @@ pub async fn export_vault(app: AppHandle, password: Zeroizing<String>) -> AppRes
             return Ok(None);
         };
         session.export_to(&path, &password).map(Some)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn save_backup(app: AppHandle, file_name: String) -> AppResult<Option<String>> {
+    run(app, move |app, session| {
+        let backup = session.backup()?;
+        let Some(path) = file_dialog(app)
+            .set_file_name(file_name)
+            .blocking_save_file()
+            .and_then(|path| path.into_path().ok())
+        else {
+            return Ok(None);
+        };
+        files::write_backup(&path, &backup).map_err(|_| AppError::FileNotWritten)?;
+        Ok(path
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned()))
     })
     .await
 }
