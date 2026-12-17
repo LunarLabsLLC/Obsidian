@@ -287,44 +287,10 @@ fn the_server_refuses_a_vault_add_for_another_vault_or_a_second_entry() {
         "{PUBLIC_URL}/v1/vaults/{}/commits",
         data_encoding::HEXLOWER.encode(&a.vault.0)
     );
-    let mut send = |url: String, body: &obsidian_sync::CommitWriteRequest| {
-        let stamp = stamp();
-        let bytes = body.to_cbor().unwrap();
-        let proof = RequestProof::sign_with(
-            HttpMethod::Post,
-            &url,
-            stamp.now_secs,
-            stamp.jti,
-            &bytes,
-            a.client.state().account(),
-            a.store.device_id(),
-            |signed| {
-                Ok(a.store.sync_signer()?.sign_proof(
-                    PUBLIC_URL,
-                    a.client.state().account(),
-                    a.store.device_id(),
-                    signed,
-                )?)
-            },
-        )
-        .unwrap();
-        session
-            .send(HttpRequest {
-                method: HttpMethod::Post,
-                url,
-                headers: vec![
-                    ("content-type", "application/cbor".to_owned()),
-                    ("obsidian-proof", proof.to_header()),
-                ],
-                body: bytes,
-            })
-            .unwrap()
-            .status
-    };
-    assert_eq!(send(other, &body), 400);
+    assert_eq!(post_commits(&mut session, &a, other, &body), 400);
     let mut doubled = body;
     doubled.registry.push(doubled.registry[0].clone());
-    assert_eq!(send(own, &doubled), 400);
+    assert_eq!(post_commits(&mut session, &a, own, &doubled), 400);
     doubled.registry.push(doubled.registry[0].clone());
     assert_eq!(doubled.to_cbor().err(), Some(SyncError::InvalidField));
 }

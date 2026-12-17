@@ -211,6 +211,14 @@ impl VaultStore {
             return Err(VaultError::InvalidField);
         }
         let mut registry = state.registry.clone();
+        if self
+            .restored_vault_key_to_keep(&self.published_keyring()?)?
+            .is_some()
+            && let Some(entry) = self.restored_vault_keyring()?
+        {
+            registry.accept(&RegistryEntry::from_cbor(&entry)?)?;
+            state.entries.push(entry);
+        }
         let entry = registry.append(
             EntryKind::Server {
                 url: url.to_owned(),

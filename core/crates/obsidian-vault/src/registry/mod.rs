@@ -2566,6 +2566,64 @@ mod tests {
     }
 
     #[test]
+    fn the_relay_adds_a_vault_alone_or_after_one_keyring_and_nothing_else() {
+        use crate::relay::{RelayError, RelayRegistry};
+        let keys = keys();
+        let (registry, genesis) = genesis(&keys, SERVER_URL);
+        let keyring = |registry: &mut Registry| {
+            registry
+                .append(
+                    EntryKind::Keyring {
+                        keyring: next_keyring(),
+                    },
+                    Signer::Device(FIRST),
+                    &[&keys.first],
+                )
+                .unwrap()
+        };
+        let vault_add = |registry: &mut Registry, vault: VaultId| {
+            registry
+                .append(
+                    EntryKind::VaultAdd {
+                        vault,
+                        kind: VaultKind::Personal,
+                    },
+                    Signer::Device(FIRST),
+                    &[&keys.first],
+                )
+                .unwrap()
+        };
+        let mut ahead = registry.clone();
+        let ring = keyring(&mut ahead);
+        let added = vault_add(&mut ahead, WORK);
+        let mut swapped = registry.clone();
+        let swapped = [vault_add(&mut swapped, WORK), keyring(&mut swapped)];
+        let mut relay = RelayRegistry::from_stored(&[genesis]).unwrap();
+        let refused = Some(RelayError::Invalid(VaultError::InvalidField));
+        assert_eq!(relay.add_vault(WORK, &swapped).err(), refused);
+        assert_eq!(
+            relay.add_vault(WORK, std::slice::from_ref(&ring)).err(),
+            refused
+        );
+        assert_eq!(
+            relay
+                .add_vault(PERSONAL, &[ring.clone(), added.clone()])
+                .err(),
+            refused
+        );
+        let other = VaultId([0xa2; ID_LEN]);
+        let mut moved = relay.clone();
+        moved
+            .add_vault(other, &[vault_add(&mut registry.clone(), other)])
+            .unwrap();
+        assert_eq!(
+            moved.add_vault(WORK, &[ring.clone(), added.clone()]).err(),
+            Some(RelayError::HeadMoved)
+        );
+        relay.add_vault(WORK, &[ring, added]).unwrap();
+    }
+
+    #[test]
     fn the_shared_emergency_anchor_holds_only_on_a_registry_that_contains_it() {
         let emergency: Value = serde_json::from_str(include_str!(
             "../../../../../spec/vectors/keys/emergency.json"

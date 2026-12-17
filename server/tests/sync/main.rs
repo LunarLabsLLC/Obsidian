@@ -270,6 +270,46 @@ fn get(session: &mut Session<Wire<'_>>, proof: &RequestProof) -> HttpResponse {
     response
 }
 
+fn post_commits(
+    session: &mut Session<Wire<'_>>,
+    device: &Device,
+    url: String,
+    body: &obsidian_sync::CommitWriteRequest,
+) -> u16 {
+    let stamp = stamp();
+    let bytes = body.to_cbor().unwrap();
+    let proof = RequestProof::sign_with(
+        HttpMethod::Post,
+        &url,
+        stamp.now_secs,
+        stamp.jti,
+        &bytes,
+        device.client.state().account(),
+        device.store.device_id(),
+        |signed| {
+            Ok(device.store.sync_signer()?.sign_proof(
+                PUBLIC_URL,
+                device.client.state().account(),
+                device.store.device_id(),
+                signed,
+            )?)
+        },
+    )
+    .unwrap();
+    session
+        .send(HttpRequest {
+            method: HttpMethod::Post,
+            url,
+            headers: vec![
+                ("content-type", "application/cbor".to_owned()),
+                ("obsidian-proof", proof.to_header()),
+            ],
+            body: bytes,
+        })
+        .unwrap()
+        .status
+}
+
 fn now_ms() -> u64 {
     obsidian_server::state::now_ms()
 }
