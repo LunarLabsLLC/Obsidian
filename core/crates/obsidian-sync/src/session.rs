@@ -2,7 +2,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use obsidian_crypto::{DeviceWrappingKey, random_bytes};
 use obsidian_vault::{
-    AccountCredential, DeviceId, Rotation, SyncState, Unlock, VaultId, VaultStore, Via,
+    AccountCredential, BackupContents, DeviceId, MAX_VAULTS, RestoreReport, Rotation, SyncState,
+    Unlock, VaultId, VaultStore, Via,
 };
 
 use crate::{
@@ -459,6 +460,37 @@ impl<T: Transport> Session<T> {
                     return Ok(vault);
                 }
                 409 => {}
+                _ => return Err(refused(&response)),
+            }
+        }
+        Err(SessionError::Contended)
+    }
+
+    pub fn restore(
+        &mut self,
+        client: &mut Client,
+        store: &mut VaultStore,
+        contents: &BackupContents,
+    ) -> Result<RestoreReport, SessionError> {
+        let mut missing = None;
+        let mut conflicts = 0;
+        for _ in 0..MAX_VAULTS + MAX_SYNC_ATTEMPTS {
+            self.pull(client, store)?;
+            let preview = store.preview_restore(contents)?;
+            let created = *missing.get_or_insert(preview.report().vaults_created);
+            let Some(create) = VaultCreate::prepare_restored(client, store, &preview, stamp()?)?
+            else {
+                let mut report = store.apply_restore(preview)?;
+                self.sync(client, store)?;
+                report.vaults_created = created;
+                return Ok(report);
+            };
+            let response = self.send(HttpRequest::from_client(create.request()))?;
+            match response.status {
+                200 | 201 => {
+                    create.accept(client, &response.body)?;
+                }
+                409 if conflicts < MAX_SYNC_ATTEMPTS => conflicts += 1,
                 _ => return Err(refused(&response)),
             }
         }

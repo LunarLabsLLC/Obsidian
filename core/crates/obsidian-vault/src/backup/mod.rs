@@ -13,8 +13,8 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use crate::store::{Change, after_last, next_position};
 use crate::{
-    FORMAT_VERSION, Folder, ID_LEN, ItemId, PasswordSlot, PasswordTarget, Record, Unlock, Vault,
-    VaultError, VaultId, VaultKind, VaultStore,
+    FORMAT_VERSION, Folder, ID_LEN, ItemId, MAX_VAULTS, PasswordSlot, PasswordTarget, Record,
+    Unlock, Vault, VaultError, VaultId, VaultKind, VaultStore,
 };
 
 pub const BACKUP_LABEL: &str = "obsidian/v1/backup";
@@ -121,6 +121,19 @@ pub struct RestorePreview {
 impl RestorePreview {
     pub fn report(&self) -> &RestoreReport {
         &self.report
+    }
+
+    pub(crate) fn next_vault(
+        &self,
+        store: &VaultStore,
+    ) -> Result<Option<(VaultId, Vault)>, VaultError> {
+        if self.instance != store.instance || self.revision != store.revision {
+            return Err(VaultError::PreviewOutdated);
+        }
+        Ok(self.changes.iter().find_map(|change| match change {
+            Change::Vault(vault, meta) => Some((*vault, meta.clone())),
+            _ => None,
+        }))
     }
 
     #[cfg(feature = "fuzzing")]
@@ -572,10 +585,10 @@ impl VaultStore {
         }
         let mut targets = BTreeSet::new();
         for (index, backup) in contents.vaults.iter().enumerate() {
-            let target = if backup.id == contents.personal {
-                self.personal_vault()
+            let (target, mapped) = if backup.id == contents.personal {
+                (self.personal_vault(), true)
             } else if self.vaults.contains_key(&backup.id) {
-                backup.id
+                (backup.id, true)
             } else {
                 self.restored_vault_id(backup.id)?
             };
@@ -607,10 +620,10 @@ impl VaultStore {
                 vault.set_order(next_vault_order);
                 next_vault_order = next_position(next_vault_order)?;
                 changes.push(Change::Vault(target, vault));
-                if target != backup.id {
-                    changes.push(Change::RestoredVault(backup.id, target));
-                }
                 report.vaults_created += 1;
+            }
+            if !mapped {
+                changes.push(Change::RestoredVault(backup.id, target));
             }
             let mut taken: BTreeSet<ItemId> = existing
                 .map(|state| {
@@ -714,6 +727,9 @@ impl VaultStore {
                     matches,
                 });
             }
+        }
+        if self.registry_vault_count() + report.vaults_created > MAX_VAULTS {
+            return Err(VaultError::TooLarge);
         }
         Ok(RestorePreview {
             instance: self.instance,

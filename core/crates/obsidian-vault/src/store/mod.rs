@@ -1697,13 +1697,19 @@ impl VaultStore {
         self.registry.personal()
     }
 
-    pub(crate) fn restored_vault_id(&self, backup: VaultId) -> Result<VaultId, VaultError> {
+    pub(crate) fn restored_vault_id(&self, backup: VaultId) -> Result<(VaultId, bool), VaultError> {
         if let Some(target) = self.account.restored.get(&backup)
             && self.vaults.contains_key(target)
         {
-            return Ok(*target);
+            return Ok((*target, true));
         }
-        derive_restored_vault_id(&self.user_key, backup, |id| self.registry.retired(id))
+        let target =
+            derive_restored_vault_id(&self.user_key, backup, |id| self.registry.retired(id))?;
+        Ok((target, false))
+    }
+
+    pub(crate) fn registry_vault_count(&self) -> usize {
+        self.registry.vaults().len()
     }
 
     pub fn vaults(&self) -> Vec<(VaultId, &Vault)> {
@@ -4983,7 +4989,7 @@ mod tests {
     }
 
     #[test]
-    fn a_restored_vault_id_is_not_derived_from_public_data() {
+    fn a_restored_vault_id_is_private_and_mapped_once_it_is_here() {
         use crate::{BackupFile, BackupProtection, BackupUnlock};
         use serde_bytes::ByteArray;
         let source_fixture = fixture();
@@ -5015,6 +5021,15 @@ mod tests {
         )));
         assert_ne!(restored, work);
         assert_ne!(restored.0[..], public[..crate::ID_LEN]);
+        assert_eq!(target.restored_vault_id(work).unwrap(), (restored, true));
+        target.account.restored.clear();
+        assert_eq!(target.restored_vault_id(work).unwrap(), (restored, false));
+        let preview = target.preview_restore(&contents).unwrap();
+        assert_eq!(preview.report().vaults_created, 0);
+        assert!(preview.next_vault(&target).unwrap().is_none());
+        target.apply_restore(preview).unwrap();
+        assert_eq!(target.restored_vault_id(work).unwrap(), (restored, true));
+        assert_eq!(target.vaults().len(), 2);
     }
 
     #[test]

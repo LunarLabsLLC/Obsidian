@@ -42,18 +42,15 @@ pub fn restore(
     let bytes = std::fs::read(file)?;
     let (contents, _) =
         open_backup(&bytes, &recovery_key).map_err(|error| CliError::Invalid(error.to_string()))?;
-    let preview = store.preview_restore(&contents)?;
-    let new_vaults = preview.report().vaults_created;
-    if store.restore_adds_vaults_to_server(&preview)? {
-        return Err(CliError::Invalid(format!(
-            "the backup would add {} to an account that is already linked to a server; restore it after `obsidian init` and before `obsidian server signup`",
-            count(new_vaults, "vault")
-        )));
-    }
-    let report = store.apply_restore(preview)?;
+    let synced = store.syncs_registry()?;
+    let report = if synced {
+        super::server::restore(store, &contents)?
+    } else {
+        store.restore_backup(&contents)?
+    };
     let sync = match store.linked_server() {
-        Some(_) => "Run `obsidian sync` to send them to the server.\n",
-        None => "",
+        Some(_) if !synced => "Run `obsidian sync` to send them to the server.\n",
+        _ => "",
     };
     Ok(Reply::new(
         format!(

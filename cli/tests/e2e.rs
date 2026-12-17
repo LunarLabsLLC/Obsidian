@@ -2952,7 +2952,7 @@ fn a_backup_restores_into_a_new_account_with_only_the_recovery_key() {
 }
 
 #[test]
-fn a_restore_before_signup_reaches_the_other_devices_of_the_new_account() {
+fn a_restore_reaches_the_other_devices_whether_it_runs_before_or_after_signup() {
     let server = Server::start(None);
     let old = Home::new();
     let (file, recovery_key) = backed_up(&old);
@@ -2961,27 +2961,9 @@ fn a_restore_before_signup_reaches_the_other_devices_of_the_new_account() {
     let linked = Home::new();
     let linked_kit = linked.init();
     linked.with_password(&["server", "signup", &server.url], "");
-    let refused = linked.run(
-        &["--password-stdin", "backup", "restore", path],
-        &format!("{PASSWORD}\n{recovery_key}\n"),
-    );
-    assert!(
-        String::from_utf8_lossy(&refused.stderr).contains("before `obsidian server signup`"),
-        "{}",
-        String::from_utf8_lossy(&refused.stderr)
-    );
-    assert!(titles(&linked).is_empty());
-
-    let personal_only = Home::new();
-    let personal_kit = personal_only.init();
-    add_demo(&personal_only);
-    let personal_backup = write_backup(&personal_only);
-    let added = linked.with_password(
-        &["backup", "restore", personal_backup.to_str().unwrap()],
-        &format!("{}\n", personal_kit["recovery_key"].as_str().unwrap()),
-    );
-    assert!(added.contains("Run `obsidian sync`"), "{added}");
-    linked.with_password(&["sync"], "");
+    let added = linked.with_password(&["backup", "restore", path], &format!("{recovery_key}\n"));
+    assert!(added.contains("Added 3 items and 1 new vault"), "{added}");
+    assert!(!added.contains("Run `obsidian sync`"), "{added}");
     let (linked_device, signed_in) = sign_in(
         &server,
         linked_kit["account"].as_str().unwrap(),
@@ -2993,7 +2975,13 @@ fn a_restore_before_signup_reaches_the_other_devices_of_the_new_account() {
         "{}",
         String::from_utf8_lossy(&signed_in.stderr)
     );
-    assert_eq!(titles(&linked_device), [TITLE]);
+    assert_eq!(titles(&linked_device), [TITLE, WORK_TITLE]);
+    assert_eq!(trashed(&linked_device), [TRASHED_TITLE]);
+    assert_eq!(vaults_with(&linked_device, PASSWORD).len(), 2);
+    let again =
+        linked_device.with_password(&["backup", "restore", path], &format!("{recovery_key}\n"));
+    assert!(again.contains("Added 0 items and 0 new vaults"), "{again}");
+    assert_eq!(vaults_with(&linked_device, PASSWORD).len(), 2);
 
     let new = Home::new();
     let kit = new.init();

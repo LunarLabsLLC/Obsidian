@@ -49,6 +49,7 @@ Restoring into a store that already has vaults merges and never removes or overw
 - an item already in the vault it is restored into, by ID or by identical contents, is kept as it is now and reported as already here, even when it was edited after the backup was saved. Only that vault is checked: an item moved to another vault after the backup comes back as a second copy in its old vault;
 - everything else is added. Restoring the same backup twice adds nothing the second time;
 - `preview_restore` lists the outcome for every item and writes nothing; `apply_restore` writes it only if the store has not changed since the preview.
+- on a store that syncs with a server, `obsidian-sync`'s `Session::restore` first creates each missing vault through the same server call as a new vault, then writes all items in one transaction and syncs. A restored vault's ID is derived from this account's User Key and the backup's vault ID, so other accounts cannot predict it and running the restore again finds the same vaults. If it stops partway, the empty vaults it made stay, and restoring again fills them. Only the items are one transaction.
 - through the FFI, the opened backup stays in memory until it is applied, cancelled or the store locks, so `recount_restore` counts again after a change without the Recovery Key. A wrong Recovery Key, a changed file and a cut-short file give one result, `BackupUnopened`.
 
 ## Test vectors and fuzzing

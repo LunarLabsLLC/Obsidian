@@ -4,7 +4,7 @@ use serde_bytes::ByteBuf;
 
 use super::*;
 use crate::cbor::decode_canonical;
-use crate::{ID_LEN, ReceiptVault};
+use crate::{ID_LEN, ReceiptVault, RestorePreview};
 
 const PENDING_IDENTITY_VERSION: u64 = 1;
 const MAX_PENDING_IDENTITY_LEN: usize = 8 * 1024;
@@ -152,15 +152,34 @@ impl VaultStore {
         state: &SyncState,
         name: &str,
     ) -> Result<PreparedVault, VaultError> {
-        self.linked_state(state)?;
-        let vault = VaultId(crate::id::random_id()?);
         let order = after_last(self.vaults.values().map(|state| state.vault.order()))?;
         let meta = Vault::new(VaultKind::Personal, name.to_owned(), order)?;
+        self.prepare_vault(state, VaultId(crate::id::random_id()?), meta)
+    }
+
+    pub fn prepare_restored_vault(
+        &mut self,
+        state: &SyncState,
+        preview: &RestorePreview,
+    ) -> Result<Option<PreparedVault>, VaultError> {
+        let Some((vault, meta)) = preview.next_vault(self)? else {
+            return Ok(None);
+        };
+        self.prepare_vault(state, vault, meta).map(Some)
+    }
+
+    fn prepare_vault(
+        &mut self,
+        state: &SyncState,
+        vault: VaultId,
+        meta: Vault,
+    ) -> Result<PreparedVault, VaultError> {
+        self.linked_state(state)?;
         let mut registry = self.registry.clone();
         let entry = registry.append(
             EntryKind::VaultAdd {
                 vault,
-                kind: VaultKind::Personal,
+                kind: meta.kind(),
             },
             Signer::Device(self.device),
             &[&self.signer],
