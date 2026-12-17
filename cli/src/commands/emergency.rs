@@ -9,9 +9,10 @@ use obsidian_sync::emergency::{
 };
 use obsidian_sync::session::{HttpRequest, HttpResponse, stamp};
 use obsidian_sync::{
-    MAX_REGISTRY_BATCH_ENTRIES, RegistryResponse, SyncErrorBody, ensure_snapshot_capacity,
+    MAX_REGISTRY_BATCH_ENTRIES, RegistryResponse, SyncError, SyncErrorBody,
+    ensure_snapshot_capacity,
 };
-use obsidian_vault::{ReleasedVault, VaultError, VaultStore};
+use obsidian_vault::{MAX_REGISTRY_ENTRIES, ReleasedVault, VaultError, VaultStore};
 use serde_json::json;
 
 use super::server::linked;
@@ -159,6 +160,9 @@ fn release(store: &mut VaultStore, raw: &str) -> Result<Reply, CliError> {
         let page = RegistryResponse::from_cbor(&body)?;
         let full = page.entries.len() == MAX_REGISTRY_BATCH_ENTRIES;
         entries.extend(page.entries);
+        if entries.len() > MAX_REGISTRY_ENTRIES {
+            return Err(SyncError::TooLarge.into());
+        }
         if !full {
             break;
         }
