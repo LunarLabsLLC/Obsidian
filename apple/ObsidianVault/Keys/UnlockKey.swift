@@ -19,6 +19,16 @@ public enum Biometry: Equatable {
     public static func available() -> Biometry? {
         let context = LAContext()
         guard context.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: nil) else { return nil }
+        return kind(of: context)
+    }
+
+    public static func installed() -> Biometry? {
+        let context = LAContext()
+        _ = context.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: nil)
+        return kind(of: context)
+    }
+
+    private static func kind(of context: LAContext) -> Biometry? {
         switch context.biometryType {
         case .faceID: return .faceID
         case .touchID: return .touchID
