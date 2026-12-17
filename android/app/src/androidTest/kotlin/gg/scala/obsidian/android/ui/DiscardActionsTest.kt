@@ -5,10 +5,12 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.DpRect
 import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -38,6 +40,13 @@ class DiscardActionsTest {
     }
 
     @Test
+    fun keepEditingComesFirstOnTheRightInRightToLeftLayouts() {
+        val (keep, discard) = show(fontScale = 1f, direction = LayoutDirection.Rtl)
+        assertEquals(keep.top.value, discard.top.value, 0.5f)
+        assertTrue("$keep $discard", discard.right < keep.left)
+    }
+
+    @Test
     fun theActionsStackWithKeepEditingFirstWhenALabelWouldWrap() {
         val (keep, discard) = show(fontScale = 2f)
         assertEquals(ROW.value, (keep.right - keep.left).value, 1f)
@@ -45,10 +54,16 @@ class DiscardActionsTest {
         assertEquals(8f, (discard.top - keep.bottom).value, 1f)
     }
 
-    private fun show(fontScale: Float): Pair<DpRect, DpRect> {
+    private fun show(
+        fontScale: Float,
+        direction: LayoutDirection = LayoutDirection.Ltr,
+    ): Pair<DpRect, DpRect> {
         compose.setContent {
             val density = LocalDensity.current.density
-            CompositionLocalProvider(LocalDensity provides Density(density, fontScale)) {
+            CompositionLocalProvider(
+                LocalDensity provides Density(density, fontScale),
+                LocalLayoutDirection provides direction,
+            ) {
                 ObsidianTheme { Box(Modifier.width(ROW)) { DiscardActions({}, {}) } }
             }
         }

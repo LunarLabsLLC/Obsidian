@@ -58,14 +58,14 @@ fun DiscardActions(onKeepEditing: () -> Unit, onDiscard: () -> Unit) = Layout(
     if (buttons.all { it.maxIntrinsicWidth(Constraints.Infinity) <= half }) {
         val keys = buttons.map { it.measure(Constraints.fixedWidth(half)) }
         layout(width, keys.maxOf { it.height }) {
-            keys.forEachIndexed { index, key -> key.place(index * (width - half), 0) }
+            keys.forEachIndexed { index, key -> key.placeRelative(index * (width - half), 0) }
         }
     } else {
         val keys = buttons.map { it.measure(Constraints.fixedWidth(width)) }
         layout(width, keys.sumOf { it.height } + gap * (keys.size - 1)) {
             var y = 0
             keys.forEach {
-                it.place(0, y)
+                it.placeRelative(0, y)
                 y += it.height + gap
             }
         }
