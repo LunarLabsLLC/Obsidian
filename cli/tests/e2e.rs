@@ -4269,26 +4269,30 @@ fn attachments_are_encrypted_shared_resumed_and_collected_on_every_s3_server() {
         return;
     };
     let var = |name: &str| std::env::var(name).unwrap();
-    for entry in endpoints.split(',') {
-        let (_, endpoint) = entry.split_once('=').unwrap();
-        linked_attachments(&attachment_server(
-            None,
-            &[
-                ("OBSIDIAN_BLOB_BACKEND", "s3".to_owned()),
-                ("OBSIDIAN_S3_ENDPOINT", endpoint.to_owned()),
-                ("OBSIDIAN_S3_REGION", var("OBSIDIAN_TEST_S3_REGION")),
-                ("OBSIDIAN_S3_BUCKET", var("OBSIDIAN_TEST_S3_BUCKET")),
-                (
-                    "OBSIDIAN_S3_ACCESS_KEY_ID",
-                    var("OBSIDIAN_TEST_S3_ACCESS_KEY"),
-                ),
-                (
-                    "OBSIDIAN_S3_SECRET_ACCESS_KEY",
-                    var("OBSIDIAN_TEST_S3_SECRET_KEY"),
-                ),
-            ],
-        ));
-    }
+    std::thread::scope(|scope| {
+        for entry in endpoints.split(',') {
+            let (_, endpoint) = entry.split_once('=').unwrap();
+            scope.spawn(move || {
+                linked_attachments(&attachment_server(
+                    None,
+                    &[
+                        ("OBSIDIAN_BLOB_BACKEND", "s3".to_owned()),
+                        ("OBSIDIAN_S3_ENDPOINT", endpoint.to_owned()),
+                        ("OBSIDIAN_S3_REGION", var("OBSIDIAN_TEST_S3_REGION")),
+                        ("OBSIDIAN_S3_BUCKET", var("OBSIDIAN_TEST_S3_BUCKET")),
+                        (
+                            "OBSIDIAN_S3_ACCESS_KEY_ID",
+                            var("OBSIDIAN_TEST_S3_ACCESS_KEY"),
+                        ),
+                        (
+                            "OBSIDIAN_S3_SECRET_ACCESS_KEY",
+                            var("OBSIDIAN_TEST_S3_SECRET_KEY"),
+                        ),
+                    ],
+                ))
+            });
+        }
+    });
 }
 
 #[test]
