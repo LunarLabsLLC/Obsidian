@@ -8,6 +8,9 @@ channel="$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)"
 rustup toolchain install "$channel" --profile minimal --component rustfmt,clippy
 .shipyard/bin/install.sh cargo-deny bun
 
+cargo fetch --locked
+(cd desktop/src-tauri && cargo fetch --locked)
+
 failed=()
 check() {
   local name=$1 dir=$2
@@ -21,9 +24,9 @@ check() {
   fi
 }
 
-check "cargo deny workspace" . cargo deny --locked check advisories
-check "cargo deny bindgen" . cargo deny --locked --features obsidian-ffi/bindgen --config deny-bindgen.toml check advisories
-check "cargo deny desktop" desktop/src-tauri cargo deny --locked --config ../../deny.toml check advisories
+check "cargo deny workspace" . cargo deny --frozen check advisories
+check "cargo deny bindgen" . cargo deny --frozen --features obsidian-ffi/bindgen --config deny-bindgen.toml check advisories
+check "cargo deny desktop" desktop/src-tauri cargo deny --frozen --config ../../deny.toml check advisories
 check "bun audit extension" extension bun audit
 check "bun audit desktop" desktop bun audit
 

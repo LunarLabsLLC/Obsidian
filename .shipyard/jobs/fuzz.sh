@@ -14,7 +14,7 @@ rustup toolchain install "$FUZZ_TOOLCHAIN" --profile minimal
 rustc +"$FUZZ_TOOLCHAIN" --version
 .shipyard/bin/install.sh cargo-fuzz cargo-deny
 
-(cd core/fuzz && cargo deny --locked --config ../../deny.toml check)
+(cd core/fuzz && cargo fetch --locked && cargo deny --frozen --config ../../deny.toml check)
 cargo +"$FUZZ_TOOLCHAIN" fuzz build --fuzz-dir core/fuzz --target "$target"
 failed=""
 mkdir -p core/fuzz/artifacts
