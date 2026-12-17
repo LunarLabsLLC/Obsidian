@@ -324,8 +324,12 @@ impl EmergencyRelease {
                 envelope: ItemRecord::from_cbor(&envelope)?,
             };
             let (_, plaintext) = db::open_record(&row, key, header.min_suite)?;
-            if matches!(record_kind(plaintext.as_bytes())?, RecordKind::Item) {
-                items.push((record.item, Record::from_cbor(plaintext.as_bytes())?));
+            if !matches!(record_kind(plaintext.as_bytes())?, RecordKind::Item) {
+                continue;
+            }
+            let opened = Record::from_cbor(plaintext.as_bytes())?;
+            if opened.trashed().is_none() {
+                items.push((record.item, opened));
             }
         }
         self.pin

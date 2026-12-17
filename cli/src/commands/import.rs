@@ -7,7 +7,7 @@ use obsidian_vault::{ImportEntry, ImportTarget, VaultId, VaultStore};
 use serde_json::{Value, json};
 use zeroize::Zeroizing;
 
-use super::{Reply, Secrets, count, hex, server, vault};
+use super::{Reply, Secrets, count, hex, same_name, server, vault};
 use crate::args::{ImportArgs, SourceFormat};
 use crate::error::CliError;
 
@@ -185,7 +185,7 @@ fn named(store: &VaultStore, name: &str) -> Result<Target, CliError> {
     let matches: Vec<_> = store
         .vaults()
         .into_iter()
-        .filter(|(_, vault)| vault.name().eq_ignore_ascii_case(name))
+        .filter(|(_, vault)| same_name(vault.name(), name))
         .map(|(id, _)| id)
         .collect();
     match matches.as_slice() {
