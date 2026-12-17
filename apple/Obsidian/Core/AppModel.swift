@@ -201,7 +201,7 @@ final class AppModel: ObservableObject {
             await save(password, with: recoveryKey, deviceKey: deviceKey)
             return
         }
-        let reason = Messages.biometricsOff(biometry, enrolled: session.biometricsEnrolled)
+        let reason = Messages.biometricsOff(biometry ?? Biometry.installed(), enrolled: session.biometricsEnrolled)
         await work(era) { [session] in
             try recoveryKey.withUnsafeBytes { try session.removeBiometrics(recoveryKey: Data($0)) }
         } then: { [weak self] _ in
