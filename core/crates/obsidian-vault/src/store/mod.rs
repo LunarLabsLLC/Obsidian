@@ -1703,8 +1703,8 @@ impl VaultStore {
         {
             return Ok((*target, true));
         }
-        let target =
-            derive_restored_vault_id(&self.user_key, backup, |id| self.registry.retired(id))?;
+        let key = self.keyring.restored_vault_key(&self.user_key)?;
+        let target = derive_restored_vault_id(&key, backup, |id| self.registry.retired(id))?;
         Ok((target, false))
     }
 
@@ -5030,6 +5030,44 @@ mod tests {
         target.apply_restore(preview).unwrap();
         assert_eq!(target.restored_vault_id(work).unwrap(), (restored, true));
         assert_eq!(target.vaults().len(), 2);
+    }
+
+    #[test]
+    fn a_restore_without_its_mapping_after_user_key_rotations_adds_no_vaults() {
+        use crate::{BackupFile, BackupProtection, BackupUnlock};
+        let source_fixture = fixture();
+        let target_fixture = fixture();
+        let mut source = VaultStore::create(&source_fixture.path, password()).unwrap();
+        source.create_vault("Work").unwrap();
+        let backup_password = b"correct horse battery";
+        let bytes = source
+            .create_backup(BackupProtection::Password(backup_password), None)
+            .unwrap();
+        let contents = BackupFile::from_bytes(&bytes)
+            .unwrap()
+            .open(BackupUnlock::Password(backup_password))
+            .unwrap();
+        let mut target = VaultStore::create(&target_fixture.path, password()).unwrap();
+        target.restore_backup(&contents).unwrap();
+        let restored = target.vaults().len();
+        for epoch in 1..=2 {
+            target
+                .rotate_keys(Rotation {
+                    recovery: RotationRecovery::None,
+                    device_key: None,
+                    password: Some(RotationPassword::Current(b"correct horse battery")),
+                })
+                .unwrap();
+            drop(target);
+            target = unlock_with_password(&target_fixture.path);
+            assert_eq!(target.epoch(), epoch);
+            target.account.restored.clear();
+            let preview = target.preview_restore(&contents).unwrap();
+            assert_eq!(preview.report().vaults_created, 0);
+            assert!(preview.next_vault(&target).unwrap().is_none());
+            target.apply_restore(preview).unwrap();
+            assert_eq!(target.vaults().len(), restored);
+        }
     }
 
     #[test]

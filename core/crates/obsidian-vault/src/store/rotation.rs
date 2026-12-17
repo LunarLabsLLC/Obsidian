@@ -814,7 +814,8 @@ impl VaultStore {
                 _ => return Err(VaultError::Tampered),
             },
         };
-        let keyring = Keyring::generate(epoch_material)?;
+        let keyring = Keyring::generate(epoch_material)?
+            .keeping_restored_vault_key(&self.keyring.restored_vault_key(&self.user_key)?)?;
         let mut blobs = BTreeMap::new();
         for device in registry
             .active_devices()
