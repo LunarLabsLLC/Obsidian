@@ -7,6 +7,7 @@ struct Stage<Actions: View>: View {
     let column: CGFloat
     var title = "Obsidian"
     var error: String?
+    var compact = false
     @ViewBuilder var actions: (Bool) -> Actions
     @Environment(\.palette) private var palette
 
@@ -21,18 +22,21 @@ struct Stage<Actions: View>: View {
     var body: some View {
         GeometryReader { proxy in
             let wide = Self.wide(proxy.size.width)
+            let tight = compact && !wide
             FlowScroll(error: error) {
                 VStack(spacing: 0) {
                     Spacer(minLength: 0)
                     VStack(spacing: 0) {
-                        Padlock(size: wide ? padlock.wide : padlock.phone)
+                        Padlock(size: wide ? padlock.wide : tight ? 64 : padlock.phone)
                         Wordmark(width: wide ? wordmark.wide : wordmark.phone, label: title)
-                            .padding(.top, Space.x24)
-                        Text(tagline)
-                            .textStyle(.flowBody)
-                            .foregroundStyle(palette.textSecondary)
-                            .multilineTextAlignment(.center)
-                            .padding(.top, Space.x16)
+                            .padding(.top, Space.x12)
+                        if !tight {
+                            Text(tagline)
+                                .textStyle(.flowBody)
+                                .foregroundStyle(palette.textSecondary)
+                                .multilineTextAlignment(.center)
+                                .padding(.top, Space.x16)
+                        }
                     }
                     if wide {
                         Spacer().frame(height: Space.x32)
@@ -52,7 +56,7 @@ struct Stage<Actions: View>: View {
             }
             .scrollBounceBehavior(.basedOnSize)
             .background(alignment: .topLeading) {
-                StageFolds(wide: wide)
+                StageFolds(compact: tight)
             }
         }
         .background(palette.surface)
@@ -60,23 +64,23 @@ struct Stage<Actions: View>: View {
 }
 
 private struct StageFolds: View {
-    let wide: Bool
+    let compact: Bool
 
     var body: some View {
         GeometryReader { screen in
             let size = screen.size
             ZStack(alignment: .topLeading) {
-                if wide {
-                    Folds()
-                        .frame(width: size.width * 0.52, height: size.height * 0.6)
-                    Folds()
-                        .frame(width: size.width * 0.52, height: size.height * 0.6)
-                        .rotationEffect(.degrees(180))
-                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
-                } else {
-                    Folds()
-                        .frame(width: size.width * 1.48, height: size.height * 0.32)
-                }
+                #if os(macOS)
+                Folds()
+                    .frame(width: size.width * 0.52, height: size.height * 0.6)
+                Folds()
+                    .frame(width: size.width * 0.52, height: size.height * 0.6)
+                    .rotationEffect(.degrees(180))
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
+                #else
+                Folds()
+                    .frame(width: size.width * 1.48, height: size.height * (compact ? 0.24 : 0.32))
+                #endif
             }
             .frame(width: size.width, height: size.height, alignment: .topLeading)
         }

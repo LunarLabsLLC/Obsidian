@@ -23,6 +23,10 @@ struct UnlockScreen: View {
         model.biometricUnlockReady && !usePassword && inlineError == nil
     }
 
+    private var typing: Bool {
+        passwordFocused && !typeSize.isAccessibilitySize
+    }
+
     var body: some View {
         Group {
             if model.enteringKey {
@@ -34,12 +38,13 @@ struct UnlockScreen: View {
                     wordmark: (phone: 184, wide: 184),
                     column: Size.flowColumnWide,
                     title: "Unlock Obsidian",
-                    error: inlineError
+                    error: inlineError,
+                    compact: typing
                 ) { wide in
                     if deviceFirst {
                         deviceActions(wide: wide)
                     } else {
-                        passwordActions
+                        passwordActions(row: typing && !wide)
                     }
                 }
             }
@@ -97,7 +102,7 @@ struct UnlockScreen: View {
         }
     }
 
-    private var passwordActions: some View {
+    private func passwordActions(row: Bool) -> some View {
         VStack(spacing: Space.x16) {
             VStack(alignment: .leading, spacing: Space.x8) {
                 if typeSize.isAccessibilitySize {
@@ -114,6 +119,7 @@ struct UnlockScreen: View {
                 }
                 if let inlineError {
                     FieldError(text: inlineError)
+                        .fixedSize(horizontal: false, vertical: true)
                         .accessibilityIdentifier("unlock-error")
                 }
             }
@@ -127,16 +133,35 @@ struct UnlockScreen: View {
             .disabled(model.busy)
             .accessibilityIdentifier("unlock")
 
-            if model.biometricUnlockReady, let biometry = model.biometry {
-                Button("Unlock with \(biometry.name)") {
-                    Task { await model.unlockWithBiometrics() }
+            if row {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 0) {
+                        biometryAction(inset: Space.x8)
+                            .fixedSize()
+                        recoveryAction(inset: Space.x8)
+                            .fixedSize()
+                    }
+                    VStack(spacing: Space.x16) {
+                        biometryAction()
+                        recoveryAction()
+                    }
                 }
-                .buttonStyle(TextButtonStyle())
-                .disabled(model.busy)
-                .accessibilityIdentifier("unlock-biometry")
+            } else {
+                biometryAction()
+                recoveryAction()
             }
+        }
+    }
 
-            recoveryAction
+    @ViewBuilder
+    private func biometryAction(inset: CGFloat = Space.x16) -> some View {
+        if model.biometricUnlockReady, let biometry = model.biometry {
+            Button("Unlock with \(biometry.name)") {
+                Task { await model.unlockWithBiometrics() }
+            }
+            .buttonStyle(TextButtonStyle(inset: inset))
+            .disabled(model.busy)
+            .accessibilityIdentifier("unlock-biometry")
         }
     }
 
@@ -168,16 +193,16 @@ struct UnlockScreen: View {
         .disabled(model.busy)
         .accessibilityIdentifier("use-password")
 
-        recoveryAction
+        recoveryAction()
     }
 
     @ViewBuilder
-    private var recoveryAction: some View {
+    private func recoveryAction(inset: CGFloat = Space.x16) -> some View {
         if model.recoveryUnlockReady {
             Button("Use Recovery Key") {
                 model.useRecoveryKey(true)
             }
-            .buttonStyle(TextButtonStyle())
+            .buttonStyle(TextButtonStyle(inset: inset))
             .disabled(model.busy)
             .accessibilityIdentifier("use-recovery-key")
         }
