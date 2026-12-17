@@ -4,14 +4,14 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import gg.scala.obsidian.android.ui.theme.Radius
@@ -41,21 +41,33 @@ fun DiscardGuard(isNew: Boolean, onKeepEditing: () -> Unit, onDiscard: () -> Uni
                 style = text.body,
                 color = colors.textSecondary,
             )
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(Space.small),
-            ) {
-                SecondaryButton(
-                    value = "Keep editing",
-                    onClick = onKeepEditing,
-                    modifier = Modifier.weight(1f),
-                )
-                PrimaryButton(
-                    value = "Discard",
-                    onClick = onDiscard,
-                    modifier = Modifier.weight(1f),
-                    danger = true,
-                )
+            DiscardActions(onKeepEditing, onDiscard)
+        }
+    }
+
+@Composable
+fun DiscardActions(onKeepEditing: () -> Unit, onDiscard: () -> Unit) = Layout(
+    content = {
+        SecondaryButton(value = "Keep editing", onClick = onKeepEditing)
+        PrimaryButton(value = "Discard", onClick = onDiscard, danger = true)
+    },
+) { buttons, constraints ->
+    val gap = Space.small.roundToPx()
+    val width = constraints.maxWidth
+    val half = (width - gap) / 2
+    if (buttons.all { it.maxIntrinsicWidth(Constraints.Infinity) <= half }) {
+        val keys = buttons.map { it.measure(Constraints.fixedWidth(half)) }
+        layout(width, keys.maxOf { it.height }) {
+            keys.forEachIndexed { index, key -> key.place(index * (width - half), 0) }
+        }
+    } else {
+        val keys = buttons.map { it.measure(Constraints.fixedWidth(width)) }
+        layout(width, keys.sumOf { it.height } + gap * (keys.size - 1)) {
+            var y = 0
+            keys.forEach {
+                it.place(0, y)
+                y += it.height + gap
             }
         }
     }
+}
