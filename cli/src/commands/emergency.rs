@@ -3,6 +3,7 @@ use std::path::Path;
 use data_encoding::HEXLOWER;
 use obsidian_account::AccountId;
 use obsidian_keys::{EmergencyGrant, EmergencyGrantId};
+use obsidian_model::Item;
 use obsidian_sync::emergency::{
     create_grant, deny_access, read_registry, read_snapshot, release_grant, request_access,
     revoke_grant, verify_snapshot_page,
@@ -12,12 +13,12 @@ use obsidian_sync::{
     MAX_REGISTRY_BATCH_ENTRIES, RegistryResponse, SyncError, SyncErrorBody,
     ensure_snapshot_capacity,
 };
-use obsidian_vault::{MAX_REGISTRY_ENTRIES, ReleasedVault, VaultError, VaultStore};
+use obsidian_vault::{ItemId, MAX_REGISTRY_ENTRIES, Record, ReleasedVault, VaultError, VaultStore};
 use serde_json::json;
 
 use super::server::linked;
 use super::service_account::{load_entry, load_identity, own_directory, parse_fingerprint};
-use super::{Reply, hex, vault};
+use super::{Reply, count, hex, item, unix_now, vault};
 use crate::args::EmergencyCommand;
 use crate::error::CliError;
 use crate::net::http::refusal;
@@ -58,6 +59,14 @@ pub fn execute(command: &EmergencyCommand, store: &mut VaultStore) -> Result<Rep
             owner_fingerprint,
         } => accept(store, grant, owner_identity, owner_fingerprint),
         EmergencyCommand::Release { grant } => release(store, grant),
+        EmergencyCommand::Get {
+            grant,
+            vault,
+            item,
+            field,
+            reveal,
+        } => get(store, grant, vault, item, field.as_deref(), *reveal),
+        EmergencyCommand::Copy { grant, vault, into } => copy(store, grant, vault, into),
         EmergencyCommand::Forget { grant } => forget(store, grant),
     }
 }
@@ -127,6 +136,124 @@ fn accept(
 }
 
 fn release(store: &mut VaultStore, raw: &str) -> Result<Reply, CliError> {
+    let (grant, owner, opened) = open_release(store, raw)?;
+    Ok(released(grant, owner, &opened))
+}
+
+fn get(
+    store: &mut VaultStore,
+    raw: &str,
+    wanted_vault: &str,
+    wanted_item: &str,
+    field: Option<&str>,
+    reveal: bool,
+) -> Result<Reply, CliError> {
+    let (_, _, opened) = open_release(store, raw)?;
+    let source = released_vault(&opened, wanted_vault)?;
+    let (id, record) = released_item(source, wanted_item)?;
+    let Some(name) = field else {
+        return Ok(item::show(source.vault.name(), *id, record, reveal));
+    };
+    let value = record
+        .item()
+        .field(name)
+        .and_then(item::field_value)
+        .ok_or_else(|| CliError::NotFound(format!("field {name}")))?;
+    Ok(Reply::new(
+        format!("{value}\n"),
+        json!({"id": hex(id.0), "field": name, "value": value}),
+    ))
+}
+
+fn copy(
+    store: &mut VaultStore,
+    raw: &str,
+    wanted_vault: &str,
+    into: &str,
+) -> Result<Reply, CliError> {
+    let target = vault(store, Some(into))?;
+    let (grant, owner, opened) = open_release(store, raw)?;
+    let source = released_vault(&opened, wanted_vault)?;
+    let now = unix_now();
+    let records = source
+        .items
+        .iter()
+        .filter(|(_, record)| record.trashed().is_none())
+        .map(|(_, record)| {
+            Ok(Record::new(
+                Item::from_cbor(&record.item().to_cbor()?)?,
+                now,
+            ))
+        })
+        .collect::<Result<Vec<_>, CliError>>()?;
+    let ids = store.import_items(target, records, None, &mut |_, _| {})?;
+    let into_name = store
+        .vault(target)
+        .map(|vault| vault.name().to_owned())
+        .unwrap_or_default();
+    let from_name = source.vault.name();
+    Ok(Reply::new(
+        format!(
+            "Copied {} from {from_name} into your vault {into_name}. Tags, folders, history and attachments were not copied. The copies are yours; revoking the grant does not remove them.\n",
+            count(ids.len(), "item")
+        ),
+        json!({
+            "grant_id": hex(grant.0),
+            "owner": hex(owner.0),
+            "vault": hex(source.id.0),
+            "into": hex(target.0),
+            "copied": ids.iter().map(|id| hex(id.0)).collect::<Vec<_>>(),
+        }),
+    ))
+}
+
+fn released_vault<'a>(
+    opened: &'a [ReleasedVault],
+    wanted: &str,
+) -> Result<&'a ReleasedVault, CliError> {
+    let matches: Vec<_> = opened
+        .iter()
+        .filter(|vault| {
+            hex(vault.id.0) == wanted || vault.vault.name().eq_ignore_ascii_case(wanted)
+        })
+        .collect();
+    match matches.as_slice() {
+        [one] => Ok(one),
+        [] => Err(CliError::NotFound(format!("released vault {wanted}"))),
+        _ => Err(CliError::Ambiguous(format!("vault {wanted}"))),
+    }
+}
+
+fn released_item<'a>(
+    source: &'a ReleasedVault,
+    wanted: &str,
+) -> Result<&'a (ItemId, Record), CliError> {
+    let lower = wanted.to_lowercase();
+    let by_title: Vec<_> = source
+        .items
+        .iter()
+        .filter(|(_, record)| record.item().title().to_lowercase() == lower)
+        .collect();
+    let found = if by_title.is_empty() && wanted.len() >= 4 {
+        source
+            .items
+            .iter()
+            .filter(|(id, _)| hex(id.0).starts_with(&lower))
+            .collect()
+    } else {
+        by_title
+    };
+    match found.as_slice() {
+        [one] => Ok(one),
+        [] => Err(CliError::NotFound(format!("item {wanted}"))),
+        _ => Err(CliError::Ambiguous(wanted.to_owned())),
+    }
+}
+
+fn open_release(
+    store: &mut VaultStore,
+    raw: &str,
+) -> Result<(EmergencyGrantId, AccountId, Vec<ReleasedVault>), CliError> {
     let grant = parse_grant_id(raw)?;
     if !store.has_emergency_pin(grant)? {
         return Err(CliError::Invalid(format!(
@@ -205,7 +332,7 @@ fn release(store: &mut VaultStore, raw: &str) -> Result<Reply, CliError> {
         );
     }
     store.save_emergency_release(&release)?;
-    Ok(released(grant, release.grant().owner(), &opened))
+    Ok((grant, release.grant().owner(), opened))
 }
 
 fn unverified(error: VaultError) -> CliError {

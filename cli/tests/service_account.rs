@@ -365,7 +365,9 @@ fn forward_once(mut client: TcpStream, backend_addr: SocketAddr, mode: TamperMod
     let mut raw_response = Vec::new();
     upstream.read_to_end(&mut raw_response).unwrap();
 
-    let intercept = method == "GET" && path.starts_with("/v1/service-accounts/grants/");
+    let intercept = method == "GET"
+        && (path.starts_with("/v1/service-accounts/grants/")
+            || path.starts_with("/v1/emergency/grants/") && path.ends_with("/release"));
     if !intercept || matches!(mode, TamperMode::PassThrough) {
         let _ = client.write_all(&raw_response);
         return;
@@ -1236,4 +1238,212 @@ fn emergency_release_opens_granted_vaults_only_after_the_wait_and_stops_on_revok
     assert_eq!(forgot["state"], "forgotten");
     refused(&["emergency", "release", &grant], "accept this grant first");
     refused(&["emergency", "forget", &grant], "not found");
+}
+
+fn granted_and_accepted(owner: &Home, contact: &Home, vault: &str) -> (String, PathBuf, String) {
+    let contact_file = owner.root.join("contact.identity");
+    let owner_file = contact.root.join("owner.identity");
+    let contact_id = contact.json_with_password(&[
+        "service-account",
+        "identity",
+        "--out",
+        contact_file.to_str().unwrap(),
+    ]);
+    let owner_id = owner.json_with_password(&[
+        "service-account",
+        "identity",
+        "--out",
+        owner_file.to_str().unwrap(),
+    ]);
+    let created = owner.json_with_password(&[
+        "emergency",
+        "create",
+        "--contact-identity",
+        contact_file.to_str().unwrap(),
+        "--contact-fingerprint",
+        contact_id["fingerprint"].as_str().unwrap(),
+        "--vault",
+        vault,
+        "--wait",
+        "24h",
+    ]);
+    let grant = created["grant_id"].as_str().unwrap().to_owned();
+    let fingerprint = owner_id["fingerprint"].as_str().unwrap().to_owned();
+    contact.json_with_password(&[
+        "emergency",
+        "accept",
+        &grant,
+        "--owner-identity",
+        owner_file.to_str().unwrap(),
+        "--owner-fingerprint",
+        &fingerprint,
+    ]);
+    (grant, owner_file, fingerprint)
+}
+
+#[test]
+fn emergency_get_and_copy_read_only_released_items_and_refuse_foreign_tampered_stale_and_revoked() {
+    const BANK_PASSWORD: &str = "canary-bank-password-5e1d";
+    let backend_listen = free_addr();
+    let proxy = TamperProxy::start(backend_listen.parse().unwrap());
+    let server = Server::start_with(&backend_listen, &proxy.url);
+    let owner = Home::new();
+    let contact = Home::new();
+    let outsider = Home::new();
+    let owner_kit = owner.init_and_signup(&proxy.url);
+    contact.init_and_signup(&proxy.url);
+    outsider.init_and_signup(&proxy.url);
+    owner.json_with_password(&["vault", "create", "Work"]);
+    owner.ok(
+        &[
+            "--password-stdin",
+            "item",
+            "add",
+            "--vault",
+            "Work",
+            "--title",
+            "Bank login",
+            "--username",
+            "alice",
+            "--password",
+        ],
+        &format!("{PASSWORD}\n{BANK_PASSWORD}\n"),
+    );
+    owner.with_password(&["item", "add", "--vault", "Work", "--title", "Old router"]);
+    owner.with_password(&["item", "rm", "Old router"]);
+    owner.with_password(&["item", "add", "--title", "Private diary"]);
+    owner.with_password(&["sync"]);
+    let owner_items = owner.json_with_password(&["item", "list"]);
+    contact.json_with_password(&["vault", "create", "Inherited"]);
+    outsider.json_with_password(&["vault", "create", "Inherited"]);
+
+    let (grant, owner_file, owner_fp) = granted_and_accepted(&owner, &contact, "Work");
+    let refused = |home: &Home, args: &[&str], why: &str| {
+        let output = home.run_with_password(args);
+        let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+        assert!(!output.status.success(), "{args:?} was accepted");
+        assert!(output.stdout.is_empty(), "{args:?} printed output");
+        assert!(stderr.contains(why), "{args:?}: {stderr}");
+        assert!(!stderr.contains(BANK_PASSWORD));
+    };
+    let get = ["emergency", "get", &grant, "Work", "Bank login"];
+    let copy = ["emergency", "copy", &grant, "Work", "--into", "Inherited"];
+
+    refused(&contact, &get, "not released yet");
+    refused(&contact, &copy, "not released yet");
+    contact.json_with_password(&["emergency", "request", &grant]);
+    server.advance_clock(23 * 3_600 * 1_000);
+    refused(&contact, &get, "not released yet");
+    server.advance_clock(25 * 3_600 * 1_000);
+
+    let shown = contact.with_password(&get);
+    assert!(
+        shown.contains("Bank login") && shown.contains("alice"),
+        "{shown}"
+    );
+    assert!(!shown.contains(BANK_PASSWORD));
+    assert_no_secrets(&shown, &owner_kit);
+    let revealed =
+        contact.json_with_password(&["emergency", "get", &grant, "Work", "bank login", "--reveal"]);
+    assert_eq!(revealed["title"], "Bank login");
+    assert_eq!(revealed["vault"], "Work");
+    assert!(revealed.to_string().contains(BANK_PASSWORD));
+    let field = contact.with_password(&[
+        "emergency",
+        "get",
+        &grant,
+        "Work",
+        "Bank login",
+        "--field",
+        "password",
+    ]);
+    assert_eq!(field, format!("{BANK_PASSWORD}\n"));
+    let released = contact.json_with_password(&["emergency", "release", &grant]);
+    let item_id = revealed["id"].as_str().unwrap();
+    let by_id = contact.json_with_password(&[
+        "emergency",
+        "get",
+        &grant,
+        released["vaults"][0]["vault"].as_str().unwrap(),
+        &item_id[..8],
+    ]);
+    assert_eq!(by_id["id"], item_id);
+    refused(
+        &contact,
+        &[
+            "emergency",
+            "get",
+            &grant,
+            "Work",
+            "Bank login",
+            "--field",
+            "pin",
+        ],
+        "field pin not found",
+    );
+    refused(
+        &contact,
+        &["emergency", "get", &grant, "Work", "Private diary"],
+        "item Private diary not found",
+    );
+    refused(
+        &contact,
+        &["emergency", "get", &grant, "Personal", "Private diary"],
+        "released vault Personal not found",
+    );
+    refused(
+        &contact,
+        &["emergency", "copy", &grant, "Work", "--into", "Nowhere"],
+        "vault Nowhere not found",
+    );
+
+    let copied = contact.json_with_password(&copy);
+    assert_eq!(copied["copied"].as_array().unwrap().len(), 1, "{copied}");
+    contact.with_password(&["sync"]);
+    let mine = contact.json_with_password(&["item", "get", "Bank login", "--reveal"]);
+    assert_eq!(mine["vault"], "Inherited");
+    assert!(mine.to_string().contains(BANK_PASSWORD));
+    assert!(
+        !contact
+            .with_password(&["item", "list"])
+            .contains("Old router")
+    );
+    owner.with_password(&["sync"]);
+    assert_eq!(owner.json_with_password(&["item", "list"]), owner_items);
+
+    refused(&outsider, &get, "accept this grant first");
+    let outsider_file = outsider.root.join("owner.identity");
+    std::fs::copy(&owner_file, &outsider_file).unwrap();
+    outsider.json_with_password(&[
+        "emergency",
+        "accept",
+        &grant,
+        "--owner-identity",
+        outsider_file.to_str().unwrap(),
+        "--owner-fingerprint",
+        &owner_fp,
+    ]);
+    refused(&outsider, &get, "not found");
+    refused(&outsider, &copy, "not found");
+
+    proxy.set_mode(TamperMode::FlipGrantSignature);
+    refused(&contact, &get, "failed verification");
+    refused(&contact, &copy, "failed verification");
+    proxy.set_mode(TamperMode::PassThrough);
+    assert!(contact.with_password(&get).contains("Bank login"));
+
+    let rotated = owner.json(
+        &["--password-stdin", "account", "rotate-keys"],
+        &format!(
+            "{PASSWORD}\n{}\n",
+            owner_kit["recovery_key"].as_str().unwrap()
+        ),
+    );
+    assert_eq!(rotated["synced"], true, "{rotated}");
+    refused(&contact, &get, "rotated since");
+    refused(&contact, &copy, "rotated since");
+
+    owner.json_with_password(&["emergency", "revoke", &grant]);
+    refused(&contact, &get, "denied or revoked");
+    refused(&contact, &copy, "denied or revoked");
 }
