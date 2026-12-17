@@ -21,6 +21,8 @@ interface Vault {
 
     fun deviceKeyLost(): Boolean
 
+    fun deviceKeyOutdated(): Boolean
+
     fun hasRecoveryKey(): Boolean
 
     fun deviceProtection(): ProtectionLevel?

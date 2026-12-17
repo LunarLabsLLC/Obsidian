@@ -22,6 +22,7 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import gg.scala.obsidian.android.KeyPrompt
 import gg.scala.obsidian.android.ObsidianActivity
 import gg.scala.obsidian.android.VaultViewModel
 import gg.scala.obsidian.android.vault.ScreenLock
@@ -63,7 +64,12 @@ class UnlockFlowTest {
     private val models = object : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T = VaultViewModel(
-            session = VaultSession(File(directory, "vault.sqlite").path, ALIAS, accepts = { true }),
+            session = VaultSession(
+                File(directory, "vault.sqlite").path,
+                ALIAS,
+                accepts = { true },
+                authorize = KeyPrompt,
+            ),
             biometricsReady = { screenLock.isSet() },
             copyToClipboard = { _, _ -> },
         ) as T
@@ -85,8 +91,7 @@ class UnlockFlowTest {
     @Test
     fun settingsTurnItOnAndTheScreenLockThenOpensTheVault() = fromTheTurnOnStep {
         compose.onNodeWithText("Turn on").performClick()
-        screenLock.answerPrompt()
-        await("Device unlock is on")
+        confirmUntil("Device unlock is on")
         compose.onNode(isToggleable()).assertIsOn()
 
         compose.onNodeWithText("Items").performClick()
@@ -94,8 +99,7 @@ class UnlockFlowTest {
         compose.onNodeWithContentDescription("Lock").performClick()
         compose.waitUntil(WAIT) { compose.unlockShown() }
         compose.onNodeWithText("Unlock with screen lock").performClick()
-        screenLock.answerPrompt()
-        await("Search")
+        confirmUntil("Search")
 
         compose.onNodeWithText("Settings").performClick()
         await("Unlock with screen lock")
@@ -115,8 +119,7 @@ class UnlockFlowTest {
     @Test
     fun aRecoveryKeyOpensTheVaultAndSetsANewPasswordThatKeepsDeviceUnlock() = fromTheTurnOnStep {
         compose.onNodeWithText("Turn on").performClick()
-        screenLock.answerPrompt()
-        await("Device unlock is on")
+        confirmUntil("Device unlock is on")
         compose.onNodeWithText("Items").performClick()
         await("Search")
         compose.onNodeWithContentDescription("Lock").performClick()
@@ -136,8 +139,7 @@ class UnlockFlowTest {
         compose.onAllNodes(hasSetTextAction())[0].performTextInput(NEW_PASSWORD)
         compose.onAllNodes(hasSetTextAction())[1].performTextInput(NEW_PASSWORD)
         compose.onNodeWithText("Set master password").performScrollTo().performClick()
-        screenLock.answerPrompt()
-        await("Master password changed")
+        confirmUntil("Master password changed")
 
         compose.onNodeWithContentDescription("Lock").performClick()
         compose.waitUntil(WAIT) { compose.unlockShown() }
@@ -153,8 +155,7 @@ class UnlockFlowTest {
         val lost = "Device unlock was turned off because this device's screen lock was removed. " +
             "You can turn it on again in Settings."
         compose.onNodeWithText("Turn on").performClick()
-        screenLock.answerPrompt()
-        await("Device unlock is on")
+        confirmUntil("Device unlock is on")
         compose.onNodeWithText("Items").performClick()
         await("Search")
         compose.onNodeWithText(lost).assertDoesNotExist()
@@ -211,9 +212,11 @@ class UnlockFlowTest {
             step(scenario)
         }
 
-    private fun await(text: String) = compose.waitUntil(WAIT) {
-        compose.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty()
-    }
+    private fun await(text: String) = compose.waitUntil(WAIT) { shown(text) }
+
+    private fun confirmUntil(text: String) = screenLock.answerPromptsUntil({ shown(text) })
+
+    private fun shown(text: String) = compose.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty()
 
     private companion object {
         const val ALIAS = "gg.scala.obsidian.test.unlock-flow"

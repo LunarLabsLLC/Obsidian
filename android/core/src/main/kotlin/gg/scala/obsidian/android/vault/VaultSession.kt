@@ -23,6 +23,7 @@ import gg.scala.obsidian.ffi.SyncTransportException
 import gg.scala.obsidian.ffi.generatePassword
 import gg.scala.obsidian.ffi.passwordStrength
 import java.io.File
+import javax.crypto.Cipher
 
 /**
  * @author Luna
@@ -32,9 +33,10 @@ class VaultSession(
     path: String,
     keyAlias: String,
     private val accepts: (ProtectionLevel) -> Boolean = HARDWARE::contains,
+    authorize: (Cipher) -> Boolean = { false },
 ) : Vault {
     private val store = ObsidianStore(path)
-    private val key = VaultKey(keyAlias)
+    private val key = VaultKey(keyAlias, authorize)
 
     override fun exists(): Boolean = store.exists()
 
@@ -43,6 +45,8 @@ class VaultSession(
     override fun deviceKeyEnrolled(): Boolean = deviceSlot() && key.usable()
 
     override fun deviceKeyLost(): Boolean = deviceSlot() && !key.usable()
+
+    override fun deviceKeyOutdated(): Boolean = deviceSlot() && key.outdated()
 
     override fun hasRecoveryKey(): Boolean = exists() && store.unlockMethods().recoveryKey
 
@@ -140,7 +144,10 @@ class VaultSession(
     override fun saveLogin(input: LoginInput): String = store.saveLogin(input)
 
     private fun dropLostDeviceKey(credential: Credential) = afterUnlock {
-        if (deviceKeyLost()) store.removeDevice(credential, null)
+        if (deviceKeyLost()) {
+            store.removeDevice(credential, null)
+            key.discard()
+        }
     }
 
     private fun afterUnlock(step: () -> Unit) = try {
@@ -158,7 +165,7 @@ class VaultSession(
         }
         private val HARDWARE = setOf(ProtectionLevel.STRONG_BOX, ProtectionLevel.TEE)
 
-        fun open(context: Context): VaultSession =
-            VaultSession(File(context.filesDir, VAULT_FILE).path, KEY_ALIAS)
+        fun open(context: Context, authorize: (Cipher) -> Boolean): VaultSession =
+            VaultSession(File(context.filesDir, VAULT_FILE).path, KEY_ALIAS, authorize = authorize)
     }
 }

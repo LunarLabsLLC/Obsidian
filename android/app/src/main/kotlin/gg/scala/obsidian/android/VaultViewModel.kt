@@ -46,7 +46,6 @@ class VaultViewModel(
     private var generatorRequest = 0
     private var copyFeedback = 0
     private var generated: ByteArray? = null
-    private var systemAuthInFlight = false
     private var openedWith: ByteArray? = null
     private var lossDismissed = false
     private var revealRequest = 0L
@@ -114,14 +113,14 @@ class VaultViewModel(
         return true
     }
 
-    fun createVault(confirmed: Boolean = true) {
+    fun createVault() {
         if (!newPasswordAccepted()) return
         val typed = state.value
         work {
             var enrolled = false
             val grouped = typed.password.toByteArray().consumed { password ->
                 session.create(password).also {
-                    enrolled = claim() && typed.deviceUnlock && confirmed &&
+                    enrolled = claim() && typed.deviceUnlock &&
                         refusal { session.enrolDeviceKey(password) } == null
                 }
             }
@@ -156,13 +155,6 @@ class VaultViewModel(
         session.unlockWithDeviceKey()
         claim()
         opened()
-    }
-
-    fun deviceUnlockAsked() = state.update { it.copy(deviceUnlocking = true) }
-
-    fun deviceUnlockAnswered(confirmed: Boolean) {
-        if (confirmed) unlockWithDeviceKey()
-        state.update { it.copy(deviceUnlocking = false) }
     }
 
     fun useRecoveryKey() = state.update {
@@ -211,12 +203,8 @@ class VaultViewModel(
         }
     }
 
-    fun setNewPassword(confirmed: Boolean = true) {
+    fun setNewPassword() {
         if (!newPasswordAccepted()) return
-        if (!confirmed) {
-            state.update { it.copy(error = NEW_PASSWORD_NOT_CONFIRMED, errorField = null) }
-            return
-        }
         val typed = state.value.password
         work {
             val recoveryKey = openedWith() ?: return@work
@@ -406,11 +394,7 @@ class VaultViewModel(
         it.copy(route = Route.SETTINGS, password = "", error = null, errorField = null)
     }
 
-    fun turnOnDeviceUnlock(confirmed: Boolean) {
-        if (!confirmed) {
-            state.update { it.copy(error = NOT_CONFIRMED, errorField = null) }
-            return
-        }
+    fun turnOnDeviceUnlock() {
         changeDeviceUnlock("Device unlock is on", ::enrolmentMessage) {
             session.enrolDeviceKey(it)
             lossDismissed = false
@@ -452,23 +436,7 @@ class VaultViewModel(
         }
     }
 
-    fun <T> untilLocked(step: (T) -> Unit): (T) -> Unit {
-        val era = synchronized(gate) { generation }
-        return { if (synchronized(gate) { era == generation }) step(it) }
-    }
-
-    fun systemAuthStarted() {
-        systemAuthInFlight = true
-    }
-
-    fun systemAuthFinished() {
-        systemAuthInFlight = false
-    }
-
-    fun leftForeground() {
-        if (systemAuthInFlight) return
-        lock()
-    }
+    fun leftForeground() = lock()
 
     fun search(query: String) = work {
         val items = session.items(query)
@@ -876,8 +844,11 @@ class VaultViewModel(
         )
     }
 
-    private fun lossReason(screenLockReady: Boolean): String =
-        if (screenLockReady) SCREEN_LOCK_CHANGED else SCREEN_LOCK_REMOVED
+    private fun lossReason(screenLockReady: Boolean): String = when {
+        session.deviceKeyOutdated() -> DEVICE_KEY_OUTDATED
+        screenLockReady -> SCREEN_LOCK_CHANGED
+        else -> SCREEN_LOCK_REMOVED
+    }
 
     public override fun onCleared() {
         synchronized(gate) {
@@ -1021,6 +992,9 @@ class VaultViewModel(
             "created and your master password unlocks it. You can turn it on later in Settings."
         const val SCREEN_LOCK_REMOVED = "Device unlock was turned off because this device's screen " +
             "lock was removed. You can turn it on again in Settings."
+        const val DEVICE_KEY_OUTDATED = "Device unlock was turned off because Obsidian now asks " +
+            "for your fingerprint, face or screen lock every time it uses the device key. You can " +
+            "turn it on again in Settings."
         const val SCREEN_LOCK_CHANGED = "Device unlock was turned off because this device's screen " +
             "lock or biometrics changed. You can turn it on again in Settings."
     }
