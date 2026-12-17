@@ -55,6 +55,7 @@ pub struct ReleasedVault {
     pub vault: Vault,
     pub items: Vec<(ItemId, Record)>,
     pub copied_into: Option<VaultId>,
+    pub earlier_copy_into: Option<VaultId>,
     head: (u64, u64),
 }
 
@@ -199,8 +200,12 @@ impl VaultStore {
         let mut pins = read_pins(&self.connection)?;
         let pin = pins
             .iter_mut()
-            .find(|pin| pin.id == id && pin.vaults.contains_key(&source.id))
+            .find(|pin| pin.id == id)
             .ok_or(VaultError::NotFound)?;
+        let &(epoch, seq, _) = pin.vaults.get(&source.id).ok_or(VaultError::NotFound)?;
+        if (epoch, seq) != source.head {
+            return Err(VaultError::Stale);
+        }
         pin.copies
             .insert(source.id, (source.head.0, source.head.1, into));
         self.write_pins(pins)
@@ -356,17 +361,19 @@ impl EmergencyRelease {
             .vaults
             .insert(vault, (header.epoch, header.seq, head.hash()));
         let head = (header.epoch, header.seq);
-        let copied_into = self
-            .pin
-            .copies
-            .get(&vault)
+        let copy = self.pin.copies.get(&vault);
+        let copied_into = copy
             .filter(|&&(epoch, seq, _)| (epoch, seq) == head)
+            .map(|&(_, _, into)| into);
+        let earlier_copy_into = copy
+            .filter(|&&(epoch, seq, _)| (epoch, seq) != head)
             .map(|&(_, _, into)| into);
         Ok(ReleasedVault {
             id: vault,
             vault: meta,
             items,
             copied_into,
+            earlier_copy_into,
             head,
         })
     }
@@ -1216,7 +1223,7 @@ mod tests {
         let grant = grant(&owner, &contact.store);
         let into = contact.store.personal_vault();
         let (released, vault) = release(&contact.store, &owner, &grant).unwrap();
-        assert_eq!(vault.copied_into, None);
+        assert_eq!((vault.copied_into, vault.earlier_copy_into), (None, None));
         contact.store.save_emergency_release(&released).unwrap();
         contact
             .store
@@ -1241,18 +1248,27 @@ mod tests {
             .add_item(owner.work, login("Card"))
             .unwrap();
         let (_, newer) = release(&reopened, &owner, &grant).unwrap();
-        assert_eq!(newer.copied_into, None);
+        assert_eq!(
+            (newer.copied_into, newer.earlier_copy_into),
+            (None, Some(into))
+        );
         assert_eq!(newer.items.len(), 2);
+        assert_eq!(
+            reopened
+                .record_emergency_copy(grant.id(), &newer, into)
+                .err(),
+            Some(VaultError::Stale)
+        );
     }
 
     #[test]
     fn a_pin_stored_before_copies_were_recorded_loads_as_not_copied() {
-        #[derive(Serialize)]
+        #[derive(Serialize, Deserialize)]
         struct PinsV1 {
             v: u64,
             pins: Vec<PinV1>,
         }
-        #[derive(Serialize)]
+        #[derive(Serialize, Deserialize)]
         struct PinV1 {
             id: ByteArray<ID_LEN>,
             owner: ByteBuf,
@@ -1293,6 +1309,38 @@ mod tests {
         let new = encode_pins(&pins);
         assert_ne!(new, old);
         assert_eq!(decode_pins(&new).unwrap(), pins);
+        assert_eq!(
+            decode_canonical::<PinsV1>(&new, MAX_PINS_LEN).err(),
+            Some(VaultError::NonCanonical)
+        );
+
+        let second = VaultId([4; ID_LEN]);
+        let mut wire: WirePins = decode_canonical(&new, MAX_PINS_LEN).unwrap();
+        let head = |at: VaultId| WireHead {
+            seq: 4,
+            hash: ByteArray::new([5; KEY_LEN]),
+            epoch: 1,
+            vault: ByteArray::new(at.0),
+        };
+        wire.pins[0].vaults = vec![head(vault), head(second)];
+        let copy = |at: VaultId| WireCopy {
+            seq: 4,
+            into: ByteArray::new([8; ID_LEN]),
+            epoch: 1,
+            vault: ByteArray::new(at.0),
+        };
+        for copies in [
+            vec![copy(second), copy(vault)],
+            vec![copy(vault), copy(vault)],
+        ] {
+            wire.pins[0].copies = copies;
+            assert_eq!(
+                decode_pins(&encode(&wire)).err(),
+                Some(VaultError::Tampered)
+            );
+        }
+        wire.pins[0].copies = vec![copy(vault), copy(second)];
+        assert_eq!(decode_pins(&encode(&wire)).unwrap()[0].copies.len(), 2);
 
         let mut orphan = pins.clone();
         orphan[0].copies = BTreeMap::from([(VaultId([4; ID_LEN]), (1, 4, VaultId([8; ID_LEN])))]);

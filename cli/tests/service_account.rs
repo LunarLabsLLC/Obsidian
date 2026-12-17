@@ -1417,6 +1417,7 @@ fn emergency_get_and_copy_read_only_released_items_and_refuse_foreign_tampered_s
 
     let copied = contact.json_with_password(&copy);
     assert_eq!(copied["copied"].as_array().unwrap().len(), 1, "{copied}");
+    assert!(copied["earlier_copy_into"].is_null(), "{copied}");
     contact.with_password(&["sync"]);
     let mine = contact.json_with_password(&["item", "get", "Bank login", "--reveal"]);
     assert_eq!(mine["vault"], "Inherited");
@@ -1444,12 +1445,20 @@ fn emergency_get_and_copy_read_only_released_items_and_refuse_foreign_tampered_s
     let again = [&copy[..], &["--again"]].concat();
     let copied = contact.json_with_password(&again);
     assert_eq!(copied["copied"].as_array().unwrap().len(), 1, "{copied}");
+    assert!(copied["earlier_copy_into"].is_null(), "{copied}");
     assert_eq!(mine(&contact), 2);
     refused(&contact, &copy, "already copied");
     owner.with_password(&["item", "add", "--vault", "Work", "--title", "Card"]);
     owner.with_password(&["sync"]);
-    let copied = contact.json_with_password(&copy);
-    assert_eq!(copied["copied"].as_array().unwrap().len(), 2, "{copied}");
+    let copied = contact.with_password(&copy);
+    assert!(
+        copied.starts_with("Copied 2 items from Work into your vault Inherited.")
+            && copied.contains(
+                "An earlier release of Work was already copied into your vault Inherited; all of its items were copied again"
+            ),
+        "{copied}"
+    );
+    assert!(!copied.contains(BANK_PASSWORD));
     assert_eq!(mine(&contact), 4);
     refused(&contact, &copy, "already copied");
 
