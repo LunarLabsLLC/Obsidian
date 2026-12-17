@@ -755,20 +755,47 @@ impl ObsidianStore {
         })
     }
 
-    pub fn apply_restore(&self, ticket: String) -> Result<RestoreSummary, ObsidianError> {
-        self.with(|session| {
-            let preview = match &mut session.pending_restore {
-                Some(pending) if pending.ticket == ticket => pending
-                    .preview
-                    .take()
-                    .ok_or(ObsidianError::NoPendingRestore)?,
+    pub fn apply_restore(
+        &self,
+        ticket: String,
+        transport: Option<Arc<dyn SyncTransport>>,
+    ) -> Result<RestoreSummary, ObsidianError> {
+        let Some(transport) = transport else {
+            return self.with(|session| apply_pending_restore(session, &ticket));
+        };
+        self.with_released_write(|session| {
+            if !session.store.syncs_registry()? {
+                return apply_pending_restore(session, &ticket);
+            }
+            let contents = match &session.pending_restore {
+                Some(pending) if pending.ticket == ticket => &pending.contents,
                 _ => return Err(ObsidianError::NoPendingRestore),
             };
-            let report = session.store.apply_restore(preview)?;
+            let report = self.over_sync(
+                &mut session.store,
+                transport.as_ref(),
+                |sync, client, store| sync.restore(client, store, contents),
+            )?;
             session.pending_restore = None;
             Ok(summary(&report))
         })
     }
+}
+
+fn apply_pending_restore(
+    session: &mut Session,
+    ticket: &str,
+) -> Result<RestoreSummary, ObsidianError> {
+    let preview = match &mut session.pending_restore {
+        Some(pending) if pending.ticket == ticket => pending
+            .preview
+            .take()
+            .ok_or(ObsidianError::NoPendingRestore)?,
+        _ => return Err(ObsidianError::NoPendingRestore),
+    };
+    let report = session.store.apply_restore(preview)?;
+    session.pending_restore = None;
+    Ok(summary(&report))
 }
 
 impl ObsidianStore {

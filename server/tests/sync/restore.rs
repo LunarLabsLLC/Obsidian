@@ -135,44 +135,48 @@ fn a_backup_with_several_vaults_restores_into_a_new_account_beside_the_old_one()
 
 #[test]
 fn an_interrupted_restore_leaves_empty_vaults_that_running_it_again_fills() {
-    let h = Harness::sqlite();
-    let mut session = h.session();
-    let (backup, _) = old_account(&h, &mut session);
-    let (mut a, mut b) = new_account(&h, &mut session);
+    for sync_first in [true, false] {
+        let h = Harness::sqlite();
+        let mut session = h.session();
+        let (backup, _) = old_account(&h, &mut session);
+        let (mut a, mut b) = new_account(&h, &mut session);
 
-    let mut creates = 0;
-    session.transport.tamper = Some(Box::new(move |request, response| {
-        if vault_creates(request, &response) {
-            creates += 1;
-            if creates == 2 {
-                return HttpResponse {
-                    status: LOST,
-                    body: Vec::new(),
-                };
+        let mut creates = 0;
+        session.transport.tamper = Some(Box::new(move |request, response| {
+            if vault_creates(request, &response) {
+                creates += 1;
+                if creates == 2 {
+                    return HttpResponse {
+                        status: LOST,
+                        body: Vec::new(),
+                    };
+                }
             }
+            response
+        }));
+        assert_eq!(
+            restore(&mut session, &mut a, &backup).err(),
+            Some(SessionError::Refused {
+                status: LOST,
+                code: None
+            })
+        );
+        session.transport.tamper = None;
+        a.client = Client::open(&a.store).unwrap();
+        if sync_first {
+            sync(&mut session, &mut a).unwrap();
+            assert_eq!(a.store.vaults().len(), 3);
+            assert!(contents(&a).iter().all(|(_, titles)| titles.is_empty()));
         }
-        response
-    }));
-    assert_eq!(
-        restore(&mut session, &mut a, &backup).err(),
-        Some(SessionError::Refused {
-            status: LOST,
-            code: None
-        })
-    );
-    session.transport.tamper = None;
-    a.client = Client::open(&a.store).unwrap();
-    sync(&mut session, &mut a).unwrap();
-    assert_eq!(a.store.vaults().len(), 3);
-    assert!(contents(&a).iter().all(|(_, titles)| titles.is_empty()));
 
-    assert_eq!(
-        counts(&restore(&mut session, &mut a, &backup).unwrap()),
-        (0, 3, 0)
-    );
-    assert_eq!(contents(&a), restored(&personal_name(&a)));
-    sync(&mut session, &mut b).unwrap();
-    assert_eq!(contents(&b), contents(&a));
+        assert_eq!(
+            counts(&restore(&mut session, &mut a, &backup).unwrap()),
+            (0, 3, 0)
+        );
+        assert_eq!(contents(&a), restored(&personal_name(&a)));
+        sync(&mut session, &mut b).unwrap();
+        assert_eq!(contents(&b), contents(&a));
+    }
 }
 
 #[test]

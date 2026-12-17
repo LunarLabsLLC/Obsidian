@@ -358,14 +358,17 @@ class EndToEndTest {
         assertFalse(preview.addsVaultsToServer)
         assertTrue(preview.summary.items.isEmpty())
         assertEquals(1, target.vaults().size)
-        assertFailsWith<ObsidianException.NoPendingRestore> { target.applyRestore("stale") }
+        assertFailsWith<ObsidianException.NoPendingRestore> { target.applyRestore("stale", null) }
         assertEquals(preview, target.recountRestore(preview.ticket))
 
-        assertEquals(preview.summary, target.applyRestore(preview.ticket))
+        val offline = object : SyncTransport {
+            override fun send(request: SyncRequest): SyncResponse = error("an unlinked restore called transport")
+        }
+        assertEquals(preview.summary, target.applyRestore(preview.ticket, offline))
         assertTrue(target.vaults().any { it.name == "Calder Works" })
         val again = target.previewRestore(backup, recoveryKey)
         target.cancelRestore()
-        assertFailsWith<ObsidianException.NoPendingRestore> { target.applyRestore(again.ticket) }
+        assertFailsWith<ObsidianException.NoPendingRestore> { target.applyRestore(again.ticket, null) }
         target.close()
     }
 }
