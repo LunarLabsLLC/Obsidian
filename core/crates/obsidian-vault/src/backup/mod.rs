@@ -477,7 +477,6 @@ impl VaultStore {
                     entries: state
                         .entries
                         .iter()
-                        .filter(|(_, sealed)| sealed.value.trashed().is_none())
                         .map(|(item, sealed)| Ok((*item, sealed.value.duplicate()?)))
                         .collect::<Result<_, VaultError>>()?,
                 })

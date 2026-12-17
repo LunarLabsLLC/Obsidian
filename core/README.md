@@ -24,6 +24,30 @@ All vault cryptography, key hierarchy logic, storage, sync protocol encoding, pa
 | `obsidian-ffi` | UniFFI bindings consumed by the Android (`android/`) and Apple (`apple/`) apps |
 | `obsidian-wasm` | WebAssembly bindings consumed by the MV3 browser extension (`extension/`) |
 
+## Encrypted backups
+
+`VaultStore::create_backup` writes one file that opens with the Recovery Key from when it was saved, or with a backup password if one was chosen. A device revocation replaces the Recovery Key; backups saved before it open only with the old one.
+
+What a backup holds:
+
+- every vault the person owns, with folders, tags, favourites and each item's history;
+- items in the trash, which come back in the trash;
+- for each attached file: its name, size, SHA-256 and file key, but not the file itself.
+
+What a backup does not hold:
+
+- shared and organisation vaults, and the person's membership in them;
+- the contents of attached files, which stay on the server under the account that uploaded them. The file keys come back with the items, so a file the server still holds opens again; a file the server no longer has, or one held under another account, does not come back;
+- items deleted forever;
+- shares, share links, organisations, emergency access, devices and account settings.
+
+Restoring into a store that already has vaults merges and never removes or overwrites:
+
+- the backup's personal vault goes into this store's personal vault, and its other vaults come back as separate vaults beside the ones here;
+- an item already here, by ID or by identical contents, is kept as it is now and reported as already here, even when it was edited after the backup was saved;
+- everything else is added. Restoring the same backup twice adds nothing the second time;
+- `preview_restore` lists the outcome for every item and writes nothing; `apply_restore` writes it only if the store has not changed since the preview.
+
 ## Test vectors and fuzzing
 
 - **Deterministic test vectors (`spec/vectors/`):** canonical CBOR, key derivation, encryption, signing, membership, service-account, emergency-access, org-recovery, OTP, passkey, import, sync, and vault vectors.
