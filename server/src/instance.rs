@@ -36,14 +36,17 @@ pub enum MaintenanceUpdateError {
     Database(sqlx::Error),
 }
 
+pub fn valid_banner(banner: &str) -> bool {
+    banner.len() <= MAX_MAINTENANCE_BANNER_LEN
+        && !banner.chars().any(|c| c != '\n' && c.is_control())
+}
+
 pub async fn set_maintenance(
     db: &sqlx::AnyPool,
     enabled: bool,
     banner: &str,
 ) -> Result<(), MaintenanceUpdateError> {
-    if banner.len() > MAX_MAINTENANCE_BANNER_LEN
-        || banner.chars().any(|c| c != '\n' && c.is_control())
-    {
+    if !valid_banner(banner) {
         return Err(MaintenanceUpdateError::InvalidBanner);
     }
     store::instance::set_maintenance(db, enabled, banner)

@@ -203,6 +203,7 @@ impl Server {
             .env("OBSIDIAN_LISTEN", listen)
             .env("OBSIDIAN_DATA_DIR", &dir)
             .env("OBSIDIAN_SIGNUP_MODE", "open")
+            .env("OBSIDIAN_TEST_CLOCK_FILE", dir.join("clock"))
             .env("OBSIDIAN_LOG_LEVEL", "info")
             .stdout(log)
             .stderr(Stdio::inherit())
@@ -229,6 +230,12 @@ impl Server {
             std::thread::sleep(Duration::from_millis(50));
         }
         server
+    }
+
+    fn advance_clock(&self, offset_ms: u64) {
+        let staged = self.dir.join("clock.staged");
+        std::fs::write(&staged, offset_ms.to_string()).unwrap();
+        std::fs::rename(staged, self.dir.join("clock")).unwrap();
     }
 
     fn binary() -> PathBuf {
@@ -1110,4 +1117,123 @@ fn emergency_grant_create_seals_chosen_vaults_to_a_verified_contact() {
     assert_eq!(denied["state"], "denied");
     let revoked = owner.json_with_password(&["emergency", "revoke", &grant_id]);
     assert_eq!(revoked["state"], "revoked");
+}
+
+#[test]
+fn emergency_release_opens_granted_vaults_only_after_the_wait_and_stops_on_revoke() {
+    let server = Server::start();
+    let owner = Home::new();
+    let contact = Home::new();
+    let owner_kit = owner.init_and_signup(&server.url);
+    contact.init_and_signup(&server.url);
+    owner.json_with_password(&["vault", "create", "Work"]);
+    owner.with_password(&["item", "add", "--vault", "Work", "--title", "Bank login"]);
+    owner.with_password(&["item", "add", "--title", "Private diary"]);
+    owner.with_password(&["sync"]);
+
+    let contact_file = owner.root.join("contact.identity");
+    let owner_file = contact.root.join("owner.identity");
+    let contact_id = contact.json_with_password(&[
+        "service-account",
+        "identity",
+        "--out",
+        contact_file.to_str().unwrap(),
+    ]);
+    let owner_id = owner.json_with_password(&[
+        "service-account",
+        "identity",
+        "--out",
+        owner_file.to_str().unwrap(),
+    ]);
+    let created = owner.json_with_password(&[
+        "emergency",
+        "create",
+        "--contact-identity",
+        contact_file.to_str().unwrap(),
+        "--contact-fingerprint",
+        contact_id["fingerprint"].as_str().unwrap(),
+        "--vault",
+        "Work",
+        "--wait",
+        "24h",
+    ]);
+    let grant = created["grant_id"].as_str().unwrap().to_owned();
+    let refused = |args: &[&str], why: &str| {
+        let output = contact.run_with_password(args);
+        let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+        assert!(!output.status.success(), "{args:?} was accepted");
+        assert!(stderr.contains(why), "{args:?}: {stderr}");
+    };
+
+    refused(&["emergency", "release", &grant], "accept this grant first");
+    let accept = |fingerprint: &str| {
+        contact.run_with_password(&[
+            "emergency",
+            "accept",
+            &grant,
+            "--owner-identity",
+            owner_file.to_str().unwrap(),
+            "--owner-fingerprint",
+            fingerprint,
+        ])
+    };
+    assert!(!accept(&"ab".repeat(32)).status.success());
+    let accepted: serde_json::Value = serde_json::from_slice(
+        &contact
+            .run(
+                &[
+                    "--json",
+                    "--password-stdin",
+                    "emergency",
+                    "accept",
+                    &grant,
+                    "--owner-identity",
+                    owner_file.to_str().unwrap(),
+                    "--owner-fingerprint",
+                    owner_id["fingerprint"].as_str().unwrap(),
+                ],
+                &format!("{PASSWORD}\n"),
+            )
+            .stdout,
+    )
+    .unwrap();
+    assert_eq!(accepted["state"], "accepted");
+    assert_eq!(accepted["contact_fingerprint"], contact_id["fingerprint"]);
+
+    refused(&["emergency", "release", &grant], "not released yet");
+    contact.json_with_password(&["emergency", "request", &grant]);
+    refused(&["emergency", "release", &grant], "not released yet");
+    server.advance_clock(23 * 3_600 * 1_000);
+    refused(&["emergency", "release", &grant], "not released yet");
+
+    server.advance_clock(25 * 3_600 * 1_000);
+    let output = contact.ok(
+        &["--json", "--password-stdin", "emergency", "release", &grant],
+        &format!("{PASSWORD}\n"),
+    );
+    assert_no_secrets(&output, &owner_kit);
+    let released: serde_json::Value = serde_json::from_str(&output).unwrap();
+    assert_eq!(released["state"], "released");
+    assert_eq!(released["owner"], owner_id["account"]);
+    let vaults = released["vaults"].as_array().unwrap();
+    assert_eq!(vaults.len(), 1);
+    assert_eq!(vaults[0]["name"], "Work");
+    let titles: Vec<&str> = vaults[0]["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| item["title"].as_str().unwrap())
+        .collect();
+    assert_eq!(titles, ["Bank login"]);
+    assert!(!output.contains("Private diary"));
+    let again = contact.with_password(&["emergency", "release", &grant]);
+    assert!(again.contains("Bank login") && again.contains("colluding"));
+
+    owner.json_with_password(&["emergency", "revoke", &grant]);
+    refused(&["emergency", "release", &grant], "denied or revoked");
+    refused(&["emergency", "release", &grant], "stays accepted");
+    let forgot = contact.json_with_password(&["emergency", "forget", &grant]);
+    assert_eq!(forgot["state"], "forgotten");
+    refused(&["emergency", "release", &grant], "accept this grant first");
+    refused(&["emergency", "forget", &grant], "not found");
 }

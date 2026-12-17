@@ -279,6 +279,11 @@ The command needs an existing, migrated database and changes every server that
 shares it at once. Each change appends `instance.maintenance.enabled` or
 `instance.maintenance.disabled` to the audit ledger without the message text.
 
+An instance admin with a console session (see below) can make the same change
+with `PUT /v1/admin/maintenance`, sending `enabled` and `banner`. The message
+follows the same rules and must be empty when `enabled` is false. Those ledger
+entries also name the admin's account and device.
+
 ## Instance admins
 
 Only the host can make an account an instance admin. Signing up never grants it.
@@ -301,6 +306,10 @@ works once. The session belongs to that device: requests signed by any other
 device are refused. It ends after 15 minutes without a request, 8 hours after
 it started, on sign-out, or when the admin is revoked or recovered. Five wrong
 codes within 15 minutes block further tries until those 15 minutes are over.
+
+In a console session, `GET /v1/admin/health` reports the server version, the
+database kind, the schema version and whether maintenance mode is on. It reads
+no vault data and no organization findings.
 
 Each change appends `instance.admin.granted`, `instance.admin.recovered` or
 `instance.admin.revoked` to the audit ledger. Console sign-ins append

@@ -1,4 +1,6 @@
 use obsidian_crypto::{Argon2Profile, SigningKey, SymmetricKey, random_bytes};
+use obsidian_keys::EmergencyGrantId;
+use obsidian_sync::emergency;
 use obsidian_sync::{
     AccountCreateRequest, AccountCreateResponse, Client, CommitWriteRequest, CommitWriteResponse,
     CommitsReadResponse, CounterDrift, HeadRef, HeadsResponse, HttpMethod, MAX_RECORDS_PER_VAULT,
@@ -2058,4 +2060,73 @@ fn pairing_verifies_a_recovery_replacement_and_its_epoch_on_separate_registry_pa
         bootstrap.receive_registry_page(second, target),
         Err(SyncError::HeadAdvanced)
     );
+}
+
+#[test]
+fn an_emergency_snapshot_page_needs_one_signed_head_for_the_requested_vault_and_jti() {
+    let (_dir, store, client, mut server, vault) = fixture();
+    let registry = client.state().registry_head();
+    let (commit, records) = store.sync_state().unwrap().vault_snapshot(vault).unwrap();
+    let ours = head(&client, vault);
+    let theirs = ReceiptVault {
+        vault: VaultId([0x44; 16]),
+        ..ours.clone()
+    };
+    let stamp = server.stamp();
+    let request = emergency::read_snapshot(
+        &client,
+        &store,
+        EmergencyGrantId([9; 16]),
+        vault,
+        None,
+        stamp,
+    )
+    .unwrap();
+    let page = |jti: [u8; 16], vaults: Vec<ReceiptVault>, next_page: Option<String>| {
+        let bytes = SnapshotPageResponse {
+            commit: commit.clone(),
+            records: if next_page.is_some() {
+                Vec::new()
+            } else {
+                records.clone()
+            },
+            next_page,
+            receipt: ServerReceipt::sign(
+                &server.key,
+                SERVER,
+                client.state().account(),
+                client.state().device(),
+                jti,
+                100_000,
+                registry,
+                vaults,
+            )
+            .unwrap()
+            .to_cbor(),
+        }
+        .to_cbor()
+        .unwrap();
+        emergency::verify_snapshot_page(&client, &request, vault, &bytes).map(|(_, head)| head)
+    };
+    assert_eq!(
+        page(stamp.jti, vec![ours.clone()], None),
+        Ok((ours.seq, ours.hash))
+    );
+    for (jti, vaults, next_page) in [
+        (stamp.jti, vec![theirs.clone()], None),
+        (
+            stamp.jti,
+            {
+                let mut both = vec![ours.clone(), theirs];
+                both.sort_by_key(|head| head.vault);
+                both
+            },
+            None,
+        ),
+        (stamp.jti, Vec::new(), None),
+        ([0xEE; 16], vec![ours.clone()], None),
+        (stamp.jti, vec![ours], Some("next".to_owned())),
+    ] {
+        assert_eq!(page(jti, vaults, next_page), Err(SyncError::Tampered));
+    }
 }

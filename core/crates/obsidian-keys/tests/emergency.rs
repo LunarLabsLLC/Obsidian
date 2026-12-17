@@ -3,11 +3,16 @@ mod support;
 use ciborium::Value;
 use obsidian_crypto::{CryptoError, Suite};
 use obsidian_keys::{
-    DEFAULT_WAITING_PERIOD_SECS, EmergencyGrant, EmergencyGrantId, ItemKey, KeyError,
+    DEFAULT_WAITING_PERIOD_SECS, EmergencyGrant, EmergencyGrantId, IssuerHead, ItemKey, KeyError,
     MAX_EMERGENCY_VAULTS, MAX_WAITING_PERIOD_SECS, MIN_WAITING_PERIOD_SECS, VaultKey,
 };
 use obsidian_model::VaultId;
 use support::{Person, item_id, login, same};
+
+const ANCHOR: IssuerHead = IssuerHead {
+    seq: 7,
+    hash: [0x7a; 32],
+};
 
 fn vault_id(byte: u8) -> VaultId {
     VaultId([byte; 16])
@@ -74,6 +79,7 @@ fn multi_vault_grant_round_trips_and_recovers_only_selected_vault_keys() {
         id,
         [&vault_b, &vault_a, &vault_c],
         DEFAULT_WAITING_PERIOD_SECS,
+        ANCHOR,
         (&owner.keys, &owner.verified()),
         &contact.verified(),
     )
@@ -92,6 +98,7 @@ fn multi_vault_grant_round_trips_and_recovers_only_selected_vault_keys() {
         contact.verified().fingerprint()
     );
     assert_eq!(decoded.waiting_period_secs(), DEFAULT_WAITING_PERIOD_SECS);
+    assert_eq!(decoded.registry_anchor(), ANCHOR);
     assert_eq!(decoded.suite(), Suite::Two.id());
     assert_eq!(decoded.min_suite(), Suite::Two.id());
     assert_eq!(decoded.vault_count(), 3);
@@ -157,6 +164,7 @@ fn waiting_period_boundaries_are_enforced_on_seal_and_decode() {
             id,
             [&key],
             accepted,
+            ANCHOR,
             (&owner.keys, &owner.verified()),
             &contact.verified(),
         )
@@ -178,6 +186,7 @@ fn waiting_period_boundaries_are_enforced_on_seal_and_decode() {
                 id,
                 [&key],
                 rejected,
+                ANCHOR,
                 (&owner.keys, &owner.verified()),
                 &contact.verified(),
             )
@@ -190,6 +199,7 @@ fn waiting_period_boundaries_are_enforced_on_seal_and_decode() {
         id,
         [&key],
         DEFAULT_WAITING_PERIOD_SECS,
+        ANCHOR,
         (&owner.keys, &owner.verified()),
         &contact.verified(),
     )
@@ -214,6 +224,7 @@ fn empty_duplicate_and_oversized_vault_lists_are_refused() {
             id,
             empty,
             DEFAULT_WAITING_PERIOD_SECS,
+            ANCHOR,
             (&owner.keys, &owner.verified()),
             &contact.verified(),
         )
@@ -229,6 +240,7 @@ fn empty_duplicate_and_oversized_vault_lists_are_refused() {
             id,
             [&v1, &v1],
             DEFAULT_WAITING_PERIOD_SECS,
+            ANCHOR,
             (&owner.keys, &owner.verified()),
             &contact.verified(),
         )
@@ -240,6 +252,7 @@ fn empty_duplicate_and_oversized_vault_lists_are_refused() {
             id,
             [&v1, &v2, &v1_next],
             DEFAULT_WAITING_PERIOD_SECS,
+            ANCHOR,
             (&owner.keys, &owner.verified()),
             &contact.verified(),
         )
@@ -254,6 +267,7 @@ fn empty_duplicate_and_oversized_vault_lists_are_refused() {
         id,
         &too_many[..MAX_EMERGENCY_VAULTS],
         DEFAULT_WAITING_PERIOD_SECS,
+        ANCHOR,
         (&owner.keys, &owner.verified()),
         &contact.verified(),
     )
@@ -269,6 +283,7 @@ fn empty_duplicate_and_oversized_vault_lists_are_refused() {
             id,
             &too_many,
             DEFAULT_WAITING_PERIOD_SECS,
+            ANCHOR,
             (&owner.keys, &owner.verified()),
             &contact.verified(),
         )
@@ -280,6 +295,7 @@ fn empty_duplicate_and_oversized_vault_lists_are_refused() {
         id,
         [&v1, &v2],
         DEFAULT_WAITING_PERIOD_SECS,
+        ANCHOR,
         (&owner.keys, &owner.verified()),
         &contact.verified(),
     )
@@ -323,6 +339,7 @@ fn tampered_grant_fields_are_refused() {
         EmergencyGrantId([0xcc; 16]),
         [&v1, &v2],
         DEFAULT_WAITING_PERIOD_SECS,
+        ANCHOR,
         (&owner.keys, &owner.verified()),
         &contact.verified(),
     )
@@ -397,6 +414,36 @@ fn tampered_grant_fields_are_refused() {
             .open((&contact.keys, &contact.verified()), &owner.verified())
             .err(),
         Some(KeyError::Crypto(CryptoError::Signature))
+    );
+
+    for (field, tamper) in [
+        ("seq", Value::Integer((ANCHOR.seq - 1).into())),
+        ("hash", Value::Bytes([0x7b; 32].to_vec())),
+    ] {
+        let mut tampered_anchor = decode_value(&bytes);
+        *map_entry_mut(map_entry_mut(&mut tampered_anchor, "registry"), field) = tamper;
+        let tampered_anchor = EmergencyGrant::from_cbor(&encode_value(&tampered_anchor)).unwrap();
+        assert_ne!(tampered_anchor.registry_anchor(), ANCHOR);
+        assert_eq!(
+            tampered_anchor.verify(&owner.verified()).err(),
+            Some(KeyError::Crypto(CryptoError::Signature))
+        );
+        assert_eq!(
+            tampered_anchor
+                .open((&contact.keys, &contact.verified()), &owner.verified())
+                .err(),
+            Some(KeyError::Crypto(CryptoError::Signature))
+        );
+    }
+
+    let mut pre_anchor = decode_value(&bytes);
+    pre_anchor
+        .as_map_mut()
+        .unwrap()
+        .retain(|(key, _)| key.as_text() != Some("registry"));
+    assert_eq!(
+        EmergencyGrant::from_cbor(&encode_value(&pre_anchor)).err(),
+        Some(KeyError::Malformed)
     );
 
     let mut tampered_vault = decode_value(&bytes);
@@ -483,6 +530,7 @@ fn wrong_owner_pin_or_wrong_recipient_is_refused() {
             id,
             [&key],
             DEFAULT_WAITING_PERIOD_SECS,
+            ANCHOR,
             (&other.keys, &owner.verified()),
             &contact.verified(),
         )
@@ -494,6 +542,7 @@ fn wrong_owner_pin_or_wrong_recipient_is_refused() {
         id,
         [&key],
         DEFAULT_WAITING_PERIOD_SECS,
+        ANCHOR,
         (&owner.keys, &owner.verified()),
         &contact.verified(),
     )
@@ -558,6 +607,7 @@ fn non_canonical_cbor_oversized_and_suite_downgrades_are_refused() {
         EmergencyGrantId([0xee; 16]),
         [&key],
         DEFAULT_WAITING_PERIOD_SECS,
+        ANCHOR,
         (&owner.keys, &owner.verified()),
         &contact.verified(),
     )

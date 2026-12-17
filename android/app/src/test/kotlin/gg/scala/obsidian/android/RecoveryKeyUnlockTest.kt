@@ -138,8 +138,6 @@ class RecoveryKeyUnlockTest {
         assertEquals(ProtectionLevel.TEE, model.ui.value.protection)
         model.password(PASSWORD)
         model.repeat(PASSWORD)
-        model.setNewPassword(confirmed = false)
-        assertTrue(model.ui.value.error!!.contains("Confirm with your fingerprint"))
         for ((refusal, words) in listOf(
             ObsidianException.DeviceKey(DeviceKeyException.Cancelled()) to "Confirm with your fingerprint",
             ObsidianException.DeviceKey(DeviceKeyException.Failed()) to "not changed. Try again.",

@@ -2,14 +2,14 @@
 
 use libfuzzer_sys::fuzz_target;
 use obsidian_keys::{
-    MembershipEntry, RekeyJob, ServiceAccountGrant, ServiceAccountPin, ShareGrant,
+    EmergencyGrant, MembershipEntry, RekeyJob, ServiceAccountGrant, ServiceAccountPin, ShareGrant,
 };
 
 fuzz_target!(|data: &[u8]| {
     let Some((selector, bytes)) = data.split_first() else {
         return;
     };
-    match selector % 5 {
+    match selector % 6 {
         0 => {
             if let Ok(grant) = ShareGrant::from_cbor(bytes) {
                 assert_eq!(grant.to_cbor(), bytes);
@@ -30,9 +30,14 @@ fuzz_target!(|data: &[u8]| {
                 assert_eq!(grant.to_cbor(), bytes);
             }
         }
-        _ => {
+        4 => {
             if let Ok(pin) = ServiceAccountPin::from_cbor(bytes) {
                 assert_eq!(pin.to_cbor(), bytes);
+            }
+        }
+        _ => {
+            if let Ok(grant) = EmergencyGrant::from_cbor(bytes) {
+                assert_eq!(grant.to_cbor(), bytes);
             }
         }
     }

@@ -279,6 +279,14 @@ impl Keyring {
         account: AccountId,
         epoch: u64,
     ) -> Result<SealedKeyring, VaultError> {
+        self.seal_as(user_key, &WrapContext::AccountKeyring { account, epoch })
+    }
+
+    pub(crate) fn seal_as(
+        &self,
+        user_key: &SymmetricKey,
+        context: &WrapContext,
+    ) -> Result<SealedKeyring, VaultError> {
         let plaintext = encode_secret(
             &WireKeyring {
                 ask: SecretBytes(Zeroizing::new(self.ask.to_vec())),
@@ -302,7 +310,7 @@ impl Keyring {
         let ciphertext = obsidian_crypto::encrypt(
             &user_key.derive(Purpose::AccountKeyring),
             &nonce,
-            &WrapContext::AccountKeyring { account, epoch }.aad(),
+            &context.aad(),
             &plaintext,
         )?;
         Ok(SealedKeyring { nonce, ciphertext })
@@ -314,10 +322,22 @@ impl Keyring {
         epoch: u64,
         sealed: &SealedKeyring,
     ) -> Result<Self, VaultError> {
+        Self::open_as(
+            user_key,
+            &WrapContext::AccountKeyring { account, epoch },
+            sealed,
+        )
+    }
+
+    pub(crate) fn open_as(
+        user_key: &SymmetricKey,
+        context: &WrapContext,
+        sealed: &SealedKeyring,
+    ) -> Result<Self, VaultError> {
         let plaintext = obsidian_crypto::decrypt(
             &user_key.derive(Purpose::AccountKeyring),
             &sealed.nonce,
-            &WrapContext::AccountKeyring { account, epoch }.aad(),
+            &context.aad(),
             &sealed.ciphertext,
         )?;
         let wire: WireKeyring = decode_canonical(plaintext.as_bytes(), MAX_KEYRING_LEN)?;

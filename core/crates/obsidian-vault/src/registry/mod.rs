@@ -952,6 +952,10 @@ impl Registry {
         self.account
     }
 
+    pub(crate) fn hash_at(&self, seq: u64) -> Option<Hash> {
+        self.hashes.get(usize::try_from(seq).ok()?).copied()
+    }
+
     pub(crate) fn server(&self) -> &str {
         &self.server
     }
@@ -2559,6 +2563,45 @@ mod tests {
         relay
             .append(&[vault_add(&raised, 0xc2, (TEST_SUITE, TEST_SUITE))], &[])
             .unwrap();
+    }
+
+    #[test]
+    fn the_shared_emergency_anchor_holds_only_on_a_registry_that_contains_it() {
+        let emergency: Value = serde_json::from_str(include_str!(
+            "../../../../../spec/vectors/keys/emergency.json"
+        ))
+        .unwrap();
+        let grant =
+            obsidian_keys::EmergencyGrant::from_cbor(&decoded(&emergency["grant"]["grant_hex"]))
+                .unwrap();
+        let anchor = grant.registry_anchor();
+        let vectors = vectors();
+        let entries = stored(&vectors, "entries");
+        let forks = stored(&vectors["suite_floor"], "entries");
+        let cases = emergency["anchor_chains"].as_array().unwrap();
+        assert_eq!(cases.len(), 4);
+        for case in cases {
+            let chain: Vec<Vec<u8>> = case["chain"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .flat_map(|segment| {
+                    let source = match segment[0].as_str().unwrap() {
+                        "entries" => &entries,
+                        "suite_floor" => &forks,
+                        other => panic!("unknown chain {other}"),
+                    };
+                    source[..segment[1].as_u64().unwrap() as usize].to_vec()
+                })
+                .collect();
+            let served = rebuilt(&chain).unwrap();
+            let found = served.account_key_at((anchor.seq, anchor.hash));
+            match case["result"].as_str().unwrap() {
+                "accepted" => assert!(found.is_ok(), "{case}"),
+                "tampered" => assert_eq!(found.err(), Some(VaultError::Tampered), "{case}"),
+                other => panic!("unknown result {other}"),
+            }
+        }
     }
 
     #[test]

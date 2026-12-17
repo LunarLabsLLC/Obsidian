@@ -1,8 +1,10 @@
+use obsidian_account::AccountId;
 use sqlx::{Any, AnyConnection, AnyPool, Executor};
 
 use crate::audit::{Event, Ledger};
 
 use super::Dialect;
+use super::devices::DeviceId;
 
 pub async fn maintenance<'e>(
     db: impl Executor<'e, Database = Any>,
@@ -29,6 +31,17 @@ pub(crate) async fn writable_in_transaction(
 
 pub async fn set_maintenance(db: &AnyPool, enabled: bool, banner: &str) -> Result<(), sqlx::Error> {
     let mut ledger = Ledger::operator(db).await?;
+    write_maintenance(&mut ledger, enabled, banner, None, None).await?;
+    ledger.commit().await
+}
+
+pub async fn write_maintenance(
+    ledger: &mut Ledger<'_>,
+    enabled: bool,
+    banner: &str,
+    account: Option<AccountId>,
+    device: Option<DeviceId>,
+) -> Result<(), sqlx::Error> {
     let updated =
         sqlx::query("UPDATE instance_maintenance SET enabled = $1, banner = $2 WHERE id = 1")
             .bind(i64::from(enabled))
@@ -43,6 +56,11 @@ pub async fn set_maintenance(db: &AnyPool, enabled: bool, banner: &str) -> Resul
     } else {
         Event::MaintenanceDisabled
     };
-    ledger.append(event, None, None).await?;
-    ledger.commit().await
+    ledger.append(event, account, device).await.map(drop)
+}
+
+pub async fn schema_version<'e>(db: impl Executor<'e, Database = Any>) -> Result<i64, sqlx::Error> {
+    sqlx::query_scalar("SELECT MAX(version) FROM _sqlx_migrations")
+        .fetch_one(db)
+        .await
 }

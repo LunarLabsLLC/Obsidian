@@ -323,3 +323,51 @@ fn a_vault_rotated_before_its_first_link_is_uploaded_whole_and_checked() {
     assert_eq!(b.store.epoch(), a.store.epoch());
     assert_eq!(snapshot(&a), snapshot(&b));
 }
+
+#[test]
+fn an_accepted_emergency_grant_still_opens_after_a_linked_and_an_adopted_rotation() {
+    use obsidian_account::{ACCOUNT_ID_LEN, AccountId};
+    use obsidian_keys::{
+        DEFAULT_WAITING_PERIOD_SECS, DirectoryEntry, EmergencyGrant, EmergencyGrantId,
+        IdentityKeys, IssuerHead, Pin, VaultKey,
+    };
+
+    let h = Harness::sqlite();
+    let (mut session, mut a, mut b) = two_devices(&h);
+    let owner_keys = IdentityKeys::generate().unwrap();
+    let owner = DirectoryEntry::first(AccountId([0x55; ACCOUNT_ID_LEN]), &owner_keys);
+    let contact = DirectoryEntry::first(
+        AccountId(a.client.state().account().0),
+        &a.store.identity_keys().unwrap(),
+    );
+    let id = EmergencyGrantId([0x31; 16]);
+    let key = VaultKey::generate(VaultId([0x44; 16]), 1).unwrap();
+    let grant = EmergencyGrant::seal(
+        id,
+        [&key],
+        DEFAULT_WAITING_PERIOD_SECS,
+        IssuerHead {
+            seq: 0,
+            hash: [0; 32],
+        },
+        (&owner_keys, &Pin::trust_on_first_use(&owner).unwrap().1),
+        &Pin::trust_on_first_use(&contact).unwrap().1,
+    )
+    .unwrap()
+    .to_cbor();
+    for device in [&mut a, &mut b] {
+        device
+            .store
+            .accept_emergency_grant(id, &owner, &owner.fingerprint())
+            .unwrap();
+    }
+    rotate_keys(&mut session, &mut a);
+    sync(&mut session, &mut b).unwrap();
+    for device in [&mut a, &mut b] {
+        let current =
+            DirectoryEntry::first(contact.account(), &device.store.identity_keys().unwrap());
+        assert_ne!(current.fingerprint(), contact.fingerprint());
+        reopen(device);
+        assert!(device.store.open_emergency_grant(id, &grant).is_ok());
+    }
+}

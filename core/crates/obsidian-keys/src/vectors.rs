@@ -41,6 +41,7 @@ const SERVICE_ISSUED_AT: u64 = 1_700_000_000;
 const SERVICE_VALID_AT: u64 = 1_700_000_500;
 const SERVICE_EXPIRES_AT: u64 = 1_700_003_600;
 const EMERGENCY_ID: EmergencyGrantId = EmergencyGrantId([0xe1; 16]);
+const EMERGENCY_ANCHOR_SEQ: u64 = 3;
 const ORG: OrgId = OrgId([0x0f; 16]);
 const OTHER_ORG: OrgId = OrgId([0x1f; 16]);
 const ORK_SEED: [u8; KEY_LEN] = [0x71; KEY_LEN];
@@ -618,6 +619,37 @@ fn sign_emergency_wire(mut wire: WireEmergencyGrant, owner: &IdentityKeys) -> (V
     (body, encode(&wire))
 }
 
+fn emergency_anchor() -> IssuerHead {
+    let registry = load("../vault/registry.json");
+    let hash = bytes(&registry["entries"][EMERGENCY_ANCHOR_SEQ as usize]["hash_hex"]);
+    IssuerHead {
+        seq: EMERGENCY_ANCHOR_SEQ,
+        hash: hash.try_into().unwrap(),
+    }
+}
+
+fn pre_anchor_grant(grant: &EmergencyGrant, owner: &IdentityKeys) -> (Vec<u8>, Vec<u8>) {
+    let mut value: ciborium::Value = ciborium::from_reader(grant.to_cbor().as_slice()).unwrap();
+    value
+        .as_map_mut()
+        .unwrap()
+        .retain(|(key, _)| key.as_text() != Some("registry"));
+    let mut body = value.clone();
+    body.as_map_mut()
+        .unwrap()
+        .retain(|(key, _)| key.as_text() != Some("sig"));
+    let body = encode(&body);
+    let sig = owner
+        .signing()
+        .sign(&labelled(EMERGENCY_GRANT_LABEL, &body));
+    for (key, entry) in value.as_map_mut().unwrap() {
+        if key.as_text() == Some("sig") {
+            *entry = ciborium::Value::Bytes(sig.to_bytes().to_vec());
+        }
+    }
+    (body, encode(&value))
+}
+
 fn emergency_from_grant(grant: &EmergencyGrant) -> Value {
     let (owner_keys, _) = signer(ALICE);
     let signed_case = |name: &str, stage: &str, error: &str, wire: WireEmergencyGrant| {
@@ -661,6 +693,26 @@ fn emergency_from_grant(grant: &EmergencyGrant) -> Value {
     let tampered_wait_unsigned_raw = encode(&tampered_wait_unsigned_wire);
     tampered_wait_unsigned_wire.sig = None;
     let tampered_wait_unsigned_body = encode(&tampered_wait_unsigned_wire);
+    let unsigned_case = |name: &str, wire: WireEmergencyGrant| {
+        let raw = encode(&wire);
+        let mut body = wire;
+        body.sig = None;
+        json!({
+            "name": name,
+            "stage": "verify",
+            "error": "signature",
+            "signed": false,
+            "body_hex": hex::encode(encode(&body)),
+            "grant_hex": hex::encode(raw),
+        })
+    };
+    let mut older_anchor_wire = grant.wire(true);
+    older_anchor_wire.registry.seq -= 1;
+    let mut forked_anchor_wire = grant.wire(true);
+    let mut forked_hash = forked_anchor_wire.registry.hash.into_array();
+    forked_hash[0] ^= 1;
+    forked_anchor_wire.registry.hash = ByteArray::new(forked_hash);
+    let (pre_anchor_body, pre_anchor_raw) = pre_anchor_grant(grant, &owner_keys);
     let mut tampered_wait_resigned_wire = grant.wire(true);
     tampered_wait_resigned_wire.wait_secs = MIN_WAITING_PERIOD_SECS;
     let mut tampered_epoch_resigned_wire = grant.wire(true);
@@ -735,6 +787,19 @@ fn emergency_from_grant(grant: &EmergencyGrant) -> Value {
             "body_hex": hex::encode(tampered_wait_unsigned_body),
             "grant_hex": hex::encode(tampered_wait_unsigned_raw),
         }),
+        unsigned_case(
+            "registry anchor rolled back without resign",
+            older_anchor_wire,
+        ),
+        unsigned_case("registry anchor forked without resign", forked_anchor_wire),
+        json!({
+            "name": "grant without a registry anchor",
+            "stage": "decode",
+            "error": "malformed",
+            "signed": true,
+            "body_hex": hex::encode(pre_anchor_body),
+            "grant_hex": hex::encode(pre_anchor_raw),
+        }),
         signed_case(
             "tampered wait_secs resigned",
             "open",
@@ -804,8 +869,10 @@ fn emergency_from_grant(grant: &EmergencyGrant) -> Value {
         })
     })
     .collect::<Vec<_>>();
+    let anchor = grant.registry_anchor();
+    let chain = |name: &str, result: &str, segments: Value| json!({"name": name, "chain": segments, "result": result});
     json!({
-        "description": "Pre-sealed emergency access grant from owner to contact. Canonical CBOR {v, id, sig, kind, owner, suite, vaults, contact, sig_alg, owner_fp, min_suite, wait_secs, contact_fp} with v 1, kind emergency-grant, sig_alg 1, wait_secs in [86400, 31536000] and vaults sorted strictly ascending by vault id. Each vault entry {ct, enc, epoch, vault} seals the 32-byte vault key to contact's UEK with HPKE base mode (X-Wing KEM 0x647a, HKDF-SHA256, ChaCha20-Poly1305), info = label and canonical CBOR per-vault aad. The body is the grant without sig, and sig is Ed25519 by owner's ASK over label || body. HPKE output is randomised, so this file pins one sealed grant; refused cases derive deterministically from it and test_suite is reserved for suite-floor tests.",
+        "description": "Pre-sealed emergency access grant from owner to contact. Canonical CBOR {v, id, sig, kind, owner, suite, vaults, contact, sig_alg, owner_fp, registry, min_suite, wait_secs, contact_fp} with v 1, kind emergency-grant, sig_alg 1, wait_secs in [86400, 31536000] and vaults sorted strictly ascending by vault id. registry is {seq, hash}, the owner's registry head when sealing; it is covered by the signature and not by the per-vault aad, and a grant without it is refused. Each vault entry {ct, enc, epoch, vault} seals the 32-byte vault key to contact's UEK with HPKE base mode (X-Wing KEM 0x647a, HKDF-SHA256, ChaCha20-Poly1305), info = label and canonical CBOR per-vault aad. The body is the grant without sig, and sig is Ed25519 by owner's ASK over label || body. HPKE output is randomised, so this file pins one sealed grant; refused cases derive deterministically from it and test_suite is reserved for suite-floor tests. anchor_chains rebuild served registries from vault/registry.json segments (entries, or suite_floor entries appended after its prefix): a served registry holds the anchor only when the entry at seq hashes to hash, so a registry rolled back below seq or forked at seq is refused.",
         "label": EMERGENCY_GRANT_LABEL,
         "kind": EMERGENCY_GRANT_KIND,
         "min_waiting_period_secs": MIN_WAITING_PERIOD_SECS,
@@ -822,11 +889,34 @@ fn emergency_from_grant(grant: &EmergencyGrant) -> Value {
             "suite": grant.suite(),
             "min_suite": grant.min_suite(),
             "wait_secs": grant.waiting_period_secs(),
+            "registry": {"seq": anchor.seq, "hash_hex": hex::encode(anchor.hash)},
             "vaults": vaults,
             "body_hex": valid_body,
             "grant_hex": valid_raw,
         },
         "refused": refused,
+        "anchor_chains": [
+            chain(
+                "served registry extends the anchor",
+                "accepted",
+                json!([["entries", 14]]),
+            ),
+            chain(
+                "served registry ends at the anchor",
+                "accepted",
+                json!([["entries", EMERGENCY_ANCHOR_SEQ + 1]]),
+            ),
+            chain(
+                "served registry rolled back below the anchor",
+                "tampered",
+                json!([["entries", EMERGENCY_ANCHOR_SEQ]]),
+            ),
+            chain(
+                "served registry forked at the anchor",
+                "tampered",
+                json!([["entries", EMERGENCY_ANCHOR_SEQ], ["suite_floor", 2]]),
+            ),
+        ],
     })
 }
 
@@ -839,6 +929,7 @@ fn emergency() -> Value {
         EMERGENCY_ID,
         [&second, &first],
         DEFAULT_WAITING_PERIOD_SECS,
+        emergency_anchor(),
         (&owner_keys, &owner_verified),
         &contact_verified,
     )
@@ -1504,6 +1595,7 @@ fn service_account_error(name: &str) -> KeyError {
 
 fn emergency_error(name: &str) -> KeyError {
     match name {
+        "malformed" => KeyError::Malformed,
         "invalid-waiting-period" => KeyError::InvalidWaitingPeriod,
         "empty-vault-selection" => KeyError::EmptyVaultSelection,
         "duplicate-vault" => KeyError::DuplicateVault,
@@ -1649,6 +1741,7 @@ fn the_shared_emergency_grant_opens_and_its_refusals_hold() {
             EMERGENCY_ID,
             [&first],
             bound,
+            emergency_anchor(),
             (&owner_keys, &owner),
             &contact,
         )
@@ -1665,7 +1758,8 @@ fn the_shared_emergency_grant_opens_and_its_refusals_hold() {
         );
     }
     let refused = vectors["refused"].as_array().unwrap();
-    assert_eq!(refused.len(), 17);
+    assert_eq!(refused.len(), 20);
+    assert_eq!(grant.registry_anchor(), emergency_anchor());
     for case in refused {
         let raw = bytes(&case["grant_hex"]);
         let expected = emergency_error(case["error"].as_str().unwrap());

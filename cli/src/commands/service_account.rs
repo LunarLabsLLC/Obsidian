@@ -286,6 +286,15 @@ pub(super) fn load_identity(
     path: &Path,
     expected_fingerprint: Option<Fingerprint>,
 ) -> Result<VerifiedIdentity, CliError> {
+    let entry = load_entry(path)?;
+    let (_, verified, _) = match expected_fingerprint {
+        Some(fingerprint) => Pin::verified_out_of_band(&entry, &fingerprint)?,
+        None => Pin::trust_on_first_use(&entry)?,
+    };
+    Ok(verified)
+}
+
+pub(super) fn load_entry(path: &Path) -> Result<DirectoryEntry, CliError> {
     let file = std::fs::File::open(path)
         .map_err(|_| CliError::Invalid(format!("cannot read {}", path.display())))?;
     let mut bytes = Vec::new();
@@ -297,17 +306,12 @@ pub(super) fn load_identity(
             path.display()
         )));
     }
-    let entry = DirectoryEntry::from_cbor(&bytes).map_err(|error| {
+    DirectoryEntry::from_cbor(&bytes).map_err(|error| {
         CliError::Invalid(format!(
             "{} is not a valid account identity: {error}",
             path.display()
         ))
-    })?;
-    let (_, verified, _) = match expected_fingerprint {
-        Some(fingerprint) => Pin::verified_out_of_band(&entry, &fingerprint)?,
-        None => Pin::trust_on_first_use(&entry)?,
-    };
-    Ok(verified)
+    })
 }
 
 fn parse_scope(store: &VaultStore, specs: &[String]) -> Result<ServiceScope, CliError> {

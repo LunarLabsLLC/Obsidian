@@ -3,14 +3,20 @@ use std::path::Path;
 use data_encoding::HEXLOWER;
 use obsidian_account::AccountId;
 use obsidian_keys::{EmergencyGrant, EmergencyGrantId};
-use obsidian_sync::SyncErrorBody;
-use obsidian_sync::emergency::{create_grant, deny_access, request_access, revoke_grant};
+use obsidian_sync::emergency::{
+    create_grant, deny_access, read_registry, read_snapshot, release_grant, request_access,
+    revoke_grant, verify_snapshot_page,
+};
 use obsidian_sync::session::{HttpRequest, HttpResponse, stamp};
-use obsidian_vault::VaultStore;
+use obsidian_sync::{
+    MAX_REGISTRY_BATCH_ENTRIES, RegistryResponse, SyncError, SyncErrorBody,
+    ensure_snapshot_capacity,
+};
+use obsidian_vault::{MAX_REGISTRY_ENTRIES, ReleasedVault, VaultError, VaultStore};
 use serde_json::json;
 
 use super::server::linked;
-use super::service_account::{load_identity, own_directory, parse_fingerprint};
+use super::service_account::{load_entry, load_identity, own_directory, parse_fingerprint};
 use super::{Reply, hex, vault};
 use crate::args::EmergencyCommand;
 use crate::error::CliError;
@@ -33,7 +39,9 @@ impl Action {
     }
 }
 
-pub fn execute(command: &EmergencyCommand, store: &VaultStore) -> Result<Reply, CliError> {
+const NOT_RELEASED: &str = "this emergency grant is not released yet: request access first, then wait for the waiting period to end";
+
+pub fn execute(command: &EmergencyCommand, store: &mut VaultStore) -> Result<Reply, CliError> {
     match command {
         EmergencyCommand::Create {
             contact_identity,
@@ -44,7 +52,199 @@ pub fn execute(command: &EmergencyCommand, store: &VaultStore) -> Result<Reply, 
         EmergencyCommand::Request { grant } => run(store, Action::Request, grant),
         EmergencyCommand::Deny { grant } => run(store, Action::Deny, grant),
         EmergencyCommand::Revoke { grant } => run(store, Action::Revoke, grant),
+        EmergencyCommand::Accept {
+            grant,
+            owner_identity,
+            owner_fingerprint,
+        } => accept(store, grant, owner_identity, owner_fingerprint),
+        EmergencyCommand::Release { grant } => release(store, grant),
+        EmergencyCommand::Forget { grant } => forget(store, grant),
     }
+}
+
+fn forget(store: &mut VaultStore, raw: &str) -> Result<Reply, CliError> {
+    let grant = parse_grant_id(raw)?;
+    let grant_hex = hex(grant.0);
+    if !store.forget_emergency_grant(grant)? {
+        return Err(CliError::NotFound(format!(
+            "accepted emergency grant {grant_hex}"
+        )));
+    }
+    Ok(Reply::new(
+        format!(
+            "Forgot emergency grant {grant_hex} on this device and deleted any older keys kept only to open it. Using it again needs a new accept with the owner's verified fingerprint.\n"
+        ),
+        json!({"grant_id": grant_hex, "state": "forgotten"}),
+    ))
+}
+
+fn accept(
+    store: &mut VaultStore,
+    raw: &str,
+    owner_identity: &Path,
+    owner_fingerprint: &str,
+) -> Result<Reply, CliError> {
+    let grant = parse_grant_id(raw)?;
+    let fingerprint = parse_fingerprint(owner_fingerprint)?;
+    let owner = load_identity(owner_identity, Some(fingerprint))?;
+    let entry = load_entry(owner_identity)?;
+    let contact = match store.accept_emergency_grant(grant, &entry, &fingerprint) {
+        Ok(contact) => contact,
+        Err(VaultError::InvalidField) => {
+            return Err(CliError::Invalid(
+                "an emergency grant owner must be another account".to_owned(),
+            ));
+        }
+        Err(VaultError::AlreadyExists) => {
+            return Err(CliError::Invalid(
+                "this emergency grant was already accepted for a different owner".to_owned(),
+            ));
+        }
+        Err(VaultError::TooLarge) => {
+            return Err(CliError::Invalid(format!(
+                "at most {} emergency grants can be accepted at once",
+                obsidian_vault::MAX_EMERGENCY_PINS
+            )));
+        }
+        Err(error) => return Err(error.into()),
+    };
+    let grant_hex = hex(grant.0);
+    let owner_hex = hex(owner.account().0);
+    let owner_fp = HEXLOWER.encode(&fingerprint.0);
+    let contact_fp = HEXLOWER.encode(&contact.0);
+    Ok(Reply::new(
+        format!(
+            "Accepted emergency grant {grant_hex}\nOwner        {owner_hex}\nFingerprint  {owner_fp}\nYour keys    {contact_fp}\nRequest access with `obsidian emergency request {grant_hex}`, then run `obsidian emergency release {grant_hex}` once the waiting period ends.\n"
+        ),
+        json!({
+            "grant_id": grant_hex,
+            "state": "accepted",
+            "owner": owner_hex,
+            "owner_fingerprint": owner_fp,
+            "contact_fingerprint": contact_fp,
+        }),
+    ))
+}
+
+fn release(store: &mut VaultStore, raw: &str) -> Result<Reply, CliError> {
+    let grant = parse_grant_id(raw)?;
+    if !store.has_emergency_pin(grant)? {
+        return Err(CliError::Invalid(format!(
+            "accept this grant first with `obsidian emergency accept {raw}` and the owner's verified fingerprint"
+        )));
+    }
+    let (client, http) = linked(store)?;
+    let request = release_grant(&client, store, grant, stamp()?)?;
+    let response = http.exchange(HttpRequest::from_client(&request))?;
+    if response.status == 403
+        && !SyncErrorBody::from_cbor(&response.body)
+            .is_ok_and(|body| body.error.as_str() == "unsupported")
+    {
+        return Err(CliError::Invalid(format!(
+            "the server says this emergency grant was denied or revoked; it stays accepted on this device, and `obsidian emergency forget {raw}` removes it"
+        )));
+    }
+    let bytes = outcome(NOT_RELEASED, grant, response)?;
+    let mut release = store
+        .open_emergency_grant(grant, &bytes)
+        .map_err(unverified)?;
+    let mut entries = Vec::new();
+    loop {
+        let after = entries.len().checked_sub(1).map(|last| last as u64);
+        let request = read_registry(&client, store, grant, after, stamp()?)?;
+        let body = outcome(
+            NOT_RELEASED,
+            grant,
+            http.exchange(HttpRequest::from_client(&request))?,
+        )?;
+        let page = RegistryResponse::from_cbor(&body)?;
+        let full = page.entries.len() == MAX_REGISTRY_BATCH_ENTRIES;
+        entries.extend(page.entries);
+        if entries.len() > MAX_REGISTRY_ENTRIES {
+            return Err(SyncError::TooLarge.into());
+        }
+        if !full {
+            break;
+        }
+    }
+    release.receive_registry(&entries).map_err(unverified)?;
+    let vaults: Vec<_> = release.grant().vaults().map(|(vault, _)| vault).collect();
+    let mut opened = Vec::with_capacity(vaults.len());
+    for vault in vaults {
+        let mut page: Option<String> = None;
+        let mut head = None;
+        let mut records = Vec::new();
+        loop {
+            let request = read_snapshot(&client, store, grant, vault, page.as_deref(), stamp()?)?;
+            let body = outcome(
+                NOT_RELEASED,
+                grant,
+                http.exchange(HttpRequest::from_client(&request))?,
+            )?;
+            let (response, receipt_head) = verify_snapshot_page(&client, &request, vault, &body)?;
+            let (commit, pinned) =
+                head.get_or_insert_with(|| (response.commit.clone(), receipt_head));
+            if *commit != response.commit || *pinned != receipt_head {
+                return Err(CliError::Server(
+                    "the vault changed while it was read; try again".to_owned(),
+                ));
+            }
+            ensure_snapshot_capacity(records.len(), response.records.len())?;
+            records.extend(response.records);
+            page = response.next_page;
+            if page.is_none() {
+                break;
+            }
+        }
+        let (commit, receipt_head) = head
+            .ok_or_else(|| CliError::Server("the server returned no vault snapshot".to_owned()))?;
+        opened.push(
+            release
+                .receive_vault(vault, receipt_head, &commit, records)
+                .map_err(unverified)?,
+        );
+    }
+    store.save_emergency_release(&release)?;
+    Ok(released(grant, release.grant().owner(), &opened))
+}
+
+fn unverified(error: VaultError) -> CliError {
+    match error {
+        VaultError::StaleGrant | VaultError::NotFound | VaultError::Stale => error.into(),
+        other => CliError::Damaged(format!(
+            "the released emergency data failed verification and is not shown: {other}"
+        )),
+    }
+}
+
+fn released(grant: EmergencyGrantId, owner: AccountId, vaults: &[ReleasedVault]) -> Reply {
+    let grant_hex = hex(grant.0);
+    let owner_hex = hex(owner.0);
+    let mut text = format!(
+        "Released emergency grant {grant_hex} from {owner_hex}, read only.\nA compromised or colluding server could have released this before the waiting period ended. The owner can revoke later reads but cannot erase what was shown.\n"
+    );
+    let mut listed = Vec::with_capacity(vaults.len());
+    for opened in vaults {
+        let vault_hex = hex(opened.id.0);
+        let name = opened.vault.name();
+        text.push_str(&format!("\n{name}  ({vault_hex})\n"));
+        let mut items = Vec::with_capacity(opened.items.len());
+        for (id, record) in &opened.items {
+            let title = record.item().title();
+            text.push_str(&format!("  {title}\n"));
+            items.push(json!({"id": hex(id.0), "title": title}));
+        }
+        listed.push(json!({"vault": vault_hex, "name": name, "items": items}));
+    }
+    Reply::new(
+        text,
+        json!({
+            "grant_id": grant_hex,
+            "state": "released",
+            "owner": owner_hex,
+            "vaults": listed,
+        }),
+    )
 }
 
 fn create(
@@ -83,10 +283,16 @@ fn create(
         &contact,
     )?;
     let request = create_grant(&client, store, &grant, stamp()?)?;
+    let response = http.exchange(HttpRequest::from_client(&request))?;
+    if response.status == 404 {
+        return Err(CliError::NotFound(
+            "a chosen vault on the server; sync this device first".to_owned(),
+        ));
+    }
     let body = outcome(
         "this emergency grant ID is already used; try again",
         grant.id(),
-        http.exchange(HttpRequest::from_client(&request))?,
+        response,
     )?;
     if EmergencyGrant::from_cbor(&body).ok().as_ref() != Some(&grant) {
         return Err(CliError::Damaged(
