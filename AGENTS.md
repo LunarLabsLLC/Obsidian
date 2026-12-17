@@ -35,7 +35,7 @@ Ask a maintainer before: major branding changes, finalizing the initial design d
 
 - Commits: Conventional Commits 1.0.0, enforced by commitlint (`.commitlintrc.json`) (`feat` `fix` `perf` `refactor` `security` `docs` `style` `test` `build` `ci` `chore` `revert`), lowercase, header at most 72 characters, `!` or `BREAKING CHANGE:` for breaking changes. Commit identity `ohemilyy <luna@pawful.dev>`. No AI attribution or co-author trailers.
 - Branches: `feat/`, `fix/`, `security/`, `refactor/`, `docs/`, `chore/`, `release/`.
-- Tooling follows the Scala Studios standard in `~/Projects/devdocs/guides/`: commitlint + lefthook, git-cliff, semantic-release (the only tagger), Renovate, Trivy + Gitleaks, Syft SBOMs, Cosign. Never tag, bump versions or edit the changelog by hand once releases exist.
+- Tooling follows the Scala Studios standard in `~/Projects/devdocs/guides/`: commitlint + lefthook, git-cliff, semantic-release (the only tagger), Trivy + Gitleaks, Syft SBOMs, Cosign. Never tag, bump versions or edit the changelog by hand once releases exist.
 - Hooks: lefthook (`lefthook.yml`). Run its `pre-commit` and `pre-push` commands before claiming work is done. Never use `--no-verify`. Report only checks that actually ran, with their result.
 - CI: Shipyard runs `.shipyard/pipeline.yml`; its `shipyard` status is the check a pull request must pass (ADR 0007, #125).
 
