@@ -50,6 +50,7 @@ fun SwitchRow(
         )
         .padding(vertical = Space.small),
     horizontalArrangement = Arrangement.spacedBy(Space.medium),
+    verticalAlignment = if (helper == null && note == null) Alignment.CenterVertically else Alignment.Top,
 ) {
     Column(
         modifier = Modifier.weight(1f),
