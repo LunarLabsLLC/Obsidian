@@ -2,10 +2,19 @@
 set -euo pipefail
 
 part="${OBSIDIAN_RUST_PART:-all}"
+shard="${OBSIDIAN_RUST_SHARD:-1/1}"
 case "$part" in
   all | lint | test | release) ;;
   *) echo "unknown OBSIDIAN_RUST_PART: $part" >&2; exit 2 ;;
 esac
+case "$shard" in
+  1/1 | 1/3 | 2/3 | 3/3) ;;
+  *) echo "unknown OBSIDIAN_RUST_SHARD: $shard" >&2; exit 2 ;;
+esac
+if [ "$shard" != 1/1 ] && [ "$part" != test ]; then
+  echo "OBSIDIAN_RUST_SHARD $shard needs OBSIDIAN_RUST_PART test, not $part" >&2
+  exit 2
+fi
 want() {
   [ "$part" = all ] || [ "$part" = "$1" ]
 }
@@ -39,8 +48,10 @@ if want test; then
   while IFS= read -r line; do
     export "${line?}"
   done <<<"$s3_env"
-  .shipyard/bin/unprivileged.sh cargo nextest run --workspace --locked --no-fail-fast
-  .shipyard/bin/unprivileged.sh cargo test --workspace --locked --doc
+  .shipyard/bin/unprivileged.sh cargo nextest run --workspace --locked --no-fail-fast --partition "slice:$shard"
+  if [ "${shard%/*}" = 1 ]; then
+    .shipyard/bin/unprivileged.sh cargo test --workspace --locked --doc
+  fi
   "$s3" down
   trap - EXIT
 fi
