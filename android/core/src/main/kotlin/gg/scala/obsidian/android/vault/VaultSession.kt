@@ -16,9 +16,13 @@ import gg.scala.obsidian.ffi.PasswordStrength
 import gg.scala.obsidian.ffi.ProtectionLevel
 import gg.scala.obsidian.ffi.SecurityCheck
 import gg.scala.obsidian.ffi.SecurityReportWithBreachView
+import gg.scala.obsidian.ffi.SyncNowOutcome
+import gg.scala.obsidian.ffi.SyncServerInfo
+import gg.scala.obsidian.ffi.SyncStatus
 import gg.scala.obsidian.ffi.SyncTransport
 import gg.scala.obsidian.ffi.generatePassword
 import gg.scala.obsidian.ffi.passwordStrength
+import gg.scala.obsidian.ffi.syncServerInfo
 import java.io.File
 import javax.crypto.Cipher
 
@@ -140,6 +144,16 @@ class VaultSession(
         store.revealField(vaultId, itemId, field)
 
     override fun saveLogin(input: LoginInput): String = store.saveLogin(input)
+
+    override fun syncStatus(): SyncStatus = store.syncStatus()
+
+    override fun syncNow(): SyncNowOutcome = store.syncNow(transport)
+
+    override fun turnOnSync(serverUrl: String, invite: ByteArray?): SyncNowOutcome =
+        store.turnOnSync(serverUrl, invite, transport)
+
+    override fun serverInfo(serverUrl: String): SyncServerInfo =
+        syncServerInfo(serverUrl, transport)
 
     private fun dropLostDeviceKey(credential: Credential) = afterUnlock {
         if (deviceKeyLost()) {
