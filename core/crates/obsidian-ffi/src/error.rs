@@ -1,3 +1,4 @@
+use obsidian_account::{RecoveryKitError, SecretKeyError};
 use obsidian_crypto::{CryptoError, RecoveryKeyError};
 use obsidian_import::ImportError;
 use obsidian_model::ModelError;
@@ -250,6 +251,28 @@ impl From<RecoveryKeyError> for ObsidianError {
             RecoveryKeyError::InvalidCharacter | RecoveryKeyError::InvalidLength => {
                 Self::InvalidInput
             }
+        }
+    }
+}
+
+impl From<SecretKeyError> for ObsidianError {
+    fn from(error: SecretKeyError) -> Self {
+        match error {
+            SecretKeyError::UnsupportedVersion => Self::Unsupported,
+            SecretKeyError::InvalidCharacter
+            | SecretKeyError::InvalidLength
+            | SecretKeyError::ChecksumMismatch => Self::InvalidInput,
+        }
+    }
+}
+
+impl From<RecoveryKitError> for ObsidianError {
+    fn from(error: RecoveryKitError) -> Self {
+        match error {
+            RecoveryKitError::UnsupportedVersion => Self::Unsupported,
+            RecoveryKitError::SecretKey(error) => error.into(),
+            RecoveryKitError::RecoveryKey(error) => error.into(),
+            RecoveryKitError::Malformed | RecoveryKitError::InvalidServer => Self::InvalidInput,
         }
     }
 }

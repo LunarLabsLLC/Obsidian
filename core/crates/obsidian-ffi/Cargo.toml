@@ -17,6 +17,7 @@ required-features = ["bindgen"]
 bindgen = ["uniffi/cli"]
 
 [dependencies]
+obsidian-account = { version = "0.0.0", path = "../obsidian-account" }
 obsidian-crypto = { version = "0.0.0", path = "../obsidian-crypto" }
 obsidian-generator = { version = "0.0.0", path = "../obsidian-generator" }
 obsidian-http = { version = "0.0.0", path = "../obsidian-http" }

@@ -3,12 +3,14 @@ uniffi::setup_scaffolding!();
 mod anchor;
 mod device;
 mod error;
+mod kit;
 mod model;
 mod store;
 
 pub use anchor::{AnchorError, AnchorPoint, AnchorWarning, FreshnessAnchor};
 pub use device::{AgreementKey, DeviceKey, DeviceKeyError, ProtectionLevel, WrappingKey};
 pub use error::{ImportFailure, ObsidianError};
+pub use kit::{RecoveryKitView, format_recovery_kit_qr, parse_recovery_kit_qr, verify_secret_key};
 pub use model::{
     BackupInfo, Credential, FolderView, NewProtection, PasswordProfile, PasswordStrength,
     RecoveryKeyDisplay, RestoreItemView, RestoreOutcome, RestorePreview, RestoreSummary,
