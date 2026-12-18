@@ -309,3 +309,23 @@ fn the_server_refuses_a_restored_vault_create_in_any_other_shape() {
     let report = restore(&mut session, &mut a, &backup).unwrap();
     assert_eq!(counts(&report), (2, 3, 0));
 }
+
+#[test]
+fn a_local_restore_that_signs_up_keeps_its_vault_ids_after_another_device_rotates() {
+    let h = Harness::sqlite();
+    let mut session = h.session();
+    let (bytes, _) = old_account(&h, &mut session);
+    let backup = opened(&bytes);
+    let owner = h.owner();
+    let mut a = registered_device(&h, &mut session, &owner, |store| {
+        let preview = store.preview_restore(&backup).unwrap();
+        store.apply_restore(preview).unwrap();
+    });
+    sync(&mut session, &mut a).unwrap();
+    let mut b = pair(&mut session, &mut a);
+    sync(&mut session, &mut b).unwrap();
+    epochs::rotate_keys(&mut session, &mut b);
+    let report = restore(&mut session, &mut b, &backup).unwrap();
+    assert_eq!(counts(&report), (0, 0, 3));
+    assert_eq!(contents(&b), restored(&personal_name(&a)));
+}

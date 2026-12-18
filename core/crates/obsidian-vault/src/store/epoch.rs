@@ -658,7 +658,10 @@ impl VaultStore {
             epoch,
             registry.keyring().ok_or(VaultError::Tampered)?,
         )
-        .map_err(|_| VaultError::Tampered)?;
+        .map_err(|error| match error {
+            VaultError::UnsupportedVersion => VaultError::UnsupportedVersion,
+            _ => VaultError::Tampered,
+        })?;
         let public = keyring.recovery.ok_or(VaultError::Tampered)?.seal;
         obsidian_account::RootKeySlot::seal_recovery(
             account_of(registry.account()),
@@ -774,7 +777,10 @@ impl VaultStore {
             epoch,
             registry.keyring().ok_or(VaultError::Tampered)?,
         )
-        .map_err(|_| VaultError::Tampered)?;
+        .map_err(|error| match error {
+            VaultError::UnsupportedVersion => VaultError::UnsupportedVersion,
+            _ => VaultError::Tampered,
+        })?;
         check_account_keys(&registry, &keyring)?;
         let first = next_position(self.account.registry.0)?;
         for (seq, entry) in (first..).zip(&pending.entries) {
@@ -944,7 +950,10 @@ impl VaultStore {
             epoch,
             next.registry.keyring().ok_or(VaultError::Tampered)?,
         )
-        .map_err(|_| VaultError::Tampered)?;
+        .map_err(|error| match error {
+            VaultError::UnsupportedVersion => VaultError::UnsupportedVersion,
+            _ => VaultError::Tampered,
+        })?;
         check_account_keys(&next.registry, &keyring)?;
         if next
             .vaults
