@@ -91,8 +91,8 @@ obsidian://<vault>/<item>/<field>
 | `obsidian server recover <URL> --account <ID> [--kit-file <FILE>]` | Start or complete password recovery with the Recovery Key after the 7-day hold |
 | `obsidian server email [<ADDR> \| --clear]` | Set or clear the unverified recovery-notice email address |
 | `obsidian server recovery [--cancel]` | Show or cancel account recoveries on hold |
-| `obsidian server org audit-export <ORG_HEX>` | Export signed-request organization audit metadata as JSON Lines |
-| `obsidian server org audit-report <ORG_HEX>` | Download the chain-verified organization audit report as JSON Lines |
+| `obsidian server org audit-export <ORG_HEX> [--after <SEQ>]` | Export signed-request organization audit metadata as JSON Lines |
+| `obsidian server org audit-report <ORG_HEX> [--after <SEQ>]` | Download the chain-verified organization audit report as JSON Lines |
 | `obsidian sync` | Pull and push encrypted changes with the linked server (holds uploads and displays the banner during server maintenance) |
 | `obsidian device list \| add <URL> \| approve <REQ> [--code <CODE>] \| revoke <DEVICE>` | Manage enrolled devices and device pairing |
 | `obsidian share item <ITEM>` / `text` / `list` / `revoke <ID>` | Create, list, or revoke time- and view-limited share links (optional passcode, 1h to 30d) |

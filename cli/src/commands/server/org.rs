@@ -48,10 +48,24 @@ fn parse_org(org: &str) -> Result<OrgId, CliError> {
         })
 }
 
-pub fn audit_export(store: &VaultStore, org: &str, out: &mut dyn Write) -> Result<(), CliError> {
+fn checked_after(after: i64) -> Result<i64, CliError> {
+    if after < 0 {
+        return Err(CliError::Invalid(
+            "--after must be a non-negative sequence number".to_owned(),
+        ));
+    }
+    Ok(after)
+}
+
+pub fn audit_export(
+    store: &VaultStore,
+    org: &str,
+    after: i64,
+    out: &mut dyn Write,
+) -> Result<(), CliError> {
     let org = parse_org(org)?;
+    let mut after = checked_after(after)?;
     let (client, http) = linked(store)?;
-    let mut after = 0;
     loop {
         let request = audit_request(&client, store, org, after, stamp()?)?;
         let body = expect_ok(http.exchange(HttpRequest::from_client(&request))?)?;
@@ -68,10 +82,15 @@ pub fn audit_export(store: &VaultStore, org: &str, out: &mut dyn Write) -> Resul
     }
 }
 
-pub fn audit_report(store: &VaultStore, org: &str, out: &mut dyn Write) -> Result<(), CliError> {
+pub fn audit_report(
+    store: &VaultStore,
+    org: &str,
+    after: i64,
+    out: &mut dyn Write,
+) -> Result<(), CliError> {
     let org = parse_org(org)?;
+    let mut after = checked_after(after)?;
     let (client, http) = linked(store)?;
-    let mut after = 0;
     loop {
         let request = audit_report_request(&client, store, org, after, stamp()?)?;
         let body = expect_ok(http.exchange(HttpRequest::from_client(&request))?)?;
@@ -87,6 +106,13 @@ pub fn audit_report(store: &VaultStore, org: &str, out: &mut dyn Write) -> Resul
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn checked_after_rejects_negative_sequence() {
+        assert_eq!(checked_after(0).unwrap(), 0);
+        assert_eq!(checked_after(42).unwrap(), 42);
+        assert!(checked_after(-1).is_err());
+    }
 
     #[test]
     fn audit_export_line_contains_only_event_metadata() {
