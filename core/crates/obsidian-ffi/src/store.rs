@@ -35,10 +35,10 @@ use obsidian_vault::{
 use crate::anchor::{AnchorWarning, FreshnessAnchor, PlatformAnchor};
 use crate::device::PlatformKey;
 use crate::{
-    AccountCreated, AccountSignUpResult, BackupInfo, Credential, DeviceKey, FolderView,
-    NewProtection, ObsidianError, PasswordProfile, PasswordStrength, ProtectionLevel,
-    RecoveryKeyDisplay, RestoreItemView, RestoreOutcome, RestorePreview, RestoreSummary,
-    SecretBytes, UnlockMethods, VaultView,
+    AccountCreated, AccountDeletionStatusView, AccountSignUpResult, BackupInfo, Credential,
+    DeviceKey, FolderView, NewProtection, ObsidianError, PasswordProfile, PasswordStrength,
+    ProtectionLevel, RecoveryKeyDisplay, RestoreItemView, RestoreOutcome, RestorePreview,
+    RestoreSummary, SecretBytes, UnlockMethods, VaultView,
 };
 
 struct Session {
@@ -193,6 +193,29 @@ impl ObsidianStore {
         auth::sign_in_server(
             self, server_url, account_id, secret_key, password, profile, transport,
         )
+    }
+
+    pub fn account_deletion_status(
+        &self,
+        transport: Arc<dyn SyncTransport>,
+    ) -> Result<AccountDeletionStatusView, ObsidianError> {
+        auth::account_deletion_status(self, transport)
+    }
+
+    pub fn schedule_account_deletion(
+        &self,
+        secret_key: SecretBytes,
+        password: SecretBytes,
+        transport: Arc<dyn SyncTransport>,
+    ) -> Result<AccountDeletionStatusView, ObsidianError> {
+        auth::schedule_account_deletion(self, secret_key, password, transport)
+    }
+
+    pub fn cancel_account_deletion(
+        &self,
+        transport: Arc<dyn SyncTransport>,
+    ) -> Result<(), ObsidianError> {
+        auth::cancel_account_deletion(self, transport)
     }
 
     pub fn unlock_methods(&self) -> Result<UnlockMethods, ObsidianError> {

@@ -1824,6 +1824,7 @@ fn sync_pins_once_and_rejects_unsigned_registration() {
                     body: vec![0],
                 })
             }
+            SyncMethod::Delete => unreachable!("unexpected DELETE request"),
         }
     }));
     for _ in 0..2 {
@@ -1945,6 +1946,7 @@ fn sync_verification_failures_map_to_sync_integrity_and_keep_wrong_credential_di
                     .unwrap(),
                 })
             }
+            SyncMethod::Delete => unreachable!("unexpected DELETE request"),
         }
     }));
     assert_eq!(
@@ -2253,6 +2255,7 @@ fn pairing_transport(reveal_status: u16) -> Arc<dyn obsidian_ffi::SyncTransport>
                     assert!(request.proof.is_some());
                     (200, reveal.lock().unwrap().take().unwrap())
                 }
+                SyncMethod::Delete => unreachable!("unexpected DELETE request"),
             }
         };
         Ok(SyncResponse { status, body })
