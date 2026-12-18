@@ -2,6 +2,7 @@ package gg.scala.obsidian.android.vault
 
 import android.content.Context
 import gg.scala.obsidian.ffi.AccountCreated
+import gg.scala.obsidian.ffi.AccountDeletionStatusView
 import gg.scala.obsidian.ffi.AccountSignUpResult
 import gg.scala.obsidian.ffi.BreachPlanView
 import gg.scala.obsidian.ffi.BreachRunView
@@ -180,6 +181,16 @@ class VaultSession(
         secretKey: ByteArray,
         password: ByteArray,
     ): String = store.signInServer(serverUrl, accountId, secretKey, password, PasswordProfile.STANDARD, transport)
+
+    override fun accountDeletionStatus(): AccountDeletionStatusView =
+        store.accountDeletionStatus(transport)
+
+    override fun scheduleAccountDeletion(
+        secretKey: ByteArray,
+        password: ByteArray,
+    ): AccountDeletionStatusView = store.scheduleAccountDeletion(secretKey, password, transport)
+
+    override fun cancelAccountDeletion() = store.cancelAccountDeletion(transport)
 
     private fun dropLostDeviceKey(credential: Credential) = afterUnlock {
         if (deviceKeyLost()) {

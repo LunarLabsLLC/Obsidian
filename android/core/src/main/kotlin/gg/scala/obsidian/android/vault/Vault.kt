@@ -1,6 +1,7 @@
 package gg.scala.obsidian.android.vault
 
 import gg.scala.obsidian.ffi.AccountCreated
+import gg.scala.obsidian.ffi.AccountDeletionStatusView
 import gg.scala.obsidian.ffi.AccountSignUpResult
 import gg.scala.obsidian.ffi.BreachPlanView
 import gg.scala.obsidian.ffi.BreachRunView
@@ -109,6 +110,12 @@ interface Vault {
         secretKey: ByteArray,
         password: ByteArray,
     ): String
+
+    fun accountDeletionStatus(): AccountDeletionStatusView
+
+    fun scheduleAccountDeletion(secretKey: ByteArray, password: ByteArray): AccountDeletionStatusView
+
+    fun cancelAccountDeletion()
 
     fun close()
 }

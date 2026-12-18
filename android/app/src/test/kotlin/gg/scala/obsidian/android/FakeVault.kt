@@ -2,6 +2,7 @@ package gg.scala.obsidian.android
 
 import gg.scala.obsidian.android.vault.Vault
 import gg.scala.obsidian.ffi.AccountCreated
+import gg.scala.obsidian.ffi.AccountDeletionStatusView
 import gg.scala.obsidian.ffi.AccountSignUpResult
 import gg.scala.obsidian.ffi.BreachConsentState
 import gg.scala.obsidian.ffi.BreachCoverageView
@@ -285,6 +286,23 @@ class FakeVault(
         syncServerUrl = serverUrl
         syncRegistered = true
         return serverUrl
+    }
+
+    var deletionStatus = AccountDeletionStatusView(dueAtUnixSeconds = null, blockingOrgs = emptyList())
+
+    override fun accountDeletionStatus(): AccountDeletionStatusView = deletionStatus
+
+    override fun scheduleAccountDeletion(
+        secretKey: ByteArray,
+        password: ByteArray,
+    ): AccountDeletionStatusView {
+        handed += secretKey
+        handed += password
+        return deletionStatus
+    }
+
+    override fun cancelAccountDeletion() {
+        deletionStatus = deletionStatus.copy(dueAtUnixSeconds = null)
     }
 
     override fun close() {

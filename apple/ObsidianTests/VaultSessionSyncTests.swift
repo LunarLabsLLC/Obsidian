@@ -147,5 +147,17 @@ final class VaultSessionSyncTests: XCTestCase {
         ) { error in
             XCTAssertEqual(error as? ObsidianError, ObsidianError.SyncTransport)
         }
+
+        XCTAssertThrowsError(try session.accountDeletionStatus()) { error in
+            XCTAssertEqual(error as? ObsidianError, ObsidianError.NotAllowed)
+        }
+        XCTAssertThrowsError(
+            try session.scheduleAccountDeletion(secretKey: created.secretKey, password: password)
+        ) { error in
+            XCTAssertEqual(error as? ObsidianError, ObsidianError.NotAllowed)
+        }
+        XCTAssertThrowsError(try session.cancelAccountDeletion()) { error in
+            XCTAssertEqual(error as? ObsidianError, ObsidianError.NotAllowed)
+        }
     }
 }
