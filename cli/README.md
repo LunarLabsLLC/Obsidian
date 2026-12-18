@@ -96,8 +96,18 @@ obsidian://<vault>/<item>/<field>
 | `obsidian share item <ITEM>` / `text` / `list` / `revoke <ID>` | Create, list, or revoke time- and view-limited share links (optional passcode, 1h to 30d) |
 | `obsidian emergency copy <GRANT> <VAULT> --into <V> [--again]` | Copy the items of a released emergency vault into one of your own vaults (refuses a release this device already copied unless `--again` is given) |
 
+### SSH keys and local agent
+
+| Command | Purpose |
+| --- | --- |
+| `obsidian ssh generate --title <TITLE> [--type ed25519\|rsa\|rsa3072\|rsa4096] [--vault <V>]` | Generate an SSH keypair and store it in a vault |
+| `obsidian ssh list [--vault <V>]` | List active SSH keys with type and SHA-256 fingerprint |
+| `obsidian ssh show <ITEM> [--public] [--fingerprint]` | Show metadata, OpenSSH public key, or SHA-256 fingerprint (never prints private key material) |
+| `obsidian ssh git-config <ITEM> [--email <ADDR>]` | Print Git SSH commit-signing configuration and an `allowed_signers` entry |
+| `obsidian ssh agent [--socket <PATH>] [--vault <V>] [--timeout <SECS>]` | Serve active vault SSH keys over a same-UID Unix domain socket (`0700` dir, `0600` socket, `SO_PEERCRED` peer check; drops vault store before serving and cleans up the socket inode on exit) |
+
 ## Limitations in this version
 
 - Windows CLI and `obsidian run` behavior are still under review (`#434`).
-- CLI subcommands for SSH agent keys (`#49`) and scoped service-account grants (`#51`) are in development.
+- `obsidian ssh agent` is currently Unix-only (`#49`); per-use approval prompts live in the desktop app (`#257`).
 - Nothing is released, externally audited, or production ready yet.
