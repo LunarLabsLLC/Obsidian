@@ -140,6 +140,9 @@ fn run(cli: &Cli) -> Result<Reply, CliError> {
                 .with_secret_key_storage(location, &paths.secret_key()))
         }
         Command::Generate { copy, kind } => commands::generate::generate(kind, *copy, cli.json),
+        Command::Server(ServerCommand::Maintenance { url: Some(url) }) => {
+            commands::server::maintenance_url(url)
+        }
         Command::Share(ShareCommand::Open { out }) => commands::share::open(out.as_deref()),
         Command::Read { reveal, .. } | Command::Resolve { reveal, .. }
             if !reveal && std::io::stdout().is_terminal() =>

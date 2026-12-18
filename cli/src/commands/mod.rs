@@ -132,6 +132,9 @@ pub fn execute(
         Command::Totp { item, qr: true, .. } => item::setup_qr(store, item),
         Command::Totp { item, copy, .. } => item::totp(store, item, *copy),
         Command::Server(ServerCommand::Status) => server::status(store),
+        Command::Server(ServerCommand::Maintenance { url: None }) => {
+            server::maintenance_linked(store)
+        }
         Command::Sync => server::sync(store),
         Command::Server(ServerCommand::Email { address, .. }) => {
             server::set_email(store, address.as_deref())
