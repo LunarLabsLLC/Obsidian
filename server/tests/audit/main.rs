@@ -381,15 +381,50 @@ async fn assert_bound_chain(server: &TestServer) {
             .unwrap()
             .is_empty()
     );
+    let full_lines: Vec<&str> = full_text.lines().collect();
+    let tail = run_audit_export_with(Some(&server.config.database_url), &["--after", "2"]);
+    assert!(tail.status.success());
+    assert_eq!(
+        tail.stdout,
+        format!("{}\n{}\n", full_lines[2], full_lines[3]).as_bytes()
+    );
+    let paged = run_audit_export_with(
+        Some(&server.config.database_url),
+        &["--after", "1", "--limit", "2"],
+    );
+    assert!(paged.status.success());
+    assert_eq!(
+        paged.stdout,
+        format!("{}\n{}\n", full_lines[1], full_lines[2]).as_bytes()
+    );
+    let org_after = run_audit_export_with(
+        Some(&server.config.database_url),
+        &["--org", &org_hex, "--after", "1", "--limit", "1"],
+    );
+    assert!(org_after.status.success());
+    assert_eq!(org_after.stdout, org_report);
+    let org_empty = run_audit_export_with(
+        Some(&server.config.database_url),
+        &["--org", &org_hex, "--after", "2"],
+    );
+    assert!(org_empty.status.success());
+    assert!(org_empty.stdout.is_empty());
+
     let short = "33".repeat(15);
     let upper = "AB".repeat(16);
-    let invalid: [&[&str]; 6] = [
+    let invalid: [&[&str]; 12] = [
         &["--org"],
         &["--org", &short],
         &["--org", &upper],
+        &["--org", &org_hex, "--org", &org_hex],
         &["--org", &org_hex, "extra"],
         &["--account", &org_hex],
         &[&org_hex],
+        &["--after"],
+        &["--after", "-1"],
+        &["--after", "abc"],
+        &["--limit"],
+        &["--limit", "0"],
     ];
     for args in invalid {
         let result = run_audit_export_with(Some(&server.config.database_url), args);
@@ -397,7 +432,7 @@ async fn assert_bound_chain(server: &TestServer) {
         assert!(result.stdout.is_empty());
         assert_eq!(
             result.stderr,
-            b"obsidian-server: usage: obsidian-server audit-export [--org <org id hex>]\n"
+            b"obsidian-server: usage: obsidian-server audit-export [--org <org id hex>] [--after <seq>] [--limit <count>]\n"
         );
     }
 }

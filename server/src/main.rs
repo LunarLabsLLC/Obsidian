@@ -16,7 +16,7 @@ use obsidian_server::admin::factor::Enrolment;
 use obsidian_server::admin::operator::{self, OperatorError};
 use obsidian_server::audit::{
     AuditCheckpoint, MAX_CHECKPOINT_LEN, create_checkpoint, export_json_lines,
-    export_org_json_lines,
+    export_org_json_lines, page_json_lines,
 };
 use obsidian_server::auth::sealed::Sealer;
 use obsidian_server::auth::setup_key;
@@ -179,23 +179,57 @@ fn print_enrolment(enrolment: &Enrolment) -> std::io::Result<()> {
 }
 
 async fn audit_export(args: impl Iterator<Item = OsString>) -> Result<(), &'static str> {
-    const USAGE: &str = "usage: obsidian-server audit-export [--org <org id hex>]";
+    const USAGE: &str = "usage: obsidian-server audit-export [--org <org id hex>] [--after <seq>] [--limit <count>]";
     let args: Vec<String> = args
         .map(OsString::into_string)
         .collect::<Result<_, _>>()
         .map_err(|_| USAGE)?;
-    let args: Vec<&str> = args.iter().map(String::as_str).collect();
-    let org = match args.as_slice() {
-        [] => None,
-        ["--org", id] => Some(OrgId(
-            HEXLOWER
-                .decode(id.as_bytes())
-                .ok()
-                .and_then(|bytes| bytes.try_into().ok())
-                .ok_or(USAGE)?,
-        )),
-        _ => return Err(USAGE),
-    };
+    let mut org: Option<OrgId> = None;
+    let mut after: Option<i64> = None;
+    let mut limit: Option<usize> = None;
+    let mut iter = args.iter().map(String::as_str);
+    while let Some(arg) = iter.next() {
+        match arg {
+            "--org" => {
+                if org.is_some() {
+                    return Err(USAGE);
+                }
+                let id = iter.next().ok_or(USAGE)?;
+                org = Some(OrgId(
+                    HEXLOWER
+                        .decode(id.as_bytes())
+                        .ok()
+                        .and_then(|bytes| bytes.try_into().ok())
+                        .ok_or(USAGE)?,
+                ));
+            }
+            "--after" => {
+                if after.is_some() {
+                    return Err(USAGE);
+                }
+                let raw = iter.next().ok_or(USAGE)?;
+                let parsed = raw
+                    .parse::<i64>()
+                    .ok()
+                    .filter(|seq| *seq >= 0)
+                    .ok_or(USAGE)?;
+                after = Some(parsed);
+            }
+            "--limit" => {
+                if limit.is_some() {
+                    return Err(USAGE);
+                }
+                let raw = iter.next().ok_or(USAGE)?;
+                let parsed = raw
+                    .parse::<usize>()
+                    .ok()
+                    .filter(|count| *count >= 1)
+                    .ok_or(USAGE)?;
+                limit = Some(parsed);
+            }
+            _ => return Err(USAGE),
+        }
+    }
     let url = database_url("audit export requires OBSIDIAN_DATABASE_URL")?;
     let db = connect_for_read(&url)
         .await
@@ -205,6 +239,12 @@ async fn audit_export(args: impl Iterator<Item = OsString>) -> Result<(), &'stat
         None => export_json_lines(&db).await,
     }
     .map_err(|_| "audit export could not verify and encode the ledger")?;
+    let output = if after.is_some() || limit.is_some() {
+        page_json_lines(&output, after.unwrap_or(0), limit.unwrap_or(usize::MAX))
+            .map_err(|_| "audit export could not verify and encode the ledger")?
+    } else {
+        output
+    };
     let mut stdout = std::io::stdout().lock();
     stdout
         .write_all(&output)
