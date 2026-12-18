@@ -9,6 +9,9 @@ import gg.scala.obsidian.ffi.PasswordStrength
 import gg.scala.obsidian.ffi.ProtectionLevel
 import gg.scala.obsidian.ffi.SecurityCheck
 import gg.scala.obsidian.ffi.SecurityReportWithBreachView
+import gg.scala.obsidian.ffi.SyncNowOutcome
+import gg.scala.obsidian.ffi.SyncServerInfo
+import gg.scala.obsidian.ffi.SyncStatus
 
 /**
  * @author Luna
@@ -76,6 +79,14 @@ interface Vault {
     fun reveal(vaultId: String, itemId: String, field: String): ByteArray
 
     fun saveLogin(input: LoginInput): String
+
+    fun syncStatus(): SyncStatus
+
+    fun syncNow(): SyncNowOutcome
+
+    fun turnOnSync(serverUrl: String, invite: ByteArray? = null): SyncNowOutcome
+
+    fun serverInfo(serverUrl: String): SyncServerInfo
 
     fun close()
 }

@@ -15,6 +15,10 @@ import gg.scala.obsidian.ffi.ProtectionLevel
 import gg.scala.obsidian.ffi.SecurityCheck
 import gg.scala.obsidian.ffi.SecurityReportView
 import gg.scala.obsidian.ffi.SecurityReportWithBreachView
+import gg.scala.obsidian.ffi.SyncNowOutcome
+import gg.scala.obsidian.ffi.SyncServerInfo
+import gg.scala.obsidian.ffi.SyncSignupMode
+import gg.scala.obsidian.ffi.SyncStatus
 
 class FakeVault(
     private var created: Boolean = false,
@@ -33,6 +37,10 @@ class FakeVault(
     var failPasswordWith: Exception? = null
     var recoverable = true
     var masterPassword: String? = null
+    var syncServerUrl: String? = null
+    var syncRegistered = false
+    var syncOutcome: SyncNowOutcome = SyncNowOutcome.Synced
+    var serverInfoResponse: SyncServerInfo = SyncServerInfo(SyncSignupMode.OPEN, null)
     val enrolledWith = mutableListOf<String>()
     var createdWith: String? = null
     var closed = false
@@ -208,6 +216,23 @@ class FakeVault(
         stored[id] = input.copy(itemId = id, password = carried) to 1_765_000_000L
         return id
     }
+
+    override fun syncStatus(): SyncStatus = SyncStatus(
+        accountId = "00000000000000000000000000000000",
+        serverUrl = syncServerUrl,
+        registered = syncRegistered,
+        vaults = emptyList(),
+    )
+
+    override fun syncNow(): SyncNowOutcome = syncOutcome
+
+    override fun turnOnSync(serverUrl: String, invite: ByteArray?): SyncNowOutcome {
+        syncServerUrl = serverUrl
+        syncRegistered = true
+        return syncOutcome
+    }
+
+    override fun serverInfo(serverUrl: String): SyncServerInfo = serverInfoResponse
 
     override fun close() {
         closed = true
