@@ -645,6 +645,7 @@ fn erases_everything(h: &Harness) {
         "audit_log.account_id",
         "audit_log.device_id",
         "account_deletions.account_id",
+        "account_deletions.sync_account_id",
         "vault_membership.issuer_account",
         "vault_membership.entry_cbor",
         "vault_grants.sender_account",
@@ -709,7 +710,13 @@ fn erases_everything(h: &Harness) {
     sync(&mut session, &mut b.device).unwrap();
 
     let gone = send(&mut session, &a.device, HttpMethod::Get, Vec::new());
-    assert_eq!(gone.status, 401);
+    assert_eq!(gone.status, 410);
+    assert_eq!(
+        obsidian_sync::SyncErrorBody::from_cbor(&gone.body)
+            .unwrap()
+            .error,
+        obsidian_sync::SyncErrorCode::AccountGone
+    );
     assert!(sync(&mut session, &mut a.device).is_err());
     assert!(
         h.rt.block_on(obsidian_server::audit::verify_chain(db))
@@ -1184,7 +1191,7 @@ fn files_of_a_deleted_account_are_removed_by_a_later_sweep() {
     assert_eq!(cancelled, Cancelled::AlreadyDeleted);
     assert_eq!(
         send(&mut session, &a.device, HttpMethod::Delete, Vec::new()).status,
-        401
+        410
     );
 
     assert_eq!(h.rt.block_on(remove_pending_files(state)), 1);
@@ -1269,4 +1276,29 @@ fn the_owner_is_mailed_when_a_deletion_is_scheduled() {
         assert_eq!(request_deletion(h, &mut session, &a).status, 200);
         smtp.assert_empty();
     });
+}
+
+#[test]
+fn a_deleted_account_device_receives_account_gone_on_sync() {
+    let check = |h: &Harness| {
+        let mut session = h.session();
+        let a = Person::new(h, &mut session);
+        let due = status(&request_deletion(h, &mut session, &a))
+            .due_at
+            .unwrap();
+        assert_eq!(
+            h.rt.block_on(erase_account(&h.server.state, a.id(), due))
+                .unwrap(),
+            Erased::Deleted
+        );
+
+        let response = send(&mut session, &a.device, HttpMethod::Get, Vec::new());
+        assert_eq!(response.status, 410);
+        let body = obsidian_sync::SyncErrorBody::from_cbor(&response.body).unwrap();
+        assert_eq!(body.error, obsidian_sync::SyncErrorCode::AccountGone);
+    };
+    check(&Harness::sqlite());
+    if let Some(h) = Harness::postgres() {
+        check(&h);
+    }
 }
