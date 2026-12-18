@@ -329,3 +329,52 @@ fn a_local_restore_that_signs_up_keeps_its_vault_ids_after_another_device_rotate
     assert_eq!(counts(&report), (0, 0, 3));
     assert_eq!(contents(&b), restored(&personal_name(&a)));
 }
+
+#[test]
+fn the_server_refuses_sign_up_without_restored_vault_keyring_capability() {
+    let h = Harness::sqlite();
+    let mut session = h.session();
+    let owner = h.owner();
+    let dir = Dir(temp_dir());
+    let mut store = VaultStore::create(
+        &dir.0.join("vault.sqlite"),
+        Protection::Account(credential(), Argon2Profile::Constrained),
+    )
+    .unwrap();
+    let mut client =
+        Client::turn_on_sync(&mut store, PUBLIC_URL, h.receipt_key().verifying_key()).unwrap();
+    let request = client.register(None, stamp()).unwrap();
+    let mut legacy = obsidian_sync::AccountCreateRequest::from_cbor(request.body()).unwrap();
+    assert!(legacy.restored_vault_keyring);
+    legacy.restored_vault_keyring = false;
+    let legacy_body = legacy.to_cbor().unwrap();
+    let mut legacy_wire = HttpRequest::from_client(&request);
+    legacy_wire.body = legacy_body;
+    legacy_wire.headers.push((
+        obsidian_sync::session::PROOF_HEADER,
+        common::proof(
+            &owner.key,
+            owner.account.id,
+            owner.device,
+            legacy_wire.method,
+            legacy_wire.url.strip_prefix(PUBLIC_URL).unwrap(),
+            &legacy_wire.body,
+            common::now_secs(),
+        ),
+    ));
+    let refused = session.transport.send(legacy_wire).unwrap();
+    assert_eq!(refused.status, 403);
+    session
+        .register(&mut client, &mut store, |http| {
+            Ok(common::proof(
+                &owner.key,
+                owner.account.id,
+                owner.device,
+                http.method,
+                http.url.strip_prefix(PUBLIC_URL).unwrap(),
+                &http.body,
+                common::now_secs(),
+            ))
+        })
+        .unwrap();
+}

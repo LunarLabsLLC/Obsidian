@@ -478,15 +478,26 @@ fn api_messages_round_trip_and_enforce_caps() {
     let create = AccountCreateRequest {
         entries: vec![vec![0xa1, 0x61, 0x61, 0x01]],
         invite: Some(vec![0xab; MAX_INVITE_LEN]),
+        restored_vault_keyring: false,
     };
     assert_eq!(
         AccountCreateRequest::from_cbor(&create.to_cbor().unwrap()).unwrap(),
         create
     );
+    let create_modern = AccountCreateRequest {
+        entries: vec![vec![0xa1, 0x61, 0x61, 0x01]],
+        invite: None,
+        restored_vault_keyring: true,
+    };
+    assert_eq!(
+        AccountCreateRequest::from_cbor(&create_modern.to_cbor().unwrap()).unwrap(),
+        create_modern
+    );
     assert_eq!(
         AccountCreateRequest {
             entries: vec![vec![1]],
             invite: Some(vec![]),
+            restored_vault_keyring: false,
         }
         .to_cbor()
         .err(),
@@ -496,6 +507,7 @@ fn api_messages_round_trip_and_enforce_caps() {
         AccountCreateRequest {
             entries: vec![vec![1]],
             invite: Some(vec![0xab; MAX_INVITE_LEN + 1]),
+            restored_vault_keyring: false,
         }
         .to_cbor()
         .err(),

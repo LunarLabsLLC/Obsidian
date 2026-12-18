@@ -266,6 +266,7 @@ impl Client {
         let body = AccountCreateRequest {
             entries: self.state.registry_entries().to_vec(),
             invite,
+            restored_vault_keyring: true,
         }
         .to_cbor()?;
         self.request(None, Operation::Register, "/accounts", stamp, body)
