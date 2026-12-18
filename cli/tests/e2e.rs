@@ -1485,6 +1485,47 @@ fn org_audit_export_and_report_support_after_and_limit() {
     );
 }
 
+#[test]
+fn linked_server_maintenance_and_info_read_from_store() {
+    let server = Server::start(None);
+    let home = Home::new();
+    home.init();
+    home.with_password(&["server", "signup", &server.url], "");
+
+    let info = home.json(
+        &["--password-stdin", "server", "info"],
+        &format!("{PASSWORD}\n"),
+    );
+    assert_eq!(info["server"], server.url);
+    assert_eq!(info["signup_mode"], "open");
+    assert_eq!(info["pairing_commit_reveal"], true);
+
+    let open = home.json(
+        &["--password-stdin", "server", "maintenance"],
+        &format!("{PASSWORD}\n"),
+    );
+    assert_eq!(open["server"], server.url);
+    assert_eq!(open["maintenance"], false);
+    assert!(open["banner"].is_null());
+
+    server.maintenance(&["on", "--message", "Planned upgrade"]);
+    let active = home.json(
+        &["--password-stdin", "server", "maintenance"],
+        &format!("{PASSWORD}\n"),
+    );
+    assert_eq!(active["server"], server.url);
+    assert_eq!(active["maintenance"], true);
+    assert_eq!(active["banner"], "Planned upgrade");
+
+    server.maintenance(&["off"]);
+    let cleared = home.json(
+        &["--password-stdin", "server", "maintenance"],
+        &format!("{PASSWORD}\n"),
+    );
+    assert_eq!(cleared["maintenance"], false);
+    assert!(cleared["banner"].is_null());
+}
+
 #[cfg(target_os = "linux")]
 fn a_failed_later_page_keeps_the_earlier_pages(
     mut server: Server,
