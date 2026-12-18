@@ -199,10 +199,27 @@ async fn console_entry(server: &TestServer) {
         StatusCode::UNAUTHORIZED
     );
 
-    let usage = "usage: obsidian-server admin grant|recover|revoke <account id hex>";
+    let usage =
+        "usage: obsidian-server admin grant|recover|revoke <account id hex> | list [--json]";
     refused(&run_admin(server, &[]), usage);
     refused(&run_admin(server, &["grant"]), usage);
+    refused(&run_admin(server, &["list", "--extra"]), usage);
     refused(&run_admin(server, &["promote", &id]), usage);
+
+    let empty_list = std::process::Command::new(env!("CARGO_BIN_EXE_obsidian-server"))
+        .env_clear()
+        .env("OBSIDIAN_DATABASE_URL", &server.config.database_url)
+        .args(["admin", "list"])
+        .output()
+        .unwrap();
+    assert!(empty_list.status.success());
+    assert!(empty_list.stdout.is_empty());
+    let empty_json = run_admin(server, &["list", "--json"]);
+    assert!(empty_json.status.success());
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&empty_json.stdout).unwrap(),
+        serde_json::json!([])
+    );
     refused(&run_admin(server, &["grant", "not-hex"]), usage);
     refused(
         &run_admin(server, &["grant", &hex(&[9; 16])]),
@@ -218,6 +235,23 @@ async fn console_entry(server: &TestServer) {
     );
 
     let first = issued(&run_admin(server, &["grant", &id]));
+    let listed = std::process::Command::new(env!("CARGO_BIN_EXE_obsidian-server"))
+        .env_clear()
+        .env("OBSIDIAN_DATABASE_URL", &server.config.database_url)
+        .args(["admin", "list"])
+        .output()
+        .unwrap();
+    assert!(listed.status.success());
+    let listed_text = String::from_utf8(listed.stdout).unwrap();
+    assert!(listed_text.starts_with(&format!("{id} granted_at=")));
+    assert!(!listed_text.contains("otpauth://"));
+    let listed_json = run_admin(server, &["list", "--json"]);
+    assert!(listed_json.status.success());
+    let parsed: serde_json::Value = serde_json::from_slice(&listed_json.stdout).unwrap();
+    let rows = parsed.as_array().unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["account_id"], id);
+    assert!(rows[0]["granted_at"].as_i64().unwrap() > 0);
     refused(
         &run_admin(server, &["grant", &id]),
         "admin: the account is already an instance admin",
