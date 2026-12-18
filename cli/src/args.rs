@@ -475,6 +475,12 @@ pub enum OrgCommand {
             help = "Start after this audit sequence number"
         )]
         after: i64,
+        #[arg(
+            long,
+            value_name = "COUNT",
+            help = "Stop after writing at most this many audit entries"
+        )]
+        limit: Option<usize>,
     },
     #[command(
         about = "Download one organization's verified audit report as JSON Lines",
@@ -490,6 +496,12 @@ pub enum OrgCommand {
             help = "Start after this audit sequence number"
         )]
         after: i64,
+        #[arg(
+            long,
+            value_name = "COUNT",
+            help = "Stop after writing at most this many audit entries"
+        )]
+        limit: Option<usize>,
     },
 }
 

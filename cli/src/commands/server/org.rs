@@ -57,26 +57,63 @@ fn checked_after(after: i64) -> Result<i64, CliError> {
     Ok(after)
 }
 
+fn checked_limit(limit: Option<usize>) -> Result<Option<usize>, CliError> {
+    if limit == Some(0) {
+        return Err(CliError::Invalid(
+            "--limit must be a positive count".to_owned(),
+        ));
+    }
+    Ok(limit)
+}
+
+fn write_bounded_lines(
+    body: &[u8],
+    max_lines: usize,
+    out: &mut dyn Write,
+) -> std::io::Result<usize> {
+    let mut written = 0;
+    for chunk in body.split_inclusive(|&byte| byte == b'\n') {
+        if written >= max_lines {
+            break;
+        }
+        out.write_all(chunk)?;
+        written += 1;
+    }
+    Ok(written)
+}
+
 pub fn audit_export(
     store: &VaultStore,
     org: &str,
     after: i64,
+    limit: Option<usize>,
     out: &mut dyn Write,
 ) -> Result<(), CliError> {
     let org = parse_org(org)?;
     let mut after = checked_after(after)?;
+    let mut remaining = checked_limit(limit)?;
     let (client, http) = linked(store)?;
     loop {
+        if remaining == Some(0) {
+            return Ok(());
+        }
         let request = audit_request(&client, store, org, after, stamp()?)?;
         let body = expect_ok(http.exchange(HttpRequest::from_client(&request))?)?;
         let page = OrgAuditPage::from_cbor(&body, after)?;
         let Some(last) = page.entries.last() else {
             return Ok(());
         };
-        for entry in &page.entries {
+        let take = remaining.map_or(page.entries.len(), |left| left.min(page.entries.len()));
+        for entry in &page.entries[..take] {
             serde_json::to_writer(&mut *out, &AuditLine::from(entry))
                 .map_err(std::io::Error::other)?;
             out.write_all(b"\n")?;
+        }
+        if let Some(left) = remaining.as_mut() {
+            *left -= take;
+            if *left == 0 {
+                return Ok(());
+            }
         }
         after = last.seq;
     }
@@ -86,19 +123,33 @@ pub fn audit_report(
     store: &VaultStore,
     org: &str,
     after: i64,
+    limit: Option<usize>,
     out: &mut dyn Write,
 ) -> Result<(), CliError> {
     let org = parse_org(org)?;
     let mut after = checked_after(after)?;
+    let mut remaining = checked_limit(limit)?;
     let (client, http) = linked(store)?;
     loop {
+        if remaining == Some(0) {
+            return Ok(());
+        }
         let request = audit_report_request(&client, store, org, after, stamp()?)?;
         let body = expect_ok(http.exchange(HttpRequest::from_client(&request))?)?;
         let page = OrgAuditReportPage::from_json_lines(&body, org, after)?;
         if page.entries == 0 {
             return Ok(());
         }
-        out.write_all(&body)?;
+        match remaining.as_mut() {
+            Some(left) => {
+                let written = write_bounded_lines(&body, *left, out)?;
+                *left -= written;
+                if *left == 0 {
+                    return Ok(());
+                }
+            }
+            None => out.write_all(&body)?,
+        }
         after = page.last_seq;
     }
 }
@@ -112,6 +163,27 @@ mod tests {
         assert_eq!(checked_after(0).unwrap(), 0);
         assert_eq!(checked_after(42).unwrap(), 42);
         assert!(checked_after(-1).is_err());
+    }
+
+    #[test]
+    fn checked_limit_rejects_zero() {
+        assert_eq!(checked_limit(None).unwrap(), None);
+        assert_eq!(checked_limit(Some(10)).unwrap(), Some(10));
+        assert!(checked_limit(Some(0)).is_err());
+    }
+
+    #[test]
+    fn write_bounded_lines_slices_jsonl_cleanly() {
+        let body = b"{\"seq\":1}\n{\"seq\":2}\n{\"seq\":3}\n";
+        let mut out = Vec::new();
+        let written = write_bounded_lines(body, 2, &mut out).unwrap();
+        assert_eq!(written, 2);
+        assert_eq!(out, b"{\"seq\":1}\n{\"seq\":2}\n");
+
+        let mut all = Vec::new();
+        let written_all = write_bounded_lines(body, 10, &mut all).unwrap();
+        assert_eq!(written_all, 3);
+        assert_eq!(all, body);
     }
 
     #[test]
