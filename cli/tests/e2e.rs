@@ -3174,7 +3174,14 @@ fn a_backup_with_several_vaults_opens_in_a_new_account_without_a_server() {
             .collect();
         assert_eq!(titles, [format!("canary-{vault}")], "{vault}");
     }
-    assert_eq!(trashed(&new), [TRASHED_TITLE]);
+    let trash = new.json(
+        &["--password-stdin", "item", "list", "--trash"],
+        &format!("{PASSWORD}\n"),
+    );
+    let rows = trash.as_array().unwrap();
+    assert_eq!(rows.len(), 1, "{trash}");
+    assert_eq!(rows[0]["title"], TRASHED_TITLE);
+    assert_eq!(rows[0]["vault"], "Travel");
 }
 
 #[test]
