@@ -3,7 +3,9 @@ pub mod org;
 use obsidian_account::SecretKey;
 use obsidian_sync::auth::{account_email_request, normalize_email};
 use obsidian_sync::session::{HttpRequest, Session, SyncOutcome, stamp};
-use obsidian_sync::{Client, RegistryResponse, RequestProof, ServerInfo, SignIn, SignInSetup};
+use obsidian_sync::{
+    Client, MaintenanceStatus, RegistryResponse, RequestProof, ServerInfo, SignIn, SignInSetup,
+};
 use obsidian_vault::{AccountCredential, Protection, Unlock, VaultStore};
 use serde_json::json;
 
@@ -281,6 +283,46 @@ pub fn status(store: &VaultStore) -> Result<Reply, CliError> {
             "account": hex(state.account().0),
             "device": hex(state.device().0),
             "vaults": vaults.iter().map(|(name, synced)| json!({"name": name, "last_synced": synced})).collect::<Vec<_>>(),
+        }),
+    ))
+}
+
+pub fn maintenance_url(url: &str) -> Result<Reply, CliError> {
+    let http = Http::new(url)?;
+    maintenance_on(&http)
+}
+
+pub fn maintenance_linked(store: &VaultStore) -> Result<Reply, CliError> {
+    let (_, http) = linked(store)?;
+    maintenance_on(&http)
+}
+
+fn maintenance_on(http: &Http) -> Result<Reply, CliError> {
+    let body = expect_ok(http.get("/v1/instance/maintenance")?)?;
+    let status =
+        MaintenanceStatus::from_cbor(&body).map_err(|error| CliError::Server(error.to_string()))?;
+    let banner = (status.enabled && !status.banner.trim().is_empty()).then_some(status.banner);
+    let mut text = format!(
+        "Server   {}\nStatus   {}\n",
+        http.server,
+        if status.enabled {
+            "maintenance"
+        } else {
+            "normal"
+        }
+    );
+    if let Some(raw) = banner.as_deref() {
+        text.push_str(&format!(
+            "Banner   {}\n",
+            super::share::printable(raw).as_str()
+        ));
+    }
+    Ok(Reply::new(
+        text,
+        json!({
+            "server": http.server,
+            "maintenance": status.enabled,
+            "banner": banner,
         }),
     ))
 }

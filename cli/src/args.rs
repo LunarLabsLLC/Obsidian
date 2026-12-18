@@ -490,6 +490,11 @@ pub enum ServerCommand {
     },
     #[command(about = "Show the linked server and when each vault last synced")]
     Status,
+    #[command(about = "Show whether the linked server or given URL is in maintenance")]
+    Maintenance {
+        #[arg(help = "Server URL to check instead of the linked server")]
+        url: Option<String>,
+    },
     #[command(about = "Recover a forgotten password with the Recovery Key after a 7-day hold")]
     Recover {
         url: String,
