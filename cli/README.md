@@ -103,6 +103,7 @@ obsidian://<vault>/<item>/<field>
 | Command | Purpose |
 | --- | --- |
 | `obsidian ssh generate --title <TITLE> [--type ed25519\|rsa\|rsa3072\|rsa4096] [--vault <V>]` | Generate an SSH keypair and store it in a vault |
+| `obsidian ssh import <FILE> [--title <TITLE>] [--vault <V>]` | Import an existing OpenSSH private key into a vault (prompts for its passphrase when encrypted; never prints private key material) |
 | `obsidian ssh list [--vault <V>]` | List active SSH keys with type and SHA-256 fingerprint |
 | `obsidian ssh show <ITEM> [--public] [--fingerprint]` | Show metadata, OpenSSH public key, or SHA-256 fingerprint (never prints private key material) |
 | `obsidian ssh git-config <ITEM> [--email <ADDR>]` | Print Git SSH commit-signing configuration and an `allowed_signers` entry |

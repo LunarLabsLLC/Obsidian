@@ -6,7 +6,7 @@ use std::process::{Child, Command, Output, Stdio};
 use obsidian_ssh::agent::{
     AgentRequest, AgentResponse, SignRequest, frame_payload, read_frame_payload,
 };
-use obsidian_ssh::{KeyType, SignFlags, SshKey, public_identity};
+use obsidian_ssh::{KeyType, MAX_OPENSSH_LEN, NewKey, SignFlags, SshKey, public_identity};
 use serde_json::Value;
 
 const PASSWORD: &str = "demo password for ssh cli tests";
@@ -774,4 +774,113 @@ fn ssh_agent_serves_identities_signs_and_cleans_up_socket() {
     assert!(filtered_out.status.success());
     assert!(!filtered_socket.exists());
     assert_no_private_key_leak(&filtered_out, &canaries);
+}
+
+#[test]
+fn ssh_import_unencrypted_and_encrypted_keys() {
+    let home = Home::new();
+    home.init();
+    home.ok_with_password(&["vault", "create", "Ops"]);
+
+    let plain = SshKey::generate(NewKey::Ed25519, "ops@example.com").unwrap();
+    let plain_pem = plain.private_openssh_unencrypted().unwrap();
+    let plain_path = home.root.join("ops_ed25519");
+    std::fs::write(&plain_path, plain_pem.as_str()).unwrap();
+
+    let (plain_output, plain_json) = home.json_with_password(&[
+        "ssh",
+        "import",
+        plain_path.to_str().unwrap(),
+        "--vault",
+        "Ops",
+    ]);
+    assert_eq!(plain_json["title"], "ops@example.com");
+    assert_eq!(plain_json["vault"], "Ops");
+    assert_eq!(plain_json["type"], "ssh-ed25519");
+    assert_eq!(plain_json["bits"], 256);
+    assert_eq!(plain_json["fingerprint"], plain.fingerprint());
+    assert_eq!(plain_json["public_key"], plain.public_openssh().unwrap());
+    assert_no_private_key_leak(&plain_output, &[plain_pem.as_str().to_owned()]);
+
+    let no_comment = SshKey::generate(NewKey::Ed25519, "").unwrap();
+    let no_comment_pem = no_comment.private_openssh_unencrypted().unwrap();
+    let no_comment_path = home.root.join("deploy_key.pem");
+    std::fs::write(&no_comment_path, no_comment_pem.as_str()).unwrap();
+
+    let (stem_output, stem_json) =
+        home.json_with_password(&["ssh", "import", no_comment_path.to_str().unwrap()]);
+    assert_eq!(stem_json["title"], "deploy_key");
+    assert_eq!(stem_json["fingerprint"], no_comment.fingerprint());
+    assert_no_private_key_leak(&stem_output, &[no_comment_pem.as_str().to_owned()]);
+
+    let encrypted = SshKey::generate(NewKey::Ed25519, "enc@example.com").unwrap();
+    let key_passphrase = "correct horse battery staple";
+    let encrypted_pem = encrypted.private_openssh(key_passphrase).unwrap();
+    let encrypted_path = home.root.join("enc_ed25519");
+    std::fs::write(&encrypted_path, encrypted_pem.as_str()).unwrap();
+
+    let wrong = home.run(
+        &[
+            "--password-stdin",
+            "ssh",
+            "import",
+            encrypted_path.to_str().unwrap(),
+            "--title",
+            "Encrypted Key",
+        ],
+        &format!("{PASSWORD}\nwrong passphrase\n"),
+    );
+    assert!(!wrong.status.success());
+    assert!(
+        String::from_utf8_lossy(&wrong.stderr).contains("passphrase is wrong"),
+        "unexpected stderr: {}",
+        String::from_utf8_lossy(&wrong.stderr)
+    );
+
+    let enc_out = home.run(
+        &[
+            "--json",
+            "--password-stdin",
+            "ssh",
+            "import",
+            encrypted_path.to_str().unwrap(),
+            "--title",
+            "Encrypted Key",
+        ],
+        &format!("{PASSWORD}\n{key_passphrase}\n"),
+    );
+    assert!(
+        enc_out.status.success(),
+        "encrypted import failed: {}",
+        String::from_utf8_lossy(&enc_out.stderr)
+    );
+    let enc_json: Value = serde_json::from_slice(&enc_out.stdout).unwrap();
+    assert_eq!(enc_json["title"], "Encrypted Key");
+    assert_eq!(enc_json["fingerprint"], encrypted.fingerprint());
+    assert_eq!(enc_json["public_key"], encrypted.public_openssh().unwrap());
+    assert_no_private_key_leak(
+        &enc_out,
+        &[
+            encrypted_pem.as_str().to_owned(),
+            encrypted
+                .private_openssh_unencrypted()
+                .unwrap()
+                .as_str()
+                .to_owned(),
+        ],
+    );
+
+    let (_, list_json) = home.json_with_password(&["ssh", "list"]);
+    let items = list_json.as_array().unwrap();
+    assert_eq!(items.len(), 3);
+
+    let oversized_path = home.root.join("oversized_key");
+    std::fs::write(&oversized_path, vec![b'A'; MAX_OPENSSH_LEN + 1]).unwrap();
+    let oversized = home.run_with_password(&["ssh", "import", oversized_path.to_str().unwrap()]);
+    assert!(!oversized.status.success());
+    assert!(
+        String::from_utf8_lossy(&oversized.stderr).contains("maximum supported OpenSSH key size"),
+        "unexpected stderr: {}",
+        String::from_utf8_lossy(&oversized.stderr)
+    );
 }
