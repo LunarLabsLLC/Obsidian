@@ -101,15 +101,19 @@ pub async fn due<'e>(
     rows.iter().map(|id| Ok(AccountId(array(id)?))).collect()
 }
 
-pub async fn sync_account<'e>(
+async fn lock_sync_account<'e>(
     db: impl Executor<'e, Database = Any>,
+    dialect: Dialect,
     owner: AccountId,
 ) -> Result<Option<SyncAccountId>, sqlx::Error> {
-    let id: Option<Vec<u8>> =
-        sqlx::query_scalar("SELECT id FROM sync_accounts WHERE owner_id = $1")
-            .bind(owner.0.to_vec())
-            .fetch_optional(db)
-            .await?;
+    let query = match dialect {
+        Dialect::Sqlite => "SELECT id FROM sync_accounts WHERE owner_id = $1",
+        Dialect::Postgres => "SELECT id FROM sync_accounts WHERE owner_id = $1 FOR UPDATE",
+    };
+    let id: Option<Vec<u8>> = sqlx::query_scalar(query)
+        .bind(owner.0.to_vec())
+        .fetch_optional(db)
+        .await?;
     id.map(|id| array(&id)).transpose()
 }
 
@@ -240,7 +244,7 @@ pub async fn erase(
         return Ok(Erased::NotDue);
     };
     let was_blocked = row.try_get::<Option<i64>, _>(0)?.is_some();
-    let sync = sync_account(&mut *db, owner).await?;
+    let sync = lock_sync_account(&mut *db, dialect, owner).await?;
     if let Some(sync) = sync
         && !blocking_orgs(&mut *db, owner, sync).await?.is_empty()
     {

@@ -508,3 +508,21 @@ fn the_audit_log_holds_no_entries_and_maintenance_holds_writes() {
         }
     });
 }
+
+#[test]
+fn a_log_cannot_be_started_for_a_vault_another_account_holds() {
+    both(|h| {
+        let mut session = h.session();
+        let alice = Member::new(h, &mut session);
+        let mallory = Member::new(h, &mut session);
+        let vault = alice.dev.vault;
+
+        let (_, squat) = MembershipLog::genesis(vault, 1, mallory.signer()).unwrap();
+        let refused = append(&mut session, &mallory, vault, &[&squat]);
+        assert_eq!(refusal(&refused), (404, "not-found".to_owned()));
+        assert_eq!(stored(h), 0);
+
+        let (_, genesis) = MembershipLog::genesis(vault, 1, alice.signer()).unwrap();
+        assert_eq!(append(&mut session, &alice, vault, &[&genesis]).status, 201);
+    });
+}

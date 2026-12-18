@@ -51,6 +51,9 @@ pub async fn append(
     {
         return Err(SyncFailure::not_found());
     }
+    if log.is_none() && db::held_by_another(&mut *ledger.tx, vault, principal.account).await? {
+        return Err(SyncFailure::not_found());
+    }
     let mut fresh = Vec::new();
     for entry in batch.entries {
         match usize::try_from(entry.seq())

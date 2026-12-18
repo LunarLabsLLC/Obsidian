@@ -2,7 +2,9 @@ use std::collections::BTreeMap;
 
 use obsidian_account::{AccountDeletion, AccountId};
 use obsidian_crypto::random_bytes;
+use obsidian_keys::OrgId;
 use obsidian_server::account::deletion::{erase_account, remove_pending_files};
+use obsidian_server::audit::Event;
 use obsidian_server::store::Dialect;
 use obsidian_server::store::blobs::BlobStore;
 use obsidian_server::store::deletion::{self as store, Cancelled, DELETION_GRACE_SECS, Erased};
@@ -352,6 +354,18 @@ async fn seed_everything(h: &Harness, a: &Person, c: &Bystander) -> Seeded {
         ],
     )
     .await;
+    let mut ledger = h.server.state.ledger().await.unwrap();
+    ledger
+        .append_for_org(
+            Event::OrgGroupMemberAdded,
+            OrgId(s.org),
+            Some(a.id()),
+            None,
+            Some(a.id()),
+        )
+        .await
+        .unwrap();
+    ledger.commit().await.unwrap();
     exec(
         db,
         "INSERT INTO recovery_claims (id, account_id, recovery_id, started_at, ready_at, state) \
@@ -635,6 +649,8 @@ fn erases_everything(h: &Harness) {
         "vault_membership.entry_cbor",
         "vault_grants.sender_account",
         "vault_grants.grant_cbor",
+        "org_audit_entries.org_id",
+        "org_audit_entries.subject_account_id",
     ];
     for key in left.keys() {
         assert!(
@@ -647,6 +663,8 @@ fn erases_everything(h: &Harness) {
     assert_eq!(left.get("vault_membership.entry_cbor"), Some(&2));
     assert_eq!(left.get("vault_grants.sender_account"), Some(&1));
     assert_eq!(left.get("vault_grants.grant_cbor"), Some(&1));
+    assert_eq!(left.get("org_audit_entries.org_id"), Some(&1));
+    assert_eq!(left.get("org_audit_entries.subject_account_id"), Some(&1));
     for (sql, count) in [
         (
             "SELECT COUNT(*) FROM vault_membership WHERE vault_id = $1",
@@ -709,6 +727,68 @@ fn a_deleted_account_leaves_nothing_but_audit_rows_on_postgres() {
     if let Some(h) = Harness::postgres() {
         erases_everything(&h);
     }
+}
+
+#[test]
+fn an_upload_racing_the_erase_still_leaves_a_cleanup_entry_on_postgres() {
+    let Some(h) = Harness::postgres() else {
+        return;
+    };
+    let mut session = h.session();
+    let a = Person::new(&h, &mut session);
+    let due = status(&request_deletion(&h, &mut session, &a))
+        .due_at
+        .unwrap();
+    let attachment = id();
+    let state = h.server.state.clone();
+    let erased = h.rt.block_on(async {
+        let db = &state.db;
+        let mut upload = db.begin().await.unwrap();
+        let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+            .fetch_one(&mut *upload)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE sync_accounts SET used_bytes = used_bytes + 10 WHERE id = $1")
+            .bind(a.sync_account().to_vec())
+            .execute(&mut *upload)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO attachments (id, owner_id, created_at, size) VALUES ($1, $2, 0, 10)",
+        )
+        .bind(attachment.to_vec())
+        .bind(a.sync_account().to_vec())
+        .execute(&mut *upload)
+        .await
+        .unwrap();
+        let erasing = tokio::spawn({
+            let state = state.clone();
+            let owner = a.id();
+            async move { erase_account(&state, owner, due).await }
+        });
+        loop {
+            let waiting: i64 = sqlx::query_scalar(
+                "SELECT COUNT(*) FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid))",
+            )
+            .bind(pid)
+            .fetch_one(db)
+            .await
+            .unwrap();
+            if waiting > 0 {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        upload.commit().await.unwrap();
+        erasing.await.unwrap()
+    });
+    assert_eq!(erased.unwrap(), Erased::Deleted);
+    let pending = h.rt.block_on(store::pending_files(&state.db)).unwrap();
+    assert!(
+        pending
+            .iter()
+            .any(|file| file.owner == a.sync_account() && file.id.0 == attachment)
+    );
 }
 
 #[test]
