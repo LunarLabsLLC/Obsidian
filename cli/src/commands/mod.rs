@@ -152,7 +152,7 @@ pub fn execute(
         Command::Security(SecurityCommand::Show { item, check }) => {
             security::show(store, item, *check)
         }
-        Command::Ssh(command) => ssh::execute(command, store),
+        Command::Ssh(command) => ssh::execute(command, store, secrets),
         _ => Err(CliError::Invalid(
             "this command does not use the store".to_owned(),
         )),

@@ -384,6 +384,11 @@ fn item_secrets(command: &Command, skip_account_line: bool) -> Result<Secrets, C
     {
         asks.push(Ask::Secret("Password of the file to import: "));
     }
+    if let Command::Ssh(SshCommand::Import { file, .. }) = command
+        && commands::ssh::needs_passphrase(file)
+    {
+        asks.push(Ask::Secret("Passphrase for the SSH key: "));
+    }
     if skip_account_line && !asks.is_empty() {
         prompt::stdin_line()?;
     }

@@ -1,4 +1,4 @@
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
@@ -6,13 +6,14 @@ use std::time::Duration;
 use data_encoding::BASE64;
 use obsidian_model::{Field, FieldKind, Item, ItemKind};
 use obsidian_ssh::{
-    AgentHandler, AgentIdentity, KeyType, NewKey, SignRequest, SshError, SshKey, UnixAgentConfig,
-    UnixAgentServer, public_identity,
+    AgentHandler, AgentIdentity, KeyType, MAX_OPENSSH_LEN, NewKey, SignRequest, SshError, SshKey,
+    UnixAgentConfig, UnixAgentServer, public_identity,
 };
 use obsidian_vault::{ItemId, Record, VaultId, VaultStore};
 use serde_json::{Value, json};
+use zeroize::Zeroizing;
 
-use super::{Reply, date_time, find_item, hex, same_name, server, vault};
+use super::{Reply, Secrets, date_time, find_item, hex, same_name, server, vault};
 use crate::args::{SshCommand, SshKeyType};
 use crate::error::CliError;
 
@@ -34,13 +35,31 @@ impl PublicKeyInfo {
     }
 }
 
-pub fn execute(command: &SshCommand, store: &mut VaultStore) -> Result<Reply, CliError> {
+pub fn needs_passphrase(path: &Path) -> bool {
+    read_key_file(path).is_ok_and(|raw| {
+        matches!(
+            SshKey::import(&raw, None),
+            Err(SshError::PassphraseRequired)
+        )
+    })
+}
+
+pub fn execute(
+    command: &SshCommand,
+    store: &mut VaultStore,
+    secrets: &mut Secrets,
+) -> Result<Reply, CliError> {
     match command {
         SshCommand::Generate {
             title,
             key_type,
             vault: target,
         } => generate(store, title, *key_type, target.as_deref()),
+        SshCommand::Import {
+            file,
+            title,
+            vault: target,
+        } => import(store, file, title.as_deref(), target.as_deref(), secrets),
         SshCommand::List { vault: wanted } => list(store, wanted.as_deref()),
         SshCommand::Show {
             item,
@@ -180,8 +199,76 @@ fn generate(
     target_vault: Option<&str>,
 ) -> Result<Reply, CliError> {
     let target = vault(store, target_vault)?;
+    let key = SshKey::generate(new_key_for(key_type), title).map_err(ssh_error)?;
+    store_key_item(store, target, title, &key)
+}
+
+fn import(
+    store: &mut VaultStore,
+    path: &Path,
+    explicit_title: Option<&str>,
+    target_vault: Option<&str>,
+    secrets: &mut Secrets,
+) -> Result<Reply, CliError> {
+    let target = vault(store, target_vault)?;
+    let raw = read_key_file(path)?;
+    let key = match SshKey::import(&raw, None) {
+        Ok(key) => key,
+        Err(SshError::PassphraseRequired) => {
+            let passphrase = secrets.pop_front().ok_or(CliError::NoPassword)?;
+            SshKey::import(&raw, Some(passphrase.as_str())).map_err(ssh_error)?
+        }
+        Err(error) => return Err(ssh_error(error)),
+    };
+    let title = import_title(explicit_title, key.comment(), path);
+    store_key_item(store, target, &title, &key)
+}
+
+fn read_key_file(path: &Path) -> Result<Zeroizing<String>, CliError> {
+    let file = std::fs::File::open(path)
+        .map_err(|_| CliError::Invalid(format!("cannot read {}", path.display())))?;
+    let mut bytes = Zeroizing::new(Vec::new());
+    file.take(MAX_OPENSSH_LEN as u64 + 1)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() > MAX_OPENSSH_LEN {
+        return Err(CliError::Invalid(format!(
+            "{} is larger than the maximum supported OpenSSH key size",
+            path.display()
+        )));
+    }
+    let text = String::from_utf8(std::mem::take(&mut *bytes)).map_err(|_| {
+        CliError::Invalid("the input is not a valid OpenSSH private key".to_owned())
+    })?;
+    Ok(Zeroizing::new(text))
+}
+
+fn import_title(explicit: Option<&str>, comment: &str, path: &Path) -> String {
+    if let Some(title) = explicit.map(str::trim).filter(|value| !value.is_empty()) {
+        return title.to_owned();
+    }
+    let comment = comment.trim();
+    if !comment.is_empty() {
+        return comment.to_owned();
+    }
+    if let Some(stem) = path
+        .file_stem()
+        .and_then(|value| value.to_str())
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        return stem.to_owned();
+    }
+    "Imported SSH key".to_owned()
+}
+
+fn store_key_item(
+    store: &mut VaultStore,
+    target: VaultId,
+    title: &str,
+    key: &SshKey,
+) -> Result<Reply, CliError> {
     let mut item = Item::new(ItemKind::SshKey, title)?;
-    let info = populate_generated_key(&mut item, new_key_for(key_type), title)?;
+    let info = populate_key(&mut item, key)?;
     let id = store.add_item(target, item)?;
     let vault_name = store
         .vault(target)
@@ -235,12 +322,7 @@ fn ssh_error(error: SshError) -> CliError {
     CliError::Invalid(error.to_string())
 }
 
-fn populate_generated_key(
-    item: &mut Item,
-    new_key: NewKey,
-    comment: &str,
-) -> Result<PublicKeyInfo, CliError> {
-    let key = SshKey::generate(new_key, comment).map_err(ssh_error)?;
+fn populate_key(item: &mut Item, key: &SshKey) -> Result<PublicKeyInfo, CliError> {
     let private_key = key.private_openssh_unencrypted().map_err(ssh_error)?;
     let public_key = key.public_openssh().map_err(ssh_error)?;
     let canonical_public_key = key.canonical_public_openssh().map_err(ssh_error)?;

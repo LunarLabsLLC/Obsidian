@@ -321,6 +321,21 @@ pub enum SshCommand {
         )]
         vault: Option<String>,
     },
+    #[command(about = "Import an existing OpenSSH private key into a vault")]
+    Import {
+        #[arg(value_name = "FILE", help = "Path to the OpenSSH private key file")]
+        file: PathBuf,
+        #[arg(
+            long,
+            help = "Name for the SSH key item [default: key comment or filename]"
+        )]
+        title: Option<String>,
+        #[arg(
+            long,
+            help = "Store the key in this vault instead of the personal vault"
+        )]
+        vault: Option<String>,
+    },
     #[command(about = "List SSH keys in your vaults")]
     List {
         #[arg(long, help = "List keys in this vault only")]
@@ -991,7 +1006,8 @@ pub enum EmergencyCommand {
 impl Command {
     pub fn rebase(&mut self, directory: &Path) {
         match self {
-            Command::Import(ImportArgs { file, .. }) => *file = directory.join(&*file),
+            Command::Import(ImportArgs { file, .. })
+            | Command::Ssh(SshCommand::Import { file, .. }) => *file = directory.join(&*file),
             Command::Export { out, .. }
             | Command::Backup(
                 BackupCommand::Create { out } | BackupCommand::Restore { file: out },
