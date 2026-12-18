@@ -1,14 +1,23 @@
+use std::borrow::Cow;
 use std::ffi::{OsStr, OsString};
+use std::fmt::Write as _;
+use std::fs::File;
 use std::io::{Read, Write};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream};
+use std::os::unix::fs::MetadataExt;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use data_encoding::HEXLOWER;
 use obsidian_account::AccountId;
+use obsidian_crypto::{KEY_LEN, PUBLIC_KEY_LEN, SigningKey, SymmetricKey, VerifyingKey};
 use obsidian_keys::OrgId;
 use obsidian_server::admin::factor::Enrolment;
 use obsidian_server::admin::operator::{self, OperatorError};
-use obsidian_server::audit::{export_json_lines, export_org_json_lines};
+use obsidian_server::audit::{
+    AuditCheckpoint, MAX_CHECKPOINT_LEN, create_checkpoint, export_json_lines,
+    export_org_json_lines,
+};
 use obsidian_server::auth::sealed::Sealer;
 use obsidian_server::auth::setup_key;
 use obsidian_server::instance::{MaintenanceUpdateError, set_maintenance};
@@ -19,18 +28,22 @@ use obsidian_server::{AppState, Config, router};
 use tokio::net::TcpListener;
 use tokio::signal::unix::{SignalKind, signal};
 use tracing_subscriber::EnvFilter;
+use zeroize::Zeroizing;
 
 const UNFINISHED_UPLOAD_SECS: i64 = 7 * 24 * 3600;
 
 #[tokio::main]
 async fn main() -> ExitCode {
     let mut args = std::env::args_os().skip(1);
-    let operator = match args.next().as_deref().and_then(OsStr::to_str) {
-        Some("audit-export") => Some(audit_export(args).await),
-        Some("maintenance") => Some(maintenance(args).await),
-        Some("admin") => Some(admin(args).await),
-        _ => None,
-    };
+    let operator: Option<Result<(), Cow<'static, str>>> =
+        match args.next().as_deref().and_then(OsStr::to_str) {
+            Some("audit-export") => Some(audit_export(args).await.map_err(Cow::Borrowed)),
+            Some("audit-checkpoint") => Some(audit_checkpoint(args).await),
+            Some("audit-verify") => Some(audit_verify(args)),
+            Some("maintenance") => Some(maintenance(args).await.map_err(Cow::Borrowed)),
+            Some("admin") => Some(admin(args).await.map_err(Cow::Borrowed)),
+            _ => None,
+        };
     if let Some(result) = operator {
         return match result {
             Ok(()) => ExitCode::SUCCESS,
@@ -197,6 +210,259 @@ async fn audit_export(args: impl Iterator<Item = OsString>) -> Result<(), &'stat
         .write_all(&output)
         .and_then(|()| stdout.flush())
         .map_err(|_| "audit export could not write stdout")
+}
+
+fn required_os_env(name: &str, missing: &'static str) -> Result<OsString, &'static str> {
+    std::env::var_os(name)
+        .filter(|value| !value.is_empty())
+        .ok_or(missing)
+}
+
+fn load_checkpoint_signing_key(path: &Path) -> Result<SigningKey, &'static str> {
+    let file =
+        File::open(path).map_err(|_| "audit checkpoint could not open the signing key file")?;
+    let metadata = file
+        .metadata()
+        .map_err(|_| "audit checkpoint could not read the signing key file")?;
+    if !metadata.is_file() {
+        return Err("audit checkpoint signing key must be a regular file");
+    }
+    if metadata.uid() != rustix::process::geteuid().as_raw() {
+        return Err("audit checkpoint signing key must be owned by the current user");
+    }
+    if metadata.mode() & 0o077 != 0 {
+        return Err(
+            "audit checkpoint signing key must not be accessible by group or others (chmod 600)",
+        );
+    }
+    let mut bytes = Zeroizing::new(Vec::with_capacity(KEY_LEN + 1));
+    file.take((KEY_LEN + 1) as u64)
+        .read_to_end(&mut bytes)
+        .map_err(|_| "audit checkpoint could not read the signing key file")?;
+    if bytes.len() != KEY_LEN {
+        return Err("audit checkpoint signing key must be a 32-byte raw Ed25519 seed");
+    }
+    let mut seed = Zeroizing::new([0u8; KEY_LEN]);
+    seed.copy_from_slice(&bytes);
+    Ok(SigningKey::from_seed(SymmetricKey::from_zeroizing(seed)))
+}
+
+async fn audit_checkpoint(args: impl Iterator<Item = OsString>) -> Result<(), Cow<'static, str>> {
+    const USAGE: &str = "usage: obsidian-server audit-checkpoint [--cbor]";
+    let args: Vec<String> = args
+        .map(OsString::into_string)
+        .collect::<Result<_, _>>()
+        .map_err(|_| Cow::Borrowed(USAGE))?;
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let cbor = match args.as_slice() {
+        [] => false,
+        ["--cbor"] => true,
+        _ => return Err(Cow::Borrowed(USAGE)),
+    };
+    let url =
+        database_url("audit checkpoint requires OBSIDIAN_DATABASE_URL").map_err(Cow::Borrowed)?;
+    let key_path = PathBuf::from(
+        required_os_env(
+            "OBSIDIAN_AUDIT_CHECKPOINT_KEY_FILE",
+            "audit checkpoint requires OBSIDIAN_AUDIT_CHECKPOINT_KEY_FILE",
+        )
+        .map_err(Cow::Borrowed)?,
+    );
+    let signing_key = load_checkpoint_signing_key(&key_path).map_err(Cow::Borrowed)?;
+    let db = connect_for_read(&url)
+        .await
+        .map_err(|_| Cow::Borrowed("audit checkpoint could not open the database"))?;
+    let checkpoint = create_checkpoint(&db, &signing_key)
+        .await
+        .map_err(|error| Cow::Owned(error.to_string()))?;
+    let output = if cbor {
+        checkpoint.to_cbor()
+    } else {
+        let mut json = checkpoint.to_json();
+        json.push(b'\n');
+        json
+    };
+    let mut stdout = std::io::stdout().lock();
+    stdout
+        .write_all(&output)
+        .and_then(|()| stdout.flush())
+        .map_err(|_| Cow::Borrowed("audit checkpoint could not write stdout"))
+}
+
+fn parse_verifying_key(hex: &str) -> Result<VerifyingKey, &'static str> {
+    const BAD_FORMAT: &str =
+        "audit verify --key must be a 64-character lowercase hex Ed25519 public key";
+    if hex.len() != PUBLIC_KEY_LEN * 2 {
+        return Err(BAD_FORMAT);
+    }
+    let bytes: [u8; PUBLIC_KEY_LEN] = HEXLOWER
+        .decode(hex.as_bytes())
+        .ok()
+        .and_then(|decoded| decoded.try_into().ok())
+        .ok_or(BAD_FORMAT)?;
+    VerifyingKey::from_bytes(&bytes)
+        .map_err(|_| "audit verify --key is not a valid Ed25519 public key")
+}
+
+fn read_checkpoint_file(
+    path: &Path,
+    cbor_only: bool,
+    read_error: &'static str,
+    prefix: Option<&'static str>,
+) -> Result<AuditCheckpoint, Cow<'static, str>> {
+    let file = File::open(path).map_err(|_| Cow::Borrowed(read_error))?;
+    let mut bytes = Vec::new();
+    file.take((MAX_CHECKPOINT_LEN + 1) as u64)
+        .read_to_end(&mut bytes)
+        .map_err(|_| Cow::Borrowed(read_error))?;
+    let decoded = if cbor_only {
+        AuditCheckpoint::from_cbor(&bytes)
+    } else if bytes
+        .iter()
+        .copied()
+        .find(|byte| !matches!(byte, b' ' | b'\t' | b'\n' | b'\r'))
+        == Some(b'{')
+    {
+        AuditCheckpoint::from_json(&bytes)
+    } else {
+        AuditCheckpoint::from_cbor(&bytes)
+    };
+    decoded.map_err(|error| match prefix {
+        Some(label) => Cow::Owned(format!("{label}: {error}")),
+        None => Cow::Owned(error.to_string()),
+    })
+}
+
+fn read_export_input(path: &Path) -> Result<Vec<u8>, &'static str> {
+    let mut bytes = Vec::new();
+    if path == Path::new("-") {
+        std::io::stdin()
+            .lock()
+            .read_to_end(&mut bytes)
+            .map_err(|_| "audit verify could not read the audit export from stdin")?;
+    } else {
+        File::open(path)
+            .and_then(|mut file| file.read_to_end(&mut bytes))
+            .map_err(|_| "audit verify could not read the audit export file")?;
+    }
+    Ok(bytes)
+}
+
+fn audit_verify(mut args: impl Iterator<Item = OsString>) -> Result<(), Cow<'static, str>> {
+    const USAGE: &str = "usage: obsidian-server audit-verify --key <pubkey hex> --checkpoint <file> [--previous <file>] [--export <file>] [--cbor]";
+    let mut key_hex: Option<String> = None;
+    let mut checkpoint_path: Option<PathBuf> = None;
+    let mut previous_path: Option<PathBuf> = None;
+    let mut export_path: Option<PathBuf> = None;
+    let mut cbor_only = false;
+
+    while let Some(arg) = args.next() {
+        match arg.to_str() {
+            Some("--key") => {
+                if key_hex.is_some() {
+                    return Err(Cow::Borrowed(USAGE));
+                }
+                let value = args
+                    .next()
+                    .and_then(|value| value.into_string().ok())
+                    .ok_or(Cow::Borrowed(USAGE))?;
+                key_hex = Some(value);
+            }
+            Some("--checkpoint") => {
+                if checkpoint_path.is_some() {
+                    return Err(Cow::Borrowed(USAGE));
+                }
+                let value = args.next().ok_or(Cow::Borrowed(USAGE))?;
+                if value.is_empty() {
+                    return Err(Cow::Borrowed(USAGE));
+                }
+                checkpoint_path = Some(PathBuf::from(value));
+            }
+            Some("--previous") => {
+                if previous_path.is_some() {
+                    return Err(Cow::Borrowed(USAGE));
+                }
+                let value = args.next().ok_or(Cow::Borrowed(USAGE))?;
+                if value.is_empty() {
+                    return Err(Cow::Borrowed(USAGE));
+                }
+                previous_path = Some(PathBuf::from(value));
+            }
+            Some("--export") => {
+                if export_path.is_some() {
+                    return Err(Cow::Borrowed(USAGE));
+                }
+                let value = args.next().ok_or(Cow::Borrowed(USAGE))?;
+                if value.is_empty() {
+                    return Err(Cow::Borrowed(USAGE));
+                }
+                export_path = Some(PathBuf::from(value));
+            }
+            Some("--cbor") => {
+                if cbor_only {
+                    return Err(Cow::Borrowed(USAGE));
+                }
+                cbor_only = true;
+            }
+            _ => return Err(Cow::Borrowed(USAGE)),
+        }
+    }
+
+    let key_hex = key_hex.ok_or(Cow::Borrowed(USAGE))?;
+    let checkpoint_path = checkpoint_path.ok_or(Cow::Borrowed(USAGE))?;
+    let verifying_key = parse_verifying_key(&key_hex).map_err(Cow::Borrowed)?;
+    let checkpoint = read_checkpoint_file(
+        &checkpoint_path,
+        cbor_only,
+        "audit verify could not read the checkpoint file",
+        None,
+    )?;
+    let previous = previous_path
+        .as_deref()
+        .map(|path| {
+            read_checkpoint_file(
+                path,
+                cbor_only,
+                "audit verify could not read the previous checkpoint file",
+                Some("previous checkpoint"),
+            )
+        })
+        .transpose()?;
+    let export = export_path
+        .as_deref()
+        .map(read_export_input)
+        .transpose()
+        .map_err(Cow::Borrowed)?;
+
+    match (&previous, export.as_deref()) {
+        (Some(previous), Some(export)) => {
+            checkpoint.verify_export_continuity(previous, &verifying_key, export)
+        }
+        (Some(previous), None) => checkpoint.verify_continuity(previous, &verifying_key),
+        (None, Some(export)) => checkpoint.verify_against_export(&verifying_key, export),
+        (None, None) => checkpoint.verify(&verifying_key),
+    }
+    .map_err(|error| Cow::Owned(error.to_string()))?;
+
+    let mut summary = format!(
+        "verified checkpoint seq={} rows={} hash={}",
+        checkpoint.seq,
+        checkpoint.row_count,
+        HEXLOWER.encode(&checkpoint.hash)
+    );
+    if let Some(previous) = &previous {
+        let _ = write!(summary, " previous_seq={}", previous.seq);
+    }
+    if export.is_some() {
+        summary.push_str(" export=ok");
+    }
+    summary.push('\n');
+
+    let mut stdout = std::io::stdout().lock();
+    stdout
+        .write_all(summary.as_bytes())
+        .and_then(|()| stdout.flush())
+        .map_err(|_| Cow::Borrowed("audit verify could not write stdout"))
 }
 
 fn healthcheck(mut address: SocketAddr) -> std::io::Result<()> {
