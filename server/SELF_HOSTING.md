@@ -369,6 +369,10 @@ lowercase hex that `obsidian server status` prints.
   timestamps of current instance admins using only `OBSIDIAN_DATABASE_URL`
   (read-only, never prints TOTP secrets or recovery codes).
 
+Deleting an admin's account removes the same things. If it was the last admin,
+the instance has none until the host runs `obsidian-server admin grant` for
+another account.
+
 A console session needs a fresh password sign-in on an enrolled device of the
 admin account, then a current TOTP code or an unused recovery code. Each code
 works once. The session belongs to that device: requests signed by any other

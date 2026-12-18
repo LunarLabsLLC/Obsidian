@@ -3,7 +3,7 @@ use obsidian_keys::{MembershipEntry, ShareGrant};
 use obsidian_vault::VaultId;
 use sqlx::{Any, Executor};
 
-use super::sync::{Hash, array, int};
+use super::sync::{Hash, SyncAccountId, array, int};
 
 pub async fn entries<'e>(
     db: impl Executor<'e, Database = Any>,
@@ -26,6 +26,21 @@ pub async fn genesis_issuer<'e>(
     .fetch_optional(db)
     .await?;
     issuer.map(|bytes| array(&bytes).map(AccountId)).transpose()
+}
+
+pub async fn held_by_another<'e>(
+    db: impl Executor<'e, Database = Any>,
+    vault: VaultId,
+    account: SyncAccountId,
+) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar::<_, i64>(
+        "SELECT COUNT(*) FROM sync_vaults WHERE vault_id = $1 AND account_id <> $2",
+    )
+    .bind(vault.0.to_vec())
+    .bind(account.to_vec())
+    .fetch_one(db)
+    .await
+    .map(|held| held > 0)
 }
 
 pub async fn insert<'e>(
