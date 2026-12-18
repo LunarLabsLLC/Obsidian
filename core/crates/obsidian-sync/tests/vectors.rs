@@ -1460,10 +1460,12 @@ fn render_api() -> Value {
     let account_create = AccountCreateRequest {
         entries: vec![entry_bytes.clone()],
         invite: Some(vec![0xab; 16]),
+        restored_vault_keyring: false,
     };
     let account_create_open = AccountCreateRequest {
         entries: vec![entry_bytes.clone()],
         invite: None,
+        restored_vault_keyring: false,
     };
     let account_create_resp = AccountCreateResponse {
         receipt: receipt_bytes.clone(),

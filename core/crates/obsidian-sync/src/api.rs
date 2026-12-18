@@ -259,6 +259,7 @@ impl MaintenanceStatus {
 pub struct AccountCreateRequest {
     pub entries: Vec<Vec<u8>>,
     pub invite: Option<Vec<u8>>,
+    pub restored_vault_keyring: bool,
 }
 
 impl AccountCreateRequest {
@@ -268,6 +269,7 @@ impl AccountCreateRequest {
             v: WIRE_VERSION,
             invite: self.invite.clone().map(ByteBuf::from),
             entries: self.entries.iter().cloned().map(ByteBuf::from).collect(),
+            restored_vault_keyring: self.restored_vault_keyring.then_some(true),
         });
         if bytes.len() > MAX_COMMIT_REQUEST_LEN {
             return Err(SyncError::TooLarge);
@@ -280,9 +282,13 @@ impl AccountCreateRequest {
         if wire.v != WIRE_VERSION {
             return Err(SyncError::UnsupportedVersion);
         }
+        if wire.restored_vault_keyring == Some(false) {
+            return Err(SyncError::InvalidField);
+        }
         let request = Self {
             entries: wire.entries.into_iter().map(ByteBuf::into_vec).collect(),
             invite: wire.invite.map(ByteBuf::into_vec),
+            restored_vault_keyring: wire.restored_vault_keyring.unwrap_or(false),
         };
         request.validate()?;
         Ok(request)
@@ -1502,6 +1508,8 @@ struct WireAccountCreateRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     invite: Option<ByteBuf>,
     entries: Vec<ByteBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    restored_vault_keyring: Option<bool>,
 }
 
 #[derive(Serialize, Deserialize)]

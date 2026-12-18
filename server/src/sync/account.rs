@@ -47,7 +47,7 @@ pub async fn create(
 ) -> Result<Response, SyncFailure> {
     require_cbor(&headers)?;
     let request = AccountCreateRequest::from_cbor(&body)?;
-    if request.invite.is_some() {
+    if request.invite.is_some() || !request.restored_vault_keyring {
         return Err(SyncFailure::unsupported());
     }
     let (registry, signer) = RelayRegistry::register(&request.entries)?;
