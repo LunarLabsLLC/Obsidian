@@ -32,6 +32,20 @@ cargo clippy --all-targets --locked -- -D warnings
 cargo test --locked
 ```
 
+## SSH signing approval and OS-auth fallback (`#257`)
+
+When an external client requests an SSH signature over the desktop agent socket, the Rust backend (`desktop/src-tauri/src/vault/ssh_approval.rs` and `ssh_agent.rs`) binds a single-use pending approval to the exact signing bytes, key identity and revision, flags, lock generation, and deadline. Private keys and signing bytes stay inside Rust.
+
+Per-platform reauthentication and fallback definition:
+
+| Platform | Implemented today | Planned native OS auth | Fallback |
+| --- | --- | --- | --- |
+| Linux | In-app approval dialog (`SshApprovals.tsx`) with fresh master-password (or account password + Secret Key) reauthentication per signing request | Polkit / platform biometric prompt when available | Fresh master-password (or account password + Secret Key) reauthentication inside the app |
+| Windows | Same single-use request-bound reauthentication in Rust | Windows Hello user verification (`#422`) | Fresh master-password (or account password + Secret Key) reauthentication inside the app |
+| macOS (`apple/`) | Native SwiftUI app tracks Touch ID integration (`#257`, `#436`) | Touch ID / LocalAuthentication | Fresh master-password (or account password + Secret Key) reauthentication |
+
+Denial, expiry, vault lock, wrong credentials, or key modification invalidates the pending request; approved requests are consumed before signing so a decision can never be replayed.
+
 ## Limitations in this version
 
 - Windows Hello unlock without master password (`#422`), NSIS installer packaging, and full GNOME/KDE real-hardware validation (`#81`, `#425`) remain in progress.
