@@ -309,7 +309,8 @@ trusted verification machine, along with each checkpoint you record.
 
 Verify checkpoints offline without a database connection or the private key
 using `obsidian-server audit-verify`. It auto-detects JSON or canonical CBOR
-checkpoints (pass `--cbor` to require canonical CBOR):
+checkpoints (pass `--cbor` to require canonical CBOR, and `--json` for
+machine-readable JSON verification output):
 
 ```sh
 obsidian-server audit-verify \

@@ -469,12 +469,13 @@ fn read_export_input(path: &Path) -> Result<Vec<u8>, &'static str> {
 }
 
 fn audit_verify(mut args: impl Iterator<Item = OsString>) -> Result<(), Cow<'static, str>> {
-    const USAGE: &str = "usage: obsidian-server audit-verify --key <pubkey hex> --checkpoint <file> [--previous <file>] [--export <file>] [--cbor]";
+    const USAGE: &str = "usage: obsidian-server audit-verify --key <pubkey hex> --checkpoint <file> [--previous <file>] [--export <file>] [--cbor] [--json]";
     let mut key_hex: Option<String> = None;
     let mut checkpoint_path: Option<PathBuf> = None;
     let mut previous_path: Option<PathBuf> = None;
     let mut export_path: Option<PathBuf> = None;
     let mut cbor_only = false;
+    let mut json_output = false;
 
     while let Some(arg) = args.next() {
         match arg.to_str() {
@@ -524,6 +525,12 @@ fn audit_verify(mut args: impl Iterator<Item = OsString>) -> Result<(), Cow<'sta
                 }
                 cbor_only = true;
             }
+            Some("--json") => {
+                if json_output {
+                    return Err(Cow::Borrowed(USAGE));
+                }
+                json_output = true;
+            }
             _ => return Err(Cow::Borrowed(USAGE)),
         }
     }
@@ -564,6 +571,24 @@ fn audit_verify(mut args: impl Iterator<Item = OsString>) -> Result<(), Cow<'sta
     }
     .map_err(|error| Cow::Owned(error.to_string()))?;
 
+    let mut stdout = std::io::stdout().lock();
+    if json_output {
+        let mut payload = serde_json::json!({
+            "verified": true,
+            "seq": checkpoint.seq,
+            "row_count": checkpoint.row_count,
+            "hash": HEXLOWER.encode(&checkpoint.hash),
+            "export_verified": export.is_some(),
+        });
+        if let Some(previous) = &previous {
+            payload["previous_seq"] = serde_json::json!(previous.seq);
+        }
+        return serde_json::to_writer(&mut stdout, &payload)
+            .and_then(|()| writeln!(stdout).map_err(serde_json::Error::io))
+            .and_then(|()| stdout.flush().map_err(serde_json::Error::io))
+            .map_err(|_| Cow::Borrowed("audit verify could not write stdout"));
+    }
+
     let mut summary = format!(
         "verified checkpoint seq={} rows={} hash={}",
         checkpoint.seq,
@@ -578,7 +603,6 @@ fn audit_verify(mut args: impl Iterator<Item = OsString>) -> Result<(), Cow<'sta
     }
     summary.push('\n');
 
-    let mut stdout = std::io::stdout().lock();
     stdout
         .write_all(summary.as_bytes())
         .and_then(|()| stdout.flush())

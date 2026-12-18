@@ -1472,7 +1472,7 @@ async fn cli_audit_checkpoint_and_verify_refuse_tampering_rollback_fork_and_bad_
     );
 
     let cp2_str = cp2_path.to_str().unwrap();
-    let invalid_verify_args: [&[&str]; 9] = [
+    let invalid_verify_args: [&[&str]; 10] = [
         &[],
         &["--key", &pubkey_hex],
         &["--checkpoint", cp2_str],
@@ -1500,6 +1500,14 @@ async fn cli_audit_checkpoint_and_verify_refuse_tampering_rollback_fork_and_bad_
             "--cbor",
             "--cbor",
         ],
+        &[
+            "--key",
+            &pubkey_hex,
+            "--checkpoint",
+            cp2_str,
+            "--json",
+            "--json",
+        ],
         &["--key", &pubkey_hex, "--checkpoint", cp2_str, "--unknown"],
         &["--key", &pubkey_hex, "--checkpoint", cp2_str, "extra"],
         &["--key", &pubkey_hex, "--checkpoint", ""],
@@ -1510,9 +1518,52 @@ async fn cli_audit_checkpoint_and_verify_refuse_tampering_rollback_fork_and_bad_
         assert!(result.stdout.is_empty());
         assert_eq!(
             result.stderr,
-            b"obsidian-server: usage: obsidian-server audit-verify --key <pubkey hex> --checkpoint <file> [--previous <file>] [--export <file>] [--cbor]\n"
+            b"obsidian-server: usage: obsidian-server audit-verify --key <pubkey hex> --checkpoint <file> [--previous <file>] [--export <file>] [--cbor] [--json]\n"
         );
     }
+
+    let verified_json_out = run_cli_audit_verify(
+        &[
+            "--key",
+            &pubkey_hex,
+            "--checkpoint",
+            cp2_str,
+            "--previous",
+            cp1_path.to_str().unwrap(),
+            "--export",
+            export2_path.to_str().unwrap(),
+            "--json",
+        ],
+        None,
+    );
+    assert!(verified_json_out.status.success());
+    assert!(verified_json_out.stderr.is_empty());
+    let verified_json: serde_json::Value =
+        serde_json::from_slice(&verified_json_out.stdout).unwrap();
+    assert_eq!(verified_json["verified"], true);
+    assert_eq!(verified_json["seq"], 4);
+    assert_eq!(verified_json["row_count"], 4);
+    assert_eq!(verified_json["hash"].as_str().unwrap().len(), 64);
+    assert_eq!(verified_json["previous_seq"], 2);
+    assert_eq!(verified_json["export_verified"], true);
+
+    let single_json_out = run_cli_audit_verify(
+        &[
+            "--key",
+            &pubkey_hex,
+            "--checkpoint",
+            cp1_path.to_str().unwrap(),
+            "--json",
+        ],
+        None,
+    );
+    assert!(single_json_out.status.success());
+    let single_json: serde_json::Value = serde_json::from_slice(&single_json_out.stdout).unwrap();
+    assert_eq!(single_json["verified"], true);
+    assert_eq!(single_json["seq"], 2);
+    assert_eq!(single_json["row_count"], 2);
+    assert!(single_json.get("previous_seq").is_none());
+    assert_eq!(single_json["export_verified"], false);
 
     sqlx::query("DROP TRIGGER audit_log_no_update")
         .execute(&server.state.db)
