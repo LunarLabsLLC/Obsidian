@@ -292,6 +292,12 @@ impl Keyring {
         })
     }
 
+    pub(crate) fn for_emergency_retention(&self) -> Result<Self, VaultError> {
+        let mut kept = self.with_recovery(None, None)?;
+        kept.restored_vault = None;
+        Ok(kept)
+    }
+
     pub(crate) fn seal(
         &self,
         user_key: &SymmetricKey,
@@ -363,7 +369,12 @@ impl Keyring {
             &context.aad(),
             &sealed.ciphertext,
         )?;
-        let wire: WireKeyring = decode_canonical(plaintext.as_bytes(), MAX_KEYRING_LEN)?;
+        let wire: WireKeyring = decode_canonical(plaintext.as_bytes(), MAX_KEYRING_LEN).map_err(
+            |error| match error {
+                VaultError::Malformed | VaultError::NonCanonical => VaultError::UnsupportedVersion,
+                other => other,
+            },
+        )?;
         let seed = |bytes: &SecretBytes| -> Result<Zeroizing<[u8; KEY_LEN]>, VaultError> {
             let mut seed = Zeroizing::new([0; KEY_LEN]);
             if bytes.0.len() != KEY_LEN {
@@ -687,6 +698,104 @@ mod tests {
         assert_eq!(
             Keyring::open(&user_key, account, 0, &short_auth).err(),
             Some(VaultError::InvalidField)
+        );
+    }
+
+    #[test]
+    fn a_v1_0_0_keyring_byte_fixture_opens_and_falls_back_to_user_key_subkey() {
+        let user_key = SymmetricKey::from_bytes([0x55; KEY_LEN]);
+        let account = AccountId([0x0a; ID_LEN]);
+        let ask = [0x11; KEY_LEN];
+        let uek = [0x22; KEY_LEN];
+        let mut fixture = Vec::new();
+        fixture.push(0xa2);
+        fixture.push(0x63);
+        fixture.extend_from_slice(b"ask");
+        fixture.extend_from_slice(&[0x58, 0x20]);
+        fixture.extend_from_slice(&ask);
+        fixture.push(0x63);
+        fixture.extend_from_slice(b"uek");
+        fixture.extend_from_slice(&[0x58, 0x20]);
+        fixture.extend_from_slice(&uek);
+        let nonce = Nonce::generate().unwrap();
+        let ciphertext = obsidian_crypto::encrypt(
+            &user_key.derive(Purpose::AccountKeyring),
+            &nonce,
+            &WrapContext::AccountKeyring { account, epoch: 0 }.aad(),
+            &fixture,
+        )
+        .unwrap();
+        let sealed = SealedKeyring { nonce, ciphertext };
+        let opened = Keyring::open(&user_key, account, 0, &sealed).unwrap();
+        assert!(!opened.holds_restored_vault_key());
+        assert_eq!(*opened.ask, ask);
+        assert_eq!(*opened.uek, uek);
+        assert_eq!(
+            *opened
+                .restored_vault_key(&user_key)
+                .unwrap()
+                .mac_bytes()
+                .unwrap(),
+            *user_key.derive(Purpose::RestoredVault).mac_bytes().unwrap()
+        );
+    }
+
+    #[test]
+    fn a_keyring_with_an_unknown_field_reports_unsupported_version() {
+        let user_key = SymmetricKey::from_bytes([0x55; KEY_LEN]);
+        let account = AccountId([0x0a; ID_LEN]);
+        let map = ciborium::Value::Map(vec![
+            (
+                ciborium::Value::Text("ask".to_owned()),
+                ciborium::Value::Bytes(vec![0x11; KEY_LEN]),
+            ),
+            (
+                ciborium::Value::Text("uek".to_owned()),
+                ciborium::Value::Bytes(vec![0x22; KEY_LEN]),
+            ),
+            (
+                ciborium::Value::Text("future".to_owned()),
+                ciborium::Value::Integer(1.into()),
+            ),
+        ]);
+        let mut plaintext = Vec::new();
+        ciborium::into_writer(&map, &mut plaintext).unwrap();
+        let nonce = Nonce::generate().unwrap();
+        let ciphertext = obsidian_crypto::encrypt(
+            &user_key.derive(Purpose::AccountKeyring),
+            &nonce,
+            &WrapContext::AccountKeyring { account, epoch: 0 }.aad(),
+            &plaintext,
+        )
+        .unwrap();
+        let sealed = SealedKeyring { nonce, ciphertext };
+        assert_eq!(
+            Keyring::open(&user_key, account, 0, &sealed).err(),
+            Some(VaultError::UnsupportedVersion)
+        );
+    }
+
+    #[test]
+    fn emergency_retention_clears_recovery_and_restored_vault_key() {
+        let user_key = SymmetricKey::from_bytes([0x55; KEY_LEN]);
+        let recovery_key = RecoveryKey::generate().unwrap();
+        let recovery = RecoveryPublic {
+            seal: recovery_key.sealing_key().unwrap().public_key(),
+            sign: recovery_key.signing_key().verifying_key(),
+        };
+        let keyring = Keyring::generate(Some((recovery, Zeroizing::new([0x33; KEY_LEN]))))
+            .unwrap()
+            .keeping_restored_vault_key(&user_key.derive(Purpose::RestoredVault))
+            .unwrap();
+        assert!(keyring.holds_restored_vault_key());
+        assert!(keyring.recovery.is_some());
+        let retained = keyring.for_emergency_retention().unwrap();
+        assert!(!retained.holds_restored_vault_key());
+        assert!(retained.recovery.is_none());
+        assert!(retained.backup_auth().is_none());
+        assert_eq!(
+            retained.public_keys().unwrap(),
+            keyring.public_keys().unwrap()
         );
     }
 

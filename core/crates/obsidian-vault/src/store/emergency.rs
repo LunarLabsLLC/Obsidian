@@ -410,7 +410,7 @@ fn retained_slot(
 ) -> Result<Option<Vec<u8>>, VaultError> {
     let mut candidates = open_retained(connection, user_key, account)?;
     if let Some((epoch, keyring)) = retiring {
-        candidates.push((epoch, keyring.with_recovery(None, None)?));
+        candidates.push((epoch, keyring.for_emergency_retention()?));
     }
     let mut keys: Vec<WireRetainedKey> = Vec::new();
     for (epoch, keyring) in candidates {
