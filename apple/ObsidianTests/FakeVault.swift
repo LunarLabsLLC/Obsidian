@@ -259,6 +259,23 @@ final class FakeVault: Vault, @unchecked Sendable {
         return serverUrl
     }
 
+    var deletionStatus = AccountDeletionStatusView(dueAtUnixSeconds: nil, blockingOrgs: [])
+
+    func accountDeletionStatus() throws -> AccountDeletionStatusView {
+        deletionStatus
+    }
+
+    func scheduleAccountDeletion(secretKey: Data, password: String) throws -> AccountDeletionStatusView {
+        deletionStatus
+    }
+
+    func cancelAccountDeletion() throws {
+        deletionStatus = AccountDeletionStatusView(
+            dueAtUnixSeconds: nil,
+            blockingOrgs: deletionStatus.blockingOrgs
+        )
+    }
+
     private func interrupted() {
         guard let hook = during else { return }
         during = nil

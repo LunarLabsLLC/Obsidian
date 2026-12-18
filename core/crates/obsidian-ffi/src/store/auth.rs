@@ -514,10 +514,10 @@ pub(super) fn account_deletion_status(
     transport: Arc<dyn SyncTransport>,
 ) -> Result<AccountDeletionStatusView, ObsidianError> {
     obsidian.with(|session| {
-        let client = Client::open(&session.store)?;
-        if client.state().server_pin().is_none() {
+        if session.store.linked_server().is_none() {
             return Err(ObsidianError::NotAllowed);
         }
+        let client = Client::open(&session.store)?;
         let request = account_deletion_request(&client, &session.store, stamp_now()?)?;
         let mut wire = PlainWire::new(transport.as_ref());
         let response = wire.send_raw(SyncRequest::from(&request))?;
@@ -538,6 +538,9 @@ pub(super) fn schedule_account_deletion(
     let password_text = password.text()?;
 
     obsidian.with(|session| {
+        if session.store.linked_server().is_none() {
+            return Err(ObsidianError::NotAllowed);
+        }
         let client = Client::open(&session.store)?;
         let server = client
             .state()
@@ -577,10 +580,10 @@ pub(super) fn cancel_account_deletion(
     transport: Arc<dyn SyncTransport>,
 ) -> Result<(), ObsidianError> {
     obsidian.with(|session| {
-        let client = Client::open(&session.store)?;
-        if client.state().server_pin().is_none() {
+        if session.store.linked_server().is_none() {
             return Err(ObsidianError::NotAllowed);
         }
+        let client = Client::open(&session.store)?;
         let request = cancel_account_deletion_request(&client, &session.store, stamp_now()?)?;
         let mut wire = PlainWire::new(transport.as_ref());
         let response = wire.send_raw(SyncRequest::from(&request))?;

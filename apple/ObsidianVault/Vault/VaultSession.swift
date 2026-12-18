@@ -243,6 +243,25 @@ public final class VaultSession: Vault, @unchecked Sendable {
         )
     }
 
+    public func accountDeletionStatus() throws -> AccountDeletionStatusView {
+        try store.accountDeletionStatus(transport: transport)
+    }
+
+    public func scheduleAccountDeletion(
+        secretKey: Data,
+        password: String
+    ) throws -> AccountDeletionStatusView {
+        try store.scheduleAccountDeletion(
+            secretKey: secretKey,
+            password: Data(password.utf8),
+            transport: transport
+        )
+    }
+
+    public func cancelAccountDeletion() throws {
+        try store.cancelAccountDeletion(transport: transport)
+    }
+
     private static func prepare(_ directory: URL) throws {
         let manager = FileManager.default
         if !manager.fileExists(atPath: directory.path) {

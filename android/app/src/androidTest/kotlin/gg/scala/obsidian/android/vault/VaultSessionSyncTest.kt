@@ -111,5 +111,14 @@ class VaultSessionSyncTest {
         assertThrows(ObsidianException.SyncTransport::class.java) {
             session.signUpServer("https://vault.example.com", "user@example.com", created.secretKey, password)
         }
+        assertThrows(ObsidianException.NotAllowed::class.java) {
+            session.accountDeletionStatus()
+        }
+        assertThrows(ObsidianException.NotAllowed::class.java) {
+            session.scheduleAccountDeletion(created.secretKey, password)
+        }
+        assertThrows(ObsidianException.NotAllowed::class.java) {
+            session.cancelAccountDeletion()
+        }
     }
 }
