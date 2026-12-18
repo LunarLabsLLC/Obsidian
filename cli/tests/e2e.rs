@@ -1360,6 +1360,131 @@ fn org_audit_export_pages_with_signed_cursors(server: Server) {
     a_failed_later_page_keeps_the_earlier_pages(server, &home, &args, &lines[..AUDIT_PAGE]);
 }
 
+#[test]
+fn org_audit_export_and_report_support_after_and_limit() {
+    let server = Server::start(None);
+    let home = Home::new();
+    home.init();
+    home.with_password(&["server", "signup", &server.url], "");
+    let org = org_with_audit_entries(&server, &home, 6);
+
+    let full = home.run(
+        &[
+            "--password-stdin",
+            "server",
+            "org",
+            "audit-export",
+            org.as_str(),
+        ],
+        &format!("{PASSWORD}\n"),
+    );
+    assert!(
+        full.status.success(),
+        "{}",
+        String::from_utf8_lossy(&full.stderr)
+    );
+    let full_stdout = String::from_utf8(full.stdout).unwrap();
+    let lines: Vec<&str> = full_stdout.lines().collect();
+    assert_eq!(lines.len(), 6);
+
+    let cursor_seq: i64 = serde_json::from_str::<serde_json::Value>(lines[1]).unwrap()["seq"]
+        .as_i64()
+        .unwrap();
+    let cursor_arg = cursor_seq.to_string();
+    let paged = home.run(
+        &[
+            "--password-stdin",
+            "server",
+            "org",
+            "audit-export",
+            org.as_str(),
+            "--after",
+            &cursor_arg,
+            "--limit",
+            "3",
+        ],
+        &format!("{PASSWORD}\n"),
+    );
+    assert!(
+        paged.status.success(),
+        "{}",
+        String::from_utf8_lossy(&paged.stderr)
+    );
+    assert!(paged.stderr.is_empty());
+    let paged_stdout = String::from_utf8(paged.stdout).unwrap();
+    let paged_lines: Vec<&str> = paged_stdout.lines().collect();
+    assert_eq!(paged_lines, &lines[2..5]);
+
+    let report_paged = home.run(
+        &[
+            "--password-stdin",
+            "server",
+            "org",
+            "audit-report",
+            org.as_str(),
+            "--after",
+            &cursor_arg,
+            "--limit",
+            "3",
+        ],
+        &format!("{PASSWORD}\n"),
+    );
+    assert!(
+        report_paged.status.success(),
+        "{}",
+        String::from_utf8_lossy(&report_paged.stderr)
+    );
+    assert!(report_paged.stderr.is_empty());
+    let report_stdout = String::from_utf8(report_paged.stdout).unwrap();
+    let report_lines: Vec<&str> = report_stdout.lines().collect();
+    assert_eq!(report_lines.len(), 3);
+    let report_seqs: Vec<i64> = report_lines
+        .iter()
+        .map(|line| {
+            serde_json::from_str::<serde_json::Value>(line).unwrap()["seq"]
+                .as_i64()
+                .unwrap()
+        })
+        .collect();
+    let expected_seqs: Vec<i64> = lines[2..5]
+        .iter()
+        .map(|line| {
+            serde_json::from_str::<serde_json::Value>(line).unwrap()["seq"]
+                .as_i64()
+                .unwrap()
+        })
+        .collect();
+    assert_eq!(report_seqs, expected_seqs);
+
+    let zero_limit = home.run(
+        &[
+            "server",
+            "org",
+            "audit-export",
+            org.as_str(),
+            "--limit",
+            "0",
+        ],
+        "",
+    );
+    assert!(!zero_limit.status.success());
+    assert!(zero_limit.stdout.is_empty());
+    assert!(
+        String::from_utf8_lossy(&zero_limit.stderr).contains("--limit must be a positive count")
+    );
+
+    let neg_after = home.run(
+        &["server", "org", "audit-report", org.as_str(), "--after=-1"],
+        "",
+    );
+    assert!(!neg_after.status.success());
+    assert!(neg_after.stdout.is_empty());
+    assert!(
+        String::from_utf8_lossy(&neg_after.stderr)
+            .contains("--after must be a non-negative sequence number")
+    );
+}
+
 #[cfg(target_os = "linux")]
 fn a_failed_later_page_keeps_the_earlier_pages(
     mut server: Server,
