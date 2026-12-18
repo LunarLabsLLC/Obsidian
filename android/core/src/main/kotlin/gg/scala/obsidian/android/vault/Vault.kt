@@ -1,5 +1,7 @@
 package gg.scala.obsidian.android.vault
 
+import gg.scala.obsidian.ffi.AccountCreated
+import gg.scala.obsidian.ffi.AccountSignUpResult
 import gg.scala.obsidian.ffi.BreachPlanView
 import gg.scala.obsidian.ffi.BreachRunView
 import gg.scala.obsidian.ffi.ItemSummary
@@ -36,11 +38,17 @@ interface Vault {
 
     fun create(password: ByteArray): String
 
+    fun accountId(): String?
+
+    fun createAccount(password: ByteArray): AccountCreated
+
     fun pendingRecoveryKey(): String
 
     fun confirmRecoveryKey()
 
     fun unlockWithPassword(password: ByteArray)
+
+    fun unlockWithAccount(secretKey: ByteArray, password: ByteArray)
 
     fun unlockWithDeviceKey()
 
@@ -87,6 +95,20 @@ interface Vault {
     fun turnOnSync(serverUrl: String, invite: ByteArray? = null): SyncNowOutcome
 
     fun serverInfo(serverUrl: String): SyncServerInfo
+
+    fun signUpServer(
+        serverUrl: String,
+        email: String? = null,
+        secretKey: ByteArray,
+        password: ByteArray,
+    ): AccountSignUpResult
+
+    fun signInServer(
+        serverUrl: String,
+        accountId: String,
+        secretKey: ByteArray,
+        password: ByteArray,
+    ): String
 
     fun close()
 }

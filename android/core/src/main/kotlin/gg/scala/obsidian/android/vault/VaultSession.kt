@@ -1,6 +1,8 @@
 package gg.scala.obsidian.android.vault
 
 import android.content.Context
+import gg.scala.obsidian.ffi.AccountCreated
+import gg.scala.obsidian.ffi.AccountSignUpResult
 import gg.scala.obsidian.ffi.BreachPlanView
 import gg.scala.obsidian.ffi.BreachRunView
 import gg.scala.obsidian.ffi.Credential
@@ -67,6 +69,11 @@ class VaultSession(
         return pendingRecoveryKey()
     }
 
+    override fun accountId(): String? = store.accountId()
+
+    override fun createAccount(password: ByteArray): AccountCreated =
+        store.createAccount(password, PasswordProfile.STANDARD)
+
     override fun pendingRecoveryKey(): String = store.pendingNewRecoveryKey()?.grouped().orEmpty()
 
     override fun confirmRecoveryKey() = store.finishNewRecoveryKey(true)
@@ -74,6 +81,11 @@ class VaultSession(
     override fun unlockWithPassword(password: ByteArray) {
         store.unlock(Credential.Password(password))
         dropLostDeviceKey(Credential.Password(password))
+    }
+
+    override fun unlockWithAccount(secretKey: ByteArray, password: ByteArray) {
+        store.unlock(Credential.Account(secretKey, password))
+        dropLostDeviceKey(Credential.Account(secretKey, password))
     }
 
     override fun unlockWithDeviceKey() = store.unlock(Credential.Device(DeviceKey.Wrapping(key)))
@@ -154,6 +166,20 @@ class VaultSession(
 
     override fun serverInfo(serverUrl: String): SyncServerInfo =
         syncServerInfo(serverUrl, transport)
+
+    override fun signUpServer(
+        serverUrl: String,
+        email: String?,
+        secretKey: ByteArray,
+        password: ByteArray,
+    ): AccountSignUpResult = store.signUpServer(serverUrl, email, secretKey, password, transport)
+
+    override fun signInServer(
+        serverUrl: String,
+        accountId: String,
+        secretKey: ByteArray,
+        password: ByteArray,
+    ): String = store.signInServer(serverUrl, accountId, secretKey, password, PasswordProfile.STANDARD, transport)
 
     private fun dropLostDeviceKey(credential: Credential) = afterUnlock {
         if (deviceKeyLost()) {

@@ -89,4 +89,27 @@ class VaultSessionSyncTest {
             session.serverInfo("https://vault.example.com")
         }
     }
+
+    @Test
+    fun createAccountUnlockWithSecretKeyAndValidateServerAuth() {
+        val password = "correct horse battery staple 42".toByteArray()
+        val created = session.createAccount(password)
+        assertEquals(32, created.accountId.length)
+        assertEquals(created.accountId, session.accountId())
+        session.confirmRecoveryKey()
+
+        session.lock()
+        assertThrows(ObsidianException.WrongCredential::class.java) {
+            session.unlockWithAccount(created.secretKey, "wrong password".toByteArray())
+        }
+        session.unlockWithAccount(created.secretKey, password)
+        assertFalse(session.isLocked())
+
+        assertThrows(ObsidianException.InvalidInput::class.java) {
+            session.signUpServer("http://vault.example.com", null, created.secretKey, password)
+        }
+        assertThrows(ObsidianException.SyncTransport::class.java) {
+            session.signUpServer("https://vault.example.com", "user@example.com", created.secretKey, password)
+        }
+    }
 }
