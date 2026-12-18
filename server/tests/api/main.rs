@@ -274,8 +274,22 @@ async fn operator_sets_maintenance_with_an_audited_banner(server: &TestServer) {
     };
     assert_eq!(status().await, enabled);
 
-    let usage =
-        b"obsidian-server: usage: obsidian-server maintenance on [--message <text>] | off\n";
+    let status_text = run_maintenance(url, &["status"]);
+    assert!(status_text.status.success());
+    assert!(status_text.stderr.is_empty());
+    assert_eq!(
+        String::from_utf8(status_text.stdout).unwrap(),
+        format!("status=maintenance\nbanner={banner}\n")
+    );
+    let status_json = run_maintenance(url, &["status", "--json"]);
+    assert!(status_json.status.success());
+    assert!(status_json.stderr.is_empty());
+    let parsed: serde_json::Value = serde_json::from_slice(&status_json.stdout).unwrap();
+    assert_eq!(parsed["enabled"], true);
+    assert_eq!(parsed["banner"], banner);
+
+    let usage = b"obsidian-server: usage: obsidian-server maintenance \
+on [--message <text>] | off | status [--json]\n";
     let invalid = b"obsidian-server: maintenance message must be at most 1024 bytes without \
 control characters\n";
     let long = "x".repeat(1025);
@@ -284,6 +298,7 @@ control characters\n";
         (&["on", "--message", &long], invalid),
         (&["off", "--message", "x"], usage),
         (&["on", "--message"], usage),
+        (&["status", "--extra"], usage),
         (&["toggle"], usage),
         (&[], usage),
     ] {
@@ -308,6 +323,17 @@ control characters\n";
             enabled: false,
         }
     );
+    let open_text = run_maintenance(url, &["status"]);
+    assert!(open_text.status.success());
+    assert_eq!(
+        String::from_utf8(open_text.stdout).unwrap(),
+        "status=open\n"
+    );
+    let open_json = run_maintenance(url, &["status", "--json"]);
+    assert!(open_json.status.success());
+    let parsed_open: serde_json::Value = serde_json::from_slice(&open_json.stdout).unwrap();
+    assert_eq!(parsed_open["enabled"], false);
+    assert_eq!(parsed_open["banner"], "");
 
     let events: Vec<String> = sqlx::query_scalar("SELECT event FROM audit_log ORDER BY seq")
         .fetch_all(&server.state.db)

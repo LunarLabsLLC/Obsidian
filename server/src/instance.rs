@@ -41,6 +41,10 @@ pub fn valid_banner(banner: &str) -> bool {
         && !banner.chars().any(|c| c != '\n' && c.is_control())
 }
 
+pub async fn maintenance_status(db: &sqlx::AnyPool) -> Result<(bool, String), sqlx::Error> {
+    store::instance::maintenance(db).await
+}
+
 pub async fn set_maintenance(
     db: &sqlx::AnyPool,
     enabled: bool,

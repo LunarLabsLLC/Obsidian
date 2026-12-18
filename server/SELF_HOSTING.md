@@ -333,7 +333,9 @@ instance's `OBSIDIAN_DATABASE_URL` to refuse writes while you work. Clients keep
 signing in and downloading verified changes and keep local edits queued. The
 desktop app shows the message as plain text. The message is optional, at most 1024 bytes, and may
 contain line breaks but no other control characters. Running `on` again replaces
-the message. `obsidian-server maintenance off` lifts the refusal and clears the
+the message. `obsidian-server maintenance status [--json]` prints the current
+state and banner from the database without modifying it.
+`obsidian-server maintenance off` lifts the refusal and clears the
 message, and queued edits upload on the next sync.
 
 The command needs an existing, migrated database and changes every server that
