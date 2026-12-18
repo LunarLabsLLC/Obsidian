@@ -1233,7 +1233,7 @@ mod restored_ids {
         let first = derive_restored_vault_id(&key(0x55), BACKUP_VAULT, |_| false).unwrap();
         let second = derive_restored_vault_id(&key(0x55), BACKUP_VAULT, |id| id == first).unwrap();
         json!({
-            "description": "Restored vault ids: the first 16 bytes of HMAC-SHA-256 under the User Key subkey HKDF-SHA-256(user key, \"obsidian/v1/restored-vault\") over the deterministic CBOR array [backup vault id, attempt], with attempt counting up from 0 past every retired id",
+            "description": "Restored vault ids: the first 16 bytes of HMAC-SHA-256 under the User Key subkey HKDF-SHA-256(user key, \"obsidian/v1/restored-vault\") over the deterministic CBOR array [backup vault id, attempt], with attempt counting up from 0 past every retired id. Once a restore has created a vault, this key is kept in the account keyring and carried across User Key rotations",
             "confirmed_by": "HKDF, HMAC and the CBOR message rebuilt with the Python standard library in spec/tools/check_vectors.py",
             "user_key_hex": hex::encode([0x55u8; 32]),
             "backup_vault_id_hex": hex::encode(BACKUP_VAULT.0),
