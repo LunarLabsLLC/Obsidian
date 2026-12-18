@@ -185,3 +185,21 @@ pub async fn touch_session<'e>(
     .fetch_optional(db)
     .await
 }
+
+pub async fn list<'e>(
+    db: impl Executor<'e, Database = Any>,
+) -> Result<Vec<(AccountId, i64)>, sqlx::Error> {
+    let rows: Vec<(Vec<u8>, i64)> = sqlx::query_as(
+        "SELECT account_id, granted_at FROM instance_admins ORDER BY granted_at, account_id",
+    )
+    .fetch_all(db)
+    .await?;
+    let mut out = Vec::with_capacity(rows.len());
+    for (bytes, granted_at) in rows {
+        let id: [u8; 16] = bytes
+            .try_into()
+            .map_err(|_| sqlx::Error::Decode("invalid account_id length".into()))?;
+        out.push((AccountId(id), granted_at));
+    }
+    Ok(out)
+}

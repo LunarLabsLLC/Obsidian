@@ -160,12 +160,18 @@ async fn print_maintenance_status(json_output: bool) -> Result<(), &'static str>
 }
 
 async fn admin(args: impl Iterator<Item = OsString>) -> Result<(), &'static str> {
-    const USAGE: &str = "usage: obsidian-server admin grant|recover|revoke <account id hex>";
+    const USAGE: &str =
+        "usage: obsidian-server admin grant|recover|revoke <account id hex> | list [--json]";
     let args: Vec<String> = args
         .map(OsString::into_string)
         .collect::<Result<_, _>>()
         .map_err(|_| USAGE)?;
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    match args.as_slice() {
+        ["list"] => return list_admins(false).await,
+        ["list", "--json"] => return list_admins(true).await,
+        _ => {}
+    }
     let [command @ ("grant" | "recover" | "revoke"), id] = args.as_slice() else {
         return Err(USAGE);
     };
@@ -200,6 +206,42 @@ async fn admin(args: impl Iterator<Item = OsString>) -> Result<(), &'static str>
     }
     .map_err(explain)?;
     print_enrolment(&enrolment).map_err(|_| "admin could not write stdout")
+}
+
+async fn list_admins(json_output: bool) -> Result<(), &'static str> {
+    let url = database_url("admin list requires OBSIDIAN_DATABASE_URL")?;
+    let db = connect_for_read(&url)
+        .await
+        .map_err(|_| "admin list could not open the database")?;
+    let admins = operator::list(&db)
+        .await
+        .map_err(|_| "admin list could not read the instance")?;
+    let mut stdout = std::io::stdout().lock();
+    if json_output {
+        let rows: Vec<serde_json::Value> = admins
+            .iter()
+            .map(|entry| {
+                serde_json::json!({
+                    "account_id": HEXLOWER.encode(&entry.account.0),
+                    "granted_at": entry.granted_at,
+                })
+            })
+            .collect();
+        serde_json::to_writer(&mut stdout, &rows)
+            .and_then(|()| writeln!(stdout).map_err(serde_json::Error::io))
+            .map_err(|_| "admin list could not write stdout")?;
+    } else {
+        for entry in &admins {
+            writeln!(
+                stdout,
+                "{} granted_at={}",
+                HEXLOWER.encode(&entry.account.0),
+                entry.granted_at
+            )
+            .map_err(|_| "admin list could not write stdout")?;
+        }
+    }
+    Ok(())
 }
 
 fn print_enrolment(enrolment: &Enrolment) -> std::io::Result<()> {

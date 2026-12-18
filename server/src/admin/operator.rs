@@ -61,6 +61,22 @@ pub async fn recover(
     Ok(enrolment)
 }
 
+pub struct AdminSummary {
+    pub account: AccountId,
+    pub granted_at: i64,
+}
+
+pub async fn list(db: &AnyPool) -> Result<Vec<AdminSummary>, OperatorError> {
+    let rows = admins::list(db).await?;
+    Ok(rows
+        .into_iter()
+        .map(|(account, granted_at)| AdminSummary {
+            account,
+            granted_at,
+        })
+        .collect())
+}
+
 pub async fn revoke(db: &AnyPool, account: AccountId) -> Result<(), OperatorError> {
     let mut ledger = Ledger::operator(db).await?;
     if !admins::revoke(&mut ledger.tx, account).await? {

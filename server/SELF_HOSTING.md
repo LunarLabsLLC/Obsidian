@@ -362,6 +362,9 @@ lowercase hex that `obsidian server status` prints.
   console session on the instance is signed out.
 - `obsidian-server admin revoke <account id>` removes the admin flag, the key,
   the codes and that admin's console sessions.
+- `obsidian-server admin list [--json]` prints the account IDs and grant
+  timestamps of current instance admins using only `OBSIDIAN_DATABASE_URL`
+  (read-only, never prints TOTP secrets or recovery codes).
 
 A console session needs a fresh password sign-in on an enrolled device of the
 admin account, then a current TOTP code or an unused recovery code. Each code
