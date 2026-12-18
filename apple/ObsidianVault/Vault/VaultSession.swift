@@ -78,6 +78,14 @@ public final class VaultSession: Vault, @unchecked Sendable {
         return recoveryKey
     }
 
+    public func accountId() throws -> String? {
+        try store.accountId()
+    }
+
+    public func createAccount(password: String) throws -> AccountCreated {
+        try store.createAccount(password: Data(password.utf8), profile: .standard)
+    }
+
     public func pendingRecoveryKey() throws -> String? {
         try store.pendingNewRecoveryKey()?.grouped()
     }
@@ -88,6 +96,10 @@ public final class VaultSession: Vault, @unchecked Sendable {
 
     public func unlock(password: String) throws {
         try store.unlock(credential: .password(password: Data(password.utf8)))
+    }
+
+    public func unlock(secretKey: Data, password: String) throws {
+        try store.unlock(credential: .account(secretKey: secretKey, password: Data(password.utf8)))
     }
 
     public func unlock(recoveryKey: Data) throws {
@@ -198,6 +210,37 @@ public final class VaultSession: Vault, @unchecked Sendable {
 
     public func serverInfo(serverUrl: String) throws -> SyncServerInfo {
         try syncServerInfo(serverUrl: serverUrl, transport: transport)
+    }
+
+    public func signUpServer(
+        serverUrl: String,
+        email: String? = nil,
+        secretKey: Data,
+        password: String
+    ) throws -> AccountSignUpResult {
+        try store.signUpServer(
+            serverUrl: serverUrl,
+            email: email,
+            secretKey: secretKey,
+            password: Data(password.utf8),
+            transport: transport
+        )
+    }
+
+    public func signInServer(
+        serverUrl: String,
+        accountId: String,
+        secretKey: Data,
+        password: String
+    ) throws -> String {
+        try store.signInServer(
+            serverUrl: serverUrl,
+            accountId: accountId,
+            secretKey: secretKey,
+            password: Data(password.utf8),
+            profile: .standard,
+            transport: transport
+        )
     }
 
     private static func prepare(_ directory: URL) throws {

@@ -8,9 +8,12 @@ public protocol Vault: Sendable {
     var recoveryUnlockReady: Bool { get }
 
     func create(password: String) throws -> String
+    func accountId() throws -> String?
+    func createAccount(password: String) throws -> AccountCreated
     func pendingRecoveryKey() throws -> String?
     func confirmRecoveryKey() throws
     func unlock(password: String) throws
+    func unlock(secretKey: Data, password: String) throws
     func unlock(recoveryKey: Data) throws
     func unlockWithBiometrics(reason: String) async throws
     func deviceKey(reason: String) async throws -> DeviceKey?
@@ -30,4 +33,16 @@ public protocol Vault: Sendable {
     func syncNow() throws -> SyncNowOutcome
     func turnOnSync(serverUrl: String, invite: Data?) throws -> SyncNowOutcome
     func serverInfo(serverUrl: String) throws -> SyncServerInfo
+    func signUpServer(
+        serverUrl: String,
+        email: String?,
+        secretKey: Data,
+        password: String
+    ) throws -> AccountSignUpResult
+    func signInServer(
+        serverUrl: String,
+        accountId: String,
+        secretKey: Data,
+        password: String
+    ) throws -> String
 }

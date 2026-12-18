@@ -111,4 +111,41 @@ final class VaultSessionSyncTests: XCTestCase {
             XCTAssertEqual(error as? ObsidianError, ObsidianError.SyncTransport)
         }
     }
+
+    func testCreateAccountUnlockWithSecretKeyAndValidateServerAuth() throws {
+        let password = "correct horse battery staple 42"
+        let created = try session.createAccount(password: password)
+        XCTAssertEqual(created.accountId.count, 32)
+        XCTAssertEqual(try session.accountId(), created.accountId)
+        try session.confirmRecoveryKey()
+
+        session.lock()
+        XCTAssertThrowsError(try session.unlock(secretKey: created.secretKey, password: "wrong password")) { error in
+            XCTAssertEqual(error as? ObsidianError, ObsidianError.WrongCredential)
+        }
+        try session.unlock(secretKey: created.secretKey, password: password)
+        XCTAssertFalse(session.isLocked)
+
+        XCTAssertThrowsError(
+            try session.signUpServer(
+                serverUrl: "http://vault.example.com",
+                email: nil,
+                secretKey: created.secretKey,
+                password: password
+            )
+        ) { error in
+            XCTAssertEqual(error as? ObsidianError, ObsidianError.InvalidInput)
+        }
+
+        XCTAssertThrowsError(
+            try session.signUpServer(
+                serverUrl: "https://vault.example.com",
+                email: "user@example.com",
+                secretKey: created.secretKey,
+                password: password
+            )
+        ) { error in
+            XCTAssertEqual(error as? ObsidianError, ObsidianError.SyncTransport)
+        }
+    }
 }
