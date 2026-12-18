@@ -296,12 +296,14 @@ user with mode `0600`:
 `OBSIDIAN_AUDIT_CHECKPOINT_KEY_FILE` variables. It never creates a missing key
 file, refuses keys readable by group or others, opens the database read-only
 without migrations or server startup, verifies the entire hash chain first, and
-writes a signed JSON checkpoint to stdout (or canonical CBOR with `--cbor`):
+writes a signed JSON checkpoint to stdout (or canonical CBOR with `--cbor`, or
+directly to a new file synced to disk with `--out <file>`, refusing to overwrite
+an existing file):
 
 ```sh
 OBSIDIAN_DATABASE_URL=... \
 OBSIDIAN_AUDIT_CHECKPOINT_KEY_FILE=/path/to/audit-checkpoint-key \
-    obsidian-server audit-checkpoint > checkpoint.json
+    obsidian-server audit-checkpoint --out checkpoint.json
 ```
 
 Copy the lowercase hex `signer` public key from the checkpoint to a separate
