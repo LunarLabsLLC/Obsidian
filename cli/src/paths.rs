@@ -56,6 +56,10 @@ impl Paths {
     pub fn socket(&self) -> PathBuf {
         self.runtime.join("agent.sock")
     }
+
+    pub fn ssh_agent_socket(&self) -> PathBuf {
+        self.runtime.join("ssh-agent.sock")
+    }
 }
 
 pub fn private_dir(path: &Path) -> Result<(), CliError> {

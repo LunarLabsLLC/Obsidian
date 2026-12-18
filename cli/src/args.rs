@@ -342,6 +342,23 @@ pub enum SshCommand {
         #[arg(long, help = "Email address for the allowed_signers entry")]
         email: Option<String>,
     },
+    #[command(about = "Run a local SSH agent serving keys from your vaults")]
+    Agent {
+        #[arg(
+            long,
+            value_name = "PATH",
+            help = "Unix socket path to listen on [default: runtime directory ssh-agent.sock]"
+        )]
+        socket: Option<std::path::PathBuf>,
+        #[arg(long, help = "Serve keys from this vault only")]
+        vault: Option<String>,
+        #[arg(
+            long,
+            value_name = "SECONDS",
+            help = "Stop the agent after this many seconds"
+        )]
+        timeout: Option<u64>,
+    },
 }
 
 #[derive(Subcommand)]

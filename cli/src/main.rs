@@ -16,6 +16,7 @@ use zeroize::Zeroizing;
 
 use args::{
     AccountCommand, Ask, Cli, Command, DeviceCommand, OrgCommand, ServerCommand, ShareCommand,
+    SshCommand,
 };
 use commands::{Reply, Secrets};
 use error::CliError;
@@ -48,6 +49,20 @@ fn main() -> ExitCode {
             Ok(()) => ExitCode::SUCCESS,
             Err(error) => {
                 eprintln!("obsidian: {error}");
+                ExitCode::FAILURE
+            }
+        };
+    }
+    if let Command::Ssh(SshCommand::Agent {
+        socket,
+        vault,
+        timeout,
+    }) = &cli.command
+    {
+        return match run_ssh_agent(&cli, socket.as_deref(), vault.as_deref(), *timeout) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                report(&cli, &error);
                 ExitCode::FAILURE
             }
         };
@@ -382,4 +397,31 @@ fn agent_reply(response: session::protocol::Response) -> Result<Reply, CliError>
         json: response.json,
         copy: response.copy,
     })
+}
+
+fn run_ssh_agent(
+    cli: &Cli,
+    socket: Option<&std::path::Path>,
+    vault: Option<&str>,
+    timeout: Option<u64>,
+) -> Result<(), CliError> {
+    let paths = Paths::from_env()?;
+    initialised(&paths)?;
+    let password = master_password(cli)?;
+    let secret_key = commands::init::read_secret_key(&paths)?;
+    let store = VaultStore::unlock(
+        &paths.store(),
+        Unlock::Account(AccountCredential {
+            secret_key: &secret_key,
+            password: &password,
+        }),
+    )?;
+    let loaded = commands::ssh::load_agent_keys(&store, vault)?;
+    drop(store);
+    drop(secret_key);
+    drop(password);
+    let socket_path = socket
+        .map(std::path::Path::to_path_buf)
+        .unwrap_or_else(|| paths.ssh_agent_socket());
+    commands::ssh::serve_agent(loaded, &socket_path, timeout, cli.json)
 }
