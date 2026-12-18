@@ -37,6 +37,13 @@ pub fn write_backup(path: &Path, contents: &[u8]) -> std::io::Result<()> {
     replace(path, cfg!(unix), |file| file.write_all(contents))
 }
 
+pub fn name_carries_recovery_kit_id(name: &str, kit_id: &str) -> bool {
+    !kit_id.is_empty()
+        && name
+            .to_ascii_lowercase()
+            .contains(&kit_id.to_ascii_lowercase())
+}
+
 fn commit(staging: &Path, path: &Path) -> std::io::Result<()> {
     if let Err(error) = std::fs::rename(staging, path) {
         let _ = std::fs::remove_file(staging);
@@ -44,7 +51,6 @@ fn commit(staging: &Path, path: &Path) -> std::io::Result<()> {
     }
     Ok(())
 }
-
 fn replace(
     path: &Path,
     current_user_only: bool,
@@ -186,6 +192,27 @@ mod tests {
         super::write_private(&file, b"value").unwrap();
         let mode = std::fs::metadata(&file).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o600);
+    }
+
+    #[test]
+    fn a_file_name_does_not_carry_the_recovery_kit_id() {
+        let id = "ab".repeat(32);
+        assert!(super::name_carries_recovery_kit_id(
+            &format!("backup-{id}.obsidian"),
+            &id
+        ));
+        assert!(!super::name_carries_recovery_kit_id(
+            "obsidian-backup.obsidian",
+            &id
+        ));
+        assert!(!super::name_carries_recovery_kit_id(
+            "obsidian-recovery-kit.txt",
+            &id
+        ));
+        assert!(!super::name_carries_recovery_kit_id(
+            "obsidian-export.json",
+            &id
+        ));
     }
 
     #[cfg(unix)]

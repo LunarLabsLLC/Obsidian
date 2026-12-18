@@ -485,7 +485,7 @@ fn every_backup_that_does_not_open_gives_one_result() {
         .unwrap();
     assert_eq!(
         open_backup(&password_only, &recovery_key).err(),
-        Some(BackupOpenError::PasswordOnly)
+        Some(BackupOpenError::Unopened)
     );
 }
 

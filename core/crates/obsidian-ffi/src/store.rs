@@ -51,6 +51,7 @@ struct PendingRestore {
     created: u64,
     contents: BackupContents,
     preview: Option<obsidian_vault::RestorePreview>,
+    failed_apply: Option<ObsidianError>,
 }
 
 impl Session {
@@ -733,6 +734,7 @@ impl ObsidianStore {
                 created,
                 contents,
                 preview: None,
+                failed_apply: None,
             });
             let preview = restore_preview(&session.store, pending);
             if preview.is_err() {
@@ -790,16 +792,32 @@ fn apply_pending_restore(
     session: &mut Session,
     ticket: &str,
 ) -> Result<RestoreSummary, ObsidianError> {
-    let preview = match &mut session.pending_restore {
-        Some(pending) if pending.ticket == ticket => pending
-            .preview
-            .take()
-            .ok_or(ObsidianError::NoPendingRestore)?,
-        _ => return Err(ObsidianError::NoPendingRestore),
+    let preview = {
+        let pending = match &mut session.pending_restore {
+            Some(pending) if pending.ticket == ticket => pending,
+            _ => return Err(ObsidianError::NoPendingRestore),
+        };
+        if let Some(error) = pending.failed_apply {
+            return Err(error);
+        }
+        pending.preview.take()
     };
-    let report = session.store.apply_restore(preview)?;
-    session.pending_restore = None;
-    Ok(summary(&report))
+    let Some(preview) = preview else {
+        return Err(ObsidianError::NoPendingRestore);
+    };
+    match session.store.apply_restore(preview) {
+        Ok(report) => {
+            session.pending_restore = None;
+            Ok(summary(&report))
+        }
+        Err(error) => {
+            let error = ObsidianError::from(error);
+            if let Some(pending) = &mut session.pending_restore {
+                pending.failed_apply = Some(error);
+            }
+            Err(error)
+        }
+    }
 }
 
 impl ObsidianStore {
@@ -1089,6 +1107,7 @@ fn restore_preview(
     store: &VaultStore,
     pending: &mut PendingRestore,
 ) -> Result<RestorePreview, ObsidianError> {
+    pending.failed_apply = None;
     pending.preview = None;
     let preview = store.preview_restore(&pending.contents)?;
     let result = RestorePreview {

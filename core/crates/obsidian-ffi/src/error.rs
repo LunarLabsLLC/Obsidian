@@ -64,6 +64,8 @@ pub enum ObsidianError {
     PasswordTooWeak,
     #[error("this Recovery Key does not open the backup, or the file was changed")]
     BackupUnopened,
+    #[error("this backup was saved by a newer version of Obsidian; update Obsidian to restore it")]
+    BackupNewer,
     #[error("this backup opens only with its password, not with a Recovery Key")]
     BackupPasswordOnly,
     #[error("no restore preview with this ticket is waiting")]
@@ -152,6 +154,7 @@ impl From<BackupOpenError> for ObsidianError {
         match error {
             BackupOpenError::Unopened => Self::BackupUnopened,
             BackupOpenError::PasswordOnly => Self::BackupPasswordOnly,
+            BackupOpenError::Newer => Self::BackupNewer,
         }
     }
 }
