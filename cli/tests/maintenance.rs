@@ -77,3 +77,46 @@ fn server_maintenance_reports_enabled_disabled_and_errors() {
     handle.join().unwrap();
     assert!(!output.status.success());
 }
+
+#[test]
+fn server_info_reports_capabilities_and_errors() {
+    let info = obsidian_sync::ServerInfo {
+        versions: vec![obsidian_sync::WIRE_VERSION],
+        pairing_commit_reveal: true,
+        signup_mode: obsidian_sync::SignupMode::Open,
+        receipt_key: obsidian_crypto::SigningKey::from_seed(
+            obsidian_crypto::SymmetricKey::from_bytes([0x11; 32]),
+        )
+        .verifying_key(),
+        limits: obsidian_sync::ServerLimits::default(),
+        breach_source: Some(obsidian_sync::BreachSource::HaveIBeenPwned),
+    };
+    let cbor = info.to_cbor().unwrap();
+
+    let (url, handle) = serve_once("200 OK", cbor.clone());
+    let output = run_cli(&["server", "info", &url]);
+    handle.join().unwrap();
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let text = String::from_utf8(output.stdout).unwrap();
+    assert!(text.contains("Signup       open\n"));
+    assert!(text.contains("Breach check hibp\n"));
+
+    let (url, handle) = serve_once("200 OK", cbor);
+    let output = run_cli(&["--json", "server", "info", &url]);
+    handle.join().unwrap();
+    assert!(output.status.success());
+    let parsed: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(parsed["server"], url);
+    assert_eq!(parsed["signup_mode"], "open");
+    assert_eq!(parsed["pairing_commit_reveal"], true);
+    assert_eq!(parsed["breach_source"], "hibp");
+
+    let (url, handle) = serve_once("500 Internal Server Error", Vec::new());
+    let output = run_cli(&["server", "info", &url]);
+    handle.join().unwrap();
+    assert!(!output.status.success());
+}

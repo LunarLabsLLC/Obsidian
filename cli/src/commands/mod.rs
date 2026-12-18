@@ -135,6 +135,7 @@ pub fn execute(
         Command::Server(ServerCommand::Maintenance { url: None }) => {
             server::maintenance_linked(store)
         }
+        Command::Server(ServerCommand::Info { url: None }) => server::info_linked(store),
         Command::Sync => server::sync(store),
         Command::Server(ServerCommand::Email { address, .. }) => {
             server::set_email(store, address.as_deref())

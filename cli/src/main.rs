@@ -143,6 +143,7 @@ fn run(cli: &Cli) -> Result<Reply, CliError> {
         Command::Server(ServerCommand::Maintenance { url: Some(url) }) => {
             commands::server::maintenance_url(url)
         }
+        Command::Server(ServerCommand::Info { url: Some(url) }) => commands::server::info_url(url),
         Command::Share(ShareCommand::Open { out }) => commands::share::open(out.as_deref()),
         Command::Read { reveal, .. } | Command::Resolve { reveal, .. }
             if !reveal && std::io::stdout().is_terminal() =>

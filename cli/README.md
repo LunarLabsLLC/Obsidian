@@ -86,6 +86,8 @@ obsidian://<vault>/<item>/<field>
 | `obsidian server signup <URL> [--email <ADDR>]` | Register the account on a sync server and upload vaults |
 | `obsidian server signin <URL> --account <ID> [--kit-file <FILE>]` | Sign in to an existing account on a new device |
 | `obsidian server status` | Show linked server details and per-vault sync state |
+| `obsidian server info [<URL>]` | Show public capabilities, signup mode, and breach-check policy of a server |
+| `obsidian server maintenance [<URL>]` | Show whether a server is in maintenance mode and its banner |
 | `obsidian server recover <URL> --account <ID> [--kit-file <FILE>]` | Start or complete password recovery with the Recovery Key after the 7-day hold |
 | `obsidian server email [<ADDR> \| --clear]` | Set or clear the unverified recovery-notice email address |
 | `obsidian server recovery [--cancel]` | Show or cancel account recoveries on hold |

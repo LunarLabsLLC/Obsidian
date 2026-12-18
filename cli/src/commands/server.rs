@@ -327,6 +327,46 @@ fn maintenance_on(http: &Http) -> Result<Reply, CliError> {
     ))
 }
 
+pub fn info_url(url: &str) -> Result<Reply, CliError> {
+    let http = Http::new(url)?;
+    info_on(&http)
+}
+
+pub fn info_linked(store: &VaultStore) -> Result<Reply, CliError> {
+    let (_, http) = linked(store)?;
+    info_on(&http)
+}
+
+fn info_on(http: &Http) -> Result<Reply, CliError> {
+    let body = expect_ok(http.get("/v1/info")?)?;
+    let info = ServerInfo::from_cbor(&body).map_err(|error| CliError::Server(error.to_string()))?;
+    let signup_mode = info.signup_mode.as_str();
+    let breach_source = info
+        .breach_source
+        .as_ref()
+        .map(|source| source.as_str().to_owned());
+    let versions: Vec<String> = info.versions.iter().map(u64::to_string).collect();
+    let mut text = format!(
+        "Server       {}\nSignup       {}\nVersions     {}\n",
+        http.server,
+        signup_mode,
+        versions.join(", "),
+    );
+    if let Some(source) = breach_source.as_deref() {
+        text.push_str(&format!("Breach check {source}\n"));
+    }
+    Ok(Reply::new(
+        text,
+        json!({
+            "server": http.server,
+            "signup_mode": signup_mode,
+            "versions": info.versions,
+            "pairing_commit_reveal": info.pairing_commit_reveal,
+            "breach_source": breach_source,
+        }),
+    ))
+}
+
 pub fn create_vault(
     store: &mut VaultStore,
     name: &str,

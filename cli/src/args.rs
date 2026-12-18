@@ -495,6 +495,11 @@ pub enum ServerCommand {
         #[arg(help = "Server URL to check instead of the linked server")]
         url: Option<String>,
     },
+    #[command(about = "Show public capabilities and signup policy of a server")]
+    Info {
+        #[arg(help = "Server URL to inspect instead of the linked server")]
+        url: Option<String>,
+    },
     #[command(about = "Recover a forgotten password with the Recovery Key after a 7-day hold")]
     Recover {
         url: String,
