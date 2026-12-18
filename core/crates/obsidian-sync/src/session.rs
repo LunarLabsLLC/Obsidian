@@ -472,12 +472,11 @@ impl<T: Transport> Session<T> {
         store: &mut VaultStore,
         contents: &BackupContents,
     ) -> Result<RestoreReport, SessionError> {
-        let mut missing = None;
+        let mut created = 0;
         let mut conflicts = 0;
         for _ in 0..MAX_VAULTS + MAX_SYNC_ATTEMPTS {
             self.pull(client, store)?;
             let preview = store.preview_restore(contents)?;
-            let created = *missing.get_or_insert(preview.report().vaults_created);
             let Some(create) = VaultCreate::prepare_restored(client, store, &preview, stamp()?)?
             else {
                 let mut report = store.apply_restore(preview)?;
@@ -489,6 +488,7 @@ impl<T: Transport> Session<T> {
             match response.status {
                 200 | 201 => {
                     create.accept(client, &response.body)?;
+                    created += 1;
                 }
                 409 if conflicts < MAX_SYNC_ATTEMPTS => conflicts += 1,
                 _ => return Err(refused(&response)),

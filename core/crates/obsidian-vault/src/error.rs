@@ -5,6 +5,8 @@ use obsidian_passkey::PasskeyError;
 pub enum VaultError {
     #[error("the data exceeds the size limit")]
     TooLarge,
+    #[error("this restore would take the account over its vault limit")]
+    VaultLimit,
     #[error("the data is not valid CBOR or misses a field")]
     Malformed,
     #[error("the data is not in deterministic CBOR encoding")]

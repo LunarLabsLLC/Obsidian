@@ -1,8 +1,11 @@
 use std::cell::RefCell;
-use std::io::Write;
+use std::io::{Read, Write};
+use std::net::{TcpListener, TcpStream};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 const PASSWORD: &str = "demo password for tests";
 const ITEM_PASSWORD: &str = "canary-item-pass-31c9";
@@ -854,6 +857,7 @@ struct Server {
     child: std::process::Child,
     dir: PathBuf,
     url: String,
+    listen: String,
     email: String,
     database_url: Option<String>,
     s3: Option<S3Parts>,
@@ -881,7 +885,7 @@ impl Server {
     }
 
     fn address(&self) -> &str {
-        self.url.strip_prefix("http://").unwrap()
+        &self.listen
     }
 
     fn healthy(&self) -> bool {
@@ -904,8 +908,32 @@ impl Server {
         Self::launch_on(&free.to_string(), database_url, traced, env)
     }
 
+    fn behind(public_url: &str) -> Self {
+        let listen = TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap();
+        Self::open(&listen.to_string(), public_url, None, false, &[])
+    }
+
     fn launch_on(
         address: &str,
+        database_url: Option<String>,
+        traced: bool,
+        env: &[(&str, String)],
+    ) -> Self {
+        Self::open(
+            address,
+            &format!("http://{address}"),
+            database_url,
+            traced,
+            env,
+        )
+    }
+
+    fn open(
+        listen: &str,
+        public_url: &str,
         database_url: Option<String>,
         traced: bool,
         env: &[(&str, String)],
@@ -918,12 +946,12 @@ impl Server {
         );
         let dir = Home::new().root.clone();
         std::fs::create_dir_all(&dir).unwrap();
-        let url = format!("http://{address}");
+        let url = public_url.to_owned();
         let mut command = Command::new(binary);
         command
             .env_clear()
             .env("OBSIDIAN_PUBLIC_URL", &url)
-            .env("OBSIDIAN_LISTEN", address)
+            .env("OBSIDIAN_LISTEN", listen)
             .env("OBSIDIAN_DATA_DIR", &dir)
             .env("OBSIDIAN_SIGNUP_MODE", "open")
             .env("OBSIDIAN_TEST_CLOCK_FILE", dir.join("clock"))
@@ -956,6 +984,7 @@ impl Server {
             child,
             dir,
             url,
+            listen: listen.to_owned(),
             email,
             database_url,
             s3,
@@ -3238,6 +3267,211 @@ fn a_restore_on_a_new_device_after_a_key_rotation_adds_no_vaults() {
         assert_eq!(vaults_with(home, PASSWORD).len(), 2);
         assert_eq!(titles(home), [TITLE, WORK_TITLE]);
     }
+}
+
+struct CommitDrop {
+    url: String,
+    backend: Arc<std::sync::Mutex<Option<std::net::SocketAddr>>>,
+    drop_at: Arc<AtomicUsize>,
+    seen: Arc<AtomicUsize>,
+    stop: Arc<AtomicBool>,
+    handle: Option<std::thread::JoinHandle<()>>,
+}
+
+impl CommitDrop {
+    fn start() -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let local = listener.local_addr().unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let backend = Arc::new(std::sync::Mutex::new(None));
+        let drop_at = Arc::new(AtomicUsize::new(0));
+        let seen = Arc::new(AtomicUsize::new(0));
+        let stop = Arc::new(AtomicBool::new(false));
+        let shared_backend = Arc::clone(&backend);
+        let shared_drop = Arc::clone(&drop_at);
+        let shared_seen = Arc::clone(&seen);
+        let shared_stop = Arc::clone(&stop);
+        let handle = std::thread::spawn(move || {
+            while !shared_stop.load(Ordering::SeqCst) {
+                match listener.accept() {
+                    Ok((stream, _)) => {
+                        let backend = *shared_backend.lock().unwrap();
+                        let Some(backend) = backend else {
+                            continue;
+                        };
+                        forward_commit(stream, backend, &shared_drop, &shared_seen);
+                    }
+                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(std::time::Duration::from_millis(10));
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+        Self {
+            url: format!("http://{local}"),
+            backend,
+            drop_at,
+            seen,
+            stop,
+            handle: Some(handle),
+        }
+    }
+
+    fn front(&self, server: &Server) {
+        *self.backend.lock().unwrap() = Some(server.listen.parse().unwrap());
+    }
+
+    fn drop_nth_commit(&self, n: usize) {
+        self.seen.store(0, Ordering::SeqCst);
+        self.drop_at.store(n, Ordering::SeqCst);
+    }
+
+    fn pass(&self) {
+        self.drop_at.store(0, Ordering::SeqCst);
+    }
+}
+
+impl Drop for CommitDrop {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        if let Some(handle) = self.handle.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+fn forward_commit(
+    mut client: TcpStream,
+    backend: std::net::SocketAddr,
+    drop_at: &AtomicUsize,
+    seen: &AtomicUsize,
+) {
+    let _ = client.set_nonblocking(false);
+    let _ = client.set_read_timeout(Some(std::time::Duration::from_secs(10)));
+    let _ = client.set_write_timeout(Some(std::time::Duration::from_secs(10)));
+    let Some((request_line, headers, body)) = read_proxy_request(&mut client) else {
+        return;
+    };
+    let mut parts = request_line.split_whitespace();
+    let method = parts.next().unwrap_or_default();
+    let path = parts.next().unwrap_or_default();
+    let swallow = method == "POST" && path.ends_with("/commits") && {
+        let nth = drop_at.load(Ordering::SeqCst);
+        nth != 0 && seen.fetch_add(1, Ordering::SeqCst) + 1 == nth
+    };
+    let mut upstream = TcpStream::connect(backend).unwrap();
+    upstream
+        .set_read_timeout(Some(std::time::Duration::from_secs(10)))
+        .unwrap();
+    upstream
+        .set_write_timeout(Some(std::time::Duration::from_secs(10)))
+        .unwrap();
+    upstream
+        .write_all(format!("{request_line}\r\n").as_bytes())
+        .unwrap();
+    for line in &headers {
+        if !line.to_ascii_lowercase().starts_with("connection:") {
+            upstream
+                .write_all(format!("{line}\r\n").as_bytes())
+                .unwrap();
+        }
+    }
+    upstream.write_all(b"connection: close\r\n\r\n").unwrap();
+    upstream.write_all(&body).unwrap();
+    let mut raw_response = Vec::new();
+    upstream.read_to_end(&mut raw_response).unwrap();
+    if swallow {
+        return;
+    }
+    let _ = client.write_all(&raw_response);
+}
+
+fn read_proxy_request(stream: &mut TcpStream) -> Option<(String, Vec<String>, Vec<u8>)> {
+    let mut buf = Vec::new();
+    let mut chunk = [0u8; 4096];
+    let split = loop {
+        if let Some(pos) = buf.windows(4).position(|window| window == b"\r\n\r\n") {
+            break pos;
+        }
+        let read = stream.read(&mut chunk).ok()?;
+        if read == 0 {
+            return None;
+        }
+        buf.extend_from_slice(&chunk[..read]);
+    };
+    let head = std::str::from_utf8(&buf[..split]).ok()?.to_owned();
+    let mut lines = head.split("\r\n");
+    let request_line = lines.next()?.to_owned();
+    let headers: Vec<String> = lines.map(str::to_owned).collect();
+    let content_length = headers
+        .iter()
+        .find_map(|line| {
+            let (name, value) = line.split_once(':')?;
+            name.eq_ignore_ascii_case("content-length")
+                .then(|| value.trim().parse::<usize>().ok())?
+        })
+        .unwrap_or(0);
+    let mut body = buf[split + 4..].to_vec();
+    while body.len() < content_length {
+        let read = stream.read(&mut chunk).ok()?;
+        if read == 0 {
+            break;
+        }
+        body.extend_from_slice(&chunk[..read]);
+    }
+    body.truncate(content_length);
+    Some((request_line, headers, body))
+}
+
+#[test]
+fn an_interrupted_restore_reruns_without_syncing_first() {
+    let old = Home::new();
+    let kit = old.init();
+    old.with_password(&["item", "add", "--title", TITLE], "");
+    for vault in ["Home", "Work"] {
+        old.with_password(&["vault", "create", vault], "");
+        old.with_password(
+            &[
+                "item",
+                "add",
+                "--vault",
+                vault,
+                "--title",
+                &format!("canary-{vault}"),
+            ],
+            "",
+        );
+    }
+    let file = write_backup(&old);
+    let recovery_key = kit["recovery_key"].as_str().unwrap();
+    let path = file.to_str().unwrap();
+
+    let proxy = CommitDrop::start();
+    let server = Server::behind(&proxy.url);
+    proxy.front(&server);
+    let linked = Home::new();
+    linked.init();
+    linked.with_password(&["server", "signup", &server.url], "");
+
+    proxy.drop_nth_commit(2);
+    let stopped = linked.run(
+        &["--password-stdin", "backup", "restore", path],
+        &format!("{PASSWORD}\n{recovery_key}\n"),
+    );
+    let stopped_err = String::from_utf8_lossy(&stopped.stderr);
+    assert!(!stopped.status.success(), "{stopped_err}");
+    assert!(stopped_err.contains("cannot be reached"), "{stopped_err}");
+    assert!(titles(&linked).is_empty(), "{stopped_err}");
+
+    proxy.pass();
+    let restored = linked.with_password(&["backup", "restore", path], &format!("{recovery_key}\n"));
+    assert!(
+        restored.contains("Added 3 items and 0 new vaults"),
+        "{restored}"
+    );
+    assert_eq!(vaults_with(&linked, PASSWORD), ["Home", "Personal", "Work"]);
+    assert_eq!(titles(&linked), ["canary-Home", "canary-Work", TITLE]);
 }
 
 #[test]

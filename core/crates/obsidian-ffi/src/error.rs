@@ -110,6 +110,8 @@ pub enum ObsidianError {
     BreachSourceRefused,
     #[error("the breach lookup failed")]
     BreachTransport,
+    #[error("this restore would take the account over its vault limit")]
+    VaultLimit,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
@@ -170,6 +172,7 @@ impl From<VaultError> for ObsidianError {
     fn from(error: VaultError) -> Self {
         match error {
             VaultError::TooLarge | VaultError::InvalidField => Self::InvalidInput,
+            VaultError::VaultLimit => Self::VaultLimit,
             VaultError::Malformed | VaultError::NonCanonical => Self::InvalidData,
             VaultError::UnsupportedVersion | VaultError::UnsupportedSuite => Self::Unsupported,
             VaultError::Downgrade
