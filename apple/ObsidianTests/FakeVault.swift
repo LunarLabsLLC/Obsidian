@@ -218,8 +218,8 @@ final class FakeVault: Vault, @unchecked Sendable {
     }
 
     func createAccount(password: String) throws -> AccountCreated {
-        exists = true
-        isLocked = false
+        created = true
+        locked = false
         return AccountCreated(
             accountId: "00000000000000000000000000000000",
             secretKey: Data("S1-00000-00000-00000-00000-00000-00000".utf8)
@@ -228,7 +228,7 @@ final class FakeVault: Vault, @unchecked Sendable {
 
     func unlock(secretKey: Data, password: String) throws {
         if let failure { throw failure }
-        isLocked = false
+        locked = false
     }
 
     func signUpServer(
@@ -252,8 +252,8 @@ final class FakeVault: Vault, @unchecked Sendable {
         secretKey: Data,
         password: String
     ) throws -> String {
-        exists = true
-        isLocked = false
+        created = true
+        locked = false
         syncServerUrl = serverUrl
         syncRegistered = true
         return serverUrl
