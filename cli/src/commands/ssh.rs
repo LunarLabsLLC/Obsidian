@@ -1,6 +1,14 @@
+use std::io::Write;
+use std::path::Path;
+use std::sync::Arc;
+use std::time::Duration;
+
 use data_encoding::BASE64;
 use obsidian_model::{Field, FieldKind, Item, ItemKind};
-use obsidian_ssh::{KeyType, NewKey, SshError, SshKey, public_identity};
+use obsidian_ssh::{
+    AgentHandler, AgentIdentity, KeyType, NewKey, SignRequest, SshError, SshKey, UnixAgentConfig,
+    UnixAgentServer, public_identity,
+};
 use obsidian_vault::{ItemId, Record, VaultId, VaultStore};
 use serde_json::{Value, json};
 
@@ -40,7 +48,129 @@ pub fn execute(command: &SshCommand, store: &mut VaultStore) -> Result<Reply, Cl
             fingerprint,
         } => show(store, item, *public, *fingerprint),
         SshCommand::GitConfig { item, email } => git_config(store, item, email.as_deref()),
+        SshCommand::Agent { .. } => Err(CliError::Invalid(
+            "this command does not use the store".to_owned(),
+        )),
     }
+}
+
+pub struct LoadedAgentKey {
+    identity: AgentIdentity,
+    key: SshKey,
+}
+
+#[derive(Clone)]
+struct CliAgentHandler {
+    keys: Arc<Vec<LoadedAgentKey>>,
+}
+
+impl AgentHandler for CliAgentHandler {
+    fn identities(&mut self) -> Result<Vec<AgentIdentity>, SshError> {
+        Ok(self
+            .keys
+            .iter()
+            .map(|entry| entry.identity.clone())
+            .collect())
+    }
+
+    fn sign(&mut self, request: &SignRequest) -> Result<Vec<u8>, SshError> {
+        let entry = self
+            .keys
+            .iter()
+            .find(|entry| entry.identity.key_blob == request.key_blob)
+            .ok_or(SshError::PublicKeyMismatch)?;
+        entry
+            .key
+            .sign(&request.key_blob, &request.data, request.flags.bits())
+    }
+}
+
+pub fn load_agent_keys(
+    store: &VaultStore,
+    wanted: Option<&str>,
+) -> Result<Vec<LoadedAgentKey>, CliError> {
+    let wanted = wanted.map(|name| vault(store, Some(name))).transpose()?;
+    let mut loaded = Vec::new();
+    for (vault_id, _) in store.vaults() {
+        if wanted.is_some_and(|scope| scope != vault_id) {
+            continue;
+        }
+        for (_, record) in store.items(vault_id)? {
+            if record.trashed().is_some() {
+                continue;
+            }
+            let item = record.item();
+            if *item.kind() != ItemKind::SshKey {
+                continue;
+            }
+            let Some(raw_private) = item
+                .field("private-key")
+                .and_then(Field::as_text)
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+            else {
+                continue;
+            };
+            let Ok(key) = SshKey::import(raw_private, None) else {
+                continue;
+            };
+            let Ok(mut identity) = AgentIdentity::from_key(&key) else {
+                continue;
+            };
+            if identity.comment.is_empty() {
+                identity.comment = item.title().to_owned();
+            }
+            loaded.push(LoadedAgentKey { identity, key });
+        }
+    }
+    Ok(loaded)
+}
+
+pub fn serve_agent(
+    keys: Vec<LoadedAgentKey>,
+    socket_path: &Path,
+    timeout: Option<u64>,
+    json_output: bool,
+) -> Result<(), CliError> {
+    if timeout == Some(0) {
+        return Err(CliError::Invalid(
+            "timeout must be at least 1 second".to_owned(),
+        ));
+    }
+    #[cfg(target_os = "linux")]
+    let _ = rustix::process::set_dumpable_behavior(rustix::process::DumpableBehavior::NotDumpable);
+    let key_count = keys.len();
+    let server = UnixAgentServer::bind(socket_path, UnixAgentConfig::default())
+        .map_err(|error| CliError::Agent(error.to_string()))?;
+    let bound_path = server.socket_path().to_path_buf();
+    let handler = CliAgentHandler {
+        keys: Arc::new(keys),
+    };
+    let handle = server.spawn(handler)?;
+    if json_output {
+        let payload = json!({
+            "socket": bound_path.display().to_string(),
+            "keys": key_count,
+            "timeout": timeout,
+        });
+        println!("{}", serde_json::to_string(&payload).unwrap_or_default());
+    } else {
+        println!(
+            "SSH_AUTH_SOCK={}; export SSH_AUTH_SOCK;",
+            bound_path.display()
+        );
+    }
+    let _ = std::io::stdout().flush();
+    match timeout {
+        Some(seconds) => {
+            std::thread::sleep(Duration::from_secs(seconds));
+            handle.shutdown();
+        }
+        None => loop {
+            std::thread::sleep(Duration::from_secs(60));
+        },
+    }
+    Ok(())
 }
 
 fn generate(

@@ -1,8 +1,12 @@
-use std::io::Write;
+use std::io::{BufRead, BufReader, Write};
+use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output, Stdio};
+use std::process::{Child, Command, Output, Stdio};
 
-use obsidian_ssh::{KeyType, SshKey, public_identity};
+use obsidian_ssh::agent::{
+    AgentRequest, AgentResponse, SignRequest, frame_payload, read_frame_payload,
+};
+use obsidian_ssh::{KeyType, SignFlags, SshKey, public_identity};
 use serde_json::Value;
 
 const PASSWORD: &str = "demo password for ssh cli tests";
@@ -41,6 +45,30 @@ impl Home {
             assert_eq!(error.kind(), std::io::ErrorKind::BrokenPipe, "{error}");
         }
         child.wait_with_output().unwrap()
+    }
+
+    fn spawn_with_password(&self, args: &[&str]) -> Child {
+        let mut all = vec!["--password-stdin"];
+        all.extend_from_slice(args);
+        let mut command = Command::new(env!("CARGO_BIN_EXE_obsidian"));
+        command
+            .args(&all)
+            .env_clear()
+            .env("HOME", &self.root)
+            .env("XDG_RUNTIME_DIR", &self.runtime)
+            .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+            .env(
+                "DBUS_SESSION_BUS_ADDRESS",
+                format!("unix:path={}", self.runtime.join("no-bus").display()),
+            )
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let mut child = command.spawn().unwrap();
+        let mut stdin = child.stdin.take().unwrap();
+        stdin.write_all(format!("{PASSWORD}\n").as_bytes()).unwrap();
+        drop(stdin);
+        child
     }
 
     fn run_with_password(&self, args: &[&str]) -> Output {
@@ -577,4 +605,173 @@ fn ssh_commands_work_through_unlocked_session_agent() {
     for out in [&gen_out, &list_out, &show_pub, &show_fp, &git_out] {
         assert_no_private_key_leak(out, &canaries);
     }
+}
+
+fn agent_roundtrip(stream: &mut UnixStream, request: &AgentRequest) -> AgentResponse {
+    let payload = request.encode_payload().unwrap();
+    let frame = frame_payload(&payload).unwrap();
+    stream.write_all(&frame).unwrap();
+    stream.flush().unwrap();
+    let response_payload = read_frame_payload(stream).unwrap().unwrap();
+    AgentResponse::decode_payload(&response_payload).unwrap()
+}
+
+#[test]
+fn ssh_agent_serves_identities_signs_and_cleans_up_socket() {
+    let home = Home::new();
+    home.init();
+    home.ok_with_password(&["vault", "create", "Infra"]);
+
+    let (_, ed_json) = home.json_with_password(&["ssh", "generate", "--title", "Primary Ed25519"]);
+    let ed_pub = ed_json["public_key"].as_str().unwrap().to_owned();
+    let (ed_blob, _) = public_identity(&ed_pub).unwrap();
+    let ed_private = home.revealed_private_key("Primary Ed25519");
+    let ed_key = SshKey::import(&ed_private, None).unwrap();
+
+    let (_, rsa_json) = home.json_with_password(&[
+        "ssh",
+        "generate",
+        "--title",
+        "Infra RSA",
+        "--type",
+        "rsa3072",
+        "--vault",
+        "Infra",
+    ]);
+    let rsa_pub = rsa_json["public_key"].as_str().unwrap().to_owned();
+    let (rsa_blob, _) = public_identity(&rsa_pub).unwrap();
+    let rsa_private = home.revealed_private_key("Infra RSA");
+
+    let (_, trashed_json) = home.json_with_password(&["ssh", "generate", "--title", "Trashed Key"]);
+    let trashed_id = trashed_json["id"].as_str().unwrap().to_owned();
+    home.ok_with_password(&["item", "rm", &trashed_id]);
+
+    let mut canaries = private_key_canaries(&ed_private);
+    canaries.extend(private_key_canaries(&rsa_private));
+
+    let bad_timeout = home.run_with_password(&["ssh", "agent", "--timeout", "0"]);
+    assert!(!bad_timeout.status.success());
+
+    let socket_path = home.runtime.join("custom-agent.sock");
+    let mut child = home.spawn_with_password(&[
+        "ssh",
+        "agent",
+        "--socket",
+        socket_path.to_str().unwrap(),
+        "--timeout",
+        "3",
+    ]);
+    let mut reader = BufReader::new(child.stdout.take().unwrap());
+    let mut ready_line = String::new();
+    reader.read_line(&mut ready_line).unwrap();
+    assert_eq!(
+        ready_line.trim(),
+        format!(
+            "SSH_AUTH_SOCK={}; export SSH_AUTH_SOCK;",
+            socket_path.display()
+        )
+    );
+
+    let mut stream = UnixStream::connect(&socket_path).unwrap();
+    let identities = match agent_roundtrip(&mut stream, &AgentRequest::RequestIdentities) {
+        AgentResponse::Identities(list) => list,
+        other => panic!("expected identities response, got {other:?}"),
+    };
+    assert_eq!(identities.len(), 2);
+    assert!(
+        identities
+            .iter()
+            .any(|id| id.key_blob == ed_blob && id.comment == "Primary Ed25519")
+    );
+    assert!(
+        identities
+            .iter()
+            .any(|id| id.key_blob == rsa_blob && id.comment == "Infra RSA")
+    );
+
+    let challenge = b"obsidian-ssh-agent-challenge";
+    let ed_sig = match agent_roundtrip(
+        &mut stream,
+        &AgentRequest::Sign(SignRequest {
+            key_blob: ed_blob.clone(),
+            data: challenge.to_vec(),
+            flags: SignFlags::Default,
+        }),
+    ) {
+        AgentResponse::SignResponse(sig) => sig,
+        other => panic!("expected Ed25519 signature, got {other:?}"),
+    };
+    assert_eq!(ed_sig, ed_key.sign(&ed_blob, challenge, 0).unwrap());
+
+    let rsa_sig = match agent_roundtrip(
+        &mut stream,
+        &AgentRequest::Sign(SignRequest {
+            key_blob: rsa_blob.clone(),
+            data: challenge.to_vec(),
+            flags: SignFlags::RsaSha256,
+        }),
+    ) {
+        AgentResponse::SignResponse(sig) => sig,
+        other => panic!("expected RSA signature, got {other:?}"),
+    };
+    assert!(
+        rsa_sig
+            .windows(b"rsa-sha2-256".len())
+            .any(|w| w == b"rsa-sha2-256")
+    );
+
+    let unknown = agent_roundtrip(
+        &mut stream,
+        &AgentRequest::Sign(SignRequest {
+            key_blob: vec![0xAA; 32],
+            data: challenge.to_vec(),
+            flags: SignFlags::Default,
+        }),
+    );
+    assert_eq!(unknown, AgentResponse::Failure);
+    drop(stream);
+
+    let output = child.wait_with_output().unwrap();
+    assert!(
+        output.status.success(),
+        "agent failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(!socket_path.exists());
+    assert_no_private_key_leak(&output, &canaries);
+
+    let filtered_socket = home.runtime.join("infra-agent.sock");
+    let mut filtered = home.spawn_with_password(&[
+        "--json",
+        "ssh",
+        "agent",
+        "--socket",
+        filtered_socket.to_str().unwrap(),
+        "--vault",
+        "Infra",
+        "--timeout",
+        "2",
+    ]);
+    let mut filtered_reader = BufReader::new(filtered.stdout.take().unwrap());
+    let mut json_line = String::new();
+    filtered_reader.read_line(&mut json_line).unwrap();
+    let ready_json: Value = serde_json::from_str(json_line.trim()).unwrap();
+    assert_eq!(ready_json["socket"], filtered_socket.display().to_string());
+    assert_eq!(ready_json["keys"], 1);
+    assert_eq!(ready_json["timeout"], 2);
+
+    let mut filtered_stream = UnixStream::connect(&filtered_socket).unwrap();
+    let filtered_ids = match agent_roundtrip(&mut filtered_stream, &AgentRequest::RequestIdentities)
+    {
+        AgentResponse::Identities(list) => list,
+        other => panic!("expected identities response, got {other:?}"),
+    };
+    assert_eq!(filtered_ids.len(), 1);
+    assert_eq!(filtered_ids[0].key_blob, rsa_blob);
+    drop(filtered_stream);
+
+    let filtered_out = filtered.wait_with_output().unwrap();
+    assert!(filtered_out.status.success());
+    assert!(!filtered_socket.exists());
+    assert_no_private_key_leak(&filtered_out, &canaries);
 }
