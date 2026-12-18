@@ -754,14 +754,21 @@ fn run_cli_audit_verify(args: &[&str], stdin_bytes: Option<&[u8]>) -> Output {
 
 #[test]
 fn cli_audit_checkpoint_requires_explicit_env_and_valid_private_key_file() {
-    let invalid_args: [&[&str]; 3] = [&["--json"], &["--cbor", "--cbor"], &["extra"]];
+    let invalid_args: [&[&str]; 6] = [
+        &["--json"],
+        &["--cbor", "--cbor"],
+        &["--out"],
+        &["--out", ""],
+        &["--out", "a.json", "--out", "b.json"],
+        &["extra"],
+    ];
     for args in invalid_args {
         let result = run_cli_audit_checkpoint(None, None, args);
         assert!(!result.status.success());
         assert!(result.stdout.is_empty());
         assert_eq!(
             result.stderr,
-            b"obsidian-server: usage: obsidian-server audit-checkpoint [--cbor]\n"
+            b"obsidian-server: usage: obsidian-server audit-checkpoint [--cbor] [--out <file>]\n"
         );
     }
 
@@ -1152,10 +1159,26 @@ async fn cli_audit_checkpoint_and_verify_refuse_tampering_rollback_fork_and_bad_
     let account = AccountId([0xaa; 16]);
     append_event(&server, Event::AccountRegistered, Some(account), None).await;
     append_event(&server, Event::LoginSucceeded, Some(account), None).await;
-    let cp1_out = run_cli_audit_checkpoint(Some(&server.config.database_url), Some(&key_path), &[]);
-    assert!(cp1_out.status.success());
     let cp1_path = work.join("cp1.json");
-    std::fs::write(&cp1_path, &cp1_out.stdout).unwrap();
+    let cp1_file_out = run_cli_audit_checkpoint(
+        Some(&server.config.database_url),
+        Some(&key_path),
+        &["--out", cp1_path.to_str().unwrap()],
+    );
+    assert!(cp1_file_out.status.success());
+    assert!(cp1_file_out.stdout.is_empty());
+    assert!(cp1_file_out.stderr.is_empty());
+    let overwrite = run_cli_audit_checkpoint(
+        Some(&server.config.database_url),
+        Some(&key_path),
+        &["--out", cp1_path.to_str().unwrap()],
+    );
+    assert!(!overwrite.status.success());
+    assert!(overwrite.stdout.is_empty());
+    assert_eq!(
+        overwrite.stderr,
+        b"obsidian-server: audit checkpoint output file already exists\n"
+    );
     let export1_out = run_cli_audit_export(&server.config.database_url);
     assert!(export1_out.status.success());
     let export1_path = work.join("export1.jsonl");

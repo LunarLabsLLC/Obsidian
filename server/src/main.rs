@@ -367,18 +367,33 @@ fn load_checkpoint_signing_key(path: &Path) -> Result<SigningKey, &'static str> 
     Ok(SigningKey::from_seed(SymmetricKey::from_zeroizing(seed)))
 }
 
-async fn audit_checkpoint(args: impl Iterator<Item = OsString>) -> Result<(), Cow<'static, str>> {
-    const USAGE: &str = "usage: obsidian-server audit-checkpoint [--cbor]";
-    let args: Vec<String> = args
-        .map(OsString::into_string)
-        .collect::<Result<_, _>>()
-        .map_err(|_| Cow::Borrowed(USAGE))?;
-    let args: Vec<&str> = args.iter().map(String::as_str).collect();
-    let cbor = match args.as_slice() {
-        [] => false,
-        ["--cbor"] => true,
-        _ => return Err(Cow::Borrowed(USAGE)),
-    };
+async fn audit_checkpoint(
+    mut args: impl Iterator<Item = OsString>,
+) -> Result<(), Cow<'static, str>> {
+    const USAGE: &str = "usage: obsidian-server audit-checkpoint [--cbor] [--out <file>]";
+    let mut cbor = false;
+    let mut out_path: Option<PathBuf> = None;
+    while let Some(arg) = args.next() {
+        match arg.to_str() {
+            Some("--cbor") => {
+                if cbor {
+                    return Err(Cow::Borrowed(USAGE));
+                }
+                cbor = true;
+            }
+            Some("--out") => {
+                if out_path.is_some() {
+                    return Err(Cow::Borrowed(USAGE));
+                }
+                let value = args.next().ok_or(Cow::Borrowed(USAGE))?;
+                if value.is_empty() {
+                    return Err(Cow::Borrowed(USAGE));
+                }
+                out_path = Some(PathBuf::from(value));
+            }
+            _ => return Err(Cow::Borrowed(USAGE)),
+        }
+    }
     let url =
         database_url("audit checkpoint requires OBSIDIAN_DATABASE_URL").map_err(Cow::Borrowed)?;
     let key_path = PathBuf::from(
@@ -402,6 +417,23 @@ async fn audit_checkpoint(args: impl Iterator<Item = OsString>) -> Result<(), Co
         json.push(b'\n');
         json
     };
+    if let Some(path) = out_path {
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+            .map_err(|error| {
+                if error.kind() == std::io::ErrorKind::AlreadyExists {
+                    Cow::Borrowed("audit checkpoint output file already exists")
+                } else {
+                    Cow::Borrowed("audit checkpoint could not create the output file")
+                }
+            })?;
+        return file
+            .write_all(&output)
+            .and_then(|()| file.sync_all())
+            .map_err(|_| Cow::Borrowed("audit checkpoint could not write the output file"));
+    }
     let mut stdout = std::io::stdout().lock();
     stdout
         .write_all(&output)
