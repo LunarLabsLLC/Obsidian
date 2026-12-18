@@ -320,6 +320,28 @@ fn a_linked_restore_creates_its_vaults_on_the_server_and_runs_again_after_a_fail
         linked.apply_restore(preview.ticket.clone(), None).err(),
         Some(ObsidianError::SyncRequired)
     );
+    assert_eq!(
+        linked
+            .apply_restore(preview.ticket.clone(), Some(relay.transport()))
+            .err(),
+        Some(ObsidianError::RestoreOutdated)
+    );
+    linked.recount_restore(preview.ticket.clone()).unwrap();
+    linked
+        .save_login(login(
+            &personal_vault(&linked),
+            "Changed since",
+            "mara",
+            "password",
+        ))
+        .unwrap();
+    assert_eq!(
+        linked
+            .apply_restore(preview.ticket.clone(), Some(relay.transport()))
+            .err(),
+        Some(ObsidianError::RestoreOutdated)
+    );
+    linked.recount_restore(preview.ticket.clone()).unwrap();
 
     relay.fail(Fault::After, "/v1/vaults/");
     assert_eq!(
@@ -380,6 +402,53 @@ fn a_linked_restore_creates_its_vaults_on_the_server_and_runs_again_after_a_fail
         .unwrap();
     assert_eq!((repeated.vaults_created, repeated.added), (0, 0));
     assert_eq!(linked.vaults().unwrap().len(), 2);
+}
+
+#[test]
+fn a_lock_during_a_linked_restore_drops_the_opened_backup() {
+    let directory = TempDir::new();
+    let key = TestKey::new(Ok(ProtectionLevel::Tee));
+    let source = directory.store("source.sqlite");
+    let recovery_key = create(&source, new_device(&key)).grouped();
+    let work = source
+        .create_vault("Calder Works".to_owned(), None)
+        .unwrap();
+    source
+        .save_login(login(&work, "Payroll", "calder", "payroll password"))
+        .unwrap();
+    let bytes = source.create_backup().unwrap();
+
+    let relay = Relay::new();
+    let (linked, _) = linked_store(&directory, &relay, master_protection());
+    let preview = linked
+        .preview_restore(bytes, recovery_key.into_bytes().into())
+        .unwrap();
+    assert!(preview.adds_vaults_to_server);
+    let locking = linked.clone();
+    let forward = relay.transport();
+    let transport: Arc<dyn obsidian_ffi::SyncTransport> =
+        Arc::new(SyncCallback(move |request: obsidian_ffi::SyncRequest| {
+            if request.url.contains("/v1/vaults/") {
+                locking.lock();
+            }
+            forward.send(request)
+        }));
+    assert_eq!(
+        linked
+            .apply_restore(preview.ticket.clone(), Some(transport))
+            .err(),
+        Some(ObsidianError::Locked)
+    );
+    assert!(linked.is_locked());
+    linked
+        .unlock(Credential::Password {
+            password: master_password(),
+        })
+        .unwrap();
+    assert_eq!(
+        linked.recount_restore(preview.ticket).err(),
+        Some(ObsidianError::NoPendingRestore)
+    );
 }
 
 #[test]

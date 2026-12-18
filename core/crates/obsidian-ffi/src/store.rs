@@ -769,7 +769,10 @@ impl ObsidianStore {
                 return apply_pending_restore(session, &ticket);
             }
             let contents = match &session.pending_restore {
-                Some(pending) if pending.ticket == ticket => &pending.contents,
+                Some(pending) if pending.ticket == ticket => match &pending.preview {
+                    Some(preview) if !preview.outdated(&session.store) => &pending.contents,
+                    _ => return Err(ObsidianError::RestoreOutdated),
+                },
                 _ => return Err(ObsidianError::NoPendingRestore),
             };
             let report = self.over_sync(
