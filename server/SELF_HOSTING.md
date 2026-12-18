@@ -262,6 +262,19 @@ with the organization ID in lowercase hex. It verifies the whole chain first, th
 writes only the entries whose organization link is bound into their hash, in the
 same line format. Entries written before that binding existed are left out.
 
+For incremental SIEM ingestion, pass `--after <seq>` (a non-negative sequence
+number) and optionally `--limit <count>` (a positive integer). Both flags can be
+combined with `--org <org id>`:
+
+```sh
+obsidian-server audit-export --after "$last_seq" --limit 500
+```
+
+The command still verifies the entire hash chain from sequence 1 before writing
+any lines, so tampering earlier in the ledger fails the export even when
+`--after` is past the modified entry. Advance your cursor to the highest `seq`
+written only after your SIEM collector confirms receipt.
+
 An organization owner, or an admin with `audit.read`, can download that same
 report from a signed-in client: `obsidian server org audit-report <ORG_HEX>`.
 The server checks the whole chain before it returns any page. Each page is a
