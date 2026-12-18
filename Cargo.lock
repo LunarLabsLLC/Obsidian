@@ -3304,6 +3304,7 @@ name = "obsidian-ffi"
 version = "0.0.0"
 dependencies = [
  "data-encoding",
+ "obsidian-account",
  "obsidian-crypto",
  "obsidian-generator",
  "obsidian-http",
