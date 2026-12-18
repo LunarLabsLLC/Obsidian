@@ -61,6 +61,12 @@ pub struct AccountSignUpResult {
     pub email: Option<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct AccountDeletionStatusView {
+    pub due_at_unix_seconds: Option<u64>,
+    pub blocking_orgs: Vec<String>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
 pub enum PasswordProfile {
     Standard,

@@ -45,6 +45,9 @@ class HttpSyncTransport(
                 SyncMethod.GET -> {
                     connection.requestMethod = "GET"
                 }
+                SyncMethod.DELETE -> {
+                    connection.requestMethod = "DELETE"
+                }
                 SyncMethod.POST -> {
                     connection.requestMethod = "POST"
                     connection.doOutput = true

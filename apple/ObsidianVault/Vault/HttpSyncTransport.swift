@@ -68,6 +68,8 @@ public final class HttpSyncTransport: SyncTransport, @unchecked Sendable {
         switch request.method {
         case .get:
             urlRequest.httpMethod = "GET"
+        case .delete:
+            urlRequest.httpMethod = "DELETE"
         case .post:
             urlRequest.httpMethod = "POST"
             urlRequest.setValue(Self.cborMediaType, forHTTPHeaderField: "Content-Type")

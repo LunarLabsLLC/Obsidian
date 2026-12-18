@@ -17,6 +17,7 @@ use obsidian_vault::{DeviceId, VaultId};
 pub enum SyncMethod {
     Get,
     Post,
+    Delete,
 }
 
 #[derive(uniffi::Record)]
@@ -28,14 +29,18 @@ pub struct SyncRequest {
     pub mailbox_read_secret: Option<SecretBytes>,
 }
 
+pub(super) fn sync_method(method: HttpMethod) -> SyncMethod {
+    match method {
+        HttpMethod::Post => SyncMethod::Post,
+        HttpMethod::Delete => SyncMethod::Delete,
+        _ => SyncMethod::Get,
+    }
+}
+
 impl From<&ClientRequest> for SyncRequest {
     fn from(request: &ClientRequest) -> Self {
         Self {
-            method: if request.method() == HttpMethod::Post {
-                SyncMethod::Post
-            } else {
-                SyncMethod::Get
-            },
+            method: sync_method(request.method()),
             url: request.url().to_owned(),
             body: request.body().to_vec(),
             proof: request.proof().map(str::to_owned),
@@ -769,11 +774,7 @@ impl Transport for LinkedWire<'_> {
             .find(|(name, _)| *name == PROOF_HEADER)
             .map(|(_, value)| value.clone());
         let request = SyncRequest {
-            method: if request.method == HttpMethod::Post {
-                SyncMethod::Post
-            } else {
-                SyncMethod::Get
-            },
+            method: sync_method(request.method),
             url: request.url,
             body: request.body,
             proof,
