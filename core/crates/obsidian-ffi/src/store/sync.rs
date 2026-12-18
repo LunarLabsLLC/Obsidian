@@ -658,7 +658,7 @@ impl ObsidianStore {
                         }
                     };
                     let mut pending = Some(scanned);
-                    let result = with_credential(credential, |unlock| {
+                    let result = with_credential(&self.path, credential, |unlock| {
                         let current = pending.take().ok_or(ObsidianError::Internal)?;
                         match current.try_confirm(&client, store, unlock, code, now_ms()?, stamp()?)
                         {
@@ -871,7 +871,7 @@ impl ObsidianStore {
         };
         let scan = obsidian_sync::PairingScan::new(client, qr, now_ms()?, &info)?;
         self.pull_sync(store, client, transport)?;
-        let (mailbox, _) = with_credential(credential, |unlock| {
+        let (mailbox, _) = with_credential(&self.path, credential, |unlock| {
             scan.resume(client, store, unlock, None, now_ms()?, stamp()?)
                 .map_err(|error| match error {
                     obsidian_sync::SyncError::Vault(VaultError::NotFound) => {
