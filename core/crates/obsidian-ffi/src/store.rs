@@ -1,3 +1,4 @@
+mod auth;
 mod items;
 mod security;
 mod sync;
@@ -23,18 +24,21 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use sync::sync_status_of;
 
 use data_encoding::HEXLOWER;
+use obsidian_account::SecretKey;
 use obsidian_crypto::{Argon2Profile, DeviceWrappingKey, RecoveryKey};
 use obsidian_vault::{
-    BackupContents, BackupFile, BackupOpenError, ID_LEN, ItemId, Protection, RestoreReport,
-    Rotation, RotationPassword, RotationRecovery, Unlock, VaultError, VaultId, VaultStore, Via,
+    AccountCredential, BackupContents, BackupFile, BackupOpenError, ID_LEN, ItemId, Protection,
+    RestoreReport, Rotation, RotationPassword, RotationRecovery, Unlock, VaultError, VaultId,
+    VaultStore, Via,
 };
 
 use crate::anchor::{AnchorWarning, FreshnessAnchor, PlatformAnchor};
 use crate::device::PlatformKey;
 use crate::{
-    BackupInfo, Credential, DeviceKey, FolderView, NewProtection, ObsidianError, PasswordProfile,
-    PasswordStrength, ProtectionLevel, RecoveryKeyDisplay, RestoreItemView, RestoreOutcome,
-    RestorePreview, RestoreSummary, SecretBytes, UnlockMethods, VaultView,
+    AccountCreated, AccountSignUpResult, BackupInfo, Credential, DeviceKey, FolderView,
+    NewProtection, ObsidianError, PasswordProfile, PasswordStrength, ProtectionLevel,
+    RecoveryKeyDisplay, RestoreItemView, RestoreOutcome, RestorePreview, RestoreSummary,
+    SecretBytes, UnlockMethods, VaultView,
 };
 
 struct Session {
@@ -123,6 +127,72 @@ impl ObsidianStore {
 
     pub fn exists(&self) -> bool {
         self.path.exists()
+    }
+
+    pub fn account_id(&self) -> Result<Option<String>, ObsidianError> {
+        Ok(VaultStore::account_id(&self.path)?.map(|id| hex(&id.0)))
+    }
+
+    pub fn create_account(
+        &self,
+        password: SecretBytes,
+        profile: PasswordProfile,
+    ) -> Result<AccountCreated, ObsidianError> {
+        let mut created_account: Option<AccountCreated> = None;
+        self.open_with(true, || {
+            let password_text = password.text()?;
+            let secret_key = SecretKey::generate().map_err(|_| ObsidianError::Internal)?;
+            let store = self.new_store(Protection::Account(
+                AccountCredential {
+                    secret_key: &secret_key,
+                    password: password_text,
+                },
+                argon2(profile),
+            ))?;
+            let mut created = NewStore(Some(store));
+            let account = VaultStore::account_id(&self.path)?.ok_or(ObsidianError::Internal)?;
+            let encoded = secret_key.encode(account);
+            let recovery_key = RecoveryKey::generate()?;
+            if let Some(store) = created.0.as_mut() {
+                store.install_pending_recovery_key(&recovery_key)?;
+            }
+            let Some(store) = created.0.take() else {
+                return Err(ObsidianError::Internal);
+            };
+            let mut session = Session::new(store, None);
+            session.new_recovery_key = Some(recovery_key);
+            created_account = Some(AccountCreated {
+                account_id: hex(&account.0),
+                secret_key: SecretBytes::from(encoded.as_bytes().to_vec()),
+            });
+            Ok(session)
+        })?;
+        created_account.ok_or(ObsidianError::Internal)
+    }
+
+    pub fn sign_up_server(
+        &self,
+        server_url: String,
+        email: Option<String>,
+        secret_key: SecretBytes,
+        password: SecretBytes,
+        transport: Arc<dyn SyncTransport>,
+    ) -> Result<AccountSignUpResult, ObsidianError> {
+        auth::sign_up_server(self, server_url, email, secret_key, password, transport)
+    }
+
+    pub fn sign_in_server(
+        &self,
+        server_url: String,
+        account_id: String,
+        secret_key: SecretBytes,
+        password: SecretBytes,
+        profile: PasswordProfile,
+        transport: Arc<dyn SyncTransport>,
+    ) -> Result<String, ObsidianError> {
+        auth::sign_in_server(
+            self, server_url, account_id, secret_key, password, profile, transport,
+        )
     }
 
     pub fn unlock_methods(&self) -> Result<UnlockMethods, ObsidianError> {
@@ -219,7 +289,7 @@ impl ObsidianStore {
     pub fn unlock(&self, credential: Credential) -> Result<(), ObsidianError> {
         self.open_with(false, || {
             let (store, protection) =
-                with_credential(credential, |unlock| self.open_store(unlock))?;
+                with_credential(&self.path, credential, |unlock| self.open_store(unlock))?;
             Ok(Session::new(store, protection))
         })
     }
@@ -269,8 +339,10 @@ impl ObsidianStore {
             let enrolled = match credential {
                 Some(credential) => {
                     require_hardware(session, &credential)?;
-                    with_credential(credential, |unlock| enrol(&mut session.store, Some(unlock)))
-                        .map(|_| ())
+                    with_credential(&self.path, credential, |unlock| {
+                        enrol(&mut session.store, Some(unlock))
+                    })
+                    .map(|_| ())
                 }
                 None => enrol(&mut session.store, None),
             };
@@ -290,7 +362,7 @@ impl ObsidianStore {
     ) -> Result<(), ObsidianError> {
         self.with_released_write(|session| {
             let store = &mut session.store;
-            with_credential(credential, |unlock| {
+            with_credential(&self.path, credential, |unlock| {
                 match (store.remove_device_key(&unlock), transport.as_deref()) {
                     (Err(VaultError::RotationRequired), Some(transport)) => {
                         self.over_sync(store, transport, |sync, client, store| {
@@ -320,7 +392,7 @@ impl ObsidianStore {
         credential: Credential,
     ) -> Result<Arc<RecoveryKeyDisplay>, ObsidianError> {
         self.with_released(|session| {
-            reauthenticate(session, credential)?;
+            reauthenticate(&self.path, session, credential)?;
             let recovery_key = RecoveryKey::generate().map_err(ObsidianError::from)?;
             let display = RecoveryKeyDisplay::of(&recovery_key);
             session.pending_recovery_key = Some(recovery_key);
@@ -394,7 +466,7 @@ impl ObsidianStore {
                 .as_ref()
                 .map(|platform| platform as &dyn DeviceWrappingKey);
             let linked = session.store.syncs_registry()?;
-            let revoked = with_credential(credential, |unlock| {
+            let revoked = with_credential(&self.path, credential, |unlock| {
                 let (device_key, typed) = match &unlock {
                     Unlock::Device(key) => (Some(*key), None),
                     Unlock::RecoveryKey(recovery_key) => (extra, Some(*recovery_key)),
@@ -507,49 +579,53 @@ impl ObsidianStore {
             let extra = platform
                 .as_ref()
                 .map(|platform| platform as &dyn DeviceWrappingKey);
-            let (set, _) = with_credential(credential, |unlock| -> Result<_, VaultError> {
-                let (device_key, typed) = match &unlock {
-                    Unlock::Device(key) => (Some(*key), None),
-                    Unlock::RecoveryKey(recovery_key) => (extra, Some(*recovery_key)),
-                    Unlock::Password(_) | Unlock::Account(_) => (extra, None),
-                };
-                session.store.reauthenticate(unlock)?;
-                if !may_have_leaked {
-                    let store = &mut session.store;
-                    let set = |store: &mut VaultStore| {
-                        store.set_master_password(password.bytes(), argon2(profile), device_key)
+            let (set, _) =
+                with_credential(&self.path, credential, |unlock| -> Result<_, VaultError> {
+                    let (device_key, typed) = match &unlock {
+                        Unlock::Device(key) => (Some(*key), None),
+                        Unlock::RecoveryKey(recovery_key) => (extra, Some(*recovery_key)),
+                        Unlock::Password(_) | Unlock::Account(_) => (extra, None),
                     };
-                    return Ok(
-                        match (
-                            store.identity_needs_sync(store.has_master_password()?)?,
-                            transport.as_deref(),
-                        ) {
-                            (true, Some(transport)) => {
-                                self.over_sync(store, transport, |sync, client, store| {
-                                    sync.rotate_identity_then(
-                                        client,
-                                        store,
-                                        Via::PasswordCredential,
-                                        |store| store.with_landed_identity(set),
-                                    )
-                                })
-                            }
-                            _ => set(store).map_err(downgrade),
-                        },
-                    );
-                }
-                Ok(session
-                    .store
-                    .rotate_keys(Rotation {
-                        recovery: match typed.or(entered.as_ref()) {
-                            Some(recovery_key) => RotationRecovery::Entered(recovery_key),
-                            None => RotationRecovery::None,
-                        },
-                        device_key,
-                        password: Some(RotationPassword::New(password.bytes(), argon2(profile))),
-                    })
-                    .map_err(downgrade))
-            })?;
+                    session.store.reauthenticate(unlock)?;
+                    if !may_have_leaked {
+                        let store = &mut session.store;
+                        let set = |store: &mut VaultStore| {
+                            store.set_master_password(password.bytes(), argon2(profile), device_key)
+                        };
+                        return Ok(
+                            match (
+                                store.identity_needs_sync(store.has_master_password()?)?,
+                                transport.as_deref(),
+                            ) {
+                                (true, Some(transport)) => {
+                                    self.over_sync(store, transport, |sync, client, store| {
+                                        sync.rotate_identity_then(
+                                            client,
+                                            store,
+                                            Via::PasswordCredential,
+                                            |store| store.with_landed_identity(set),
+                                        )
+                                    })
+                                }
+                                _ => set(store).map_err(downgrade),
+                            },
+                        );
+                    }
+                    Ok(session
+                        .store
+                        .rotate_keys(Rotation {
+                            recovery: match typed.or(entered.as_ref()) {
+                                Some(recovery_key) => RotationRecovery::Entered(recovery_key),
+                                None => RotationRecovery::None,
+                            },
+                            device_key,
+                            password: Some(RotationPassword::New(
+                                password.bytes(),
+                                argon2(profile),
+                            )),
+                        })
+                        .map_err(downgrade))
+                })?;
             set.map_err(
                 |error| match (error, platform.as_ref().and_then(PlatformKey::failure)) {
                     (ObsidianError::NotAllowed, _) => ObsidianError::NotAllowed,
@@ -1146,6 +1222,7 @@ fn summary(report: &RestoreReport) -> RestoreSummary {
 }
 
 fn with_credential<T, E>(
+    path: &std::path::Path,
     credential: Credential,
     run: impl FnOnce(Unlock<'_>) -> Result<T, E>,
 ) -> Result<(T, Option<ProtectionLevel>), ObsidianError>
@@ -1166,6 +1243,22 @@ where
             Ok((run(Unlock::RecoveryKey(&recovery(&recovery_key)?))?, None))
         }
         Credential::Password { password } => Ok((run(Unlock::Password(password.bytes()))?, None)),
+        Credential::Account {
+            secret_key,
+            password,
+        } => {
+            let account = VaultStore::account_id(path)?.ok_or(ObsidianError::WrongCredential)?;
+            let parsed = SecretKey::parse(secret_key.text()?.trim(), account)
+                .map_err(|_| ObsidianError::WrongCredential)?;
+            let password_text = password.text()?;
+            Ok((
+                run(Unlock::Account(AccountCredential {
+                    secret_key: &parsed,
+                    password: password_text,
+                }))?,
+                None,
+            ))
+        }
     }
 }
 
@@ -1176,9 +1269,16 @@ fn downgrade(error: VaultError) -> ObsidianError {
     }
 }
 
-fn reauthenticate(session: &Session, credential: Credential) -> Result<(), ObsidianError> {
+fn reauthenticate(
+    path: &std::path::Path,
+    session: &Session,
+    credential: Credential,
+) -> Result<(), ObsidianError> {
     require_hardware(session, &credential)?;
-    with_credential(credential, |unlock| session.store.reauthenticate(unlock)).map(|_| ())
+    with_credential(path, credential, |unlock| {
+        session.store.reauthenticate(unlock)
+    })
+    .map(|_| ())
 }
 
 fn require_hardware(session: &Session, credential: &Credential) -> Result<(), ObsidianError> {

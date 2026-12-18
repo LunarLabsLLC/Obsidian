@@ -33,9 +33,32 @@ uniffi::custom_type!(SecretBytes, Vec<u8>, {
 
 #[derive(uniffi::Enum)]
 pub enum Credential {
-    Device { key: DeviceKey },
-    RecoveryKey { recovery_key: SecretBytes },
-    Password { password: SecretBytes },
+    Device {
+        key: DeviceKey,
+    },
+    RecoveryKey {
+        recovery_key: SecretBytes,
+    },
+    Password {
+        password: SecretBytes,
+    },
+    Account {
+        secret_key: SecretBytes,
+        password: SecretBytes,
+    },
+}
+
+#[derive(uniffi::Record)]
+pub struct AccountCreated {
+    pub account_id: String,
+    pub secret_key: SecretBytes,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct AccountSignUpResult {
+    pub server_url: String,
+    pub account_id: String,
+    pub email: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]

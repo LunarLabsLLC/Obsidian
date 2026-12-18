@@ -3315,6 +3315,8 @@ dependencies = [
  "obsidian-sync",
  "obsidian-vault",
  "p256 0.14.0",
+ "serde",
+ "serde_bytes",
  "static_assertions",
  "thiserror",
  "uniffi",
