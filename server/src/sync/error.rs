@@ -37,6 +37,10 @@ impl SyncFailure {
         Self::new(StatusCode::UNAUTHORIZED, SyncErrorCode::Proof)
     }
 
+    pub const fn account_gone() -> Self {
+        Self::new(StatusCode::GONE, SyncErrorCode::AccountGone)
+    }
+
     pub const fn not_found() -> Self {
         Self::new(StatusCode::NOT_FOUND, SyncErrorCode::NotFound)
     }

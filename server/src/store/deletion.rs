@@ -87,6 +87,20 @@ pub async fn cancel(db: &mut AnyConnection, account: AccountId) -> Result<Cancel
     })
 }
 
+pub async fn sync_account_deleted<'e>(
+    db: impl Executor<'e, Database = Any>,
+    sync_account: SyncAccountId,
+) -> Result<bool, sqlx::Error> {
+    let found: Option<i64> = sqlx::query_scalar(
+        "SELECT 1 FROM account_deletions \
+         WHERE deleted_at IS NOT NULL AND (sync_account_id = $1 OR account_id = $1) LIMIT 1",
+    )
+    .bind(sync_account.to_vec())
+    .fetch_optional(db)
+    .await?;
+    Ok(found.is_some())
+}
+
 pub async fn due<'e>(
     db: impl Executor<'e, Database = Any>,
     now: u64,
@@ -284,10 +298,11 @@ pub async fn erase(
             .await?;
     }
     sqlx::query(
-        "UPDATE account_deletions SET deleted_at = $1, blocked_at = NULL \
-         WHERE account_id = $2 AND deleted_at IS NULL",
+        "UPDATE account_deletions SET deleted_at = $1, blocked_at = NULL, sync_account_id = $2 \
+         WHERE account_id = $3 AND deleted_at IS NULL",
     )
     .bind(int(now))
+    .bind(sync.map(|id| id.to_vec()))
     .bind(owner.0.to_vec())
     .execute(&mut *db)
     .await?;
