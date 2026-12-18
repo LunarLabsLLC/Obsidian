@@ -26,4 +26,8 @@ public protocol Vault: Sendable {
     func value(vaultId: String, itemId: String, field: String) throws -> String
     @discardableResult func saveLogin(_ input: LoginInput) throws -> String
     func strength(of password: String) -> PasswordStrength
+    func syncStatus() throws -> SyncStatus
+    func syncNow() throws -> SyncNowOutcome
+    func turnOnSync(serverUrl: String, invite: Data?) throws -> SyncNowOutcome
+    func serverInfo(serverUrl: String) throws -> SyncServerInfo
 }

@@ -19,10 +19,16 @@ public final class VaultSession: Vault, @unchecked Sendable {
     public let service: String
     private let store: ObsidianStore
     private let keys: UnlockKeyStore
+    private let transport: any SyncTransport
 
-    public init(directory: URL, service: String = "gg.scala.obsidian") throws {
+    public init(
+        directory: URL,
+        service: String = "gg.scala.obsidian",
+        transport: any SyncTransport = HttpSyncTransport()
+    ) throws {
         self.directory = directory
         self.service = service
+        self.transport = transport
         try VaultSession.prepare(directory)
         store = ObsidianStore(path: directory.appendingPathComponent("vault.sqlite").path)
         keys = UnlockKeyStore(service: service)
@@ -176,6 +182,22 @@ public final class VaultSession: Vault, @unchecked Sendable {
 
     public func strength(of password: String) -> PasswordStrength {
         passwordStrength(password: Data(password.utf8))
+    }
+
+    public func syncStatus() throws -> SyncStatus {
+        try store.syncStatus()
+    }
+
+    public func syncNow() throws -> SyncNowOutcome {
+        try store.syncNow(transport: transport)
+    }
+
+    public func turnOnSync(serverUrl: String, invite: Data? = nil) throws -> SyncNowOutcome {
+        try store.turnOnSync(serverUrl: serverUrl, invite: invite, transport: transport)
+    }
+
+    public func serverInfo(serverUrl: String) throws -> SyncServerInfo {
+        try syncServerInfo(serverUrl: serverUrl, transport: transport)
     }
 
     private static func prepare(_ directory: URL) throws {
