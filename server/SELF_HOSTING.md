@@ -268,6 +268,51 @@ The server checks the whole chain before it returns any page. Each page is a
 signed request, a hundred lines at a time, using `?after=<seq>`. A broken chain
 is an error and returns no lines. Other members of the organization are refused.
 
+### Sign and verify audit checkpoints
+
+To detect removal of a valid suffix or a rewritten ledger history between exports,
+periodically sign a checkpoint with a dedicated Ed25519 key kept separate from
+the server's runtime keys. Prepare a 32-byte raw seed file owned by the operator
+user with mode `0600`:
+
+```sh
+(umask 077 && openssl rand 32 > /path/to/audit-checkpoint-key)
+```
+
+`obsidian-server audit-checkpoint` requires explicit `OBSIDIAN_DATABASE_URL` and
+`OBSIDIAN_AUDIT_CHECKPOINT_KEY_FILE` variables. It never creates a missing key
+file, refuses keys readable by group or others, opens the database read-only
+without migrations or server startup, verifies the entire hash chain first, and
+writes a signed JSON checkpoint to stdout (or canonical CBOR with `--cbor`):
+
+```sh
+OBSIDIAN_DATABASE_URL=... \
+OBSIDIAN_AUDIT_CHECKPOINT_KEY_FILE=/path/to/audit-checkpoint-key \
+    obsidian-server audit-checkpoint > checkpoint.json
+```
+
+Copy the lowercase hex `signer` public key from the checkpoint to a separate
+trusted verification machine, along with each checkpoint you record.
+
+Verify checkpoints offline without a database connection or the private key
+using `obsidian-server audit-verify`. It auto-detects JSON or canonical CBOR
+checkpoints (pass `--cbor` to require canonical CBOR):
+
+```sh
+obsidian-server audit-verify \
+    --key <signer pubkey hex> \
+    --checkpoint checkpoint-2.json \
+    --previous checkpoint-1.json \
+    --export instance-audit.jsonl
+```
+
+`--previous` checks monotonic continuity from an earlier checkpoint and refuses
+rollbacks and same-sequence forks. `--export` (a JSON Lines file from
+`audit-export`, or `-` for stdin) recomputes the full hash chain and verifies
+that the export matches the checkpoint and passes through `--previous` when
+supplied. Both `--previous` and `--export` are optional; omitting both checks
+only the checkpoint's signature and state invariants.
+
 ## Maintenance mode
 
 Run `obsidian-server maintenance on --message "<text>"` on the host with the
