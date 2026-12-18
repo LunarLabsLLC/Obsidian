@@ -181,8 +181,36 @@ final class FakeVault: Vault, @unchecked Sendable {
         return id
     }
 
+    var syncServerUrl: String?
+    var syncRegistered = false
+    var syncOutcome: SyncNowOutcome = .synced
+    var serverInfoResponse = SyncServerInfo(signupMode: .open, breachSource: nil)
+
     func strength(of password: String) -> PasswordStrength {
         rated
+    }
+
+    func syncStatus() throws -> SyncStatus {
+        SyncStatus(
+            accountId: "00000000000000000000000000000000",
+            serverUrl: syncServerUrl,
+            registered: syncRegistered,
+            vaults: []
+        )
+    }
+
+    func syncNow() throws -> SyncNowOutcome {
+        syncOutcome
+    }
+
+    func turnOnSync(serverUrl: String, invite: Data? = nil) throws -> SyncNowOutcome {
+        syncServerUrl = serverUrl
+        syncRegistered = true
+        return syncOutcome
+    }
+
+    func serverInfo(serverUrl: String) throws -> SyncServerInfo {
+        serverInfoResponse
     }
 
     private func interrupted() {
