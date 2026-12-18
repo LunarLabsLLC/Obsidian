@@ -42,8 +42,8 @@ fn main() -> ExitCode {
     }
     if let Command::Server(ServerCommand::Org(org_command)) = &cli.command {
         let result = match org_command {
-            OrgCommand::AuditExport { org } => export_org_audit(&cli, org),
-            OrgCommand::AuditReport { org } => download_org_audit_report(&cli, org),
+            OrgCommand::AuditExport { org, after } => export_org_audit(&cli, org, *after),
+            OrgCommand::AuditReport { org, after } => download_org_audit_report(&cli, org, *after),
         };
         return match result {
             Ok(()) => ExitCode::SUCCESS,
@@ -284,25 +284,31 @@ fn run(cli: &Cli) -> Result<Reply, CliError> {
     }
 }
 
-fn export_org_audit(cli: &Cli, org: &str) -> Result<(), CliError> {
-    write_org_stdout(cli, org, commands::server::org::audit_export)
+fn export_org_audit(cli: &Cli, org: &str, after: i64) -> Result<(), CliError> {
+    write_org_stdout(cli, org, after, commands::server::org::audit_export)
 }
 
-fn download_org_audit_report(cli: &Cli, org: &str) -> Result<(), CliError> {
-    write_org_stdout(cli, org, commands::server::org::audit_report)
+fn download_org_audit_report(cli: &Cli, org: &str, after: i64) -> Result<(), CliError> {
+    write_org_stdout(cli, org, after, commands::server::org::audit_report)
 }
 
 fn write_org_stdout(
     cli: &Cli,
     org: &str,
-    write: fn(&VaultStore, &str, &mut dyn std::io::Write) -> Result<(), CliError>,
+    after: i64,
+    write: fn(&VaultStore, &str, i64, &mut dyn std::io::Write) -> Result<(), CliError>,
 ) -> Result<(), CliError> {
+    if after < 0 {
+        return Err(CliError::Invalid(
+            "--after must be a non-negative sequence number".to_owned(),
+        ));
+    }
     let paths = Paths::from_env()?;
     initialised(&paths)?;
     let password = master_password(cli)?;
     let store = unlock_store(&paths, &password)?;
     let mut out = std::io::stdout().lock();
-    write(&store, org, &mut out)?;
+    write(&store, org, after, &mut out)?;
     out.flush()?;
     Ok(())
 }

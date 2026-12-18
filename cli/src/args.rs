@@ -453,6 +453,13 @@ pub enum OrgCommand {
     AuditExport {
         #[arg(help = "Organization ID in lowercase hex")]
         org: String,
+        #[arg(
+            long,
+            default_value_t = 0,
+            value_name = "SEQ",
+            help = "Start after this audit sequence number"
+        )]
+        after: i64,
     },
     #[command(
         about = "Download one organization's verified audit report as JSON Lines",
@@ -461,6 +468,13 @@ pub enum OrgCommand {
     AuditReport {
         #[arg(help = "Organization ID in lowercase hex")]
         org: String,
+        #[arg(
+            long,
+            default_value_t = 0,
+            value_name = "SEQ",
+            help = "Start after this audit sequence number"
+        )]
+        after: i64,
     },
 }
 
