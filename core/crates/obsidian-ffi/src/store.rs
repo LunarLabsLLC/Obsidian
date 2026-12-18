@@ -703,6 +703,7 @@ impl ObsidianStore {
 
     pub fn create_backup(&self) -> Result<Vec<u8>, ObsidianError> {
         self.with_released(|session| {
+            session.store.require_confirmed_recovery_key()?;
             Ok(session
                 .store
                 .create_backup(obsidian_vault::BackupProtection::RecoveryKey, None)?)

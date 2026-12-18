@@ -37,6 +37,14 @@ pub fn write_backup(path: &Path, contents: &[u8]) -> std::io::Result<()> {
     replace(path, cfg!(unix), |file| file.write_all(contents))
 }
 
+fn commit(staging: &Path, path: &Path) -> std::io::Result<()> {
+    if let Err(error) = std::fs::rename(staging, path) {
+        let _ = std::fs::remove_file(staging);
+        return Err(error);
+    }
+    Ok(())
+}
+
 fn replace(
     path: &Path,
     current_user_only: bool,
@@ -67,7 +75,7 @@ fn replace(
                 let _ = std::fs::remove_file(&staging);
                 return Err(error);
             }
-            std::fs::rename(&staging, &path)?;
+            commit(&staging, &path)?;
             return Ok(());
         }
         #[cfg(unix)]
@@ -84,7 +92,7 @@ fn replace(
                 let _ = std::fs::remove_file(&staging);
                 return Err(error);
             }
-            std::fs::rename(&staging, &path)?;
+            commit(&staging, &path)?;
             return Ok(());
         }
         #[cfg(not(any(windows, unix)))]
@@ -135,6 +143,18 @@ mod tests {
         .unwrap();
         assert_eq!(std::fs::read(&file).unwrap(), b"outer");
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn a_failed_rename_removes_the_staged_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let staging = dir.path().join("staged");
+        std::fs::write(&staging, b"sealed").unwrap();
+        let target = dir.path().join("target");
+        std::fs::create_dir(&target).unwrap();
+        assert!(super::commit(&staging, &target).is_err());
+        assert!(!staging.exists());
+        assert!(std::fs::metadata(&target).unwrap().is_dir());
     }
 
     #[cfg(unix)]

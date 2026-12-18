@@ -50,7 +50,7 @@ rustix = { version = "1.1.6", features = ["process"] }
 
 [target.'cfg(windows)'.dependencies]
 arboard = { version = "3.6.1", default-features = false }
-windows = { version = "0.62.2", features = ["Win32_Foundation", "Win32_System_LibraryLoader", "Win32_System_Power", "Win32_System_RemoteDesktop", "Win32_UI_WindowsAndMessaging"] }
+windows = { version = "0.62.2", features = ["Globalization", "Win32_Foundation", "Win32_System_LibraryLoader", "Win32_System_Power", "Win32_System_RemoteDesktop", "Win32_UI_WindowsAndMessaging"] }
 
 [target.'cfg(windows)'.dev-dependencies]
 obsidian-keystore = { version = "0.0.0", path = "../../core/crates/obsidian-keystore", features = ["testing"] }
@@ -58,7 +58,7 @@ obsidian-keystore = { version = "0.0.0", path = "../../core/crates/obsidian-keys
 [target.'cfg(target_os = "macos")'.dependencies]
 block2 = "0.6.2"
 objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSWorkspace"] }
-objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "block2", "NSDistributedNotificationCenter", "NSNotification", "NSOperation", "NSString"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "block2", "NSCalendar", "NSDate", "NSDistributedNotificationCenter", "NSNotification", "NSOperation", "NSString"] }
 
 [features]
 custom-protocol = ["tauri/custom-protocol"]

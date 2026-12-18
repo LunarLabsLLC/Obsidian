@@ -517,11 +517,11 @@ pub async fn export_vault(app: AppHandle, password: Zeroizing<String>) -> AppRes
 }
 
 #[tauri::command]
-pub async fn save_backup(app: AppHandle, file_name: String) -> AppResult<Option<String>> {
-    run(app, move |app, session| {
+pub async fn save_backup(app: AppHandle) -> AppResult<Option<String>> {
+    run(app, |app, session| {
         let backup = session.backup()?;
         let Some(path) = file_dialog(app)
-            .set_file_name(file_name)
+            .set_file_name(crate::transfer::backup::suggested_file_name())
             .blocking_save_file()
             .and_then(|path| path.into_path().ok())
         else {
