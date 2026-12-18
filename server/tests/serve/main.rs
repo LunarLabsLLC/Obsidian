@@ -355,3 +355,68 @@ async fn a_closed_connection_makes_room_for_the_next() {
     };
     timeout(Duration::from_secs(10), reconnected).await.unwrap();
 }
+
+#[tokio::test]
+async fn healthcheck_checks_healthz_maps_unspecified_bind_and_reports_failures() {
+    let proxies = TrustedProxies::parse("127.0.0.1").unwrap();
+    let ok_router = Router::new().route("/healthz", get(|| async { StatusCode::OK }));
+    let (ok_addr, _ok_stop, _ok_server) =
+        listen(ok_router, Connections::new(proxies.clone(), 8)).await;
+
+    let run_healthcheck = |listen_addr: String| {
+        std::process::Command::new(env!("CARGO_BIN_EXE_obsidian-server"))
+            .env_clear()
+            .env("OBSIDIAN_PUBLIC_URL", common::PUBLIC_URL)
+            .env("OBSIDIAN_DATABASE_URL", "sqlite::memory:")
+            .env("OBSIDIAN_OPAQUE_SETUP_FILE", "/tmp/unused-setup.bin")
+            .env("OBSIDIAN_LISTEN", listen_addr)
+            .arg("healthcheck")
+            .output()
+            .unwrap()
+    };
+
+    let ok_out = tokio::task::spawn_blocking(move || run_healthcheck(ok_addr.to_string()))
+        .await
+        .unwrap();
+    assert!(
+        ok_out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&ok_out.stderr)
+    );
+    assert!(ok_out.stdout.is_empty());
+
+    let unspec_addr = format!("0.0.0.0:{}", ok_addr.port());
+    let unspec_out = tokio::task::spawn_blocking(move || run_healthcheck(unspec_addr))
+        .await
+        .unwrap();
+    assert!(
+        unspec_out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&unspec_out.stderr)
+    );
+
+    let fail_router = Router::new().route(
+        "/healthz",
+        get(|| async { StatusCode::SERVICE_UNAVAILABLE }),
+    );
+    let (fail_addr, _fail_stop, _fail_server) =
+        listen(fail_router, Connections::new(proxies, 8)).await;
+    let fail_out = tokio::task::spawn_blocking(move || run_healthcheck(fail_addr.to_string()))
+        .await
+        .unwrap();
+    assert!(!fail_out.status.success());
+    let fail_err = String::from_utf8_lossy(&fail_out.stderr);
+    assert!(
+        fail_err.contains("unhealthy: HTTP/1.1 503"),
+        "unexpected stderr: {fail_err}"
+    );
+
+    let closed_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let closed_addr = closed_listener.local_addr().unwrap();
+    drop(closed_listener);
+    let closed_out = tokio::task::spawn_blocking(move || run_healthcheck(closed_addr.to_string()))
+        .await
+        .unwrap();
+    assert!(!closed_out.status.success());
+    assert!(String::from_utf8_lossy(&closed_out.stderr).contains("unhealthy:"));
+}
