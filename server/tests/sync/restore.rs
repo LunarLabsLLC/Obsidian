@@ -14,7 +14,14 @@ fn add(store: &mut VaultStore, vault: VaultId, title: &str) {
         .unwrap();
 }
 
-fn old_account(h: &Harness, session: &mut Session<Wire<'_>>) -> (BackupContents, Vec<VaultId>) {
+fn opened(bytes: &[u8]) -> BackupContents {
+    BackupFile::from_bytes(bytes)
+        .unwrap()
+        .open(BackupUnlock::Password(BACKUP_PASSWORD))
+        .unwrap()
+}
+
+fn old_account(h: &Harness, session: &mut Session<Wire<'_>>) -> (Vec<u8>, Vec<VaultId>) {
     let owner = h.owner();
     let mut old = registered_device(h, session, &owner, |store| {
         let personal = store.personal_vault();
@@ -32,12 +39,8 @@ fn old_account(h: &Harness, session: &mut Session<Wire<'_>>) -> (BackupContents,
             Some(Unlock::Account(credential())),
         )
         .unwrap();
-    let contents = BackupFile::from_bytes(&bytes)
-        .unwrap()
-        .open(BackupUnlock::Password(BACKUP_PASSWORD))
-        .unwrap();
     let vaults = old.store.vaults().into_iter().map(|(id, _)| id).collect();
-    (contents, vaults)
+    (bytes, vaults)
 }
 
 fn new_account(h: &Harness, session: &mut Session<Wire<'_>>) -> (Device, Device) {
@@ -104,7 +107,8 @@ fn vault_creates(request: &HttpRequest, response: &HttpResponse) -> bool {
 fn a_backup_with_several_vaults_restores_into_a_new_account_beside_the_old_one() {
     let h = Harness::sqlite();
     let mut session = h.session();
-    let (backup, old_vaults) = old_account(&h, &mut session);
+    let (bytes, old_vaults) = old_account(&h, &mut session);
+    let backup = opened(&bytes);
     let (mut a, mut b) = new_account(&h, &mut session);
 
     let report = restore(&mut session, &mut a, &backup).unwrap();
@@ -139,7 +143,8 @@ fn an_interrupted_restore_leaves_empty_vaults_that_running_it_again_fills() {
     for sync_first in [true, false] {
         let h = Harness::sqlite();
         let mut session = h.session();
-        let (backup, _) = old_account(&h, &mut session);
+        let (bytes, _) = old_account(&h, &mut session);
+        let backup = opened(&bytes);
         let (mut a, mut b) = new_account(&h, &mut session);
 
         let mut creates = 0;
@@ -184,7 +189,8 @@ fn an_interrupted_restore_leaves_empty_vaults_that_running_it_again_fills() {
 fn a_vault_create_answered_with_a_conflict_after_it_landed_does_not_stop_the_restore() {
     let h = Harness::sqlite();
     let mut session = h.session();
-    let (backup, _) = old_account(&h, &mut session);
+    let (bytes, _) = old_account(&h, &mut session);
+    let backup = opened(&bytes);
     let (mut a, mut b) = new_account(&h, &mut session);
 
     let mut answered = false;
@@ -200,17 +206,77 @@ fn a_vault_create_answered_with_a_conflict_after_it_landed_does_not_stop_the_res
     }));
     let report = restore(&mut session, &mut a, &backup).unwrap();
     session.transport.tamper = None;
-    assert_eq!(counts(&report), (2, 3, 0));
+    assert_eq!(counts(&report), (1, 3, 0));
     assert_eq!(contents(&a), restored(&personal_name(&a)));
     sync(&mut session, &mut b).unwrap();
     assert_eq!(contents(&b), contents(&a));
 }
 
 #[test]
+fn a_vault_another_device_creates_during_the_restore_is_not_counted_here() {
+    let h = Harness::sqlite();
+    let mut session = h.session();
+    let (bytes, _) = old_account(&h, &mut session);
+    let backup = opened(&bytes);
+    let (mut a, mut b) = new_account(&h, &mut session);
+    sync(&mut session, &mut b).unwrap();
+
+    let app = h.server.app.clone();
+    let other = opened(&bytes);
+    let (start_tx, start_rx) = std::sync::mpsc::channel();
+    let (done_tx, done_rx) = std::sync::mpsc::channel();
+    let worker = std::thread::spawn(move || {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let mut other_session = Session::new(Wire {
+            rt: &rt,
+            app,
+            intercept: None,
+            tamper: None,
+            log: Vec::new(),
+        });
+        start_rx
+            .recv_timeout(std::time::Duration::from_secs(30))
+            .unwrap();
+        other_session.pull(&mut b.client, &mut b.store).unwrap();
+        let preview = b.store.preview_restore(&other).unwrap();
+        let create = VaultCreate::prepare_restored(&b.client, &mut b.store, &preview, stamp())
+            .unwrap()
+            .unwrap();
+        let response = other_session
+            .transport
+            .send(HttpRequest::from_client(create.request()))
+            .unwrap();
+        assert!(matches!(response.status, 200 | 201), "{}", response.status);
+        create.accept(&b.client, &response.body).unwrap();
+        done_tx.send(()).unwrap();
+    });
+
+    let mut creates = 0;
+    session.transport.tamper = Some(Box::new(move |request, response| {
+        if vault_creates(request, &response) {
+            creates += 1;
+            if creates == 1 {
+                start_tx.send(()).unwrap();
+                done_rx
+                    .recv_timeout(std::time::Duration::from_secs(30))
+                    .unwrap();
+            }
+        }
+        response
+    }));
+    let report = restore(&mut session, &mut a, &backup).unwrap();
+    session.transport.tamper = None;
+    worker.join().unwrap();
+    assert_eq!(counts(&report), (1, 3, 0));
+    assert_eq!(contents(&a), restored(&personal_name(&a)));
+}
+
+#[test]
 fn the_server_refuses_a_restored_vault_create_in_any_other_shape() {
     let h = Harness::sqlite();
     let mut session = h.session();
-    let (backup, _) = old_account(&h, &mut session);
+    let (bytes, _) = old_account(&h, &mut session);
+    let backup = opened(&bytes);
     let (mut a, mut b) = new_account(&h, &mut session);
     sync(&mut session, &mut a).unwrap();
     let preview = a.store.preview_restore(&backup).unwrap();

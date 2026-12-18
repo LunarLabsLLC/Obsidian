@@ -737,7 +737,7 @@ impl VaultStore {
             }
         }
         if self.registry_vault_count() + report.vaults_created > MAX_VAULTS {
-            return Err(VaultError::TooLarge);
+            return Err(VaultError::VaultLimit);
         }
         Ok(RestorePreview {
             instance: self.instance,
@@ -1727,6 +1727,33 @@ mod review_regressions {
             Some(VaultError::InvalidField)
         );
         assert!(fixture.store.items(personal).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_restore_past_the_vault_limit_names_the_limit() {
+        let fixture = fixture();
+        let personal = fixture.store.personal_vault();
+        let mut vaults = vec![vault(personal, Vec::new(), Vec::new())];
+        for index in 0..MAX_VAULTS {
+            let mut id = [0x5a; ID_LEN];
+            id[0] = u8::try_from(index).unwrap();
+            if VaultId(id) == personal {
+                id[1] ^= 0xff;
+            }
+            vaults.push(vault(VaultId(id), Vec::new(), Vec::new()));
+        }
+        let error = fixture
+            .store
+            .preview_restore(&BackupContents { personal, vaults })
+            .err()
+            .unwrap();
+        assert_eq!(error, VaultError::VaultLimit);
+        assert_eq!(
+            error.to_string(),
+            "this restore would take the account over its vault limit"
+        );
+        assert!(!error.to_string().contains("size limit"));
+        assert_eq!(fixture.store.vaults().len(), 1);
     }
 
     #[test]
