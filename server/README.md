@@ -6,6 +6,20 @@ To run it with Docker Compose, follow [`SELF_HOSTING.md`](SELF_HOSTING.md).
 
 Run `obsidian-server healthcheck` with the same environment to check that a running server answers `/healthz`; it exits non-zero otherwise.
 
+## Operator commands
+
+| Command | Purpose |
+| --- | --- |
+| `obsidian-server healthcheck` | Probe `GET /healthz` on `OBSIDIAN_LISTEN` (maps unspecified bind addresses to loopback) and exit non-zero when unhealthy |
+| `obsidian-server maintenance on [--message <TEXT>] \| off \| status [--json]` | Enable, disable, or inspect instance maintenance mode directly against `OBSIDIAN_DATABASE_URL` |
+| `obsidian-server admin grant \| recover \| revoke <ACCOUNT_HEX>` | Grant, recover, or revoke an instance admin account (requires the server environment) |
+| `obsidian-server admin list [--json]` | List current instance admin account IDs and grant timestamps from `OBSIDIAN_DATABASE_URL` (read-only) |
+| `obsidian-server audit-export [--org <ORG_HEX>] [--after <SEQ>] [--limit <COUNT>]` | Verify the hash-chained audit ledger and export entries as JSON Lines |
+| `obsidian-server audit-checkpoint [--cbor] [--out <FILE>]` | Sign and emit an Ed25519 checkpoint over the current verified audit ledger |
+| `obsidian-server audit-verify --key <PUBKEY_HEX> --checkpoint <FILE> [--previous <FILE>] [--export <FILE>] [--cbor] [--json]` | Verify audit checkpoints, continuity, and exports offline without a database connection |
+
+## Environment variables
+
 | Variable | Default | Meaning |
 | --- | --- | --- |
 | `OBSIDIAN_PUBLIC_URL` | required | The URL clients use to reach this server |
