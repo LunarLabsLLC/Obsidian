@@ -884,3 +884,99 @@ fn ssh_import_unencrypted_and_encrypted_keys() {
         String::from_utf8_lossy(&oversized.stderr)
     );
 }
+
+#[test]
+fn ssh_agent_and_git_config_work_with_imported_encrypted_key() {
+    let home = Home::new();
+    home.init();
+
+    let encrypted = SshKey::generate(NewKey::Ed25519, "imported-agent@example.com").unwrap();
+    let key_passphrase = "imported agent key passphrase";
+    let encrypted_pem = encrypted.private_openssh(key_passphrase).unwrap();
+    let plain_pem = encrypted.private_openssh_unencrypted().unwrap();
+    let key_path = home.root.join("imported_ed25519");
+    std::fs::write(&key_path, encrypted_pem.as_str()).unwrap();
+
+    let import_out = home.run(
+        &[
+            "--password-stdin",
+            "ssh",
+            "import",
+            key_path.to_str().unwrap(),
+            "--title",
+            "Imported Signing Key",
+        ],
+        &format!("{PASSWORD}\n{key_passphrase}\n"),
+    );
+    assert!(
+        import_out.status.success(),
+        "import failed: {}",
+        String::from_utf8_lossy(&import_out.stderr)
+    );
+
+    let (git_out, git_text) = home.ok_with_password(&[
+        "ssh",
+        "git-config",
+        "Imported Signing Key",
+        "--email",
+        "ops@example.com",
+    ]);
+    let canonical_pub = encrypted.canonical_public_openssh().unwrap();
+    assert!(git_text.contains(&canonical_pub));
+    assert!(git_text.contains("ops@example.com"));
+    let canaries = vec![
+        encrypted_pem.as_str().to_owned(),
+        plain_pem.as_str().to_owned(),
+    ];
+    assert_no_private_key_leak(&git_out, &canaries);
+
+    let socket_path = home.runtime.join("imported-agent.sock");
+    let mut child = home.spawn_with_password(&[
+        "ssh",
+        "agent",
+        "--socket",
+        socket_path.to_str().unwrap(),
+        "--timeout",
+        "2",
+    ]);
+    let mut reader = BufReader::new(child.stdout.take().unwrap());
+    let mut ready_line = String::new();
+    reader.read_line(&mut ready_line).unwrap();
+    assert!(ready_line.contains("SSH_AUTH_SOCK="));
+
+    let mut stream = UnixStream::connect(&socket_path).unwrap();
+    let ids = match agent_roundtrip(&mut stream, &AgentRequest::RequestIdentities) {
+        AgentResponse::Identities(list) => list,
+        other => panic!("expected identities response, got {other:?}"),
+    };
+    let expected_blob = encrypted.public_key_blob().unwrap();
+    assert_eq!(ids.len(), 1);
+    assert_eq!(ids[0].key_blob, expected_blob);
+
+    let payload = b"commit-signing-challenge";
+    let signature = match agent_roundtrip(
+        &mut stream,
+        &AgentRequest::Sign(SignRequest {
+            key_blob: expected_blob.clone(),
+            data: payload.to_vec(),
+            flags: SignFlags::Default,
+        }),
+    ) {
+        AgentResponse::SignResponse(sig) => sig,
+        other => panic!("expected signature response, got {other:?}"),
+    };
+    assert_eq!(
+        signature,
+        encrypted.sign(&expected_blob, payload, 0).unwrap()
+    );
+    drop(stream);
+
+    let agent_out = child.wait_with_output().unwrap();
+    assert!(
+        agent_out.status.success(),
+        "agent failed: {}",
+        String::from_utf8_lossy(&agent_out.stderr)
+    );
+    assert!(!socket_path.exists());
+    assert_no_private_key_leak(&agent_out, &canaries);
+}
