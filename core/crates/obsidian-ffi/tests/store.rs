@@ -234,9 +234,10 @@ fn a_backup_opens_with_one_result_and_stays_open_until_applied_cancelled_or_lock
             .unwrap()
     };
     assert!(!inspect_backup(password_only.clone()).unwrap().recovery_key);
+    assert!(inspect_backup(password_only.clone()).unwrap().password);
     assert_eq!(
         target.preview_restore(password_only, typed()).err(),
-        Some(ObsidianError::BackupPasswordOnly)
+        Some(ObsidianError::BackupUnopened)
     );
 
     let preview = target.preview_restore(bytes.clone(), typed()).unwrap();
@@ -246,6 +247,10 @@ fn a_backup_opens_with_one_result_and_stays_open_until_applied_cancelled_or_lock
     target
         .create_vault("Changed since".to_owned(), None)
         .unwrap();
+    assert_eq!(
+        target.apply_restore(preview.ticket.clone(), None).err(),
+        Some(ObsidianError::RestoreOutdated)
+    );
     assert_eq!(
         target.apply_restore(preview.ticket.clone(), None).err(),
         Some(ObsidianError::RestoreOutdated)
@@ -296,6 +301,36 @@ fn a_backup_opens_with_one_result_and_stays_open_until_applied_cancelled_or_lock
 }
 
 #[test]
+fn a_newer_backup_asks_to_update_obsidian() {
+    let error = ObsidianError::from(obsidian_vault::BackupOpenError::Newer);
+    assert_eq!(error, ObsidianError::BackupNewer);
+    assert!(error.to_string().contains("update Obsidian"));
+    assert_ne!(error, ObsidianError::BackupUnopened);
+}
+
+#[test]
+fn the_recovery_kit_id_stays_out_of_files_and_errors() {
+    let directory = TempDir::new();
+    let key = TestKey::new(Ok(ProtectionLevel::Tee));
+    let store = directory.store("vault.sqlite");
+    let recovery_key = create(&store, new_device(&key)).grouped();
+    let id = store.recovery_kit_id().unwrap().unwrap();
+    let bytes = store.create_backup().unwrap();
+    assert!(!String::from_utf8_lossy(&bytes).contains(&id));
+    for name in [
+        "obsidian-backup.obsidian",
+        "obsidian-recovery-kit.txt",
+        "obsidian-export.json",
+    ] {
+        assert!(!name.contains(&id), "{name}");
+    }
+    let error = store
+        .preview_restore(vec![0], recovery_key.into_bytes().into())
+        .unwrap_err();
+    assert!(!error.to_string().contains(&id));
+}
+
+#[test]
 fn a_linked_restore_creates_its_vaults_on_the_server_and_runs_again_after_a_failure() {
     let directory = TempDir::new();
     let key = TestKey::new(Ok(ProtectionLevel::Tee));
@@ -321,10 +356,8 @@ fn a_linked_restore_creates_its_vaults_on_the_server_and_runs_again_after_a_fail
         Some(ObsidianError::SyncRequired)
     );
     assert_eq!(
-        linked
-            .apply_restore(preview.ticket.clone(), Some(relay.transport()))
-            .err(),
-        Some(ObsidianError::RestoreOutdated)
+        linked.apply_restore(preview.ticket.clone(), None).err(),
+        Some(ObsidianError::SyncRequired)
     );
     linked.recount_restore(preview.ticket.clone()).unwrap();
     linked

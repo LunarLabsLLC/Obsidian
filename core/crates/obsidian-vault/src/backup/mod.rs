@@ -46,6 +46,8 @@ pub enum BackupOpenError {
     Unopened,
     #[error("this backup opens only with its password, not with a Recovery Key")]
     PasswordOnly,
+    #[error("this backup was saved by a newer version of Obsidian; update Obsidian to restore it")]
+    Newer,
 }
 
 pub fn open_backup(
@@ -56,7 +58,7 @@ pub fn open_backup(
     let contents = backup
         .open(BackupUnlock::RecoveryKey(recovery_key))
         .map_err(|error| match error {
-            VaultError::NotFound => BackupOpenError::PasswordOnly,
+            VaultError::UnsupportedVersion | VaultError::UnsupportedSuite => BackupOpenError::Newer,
             _ => BackupOpenError::Unopened,
         })?;
     Ok((contents, backup.created()))
@@ -64,6 +66,7 @@ pub fn open_backup(
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BackupFile<'a> {
+    version: u64,
     created: u64,
     recovery: Option<SealedKey>,
     password: Option<PasswordSlot>,
@@ -158,6 +161,24 @@ impl<'a> BackupFile<'a> {
         created: u64,
         backup_auth: Option<&[u8; KEY_LEN]>,
     ) -> Result<Self, VaultError> {
+        Self::seal_at(
+            plaintext,
+            recovery,
+            password,
+            created,
+            backup_auth,
+            CHUNKED_VERSION,
+        )
+    }
+
+    fn seal_at(
+        plaintext: &[u8],
+        recovery: Option<&SealingPublicKey>,
+        password: Option<&[u8]>,
+        created: u64,
+        backup_auth: Option<&[u8; KEY_LEN]>,
+        version: u64,
+    ) -> Result<Self, VaultError> {
         if recovery.is_none() && password.is_none() {
             return Err(VaultError::NoRecoveryKey);
         }
@@ -165,7 +186,7 @@ impl<'a> BackupFile<'a> {
             return Err(VaultError::InvalidField);
         }
         let backup_key = SymmetricKey::generate()?;
-        let aad = header_aad(CHUNKED_VERSION, created);
+        let aad = header_aad(version, created);
         let recovery = recovery
             .map(|public| seal_key(public, BACKUP_SEAL_INFO, &aad, &backup_key))
             .transpose()?;
@@ -189,6 +210,7 @@ impl<'a> BackupFile<'a> {
             })
             .transpose()?;
         Ok(Self {
+            version,
             created,
             recovery,
             password,
@@ -200,10 +222,15 @@ impl<'a> BackupFile<'a> {
     }
 
     fn version(&self) -> u64 {
-        match self.chunks {
-            Some(_) => CHUNKED_VERSION,
-            None => FORMAT_VERSION,
-        }
+        self.version
+    }
+
+    fn readable(&self) -> bool {
+        self.version
+            == match self.chunks {
+                Some(_) => CHUNKED_VERSION,
+                None => FORMAT_VERSION,
+            }
     }
 
     pub fn created(&self) -> u64 {
@@ -237,15 +264,34 @@ impl<'a> BackupFile<'a> {
     }
 
     pub fn from_bytes(bytes: &'a [u8]) -> Result<Self, VaultError> {
-        let (wire, chunks): (WireBackup, _) = match chunked::version(bytes) {
+        let (wire, chunks, version) = match chunked::version(bytes) {
             Some(CHUNKED_VERSION) => {
-                let (wire, chunks) = chunked::split(bytes)?;
-                (wire, Some(Cow::Borrowed(chunks)))
+                let (wire, chunks): (WireBackup, _) = chunked::split(bytes)?;
+                if wire.v != CHUNKED_VERSION {
+                    return Err(VaultError::Malformed);
+                }
+                (wire, Some(Cow::Borrowed(chunks)), CHUNKED_VERSION)
+            }
+            Some(version) if version > CHUNKED_VERSION => {
+                match chunked::split::<WireBackup>(bytes) {
+                    Ok((wire, chunks)) => {
+                        if wire.v != version {
+                            return Err(VaultError::Malformed);
+                        }
+                        (wire, Some(Cow::Borrowed(chunks)), version)
+                    }
+                    Err(VaultError::Malformed) => return Err(VaultError::UnsupportedVersion),
+                    Err(error) => return Err(error),
+                }
             }
             Some(version) if version != FORMAT_VERSION => {
                 return Err(VaultError::UnsupportedVersion);
             }
-            _ => (decode_canonical(bytes, MAX_SINGLE_PIECE_LEN)?, None),
+            _ => (
+                decode_canonical(bytes, MAX_SINGLE_PIECE_LEN)?,
+                None,
+                FORMAT_VERSION,
+            ),
         };
         Suite::from_id(wire.suite).ok_or(VaultError::UnsupportedSuite)?;
         if wire.ct.len() < TAG_LEN
@@ -255,6 +301,7 @@ impl<'a> BackupFile<'a> {
             return Err(VaultError::Malformed);
         }
         Ok(Self {
+            version,
             created: wire.created,
             recovery: wire.recovery.map(|slot| SealedKey {
                 encapped: slot.enc.into_array(),
@@ -313,6 +360,9 @@ impl<'a> BackupFile<'a> {
                 .derive(Purpose::BackupAuth)
                 .verify(plaintext, &tag)
                 .map_err(|_| VaultError::Tampered)?;
+        }
+        if !self.readable() {
+            return Err(VaultError::UnsupportedVersion);
         }
         BackupContents::from_cbor(plaintext).map_err(|error| match error {
             VaultError::UnsupportedVersion | VaultError::UnsupportedSuite => error,
@@ -2038,6 +2088,94 @@ mod authentication {
         assert_eq!(
             damaged.open(BackupUnlock::RecoveryKey(&recovery_key)).err(),
             Some(VaultError::Tampered)
+        );
+    }
+
+    #[test]
+    fn a_newer_version_asks_for_an_update_only_after_the_key_opens_it() {
+        let recovery_key = RecoveryKey::generate().unwrap();
+        let public = recovery_key.sealing_key().unwrap().public_key();
+        let auth = derive_backup_auth(&recovery_key);
+        let file = BackupFile::seal_at(
+            b"contents of a newer Obsidian",
+            Some(&public),
+            None,
+            1,
+            Some(&*auth),
+            CHUNKED_VERSION + 1,
+        )
+        .unwrap()
+        .to_bytes();
+        assert_eq!(
+            open_backup(&file, &recovery_key).err(),
+            Some(BackupOpenError::Newer)
+        );
+        let other = RecoveryKey::generate().unwrap();
+        assert_eq!(
+            open_backup(&file, &other).err(),
+            Some(BackupOpenError::Unopened)
+        );
+        let forged = BackupFile::seal_at(
+            b"contents of a newer Obsidian",
+            Some(&public),
+            None,
+            1,
+            Some(&[0xab; KEY_LEN]),
+            CHUNKED_VERSION + 1,
+        )
+        .unwrap()
+        .to_bytes();
+        assert_eq!(
+            open_backup(&forged, &recovery_key).err(),
+            Some(BackupOpenError::Unopened)
+        );
+    }
+
+    #[test]
+    fn a_removed_recovery_slot_does_not_open() {
+        let mut fixture = fixture();
+        let recovery_key = fixture.store.create_recovery_key().unwrap();
+        fixture.store.mark_recovery_key_displayed().unwrap();
+        let bytes = fixture
+            .store
+            .create_backup(
+                BackupProtection::RecoveryKeyAndPassword(b"plain test password"),
+                None,
+            )
+            .unwrap();
+        let backup = BackupFile::from_bytes(&bytes).unwrap();
+        let removed = BackupFile {
+            recovery: None,
+            mac: None,
+            ..backup
+        }
+        .to_bytes();
+        assert_eq!(
+            open_backup(&removed, &recovery_key).err(),
+            Some(BackupOpenError::Unopened)
+        );
+        let backup = BackupFile::from_bytes(&bytes).unwrap();
+        let mac_left = BackupFile {
+            recovery: None,
+            ..backup
+        }
+        .to_bytes();
+        assert_eq!(
+            open_backup(&mac_left, &recovery_key).err(),
+            Some(BackupOpenError::Unopened)
+        );
+        let password_only = fixture
+            .store
+            .create_backup(BackupProtection::Password(b"plain test password"), None)
+            .unwrap();
+        assert_eq!(
+            open_backup(&password_only, &recovery_key).err(),
+            Some(BackupOpenError::Unopened)
+        );
+        assert!(
+            BackupFile::from_bytes(&password_only)
+                .unwrap()
+                .has_password_slot()
         );
     }
 

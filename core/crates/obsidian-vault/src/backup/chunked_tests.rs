@@ -291,9 +291,10 @@ fn the_header_is_bound_to_its_version_and_bounded() {
     assert!(refused(&recovery, &relabelled));
     let mut newer = file.clone();
     newer[3] = 3;
+    assert!(refused(&recovery, &newer));
     assert_eq!(
-        BackupFile::from_bytes(&newer).err(),
-        Some(VaultError::UnsupportedVersion)
+        open_backup(&newer, &recovery).err(),
+        Some(BackupOpenError::Unopened)
     );
     let mut long = file[..start].to_vec();
     long.resize(chunked::MAX_CHUNKED_LEN + 1, 0);
