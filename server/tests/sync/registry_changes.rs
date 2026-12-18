@@ -393,6 +393,29 @@ fn the_pending_vault_slot_is_cleared_once_the_vault_is_installed() {
 }
 
 #[test]
+fn a_pending_vault_survives_a_peer_commit_before_the_creator_pulls() {
+    let h = Harness::sqlite();
+    let (mut session, mut a, mut b) = two_devices(&h);
+    let create = VaultCreate::prepare(&a.client, &mut a.store, "Shared", stamp()).unwrap();
+    let pending = a.store.pending_vault().unwrap().unwrap();
+    let sent = session
+        .send(HttpRequest::from_client(create.request()))
+        .unwrap();
+    assert_eq!(sent.status, 201);
+    drop(create);
+    reopen(&mut a, Unlock::Account(credential()));
+    assert_eq!(a.store.pending_vault().unwrap(), Some(pending.clone()));
+
+    sync(&mut session, &mut b).unwrap();
+    add(&mut b, pending.vault, "From B");
+    sync(&mut session, &mut b).unwrap();
+
+    sync(&mut session, &mut a).unwrap();
+    assert!(a.store.pending_vault().unwrap().is_none());
+    assert_eq!(titles(&a, pending.vault), vec!["From B".to_owned()]);
+}
+
+#[test]
 fn enrolling_a_device_key_on_a_linked_store_rotates_the_identity_over_sync() {
     let h = Harness::sqlite();
     let (mut session, mut a, mut b) = two_devices(&h);
