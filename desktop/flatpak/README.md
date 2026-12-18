@@ -2,6 +2,8 @@
 
 Build and verify on disposable x86-64 Linux with GNOME 51 Platform and SDK from Flathub. The smoke uses headless Weston and the repository's private D-Bus StatusNotifierWatcher. It checks that the packaged app starts and registers over D-Bus with Ayatana, and that the same executable stays running when both AppIndicator loaders are absent. A GNOME Shell extension or Plasma panel is outside this check.
 
+For AppImage WebKitGTK security-release rebuild policy and Flatpak browser native-messaging boundaries (Firefox 157+ WebExtensions portal vs Chromium Flatpaks), see [desktop/packaging/README.md](../packaging/README.md).
+
 ## Stage and build
 
 1. Build the desktop release from the source revision used for the packaging assets. Use the pinned Rust image and Bun version in `.shipyard/versions`, WebKitGTK 4.1 development headers, and `.shipyard/bin/install.sh bun` inside the build VM or container.

@@ -8,6 +8,7 @@ Cross-platform desktop client for **Windows and Linux**, built with Tauri 2 (`de
 - **`desktop/src/`**: React 19 UI communicating with the Rust backend through allowlisted Tauri IPC commands.
 - **`desktop/e2e/`**: Playwright end-to-end tests covering unlock, vault CRUD, security center findings, maintenance banners, and handoff flows.
 - **`desktop/flatpak/`**: Linux Flatpak staging notes (see [desktop/flatpak/README.md](flatpak/README.md)).
+- **`desktop/packaging/`**: Linux `.deb` / AppImage packaging scripts, WebKitGTK AppImage rebuild policy, and Flatpak browser native-messaging notes (see [desktop/packaging/README.md](packaging/README.md)).
 
 ## Development scripts
 
