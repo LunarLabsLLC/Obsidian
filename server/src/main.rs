@@ -20,7 +20,7 @@ use obsidian_server::audit::{
 };
 use obsidian_server::auth::sealed::Sealer;
 use obsidian_server::auth::setup_key;
-use obsidian_server::instance::{MaintenanceUpdateError, set_maintenance};
+use obsidian_server::instance::{MaintenanceUpdateError, maintenance_status, set_maintenance};
 use obsidian_server::serve::connections::{Connections, connection_capacity};
 use obsidian_server::serve::serve;
 use obsidian_server::store::{Dialect, connect_for_operator, connect_for_read};
@@ -95,12 +95,18 @@ fn database_url(missing: &'static str) -> Result<String, &'static str> {
 }
 
 async fn maintenance(args: impl Iterator<Item = OsString>) -> Result<(), &'static str> {
-    const USAGE: &str = "usage: obsidian-server maintenance on [--message <text>] | off";
+    const USAGE: &str =
+        "usage: obsidian-server maintenance on [--message <text>] | off | status [--json]";
     let args: Vec<String> = args
         .map(OsString::into_string)
         .collect::<Result<_, _>>()
         .map_err(|_| USAGE)?;
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    match args.as_slice() {
+        ["status"] => return print_maintenance_status(false).await,
+        ["status", "--json"] => return print_maintenance_status(true).await,
+        _ => {}
+    }
     let (enabled, banner) = match args.as_slice() {
         ["on"] => (true, ""),
         ["on", "--message", message] => (true, *message),
@@ -119,6 +125,38 @@ async fn maintenance(args: impl Iterator<Item = OsString>) -> Result<(), &'stati
             }
             MaintenanceUpdateError::Database(_) => "maintenance could not update the instance",
         })
+}
+
+async fn print_maintenance_status(json_output: bool) -> Result<(), &'static str> {
+    let url = database_url("maintenance requires OBSIDIAN_DATABASE_URL")?;
+    let db = connect_for_read(&url)
+        .await
+        .map_err(|_| "maintenance could not open the database")?;
+    let (enabled, banner) = maintenance_status(&db)
+        .await
+        .map_err(|_| "maintenance could not read the instance")?;
+    let mut stdout = std::io::stdout().lock();
+    if json_output {
+        let payload = serde_json::json!({
+            "enabled": enabled,
+            "banner": banner,
+        });
+        serde_json::to_writer(&mut stdout, &payload)
+            .and_then(|()| writeln!(stdout).map_err(serde_json::Error::io))
+            .map_err(|_| "maintenance could not write stdout")?;
+    } else {
+        writeln!(
+            stdout,
+            "status={}",
+            if enabled { "maintenance" } else { "open" }
+        )
+        .map_err(|_| "maintenance could not write stdout")?;
+        if !banner.is_empty() {
+            writeln!(stdout, "banner={banner}")
+                .map_err(|_| "maintenance could not write stdout")?;
+        }
+    }
+    Ok(())
 }
 
 async fn admin(args: impl Iterator<Item = OsString>) -> Result<(), &'static str> {
