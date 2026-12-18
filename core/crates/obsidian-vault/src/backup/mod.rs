@@ -124,11 +124,15 @@ impl RestorePreview {
         &self.report
     }
 
+    pub fn outdated(&self, store: &VaultStore) -> bool {
+        self.instance != store.instance || self.revision != store.revision
+    }
+
     pub(crate) fn next_vault(
         &self,
         store: &VaultStore,
     ) -> Result<Option<(VaultId, Vault)>, VaultError> {
-        if self.instance != store.instance || self.revision != store.revision {
+        if self.outdated(store) {
             return Err(VaultError::PreviewOutdated);
         }
         Ok(self.changes.iter().find_map(|change| match change {
