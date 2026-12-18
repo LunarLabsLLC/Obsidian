@@ -213,6 +213,52 @@ final class FakeVault: Vault, @unchecked Sendable {
         serverInfoResponse
     }
 
+    func accountId() throws -> String? {
+        exists ? "00000000000000000000000000000000" : nil
+    }
+
+    func createAccount(password: String) throws -> AccountCreated {
+        created = true
+        locked = false
+        return AccountCreated(
+            accountId: "00000000000000000000000000000000",
+            secretKey: Data("S1-00000-00000-00000-00000-00000-00000".utf8)
+        )
+    }
+
+    func unlock(secretKey: Data, password: String) throws {
+        if let failure { throw failure }
+        locked = false
+    }
+
+    func signUpServer(
+        serverUrl: String,
+        email: String?,
+        secretKey: Data,
+        password: String
+    ) throws -> AccountSignUpResult {
+        syncServerUrl = serverUrl
+        syncRegistered = true
+        return AccountSignUpResult(
+            serverUrl: serverUrl,
+            accountId: "00000000000000000000000000000000",
+            email: email
+        )
+    }
+
+    func signInServer(
+        serverUrl: String,
+        accountId: String,
+        secretKey: Data,
+        password: String
+    ) throws -> String {
+        created = true
+        locked = false
+        syncServerUrl = serverUrl
+        syncRegistered = true
+        return serverUrl
+    }
+
     private func interrupted() {
         guard let hook = during else { return }
         during = nil
