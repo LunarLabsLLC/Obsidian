@@ -584,7 +584,13 @@ impl Client {
                         });
                     }
                 }
-            } else if store.pending_vault()?.as_ref() != Some(head) {
+            } else if let Some(pending) = store.pending_vault()?
+                && pending.vault == head.vault
+                && pending.counter == head.counter
+            {
+                check_pin((pending.seq, pending.hash), (head.seq, head.hash))?;
+                landed.push(pending);
+            } else {
                 check_counter(0, head.counter)?;
             }
         }
