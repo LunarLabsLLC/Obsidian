@@ -1,6 +1,8 @@
 package gg.scala.obsidian.android
 
 import gg.scala.obsidian.android.vault.Vault
+import gg.scala.obsidian.ffi.AccountCreated
+import gg.scala.obsidian.ffi.AccountSignUpResult
 import gg.scala.obsidian.ffi.BreachConsentState
 import gg.scala.obsidian.ffi.BreachCoverageView
 import gg.scala.obsidian.ffi.BreachPlanView
@@ -233,6 +235,57 @@ class FakeVault(
     }
 
     override fun serverInfo(serverUrl: String): SyncServerInfo = serverInfoResponse
+
+    override fun accountId(): String? = if (created) "00000000000000000000000000000000" else null
+
+    override fun createAccount(password: ByteArray): AccountCreated {
+        handed += password
+        created = true
+        locked = false
+        return AccountCreated(
+            accountId = "00000000000000000000000000000000",
+            secretKey = "S1-00000-00000-00000-00000-00000-00000".toByteArray(),
+        )
+    }
+
+    override fun unlockWithAccount(secretKey: ByteArray, password: ByteArray) {
+        handed += secretKey
+        handed += password
+        failUnlockWith?.let { throw it }
+        locked = false
+    }
+
+    override fun signUpServer(
+        serverUrl: String,
+        email: String?,
+        secretKey: ByteArray,
+        password: ByteArray,
+    ): AccountSignUpResult {
+        handed += secretKey
+        handed += password
+        syncServerUrl = serverUrl
+        syncRegistered = true
+        return AccountSignUpResult(
+            serverUrl = serverUrl,
+            accountId = "00000000000000000000000000000000",
+            email = email,
+        )
+    }
+
+    override fun signInServer(
+        serverUrl: String,
+        accountId: String,
+        secretKey: ByteArray,
+        password: ByteArray,
+    ): String {
+        handed += secretKey
+        handed += password
+        created = true
+        locked = false
+        syncServerUrl = serverUrl
+        syncRegistered = true
+        return serverUrl
+    }
 
     override fun close() {
         closed = true
