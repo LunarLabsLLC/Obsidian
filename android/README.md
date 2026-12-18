@@ -4,7 +4,7 @@ Android phone and tablet client written in Kotlin and Jetpack Compose over the s
 
 ## Layout
 
-- **`android/core/`**: Kotlin UniFFI bindings and vault session wrapper calling into `obsidian-ffi` (including local password security findings and consent-gated breach checks).
+- **`android/core/`**: Kotlin UniFFI bindings, `HttpSyncTransport` (HTTPS platform trust store, no redirects, bounded response size, `obsidian-proof` and mailbox `Bearer` headers), and `VaultSession` wrapper calling into `obsidian-ffi` (including local password security findings, consent-gated breach checks, and `syncStatus` / `syncNow` / `turnOnSync` / `serverInfo`).
 - **`android/app/`**: Jetpack Compose screens, navigation, and Android instrumentation tests.
 
 ## Building and testing

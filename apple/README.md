@@ -13,7 +13,7 @@ same code without pulling in the app.
 | `scripts/test.sh` | boots an iPhone and an iPad simulator, runs the unit and UI tests and the macOS build and unit tests; `--screenshots` also runs the screenshot tour in light, dark and at the largest text size; `--ui` runs only the UI tests, one simulator at a time, each leg stopped after 75 minutes; Shipyard runs it nightly and on demand in the `apple-ui` job |
 | `scripts/check-core.sh` | refuses to test against generated bindings older than the Rust core |
 | `scripts/name-shots.sh` | renames the exported tour attachments to `01-welcome.png` and so on |
-| `ObsidianVault/` | vault session, Keychain unlock key, clipboard |
+| `ObsidianVault/` | vault session, `HttpSyncTransport`, Keychain unlock key, clipboard |
 | `Obsidian/` | app: design tokens, components, screens, app model |
 | `ObsidianTests/`, `ObsidianUITests/` | unit tests and the XCUITest flows |
 | `Generated/` | bindings, XCFramework and licence list, all generated |
@@ -97,8 +97,8 @@ derivation; there is no capture of the app-switcher snapshot yet (#449).
   shared Mac runner would run them under the same account as every other job.
 - macOS builds here are unsigned, so Touch ID unlock on the Mac and the macOS UI tests cannot
   run yet (#436); macOS unit tests and the macOS build do run.
-- No AutoFill credential provider, no passkeys, no TOTP, no generator, no trash, no favourites,
-  no settings screen and no sync. Those are later PRs.
+- `ObsidianVault` wires `HttpSyncTransport` (ephemeral `URLSession`, platform TLS trust store, no redirects, bounded response size) and `VaultSession` sync calls (`syncStatus`, `syncNow`, `turnOnSync`, `serverInfo`), and `obsidian-ffi` exposes recovery kit QR and Secret Key helpers; OPAQUE account creation/login FFI calls and sign-in/maintenance UI screens remain in progress (`#718`, `#73`, `#696`).
+- No AutoFill credential provider, no passkeys, no TOTP, no generator, no trash, and no favourites yet. Those are later PRs.
 - A single local vault only; the iPad and Mac layout is a two-column split view (#439).
 - SF Symbols and the system font stand in for the prototypes' Iconsax icons and Inter (#438).
 - UI tests launch with `-obsidian-ui-test`. The app then turns view animations off and writes
