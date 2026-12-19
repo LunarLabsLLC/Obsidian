@@ -523,7 +523,7 @@ pub fn delete(
                 date_time(due)
             ),
             Some(due) => format!(
-                "Your account on {server} is set to be deleted on {}, but the deletion waits while you are the only owner of an organization that other people are members of ({}). Run `{KEEP_ACCOUNT}` to keep it.\n",
+                "Your account on {server} is set to be deleted on {}, but you are the only owner of an organization that other people are members of ({}). It stays on the server without an owner, with its shared vaults and, if it has any, your attached files. Run `{KEEP_ACCOUNT}` to keep it.\n",
                 date_time(due),
                 blocking.join(", ")
             ),

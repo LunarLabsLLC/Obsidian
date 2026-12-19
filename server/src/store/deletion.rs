@@ -22,11 +22,10 @@ pub enum Cancelled {
     AlreadyDeleted,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Erased {
-    Deleted,
+    Deleted { ownerless: Vec<OrgId> },
     NotDue,
-    Blocked { first: bool },
 }
 
 pub async fn due_at<'e>(
@@ -180,42 +179,77 @@ pub async fn forget_file<'e>(
         .map(drop)
 }
 
+async fn owned_orgs<'e>(
+    db: impl Executor<'e, Database = Any>,
+    sync: SyncAccountId,
+) -> Result<Vec<OrgId>, sqlx::Error> {
+    let rows: Vec<Vec<u8>> =
+        sqlx::query_scalar("SELECT id FROM organizations WHERE owner_account_id = $1")
+            .bind(sync.to_vec())
+            .fetch_all(db)
+            .await?;
+    rows.iter().map(|id| Ok(OrgId(array(id)?))).collect()
+}
+
+const ORG_ROWS: &[&str] = &[
+    "DELETE FROM org_group_members WHERE org_id = $1",
+    "DELETE FROM org_group_vaults WHERE org_id = $1",
+    "DELETE FROM org_groups WHERE org_id = $1",
+    "DELETE FROM org_admin_permissions WHERE org_id = $1",
+    "DELETE FROM org_recovery_enrolments WHERE org_id = $1",
+    "DELETE FROM organizations WHERE id = $1",
+];
+
+macro_rules! kept_vaults {
+    () => {
+        "(SELECT g.vault_id FROM org_group_vaults g \
+         JOIN organizations o ON o.id = g.org_id \
+         JOIN sync_vaults v ON v.account_id = o.owner_account_id AND v.vault_id = g.vault_id \
+         WHERE o.owner_account_id = $1 AND v.deleted_at IS NULL)"
+    };
+}
+
 const SYNC_ACCOUNT_ROWS: &[&str] = &[
+    concat!(
+        "DELETE FROM sync_records WHERE account_id = $1 AND vault_id NOT IN ",
+        kept_vaults!()
+    ),
+    concat!(
+        "DELETE FROM sync_commits WHERE account_id = $1 AND vault_id NOT IN ",
+        kept_vaults!()
+    ),
+    concat!(
+        "DELETE FROM sync_vaults WHERE account_id = $1 AND vault_id NOT IN ",
+        kept_vaults!()
+    ),
     "INSERT INTO account_deletion_files (owner_id, attachment_id, size) \
-     SELECT owner_id, id, size FROM attachments WHERE owner_id = $1 \
+     SELECT owner_id, id, size FROM attachments WHERE owner_id = $1 AND (\
+     id IN (SELECT attachment_id FROM share_link_files) \
+     OR NOT EXISTS (SELECT 1 FROM sync_vaults WHERE account_id = $1)) \
      ON CONFLICT (owner_id, attachment_id) DO NOTHING",
-    "DELETE FROM org_group_members WHERE org_id IN \
-     (SELECT id FROM organizations WHERE owner_account_id = $1)",
-    "DELETE FROM org_group_vaults WHERE org_id IN \
-     (SELECT id FROM organizations WHERE owner_account_id = $1)",
-    "DELETE FROM org_groups WHERE org_id IN \
-     (SELECT id FROM organizations WHERE owner_account_id = $1)",
-    "DELETE FROM org_admin_permissions WHERE org_id IN \
-     (SELECT id FROM organizations WHERE owner_account_id = $1)",
-    "DELETE FROM org_recovery_enrolments WHERE org_id IN \
-     (SELECT id FROM organizations WHERE owner_account_id = $1)",
-    "DELETE FROM organizations WHERE owner_account_id = $1",
     "DELETE FROM share_link_views WHERE link_id IN \
      (SELECT id FROM share_links WHERE account_id = $1)",
     "DELETE FROM share_link_files WHERE link_id IN \
      (SELECT id FROM share_links WHERE account_id = $1)",
     "DELETE FROM share_link_files WHERE attachment_id IN \
-     (SELECT id FROM attachments WHERE owner_id = $1)",
+     (SELECT attachment_id FROM account_deletion_files WHERE owner_id = $1)",
     "DELETE FROM share_links WHERE account_id = $1",
     "DELETE FROM attachment_parts WHERE attachment_id IN \
-     (SELECT id FROM attachments WHERE owner_id = $1)",
-    "DELETE FROM attachments WHERE owner_id = $1",
-    "DELETE FROM sync_records WHERE account_id = $1",
-    "DELETE FROM sync_commits WHERE account_id = $1",
-    "DELETE FROM sync_vaults WHERE account_id = $1",
+     (SELECT attachment_id FROM account_deletion_files WHERE owner_id = $1)",
+    "DELETE FROM attachments WHERE id IN \
+     (SELECT attachment_id FROM account_deletion_files WHERE owner_id = $1)",
     "DELETE FROM sync_epoch_blobs WHERE account_id = $1",
     "DELETE FROM sync_epochs WHERE account_id = $1",
     "DELETE FROM recovery_claims WHERE account_id = $1",
     "DELETE FROM sync_mailboxes WHERE account_id = $1",
     "DELETE FROM sync_devices WHERE account_id = $1",
-    "DELETE FROM sync_registry_entries WHERE account_id = $1",
+    "DELETE FROM sync_registry_entries WHERE account_id = $1 \
+     AND NOT EXISTS (SELECT 1 FROM sync_vaults WHERE account_id = $1)",
     "DELETE FROM proof_replays WHERE account_id = $1",
-    "DELETE FROM sync_accounts WHERE id = $1",
+    "DELETE FROM sync_accounts WHERE id = $1 \
+     AND NOT EXISTS (SELECT 1 FROM organizations WHERE owner_account_id = $1)",
+    "UPDATE sync_accounts SET owner_id = NULL, recovery_id = NULL, recovery_key = NULL, \
+     recovery_seq = registry_seq WHERE id = $1",
 ];
 
 const ACCOUNT_ROWS: &[&str] = &[
@@ -246,34 +280,32 @@ pub async fn erase(
     owner: AccountId,
     now: u64,
 ) -> Result<Erased, sqlx::Error> {
-    let row = sqlx::query(
-        "SELECT blocked_at FROM account_deletions \
+    let scheduled: Option<i64> = sqlx::query_scalar(
+        "SELECT due_at FROM account_deletions \
          WHERE account_id = $1 AND deleted_at IS NULL AND due_at <= $2",
     )
     .bind(owner.0.to_vec())
     .bind(int(now))
     .fetch_optional(&mut *db)
     .await?;
-    let Some(row) = row else {
+    if scheduled.is_none() {
         return Ok(Erased::NotDue);
-    };
-    let was_blocked = row.try_get::<Option<i64>, _>(0)?.is_some();
-    let sync = lock_sync_account(&mut *db, dialect, owner).await?;
-    if let Some(sync) = sync
-        && !blocking_orgs(&mut *db, owner, sync).await?.is_empty()
-    {
-        if !was_blocked {
-            sqlx::query("UPDATE account_deletions SET blocked_at = $1 WHERE account_id = $2")
-                .bind(int(now))
-                .bind(owner.0.to_vec())
-                .execute(&mut *db)
-                .await?;
-        }
-        return Ok(Erased::Blocked {
-            first: !was_blocked,
-        });
     }
+    let sync = lock_sync_account(&mut *db, dialect, owner).await?;
+    let mut ownerless = Vec::new();
     if let Some(sync) = sync {
+        ownerless = blocking_orgs(&mut *db, owner, sync).await?;
+        for org in owned_orgs(&mut *db, sync).await? {
+            if ownerless.contains(&org) {
+                continue;
+            }
+            for statement in ORG_ROWS {
+                sqlx::query(*statement)
+                    .bind(org.0.to_vec())
+                    .execute(&mut *db)
+                    .await?;
+            }
+        }
         for statement in SYNC_ACCOUNT_ROWS {
             sqlx::query(*statement)
                 .bind(sync.to_vec())
@@ -298,7 +330,7 @@ pub async fn erase(
             .await?;
     }
     sqlx::query(
-        "UPDATE account_deletions SET deleted_at = $1, blocked_at = NULL, sync_account_id = $2 \
+        "UPDATE account_deletions SET deleted_at = $1, sync_account_id = $2 \
          WHERE account_id = $3 AND deleted_at IS NULL",
     )
     .bind(int(now))
@@ -306,5 +338,5 @@ pub async fn erase(
     .bind(owner.0.to_vec())
     .execute(&mut *db)
     .await?;
-    Ok(Erased::Deleted)
+    Ok(Erased::Deleted { ownerless })
 }

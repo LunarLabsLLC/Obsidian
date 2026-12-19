@@ -185,7 +185,7 @@ pub async fn list(
     let stored_org = orgs::find(&mut *tx, org)
         .await?
         .ok_or_else(SyncFailure::not_found)?;
-    let owner = stored_org.owner == principal.account;
+    let owner = stored_org.owner == Some(principal.account);
     let stored = db::list(&mut *tx, org, (!owner).then_some(principal.owner), true).await?;
     tx.commit().await?;
     if !owner && stored.is_empty() {

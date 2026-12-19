@@ -7,7 +7,7 @@ use sqlx::{Any, Executor, Row};
 use super::sync::{Hash, SyncAccountId, array, int, uint};
 
 pub struct StoredOrg {
-    pub owner: SyncAccountId,
+    pub owner: Option<SyncAccountId>,
     pub request_hash: Hash,
     pub roster: Vec<u8>,
     pub policy: Vec<u8>,
@@ -19,8 +19,9 @@ pub async fn find<'e>(
     org: OrgId,
 ) -> Result<Option<StoredOrg>, sqlx::Error> {
     let Some(row) = sqlx::query(
-        "SELECT owner_account_id, request_hash, roster, policy, recovery_key FROM organizations \
-         WHERE id = $1",
+        "SELECT a.id, o.request_hash, o.roster, o.policy, o.recovery_key FROM organizations o \
+         LEFT JOIN sync_accounts a ON a.id = o.owner_account_id AND a.owner_id IS NOT NULL \
+         WHERE o.id = $1",
     )
     .bind(org.0.to_vec())
     .fetch_optional(db)
@@ -29,7 +30,10 @@ pub async fn find<'e>(
         return Ok(None);
     };
     Ok(Some(StoredOrg {
-        owner: array(&row.try_get::<Vec<u8>, _>(0)?)?,
+        owner: row
+            .try_get::<Option<Vec<u8>>, _>(0)?
+            .map(|id| array(&id))
+            .transpose()?,
         request_hash: array(&row.try_get::<Vec<u8>, _>(1)?)?,
         roster: row.try_get(2)?,
         policy: row.try_get(3)?,
@@ -54,10 +58,11 @@ pub async fn insert<'e>(
     creation: &OrgCreation,
     request_hash: Hash,
     now: u64,
-) -> Result<(), sqlx::Error> {
+) -> Result<bool, sqlx::Error> {
     sqlx::query(
         "INSERT INTO organizations (id, owner_account_id, request_hash, roster, policy, \
-         policy_seq, created_at) VALUES ($1, $2, $3, $4, $5, $6, $7)",
+         policy_seq, created_at) SELECT $1, $2, $3, $4, $5, $6, $7 \
+         WHERE EXISTS (SELECT 1 FROM sync_accounts WHERE id = $2 AND owner_id IS NOT NULL)",
     )
     .bind(creation.roster().org().0.to_vec())
     .bind(owner.to_vec())
@@ -68,7 +73,7 @@ pub async fn insert<'e>(
     .bind(int(now))
     .execute(db)
     .await
-    .map(drop)
+    .map(|result| result.rows_affected() == 1)
 }
 
 pub async fn set_recovery_key<'e>(

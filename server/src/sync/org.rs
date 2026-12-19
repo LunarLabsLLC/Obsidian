@@ -71,7 +71,7 @@ pub async fn create(
     let request_hash = sha256(&body);
     let mut ledger = state.writable_ledger().await?;
     if let Some(existing) = db::find(&mut *ledger.tx, creation.roster().org()).await? {
-        if existing.owner != principal.account || existing.request_hash != request_hash {
+        if existing.owner != Some(principal.account) || existing.request_hash != request_hash {
             return Err(SyncFailure::conflict());
         }
         return Ok(cbor(StatusCode::OK, existing.roster));
@@ -79,14 +79,17 @@ pub async fn create(
     if db::owned(&mut *ledger.tx, principal.account).await? >= MAX_OWNED_ORGS {
         return Err(SyncFailure::quota_exceeded());
     }
-    db::insert(
+    if !db::insert(
         &mut *ledger.tx,
         principal.account,
         &creation,
         request_hash,
         now_secs(),
     )
-    .await?;
+    .await?
+    {
+        return Err(SyncFailure::account_gone());
+    }
     ledger
         .append_for_org(
             Event::OrgCreated,
@@ -142,7 +145,7 @@ pub async fn update_policy(
     let mut ledger = state.writable_ledger().await?;
     let Some(stored) = db::find(&mut *ledger.tx, org_id)
         .await?
-        .filter(|org| org.owner == principal.account)
+        .filter(|org| org.owner == Some(principal.account))
     else {
         return Err(SyncFailure::not_found());
     };
@@ -194,7 +197,7 @@ pub async fn audit(
     let stored = db::find(&state.db, org)
         .await?
         .ok_or_else(SyncFailure::not_found)?;
-    if stored.owner != principal.account
+    if stored.owner != Some(principal.account)
         && !db::admin_permissions(&state.db, org, principal.owner)
             .await?
             .iter()
@@ -233,7 +236,7 @@ pub async fn audit_report(
     let stored = db::find(&state.db, org)
         .await?
         .ok_or_else(SyncFailure::not_found)?;
-    if stored.owner != principal.account
+    if stored.owner != Some(principal.account)
         && !db::admin_permissions(&state.db, org, principal.owner)
             .await?
             .iter()
@@ -278,7 +281,7 @@ pub(super) async fn owned_by<'e>(
 ) -> Result<StoredOrg, SyncFailure> {
     db::find(db, org)
         .await?
-        .filter(|org| org.owner == principal.account)
+        .filter(|org| org.owner == Some(principal.account))
         .ok_or_else(SyncFailure::not_found)
 }
 
@@ -379,7 +382,7 @@ async fn require_group_owner<'e>(
 ) -> Result<StoredOrg, SyncFailure> {
     db::find(db, org)
         .await?
-        .filter(|org| org.owner == principal.account)
+        .filter(|org| org.owner == Some(principal.account))
         .ok_or_else(SyncFailure::forbidden)
 }
 

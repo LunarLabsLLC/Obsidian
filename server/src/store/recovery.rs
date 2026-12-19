@@ -111,10 +111,11 @@ pub async fn owner_of<'e>(
     db: impl Executor<'e, Database = Any>,
     account: SyncAccountId,
 ) -> Result<Option<[u8; 16]>, sqlx::Error> {
-    let row: Option<Vec<u8>> =
-        sqlx::query_scalar("SELECT owner_id FROM sync_accounts WHERE id = $1")
-            .bind(account.to_vec())
-            .fetch_optional(db)
-            .await?;
+    let row: Option<Vec<u8>> = sqlx::query_scalar(
+        "SELECT owner_id FROM sync_accounts WHERE id = $1 AND owner_id IS NOT NULL",
+    )
+    .bind(account.to_vec())
+    .fetch_optional(db)
+    .await?;
     Ok(row.and_then(|owner| owner.try_into().ok()))
 }

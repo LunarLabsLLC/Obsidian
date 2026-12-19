@@ -6,17 +6,21 @@ use obsidian_keys::OrgId;
 use obsidian_server::account::deletion::{erase_account, remove_pending_files};
 use obsidian_server::audit::Event;
 use obsidian_server::store::Dialect;
-use obsidian_server::store::blobs::BlobStore;
+use obsidian_server::store::blobs::{AttachmentError, BlobStore};
 use obsidian_server::store::deletion::{self as store, Cancelled, DELETION_GRACE_SECS, Erased};
+use obsidian_server::store::sync as sync_store;
 use obsidian_sync::HttpMethod;
 use obsidian_sync::auth::{AccountDeletionRequest, AccountDeletionStatus};
 use obsidian_sync::cbor::{decode_canonical, encode};
+use obsidian_sync::org::{OrgGroupCreateRequest, OrgGroupId};
 use obsidian_sync::session::{HttpRequest, HttpResponse, Session};
+use obsidian_vault::relay::RelayRegistry;
 use serde_bytes::ByteArray;
 use sqlx::{AnyPool, Row};
 
 use super::common::{CLIENT_IP, PUBLIC_URL, log_in};
 use super::emergency::{SmtpMode, both_with_smtp, owner_with_email};
+use super::orgs::{self, Identity, both};
 use super::{Device, Harness, Owner, Wire, first_device, registered_device, signed_proof, sync};
 
 const PATH: &str = "/v1/account/deletion";
@@ -789,7 +793,7 @@ fn an_upload_racing_the_erase_still_leaves_a_cleanup_entry_on_postgres() {
         upload.commit().await.unwrap();
         erasing.await.unwrap()
     });
-    assert_eq!(erased.unwrap(), Erased::Deleted);
+    assert_eq!(erased.unwrap(), Erased::Deleted { ownerless: vec![] });
     let pending = h.rt.block_on(store::pending_files(&state.db)).unwrap();
     assert!(
         pending
@@ -958,41 +962,408 @@ fn the_only_owner_of_an_organization_with_members_is_refused() {
     assert_eq!(scheduled.status, 200);
     let due = status(&scheduled).due_at.unwrap();
     add_member();
-    let blocked = "SELECT COUNT(*) FROM account_deletions WHERE account_id = $1 \
-                   AND blocked_at IS NOT NULL";
-    let state = &h.server.state;
-    assert_eq!(
-        h.rt.block_on(erase_account(state, a.id(), due)).unwrap(),
-        Erased::Blocked { first: true }
-    );
-    assert_eq!(
-        h.rt.block_on(erase_account(state, a.id(), due + 1))
-            .unwrap(),
-        Erased::Blocked { first: false }
-    );
-    assert_eq!(delete_due(&h, due + 2), 0);
-    assert_eq!(h.rt.block_on(row_count(db, blocked, &a.id().0)), 1);
-    assert_eq!(
-        h.rt.block_on(row_count(
-            db,
-            "SELECT COUNT(*) FROM organizations WHERE id = $1",
-            &org
-        )),
-        1
-    );
     assert_eq!(read_status(&mut session, &a).due_at, Some(due));
-
     remove_member();
-    assert_eq!(delete_due(&h, due + 3), 1);
-    assert_eq!(h.rt.block_on(row_count(db, blocked, &a.id().0)), 0);
     assert_eq!(
-        h.rt.block_on(row_count(
-            db,
-            "SELECT COUNT(*) FROM organizations WHERE id = $1",
-            &org
-        )),
-        0
+        h.rt.block_on(erase_account(&h.server.state, a.id(), due))
+            .unwrap(),
+        Erased::Deleted { ownerless: vec![] }
     );
+    for sql in [
+        "SELECT COUNT(*) FROM organizations WHERE id = $1",
+        "SELECT COUNT(*) FROM org_groups WHERE org_id = $1",
+        "SELECT COUNT(*) FROM org_recovery_enrolments WHERE org_id = $1",
+    ] {
+        assert_eq!(h.rt.block_on(row_count(db, sql, &org)), 0, "{sql}");
+    }
+}
+
+struct Team {
+    org: OrgId,
+    group: OrgGroupId,
+}
+
+impl Team {
+    fn create(session: &mut Session<Wire<'_>>, owner: &Person, name: &str) -> Self {
+        let team = Self {
+            org: OrgId::generate().unwrap(),
+            group: OrgGroupId::generate().unwrap(),
+        };
+        let creation = Identity::of(owner.id()).creation(team.org, name);
+        assert_eq!(orgs::create(session, &owner.device, &creation).status, 201);
+        let group = OrgGroupCreateRequest::new(team.group, "Ops").unwrap();
+        assert_eq!(
+            orgs::create_group(session, &owner.device, team.org, &group).status,
+            201
+        );
+        team
+    }
+
+    fn share_vault(&self, session: &mut Session<Wire<'_>>, owner: &Person) {
+        let bound = orgs::bind_group_vault(
+            session,
+            &owner.device,
+            self.org,
+            self.group,
+            owner.device.vault,
+        );
+        assert_eq!(bound.status, 204);
+    }
+
+    fn join(&self, session: &mut Session<Wire<'_>>, owner: &Person, member: AccountId) {
+        let joined = orgs::add_group_member(session, &owner.device, self.org, self.group, member);
+        assert_eq!(joined.status, 204);
+    }
+}
+
+async fn seed_attachment(h: &Harness, sync: [u8; 16]) -> [u8; 16] {
+    let attachment = id();
+    let state = &h.server.state;
+    state
+        .blobs
+        .put(sync, attachment, 0, b"ciphertext".to_vec())
+        .await
+        .unwrap();
+    exec(
+        &state.db,
+        "INSERT INTO attachments (id, owner_id, created_at, size) VALUES ($1, $2, 0, 10)",
+        vec![bin(&attachment), bin(&sync)],
+    )
+    .await;
+    exec(
+        &state.db,
+        "INSERT INTO attachment_parts (attachment_id, part) VALUES ($1, 0)",
+        vec![bin(&attachment)],
+    )
+    .await;
+    attachment
+}
+
+fn has_file(h: &Harness, sync: [u8; 16], attachment: [u8; 16]) -> bool {
+    h.rt.block_on(h.server.state.blobs.get(sync, attachment, 0))
+        .unwrap()
+        .is_some()
+}
+
+fn events_of(h: &Harness, org: OrgId) -> Vec<String> {
+    h.rt.block_on(
+        sqlx::query_scalar(
+            "SELECT a.event FROM audit_log a JOIN org_audit_entries o ON o.seq = a.seq \
+             WHERE o.org_id = $1 ORDER BY a.seq",
+        )
+        .bind(org.0.to_vec())
+        .fetch_all(&h.server.state.db),
+    )
+    .unwrap()
+}
+
+#[test]
+fn a_member_who_joins_during_the_wait_keeps_the_organization_and_its_vaults() {
+    both(|h| {
+        let mut session = h.session();
+        let mut a = Person::new(h, &mut session);
+        let mut auditor = Person::new(h, &mut session);
+        let member = h.owner().account.id;
+        let db = &h.server.state.db;
+        let sync_id = a.sync_account();
+        let kept = Team::create(&mut session, &a, "Kept");
+        kept.share_vault(&mut session, &a);
+        let alone = Team::create(&mut session, &a, "Alone");
+        let due = status(&request_deletion(h, &mut session, &a))
+            .due_at
+            .unwrap();
+        kept.join(&mut session, &a, member);
+        let granted = orgs::grant(
+            &mut session,
+            &a.device,
+            kept.org,
+            auditor.id(),
+            &["audit.read"],
+        );
+        assert_eq!(granted.status, 204);
+
+        let personal = id();
+        let linked = h.rt.block_on(seed_attachment(h, sync_id));
+        let file = h.rt.block_on(seed_attachment(h, sync_id));
+        h.rt.block_on(async {
+            exec(
+                db,
+                "INSERT INTO sync_vaults (account_id, vault_id, head_seq, head_hash, created_at) \
+                 VALUES ($1, $2, 0, $3, 0)",
+                vec![bin(&sync_id), bin(&personal), hash()],
+            )
+            .await;
+            exec(
+                db,
+                "INSERT INTO sync_commits (account_id, vault_id, seq, hash, body) \
+                 VALUES ($1, $2, 0, $3, $4)",
+                vec![bin(&sync_id), bin(&personal), hash(), bin(b"commit")],
+            )
+            .await;
+            let link = id();
+            exec(
+                db,
+                "INSERT INTO share_links (id, account_id, request_hash, status_hash, open_hash, \
+                 passcode, size, created_at, expires_at, sealed) \
+                 VALUES ($1, $2, $3, $4, $5, 0, 4, 0, $6, $7)",
+                vec![
+                    bin(&link),
+                    bin(&sync_id),
+                    hash(),
+                    hash(),
+                    hash(),
+                    Bind::Int(i64::MAX),
+                    bin(b"link"),
+                ],
+            )
+            .await;
+            exec(
+                db,
+                "INSERT INTO share_link_files (attachment_id, link_id) VALUES ($1, $2)",
+                vec![bin(&linked), bin(&link)],
+            )
+            .await;
+        });
+        let contents = || {
+            [
+                "SELECT COUNT(*) FROM sync_commits WHERE vault_id = $1",
+                "SELECT COUNT(*) FROM sync_records WHERE vault_id = $1",
+            ]
+            .map(|sql| h.rt.block_on(row_count(db, sql, &a.device.vault.0)))
+        };
+        let before = contents();
+        assert!(before.iter().all(|rows| *rows > 0));
+        let head =
+            h.rt.block_on(sync_store::registry_head(db, sync_id))
+                .unwrap();
+
+        assert_eq!(delete_due(h, due), 1);
+        assert_eq!(delete_due(h, due + 1), 0);
+
+        assert_eq!(contents(), before);
+        let entries =
+            h.rt.block_on(sync_store::registry_entries(db, sync_id, None, usize::MAX))
+                .unwrap();
+        assert_eq!(RelayRegistry::from_stored(&entries).unwrap().head(), head);
+        assert!(has_file(h, sync_id, file));
+        assert!(!has_file(h, sync_id, linked));
+        for (sql, key, rows) in [
+            (
+                "SELECT COUNT(*) FROM organizations WHERE id = $1",
+                kept.org.0,
+                1,
+            ),
+            (
+                "SELECT COUNT(*) FROM org_group_members WHERE org_id = $1",
+                kept.org.0,
+                1,
+            ),
+            (
+                "SELECT COUNT(*) FROM org_group_vaults WHERE org_id = $1",
+                kept.org.0,
+                1,
+            ),
+            (
+                "SELECT COUNT(*) FROM organizations WHERE id = $1",
+                alone.org.0,
+                0,
+            ),
+            (
+                "SELECT COUNT(*) FROM sync_vaults WHERE vault_id = $1",
+                personal,
+                0,
+            ),
+            (
+                "SELECT COUNT(*) FROM sync_commits WHERE vault_id = $1",
+                personal,
+                0,
+            ),
+            (
+                "SELECT COUNT(*) FROM sync_accounts WHERE id = $1 AND owner_id IS NULL \
+                 AND recovery_id IS NULL AND recovery_key IS NULL",
+                sync_id,
+                1,
+            ),
+            (
+                "SELECT COUNT(*) FROM sync_devices WHERE account_id = $1",
+                sync_id,
+                0,
+            ),
+            (
+                "SELECT COUNT(*) FROM sync_epochs WHERE account_id = $1",
+                sync_id,
+                0,
+            ),
+            (
+                "SELECT COUNT(*) FROM share_links WHERE account_id = $1",
+                sync_id,
+                0,
+            ),
+        ] {
+            assert_eq!(h.rt.block_on(row_count(db, sql, &key)), rows, "{sql}");
+        }
+        let left = h.rt.block_on(mentions(db, &[&a.id().0]));
+        let allowed = [
+            "account_deletions.account_id",
+            "audit_log.account_id",
+            "organizations.policy",
+            "organizations.roster",
+        ];
+        assert!(
+            left.keys().all(|key| allowed.contains(&key.as_str())),
+            "{left:?}"
+        );
+
+        let events = events_of(h, kept.org);
+        assert_eq!(
+            events
+                .iter()
+                .filter(|event| *event == "org.owner.deleted")
+                .count(),
+            1
+        );
+        assert!(!events_of(h, alone.org).contains(&"org.owner.deleted".to_owned()));
+        let stored =
+            h.rt.block_on(obsidian_server::store::orgs::find(db, kept.org))
+                .unwrap()
+                .unwrap();
+        assert!(stored.owner.is_none());
+        let page = orgs::audit_page(&orgs::audit(&mut session, &auditor.device, kept.org, None));
+        assert_eq!(page.entries.last().unwrap().event, "org.owner.deleted");
+        let seized = orgs::add_group_member(
+            &mut session,
+            &auditor.device,
+            kept.org,
+            kept.group,
+            auditor.id(),
+        );
+        assert_eq!(seized.status, 403);
+        let retaken = orgs::create(
+            &mut session,
+            &auditor.device,
+            &Identity::of(auditor.id()).creation(kept.org, "Kept"),
+        );
+        assert_eq!(retaken.status, 409);
+        assert!(sync(&mut session, &mut a.device).is_err());
+        sync(&mut session, &mut auditor.device).unwrap();
+        h.rt.block_on(obsidian_server::audit::verify_chain(db))
+            .unwrap();
+    });
+}
+
+#[test]
+fn a_request_admitted_before_the_erase_cannot_write_to_a_kept_organization() {
+    both(|h| {
+        let mut session = h.session();
+        let a = Person::new(h, &mut session);
+        let team = Team::create(&mut session, &a, "Kept");
+        team.share_vault(&mut session, &a);
+        let due = status(&request_deletion(h, &mut session, &a))
+            .due_at
+            .unwrap();
+        team.join(&mut session, &a, h.owner().account.id);
+        assert_eq!(delete_due(h, due), 1);
+        let db = &h.server.state.db;
+        let late = Identity::of(a.id()).creation(OrgId::generate().unwrap(), "Late");
+        h.rt.block_on(async {
+            assert!(
+                sync_store::registry_head(db, a.sync_account())
+                    .await
+                    .is_err()
+            );
+            assert!(matches!(
+                obsidian_server::store::blobs::reserve(db, a.sync_account(), 10).await,
+                Err(AttachmentError::Quota)
+            ));
+            assert!(
+                !obsidian_server::store::orgs::insert(db, a.sync_account(), &late, [0; 32], 0)
+                    .await
+                    .unwrap()
+            );
+            assert_eq!(
+                obsidian_server::store::recovery::owner_of(db, a.sync_account())
+                    .await
+                    .unwrap(),
+                None
+            );
+        });
+    });
+}
+
+#[test]
+fn an_organization_kept_without_vaults_leaves_no_files_or_registry() {
+    let h = Harness::sqlite();
+    let mut session = h.session();
+    let a = Person::new(&h, &mut session);
+    let team = Team::create(&mut session, &a, "Kept");
+    let file = h.rt.block_on(seed_attachment(&h, a.sync_account()));
+    let due = status(&request_deletion(&h, &mut session, &a))
+        .due_at
+        .unwrap();
+    team.join(&mut session, &a, h.owner().account.id);
+    assert_eq!(delete_due(&h, due), 1);
+    assert!(!has_file(&h, a.sync_account(), file));
+    let db = &h.server.state.db;
+    for (sql, rows) in [
+        (
+            "SELECT COUNT(*) FROM organizations WHERE owner_account_id = $1",
+            1,
+        ),
+        ("SELECT COUNT(*) FROM sync_vaults WHERE account_id = $1", 0),
+        (
+            "SELECT COUNT(*) FROM sync_registry_entries WHERE account_id = $1",
+            0,
+        ),
+        ("SELECT COUNT(*) FROM attachments WHERE owner_id = $1", 0),
+    ] {
+        assert_eq!(
+            h.rt.block_on(row_count(db, sql, &a.sync_account())),
+            rows,
+            "{sql}"
+        );
+    }
+}
+
+#[test]
+fn a_member_added_while_the_erase_waits_keeps_the_organization() {
+    both(|h| {
+        let mut session = h.session();
+        let a = Person::new(h, &mut session);
+        let team = Team::create(&mut session, &a, "Kept");
+        team.share_vault(&mut session, &a);
+        let due = status(&request_deletion(h, &mut session, &a))
+            .due_at
+            .unwrap();
+        let member = h.owner().account.id;
+        let state = h.server.state.clone();
+        let erased = h.rt.block_on(async {
+            let mut ledger = state.ledger().await.unwrap();
+            let erasing = tokio::spawn({
+                let state = state.clone();
+                let owner = a.id();
+                async move { erase_account(&state, owner, due).await }
+            });
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            assert!(!erasing.is_finished());
+            obsidian_server::store::orgs::add_group_member(
+                &mut *ledger.tx,
+                team.org,
+                team.group,
+                member,
+                0,
+            )
+            .await
+            .unwrap();
+            ledger.commit().await.unwrap();
+            erasing.await.unwrap().unwrap()
+        });
+        assert_eq!(
+            erased,
+            Erased::Deleted {
+                ownerless: vec![team.org]
+            }
+        );
+    });
 }
 
 #[test]
@@ -1175,7 +1546,7 @@ fn files_of_a_deleted_account_are_removed_by_a_later_sweep() {
         .unwrap();
     assert_eq!(
         h.rt.block_on(erase_account(state, a.id(), due)).unwrap(),
-        Erased::Deleted
+        Erased::Deleted { ownerless: vec![] }
     );
     let pending = "SELECT COUNT(*) FROM account_deletion_files WHERE owner_id = $1";
     assert_eq!(h.rt.block_on(row_count(db, pending, &sync_id)), 1);
@@ -1289,7 +1660,7 @@ fn a_deleted_account_device_receives_account_gone_on_sync() {
         assert_eq!(
             h.rt.block_on(erase_account(&h.server.state, a.id(), due))
                 .unwrap(),
-            Erased::Deleted
+            Erased::Deleted { ownerless: vec![] }
         );
 
         let response = send(&mut session, &a.device, HttpMethod::Get, Vec::new());

@@ -390,6 +390,27 @@ Each change appends `instance.admin.granted`, `instance.admin.recovered` or
 recovery code `instance.admin.recovery-code.used`, and sign-out
 `instance.admin.session.ended`. No entry contains a code or the key.
 
+## Organizations without an owner
+
+A person cannot ask to delete their account while they own an organization that
+other people are members of. If someone joins during the 7 days before the
+deletion, the server deletes the account on that day but keeps the organization,
+its groups and the vaults shared with its groups. The organization then has no
+owner, and nobody can change its policy, groups or admins.
+
+The server logs `an organization has no owner` as a warning with the organization
+ID, and appends `org.owner.deleted` to the audit ledger. To list every case, run
+`obsidian-server audit-export` and look for that event. There is no command yet
+that names a new owner.
+
+For each organization kept with a vault, the server also keeps:
+
+- the deleted account's signed device list, because the vault's history cannot be
+  checked without it;
+- the account's attached files, except those of share links. They stay encrypted.
+  The server cannot see which vault a file belongs to, so it keeps all of them
+  instead of removing files that other people need.
+
 ## Update
 
 ```sh

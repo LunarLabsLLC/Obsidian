@@ -173,11 +173,13 @@ pub async fn registry_head<'e>(
     db: impl Executor<'e, Database = Any>,
     account: SyncAccountId,
 ) -> Result<(u64, Hash), sqlx::Error> {
-    let (seq, hash): (i64, Vec<u8>) =
-        sqlx::query_as("SELECT registry_seq, registry_hash FROM sync_accounts WHERE id = $1")
-            .bind(account.to_vec())
-            .fetch_one(db)
-            .await?;
+    let (seq, hash): (i64, Vec<u8>) = sqlx::query_as(
+        "SELECT registry_seq, registry_hash FROM sync_accounts \
+         WHERE id = $1 AND owner_id IS NOT NULL",
+    )
+    .bind(account.to_vec())
+    .fetch_one(db)
+    .await?;
     Ok((uint(seq), array(&hash)?))
 }
 
@@ -543,7 +545,8 @@ pub async fn charge<'e>(
 ) -> Result<bool, sqlx::Error> {
     let updated = sqlx::query(
         "UPDATE sync_accounts SET used_bytes = used_bytes + $1 \
-         WHERE id = $2 AND used_bytes + $1 >= 0 AND used_bytes + $1 <= quota_bytes",
+         WHERE id = $2 AND used_bytes + $1 >= 0 AND used_bytes + $1 <= quota_bytes \
+         AND (owner_id IS NOT NULL OR $1 < 0)",
     )
     .bind(delta)
     .bind(account.to_vec())

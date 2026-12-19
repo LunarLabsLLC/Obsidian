@@ -159,14 +159,16 @@ pub async fn delete_due(state: &AppState, now: u64) -> Result<usize, DeletionErr
     for account in db::due(&state.db, now).await? {
         let id = HEXLOWER.encode(&account.0);
         match erase_account(state, account, now).await {
-            Ok(Erased::Deleted) => deleted += 1,
-            Ok(Erased::Blocked { first: true }) => {
-                tracing::warn!(
-                    account = %id,
-                    "account deletion waits: the account owns an organization with other members"
-                );
+            Ok(Erased::Deleted { ownerless }) => {
+                deleted += 1;
+                for org in ownerless {
+                    tracing::warn!(
+                        org = %HEXLOWER.encode(&org.0),
+                        "an organization has no owner: its owner's account was deleted while it had other members"
+                    );
+                }
             }
-            Ok(Erased::Blocked { first: false } | Erased::NotDue) => {}
+            Ok(Erased::NotDue) => {}
             Err(error) => tracing::warn!(account = %id, %error, "account deletion failed"),
         }
     }
@@ -185,7 +187,12 @@ pub async fn erase_account(
         .await
         .map_err(|_| DeletionError::Refused)?;
     let erased = db::erase(&mut ledger.tx, dialect, account, now).await?;
-    if erased == Erased::Deleted {
+    if let Erased::Deleted { ownerless } = &erased {
+        for org in ownerless {
+            ledger
+                .append_for_org(Event::OrgOwnerDeleted, *org, Some(account), None, None)
+                .await?;
+        }
         ledger
             .append(Event::AccountDeleted, Some(account), None)
             .await?;
