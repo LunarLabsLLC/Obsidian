@@ -320,7 +320,8 @@ fn ffi_account_deletion_preserves_the_accepted_due_date_after_lock() {
 
 #[test]
 fn ffi_account_deletion_rejects_unexpected_schedule_success_responses() {
-    for (intercepted_status, with_blocker) in [(202, false), (200, true), (409, true)] {
+    for (intercepted_status, with_blocker) in [(202, false), (200, true), (409, true), (409, false)]
+    {
         let h = Harness::sqlite();
         let account = FfiAccount::sign_up(ffi_transport(&h, |_, _, _| {}));
         let (intercepted, observed) = mpsc::channel();

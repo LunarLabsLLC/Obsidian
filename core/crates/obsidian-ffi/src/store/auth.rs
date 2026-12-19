@@ -619,12 +619,13 @@ pub(super) fn schedule_account_deletion(
     let response = wire.send_deletion_mutation(request)?;
     if response.status == 409
         && let Ok(view) = decode_deletion_status(&response.body)
-        && !view.blocking_orgs.is_empty()
     {
         if view.due_at_unix_seconds.is_some() {
             return Err(ObsidianError::AccountDeletionOutcomeUnknown);
         }
-        return Ok(view);
+        if !view.blocking_orgs.is_empty() {
+            return Ok(view);
+        }
     }
     if !(200..300).contains(&response.status) {
         return Err(ObsidianError::SyncHttp {
