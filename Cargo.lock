@@ -3493,6 +3493,7 @@ dependencies = [
  "lettre",
  "obsidian-account",
  "obsidian-crypto",
+ "obsidian-ffi",
  "obsidian-keys",
  "obsidian-model",
  "obsidian-otp",
