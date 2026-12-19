@@ -14,9 +14,8 @@ pub fn raise_main(app: &AppHandle, activation_token: Option<&str>, activation_ti
     if let Ok(gtk_window) = window.gtk_window() {
         use gdk::prelude::*;
         use gtk::prelude::*;
-        let backend = gtk_window
-            .window()
-            .map(|surface| surface.display().backend());
+        let surface = gtk_window.window();
+        let backend = surface.as_ref().map(|surface| surface.display().backend());
         match backend {
             Some(gdk::Backend::Wayland) => {
                 if let Some(timestamp) = activation_time {
@@ -26,6 +25,23 @@ pub fn raise_main(app: &AppHandle, activation_token: Option<&str>, activation_ti
                 }
             }
             _ => {
+                if activation_token.is_none()
+                    && let Some(timestamp) =
+                        activation_time.and_then(|time| u32::try_from(time).ok())
+                    && timestamp != 0
+                    && let Some(x11_window) = surface
+                        .as_ref()
+                        .and_then(|surface| surface.downcast_ref::<gdkx11::X11Window>())
+                    && std::env::var_os("XDG_SESSION_TYPE").is_some_and(|session| session == "x11")
+                    && std::env::var("XDG_CURRENT_DESKTOP")
+                        .is_ok_and(|desktop| desktop.split(':').any(|name| name == "KDE"))
+                {
+                    x11_window.set_user_time(timestamp);
+                    gtk_window.deiconify();
+                    gtk_window.show_all();
+                    gtk_window.present_with_time(timestamp);
+                    return;
+                }
                 if let Some(token) = activation_token {
                     gtk_window.set_startup_id(token);
                 }
