@@ -20,23 +20,10 @@ struct ObsidianApp: App {
         _model = StateObject(wrappedValue: AppModel(session: session))
     }
 
-    private static var forcedScheme: ColorScheme? {
-        #if DEBUG
-        switch UserDefaults.standard.string(forKey: "obsidian-appearance") {
-        case "dark": return .dark
-        case "light": return .light
-        default: return nil
-        }
-        #else
-        nil
-        #endif
-    }
-
     var body: some Scene {
         WindowGroup {
             RootView()
                 .environmentObject(model)
-                .preferredColorScheme(ObsidianApp.forcedScheme)
         }
         #if os(macOS)
         .defaultSize(width: 980, height: 680)

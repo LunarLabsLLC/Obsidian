@@ -239,6 +239,45 @@ final class ObsidianUITests: XCTestCase {
         XCTAssertTrue(app.buttons["item-Example Mail"].waitForExistence(timeout: 60), "password unlock failed")
     }
 
+    #if os(iOS)
+    func testTogglingTheMasterPasswordKeepsTheUnlockStageStable() {
+        createVault(biometrics: false)
+        tap("lock")
+
+        let label = "Master password"
+        let keyboard = app.keyboards.element
+        let wordmark = app.descendants(matching: .any)["Unlock Obsidian"].firstMatch
+        type(password, intoSecure: label)
+        XCTAssertTrue(keyboard.waitForExistence(timeout: 5), "the software keyboard did not open")
+        XCTAssertTrue(wordmark.exists, "the unlock wordmark was missing with the keyboard open")
+        let baseline = wordmark.frame
+        XCTAssertFalse(baseline.isEmpty, "the unlock wordmark has no accessibility frame")
+
+        func assertStageStayedStill(after button: String, field: XCUIElement) {
+            XCTAssertTrue(field.waitForExistence(timeout: 5), "\(button) did not switch the password field")
+            XCTAssertEqual(field.value(forKey: "hasKeyboardFocus") as? Bool, true, "\(button) lost password focus")
+            XCTAssertTrue(keyboard.exists, "\(button) dismissed the software keyboard")
+            XCTAssertTrue(wordmark.exists, "\(button) hid the unlock wordmark")
+            let frame = wordmark.frame
+            XCTAssertFalse(frame.isEmpty, "\(button) left the unlock wordmark without a frame")
+            XCTAssertEqual(frame.minX, baseline.minX, accuracy: 1, "\(button) moved the unlock wordmark horizontally")
+            XCTAssertEqual(frame.minY, baseline.minY, accuracy: 1, "\(button) moved the unlock wordmark vertically")
+        }
+
+        let revealed = app.textFields[label].firstMatch
+        tap("Show master password")
+        assertStageStayedStill(after: "Show master password", field: revealed)
+        XCTAssertEqual(revealed.value as? String, password)
+
+        tap("Hide master password")
+        assertStageStayedStill(after: "Hide master password", field: app.secureTextFields[label].firstMatch)
+        XCTAssertFalse(revealed.exists, "the plain password field stayed visible")
+
+        tap("unlock")
+        XCTAssertTrue(app.buttons["new-login"].waitForExistence(timeout: 60), "the password no longer unlocked the vault")
+    }
+    #endif
+
     func testSearchAndEditKeepTheSavedPassword() {
         createVault(biometrics: false)
         addLogin(
@@ -580,7 +619,7 @@ final class ObsidianUITests: XCTestCase {
         let tour = Tour(app: app, scheme: appearance)
         let foreignKey = createVault(biometrics: false)
         app.terminate()
-        launch(["-obsidian-appearance", appearance, "-obsidian-reset"])
+        launch(["-obsidian-reset"])
         tour.shot("01-welcome")
         tap("create-vault")
         type("short", intoSecure: "Master password")
@@ -650,7 +689,7 @@ final class ObsidianUITests: XCTestCase {
             if app.buttons["Cancel"].firstMatch.exists { app.buttons["Cancel"].firstMatch.tap() }
         }
         app.terminate()
-        launch(["-obsidian-appearance", appearance])
+        launch()
         XCTAssertTrue(app.buttons["unlock"].waitForExistence(timeout: 20))
         tour.shot("10-locked")
         keyboardShot(tour, "11-unlock-keyboard", into: "Master password", keeping: "unlock")
