@@ -149,7 +149,33 @@ impl From<obsidian_sync::session::SessionError> for CliError {
                 "the server refused: it is in maintenance and accepts changes again when it ends"
                     .to_owned(),
             ),
+            SessionError::Refused {
+                code: Some(obsidian_sync::SyncErrorCode::AccountGone),
+                ..
+            } => Self::Server(
+                "this account was deleted on the server; your local copy is still here — save a backup with `obsidian backup create --out <file>` before signing out"
+                    .to_owned(),
+            ),
             error => Self::Server(error.to_string()),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use obsidian_sync::SyncErrorCode;
+    use obsidian_sync::session::SessionError;
+
+    use super::CliError;
+
+    #[test]
+    fn account_gone_error_guides_backup_before_sign_out() {
+        let error = CliError::from(SessionError::Refused {
+            status: 410,
+            code: Some(SyncErrorCode::AccountGone),
+        });
+        let text = error.to_string();
+        assert!(text.contains("deleted on the server"));
+        assert!(text.contains("obsidian backup create"));
     }
 }
