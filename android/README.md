@@ -7,6 +7,8 @@ Android phone and tablet client written in Kotlin and Jetpack Compose over the s
 - **`android/core/`**: Kotlin UniFFI bindings, `HttpSyncTransport` (HTTPS platform trust store, no redirects, bounded response size, `obsidian-proof` and mailbox `Bearer` headers), and `VaultSession` wrapper calling into `obsidian-ffi` (including local password security findings, consent-gated breach checks, and `syncStatus` / `syncNow` / `turnOnSync` / `serverInfo`).
 - **`android/app/`**: Jetpack Compose screens, navigation, and Android instrumentation tests.
 
+The Android model uses a null vault selection for All items. A new login uses the selected vault or the personal vault in All items. An edit keeps the item's original vault.
+
 ## Building and testing
 
 Android builds and instrumentation tests run in CI and on Boat VMs (see `.github/workflows/boat-android.yml` and `.shipyard/jobs/android.sh`), not on the maintainer's PC.

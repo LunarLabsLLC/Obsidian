@@ -48,6 +48,7 @@ import gg.scala.obsidian.android.ui.theme.text
 @Composable
 fun GeneratorScreen(
     state: GeneratorState,
+    itemsBackLabel: String,
     onBack: (() -> Unit)?,
     onChange: ((GeneratorOptions) -> GeneratorOptions) -> Unit,
     onReveal: () -> Unit,
@@ -58,7 +59,7 @@ fun GeneratorScreen(
     Column(Modifier.fillMaxSize().background(colors.bgSurface).semantics { paneTitle = title }) {
         TopBar(
             title = title,
-            back = if (state.editor) "Cancel" else "All items",
+            back = if (state.editor) "Cancel" else itemsBackLabel,
             onBack = onBack,
             titleBelowActions = onBack != null,
         )

@@ -22,6 +22,7 @@ import gg.scala.obsidian.ffi.SyncNowOutcome
 import gg.scala.obsidian.ffi.SyncServerInfo
 import gg.scala.obsidian.ffi.SyncSignupMode
 import gg.scala.obsidian.ffi.SyncStatus
+import gg.scala.obsidian.ffi.VaultView
 
 class FakeVault(
     private var created: Boolean = false,
@@ -33,6 +34,7 @@ class FakeVault(
     var keyLost = false
     var keyOutdated = false
     var locked = true
+    var catalog = listOf(VaultView(VAULT, "Personal", true))
     var queries = mutableListOf<String?>()
     var failUnlockWith: Exception? = null
     var failEnrolWith: Exception? = null
@@ -49,6 +51,8 @@ class FakeVault(
     var closed = false
     var pending = ""
     var during: (() -> Unit)? = null
+    var duringItems: (() -> Unit)? = null
+    var duringItem: (() -> Unit)? = null
     var whileLocking: (() -> Unit)? = null
     var whileEnrolling: (() -> Unit)? = null
     val handed = mutableListOf<ByteArray>()
@@ -154,16 +158,20 @@ class FakeVault(
 
     override fun personalVault(): String = VAULT
 
+    override fun vaults(): List<VaultView> = catalog
+
     override fun items(query: String?): List<ItemSummary> {
         queries += query
         val wanted = query.orEmpty().trim().lowercase()
         return stored.entries
             .filter { (_, held) -> wanted.isEmpty() || held.first.title.lowercase().contains(wanted) }
             .map { (id, held) -> summary(id, held.first, held.second) }
+            .also { duringItems?.also { duringItems = null }?.invoke() }
     }
 
     override fun item(vaultId: String, itemId: String): ItemView {
         val held = stored.getValue(itemId)
+        check(held.first.vaultId == vaultId)
         return ItemView(
             summary = summary(itemId, held.first, held.second),
             fields = buildList {
@@ -171,7 +179,7 @@ class FakeVault(
                 if (held.first.password != null) add(ItemFieldView("password", "password", true, null))
                 add(ItemFieldView("url", "url", false, held.first.website))
             },
-        )
+        ).also { duringItem?.also { duringItem = null }?.invoke() }
     }
 
     var report = SecurityReportView(0u, emptyList())
@@ -312,7 +320,7 @@ class FakeVault(
     private fun interrupted() = during?.also { during = null }?.invoke()
 
     private fun summary(id: String, input: LoginInput, updated: Long) = ItemSummary(
-        vaultId = VAULT,
+        vaultId = input.vaultId,
         itemId = id,
         kind = "login",
         title = input.title,
