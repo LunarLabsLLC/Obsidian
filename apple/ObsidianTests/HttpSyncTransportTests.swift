@@ -1,12 +1,11 @@
 import Foundation
+import Network
 import ObsidianVault
 import XCTest
 
 private final class StubSyncURLProtocol: URLProtocol {
     static let lock = NSLock()
     static var handler: ((URLRequest) -> (Int, [String: String], Data))?
-    static var stalledBody: (extraChunk: Data, stopped: XCTestExpectation)?
-    private var stopped: XCTestExpectation?
 
     override class func canInit(with request: URLRequest) -> Bool {
         true
@@ -19,8 +18,6 @@ private final class StubSyncURLProtocol: URLProtocol {
     override func startLoading() {
         Self.lock.lock()
         let current = Self.handler
-        let stalledBody = Self.stalledBody
-        stopped = stalledBody?.stopped
         Self.lock.unlock()
         guard let url = request.url, let current else {
             client?.urlProtocol(self, didFailWithError: URLError(.badURL))
@@ -47,27 +44,16 @@ private final class StubSyncURLProtocol: URLProtocol {
         }
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
         client?.urlProtocol(self, didLoad: body)
-        if let stalledBody {
-            client?.urlProtocol(self, didLoad: stalledBody.extraChunk)
-        } else {
-            client?.urlProtocolDidFinishLoading(self)
-        }
+        client?.urlProtocolDidFinishLoading(self)
     }
 
-    override func stopLoading() {
-        Self.lock.lock()
-        let stopped = self.stopped
-        self.stopped = nil
-        Self.lock.unlock()
-        stopped?.fulfill()
-    }
+    override func stopLoading() {}
 }
 
 final class HttpSyncTransportTests: XCTestCase {
     override func tearDown() {
         StubSyncURLProtocol.lock.lock()
         StubSyncURLProtocol.handler = nil
-        StubSyncURLProtocol.stalledBody = nil
         StubSyncURLProtocol.lock.unlock()
         super.tearDown()
     }
@@ -236,26 +222,43 @@ final class HttpSyncTransportTests: XCTestCase {
         }
     }
 
-    func testOversizedStreamIsCancelledBeforeItFinishes() {
-        let stopped = expectation(description: "URLProtocol stopped loading")
-        let returned = expectation(description: "send returned a transport failure")
-        StubSyncURLProtocol.lock.lock()
-        StubSyncURLProtocol.handler = { _ in (200, [:], Data([1, 2, 3, 4])) }
-        StubSyncURLProtocol.stalledBody = (Data([5]), stopped)
-        StubSyncURLProtocol.lock.unlock()
+    func testOversizedStreamIsCancelledBeforeItFinishes() throws {
+        let queue = DispatchQueue(label: "obsidian.test.http-response")
+        let parameters = NWParameters.tcp
+        parameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
+        let listener = try NWListener(using: parameters)
+        defer { listener.cancel() }
 
-        let transport = HttpSyncTransport(
-            timeoutSeconds: 10,
-            maxResponseBytes: 4,
-            protocolClasses: [StubSyncURLProtocol.self]
-        )
+        let ready = expectation(description: "loopback listener is ready")
+        listener.stateUpdateHandler = { if case .ready = $0 { ready.fulfill() } }
+        let cap = 32 * 1024
+        let responded = expectation(description: "server sent the oversized partial response")
+        let partial = Data(repeating: 0x61, count: 3 * cap)
+        let headers = Data("HTTP/1.1 200 OK\r\nContent-Length: \(8 * cap)\r\n\r\n".utf8)
+        listener.newConnectionHandler = { connection in
+            connection.start(queue: queue)
+            connection.receive(minimumIncompleteLength: 1, maximumLength: 4096) { _, _, _, error in
+                guard error == nil else { return }
+                connection.send(content: headers + partial, completion: .contentProcessed { error in
+                    if let error { XCTFail("Could not send the partial response: \(error)") }
+                    responded.fulfill()
+                })
+            }
+            queue.asyncAfter(deadline: .now() + 15) { connection.cancel() }
+        }
+        listener.start(queue: queue)
+        wait(for: [ready], timeout: 5)
+        let port = try XCTUnwrap(listener.port)
+
+        let transport = HttpSyncTransport(allowLoopbackHttp: true, timeoutSeconds: 10, maxResponseBytes: cap)
+        let returned = expectation(description: "send returned before the stalled response timed out")
         DispatchQueue.global().async {
             defer { returned.fulfill() }
             do {
                 _ = try transport.send(
                     request: SyncRequest(
                         method: .get,
-                        url: "https://sync.example.com/v1/info",
+                        url: "http://127.0.0.1:\(port.rawValue)/v1/info",
                         body: Data(),
                         proof: nil,
                         mailboxReadSecret: nil
@@ -267,8 +270,6 @@ final class HttpSyncTransportTests: XCTestCase {
                 XCTFail("Unexpected error: \(error)")
             }
         }
-
-        wait(for: [stopped], timeout: 3)
-        wait(for: [returned], timeout: 10)
+        wait(for: [responded, returned], timeout: 5)
     }
 }
