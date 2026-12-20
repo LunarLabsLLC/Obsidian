@@ -334,6 +334,7 @@ pub(super) fn sign_up_server(
             return Err(ObsidianError::InvalidInput);
         }
 
+        store.require_confirmed_recovery_key()?;
         let mut wire = PlainWire::new(transport.as_ref());
         if pinned.is_none() {
             let (root_key, epoch) = store.account_root_key(credential)?;
