@@ -1775,6 +1775,29 @@ where
 }
 
 #[test]
+fn signup_does_not_call_transport_before_the_recovery_key_is_confirmed() {
+    let dir = TempDir::new();
+    let store = dir.store("signup.sqlite");
+    let created = store
+        .create_account(master_password(), PasswordProfile::Constrained)
+        .unwrap();
+    let transport = Arc::new(SyncCallback(|_: obsidian_ffi::SyncRequest| {
+        panic!("signup called transport with an unconfirmed Recovery Key")
+    }));
+
+    assert_eq!(
+        store.sign_up_server(
+            SYNC_SERVER.to_owned(),
+            None,
+            created.secret_key,
+            master_password(),
+            transport,
+        ),
+        Err(ObsidianError::NotAllowed)
+    );
+}
+
+#[test]
 fn sync_pins_once_and_rejects_unsigned_registration() {
     use obsidian_ffi::{SyncMethod, SyncRequest, SyncResponse, SyncTransport, SyncTransportError};
     use obsidian_sync::{AccountCreateRequest, ServerInfo, ServerLimits, SignupMode};
@@ -2929,6 +2952,75 @@ fn linked_store(
         .turn_on_sync(SYNC_SERVER.to_owned(), None, relay.transport())
         .unwrap();
     (store, recovery_key)
+}
+
+fn account_deletion_transport_that_reunlocks(
+    store: &Arc<ObsidianStore>,
+    response: Result<(u16, Vec<u8>), obsidian_ffi::SyncTransportError>,
+) -> Arc<dyn obsidian_ffi::SyncTransport> {
+    use obsidian_ffi::{SyncRequest, SyncResponse};
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    let store = Arc::clone(store);
+    Arc::new(SyncCallback(move |_: SyncRequest| {
+        let store = Arc::clone(&store);
+        let (completed, waiting) = mpsc::channel();
+        std::thread::spawn(move || {
+            store.lock();
+            let result = store.unlock(password_credential());
+            let _ = completed.send(result);
+        });
+        waiting
+            .recv_timeout(Duration::from_secs(10))
+            .expect("re-unlocking waited for the account deletion response")
+            .unwrap();
+        response
+            .clone()
+            .map(|(status, body)| SyncResponse { status, body })
+    }))
+}
+
+#[test]
+fn account_deletion_cancel_preserves_success_after_reunlock() {
+    let directory = TempDir::new();
+    let (store, _) = linked_store(&directory, &Relay::new(), master_protection());
+    let transport = account_deletion_transport_that_reunlocks(&store, Ok((204, Vec::new())));
+    assert_eq!(store.cancel_account_deletion(transport), Ok(()));
+    assert!(!store.is_locked());
+}
+
+#[test]
+fn account_deletion_cancel_reports_unknown_after_reunlock_and_transport_failure() {
+    let directory = TempDir::new();
+    let (store, _) = linked_store(&directory, &Relay::new(), master_protection());
+    let transport = account_deletion_transport_that_reunlocks(
+        &store,
+        Err(obsidian_ffi::SyncTransportError::Failed),
+    );
+    assert_eq!(
+        store.cancel_account_deletion(transport),
+        Err(ObsidianError::AccountDeletionOutcomeUnknown)
+    );
+    assert!(!store.is_locked());
+}
+
+#[test]
+fn account_deletion_status_discards_the_response_after_reunlock() {
+    use obsidian_sync::{auth::AccountDeletionStatus, cbor::encode};
+
+    let directory = TempDir::new();
+    let (store, _) = linked_store(&directory, &Relay::new(), master_protection());
+    let body = encode(&AccountDeletionStatus {
+        due_at: Some(1_765_000_000),
+        blocking_orgs: Vec::new(),
+    });
+    let transport = account_deletion_transport_that_reunlocks(&store, Ok((200, body)));
+    assert_eq!(
+        store.account_deletion_status(transport),
+        Err(ObsidianError::Locked)
+    );
+    assert!(!store.is_locked());
 }
 
 #[test]
