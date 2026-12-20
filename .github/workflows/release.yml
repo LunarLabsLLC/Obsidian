@@ -2,6 +2,11 @@ name: release
 
 on:
   workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Verify the release without publishing
+        type: boolean
+        default: true
 
 permissions: {}
 
@@ -28,9 +33,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Require main and a successful shipyard status
+      - name: Require protected main and a successful shipyard status
         env:
           GITHUB_TOKEN: ${{ github.token }}
+          REF_PROTECTED: ${{ github.ref_protected }}
         run: sh scripts/release-guard.sh
 
   build:
@@ -209,7 +215,13 @@ jobs:
         run: |
           npm ci --prefix .github/node --ignore-scripts --no-audit --no-fund
           echo "$GITHUB_WORKSPACE/.github/node/node_modules/.bin" >> "$GITHUB_PATH"
-      - name: Publish release
+      - name: Run semantic-release
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: semantic-release
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          if [ "$DRY_RUN" = true ]; then
+            semantic-release --dry-run
+          else
+            semantic-release
+          fi
