@@ -766,7 +766,21 @@ impl SyncState {
         opened.sync_checkpoint()?;
         opened.anchor = anchor;
         opened.reconcile_anchor()?;
-        std::fs::hard_link(&temporary, path).map_err(|error| match error.kind() {
+        #[cfg(target_os = "android")]
+        let published = {
+            opened.connection.close().map_err(|(_, error)| error)?;
+            rustix::fs::renameat_with(
+                rustix::fs::CWD,
+                &temporary,
+                rustix::fs::CWD,
+                path,
+                rustix::fs::RenameFlags::NOREPLACE,
+            )
+            .map_err(std::io::Error::from)
+        };
+        #[cfg(not(target_os = "android"))]
+        let published = std::fs::hard_link(&temporary, path);
+        published.map_err(|error| match error.kind() {
             std::io::ErrorKind::AlreadyExists => VaultError::AlreadyExists,
             _ => VaultError::Storage,
         })?;

@@ -30,7 +30,21 @@ adb install -r "$apk/debug/app-debug.apk"
 adb install -r "$apk/androidTest/debug/app-debug-androidTest.apk"
 result=$(mktemp)
 trap 'rm -f "$result"' EXIT
-adb shell am instrument -w gg.scala.obsidian.test/androidx.test.runner.AndroidJUnitRunner \
+instrumentation_args=()
+if [ -n "${OBSIDIAN_TEST_SERVER:-}" ]; then
+  case "$OBSIDIAN_TEST_SERVER" in
+    https://*[!A-Za-z0-9._:/-]*|https://)
+      printf 'OBSIDIAN_TEST_SERVER must be a disposable HTTPS server URL.\n' >&2
+      exit 1
+      ;;
+    https://*) instrumentation_args+=(-e obsidianTestServer "$OBSIDIAN_TEST_SERVER") ;;
+    *)
+      printf 'OBSIDIAN_TEST_SERVER must be a disposable HTTPS server URL.\n' >&2
+      exit 1
+      ;;
+  esac
+fi
+adb shell am instrument -w "${instrumentation_args[@]}" gg.scala.obsidian.test/androidx.test.runner.AndroidJUnitRunner \
   | tr -d '\r' | tee "$result"
 if ! grep -Eq '^OK \([1-9][0-9]* tests?\)$' "$result"; then
   echo "Android instrumentation did not report a successful nonempty suite" >&2

@@ -19,6 +19,10 @@ build_mac() {
     -destination "platform=macOS,arch=arm64" -derivedDataPath "$build/DerivedData"
 }
 
+if [ -n "${OBSIDIAN_TEST_SERVER:-}" ]; then
+  export TEST_RUNNER_OBSIDIAN_TEST_SERVER="$OBSIDIAN_TEST_SERVER"
+fi
+
 if [ "${1:-}" = "--ci" ]; then
   run -destination "platform=iOS Simulator,name=$phone,OS=latest" -only-testing:ObsidianTests
   build_mac

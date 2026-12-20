@@ -2,6 +2,7 @@ package gg.scala.obsidian.android.vault
 
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import gg.scala.obsidian.ffi.LoginInput
 import gg.scala.obsidian.ffi.ObsidianException
 import gg.scala.obsidian.ffi.SyncRequest
 import gg.scala.obsidian.ffi.SyncResponse
@@ -12,10 +13,12 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
+import org.junit.Assume.assumeTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import java.io.File
+import kotlin.io.path.createTempDirectory
 
 /**
  * @author Luna
@@ -119,6 +122,47 @@ class VaultSessionSyncTest {
         }
         assertThrows(ObsidianException.NotAllowed::class.java) {
             session.cancelAccountDeletion()
+        }
+    }
+
+    @Test
+    fun accountSignsUpAndSyncsAcrossTwoSessionsAgainstLiveServer() {
+        val server = InstrumentationRegistry.getArguments().getString("obsidianTestServer").orEmpty()
+        assumeTrue("Set obsidianTestServer to a disposable HTTPS Obsidian instance", server.isNotBlank())
+        require(server.startsWith("https://"))
+
+        val directory = createTempDirectory(context.cacheDir.toPath(), "obsidian-live-sync-").toFile()
+        val password = "Synthetic integration test password 718".toByteArray()
+        try {
+            val creator = VaultSession(File(directory, "creator.sqlite").path, "gg.scala.obsidian.sync.live.creator")
+            try {
+                val created = creator.createAccount(password)
+                try {
+                    creator.confirmRecoveryKey()
+                    creator.signUpServer(server, null, created.secretKey, password)
+                    val itemId = creator.saveLogin(
+                        LoginInput(creator.personalVault(), null, "Live sync fixture", "fixture", null, "", ""),
+                    )
+                    creator.syncNow()
+
+                    val peer = VaultSession(File(directory, "peer.sqlite").path, "gg.scala.obsidian.sync.live.peer")
+                    try {
+                        peer.signInServer(server, created.accountId, created.secretKey, password)
+                        assertEquals(created.accountId, peer.accountId())
+                        peer.syncNow()
+                        assertEquals(itemId, peer.items("Live sync fixture").single().itemId)
+                    } finally {
+                        peer.close()
+                    }
+                } finally {
+                    created.secretKey.fill(0)
+                }
+            } finally {
+                creator.close()
+            }
+        } finally {
+            password.fill(0)
+            directory.deleteRecursively()
         }
     }
 }

@@ -160,4 +160,54 @@ final class VaultSessionSyncTests: XCTestCase {
             XCTAssertEqual(error as? ObsidianError, ObsidianError.NotAllowed)
         }
     }
+
+    func testAccountSignsUpAndSyncsAcrossTwoSessionsAgainstLiveServer() throws {
+        let server = ProcessInfo.processInfo.environment["OBSIDIAN_TEST_SERVER"]
+        guard let server, !server.isEmpty else {
+            throw XCTSkip("Set OBSIDIAN_TEST_SERVER to a disposable HTTPS Obsidian instance")
+        }
+        guard URL(string: server)?.scheme == "https" else {
+            return XCTFail("The disposable server must use HTTPS")
+        }
+
+        let creator = try VaultSession(
+            directory: directory.appendingPathComponent("creator", isDirectory: true),
+            service: "gg.scala.obsidian.test.\(UUID().uuidString)"
+        )
+        let peer = try VaultSession(
+            directory: directory.appendingPathComponent("peer", isDirectory: true),
+            service: "gg.scala.obsidian.test.\(UUID().uuidString)"
+        )
+        defer {
+            peer.lock()
+            creator.lock()
+        }
+
+        let password = "Synthetic integration test password 718"
+        let created = try creator.createAccount(password: password)
+        try creator.confirmRecoveryKey()
+        _ = try creator.signUpServer(serverUrl: server, email: nil, secretKey: created.secretKey, password: password)
+        let itemId = try creator.saveLogin(
+            LoginInput(
+                vaultId: creator.personalVaultId(),
+                itemId: nil,
+                title: "Live sync fixture",
+                username: "fixture",
+                password: nil,
+                website: "",
+                note: ""
+            )
+        )
+        _ = try creator.syncNow()
+
+        _ = try peer.signInServer(
+            serverUrl: server,
+            accountId: created.accountId,
+            secretKey: created.secretKey,
+            password: password
+        )
+        XCTAssertEqual(try peer.accountId(), created.accountId)
+        _ = try peer.syncNow()
+        XCTAssertEqual(try peer.items(query: "Live sync fixture").map(\.itemId), [itemId])
+    }
 }
