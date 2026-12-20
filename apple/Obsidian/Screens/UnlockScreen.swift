@@ -1,5 +1,8 @@
 import ObsidianVault
 import SwiftUI
+#if os(iOS)
+import UIKit
+#endif
 
 struct UnlockScreen: View {
     @EnvironmentObject private var model: AppModel
@@ -10,6 +13,7 @@ struct UnlockScreen: View {
     @State private var keyFocused = false
     #if os(iOS)
     @State private var passwordFocused = false
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
     #else
     @FocusState private var passwordFocused: Bool
     #endif
@@ -31,6 +35,14 @@ struct UnlockScreen: View {
         passwordFocused && !typeSize.isAccessibilitySize
     }
 
+    private var landscapePhone: Bool {
+        #if os(iOS)
+        UIDevice.current.userInterfaceIdiom == .phone && verticalSizeClass == .compact && !typeSize.isAccessibilitySize
+        #else
+        false
+        #endif
+    }
+
     var body: some View {
         Group {
             if model.enteringKey {
@@ -38,17 +50,18 @@ struct UnlockScreen: View {
             } else {
                 Stage(
                     tagline: "This device only",
-                    padlock: (phone: 120, wide: 112),
+                    padlock: (phone: 120, wide: landscapePhone ? 96 : 112),
                     wordmark: (phone: 184, wide: 184),
                     column: Size.flowColumnWide,
                     title: "Unlock Obsidian",
                     error: inlineError,
-                    compact: typing
+                    compact: typing,
+                    sideBySide: landscapePhone
                 ) { wide in
                     if deviceFirst {
                         deviceActions(wide: wide)
                     } else {
-                        passwordActions(row: typing && !wide)
+                        passwordActions(row: typing && (!wide || landscapePhone))
                     }
                 }
             }
@@ -137,16 +150,21 @@ struct UnlockScreen: View {
                 }
             }
 
-            Button {
-                unlock()
-            } label: {
-                BusyLabel(text: "Unlock", busyText: "Unlocking", busy: model.busy)
-            }
-            .buttonStyle(PrimaryButtonStyle(busy: model.busy))
-            .disabled(model.busy)
-            .accessibilityIdentifier("unlock")
-
-            if row {
+            if row && landscapePhone && model.recoveryUnlockReady {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: Space.x8) {
+                        unlockAction
+                        recoveryAction(inset: Space.x8)
+                            .fixedSize()
+                    }
+                    VStack(spacing: Space.x16) {
+                        unlockAction
+                        recoveryAction()
+                    }
+                }
+                biometryAction()
+            } else if row {
+                unlockAction
                 ViewThatFits(in: .horizontal) {
                     HStack(spacing: 0) {
                         biometryAction(inset: Space.x8)
@@ -160,10 +178,22 @@ struct UnlockScreen: View {
                     }
                 }
             } else {
+                unlockAction
                 biometryAction()
                 recoveryAction()
             }
         }
+    }
+
+    private var unlockAction: some View {
+        Button {
+            unlock()
+        } label: {
+            BusyLabel(text: "Unlock", busyText: "Unlocking", busy: model.busy)
+        }
+        .buttonStyle(PrimaryButtonStyle(busy: model.busy))
+        .disabled(model.busy)
+        .accessibilityIdentifier("unlock")
     }
 
     @ViewBuilder
