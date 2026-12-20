@@ -66,6 +66,7 @@ base_env() {
   GITHUB_REPOSITORY=LunarLabsLLC/Obsidian
   GITHUB_API_URL=https://api.github.com
   GITHUB_TOKEN=test-token
+  export REF_PROTECTED=true
   export GITHUB_REF GITHUB_EVENT_NAME GITHUB_SHA GITHUB_REPOSITORY GITHUB_API_URL GITHUB_TOKEN
 }
 
@@ -82,6 +83,14 @@ base_env
 GITHUB_REF=refs/heads/feature
 export GITHUB_REF
 expect_fail "ref is not main" "$guard" --status-file "$ok"
+
+base_env
+REF_PROTECTED=false
+expect_fail "main is unprotected despite successful shipyard" "$guard" --status-file "$ok"
+
+base_env
+unset REF_PROTECTED
+expect_fail "protection status is missing" "$guard" --status-file "$ok"
 
 base_env
 GITHUB_SHA=deadbeef
@@ -203,8 +212,8 @@ done
 if grep -q 'ubuntu-24.04' "$workflow"; then
   fail "workflow still uses a GitHub-hosted runner"
 fi
-if grep -q 'ref_protected' "$workflow"; then
-  fail "workflow still gates on ref_protected"
+if ! grep -Fq 'REF_PROTECTED: ${{ github.ref_protected }}' "$workflow"; then
+  fail "workflow does not check ref protection"
 fi
 if grep -Eq 'pull_request|pull_request_target' "$workflow"; then
   fail "workflow accepts pull requests"

@@ -1,0 +1,30 @@
+name: Main branch protection
+
+on:
+  schedule:
+    - cron: "27 6 * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  verify:
+    if: github.repository == 'LunarLabsLLC/Obsidian'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Verify protected main and required Shipyard check
+        run: |
+          if ! gh api "repos/$GITHUB_REPOSITORY/branches/main" --jq '.protected' | grep -qx true; then
+            echo '::error::main must be protected'
+            exit 1
+          fi
+          if ! gh api --paginate "repos/$GITHUB_REPOSITORY/rules/branches/main?per_page=100" |
+            jq -es 'any(.[][]; .type == "required_status_checks" and
+              .parameters.strict_required_status_checks_policy == true and
+              any(.parameters.required_status_checks[]; .context == "shipyard" and .integration_id == 5433967))' >/dev/null; then
+            echo '::error::main must require an up-to-date Shipyard check from the Shipyard GitHub App'
+            exit 1
+          fi
