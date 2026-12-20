@@ -5,6 +5,8 @@ import XCTest
 private final class StubSyncURLProtocol: URLProtocol {
     static let lock = NSLock()
     static var handler: ((URLRequest) -> (Int, [String: String], Data))?
+    static var stalledBody: (extraChunk: Data, stopped: XCTestExpectation)?
+    private var stopped: XCTestExpectation?
 
     override class func canInit(with request: URLRequest) -> Bool {
         true
@@ -17,6 +19,8 @@ private final class StubSyncURLProtocol: URLProtocol {
     override func startLoading() {
         Self.lock.lock()
         let current = Self.handler
+        let stalledBody = Self.stalledBody
+        stopped = stalledBody?.stopped
         Self.lock.unlock()
         guard let url = request.url, let current else {
             client?.urlProtocol(self, didFailWithError: URLError(.badURL))
@@ -43,16 +47,27 @@ private final class StubSyncURLProtocol: URLProtocol {
         }
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
         client?.urlProtocol(self, didLoad: body)
-        client?.urlProtocolDidFinishLoading(self)
+        if let stalledBody {
+            client?.urlProtocol(self, didLoad: stalledBody.extraChunk)
+        } else {
+            client?.urlProtocolDidFinishLoading(self)
+        }
     }
 
-    override func stopLoading() {}
+    override func stopLoading() {
+        Self.lock.lock()
+        let stopped = self.stopped
+        self.stopped = nil
+        Self.lock.unlock()
+        stopped?.fulfill()
+    }
 }
 
 final class HttpSyncTransportTests: XCTestCase {
     override func tearDown() {
         StubSyncURLProtocol.lock.lock()
         StubSyncURLProtocol.handler = nil
+        StubSyncURLProtocol.stalledBody = nil
         StubSyncURLProtocol.lock.unlock()
         super.tearDown()
     }
@@ -191,7 +206,7 @@ final class HttpSyncTransportTests: XCTestCase {
 
         let transport = HttpSyncTransport(
             allowLoopbackHttp: true,
-            maxResponseBytes: 256,
+            maxResponseBytes: 4,
             protocolClasses: [StubSyncURLProtocol.self]
         )
         let errResponse = try transport.send(
@@ -219,5 +234,41 @@ final class HttpSyncTransportTests: XCTestCase {
         ) { error in
             XCTAssertTrue(error is SyncTransportError)
         }
+    }
+
+    func testOversizedStreamIsCancelledBeforeItFinishes() {
+        let stopped = expectation(description: "URLProtocol stopped loading")
+        let returned = expectation(description: "send returned a transport failure")
+        StubSyncURLProtocol.lock.lock()
+        StubSyncURLProtocol.handler = { _ in (200, [:], Data([1, 2, 3, 4])) }
+        StubSyncURLProtocol.stalledBody = (Data([5]), stopped)
+        StubSyncURLProtocol.lock.unlock()
+
+        let transport = HttpSyncTransport(
+            timeoutSeconds: 10,
+            maxResponseBytes: 4,
+            protocolClasses: [StubSyncURLProtocol.self]
+        )
+        DispatchQueue.global().async {
+            defer { returned.fulfill() }
+            do {
+                _ = try transport.send(
+                    request: SyncRequest(
+                        method: .get,
+                        url: "https://sync.example.com/v1/info",
+                        body: Data(),
+                        proof: nil,
+                        mailboxReadSecret: nil
+                    )
+                )
+                XCTFail("Expected the oversized response to fail")
+            } catch SyncTransportError.Failed {
+            } catch {
+                XCTFail("Unexpected error: \(error)")
+            }
+        }
+
+        wait(for: [stopped], timeout: 3)
+        wait(for: [returned], timeout: 10)
     }
 }
