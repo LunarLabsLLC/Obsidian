@@ -288,6 +288,49 @@ fn an_edited_login_keeps_its_id_and_replaces_its_fields() {
 }
 
 #[test]
+fn a_queued_login_save_cannot_write_after_lock_and_unlock() {
+    let directory = TempDir::new();
+    let store = opened(&directory);
+    let work = store.create_vault("Work".to_owned(), None).unwrap();
+    let generation = store.unlock_generation().unwrap();
+    let id = store
+        .save_login_in_generation(
+            login(&work, "Mail", "mara", "mail password", ""),
+            generation,
+        )
+        .unwrap();
+    let original = store.item(work.clone(), id.clone()).unwrap();
+    let mut edit = login(&work, "Updated Mail", "mara", "mail password", "");
+    edit.item_id = Some(id.clone());
+    let queued_save = || store.save_login_in_generation(edit, generation);
+
+    store.lock();
+    store
+        .unlock(Credential::Password {
+            password: password(),
+        })
+        .unwrap();
+    assert_eq!(queued_save(), Err(ObsidianError::Locked));
+    assert_eq!(store.item(work.clone(), id.clone()).unwrap(), original);
+
+    store.lock();
+    store
+        .unlock(Credential::Password {
+            password: password(),
+        })
+        .unwrap();
+    assert_eq!(store.item(work.clone(), id.clone()).unwrap(), original);
+    let mut edit = login(&work, "Updated Mail", "mara", "mail password", "");
+    edit.item_id = Some(id.clone());
+    let generation = store.unlock_generation().unwrap();
+    assert_eq!(
+        store.save_login_in_generation(edit, generation).unwrap(),
+        id
+    );
+    assert_eq!(store.item(work, id).unwrap().summary.title, "Updated Mail");
+}
+
+#[test]
 fn a_login_without_a_title_is_refused_before_the_vault_is_touched() {
     let directory = TempDir::new();
     let store = opened(&directory);

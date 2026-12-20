@@ -1,7 +1,6 @@
 package gg.scala.obsidian.android.ui.screen
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -12,6 +11,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.input.ImeAction
 import gg.scala.obsidian.android.R
 import gg.scala.obsidian.android.VaultUiState
@@ -31,11 +31,15 @@ import gg.scala.obsidian.ffi.ItemSummary
 import java.time.Instant
 import java.time.ZoneId
 
+internal val VaultUiState.itemsBackLabel: String
+    get() = if (selectedVaultId == null) "All items" else "Items"
+
 @Composable
 fun VaultListScreen(
     state: VaultUiState,
     now: Instant,
     zone: ZoneId,
+    onSelectVault: (String?) -> Unit,
     onSearch: (String) -> Unit,
     onOpen: (ItemSummary) -> Unit,
     onNewLogin: () -> Unit,
@@ -46,7 +50,11 @@ fun VaultListScreen(
     modifier: Modifier = Modifier,
     listState: LazyListState = rememberLazyListState(),
 ) = Column(modifier = modifier.fillMaxSize().background(colors.bgSurface)) {
-    TopBar(title = "All items") {
+    val current = state.vaults.firstOrNull { it.id == state.selectedVaultId }
+    TopBar(
+        titleBelowActions = LocalDensity.current.fontScale >= 1.3f,
+        titleContent = { VaultPicker(state.vaults, current, !state.draftSaving, onSelectVault) },
+    ) {
         GlyphButton(R.drawable.ic_action_add, "New login", onNewLogin)
         GlyphButton(R.drawable.ic_nav_security, "Security check", onSecurity, enabled = !state.busy)
         if (onSettings != null) GlyphButton(R.drawable.ic_action_settings, "Settings", onSettings)
@@ -75,14 +83,17 @@ fun VaultListScreen(
         leading = { Glyph(R.drawable.ic_action_search, null, tint = colors.textTertiary) },
     )
     val selectedItem = if (state.draft != null) state.draft.itemId else state.detail?.summary?.itemId
+    val selectedVault = if (state.draft != null) state.draft.vaultId else state.detail?.summary?.vaultId
     if (state.items.isEmpty()) {
-        if (state.query.isNotBlank()) {
+        if (state.busy) {
+            EmptyState("Loading items…")
+        } else if (state.query.isNotBlank()) {
             EmptyState(title = "No items match \"${state.query}\".") {
                 SecondaryButton(value = "Clear search", onClick = { onSearch("") })
             }
         } else {
             EmptyState(
-                title = "This vault is empty",
+                title = if (current == null) "No items yet" else "This vault is empty",
                 body = "Logins you add on this device are listed here.",
             ) {
                 PrimaryButton(value = "New login", onClick = onNewLogin)
@@ -97,11 +108,11 @@ fun VaultListScreen(
             if (state.query.isBlank()) {
                 item(key = "head-${recency.name}") { GroupHead(recency.heading) }
             }
-            items(members, key = { it.itemId }) { summary ->
+            items(members, key = { it.vaultId + ":" + it.itemId }) { summary ->
                 ItemRow(
                     title = summary.title,
                     subtitle = summary.subtitle,
-                    selected = selectedItem == summary.itemId,
+                    selected = selectedVault == summary.vaultId && selectedItem == summary.itemId,
                     onClick = { onOpen(summary) },
                 )
             }

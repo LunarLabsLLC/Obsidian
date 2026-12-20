@@ -10,6 +10,7 @@ import androidx.compose.ui.platform.LocalView
 import androidx.core.view.WindowCompat
 import gg.scala.obsidian.android.ui.brand.Folds
 import gg.scala.obsidian.android.ui.screen.WelcomeScreen
+import gg.scala.obsidian.android.ui.screen.itemsBackLabel
 import gg.scala.obsidian.android.ui.screen.wideWindow
 import gg.scala.obsidian.android.ui.theme.LocalDarkTheme
 import androidx.activity.compose.BackHandler
@@ -107,6 +108,7 @@ class VaultActions(
     val setNewPassword: () -> Unit,
     val skipNewPassword: () -> Unit,
     val biometricUnlock: () -> Unit,
+    val selectVault: (String?) -> Unit,
     val search: (String) -> Unit,
     val open: (ItemSummary) -> Unit,
     val openSecurity: () -> Unit,
@@ -208,7 +210,7 @@ private fun VaultContent(
         Route.LIST, Route.EDIT, Route.GENERATOR, Route.SETTINGS, Route.DEVICE_UNLOCK -> true
         else -> false
     }
-    val listState = key(unlocked) { rememberLazyListState() }
+    val listState = key(unlocked, state.selectedVaultId) { rememberLazyListState() }
     val imeVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
     val focus = LocalFocusManager.current
     val alert = state.error.takeIf { state.errorField == null && !inline(state.route) }
@@ -354,6 +356,7 @@ private fun Generator(state: VaultUiState, actions: VaultActions, onBack: (() ->
     val generator = state.generator ?: return
     GeneratorScreen(
         state = generator,
+        itemsBackLabel = state.itemsBackLabel,
         onBack = onBack,
         onChange = actions.regenerate,
         onReveal = actions.toggleGeneratedReveal,
@@ -503,6 +506,7 @@ private fun VaultPanes(
             state = state,
             now = now,
             zone = zone,
+            onSelectVault = { id -> leaveEditor { actions.selectVault(id) } },
             onSearch = actions.search,
             onOpen = { item -> leaveEditor { actions.open(item) } },
             onNewLogin = {
@@ -549,7 +553,7 @@ private fun VaultPanes(
                 }
             }
         } else {
-            LaunchedEffect(state.items.firstOrNull()?.itemId, state.detail == null) {
+            LaunchedEffect(state.selectedVaultId, state.items.firstOrNull()?.itemId, state.detail == null) {
                 val first = state.items.firstOrNull()
                 if (draft == null && state.detail == null && first != null) actions.open(first)
             }

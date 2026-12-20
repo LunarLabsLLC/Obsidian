@@ -8,6 +8,7 @@ import gg.scala.obsidian.ffi.PasswordStrength
 import gg.scala.obsidian.ffi.ProtectionLevel
 import gg.scala.obsidian.ffi.SecurityEntryView
 import gg.scala.obsidian.ffi.SecurityReportView
+import gg.scala.obsidian.ffi.VaultView
 
 internal val BreachPlanView.available: Boolean
     get() = !policyUnknown && !refused && pinned == null && source == "https://api.pwnedpasswords.com"
@@ -47,6 +48,7 @@ data class LoginDraft(
     val revealPassword: Boolean = false,
     val website: String = "",
     val note: String = "",
+    val vaultId: String? = null,
 ) {
     val isNew: Boolean get() = itemId == null
 }
@@ -77,6 +79,8 @@ data class VaultUiState(
     val protection: ProtectionLevel? = null,
     val query: String = "",
     val items: List<ItemSummary> = emptyList(),
+    val vaults: List<VaultView> = emptyList(),
+    val selectedVaultId: String? = null,
     val securityOpen: Boolean = false,
     val report: SecurityReportView? = null,
     val breachPlan: BreachPlanView? = null,
