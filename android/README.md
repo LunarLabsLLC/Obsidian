@@ -26,3 +26,7 @@ Note that Java and Kotlin classes follow the `@author Luna` and `@date` header c
 - Physical-device verification of Android Keystore StrongBox/TEE behavior across biometric enrollment changes (`#468`, `#443`, `#101`) and Credential Manager / Autofill integration (`#41`) remain in progress.
 - UI layout and design follow-ups are tracked under `#462` and `#467` (design-owned).
 - Nothing is released, externally audited, or production ready yet.
+
+## Live sync acceptance
+
+Run `.shipyard/jobs/android-instrumented.sh` with `OBSIDIAN_TEST_SERVER` set to the HTTPS base URL of a disposable Obsidian instance with open signup and a certificate trusted by the emulator. Use an emulator with the debug APKs built and the launcher visible. The two-session test creates a synthetic account on the server. The case skips when the variable is absent.
